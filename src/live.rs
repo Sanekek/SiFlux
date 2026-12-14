@@ -1,0 +1,753 @@
+use crate::{Result, process, summary};
+
+use crate::{END, START, Trace, score};
+use ring::{
+    digest,
+    rand::{SecureRandom, SystemRandom},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    io::Read,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+
+const COMPILE: &[&str] = &[
+    "compile",
+    "--config-file",
+    "local.yaml",
+    "--clean",
+    "--jobs",
+    "2",
+    "--fqbn",
+    "arduino:avr:uno",
+    "--build-path",
+    "build",
+    "blink",
+];
+const CORE: &str = "data/packages/arduino/hardware/avr/1.8.8";
+const GCC: &str = "data/packages/arduino/tools/avr-gcc/7.3.0-atmel3.6.1-arduino7/bin";
+const BACKEND: &str = "simavr 1.7 (atmega328p)";
+
+#[derive(Deserialize, Serialize)]
+struct Observer {
+    simavr_archive: String,
+    observer_source: String,
+    observer_binary: String,
+    interactive_source: Option<String>,
+    interactive_binary: Option<String>,
+    button_source: Option<String>,
+    button_binary: Option<String>,
+    // Linux also accepts the original M1a provisioning record.
+    compiler: Option<String>,
+    disabled_source: Option<String>,
+    guard_source: Option<String>,
+    guard_binary: Option<String>,
+    arduino_cli: Option<String>,
+}
+
+pub(crate) fn sha(bytes: &[u8]) -> String {
+    hex_digest(digest::digest(&digest::SHA256, bytes))
+}
+
+fn hex_digest(hash: digest::Digest) -> String {
+    hash.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub(crate) fn read(path: &Path, max: u64) -> Result<Vec<u8>> {
+    let mut opts = fs::OpenOptions::new();
+    #[cfg(unix)]
+    opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    #[cfg(windows)]
+    check_path(path)?;
+    let f = opts.read(true).open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err("expected regular file".into());
+    }
+    let mut bytes = Vec::new();
+    f.take(max + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max {
+        return Err("oversize input".into());
+    }
+    Ok(bytes)
+}
+
+fn tool(root: &Path, name: &str) -> PathBuf {
+    root.join(format!("{name}{}", env::consts::EXE_SUFFIX))
+}
+
+fn check_path(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    if path.canonicalize()? != path {
+        return Err("linked tool path".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        for component in path.ancestors().take_while(|p| p.parent().is_some()) {
+            if component.symlink_metadata()?.file_attributes() & 0x400 != 0 {
+                return Err("reparse point in tool path".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn private_root() -> Result<PathBuf> {
+    let root = PathBuf::from(
+        env::var_os("M1A_HOME").ok_or("set M1A_HOME after running tools/provision.py")?,
+    );
+    if !root.is_absolute()
+        || root
+            .components()
+            .any(|p| p == std::path::Component::ParentDir)
+    {
+        return Err("expected an absolute private tool directory".into());
+    }
+    check_path(&root)?;
+    #[cfg(unix)]
+    let meta = root.metadata()?;
+    #[cfg(unix)]
+    // SAFETY: geteuid takes no arguments.
+    if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+        return Err("use an absolute private, owned tool directory without links".into());
+    }
+    if !cfg!(target_os = "linux") && env::var("M1B_DISCONNECTED").as_deref() != Ok("1") {
+        return Err("disconnect this trusted test host and set M1B_DISCONNECTED=1".into());
+    }
+    Ok(root)
+}
+
+fn preflight(root: &Path) -> Result<Observer> {
+    let mut observer: Observer = serde_json::from_slice(&read(&root.join("ready"), 2048)?)
+        .map_err(|_| "provision a fresh M1A_HOME with simavr using tools/provision.py")?;
+    for name in [
+        "observe",
+        "arduino-cli",
+        "data/packages/builtin/tools/dfu-discovery/0.1.2/dfu-discovery",
+        "data/packages/builtin/tools/serial-discovery/1.5.2/serial-discovery",
+        "data/packages/builtin/tools/mdns-discovery/1.1.0/mdns-discovery",
+        "data/packages/builtin/tools/serial-monitor/0.15.0/serial-monitor",
+        "data/packages/builtin/tools/ctags/5.8-arduino11/ctags",
+        &format!("{GCC}/avr-g++"),
+        &format!("{GCC}/avr-gcc"),
+        &format!("{GCC}/avr-objcopy"),
+    ] {
+        let path = tool(root, name);
+        if !path.is_file() {
+            return Err(format!("missing tool: {name}").into());
+        }
+        check_path(&path)?;
+    }
+    for tool in [
+        "data/package_index.json",
+        "data/library_index.json",
+        &format!("{CORE}/platform.txt"),
+        &format!("{CORE}/boards.txt"),
+        &format!("{CORE}/variants/standard/pins_arduino.h"),
+    ] {
+        let path = root.join(tool);
+        check_path(&path)?;
+        if !path.is_file() {
+            return Err(format!("missing or linked tool input: {tool}").into());
+        }
+    }
+    if observer.simavr_archive != "e7b3d5f0946e84fbe76a37519d0f146d162bbf88641ee91883b3970b02c77093"
+        || observer.observer_source != sha(include_bytes!("../tools/observe.c"))
+        || observer.observer_binary != sha(&read(&tool(root, "observe"), 8 * 1024 * 1024)?)
+    {
+        return Err("simavr observer mismatch, provision a fresh M1A_HOME".into());
+    }
+    if let Some(disabled) = &observer.disabled_source
+        && *disabled != sha(include_bytes!("../tools/disabled.c"))
+    {
+        return Err("observer support source mismatch".into());
+    }
+    if !cfg!(target_os = "linux") {
+        let guard = tool(root, "guard");
+        check_path(&guard)?;
+        if observer.guard_source != Some(sha(include_bytes!("../tools/guard.c")))
+            || observer.guard_binary != Some(sha(&read(&guard, 8 * 1024 * 1024)?))
+        {
+            return Err("native process guard mismatch".into());
+        }
+    }
+    for (file, expected) in [
+        (
+            "platform.txt",
+            "afc8745a57fcb6e88a818aebfdee241bf758c2f665cfd6541f00472809c5522a",
+        ),
+        (
+            "boards.txt",
+            "e49283dc7a276291e24e91d04b883ea4e884ea2375ed80ede0d69cbf25d40a5d",
+        ),
+        (
+            "variants/standard/pins_arduino.h",
+            "d313845f9916c1f21c8ba9848d40806f5caab52529ad510e81b3f15318441631",
+        ),
+    ] {
+        if sha(&read(&root.join(CORE).join(file), 512 * 1024)?) != expected {
+            return Err(format!("unexpected Uno definition: {file}").into());
+        }
+    }
+    for file in ["platform.local.txt", "boards.local.txt"] {
+        if root.join(CORE).join(file).try_exists()? {
+            return Err("unapproved recipe override".into());
+        }
+    }
+    let mut cli = fs::File::open(tool(root, "arduino-cli"))?;
+    if cli.metadata()?.len() > 128 * 1024 * 1024 {
+        return Err("unexpected Arduino CLI size".into());
+    }
+    let mut hash = digest::Context::new(&digest::SHA256);
+    let mut buf = [0; 65536];
+    loop {
+        let n = cli.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    let expected = if cfg!(target_os = "linux") {
+        "5897b56f5eac106e60c902d6444f2923e918885aaeb119fc4b44ff9db5003ba8"
+    } else {
+        observer
+            .arduino_cli
+            .as_deref()
+            .ok_or("missing Arduino CLI digest")?
+    };
+    if hex_digest(hash.finish()) != expected {
+        return Err("unexpected Arduino CLI".into());
+    }
+    observer.arduino_cli = Some(expected.to_owned());
+    Ok(observer)
+}
+
+fn write_json(dir: &Path, name: &str, value: &Value) -> Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(value)?;
+    bytes.push(b'\n');
+    fs::write(dir.join(name), bytes)?;
+    Ok(())
+}
+
+pub struct Observation {
+    pub summary: Value,
+    pub trace: Trace,
+    pub digests: Value,
+}
+
+struct Build {
+    observer: Observer,
+    logs: [process::Log; 2],
+    build_ms: u128,
+    hex: Vec<u8>,
+    flash: Vec<u8>,
+}
+
+fn compile(
+    control: &process::Control,
+    root: &Path,
+    dir: &Path,
+    source: &[u8],
+    tabs: &std::collections::BTreeMap<String, String>,
+) -> Result<Build> {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    control.check(deadline)?;
+    let observer = preflight(root)?;
+    let work = dir.join("work");
+    fs::create_dir(&work)?;
+    fs::create_dir(work.join("blink"))?;
+    fs::write(work.join("blink/blink.ino"), source)?;
+    for (name, text) in tabs {
+        fs::write(work.join("blink").join(name), text)?;
+    }
+    fs::write(
+        work.join("local.yaml"),
+        r#"{"updater":{"enable_notification":false}}"#,
+    )?;
+    let build_start = Instant::now();
+    let logs = process::run(
+        control,
+        root,
+        &work,
+        &tool(root, "arduino-cli"),
+        COMPILE,
+        deadline,
+    )?;
+    let build_ms = build_start.elapsed().as_millis();
+    let hex = read(&work.join("build/blink.ino.hex"), 128 * 1024)?;
+    process::run(
+        control,
+        root,
+        &work,
+        &tool(&root.join(GCC), "avr-objcopy"),
+        &[
+            "-I",
+            "ihex",
+            "-O",
+            "binary",
+            "build/blink.ino.hex",
+            "flash.bin",
+        ],
+        deadline,
+    )?;
+    let flash = read(&work.join("flash.bin"), 32256)?;
+    // objcopy rebases at the lowest address. Only accept the Uno reset origin.
+    if !hex.starts_with(b":10000000") || flash.is_empty() || flash.len() % 2 != 0 {
+        return Err("unexpected flash image layout".into());
+    }
+    fs::write(dir.join("blink.ino.hex"), &hex)?;
+    fs::write(dir.join("flash.bin"), &flash)?;
+    control.check(deadline)?;
+    Ok(Build {
+        observer,
+        logs,
+        build_ms,
+        hex,
+        flash,
+    })
+}
+
+fn observe(
+    control: &process::Control,
+    root: &Path,
+    dir: &Path,
+    id: &str,
+    source: &[u8],
+    build: Build,
+) -> Result<Observation> {
+    let Build {
+        observer,
+        logs,
+        build_ms,
+        hex,
+        flash,
+    } = build;
+    let work = dir.join("work");
+    let sim_start = Instant::now();
+    let sim_deadline = sim_start + Duration::from_secs(30);
+    let sim_logs = process::run(
+        control,
+        root,
+        &work,
+        &tool(root, "observe"),
+        &[],
+        sim_deadline,
+    )?;
+    let sim_ms = sim_start.elapsed().as_millis();
+    let trace: Trace = serde_json::from_slice(&read(&work.join("gpio.json"), 6_000_000)?)?;
+    let uart = read(&work.join("uart.bin"), 4096)?;
+    fs::remove_dir_all(&work)?;
+    let report = score(&trace);
+    let mut summary = summary(&report);
+    summary["backend"] = json!(BACKEND);
+    summary["fixture"] = json!(id);
+    summary["evidence"] = json!({"run":dir.file_name().and_then(|s|s.to_str()),"manifest":"manifest.json","trace":"trace.json","uart":"uart.bin"});
+    write_json(dir, "trace.json", &json!(trace))?;
+    fs::write(dir.join("uart.bin"), &uart)?;
+    let mut manifest = json!({
+        "schema":1, "summary":summary, "evaluation":report,
+        "observation":{"origin":"application reset, byte 0, no bootloader","cycles":[0, END],
+            "score_from_cycle":START,"end_exclusive":true,"direction":"DDRB5",
+            "level":"PINB5 at instruction boundaries","uart":"UART0 output IRQ at UDR write"},
+        "board":"arduino:avr:uno","mcu":"atmega328p","build_args":COMPILE,
+        "toolchain":{"arduino_cli":"1.6.0 50a0e80da","core":"arduino:avr@1.8.8",
+            "avr_gcc":"7.3.0-atmel3.6.1-arduino7","ctags":"5.8-arduino11","binutils":"2.26.20160125","avr_libc":"2.0.0",
+            "platform_sha256":sha(&read(&root.join(CORE).join("platform.txt"),65536)?)},
+        "backend":BACKEND, "simulation_logs":sim_logs,
+        "observation_gap":trace.truncated.then_some("trace overflow"),
+        "flags":{"mcu":"atmega328p","F_CPU":"16000000L","optimization":"-Os -flto","cpp":"-std=gnu++11","link":"-Wl,--gc-sections"},
+        "host":{"os":env::consts::OS,"arch":env::consts::ARCH,"observer_compiler":observer.compiler},
+        "sha256":{"source":sha(source),"check":sha(include_bytes!("lib.rs")),
+            "arduino_cli":observer.arduino_cli,"guard":observer.guard_binary,"disabled_source":observer.disabled_source,
+            "backend":observer.observer_binary,"observer_source":observer.observer_source,
+            "simavr_archive":observer.simavr_archive,"hex":sha(&hex),"flash":sha(&flash),
+            "trace":sha(&read(&dir.join("trace.json"),16_000_000)?),"uart":sha(&uart)},
+        "flash_bytes_half_open":[0,flash.len()],"compile_logs":logs,
+        "wall_ms":{"compile":build_ms,"simulation":sim_ms}
+    });
+    if id == "desktop" {
+        manifest["sha256"]["build_manifest"] = json!(sha(&read(&dir.join("build.json"), 16384)?));
+    }
+    write_json(dir, "manifest.json", &manifest)?;
+    control.check(sim_deadline)?;
+    Ok(Observation {
+        summary,
+        trace,
+        digests: manifest["sha256"].take(),
+    })
+}
+
+fn private_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        fs::DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(windows)]
+    {
+        fs::create_dir(path)
+    }
+}
+
+pub fn execute(id: &str, source: &[u8]) -> Result<Value> {
+    process::install_handlers()?;
+    let tools = lock_root()?;
+    let run = new_id(id)?;
+    let observation = tools.run(&process::Control::default(), &run, id, source)?;
+    Ok(observation.summary)
+}
+
+pub struct Tools {
+    pub root: PathBuf,
+    _lock: fs::File,
+}
+
+pub fn lock_root() -> Result<Tools> {
+    let root = private_root()?;
+    #[cfg(unix)]
+    let lock = fs::File::open(&root)?;
+    #[cfg(windows)]
+    let lock = {
+        let path = root.join("run.lock");
+        if path.try_exists()? {
+            check_path(&path)?;
+        }
+        fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)?
+    };
+    lock.try_lock()
+        .map_err(|_| "tool directory busy or locking unavailable")?;
+    Ok(Tools { root, _lock: lock })
+}
+
+pub fn new_id(id: &str) -> Result<String> {
+    let mut nonce = [0; 16];
+    SystemRandom::new()
+        .fill(&mut nonce)
+        .map_err(|_| "no random run ID")?;
+    Ok(format!("{id}-{:032x}", u128::from_le_bytes(nonce)))
+}
+
+impl Tools {
+    pub fn run(
+        &self,
+        control: &process::Control,
+        run: &str,
+        id: &str,
+        source: &[u8],
+    ) -> Result<Observation> {
+        let dir = self.begin(run, id, source)?;
+        let build = compile(control, &self.root, &dir, source, &Default::default())?;
+        let summary = observe(control, &self.root, &dir, id, source, build)?;
+        fs::remove_file(dir.join("incomplete"))?;
+        Ok(summary)
+    }
+
+    fn begin(&self, run: &str, id: &str, source: &[u8]) -> Result<PathBuf> {
+        let runs = self.root.join("runs");
+        if !runs.try_exists()? {
+            private_dir(&runs)?;
+        }
+        check_path(&runs)?;
+        if fs::read_dir(&runs)?.take(64).count() == 64 {
+            return Err("invalid runs directory or 64-run retention limit reached".into());
+        }
+        // Only locally minted IDs reach this boundary.
+        if !run.starts_with(&format!("{id}-"))
+            || !run.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err("invalid run identifier".into());
+        }
+        let dir = runs.join(run);
+        private_dir(&dir)?;
+        fs::write(dir.join("incomplete"), [])?;
+        fs::write(dir.join("source.ino"), source)?;
+        Ok(dir)
+    }
+
+    pub fn button(
+        &self,
+        control: &process::Control,
+        run: &str,
+        graph: &crate::circuit::Graph,
+        source: &[u8],
+        tabs: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Observation> {
+        if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            return Err("button simulation requires Linux x86-64".into());
+        }
+        let schedule = graph.schedule()?;
+        let worker = tool(&self.root, "button");
+        let record: Observer = serde_json::from_slice(&read(&self.root.join("ready"), 2048)?)?;
+        if record.button_source != Some(sha(include_bytes!("../tools/button.c"))) {
+            return Err(
+                "Button worker missing or outdated. Provision a fresh tool directory.".into(),
+            );
+        }
+        check_path(&worker)?;
+        if record.button_binary != Some(sha(&read(&worker, 8 * 1024 * 1024)?)) {
+            return Err("button worker mismatch".into());
+        }
+        let dir = self.begin(run, "button", source)?;
+        let mut hashes = json!({"blink.ino":sha(source)});
+        private_dir(&dir.join("tabs"))?;
+        for (name, text) in tabs {
+            fs::write(dir.join("tabs").join(name), text)?;
+            hashes[name] = json!(sha(text.as_bytes()));
+        }
+        write_json(&dir, "circuit.json", &json!(graph))?;
+        let build = compile(control, &self.root, &dir, source, tabs)?;
+        let work = dir.join("work");
+        let drive: String = schedule
+            .iter()
+            .map(|&(t, v)| format!("{t} {}\n", u8::from(v)))
+            .collect();
+        fs::write(work.join("drive.txt"), drive)?;
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(30);
+        let logs = process::run(control, &self.root, &work, &worker, &[], deadline)?;
+        let raw = read(&work.join("button.json"), 4_000_000)?;
+        let capture: crate::circuit::Capture = serde_json::from_slice(&raw)?;
+        let (trace, mut summary) = capture.evaluate(&schedule)?;
+        summary["run"] = json!(run);
+        summary["backend"] = json!(BACKEND);
+        summary["flash_bytes"] = json!(build.flash.len());
+        summary["compile_ms"] = json!(build.build_ms);
+        summary["connectivity_sha256"] = graph.describe()["connectivity_sha256"].clone();
+        fs::write(dir.join("button.json"), &raw)?;
+        write_json(&dir, "trace.json", &json!(trace))?;
+        let digests = json!({"source":hashes,"check":sha(include_bytes!("circuit.rs")),
+             "circuit":sha(&read(&dir.join("circuit.json"),65536)?),"backend":record.button_binary,
+             "observer_source":record.button_source,"simavr_archive":record.simavr_archive,
+             "arduino_cli":build.observer.arduino_cli,"flash":sha(&build.flash),"hex":sha(&build.hex),
+             "samples":sha(&raw),"trace":sha(&read(&dir.join("trace.json"),16_000_000)?)});
+        write_json(
+            &dir,
+            "manifest.json",
+            &json!({"schema":1,"summary":summary,"sha256":digests,
+            "board":"arduino:avr:uno","core":"arduino:avr@1.8.8","build_args":COMPILE,
+            "cli":"1.6.0","avr_gcc":"7.3.0-atmel3.6.1-arduino7","simulation_logs":logs,"compile_logs":build.logs,
+            "origin":"application reset, byte 0, no bootloader","flash_bytes_half_open":[0,build.flash.len()],
+            "sample_columns":["cycle","PIND2","DDRD2","PINB5","DDRB5"],"drive_cycles":schedule,
+            "simulation_ms":start.elapsed().as_millis()}),
+        )?;
+        fs::remove_dir_all(work)?;
+        control.check(deadline)?;
+        fs::remove_file(dir.join("incomplete"))?;
+        Ok(Observation {
+            trace,
+            summary,
+            digests,
+        })
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn desktop(
+        &self,
+        control: &process::Control,
+        sketch: &crate::desktop::Sketch,
+    ) -> Result<Value> {
+        let run = new_id("desktop")?;
+        let source = sketch.source.as_bytes();
+        let dir = self.begin(&run, "desktop", source)?;
+        let mut hashes = json!({"blink.ino":sha(source)});
+        private_dir(&dir.join("tabs"))?;
+        for (name, text) in &sketch.tabs {
+            fs::write(dir.join("tabs").join(name), text)?;
+            hashes[name] = json!(sha(text.as_bytes()));
+        }
+        let build = compile(control, &self.root, &dir, source, &sketch.tabs)?;
+        let mut result = json!({"schema":1,"run":run,"board":"arduino:avr:uno","source_sha256":hashes,
+            "cli_sha256":build.observer.arduino_cli,"core":"arduino:avr@1.8.8","build_args":COMPILE,
+            "compile_ms":build.build_ms,"compile_logs":build.logs,"flash_bytes":build.flash.len(),
+            "flash_sha256":sha(&build.flash),"hex_sha256":sha(&build.hex),"simulation_requested":sketch.simulate});
+        if let Some(plan) = &sketch.panel {
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::unix::fs::FileExt;
+                use std::sync::atomic::Ordering::Relaxed;
+                let worker = tool(&self.root, "interactive");
+                let record = &build.observer;
+                if record.interactive_source != Some(sha(include_bytes!("../tools/interactive.c")))
+                {
+                    return Err(
+                        "Interactive worker missing or outdated. Provision a fresh M1A_HOME."
+                            .into(),
+                    );
+                }
+                check_path(&worker)?;
+                if record.interactive_binary != Some(sha(&read(&worker, 8 * 1024 * 1024)?)) {
+                    return Err("Interactive worker mismatch".into());
+                }
+                write_json(&dir, "circuit.json", &json!(sketch.circuit))?;
+                result["interactive"] = json!({"plan":plan,"backend":BACKEND,"worker":record.interactive_binary,"clock_hz":16000000});
+                let work = dir.join("work");
+                let file = fs::File::options()
+                    .create_new(true)
+                    .read(true)
+                    .write(true)
+                    .open(work.join("panel"))?;
+                // Linux x86-64 panel. Bits 2..13 correspond to Uno digital pins.
+                let mut inputs = 0u16;
+                let mut pulls = 0u16;
+                for contact in plan.inputs.values() {
+                    inputs |= 1 << contact.pin;
+                    if contact.pull {
+                        pulls |= 1 << contact.pin;
+                    }
+                }
+                file.set_len(18 + 4096)?;
+                file.write_all_at(&inputs.to_le_bytes(), 6)?;
+                file.write_all_at(&pulls.to_le_bytes(), 8)?;
+                write_json(&dir, "build.json", &result)?;
+                process::run_with_tick(
+                    control,
+                    &self.root,
+                    &work,
+                    &worker,
+                    &[],
+                    Instant::now() + Duration::from_secs(300),
+                    || {
+                        file.write_all_at(&control.command.load(Relaxed).to_le_bytes(), 0)?;
+                        let mut state = [0; 4];
+                        file.read_exact_at(&mut state, 2)?;
+                        poll_uart(&file, control)?;
+                        control.sample.store(u32::from_le_bytes(state), Relaxed);
+                        Ok(())
+                    },
+                )?;
+                // The last worker publication can race the final process tick.
+                poll_uart(&file, control)?;
+                fs::remove_dir_all(work)?;
+                fs::remove_file(dir.join("incomplete"))?;
+                return Ok(result);
+            }
+            #[cfg(not(target_os = "linux"))]
+            return Err(format!(
+                "Interactive simulation with {} inputs requires Linux",
+                plan.inputs.len()
+            )
+            .into());
+        }
+        write_json(&dir, "build.json", &result)?;
+        if sketch.simulate {
+            let observation = observe(control, &self.root, &dir, "desktop", source, build)?;
+            result["measurement"] = crate::desktop::measurement(
+                &observation.trace,
+                &read(&dir.join("uart.bin"), 4096)?,
+                BACKEND,
+            );
+        } else {
+            fs::remove_dir_all(dir.join("work"))?;
+        }
+        fs::remove_file(dir.join("incomplete"))?;
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "explicit real Arduino compiler failure in a private tool root"]
+    fn bad_sketch_cannot_reuse_previous_output() {
+        let root = private_root().unwrap();
+        let before = execute("2hz", include_bytes!("../fixtures/2hz.ino")).unwrap();
+        let runs = root.join("runs");
+        let prior = runs.join(before["evidence"]["run"].as_str().unwrap());
+        let prior_hex = fs::read(prior.join("blink.ino.hex")).unwrap();
+        let existing: Vec<_> = fs::read_dir(&runs)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        let error = execute("bad-sketch", b"#error M1b deliberate compiler failure\r\n")
+            .expect_err("bad source must fail before simulation");
+        assert_eq!(error.to_string(), "offline tool failed");
+        let failed = fs::read_dir(&runs)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|p| !existing.contains(p))
+            .unwrap();
+        assert!(failed.join("incomplete").exists());
+        assert!(failed.join("work/blink/blink.ino").exists());
+        for name in ["blink.ino.hex", "flash.bin", "manifest.json", "trace.json"] {
+            assert!(!failed.join(name).exists(), "{name} reused");
+        }
+        assert_eq!(fs::read(prior.join("blink.ino.hex")).unwrap(), prior_hex);
+    }
+}
+
+#[cfg(all(feature = "desktop", target_os = "linux"))]
+fn poll_uart(file: &fs::File, control: &process::Control) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    let count = || {
+        let mut bytes = [0; 8];
+        file.read_exact_at(&mut bytes, 10)?;
+        Ok::<_, std::io::Error>(u64::from_le_bytes(bytes))
+    };
+    let total = count()?;
+    let mut snapshot = control
+        .uart
+        .lock()
+        .map_err(|_| std::io::Error::other("UART unavailable"))?;
+    if total == u64::MAX || total == snapshot.0 {
+        return Ok(());
+    }
+    if total < snapshot.0 || total > i64::MAX as u64 {
+        return Err(std::io::Error::other("invalid UART byte count"));
+    }
+    let mut tail = vec![0; total.min(4096) as usize];
+    file.read_exact_at(&mut tail, 18)?;
+    if count()? == total {
+        if total > 4096 {
+            tail.rotate_left((total % 4096) as usize);
+        }
+        *snapshot = (total, tail);
+    }
+    Ok(())
+}
+
+#[cfg(all(test, feature = "desktop", target_os = "linux"))]
+#[test]
+fn uart_tail_wrap_and_partial_publication() -> Result<()> {
+    use std::os::unix::fs::FileExt;
+    let path = env::temp_dir().join(new_id("uart µ")?);
+    let file = fs::File::options()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(&path)?;
+    fs::remove_file(path)?;
+    let control = process::Control::default();
+    let publish = |total: u64| file.write_all_at(&total.to_le_bytes(), 10);
+    publish(3)?;
+    assert!(poll_uart(&file, &control).is_err());
+    file.write_all_at(b"A\r\n", 18)?;
+    poll_uart(&file, &control)?;
+    publish(u64::MAX)?;
+    file.write_all_at(&[0; 4096], 18)?;
+    file.write_all_at(b"endstart", 18)?;
+    poll_uart(&file, &control)?;
+    assert_eq!(control.uart.lock().unwrap().1, b"A\r\n");
+    publish(8195)?;
+    poll_uart(&file, &control)?;
+    {
+        let snapshot = control.uart.lock().unwrap();
+        assert_eq!(snapshot.0, 8195);
+        assert_eq!(snapshot.1.len(), 4096);
+        assert!(snapshot.1.starts_with(b"start") && snapshot.1.ends_with(b"end"));
+    }
+    publish(1)?;
+    assert!(poll_uart(&file, &control).is_err());
+    Ok(())
+}

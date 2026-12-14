@@ -1,0 +1,38 @@
+name: Native offline tests
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Prepare locked Rust dependencies
+        run: |
+          rustc -Vv
+          cargo fetch --locked
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Lints
+        run: cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings
+      - name: Software-only tests
+        run: cargo test --workspace --all-features --locked --offline
+      - name: Replay saved Linux evidence independently
+        run: python tools/qualify.py --verify evidence/m1b/linux-x86_64
+      - name: Verify desktop simulations without Qt or hardware
+        run: python tools/desktop.py --verify
+      - name: Local CLI and MCP controls without providers or hardware
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --release --locked --offline
+          python3 tests/m2.py
+          python3 tests/m4.py
+      - name: Native supervisor and child teardown
+        run: python tests/guard.py

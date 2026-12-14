@@ -1,0 +1,18 @@
+[package]
+name = "embedded-lab"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[dependencies]
+libc = "0.2"
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lib]
+path = "src/core.rs"
+
+[features]
+desktop = []

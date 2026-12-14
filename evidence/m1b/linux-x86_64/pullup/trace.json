@@ -1,0 +1,16 @@
+{
+  "end_exclusive": 64000000,
+  "events": [
+    {
+      "cycle": 0,
+      "high": false,
+      "output": false
+    },
+    {
+      "cycle": 17,
+      "high": true,
+      "output": false
+    }
+  ],
+  "truncated": false
+}

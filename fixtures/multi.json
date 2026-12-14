@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "parts": {
+    "uno": "Uno Rev3", "a": "Pushbutton", "b": "Switch", "c": "Pushbutton",
+    "pull": "10 kΩ pull-up", "r1": "Resistor", "r2": "Resistor", "r3": "Resistor",
+    "red": "Red LED", "green": "Green LED", "blue": "Blue LED"
+  },
+  "layout": {
+    "uno": [220, 30], "a": [20, 30], "b": [20, 140], "c": [20, 250],
+    "pull": [20, 360], "r1": [430, 30], "r2": [430, 160], "r3": [430, 290],
+    "red": [630, 30], "green": [630, 160], "blue": [630, 290]
+  },
+  "wires": [
+    ["uno.D2", "a.A"], ["a.B", "uno.GND"], ["pull.1", "uno.5V"], ["pull.2", "a.A"],
+    ["uno.D3", "b.B"], ["b.A", "uno.GND"], ["uno.D8", "c.A"], ["c.B", "uno.GND"],
+    ["uno.D13", "r1.1"], ["r1.2", "red.A"], ["red.K", "uno.GND"],
+    ["uno.D12", "r2.2"], ["r2.1", "green.A"], ["green.K", "uno.GND"],
+    ["uno.D5", "r3.1"], ["r3.2", "blue.A"], ["blue.K", "uno.GND"]
+  ]
+}

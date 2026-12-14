@@ -1,0 +1,177 @@
+{
+  "backend": "simavr 1.7 (atmega328p)",
+  "board": "arduino:avr:uno",
+  "build_args": [
+    "compile",
+    "--config-file",
+    "local.yaml",
+    "--clean",
+    "--jobs",
+    "2",
+    "--fqbn",
+    "arduino:avr:uno",
+    "--build-path",
+    "build",
+    "blink"
+  ],
+  "compile_logs": [
+    {
+      "discarded_bytes": 0
+    },
+    {
+      "discarded_bytes": 0
+    }
+  ],
+  "evaluation": {
+    "first_violation_cycle": null,
+    "intervals": [
+      {
+        "fall": 12000025,
+        "high_cycles": 4000002,
+        "next_rise": 16000029,
+        "period_cycles": 8000006,
+        "rise": 8000023
+      },
+      {
+        "fall": 20000031,
+        "high_cycles": 4000002,
+        "next_rise": 24000035,
+        "period_cycles": 8000006,
+        "rise": 16000029
+      },
+      {
+        "fall": 28000037,
+        "high_cycles": 4000002,
+        "next_rise": 32000041,
+        "period_cycles": 8000006,
+        "rise": 24000035
+      },
+      {
+        "fall": 36000043,
+        "high_cycles": 4000002,
+        "next_rise": 40000047,
+        "period_cycles": 8000006,
+        "rise": 32000041
+      },
+      {
+        "fall": 44000049,
+        "high_cycles": 4000002,
+        "next_rise": 48000053,
+        "period_cycles": 8000006,
+        "rise": 40000047
+      },
+      {
+        "fall": 52000055,
+        "high_cycles": 4000002,
+        "next_rise": 56000059,
+        "period_cycles": 8000006,
+        "rise": 48000053
+      }
+    ],
+    "reason": "within_bounds",
+    "verdict": "pass"
+  },
+  "flags": {
+    "F_CPU": "16000000L",
+    "cpp": "-std=gnu++11",
+    "link": "-Wl,--gc-sections",
+    "mcu": "atmega328p",
+    "optimization": "-Os -flto"
+  },
+  "flash_bytes_half_open": [
+    0,
+    176
+  ],
+  "host": {
+    "arch": "x86_64",
+    "observer_compiler": "cc (GCC) 16.2.1 20260810",
+    "os": "linux"
+  },
+  "mcu": "atmega328p",
+  "observation": {
+    "cycles": [
+      0,
+      64000000
+    ],
+    "direction": "DDRB5",
+    "end_exclusive": true,
+    "level": "PINB5 at instruction boundaries",
+    "origin": "application reset, byte 0, no bootloader",
+    "score_from_cycle": 8000000,
+    "uart": "UART0 output IRQ at UDR write"
+  },
+  "observation_gap": null,
+  "schema": 1,
+  "sha256": {
+    "arduino_cli": "5897b56f5eac106e60c902d6444f2923e918885aaeb119fc4b44ff9db5003ba8",
+    "backend": "81e0785680e2b8a97b515f4f8497a545752029bca5f699e462f048a1a9549fc1",
+    "check": "e37da67d20f15ebb351c66c04e0987312215d56b78d6a87735c2f672376c7880",
+    "disabled_source": "73512ff6e491f429aef69765b2346b248776172a4c0c4ec71b9f2507235b67fa",
+    "flash": "b6a765aaec01e200f3d033192a0e0404f7f729e9954bf1af23f8290fc08efae3",
+    "guard": null,
+    "hex": "c2496cb887aa7c13ad3e09de434f772bee4f924497f50ba3bd0cd71852510515",
+    "observer_source": "bd424675e2b132ca566f84c480cfc67aef7a22c2ae2fc3ba25600e6186c8842b",
+    "simavr_archive": "e7b3d5f0946e84fbe76a37519d0f146d162bbf88641ee91883b3970b02c77093",
+    "source": "7e447b5736b360effb1c4dcacb0dc78fe64b81798005511b83f541f69c6fc8af",
+    "trace": "6f3db3b355c5fbd248182f1bb0cc8c77a499413b62f212ee558ac1bcf96066a0",
+    "uart": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "simulation_logs": [
+    {
+      "discarded_bytes": 0
+    },
+    {
+      "discarded_bytes": 0
+    }
+  ],
+  "summary": {
+    "backend": "simavr 1.7 (atmega328p)",
+    "clock_hz": 16000000,
+    "evidence": {
+      "manifest": "manifest.json",
+      "run": "2hz-b8a144642abdae08c3dd4db6f69ff683",
+      "trace": "trace.json",
+      "uart": "uart.bin"
+    },
+    "expected": {
+      "high_percent": [
+        49,
+        51
+      ],
+      "min_intervals": 5,
+      "output": true,
+      "period_cycles": [
+        7920000,
+        8080000
+      ]
+    },
+    "first_violation_cycle": null,
+    "fixture": "2hz",
+    "interval_count": 6,
+    "measured": {
+      "fall": 12000025,
+      "high_cycles": 4000002,
+      "next_rise": 16000029,
+      "period_cycles": 8000006,
+      "rise": 8000023
+    },
+    "observed_output": null,
+    "pin": "D13/PB5",
+    "reason": "within_bounds",
+    "schema": 1,
+    "verdict": "pass"
+  },
+  "toolchain": {
+    "arduino_cli": "1.6.0 50a0e80da",
+    "avr_gcc": "7.3.0-atmel3.6.1-arduino7",
+    "avr_libc": "2.0.0",
+    "binutils": "2.26.20160125",
+    "core": "arduino:avr@1.8.8",
+    "ctags": "5.8-arduino11",
+    "platform_sha256": "afc8745a57fcb6e88a818aebfdee241bf758c2f665cfd6541f00472809c5522a"
+  },
+  "wall_ms": {
+    "compile": 383,
+    "simulation": 352
+  }
+}

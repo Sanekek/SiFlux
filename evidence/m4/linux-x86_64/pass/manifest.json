@@ -1,0 +1,131 @@
+{
+  "avr_gcc": "7.3.0-atmel3.6.1-arduino7",
+  "board": "arduino:avr:uno",
+  "build_args": [
+    "compile",
+    "--config-file",
+    "local.yaml",
+    "--clean",
+    "--jobs",
+    "2",
+    "--fqbn",
+    "arduino:avr:uno",
+    "--build-path",
+    "build",
+    "blink"
+  ],
+  "cli": "1.6.0",
+  "compile_logs": [
+    {
+      "discarded_bytes": 0
+    },
+    {
+      "discarded_bytes": 0
+    }
+  ],
+  "core": "arduino:avr@1.8.8",
+  "drive_cycles": [
+    [
+      0,
+      true
+    ],
+    [
+      8000000,
+      false
+    ],
+    [
+      16000000,
+      true
+    ],
+    [
+      32000000,
+      false
+    ],
+    [
+      48000000,
+      true
+    ]
+  ],
+  "flash_bytes_half_open": [
+    0,
+    892
+  ],
+  "origin": "application reset, byte 0, no bootloader",
+  "sample_columns": [
+    "cycle",
+    "PIND2",
+    "DDRD2",
+    "PINB5",
+    "DDRB5"
+  ],
+  "schema": 1,
+  "sha256": {
+    "arduino_cli": "5897b56f5eac106e60c902d6444f2923e918885aaeb119fc4b44ff9db5003ba8",
+    "backend": "ff75110ce43aa5a9e042dd3ac8c8af6ac3cb5eeddef43c1c6343ca3ac7f5d4df",
+    "check": "a1751d41df9b1d8913db3da4b19000d77cce02d54a8a1c1920c39ac6ac159650",
+    "circuit": "a929676661f62ab865ab5521257c6931037965d502a45131941906b549af6d28",
+    "flash": "04470bb1f9bbf82cd74e720825d2ed6f277684a249682c53927a688729bcb554",
+    "hex": "1799709d0426675e45a4a621f4d4f8e8aa8729ece3bcce0f032b516062878aab",
+    "observer_source": "452dbb84439f0475e3a77cb032cab93df71f752dd061b479041c2c75e95435d0",
+    "samples": "6e135dece6f0e08bf67b182945dd3c99f81326bf3d0f51a4be177fd4b092f542",
+    "simavr_archive": "e7b3d5f0946e84fbe76a37519d0f146d162bbf88641ee91883b3970b02c77093",
+    "source": {
+      "blink.ino": "a87913ffa6490952c2a661d1759ee4ed169912b5440a33ce77b38486cc962580"
+    },
+    "trace": "206950f841375189dfdebe20019acc60526c3851edb9ce28111275cd8fa89117"
+  },
+  "simulation_logs": [
+    {
+      "discarded_bytes": 0
+    },
+    {
+      "discarded_bytes": 0
+    }
+  ],
+  "simulation_ms": 2380,
+  "summary": {
+    "backend": "simavr 1.7 (atmega328p)",
+    "clock_hz": 16000000,
+    "compile_ms": 993,
+    "connectivity_sha256": "92bc1f3a54586ba4168962915a336f7688ab17c6682a6f4cbc797e09c4dbbe94",
+    "first_violation_cycle": null,
+    "flash_bytes": 892,
+    "input": "D2/PD2",
+    "input_changes": [
+      [
+        0,
+        true
+      ],
+      [
+        8000000,
+        false
+      ],
+      [
+        16000002,
+        true
+      ],
+      [
+        32000000,
+        false
+      ],
+      [
+        48000000,
+        true
+      ]
+    ],
+    "led": "qualitative",
+    "max_response_cycles": 16000,
+    "omitted_input_changes": 0,
+    "pin": "D13/PB5",
+    "reason": "button_followed",
+    "response_cycles": [
+      92,
+      64,
+      103,
+      53
+    ],
+    "run": "button-10b4f723616560505bcb9d6d63697214",
+    "schema": 1,
+    "verdict": "pass"
+  }
+}

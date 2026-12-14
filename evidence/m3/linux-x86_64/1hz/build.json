@@ -1,0 +1,37 @@
+{
+  "board": "arduino:avr:uno",
+  "build_args": [
+    "compile",
+    "--config-file",
+    "local.yaml",
+    "--clean",
+    "--jobs",
+    "2",
+    "--fqbn",
+    "arduino:avr:uno",
+    "--build-path",
+    "build",
+    "blink"
+  ],
+  "cli_sha256": "5897b56f5eac106e60c902d6444f2923e918885aaeb119fc4b44ff9db5003ba8",
+  "compile_logs": [
+    {
+      "discarded_bytes": 0
+    },
+    {
+      "discarded_bytes": 0
+    }
+  ],
+  "compile_ms": 424,
+  "core": "arduino:avr@1.8.8",
+  "flash_bytes": 1966,
+  "flash_sha256": "baf7f0cce3bc52b8b5c4cef3c818b038dbe9d9b8864cc3ed03924eb783f388d8",
+  "hex_sha256": "eef8b09a2819e640da4f4d4e2c266fb9ce2a633e9b617a6be1de102149f5906d",
+  "run": "desktop-a45c3906de7c384fa7b3b77c93c2d457",
+  "schema": 1,
+  "simulation_requested": true,
+  "source_sha256": {
+    "blink.ino": "a3da5c13421d13f1005b8a84f10dec799500a9a93c8062ca6d61f807b128adf7",
+    "timing.h": "dbbc769fba579d3ceb57befbc7fc1d083b6cef96587f1c6546e73f024b3de9a5"
+  }
+}

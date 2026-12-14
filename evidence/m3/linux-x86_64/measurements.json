@@ -1,0 +1,269 @@
+{
+  "schema": 1,
+  "platform": "Qt 6.12.1 offscreen, Linux x86_64",
+  "window": [
+    1160,
+    780
+  ],
+  "comparison": {
+    "desktop_exercise": {
+      "wall_ms": 3015.69,
+      "peak_tree_bytes": 148324352
+    },
+    "desktop_compile_ms": 415,
+    "standalone": {
+      "wall_ms": 408.95,
+      "peak_tree_bytes": 82198528
+    },
+    "hex_sha256": "861c73240245ff581b7254baf4de2f7ac47488d23e6fd4ed23971255169af4d8"
+  },
+  "stress_qtengine": [
+    {
+      "cpu_us": 55843,
+      "event": "paint",
+      "height": 780,
+      "peak_bytes": 63762432,
+      "platform": "offscreen",
+      "rss_bytes": 63909888,
+      "scale": 1,
+      "width": 1160
+    },
+    {
+      "cpu_us": 4311282,
+      "event": "replay",
+      "ms": 60022,
+      "peak_bytes": 64417792,
+      "received": 60000000,
+      "retained": 65536,
+      "rss_bytes": 64573440
+    },
+    {
+      "cpu_us": 8391493,
+      "event": "replay",
+      "ms": 60100,
+      "peak_bytes": 64417792,
+      "received": 60000000,
+      "retained": 65536,
+      "rss_bytes": 64589824
+    },
+    {
+      "cpu_us": 12735267,
+      "event": "replay",
+      "ms": 60100,
+      "peak_bytes": 64417792,
+      "received": 60000000,
+      "retained": 65536,
+      "rss_bytes": 64589824
+    },
+    {
+      "cpu_us": 16830862,
+      "event": "replay",
+      "ms": 60100,
+      "peak_bytes": 64417792,
+      "received": 60000000,
+      "retained": 65536,
+      "rss_bytes": 64589824
+    },
+    {
+      "cpu_us": 20842143,
+      "event": "replay",
+      "ms": 60099,
+      "peak_bytes": 64417792,
+      "received": 60000000,
+      "retained": 65536,
+      "rss_bytes": 64589824
+    }
+  ],
+  "qtengine": {
+    "warm_ms": [
+      55.51,
+      60.645,
+      56.664,
+      57.843,
+      57.321,
+      61.277,
+      58.315,
+      56.406,
+      61.877,
+      55.704,
+      56.031,
+      59.867,
+      56.655,
+      56.792,
+      55.676,
+      54.968,
+      58.973,
+      57.779,
+      59.565,
+      57.824,
+      57.212,
+      55.658,
+      57.932,
+      57.616,
+      58.095,
+      58.826,
+      59.732,
+      57.906,
+      62.182,
+      56.934
+    ],
+    "median_ms": 57.801500000000004,
+    "p95_ms": 61.877,
+    "edit_p95_us": 896,
+    "idle": [
+      [
+        {
+          "cpu_us": 82477,
+          "event": "paint",
+          "height": 780,
+          "peak_bytes": 63856640,
+          "platform": "offscreen",
+          "rss_bytes": 64126976,
+          "scale": 1,
+          "width": 1160
+        },
+        {
+          "cpu_us": 129477,
+          "event": "idle",
+          "ms": 60000,
+          "peak_bytes": 63987712,
+          "rss_bytes": 64184320
+        }
+      ],
+      [
+        {
+          "cpu_us": 60998,
+          "event": "paint",
+          "height": 780,
+          "peak_bytes": 63373312,
+          "platform": "offscreen",
+          "rss_bytes": 63586304,
+          "scale": 1,
+          "width": 1160
+        },
+        {
+          "cpu_us": 115139,
+          "event": "idle",
+          "ms": 60000,
+          "peak_bytes": 63504384,
+          "rss_bytes": 63651840
+        }
+      ],
+      [
+        {
+          "cpu_us": 75373,
+          "event": "paint",
+          "height": 780,
+          "peak_bytes": 63168512,
+          "platform": "offscreen",
+          "rss_bytes": 63537152,
+          "scale": 1,
+          "width": 1160
+        },
+        {
+          "cpu_us": 126315,
+          "event": "idle",
+          "ms": 60000,
+          "peak_bytes": 63168512,
+          "rss_bytes": 63586304
+        }
+      ]
+    ]
+  },
+  "empty_theme": {
+    "warm_ms": [
+      37.801,
+      39.604,
+      35.986,
+      35.921,
+      37.202,
+      36.951,
+      35.765,
+      38.688,
+      39.182,
+      38.172,
+      37.897,
+      38.164,
+      38.399,
+      38.365,
+      36.638,
+      37.739,
+      38.106,
+      38.257,
+      36.85,
+      38.28,
+      35.948,
+      37.973,
+      36.921,
+      40.902,
+      46.754,
+      51.091,
+      37.698,
+      37.468,
+      38.156,
+      40.769
+    ],
+    "median_ms": 38.039500000000004,
+    "p95_ms": 46.754,
+    "edit_p95_us": 806,
+    "idle": [
+      [
+        {
+          "cpu_us": 45127,
+          "event": "paint",
+          "height": 780,
+          "peak_bytes": 46632960,
+          "platform": "offscreen",
+          "rss_bytes": 47251456,
+          "scale": 1,
+          "width": 1160
+        },
+        {
+          "cpu_us": 86039,
+          "event": "idle",
+          "ms": 60000,
+          "peak_bytes": 46632960,
+          "rss_bytes": 47271936
+        }
+      ],
+      [
+        {
+          "cpu_us": 40286,
+          "event": "paint",
+          "height": 780,
+          "peak_bytes": 46264320,
+          "platform": "offscreen",
+          "rss_bytes": 46817280,
+          "scale": 1,
+          "width": 1160
+        },
+        {
+          "cpu_us": 87189,
+          "event": "idle",
+          "ms": 60000,
+          "peak_bytes": 46264320,
+          "rss_bytes": 46837760
+        }
+      ],
+      [
+        {
+          "cpu_us": 49468,
+          "event": "paint",
+          "height": 780,
+          "peak_bytes": 46624768,
+          "platform": "offscreen",
+          "rss_bytes": 47054848,
+          "scale": 1,
+          "width": 1160
+        },
+        {
+          "cpu_us": 96267,
+          "event": "idle",
+          "ms": 60000,
+          "peak_bytes": 46624768,
+          "rss_bytes": 47075328
+        }
+      ]
+    ]
+  }
+}

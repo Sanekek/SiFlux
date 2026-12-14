@@ -1,0 +1,86 @@
+{
+  "canvas": [
+    {
+      "cpu_us": 145864,
+      "event": "paint",
+      "height": 780,
+      "peak_bytes": 64106496,
+      "platform": "offscreen",
+      "rss_bytes": 64372736,
+      "scale": 1,
+      "width": 1160
+    },
+    {
+      "cpu_us": 29673087,
+      "elapsed_ms": 30005,
+      "event": "canvas",
+      "frames": 1585,
+      "p95_us": 26076,
+      "peak_bytes": 72921088,
+      "rss_bytes": 73252864
+    }
+  ],
+  "canvas-trace": [
+    {
+      "cpu_us": 141584,
+      "event": "paint",
+      "height": 780,
+      "peak_bytes": 63733760,
+      "platform": "offscreen",
+      "rss_bytes": 64352256,
+      "scale": 1,
+      "width": 1160
+    },
+    {
+      "cpu_us": 29742349,
+      "elapsed_ms": 30015,
+      "event": "canvas-trace",
+      "frames": 1480,
+      "p95_us": 28723,
+      "peak_bytes": 72646656,
+      "rss_bytes": 73216000
+    }
+  ],
+  "final-canvas": [
+    {
+      "cpu_us": 95421,
+      "event": "paint",
+      "height": 780,
+      "peak_bytes": 63279104,
+      "platform": "offscreen",
+      "rss_bytes": 64290816,
+      "scale": 1,
+      "width": 1160
+    },
+    {
+      "cpu_us": 14464145,
+      "elapsed_ms": 30000,
+      "event": "canvas",
+      "frames": 1782,
+      "p95_us": 10049,
+      "peak_bytes": 71970816,
+      "rss_bytes": 72835072
+    }
+  ],
+  "final-trace": [
+    {
+      "cpu_us": 137617,
+      "event": "paint",
+      "height": 780,
+      "peak_bytes": 63926272,
+      "platform": "offscreen",
+      "rss_bytes": 64204800,
+      "scale": 1,
+      "width": 1160
+    },
+    {
+      "cpu_us": 14860348,
+      "elapsed_ms": 30016,
+      "event": "canvas-trace",
+      "frames": 1782,
+      "p95_us": 10264,
+      "peak_bytes": 72503296,
+      "rss_bytes": 72830976
+    }
+  ]
+}

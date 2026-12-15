@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "date": "2026-12-15",
+  "host": {
+    "os": "Linux",
+    "machine": "x86_64",
+    "qt": "6.12.1",
+    "platform": "offscreen",
+    "scale": 1,
+    "renderer": "raster",
+    "build": "release"
+  },
+  "command": "QT_QPA_PLATFORM=offscreen target/m3/desktop-bench routing",
+  "plan": {
+    "parts": 100,
+    "wires": 200,
+    "note": "Uno and 99 pushbuttons wired by distinct pin pairs; synthetic geometry only"
+  },
+  "result": {
+    "load_us": 234708,
+    "route_us": 234299,
+    "drag_p95_us": 662503,
+    "drag_max_us": 781056
+  },
+  "limits": "One local sample. No native presentation, physical pointer input or electrical fixture. The 16.7 ms target applies to p95 frame work; this probe measures full-plan routing during a drag-sized move."
+}

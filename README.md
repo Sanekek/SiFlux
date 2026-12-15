@@ -79,6 +79,8 @@ export CARGO_NET_OFFLINE=true
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
+python3 tools/check_docs.py
+python3 tests/integrity.py
 cargo build --release --locked
 ```
 

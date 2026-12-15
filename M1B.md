@@ -32,6 +32,8 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 cargo test --workspace --locked --offline
 python3 tools/qualify.py --verify evidence/m1b/linux-x86_64
+python3 tools/check_docs.py
+python3 tests/integrity.py
 python3 tests/guard.py
 cargo build --release --locked --offline
 ```

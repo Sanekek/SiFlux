@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QPainter>
+#include <QSet>
 #include <QTemporaryDir>
 #include <cmath>
 #include <cstdio>
@@ -117,6 +118,64 @@ struct Benchmark : QObject {
                 {"p95_us", times[int(std::ceil(times.size() * .95)) - 1]}});
         QCoreApplication::exit(0);
     }
+    void routing() {
+        // One validated 100-part, 200-wire plan. The endpoints need not model a
+        // working circuit; this exercises geometry, routing and drag updates.
+        QJsonObject parts{{"uno", "Uno Rev3"}}, layout{{"uno", QJsonArray{-300, -300}}};
+        for (int i = 1; i < 100; ++i) {
+            const auto id = QString("s%1").arg(i);
+            parts[id] = "Pushbutton";
+            layout[id] = QJsonArray{((i - 1) % 10) * 180, ((i - 1) / 10) * 180};
+        }
+        QJsonArray wires;
+        QSet<QString> seen;
+        for (int n = 1; wires.size() < 200 && n < 20000; ++n) {
+            const int a = 1 + n % 99, b = 1 + (n * 37) % 99;
+            if (a == b)
+                continue;
+            const auto left = QString("s%1.%2").arg(a).arg(n % 2 ? "A" : "B");
+            const auto right = QString("s%1.%2").arg(b).arg(n / 2 % 2 ? "A" : "B");
+            const auto key = left < right ? left + "|" + right : right + "|" + left;
+            if (seen.contains(key))
+                continue;
+            seen.insert(key);
+            wires.append(QJsonArray{left, right});
+        }
+        const QJsonObject graph{{"version", 2}, {"parts", parts}, {"layout", layout}, {"wires", wires}};
+        const auto data = wiring(QJsonDocument(graph).toJson(QJsonDocument::Compact));
+        if (!data.contains("graph") || !data.value("error").toString().isEmpty())
+            std::abort();
+        auto board = w.circuit->board;
+        QElapsedTimer timer;
+        timer.start();
+        board->load(data);
+        const qint64 load_us = timer.nsecsElapsed() / 1000;
+        timer.restart();
+        board->routeWires();
+        const qint64 route_us = timer.nsecsElapsed() / 1000;
+        board->selection = {"s50"};
+        board->dragging = "s50";
+        board->dragCenter = board->shapes.value("s50").pose.map(QPointF());
+        board->dragAngles = board->graph.value("rotations").toObject();
+        board->beforeDrag = board->routes;
+        board->moving = true;
+        QList<qint64> drag;
+        for (int step = 1; step <= 60; ++step) {
+            board->delta = QPointF(step * 2, step);
+            timer.restart();
+            board->previewDrag();
+            drag.append(timer.nsecsElapsed() / 1000);
+        }
+        std::sort(drag.begin(), drag.end());
+        report({{"event", mode},
+                {"parts", parts.size()},
+                {"wires", wires.size()},
+                {"load_us", load_us},
+                {"route_us", route_us},
+                {"drag_p95_us", drag[int(std::ceil(drag.size() * .95)) - 1]},
+                {"drag_max_us", drag.last()}});
+        QCoreApplication::exit(0);
+    }
     void circuitAgent() {
         QFile file(QString(SIFLUX_ROOT) + "/fixtures/multi.json");
         if (!file.open(QIODevice::ReadOnly))
@@ -158,6 +217,8 @@ struct Benchmark : QObject {
                 {"height", w.height()}});
         if (mode == "circuit-agent")
             circuitAgent();
+        else if (mode == "routing")
+            routing();
         else if (mode == "canvas" || mode == "canvas-trace")
             canvas(mode == "canvas-trace");
         else if (mode == "idle")

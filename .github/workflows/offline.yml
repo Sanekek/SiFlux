@@ -28,6 +28,10 @@ jobs:
         run: python tools/qualify.py --verify evidence/m1b/linux-x86_64
       - name: Verify desktop simulations without Qt or hardware
         run: python tools/desktop.py --verify
+      - name: Documentation and verifier integrity
+        run: |
+          python tools/check_docs.py
+          python tests/integrity.py
       - name: Local CLI and MCP controls without providers or hardware
         if: runner.os == 'Linux'
         run: |

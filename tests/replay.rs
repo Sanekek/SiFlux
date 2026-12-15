@@ -155,6 +155,47 @@ fn malformed_or_oversized_replay_is_an_execution_error() {
 }
 
 #[test]
+fn malformed_json_shapes_are_bounded_execution_errors() {
+    let mut nested = vec![b'['; 512];
+    nested.extend(vec![b']'; 512]);
+    for bytes in [
+        br#"{"events":[],"events":[],"end_exclusive":64000000,"truncated":false}"#.as_slice(),
+        br#"{"events":[],"end_exclusive":64000000,"truncated":false,"extra":1}"#,
+        br#"{"events":[{"cycle":1.5,"output":true,"high":false}],"end_exclusive":64000000,"truncated":false}"#,
+        br#"{"events":[{"cycle":-1,"output":true,"high":false}],"end_exclusive":64000000,"truncated":false}"#,
+        br#"{"events":[{"cycle":1,"output":true,"high":false,"high":true}],"end_exclusive":64000000,"truncated":false}"#,
+        b"\xff\xfe\x00",
+        br#"{"events":[],"end_exclusive":64000000,"truncated":false} {}"#,
+        &nested,
+    ] {
+        assert_eq!(replay(bytes, 3)["verdict"], "execution_error");
+    }
+}
+
+#[test]
+fn event_limit_is_inconclusive_and_crlf_is_accepted() {
+    let oversized = Trace {
+        events: vec![
+            Event {
+                cycle: 0,
+                output: Some(true),
+                high: false,
+            };
+            MAX_EVENTS + 1
+        ],
+        end_exclusive: END,
+        truncated: false,
+    };
+    let report = replay(&serde_json::to_vec(&oversized).unwrap(), 2);
+    assert_eq!(report["verdict"], "inconclusive");
+    assert_eq!(report["reason"], "incomplete_trace");
+
+    let mut pretty = serde_json::to_vec_pretty(&reference(8_000_000, 4_000_000)).unwrap();
+    pretty.extend_from_slice(b"\r\n");
+    assert_eq!(replay(&pretty, 0)["verdict"], "pass");
+}
+
+#[test]
 fn direction_and_level_at_the_scoring_boundary() {
     let mut t = reference(8_000_000, 4_000_000);
     t.events[0].output = Some(false);

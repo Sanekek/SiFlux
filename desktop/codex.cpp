@@ -751,6 +751,10 @@ void CodexPanel::renderMessages() {
         if (subsequent) {
             cursor.insertBlock(QTextBlockFormat(), QTextCharFormat());
             block.setTopMargin(15);
+            if (user) {
+                cursor.insertBlock(QTextBlockFormat(), QTextCharFormat());
+                block.setTopMargin(0);
+            }
         }
         const auto first = cursor.block();
         QTextCharFormat body;
@@ -763,9 +767,9 @@ void CodexPanel::renderMessages() {
                 cursor.insertBlock(block, label);
             else
                 cursor.setBlockFormat(block);
-            const auto modelName = system ? QStringLiteral("SiFlux")
-                                          : message.model.isEmpty() ? QStringLiteral("Model unavailable")
-                                                                    : message.model;
+            const auto modelName = system                    ? QStringLiteral("SiFlux")
+                                   : message.model.isEmpty() ? QStringLiteral("Model unavailable")
+                                                             : message.model;
             cursor.insertText(modelName, label);
             if (!system && !message.effort.isEmpty()) {
                 auto effort = label;
@@ -798,7 +802,7 @@ QByteArray CodexPanel::promptHistory() const {
     for (const auto &message : messages) {
         if (!result.isEmpty())
             result += "\n\n";
-        const auto role = message.author == Author::User   ? "You"
+        const auto role = message.author == Author::User    ? "You"
                           : message.author == Author::Codex ? "Codex"
                                                             : "SiFlux";
         result += role;

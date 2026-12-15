@@ -34,10 +34,12 @@ void Window::setupUno() {
                        "\nYou can keep editing, saving and wiring offline.");
     status->setText("Uno tools needed");
     QMessageBox prompt(QMessageBox::Question, "Set up Uno tools",
-                       "Install Arduino Uno build and simulation tools?", QMessageBox::Cancel, this);
+                       "Install AVR build tools and the Uno simulator?", QMessageBox::Cancel, this);
     prompt.setTextFormat(Qt::PlainText);
     prompt.setInformativeText(
-        "SiFlux will reuse verified local files and download missing or mismatched "
+        "Includes all AVR profiles. ESP32 needs a separate offline setup with tools/esp32_setup.py. SiFlux "
+        "will reuse verified local files "
+        "and download missing or mismatched "
         "files from Arduino and GitHub (about 78 MB at most). It will build simavr locally.\n\n"
         "No sketch is sent or built. No board is accessed.\n\nInstall location\n" +
         destination);

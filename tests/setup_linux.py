@@ -13,6 +13,7 @@ from unittest.mock import patch
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import uno_setup as setup
+import esp32_setup
 
 
 def sha(data):
@@ -108,6 +109,42 @@ class Installer(unittest.TestCase):
         setup.fcntl.flock(fd, setup.fcntl.LOCK_EX)
         with self.assertRaisesRegex(ValueError, "Another setup"):
             setup.setup(self.root, self.install, *self.sources)
+
+
+class Esp32Installer(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="siflux-esp32-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        (self.root / "ready").touch()
+        self.cache = self.root / "cache"
+        self.cache.mkdir()
+
+    def test_missing_cache_is_atomic(self):
+        with self.assertRaisesRegex(ValueError, "Missing or linked"):
+            esp32_setup.install(self.root, self.cache)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["cache", "ready"])
+
+    def test_no_overwrite_or_concurrent_setup(self):
+        dest = self.root / "esp32"
+        dest.symlink_to(self.root / "missing")
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            esp32_setup.install(self.root, self.cache)
+        fd = os.open(self.root, os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        setup.fcntl.flock(fd, setup.fcntl.LOCK_EX)
+        with self.assertRaises(BlockingIOError):
+            esp32_setup.install(self.root, self.cache)
+
+    def test_bad_archive_and_link(self):
+        archive = self.cache / "input.zip"
+        archive.write_bytes(b"not an archive")
+        with self.assertRaisesRegex(ValueError, "Unexpected SHA-256"):
+            esp32_setup.unpack(self.cache, self.root, "test", archive.name, sha(b"trusted"))
+        (self.cache / "link.zip").symlink_to(archive)
+        with self.assertRaisesRegex(ValueError, "linked cached archive"):
+            esp32_setup.unpack(self.cache, self.root, "test", "link.zip", sha(archive.read_bytes()))
+        self.assertFalse((self.root / "test").exists())
 
 
 if __name__ == "__main__":

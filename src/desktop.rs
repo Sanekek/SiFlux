@@ -25,6 +25,8 @@ pub(crate) struct Contact {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Sketch {
+    #[serde(default)]
+    pub board: crate::boards::Board,
     pub source: String,
     pub tabs: BTreeMap<String, String>,
     pub simulate: bool,
@@ -37,6 +39,11 @@ pub(crate) struct Sketch {
 impl Sketch {
     fn parse(input: &[u8]) -> Result<Self> {
         let sketch: Sketch = serde_json::from_slice(input)?;
+        if sketch.board != crate::boards::UNO && (sketch.simulate || sketch.circuit.is_some()) {
+            return Err(
+                "Simulation and wiring require Arduino Uno. Use Build for this board.".into(),
+            );
+        }
         if let Some(pin) = sketch.probe
             && (!sketch.simulate
                 || !matches!(pin, 0 | 2..=13)
@@ -48,6 +55,14 @@ impl Sketch {
             return Err("use at most seven additional files".into());
         }
         for name in sketch.tabs.keys() {
+            // The ESP32 platform consumes this file as a compiler response file.
+            if matches!(sketch.board.pins, crate::boards::Pins::Esp32(_))
+                && name.eq_ignore_ascii_case("build_opt.h")
+            {
+                return Err(
+                    "ESP32 reserves build_opt.h for compiler flags. Rename this header.".into(),
+                );
+            }
             let Some((base, "h" | "cpp")) = name.split_once('.') else {
                 return Err("only .h and .cpp tabs are supported".into());
             };
@@ -99,6 +114,9 @@ fn validated_panel(data: &Value) -> Result<Panel> {
 }
 
 fn request(control: &Control, input: &[u8]) -> Result<Value> {
+    if input == b"boards" {
+        return Ok(json!({"profiles":crate::boards::BOARDS}));
+    }
     if let Some(bytes) = input.strip_prefix(b"wiring:") {
         return crate::design::describe(bytes);
     }
@@ -249,6 +267,119 @@ unsafe extern "C" fn lab_free(data: *mut c_char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_targets_are_fixed_and_build_only() {
+        for profile in &crate::boards::BOARDS[1..] {
+            let board = profile.id;
+            let mut data = json!({"board":board,"source":"","tabs":{},"simulate":false});
+            assert!(Sketch::parse(&serde_json::to_vec(&data).unwrap()).is_ok());
+            data["circuit"] = json!({});
+            assert!(Sketch::parse(&serde_json::to_vec(&data).unwrap()).is_err());
+            data["circuit"] = Value::Null;
+            data["simulate"] = json!(true);
+            assert!(Sketch::parse(&serde_json::to_vec(&data).unwrap()).is_err());
+        }
+        for board in ["nano:cpu=atmega168", "--help", "arduino:avr:uno", ""] {
+            let data = json!({"board":board,"source":"","tabs":{},"simulate":false});
+            assert!(Sketch::parse(&serde_json::to_vec(&data).unwrap()).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "three real Arduino builds in an explicitly provisioned private tool root"]
+    fn compile_avr_targets() {
+        for (board, macro_name, cpu, analog) in [
+            ("nano", "NANO", "328P", 8),
+            ("mega2560", "MEGA2560", "2560", 16),
+            ("leonardo", "LEONARDO", "32U4", 12),
+        ] {
+            let source = format!(
+                "#if !defined(ARDUINO_AVR_{macro_name}) || !defined(__AVR_ATmega{cpu}__) || NUM_ANALOG_INPUTS != {analog}\n#error Wrong target\n#endif\nvoid setup() {{ pinMode(LED_BUILTIN, OUTPUT); }}\nvoid loop() {{}}\n"
+            );
+            let data = json!({"board":board,"source":source,"tabs":{},"simulate":false});
+            let result = request(&Control::default(), &serde_json::to_vec(&data).unwrap()).unwrap();
+            assert_eq!(result["board"], result["build_args"][7]);
+            assert!(result["flash_bytes"].as_u64().unwrap() > 0);
+            assert!(result.get("measurement").is_none());
+        }
+    }
+
+    #[test]
+    #[ignore = "15 approved offline Arduino compiler attempts required"]
+    fn compile_avr_variants() {
+        let mut failures = Vec::new();
+        for (board, family, cpu, mhz, analog) in [
+            ("nano-old", "NANO", "328P", 16, 8),
+            ("nano168", "NANO", "168", 16, 8),
+            ("mega1280", "MEGA", "1280", 16, 16),
+            ("micro", "MICRO", "32U4", 16, 12),
+            ("pro", "PRO", "328P", 16, 8),
+            ("pro328-8", "PRO", "328P", 8, 8),
+            ("pro168", "PRO", "168", 16, 8),
+            ("pro168-8", "PRO", "168", 8, 8),
+            ("mini", "MINI", "328P", 16, 8),
+            ("mini168", "MINI", "168", 16, 8),
+            ("diecimila", "DUEMILANOVE", "328P", 16, 6),
+            ("diecimila168", "DUEMILANOVE", "168", 16, 6),
+            ("lilypad", "LILYPAD", "328P", 8, 6),
+            ("lilypad168", "LILYPAD", "168", 8, 6),
+            ("fio", "FIO", "328P", 8, 8),
+        ] {
+            let source = format!(
+                "#include <Arduino.h>\n#if !defined(ARDUINO_AVR_{family}) || !defined(__AVR_ATmega{cpu}__) || F_CPU != {mhz}000000L || NUM_ANALOG_INPUTS != {analog}\n#error Wrong target\n#endif\nvoid setup() {{ pinMode(LED_BUILTIN, OUTPUT); }}\nvoid loop() {{}}\n"
+            );
+            let data = json!({"board":board,"source":source,"tabs":{},"simulate":false});
+            match request(&Control::default(), &serde_json::to_vec(&data).unwrap()) {
+                Ok(result) => {
+                    assert_eq!(result["board"], result["build_args"][7]);
+                    assert!(result["flash_bytes"].as_u64().unwrap() > 0);
+                    assert!(result.get("measurement").is_none());
+                    eprintln!("{board} {} {}", result["run"], result["flash_bytes"]);
+                }
+                Err(error) => failures.push(format!("{board}: {error}")),
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
+    #[ignore = "one explicitly approved offline ESP32 build per selected profile"]
+    fn compile_esp32() {
+        let board = std::env::var("SIFLUX_TEST_ESP32").unwrap();
+        let (family, chip) = match board.as_str() {
+            "esp32" | "esp32cam" | "esp32doit-devkit-v1" => ("ESP32_DEV", "ESP32"),
+            "esp32s2" => ("ESP32S2_DEV", "ESP32S2"),
+            "esp32s3" => ("ESP32S3_DEV", "ESP32S3"),
+            "esp32c3" => ("ESP32C3_DEV", "ESP32C3"),
+            "esp32c6" => ("ESP32C6_DEV", "ESP32C6"),
+            "nodemcu-32s" => ("NODEMCU_32S", "ESP32"),
+            "lolin32" => ("LOLIN32", "ESP32"),
+            _ => panic!("choose an ESP32 profile ID"),
+        };
+        let source = format!(
+            "#include <Arduino.h>\n#if !defined(ARDUINO_{family}) || !defined(CONFIG_IDF_TARGET_{chip}) || !defined(ARDUINO_ARCH_ESP32)\n#error Wrong target\n#endif\nvoid setup() {{}}\nvoid loop() {{ delay(100); }}\n"
+        );
+        let data = json!({"board":board,"source":source,"tabs":{},"simulate":false});
+        let result = request(&Control::default(), &serde_json::to_vec(&data).unwrap()).unwrap();
+        assert_eq!(result["board"], format!("esp32:esp32:{board}"));
+        assert_eq!(result["board"], result["build_args"][7]);
+        assert!(result.get("measurement").is_none() && result.get("hex_sha256").is_none());
+        eprintln!("{board} {} {}", result["run"], result["flash_bytes"]);
+    }
+
+    #[test]
+    fn esp32_rejects_recipe_inputs_before_tool_access() {
+        for name in [
+            "build_opt.h",
+            "BUILD_OPT.h",
+            "partitions.csv",
+            "bootloader.bin",
+        ] {
+            let input = json!({"board":"esp32s3","source":"","tabs":{name:""},"simulate":false});
+            assert!(Sketch::parse(&serde_json::to_vec(&input).unwrap()).is_err());
+        }
+    }
 
     #[test]
     fn reject_non_source_inputs_before_tool_access() {

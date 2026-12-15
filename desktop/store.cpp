@@ -205,7 +205,7 @@ QByteArray Sketch::request(bool simulate, int pin) const {
     validate();
     auto tabs = firmwareFiles(files);
     auto source = tabs.take(main());
-    QJsonObject request{{"source", source}, {"tabs", tabs}, {"simulate", simulate}};
+    QJsonObject request{{"board", board}, {"source", source}, {"tabs", tabs}, {"simulate", simulate}};
     if (pin >= 0)
         request.insert("probe", pin);
     if (simulate && !circuit.isEmpty())

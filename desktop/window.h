@@ -66,7 +66,7 @@ class Window : public QMainWindow {
     QString blinkHelp;
     QLabel *status, *location, *headline, *detail, *origin;
     QPushButton *build, *run, *cancel, *jump, *focus;
-    QComboBox *board, *port, *selection;
+    QComboBox *board, *processor, *port, *selection;
     QLineEdit *find;
     QPlainTextEdit *logs;
     Monitor *monitor;
@@ -80,6 +80,8 @@ class Window : public QMainWindow {
     void setupMenus(QMenuBar *menus);
     QWidget *inspector();
     Source *editor() const;
+    QString targetName() const;
+    QString targetId() const;
     Sketch snapshot() const;
     void install(Sketch project, bool recovered = false);
     void add(const QString &name, const QString &text);

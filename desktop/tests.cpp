@@ -499,11 +499,12 @@ print(json.dumps(dict(type="turn.completed",usage=dict(input_tokens=101,cached_i
               "CheckCode\n\nDefault model · Default\n" + QString::fromLatin1(digest));
         ask("NextQuestion");
         CHECK(panel.history->toPlainText().endsWith("no attachment"));
-        window.board->setCurrentIndex(1);
+        window.board->setCurrentText("No board");
         ask("WhereAmI");
         CHECK(panel.history->toPlainText().endsWith("context ok"));
         window.board->setCurrentIndex(0);
         window.install(fixture("Kit"));
+        CHECK(!window.board->isEnabled() && window.board->currentData() == "uno");
         CHECK(panel.context->text().contains("Wiring view"));
         window.switchView->setChecked(false);
         source = window.editor();
@@ -1544,7 +1545,31 @@ print(json.dumps(dict(type="turn.completed")))
             QTest::qWait(180);
             w.monitor->stop();
             CHECK(w.monitor->received >= 100000 && w.monitor->retained() == 65536);
-            w.board->setCurrentIndex(1);
+#ifdef Q_OS_LINUX
+            const auto unoInput = w.snapshot().request(false);
+            QSet<QString> targets;
+            CHECK(w.board->count() == 20);
+            for (int i = 1; i < w.board->count() - 1; ++i) {
+                w.board->setCurrentIndex(i);
+                CHECK(w.targetId() == w.board->currentData().toString());
+                CHECK(w.processor->isVisible() == (w.processor->count() > 0));
+                for (int j = 0; j < std::max(1, w.processor->count()); ++j) {
+                    if (w.processor->count())
+                        w.processor->setCurrentIndex(j);
+                    const auto input = w.snapshot().request(false);
+                    const auto id = QJsonDocument::fromJson(input)["board"].toString();
+                    CHECK(input != unoInput && !id.isEmpty() && !targets.contains(id));
+                    CHECK(w.agent->context->text().contains(w.targetName()));
+                    targets.insert(id);
+                }
+                CHECK(w.build->isEnabled() && !w.run->isEnabled() && !w.agent->canEditCircuit());
+                w.start(true);
+                CHECK(!w.control && w.status->text().contains("require Arduino Uno"));
+            }
+            CHECK(targets.size() == 27 && targets.contains("esp32s3") && targets.contains("esp32cam") &&
+                  targets.contains("mega1280") && targets.contains("pro168-8"));
+#endif
+            w.board->setCurrentText("No board");
             w.run->click();
             CHECK(!w.control);
             w.board->setCurrentIndex(0);
@@ -1577,6 +1602,18 @@ print(json.dumps(dict(type="turn.completed")))
             CHECK(w.port->isVisible());
             w.output->setCurrentIndex(0);
             qputenv("M1A_HOME", QFile::encodeName(root + "/unavailable"));
+#ifdef Q_OS_LINUX
+            w.board->setCurrentText("Arduino Nano");
+            QTimer::singleShot(0, [&w] {
+                auto prompt = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+                CHECK(prompt && prompt->text().contains("for Arduino Nano · ATmega328P?"));
+                w.processor->setCurrentText("ATmega168");
+                prompt->button(QMessageBox::Yes)->click();
+            });
+            w.build->click();
+            CHECK(!w.control && w.status->text().contains("Snapshot changed"));
+            w.board->setCurrentIndex(0);
+#endif
             answer(QMessageBox::Cancel);
             w.run->click();
             CHECK(!w.control && !QFile::exists(root + "/unavailable"));

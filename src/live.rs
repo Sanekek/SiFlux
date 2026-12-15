@@ -17,19 +17,67 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 
-const COMPILE: &[&str] = &[
-    "compile",
-    "--config-file",
-    "local.yaml",
-    "--clean",
-    "--jobs",
-    "2",
-    "--fqbn",
-    "arduino:avr:uno",
-    "--build-path",
-    "build",
-    "blink",
-];
+use crate::boards::{Board, Pins, UNO};
+
+#[cfg(feature = "desktop")]
+mod esp32;
+
+impl Pins {
+    fn check_variant(self, root: &Path) -> Result<()> {
+        // The common preflight also verifies standard, included by eightanaloginputs.
+        let (variant, expected) = match self {
+            Pins::Esp32(_) => return Err("ESP32 requires the desktop application builder".into()),
+            Pins::Standard => return Ok(()),
+            Pins::Eight => (
+                "eightanaloginputs",
+                "f781478ed9f9507b6553e44dc90873103ea84e654528dc0e34901a32bfee3149",
+            ),
+            Pins::Mega => (
+                "mega",
+                "d563f983b968f8859b667bf586a6bea48de49c1a80621d40f1c60181b28cc8a3",
+            ),
+            Pins::Micro => {
+                // The Micro header includes the Leonardo pin map.
+                Pins::Leonardo.check_variant(root)?;
+                (
+                    "micro",
+                    "eb9aaa91e2a4131b0044f38ba29cdcc7160ab41c03ebbd7ba471226d83a566d0",
+                )
+            }
+            Pins::Leonardo => (
+                "leonardo",
+                "449274743a34fc1a7601b9aa06035bc9f1f5d951b4c4bdc685b8bdfca2c41c1e",
+            ),
+        };
+        let path = root
+            .join(CORE)
+            .join("variants")
+            .join(variant)
+            .join("pins_arduino.h");
+        check_path(&path)?;
+        if sha(&read(&path, 512 * 1024)?) != expected {
+            return Err(format!("unexpected AVR pin definition: {variant}").into());
+        }
+        Ok(())
+    }
+}
+impl Board {
+    fn args(self) -> [&'static str; 11] {
+        [
+            "compile",
+            "--config-file",
+            "local.yaml",
+            "--clean",
+            "--jobs",
+            "2",
+            "--fqbn",
+            self.fqbn,
+            "--build-path",
+            "build",
+            "blink",
+        ]
+    }
+}
 const CORE: &str = "data/packages/arduino/hardware/avr/1.8.8";
 const GCC: &str = "data/packages/arduino/tools/avr-gcc/7.3.0-atmel3.6.1-arduino7/bin";
 const BACKEND: &str = "simavr 1.7 (atmega328p)";
@@ -249,16 +297,15 @@ struct Build {
     flash: Vec<u8>,
 }
 
-fn compile(
+fn run_compiler(
     control: &process::Control,
     root: &Path,
     dir: &Path,
     source: &[u8],
     tabs: &std::collections::BTreeMap<String, String>,
-) -> Result<Build> {
-    let deadline = Instant::now() + Duration::from_secs(120);
-    control.check(deadline)?;
-    let observer = preflight(root)?;
+    board: Board,
+    deadline: Instant,
+) -> Result<([process::Log; 2], u128)> {
     let work = dir.join("work");
     fs::create_dir(&work)?;
     fs::create_dir(work.join("blink"))?;
@@ -270,17 +317,40 @@ fn compile(
         work.join("local.yaml"),
         r#"{"updater":{"enable_notification":false}}"#,
     )?;
+    let esp_root = root.join("esp32");
+    let data_root = if matches!(board.pins, Pins::Esp32(_)) {
+        &esp_root
+    } else {
+        root
+    };
     let build_start = Instant::now();
     let logs = process::run(
         control,
-        root,
+        data_root,
         &work,
         &tool(root, "arduino-cli"),
-        COMPILE,
+        &board.args(),
         deadline,
     )?;
     let build_ms = build_start.elapsed().as_millis();
-    let hex = read(&work.join("build/blink.ino.hex"), 128 * 1024)?;
+    Ok((logs, build_ms))
+}
+
+fn compile(
+    control: &process::Control,
+    root: &Path,
+    dir: &Path,
+    source: &[u8],
+    tabs: &std::collections::BTreeMap<String, String>,
+    board: Board,
+) -> Result<Build> {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    control.check(deadline)?;
+    let observer = preflight(root)?;
+    board.pins.check_variant(root)?;
+    let work = dir.join("work");
+    let (logs, build_ms) = run_compiler(control, root, dir, source, tabs, board, deadline)?;
+    let hex = read(&work.join("build/blink.ino.hex"), 4 * board.flash_limit)?;
     process::run(
         control,
         root,
@@ -296,8 +366,8 @@ fn compile(
         ],
         deadline,
     )?;
-    let flash = read(&work.join("flash.bin"), 32256)?;
-    // objcopy rebases at the lowest address. Only accept the Uno reset origin.
+    let flash = read(&work.join("flash.bin"), board.flash_limit)?;
+    // objcopy rebases at the lowest address. Require a reset vector at address zero.
     if !hex.starts_with(b":10000000") || flash.is_empty() || flash.len() % 2 != 0 {
         return Err("unexpected flash image layout".into());
     }
@@ -355,7 +425,7 @@ fn observe(
         "observation":{"origin":"application reset, byte 0, no bootloader","cycles":[0, END],
             "score_from_cycle":START,"end_exclusive":true,"direction":"DDRB5",
             "level":"PINB5 at instruction boundaries","uart":"UART0 output IRQ at UDR write"},
-        "board":"arduino:avr:uno","mcu":"atmega328p","build_args":COMPILE,
+        "board":"arduino:avr:uno","mcu":"atmega328p","build_args":UNO.args(),
         "toolchain":{"arduino_cli":"1.6.0 50a0e80da","core":"arduino:avr@1.8.8",
             "avr_gcc":"7.3.0-atmel3.6.1-arduino7","ctags":"5.8-arduino11","binutils":"2.26.20160125","avr_libc":"2.0.0",
             "platform_sha256":sha(&read(&root.join(CORE).join("platform.txt"),65536)?)},
@@ -446,7 +516,7 @@ impl Tools {
         source: &[u8],
     ) -> Result<Observation> {
         let dir = self.begin(run, id, source)?;
-        let build = compile(control, &self.root, &dir, source, &Default::default())?;
+        let build = compile(control, &self.root, &dir, source, &Default::default(), UNO)?;
         let summary = observe(control, &self.root, &dir, id, source, build)?;
         fs::remove_file(dir.join("incomplete"))?;
         Ok(summary)
@@ -505,7 +575,7 @@ impl Tools {
             hashes[name] = json!(sha(text.as_bytes()));
         }
         write_json(&dir, "circuit.json", &json!(graph))?;
-        let build = compile(control, &self.root, &dir, source, tabs)?;
+        let build = compile(control, &self.root, &dir, source, tabs, UNO)?;
         let work = dir.join("work");
         let drive: String = schedule
             .iter()
@@ -534,7 +604,7 @@ impl Tools {
             &dir,
             "manifest.json",
             &json!({"schema":1,"summary":summary,"sha256":digests,
-            "board":"arduino:avr:uno","core":"arduino:avr@1.8.8","build_args":COMPILE,
+            "board":"arduino:avr:uno","core":"arduino:avr@1.8.8","build_args":UNO.args(),
             "cli":"1.6.0","avr_gcc":"7.3.0-atmel3.6.1-arduino7","simulation_logs":logs,"compile_logs":build.logs,
             "origin":"application reset, byte 0, no bootloader","flash_bytes_half_open":[0,build.flash.len()],
             "sample_columns":["cycle","PIND2","DDRD2","PINB5","DDRB5"],"drive_cycles":schedule,
@@ -565,9 +635,19 @@ impl Tools {
             fs::write(dir.join("tabs").join(name), text)?;
             hashes[name] = json!(sha(text.as_bytes()));
         }
-        let build = compile(control, &self.root, &dir, source, &sketch.tabs)?;
-        let mut result = json!({"schema":1,"run":run,"board":"arduino:avr:uno","source_sha256":hashes,
-            "cli_sha256":build.observer.arduino_cli,"core":"arduino:avr@1.8.8","build_args":COMPILE,
+        if let Pins::Esp32(chip) = sketch.board.pins {
+            return esp32::build(control, &self.root, &dir, sketch, chip, &run, hashes);
+        }
+        let build = compile(
+            control,
+            &self.root,
+            &dir,
+            source,
+            &sketch.tabs,
+            sketch.board,
+        )?;
+        let mut result = json!({"schema":1,"run":run,"board":sketch.board.fqbn,"source_sha256":hashes,
+            "cli_sha256":build.observer.arduino_cli,"core":"arduino:avr@1.8.8","build_args":sketch.board.args(),
             "compile_ms":build.build_ms,"compile_logs":build.logs,"flash_bytes":build.flash.len(),
             "flash_sha256":sha(&build.flash),"hex_sha256":sha(&build.hex),"simulation_requested":sketch.simulate});
         if let Some(plan) = &sketch.panel {
@@ -667,6 +747,42 @@ impl Tools {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_profiles() {
+        let mut ids = std::collections::BTreeSet::new();
+        let mut targets = std::collections::BTreeSet::new();
+        for board in crate::boards::BOARDS {
+            assert!(ids.insert(board.id));
+            assert!(targets.insert(board.fqbn));
+            assert_eq!(&board.args()[6..8], &["--fqbn", board.fqbn]);
+            if let Pins::Esp32(_) = board.pins {
+                assert_eq!(board.fqbn, format!("esp32:esp32:{}", board.id));
+                assert_eq!(
+                    board.flash_limit,
+                    if board.id == "esp32cam" {
+                        3145728
+                    } else {
+                        1310720
+                    }
+                );
+                continue;
+            }
+            assert!(board.fqbn.starts_with("arduino:avr:"));
+            assert_eq!(
+                board.flash_limit,
+                match board.id {
+                    "uno" => 32256,
+                    "mega2560" => 253952,
+                    "mega1280" => 126976,
+                    "leonardo" | "micro" | "mini" => 28672,
+                    id if id.contains("168") => 14336,
+                    _ => 30720,
+                }
+            );
+        }
+        assert_eq!(ids.len(), 28);
+    }
 
     #[test]
     #[ignore = "explicit real Arduino compiler failure in a private tool root"]

@@ -16,7 +16,8 @@ struct Sketch {
     QJsonObject files;
     QByteArray revision;
     QJsonObject circuit{};
-    QString parent{}; // Empty uses the private sketchbook. Never serialized.
+    QString parent{};     // Empty uses the private sketchbook. Never serialized.
+    QString board{"uno"}; // Session selection only. Never read from project files.
     QString main() const { return name + ".ino"; }
     static Sketch blank(const QString &name);
     static Sketch blink(const QString &name);

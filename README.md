@@ -6,7 +6,7 @@
 
 The [sidebar](M3.md#codex-sidebar) uses a separately installed Codex CLI. Hide it from **Codex** at bottom right. Use **+ New chat** to browse the last 20 chats. On normal close, chats are saved locally in plaintext. SiFlux remembers the selected mode, preview choices, model and reasoning effort. All editing and simulation also work manually without Codex.
 
-**[M3 · Native desktop prototype](M3.md)** can create, edit and recover multi-file sketches, compile trusted Uno snapshots, navigate diagnostics, measure D13, replay UART and [show live simulated serial output](M4.md#live-serial-monitor). Tested on Linux x86-64 with offscreen Qt, [Wayland and XWayland](M3.md#linux-display-checks). Physical devices stay disabled.
+**[M3 · Native desktop prototype](M3.md)** can create, edit and recover multi-file sketches, compile trusted sketches for [19 AVR profiles](M3.md#avr-build-targets) and [nine ESP32 boards](M3.md#esp32-build-targets), navigate diagnostics, measure D13, replay UART and [show live simulated serial output](M4.md#live-serial-monitor). Tested on Linux x86-64 with offscreen Qt, [Wayland and XWayland](M3.md#linux-display-checks). Physical devices stay disabled.
 
 With Qt 6.12.1, Ninja, CMake, a C++17 compiler and cached Cargo dependencies, run from the repository root.
 
@@ -16,7 +16,7 @@ cmake --build target/m3 -j4
 ./target/m3/siflux
 ```
 
-Editing and wiring work immediately. On Linux x86-64, click **Build** or **Run** with no Uno tools configured, or choose **Tools → Set up Uno tools…**. Review the destination and click **Install tools**. After setup, click **Build** or **Run** again and review the sketch trust prompt. No restart is needed.
+Editing and wiring work immediately. ESP32 compilation needs the [separate offline add-on](M3.md#offline-esp32-setup). On Linux x86-64, click **Build** or **Run** with no Uno tools configured, or choose **Tools → Set up Uno tools…**. Review the destination and click **Install tools**. After setup, click **Build** or **Run** again and review the sketch trust prompt. No restart is needed.
 
 Setup reuses verified local inputs and downloads missing or mismatched ones from Arduino and GitHub only after approval (about 78 MB for all files). It requires system Python 3.12+, a C compiler and util-linux with [namespace support](#reproduce-offline). See [desktop setup](M3.md#uno-tool-setup) for details. For strictly offline installation, supply the [pinned inputs](#reproduce-offline), run `python3 tools/provision.py` and launch SiFlux.
 

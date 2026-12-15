@@ -18,6 +18,7 @@
 #include <QPainter>
 #include <QScrollArea>
 #include <QShortcut>
+#include <QSignalBlocker>
 #include <QSplitter>
 #include <QTabBar>
 #include <QTextBlock>
@@ -363,12 +364,14 @@ Window::Window(const QString &directory)
     circuit->reviewChanged = [this](bool reviewing) {
         sidebar->setTabText(0, reviewing ? "Changes" : "Parts");
         build->setEnabled(!reviewing && !control);
-        run->setEnabled(!reviewing && !control);
+        run->setEnabled(!reviewing && !control && board->currentData() == "uno");
     };
-    agent->canEditCircuit = [this] { return !control && !circuit->active(); };
+    agent->canEditCircuit = [this] {
+        return board->currentData() == "uno" && !control && !circuit->active();
+    };
     agent->projectRevision = [this] {
         return book.directory(document).toUtf8() + ":" + document.revision + ":" +
-               QByteArray::number(changeNumber);
+               QByteArray::number(changeNumber) + ":" + targetId().toUtf8();
     };
     agent->projectFiles = [this] { return files; };
     agent->openInstructions = [this] {
@@ -501,8 +504,23 @@ Window::Window(const QString &directory)
         }
         return items;
     };
-    auto updateContext = [this] { agent->setContext(board->currentText(), switchView->isChecked()); };
-    connect(board, &QComboBox::currentIndexChanged, this, updateContext);
+    auto updateContext = [this] { agent->setContext(targetName(), switchView->isChecked()); };
+    auto changedTarget = [this, updateContext] {
+        updateContext();
+        jump->hide();
+        const bool uno = board->currentData() == "uno";
+        run->setEnabled(uno && !control && !circuit->reviewing());
+        run->setToolTip(uno ? "Run Uno simulation · F5" : "Simulation requires Arduino Uno");
+        if (!installing) {
+            status->setText(board->currentData().toString().isEmpty()
+                                ? "Select a build target"
+                                : targetName() + (uno ? " · Build and simulate" : " · Build only (Ctrl+B)"));
+            if (!last.isEmpty() && selection->count() > 0)
+                selection->setItemText(selection->currentIndex(), "Previous snapshot");
+        }
+    };
+    connect(board, &QComboBox::currentIndexChanged, this, changedTarget);
+    connect(processor, &QComboBox::currentIndexChanged, this, changedTarget);
     connect(switchView, &QPushButton::toggled, this, updateContext);
     updateContext();
     mainSplit->addWidget(agent);
@@ -700,7 +718,7 @@ void Window::setupMenus(QMenuBar *menus) {
     });
     help->addAction("About SiFlux", this, [this] {
         QMessageBox::about(this, "About SiFlux",
-                           "Arduino Uno sketch editor and simulator.\n"
+                           "Arduino AVR and ESP32 sketch editor with Uno simulation.\n"
                            "Build includes unsaved firmware edits. Run & Check also simulates it. "
                            "Review all sources before approving. Physical devices are disabled.");
     });
@@ -834,8 +852,34 @@ QMenuBar *Window::toolbar() {
     });
     board = new QComboBox;
     board->setAccessibleName("Target board");
-    board->addItems({"Arduino Uno", "No board"});
+    processor = new QComboBox;
+    processor->setAccessibleName("Processor");
+    processor->setToolTip("Processor and clock for the selected board");
+    processor->hide();
+#ifdef Q_OS_LINUX
+    const auto profiles = localRequest("boards")["profiles"].toArray();
+    for (const QJsonValue profile : profiles) {
+        const auto name = profile["name"].toString();
+        if (board->findText(name) < 0)
+            board->addItem(name, profile["id"].toString());
+    }
+    connect(board, &QComboBox::currentIndexChanged, this, [this, profiles] {
+        const QSignalBlocker blocker(processor);
+        processor->clear();
+        for (const QJsonValue profile : profiles) {
+            const auto option = profile["processor"].toString();
+            if (profile["name"].toString() == board->currentText() && !option.isEmpty())
+                processor->addItem(option, profile["id"].toString());
+        }
+        processor->setVisible(processor->count() > 0);
+    });
+#else
+    board->addItem("Arduino Uno", "uno");
+#endif
+    board->addItem("No board", "");
+    board->setToolTip("Build target · Wiring and simulation require Uno.");
     bar->addWidget(board);
+    bar->addWidget(processor);
     divider();
     cancel = button("Cancel", "Stop the active build · Esc", [this] {
         if (control) {
@@ -943,8 +987,16 @@ Source *Window::editor() const {
     return static_cast<Source *>(tabs->currentWidget());
 }
 
+QString Window::targetName() const {
+    return processor->count() ? board->currentText() + " · " + processor->currentText()
+                              : board->currentText();
+}
+QString Window::targetId() const {
+    return (processor->count() ? processor : board)->currentData().toString();
+}
 Sketch Window::snapshot() const {
     Sketch copy{document.name, files, document.revision, {}, document.parent};
+    copy.board = targetId();
     if (!document.circuit.isEmpty())
         copy.circuit = circuit->graph();
     return copy;
@@ -970,6 +1022,9 @@ void Window::install(Sketch project, bool recovered) {
     add(document.main(), files.value(document.main()).toString());
     rebuildTree();
     const bool kit = !document.circuit.isEmpty();
+    if (kit)
+        board->setCurrentIndex(0);
+    board->setEnabled(!kit && !control);
     bool custom = document.circuit.value("version").toInt() == 2;
     run->setText(custom ? "Run  F5" : "Run && Check  F5");
     run->setToolTip(custom ? "Run interactive digital simulation · F5" : "Compile and measure D13 · F5");
@@ -996,7 +1051,7 @@ void Window::install(Sketch project, bool recovered) {
     selection->clear();
     selection->setCurrentIndex(-1);
     display();
-    logs->setPlainText("Ctrl+B   Compile firmware for Arduino Uno\nF5       Compile and check D13 over "
+    logs->setPlainText("Ctrl+B   Compile for the selected board\nF5       Uno only · Check D13 over "
                        "four virtual seconds.");
     if (document.circuit.value("version").toInt() == 2)
         logs->setPlainText("Drag a part from the library. Click two pins to wire them. Esc cancels.\n"
@@ -1470,6 +1525,7 @@ void Window::offerRecovery() {
 }
 void Window::attachWiring() {
     document.circuit = emptyWiring();
+    board->setEnabled(false);
     agent->setCircuit(circuit);
     switchView->show();
     run->setText("Run  F5");
@@ -1479,6 +1535,10 @@ void Window::attachWiring() {
 }
 
 void Window::samplePins() {
+    if (board->currentData() != "uno") {
+        status->setText("Pin sampling requires Arduino Uno.");
+        return;
+    }
     if (control || circuit->reviewing())
         return;
     if (document.circuit.value("version") == 1) {
@@ -1507,8 +1567,12 @@ void Window::start(bool simulate, int pin, bool requested) {
     circuit->commitProperty();
     if (control || circuit->reviewing())
         return;
-    if (board->currentIndex() != 0) {
-        status->setText("Select Arduino Uno first.");
+    if (board->currentData().toString().isEmpty()) {
+        status->setText("Select a board first.");
+        return;
+    }
+    if ((simulate || !document.circuit.isEmpty()) && board->currentData() != "uno") {
+        status->setText("Simulation and wiring require Arduino Uno.");
         return;
     }
     try {
@@ -1544,10 +1608,10 @@ void Window::start(bool simulate, int pin, bool requested) {
 #endif
             return;
         }
-        auto prompt = QString("Compile %1 for Arduino Uno?\n\n%2\n\nOnly continue if you trust every project "
+        auto prompt = QString("Compile %1 for %2?\n\n%3\n\nOnly continue if you trust every project "
                               "file, including closed files. The local "
                               "compiler can read your files. This build has no hostile-code sandbox.")
-                          .arg(sketch.name, firmwareFiles(sketch.files).keys().join(", "));
+                          .arg(sketch.name, targetName(), firmwareFiles(sketch.files).keys().join(", "));
         if (simulate)
             prompt += "\n\nThe compiled image will also run in simavr.";
         if (pin >= 0)
@@ -1560,7 +1624,7 @@ void Window::start(bool simulate, int pin, bool requested) {
                                   QMessageBox::Yes | QMessageBox::Cancel,
                                   QMessageBox::Cancel) != QMessageBox::Yes)
             return;
-        if (control || snapshot().request(simulate, pin) != bytes || board->currentIndex() != 0) {
+        if (control || snapshot().request(simulate, pin) != bytes) {
             status->setText("Snapshot changed. Request the run again.");
             return;
         }
@@ -1573,6 +1637,7 @@ void Window::start(bool simulate, int pin, bool requested) {
         run->setEnabled(false);
         build->setEnabled(false);
         board->setEnabled(false);
+        processor->setEnabled(false);
         cancel->show();
         cancel->setEnabled(true);
         consoleToggle->setChecked(true);
@@ -1626,9 +1691,10 @@ void Window::finish() {
     lab_release(control);
     control = nullptr;
     cancel->hide();
-    board->setEnabled(true);
+    board->setEnabled(document.circuit.isEmpty());
+    processor->setEnabled(true);
     build->setEnabled(true);
-    run->setEnabled(true);
+    run->setEnabled(board->currentData() == "uno");
     const bool stale = snapshot().request(simulated, samplePin) != built;
     auto error = result["error"].toString();
     if (!error.isEmpty()) {
@@ -1640,14 +1706,15 @@ void Window::finish() {
         auto text = result["log"].toString();
         static const QRegularExpression ansi(R"(\x1b\[[0-9;]*m)");
         text.remove(ansi);
-        logs->setPlainText(error + "\n" + text);
+        logs->setPlainText(targetName() + " · " + error + "\n" + text);
         if (!stale && text.contains("<sketch>/"))
             jump->show();
     } else {
-        logs->setPlainText(QString("Compiled  ·  %1 bytes  ·  %2 ms\n%3\nFlash SHA-256  %4")
-                               .arg(result["flash_bytes"].toInt())
-                               .arg(result["compile_ms"].toInt())
-                               .arg(result["run"].toString(), result["flash_sha256"].toString()));
+        logs->setPlainText(
+            QString("Compiled  ·  %5  ·  %1 bytes  ·  %2 ms\n%3\nApplication SHA-256  %4")
+                .arg(result["flash_bytes"].toInt())
+                .arg(result["compile_ms"].toInt())
+                .arg(result["run"].toString(), result["flash_sha256"].toString(), targetName()));
         status->setText(custom ? "Simulation stopped" : "Build complete");
         if (samplePin >= 0) {
             selection->clear();

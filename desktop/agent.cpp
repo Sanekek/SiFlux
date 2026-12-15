@@ -42,7 +42,7 @@ bool CodexPanel::projectCurrent() const {
 
 void CodexPanel::projectRequest(bool continuation) {
     if (!projectFiles || !projectRevision || !canEditCircuit || !canEditCircuit()) {
-        state->setText("Stop the active build or simulation before starting a project task.");
+        state->setText("Project tasks require Arduino Uno and no active build or simulation.");
         return;
     }
     if (circuit)

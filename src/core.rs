@@ -1,3 +1,4 @@
+mod boards;
 mod circuit;
 mod live;
 mod m2;

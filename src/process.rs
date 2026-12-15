@@ -213,6 +213,7 @@ pub(crate) fn run_with_tick(
                     message.push_str(
                         &String::from_utf8_lossy(&log.bytes[..n])
                             .replace(work.join("blink").to_string_lossy().as_ref(), "<sketch>")
+                            .replace(work.to_string_lossy().as_ref(), "<work>")
                             .replace(root.to_string_lossy().as_ref(), "<tools>"),
                     );
                     let lost = log.bytes.len() - n + log.discarded_bytes;

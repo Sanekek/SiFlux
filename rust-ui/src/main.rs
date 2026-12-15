@@ -4,6 +4,7 @@ mod chrome;
 mod codex;
 mod editor;
 mod preferences;
+mod preview;
 mod project;
 mod route;
 mod run;
@@ -19,6 +20,50 @@ use run::Monitor;
 use std::time::{Duration, Instant};
 use store::Book;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+enum CloseAction {
+    Save,
+    Quit,
+    Cancel,
+}
+
+// Prefer the path the app was launched from. /proc/self/exe can point at a
+// deleted inode after cargo replaces the binary, but argv[0] resolves the
+// newer build.
+fn launch_path() -> Option<std::path::PathBuf> {
+    let argument = std::env::args_os().next()?;
+    let name = std::path::Path::new(&argument);
+    let path = if name.is_absolute() {
+        name.to_owned()
+    } else {
+        std::env::current_dir().ok()?.join(name)
+    };
+    if path.is_file() {
+        return Some(path);
+    }
+    if name.components().count() == 1
+        && let Some(paths) = std::env::var_os("PATH")
+        && let Some(found) = std::env::split_paths(&paths)
+            .map(|dir| dir.join(name))
+            .find(|path| path.is_file())
+    {
+        return Some(found);
+    }
+    std::env::current_exe().ok()
+}
+
+fn relaunch() -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    let Some(path) = launch_path() else {
+        return std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "Cannot locate the SiFlux executable",
+        );
+    };
+    std::process::Command::new(path)
+        .args(std::env::args_os().skip(1))
+        .exec()
+}
 
 fn main() -> eframe::Result {
     let mut app =
@@ -40,7 +85,7 @@ fn main() -> eframe::Result {
         opts,
         Box::new(move |cc| {
             theme::setup(&cc.egui_ctx);
-            if app.dialog.is_none() && app.book.names().is_ok_and(|names| names.is_empty()) {
+            if !app.dirty() && app.book.names().is_ok_and(|names| names.is_empty()) {
                 let status = setup::Status::new(&app.book);
                 if !status.found {
                     app.dialog = Some(Dialog::Setup(status));
@@ -55,7 +100,7 @@ enum Dialog {
     Sample,
     Info(&'static str, &'static str),
     Add,
-    Save(String),
+    Save(String, bool),
     Open(Vec<String>),
     Setup(setup::Status),
     Import(String, Option<(Book, Vec<String>)>),
@@ -65,8 +110,9 @@ enum Dialog {
     Proposal(String),
     CircuitDiff,
     Review(Project, Project, String),
-    Recover(Project),
     Delete(String),
+    Preferences(bool),
+    Preview(Box<preview::Preview>),
 }
 
 struct App {
@@ -89,6 +135,8 @@ struct App {
     notice: String,
     draft_due: Option<Instant>,
     closing: bool,
+    dev: bool,
+    restart: bool,
 
     undo_review: Option<(Project, Project)>,
     last_wiring: Option<Box<canvas::Review>>,
@@ -98,7 +146,6 @@ impl App {
     fn new(book: Result<Book>) -> Result<Self> {
         let book = book?;
         let project = Project::new("Sketch");
-        let dialog = book.draft()?.map(Dialog::Recover);
         let mut profiles = vec![];
         for b in embedded_lab::desktop::boards()
             .as_array()
@@ -129,10 +176,12 @@ impl App {
             wiring: false,
             canvas: Canvas::default(),
             monitor: Monitor::initial(false),
-            dialog,
+            dialog: None,
             notice: "Ready".into(),
             draft_due: None,
             closing: false,
+            dev: false,
+            restart: false,
 
             undo_review: None,
             last_wiring: None,
@@ -141,7 +190,28 @@ impl App {
             app.notice = format!("Preferences unavailable, using defaults. {e}");
             eprintln!("{}", app.notice);
         }
+        if let Some(draft) = app.book.draft()? {
+            app.install(draft)?;
+            app.clean.files.clear();
+        }
         Ok(app)
+    }
+    fn restart(&mut self) {
+        if !self.finish_fields() {
+            return;
+        }
+        let saved = self
+            .book
+            .recoverable(self.dirty().then_some(&self.project))
+            .and_then(|()| self.save_preferences());
+        if let Err(e) = saved {
+            self.notice = format!("Could not restart. {e}");
+            eprintln!("Could not restart SiFlux. {e}");
+            return;
+        }
+        let e = relaunch();
+        self.notice = format!("Could not restart. {e}");
+        eprintln!("Could not restart SiFlux. {e}");
     }
     fn reset_monitor(&mut self, wiring: bool) {
         let mut monitor = Monitor::initial(wiring);
@@ -254,7 +324,7 @@ impl App {
             return;
         }
         if copy || self.base.is_none() {
-            self.dialog = Some(Dialog::Save(self.project.name.clone()));
+            self.dialog = Some(Dialog::Save(self.project.name.clone(), false));
         } else {
             let r = self.save(None);
             self.report(r)
@@ -302,11 +372,14 @@ impl App {
         };
         let mut keep = true;
         let mut modal = Modal::new(Id::new("confirm"));
-        if matches!(
-            dialog,
-            Dialog::Build(_) | Dialog::Setup(_) | Dialog::Import(..)
-        ) {
-            modal = modal.frame(Frame::popup(&ctx.style()).inner_margin(22));
+        match &dialog {
+            Dialog::Close => {
+                modal = modal.frame(Frame::popup(&ctx.style()).inner_margin(14));
+            }
+            Dialog::Build(_) | Dialog::Setup(_) | Dialog::Import(..) => {
+                modal = modal.frame(Frame::popup(&ctx.style()).inner_margin(22));
+            }
+            _ => {}
         }
         modal.show(ctx, |ui| {
             keep = self.dialog_body(ui, &mut dialog);
@@ -315,11 +388,95 @@ impl App {
             self.dialog = Some(dialog)
         }
     }
+    fn close_dialog(&mut self, ui: &mut Ui, ctx: &Context) -> bool {
+        let dirty = self.dirty();
+        let busy = self.monitor.busy() || self.agent.busy();
+        ui.set_width(if dirty { 400. } else { 290. });
+        ui.heading("Close SiFlux?");
+        if dirty {
+            ui.add(
+                Label::new(
+                    RichText::new(format!("Unsaved changes in {}", self.project.main()))
+                        .color(theme::MUTED),
+                )
+                .wrap(),
+            );
+        }
+        if busy {
+            ui.colored_label(Color32::LIGHT_RED, "Active operations will be cancelled.");
+        }
+        if self.notice != "Ready" && self.notice != "Saved" {
+            ui.add_space(8.);
+            ui.add(
+                Label::new(
+                    RichText::new(&self.notice)
+                        .size(12.5)
+                        .color(Color32::LIGHT_RED),
+                )
+                .wrap(),
+            );
+        }
+        ui.add_space(6.);
+        let mut action = None;
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if (dirty || self.base.is_none()) && ui.button("Save and quit").clicked() {
+                action = Some(CloseAction::Save);
+            }
+            if ui.button("Quit").on_hover_text("Quit SiFlux").clicked() {
+                action = Some(CloseAction::Quit);
+            }
+            if ui
+                .button("Cancel")
+                .on_hover_text("Return to SiFlux (Esc)")
+                .clicked()
+            {
+                action = Some(CloseAction::Cancel);
+            }
+        });
+        match action {
+            Some(CloseAction::Cancel) => false,
+            Some(CloseAction::Quit) => {
+                if let Err(e) = self.book.recoverable(dirty.then_some(&self.project)) {
+                    self.notice = e.to_string();
+                    return true;
+                }
+                self.closing = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+                false
+            }
+            Some(CloseAction::Save) => {
+                if !self.finish_fields() {
+                    self.notice = "Fix the invalid value before saving".into();
+                    return true;
+                }
+                if self.base.is_none() {
+                    self.dialog = Some(Dialog::Save(self.project.name.clone(), true));
+                    return false;
+                }
+                match self.save(None) {
+                    Ok(()) => {
+                        self.closing = true;
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                        false
+                    }
+                    Err(e) => {
+                        self.notice = e.to_string();
+                        true
+                    }
+                }
+            }
+            None => !ctx.input(|i| i.key_pressed(Key::Escape)),
+        }
+    }
     fn dialog_body(&mut self, ui: &mut Ui, dialog: &mut Dialog) -> bool {
         let ctx = ui.ctx().clone();
+        if matches!(dialog, Dialog::Close) {
+            return self.close_dialog(ui, &ctx);
+        }
         let mut keep = true;
         ui.set_width(510.);
         match dialog {
+            Dialog::Close => return false,
             Dialog::Info(title, body) => {
                 ui.heading(*title);
                 ui.label(*body);
@@ -438,12 +595,30 @@ impl App {
                     }
                 });
             }
-            Dialog::Save(name) => {
-                ui.heading("Save a new sketch");
+            Dialog::Save(name, close_after) => {
+                ui.heading(if *close_after {
+                    "Save project"
+                } else {
+                    "Save a new sketch"
+                });
+                if *close_after {
+                    ui.label("Choose a name, save the project and quit SiFlux.");
+                }
                 ui.text_edit_singleline(name);
-                if ui.button("Save copy").clicked() {
+                let label = if *close_after {
+                    "Save and quit"
+                } else {
+                    "Save copy"
+                };
+                if ui.button(label).clicked() {
                     match self.save(Some(name)) {
-                        Ok(()) => keep = false,
+                        Ok(()) => {
+                            if *close_after {
+                                self.closing = true;
+                                ctx.send_viewport_cmd(ViewportCommand::Close);
+                            }
+                            keep = false;
+                        }
                         Err(e) => self.notice = e.to_string(),
                     }
                 }
@@ -457,46 +632,31 @@ impl App {
                     keep = false;
                 }
             }
-            Dialog::Replace(p, saved) => {
-                ui.heading("Discard unsaved changes?");
-                if ui.button("Discard and continue").clicked() {
-                    let r = self.replace(p.clone(), *saved);
-                    self.report(r);
-                    keep = false;
-                }
-            }
-            Dialog::Close => {
-                ui.heading("Close SiFlux?");
-                ui.label("Active operations will be cancelled.");
-                if ui.button("Close and keep a recovery copy").clicked() {
-                    match self.book.recoverable(self.dirty().then_some(&self.project)) {
+            Dialog::Preferences(dev) => {
+                ui.heading("Preferences");
+                ui.label("Dev version");
+                ui.checkbox(dev, "Enable dev version");
+                ui.add(
+                    Label::new(
+                        "Adds a Dev menu in the top bar with sample visual previews and Restart app. Rebuild the local binary, then restart to load it.",
+                    )
+                    .wrap(),
+                );
+                if ui.button("Apply").clicked() {
+                    self.dev = *dev;
+                    match self.save_preferences() {
                         Ok(()) => {
-                            self.closing = true;
-                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                            self.notice = "Preferences saved".into();
                             keep = false;
                         }
                         Err(e) => self.notice = e.to_string(),
                     }
                 }
-                if ui.button("Discard and close").clicked() {
-                    let r = self.book.recoverable(None);
-                    self.report(r);
-                    self.closing = true;
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                    keep = false;
-                }
             }
-            Dialog::Recover(p) => {
-                ui.heading(format!("Recover {}?", p.name));
-                ui.label("Recovered drafts open as a new copy.");
-                if ui.button("Recover").clicked() {
-                    let r = self.install(p.clone());
-                    self.report(r);
-                    self.clean.files.clear();
-                    keep = false;
-                }
-                if ui.button("Discard draft").clicked() {
-                    let r = self.book.recoverable(None);
+            Dialog::Replace(p, saved) => {
+                ui.heading("Discard unsaved changes?");
+                if ui.button("Discard and continue").clicked() {
+                    let r = self.replace(p.clone(), *saved);
                     self.report(r);
                     keep = false;
                 }
@@ -578,6 +738,16 @@ impl App {
                     }
                 }
             }
+            Dialog::Preview(preview) => {
+                let size = (ctx.content_rect().size() - vec2(64., 64.)).min(vec2(1500., 960.));
+                ui.set_width(size.x);
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                let mut body = theme::pane(ui, rect, "dev-preview");
+                if !preview.show(&mut body) || ctx.input(|i| i.key_pressed(Key::Escape)) {
+                    keep = false;
+                }
+                return keep;
+            }
             Dialog::CircuitDiff => {
                 let Some(review) = &mut self.last_wiring else {
                     return false;
@@ -623,7 +793,7 @@ impl App {
         if self.notice != "Ready" && self.notice != "Saved" {
             ui.colored_label(Color32::LIGHT_RED, &self.notice);
         }
-        if !matches!(dialog, Dialog::Recover(_) | Dialog::Build(_))
+        if !matches!(dialog, Dialog::Build(_))
             && (ui.button("Cancel").clicked() || ctx.input(|i| i.key_pressed(Key::Escape)))
         {
             keep = false;
@@ -709,6 +879,9 @@ impl eframe::App for App {
         self.dialog(ctx);
         if self.closing {
             return;
+        }
+        if std::mem::take(&mut self.restart) {
+            self.restart();
         }
         if self.project != before {
             self.draft_due = Some(Instant::now() + Duration::from_millis(700));

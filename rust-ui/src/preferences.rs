@@ -20,6 +20,9 @@ pub struct Preferences {
     effort: String,
     chat_only: bool,
     turbo: bool,
+    // Added later; older preference files default to the stable UI.
+    #[serde(default)]
+    dev: bool,
 }
 
 impl App {
@@ -36,6 +39,7 @@ impl App {
             effort: EFFORTS[self.agent.effort].into(),
             chat_only: self.agent.chat_only,
             turbo: self.agent.turbo,
+            dev: self.dev,
         })
     }
 
@@ -69,6 +73,7 @@ impl App {
             .unwrap_or_default();
         self.agent.chat_only = prefs.chat_only;
         self.agent.turbo = prefs.turbo && !prefs.chat_only;
+        self.dev = prefs.dev;
         Ok(())
     }
 }

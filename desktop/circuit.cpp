@@ -558,14 +558,9 @@ void Board::arrange(const QString &id, QPointF origin) {
             int bottom = labels.size() == 3 ? 32 : 18;
             shape.bounds = shape.pose.mapRect(QRectF(-span, -top, 2 * span, top + bottom));
         }
-        auto caption = graph["parts"].toObject()[id].toString();
-        auto setting = formatted(component);
-        if (kind == "Junction")
-            caption.clear();
-        else if (kind == "LED")
-            caption = setting + " LED";
-        else if (!setting.isEmpty() && caption != "10 kΩ pull-up")
-            caption = (kind == "Potentiometer" ? "Pot " : "") + setting;
+        // Labels show the reference designator and any value, never the
+        // descriptive part name: SW1, GND1, R1 220 Ω, LED1 Red.
+        auto caption = kind == "Junction" ? QString() : formatted(component);
         shape.caption = caption.isEmpty() ? id : id + "  " + caption;
         const QFontMetricsF metrics(canvasFont(font()));
         const double idWidth = metrics.horizontalAdvance(id);

@@ -303,6 +303,7 @@ mod tests {
 
     #[test]
     fn transport_bounds_and_group_cleanup() {
+        let _books = crate::tests::BOOKS.write().unwrap();
         fn fixture(script: &str) -> Command {
             let mut cmd = Command::new("/usr/bin/python3");
             cmd.args(["-I", "-c", script])

@@ -63,6 +63,24 @@ The preferences file contains no chat, pending actions or build approvals.
 Delete it with SiFlux closed to reset these choices. Invalid files fall
 back to defaults. A forced exit can lose changes since the last normal exit.
 
+**Edit → Preferences…** has a **Dev version** option. It adds a **Dev** menu
+last in the top bar. Its **Previews** section shows sample visual scenarios
+without changing the project, saving, building or sending anything:
+
+- **Circuit diff** uses the RGB example with an added amber channel, a
+  removed pull-up, moved parts and changed wiring.
+- **Serial burst** streams varied sample lines at 115200 baud.
+- **Build failure** shows a compiler log with the sample-only failure label.
+- **D13 trace** replays the committed 2 Hz measurement.
+- **Chat reply** shows a sample Codex conversation with a long reply and
+  status line.
+- **Source diff** shows a proposed sketch change.
+
+**Dev → Restart app** persists preferences and a recovery draft, then
+relaunches the executable path used at startup so a rebuilt local binary is
+loaded. Restart stays unavailable while a build, simulation or Codex request
+is active.
+
 **Tools → Setup and folders** shows the active sketchbook and Uno location.
 To recover Qt sketches, close Qt and select **File → Open → Open a copy
 from another folder**. The suggested folder is the Qt Sketches directory.
@@ -73,9 +91,14 @@ This reads only the selected project and leaves the original in place.
   headers, C++ sources or project instructions. Ctrl+S saves, Ctrl+Shift+S
   saves a new copy, Ctrl+F searches, F3 repeats, Ctrl+G navigates to a
   line, Ctrl+Z undoes typing and Ctrl+W closes the active editor.
-  Drafts are local plaintext. Recovery opens as a copy. If a save is
-  interrupted, preserve and inspect the project, `.siflux-stage` and
-  `.rust-draft*` before making further changes. Save publishes an entire
+  Drafts are local plaintext. SiFlux automatically opens an available draft
+  as an unsaved copy at startup. With unsaved changes,
+  **Save and quit** saves the project (asking for a name when it is new)
+  and **Quit** keeps a draft for next time. Both exit
+  SiFlux. **Cancel** returns to the app. Closing during active work warns
+  that operations will be cancelled. If a save is interrupted, preserve and inspect
+  the project, `.siflux-stage` and `.rust-draft*` before making further
+  changes. Save publishes an entire
   replacement directory. Original inode numbers, modes and file
   metadata are not retained. Shared writers and network filesystems are
   unsupported. Bounded local file operations can still stall on slow disk.
@@ -180,8 +203,10 @@ account and follow workspace policies. SiFlux never handles sign-in tokens.
 ## Review wiring
 
 With Turbo off, agent wiring edits open a read-only **Changes** view.
-Green marks additions, blue marks changed parts and red dashes show removed
-connections and parts. Counts refer to parts. The side panel lists values,
+Translucent green and blue boxes mark added and changed parts. Added wires
+keep their normal color with a slim green outline; removed wires are shown
+at 20% opacity with a red outline, and removed parts at 30% opacity.
+Counts refer to parts. The side panel lists values,
 moves, rotations, changed connections and a proposed simulation pin plan
 or wiring issue. A rerouted wire with the same endpoints stays neutral.
 
@@ -227,10 +252,15 @@ window evidence and [M3 checks](../M3.md#checks) for the reference suite.
 
 ## Verification record
 
-On Linux x86-64 the three commands above passed with 44 offline frontend
-tests. Scripted wiring review checks cover the Qt switch and resistor
-fixture, shared zoom and Fit, mixed source edits, stale proposals, rejection, acceptance and
-local review with both sidebars hidden. A temporary fixture loaded the
+On Linux x86-64 the three commands above passed with 57 offline frontend
+tests. New checks cover the Dev preference round-trip, older preference
+files without it, Dev-menu placement after Help at the minimum window size,
+restart-path resolution, all visual previews and the close dialog's save,
+recovery, cancel and failure paths. A process-spawning
+transport test takes an exclusive test lock so forked descriptor inheritance
+cannot race sketchbook locks. Scripted wiring review checks cover the Qt
+switch and resistor fixture, shared zoom and Fit, mixed source edits, stale
+proposals, rejection, acceptance and local review with both sidebars hidden. A temporary fixture loaded the
 same switch proposal on private headless Wayland at 1× and 1.5× for a
 visual check. No signed-in client, build of proposed code or device
 participated. Headless input checks drag and hide all three panels, then restore

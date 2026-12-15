@@ -67,6 +67,7 @@ pub struct Monitor {
     playback: Option<Instant>,
     pub baud: u32,
     pub zoom: bool,
+    preview: bool,
 }
 impl Monitor {
     pub fn busy(&self) -> bool {
@@ -112,6 +113,7 @@ impl Monitor {
             playback: None,
             baud: self.baud,
             zoom: self.zoom,
+            preview: false,
         };
         Ok(())
     }
@@ -219,6 +221,26 @@ impl Monitor {
         out.data=if wiring{"Drag a part from the library. Click two pins to wire them. Esc cancels.\nShow code edits firmware. F5 runs grounded contacts and resistor-fed LEDs on supported plans."}else{"Ctrl+B   Compile for the selected board.\nF5       Uno only · Check D13 over four virtual seconds."}.into();
         out
     }
+    pub fn preview_serial(text: String) -> Self {
+        let mut out = Self::default();
+        out.show = true;
+        out.tab = 2;
+        out.baud = 115200;
+        out.uart = (text.len() as u64, text.into_bytes());
+        out.playback = Some(Instant::now());
+        out.data = "Dev preview · sample serial stream".into();
+        out.preview = true;
+        out
+    }
+    pub fn preview_build(log: String) -> Self {
+        let mut out = Self::default();
+        out.show = true;
+        out.tab = 0;
+        out.data = log;
+        out.result = json!({"error": "Build failed"});
+        out.preview = true;
+        out
+    }
     pub fn inspector(&mut self, ui: &mut Ui, stale: bool) {
         if stale {
             ui.label("Previous snapshot");
@@ -262,7 +284,14 @@ impl Monitor {
             ui.colored_label(Color32::YELLOW, "Previous snapshot");
         }
         if self.result["error"].is_string() {
-            ui.colored_label(Color32::LIGHT_RED, "Failed · F8 diagnostic");
+            ui.colored_label(
+                Color32::LIGHT_RED,
+                if self.preview {
+                    "Failed · sample diagnostics"
+                } else {
+                    "Failed · F8 diagnostic"
+                },
+            );
         }
         match self.tab {
             1 => trace(ui, &self.result["measurement"], &mut self.zoom),

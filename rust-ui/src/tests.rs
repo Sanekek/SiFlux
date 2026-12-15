@@ -1,15 +1,36 @@
 use super::*;
 use serde_json::{Value, json};
 use std::{
+    cell::RefCell,
     fs,
     os::unix::fs::{DirBuilderExt, PermissionsExt, symlink},
     path::PathBuf,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        RwLock, RwLockReadGuard,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
+
+// A forked child briefly inherits locked directory descriptors until exec.
+// The process-spawning transport test takes the write side so it cannot race
+// another test between dropping and reopening a sketchbook. Share one read
+// guard per test thread so a fixture pair cannot deadlock a waiting writer.
+pub(crate) static BOOKS: RwLock<()> = RwLock::new(());
+thread_local! {
+    static BOOK_GUARD: RefCell<(usize, Option<RwLockReadGuard<'static, ()>>)> =
+        const { RefCell::new((0, None)) };
+}
 
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
+        BOOK_GUARD.with(|state| {
+            let mut state = state.borrow_mut();
+            if state.0 == 0 {
+                state.1 = Some(BOOKS.read().unwrap());
+            }
+            state.0 += 1;
+        });
         static N: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
             "SiFlux µ {} {}",
@@ -28,7 +49,14 @@ impl Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap()
+        fs::remove_dir_all(&self.0).unwrap();
+        BOOK_GUARD.with(|state| {
+            let mut state = state.borrow_mut();
+            state.0 -= 1;
+            if state.0 == 0 {
+                state.1 = None;
+            }
+        });
     }
 }
 
@@ -199,6 +227,172 @@ fn click(app: &mut App, ctx: &Context, pos: Pos2) {
         );
     }
 }
+
+fn dialog_labels(app: &mut App, ctx: &Context) -> String {
+    frame(app, ctx, vec![]);
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1362., 822.))),
+        ..Default::default()
+    };
+    ctx.run(input, |ctx| {
+        app.layout(ctx);
+        app.dialog(ctx);
+    })
+    .shapes
+    .into_iter()
+    .filter_map(|s| match s.shape {
+        Shape::Text(t) => Some(t.galley.text().to_owned()),
+        _ => None,
+    })
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+fn dialog_click(app: &mut App, ctx: &Context, label: &str) {
+    frame(app, ctx, vec![]);
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1362., 822.))),
+        ..Default::default()
+    };
+    let pos = ctx
+        .run(input, |ctx| {
+            app.layout(ctx);
+            app.dialog(ctx);
+        })
+        .shapes
+        .into_iter()
+        .find_map(|shape| match shape.shape {
+            Shape::Text(text) if text.galley.text() == label => {
+                Some(Rect::from_min_size(text.pos, text.galley.size()).center())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("Missing dialog control {label}"));
+    click(app, ctx, pos);
+}
+
+#[test]
+fn close_dialog_offers_save_recovery_and_cancel() {
+    let fixture = Fixture::new();
+    let mut app = App::new(Ok(fixture.book())).unwrap();
+    app.project
+        .files
+        .get_mut(&app.active)
+        .unwrap()
+        .push_str("// draft");
+    app.dialog = Some(Dialog::Close);
+    let ctx = Context::default();
+    theme::setup(&ctx);
+    let labels = dialog_labels(&mut app, &ctx);
+    for expected in [
+        "Close SiFlux?",
+        "Unsaved changes in Untitled.ino",
+        "Save and quit",
+        "Quit",
+        "Cancel",
+    ] {
+        assert!(
+            labels.contains(expected),
+            "{expected} missing from {labels}"
+        );
+    }
+    dialog_click(&mut app, &ctx, "Cancel");
+    assert!(app.dialog.is_none());
+    assert!(!app.closing);
+}
+
+#[test]
+fn close_dialog_quit_keeps_recovery_copy() {
+    let fixture = Fixture::new();
+    let mut app = App::new(Ok(fixture.book())).unwrap();
+    app.project
+        .files
+        .get_mut(&app.active)
+        .unwrap()
+        .push_str("// draft");
+    app.dialog = Some(Dialog::Close);
+    let ctx = Context::default();
+    theme::setup(&ctx);
+    dialog_click(&mut app, &ctx, "Quit");
+    assert!(app.closing);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.book.draft().unwrap(), Some(app.project.clone()));
+
+    let draft = app.project.clone();
+    drop(app);
+    let reopened = App::new(Ok(fixture.book())).unwrap();
+    assert!(reopened.dialog.is_none());
+    assert!(reopened.dirty());
+    assert!(reopened.base.is_none());
+    assert_eq!(reopened.project, draft);
+    assert_eq!(reopened.book.draft().unwrap(), Some(draft));
+}
+
+#[test]
+fn close_dialog_save_saves_project_and_quits() {
+    let fixture = Fixture::new();
+    let mut app = App::new(Ok(fixture.book())).unwrap();
+    app.save(Some("Blink")).unwrap();
+    app.project
+        .files
+        .get_mut(&app.active)
+        .unwrap()
+        .push_str("// draft");
+    app.dialog = Some(Dialog::Close);
+    let ctx = Context::default();
+    theme::setup(&ctx);
+    dialog_click(&mut app, &ctx, "Save and quit");
+    assert!(app.closing);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.book.open("Blink").unwrap(), app.project);
+    assert!(app.book.draft().unwrap().is_none());
+}
+
+#[test]
+fn close_dialog_save_new_project_asks_for_name_then_quits() {
+    let fixture = Fixture::new();
+    let mut app = App::new(Ok(fixture.book())).unwrap();
+    app.project
+        .files
+        .get_mut(&app.active)
+        .unwrap()
+        .push_str("// draft");
+    app.dialog = Some(Dialog::Close);
+    let ctx = Context::default();
+    theme::setup(&ctx);
+    dialog_click(&mut app, &ctx, "Save and quit");
+    assert!(!app.closing);
+    assert!(matches!(app.dialog, Some(Dialog::Save(_, true))));
+    dialog_click(&mut app, &ctx, "Save and quit");
+    assert!(app.closing);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.book.open("Untitled").unwrap(), app.project);
+    assert!(app.book.draft().unwrap().is_none());
+}
+
+#[test]
+fn close_dialog_save_failure_stays_open_and_keeps_recovery_option() {
+    let fixture = Fixture::new();
+    let mut app = App::new(Ok(fixture.book())).unwrap();
+    app.save(Some("Blink")).unwrap();
+    app.project
+        .files
+        .get_mut(&app.active)
+        .unwrap()
+        .push_str("// draft");
+    fs::write(fixture.root().join("Blink/Blink.ino"), "// changed on disk").unwrap();
+    app.dialog = Some(Dialog::Close);
+    let ctx = Context::default();
+    theme::setup(&ctx);
+    dialog_click(&mut app, &ctx, "Save and quit");
+    assert!(!app.closing);
+    assert!(matches!(app.dialog, Some(Dialog::Close)));
+    assert!(app.notice.contains("Files changed on disk"));
+    dialog_click(&mut app, &ctx, "Quit");
+    assert!(app.closing);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.book.draft().unwrap(), Some(app.project.clone()));
+}
+
 #[test]
 fn desktop_controls_change_views_and_require_approval() {
     let fixture = Fixture::new();
@@ -301,7 +495,7 @@ fn save_commits_in_progress_caption_and_invalid_value_blocks_save() {
             assert!(app.dialog.is_none());
             assert_eq!(app.project, app.clean);
         } else {
-            assert!(matches!(app.dialog, Some(Dialog::Save(_))));
+            assert!(matches!(app.dialog, Some(Dialog::Save(..))));
             assert_eq!(
                 app.project.graph.as_ref().unwrap()["properties"]["r1"]["ohms"],
                 2200
@@ -662,6 +856,187 @@ fn preferences_reject_links_corruption_and_unknown_choices() {
 }
 
 #[test]
+fn dev_preference_round_trips_and_old_files_still_load() {
+    let fixture = Fixture::new();
+    let mut app = App::new(Ok(fixture.book())).unwrap();
+    assert!(!app.dev);
+    app.dev = true;
+    app.save_preferences().unwrap();
+    drop(app);
+    let app = App::new(Ok(fixture.book())).unwrap();
+    assert!(app.dev);
+    let path = fixture.root().join(".rust-preferences.json");
+    let mut data: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    data.as_object_mut().unwrap().remove("dev");
+    fs::write(&path, data.to_string()).unwrap();
+    drop(app);
+    let app = App::new(Ok(fixture.book())).unwrap();
+    assert!(!app.dev);
+    assert!(!app.notice.contains("Preferences unavailable"));
+}
+
+#[test]
+fn dev_menu_is_in_the_top_bar_only_in_dev_mode() {
+    let fixture = Fixture::new();
+    let mut app = App::new(Ok(fixture.book())).unwrap();
+    let ctx = Context::default();
+    theme::setup(&ctx);
+    let labels = |app: &mut App, ctx: &Context| {
+        let out = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840., 822.))),
+                ..Default::default()
+            },
+            |ctx| app.layout(ctx),
+        );
+        out.shapes
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                Shape::Text(text) => Some((
+                    text.galley.text().to_owned(),
+                    Rect::from_min_size(text.pos, text.galley.size()),
+                    shape.clip_rect,
+                )),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        !labels(&mut app, &ctx)
+            .iter()
+            .any(|(text, ..)| text == "Dev")
+    );
+    app.dev = true;
+    let labels = labels(&mut app, &ctx);
+    let menu = |name: &str| {
+        labels
+            .iter()
+            .find(|(text, ..)| text == name)
+            .map(|(_, rect, clip)| (*rect, *clip))
+    };
+    let (dev, clip) = menu("Dev").unwrap();
+    let (help, _) = menu("Help").unwrap();
+    assert!(
+        clip.contains_rect(dev) && clip.contains_rect(help),
+        "Dev {dev:?}, Help {help:?}, clip {clip:?}, all {labels:?}"
+    );
+    assert!(help.left() < dev.left());
+    app.request_restart();
+    assert!(app.restart);
+}
+
+#[test]
+fn dev_preview_circuit_diff_is_read_only() {
+    let fixture = Fixture::new();
+    let mut app = App::new(Ok(fixture.book())).unwrap();
+    app.open_preview(preview::Scenario::CircuitDiff);
+    assert!(matches!(app.dialog, Some(Dialog::Preview(_))));
+    let ctx = Context::default();
+    theme::setup(&ctx);
+    let labels = dialog_labels(&mut app, &ctx);
+    for expected in [
+        "Dev preview · Circuit diff",
+        "Sample data · nothing is applied, saved, built or sent",
+        "330 Ω → 470 Ω",
+        "−  r2.2 ↔ uno.D12",
+        "+  r2.2 ↔ uno.D11",
+        "2 added",
+        "1 removed",
+        "Preview · sample changes",
+    ] {
+        assert!(
+            labels.contains(expected),
+            "{expected} missing from {labels}"
+        );
+    }
+    assert_eq!(app.project, Project::new("Sketch"));
+}
+
+#[test]
+fn dev_previews_cover_output_chat_and_source() {
+    let fixture = Fixture::new();
+    let mut app = App::new(Ok(fixture.book())).unwrap();
+    let ctx = Context::default();
+    theme::setup(&ctx);
+    for (scenario, expected) in [
+        (
+            preview::Scenario::BuildFailure,
+            &[
+                "Dev preview · Build failure",
+                "Failed · sample diagnostics",
+                "error: 'D12' was not declared in this scope",
+            ][..],
+        ),
+        (
+            preview::Scenario::D13Trace,
+            &[
+                "Dev preview · D13 trace",
+                "D13 trace",
+                "D13  ·",
+                "Measured interval",
+            ][..],
+        ),
+        (
+            preview::Scenario::ChatReply,
+            &[
+                "Dev preview · Chat reply",
+                "Codex conversation",
+                "You",
+                "Codex",
+                "Applied to editor · unsaved",
+            ][..],
+        ),
+        (
+            preview::Scenario::SourceDiff,
+            &[
+                "Dev preview · Source diff",
+                "Proposed sketch change",
+                "-   delay(500);",
+                "+   if (millis() - last >= HALF_PERIOD_MS) {",
+            ][..],
+        ),
+    ] {
+        app.open_preview(scenario);
+        let labels = dialog_labels(&mut app, &ctx);
+        for expected in expected {
+            assert!(
+                labels.contains(expected),
+                "{expected} missing from {labels}"
+            );
+        }
+        assert_eq!(app.project, Project::new("Sketch"));
+    }
+}
+
+#[test]
+fn dev_preview_serial_burst_streams_quickly() {
+    let fixture = Fixture::new();
+    let mut app = App::new(Ok(fixture.book())).unwrap();
+    app.open_preview(preview::Scenario::SerialBurst);
+    let ctx = Context::default();
+    theme::setup(&ctx);
+    let labels = dialog_labels(&mut app, &ctx);
+    for expected in [
+        "Dev preview · Serial burst",
+        "Serial monitor",
+        "115200",
+        "bytes ·",
+    ] {
+        assert!(
+            labels.contains(expected),
+            "{expected} missing from {labels}"
+        );
+    }
+    assert_eq!(app.project, Project::new("Sketch"));
+}
+
+#[test]
+fn restart_target_is_an_existing_executable() {
+    let path = launch_path().unwrap();
+    assert!(path.is_absolute() && path.is_file());
+}
+
+#[test]
 fn circuit_review_matches_switch_fixture_and_keeps_edits_pending() {
     let fixture = Fixture::new();
     let mut app = App::new(Ok(fixture.book())).unwrap();
@@ -696,6 +1071,7 @@ fn circuit_review_matches_switch_fixture_and_keeps_edits_pending() {
             .collect::<Vec<_>>()
             .join("\n")
     };
+    let named = |s: &str, id: &str| s.lines().any(|line| line == id);
     let changes = labels(&mut app);
     for s in [
         "1 added",
@@ -711,10 +1087,10 @@ fn circuit_review_matches_switch_fixture_and_keeps_edits_pending() {
     }
     click(&mut app, &ctx, pos2(410., 64.));
     let before = labels(&mut app);
-    assert!(before.contains("sw  Pushbutton") && !before.contains("toggle  Switch"));
+    assert!(named(&before, "sw") && !named(&before, "toggle"));
     click(&mut app, &ctx, pos2(555., 64.));
     let after = labels(&mut app);
-    assert!(!after.contains("sw  Pushbutton") && after.contains("toggle  Switch"));
+    assert!(!named(&after, "sw") && named(&after, "toggle"));
     click(&mut app, &ctx, pos2(650., 64.));
     assert!(labels(&mut app).contains("+ // proposed"));
     assert_eq!(app.project, base);

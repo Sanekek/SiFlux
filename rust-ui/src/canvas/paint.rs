@@ -70,6 +70,15 @@ impl Canvas {
         let hovered = pointer.and_then(|pt| diagram.hit(pt));
         let mut connected = BTreeSet::new();
         let ghosts = overlay.is_some_and(|layer| layer.removed);
+        let wire_color = |pair: &[String; 2]| {
+            if pair.iter().any(|p| p == "uno.GND") {
+                rgb(0x939ca6)
+            } else if pair.iter().any(|p| p == "uno.5V" || p == "uno.3V3") {
+                rgb(0xd7998c)
+            } else {
+                rgb(0x93b3c6)
+            }
+        };
         if let Some(layer) = overlay.filter(|layer| layer.removed) {
             for &index in &layer.wires {
                 let points: Vec<_> = routes.paths[index]
@@ -77,11 +86,16 @@ impl Canvas {
                     .map(|&pt| view.point(pt))
                     .collect();
                 if points.len() >= 2 {
-                    p.extend(Shape::dashed_line(
-                        &points,
-                        Stroke::new(2.5 * z, rgb(0xda7178)),
-                        10. * z,
-                        5. * z,
+                    let color = wire_color(&diagram.wires[index]);
+                    p.add(Shape::line(points.clone(), Stroke::new(7. * z, PAPER)));
+                    p.add(Shape::line(
+                        points.clone(),
+                        Stroke::new(4.8 * z, review::REMOVED),
+                    ));
+                    p.add(Shape::line(points.clone(), Stroke::new(2. * z, PAPER)));
+                    p.add(Shape::line(
+                        points,
+                        Stroke::new(2. * z, color.gamma_multiply(0.2)),
                     ));
                 }
             }
@@ -91,28 +105,27 @@ impl Canvas {
             }
             for highlight in [false, true] {
                 for (index, (pair, path)) in diagram.wires.iter().zip(&routes.paths).enumerate() {
+                    let added = overlay.is_some_and(|layer| layer.wires.contains(&index));
                     if path.len() < 2
                         || highlight
                             != (self.pending.as_ref().is_some_and(|pin| pair.contains(pin))
-                                || overlay.is_some_and(|layer| layer.wires.contains(&index)))
+                                || added)
                     {
                         continue;
                     }
-                    let color = if highlight {
-                        if overlay.is_some() {
-                            rgb(0x52dc99)
-                        } else {
-                            GOLD
-                        }
-                    } else if pair.iter().any(|p| p == "uno.GND") {
-                        rgb(0x939ca6)
-                    } else if pair.iter().any(|p| p == "uno.5V" || p == "uno.3V3") {
-                        rgb(0xd7998c)
+                    let color = if highlight && !added {
+                        GOLD
                     } else {
-                        rgb(0x93b3c6)
+                        wire_color(pair)
                     };
                     let points: Vec<_> = path.iter().map(|&pt| view.point(pt)).collect();
                     p.add(Shape::line(points.clone(), Stroke::new(7. * z, PAPER)));
+                    if added {
+                        p.add(Shape::line(
+                            points.clone(),
+                            Stroke::new(4.8 * z, review::ADDED),
+                        ));
+                    }
                     p.add(Shape::line(points, Stroke::new(2. * z, color)));
                 }
             }
@@ -141,7 +154,7 @@ impl Canvas {
         }
         let mut parts = p.clone();
         if ghosts {
-            parts.set_opacity(0.55);
+            parts.set_opacity(0.30);
         }
         let p = &parts;
         let panel = &self.info["interactive"];
@@ -166,8 +179,8 @@ impl Canvas {
                         p.rect(
                             r,
                             4. * z,
-                            accent.gamma_multiply(0.13),
-                            Stroke::new(2. * z, accent.gamma_multiply(0.8)),
+                            accent.gamma_multiply(0.06),
+                            Stroke::new(2. * z, accent.gamma_multiply(0.4)),
                             StrokeKind::Middle,
                         );
                     }

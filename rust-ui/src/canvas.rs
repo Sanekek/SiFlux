@@ -982,6 +982,21 @@ mod tests {
         remove(&mut g, "R1", None);
         assert!(g["layout"].get("R1").is_none());
     }
+    #[test]
+    fn captions_keep_designators_and_values_but_not_part_names() {
+        let mut g = crate::project::Project::new("Circuit").graph.unwrap();
+        let mut c = Canvas::load(&g).unwrap();
+        let mut next = g.clone();
+        for kind in ["Pushbutton", "Switch", "Ground", "LED"] {
+            c.add(&mut next, kind, c.slot(kind), 0);
+        }
+        c.apply(&mut g, next, false).unwrap();
+        let caption = |id: &str| c.diagram.parts[id].caption.clone();
+        assert_eq!(caption("SW1"), "SW1");
+        assert_eq!(caption("SW2"), "SW2");
+        assert_eq!(caption("GND1"), "GND1");
+        assert_eq!(caption("D1"), "D1  Red");
+    }
 }
 
 #[cfg(test)]
@@ -1040,7 +1055,7 @@ mod editing {
         assert_eq!(g, saved);
         c.select(Selection::from(["red".into()]));
         c.change_value(&mut g, "LED", "Green");
-        assert_eq!(c.diagram.parts["red"].caption, "red  Green LED");
+        assert_eq!(c.diagram.parts["red"].caption, "red  Green");
         c.select(Selection::from(["r1".into(), "red".into(), "uno".into()]));
         c.execute(&mut g, Command::Rotate);
         let before = g.clone();

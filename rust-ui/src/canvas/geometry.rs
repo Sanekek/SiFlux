@@ -98,14 +98,11 @@ impl Part {
         if id == "uno" {
             return part;
         }
-        let original = g["parts"][id].as_str().unwrap_or_default();
-        let setting = property(kind).map(|q| q.display(comp)).unwrap_or_default();
+        // Labels show the reference designator and any value, never the
+        // descriptive part name: SW1, GND1, R1 220 Ω, LED1 Red.
         let caption = match kind {
             "Junction" => String::new(),
-            "LED" => format!("{setting} LED"),
-            "Potentiometer" if !setting.is_empty() => format!("Pot {setting}"),
-            _ if !setting.is_empty() && original != "10 kΩ pull-up" => setting,
-            _ => original.into(),
+            _ => property(kind).map(|q| q.display(comp)).unwrap_or_default(),
         };
         part.caption = if caption.is_empty() {
             id.into()
@@ -308,17 +305,17 @@ fn rgb_reference() {
     // Interior coordinates from Qt Board::routeWires on fixtures/multi.json.
     // Each entry lists successive elbow coordinates along alternating axes.
     let expected: &[&[f32]] = &[
-        &[17., 334., 180.71094, 416.],
-        &[30.460938, 8., 414., 108.],
+        &[17., 334., 147.14844, 416.],
+        &[41., 8., 414., 108.],
         &[210., 20., 402., 135.],
         &[41., 142., 210., 20., 402., 135.],
         &[210., 406., 390., 270.],
         &[],
-        &[778.125, 135.],
+        &[761.34375, 135.],
         &[29., 130., 186., 81.],
         &[198., 418., 402., 135.],
         &[555., 244., 451., 216.],
-        &[778.125, 135.],
+        &[761.34375, 135.],
         &[5., -16., 390., 81.],
         &[390., 162.],
         &[],
@@ -342,9 +339,9 @@ fn rgb_reference() {
     for (name, x, y) in [
         ("uno.GND", 210., 86.),
         ("uno.GND", 402., 135.),
-        ("a.A", 30.460938, 86.),
+        ("a.A", 41., 86.),
         ("uno.GND", 747., 135.),
-        ("uno.GND", 778.125, 216.),
+        ("uno.GND", 761.34375, 216.),
     ] {
         assert!(canvas.routes.branches.contains(&(name.into(), pos2(x, y))));
     }

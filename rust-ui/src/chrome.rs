@@ -89,6 +89,17 @@ fn separator(ui: &mut Ui) {
     ui.painter()
         .hline(r.x_range(), r.center().y, Stroke::new(1_f32, PANEL));
 }
+fn section(ui: &mut Ui, label: &str) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 23.), Sense::hover());
+    text(
+        ui.painter(),
+        r.left_center() + vec2(18., 0.),
+        Align2::LEFT_CENTER,
+        label,
+        11.,
+        MUTED,
+    );
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LayoutPrefs {
@@ -154,6 +165,11 @@ impl App {
             self.dialog = Some(Dialog::Close)
         } else {
             ctx.send_viewport_cmd(ViewportCommand::Close)
+        }
+    }
+    pub fn request_restart(&mut self) {
+        if !self.monitor.busy() && !self.agent.busy() {
+            self.restart = true;
         }
     }
     pub fn cycle(&mut self, back: bool) {
@@ -321,6 +337,10 @@ impl App {
                 let r = self.install(old);
                 self.report(r)
             }
+            separator(ui);
+            if item(ui, "Preferences…", "", true) {
+                self.dialog = Some(Dialog::Preferences(self.dev));
+            }
         });
         menu(ui, "View", 260., 133., |ui, item| {
             for (name, visible) in [
@@ -431,6 +451,25 @@ impl App {
                 ));
             }
         });
+        if self.dev {
+            menu(ui, "Dev", 238., 0., |ui, item| {
+                section(ui, "Previews");
+                for scenario in crate::preview::Scenario::ALL {
+                    if item(ui, scenario.title(), "", true) {
+                        self.open_preview(scenario);
+                    }
+                }
+                separator(ui);
+                if item(
+                    ui,
+                    "Restart app",
+                    "",
+                    !self.monitor.busy() && !self.agent.busy(),
+                ) {
+                    self.request_restart();
+                }
+            });
+        }
     }
     fn header(&mut self, ui: &mut Ui) {
         let r = ui.max_rect();
@@ -456,7 +495,11 @@ impl App {
             build.min - vec2(board_width + 18., 1.),
             vec2(board_width, 34.),
         );
-        let end = (board.left() - 86.).min(r.left() + 368.);
+        let end = if self.dev {
+            (board.left() - 4.).min(r.left() + 420.)
+        } else {
+            (board.left() - 86.).min(r.left() + 368.)
+        };
         let menu = Rect::from_min_max(r.min + vec2(12., 6.), pos2(end, r.bottom() - 6.));
         let mut bar = pane(ui, menu, "menu");
         MenuBar::new().ui(&mut bar, |ui| self.menus(ui));
@@ -469,19 +512,21 @@ impl App {
         }
         let title_rect =
             Rect::from_min_max(pos2(end + 3., r.top()), board.left_bottom() - vec2(12., 0.));
-        let title = format!(
-            "{}{}",
-            self.project.main(),
-            if self.dirty() { " *" } else { "" }
-        );
-        text(
-            &p.with_clip_rect(title_rect),
-            pos2(title_rect.center().x, r.center().y),
-            Align2::CENTER_CENTER,
-            &title,
-            13.,
-            INK,
-        );
+        if title_rect.width() >= 24. {
+            let title = format!(
+                "{}{}",
+                self.project.main(),
+                if self.dirty() { " *" } else { "" }
+            );
+            text(
+                &p.with_clip_rect(title_rect),
+                pos2(title_rect.center().x, r.center().y),
+                Align2::CENTER_CENTER,
+                &title,
+                13.,
+                INK,
+            );
+        }
         let mut chooser = pane(ui, board, "boards");
         chooser.visuals_mut().widgets.inactive.weak_bg_fill = FIELD;
         chooser.spacing_mut().interact_size.y = 34.;

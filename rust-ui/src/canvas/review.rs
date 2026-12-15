@@ -1,9 +1,9 @@
 //! Read-only, independently routed snapshots with a shared camera.
 use super::*;
 
-const ADDED: Color32 = rgb(0x56e09e);
-const CHANGED: Color32 = rgb(0x68b4ff);
-const REMOVED: Color32 = rgb(0xff8e97);
+pub(super) const ADDED: Color32 = rgb(0x56e09e);
+pub(super) const CHANGED: Color32 = rgb(0x68b4ff);
+pub(super) const REMOVED: Color32 = rgb(0xff8e97);
 
 #[derive(Default)]
 pub(super) struct Overlay {
@@ -31,6 +31,7 @@ pub struct Review {
     sketch: bool,
     pub diff: String,
     applied: bool,
+    read_only_label: &'static str,
 }
 
 // describe normalizes endpoint order. Paths and wire indices can change
@@ -100,6 +101,7 @@ impl Review {
             sketch: base.files != next.files,
             diff,
             applied: false,
+            read_only_label: "Applied · Read only",
         })
     }
 
@@ -109,6 +111,12 @@ impl Review {
         self.pan = Vec2::ZERO;
         self.applied = true;
         Box::new(self)
+    }
+
+    pub fn preview(self) -> Box<Self> {
+        let mut preview = self.applied();
+        preview.read_only_label = "Preview · sample changes";
+        preview
     }
 
     fn description(&self, id: &str) -> String {
@@ -322,7 +330,7 @@ impl Review {
                 ui.painter(),
                 r.left_bottom() + vec2(10., -23.),
                 Align2::LEFT_CENTER,
-                "Applied · Read only",
+                self.read_only_label,
                 14.,
                 MUTED,
             );

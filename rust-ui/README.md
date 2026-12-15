@@ -31,6 +31,15 @@ cargo build --manifest-path rust-ui/Cargo.toml --release --locked --offline
 ./rust-ui/target/release/siflux
 ```
 
+On Linux Wayland the preview requests nonblocking buffer swaps to keep
+the UI responsive when a workspace stops receiving frame callbacks.
+The driver can override this request. X11 retains the default swap interval.
+To check on Hyprland, leave an editor open, switch to another workspace
+for 30 seconds, then return and type. Repeat with a blinking caret and
+check for a compositor timeout. Three private headless Sway workspace
+cycles acknowledged hidden window configuration events with software
+rendering. Hyprland with NVIDIA remains unverified.
+
 Use Linux with procfs, a local filesystem supporting renameat2, and a
 trusted private sketchbook. The default is `$HOME/SiFlux`. Set
 `SIFLUX_HOME` to an absolute folder under an existing trusted parent to
@@ -82,7 +91,7 @@ and main file names such as `Pulse/Pulse.ino`. Keep backups.
   host-time observations. Verify the selected board and every file before
   approving each frozen snapshot. No sandbox for untrusted firmware.
   Only firmware enters the build. Project instructions are excluded.
-- **Edit → Review edits** and the right pane accept offline project replies
+- **Edit → Review edits** accepts offline project replies
   for review, rejection, acceptance and undo. For example, try this in a
   new sketch. The summary and both source versions appear before applying.
 
@@ -90,11 +99,56 @@ and main file names such as `Pulse/Pulse.ino`. Keep backups.
 {"summary":"Add a comment","files":[{"name":"Untitled.ino","text":"// Example\nvoid setup() {}\nvoid loop() {}\n"}],"parts":[],"remove":[],"disconnect":[],"connect":[],"action":"none","contact":0}
 ```
 
+## Codex panel
+
+On Linux x86-64 install the official Codex CLI separately using the
+`openai-codex` package. Sign in outside SiFlux with `/usr/bin/codex login`.
+Check `/usr/bin/codex login status` in a terminal. The panel uses the static
+executable at `/usr/lib/openai-codex/bin/codex` and requires Linux Landlock.
+Version 0.177.4 is the minimum. Newer version numbers have no upper limit.
+The client must still support the restricted execution options and structured
+output. A failed request never retries with weaker restrictions.
+
+- Choose a model and reasoning level below the composer. The fixed choices
+  come from the installed 0.177.4 catalog. Availability depends on your
+  account. Leave both at default to use the installed client's defaults.
+- **Agent** sends the board, all current files including unsaved text and
+  read-only project instructions, wiring if present and completed chat turns
+  to the default Codex account. Hover over the scope line to see filenames.
+  Inspect files before sending. The local filter catches only some secrets
+  and host paths. **Chat only** excludes project data and disallows changes
+  and runs. Switching modes, changing projects or **New chat** resets the
+  conversation and Turbo. History is in memory only.
+- Enter or **Send** submits a message. Shift+Enter adds a line. Try
+  “Make the built-in LED blink at 2 Hz.” **Stop** cancels the active request.
+  Firmware edits apply to existing tabs in memory. Expand **Changes** to
+  inspect them. **Undo changes** restores the previous snapshot while
+  the project still matches. Save explicitly. Combined wiring changes
+  have inline Apply and Reject controls.
+- **Turbo** skips wiring review. For an approved run with a recognized
+  compiler error it sends one repair request with the same project, chat
+  and first recognized filename and line number. Compiler logs stay local.
+  Each build or simulation requires explicit trust in the displayed snapshot,
+  tools and dependencies. Review all generated code. There is no sandbox
+  for untrusted builds. Agents cannot delete files, install libraries,
+  invoke a shell or access physical boards.
+- One request at a time, 32 messages, 1 MiB prompt, 256 KiB reply, 5 seconds
+  for the version and 120 seconds for the reply. Start a new chat on overflow.
+  CLI requests use private temporary directories, restricted execution and
+  ephemeral sessions. Landlock limits executable launches only. Use a trusted
+  client and host. Provider retention policies still apply.
+
+The [CLI review](../M3.md#codex-sidebar) covers provenance, licensing and
+runtime dependencies. No client binary is bundled. Rechecked the official
+[non-interactive interface](https://developers.openai.com/codex/noninteractive/),
+[authentication](https://developers.openai.com/codex/auth/) and
+[provider policies](../M2.md#provider-policy) on 2026-12-15. Use an eligible
+account and follow workspace policies. SiFlux never handles sign-in tokens.
+
 ## Scope and checks
 
-M2b, M3 and M4 stay open. The right pane is offline. Its model and quota
-indicators are inactive. No prompts, files or credentials are sent.
-Use the [Qt frontend](../M3.md#launch) for connected Codex workflows,
+M2b, M3 and M4 stay open. Use the [Qt frontend](../M3.md#launch) for
+quota refresh, saved chat sessions,
 setup dialogs, native file selection, saved pane preferences, graphical
 proposal comparison and the full serial load test. The Rust version
 still differs in multi-file operations, keyboard navigation, session
@@ -114,8 +168,17 @@ window evidence and [M3 checks](../M3.md#checks) for the reference suite.
 
 ## Verification record
 
-On Linux x86-64, the three commands above passed with 23 Rust frontend
-tests. They cover both recorded verdicts, file bounds, CRLF, Unicode,
+On Linux x86-64 the three commands above passed with 33 offline frontend
+tests. Python 3 is required for the process group fixture. Scripted replies
+and headless UI input covered model and effort selection, keyboard and
+button sending, cancellation, stale edits, Turbo, diagnostic filtering and
+expired build approval. Version parser fixtures include newer minor and
+major versions. The optional restricted launch passed with the local
+0.177.4 package using only version and help output. Run it from `rust-ui`
+with `cargo test --locked --offline restricted_client_help -- --ignored`.
+Signed-in replies and actual newer binaries remain unverified.
+
+The tests also cover both recorded verdicts, file bounds, CRLF, Unicode,
 permissions, links, recovery, conflicts, rename and undo, invalid wires,
 proposal scope, board and contact validation, input-bound approvals and
 headless egui pointer and keyboard events. Circuit tests cover all 14

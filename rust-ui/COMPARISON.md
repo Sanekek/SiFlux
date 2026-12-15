@@ -74,7 +74,7 @@ channel error in parentheses, over the full output including compositor
 decorations. Uniform backgrounds contribute heavily. This is not the
 percentage of identical pixels or a functional equivalence test.
 
-Remaining differences include glyph rasterization, the offline sidebar,
+At measurement time, differences included glyph rasterization, the then-offline sidebar,
 scrollbars, some control geometry and grid rendering. Populated circuits,
 dialogs, saved layouts, different fonts and other scales are outside this
 comparison. No Qt evidence was replaced.

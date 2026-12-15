@@ -134,11 +134,23 @@ impl Project {
         Ok(bytes)
     }
     pub fn review(&self, reply: &str, free: bool) -> Result<(Self, String)> {
+        let (next, diff, _) = self.response(reply, free, false)?;
+        if &next == self {
+            return Err("No changes".into());
+        }
+        Ok((next, diff))
+    }
+    pub fn response(&self, reply: &str, free: bool, agent: bool) -> Result<(Self, String, Value)> {
         if reply.len() > 1_000_000 {
             return Err("Proposal exceeds 1 MB".into());
         }
         let editable: Vec<_> = self.files.keys().filter(|k| *k != "AGENTS.md").collect();
-        let scope = json!({"free":free,"graph":self.graph,"editable":editable,"actions":["none"]});
+        let actions = if agent {
+            json!(["none", "build", "check"])
+        } else {
+            json!(["none"])
+        };
+        let scope = json!({"free":free,"graph":self.graph,"editable":editable,"actions":actions});
         let checked = desktop::project(format!("[{scope},{reply}]").as_bytes())?;
         let mut next = self.clone();
         let mut diff = format!(
@@ -160,9 +172,6 @@ impl Project {
             next.files.insert(name, text);
         }
         next.check()?;
-        if &next == self {
-            return Err("No changes".into());
-        }
-        Ok((next, diff))
+        Ok((next, diff, checked))
     }
 }

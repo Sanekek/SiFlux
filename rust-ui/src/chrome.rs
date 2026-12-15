@@ -388,7 +388,7 @@ impl App {
             if item(ui, "About SiFlux", "", true) {
                 self.dialog = Some(Dialog::Info(
                     "About SiFlux",
-                    "Rust desktop preview · Arduino sketch editor with Uno simulation.\nReview all sources before approving a build. Physical devices are disabled. Project replies are reviewed offline.",
+                    "Rust desktop preview · Arduino sketch editor with Uno simulation.\nReview all sources before approving a build. Physical devices are disabled. Send shares the indicated context with the official Codex CLI.",
                 ));
             }
         });
@@ -467,7 +467,7 @@ impl App {
                 return;
             }
             if ui.place(build, Button::new("Cancel")).clicked() {
-                self.monitor.cancel()
+                self.cancel_run()
             }
         } else if ui
             .place(build, Button::new("Build").min_size(build.size()))
@@ -765,146 +765,330 @@ impl App {
             }
         }
     }
+    fn conversation(&mut self, ui: &mut Ui) {
+        ui.set_width(ui.available_width());
+        if self.agent.messages.is_empty() && self.agent.status.is_empty() {
+            ui.add_space(16.);
+            ui.strong(if self.agent.chat_only {
+                "Ask about Arduino"
+            } else {
+                "What should we change?"
+            });
+            ui.add_space(5.);
+            let hint = if self.agent.chat_only {
+                "Ask a question without sharing project files."
+            } else {
+                "Describe a task. Codex edits the sketch in place. You can undo the last change."
+            };
+            ui.add(Label::new(RichText::new(hint).color(MUTED)).wrap());
+            if !self.agent.chat_only {
+                ui.add_space(10.);
+                for prompt in ["Explain this sketch", "Blink the built-in LED at 2 Hz"] {
+                    if ui.button(prompt).clicked() {
+                        self.panes.draft = prompt.into();
+                    }
+                }
+            }
+        }
+        for (role, body) in &self.agent.messages {
+            ui.add_space(9.);
+            ui.colored_label(if role == "You" { MUTED } else { crate::TEAL }, role);
+            ui.add(Label::new(body).wrap().selectable(true));
+        }
+        if self.agent.busy() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Working…");
+            });
+        }
+        if !self.agent.status.is_empty() {
+            ui.add_space(8.);
+            ui.add(Label::new(RichText::new(&self.agent.status).color(INK)).wrap());
+            if self.agent.pending.is_none()
+                && !self.agent.busy()
+                && let Some((role, body)) = self.agent.messages.last()
+                && role == "You"
+                && ui.button("Restore prompt").clicked()
+            {
+                self.panes.draft = body.clone();
+            }
+        }
+        if !self.agent.diff.is_empty() {
+            ui.collapsing("Changes", |ui| {
+                ui.add(Label::new(RichText::new(&self.agent.diff).monospace()).wrap());
+            });
+        }
+        if self.agent.pending.is_some() {
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(!self.monitor.busy(), Button::new("Apply"))
+                    .clicked()
+                    && let Some((base, next, board, action)) = self.agent.pending.take()
+                {
+                    if self.finish_fields() && self.project == base && self.board == board {
+                        if let Err(e) = self.apply_agent(next, &action) {
+                            self.agent.status = e.to_string()
+                        }
+                    } else {
+                        self.agent.status = "Project changed. Send again.".into()
+                    }
+                }
+                if ui.button("Reject").clicked() {
+                    self.agent.pending = None;
+                    self.agent.status = "Rejected".into();
+                }
+            });
+        } else if !self.agent.busy()
+            && self
+                .undo_review
+                .as_ref()
+                .is_some_and(|(_, after)| after == &self.project)
+            && ui
+                .add_enabled(!self.monitor.busy(), Button::new("Undo changes"))
+                .clicked()
+            && let Some((old, _)) = self.undo_review.take()
+        {
+            let result = self.install(old);
+            self.report(result);
+            self.agent.build = None;
+            self.agent.status = "Undone".into();
+        }
+        if let Some((base, board, simulate)) = &self.agent.build {
+            if *base != self.project || *board != self.board {
+                self.agent.build = None;
+                self.agent.status = "Snapshot changed. Build request expired.".into();
+            } else {
+                let label = if *simulate {
+                    "Trust & simulate"
+                } else {
+                    "Trust & build"
+                };
+                ui.separator();
+                ui.strong(format!("{} · {}", base.name, self.board_name()));
+                ui.add(
+                    Label::new("Review all files. Only run trusted code and tools. No sandbox.")
+                        .wrap(),
+                );
+                if self.agent.turbo {
+                    ui.add(Label::new("Turbo sends the project and first compiler error location for one repair if compilation fails.").wrap());
+                }
+                ui.collapsing("Snapshot", |ui| {
+                    for (name, source) in &base.files {
+                        if name != "AGENTS.md" {
+                            ui.colored_label(crate::TEAL, name);
+                            ui.add(Label::new(RichText::new(source).monospace()).wrap());
+                        }
+                    }
+                    if *simulate && let Some(graph) = &base.graph {
+                        ui.add(Label::new(format!("{graph:#}")).wrap());
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!self.monitor.busy(), Button::new(label))
+                        .clicked()
+                        && let Err(e) = self.trust_agent_build(ui.ctx().clone())
+                    {
+                        self.agent.status = e.to_string()
+                    }
+                    if ui.button("Skip").clicked() {
+                        self.agent.build = None;
+                    }
+                });
+            }
+        }
+    }
     fn chat(&mut self, ui: &mut Ui) {
         ui.set_min_size(ui.max_rect().size());
-        let r = Rect::from_min_max(
-            ui.max_rect().min + vec2(12., 10.),
-            ui.max_rect().max - vec2(10., if self.wiring { 8. } else { 6. }),
+        let r = ui.max_rect().shrink2(vec2(12., 10.));
+        let mut header = pane(
+            ui,
+            Rect::from_min_size(r.min, vec2(r.width(), 32.)),
+            "chat-header",
         );
-        let p = ui.painter().clone();
-        text(
-            &p,
-            r.min + vec2(0., 11.),
-            Align2::LEFT_CENTER,
-            "Chat",
-            16.,
-            INK,
-        );
-        for (x, label) in [(54., "5h"), (133., "7d")] {
-            if r.width() < x + 170. {
-                continue;
-            }
-            text(
-                &p,
-                r.min + vec2(x, 11.),
-                Align2::LEFT_CENTER,
-                label,
-                10.,
-                MUTED,
-            );
-            p.rect(
-                Rect::from_min_size(r.min + vec2(x + 16., 7.), vec2(55., 8.)),
-                0.,
-                rgb(0x242629),
-                SEP,
-                StrokeKind::Inside,
-            );
-        }
-        let new = Rect::from_min_size(r.right_top() - vec2(95., 0.), vec2(95., 24.));
-        if flat(ui, new, "+ New chat", false)
-            .on_hover_text("Clear the local draft")
-            .clicked()
-        {
-            self.panes.draft.clear();
-        }
-        let compose = Rect::from_min_max(r.left_bottom() - vec2(0., 121.), r.max);
-        let preview =
-            Rect::from_min_max(r.min + vec2(6., 22.), compose.right_top() - vec2(6., 80.));
-        let mut info = pane(ui, preview, "chat-info");
-        info.centered_and_justified(|ui|{
-            ui.add(Label::new(RichText::new("Describe a change or a test.\n\nReview sketch and wiring together. Approve\neach build and choose which results to send\nback.").color(MUTED).size(12.)).halign(Align::Center).wrap());
+        header.horizontal(|ui| {
+            ui.heading("Codex");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("+ New chat").clicked() {
+                    self.agent.reset();
+                    self.panes.draft.clear();
+                }
+            });
         });
-        let context = format!(
-            "Offline review · {} · {} view",
-            self.board_name(),
-            if self.wiring { "Wiring" } else { "Code" }
+        let compose = Rect::from_min_max(r.left_bottom() - vec2(0., 125.), r.max);
+        let mut settings = pane(
+            ui,
+            Rect::from_min_max(compose.min - vec2(0., 62.), compose.right_top()),
+            "chat-settings",
         );
-        text(
-            &p,
-            compose.min - vec2(0., 54.),
-            Align2::LEFT_CENTER,
-            &context,
-            12.,
-            MUTED,
-        );
-        let agent = Rect::from_min_size(compose.min - vec2(0., 40.), vec2(r.width() - 139., 33.));
-        p.rect(agent, 2., FIELD, SEP, StrokeKind::Inside);
-        text(
-            &p.with_clip_rect(agent),
-            agent.left_center() + vec2(11., 0.),
-            Align2::LEFT_CENTER,
-            "Project agent",
-            13.,
-            INK,
-        );
-        if ui
-            .interact(agent, ui.id().with("review"), Sense::click())
-            .on_hover_text("Review a local JSON proposal. No client connected.")
-            .clicked()
-        {
-            self.dialog = Some(Dialog::Proposal(String::new()))
-        }
-        let instructions = Rect::from_min_size(agent.right_top() + vec2(7., 0.), vec2(132., 33.));
-        if ui
-            .place(
-                instructions,
-                Button::new("AGENTS.md").min_size(instructions.size()),
+        settings.horizontal(|ui| {
+            let enabled =
+                !self.agent.busy() && !self.agent.verifying && self.agent.pending.is_none();
+            ui.add_enabled_ui(enabled, |ui| {
+                let mut chat = self.agent.chat_only;
+                ComboBox::from_id_salt("mode")
+                    .selected_text(if chat { "Chat only" } else { "Agent" })
+                    .width(104.)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut chat, false, "Agent");
+                        ui.selectable_value(&mut chat, true, "Chat only");
+                    });
+                if chat != self.agent.chat_only {
+                    self.agent.reset();
+                    self.agent.chat_only = chat;
+                }
+                if !chat {
+                    let hint =
+                        "Auto-apply wiring and repair failed approved builds. Devices stay off.";
+                    ui.checkbox(&mut self.agent.turbo, "Turbo")
+                        .on_hover_text(hint);
+                    if ui.available_width() >= 94.
+                        && self.project.files.contains_key("AGENTS.md")
+                        && ui.button("AGENTS.md").clicked()
+                    {
+                        self.active = "AGENTS.md".into();
+                        self.wiring = false;
+                        self.panes.section = 2;
+                    }
+                }
+            });
+        });
+        let scope = if self.agent.chat_only {
+            "Sends chat only".into()
+        } else {
+            format!(
+                "Sends all tabs{} · {}",
+                if self.project.graph.is_some() {
+                    " + wiring"
+                } else {
+                    ""
+                },
+                self.board
             )
-            .clicked()
-        {
-            if self.project.files.contains_key("AGENTS.md") {
-                self.active = "AGENTS.md".into();
-                self.wiring = false;
-                self.panes.section = 2;
-            } else {
-                self.filename = "AGENTS.md".into();
-                self.dialog = Some(Dialog::Add)
-            }
+        };
+        let label =
+            settings.add(Label::new(RichText::new(scope).size(12.).color(MUTED)).truncate());
+        if !self.agent.chat_only {
+            let names = self
+                .project
+                .files
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            label.on_hover_text(format!("Includes unsaved files and chat history. Check for sensitive data before sending.\n{names}"));
         }
-        p.rect(
+        let mut history = pane(
+            ui,
+            Rect::from_min_max(r.min + vec2(0., 36.), compose.right_top() - vec2(0., 70.)),
+            "conversation",
+        );
+        ScrollArea::vertical()
+            .stick_to_bottom(true)
+            .auto_shrink([false, false])
+            .show(&mut history, |ui| {
+                self.conversation(ui);
+            });
+        ui.painter().rect(
             compose,
             8.,
             rgb(0x202124),
             Stroke::new(1_f32, rgb(0x606266)),
             StrokeKind::Inside,
         );
-        let draft = Rect::from_min_max(compose.min + vec2(13., 11.), compose.max - vec2(12., 42.));
-        let mut input = pane(ui, draft, "draft");
-        input.style_mut().override_font_id = Some(FontId::monospace(14.));
+        let mut input = pane(
+            ui,
+            Rect::from_min_max(compose.min + vec2(10., 9.), compose.max - vec2(10., 39.)),
+            "draft",
+        );
+        let id = input.id().with("prompt");
+        let enter = input.memory(|m| m.has_focus(id))
+            && input.is_enabled() && !Popup::is_any_open(input.ctx())
+            && input.input_mut(|i| {
+                let mut send=false;
+                i.events.retain(|event|{
+                    let plain=matches!(event,Event::Key{key:Key::Enter,pressed:true,modifiers,..} if modifiers.is_none());
+                    send|=plain;
+                    !plain
+                });
+                send
+            });
         ScrollArea::vertical().show(&mut input, |ui| {
             ui.add(
                 TextEdit::multiline(&mut self.panes.draft)
-                    .hint_text("Describe a change or a test…")
+                    .id(id)
+                    .hint_text("Ask Codex…")
                     .frame(false)
                     .char_limit(65536)
                     .desired_width(f32::INFINITY)
                     .desired_rows(3),
             );
         });
-        text(
-            &p,
-            compose.left_bottom() + vec2(11., -26.),
-            Align2::LEFT_CENTER,
-            "Codex default",
-            12.,
-            MUTED,
+        let mut controls = pane(
+            ui,
+            Rect::from_min_max(
+                compose.left_bottom() + vec2(6., -34.),
+                compose.max - vec2(6., 3.),
+            ),
+            "chat-controls",
         );
-        text(
-            &p,
-            compose.right_bottom() - vec2(144., 26.),
-            Align2::LEFT_CENTER,
-            "Default",
-            12.,
-            MUTED,
-        );
-        p.hline(compose.shrink(8.).x_range(), compose.bottom() - 9., SEP);
-        let send = Rect::from_min_size(compose.max - vec2(31., 39.), vec2(24., 25.));
-        if ui
-            .place(send, Button::new("↑"))
-            .on_hover_text("Offline only. Preview a pasted project reply. No message is sent.")
-            .clicked()
-        {
-            self.dialog = Some(Dialog::Proposal(self.panes.draft.clone()))
+        let busy = self.agent.busy() || self.agent.verifying;
+        let mut send = enter;
+        controls.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
+            let width = ui.available_width() - 60.;
+            for (name, list, index, w) in [
+                (
+                    "Model",
+                    crate::codex::MODELS,
+                    &mut self.agent.model,
+                    width * 0.61,
+                ),
+                (
+                    "Reasoning",
+                    crate::codex::EFFORTS,
+                    &mut self.agent.effort,
+                    width * 0.39,
+                ),
+            ] {
+                ui.allocate_ui_with_layout(vec2(w, 24.), Layout::top_down(Align::Min), |ui| {
+                    ComboBox::from_id_salt(name)
+                        .selected_text(list[*index])
+                        .width(w)
+                        .truncate()
+                        .show_ui(ui, |ui| {
+                            for (i, label) in list.iter().enumerate() {
+                                ui.selectable_value(index, i, *label);
+                            }
+                        })
+                        .response
+                        .on_hover_text(name);
+                });
+            }
+            if busy {
+                if ui.button("Stop").clicked() {
+                    if self.agent.verifying {
+                        self.cancel_run();
+                    } else {
+                        self.agent.cancel()
+                    }
+                }
+            } else {
+                send |= ui
+                    .add_enabled(
+                        !self.panes.draft.trim().is_empty() && self.agent.pending.is_none(),
+                        Button::new("Send"),
+                    )
+                    .on_hover_text("Enter sends · Shift+Enter adds a line")
+                    .clicked();
+            }
+        });
+        if send && !busy && !self.panes.draft.trim().is_empty() && self.agent.pending.is_none() {
+            let text = self.panes.draft.clone();
+            match self.send_agent(&text, ui.ctx().clone()) {
+                Ok(()) => self.panes.draft.clear(),
+                Err(e) => self.agent.status = e.to_string(),
+            }
         }
     }
     fn status(&mut self, ui: &mut Ui) {
@@ -1037,7 +1221,7 @@ impl App {
         }
         if self.panes.right {
             SidePanel::right("chat")
-                .width_range(200. ..=right.max(width * 0.38))
+                .width_range(262. ..=right.max(width * 0.38))
                 .default_width(right + 2.)
                 .frame(frame)
                 .show(ctx, |ui| {

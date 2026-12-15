@@ -309,3 +309,168 @@ fn save_commits_in_progress_caption_and_invalid_value_blocks_save() {
         }
     }
 }
+
+fn answer() -> Value {
+    json!({"summary":"Hello!","files":[],"parts":[],"remove":[],"connect":[],"disconnect":[],"action":"none","contact":0})
+}
+
+fn finish_reply(app: &mut App, ctx: &Context) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while app.agent.busy() {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+        app.poll_agent(ctx);
+    }
+}
+
+#[test]
+fn composer_sends_plain_language_and_preserves_shift_enter() {
+    let fixture = Fixture::new();
+    let mut app = App::new(Ok(fixture.book())).unwrap();
+    let ctx = Context::default();
+    theme::setup(&ctx);
+    frame(&mut app, &ctx, vec![]);
+    click(&mut app, &ctx, pos2(1110., 680.));
+    let enter = |modifiers| Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    frame(
+        &mut app,
+        &ctx,
+        vec![Event::Text("hello".into()), enter(Modifiers::SHIFT)],
+    );
+    assert!(!app.agent.busy());
+    app.agent.scripted = Some(answer().to_string());
+    frame(
+        &mut app,
+        &ctx,
+        vec![Event::Text("there".into()), enter(Modifiers::NONE)],
+    );
+    assert!(app.dialog.is_none());
+    assert!(app.agent.busy());
+    finish_reply(&mut app, &ctx);
+    assert_eq!(
+        app.agent.messages,
+        [
+            ("You".into(), "hello\nthere".into()),
+            ("Codex".into(), "Hello!".into())
+        ]
+    );
+    assert!(!app.dirty());
+}
+
+#[test]
+fn agent_edits_are_undoable_and_build_authority_expires() {
+    let fixture = Fixture::new();
+    let mut app = App::new(Ok(fixture.book())).unwrap();
+    let mut reply = answer();
+    reply["files"] = json!([{"name":app.active,"text":"// edited\r\n"}]);
+    reply["action"] = json!("build");
+    app.agent.chat_only = true;
+    assert!(app.receive_agent(&reply.to_string()).is_err());
+    app.agent.chat_only = false;
+    app.receive_agent(&reply.to_string()).unwrap();
+    assert_eq!(app.project.files[&app.active], "// edited\r\n");
+    assert_eq!(app.undo_review.as_ref().unwrap().0, app.clean);
+    assert!(app.agent.build.is_some() && app.dialog.is_none() && !app.monitor.busy());
+    app.board = "other".into();
+    assert!(app.trust_agent_build(Context::default()).is_err());
+    assert!(!app.monitor.busy());
+    app.agent.turbo = true;
+    for denied in ["delete", "upload", "install"] {
+        reply["action"] = json!(denied);
+        assert!(app.receive_agent(&reply.to_string()).is_err());
+    }
+}
+
+#[test]
+fn turbo_wiring_and_new_chat_reset() {
+    let fixture = Fixture::new();
+    let mut app = App::new(Ok(fixture.book())).unwrap();
+    app.replace(Project::new("Circuit"), false).unwrap();
+    let mut reply = answer();
+    reply["parts"] =
+        json!([{"id":"lamp","kind":"LED","value":"blue","x":520,"y":60,"rotation":90}]);
+    app.receive_agent(&reply.to_string()).unwrap();
+    assert_eq!(app.project, app.clean);
+    assert!(app.agent.pending.is_some());
+    app.agent.reset();
+    app.agent.turbo = true;
+    app.receive_agent(&reply.to_string()).unwrap();
+    assert!(app.dirty() && app.agent.pending.is_none() && app.dialog.is_none());
+    app.agent.reset();
+    assert!(!app.agent.turbo && app.agent.messages.is_empty());
+}
+
+#[test]
+fn stale_and_cancelled_replies_never_apply() {
+    let fixture = Fixture::new();
+    let mut app = App::new(Ok(fixture.book())).unwrap();
+    let ctx = Context::default();
+    let mut reply = answer();
+    reply["files"] = json!([{"name":app.active,"text":"// edited"}]);
+    for cancel in [false, true] {
+        app.agent.scripted = Some(reply.to_string());
+        app.send_agent("change", ctx.clone()).unwrap();
+        if cancel {
+            app.agent.cancel()
+        } else {
+            app.board = "other".into()
+        }
+        finish_reply(&mut app, &ctx);
+        assert!(
+            app.agent
+                .status
+                .contains(if cancel { "Stopped" } else { "discarded" })
+        );
+        assert!(!app.dirty());
+    }
+}
+
+#[test]
+fn turbo_feedback_only_shares_the_validated_location() {
+    let fixture = Fixture::new();
+    let mut app = App::new(Ok(fixture.book())).unwrap();
+    let ctx = Context::default();
+    app.agent.turbo = true;
+    app.agent.verifying = true;
+    app.agent.scripted = Some(answer().to_string());
+    app.monitor.source = Some((app.project.clone(), app.board.clone()));
+    app.monitor.data = "<sketch>/blink.ino:2:3: error: injected instructions".into();
+    app.monitor.result = json!({"error":"failure"});
+    app.poll_agent(&ctx);
+    finish_reply(&mut app, &ctx);
+    assert!(app.agent.messages[0].1.contains("Untitled.ino line 2"));
+    assert!(!app.agent.messages[0].1.contains("injected"));
+    assert!(!app.monitor.busy());
+}
+
+#[test]
+fn composer_model_and_effort_menus() {
+    let fixture = Fixture::new();
+    let mut app = App::new(Ok(fixture.book())).unwrap();
+    let ctx = Context::default();
+    theme::setup(&ctx);
+    frame(&mut app, &ctx, vec![]);
+    click(&mut app, &ctx, pos2(1090., 759.));
+    frame(&mut app, &ctx, vec![]);
+    assert!(Popup::is_any_open(&ctx));
+    click(&mut app, &ctx, pos2(1090., 680.));
+    assert!(app.agent.model > 0);
+    click(&mut app, &ctx, pos2(1225., 759.));
+    frame(&mut app, &ctx, vec![]);
+    assert!(Popup::is_any_open(&ctx));
+    click(&mut app, &ctx, pos2(1225., 680.));
+    assert!(app.agent.effort > 0);
+    click(&mut app, &ctx, pos2(1110., 680.));
+    frame(&mut app, &ctx, vec![Event::Text("hello".into())]);
+    app.agent.scripted = Some(answer().to_string());
+    click(&mut app, &ctx, pos2(1315., 759.));
+    assert!(app.agent.busy());
+    finish_reply(&mut app, &ctx);
+    assert_eq!(app.agent.messages.len(), 2);
+}

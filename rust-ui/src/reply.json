@@ -1,0 +1,18 @@
+{
+"type":"object","additionalProperties":false,
+"properties":{
+ "summary":{"type":"string"},"files":{"type":"array","items":{"type":"object","additionalProperties":false,
+ "properties":{"name":{"type":"string"},"text":{"type":"string"}},"required":["name","text"]}},
+ "action":{"type":"string","enum":["none","build","check"]},"contact":{"type":"integer","enum":[0]},
+ "parts":{"type":"array","items":{"type":"object","additionalProperties":false,
+ "properties":{"id":{"type":"string"},"kind":{"type":"string"},"x":{"type":"integer"},
+ "y":{"type":"integer"},"rotation":{"type":"integer","enum":[0,90,180,270]},"value":{"type":"string"}},
+ "required":["id","kind","x","y","rotation","value"]}},
+ "remove":{"type":"array","items":{"type":"string"}},
+ "disconnect":{"type":"array","items":{"$ref":"#/$defs/wire"}},
+ "connect":{"type":"array","items":{"$ref":"#/$defs/wire"}}
+},
+"required":["summary","files","action","contact","parts","remove","disconnect","connect"],
+"$defs":{"wire":{"type":"object","additionalProperties":false,
+"properties":{"a":{"type":"string"},"b":{"type":"string"}},"required":["a","b"]}}
+}

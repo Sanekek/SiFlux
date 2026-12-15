@@ -1,5 +1,7 @@
+mod agent;
 mod canvas;
 mod chrome;
+mod codex;
 mod editor;
 mod project;
 mod route;
@@ -18,6 +20,12 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {
+        // Hidden workspaces can withhold frame callbacks while the UI
+        // thread needs to answer compositor pings. Match winit's selection.
+        #[cfg(target_os = "linux")]
+        vsync: !["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+            .iter()
+            .any(|key| std::env::var(key).is_ok_and(|value| !value.is_empty())),
         viewport: ViewportBuilder::default()
             .with_inner_size([1240., 800.])
             .with_min_inner_size([840., 550.]),
@@ -52,6 +60,7 @@ enum Dialog {
 
 struct App {
     panes: chrome::Panes,
+    agent: agent::Agent,
     book: Book,
     project: Project,
     base: Option<Project>,
@@ -93,6 +102,7 @@ impl App {
         }
         Ok(Self {
             panes: Default::default(),
+            agent: Default::default(),
             book,
             active: project.main(),
             base: None,
@@ -153,6 +163,7 @@ impl App {
         self.clean = self.project.clone();
         self.monitor = Monitor::initial(self.wiring);
         self.panes.reset_draft();
+        self.agent.reset();
         self.board = "uno".into();
         self.draft_due = None;
         self.notice = "Ready".into();
@@ -502,6 +513,7 @@ impl eframe::App for App {
             self.dialog = Some(Dialog::Close);
         }
         let before = self.project.clone();
+        self.poll_agent(ctx);
         let unlocked = self.dialog.is_none();
         if unlocked {
             if !self.monitor.busy() && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::O)) {
@@ -542,7 +554,7 @@ impl eframe::App for App {
             {
                 self.ask_build(false, None)
             } else if ctx.input(|i| i.key_pressed(Key::Escape)) {
-                self.monitor.cancel()
+                self.cancel_run()
             }
         }
         self.layout(ctx);

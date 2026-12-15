@@ -2,6 +2,7 @@
 //! All file names come from validated single components. Never recurse on cleanup.
 use crate::{
     Result,
+    preferences::Preferences,
     project::{Project, check_name},
 };
 use std::{
@@ -91,6 +92,15 @@ impl Book {
         Self::new(&path)
     }
     pub fn new(path: &Path) -> Result<Self> {
+        Self::access(path, true)
+    }
+    pub fn existing(path: &Path) -> Result<Self> {
+        Self::access(path, false)
+    }
+    pub fn location(&self) -> Result<PathBuf> {
+        Ok(fs::read_link(pinned(&self.0))?)
+    }
+    fn access(path: &Path, create: bool) -> Result<Self> {
         if !path.is_absolute()
             || path
                 .components()
@@ -115,9 +125,11 @@ impl Book {
         if meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0 {
             return Err("Use a trusted sketchbook parent".into());
         }
-        match DirBuilder::new().mode(0o700).create(&root) {
-            Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e.into()),
-            _ => {}
+        if create {
+            match DirBuilder::new().mode(0o700).create(&root) {
+                Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e.into()),
+                _ => {}
+            }
         }
         let file = open(&root, true)?;
         if file.metadata()?.mode() & 0o077 != 0 {
@@ -220,6 +232,28 @@ impl Book {
         }
         Ok(())
     }
+    pub fn preferences(&self) -> Result<Option<Preferences>> {
+        let path = pinned(&self.0).join(".rust-preferences.json");
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+            Ok(_) => Ok(Some(serde_json::from_str(&read(&path, 4096)?)?)),
+        }
+    }
+
+    pub fn save_preferences(&self, preferences: &Preferences) -> Result<()> {
+        let root = pinned(&self.0);
+        let tmp = root.join(".rust-preferences.tmp");
+        // The exclusive sketchbook lock also covers interrupted preference writes.
+        if tmp.symlink_metadata().is_ok() {
+            fs::remove_file(&tmp)?;
+        }
+        write_new(&tmp, &serde_json::to_vec(preferences)?)?;
+        fs::rename(tmp, root.join(".rust-preferences.json"))?;
+        self.0.sync_all()?;
+        Ok(())
+    }
+
     pub fn draft(&self) -> Result<Option<Project>> {
         let path = pinned(&self.0).join(".rust-draft");
         if let Err(e) = path.symlink_metadata() {
@@ -244,5 +278,45 @@ impl Book {
             fs::remove_file(path)?;
         }
         Ok(())
+    }
+}
+
+impl Book {
+    fn trust_path(&self, name: &str) -> Result<PathBuf> {
+        check_name(name)?;
+        Ok(pinned(&self.0).join(format!(".rust-trust-{name}")))
+    }
+
+    fn fingerprint(project: &Project, board: &str) -> Result<String> {
+        let bytes = serde_json::to_vec(&("local-build-v1", board, project))?;
+        let hash = ring::digest::digest(&ring::digest::SHA256, &bytes);
+        Ok(serde_json::to_string(hash.as_ref())?)
+    }
+
+    pub fn trusted(&self, project: &Project, board: &str) -> bool {
+        self.trust_path(&project.name)
+            .and_then(|path| read(&path, 128))
+            .is_ok_and(|saved| {
+                Self::fingerprint(project, board).is_ok_and(|current| current == saved)
+            })
+    }
+
+    pub fn trust(&self, project: &Project, board: &str) -> Result<()> {
+        let path = self.trust_path(&project.name)?;
+        let temp = pinned(&self.0).join(".rust-trust-new.tmp");
+        // Recover a staging file left by an interrupted write under the book lock.
+        if temp.symlink_metadata().is_ok() {
+            fs::remove_file(&temp)?;
+        }
+        write_new(&temp, Self::fingerprint(project, board)?.as_bytes())?;
+        fs::rename(temp, path)?;
+        Ok(())
+    }
+
+    pub fn forget_trust(&self, name: &str) -> Result<()> {
+        match fs::remove_file(self.trust_path(name)?) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            result => Ok(result?),
+        }
     }
 }

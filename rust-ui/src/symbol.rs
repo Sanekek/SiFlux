@@ -66,7 +66,7 @@ fn paint(
             );
             let title = Rect::from_two_pos(point(-60., 1. - half), point(60., 34. - half));
             p.rect_filled(title, 0., rgb(0x2d3034));
-            if z >= 0.58 {
+            if z * p.ctx().pixels_per_point() >= 0.58 {
                 let galley = p.layout_no_wrap("Uno Rev3".into(), FontId::monospace(14. * z), INK);
                 let angle = if deg.is_multiple_of(180) {
                     0.

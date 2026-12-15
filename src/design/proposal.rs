@@ -60,13 +60,20 @@ impl Part {
                 _ => return Err("This part has no editable value".into()),
             };
             plan.properties.insert(id.clone(), property);
-        } else if existing.is_none()
-            && matches!(
-                self.kind.as_str(),
-                "Potentiometer" | "Capacitor" | "Inductor"
-            )
-        {
-            return Err("Specify the new part's value in base units".into());
+        } else if existing.is_none() {
+            let required = match self.kind.as_str() {
+                "Potentiometer" => Some(("ohms", "10000")),
+                "Capacitor" => Some(("picofarads", "100000")),
+                "Inductor" => Some(("nanohenries", "10000")),
+                _ => None,
+            };
+            if let Some((unit, example)) = required {
+                return Err(format!(
+                    "New {} requires a value in {unit}, for example \"{example}\".",
+                    self.kind
+                )
+                .into());
+            }
         }
         let mut position = [self.x, self.y];
         if !free && plan.layout.get(&id) != Some(&position) {

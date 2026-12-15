@@ -11,6 +11,7 @@ eframe = { version = "=0.33.3", default-features = false, features = ["default_f
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 libc = "0.2"
+ring = "0.17"
 
 [profile.release]
 strip = true

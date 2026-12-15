@@ -16,7 +16,18 @@ impl View {
     pub fn rect(self, r: Rect) -> Rect {
         Rect::from_min_max(self.point(r.min), self.point(r.max))
     }
-    fn grid(self, p: &Painter) {
+    pub(super) fn routing(self, p: &Painter) {
+        text(
+            p,
+            self.bounds.right_top() + vec2(-10., 8.),
+            Align2::RIGHT_TOP,
+            "Routing…",
+            12.,
+            MUTED,
+        );
+        p.ctx().request_repaint();
+    }
+    pub(super) fn grid(self, p: &Painter) {
         let bounds = self.bounds;
         let center = self.zero;
         let z = self.z;
@@ -42,75 +53,128 @@ impl View {
     }
 }
 impl Canvas {
-    pub(super) fn render(&mut self, p: &Painter, view: View, pointer: Option<Pos2>, sample: u32) {
-        view.grid(p);
+    pub(super) fn render(
+        &self,
+        p: &Painter,
+        view: View,
+        pointer: Option<Pos2>,
+        sample: u32,
+        overlay: Option<&review::Overlay>,
+    ) {
         let z = view.z;
-        let (diagram, routes) = if let Some((_, d, r)) = &mut self.preview {
-            (&*d, r)
+        let (diagram, routes) = if let Some((_, d, r)) = &self.preview {
+            (d, r)
         } else {
-            (&self.diagram, &mut self.routes)
+            (&self.diagram, &self.routes)
         };
-        if routes.advance(diagram) {
-            text(
-                p,
-                view.bounds.right_top() + vec2(-10., 8.),
-                Align2::RIGHT_TOP,
-                "Routing…",
-                12.,
-                MUTED,
-            );
-            p.ctx().request_repaint()
-        }
         let hovered = pointer.and_then(|pt| diagram.hit(pt));
         let mut connected = BTreeSet::new();
-        for pair in &diagram.wires {
-            connected.extend(pair);
-        }
-        for highlight in [false, true] {
-            for (pair, path) in diagram.wires.iter().zip(&routes.paths) {
-                if path.len() < 2
-                    || highlight != self.pending.as_ref().is_some_and(|pin| pair.contains(pin))
-                {
-                    continue;
+        let ghosts = overlay.is_some_and(|layer| layer.removed);
+        if let Some(layer) = overlay.filter(|layer| layer.removed) {
+            for &index in &layer.wires {
+                let points: Vec<_> = routes.paths[index]
+                    .iter()
+                    .map(|&pt| view.point(pt))
+                    .collect();
+                if points.len() >= 2 {
+                    p.extend(Shape::dashed_line(
+                        &points,
+                        Stroke::new(2.5 * z, rgb(0xda7178)),
+                        10. * z,
+                        5. * z,
+                    ));
                 }
-                let color = if highlight {
-                    GOLD
-                } else if pair.iter().any(|p| p == "uno.GND") {
-                    rgb(0x939ca6)
-                } else if pair.iter().any(|p| p == "uno.5V" || p == "uno.3V3") {
-                    rgb(0xd7998c)
-                } else {
-                    rgb(0x93b3c6)
-                };
-                let points: Vec<_> = path.iter().map(|&pt| view.point(pt)).collect();
-                p.add(Shape::line(points.clone(), Stroke::new(7. * z, PAPER)));
-                p.add(Shape::line(points, Stroke::new(2. * z, color)));
+            }
+        } else {
+            for pair in &diagram.wires {
+                connected.extend(pair);
+            }
+            for highlight in [false, true] {
+                for (index, (pair, path)) in diagram.wires.iter().zip(&routes.paths).enumerate() {
+                    if path.len() < 2
+                        || highlight
+                            != (self.pending.as_ref().is_some_and(|pin| pair.contains(pin))
+                                || overlay.is_some_and(|layer| layer.wires.contains(&index)))
+                    {
+                        continue;
+                    }
+                    let color = if highlight {
+                        if overlay.is_some() {
+                            rgb(0x52dc99)
+                        } else {
+                            GOLD
+                        }
+                    } else if pair.iter().any(|p| p == "uno.GND") {
+                        rgb(0x939ca6)
+                    } else if pair.iter().any(|p| p == "uno.5V" || p == "uno.3V3") {
+                        rgb(0xd7998c)
+                    } else {
+                        rgb(0x93b3c6)
+                    };
+                    let points: Vec<_> = path.iter().map(|&pt| view.point(pt)).collect();
+                    p.add(Shape::line(points.clone(), Stroke::new(7. * z, PAPER)));
+                    p.add(Shape::line(points, Stroke::new(2. * z, color)));
+                }
+            }
+            for (pin, at) in &routes.branches {
+                p.circle_filled(
+                    view.point(*at),
+                    3.8 * z,
+                    if self.pending.as_ref() == Some(pin) {
+                        GOLD
+                    } else {
+                        rgb(0xb4c5ce)
+                    },
+                );
+            }
+            if let Some(start) = self.pending.as_ref().and_then(|id| diagram.pins.get(id))
+                && let Some(end) = pointer
+            {
+                let to = hovered.as_ref().map_or(end, |id| diagram.pins[id].0);
+                p.extend(Shape::dashed_line(
+                    &[view.point(start.0), view.point(to)],
+                    Stroke::new(1.5 * z, GOLD),
+                    6. * z,
+                    3. * z,
+                ));
             }
         }
-        for (pin, at) in &routes.branches {
-            p.circle_filled(
-                view.point(*at),
-                3.8 * z,
-                if self.pending.as_ref() == Some(pin) {
-                    GOLD
-                } else {
-                    rgb(0xb4c5ce)
-                },
-            );
+        let mut parts = p.clone();
+        if ghosts {
+            parts.set_opacity(0.55);
         }
-        if let Some(start) = self.pending.as_ref().and_then(|id| diagram.pins.get(id))
-            && let Some(end) = pointer
-        {
-            let to = hovered.as_ref().map_or(end, |id| diagram.pins[id].0);
-            p.extend(Shape::dashed_line(
-                &[view.point(start.0), view.point(to)],
-                Stroke::new(1.5 * z, GOLD),
-                6. * z,
-                3. * z,
-            ));
-        }
+        let p = &parts;
         let panel = &self.info["interactive"];
         for (id, part) in &diagram.parts {
+            if let Some(layer) = overlay {
+                if let Some(&accent) = layer.parts.get(id) {
+                    let pad = if ghosts {
+                        vec2(14., 11.)
+                    } else {
+                        vec2(10., 7.)
+                    };
+                    let r = view.rect(part.body().expand2(pad));
+                    if ghosts {
+                        p.rect_filled(r, 4. * z, Color32::from_rgba_unmultiplied(175, 25, 42, 140));
+                        p.extend(Shape::dashed_line(
+                            &[r.min, r.right_top(), r.max, r.left_bottom(), r.min],
+                            Stroke::new(2. * z, accent),
+                            8. * z,
+                            4. * z,
+                        ));
+                    } else {
+                        p.rect(
+                            r,
+                            4. * z,
+                            accent.gamma_multiply(0.13),
+                            Stroke::new(2. * z, accent.gamma_multiply(0.8)),
+                            StrokeKind::Middle,
+                        );
+                    }
+                } else if ghosts {
+                    continue;
+                }
+            }
             let comp = &self.info["components"][id];
             let kind = comp["kind"].as_str().unwrap_or_default();
             let mid = view.point(part.mid);
@@ -156,7 +220,7 @@ impl Canvas {
                     tint,
                 );
             }
-            if !uno && z >= 0.58 {
+            if !uno && z * p.ctx().pixels_per_point() >= 0.58 {
                 text(
                     p,
                     view.point(part.label.center()),
@@ -184,7 +248,8 @@ impl Canvas {
                 if chosen || hovered.as_ref() == Some(name) {
                     p.circle_stroke(pt, 8.5 * z, Stroke::new(1.7 * z, color));
                 }
-                if z >= 0.58 && !matches!(kind, "Ground" | "Junction") {
+                if z * p.ctx().pixels_per_point() >= 0.58 && !matches!(kind, "Ground" | "Junction")
+                {
                     let shift = if uno {
                         -*out * 39.
                     } else if out.x == 0. {

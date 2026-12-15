@@ -7,6 +7,8 @@ pub const TEAL: Color32 = Color32::from_rgb(72, 212, 190);
 mod geometry;
 mod library;
 mod paint;
+mod review;
+pub use review::Review;
 mod value;
 use geometry::{Diagram, Routes};
 use value::property;
@@ -459,24 +461,30 @@ impl Canvas {
             return message;
         }
         if self.panel().is_object() {
-            let mut labels = vec!["F5 to simulate".to_string()];
-            for (id, v) in self.panel()["inputs"].as_object().into_iter().flatten() {
-                labels.push(format!(
-                    "{id} D{} {}",
-                    v["pin"],
-                    if v["pull"] == true {
-                        "INPUT"
-                    } else {
-                        "INPUT_PULLUP"
-                    }
-                ));
-            }
-            for (id, pin) in self.panel()["outputs"].as_object().into_iter().flatten() {
-                labels.push(format!("{id} D{pin} OUTPUT"));
-            }
-            return labels.join(" · ");
+            return format!("F5 to simulate · {}", self.pin_plan());
         }
         self.info["issue"].as_str().filter(|s|!s.is_empty()).unwrap_or("Click two pins to add or remove a wire. Drag to select · Ctrl/Shift-click to toggle · Middle-drag or Space + left-drag to pan · Scroll to zoom. Double-click a part label to edit its value or name.").into()
+    }
+    fn pin_plan(&self) -> String {
+        if self.info["graph"]["version"] == 1 {
+            return "sw D2 INPUT · led D13 OUTPUT".into();
+        }
+        let mut labels = vec![];
+        for (id, v) in self.panel()["inputs"].as_object().into_iter().flatten() {
+            labels.push(format!(
+                "{id} D{} {}",
+                v["pin"],
+                if v["pull"] == true {
+                    "INPUT"
+                } else {
+                    "INPUT_PULLUP"
+                }
+            ));
+        }
+        for (id, pin) in self.panel()["outputs"].as_object().into_iter().flatten() {
+            labels.push(format!("{id} D{pin} OUTPUT"));
+        }
+        labels.join(" · ")
     }
     fn levels(&self, sample: u32) -> String {
         let mut levels = vec![];
@@ -636,7 +644,7 @@ impl Canvas {
             zero: bounds.center() + self.pan - center.to_vec2() * z,
         }
     }
-    fn cancel(&mut self) {
+    pub(crate) fn cancel(&mut self) {
         self.gesture = None;
         self.preview = None;
         self.placement = None;
@@ -923,11 +931,21 @@ impl Canvas {
         let p = ui
             .painter()
             .with_clip_rect(bounds.intersect(ui.clip_rect()));
+        view.grid(&p);
+        let routing = if let Some((_, d, r)) = &mut self.preview {
+            r.advance(d)
+        } else {
+            self.routes.advance(&self.diagram)
+        };
+        if routing {
+            view.routing(&p);
+        }
         self.render(
             &p,
             view,
             pointer.filter(|_| response.contains_pointer() || self.gesture.is_some()),
             sample,
+            None,
         );
         if self.inline.is_some() {
             self.edit_label(ui, g, view);

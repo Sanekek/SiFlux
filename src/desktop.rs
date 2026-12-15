@@ -115,6 +115,20 @@ fn validated_panel(data: &Value) -> Result<Panel> {
 }
 
 fn request(control: &Control, input: &[u8]) -> Result<Value> {
+    request_with_tools(control, input, None)
+}
+
+fn request_with_tools(
+    control: &Control,
+    input: &[u8],
+    tools: Option<&std::path::Path>,
+) -> Result<Value> {
+    let lock = || match tools {
+        Some(path) => {
+            live::desktop_tools(path).map_err(|e| format!("Check Tools → Setup and folders. {e}"))
+        }
+        None => live::lock_root().map_err(|e| e.to_string()),
+    };
     if input == b"boards" {
         return Ok(json!({"profiles":crate::boards::BOARDS}));
     }
@@ -146,14 +160,14 @@ fn request(control: &Control, input: &[u8]) -> Result<Value> {
     }
     let sketch = prepared(input)?;
     if sketch.panel.is_some() {
-        return live::lock_root()?.desktop(control, &sketch);
+        return lock()?.desktop(control, &sketch);
     }
     if sketch.simulate
         && let Some(data) = &sketch.circuit
     {
         let mut graph: crate::circuit::Graph = serde_json::from_value(data.clone())?;
         graph.normalize()?;
-        let obs = live::lock_root()?.button(
+        let obs = lock()?.button(
             control,
             &live::new_id("button")?,
             &graph,
@@ -170,7 +184,7 @@ fn request(control: &Control, input: &[u8]) -> Result<Value> {
         result["measurement"] = data;
         return Ok(result);
     }
-    live::lock_root()?.desktop(control, &sketch)
+    lock()?.desktop(control, &sketch)
 }
 
 /// Fixed profiles shared by the desktop frontends.
@@ -228,10 +242,15 @@ impl Default for Operation {
 
 impl Operation {
     pub fn run(&self, snapshot: &[u8]) -> Value {
+        self.run_with_tools(snapshot, None)
+    }
+
+    /// Only the desktop operator configuration may select a tool directory.
+    pub fn run_with_tools(&self, snapshot: &[u8], tools: Option<&std::path::Path>) -> Value {
         if snapshot.len() > 3_200_000 || snapshot.first() != Some(&b'{') {
             return json!({"error":"Expected a bounded sketch snapshot"});
         }
-        match request(&self.0, snapshot) {
+        match request_with_tools(&self.0, snapshot, tools) {
             Ok(value) => value,
             Err(e) => {
                 let log = self

@@ -3,9 +3,11 @@ mod canvas;
 mod chrome;
 mod codex;
 mod editor;
+mod preferences;
 mod project;
 mod route;
 mod run;
+mod setup;
 mod store;
 mod symbol;
 mod theme;
@@ -19,6 +21,8 @@ use store::Book;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn main() -> eframe::Result {
+    let mut app =
+        App::new(Book::from_env()).map_err(|e| eframe::Error::AppCreation(e.to_string().into()))?;
     let opts = eframe::NativeOptions {
         // Hidden workspaces can withhold frame callbacks while the UI
         // thread needs to answer compositor pings. Match winit's selection.
@@ -27,18 +31,22 @@ fn main() -> eframe::Result {
             .iter()
             .any(|key| std::env::var(key).is_ok_and(|value| !value.is_empty())),
         viewport: ViewportBuilder::default()
-            .with_inner_size([1240., 800.])
+            .with_inner_size(app.panes.layout.window)
             .with_min_inner_size([840., 550.]),
         ..Default::default()
     };
     eframe::run_native(
         "SiFlux",
         opts,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             theme::setup(&cc.egui_ctx);
-            Ok(Box::new(
-                App::new(Book::from_env()).map_err(|e| e.to_string())?,
-            ))
+            if app.dialog.is_none() && app.book.names().is_ok_and(|names| names.is_empty()) {
+                let status = setup::Status::new(&app.book);
+                if !status.found {
+                    app.dialog = Some(Dialog::Setup(status));
+                }
+            }
+            Ok(Box::new(app))
         }),
     )
 }
@@ -49,10 +57,13 @@ enum Dialog {
     Add,
     Save(String),
     Open(Vec<String>),
+    Setup(setup::Status),
+    Import(String, Option<(Book, Vec<String>)>),
     Replace(Project, bool),
     Close,
     Build(Vec<u8>),
     Proposal(String),
+    CircuitDiff,
     Review(Project, Project, String),
     Recover(Project),
     Delete(String),
@@ -69,6 +80,7 @@ struct App {
     active: String,
     filename: String,
     board: String,
+    sketch_board: String,
     profiles: Vec<(String, String)>,
     wiring: bool,
     canvas: Canvas,
@@ -79,6 +91,7 @@ struct App {
     closing: bool,
 
     undo_review: Option<(Project, Project)>,
+    last_wiring: Option<Box<canvas::Review>>,
 }
 
 impl App {
@@ -100,7 +113,7 @@ impl App {
                 profiles.push((id.into(), format!("{name} {cpu}").trim().into()))
             }
         }
-        Ok(Self {
+        let mut app = Self {
             panes: Default::default(),
             agent: Default::default(),
             book,
@@ -111,6 +124,7 @@ impl App {
             editor: Editor::default(),
             filename: String::new(),
             board: "uno".into(),
+            sketch_board: "uno".into(),
             profiles,
             wiring: false,
             canvas: Canvas::default(),
@@ -121,7 +135,21 @@ impl App {
             closing: false,
 
             undo_review: None,
-        })
+            last_wiring: None,
+        };
+        if let Err(e) = app.restore_preferences() {
+            app.notice = format!("Preferences unavailable, using defaults. {e}");
+            eprintln!("{}", app.notice);
+        }
+        Ok(app)
+    }
+    fn reset_monitor(&mut self, wiring: bool) {
+        let mut monitor = Monitor::initial(wiring);
+        monitor.show = self.monitor.show;
+        monitor.tab = if self.monitor.tab == 2 { 2 } else { 0 };
+        monitor.baud = self.monitor.baud;
+        monitor.zoom = self.monitor.zoom;
+        self.monitor = monitor;
     }
     fn dirty(&self) -> bool {
         self.project != self.clean
@@ -146,25 +174,35 @@ impl App {
         };
         self.active = p.main();
         self.wiring = p.graph.is_some();
-        self.panes.section = if self.wiring { 0 } else { 2 };
+        if self.wiring {
+            self.board = "uno".into();
+            self.panes.section = 0;
+        } else {
+            self.board.clone_from(&self.sketch_board);
+            if self.panes.section == 0 {
+                self.panes.section = 2;
+            }
+        }
         self.panes.tabs = vec![self.active.clone()];
         let session = self.editor.session + 1;
         self.editor = Editor::default();
         self.editor.session = session;
+        if self.project.graph != p.graph {
+            self.last_wiring = None;
+        }
         self.project = p;
         self.filename.clear();
-
         self.undo_review = None;
         Ok(())
     }
     fn replace(&mut self, p: Project, saved: bool) -> Result<()> {
         self.install(p)?;
+        self.last_wiring = None;
         self.base = saved.then(|| self.project.clone());
         self.clean = self.project.clone();
-        self.monitor = Monitor::initial(self.wiring);
+        self.reset_monitor(self.wiring);
         self.panes.reset_draft();
         self.agent.reset();
-        self.board = "uno".into();
         self.draft_due = None;
         self.notice = "Ready".into();
         self.book.recoverable(None)
@@ -222,14 +260,21 @@ impl App {
             self.report(r)
         }
     }
-    fn ask_build(&mut self, simulate: bool, probe: Option<u8>) {
+    fn ask_build(&mut self, ctx: &Context, simulate: bool, probe: Option<u8>) {
         if !self.finish_fields() {
             return;
         }
         match self.project.snapshot(&self.board, simulate, probe) {
+            Ok(b) if self.book.trusted(&self.project, &self.board) => self.start_build(ctx, b),
             Ok(b) => self.dialog = Some(Dialog::Build(b)),
             Err(e) => self.notice = e.to_string(),
         }
+    }
+    fn start_build(&mut self, ctx: &Context, bytes: Vec<u8>) {
+        let result =
+            self.monitor
+                .start(bytes, self.project.clone(), self.board.clone(), ctx.clone());
+        self.report(result);
     }
     fn matches_snapshot(&self, bytes: &[u8]) -> bool {
         let Ok(data) = serde_json::from_slice::<serde_json::Value>(bytes) else {
@@ -256,7 +301,14 @@ impl App {
             return;
         };
         let mut keep = true;
-        Modal::new(Id::new("confirm")).show(ctx, |ui| {
+        let mut modal = Modal::new(Id::new("confirm"));
+        if matches!(
+            dialog,
+            Dialog::Build(_) | Dialog::Setup(_) | Dialog::Import(..)
+        ) {
+            modal = modal.frame(Frame::popup(&ctx.style()).inner_margin(22));
+        }
+        modal.show(ctx, |ui| {
             keep = self.dialog_body(ui, &mut dialog);
         });
         if keep {
@@ -289,7 +341,7 @@ impl App {
                     }
                 }
                 if let Some(pin) = choice {
-                    self.ask_build(true, Some(pin));
+                    self.ask_build(&ctx, true, Some(pin));
                     return false;
                 }
             }
@@ -316,8 +368,59 @@ impl App {
                     }
                 }
             }
+            Dialog::Setup(status) => return status.show(ui),
+            Dialog::Import(path, source) => {
+                ui.heading("Open a copy from another sketchbook");
+                ui.label("Close other editors first. Choose the private folder containing your sketch folders.");
+                if ui.text_edit_singleline(path).changed() {
+                    *source = None;
+                }
+                if ui.button("Find sketches").clicked() {
+                    match Book::existing(std::path::Path::new(path)).and_then(|book| {
+                        let names = book.names()?;
+                        Ok((book, names))
+                    }) {
+                        Ok(found) => {
+                            *source = Some(found);
+                            self.notice = "Ready".into();
+                        }
+                        Err(e) => self.notice = format!("Cannot read this sketchbook. {e}"),
+                    }
+                }
+                if let Some((book, names)) = source {
+                    ui.label("Use Ctrl+S to save a new copy in your active sketchbook.");
+                    if names.is_empty() {
+                        ui.label("No sketch folders found.");
+                    }
+                    ScrollArea::vertical().max_height(240.).show(ui, |ui| {
+                        for name in names {
+                            if ui.button(name.as_str()).clicked() {
+                                match book.open(name) {
+                                    Ok(p) => {
+                                        self.choose(p, false);
+                                        keep = false;
+                                    }
+                                    Err(e) => self.notice = format!("Cannot open {name}. {e}"),
+                                }
+                            }
+                        }
+                    });
+                }
+            }
             Dialog::Open(names) => {
                 ui.heading("Open from sketchbook");
+                if let Ok(path) = self.book.location() {
+                    ui.monospace(path.display().to_string());
+                }
+                if ui.button("Open a copy from another folder…").clicked() {
+                    self.dialog = Some(Dialog::Import(
+                        setup::data_dir()
+                            .map(|d| d.join("Sketches").display().to_string())
+                            .unwrap_or_default(),
+                        None,
+                    ));
+                    return false;
+                }
                 if names.is_empty() {
                     ui.label("No saved sketches here yet.");
                 }
@@ -403,10 +506,12 @@ impl App {
                     self.notice = "Snapshot changed. Review the new request.".into();
                     return false;
                 }
-                ui.heading(format!("Trust this {} snapshot?", self.board));
-                ui.label("Review all source files. Local tools run without a sandbox.");
-                ui.label("Only approve trusted code, tools and dependencies.");
+                ui.spacing_mut().item_spacing = vec2(12., 9.);
+                ui.heading("Do you trust this project?");
+                ui.label("Build tools run locally without a sandbox.");
                 let text = serde_json::from_slice::<serde_json::Value>(bytes).unwrap_or_default();
+                ui.add_space(6.);
+                ui.label(format!("Board: {}", self.board));
                 ui.strong(if !text["probe"].is_null() {
                     "Build and sample GPIO / UART"
                 } else if text["simulate"] == true {
@@ -415,26 +520,33 @@ impl App {
                     "Build only"
                 });
                 ScrollArea::both().max_height(305.).show(ui, |ui| {
-                    for (name, source) in &self.project.files {
+                    for name in self.project.files.keys() {
                         if name != "AGENTS.md" {
                             ui.colored_label(TEAL, name);
-                            ui.monospace(source);
                         }
                     }
                     if !text["circuit"].is_null() {
                         ui.monospace(format!("{:#}", text["circuit"]));
                     }
                 });
-                if ui.button("Trust and run once").clicked() {
-                    let r = self.monitor.start(
-                        bytes.clone(),
-                        self.project.clone(),
-                        self.board.clone(),
-                        ctx.clone(),
-                    );
-                    self.report(r);
-                    keep = false;
-                }
+                ui.add_space(8.);
+                ui.label("Saved trust applies to this project version and board.");
+                ui.add_space(3.);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().button_padding = vec2(18., 9.);
+                    let forever = ui.button("Trust forever").clicked();
+                    let once = ui.button("Run once").clicked();
+                    if ui.button("Cancel").clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+                        keep = false;
+                    } else if forever || once {
+                        if forever && let Err(e) = self.book.trust(&self.project, &self.board) {
+                            self.notice = format!("Could not save trust. {e}");
+                            return;
+                        }
+                        self.start_build(&ctx, bytes.clone());
+                        keep = false;
+                    }
+                });
             }
             Dialog::Proposal(reply) => {
                 ui.heading("Local project proposal");
@@ -450,8 +562,14 @@ impl App {
                             .desired_rows(9),
                     );
                 });
-                if ui.button("Preview").clicked() {
+                if ui.button("Preview").clicked() && self.finish_fields() {
                     match self.project.review(reply, self.canvas.free) {
+                        Ok((next, diff)) if next.graph != self.project.graph => {
+                            match self.review_wiring(next, diff, None) {
+                                Ok(()) => keep = false,
+                                Err(e) => self.notice = e.to_string(),
+                            }
+                        }
                         Ok((next, diff)) => {
                             self.dialog = Some(Dialog::Review(self.project.clone(), next, diff));
                             keep = false;
@@ -459,6 +577,30 @@ impl App {
                         Err(e) => self.notice = e.to_string(),
                     }
                 }
+            }
+            Dialog::CircuitDiff => {
+                let Some(review) = &mut self.last_wiring else {
+                    return false;
+                };
+                let size = (ctx.content_rect().size() - vec2(64., 64.)).min(vec2(1500., 960.));
+                ui.set_width(size.x);
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                let split = rect.left() + (rect.width() * 0.29).min(350.);
+                let mut side = theme::pane(
+                    ui,
+                    Rect::from_min_max(rect.min, pos2(split - 14., rect.bottom())),
+                    "applied-list",
+                );
+                side.heading("Last circuit diff");
+                side.add_space(10.);
+                review.list(&mut side);
+                let mut board = theme::pane(
+                    ui,
+                    Rect::from_min_max(pos2(split, rect.top()), rect.max),
+                    "applied-circuit",
+                );
+                return review.show(&mut board).is_none()
+                    && !ctx.input(|i| i.key_pressed(Key::Escape));
             }
             Dialog::Review(base, next, diff) => {
                 if *base != self.project || self.monitor.busy() {
@@ -481,7 +623,7 @@ impl App {
         if self.notice != "Ready" && self.notice != "Saved" {
             ui.colored_label(Color32::LIGHT_RED, &self.notice);
         }
-        if !matches!(dialog, Dialog::Recover(_))
+        if !matches!(dialog, Dialog::Recover(_) | Dialog::Build(_))
             && (ui.button("Cancel").clicked() || ctx.input(|i| i.key_pressed(Key::Escape)))
         {
             keep = false;
@@ -491,6 +633,12 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        if let Err(e) = self.save_preferences() {
+            eprintln!("Could not save SiFlux preferences. {e}");
+        }
+    }
+
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let running = self.monitor.busy();
         self.monitor.poll(ctx);
@@ -500,7 +648,7 @@ impl eframe::App for App {
             && self.dialog.is_none()
             && !self.stale()
         {
-            self.ask_build(true, None);
+            self.ask_build(ctx, true, None);
         }
         if running && !self.monitor.busy() && self.monitor.result["measurement"].is_object() {
             self.panes.section = 1;
@@ -514,7 +662,7 @@ impl eframe::App for App {
         }
         let before = self.project.clone();
         self.poll_agent(ctx);
-        let unlocked = self.dialog.is_none();
+        let unlocked = self.dialog.is_none() && self.agent.pending.is_none();
         if unlocked {
             if !self.monitor.busy() && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::O)) {
                 self.open_menu()
@@ -548,11 +696,11 @@ impl eframe::App for App {
             } else if ctx.input(|i| i.key_pressed(Key::F8)) {
                 self.diagnostic()
             } else if !self.monitor.busy() && ctx.input(|i| i.key_pressed(Key::F5)) {
-                self.ask_build(true, None)
+                self.ask_build(ctx, true, None)
             } else if !self.monitor.busy()
                 && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::B))
             {
-                self.ask_build(false, None)
+                self.ask_build(ctx, false, None)
             } else if ctx.input(|i| i.key_pressed(Key::Escape)) {
                 self.cancel_run()
             }

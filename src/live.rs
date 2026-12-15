@@ -147,9 +147,12 @@ fn check_path(path: &Path) -> Result<()> {
 }
 
 fn private_root() -> Result<PathBuf> {
-    let root = PathBuf::from(
+    validate_root(PathBuf::from(
         env::var_os("M1A_HOME").ok_or("set M1A_HOME after running tools/provision.py")?,
-    );
+    ))
+}
+
+fn validate_root(root: PathBuf) -> Result<PathBuf> {
     if !root.is_absolute()
         || root
             .components()
@@ -478,7 +481,15 @@ pub struct Tools {
 }
 
 pub fn lock_root() -> Result<Tools> {
-    let root = private_root()?;
+    lock_validated(private_root()?)
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn desktop_tools(path: &Path) -> Result<Tools> {
+    lock_validated(validate_root(path.to_owned())?)
+}
+
+fn lock_validated(root: PathBuf) -> Result<Tools> {
     #[cfg(unix)]
     let lock = fs::File::open(&root)?;
     #[cfg(windows)]

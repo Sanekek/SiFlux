@@ -65,8 +65,8 @@ pub struct Monitor {
     pub source: Option<(Project, String)>,
     uart: (u64, Vec<u8>),
     playback: Option<Instant>,
-    baud: u32,
-    zoom: bool,
+    pub baud: u32,
+    pub zoom: bool,
 }
 impl Monitor {
     pub fn busy(&self) -> bool {
@@ -88,7 +88,10 @@ impl Monitor {
         let handle = thread::Builder::new()
             .name("siflux-build".into())
             .spawn(move || {
-                let result = task.run(&bytes);
+                let result = match crate::setup::tools() {
+                    Ok(path) => task.run_with_tools(&bytes, Some(&path)),
+                    Err(e) => json!({"error":e.to_string()}),
+                };
                 ctx.request_repaint();
                 result
             })?;
@@ -107,8 +110,8 @@ impl Monitor {
             tab: 0,
             uart: Default::default(),
             playback: None,
-            baud: 9600,
-            zoom: false,
+            baud: self.baud,
+            zoom: self.zoom,
         };
         Ok(())
     }
@@ -212,6 +215,7 @@ impl Monitor {
     pub fn initial(wiring: bool) -> Self {
         let mut out = Self::default();
         out.show = true;
+        out.baud = 9600;
         out.data=if wiring{"Drag a part from the library. Click two pins to wire them. Esc cancels.\nShow code edits firmware. F5 runs grounded contacts and resistor-fed LEDs on supported plans."}else{"Ctrl+B   Compile for the selected board.\nF5       Uno only · Check D13 over four virtual seconds."}.into();
         out
     }

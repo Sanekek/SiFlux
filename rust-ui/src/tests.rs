@@ -134,7 +134,7 @@ fn dirty_switch_and_build_stay_pending() {
     assert!(matches!(app.dialog, Some(Dialog::Replace(..))));
     assert!(app.project.graph.is_none());
     app.dialog = None;
-    app.ask_build(true, None);
+    app.ask_build(&Context::default(), true, None);
     assert!(matches!(app.dialog, Some(Dialog::Build(_))));
     assert!(!app.monitor.busy());
 }
@@ -473,4 +473,380 @@ fn composer_model_and_effort_menus() {
     assert!(app.agent.busy());
     finish_reply(&mut app, &ctx);
     assert_eq!(app.agent.messages.len(), 2);
+}
+
+#[test]
+fn local_trust_is_private_versioned_and_revocable() {
+    let fixture = Fixture::new();
+    let mut project = Project::new("Circuit");
+    let book = fixture.book();
+    assert!(!book.trusted(&project, "uno"));
+    book.trust(&project, "uno").unwrap();
+    drop(book);
+    let book = fixture.book();
+    assert!(book.trusted(&project, "uno"));
+    assert!(!book.trusted(&project, "esp32"));
+    let mut edited = project.clone();
+    edited.graph = None;
+    assert!(!book.trusted(&edited, "uno"));
+    edited = project.clone();
+    edited
+        .files
+        .get_mut("Untitled.ino")
+        .unwrap()
+        .push_str("// changed");
+    assert!(!book.trusted(&edited, "uno"));
+    book.forget_trust(&project.name).unwrap();
+    assert!(!book.trusted(&project, "uno"));
+    let record = fixture.root().join(".rust-trust-Untitled");
+    fs::write(&record, "broken").unwrap();
+    assert!(!book.trusted(&project, "uno"));
+    book.trust(&project, "uno").unwrap();
+    let moved = fixture.root().join("moved");
+    fs::rename(&record, &moved).unwrap();
+    symlink(&moved, &record).unwrap();
+    assert!(!book.trusted(&project, "uno"));
+    project.name = "../escape".into();
+    assert!(book.trust(&project, "uno").is_err());
+}
+
+#[test]
+fn import_preserves_original_and_never_creates_missing_source() {
+    let source = Fixture::new();
+    let dest = Fixture::new();
+    assert!(Book::existing(&source.root()).is_err());
+    assert!(!source.root().exists());
+    let original = Project::new("RGB");
+    source.book().save(&original, None).unwrap();
+    let other = Book::existing(&source.root()).unwrap();
+    let mut app = App::new(Ok(dest.book())).unwrap();
+    app.choose(other.open("Untitled").unwrap(), false);
+    assert!(app.base.is_none());
+    app.save(Some("Copied")).unwrap();
+    assert_eq!(other.names().unwrap(), ["Untitled"]);
+    assert_eq!(other.open("Untitled").unwrap(), original);
+    assert_eq!(app.book.names().unwrap(), ["Copied"]);
+    let link = source.0.join("linked");
+    symlink(source.root(), &link).unwrap();
+    assert!(Book::existing(&link).is_err());
+}
+
+#[test]
+fn preferences_restore_hidden_resized_panels_and_agent_on_exit() {
+    let fixture = Fixture::new();
+    let mut app = App::new(Ok(fixture.book())).unwrap();
+    let ctx = Context::default();
+    theme::setup(&ctx);
+    frame(&mut app, &ctx, vec![]);
+    for (from, to) in [
+        (pos2(372., 300.), pos2(314., 300.)),
+        (pos2(1010., 300.), pos2(955., 300.)),
+        (pos2(600., 591.), pos2(600., 530.)),
+    ] {
+        frame(&mut app, &ctx, vec![Event::PointerMoved(from)]);
+        for (pos, pressed) in [(from, true), (to, false)] {
+            frame(
+                &mut app,
+                &ctx,
+                vec![Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+            if pressed {
+                frame(&mut app, &ctx, vec![Event::PointerMoved(to)]);
+                frame(&mut app, &ctx, vec![]);
+            }
+        }
+    }
+    let check_sizes = |layout: &chrome::LayoutPrefs| {
+        assert_eq!(layout.left_width, Some(314.));
+        assert_eq!(layout.right_width, Some(407.));
+        assert_eq!(layout.output_height, Some(258.));
+        assert_eq!(layout.window, [1362., 822.]);
+    };
+    check_sizes(&app.panes.layout);
+    app.panes.layout.left = false;
+    app.panes.layout.right = false;
+    app.panes.layout.collapsed = true;
+    app.panes.section = 1;
+    app.monitor.show = false;
+    app.monitor.tab = 2;
+    app.monitor.baud = 115200;
+    app.monitor.zoom = true;
+    app.agent.model = 2;
+    app.agent.effort = 3;
+    app.agent.turbo = true;
+    app.agent
+        .messages
+        .push(("You".into(), "private text".into()));
+    app.sketch_board
+        .clone_from(&app.profiles.iter().find(|(id, _)| id != "uno").unwrap().0);
+    let board = app.sketch_board.clone();
+    frame(&mut app, &ctx, vec![]);
+    eframe::App::on_exit(&mut app, None);
+    drop(app);
+    let path = fixture.root().join(".rust-preferences.json");
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(!fs::read_to_string(&path).unwrap().contains("private text"));
+    let mut app = App::new(Ok(fixture.book())).unwrap();
+    check_sizes(&app.panes.layout);
+    assert!(!app.panes.layout.left && !app.panes.layout.right && !app.monitor.show);
+    assert!(app.panes.layout.collapsed && app.monitor.zoom);
+    assert_eq!(
+        (app.panes.section, app.monitor.tab, app.monitor.baud),
+        (1, 2, 115200)
+    );
+    assert_eq!((app.agent.model, app.agent.effort), (2, 3));
+    assert!(app.agent.turbo && app.agent.messages.is_empty());
+    assert_eq!(app.board, board);
+    app.replace(Project::new("Circuit"), false).unwrap();
+    assert_eq!(app.board, "uno");
+    app.replace(Project::new("Sketch"), false).unwrap();
+    assert_eq!(app.board, board);
+    assert!(!app.monitor.show);
+    app.panes.layout.left = true;
+    app.panes.layout.right = true;
+    app.monitor.show = true;
+    let ctx = Context::default();
+    theme::setup(&ctx);
+    frame(&mut app, &ctx, vec![]);
+    check_sizes(&app.panes.layout);
+    app.agent.chat_only = true;
+    app.save_preferences().unwrap();
+    drop(app);
+    assert!(App::new(Ok(fixture.book())).unwrap().agent.chat_only);
+}
+
+#[test]
+fn preferences_reject_links_corruption_and_unknown_choices() {
+    let fixture = Fixture::new();
+    let app = App::new(Ok(fixture.book())).unwrap();
+    app.save_preferences().unwrap();
+    drop(app);
+    let path = fixture.root().join(".rust-preferences.json");
+    let mut data: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    data["layout"]["window"] = json!([-1, 999999]);
+    data["model"] = json!("unknown");
+    data["effort"] = json!("unknown");
+    data["board"] = json!("unknown");
+    data["chat_only"] = json!(true);
+    data["turbo"] = json!(true);
+    fs::write(&path, data.to_string()).unwrap();
+    let app = App::new(Ok(fixture.book())).unwrap();
+    assert_eq!(app.panes.layout.window, [840., 8192.]);
+    assert_eq!((app.agent.model, app.agent.effort), (0, 0));
+    assert_eq!(app.board, "uno");
+    assert!(app.agent.chat_only && !app.agent.turbo);
+    drop(app);
+    for invalid in ["{".to_owned(), format!("{data}{}", " ".repeat(4096))] {
+        fs::write(&path, invalid).unwrap();
+        let app = App::new(Ok(fixture.book())).unwrap();
+        assert!(app.notice.contains("Preferences unavailable"));
+        assert!(!app.agent.turbo);
+    }
+    let other = fixture.0.join("other");
+    fs::rename(&path, &other).unwrap();
+    fs::write(&other, data.to_string()).unwrap();
+    symlink(&other, &path).unwrap();
+    let app = App::new(Ok(fixture.book())).unwrap();
+    assert!(app.notice.contains("Preferences unavailable"));
+    symlink(&other, fixture.root().join(".rust-preferences.tmp")).unwrap();
+    app.save_preferences().unwrap();
+    assert_eq!(fs::read_to_string(other).unwrap(), data.to_string());
+}
+
+#[test]
+fn circuit_review_matches_switch_fixture_and_keeps_edits_pending() {
+    let fixture = Fixture::new();
+    let mut app = App::new(Ok(fixture.book())).unwrap();
+    let mut base = Project::new("Circuit");
+    let mut graph: Value =
+        serde_json::from_str(include_str!("../../fixtures/button.json")).unwrap();
+    graph["version"] = json!(2);
+    base.graph = Some(graph);
+    app.replace(base.clone(), true).unwrap();
+    let mut reply = answer();
+    reply["parts"] = json!([
+        {"id":"toggle","kind":"Switch","x":520,"y":50,"rotation":0,"value":""},
+        {"id":"r1","kind":"Resistor","x":360,"y":286,"rotation":0,"value":"470"}
+    ]);
+    reply["remove"] = json!(["sw"]);
+    reply["connect"] = json!([{"a":"uno.D2","b":"toggle.A"},{"a":"toggle.B","b":"uno.GND"},{"a":"r2.2","b":"toggle.A"}]);
+    reply["files"] = json!([{"name":base.main(),"text":"// proposed\n"}]);
+    reply["action"] = json!("build");
+    let reply = reply.to_string();
+    app.receive_agent(&reply).unwrap();
+    let ctx = Context::default();
+    theme::setup(&ctx);
+    frame(&mut app, &ctx, vec![]);
+    let labels = |app: &mut App| {
+        let out = ctx.run(RawInput::default(), |ctx| app.layout(ctx));
+        out.shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let changes = labels(&mut app);
+    for s in [
+        "1 added",
+        "3 changed",
+        "1 removed",
+        "330 Ω → 470 Ω",
+        "toggle.A ↔ uno.D2",
+        "sw.B ↔ uno.GND",
+        "toggle D2 INPUT",
+        "Diff + sketch",
+    ] {
+        assert!(changes.contains(s), "{s} missing from {changes}");
+    }
+    click(&mut app, &ctx, pos2(410., 64.));
+    let before = labels(&mut app);
+    assert!(before.contains("sw  Pushbutton") && !before.contains("toggle  Switch"));
+    click(&mut app, &ctx, pos2(555., 64.));
+    let after = labels(&mut app);
+    assert!(!after.contains("sw  Pushbutton") && after.contains("toggle  Switch"));
+    click(&mut app, &ctx, pos2(650., 64.));
+    assert!(labels(&mut app).contains("+ // proposed"));
+    assert_eq!(app.project, base);
+    assert!(app.agent.build.is_none());
+    click(&mut app, &ctx, pos2(890., 568.));
+    assert!(app.agent.pending.is_none() && app.agent.build.is_none());
+    assert_eq!(app.project, base);
+    app.receive_agent(&reply).unwrap();
+    app.project.files.get_mut(&base.main()).unwrap().push(' ');
+    app.decide_wiring(true);
+    assert!(app.agent.status.contains("changed") && app.agent.build.is_none());
+    assert_eq!(app.project.graph, base.graph);
+    app.project = base.clone();
+    app.receive_agent(&reply).unwrap();
+    click(&mut app, &ctx, pos2(966., 568.));
+    assert!(app.agent.pending.is_none() && app.agent.build.is_some());
+    assert!(app.dirty() && !app.monitor.busy());
+    assert_eq!(app.project.files[&base.main()], "// proposed\n");
+    assert_eq!(
+        app.project.graph.as_ref().unwrap()["properties"]["r1"]["ohms"],
+        470
+    );
+    assert_eq!(app.undo_review.unwrap().0, base);
+}
+
+#[test]
+fn offline_wiring_review_works_with_both_sidebars_hidden() {
+    let fixture = Fixture::new();
+    let mut app = App::new(Ok(fixture.book())).unwrap();
+    app.replace(Project::new("Circuit"), false).unwrap();
+    app.panes.layout.left = false;
+    app.panes.layout.right = false;
+    let (next,diff)=app.project.review(r#"{"summary":"Add an LED","files":[],"parts":[{"id":"lamp","kind":"LED","value":"blue","x":520,"y":60,"rotation":90}],"remove":[],"connect":[],"disconnect":[],"action":"none","contact":0}"#,false).unwrap();
+    app.review_wiring(next.clone(), diff, None).unwrap();
+    let ctx = Context::default();
+    frame(&mut app, &ctx, vec![]);
+    click(&mut app, &ctx, pos2(1317., 568.));
+    assert_eq!(app.project, next);
+    assert!(app.agent.messages.is_empty() && app.agent.build.is_none());
+}
+
+#[test]
+fn missing_part_values_block_the_whole_reply_until_corrected() {
+    let fixture = Fixture::new();
+    let mut app = App::new(Ok(fixture.book())).unwrap();
+    let base = Project::new("Circuit");
+    app.replace(base.clone(), true).unwrap();
+    for (kind, unit, value) in [
+        ("Potentiometer", "ohms", "10000"),
+        ("Capacitor", "picofarads", "100000"),
+        ("Inductor", "nanohenries", "10000"),
+    ] {
+        let mut reply = answer();
+        reply["files"] = json!([{"name":base.main(),"text":"// proposed"}]);
+        reply["parts"] =
+            json!([{"id":"part1","kind":kind,"value":"","x":400,"y":100,"rotation":0}]);
+        let error = app
+            .receive_agent(&reply.to_string())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(kind) && error.contains(unit) && error.contains(value));
+        assert_eq!(app.project, base);
+        assert!(app.agent.pending.is_none());
+        reply["parts"][0]["value"] = json!(value);
+        app.receive_agent(&reply.to_string()).unwrap();
+        assert!(app.agent.pending.is_some());
+        assert_eq!(app.project, base);
+        app.decide_wiring(false);
+    }
+}
+
+#[test]
+fn last_circuit_diff_survives_sketch_changes_and_is_read_only() {
+    let fixture = Fixture::new();
+    let mut app = App::new(Ok(fixture.book())).unwrap();
+    app.replace(Project::new("Circuit"), false).unwrap();
+    let mut wiring = answer();
+    wiring["summary"] = json!("Add a lamp");
+    wiring["parts"] =
+        json!([{"id":"lamp","kind":"LED","value":"blue","x":520,"y":60,"rotation":90}]);
+    app.receive_agent(&wiring.to_string()).unwrap();
+    app.decide_wiring(true);
+    let mut sketch = answer();
+    sketch["files"] = json!([{"name":app.active,"text":"// firmware only"}]);
+    app.receive_agent(&sketch.to_string()).unwrap();
+    assert!(app.agent.status.contains("wiring unchanged"));
+    let applied = app.project.clone();
+    let ctx = Context::default();
+    theme::setup(&ctx);
+    frame(&mut app, &ctx, vec![]);
+    click(&mut app, &ctx, pos2(686., 64.));
+    assert!(matches!(app.dialog, Some(Dialog::CircuitDiff)));
+    let out = ctx.run(RawInput::default(), |ctx| {
+        app.layout(ctx);
+        app.dialog(ctx)
+    });
+    let labels = out
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        labels.contains(&"1 added") && labels.contains(&"Close") && !labels.contains(&"Accept")
+    );
+    assert!(
+        app.last_wiring
+            .as_ref()
+            .unwrap()
+            .diff
+            .contains("Add a lamp")
+    );
+    frame(
+        &mut app,
+        &ctx,
+        vec![Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    assert!(app.dialog.is_none() && app.agent.build.is_none());
+    assert_eq!(app.project, applied);
+    assert_eq!(app.undo_review.as_ref().unwrap().1, applied);
+    app.replace(applied, false).unwrap();
+    assert!(app.last_wiring.is_none());
+    app.agent.turbo = true;
+    wiring["parts"][0]["id"] = json!("lamp2");
+    app.receive_agent(&wiring.to_string()).unwrap();
+    assert!(app.last_wiring.is_some() && app.agent.pending.is_none());
 }

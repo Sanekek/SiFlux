@@ -1955,6 +1955,7 @@ dependencies = [
  "eframe",
  "embedded-lab",
  "libc",
+ "ring",
  "serde",
  "serde_json",
 ]

@@ -1,5 +1,6 @@
 use crate::{App, Dialog, Project, theme::*};
 use eframe::egui::*;
+use serde::{Deserialize, Serialize};
 
 type MenuItem<'a> = &'a dyn Fn(&mut Ui, &str, &str, bool) -> bool;
 fn menu(
@@ -88,13 +89,36 @@ fn separator(ui: &mut Ui) {
     ui.painter()
         .hline(r.x_range(), r.center().y, Stroke::new(1_f32, PANEL));
 }
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LayoutPrefs {
+    pub left: bool,
+    pub right: bool,
+    pub collapsed: bool,
+    pub left_width: Option<f32>,
+    pub right_width: Option<f32>,
+    pub output_height: Option<f32>,
+    pub window: [f32; 2],
+}
+impl Default for LayoutPrefs {
+    fn default() -> Self {
+        Self {
+            left: true,
+            right: true,
+            collapsed: false,
+            left_width: None,
+            right_width: None,
+            output_height: None,
+            window: [1240., 800.],
+        }
+    }
+}
+
 pub struct Panes {
     pub section: usize,
     pub tabs: Vec<String>,
-    left: bool,
-    right: bool,
+    pub layout: LayoutPrefs,
     draft: String,
-    collapsed: bool,
     last_title: String,
 }
 impl Default for Panes {
@@ -102,10 +126,8 @@ impl Default for Panes {
         Self {
             section: 2,
             tabs: vec!["Untitled.ino".into()],
-            left: true,
-            right: true,
+            layout: LayoutPrefs::default(),
             draft: String::new(),
-            collapsed: false,
             last_title: String::new(),
         }
     }
@@ -116,7 +138,7 @@ impl Panes {
         self.draft.clear();
     }
     pub fn files(&mut self) {
-        self.left = true;
+        self.layout.left = true;
         self.section = 2;
     }
 }
@@ -158,12 +180,12 @@ impl App {
             self.project.graph = Some(g);
             self.board = "uno".into();
             if self.monitor.source.is_none() {
-                self.monitor = crate::Monitor::initial(true);
+                self.reset_monitor(true);
             }
         }
         self.wiring = true;
         self.panes.section = 0;
-        self.panes.left = true;
+        self.panes.layout.left = true;
         Ok(())
     }
     fn menus(&mut self, ui: &mut Ui) {
@@ -278,6 +300,14 @@ impl App {
                 self.editor.focus_find = true;
             }
             separator(ui);
+            if item(
+                ui,
+                "Last circuit diff",
+                "",
+                idle && self.last_wiring.is_some() && !self.agent.busy(),
+            ) {
+                self.dialog = Some(Dialog::CircuitDiff);
+            }
             if item(ui, "Review edits…", "", idle) {
                 self.dialog = Some(Dialog::Proposal(String::new()))
             }
@@ -294,9 +324,9 @@ impl App {
         });
         menu(ui, "View", 260., 133., |ui, item| {
             for (name, visible) in [
-                ("Side panel", &mut self.panes.left),
+                ("Side panel", &mut self.panes.layout.left),
                 ("Output", &mut self.monitor.show),
-                ("Codex", &mut self.panes.right),
+                ("Codex", &mut self.panes.layout.right),
             ] {
                 if item(ui, name, if *visible { "✓" } else { "" }, true) {
                     *visible = !*visible;
@@ -318,7 +348,7 @@ impl App {
                 self.cycle(true)
             }
             if item(ui, "Pin inspector", "", true) {
-                self.panes.left = true;
+                self.panes.layout.left = true;
                 self.panes.section = 1;
             }
             if self.project.graph.is_some() && item(ui, "Parts", "", true) {
@@ -335,14 +365,20 @@ impl App {
                 self.report(r);
             }
             separator(ui);
+            if item(ui, "Forget project trust", "", idle) {
+                match self.book.forget_trust(&self.project.name) {
+                    Ok(()) => self.notice = "Project trust cleared".into(),
+                    Err(e) => self.notice = e.to_string(),
+                }
+            }
             if item(ui, "Sample pins and UART…", "", idle && self.board == "uno") {
                 self.dialog = Some(Dialog::Sample)
             }
             if item(ui, "Build", "Ctrl+B", idle) {
-                self.ask_build(false, None)
+                self.ask_build(ui.ctx(), false, None)
             }
             if item(ui, "Run & Check", "F5", idle && self.board == "uno") {
-                self.ask_build(true, None)
+                self.ask_build(ui.ctx(), true, None)
             }
             if (self.active.ends_with(".h") || self.active.ends_with(".cpp"))
                 && item(ui, "Delete active file", "", source)
@@ -351,6 +387,9 @@ impl App {
             }
         });
         menu(ui, "Tools", 280., 170., |ui, item| {
+            if item(ui, "Setup and folders…", "", true) {
+                self.dialog = Some(Dialog::Setup(crate::setup::Status::new(&self.book)));
+            }
             if item(ui, "Serial monitor", "", true) {
                 self.monitor.tab = 2;
                 self.monitor.show = true;
@@ -374,7 +413,7 @@ impl App {
                     let r = self.monitor.replay(slow);
                     self.report(r);
                     self.panes.section = 1;
-                    self.panes.left = true;
+                    self.panes.layout.left = true;
                 }
             }
         });
@@ -452,7 +491,12 @@ impl App {
                 .selected_text(self.board_name())
                 .show_ui(ui, |ui| {
                     for (id, name) in &self.profiles {
-                        ui.selectable_value(&mut self.board, id.clone(), name);
+                        if ui
+                            .selectable_value(&mut self.board, id.clone(), name)
+                            .changed()
+                        {
+                            self.sketch_board.clone_from(id);
+                        }
                     }
                 });
         });
@@ -473,9 +517,9 @@ impl App {
             .place(build, Button::new("Build").min_size(build.size()))
             .clicked()
         {
-            self.ask_build(false, None)
+            self.ask_build(ui.ctx(), false, None)
         }
-        let enabled = !self.monitor.busy() && self.board == "uno";
+        let enabled = ui.is_enabled() && !self.monitor.busy() && self.board == "uno";
         let res = ui.interact(
             run,
             ui.id().with("run"),
@@ -514,7 +558,7 @@ impl App {
             color,
         );
         if res.clicked() && enabled {
-            self.ask_build(true, None)
+            self.ask_build(ui.ctx(), true, None)
         }
     }
     fn board_name(&self) -> &str {
@@ -537,10 +581,10 @@ impl App {
             .interact(root, ui.id().with("root"), Sense::click())
             .clicked()
         {
-            self.panes.collapsed = !self.panes.collapsed;
+            self.panes.layout.collapsed = !self.panes.layout.collapsed;
         }
         let start = root.left_center();
-        let direction = if self.panes.collapsed {
+        let direction = if self.panes.layout.collapsed {
             vec2(4., 0.)
         } else {
             vec2(0., 4.)
@@ -569,7 +613,7 @@ impl App {
             13.,
             INK,
         );
-        if !self.panes.collapsed {
+        if !self.panes.layout.collapsed {
             let main = self.project.main();
             let mut keys = vec![main.clone()];
             keys.extend(self.project.files.keys().filter(|k| **k != main).cloned());
@@ -635,6 +679,16 @@ impl App {
     fn sidebar(&mut self, ui: &mut Ui) {
         ui.set_min_size(ui.max_rect().size());
         let r = ui.max_rect();
+        if let Some(pending) = &self.agent.pending {
+            tab(ui, 0., "Changes", 90., true);
+            let mut body = pane(
+                ui,
+                Rect::from_min_max(r.min + vec2(16., 54.), r.max - vec2(14., 12.)),
+                "change-list",
+            );
+            pending.review.list(&mut body);
+            return;
+        }
         let mut x = 0.;
         for (i, (name, w)) in [("Parts", 74.), ("Pin inspector", 137.), ("Files", 74.)]
             .into_iter()
@@ -668,9 +722,29 @@ impl App {
         }
     }
     fn workspace(&mut self, ui: &mut Ui) {
+        if let Some(pending) = &mut self.agent.pending {
+            if let Some(accept) = pending.review.show(ui) {
+                self.decide_wiring(accept);
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
         if self.wiring
             && let Some(g) = &mut self.project.graph
         {
+            if self.last_wiring.is_some()
+                && ui.max_rect().width() >= 540.
+                && !self.monitor.busy()
+                && !self.agent.busy()
+            {
+                let rect = Rect::from_min_size(ui.max_rect().min + vec2(255., 5.), vec2(122., 30.));
+                if flat(ui, rect, "Circuit diff", true)
+                    .on_hover_text("View the last applied wiring changes")
+                    .clicked()
+                {
+                    self.dialog = Some(Dialog::CircuitDiff);
+                }
+            }
             self.canvas.draw(
                 ui,
                 g,
@@ -683,7 +757,7 @@ impl App {
         let r = ui.max_rect();
         if self.active.is_empty() {
             if flat(ui, r, "Open a project file    Ctrl+Shift+E", false).clicked() {
-                self.panes.left = true;
+                self.panes.layout.left = true;
                 self.panes.section = 2;
             }
             return;
@@ -813,32 +887,23 @@ impl App {
                 self.panes.draft = body.clone();
             }
         }
+        if self.agent.pending.is_none()
+            && self.last_wiring.is_some()
+            && !self.agent.busy()
+            && ui
+                .add_enabled(!self.monitor.busy(), Button::new("Circuit diff"))
+                .on_hover_text("View the last applied wiring changes")
+                .clicked()
+        {
+            self.dialog = Some(Dialog::CircuitDiff);
+        }
         if !self.agent.diff.is_empty() {
             ui.collapsing("Changes", |ui| {
                 ui.add(Label::new(RichText::new(&self.agent.diff).monospace()).wrap());
             });
         }
-        if self.agent.pending.is_some() {
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(!self.monitor.busy(), Button::new("Apply"))
-                    .clicked()
-                    && let Some((base, next, board, action)) = self.agent.pending.take()
-                {
-                    if self.finish_fields() && self.project == base && self.board == board {
-                        if let Err(e) = self.apply_agent(next, &action) {
-                            self.agent.status = e.to_string()
-                        }
-                    } else {
-                        self.agent.status = "Project changed. Send again.".into()
-                    }
-                }
-                if ui.button("Reject").clicked() {
-                    self.agent.pending = None;
-                    self.agent.status = "Rejected".into();
-                }
-            });
-        } else if !self.agent.busy()
+        if self.agent.pending.is_none()
+            && !self.agent.busy()
             && self
                 .undo_review
                 .as_ref()
@@ -853,7 +918,9 @@ impl App {
             self.agent.build = None;
             self.agent.status = "Undone".into();
         }
-        if let Some((base, board, simulate)) = &self.agent.build {
+        if self.agent.pending.is_none()
+            && let Some((base, board, simulate)) = &self.agent.build
+        {
             if *base != self.project || *board != self.board {
                 self.agent.build = None;
                 self.agent.status = "Snapshot changed. Build request expired.".into();
@@ -909,7 +976,10 @@ impl App {
         header.horizontal(|ui| {
             ui.heading("Codex");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("+ New chat").clicked() {
+                if ui
+                    .add_enabled(self.agent.pending.is_none(), Button::new("+ New chat"))
+                    .clicked()
+                {
                     self.agent.reset();
                     self.panes.draft.clear();
                 }
@@ -1098,9 +1168,9 @@ impl App {
         let chat = Rect::from_min_size(r.right_top() - vec2(85., -2.), vec2(77., 30.));
         let output = Rect::from_min_size(chat.min - vec2(89., 0.), vec2(84., 30.));
         for (rect, label, on, index) in [
-            (side, "Side panel", &mut self.panes.left, 0),
+            (side, "Side panel", &mut self.panes.layout.left, 0),
             (output, "Output", &mut self.monitor.show, 1),
-            (chat, "Codex", &mut self.panes.right, 2),
+            (chat, "Codex", &mut self.panes.layout.right, 2),
         ] {
             if flat(ui, rect, &format!("  {label}"), *on).clicked() {
                 *on = !*on;
@@ -1116,7 +1186,7 @@ impl App {
             }
         }
         let mut x = side.right() + 24.;
-        if self.project.graph.is_some() {
+        if self.project.graph.is_some() && self.agent.pending.is_none() {
             let toggle = Rect::from_min_size(side.right_top() + vec2(12., 0.), vec2(108., 30.));
             if flat(
                 ui,
@@ -1181,16 +1251,27 @@ impl App {
         if self.wiring && std::mem::take(&mut self.canvas.show_library) {
             self.panes.section = 0;
         }
-        let width = ctx.content_rect().width();
+        let size = ctx.content_rect().size();
+        if size.x >= 840.
+            && size.y >= 550.
+            && ctx.input(|i| {
+                let v = i.viewport();
+                v.maximized != Some(true) && v.fullscreen != Some(true)
+            })
+        {
+            self.panes.layout.window = size.into();
+        }
+        let width = size.x;
         let side = ((width - 410.) / 2.).clamp(190., 370.);
         let right = ((width - 410.) / 2.).clamp(200., 350.);
         let frame = Frame::NONE.fill(PANEL);
         let enabled = self.dialog.is_none();
+        let reviewing = self.agent.pending.is_some();
         TopBottomPanel::top("header")
             .exact_height(44.)
             .frame(frame)
             .show(ctx, |ui| {
-                if !enabled {
+                if !enabled || reviewing {
                     ui.disable()
                 }
                 self.header(ui)
@@ -1199,10 +1280,10 @@ impl App {
             .exact_height(34.)
             .frame(frame)
             .show(ctx, |ui| self.status(ui));
-        if self.panes.left {
-            SidePanel::left("side")
+        if self.panes.layout.left {
+            let panel = SidePanel::left("side")
+                .default_width(self.panes.layout.left_width.unwrap_or(side + 2.))
                 .width_range(180. ..=side.max(width * 0.36))
-                .default_width(side + 2.)
                 .frame(frame)
                 .show(ctx, |ui| {
                     if !enabled {
@@ -1218,11 +1299,20 @@ impl App {
                         BORDER,
                     );
                 });
+            self.panes.layout.left_width = Some(panel.response.rect.width());
         }
-        if self.panes.right {
-            SidePanel::right("chat")
-                .width_range(262. ..=right.max(width * 0.38))
-                .default_width(right + 2.)
+        if self.panes.layout.right && (!reviewing || ctx.available_rect().width() >= 604.) {
+            let panel = SidePanel::right("chat")
+                .default_width(self.panes.layout.right_width.unwrap_or(right + 2.))
+                .width_range(
+                    262. ..=if reviewing {
+                        right
+                            .max(width * 0.38)
+                            .min(ctx.available_rect().width() - 340.)
+                    } else {
+                        right.max(width * 0.38)
+                    },
+                )
                 .frame(frame)
                 .show(ctx, |ui| {
                     if !enabled {
@@ -1235,14 +1325,21 @@ impl App {
                         BORDER,
                     );
                 });
+            if !reviewing {
+                self.panes.layout.right_width = Some(panel.response.rect.width());
+            }
         }
         if self.monitor.show {
             let stale = self.stale();
-            TopBottomPanel::bottom("output")
+            let panel = TopBottomPanel::bottom("output")
                 .resizable(true)
-                .default_height(197.)
+                .default_height(self.panes.layout.output_height.unwrap_or(197.))
+                .max_height((size.y - if reviewing { 360. } else { 230. }).max(20.))
                 .frame(frame)
                 .show(ctx, |ui| self.monitor.output(ui, stale, self.wiring));
+            if !reviewing {
+                self.panes.layout.output_height = Some(panel.response.rect.height());
+            }
         }
         CentralPanel::default().frame(frame).show(ctx, |ui| {
             if !enabled {

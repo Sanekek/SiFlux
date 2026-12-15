@@ -49,6 +49,26 @@ lock, which does not coordinate with the Qt lock file. Never run both on
 one book. Copy trusted sketch directories into it with matching folder
 and main file names such as `Pulse/Pulse.ino`. Keep backups.
 
+On normal exit, SiFlux saves preferences in `.rust-preferences.json` in
+the private sketchbook. Reopen with the same sketchbook to restore the
+window size, panel visibility and divider positions, Files tree expansion,
+Pin inspector or Files, output or serial view, replay speed and trace zoom.
+Hidden panels retain their size. The window and panels fit within the
+available space. Sketches remember the selected board. Wiring uses Uno.
+
+Codex remembers Agent or Chat only, model, reasoning level and Turbo.
+Check Turbo before sending because it skips wiring review. Switching modes,
+opening another project or starting a new chat still clears Turbo.
+The preferences file contains no chat, pending actions or build approvals.
+Delete it with SiFlux closed to reset these choices. Invalid files fall
+back to defaults. A forced exit can lose changes since the last normal exit.
+
+**Tools → Setup and folders** shows the active sketchbook and Uno location.
+To recover Qt sketches, close Qt and select **File → Open → Open a copy
+from another folder**. The suggested folder is the Qt Sketches directory.
+Choose **Find sketches**, open a project and press Ctrl+S to save a copy.
+This reads only the selected project and leaves the original in place.
+
 - **File** creates, opens and saves projects in this book. **+ File** adds
   headers, C++ sources or project instructions. Ctrl+S saves, Ctrl+Shift+S
   saves a new copy, Ctrl+F searches, F3 repeats, Ctrl+G navigates to a
@@ -82,14 +102,26 @@ and main file names such as `Pulse/Pulse.ino`. Keep backups.
   **Pin inspector**, **D13 trace** and **Serial monitor**. Replaying
   captured bytes changes no measurement. GPIO panel levels and LED
   symbols are qualitative. No physical ports, uploads or device I/O.
-- For local trusted builds, set `M1A_HOME` before starting the app to a
-  separately provisioned [tool root](../M3.md#uno-tool-setup). For example,
-  if the previous setup installed the Uno tools at the default location,
-  run `M1A_HOME="$HOME/.local/share/SiFlux/Uno" ./rust-ui/target/release/siflux`.
+- On Linux the Rust desktop looks for Uno tools in
+  `${XDG_DATA_HOME:-$HOME/.local/share}/SiFlux/Uno`. An explicit
+  `M1A_HOME` takes priority even when invalid. With an empty sketchbook,
+  missing tools and no pending recovery, setup guidance opens at startup.
+  On Linux x86-64, review the [setup requirements](../M3.md#uno-tool-setup)
+  before running `python3 tools/provision.py --desktop-install` from the
+  repository root. This can download about 78 MB. SiFlux itself does not
+  download or install anything. Retry Build after setup. Keep incomplete
+  folders intact and use a fresh destination for a new installation.
   Ctrl+B builds, F5 requests Uno simulation, Esc cancels, F8 navigates
   to a retained diagnostic. **Project → Sample pins and UART** uses
-  host-time observations. Verify the selected board and every file before
-  approving each frozen snapshot. No sandbox for untrusted firmware.
+  host-time observations. The trust dialog lists filenames. Review the
+  code in the editor and verify the selected board before
+  approving a run. **Run once** approves only this request. **Trust forever**
+  also remembers the current project version and board across restarts for
+  manual builds, simulation and sampling. Changes prompt again. Returning to
+  the remembered version restores trust. Each project name has one record
+  in the private sketchbook, including Untitled. **Project → Forget project trust**
+  clears it. Agent requests still require separate approval. No sandbox for
+  untrusted firmware.
   Only firmware enters the build. Project instructions are excluded.
 - **Edit → Review edits** accepts offline project replies
   for review, rejection, acceptance and undo. For example, try this in a
@@ -123,8 +155,8 @@ output. A failed request never retries with weaker restrictions.
   “Make the built-in LED blink at 2 Hz.” **Stop** cancels the active request.
   Firmware edits apply to existing tabs in memory. Expand **Changes** to
   inspect them. **Undo changes** restores the previous snapshot while
-  the project still matches. Save explicitly. Combined wiring changes
-  have inline Apply and Reject controls.
+  the project still matches. Save explicitly. Wiring proposals open the
+  [circuit comparison](#review-wiring), including any accompanying source edits.
 - **Turbo** skips wiring review. For an approved run with a recognized
   compiler error it sends one repair request with the same project, chat
   and first recognized filename and line number. Compiler logs stay local.
@@ -145,12 +177,39 @@ runtime dependencies. No client binary is bundled. Rechecked the official
 [provider policies](../M2.md#provider-policy) on 2026-12-15. Use an eligible
 account and follow workspace policies. SiFlux never handles sign-in tokens.
 
+## Review wiring
+
+With Turbo off, agent wiring edits open a read-only **Changes** view.
+Green marks additions, blue marks changed parts and red dashes show removed
+connections and parts. Counts refer to parts. The side panel lists values,
+moves, rotations, changed connections and a proposed simulation pin plan
+or wiring issue. A rerouted wire with the same endpoints stays neutral.
+
+Drag to pan and scroll to zoom. **Before**, **Changes** and **After** share
+the same view. **Fit** frames both versions. **Diff** shows the text proposal
+and **Diff + sketch** includes any source changes. **Undo** rejects the
+pending proposal. **Accept** applies the whole proposal in memory. Use
+**Edit → Undo reviewed edits** to restore the previous snapshot while the
+project still matches. A requested build still needs separate approval.
+
+For new potentiometers, capacitors and inductors, the reply must include a
+nonempty integer string in ohms, picofarads and nanohenries respectively.
+For example, a 100 nF capacitor uses `"value":"100000"`. Missing required
+values reject the whole proposal before review. Use **Restore prompt** to
+request a corrected proposal. Nothing is retried automatically.
+
+To try this offline, create a new circuit, open **Edit → Review edits**,
+paste this reply and click **Preview**.
+
+```json
+{"summary":"Add an LED","files":[],"parts":[{"id":"lamp","kind":"LED","value":"blue","x":520,"y":60,"rotation":90}],"remove":[],"connect":[],"disconnect":[],"action":"none","contact":0}
+```
+
 ## Scope and checks
 
 M2b, M3 and M4 stay open. Use the [Qt frontend](../M3.md#launch) for
 quota refresh, saved chat sessions,
-setup dialogs, native file selection, saved pane preferences, graphical
-proposal comparison and the full serial load test. The Rust version
+setup dialogs, native file selection and the full serial load test. The Rust version
 still differs in multi-file operations, keyboard navigation, session
 handling and accessibility. The Qt sources and C ABI remain for that build. The Rust
 executable calls the library directly.
@@ -168,8 +227,16 @@ window evidence and [M3 checks](../M3.md#checks) for the reference suite.
 
 ## Verification record
 
-On Linux x86-64 the three commands above passed with 33 offline frontend
-tests. Python 3 is required for the process group fixture. Scripted replies
+On Linux x86-64 the three commands above passed with 44 offline frontend
+tests. Scripted wiring review checks cover the Qt switch and resistor
+fixture, shared zoom and Fit, mixed source edits, stale proposals, rejection, acceptance and
+local review with both sidebars hidden. A temporary fixture loaded the
+same switch proposal on private headless Wayland at 1× and 1.5× for a
+visual check. No signed-in client, build of proposed code or device
+participated. Headless input checks drag and hide all three panels, then restore
+them in a fresh UI context. A release build restored a 1326 × 787 window
+after a compositor close and relaunch on private headless Wayland.
+Python 3 is required for the process group fixture. Scripted replies
 and headless UI input covered model and effort selection, keyboard and
 button sending, cancellation, stale edits, Turbo, diagnostic filtering and
 expired build approval. Version parser fixtures include newer minor and

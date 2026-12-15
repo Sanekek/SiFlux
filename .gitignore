@@ -37,3 +37,4 @@ Desktop.ini
 *.log
 *.tmp
 *.bak
+/rust-ui/target/

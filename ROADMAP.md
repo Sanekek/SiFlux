@@ -1,5 +1,7 @@
 # Delivery gates
 
+**Linux desktop migration.** The [Rust preview](rust-ui/README.md) and [comparison](rust-ui/COMPARISON.md) leave M2b, M3 and M4 open. Keep the Qt reference until behavior, display and resource checks cover the replacement.
+
 M1a and M2 passed on Linux x86-64. M1b, M3 and M4 remain open. M2b is the next Linux priority before further digital simulation work. Later gates await approval. Each gate produces a reproducible procedure, fixtures, failure reports and a matrix of tested versions. Record unsupported combinations explicitly. A failed gate triggers a decision on the failed assumption before dependent work expands. Numbers below are proposed acceptance thresholds.
 
 ## M1a · First implementation task, Linux x86-64 only

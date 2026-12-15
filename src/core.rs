@@ -12,7 +12,7 @@ pub use scoring::*;
 #[cfg(feature = "desktop")]
 mod design;
 #[cfg(feature = "desktop")]
-mod desktop;
+pub mod desktop;
 #[cfg(all(feature = "desktop", target_os = "linux"))]
 mod probe;
 

@@ -18,6 +18,16 @@ jobs:
         run: |
           rustc -Vv
           cargo fetch --locked
+      - name: Prepare locked Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: cargo fetch --manifest-path rust-ui/Cargo.toml --locked --target x86_64-unknown-linux-gnu
+      - name: Rust desktop without a display, tools or hardware
+        if: runner.os == 'Linux'
+        working-directory: rust-ui
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+          cargo test --workspace --locked --offline
       - name: Formatting
         run: cargo fmt --all -- --check
       - name: Lints

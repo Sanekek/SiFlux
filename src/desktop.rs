@@ -1,5 +1,6 @@
 //! Trusted desktop builds only. No new CLI or MCP operations.
 //! The UI freezes the full snapshot before asking the operator to trust it.
+pub use crate::design::{describe, project};
 use crate::{Result, Trace, live, process::Control, score, summary};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -143,28 +144,13 @@ fn request(control: &Control, input: &[u8]) -> Result<Value> {
     if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         return Err("desktop builds await host qualification, use replay".into());
     }
-    let mut sketch = Sketch::parse(input)?;
-    if let Some(pin) = sketch.probe {
-        let panel = match &sketch.circuit {
-            None => Panel {
-                inputs: BTreeMap::new(),
-                outputs: BTreeMap::new(),
-            },
-            Some(data) => validated_panel(data)?,
-        };
-        if pin != 0 && !panel.inputs.values().any(|contact| contact.pin == pin) {
-            return Err("choose a wired digital contact for the pin test".into());
-        }
-        sketch.panel = Some(panel);
+    let sketch = prepared(input)?;
+    if sketch.panel.is_some() {
         return live::lock_root()?.desktop(control, &sketch);
     }
     if sketch.simulate
         && let Some(data) = &sketch.circuit
     {
-        if data["version"] == 2 {
-            sketch.panel = Some(validated_panel(data)?);
-            return live::lock_root()?.desktop(control, &sketch);
-        }
         let mut graph: crate::circuit::Graph = serde_json::from_value(data.clone())?;
         graph.normalize()?;
         let obs = live::lock_root()?.button(
@@ -185,6 +171,93 @@ fn request(control: &Control, input: &[u8]) -> Result<Value> {
         return Ok(result);
     }
     live::lock_root()?.desktop(control, &sketch)
+}
+
+/// Fixed profiles shared by the desktop frontends.
+pub fn boards() -> Value {
+    json!(crate::boards::BOARDS)
+}
+
+/// Check a frozen snapshot without loading tools or touching the filesystem.
+pub fn validate(input: &[u8]) -> Result<()> {
+    if input.len() > 3_200_000 {
+        return Err("request too large".into());
+    }
+    prepared(input).map(|_| ())
+}
+
+fn prepared(input: &[u8]) -> Result<Sketch> {
+    let mut sketch = Sketch::parse(input)?;
+    if let Some(pin) = sketch.probe {
+        let panel = match &sketch.circuit {
+            None => Panel {
+                inputs: BTreeMap::new(),
+                outputs: BTreeMap::new(),
+            },
+            Some(data) => validated_panel(data)?,
+        };
+        if pin != 0 && !panel.inputs.values().any(|contact| contact.pin == pin) {
+            return Err("choose a wired digital contact for the pin test".into());
+        }
+        sketch.panel = Some(panel);
+    } else if sketch.simulate
+        && let Some(data) = &sketch.circuit
+    {
+        if data["version"] == 2 {
+            sketch.panel = Some(validated_panel(data)?);
+        } else {
+            let mut graph: crate::circuit::Graph = serde_json::from_value(data.clone())?;
+            graph.normalize()?;
+        }
+    }
+    Ok(sketch)
+}
+
+/// One worker per operator-approved snapshot. Only the worker calls run.
+/// The event loop can cancel and exchange panel state without FFI or blocking.
+pub struct Operation(Control);
+
+impl Default for Operation {
+    fn default() -> Self {
+        Self(Control {
+            diagnostics: Some(Default::default()),
+            ..Default::default()
+        })
+    }
+}
+
+impl Operation {
+    pub fn run(&self, snapshot: &[u8]) -> Value {
+        if snapshot.len() > 3_200_000 || snapshot.first() != Some(&b'{') {
+            return json!({"error":"Expected a bounded sketch snapshot"});
+        }
+        match request(&self.0, snapshot) {
+            Ok(value) => value,
+            Err(e) => {
+                let log = self
+                    .0
+                    .diagnostics
+                    .as_ref()
+                    .and_then(|d| d.lock().ok())
+                    .map(|d| d.clone());
+                json!({"error":e.to_string(),"log":log})
+            }
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.0.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub fn panel(&self, command: u16) -> u32 {
+        self.0.command.store(command, Ordering::Relaxed);
+        self.0.sample.load(Ordering::Relaxed)
+    }
+
+    pub fn uart(&self, previous: u64) -> Option<(u64, Vec<u8>)> {
+        let data = self.0.uart.try_lock().ok()?;
+        (data.0 != previous).then(|| data.clone())
+    }
 }
 
 // One owned handle per operation. The caller keeps it alive until the worker

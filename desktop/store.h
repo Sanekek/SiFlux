@@ -5,6 +5,9 @@
 #include <optional>
 
 void configureUnoTools();
+inline constexpr auto instructionsFile = "AGENTS.md";
+QString defaultInstructions();
+QJsonObject firmwareFiles(QJsonObject files);
 
 // Only the local chooser supplies an external parent. Never accept a project-supplied path,
 // recipe or IDE setting. A draft covers all project files, including closed ones.

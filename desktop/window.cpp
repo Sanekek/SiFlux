@@ -371,6 +371,15 @@ Window::Window(const QString &directory)
                QByteArray::number(changeNumber);
     };
     agent->projectFiles = [this] { return files; };
+    agent->openInstructions = [this] {
+        if (!files.contains(instructionsFile)) {
+            files.insert(instructionsFile, defaultInstructions());
+            rebuildTree();
+            edited();
+            agent->setInstructionsEnabled(true);
+        }
+        openFile(instructionsFile);
+    };
     agent->editFile = [this](const QString &name) {
         openFile(name);
         return editor();
@@ -690,11 +699,10 @@ void Window::setupMenus(QMenuBar *menus) {
             "F6   Switch focus between code and controls\nF8   First diagnostic");
     });
     help->addAction("About SiFlux", this, [this] {
-        QMessageBox::about(
-            this, "About SiFlux",
-            "Arduino Uno sketch editor and simulator.\n"
-            "Build compiles a snapshot including unsaved files. Run & Check also simulates it. "
-            "Review all sources before approving. Physical devices are disabled.");
+        QMessageBox::about(this, "About SiFlux",
+                           "Arduino Uno sketch editor and simulator.\n"
+                           "Build includes unsaved firmware edits. Run & Check also simulates it. "
+                           "Review all sources before approving. Physical devices are disabled.");
     });
     auto cycle = [this](int step) {
         switchView->setChecked(false);
@@ -865,13 +873,15 @@ QMenuBar *Window::toolbar() {
     return menus;
 }
 void Window::addFile() {
-    auto name = QInputDialog::getText(this, "Add file", "File name (.h or .cpp)");
+    auto name = QInputDialog::getText(this, "Add file", "File name (.h, .cpp or AGENTS.md)");
     if (name.isEmpty())
         return;
     try {
         auto next = snapshot();
         if (next.files.contains(name))
             throw QString("File already exists.");
+        if (name == instructionsFile)
+            return agent->openInstructions();
         next.files.insert(name, "");
         next.validate();
         files.insert(name, "");
@@ -947,6 +957,8 @@ void Window::install(Sketch project, bool recovered) {
         delete tabs->widget(0);
     document = std::move(project);
     files = document.files;
+    agent->setInstructionsEnabled(!recovered && document.revision.isEmpty() &&
+                                  files.contains(instructionsFile));
     cursors.clear();
     for (auto it = files.begin(); it != files.end(); ++it) {
         auto text = it.value().toString();
@@ -984,7 +996,7 @@ void Window::install(Sketch project, bool recovered) {
     selection->clear();
     selection->setCurrentIndex(-1);
     display();
-    logs->setPlainText("Ctrl+B   Compile all files for Arduino Uno\nF5       Compile and check D13 over "
+    logs->setPlainText("Ctrl+B   Compile firmware for Arduino Uno\nF5       Compile and check D13 over "
                        "four virtual seconds.");
     if (document.circuit.value("version").toInt() == 2)
         logs->setPlainText("Drag a part from the library. Click two pins to wire them. Esc cancels.\n"
@@ -1044,9 +1056,12 @@ void Window::fileMenu(QPoint point) {
         auto rename = menu.addAction("Rename…\tF2", this, [this, names] { renameFile(names.first()); });
         auto duplicate = menu.addAction("Duplicate", this, [this, names] { duplicateFiles(names); });
         auto remove = menu.addAction("Delete…\tDel", this, [this, names] { deleteFiles(names); });
-        if (names.contains(document.main()) || names.contains("circuit.json")) {
+        if (names.contains(document.main()) || names.contains("circuit.json") ||
+            names.contains(instructionsFile)) {
             const QString reason =
-                !single ? "Select only .h and .cpp files. The main sketch and circuit are protected."
+                names.contains(instructionsFile)
+                    ? "AGENTS.md has a fixed name. Turn instructions off in Project agent."
+                : !single ? "Select only .h and .cpp files. The main sketch and circuit are protected."
                 : names.contains(document.main())
                     ? "The main sketch is protected. Use Save As to create a renamed project."
                     : "The circuit belongs to the project. Open it in the wiring editor.";
@@ -1079,7 +1094,7 @@ void Window::closeFiles(const QStringList &names) {
             closeTab(i);
 }
 void Window::renameFile(const QString &name) {
-    if (!files.contains(name) || name == document.main())
+    if (!files.contains(name) || name == document.main() || name == instructionsFile)
         return;
     const auto replacement =
         QInputDialog::getText(this, "Rename file", "New name (.h or .cpp)", QLineEdit::Normal, name);
@@ -1087,7 +1102,7 @@ void Window::renameFile(const QString &name) {
         return;
     try {
         auto next = snapshot();
-        if (files.keys().contains(replacement, Qt::CaseInsensitive))
+        if (replacement == instructionsFile || files.keys().contains(replacement, Qt::CaseInsensitive))
             throw QString("File already exists. Choose a distinct name.");
         next.files.insert(replacement, next.files.take(name));
         next.validate();
@@ -1112,7 +1127,7 @@ void Window::duplicateFiles(const QStringList &names) {
         auto next = snapshot();
         QStringList copies;
         for (const auto &name : names) {
-            if (!files.contains(name) || name == document.main())
+            if (!files.contains(name) || name == document.main() || name == instructionsFile)
                 return;
             const auto ext = name.mid(name.lastIndexOf('.'));
             const auto stem = name.chopped(ext.size());
@@ -1139,7 +1154,7 @@ void Window::deleteFiles(const QStringList &names) {
     if (names.isEmpty())
         return;
     for (const auto &name : names)
-        if (!files.contains(name) || name == document.main())
+        if (!files.contains(name) || name == document.main() || name == instructionsFile)
             return;
     if (QMessageBox::warning(this, "Delete files",
                              "Remove these files from the project and discard their unsaved edits?\n\n" +
@@ -1173,7 +1188,10 @@ void Window::rebuildTree() {
     root->setIcon(0, glyph({{{1, 4}, {6, 4}, {8, 6}, {15, 6}, {15, 14}, {1, 14}, {1, 4}}}));
     auto names = files.keys();
     names.removeAll(document.main());
+    names.removeAll(instructionsFile);
     names.sort(Qt::CaseInsensitive);
+    if (files.contains(instructionsFile))
+        names.append(instructionsFile);
     names.prepend(document.main());
     if (!document.circuit.isEmpty())
         names.append("circuit.json");
@@ -1249,7 +1267,7 @@ void Window::closeTab(int index) {
         showFiles();
 }
 void Window::add(const QString &name, const QString &text) {
-    auto edit = new Source(text);
+    auto edit = new Source(text, name != instructionsFile);
     if (!files.contains(name)) {
         files.insert(name, edit->sourceText());
         rebuildTree();
@@ -1529,7 +1547,7 @@ void Window::start(bool simulate, int pin, bool requested) {
         auto prompt = QString("Compile %1 for Arduino Uno?\n\n%2\n\nOnly continue if you trust every project "
                               "file, including closed files. The local "
                               "compiler can read your files. This build has no hostile-code sandbox.")
-                          .arg(sketch.name, sketch.files.keys().join(", "));
+                          .arg(sketch.name, firmwareFiles(sketch.files).keys().join(", "));
         if (simulate)
             prompt += "\n\nThe compiled image will also run in simavr.";
         if (pin >= 0)

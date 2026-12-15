@@ -104,7 +104,7 @@ QFont fixed() {
 }
 } // namespace
 
-Source::Source(const QString &text) : gutter(new QWidget(this)) {
+Source::Source(const QString &text, bool highlight) : gutter(new QWidget(this)) {
     setFont(fixed());
     setTabStopDistance(fontMetrics().horizontalAdvance(' ') * 2);
     setAcceptDrops(false);
@@ -117,7 +117,8 @@ Source::Source(const QString &text) : gutter(new QWidget(this)) {
         if (removed || added)
             ++revision;
     });
-    new Highlight(document());
+    if (highlight)
+        new Highlight(document());
     gutter->installEventFilter(this);
     connect(this, &QPlainTextEdit::updateRequest, gutter, [this] { gutter->update(); });
     auto stripe = [this] {

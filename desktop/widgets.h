@@ -32,7 +32,7 @@ class Source : public QPlainTextEdit {
     void insertFromMimeData(const QMimeData *) override;
 
   public:
-    explicit Source(const QString &text);
+    explicit Source(const QString &text, bool highlight = true);
     const QString &sourceText() const { return previous; }
     quint64 textRevision() const { return revision; }
     std::function<void(QString)> warning;

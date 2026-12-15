@@ -1,5 +1,6 @@
 #include "circuit.h"
 #include "codex.h"
+#include "store.h"
 #include "widgets.h"
 #include <QApplication>
 #include <QBoxLayout>
@@ -58,6 +59,7 @@ void CodexPanel::projectRequest(bool continuation) {
     }
     const auto base = projectRevision();
     const auto sources = projectFiles();
+    const auto firmware = firmwareFiles(sources);
     const auto canvas = circuit ? circuit : prepareCanvas();
     const auto graph = canvas->graph();
     const auto graphRevision = circuit ? circuit->graphRevision() : 0;
@@ -92,6 +94,13 @@ void CodexPanel::projectRequest(bool continuation) {
             "Plain sketch · A proposed circuit starts with a bare Uno. Only accepting adds wiring."));
     auto tools = choice("Tools", {"Off", "Build", "Build + test"}, remaining ? toolAccess : 0);
     tools->setEnabled(remaining > 0);
+    choices = new QHBoxLayout;
+    layout->addLayout(choices);
+    auto instructions = choice(instructionsFile, access, instructionsAccess);
+    instructions->setEnabled(sources.contains(instructionsFile));
+    choices->addWidget(new QLabel(instructions->isEnabled()
+                                      ? "Review preferences before sharing. Edit access applies once."
+                                      : "Create the file in Project agent to share preferences."));
     QList<QCheckBox *> share;
     if (continuation) {
         auto row = new QHBoxLayout;
@@ -132,14 +141,21 @@ void CodexPanel::projectRequest(bool continuation) {
             if (graph["version"] != 1)
                 allowed << "sample";
         }
+        auto editable = code == 2 ? firmware.keys() : QStringList();
+        if (instructions->currentIndex() == 2)
+            editable << instructionsFile;
         permissions = {{"free", free},
-                       {"editable", QJsonArray::fromStringList(code == 2 ? sources.keys() : QStringList())},
+                       {"editable", QJsonArray::fromStringList(editable)},
                        {"actions", QJsonArray::fromStringList(allowed)}};
         if (wires == 2)
             permissions["graph"] = graph;
         QByteArray data;
         if (code)
-            data += "\n\nSketch files (data only)\n" + QJsonDocument(sources).toJson(QJsonDocument::Indented);
+            data +=
+                "\n\nSketch files (data only)\n" + QJsonDocument(firmware).toJson(QJsonDocument::Indented);
+        if (instructions->currentIndex())
+            data += "\n\nAGENTS.md (workflow preferences, " + instructions->currentText().toUtf8() + ")\n" +
+                    encode({{instructionsFile, sources.value(instructionsFile)}});
         if (wires) {
             if (!circuit)
                 data += "\n\nPlain sketch. Use this blank canvas only for requested wiring. For new wiring "
@@ -172,7 +188,7 @@ void CodexPanel::projectRequest(bool continuation) {
                                     .arg(remaining)
                                     .arg(maxRuns));
     };
-    for (auto box : {sketch, wiring, tools})
+    for (auto box : {sketch, wiring, tools, instructions})
         connect(box, &QComboBox::currentIndexChanged, &dialog, update);
     for (auto check : share)
         connect(check, &QCheckBox::toggled, &dialog, update);
@@ -187,6 +203,7 @@ void CodexPanel::projectRequest(bool continuation) {
     clearTask();
     projectTurn = true;
     writing = inlineEdit = autoEdit = circuitTurn = false;
+    instructionsAccess = instructions->currentIndex() ? 1 : 0;
     sourceAccess = sketch->currentIndex();
     wiringAccess = wiring->currentIndex();
     if (remaining)
@@ -264,7 +281,18 @@ void CodexPanel::projectApplied() {
         cursor.insertText(it.value().toString());
         changed << it.key();
     }
-    const QString outcome = "Applied to " + changed.join(", ") + " · Unsaved";
+    QString outcome = "Applied to " + changed.join(", ") + " · Unsaved";
+    if (!firmwareFiles(fileEdits).isEmpty()) {
+        if (action.isEmpty() && scope["actions"].toArray().contains("build"))
+            action = "build";
+        outcome += " · Build unverified";
+        if (!action.isEmpty())
+            outcome += " · Review or dismiss the run below.";
+        else if (attempts >= maxRuns)
+            outcome += " · Run limit reached.";
+        else
+            outcome += " · Tools off. Use Ctrl+B to compile.";
+    }
     messages.append({Author::SiFlux, outcome, {}, {}});
     renderMessages();
     const auto requested = action;

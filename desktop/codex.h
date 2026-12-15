@@ -116,6 +116,8 @@ class CodexPanel : public QWidget {
     QByteArray projectBase;
     QString action;
     int contact = 0, attempts = 0;
+    QPushButton *instructionsButton;
+    int instructionsAccess = 0;
     int sourceAccess = 2, wiringAccess = 2, toolAccess = 2;
     QList<QPair<QString, QString>> results;
     void projectRequest(bool continuation);
@@ -186,6 +188,8 @@ class CodexPanel : public QWidget {
     void refresh();
 
   public:
+    std::function<void()> openInstructions;
+    void setInstructionsEnabled(bool enabled);
     void refreshSource();
     explicit CodexPanel(QTabWidget *sources = nullptr);
     ~CodexPanel() override;

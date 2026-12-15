@@ -119,10 +119,34 @@ QByteArray revision(const Sketch &sketch) {
 }
 } // namespace
 
+QString defaultInstructions() {
+    return QStringLiteral(R"(# Project instructions
+
+## Workflow
+- Inspect the available code and wiring before editing.
+- Keep firmware and wiring consistent. Preserve unrelated work.
+
+## Verification
+- Request a build after firmware changes. If it fails, diagnose the errors, fix them and request another build.
+- Request simulation when it can check the intended behavior.
+- Say what passed, what failed and what remains unverified.
+
+## Code and communication
+- Use descriptive names and simple code. Prefer non-blocking timing where practical.
+- Avoid unnecessary dependencies.
+- Explain changes briefly and describe errors in beginner-friendly language.
+)");
+}
+
+QJsonObject firmwareFiles(QJsonObject files) {
+    files.remove(instructionsFile);
+    return files;
+}
+
 Sketch Sketch::blank(const QString &name) {
     baseName(name);
     return {name,
-            {{name + ".ino", R"(void setup() {
+            {{instructionsFile, defaultInstructions()}, {name + ".ino", R"(void setup() {
 }
 
 void loop() {
@@ -135,7 +159,8 @@ void loop() {
 Sketch Sketch::blink(const QString &name) {
     baseName(name);
     return {name,
-            {{name + ".ino", R"(#include "timing.h"
+            {{instructionsFile, defaultInstructions()},
+             {name + ".ino", R"(#include "timing.h"
 
 void setup() {
   pinMode(LED_BUILTIN, OUTPUT);
@@ -161,12 +186,13 @@ void Sketch::validate() const {
         auto state = wiring(encode(circuit));
         require(!state.contains("error"), "Invalid or unsupported circuit.");
     }
-    require(files.size() <= 8 && files.contains(main()),
+    require(files.size() <= 8 + int(files.contains(instructionsFile)) && files.contains(main()),
             "Use one matching .ino and up to seven .h or .cpp files.");
     QStringList names;
     for (auto it = files.begin(); it != files.end(); ++it) {
         const auto key = it.key();
-        require(key == main() || key.endsWith(".h") || key.endsWith(".cpp"), "Unsupported file type.");
+        require(key == instructionsFile || key == main() || key.endsWith(".h") || key.endsWith(".cpp"),
+                "Unsupported file type.");
         baseName(key.left(key.lastIndexOf('.')));
         require(!names.contains(key, Qt::CaseInsensitive), "Duplicate tab name.");
         names << key;
@@ -177,7 +203,7 @@ void Sketch::validate() const {
 }
 QByteArray Sketch::request(bool simulate, int pin) const {
     validate();
-    auto tabs = files;
+    auto tabs = firmwareFiles(files);
     auto source = tabs.take(main());
     QJsonObject request{{"source", source}, {"tabs", tabs}, {"simulate", simulate}};
     if (pin >= 0)
@@ -269,7 +295,7 @@ Sketch Book::open(const QString &name, const QString &parent) const {
             result.circuit = data["graph"].toObject();
             continue;
         }
-        require(result.files.size() < 8, "Too many files in sketch.");
+        require(result.files.size() < 9, "Too many files in sketch.");
         const auto bytes = readLocal(path, 65536);
         require(bytes.isValidUtf8(), "Only UTF-8 source is supported.");
         result.files.insert(it.fileName(), QString::fromUtf8(bytes));
@@ -351,7 +377,7 @@ std::optional<Sketch> Book::draft() const {
     normal(QFileInfo(path));
     if (!QFileInfo::exists(path))
         return {};
-    const auto json = QJsonDocument::fromJson(readLocal(path, 3250000)).object();
+    const auto json = QJsonDocument::fromJson(readLocal(path, 3700000)).object();
     require(json["version"].toInt() == 1,
             "Unknown or corrupt draft. Preserve .draft before moving it aside.");
     Sketch sketch{json["name"].toString(), json["files"].toObject(), json["revision"].toString().toLatin1()};

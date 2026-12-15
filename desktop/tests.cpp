@@ -55,7 +55,21 @@ void storage(const QString &root) {
     denied([&] { Sketch::blank("CON"); });
     auto next = Sketch::blink("Pulse");
     CHECK(next.files.contains("timing.h"));
-    CHECK(Sketch::blank("Empty").files.size() == 1);
+    CHECK(Sketch::blank("Empty").files.value(instructionsFile) == defaultInstructions());
+    CHECK(!next.request(false).contains(instructionsFile));
+    auto full = Sketch::blank("Full");
+    for (int i = 0; i < 7; ++i)
+        full.files[QString("tab%1.h").arg(i)] = "";
+    book.save(full);
+    CHECK(book.open("Full").files == full.files);
+    full.files["extra.h"] = "";
+    denied([&] { full.validate(); });
+    auto invalidInstructions = next;
+    invalidInstructions.files[instructionsFile] = QString(65537, 'x');
+    denied([&] { invalidInstructions.validate(); });
+    invalidInstructions.files.remove(instructionsFile);
+    invalidInstructions.files["other.md"] = "";
+    denied([&] { invalidInstructions.validate(); });
     next.files["lib.cpp"] = "// µ\r\n";
     book.save(next);
     CHECK(book.open(next.name).files == next.files);
@@ -67,6 +81,7 @@ void storage(const QString &root) {
     CHECK(invalidCircuit.remove());
     auto changed = next;
     changed.files["timing.h"] = "// new";
+    changed.files[instructionsFile] = "Use Finnish.";
     book.recover(changed);
     CHECK(book.draft()->files == changed.files);
     next.files["timing.h"] = "// outside";
@@ -794,6 +809,12 @@ else:
         else:
             assert "do not follow" not in text and "retained error" in text
             response.update(summary="Read diagnostics")
+    elif "RewritePreferences" in text:
+        assert "Unsaved preference" in text and "Sketch files (data only)" not in text
+        response.update(files=[dict(name="AGENTS.md",text="Use Finnish.\n")])
+    elif "NoActionEdit" in text:
+        assert "Use Finnish." not in text and "AGENTS.md (workflow preferences" not in text
+        response.update(files=[dict(name="Demo.ino",text="void setup(){}\nvoid loop(){}\n")])
     elif "PairTest" in text:
         assert "INPUT_PULLUP" in text and "hidden.h" in text and "Editor graph" in text
         response.update(action="sample",contact=7,parts=[dict(id="key",kind="Pushbutton",x=320,y=120,rotation=0,value="")],
@@ -819,7 +840,8 @@ print(json.dumps(dict(type="turn.completed")))
         p.client.setProgram(script.fileName());
         w.show();
         auto wait = [&] { CHECK(QTest::qWaitFor([&] { return !p.directory; }, 3000)); };
-        auto request = [&](QString text, int code = 2, int wiring = 2, int tools = 2, bool cancel = false) {
+        auto request = [&](QString text, int code = 2, int wiring = 2, int tools = 2, bool cancel = false,
+                           int preferences = -1) {
             p.input->setPlainText(text);
             const bool follow = !p.results.isEmpty();
             QTimer::singleShot(0, [=] {
@@ -828,7 +850,10 @@ print(json.dumps(dict(type="turn.completed")))
                 auto preview = dialog->findChild<QPlainTextEdit *>();
                 CHECK(preview && preview->isReadOnly());
                 for (auto box : dialog->findChildren<QComboBox *>()) {
-                    if (box->isEnabled())
+                    if (box->accessibleName() == instructionsFile) {
+                        if (preferences >= 0)
+                            box->setCurrentIndex(preferences);
+                    } else if (box->isEnabled())
                         box->setCurrentIndex(box->accessibleName() == "Sketch"   ? code
                                              : box->accessibleName() == "Wiring" ? wiring
                                                                                  : tools);
@@ -997,6 +1022,48 @@ print(json.dumps(dict(type="turn.completed")))
             request({});
         }
         CHECK(!p.waiting() && p.state->text().contains("rejected") && calls == 5);
+        auto legacy = Sketch::blank("Demo");
+        legacy.files.remove(instructionsFile);
+        w.install(legacy);
+        CHECK(!p.instructionsAccess && p.instructionsButton->text().contains("Create"));
+        const auto firmware = w.snapshot().request(false);
+        p.instructionsButton->click();
+        CHECK(w.dirty && p.instructionsAccess == 1 &&
+              w.tabs->tabText(w.tabs->currentIndex()) == instructionsFile);
+        w.editor()->appendPlainText("Unsaved preference");
+        const auto original = w.files;
+        request("RewritePreferences", 0, 0, 0);
+        CHECK(!p.hasProposal() && p.state->text().contains("rejected"));
+        request("RewritePreferences", 0, 0, 0, false, 2);
+        CHECK(p.hasProposal() && p.instructionsAccess == 1);
+        p.decideProposal(false);
+        CHECK(w.files == original);
+        request("RewritePreferences", 0, 0, 0, false, 2);
+        w.editor()->appendPlainText("stale");
+        w.editor()->undo();
+        p.decideProposal(true);
+        CHECK(w.files == original && !p.hasProposal());
+        request("RewritePreferences", 0, 0, 2, false, 2);
+        p.decideProposal(true);
+        CHECK(w.files.value(instructionsFile) == "Use Finnish.\n" && !p.waiting());
+        CHECK(w.snapshot().request(false) == firmware);
+        auto saved = w.snapshot();
+        w.book.save(saved);
+        w.install(w.book.open(saved.name));
+        CHECK(!p.instructionsAccess);
+        for (int tools : {0, 1}) {
+            request("NoActionEdit", 2, 0, tools);
+            CHECK(p.hasProposal());
+            p.decideProposal(true);
+            CHECK(p.waiting() == bool(tools) && !p.running && calls == 5);
+            CHECK(p.state->text().contains("Build unverified"));
+            if (tools) {
+                CHECK(p.action == "build");
+                p.dismiss->click();
+            }
+            w.editor()->undo();
+        }
+        p.reset();
         p.mode->setCurrentIndex(2);
         p.input->setPlainText("ChatOnly");
         p.send->click();
@@ -1585,7 +1652,7 @@ print(json.dumps(dict(type="turn.completed")))
         dialog("Sketch");
         next.change(false);
         CHECK(next.document.name == "Sketch" && next.tabs->count() == 1 &&
-              next.tree->topLevelItem(0)->childCount() == 2);
+              next.tree->topLevelItem(0)->childCount() == 3);
         const auto request = next.snapshot().request(false);
         auto headerItem = next.tree->topLevelItem(0)->child(1);
         CHECK(headerItem->text(0) == "extra.h");

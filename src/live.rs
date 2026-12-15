@@ -609,25 +609,35 @@ impl Tools {
                 file.write_all_at(&inputs.to_le_bytes(), 6)?;
                 file.write_all_at(&pulls.to_le_bytes(), 8)?;
                 write_json(&dir, "build.json", &result)?;
-                process::run_with_tick(
-                    control,
-                    &self.root,
-                    &work,
-                    &worker,
-                    &[],
-                    Instant::now() + Duration::from_secs(300),
-                    || {
-                        file.write_all_at(&control.command.load(Relaxed).to_le_bytes(), 0)?;
-                        let mut state = [0; 4];
-                        file.read_exact_at(&mut state, 2)?;
-                        poll_uart(&file, control)?;
-                        control.sample.store(u32::from_le_bytes(state), Relaxed);
-                        Ok(())
-                    },
-                )?;
+                let mut probe = crate::probe::Probe::default();
+                let timeout = if sketch.probe.is_some() { 30 } else { 300 };
+                let deadline = Instant::now() + Duration::from_secs(timeout);
+                process::run_with_tick(control, &self.root, &work, &worker, &[], deadline, || {
+                    let mut state = [0; 4];
+                    file.read_exact_at(&mut state, 2)?;
+                    poll_uart(&file, control)?;
+                    let sample = u32::from_le_bytes(state);
+                    let command = match sketch.probe {
+                        Some(pin) => probe.tick(Instant::now(), sample, pin),
+                        None => control.command.load(Relaxed),
+                    };
+                    file.write_all_at(&command.to_le_bytes(), 0)?;
+                    control.sample.store(sample, Relaxed);
+                    Ok(())
+                })?;
                 // The last worker publication can race the final process tick.
                 poll_uart(&file, control)?;
+                if let Some(pin) = sketch.probe {
+                    let uart = control.uart.lock().map_err(|_| "UART unavailable")?;
+                    result["probe"] = probe.report(pin, uart.0, &uart.1)?;
+                    write_json(&dir, "samples.json", &probe.raw())?;
+                    result["samples_sha256"] = json!(sha(&read(&dir.join("samples.json"), 65536)?));
+                    result["circuit_sha256"] =
+                        json!(sha(&read(&dir.join("circuit.json"), 3_200_000)?));
+                    write_json(&dir, "probe.json", &result)?;
+                }
                 fs::remove_dir_all(work)?;
+                control.check(deadline)?;
                 fs::remove_file(dir.join("incomplete"))?;
                 return Ok(result);
             }

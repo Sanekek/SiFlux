@@ -100,7 +100,7 @@ pub(crate) fn run_with_tick(
     program: &Path,
     args: &[&str],
     deadline: Instant,
-    tick: impl Fn() -> io::Result<()>,
+    mut tick: impl FnMut() -> io::Result<()>,
 ) -> io::Result<[Log; 2]> {
     control.check(deadline)?;
     #[cfg(target_os = "linux")]

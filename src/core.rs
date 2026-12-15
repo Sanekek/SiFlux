@@ -12,6 +12,8 @@ pub use scoring::*;
 mod design;
 #[cfg(feature = "desktop")]
 mod desktop;
+#[cfg(all(feature = "desktop", target_os = "linux"))]
+mod probe;
 
 use serde_json::{Value, json};
 use std::{

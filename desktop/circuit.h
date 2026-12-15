@@ -16,6 +16,7 @@ class QPlainTextEdit;
 class QTextEdit;
 struct Control;
 QJsonObject invoke(Control *control, const QByteArray &bytes);
+QJsonObject localRequest(const QByteArray &bytes);
 QJsonObject wiring(const QByteArray &bytes);
 QJsonObject proposeWiring(const QJsonObject &graph, const QByteArray &reply, bool freePlacement = false);
 

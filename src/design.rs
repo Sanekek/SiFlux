@@ -1,6 +1,6 @@
 //! Desktop wiring plans and the supported active-low digital topology.
 mod proposal;
-pub use proposal::propose;
+pub use proposal::{project, propose};
 
 use crate::live::sha;
 use serde::{Deserialize, Serialize};

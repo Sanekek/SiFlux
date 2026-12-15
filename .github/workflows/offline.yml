@@ -38,5 +38,6 @@ jobs:
           cargo build --release --locked --offline
           python3 tests/m2.py
           python3 tests/m4.py
+          python3 tests/setup_linux.py
       - name: Native supervisor and child teardown
         run: python tests/guard.py

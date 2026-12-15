@@ -43,7 +43,7 @@ QJsonObject invoke(Control *control, const QByteArray &bytes) {
     lab_free(reply);
     return parsed;
 }
-static QJsonObject localRequest(const QByteArray &bytes) {
+QJsonObject localRequest(const QByteArray &bytes) {
     auto handle = lab_control();
     auto reply = invoke(handle, bytes);
     lab_release(handle);
@@ -58,6 +58,12 @@ QJsonObject proposeWiring(const QJsonObject &graph, const QByteArray &reply, boo
                         QJsonDocument(graph).toJson(QJsonDocument::Compact) + "," + reply + "]");
 }
 namespace {
+QJsonObject emptyWiring() {
+    return QJsonObject{{"version", 2},
+                       {"parts", QJsonObject{{"uno", "Uno Rev3"}}},
+                       {"layout", QJsonObject{{"uno", QJsonArray{61, 37}}}},
+                       {"wires", QJsonArray{}}};
+}
 QLabel *label(const QString &text, const char *name) {
     auto l = new QLabel(text);
     l->setObjectName(name);
@@ -360,7 +366,45 @@ Window::Window(const QString &directory)
         run->setEnabled(!reviewing && !control);
     };
     agent->canEditCircuit = [this] { return !control && !circuit->active(); };
-    agent->projectRevision = [this] { return book.directory(document).toUtf8() + ":" + document.revision; };
+    agent->projectRevision = [this] {
+        return book.directory(document).toUtf8() + ":" + document.revision + ":" +
+               QByteArray::number(changeNumber);
+    };
+    agent->projectFiles = [this] { return files; };
+    agent->editFile = [this](const QString &name) {
+        openFile(name);
+        return editor();
+    };
+    agent->prepareCanvas = [this] {
+        circuit->load(emptyWiring());
+        return circuit;
+    };
+    agent->finishNewCircuit = [this](bool accept) {
+        if (accept)
+            attachWiring();
+        else {
+            switchView->setChecked(false);
+            switchView->hide();
+        }
+    };
+    agent->showWiring = [this] {
+        switchView->show();
+        switchView->setChecked(true);
+        sidebar->setCurrentIndex(0);
+    };
+    agent->cancelTool = [this] {
+        if (control && agentJob)
+            cancel->click();
+    };
+    agent->runTool = [this](const QString &action, int pin) -> QString {
+        if (control || circuit->reviewing())
+            return "Busy. Stop the current operation first.";
+        if (qEnvironmentVariableIsEmpty("M1A_HOME"))
+            return "Uno tools missing. Use Tools → Set up Uno tools.";
+        status->setText("Run declined. No results shared.");
+        start(action != "build", action == "sample" ? pin : -1, true);
+        return control && agentJob ? QString() : status->text();
+    };
     agent->saveSource = [this](const QString &name, const QString &text) -> QString {
         if (document.revision.isEmpty())
             return save() ? " · Saved project" : " · Unsaved, press Ctrl+S to save";
@@ -392,20 +436,29 @@ Window::Window(const QString &directory)
     agent->evidence = [this] {
         CodexPanel::Evidence items;
         const auto now = snapshot();
-        auto identity = [&](const QByteArray &input, bool simulation) {
+        auto identity = [&](const QByteArray &input, bool simulation, int pin = -1) {
             const auto hash = QCryptographicHash::hash(input, QCryptographicHash::Sha256).toHex();
-            return QString(input == now.request(simulation) ? "Current" : "Previous") +
+            return QString(input == now.request(simulation, pin) ? "Current" : "Previous") +
                    " snapshot · input SHA-256 " + QString::fromLatin1(hash) + "\n";
         };
         if (!control && !built.isEmpty()) {
-            auto text = logs->toPlainText().toUtf8();
+            auto text = sampled.isEmpty() ? logs->toPlainText().toUtf8() : sampleBuild;
             if (text.size() > 8192)
                 text = text.left(8192) + "\n[remaining diagnostics omitted]";
-            items.append({"Build output", identity(built, simulated) + QString::fromUtf8(text)});
+            items.append({"Build output", identity(built, simulated, samplePin) + QString::fromUtf8(text)});
         }
         QByteArray uart;
         QString serial;
-        if (!last.isEmpty() && !measuredInput.isEmpty()) {
+        if (!control && !sampled.isEmpty()) {
+            auto pins = sampled;
+            for (auto byte : pins.take("uart").toArray())
+                uart += char(byte.toInt());
+            const auto id = identity(built, true, samplePin);
+            items.append(
+                {"Pin samples", id + QString::fromUtf8(QJsonDocument(pins).toJson(QJsonDocument::Compact))});
+            serial = id + QString("Sampled · %1 bytes received").arg(sampled["uart_total"].toInteger());
+        }
+        if (sampled.isEmpty() && !last.isEmpty() && !measuredInput.isEmpty()) {
             auto data = last;
             for (auto byte : data.take("uart").toArray())
                 uart += char(byte.toInt());
@@ -424,7 +477,8 @@ Window::Window(const QString &directory)
         }
         if (!serialTail.isEmpty()) {
             uart = serialTail;
-            serial = identity(built, true) + serialState + QString(" · %1 bytes received").arg(serialTotal);
+            serial = identity(built, true, samplePin) + serialState +
+                     QString(" · %1 bytes received").arg(serialTotal);
         }
         if (!uart.isEmpty()) {
             const auto tail = uart.right(4096);
@@ -609,7 +663,20 @@ void Window::setupMenus(QMenuBar *menus) {
     panelAction(agentToggle);
     view->addSeparator();
     projectMenu->addAction("New file…", this, &Window::addFile);
+    projectMenu->addAction("Add wiring to sketch", this, [this] {
+        if (control || circuit->reviewing())
+            return;
+        if (document.circuit.isEmpty()) {
+            circuit->load(emptyWiring());
+            attachWiring();
+        }
+        switchView->setChecked(true);
+    });
     projectMenu->addSeparator();
+#ifdef Q_OS_LINUX
+    tools->addAction("Set up Uno tools…", this, &Window::setupUno);
+    tools->addSeparator();
+#endif
     tools->addAction("Serial monitor", this, [this] {
         consoleToggle->setChecked(true);
         output->setCurrentWidget(monitor);
@@ -653,6 +720,7 @@ void Window::setupMenus(QMenuBar *menus) {
     });
     editMenu->addAction("Find next", QKeySequence::FindNext, this, [this] { search(); });
     editMenu->addAction("Find previous", QKeySequence("Shift+F3"), this, [this] { search(true); });
+    projectMenu->addAction("Sample pins and UART…", this, &Window::samplePins);
     projectMenu->addAction("Build", QKeySequence("Ctrl+B"), build, &QPushButton::click);
     projectMenu->addAction("Run && Check", QKeySequence(Qt::Key_F5), run, &QPushButton::click);
     tools->addAction("Go to first diagnostic", QKeySequence(Qt::Key_F8), this, [this] {
@@ -908,6 +976,7 @@ void Window::install(Sketch project, bool recovered) {
         editor()->setFocus();
     dirty = recovered;
     built.clear();
+    sampled = {};
     measuredInput.clear();
     serialTail.clear();
     jump->hide();
@@ -1215,6 +1284,7 @@ void Window::edited() {
         return;
     if (panelTimer.isActive())
         cancel->click();
+    ++changeNumber;
     dirty = true;
     if (!document.circuit.isEmpty())
         circuit->measure({});
@@ -1357,10 +1427,7 @@ void Window::change(bool create, bool circuit) {
             next = book.openFile(path);
         }
         if (create && circuit) {
-            next.circuit = QJsonObject{{"version", 2},
-                                       {"parts", QJsonObject{{"uno", "Uno Rev3"}}},
-                                       {"layout", QJsonObject{{"uno", QJsonArray{61, 37}}}},
-                                       {"wires", QJsonArray{}}};
+            next.circuit = emptyWiring();
             next.validate();
         }
         if (leave()) {
@@ -1383,7 +1450,42 @@ void Window::offerRecovery() {
             install(*draft, true);
     }
 }
-void Window::start(bool simulate) {
+void Window::attachWiring() {
+    document.circuit = emptyWiring();
+    agent->setCircuit(circuit);
+    switchView->show();
+    run->setText("Run  F5");
+    run->setToolTip("Run interactive digital simulation · F5");
+    rebuildTree();
+    edited();
+}
+
+void Window::samplePins() {
+    if (control || circuit->reviewing())
+        return;
+    if (document.circuit.value("version") == 1) {
+        status->setText("Use F5 for the fixed button kit.");
+        return;
+    }
+    QStringList modes{"Observe only"};
+    QList<int> pins{0};
+    if (!document.circuit.isEmpty()) {
+        const auto plan =
+            wiring(QJsonDocument(circuit->graph()).toJson()).value("interactive")["inputs"].toObject();
+        for (auto it = plan.begin(); it != plan.end(); ++it) {
+            const int pin = it.value().toObject().value("pin").toInt();
+            modes << QString("Press and release %1 · D%2").arg(it.key()).arg(pin);
+            pins << pin;
+        }
+    }
+    bool ok = false;
+    const auto selected = QInputDialog::getItem(
+        this, "Sample pins and UART", "D2–D13 · 3 seconds of host time. Short pulses may be missed.", modes,
+        0, false, &ok);
+    if (ok && modes.contains(selected))
+        start(true, pins[modes.indexOf(selected)]);
+}
+void Window::start(bool simulate, int pin, bool requested) {
     circuit->commitProperty();
     if (control || circuit->reviewing())
         return;
@@ -1398,16 +1500,30 @@ void Window::start(bool simulate) {
             status->setText(circuit->issue());
             return;
         }
-        const auto bytes = sketch.request(simulate);
+        if (pin > 0) {
+            const auto inputs =
+                wiring(QJsonDocument(sketch.circuit).toJson()).value("interactive")["inputs"].toObject();
+            if (std::none_of(inputs.begin(), inputs.end(),
+                             [pin](QJsonValue item) { return item["pin"].toInt() == pin; })) {
+                status->setText("Select a wired contact for the test.");
+                return;
+            }
+        }
+        const auto bytes = sketch.request(simulate, pin);
         if (qEnvironmentVariableIsEmpty("M1A_HOME")) {
+            sampled = {};
             built.clear();
             serialTail.clear();
+#ifdef Q_OS_LINUX
+            setupUno();
+#else
             logs->setPlainText("Uno tools unavailable. Run python3 tools/provision.py from the project and "
                                "relaunch. M1A_HOME overrides the default location.\nEditing, saving and "
                                "circuit design work without the tools.");
             consoleToggle->setChecked(true);
             output->setCurrentIndex(0);
             status->setText("Missing M1A_HOME");
+#endif
             return;
         }
         auto prompt = QString("Compile %1 for Arduino Uno?\n\n%2\n\nOnly continue if you trust every project "
@@ -1416,10 +1532,23 @@ void Window::start(bool simulate) {
                           .arg(sketch.name, sketch.files.keys().join(", "));
         if (simulate)
             prompt += "\n\nThe compiled image will also run in simavr.";
+        if (pin >= 0)
+            prompt += "\n\nSample D2–D13 and UART0 for 3 host seconds. " +
+                      (pin ? QString("Close D%1 for the middle second, then release.").arg(pin)
+                           : QString("Observe only."));
+        if (requested)
+            prompt.prepend("Requested by Codex · You can review results before sharing.\n\n");
         if (QMessageBox::question(this, "Trust this snapshot?", prompt,
                                   QMessageBox::Yes | QMessageBox::Cancel,
                                   QMessageBox::Cancel) != QMessageBox::Yes)
             return;
+        if (control || snapshot().request(simulate, pin) != bytes || board->currentIndex() != 0) {
+            status->setText("Snapshot changed. Request the run again.");
+            return;
+        }
+        agentJob = requested;
+        samplePin = pin;
+        sampled = {};
         simulated = simulate;
         built = bytes;
         serialTail.clear();
@@ -1434,7 +1563,7 @@ void Window::start(bool simulate) {
         logs->setPlainText("Compiling a private snapshot with Arduino CLI…");
         status->setText("Running   ·   Esc cancels");
         control = lab_control();
-        if (simulate && sketch.circuit["version"].toInt() == 2) {
+        if (simulate && pin < 0 && sketch.circuit["version"].toInt() == 2) {
             port->setEnabled(false);
             if (port->currentIndex() == 0)
                 monitor->beginLive();
@@ -1482,7 +1611,7 @@ void Window::finish() {
     board->setEnabled(true);
     build->setEnabled(true);
     run->setEnabled(true);
-    const bool stale = snapshot().request(simulated) != built;
+    const bool stale = snapshot().request(simulated, samplePin) != built;
     auto error = result["error"].toString();
     if (!error.isEmpty()) {
         status->setText(error == "cancelled" ? "Cancelled" : "Could not complete build or simulation");
@@ -1502,7 +1631,46 @@ void Window::finish() {
                                .arg(result["compile_ms"].toInt())
                                .arg(result["run"].toString(), result["flash_sha256"].toString()));
         status->setText(custom ? "Simulation stopped" : "Build complete");
-        if (simulated && !custom) {
+        if (samplePin >= 0) {
+            selection->clear();
+            last = {};
+            measuredInput.clear();
+            display();
+            sampleBuild = logs->toPlainText().toUtf8();
+            sampled = result["probe"].toObject();
+            sampled["backend"] = result["interactive"]["backend"];
+            sampled["run"] = result["run"];
+            sampled["samples_sha256"] = result["samples_sha256"];
+            display();
+            const auto &pins = sampled;
+            QStringList report{"", "Pin samples · simavr 1.7 · host milliseconds",
+                               pins["coverage"].toString(),
+                               QString("UART0 · %1 bytes received · %2 omitted")
+                                   .arg(pins["uart_total"].toInteger())
+                                   .arg(pins["uart_omitted"].toInteger())};
+            if (samplePin)
+                report << QString("Stimulus · close D%1 then release · host commands %2")
+                              .arg(samplePin)
+                              .arg(QString::fromUtf8(
+                                  QJsonDocument(pins["commands"].toArray()).toJson(QJsonDocument::Compact)));
+            for (int i = 2; i <= 13; ++i) {
+                const auto name = "D" + QString::number(i);
+                const auto pin = pins.value("pins")[name].toObject();
+                QStringList changes;
+                for (const auto &entry : pin["samples"].toArray()) {
+                    const auto sample = entry.toArray();
+                    changes << QString("%1 ms %2 %3")
+                                   .arg(sample[0].toInteger())
+                                   .arg(sample[1].toBool() ? "OUT" : "IN",
+                                        sample[2].toBool() ? "HIGH" : "LOW");
+                }
+                if (pin["omitted"].toInt())
+                    changes << QString("%1 omitted").arg(pin["omitted"].toInt());
+                report << name + "   " + changes.join("  →  ");
+            }
+            logs->appendPlainText(report.join('\n'));
+            status->setText("Sampled D2–D13 · UART0 · see Build output");
+        } else if (simulated && !custom) {
             sidebar->setCurrentIndex(1);
             measuredInput = built;
             last = result["measurement"].toObject();
@@ -1518,6 +1686,18 @@ void Window::finish() {
     }
     if (stale)
         status->setText(status->text() + "   ·   source changed during build");
+    if (agentJob) {
+        agentJob = false;
+        const bool stopped = closing || stale || error == "cancelled";
+        CodexPanel::Evidence fresh;
+        if (!stopped) {
+            for (const auto &item : agent->evidence()) {
+                if (item.first == "Build output" || (error.isEmpty() && simulated))
+                    fresh.append(item);
+            }
+        }
+        agent->completed(fresh, status->text());
+    }
     if (closing)
         close();
     else if (restarting && !stale && error.isEmpty()) {
@@ -1527,7 +1707,7 @@ void Window::finish() {
     restarting = false;
 }
 void Window::diagnostic() {
-    if (snapshot().request(simulated) != built)
+    if (snapshot().request(simulated, samplePin) != built)
         return;
     static const QRegularExpression line(
         R"(<sketch>/([A-Za-z0-9_]+\.(?:ino|cpp|h)):(\d+)(?::(\d+))?:\s*(?:fatal )?error:)");
@@ -1552,6 +1732,14 @@ void Window::diagnostic() {
     status->setText("No matching source location in retained diagnostics.");
 }
 void Window::display() {
+    if (!sampled.isEmpty()) {
+        QByteArray uart;
+        if (port->currentIndex() == 0)
+            for (auto byte : sampled["uart"].toArray())
+                uart += char(byte.toInt());
+        monitor->capture(uart);
+        return;
+    }
     if (selection->currentIndex() < 0 || last.isEmpty()) {
         const bool custom = document.circuit.value("version").toInt() == 2;
         selection->setPlaceholderText("No measurement");

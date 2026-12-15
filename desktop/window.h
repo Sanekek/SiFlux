@@ -47,7 +47,13 @@ class Window : public QMainWindow {
     QByteArray built, measuredInput, serialTail;
     quint64 serialTotal = 0;
     QString serialState;
-    bool simulated = false;
+    bool simulated = false, agentJob = false;
+    int samplePin = -1;
+    quint64 changeNumber = 0;
+    QJsonObject sampled;
+    void samplePins();
+    void attachWiring();
+    QByteArray sampleBuild;
     QTabWidget *tabs, *output, *sidebar;
     QStackedWidget *workspace;
     QSplitter *mainSplit, *contentSplit;
@@ -68,6 +74,9 @@ class Window : public QMainWindow {
     QJsonObject last;
 
     QMenuBar *toolbar();
+#ifdef Q_OS_LINUX
+    void setupUno();
+#endif
     void setupMenus(QMenuBar *menus);
     QWidget *inspector();
     Source *editor() const;
@@ -80,7 +89,7 @@ class Window : public QMainWindow {
     void edited();
     void locate();
     void search(bool backward = false);
-    void start(bool simulate);
+    void start(bool simulate, int pin = -1, bool requested = false);
     void pollUart();
     void finish();
     void diagnostic();

@@ -1,4 +1,4 @@
-//! Local widget frontend only. No new CLI verbs or agent capabilities.
+//! Trusted desktop builds only. No new CLI or MCP operations.
 //! The UI freezes the full snapshot before asking the operator to trust it.
 use crate::{Result, Trace, live, process::Control, score, summary};
 use serde::Deserialize;
@@ -28,6 +28,7 @@ pub(crate) struct Sketch {
     pub source: String,
     pub tabs: BTreeMap<String, String>,
     pub simulate: bool,
+    pub probe: Option<u8>,
     pub circuit: Option<Value>,
     #[serde(skip)]
     pub panel: Option<Panel>,
@@ -36,6 +37,13 @@ pub(crate) struct Sketch {
 impl Sketch {
     fn parse(input: &[u8]) -> Result<Self> {
         let sketch: Sketch = serde_json::from_slice(input)?;
+        if let Some(pin) = sketch.probe
+            && (!sketch.simulate
+                || !matches!(pin, 0 | 2..=13)
+                || sketch.circuit.as_ref().is_some_and(|c| c["version"] != 2))
+        {
+            return Err("pin sampling requires a plain sketch or custom Uno simulation".into());
+        }
         if sketch.tabs.len() > 7 {
             return Err("use at most seven additional files".into());
         }
@@ -82,9 +90,20 @@ pub fn measurement(trace: &Trace, uart: &[u8], backend: &str) -> Value {
     data
 }
 
+fn validated_panel(data: &Value) -> Result<Panel> {
+    let checked = crate::design::describe(&serde_json::to_vec(data)?)?;
+    if checked["ready"] != true {
+        return Err(checked["issue"].to_string().into());
+    }
+    Ok(serde_json::from_value(checked["interactive"].clone())?)
+}
+
 fn request(control: &Control, input: &[u8]) -> Result<Value> {
     if let Some(bytes) = input.strip_prefix(b"wiring:") {
         return crate::design::describe(bytes);
+    }
+    if let Some(bytes) = input.strip_prefix(b"project:") {
+        return crate::design::project(bytes);
     }
     if let Some(bytes) = input.strip_prefix(b"proposal:") {
         return crate::design::propose(bytes);
@@ -107,15 +126,25 @@ fn request(control: &Control, input: &[u8]) -> Result<Value> {
         return Err("desktop builds await host qualification, use replay".into());
     }
     let mut sketch = Sketch::parse(input)?;
+    if let Some(pin) = sketch.probe {
+        let panel = match &sketch.circuit {
+            None => Panel {
+                inputs: BTreeMap::new(),
+                outputs: BTreeMap::new(),
+            },
+            Some(data) => validated_panel(data)?,
+        };
+        if pin != 0 && !panel.inputs.values().any(|contact| contact.pin == pin) {
+            return Err("choose a wired digital contact for the pin test".into());
+        }
+        sketch.panel = Some(panel);
+        return live::lock_root()?.desktop(control, &sketch);
+    }
     if sketch.simulate
         && let Some(data) = &sketch.circuit
     {
         if data["version"] == 2 {
-            let checked = crate::design::describe(&serde_json::to_vec(data)?)?;
-            if checked["ready"] != true {
-                return Err(checked["issue"].to_string().into());
-            }
-            sketch.panel = Some(serde_json::from_value(checked["interactive"].clone())?);
+            sketch.panel = Some(validated_panel(data)?);
             return live::lock_root()?.desktop(control, &sketch);
         }
         let mut graph: crate::circuit::Graph = serde_json::from_value(data.clone())?;
@@ -223,6 +252,19 @@ mod tests {
 
     #[test]
     fn reject_non_source_inputs_before_tool_access() {
+        for (pin, simulate) in [(1, true), (14, true), (0, false)] {
+            let data = json!({"source":"","tabs":{},"simulate":simulate,"probe":pin});
+            assert!(Sketch::parse(data.to_string().as_bytes()).is_err());
+        }
+        let unwired = br#"{"source":"","tabs":{},"simulate":true,"probe":2}"#;
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            assert!(
+                request(&Control::default(), unwired)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("wired")
+            );
+        }
         for name in [
             "../x.h",
             "bad\\path.cpp",

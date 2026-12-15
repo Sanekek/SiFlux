@@ -108,7 +108,29 @@ class CodexPanel : public QWidget {
     std::optional<quint64> sharedRevision;
     QJsonObject proposedDesign;
     QString wiringDiff;
-    bool hasProposal() const { return target >= 0 || !proposedDesign.isEmpty(); }
+    bool hasProposal() const { return target >= 0 || !proposedDesign.isEmpty() || !fileEdits.isEmpty(); }
+    QComboBox *mode;
+    QPushButton *nextStep, *dismiss;
+    bool projectTurn = false, running = false, newWiring = false;
+    QJsonObject scope, fileEdits, originals;
+    QByteArray projectBase;
+    QString action;
+    int contact = 0, attempts = 0;
+    int sourceAccess = 2, wiringAccess = 2, toolAccess = 2;
+    QList<QPair<QString, QString>> results;
+    void projectRequest(bool continuation);
+    void receiveProject();
+    void clearTask();
+    void advanceTask();
+    bool waiting() const { return !action.isEmpty() || !results.isEmpty(); }
+    bool projectCurrent() const;
+    void projectApplied();
+    QByteArray projectSchema() const;
+    static QByteArray projectInstructions(bool wiring);
+    static bool sensitive(const QByteArray &data);
+    static constexpr int requestLimitBytes = 8000000;
+    static QString sourceDiff(const QString &name, const QString &original, const QString &next);
+    static bool validText(const QString &text);
     bool sharingWiring() const;
     bool wiringView = false, inlineEdit = false;
     QComboBox *model, *effort;
@@ -160,7 +182,7 @@ class CodexPanel : public QWidget {
     QByteArray composerPrompt(const QByteArray &chat, Source *source) const;
     Source *activeSource() const;
 
-    bool structuredReply() const { return writing || inlineEdit || circuitTurn; }
+    bool structuredReply() const { return writing || inlineEdit || circuitTurn || projectTurn; }
     void refresh();
 
   public:
@@ -169,6 +191,13 @@ class CodexPanel : public QWidget {
     ~CodexPanel() override;
     using Evidence = QList<QPair<QString, QString>>;
     std::function<Evidence()> evidence;
+    std::function<QJsonObject()> projectFiles;
+    std::function<Source *(const QString &)> editFile;
+    std::function<void()> showWiring, cancelTool;
+    std::function<Circuit *()> prepareCanvas;
+    std::function<void(bool)> finishNewCircuit;
+    std::function<QString(const QString &, int)> runTool;
+    void completed(Evidence data, const QString &outcome);
     std::function<QByteArray()> projectRevision;
     std::function<QString(const QString &, const QString &)> saveSource;
     void setCircuit(Circuit *editor);

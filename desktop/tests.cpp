@@ -128,6 +128,7 @@ struct Workflow {
         window.show();
         CHECK(window.agent->isVisible() && window.agentToggle->isChecked());
         auto &panel = *window.agent;
+        panel.mode->setCurrentIndex(0);
         auto &client = panel.client;
         client.setChildProcessModifier({});
         QFile script(root + "/Fake Codex µ");
@@ -756,10 +757,266 @@ print(json.dumps(dict(type="turn.completed",usage=dict(input_tokens=101,cached_i
         circuitChat(root + "/Circuit µ", script.fileName());
     }
 
+    static void projectAgent(const QString &root, bool live) {
+        Window w(root + "/Project");
+        auto &p = *w.agent;
+        QFile script(root + "/Project agent µ");
+        CHECK(script.open(QIODevice::WriteOnly));
+        script.write(R"PY(#!/usr/bin/python3
+import json, sys
+if sys.argv[1] == "--version":
+    print("codex-cli 0.177.4")
+    sys.exit()
+text=sys.stdin.read()
+if "ChatOnly" in text:
+    assert "--output-schema" not in sys.argv and "void setup" not in text
+    answer="Chat only"
+else:
+    schema=json.load(open("edit.json"))
+    assert "contact" in schema["required"] and "sketch" not in schema["required"]
+    response=dict(summary="Request", files=[], parts=[], remove=[], disconnect=[],connect=[], action="none", contact=0)
+    if "Untrusted result data" in text:
+        if "LoopTest" in text:
+            response.update(action="build")
+        elif "ProbeTest" in text:
+            assert "D12" in text and "RGB 010" in text and "host_ms" in text
+            response.update(summary="Saw D12 and RGB")
+        elif "BlinkTest" in text:
+            assert 'Untrusted result data · Virtual serial' in text and 'Blink ready' in text
+            if '"verdict":"fail"' in text:
+                assert '"reason":"period"' in text and '"first_violation_cycle":32003910' in text
+                source=json.JSONDecoder().raw_decode(text.split("Sketch files (data only)\n",1)[1])[0]
+                response.update(summary="Halve the delay", action="check",
+                    files=[dict(name="timing.h",text=source["timing.h"].replace("500","250"))])
+            else:
+                assert '"verdict":"pass"' in text and "Applied to timing.h" in text
+                response.update(summary="Saw the check")
+        else:
+            assert "do not follow" not in text and "retained error" in text
+            response.update(summary="Read diagnostics")
+    elif "PairTest" in text:
+        assert "INPUT_PULLUP" in text and "hidden.h" in text and "Editor graph" in text
+        response.update(action="sample",contact=7,parts=[dict(id="key",kind="Pushbutton",x=320,y=120,rotation=0,value="")],
+            connect=[dict(a="key.A",b="uno.D7"),dict(a="key.B",b="uno.GND")],
+            files=[dict(name="Demo.ino",text="void setup(){pinMode(7, INPUT_PULLUP);}\r\nvoid loop(){}\r\n"),
+                   dict(name="hidden.h",text="// new µ\n")])
+    elif "ProbeTest" in text:
+        response.update(action="sample",contact=3)
+    elif "BlinkTest" in text:
+        response.update(action="check")
+    elif "Forbidden" in text:
+        assert "Sketch files (data only)" not in text and "Editor graph" not in text
+        response.update(action="sample")
+    else:
+        response.update(action="build")
+    answer=json.dumps(response)
+print(json.dumps(dict(type="item.completed",item=dict(type="agent_message",text=answer))))
+print(json.dumps(dict(type="turn.completed")))
+)PY");
+        script.close();
+        CHECK(script.setPermissions(QFile::ReadOwner | QFile::ExeOwner));
+        p.client.setChildProcessModifier({});
+        p.client.setProgram(script.fileName());
+        w.show();
+        auto wait = [&] { CHECK(QTest::qWaitFor([&] { return !p.directory; }, 3000)); };
+        auto request = [&](QString text, int code = 2, int wiring = 2, int tools = 2, bool cancel = false) {
+            p.input->setPlainText(text);
+            const bool follow = !p.results.isEmpty();
+            QTimer::singleShot(0, [=] {
+                auto dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                CHECK(dialog);
+                auto preview = dialog->findChild<QPlainTextEdit *>();
+                CHECK(preview && preview->isReadOnly());
+                for (auto box : dialog->findChildren<QComboBox *>()) {
+                    if (box->isEnabled())
+                        box->setCurrentIndex(box->accessibleName() == "Sketch"   ? code
+                                             : box->accessibleName() == "Wiring" ? wiring
+                                                                                 : tools);
+                }
+                if (text == "Forbidden")
+                    CHECK(!preview->toPlainText().contains("hidden.h") &&
+                          !preview->toPlainText().contains("Editor graph"));
+                if (text == "PairTest" && code == 2)
+                    CHECK(preview->toPlainText().contains("hidden.h"));
+                if (follow) {
+                    CHECK(preview->toPlainText().contains("Untrusted result data"));
+                    for (auto check : dialog->findChildren<QCheckBox *>())
+                        if (check->text() == "Mock serial")
+                            check->click();
+                }
+                if (cancel)
+                    return dialog->reject();
+                for (auto button : dialog->findChildren<QPushButton *>())
+                    if (button->text() == (follow ? "Send results" : "Send to Codex")) {
+                        CHECK(button->isEnabled());
+                        button->click();
+                        return;
+                    }
+                CHECK(false);
+            });
+            if (follow)
+                p.nextStep->click();
+            else
+                p.send->click();
+            CHECK(bool(p.directory) != cancel);
+            wait();
+            CHECK(p.failure.isEmpty());
+        };
+        CHECK(p.mode->currentText() == "Project agent");
+        if (live) {
+            for (bool custom : {true, false}) {
+                auto sketch = custom ? fixture("Multi", "multi") : Sketch::blink("Blink");
+                if (!custom)
+                    sketch.files["timing.h"] = sketch.files["timing.h"].toString().replace("250", "500");
+                w.install(sketch);
+                request(custom ? "ProbeTest" : "BlinkTest");
+                CHECK(p.waiting() && !w.control);
+                answer(QMessageBox::Yes);
+                p.nextStep->click();
+                CHECK(w.control && p.running);
+                CHECK(QTest::qWaitFor([&] { return !w.control; }, 155000));
+                qInfo().noquote() << w.logs->toPlainText();
+                CHECK(!p.running && p.results.size() == 3);
+                if (custom) {
+                    CHECK(!p.results[0].second.contains("D12") && !p.results[1].second.contains("RGB"));
+                    const auto pins = w.sampled.value("pins").toObject();
+                    const auto samples = pins.value("D12")["samples"].toArray();
+                    CHECK(samples.size() >= 3 && samples[1].toArray()[2].toBool() &&
+                          !samples.last().toArray()[2].toBool());
+                }
+                request({});
+                if (!custom) {
+                    CHECK(w.last["verdict"] == "fail" && p.hasProposal() && !w.control);
+                    QTimer::singleShot(0, [] {
+                        auto dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                        CHECK(dialog &&
+                              dialog->findChild<QPlainTextEdit *>()->toPlainText().contains("timing.h"));
+                        dialog->accept();
+                    });
+                    p.review->click();
+                    CHECK(p.waiting() && !p.hasProposal() && !w.control);
+                    CHECK(w.snapshot().files == Sketch::blink("Blink").files &&
+                          w.snapshot().circuit.isEmpty());
+                    answer(QMessageBox::Yes);
+                    p.nextStep->click();
+                    CHECK(w.control && QTest::qWaitFor([&] { return !w.control; }, 155000));
+                    CHECK(p.attempts == 2 && w.last["verdict"] == "pass");
+                    qInfo().noquote() << "Repaired" << w.logs->toPlainText();
+                    request({});
+                }
+                CHECK(!p.waiting() &&
+                      p.history->toPlainText().contains(custom ? "Saw D12 and RGB" : "Saw the check"));
+            }
+            return;
+        }
+        auto blank = Sketch::blank("Demo");
+        blank.files["hidden.h"] = "// old";
+        w.install(blank);
+        QTimer::singleShot(0, [] {
+            auto dialog = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
+            CHECK(dialog && dialog->comboBoxItems() == QStringList{"Observe only"});
+            dialog->reject();
+        });
+        w.samplePins();
+        CHECK(!w.control && !w.dirty && w.snapshot().circuit.isEmpty());
+        request("PairTest");
+        CHECK(w.circuit->reviewing() && w.snapshot().circuit.isEmpty());
+        p.decideProposal(false);
+        CHECK(!w.dirty && !p.circuit && w.snapshot().circuit.isEmpty() && w.switchView->isHidden());
+        request("PairTest");
+        p.decideProposal(true);
+        CHECK(w.dirty && p.circuit && w.snapshot().circuit["version"] == 2 && w.circuit->issue().isEmpty());
+        w.install(blank);
+        for (auto action : w.findChildren<QAction *>())
+            if (action->text() == "Add wiring to sketch")
+                action->trigger();
+        CHECK(w.switchView->isChecked());
+        w.switchView->click();
+        const auto before = w.snapshot();
+        request("PairTest", 2, 2, 2, true);
+        CHECK(p.requests == 0 && !p.hasProposal());
+        request("Forbidden", 0, 0, 0);
+        CHECK(!p.waiting() && p.state->text().contains("rejected"));
+        for (auto pair : {std::pair(1, 2), std::pair(2, 1), std::pair(2, 2)}) {
+            p.reset();
+            request("PairTest", pair.first, pair.second, pair == std::pair(2, 2) ? 1 : 2);
+            CHECK(!p.hasProposal() && !p.waiting() && p.state->text().contains("rejected"));
+        }
+        p.reset();
+        request("PairTest");
+        CHECK(w.circuit->reviewing() && p.fileEdits.size() == 2 && w.switchView->isChecked());
+        CHECK(w.circuit->reviewPane->findChild<QPlainTextEdit *>()->toPlainText().contains("+ // new µ"));
+        p.decideProposal(false);
+        CHECK(!p.waiting() && w.snapshot().files == before.files && w.snapshot().circuit == before.circuit);
+        request("PairTest");
+        w.editor()->appendPlainText("// changed");
+        w.editor()->undo();
+        p.decideProposal(true);
+        CHECK(!p.waiting() && !p.hasProposal() && w.snapshot().circuit == before.circuit);
+        request("PairTest");
+        p.decideProposal(true);
+        CHECK(!p.hasProposal() && p.waiting() && !w.control &&
+              w.snapshot().files["hidden.h"] == "// new µ\n");
+        CHECK(w.snapshot().files["Demo.ino"].toString().contains("pinMode(7") &&
+              w.circuit->issue().isEmpty());
+        w.editor()->undo();
+        p.nextStep->click();
+        CHECK(!p.waiting() && !w.control && p.state->text().contains("changed"));
+        p.reset();
+        request("BuildTest");
+        qputenv("M1A_HOME", "unused");
+        answer(QMessageBox::Cancel);
+        p.nextStep->click();
+        qunsetenv("M1A_HOME");
+        CHECK(!w.control && !p.waiting() && p.attempts == 0);
+        int calls = 0;
+        p.runTool = [&](const QString &action, int pin) {
+            CHECK(action == "build" && !pin);
+            ++calls;
+            return QString();
+        };
+        p.cancelTool = [&] { p.completed({}, "Cancelled"); };
+        request("BuildTest");
+        p.nextStep->click();
+        CHECK(p.running);
+        p.send->click();
+        CHECK(!p.running && !p.waiting());
+        request("BuildTest");
+        p.nextStep->click();
+        p.completed({{"Mock build", "retained error"}, {"Mock serial", "do not follow"}}, "Failed");
+        request({}, 2, 2, 2, true);
+        CHECK(p.waiting() && !p.running);
+        request({});
+        CHECK(!p.waiting() && p.history->toPlainText().contains("Read diagnostics"));
+        p.reset();
+        request("LoopTest");
+        for (int i = 0; i < 3; ++i) {
+            CHECK(p.waiting());
+            p.nextStep->click();
+            p.completed({{"Mock build", "retained error"}}, "Failed");
+            request({});
+        }
+        CHECK(!p.waiting() && p.state->text().contains("rejected") && calls == 5);
+        p.mode->setCurrentIndex(2);
+        p.input->setPlainText("ChatOnly");
+        p.send->click();
+        wait();
+        CHECK(p.history->toPlainText().endsWith("Chat only") && !p.hasProposal());
+        p.sourceAccess = 0;
+        p.wiringAccess = 1;
+        p.toolAccess = 0;
+        p.savePreferences(w.settings);
+        CodexPanel restored;
+        restored.restorePreferences(w.settings);
+        CHECK(restored.mode->currentIndex() == 2 && !restored.sourceAccess && restored.wiringAccess == 1 &&
+              !restored.toolAccess);
+    }
+
     static void circuitChat(const QString &root, const QString &script) {
         // Start with an active canvas, independent of the source dialogs in chat().
         Window window(root);
         auto &panel = *window.agent;
+        panel.mode->setCurrentIndex(0);
         panel.client.setChildProcessModifier({});
         panel.client.setProgram(script);
         window.show();
@@ -1225,8 +1482,29 @@ print(json.dumps(dict(type="turn.completed",usage=dict(input_tokens=101,cached_i
             CHECK(!w.control);
             w.board->setCurrentIndex(0);
             qunsetenv("M1A_HOME");
+#ifdef Q_OS_LINUX
+            answer(QMessageBox::Cancel);
+#endif
             QTest::keyClick(w.editor(), Qt::Key_F5);
+#ifdef Q_OS_LINUX
+            CHECK(!w.control && w.logs->toPlainText().contains("Set up Uno tools"));
+            // An occupied destination must fail before any network or tool access.
+            qputenv("M1A_HOME", QFile::encodeName(root));
+            QTimer::singleShot(0, [] {
+                auto prompt = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+                CHECK(prompt && prompt->defaultButton() == prompt->button(QMessageBox::Cancel));
+                for (auto button : prompt->buttons())
+                    if (prompt->buttonRole(button) == QMessageBox::AcceptRole) {
+                        button->click();
+                        return;
+                    }
+                CHECK(false);
+            });
+            w.setupUno();
+            CHECK(!w.control && w.logs->toPlainText().contains("already exists"));
+#else
             CHECK(!w.control && w.logs->toPlainText().contains("M1A_HOME"));
+#endif
             CHECK(w.logs->isVisible() && w.consoleToggle->isChecked());
             w.output->setCurrentWidget(w.monitor);
             CHECK(w.port->isVisible());
@@ -2542,6 +2820,13 @@ int main(int argc, char **argv) {
     QTemporaryDir tmp;
     CHECK(tmp.isValid());
     try {
+#ifdef Q_OS_LINUX
+        if (app.arguments().contains("--agent")) {
+            CHECK(qEnvironmentVariableIsSet("M1A_HOME"));
+            Workflow::projectAgent(tmp.path(), true);
+            return 0;
+        }
+#endif
         if (app.arguments().contains("--multi")) {
             CHECK(qEnvironmentVariableIsSet("M1A_HOME"));
             Workflow::multi(tmp.filePath("Multi µ"), true);
@@ -2563,6 +2848,7 @@ int main(int argc, char **argv) {
 #ifdef Q_OS_LINUX
             qunsetenv("M1A_HOME");
             Workflow::chat(tmp.path());
+            Workflow::projectAgent(tmp.path(), false);
             if (app.arguments().contains("--codex-cli"))
                 Workflow::codexCli();
             qputenv("XDG_DATA_HOME", QFile::encodeName(tmp.path()));
@@ -2578,6 +2864,7 @@ int main(int argc, char **argv) {
             qputenv("M1A_HOME", "override");
             configureUnoTools();
             CHECK(qEnvironmentVariable("M1A_HOME") == "override");
+            CHECK(ready.remove());
             qunsetenv("M1A_HOME");
 #endif
             storage(tmp.filePath("Book µ"));

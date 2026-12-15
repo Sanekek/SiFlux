@@ -37,7 +37,6 @@ simavr = Path(os.environ.get("SIMAVR_ARCHIVE", "/tmp/simavr-1.7.tar.gz"))
 simavr_sha = "e7b3d5f0946e84fbe76a37519d0f146d162bbf88641ee91883b3970b02c77093"
 staging = Path(os.environ.get("ARDUINO_ARCHIVES", Path.home() / ".arduino15/staging/packages"))
 cli = Path(os.environ.get("ARDUINO_CLI", "/opt/arduino-ide/resources/app/lib/backend/resources/arduino-cli"))
-packages = root / "data/packages"
 pins = json.loads(Path(__file__).with_name("archives.json").read_bytes())
 archives = pins["common"] + pins[sys.platform]
 cli_sha = ("5897b56f5eac106e60c902d6444f2923e918885aaeb119fc4b44ff9db5003ba8"
@@ -55,7 +54,7 @@ def verify(path, expected):
         raise SystemExit(f"Unexpected SHA-256 for {path.name}")
 
 
-def build_observer():
+def build_observer(root, simavr):
     with simavr.open("rb") as source:
         archive = source.read(3_322_387 + 1)
     if hashlib.sha256(archive).hexdigest() != simavr_sha:
@@ -152,39 +151,49 @@ def build_observer():
         }
 
 
-observer = build_observer()
-private_cli = root / ("arduino-cli" + exe)
-shutil.copyfile(cli, private_cli)
-verify(private_cli, cli_sha)
-private_cli.chmod(0o700)
-if not linux:
-    info = subprocess.run([private_cli, "version", "--format", "json"],
-                          capture_output=True, check=True, timeout=10)
-    version = json.loads(info.stdout)
-    if version["VersionString"] != "1.6.0" or not version["Commit"].startswith("50a0e80da"):
-        raise SystemExit("Expected Arduino CLI 1.6.0 50a0e80da")
-for target, name, sha in archives:
-    archive = root / name
-    shutil.copyfile(staging / name, archive)
-    verify(archive, sha)
-    scratch = root / "extract"
-    if archive.suffix == ".zip":
-        with zipfile.ZipFile(archive) as source:
-            source.extractall(scratch)
-    else:
-        with tarfile.open(archive) as source:
-            source.extractall(scratch, filter="data")
-    entries = list(scratch.iterdir())
-    folder = entries[0] if len(entries) == 1 and entries[0].is_dir() else scratch
-    if sys.platform == "darwin" and target.endswith("/5.8-arduino11"):
-        (folder / "ctags").chmod(0o700)
-    (packages / target).parent.mkdir(parents=True, exist_ok=True)
-    folder.rename(packages / target)
-    if scratch.exists():
-        scratch.rmdir()
-    archive.unlink()
+def install(root, cli, simavr, staging):
+    packages = root / "data/packages"
+    observer = build_observer(root, simavr)
+    private_cli = root / ("arduino-cli" + exe)
+    shutil.copyfile(cli, private_cli)
+    verify(private_cli, cli_sha)
+    private_cli.chmod(0o700)
+    if not linux:
+        info = subprocess.run([private_cli, "version", "--format", "json"],
+                              capture_output=True, check=True, timeout=10)
+        version = json.loads(info.stdout)
+        if version["VersionString"] != "1.6.0" or not version["Commit"].startswith("50a0e80da"):
+            raise SystemExit("Expected Arduino CLI 1.6.0 50a0e80da")
+    for target, name, sha in archives:
+        archive = root / name
+        shutil.copyfile(staging / name, archive)
+        verify(archive, sha)
+        scratch = root / "extract"
+        if archive.suffix == ".zip":
+            with zipfile.ZipFile(archive) as source:
+                source.extractall(scratch)
+        else:
+            with tarfile.open(archive) as source:
+                source.extractall(scratch, filter="data")
+        entries = list(scratch.iterdir())
+        folder = entries[0] if len(entries) == 1 and entries[0].is_dir() else scratch
+        if sys.platform == "darwin" and target.endswith("/5.8-arduino11"):
+            (folder / "ctags").chmod(0o700)
+        (packages / target).parent.mkdir(parents=True, exist_ok=True)
+        folder.rename(packages / target)
+        if scratch.exists():
+            scratch.rmdir()
+        archive.unlink()
 
-# No installable packages, third-party indexes, user libraries or uploader.
-(root / "data/package_index.json").write_text('{"packages":[]}')
-(root / "data/library_index.json").write_text('{"libraries":[]}')
-(root / "ready").write_text(json.dumps(observer))
+    # No installable packages, third-party indexes, user libraries or uploader.
+    (root / "data/package_index.json").write_text('{"packages":[]}')
+    (root / "data/library_index.json").write_text('{"libraries":[]}')
+    (root / "ready").write_text(json.dumps(observer))
+
+
+if linux and sys.argv[1:] == ["--desktop-install"]:
+    import runpy
+    setup = runpy.run_path(str(Path(__file__).with_name("uno_setup.py")))
+    setup["main"](root, install, cli, cli_sha, simavr, simavr_sha, staging, archives)
+else:
+    install(root, cli, simavr, staging)

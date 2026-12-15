@@ -142,6 +142,77 @@ fn diff(old: &Design, new: &Design) -> String {
 
 pub fn propose(input: &[u8]) -> crate::Result<Value> {
     let (free, graph, reply): (bool, Value, Proposal) = serde_json::from_slice(input)?;
+    apply(free, graph, reply)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Scope {
+    free: bool,
+    graph: Option<Value>,
+    editable: BTreeSet<String>,
+    actions: BTreeSet<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectReply {
+    summary: String,
+    files: Vec<Edit>,
+    parts: Vec<Part>,
+    remove: Vec<String>,
+    disconnect: Vec<Wire>,
+    connect: Vec<Wire>,
+    action: String,
+    contact: u8,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Edit {
+    name: String,
+    text: String,
+}
+
+// Only the host supplies scope. The reply is parsed directly from client bytes
+// so duplicate fields cannot silently override a denial or a reviewed change.
+pub fn project(input: &[u8]) -> crate::Result<Value> {
+    let (scope, reply): (Scope, ProjectReply) = serde_json::from_slice(input)?;
+    if !matches!(reply.action.as_str(), "none" | "build" | "check" | "sample")
+        || !scope.actions.contains(&reply.action)
+        || (reply.contact != 0 && (reply.action != "sample" || !(2..=13).contains(&reply.contact)))
+    {
+        return Err("Operation outside this request's permissions".into());
+    }
+    let mut edits = BTreeMap::new();
+    for edit in reply.files {
+        if !scope.editable.contains(&edit.name)
+            || edit.text.len() > 65536
+            || edit.text.trim().is_empty()
+            || edits.insert(edit.name, edit.text).is_some()
+        {
+            return Err("Invalid, repeated or unauthorized file edit".into());
+        }
+    }
+    let mut result = apply(
+        scope.free,
+        scope.graph.unwrap_or(Value::Null),
+        Proposal {
+            summary: reply.summary,
+            sketch: String::new(),
+            parts: reply.parts,
+            remove: reply.remove,
+            disconnect: reply.disconnect,
+            connect: reply.connect,
+        },
+    )?;
+    result["files"] = json!(edits);
+    result["action"] = json!(reply.action);
+    result["contact"] = json!(reply.contact);
+    Ok(result)
+}
+
+fn apply(free: bool, graph: Value, reply: Proposal) -> crate::Result<Value> {
     let Proposal {
         summary,
         sketch,
@@ -209,6 +280,29 @@ pub fn propose(input: &[u8]) -> crate::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_scope_cannot_be_expanded_by_the_reply() {
+        let scope = json!({"free":false,"editable":["a.h"],"actions":["none","build"]});
+        let edit = json!({"name":"a.h","text":"int a;"});
+        let reply = json!({"summary":"edit","files":[edit],"action":"build","contact":0,
+                          "parts":[],"remove":[],"disconnect":[],"connect":[]});
+        let check = |r: &Value| project(&serde_json::to_vec(&(&scope, r)).unwrap());
+        assert_eq!(check(&reply).unwrap()["files"]["a.h"], "int a;");
+        for (key, value) in [
+            ("files", json!([edit, edit])),
+            ("files", json!([{"name":"../a.h","text":"x"}])),
+            ("action", json!("sample")),
+            ("action", json!("upload")),
+            ("contact", json!(7)),
+            ("remove", json!(["led"])),
+            ("args", json!([])),
+        ] {
+            let mut invalid = reply.clone();
+            invalid[key] = value;
+            assert!(check(&invalid).is_err(), "{key}");
+        }
+    }
 
     fn change() -> Value {
         json!({"summary":"Fit a blue LED","sketch":"","remove":[],"disconnect":[],

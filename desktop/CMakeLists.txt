@@ -11,7 +11,14 @@ add_custom_target(engine
             --target-dir "${ROOT}/target" --crate-type staticlib
     BYPRODUCTS "${ENGINE}"
     WORKING_DIRECTORY "${ROOT}" VERBATIM)
-add_library(frontend STATIC codex.cpp window.cpp widgets.cpp store.cpp circuit.cpp routing.cpp)
+add_library(frontend STATIC codex.cpp agent.cpp window.cpp widgets.cpp store.cpp circuit.cpp routing.cpp)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(frontend PRIVATE setup.cpp)
+    foreach(file provision.py uno_setup.py archives.json observe.c button.c interactive.c disabled.c guard.c)
+        configure_file("${ROOT}/tools/${file}" "uno-setup/${file}" COPYONLY)
+    endforeach()
+    target_compile_definitions(frontend PRIVATE UNO_SETUP_DIR="${CMAKE_CURRENT_BINARY_DIR}/uno-setup")
+endif()
 add_dependencies(frontend engine)
 target_link_libraries(frontend PUBLIC Qt6::Widgets Qt6::Concurrent "${ENGINE}")
 if(MSVC)

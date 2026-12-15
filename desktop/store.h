@@ -18,7 +18,7 @@ struct Sketch {
     static Sketch blank(const QString &name);
     static Sketch blink(const QString &name);
     void validate() const;
-    QByteArray request(bool simulate) const;
+    QByteArray request(bool simulate, int pin = -1) const;
 };
 
 class Book {

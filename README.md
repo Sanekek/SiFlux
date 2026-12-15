@@ -2,7 +2,9 @@
 
 **[M4 · Uno circuit workspace](M4.md)** supports custom wiring plans. Choose **File → New circuit** for a blank Uno. Drag parts onto the schematic, edit values in **Properties** or by double-clicking a canvas label, and click pairs of pins to wire them. Press **F5** to [simulate independent buttons, switches and LEDs on D2–D13](M4.md#multiple-controls) on Linux x86-64. Custom plans support firmware builds plus static checks for supply conflicts, shorts and polarity. The fixed button and LED kit remains a simulation fixture for tests, the CLI and local agent tools; the desktop does not create it. You can edit firmware with **Show code**.
 
-**[M2b · Codex sidebar](M3.md#codex-sidebar)** is open by default and can be hidden from **Codex** at the bottom right. Optional Linux text chat uses the separately installed Codex CLI. Press Enter to send, Shift+Enter for a newline and **+ New chat** to browse the last 20 chats. A ✓ marks answered chats without drafts. Normal close saves chats locally in plaintext and remembers the selected model and reasoning effort. [Composer controls](M3.md#codex-controls-and-usage) select model and reasoning. The context meter follows the selected model and estimates tokens. Hover over it for reported usage. SiFlux has no per-chat request cap. In Code view, [ask for a change](M3.md#write-the-active-file) and press Enter. **Share and edit** starts checked. Sending shares the entire named tab, including unsaved text, and allows one undoable editor change. Uncheck it for chat without source. Ctrl+S saves. In Wiring view, **Share wiring** starts checked. Press Enter to send the circuit, then [compare changes on the canvas](M3.md#review-a-circuit-change) and choose **Accept** or **Undo**. Sharing the sketch is optional. [The + button](M3.md#share-evidence) lets you choose specific code or evidence and review edits.
+**[M2b · Project agent](M3.md#project-agent)** is the default Codex sidebar mode on Linux. Try “Make a D3 button control a D12 LED, print changes to Serial and test a press.” Enter previews the whole sketch and wiring from either view. Set separate limits for code, wiring and tools. Review a combined diff, approve each trusted build and choose which diagnostics, simulated pin signals and UART bytes to send back. **Chat only** blocks new attachments, edits and runs. **Current view** keeps the [single-tab workflow](M3.md#write-the-active-file), [wiring review](M3.md#review-a-circuit-change) and [manual attachment picker](M3.md#share-evidence).
+
+The [sidebar](M3.md#codex-sidebar) uses a separately installed Codex CLI. Hide it from **Codex** at bottom right. Use **+ New chat** to browse the last 20 chats. On normal close, chats are saved locally in plaintext. SiFlux remembers the selected mode, preview choices, model and reasoning effort. All editing and simulation also work manually without Codex.
 
 **[M3 · Native desktop prototype](M3.md)** can create, edit and recover multi-file sketches, compile trusted Uno snapshots, navigate diagnostics, measure D13, replay UART and [show live simulated serial output](M4.md#live-serial-monitor). Tested on Linux x86-64 with offscreen Qt, [Wayland and XWayland](M3.md#linux-display-checks). Physical devices stay disabled.
 
@@ -14,13 +16,9 @@ cmake --build target/m3 -j4
 ./target/m3/siflux
 ```
 
-Editing and wiring work immediately. The inspector shows no measurement until a simulation completes. If you see **Missing M1A_HOME**, close the app and check the [offline prerequisites](#reproduce-offline). On Linux x86-64 you can provision once in the default user data directory and relaunch.
+Editing and wiring work immediately. On Linux x86-64, click **Build** or **Run** with no Uno tools configured, or choose **Tools → Set up Uno tools…**. Review the destination and click **Install tools**. After setup, click **Build** or **Run** again and review the sketch trust prompt. No restart is needed.
 
-```sh
-unset M1A_HOME
-python3 tools/provision.py
-./target/m3/siflux
-```
+Setup reuses verified local inputs and downloads missing or mismatched ones from Arduino and GitHub only after approval (about 78 MB for all files). It requires system Python 3.12+, a C compiler and util-linux with [namespace support](#reproduce-offline). See [desktop setup](M3.md#uno-tool-setup) for details. For strictly offline installation, supply the [pinned inputs](#reproduce-offline), run `python3 tools/provision.py` and launch SiFlux.
 
 After upgrading, set `SIFLUX_HOME` to your existing sketchbook and `M1A_HOME` to your existing Uno installation to keep using them. The new defaults do not migrate data automatically.
 

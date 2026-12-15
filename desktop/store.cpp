@@ -175,12 +175,13 @@ void Sketch::validate() const {
                 "Each tab must be UTF-8, up to 64 KiB, without NUL.");
     }
 }
-QByteArray Sketch::request(bool simulate) const {
+QByteArray Sketch::request(bool simulate, int pin) const {
     validate();
     auto tabs = files;
     auto source = tabs.take(main());
     QJsonObject request{{"source", source}, {"tabs", tabs}, {"simulate", simulate}};
-    // The simulator accepts only the fixed kit. Compilation consumes source tabs alone.
+    if (pin >= 0)
+        request.insert("probe", pin);
     if (simulate && !circuit.isEmpty())
         request.insert("circuit", circuit);
     return encode(request);

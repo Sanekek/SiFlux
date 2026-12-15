@@ -1,6 +1,93 @@
 use crate::{App, Dialog, Project, theme::*};
 use eframe::egui::*;
 
+type MenuItem<'a> = &'a dyn Fn(&mut Ui, &str, &str, bool) -> bool;
+fn menu(
+    ui: &mut Ui,
+    name: &str,
+    width: f32,
+    column: f32,
+    content: impl FnOnce(&mut Ui, MenuItem<'_>),
+) {
+    let res = ui.button(name);
+    let id = Popup::default_response_id(&res);
+    if res.hovered()
+        && Popup::is_any_open(ui.ctx())
+        && !Popup::is_id_open(ui.ctx(), id)
+        && ui.input(|i| i.pointer.delta() != Vec2::ZERO)
+    {
+        Popup::open_id(ui.ctx(), id);
+    }
+    if Popup::is_id_open(ui.ctx(), id) {
+        ui.painter().rect_filled(res.rect, 3., rgb(0x484a4e));
+        text(
+            ui.painter(),
+            res.rect.center(),
+            Align2::CENTER_CENTER,
+            name,
+            13.,
+            INK,
+        );
+    }
+    let x = res.rect.left() + 8.;
+    ui.painter().hline(
+        x..=x + 7.,
+        res.rect.center().y + 8.,
+        Stroke::new(1_f32, MUTED),
+    );
+    Popup::menu(&res)
+        .frame(Frame::menu(ui.style()))
+        .width(width + 10.)
+        .show(|ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 0.;
+            content(ui, &|ui, label, key, enabled| {
+                item(ui, label, key, enabled, column)
+            });
+        });
+}
+fn item(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool, column: f32) -> bool {
+    let (r, res) = ui.allocate_exact_size(
+        vec2(ui.available_width(), 31.),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let selected = enabled && (res.hovered() || res.has_focus());
+    if selected {
+        ui.painter().rect_filled(r, 0., rgb(0x484a4e));
+    }
+    let color = if selected {
+        Color32::WHITE
+    } else if enabled {
+        INK
+    } else {
+        rgb(0x85878d)
+    };
+    let at = r.left_center() + vec2(18., 0.);
+    text(ui.painter(), at, Align2::LEFT_CENTER, label, 13., color);
+    text(
+        ui.painter(),
+        r.left_center() + vec2(column, 0.),
+        Align2::LEFT_CENTER,
+        shortcut,
+        13.,
+        color,
+    );
+    if enabled && res.clicked() {
+        ui.close();
+        true
+    } else {
+        false
+    }
+}
+fn separator(ui: &mut Ui) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 2.), Sense::hover());
+    ui.painter()
+        .hline(r.x_range(), r.center().y, Stroke::new(1_f32, PANEL));
+}
 pub struct Panes {
     pub section: usize,
     pub tabs: Vec<String>,
@@ -40,125 +127,250 @@ impl App {
             Err(e) => self.notice = e.to_string(),
         }
     }
+    pub fn quit(&mut self, ctx: &Context) {
+        if self.dirty() || self.monitor.busy() {
+            self.dialog = Some(Dialog::Close)
+        } else {
+            ctx.send_viewport_cmd(ViewportCommand::Close)
+        }
+    }
+    pub fn cycle(&mut self, back: bool) {
+        let tabs = &self.panes.tabs;
+        if tabs.is_empty() {
+            return;
+        }
+        let i = tabs
+            .iter()
+            .position(|id| *id == self.active)
+            .unwrap_or_default();
+        self.active = tabs[(i + if back { tabs.len() - 1 } else { 1 }) % tabs.len()].clone();
+        self.wiring = false;
+        if self.panes.section == 0 {
+            self.panes.files()
+        }
+    }
+    pub fn attach(&mut self) -> crate::Result<()> {
+        if self.project.graph.is_none() {
+            let g = Project::new("Circuit")
+                .graph
+                .ok_or("Missing initial wiring")?;
+            self.canvas = crate::Canvas::load(&g)?;
+            self.project.graph = Some(g);
+            self.board = "uno".into();
+            if self.monitor.source.is_none() {
+                self.monitor = crate::Monitor::initial(true);
+            }
+        }
+        self.wiring = true;
+        self.panes.section = 0;
+        self.panes.left = true;
+        Ok(())
+    }
     fn menus(&mut self, ui: &mut Ui) {
+        use crate::canvas::Command;
         let idle = !self.monitor.busy();
-        ui.spacing_mut().item_spacing.x = 7.;
+        ui.spacing_mut().item_spacing.x = 7.25;
         ui.spacing_mut().button_padding = vec2(8., 7.);
-        let action = |ui: &mut Ui, name: &str, enabled: bool| {
-            if ui
-                .add_enabled(enabled, Button::new(name).frame(false))
-                .clicked()
-            {
-                ui.close();
-                true
-            } else {
-                false
+        ui.spacing_mut().menu_margin = Margin::same(4);
+        ui.visuals_mut().window_fill = rgb(0x292a2d);
+        ui.visuals_mut().window_stroke = Stroke::new(1_f32, rgb(0x454649));
+        ui.visuals_mut().popup_shadow = epaint::Shadow::NONE;
+        ui.visuals_mut().menu_corner_radius = 2.into();
+        ui.visuals_mut().widgets.open.weak_bg_fill = rgb(0x484a4e);
+        ui.visuals_mut().widgets.hovered.weak_bg_fill = rgb(0x484a4e);
+        let source = !self.wiring && !self.active.is_empty();
+        menu(ui, "File", 220., 107., |ui, item| {
+            if item(ui, "New sketch", "Ctrl+N", idle) {
+                self.choose(Project::new("Sketch"), false)
             }
-        };
-        ui.menu_button("File", |ui| {
-            for (label, kind) in [
-                ("New sketch     Ctrl+N", "Sketch"),
-                ("New circuit", "Circuit"),
-                ("Blink example", "Blink"),
-                ("RGB example", "RGB"),
-            ] {
-                if action(ui, label, idle) {
-                    self.choose(Project::new(kind), false)
-                }
+            if item(ui, "New circuit", "", idle) {
+                self.choose(Project::new("Circuit"), false)
             }
-            if action(ui, "Open…          Ctrl+O", idle) {
+            if item(ui, "Open…", "Ctrl+O", idle) {
                 self.open_menu()
             }
-            ui.separator();
-            if action(ui, "Save           Ctrl+S", true) {
+            separator(ui);
+            if item(ui, "Save", "Ctrl+S", true) {
                 self.ask_save(false)
             }
-            if action(ui, "Save as… Ctrl+Shift+S", true) {
+            if item(ui, "Save as…", "Ctrl+Shift+S", true) {
                 self.ask_save(true)
             }
-            if action(ui, "Close tab      Ctrl+W", !self.active.is_empty()) {
+            separator(ui);
+            if item(ui, "Close tab", "Ctrl+W", source) {
                 self.close_tab()
             }
+            if item(ui, "Quit", "Ctrl+Q", true) {
+                self.quit(ui.ctx())
+            }
         });
-        ui.menu_button("Edit", |ui| {
-            if action(ui, "Find in tab  Ctrl+F", true) {
-                self.editor.focus_find = true
+        menu(ui, "Edit", 247., 136., |ui, item| {
+            for (name, key, cmd) in [
+                ("Undo", "Ctrl+Z", Some(Command::Undo)),
+                ("Redo", "Ctrl+Shift+Z", None),
+                ("Cut", "Ctrl+X", Some(Command::Cut)),
+                ("Copy", "Ctrl+C", Some(Command::Copy)),
+                ("Paste", "Ctrl+V", Some(Command::Paste)),
+                ("Select all", "Ctrl+A", Some(Command::SelectAll)),
+            ] {
+                if name == "Cut" {
+                    separator(ui)
+                }
+                let enabled =
+                    source || self.wiring && idle && cmd.is_some_and(|c| self.canvas.enabled(c));
+                if item(ui, name, key, enabled) {
+                    if self.wiring {
+                        self.canvas.command = cmd
+                    } else {
+                        let id = Id::new(("source", self.editor.session, &self.active));
+                        ui.memory_mut(|m| m.request_focus(id));
+                        match cmd {
+                            Some(Command::Cut) => {
+                                ui.ctx().send_viewport_cmd(ViewportCommand::RequestCut)
+                            }
+                            Some(Command::Copy) => {
+                                ui.ctx().send_viewport_cmd(ViewportCommand::RequestCopy)
+                            }
+                            Some(Command::Paste) => {
+                                ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste)
+                            }
+                            _ => {
+                                let modifiers = Modifiers::COMMAND
+                                    | if cmd.is_none() {
+                                        Modifiers::SHIFT
+                                    } else {
+                                        Modifiers::NONE
+                                    };
+                                let key = if matches!(cmd, Some(Command::SelectAll)) {
+                                    Key::A
+                                } else {
+                                    Key::Z
+                                };
+                                ui.input_mut(|i| {
+                                    i.events.push(Event::Key {
+                                        key,
+                                        physical_key: None,
+                                        pressed: true,
+                                        repeat: false,
+                                        modifiers,
+                                    })
+                                });
+                            }
+                        }
+                    }
+                }
             }
-            if action(ui, "Go to line   Ctrl+G", true) {
+            separator(ui);
+            if item(ui, "Find", "Ctrl+F", !self.active.is_empty()) {
+                self.wiring = false;
+                self.editor.go = false;
+                self.editor.focus_find = true;
+            }
+            if item(ui, "Find next", "F3", source) {
+                self.editor.find(&self.project.files[&self.active], false)
+            }
+            if item(ui, "Find previous", "Shift+F3", source) {
+                self.editor.find(&self.project.files[&self.active], true)
+            }
+            if item(ui, "Go to line…", "Ctrl+G", !self.active.is_empty()) {
+                self.wiring = false;
                 self.editor.go = true;
-                self.editor.focus_find = true
+                self.editor.focus_find = true;
             }
-            if action(ui, "Review edits…", idle) {
+            separator(ui);
+            if item(ui, "Review edits…", "", idle) {
                 self.dialog = Some(Dialog::Proposal(String::new()))
             }
             let can = self
                 .undo_review
                 .as_ref()
                 .is_some_and(|(_, after)| after == &self.project);
-            if action(ui, "Undo reviewed edits", can && idle)
+            if item(ui, "Undo reviewed edits", "", can && idle)
                 && let Some((old, _)) = self.undo_review.take()
             {
                 let r = self.install(old);
                 self.report(r)
             }
         });
-        ui.menu_button("View", |ui| {
-            ui.checkbox(&mut self.panes.left, "Side panel");
-            ui.checkbox(&mut self.monitor.show, "Output");
-            ui.checkbox(&mut self.panes.right, "Codex");
-            if action(ui, "Files", true) {
-                self.panes.left = true;
-                self.panes.section = 2;
+        menu(ui, "View", 260., 133., |ui, item| {
+            for (name, visible) in [
+                ("Side panel", &mut self.panes.left),
+                ("Output", &mut self.monitor.show),
+                ("Codex", &mut self.panes.right),
+            ] {
+                if item(ui, name, if *visible { "✓" } else { "" }, true) {
+                    *visible = !*visible;
+                }
             }
-            if action(ui, "Pin inspector", true) {
+            separator(ui);
+            if item(ui, "Files", "Ctrl+Shift+E", true) {
+                self.panes.files()
+            }
+            if item(ui, "Next tab", "Ctrl+Tab", !self.panes.tabs.is_empty()) {
+                self.cycle(false)
+            }
+            if item(
+                ui,
+                "Previous tab",
+                "Ctrl+Shift+Tab",
+                !self.panes.tabs.is_empty(),
+            ) {
+                self.cycle(true)
+            }
+            if item(ui, "Pin inspector", "", true) {
                 self.panes.left = true;
                 self.panes.section = 1;
             }
+            if self.project.graph.is_some() && item(ui, "Parts", "", true) {
+                let r = self.attach();
+                self.report(r);
+            }
         });
-        ui.menu_button("Project", |ui| {
-            if action(ui, "Add file…", true) {
+        menu(ui, "Project", 247., 181., |ui, item| {
+            if item(ui, "New file…", "", true) {
                 self.dialog = Some(Dialog::Add)
             }
-            if action(
-                ui,
-                "Delete active file",
-                self.active.ends_with(".h") || self.active.ends_with(".cpp"),
-            ) {
-                self.dialog = Some(Dialog::Delete(self.active.clone()))
+            if item(ui, "Add wiring to sketch", "", idle) {
+                let r = self.attach();
+                self.report(r);
             }
-            if action(ui, "Build  Ctrl+B", idle) {
+            separator(ui);
+            if item(ui, "Sample pins and UART…", "", idle && self.board == "uno") {
+                self.dialog = Some(Dialog::Sample)
+            }
+            if item(ui, "Build", "Ctrl+B", idle) {
                 self.ask_build(false, None)
             }
-            if action(ui, "Run    F5", idle && self.board == "uno") {
+            if item(ui, "Run & Check", "F5", idle && self.board == "uno") {
                 self.ask_build(true, None)
             }
-            ui.menu_button("Sample pins and UART", |ui| {
-                if action(ui, "Passive", idle && self.board == "uno") {
-                    self.ask_build(true, Some(0))
-                }
-                let pins: Vec<_> = self.canvas.panel()["inputs"]
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|(_, v)| v["pin"].as_u64())
-                    .collect();
-                for pin in pins {
-                    if action(ui, &format!("Pulse D{pin}"), idle) {
-                        self.ask_build(true, Some(pin as u8))
-                    }
-                }
-            });
+            if (self.active.ends_with(".h") || self.active.ends_with(".cpp"))
+                && item(ui, "Delete active file", "", source)
+            {
+                self.dialog = Some(Dialog::Delete(self.active.clone()))
+            }
         });
-        ui.menu_button("Tools", |ui| {
-            if action(ui, "Serial monitor", true) {
+        menu(ui, "Tools", 280., 170., |ui, item| {
+            if item(ui, "Serial monitor", "", true) {
                 self.monitor.tab = 2;
                 self.monitor.show = true;
             }
-            if action(ui, "First diagnostic  F8", true) {
+            if item(ui, "Go to first diagnostic", "F8", true) {
                 self.diagnostic()
             }
+            separator(ui);
+            for (label, kind) in [("Blink example", "Blink"), ("RGB example", "RGB")] {
+                if item(
+                    ui,
+                    label,
+                    if kind == "RGB" { "Ctrl+Shift+N" } else { "" },
+                    idle,
+                ) {
+                    self.choose(Project::new(kind), false)
+                }
+            }
             for (label, slow) in [("Replay 1 Hz", true), ("Replay 2 Hz", false)] {
-                if action(ui, label, idle) {
+                if item(ui, label, "", idle) {
                     let r = self.monitor.replay(slow);
                     self.report(r);
                     self.panes.section = 1;
@@ -166,11 +378,19 @@ impl App {
                 }
             }
         });
-        ui.menu_button("Help", |ui| {
-            ui.label("Ctrl+Z  Undo     F3  Find next");
-            ui.label("Esc  Cancel operation");
-            ui.label("Physical access disabled");
-            ui.label("Offline proposal review only");
+        menu(ui, "Help", 195., 0., |ui, item| {
+            if item(ui, "Keyboard shortcuts", "", true) {
+                self.dialog = Some(Dialog::Info(
+                    "Keyboard shortcuts",
+                    "Ctrl+N   New sketch\nCtrl+Alt+N   New circuit\nCtrl+O   Open sketch\nCtrl+S   Save all\nCtrl+Shift+E   Show files\nCtrl+Tab   Next tab\nCtrl+F   Find\nCtrl+G   Go to line\nCtrl+B   Build\nF5   Run & Check\nEsc   Cancel build, drag or wire\nR   Rotate selection or placement\nSpace + drag   Pan\nF8   First diagnostic",
+                ));
+            }
+            if item(ui, "About SiFlux", "", true) {
+                self.dialog = Some(Dialog::Info(
+                    "About SiFlux",
+                    "Rust desktop preview · Arduino sketch editor with Uno simulation.\nReview all sources before approving a build. Physical devices are disabled. Project replies are reviewed offline.",
+                ));
+            }
         });
     }
     fn header(&mut self, ui: &mut Ui) {
@@ -198,7 +418,7 @@ impl App {
             vec2(board_width, 34.),
         );
         let end = (board.left() - 86.).min(r.left() + 368.);
-        let menu = Rect::from_min_max(r.min + vec2(12., 7.), pos2(end, r.bottom() - 5.));
+        let menu = Rect::from_min_max(r.min + vec2(12., 6.), pos2(end, r.bottom() - 6.));
         let mut bar = pane(ui, menu, "menu");
         MenuBar::new().ui(&mut bar, |ui| self.menus(ui));
         for x in [end, board.left() - 9., build.left() - 9., run.left() - 9.] {
@@ -237,6 +457,15 @@ impl App {
                 });
         });
         if self.monitor.busy() {
+            if self.monitor.sample & 1 != 0 {
+                if ui
+                    .place(run, Button::new("Stop").min_size(run.size()))
+                    .clicked()
+                {
+                    self.monitor.contacts.stop = true;
+                }
+                return;
+            }
             if ui.place(build, Button::new("Cancel")).clicked() {
                 self.monitor.cancel()
             }
@@ -421,9 +650,7 @@ impl App {
         }
         let area = Rect::from_min_max(r.min + vec2(0., 39.), r.max);
         let mut body = pane(ui, area, "side");
-        if self.monitor.sample & 1 != 0 {
-            self.monitor.controls(&mut body, self.canvas.panel());
-        } else if self.panes.section == 0
+        if self.panes.section == 0
             && self.wiring
             && let Some(g) = &mut self.project.graph
         {
@@ -449,6 +676,7 @@ impl App {
                 g,
                 self.monitor.sample,
                 self.monitor.busy() || !ui.is_enabled(),
+                &mut self.monitor.contacts,
             );
             return;
         }
@@ -532,6 +760,9 @@ impl App {
             ui.painter().rect_filled(paper, 0., PAPER);
             let mut source = pane(ui, paper, "source");
             self.editor.show(&mut source, &self.active, code);
+            if self.monitor.sample & 1 != 0 && self.stale() {
+                self.monitor.contacts.stop = true;
+            }
         }
     }
     fn chat(&mut self, ui: &mut Ui) {
@@ -763,6 +994,9 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.panes.last_title = title;
         }
+        if self.wiring && std::mem::take(&mut self.canvas.show_library) {
+            self.panes.section = 0;
+        }
         let width = ctx.content_rect().width();
         let side = ((width - 410.) / 2.).clamp(190., 370.);
         let right = ((width - 410.) / 2.).clamp(200., 350.);
@@ -822,7 +1056,7 @@ impl App {
             let stale = self.stale();
             TopBottomPanel::bottom("output")
                 .resizable(true)
-                .default_height(if self.wiring { 198. } else { 195. })
+                .default_height(197.)
                 .frame(frame)
                 .show(ctx, |ui| self.monitor.output(ui, stale, self.wiring));
         }

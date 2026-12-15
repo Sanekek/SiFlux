@@ -51,12 +51,24 @@ and main file names such as `Pulse/Pulse.ino`. Keep backups.
   metadata are not retained. Shared writers and network filesystems are
   unsupported. Bounded local file operations can still stall on slow disk.
 - **File → New circuit** or Ctrl+Alt+N creates a custom Uno design.
-  Drag or double-click library parts. Click two pins to toggle a wire,
-  right-click to disconnect, use Shift-click for group selection, drag to
-  move, scroll to zoom and middle-drag to pan. Use **Properties** for
-  names, colors and integer base units. Explicit endpoint pairs define
-  connectivity. The simpler orthogonal router can overlap components and
-  tracks. **File → RGB example** or Ctrl+Shift+N loads the shared fixture.
+  **Project → Add wiring to sketch** keeps existing files and selects the
+  Uno. **Tools → RGB example** or Ctrl+Shift+N opens the populated demo.
+  Follow the [circuit editing walkthrough](../M4.md#create-a-custom-circuit).
+  Drag parts from the library, double-click or use Enter to place them.
+  R rotates during placement or movement. Esc cancels. Select with a
+  rectangle, Ctrl or Shift. Use Ctrl+C, Ctrl+X and Ctrl+V within the
+  circuit, Delete to remove and Ctrl+Z to undo. Middle-drag or hold Space
+  and left-drag to pan. Scroll to zoom around the pointer.
+- Double-click a name or value on the canvas, or use **Properties** to
+  apply a preset, color or value to same-kind selections. Type `4.7k` or
+  `4700` for 4.7 kΩ. Enter applies and Esc cancels. Click two pins to
+  toggle a wire. Right-click a pin to disconnect it. Dots mark shared
+  branches. Only explicit pin pairs connect. The bounded router yields
+  between wires on large drawings. Some wires may be absent while
+  **Routing…** is visible. Crowded plans can still have overlaps.
+- During approved interactive simulation, hold a pushbutton, Shift-click
+  to latch or release it, or click a switch. Pause and Resume keep the
+  same run. Restart requests fresh approval. Stop ends the run.
 - **Tools → Replay** uses committed 1 Hz and 2 Hz observations. Check
   **Pin inspector**, **D13 trace** and **Serial monitor**. Replaying
   captured bytes changes no measurement. GPIO panel levels and LED
@@ -83,11 +95,10 @@ and main file names such as `Pulse/Pulse.ino`. Keep backups.
 M2b, M3 and M4 stay open. The right pane is offline. Its model and quota
 indicators are inactive. No prompts, files or credentials are sent.
 Use the [Qt frontend](../M3.md#launch) for connected Codex workflows,
-setup dialogs, native file selection, saved pane preferences, detailed
-schematic editing and the full serial load test. The Rust version does
-not yet reproduce all multi-file operations, keyboard shortcuts, canvas
-gestures, unit conversion, session handling or the Qt accessibility
-behavior. The Qt sources and C ABI remain for that build. The Rust
+setup dialogs, native file selection, saved pane preferences, graphical
+proposal comparison and the full serial load test. The Rust version
+still differs in multi-file operations, keyboard navigation, session
+handling and accessibility. The Qt sources and C ABI remain for that build. The Rust
 executable calls the library directly.
 
 ```sh
@@ -103,12 +114,16 @@ window evidence and [M3 checks](../M3.md#checks) for the reference suite.
 
 ## Verification record
 
-On Linux x86-64, the three commands above passed with 13 Rust frontend
+On Linux x86-64, the three commands above passed with 23 Rust frontend
 tests. They cover both recorded verdicts, file bounds, CRLF, Unicode,
 permissions, links, recovery, conflicts, rename and undo, invalid wires,
 proposal scope, board and contact validation, input-bound approvals and
-headless egui pointer and keyboard events. Native smoke checks opened
-the release editor and circuit views on a private Wayland compositor.
+headless egui pointer and keyboard events. Circuit tests cover all 14
+library parts, the 17 reference routes and five branch points, value
+conversion, group edits, clipboard, drag cancellation, atomic undo,
+invalid edits at save time and simulated contact commands. Native
+release checks used a private Wayland compositor and virtual input
+for the [populated schematic comparison](COMPARISON.md#populated-circuit-check).
 The Rust UI has no new live compiler, simulator, provider, physical
 display or bench qualification from these checks.
 

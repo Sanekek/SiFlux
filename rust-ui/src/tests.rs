@@ -237,3 +237,75 @@ fn canvas_pointer_wires_and_undo() {
     click(&mut app, &ctx, pos2(405., 64.));
     assert_eq!(app.project.graph.as_ref().unwrap()["wires"], json!([]));
 }
+
+#[test]
+fn project_menu_attaches_wiring_without_replacing_firmware() {
+    let fixture = Fixture::new();
+    let mut app = App::new(Ok(fixture.book())).unwrap();
+    app.replace(Project::new("Blink"), false).unwrap();
+    let files = app.project.files.clone();
+    let ctx = Context::default();
+    theme::setup(&ctx);
+    frame(&mut app, &ctx, vec![]);
+    click(&mut app, &ctx, pos2(214., 22.));
+    frame(&mut app, &ctx, vec![]);
+    click(&mut app, &ctx, pos2(240., 90.));
+    assert!(app.wiring && app.dirty());
+    assert_eq!(app.project.files, files);
+    assert!(app.project.graph.is_some());
+    assert!(!app.monitor.busy());
+}
+#[test]
+fn circuit_inline_value_and_keyboard_undo() {
+    let fixture = Fixture::new();
+    let mut app = App::new(Ok(fixture.book())).unwrap();
+    app.replace(Project::new("RGB"), false).unwrap();
+    let ctx = Context::default();
+    theme::setup(&ctx);
+    frame(&mut app, &ctx, vec![]);
+    let label = pos2(764., 203.);
+    click(&mut app, &ctx, label);
+    click(&mut app, &ctx, label);
+    frame(&mut app, &ctx, vec![Event::Text("4.7k".into())]);
+    let key = |key, modifiers| Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(
+        app.project.graph.as_ref().unwrap()["properties"]["r1"]["ohms"],
+        4700
+    );
+    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
+    assert_eq!(app.project, app.clean);
+}
+
+#[test]
+fn save_commits_in_progress_caption_and_invalid_value_blocks_save() {
+    for input in ["1.23", "2.2k"] {
+        let fixture = Fixture::new();
+        let mut app = App::new(Ok(fixture.book())).unwrap();
+        app.replace(Project::new("RGB"), false).unwrap();
+        let ctx = Context::default();
+        theme::setup(&ctx);
+        frame(&mut app, &ctx, vec![]);
+        let label = pos2(764., 203.);
+        click(&mut app, &ctx, label);
+        click(&mut app, &ctx, label);
+        frame(&mut app, &ctx, vec![Event::Text(input.into())]);
+        app.ask_save(false);
+        if input == "1.23" {
+            assert!(app.dialog.is_none());
+            assert_eq!(app.project, app.clean);
+        } else {
+            assert!(matches!(app.dialog, Some(Dialog::Save(_))));
+            assert_eq!(
+                app.project.graph.as_ref().unwrap()["properties"]["r1"]["ohms"],
+                2200
+            );
+        }
+    }
+}

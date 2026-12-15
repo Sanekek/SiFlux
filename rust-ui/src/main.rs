@@ -36,6 +36,8 @@ fn main() -> eframe::Result {
 }
 
 enum Dialog {
+    Sample,
+    Info(&'static str, &'static str),
     Add,
     Save(String),
     Open(Vec<String>),
@@ -192,7 +194,16 @@ impl App {
         self.notice = "Saved".into();
         self.book.recoverable(None)
     }
+    fn finish_fields(&mut self) -> bool {
+        self.project
+            .graph
+            .as_mut()
+            .is_none_or(|g| self.canvas.finish_fields(g))
+    }
     fn ask_save(&mut self, copy: bool) {
+        if !self.finish_fields() {
+            return;
+        }
         if copy || self.base.is_none() {
             self.dialog = Some(Dialog::Save(self.project.name.clone()));
         } else {
@@ -201,6 +212,9 @@ impl App {
         }
     }
     fn ask_build(&mut self, simulate: bool, probe: Option<u8>) {
+        if !self.finish_fields() {
+            return;
+        }
         match self.project.snapshot(&self.board, simulate, probe) {
             Ok(b) => self.dialog = Some(Dialog::Build(b)),
             Err(e) => self.notice = e.to_string(),
@@ -243,6 +257,31 @@ impl App {
         let mut keep = true;
         ui.set_width(510.);
         match dialog {
+            Dialog::Info(title, body) => {
+                ui.heading(*title);
+                ui.label(*body);
+                return !ui.button("OK").clicked() && !ctx.input(|i| i.key_pressed(Key::Escape));
+            }
+            Dialog::Sample => {
+                ui.heading("Sample pins and UART");
+                ui.label("Observe all pins or pulse a single wired contact during simulation.");
+                let mut choice = ui.button("Observe only").clicked().then_some(0);
+                for (id, input) in self.canvas.panel()["inputs"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(n) = input["pin"].as_u64()
+                        && ui.button(format!("Pulse {id} · D{n}")).clicked()
+                    {
+                        choice = Some(n as u8)
+                    }
+                }
+                if let Some(pin) = choice {
+                    self.ask_build(true, Some(pin));
+                    return false;
+                }
+            }
             Dialog::Add => {
                 ui.heading("Add file");
                 ui.label("File name (.h, .cpp or AGENTS.md)");
@@ -444,6 +483,14 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let running = self.monitor.busy();
         self.monitor.poll(ctx);
+        if running
+            && !self.monitor.busy()
+            && std::mem::take(&mut self.monitor.contacts.restart)
+            && self.dialog.is_none()
+            && !self.stale()
+        {
+            self.ask_build(true, None);
+        }
         if running && !self.monitor.busy() && self.monitor.result["measurement"].is_object() {
             self.panes.section = 1;
         }
@@ -459,7 +506,14 @@ impl eframe::App for App {
         if unlocked {
             if !self.monitor.busy() && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::O)) {
                 self.open_menu()
-            } else if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::W)) {
+            } else if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Q)) {
+                self.quit(ctx)
+            } else if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab))
+            {
+                self.cycle(true)
+            } else if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Tab)) {
+                self.cycle(false)
+            } else if !self.wiring && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::W)) {
                 self.close_tab()
             } else if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::E)) {
                 self.panes.files()

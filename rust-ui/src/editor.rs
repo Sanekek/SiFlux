@@ -83,16 +83,21 @@ impl Editor {
             .sum::<usize>();
         self.jump = Some((start, start));
     }
-    fn find(&mut self, text: &str) {
+    pub fn find(&mut self, text: &str, back: bool) {
         self.notice.clear();
         if self.query.is_empty() {
             return;
         }
-        let start = text
-            .get(self.next..)
-            .and_then(|s| s.find(&self.query))
-            .map(|n| n + self.next)
-            .or_else(|| text.find(&self.query));
+        let start = if back {
+            text.get(..self.next.saturating_sub(self.query.len()))
+                .and_then(|s| s.rfind(&self.query))
+                .or_else(|| text.rfind(&self.query))
+        } else {
+            text.get(self.next..)
+                .and_then(|s| s.find(&self.query))
+                .map(|n| n + self.next)
+                .or_else(|| text.find(&self.query))
+        };
         if let Some(start) = start {
             self.next = start + self.query.len();
             self.jump = Some((start, self.next));
@@ -140,7 +145,7 @@ impl Editor {
                 }
                 self.go = false;
             } else {
-                self.find(text)
+                self.find(text, ui.input(|i| i.modifiers.shift))
             }
         }
     }
@@ -257,7 +262,7 @@ mod tests {
             next: 4,
             ..Default::default()
         };
-        editor.find(text);
+        editor.find(text, false);
         let (a, b) = editor.jump.unwrap();
         assert_eq!(&text[a..b], "é");
     }

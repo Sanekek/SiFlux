@@ -10,8 +10,8 @@ use std::{
 
 struct Worker {
     op: Arc<Operation>,
+    probing: bool,
     handle: JoinHandle<Value>,
-    command: u16,
 }
 impl Drop for Monitor {
     fn drop(&mut self) {
@@ -22,7 +22,40 @@ impl Drop for Monitor {
     }
 }
 #[derive(Default)]
+pub struct Contacts {
+    pub paused: bool,
+    pub restart: bool,
+    closed: u16,
+    held: u16,
+    pub stop: bool,
+}
+impl Contacts {
+    pub fn press(&mut self, input: &Value, shift: bool) {
+        if let Some(pin @ 2..=13) = input["pin"].as_u64() {
+            let mask = 1 << pin;
+            if shift || input["toggle"] == true {
+                self.closed ^= mask
+            } else {
+                self.held = mask;
+                self.closed |= mask
+            }
+        }
+    }
+    pub fn release(&mut self) {
+        self.closed &= !self.held;
+        self.held = 0;
+    }
+    fn command(&self) -> u16 {
+        if self.stop || self.restart {
+            1
+        } else {
+            self.closed | ((self.paused as u16) << 1)
+        }
+    }
+}
+#[derive(Default)]
 pub struct Monitor {
+    pub contacts: Contacts,
     worker: Option<Worker>,
     pub sample: u32,
     pub result: Value,
@@ -49,6 +82,7 @@ impl Monitor {
         if self.busy() {
             return Err("An operation is already active".into());
         }
+        let probing = serde_json::from_slice::<Value>(&bytes)?["probe"].is_number();
         let op = Arc::new(Operation::default());
         let task = op.clone();
         let handle = thread::Builder::new()
@@ -62,8 +96,9 @@ impl Monitor {
             worker: Some(Worker {
                 op,
                 handle,
-                command: 0,
+                probing,
             }),
+            contacts: Contacts::default(),
             source: Some((project, board)),
             show: true,
             data: "Running approved snapshot…".into(),
@@ -138,7 +173,12 @@ impl Monitor {
     }
     pub fn poll(&mut self, ctx: &Context) {
         if let Some(w) = &self.worker {
-            self.sample = w.op.panel(w.command);
+            if ctx.input(|i| !i.pointer.primary_down() || !i.focused) {
+                self.contacts.release();
+            }
+            if !w.probing {
+                self.sample = w.op.panel(self.contacts.command());
+            }
             if let Some(data) = w.op.uart(self.uart.0) {
                 self.uart = data
             }
@@ -152,63 +192,6 @@ impl Monitor {
                 }
             } else {
                 ctx.request_repaint_after(Duration::from_millis(33));
-            }
-        }
-    }
-    pub fn controls(&mut self, ui: &mut Ui, panel: &Value) {
-        let Some(w) = &mut self.worker else { return };
-        if self.sample & 1 == 0 {
-            ui.spinner();
-            ui.label("Building…");
-            return;
-        }
-        ui.label("Simulated GPIO · qualitative LEDs");
-        if ui
-            .button(if w.command & 2 == 0 {
-                "Pause"
-            } else {
-                "Resume"
-            })
-            .clicked()
-        {
-            w.command ^= 2
-        }
-        if ui.button("Finish").clicked() {
-            w.command = 1;
-        }
-        for (id, v) in panel["inputs"].as_object().into_iter().flatten() {
-            if let Some(pin) = v["pin"].as_u64() {
-                let mask = 1u16 << pin;
-                let label = format!(
-                    "{id} · D{pin} {}",
-                    if self.sample & u32::from(mask) != 0 {
-                        "HIGH"
-                    } else {
-                        "LOW"
-                    }
-                );
-                let r = ui.selectable_label(w.command & mask != 0, label);
-                if v["toggle"] == true {
-                    if r.clicked() {
-                        w.command ^= mask;
-                    }
-                } else if r.is_pointer_button_down_on() {
-                    w.command |= mask
-                } else {
-                    w.command &= !mask
-                }
-            }
-        }
-        for (id, pin) in panel["outputs"].as_object().into_iter().flatten() {
-            if let Some(n) = pin.as_u64() {
-                let level = if self.sample & (1 << (16 + n)) == 0 {
-                    "undriven"
-                } else if self.sample & (1 << n) != 0 {
-                    "HIGH"
-                } else {
-                    "LOW"
-                };
-                ui.label(format!("{id} · D{n} {level}"));
             }
         }
     }
@@ -268,9 +251,7 @@ impl Monitor {
         ui.painter().rect_filled(rect, 0., rgb(0x161719));
         let mut body = pane(ui, rect.shrink(16.), "output-body");
         if wiring {
-            body.style_mut().spacing.scroll = style::ScrollStyle::solid();
-            body.style_mut().spacing.scroll.foreground_color = true;
-            body.visuals_mut().widgets.inactive.fg_stroke.color = rgb(0x77797c);
+            scroll_style(&mut body);
         }
         let ui = &mut body;
         if stale {
@@ -283,11 +264,17 @@ impl Monitor {
             1 => trace(ui, &self.result["measurement"], &mut self.zoom),
             2 => self.serial(ui),
             _ => {
-                ScrollArea::both()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.add(Label::new(RichText::new(&self.data).color(rgb(0xc3c5c9))).extend());
-                    });
+                let mut area = ScrollArea::both();
+                if wiring {
+                    area = area
+                        .scroll_bar_rect(ui.available_rect_before_wrap().shrink2(vec2(14., 0.)));
+                }
+                let scroll = area.auto_shrink([false, false]).show(ui, |ui| {
+                    ui.add(Label::new(RichText::new(&self.data).color(rgb(0xc3c5c9))).extend());
+                });
+                if wiring {
+                    scroll_ends(ui, scroll, false);
+                }
             }
         }
     }
@@ -410,4 +397,25 @@ fn trace(ui: &mut Ui, m: &Value, zoom: &mut bool) {
             ));
         }
     });
+}
+
+#[test]
+fn simulated_contact_commands() {
+    let mut contacts = Contacts::default();
+    let momentary = json!({"pin":2,"toggle":false});
+    let toggle = json!({"pin":3,"toggle":true});
+    contacts.press(&toggle, false);
+    contacts.press(&momentary, false);
+    assert_eq!(contacts.command(), 12);
+    contacts.release();
+    assert_eq!(contacts.command(), 8);
+    contacts.press(&momentary, true);
+    contacts.release();
+    contacts.paused = true;
+    assert_eq!(contacts.command(), 14);
+    contacts.press(&toggle, false);
+    contacts.press(&momentary, true);
+    assert_eq!(contacts.command(), 2);
+    contacts.restart = true;
+    assert_eq!(contacts.command(), 1);
 }

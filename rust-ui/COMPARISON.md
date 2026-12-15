@@ -2,6 +2,10 @@
 
 ## Release builds
 
+The startup, memory, size and blank-window measurements below cover the
+initial Rust preview. The later circuit changes have separate display
+checks below. Resource measurements have not been repeated for those changes.
+
 | Metric | Qt 6.12.1 / C++ | eframe 0.33.3 / Rust |
 | --- | ---: | ---: |
 | Warm window map, median | 116.3 ms | 111.4 ms |
@@ -74,3 +78,45 @@ Remaining differences include glyph rasterization, the offline sidebar,
 scrollbars, some control geometry and grid rendering. Populated circuits,
 dialogs, saved layouts, different fonts and other scales are outside this
 comparison. No Qt evidence was replaced.
+
+## Populated circuit check
+
+Linux x86-64 release builds, private Sway Wayland at 1366×850, 1×,
+software rendering and the host font above. Both editors loaded the
+[same 11 parts and 17 wires](../fixtures/multi.json). The Qt test launcher
+loaded the fixture into a new circuit and selected r1. The Rust preview
+opened **Tools → RGB example**. Virtual pointer and keyboard input
+exercised the following sequence on both windows.
+
+| State | Schematic region | Whole output |
+| --- | ---: | ---: |
+| Select r1 | 99.36% | 98.78% |
+| Double-click its value | 99.07% | 98.77% |
+| Type 4.7k | 99.16% | 98.79% |
+| Press Enter | 99.37% | 98.77% |
+| Drag a box around r1 and r2 | 99.35% | 98.77% |
+| Press R | 99.36% | 98.77% |
+| Drag a resistor from Parts, press R and drop | 99.35% | 98.77% |
+
+These are color similarities using the same mean absolute error formula.
+For the schematic column, crop both captures with
+`magick input.png -crop 638x432+374+110 +repage board.png` before comparing.
+This fixed region excludes the toolbar, properties pane and output.
+It covers the drawing and grid, including empty space. Text antialiasing,
+some symbol strokes, inactive controls, the right sidebar and menu contents
+still differ. The comparison covers one fixture at one scale. It cannot
+establish visual equivalence across the application.
+
+For a repeatable check independent of screen colors, run the following
+from the repository root. It compares every bend and branch to the
+coordinates taken from the Qt router for the RGB fixture.
+
+```sh
+cargo test --manifest-path rust-ui/Cargo.toml --locked --offline rgb_reference
+```
+
+The Rust version [routes](src/route.rs) in schematic coordinates. The
+[geometry test](src/canvas/geometry.rs) uses the reference 14 px monospace
+advance for caption clearance. Other host font metrics can change the
+visible space around text. No live tools, provider or devices took part.
+M4 remains open for large designs, physical display and live interaction.

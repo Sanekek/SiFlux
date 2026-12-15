@@ -1,27 +1,81 @@
-use crate::{Result, symbol, theme::*};
+use crate::{Result, run::Contacts, symbol, theme::*};
 use eframe::egui::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub const TEAL: Color32 = Color32::from_rgb(72, 212, 190);
-const GOLD: Color32 = Color32::from_rgb(252, 191, 96);
+mod geometry;
+mod library;
+mod paint;
+mod value;
+use geometry::{Diagram, Routes};
+use value::property;
+
+const GOLD: Color32 = rgb(0xf2cc93);
+type Selection = BTreeSet<String>;
+#[derive(Clone, Copy)]
+pub enum Command {
+    Undo,
+    Rotate,
+    Copy,
+    Cut,
+    Paste,
+    Delete,
+    SelectAll,
+}
+enum Gesture {
+    Pan,
+    Box {
+        start: Pos2,
+        base: Selection,
+    },
+    Move {
+        start: Pos2,
+        anchor: Pos2,
+        turns: u64,
+    },
+}
+struct Inline {
+    id: String,
+    value: bool,
+    text: String,
+    focus: bool,
+}
+struct Clipboard {
+    graph: Value,
+    diagram: Diagram,
+    ids: Selection,
+}
 #[derive(Default)]
 pub struct Canvas {
     info: Value,
+    diagram: Diagram,
+    routes: Routes,
+    preview: Option<(Value, Diagram, Routes)>,
     pub free: bool,
     zoom: f32,
     pan: Vec2,
-    selected: BTreeSet<String>,
+    selected: Selection,
     pending: Option<String>,
     undo: VecDeque<Value>,
-    drag: Option<(String, Pos2)>,
-    rename: String,
-    value: String,
+    gesture: Option<Gesture>,
+    inline: Option<Inline>,
+    field: Option<String>,
     error: String,
     library: usize,
-    edit_part: bool,
-    paths: Vec<Vec<Pos2>>,
-    copy: Option<(Value, BTreeSet<String>)>,
+    placement: Option<(String, u64)>,
+    copy: Option<Clipboard>,
+    reveal: bool,
+    pub command: Option<Command>,
+    pasted: bool,
+    pub show_library: bool,
+}
+fn snap(p: Vec2, free: bool) -> Vec2 {
+    if free {
+        p.round()
+    } else {
+        (p / 20.).round() * 20.
+    }
 }
 fn origin(g: &Value, id: &str) -> Vec2 {
     let l = &g["layout"][id];
@@ -30,12 +84,8 @@ fn origin(g: &Value, id: &str) -> Vec2 {
         l[1].as_f64().unwrap_or_default() as f32,
     )
 }
-fn position(p: Vec2, free: bool) -> Value {
-    let step = if free { 1.0 } else { 20.0 };
-    json!([
-        (p.x / step).round() as i32 * step as i32,
-        (p.y / step).round() as i32 * step as i32
-    ])
+fn position(p: Vec2) -> Value {
+    json!([p.x.round() as i32, p.y.round() as i32])
 }
 fn wire(g: &mut Value, a: &str, b: &str) {
     let Some(wires) = g["wires"].as_array_mut() else {
@@ -92,18 +142,6 @@ fn next_id(g: &Value, kind: &str) -> String {
         .find(|k| g["parts"][k].is_null())
         .unwrap_or_default()
 }
-fn property(kind: &str) -> Option<(&'static str, &'static str)> {
-    Some(match kind {
-        "Resistor" => ("ohms", "330"),
-        "Photoresistor" | "Potentiometer" => ("ohms", "10000"),
-        "Capacitor" => ("picofarads", "100000"),
-        "Inductor" => ("nanohenries", "10000"),
-        "Battery" => ("millivolts", "5000"),
-        "Fuse" => ("milliamps", "500"),
-        "LED" => ("color", "red"),
-        _ => return None,
-    })
-}
 pub fn rotate(v: Vec2, deg: u64) -> Vec2 {
     match deg {
         90 => vec2(-v.y, v.x),
@@ -116,707 +154,789 @@ pub fn rotate(v: Vec2, deg: u64) -> Vec2 {
 impl Canvas {
     pub fn load(graph: &Value) -> Result<Self> {
         let info = embedded_lab::desktop::describe(&serde_json::to_vec(graph)?)?;
+        let diagram = Diagram::new(&info["graph"], &info);
+        let routes = Routes::new(&diagram);
         Ok(Self {
             info,
-            zoom: 0.,
+            diagram,
+            routes,
             ..Default::default()
         })
     }
     pub fn panel(&self) -> &Value {
         &self.info["interactive"]
     }
-    fn apply(&mut self, graph: &mut Value, next: Value, record: bool) -> Result<()> {
+    fn apply(&mut self, g: &mut Value, next: Value, record: bool) -> Result<()> {
         let info = embedded_lab::desktop::describe(&serde_json::to_vec(&next)?)?;
-        if record && &info["graph"] != graph {
+        if record && info["graph"] != *g {
             if self.undo.len() >= 64 {
                 self.undo.pop_front();
             }
-            self.undo.push_back(graph.clone());
+            self.undo.push_back(g.clone());
         }
-        *graph = info["graph"].clone();
-        self.paths.clear();
+        *g = info["graph"].clone();
+        let diagram = Diagram::new(g, &info);
+        if let Some((_, d, r)) = self.preview.take()
+            && d.parts == diagram.parts
+            && d.wires == diagram.wires
+        {
+            self.routes = r;
+        } else if !self.routes.unchanged(&self.diagram, &diagram) {
+            self.routes = Routes::new(&diagram);
+        }
+        self.diagram = diagram;
         self.info = info;
-        self.selected.retain(|id| graph["parts"].get(id).is_some());
+        self.selected.retain(|id| g["parts"].get(id).is_some());
+        self.field = None;
+        self.inline = None;
         self.pending = None;
-        self.drag = None;
+        self.gesture = None;
         self.error.clear();
         Ok(())
     }
-    fn select(&mut self, id: String, add: bool) {
-        if !add {
-            self.selected.clear();
+    fn commit(&mut self, g: &mut Value, next: Value) {
+        if *g != next
+            && let Err(e) = self.apply(g, next, true)
+        {
+            self.error = e.to_string();
+            self.selected.retain(|id| g["parts"].get(id).is_some());
+            self.field = None;
+            self.preview = None;
         }
-        if !self.selected.insert(id.clone()) {
-            self.selected.remove(&id);
+    }
+    fn select(&mut self, ids: Selection) {
+        if self.selected != ids {
+            self.selected = ids;
+            self.field = None;
+            self.show_library = !self.selected.is_empty();
         }
-        self.rename = id;
-        self.value.clear();
+        self.error.clear();
+        self.pending = None;
+    }
+    fn add(&mut self, g: &mut Value, kind: &str, at: Vec2, angle: u64) {
+        let id = next_id(g, kind);
+        g["version"] = json!(2);
+        g["parts"][&id] = json!(kind);
+        g["layout"][&id] = position(snap(at, self.free) - symbol::offset(kind));
+        match kind {
+            "Capacitor" => g["properties"][&id] = json!({"picofarads":100000}),
+            "Inductor" => g["properties"][&id] = json!({"nanohenries":10000}),
+            "Potentiometer" => g["properties"][&id] = json!({"ohms":10000}),
+            _ => (),
+        }
+        if angle != 0 && kind != "Junction" {
+            g["rotations"][&id] = json!(angle);
+        }
+        self.select(Selection::from([id]));
+    }
+    fn slot(&self, kind: &str) -> Vec2 {
+        let mut center = Vec2::ZERO;
+        let offset = symbol::offset(kind);
+        for i in 0..144 {
+            center = snap(
+                vec2(
+                    (300 + i % 2 * 240 + i / 6 % 4 * 480) as f32,
+                    (24 + i % 6 / 2 * 112 + i / 24 * 336) as f32,
+                ) + offset,
+                self.free,
+            );
+            let slot = Rect::from_min_size((center - offset).to_pos2(), vec2(146., 78.))
+                .expand2(vec2(32., 28.));
+            if self
+                .diagram
+                .parts
+                .values()
+                .all(|p| !p.body().intersects(slot))
+            {
+                break;
+            }
+        }
+        center
     }
     fn paste(&mut self, g: &mut Value) {
-        let Some((old, ids)) = &self.copy else { return };
+        let Some(copy) = &self.copy else { return };
+        let Some(first) = copy.ids.first() else {
+            return;
+        };
+        let anchor = copy.diagram.parts[first].mid.to_vec2();
+        let align = snap(anchor, self.free) - anchor;
+        let free = |delta: Vec2| {
+            copy.ids.iter().all(|id| {
+                let at = origin(&copy.graph, id) + delta;
+                let area = copy.diagram.parts[id].body().translate(delta);
+                at.abs().max_elem() <= 4096.
+                    && self
+                        .diagram
+                        .parts
+                        .values()
+                        .all(|p| !p.body().expand(12.).intersects(area))
+            })
+        };
+        let step = if self.free { 24 } else { 20 };
+        let shift = std::iter::once(align)
+            .chain((step..=288).step_by(step).flat_map(|i| {
+                let d = i as f32;
+                [
+                    vec2(0., d),
+                    vec2(d, 0.),
+                    vec2(0., -d),
+                    vec2(-d, 0.),
+                    vec2(d, d),
+                    vec2(-d, d),
+                    vec2(d, -d),
+                    vec2(-d, -d),
+                ]
+                .map(|v| align + v)
+            }))
+            .find(|&v| free(v))
+            .unwrap_or_else(|| snap(anchor + vec2(36., 60.), self.free) - anchor);
         let mut names = BTreeMap::new();
-        for id in ids.iter().filter(|id| *id != "uno") {
-            let name = next_id(g, old["parts"][id].as_str().unwrap_or_default());
+        g["version"] = json!(2);
+        for id in &copy.ids {
+            let kind = copy.graph["parts"][id].as_str().unwrap_or_default();
+            let name = next_id(
+                g,
+                match kind {
+                    "330 Ω" | "1 kΩ" | "10 kΩ pull-up" => "Resistor",
+                    "Red LED" | "Green LED" | "Blue LED" => "LED",
+                    _ => kind,
+                },
+            );
             for key in ["parts", "properties", "rotations"] {
-                if let Some(v) = old[key].get(id) {
-                    g[key][&name] = v.clone()
+                if let Some(v) = copy.graph[key].get(id) {
+                    g[key][&name] = v.clone();
                 }
             }
-            g["layout"][&name] = position(origin(old, id) + vec2(40., 40.), true);
+            g["layout"][&name] = position(origin(&copy.graph, id) + shift);
             names.insert(id.clone(), name);
         }
-        for pair in old["wires"].as_array().into_iter().flatten() {
-            let map = |k: usize| {
-                let (id, pin) = pair[k].as_str()?.split_once('.')?;
+        for pair in &copy.diagram.wires {
+            let map = |s: &str| {
+                let (id, pin) = s.split_once('.')?;
                 Some(format!("{}.{pin}", names.get(id)?))
             };
-            if let (Some(a), Some(b)) = (map(0), map(1)) {
+            if let (Some(a), Some(b)) = (map(&pair[0]), map(&pair[1])) {
                 wire(g, &a, &b)
             }
         }
-        self.selected = names.into_values().collect();
+        self.select(names.into_values().collect());
+        self.reveal = true;
     }
-    fn add(&mut self, g: &mut Value, kind: &str, at: Vec2) {
-        let id = next_id(g, kind);
-        g["parts"][&id] = json!(kind);
-        let center = if self.free {
-            at
-        } else {
-            (at / 20.).round() * 20.
-        };
-        g["layout"][&id] = position(center - symbol::offset(kind), true);
-        if let Some((key, value)) = property(kind)
-            && let Ok(n) = value.parse::<u32>()
-        {
-            g["properties"][&id] = json!({(key):n});
+    fn turn(&self, g: &mut Value, quarters: u64) {
+        for id in &self.selected {
+            if g["parts"][id] == "Junction" {
+                continue;
+            }
+            g["version"] = json!(2);
+            let deg = (g["rotations"][id].as_u64().unwrap_or_default() + 90 * quarters) % 360;
+            if deg != 0 {
+                g["rotations"][id] = json!(deg)
+            } else if let Some(map) = g.get_mut("rotations").and_then(Value::as_object_mut) {
+                map.remove(id);
+            }
         }
-        self.select(id, false);
     }
-    pub fn tools(&mut self, ui: &mut Ui, graph: &mut Value) {
-        let mut g = graph.clone();
-        let bounds = ui.max_rect();
-        let mut start = bounds.min;
-        let label=RichText::new("Drag onto the schematic · R to rotate · Enter to place · Double-click a label to edit its value or name").size(12.).color(MUTED);
-        let hint = ui.add(Label::new(label).wrap());
-        start.y = hint.rect.bottom() + 10.;
-        let height =
-            (bounds.bottom() - start.y - if self.selected.is_empty() { 116. } else { 260. })
-                .max(60.);
-        let area = Rect::from_min_size(start, vec2(bounds.width(), height));
-        ui.painter().rect(area, 0., FIELD, SEP, StrokeKind::Inside);
-        let mut list = pane(ui, area.shrink(2.), "palette");
-        list.style_mut().spacing.scroll = style::ScrollStyle::solid();
-        list.style_mut().spacing.scroll.foreground_color = true;
-        list.visuals_mut().widgets.inactive.fg_stroke.color = rgb(0x77797c);
-        let mut add = None;
-        ScrollArea::vertical().show(&mut list, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.;
-            for (i, kind) in self.info["palette"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .enumerate()
-            {
-                let (r, response) = ui
-                    .allocate_exact_size(vec2(ui.available_width(), 42.), Sense::click_and_drag());
-                if i == self.library || response.hovered() {
-                    ui.painter().rect_filled(r, 0., rgb(0x303236));
+    pub fn enabled(&self, c: Command) -> bool {
+        match c {
+            Command::Undo => !self.undo.is_empty(),
+            Command::Copy | Command::Cut | Command::Delete => {
+                self.selected.iter().any(|id| id != "uno")
+            }
+            Command::Rotate => self
+                .selected
+                .iter()
+                .any(|id| self.info["components"][id]["kind"] != "Junction"),
+            Command::Paste => self.copy.is_some(),
+            Command::SelectAll => true,
+        }
+    }
+    fn execute(&mut self, g: &mut Value, c: Command) {
+        if !self.enabled(c) {
+            return;
+        }
+        let mut next = g.clone();
+        match c {
+            Command::Undo => {
+                if let Some(old) = self.undo.back().cloned() {
+                    match self.apply(g, old, false) {
+                        Ok(()) => {
+                            self.undo.pop_back();
+                        }
+                        Err(e) => self.error = e.to_string(),
+                    }
                 }
-                if i == self.library {
-                    ui.painter()
-                        .vline(r.left() + 1., r.y_range(), Stroke::new(2_f32, INK));
+                return;
+            }
+            Command::SelectAll => self.select(self.diagram.parts.keys().cloned().collect()),
+            Command::Rotate => self.turn(&mut next, 1),
+            Command::Paste => self.paste(&mut next),
+            Command::Cut | Command::Copy | Command::Delete => {
+                let mut ids = self.selected.clone();
+                ids.remove("uno");
+                if !matches!(c, Command::Delete) {
+                    self.copy = Some(Clipboard {
+                        graph: g.clone(),
+                        diagram: self.diagram.clone(),
+                        ids: ids.clone(),
+                    });
                 }
-                symbol::draw(
-                    ui.painter(),
-                    r.left_center() + vec2(40., 3.),
-                    kind,
-                    0.53,
-                    0,
-                    false,
-                    rgb(0xff9175),
-                );
-                text(
-                    ui.painter(),
-                    r.left_center() + vec2(74., -2.),
-                    Align2::LEFT_CENTER,
-                    kind,
-                    13.,
-                    INK,
-                );
-                if response.clicked() || response.drag_started() {
-                    self.library = i;
-                }
-                response.dnd_set_drag_payload(kind.to_owned());
-                if response.double_clicked()
-                    || response.has_focus() && ui.input(|i| i.key_pressed(Key::Enter))
-                {
-                    add = Some(kind.to_owned());
+                if !matches!(c, Command::Copy) {
+                    next["version"] = json!(2);
+                    for id in ids {
+                        remove(&mut next, &id, None)
+                    }
                 }
             }
-        });
-        if let Some(kind) = add {
-            self.add(&mut g, &kind, -self.pan / self.zoom.max(0.15));
         }
-        let mut properties = pane(
-            ui,
-            Rect::from_min_max(area.left_bottom() + vec2(0., 10.), bounds.max),
-            "properties",
-        );
-        ScrollArea::vertical()
-            .id_salt("properties")
-            .show(&mut properties, |ui| {
-                let hint = match self.info["palette"][self.library].as_str() {
-                    Some("Resistor") => {
-                        "Pins 1 and 2 are interchangeable. Select a resistor to set its value."
-                    }
-                    Some("LED") => "A is the anode, K the cathode. Use a series resistor.",
-                    _ => "Drag onto the schematic or double-click to place a part.",
-                };
-                ui.label(RichText::new(hint).size(12.).color(MUTED));
-                ui.add_space(5.);
-                ui.strong("PROPERTIES");
-                ui.add_space(5.);
-                if self.selected.is_empty() {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().interact_size.y = 34.;
-                        ui.spacing_mut().item_spacing.x = 10.;
-                        ui.visuals_mut().widgets.inactive.weak_bg_fill = FIELD;
-                        ComboBox::from_id_salt("part")
-                            .width((ui.available_width() - 80.).max(100.))
-                            .selected_text("Select a part")
-                            .show_ui(ui, |ui| {
-                                for id in graph["parts"]
-                                    .as_object()
-                                    .into_iter()
-                                    .flat_map(|o| o.keys())
-                                {
-                                    if ui.button(id).clicked() {
-                                        self.select(id.clone(), false);
-                                        ui.close();
-                                    }
-                                }
-                            });
-                        ui.add_enabled(false, Button::new("Remove"));
-                    });
-                }
-                if !self.selected.is_empty() {
-                    ui.separator();
-                    ui.label(self.selected.iter().cloned().collect::<Vec<_>>().join(", "));
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("Rotate").clicked() {
-                            for id in &self.selected {
-                                g["rotations"][id] =
-                                    json!((g["rotations"][id].as_u64().unwrap_or(0) + 90) % 360)
-                            }
-                        }
-                        if ui.button("Copy").clicked() {
-                            self.copy = Some((graph.clone(), self.selected.clone()))
-                        }
-                        if ui.button("Remove").clicked() {
-                            for id in &self.selected {
-                                if id != "uno" {
-                                    remove(&mut g, id, None)
-                                }
-                            }
-                        }
-                    });
-                    if self.selected.len() == 1
-                        && let Some(id) = self.selected.first().cloned()
-                        && id != "uno"
-                    {
-                        ui.horizontal(|ui| {
-                            let rename = ui.add(
-                                TextEdit::singleline(&mut self.rename)
-                                    .desired_width(83.)
-                                    .char_limit(16),
-                            );
-                            if self.edit_part {
-                                rename.request_focus();
-                                self.edit_part = false;
-                            }
-                            if ui.button("Rename").clicked() {
-                                if g["parts"].get(&self.rename).is_none() {
-                                    remove(&mut g, &id, Some(&self.rename));
-                                } else {
-                                    self.error = "ID already in use".into()
-                                }
-                            }
-                        });
-                        let kind = self.info["components"][&id]["kind"]
-                            .as_str()
-                            .unwrap_or_default();
-                        if let Some((key, default)) = property(kind) {
-                            let v = &self.info["components"][&id]["value"][key];
-                            ui.label(format!("{key}  ·  {v}"));
-                            if key == "color" {
-                                for color in ["red", "green", "blue", "amber", "white"] {
-                                    if ui.selectable_label(v == color, color).clicked() {
-                                        g["properties"][&id] = json!({"color":color});
-                                    }
-                                }
-                            } else {
-                                ui.horizontal(|ui| {
-                            ui.add(
-                                TextEdit::singleline(&mut self.value)
-                                    .hint_text(default)
-                                    .desired_width(92.)
-                                    .char_limit(10),
-                            );
-                            if ui.button("Set").clicked() {
-                                g["properties"][&id] =
-                                    json!({(key):self.value.parse::<u32>().unwrap_or_default()});
-                            }
-                        });
-                            }
-                        }
-                    }
-                }
-                if self.copy.is_some() && ui.button("Paste group").clicked() {
-                    self.paste(&mut g)
-                }
-            });
-        if &g != graph
-            && let Err(e) = self.apply(graph, g, true)
+        self.commit(g, next)
+    }
+    fn change_value(&mut self, g: &mut Value, kind: &str, s: &str) {
+        let Some(prop) = property(kind) else { return };
+        let v = match prop.read(s) {
+            Ok(v) => v,
+            Err(e) => {
+                self.error = e;
+                return;
+            }
+        };
+        let mut next = g.clone();
+        for id in &self.selected {
+            next["version"] = json!(2);
+            next["parts"][id] = json!(kind);
+            next["properties"][id] = v.clone();
+        }
+        self.commit(g, next)
+    }
+    fn rename(&mut self, g: &mut Value, id: &str, name: &str) {
+        if name == id {
+            return;
+        }
+        if name.is_empty()
+            || name.len() > 16
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric())
+            || g["parts"].get(name).is_some()
+            || id == "uno"
         {
-            self.error = e.to_string();
-            self.selected.retain(|id| graph["parts"].get(id).is_some());
+            self.error = "Use a unique name with 1–16 ASCII letters or digits.".into();
+            return;
+        }
+        let mut next = g.clone();
+        next["version"] = json!(2);
+        remove(&mut next, id, Some(name));
+        self.commit(g, next);
+        if g["parts"].get(name).is_some() {
+            self.select(Selection::from([name.into()]));
         }
     }
-    pub fn draw(&mut self, ui: &mut Ui, graph: &mut Value, sample: u32, locked: bool) {
+}
+
+impl Canvas {
+    fn hint(&self) -> String {
+        if !self.error.is_empty() {
+            return self.error.clone();
+        }
+        if self.inline.is_some() {
+            return "Enter to apply · Esc to cancel".into();
+        }
+        if let Some(pin) = &self.pending {
+            let mut message = format!("From {pin}   ·   Choose another pin");
+            let neighbors: Vec<_> = self
+                .diagram
+                .wires
+                .iter()
+                .filter(|w| w.contains(pin))
+                .map(|w| w[usize::from(&w[0] == pin)].as_str())
+                .collect();
+            if !neighbors.is_empty() {
+                message += &format!(
+                    "   ·   Wired to {}",
+                    neighbors[..neighbors.len().min(4)].join(", ")
+                );
+                if neighbors.len() > 4 {
+                    message += " …"
+                }
+            }
+            return message;
+        }
+        if self.panel().is_object() {
+            let mut labels = vec!["F5 to simulate".to_string()];
+            for (id, v) in self.panel()["inputs"].as_object().into_iter().flatten() {
+                labels.push(format!(
+                    "{id} D{} {}",
+                    v["pin"],
+                    if v["pull"] == true {
+                        "INPUT"
+                    } else {
+                        "INPUT_PULLUP"
+                    }
+                ));
+            }
+            for (id, pin) in self.panel()["outputs"].as_object().into_iter().flatten() {
+                labels.push(format!("{id} D{pin} OUTPUT"));
+            }
+            return labels.join(" · ");
+        }
+        self.info["issue"].as_str().filter(|s|!s.is_empty()).unwrap_or("Click two pins to add or remove a wire. Drag to select · Ctrl/Shift-click to toggle · Middle-drag or Space + left-drag to pan · Scroll to zoom. Double-click a part label to edit its value or name.").into()
+    }
+    fn levels(&self, sample: u32) -> String {
+        let mut levels = vec![];
+        for group in ["inputs", "outputs"] {
+            for (id, v) in self.panel()[group].as_object().into_iter().flatten() {
+                let Some(pin) = v.as_u64().or_else(|| v["pin"].as_u64()) else {
+                    continue;
+                };
+                let level = if group == "outputs" && sample & (1 << (pin + 16)) == 0 {
+                    "undriven"
+                } else if sample & (1 << pin) == 0 {
+                    "LOW"
+                } else {
+                    "HIGH"
+                };
+                levels.push(format!("{id} D{pin} {level}"));
+            }
+        }
+        format!(
+            "{}\nLEDs qualitative · Shift-click to hold or release buttons",
+            levels.join("   ·   ")
+        )
+    }
+    fn toolbar(
+        &mut self,
+        ui: &mut Ui,
+        g: &mut Value,
+        locked: bool,
+        sample: u32,
+        contacts: &mut Contacts,
+    ) -> Rect {
         let r = ui.max_rect();
-        let mut next = graph.clone();
-        let mut record = true;
         let mut bar = pane(
             ui,
-            Rect::from_min_size(r.min + vec2(13., 6.), vec2(r.width() - 24., 34.)),
+            Rect::from_min_size(r.min + vec2(12., 5.), vec2(r.width() - 24., 30.)),
             "wiring-actions",
         );
         bar.spacing_mut().item_spacing.x = 22.;
+        bar.add_space(1.);
         bar.horizontal(|ui| {
             ui.add_space(9.);
-            if locked {
-                ui.disable();
-            }
-            if (ui
-                .add_enabled(!self.undo.is_empty(), Button::new("Undo").frame(false))
-                .clicked()
-                || !locked && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Z)))
-                && let Some(old) = self.undo.pop_back()
-            {
-                next = old;
-                record = false;
-            }
-            if ui
-                .add_enabled(
-                    !self.selected.is_empty(),
-                    Button::new("Rotate").frame(false),
-                )
-                .clicked()
-                || !locked
-                    && !ui.ctx().wants_keyboard_input()
-                    && ui.input(|i| i.key_pressed(Key::R))
-            {
-                for id in &self.selected {
-                    next["rotations"][id] =
-                        json!((graph["rotations"][id].as_u64().unwrap_or_default() + 90) % 360);
+            for (name, command) in [("Undo", Command::Undo), ("Rotate", Command::Rotate)] {
+                if ui
+                    .add_enabled(
+                        !locked && self.enabled(command),
+                        Button::new(name).frame(false),
+                    )
+                    .clicked()
+                {
+                    self.command = Some(command);
                 }
             }
             if ui.add(Button::new("Reset view").frame(false)).clicked() {
                 self.zoom = 0.;
             }
+            if sample & 1 != 0 {
+                if ui
+                    .add(Button::new(if contacts.paused { "Resume" } else { "Pause" }).frame(false))
+                    .clicked()
+                {
+                    contacts.paused = !contacts.paused;
+                }
+                if ui.add(Button::new("Restart").frame(false)).clicked() {
+                    contacts.restart = true;
+                }
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(Button::new("Clear wires").frame(false)).clicked() {
+                ui.add_space(9.);
+                if ui
+                    .add_enabled(!locked, Button::new("Clear wires").frame(false))
+                    .clicked()
+                {
+                    let mut next = g.clone();
                     next["wires"] = json!([]);
+                    self.commit(g, next);
                 }
             });
         });
-        if !locked
-            && &next != graph
-            && let Err(e) = self.apply(graph, next, record)
-        {
-            self.error = e.to_string();
-        }
-        let footer = Rect::from_min_size(r.left_bottom() - vec2(0., 39.), vec2(r.width(), 39.));
-        let issue = if !self.error.is_empty() {
-            &self.error
-        } else if let Some(pin) = &self.pending {
-            pin
-        } else if self.info["ready"] == true {
-            "Digital simulation ready"
+        let hint = if sample & 1 != 0 {
+            self.levels(sample)
         } else {
-            self.info["issue"].as_str().unwrap_or_default()
+            self.hint()
         };
-        let message = Rect::from_min_max(footer.min + vec2(14., 0.), footer.max - vec2(145., 0.));
-        text(
-            &ui.painter().with_clip_rect(message),
-            message.left_center() - vec2(0., 3.),
-            Align2::LEFT_CENTER,
-            issue,
-            13.,
+        let label = ui.painter().layout(
+            hint.clone(),
+            FontId::monospace(13.),
             INK,
+            (r.width() - 176.).max(40.),
         );
-        ui.interact(message, ui.id().with("issue"), Sense::hover())
-            .on_hover_text(issue);
+        let height = (label.rows.len() as f32 * 18. + 21.)
+            .max(39.)
+            .min((r.height() - 100.).max(39.));
+        let footer = Rect::from_min_max(r.left_bottom() - vec2(0., height), r.max - vec2(0., 7.));
+        let area = Rect::from_min_max(footer.min + vec2(14., 0.), footer.max - vec2(151., 0.));
+        ui.painter()
+            .with_clip_rect(area.intersect(ui.clip_rect()))
+            .galley(
+                area.left_center() - vec2(0., label.size().y / 2.),
+                label,
+                INK,
+            );
+        ui.interact(area, ui.id().with("issue"), Sense::hover())
+            .on_hover_text(hint);
         if flat(
             ui,
-            Rect::from_min_size(footer.right_top() + vec2(-144., 1.), vec2(136., 30.)),
+            Rect::from_center_size(footer.right_center() - vec2(78., 0.), vec2(132., 30.)),
             "Free placement",
             self.free,
         )
         .clicked()
+            && !locked
         {
             self.free = !self.free;
         }
-        let bounds = Rect::from_min_max(r.min + vec2(0., 40.), footer.right_top());
+        Rect::from_min_max(r.min + vec2(0., 40.), footer.right_top())
+    }
+    fn view(&mut self, ui: &Ui, bounds: Rect, res: &Response) -> paint::View {
+        let fit = (bounds.width() / 800.)
+            .min(bounds.height() / 410.)
+            .clamp(0.01, 2.5);
+        if self.zoom == 0. {
+            self.zoom = 0.78;
+            self.pan = Vec2::ZERO;
+        }
+        let mut z = (self.zoom * fit).min(2.5);
+        let center = pos2(400., 205.);
+        if self.gesture.is_none()
+            && let Some(pos) = res.hover_pos()
+        {
+            let scroll = ui.input(|i| i.raw_scroll_delta.y);
+            if scroll != 0. {
+                self.zoom =
+                    (self.zoom * 1.12_f32.powf(scroll.signum())).clamp(0.35, 4_f32.min(2.5 / fit));
+                let next = self.zoom * fit;
+                self.pan += (pos - bounds.center() - self.pan) * (1. - next / z);
+                z = next;
+            }
+        }
+        if std::mem::take(&mut self.reveal) {
+            let area = self
+                .selected
+                .iter()
+                .filter_map(|id| self.diagram.parts.get(id))
+                .fold(Rect::NOTHING, |r, p| r.union(p.body()));
+            if area.is_positive()
+                && !bounds.contains_rect(Rect::from_center_size(
+                    bounds.center() + self.pan + (area.center() - center) * z,
+                    area.size() * z,
+                ))
+            {
+                self.pan = (center - area.center()) * z;
+            }
+        }
+        paint::View {
+            bounds,
+            z,
+            zero: bounds.center() + self.pan - center.to_vec2() * z,
+        }
+    }
+    fn cancel(&mut self) {
+        self.gesture = None;
+        self.preview = None;
+        self.placement = None;
+        self.pending = None;
+        self.error.clear();
+    }
+    fn click(&mut self, g: &mut Value, pt: Pos2, double: bool, toggle: bool) {
+        if !toggle && let Some(pin) = self.diagram.hit(pt) {
+            self.error.clear();
+            if let Some(other) = self.pending.take() {
+                let mut next = g.clone();
+                wire(&mut next, &other, &pin);
+                self.commit(g, next);
+            } else {
+                self.pending = Some(pin)
+            }
+            return;
+        }
+        let mut selection = if toggle {
+            self.selected.clone()
+        } else {
+            Selection::new()
+        };
+        if let Some(id) = self.diagram.body(pt) {
+            let part = &self.diagram.parts[&id];
+            let value = part.value.contains(pt);
+            let comp = &self.info["components"][&id];
+            let prop = property(comp["kind"].as_str().unwrap_or_default());
+            if double && id != "uno" && (part.name.contains(pt) || value && prop.is_some()) {
+                let text = if value {
+                    prop.map(|q| q.display(comp)).unwrap_or_default()
+                } else {
+                    id.clone()
+                };
+                self.inline = Some(Inline {
+                    id: id.clone(),
+                    text,
+                    value,
+                    focus: true,
+                });
+                selection.clear();
+            }
+            if !selection.insert(id.clone()) {
+                selection.remove(&id);
+            }
+        }
+        self.select(selection);
+    }
+    fn drag(&mut self, g: &mut Value, pt: Pos2, stop: bool) {
+        match &self.gesture {
+            Some(Gesture::Move {
+                start,
+                anchor,
+                turns,
+            }) => {
+                let offset = pt - *start;
+                let delta = if offset.round() == Vec2::ZERO {
+                    Vec2::ZERO
+                } else {
+                    snap(anchor.to_vec2() + offset, self.free) - anchor.to_vec2()
+                };
+                let mut next = g.clone();
+                for id in &self.selected {
+                    next["layout"][id] = position(origin(g, id) + delta);
+                }
+                if *turns != 0 {
+                    self.turn(&mut next, *turns);
+                }
+                if stop {
+                    self.commit(g, next);
+                    self.preview = None;
+                } else if self
+                    .preview
+                    .as_ref()
+                    .is_none_or(|(prev, _, _)| prev != &next)
+                {
+                    let d = Diagram::new(&next, &self.info);
+
+                    let old = self
+                        .preview
+                        .as_ref()
+                        .map_or(&self.routes, |(_, _, routes)| routes);
+                    let routes = if *turns == 0 && self.selected.len() == d.parts.len() {
+                        self.routes.moved(&d, Some(delta))
+                    } else {
+                        old.moved(&d, None)
+                    };
+                    self.preview = Some((next, d, routes));
+                }
+            }
+            Some(Gesture::Box { start, base }) => {
+                let area = Rect::from_two_pos(*start, pt);
+                let mut ids = base.clone();
+                ids.extend(
+                    self.diagram
+                        .parts
+                        .iter()
+                        .filter(|(_, p)| area.intersects(p.bounds))
+                        .map(|(id, _)| id.clone()),
+                );
+                self.select(ids)
+            }
+            _ => {}
+        }
+        if stop {
+            self.gesture = None;
+        }
+    }
+    fn shortcuts(&mut self, ui: &Ui, g: &mut Value) {
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::R)) {
+            if let Some((_, a)) = &mut self.placement {
+                *a = (*a + 90) % 360;
+            } else if let Some(Gesture::Move { turns, .. }) = &mut self.gesture {
+                *turns = (*turns + 1) % 4;
+            } else if self.gesture.is_none() {
+                self.command = Some(Command::Rotate);
+            }
+        }
+        if self.gesture.is_none() && self.placement.is_none() {
+            // egui-winit suppresses the V press when the system clipboard
+            // is empty. Its release still arrives for the internal clipboard.
+            let command = ui.input_mut(|i| {
+                if i.consume_key(Modifiers::CTRL, Key::Z) {
+                    Some(Command::Undo)
+                } else if i.consume_key(Modifiers::CTRL, Key::A) {
+                    Some(Command::SelectAll)
+                } else if i.consume_key(Modifiers::NONE, Key::Delete) {
+                    Some(Command::Delete)
+                } else {
+                    let mut command = None;
+                    for event in &i.events {
+                        match event {
+                            Event::Paste(_) => {
+                                self.pasted = true;
+                                command = Some(Command::Paste);
+                            }
+                            Event::Key {
+                                key: Key::V,
+                                pressed: false,
+                                modifiers,
+                                ..
+                            } => {
+                                if !std::mem::take(&mut self.pasted) && modifiers.ctrl {
+                                    command = Some(Command::Paste);
+                                }
+                            }
+                            Event::Copy => command = Some(Command::Copy),
+                            Event::Cut => command = Some(Command::Cut),
+                            _ => {}
+                        }
+                    }
+                    command
+                }
+            });
+            if let Some(command) = command {
+                self.execute(g, command)
+            }
+        }
+    }
+    pub fn draw(
+        &mut self,
+        ui: &mut Ui,
+        g: &mut Value,
+        sample: u32,
+        locked: bool,
+        contacts: &mut Contacts,
+    ) {
+        let bounds = self.toolbar(ui, g, locked, sample, contacts);
+        if !bounds.is_positive() {
+            return;
+        }
         let response = ui.interact(bounds, ui.id().with("board"), Sense::click_and_drag());
-        let painter = ui
+        let view = self.view(ui, bounds, &response);
+        let pos = ui.input(|i| i.pointer.interact_pos());
+        let pointer = pos.map(|pt| view.local(pt));
+        let mods = ui.input(|i| i.modifiers);
+        let toggle = mods.ctrl || mods.shift;
+        let space = ui.input(|i| i.key_down(Key::Space));
+        let canceled = ui.input(|i| {
+            i.key_pressed(Key::Escape) || i.events.contains(&Event::WindowFocused(false))
+        });
+        let editing = self.inline.is_some();
+        if sample & 1 != 0
+            && ui.is_enabled()
+            && response.is_pointer_button_down_on()
+            && ui.input(|i| i.pointer.primary_pressed())
+            && let Some(id) = pointer.and_then(|p| self.diagram.body(p))
+        {
+            contacts.press(&self.panel()["inputs"][id], mods.shift);
+        }
+        if locked && response.dragged() && (space || response.dragged_by(PointerButton::Middle)) {
+            self.pan += response.drag_delta();
+            ui.ctx().request_repaint();
+        }
+        if locked || canceled {
+            self.cancel();
+            self.inline = None;
+            self.command = None;
+        }
+        if !locked && !canceled && !editing {
+            if self.placement.is_some()
+                && !ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released())
+            {
+                self.placement = None;
+            }
+            if response.drag_started()
+                && let Some(start) = ui
+                    .input(|i| i.pointer.press_origin())
+                    .map(|p| view.local(p))
+            {
+                self.pending = None;
+                if response.dragged_by(PointerButton::Middle) || space {
+                    self.gesture = Some(Gesture::Pan)
+                } else if response.dragged_by(PointerButton::Primary) {
+                    if let Some(id) = self.diagram.body(start) {
+                        if !self.selected.contains(&id) {
+                            let mut ids = if toggle {
+                                self.selected.clone()
+                            } else {
+                                Selection::new()
+                            };
+                            ids.insert(id.clone());
+                            self.select(ids);
+                        }
+                        self.gesture = Some(Gesture::Move {
+                            start,
+                            anchor: self.diagram.parts[&id].mid,
+                            turns: 0,
+                        });
+                    } else {
+                        self.gesture = Some(Gesture::Box {
+                            start,
+                            base: if toggle {
+                                self.selected.clone()
+                            } else {
+                                Selection::new()
+                            },
+                        });
+                    }
+                }
+            }
+            if !ui.ctx().wants_keyboard_input()
+                || self.placement.is_some()
+                || self.gesture.is_some()
+                || response.has_focus()
+            {
+                self.shortcuts(ui, g);
+            }
+            if let Some(c) = self.command.take() {
+                self.execute(g, c)
+            }
+            if self.placement.is_some() && ui.input(|i| i.pointer.primary_released()) {
+                if let Some((kind, angle)) = self.placement.take()
+                    && response.contains_pointer()
+                    && let Some(at) = pointer
+                {
+                    let mut next = g.clone();
+                    response.request_focus();
+                    self.add(&mut next, &kind, at.to_vec2(), angle);
+                    self.commit(g, next);
+                }
+            } else if let Some(pt) = pointer {
+                if matches!(self.gesture, Some(Gesture::Pan)) {
+                    self.pan += response.drag_delta();
+                    if response.drag_stopped() {
+                        self.gesture = None;
+                    }
+                    ui.ctx().request_repaint();
+                } else if self.gesture.is_some() {
+                    self.drag(g, pt, response.drag_stopped());
+                } else if response.clicked() && !space {
+                    self.click(g, pt, response.double_clicked(), toggle);
+                } else if response.secondary_clicked()
+                    && let Some(pin) = self.diagram.hit(pt)
+                {
+                    let mut next = g.clone();
+                    if let Some(wires) = next["wires"].as_array_mut() {
+                        wires.retain(|w| w[0] != pin && w[1] != pin);
+                    }
+                    self.commit(g, next);
+                }
+            }
+        }
+        let p = ui
             .painter()
             .with_clip_rect(bounds.intersect(ui.clip_rect()));
-        painter.rect_filled(bounds, 0., PAPER);
-        let Some(parts) = graph["parts"].as_object() else {
-            return;
-        };
-        if self.zoom == 0. {
-            self.zoom = (bounds.width() / 800.)
-                .min(bounds.height() / 410.)
-                .clamp(0.2, 2.5)
-                * 0.78;
-            self.pan = -vec2(400., 205.) * self.zoom;
+        self.render(
+            &p,
+            view,
+            pointer.filter(|_| response.contains_pointer() || self.gesture.is_some()),
+            sample,
+        );
+        if self.inline.is_some() {
+            self.edit_label(ui, g, view);
         }
-        let pointer = response.interact_pointer_pos().or(response.hover_pos());
-        let mut g = graph.clone();
-        if response.double_clicked() && !locked {
-            self.value.clear();
-        }
-        if response.hovered()
-            && let Some(pos) = pointer
-        {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            let z = (self.zoom * (scroll * 0.004).exp()).clamp(0.15, 2.5);
-            self.pan += (pos - bounds.center() - self.pan) * (1. - z / self.zoom);
-            self.zoom = z;
-        }
-        let z = self.zoom;
-        let center = bounds.center() + self.pan;
-        let grid = 20. * z * (3. / (20. * z)).ceil();
-        // One mesh keeps single-pixel grid dots crisp even when zoomed out.
-        let mut dots = Mesh::default();
-        let scale = ui.ctx().pixels_per_point();
-        let mut x = bounds.left() + (center.x - bounds.left()).rem_euclid(grid);
-        while x < bounds.right() {
-            let mut y = bounds.top() + (center.y - bounds.top()).rem_euclid(grid);
-            while y < bounds.bottom() {
-                let pixel = pos2((x * scale).floor() / scale, (y * scale).floor() / scale);
-                dots.add_colored_rect(
-                    Rect::from_min_size(pixel, Vec2::splat(1. / scale)),
-                    rgb(0x43464b),
-                );
-                y += grid;
-            }
-            x += grid;
-        }
-        painter.add(dots);
-        if !locked
-            && let Some(kind) = response.dnd_release_payload::<String>()
-            && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
-        {
-            self.add(&mut g, &kind, (pos - center) / z);
-        }
-        let mut pins = BTreeMap::new();
-        let mut boxes = Vec::new();
-        for id in parts.keys() {
-            let kind = self.info["components"][id]["kind"]
-                .as_str()
-                .unwrap_or_default();
-            let mid = center + (origin(graph, id) + symbol::offset(kind)) * z;
-            let deg = graph["rotations"][id].as_u64().unwrap_or_default();
-            let Some(labels) = self.info["pins"][id].as_array() else {
-                continue;
-            };
-            let rect = Rect::from_center_size(
-                mid,
-                rotate(
-                    if id == "uno" {
-                        vec2(158., 366.)
-                    } else {
-                        vec2((symbol::lead(kind) * 2.).max(24.), 54.)
-                    },
-                    deg,
-                )
-                .abs()
-                    * z,
-            );
-            boxes.push((id, rect));
-            for (i, label) in labels.iter().enumerate() {
-                let (point, inward) = if id == "uno" {
-                    let side = if i < 12 { 1. } else { -1. };
-                    (
-                        vec2(side * 79., -132. + (i % 12) as f32 * 27.),
-                        vec2(-side, 0.),
-                    )
-                } else if labels.len() == 1 {
-                    (Vec2::ZERO, Vec2::Y)
-                } else if i == 1 && labels.len() == 3 {
-                    (vec2(0., 32.), -Vec2::Y)
-                } else {
-                    let side = if i == 0 { -1. } else { 1. };
-                    (vec2(side * symbol::lead(kind), 0.), vec2(-side, 0.))
-                };
-                pins.insert(
-                    format!("{id}.{}", label.as_str().unwrap_or_default()),
-                    (mid + rotate(point, deg) * z, rotate(inward, deg)),
-                );
-            }
-        }
-        let hit = pointer.and_then(|pos| {
-            pins.iter()
-                .find(|(_, (pt, _))| pt.distance(pos) < (8. * z).max(6.))
-                .map(|(name, _)| name.clone())
-        });
-        let body = pointer.and_then(|pos| {
-            boxes
-                .iter()
-                .rev()
-                .find(|(_, r)| r.expand(14. * z).contains(pos))
-                .map(|(id, _)| (*id).clone())
-        });
-        let mut connected = BTreeSet::new();
-        let local = |pt: Pos2| ((pt - center) / z).to_pos2();
-        let obstacles: Vec<_> = boxes
-            .iter()
-            .map(|(_, r)| Rect::from_min_max(local(r.min), local(r.max)).expand(4.))
-            .collect();
-        for (index, pair) in graph["wires"].as_array().into_iter().flatten().enumerate() {
-            let a = pair[0].as_str().unwrap_or_default();
-            let b = pair[1].as_str().unwrap_or_default();
-            if let (Some(&(p, dp)), Some(&(q, dq))) = (pins.get(a), pins.get(b)) {
-                connected.extend([a, b]);
-                let color = if self.pending.as_deref().is_some_and(|k| k == a || k == b) {
-                    GOLD
-                } else {
-                    if [a, b].contains(&"uno.GND") {
-                        rgb(0x939ca6)
-                    } else if [a, b].contains(&"uno.5V") {
-                        rgb(0xe7ac96)
-                    } else {
-                        rgb(0x98cbe8)
-                    }
-                };
-                if index == self.paths.len() {
-                    self.paths.push(crate::route::path(
-                        (local(p), dp),
-                        (local(q), dq),
-                        &obstacles,
-                        index,
-                    ));
-                }
-                if let Some(path) = self.paths.get(index) {
-                    let points: Vec<_> = path.iter().map(|pt| center + pt.to_vec2() * z).collect();
-                    painter.add(Shape::line(points.clone(), Stroke::new(7. * z, PAPER)));
-                    painter.add(Shape::line(points, Stroke::new(2. * z, color)));
-                }
-            }
-        }
-        for (id, r) in boxes {
-            let selected = self.selected.contains(id);
-            let lit = self.panel()["outputs"][id]
-                .as_u64()
-                .is_some_and(|n| sample & (sample >> 16) & (1 << n) != 0);
-            let comp = &self.info["components"][id];
-            let kind = comp["kind"].as_str().unwrap_or_default();
-            if selected {
-                painter.rect_stroke(
-                    r.expand(5.),
-                    1.,
-                    Stroke::new(1_f32, rgb(0x8da8ba)),
-                    StrokeKind::Outside,
-                );
-            }
-            let tint = match comp["value"]["color"].as_str() {
-                Some("green") => rgb(0x90df95),
-                Some("blue") => rgb(0x83c6ff),
-                Some("amber") => GOLD,
-                Some("white") => INK,
-                _ => rgb(0xff9175),
-            };
-            let active = lit
-                || self.panel()["inputs"][id]["pin"]
-                    .as_u64()
-                    .is_some_and(|n| sample & 1 != 0 && sample & (1 << n) == 0);
-            symbol::draw(
-                &painter,
-                r.center(),
-                kind,
-                z,
-                graph["rotations"][id].as_u64().unwrap_or_default(),
-                active,
-                tint,
-            );
-            if id != "uno" && z >= 0.58 {
-                let caption = if let Some((key, v)) =
-                    comp["value"].as_object().and_then(|m| m.iter().next())
-                {
-                    if let Some(c) = v.as_str() {
-                        format!("{c} LED")
-                    } else {
-                        format!("{v} {key}")
-                    }
-                } else {
-                    kind.to_owned()
-                };
-                text(
-                    &painter,
-                    r.center_top() - vec2(0., 12. * z),
-                    Align2::CENTER_CENTER,
-                    &format!("{id}  {caption}"),
-                    14. * z,
-                    INK,
-                );
-            }
-        }
-        for (name, (pt, inward)) in pins {
-            let uno = name.starts_with("uno.");
-            let active = hit.as_ref() == Some(&name) || self.pending.as_ref() == Some(&name);
-            let color = if active { GOLD } else { rgb(0xd3d6da) };
-            if uno {
-                painter.line_segment([pt, pt + inward * 18. * z], Stroke::new(2. * z, INK));
-            }
-            painter.circle(
-                pt,
-                3.75 * z,
-                if connected.contains(name.as_str()) || active {
-                    color
-                } else {
-                    PAPER
-                },
-                Stroke::new(1.7 * z, color),
-            );
-            if active {
-                painter.circle_stroke(pt, 8.5 * z, Stroke::new(1.5_f32, color));
-            }
-            let offset = if uno {
-                inward * 39.
-            } else if inward.x == 0. {
-                vec2(14., 0.)
-            } else {
-                vec2(0., -14.)
-            };
-            if z >= 0.58 {
-                text(
-                    &painter,
-                    pt + offset * z,
-                    Align2::CENTER_CENTER,
-                    name.split('.').next_back().unwrap_or_default(),
-                    14. * z,
-                    rgb(0xbdc1c6),
-                );
-            }
-        }
-        if ui.input(|i| i.key_pressed(Key::Escape)) {
-            self.pending = None;
-            self.drag = None;
-        }
-        if response.drag_started()
-            && !locked
-            && !response.dragged_by(PointerButton::Middle)
-            && let Some(id) = body.clone()
-            && let Some(pos) = pointer
-        {
-            if !self.selected.contains(&id) {
-                self.select(id.clone(), false)
-            }
-            self.drag = Some((id, pos - response.drag_delta()));
-        }
-        if let Some((id, start)) = &self.drag
-            && let Some(pos) = pointer
-        {
-            let shift = (pos - *start) / z;
-            let anchor = origin(graph, id)
-                + symbol::offset(
-                    self.info["components"][id]["kind"]
-                        .as_str()
-                        .unwrap_or_default(),
-                );
-            let delta = if self.free {
-                shift
-            } else {
-                ((anchor + shift) / 20.).round() * 20. - anchor
-            };
-            for name in &self.selected {
-                painter.rect_stroke(
-                    Rect::from_min_size(center + (origin(graph, name) + delta) * z, size(name) * z),
-                    4.,
-                    Stroke::new(2_f32, GOLD),
-                    StrokeKind::Outside,
-                );
-            }
-            if response.drag_stopped() {
-                for name in &self.selected {
-                    g["layout"][name] = position(origin(graph, name) + delta, true);
-                }
-                self.drag = None;
-            }
-        } else if response.dragged() {
-            self.pan += response.drag_delta();
-        }
-        if !locked && response.clicked() {
-            if let Some(pin) = hit {
-                if let Some(other) = self.pending.take() {
-                    wire(&mut g, &other, &pin)
-                } else {
-                    self.pending = Some(pin)
-                }
-            } else if let Some(id) = body {
-                if response.double_clicked() {
-                    self.edit_part = true;
-                }
-                self.select(id, ui.input(|i| i.modifiers.shift || i.modifiers.ctrl));
-            } else {
-                self.selected.clear();
-                self.pending = None;
-            }
-        } else if !locked
-            && response.secondary_clicked()
-            && let Some(pin) = hit
-            && let Some(wires) = g["wires"].as_array_mut()
-        {
-            wires.retain(|w| w[0] != pin && w[1] != pin);
-        }
-        if !locked && response.hovered() && !ui.ctx().wants_keyboard_input() {
-            if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::A)) {
-                self.selected = parts.keys().cloned().collect();
-            }
-            if ui.input(|i| i.key_pressed(Key::Delete)) {
-                for name in &self.selected {
-                    if name != "uno" {
-                        remove(&mut g, name, None);
-                    }
-                }
-            }
-            if ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Copy))) {
-                self.copy = Some((graph.clone(), self.selected.clone()));
-            }
-            if ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Paste(_)))) {
-                self.paste(&mut g);
-            }
-        }
-        if !locked
-            && &g != graph
-            && let Err(e) = self.apply(graph, g, true)
-        {
-            self.error = e.to_string();
+        if response.clicked() || response.drag_stopped() || response.secondary_clicked() {
+            ui.ctx().request_repaint();
         }
     }
 }
-fn size(id: &str) -> Vec2 {
-    if id == "uno" {
-        vec2(158., 366.)
-    } else {
-        vec2(146., 86.)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -825,7 +945,7 @@ mod tests {
         let mut g = crate::project::Project::new("Circuit").graph.unwrap();
         let mut c = Canvas::load(&g).unwrap();
         let mut next = g.clone();
-        c.add(&mut next, "Resistor", vec2(100., 100.));
+        c.add(&mut next, "Resistor", vec2(100., 100.), 0);
         wire(&mut next, "R1.1", "uno.D2");
         c.apply(&mut g, next, true).unwrap();
         let before = g.clone();
@@ -843,5 +963,119 @@ mod tests {
         assert_eq!(g["wires"], json!([]));
         remove(&mut g, "R1", None);
         assert!(g["layout"].get("R1").is_none());
+    }
+}
+
+#[cfg(test)]
+mod editing {
+    use super::*;
+    fn setup() -> (Canvas, Value) {
+        let graph = crate::project::Project::new("RGB").graph.unwrap();
+        (Canvas::load(&graph).unwrap(), graph)
+    }
+    #[test]
+    fn group_drag_preview_cancel_and_one_step_undo() {
+        let (mut c, mut g) = setup();
+        let original = g.clone();
+        c.gesture = Some(Gesture::Box {
+            start: pos2(450., 55.),
+            base: Selection::new(),
+        });
+        c.drag(&mut g, pos2(564., 238.), true);
+        assert_eq!(c.selected, Selection::from(["r1".into(), "r2".into()]));
+        let start = c.diagram.parts["r1"].mid;
+        let end = start + vec2(42., 31.);
+        let gesture = || Gesture::Move {
+            start,
+            anchor: start,
+            turns: 1,
+        };
+        c.gesture = Some(gesture());
+        c.drag(&mut g, end, false);
+        assert_eq!(g, original);
+        let preview = &c.preview.as_ref().unwrap().1;
+        assert_eq!(preview.parts["r1"].mid, pos2(540., 120.));
+        assert_eq!(preview.parts["r2"].mid, pos2(540., 250.));
+        assert_eq!(preview.parts["r1"].angle, 90);
+        c.cancel();
+        assert!(c.preview.is_none() && c.undo.is_empty());
+        c.gesture = Some(gesture());
+        c.drag(&mut g, pos2(5000., 100.), true);
+        assert_eq!(g, original);
+        assert!(!c.error.is_empty());
+        c.gesture = Some(gesture());
+        c.drag(&mut g, end, true);
+        assert_eq!(g["rotations"]["r2"], 90);
+        assert_eq!(g["layout"]["r1"], json!([467, 64]));
+        assert_eq!(c.undo.len(), 1);
+        c.execute(&mut g, Command::Undo);
+        assert_eq!(g, original);
+    }
+    #[test]
+    fn editing_legacy_labels_and_copying_a_connected_group() {
+        let (mut c, mut g) = setup();
+        c.select(Selection::from(["r1".into(), "r2".into()]));
+        c.change_value(&mut g, "Resistor", "4.7k");
+        assert_eq!(g["properties"]["r1"], g["properties"]["r2"]);
+        let saved = g.clone();
+        c.change_value(&mut g, "Resistor", "1.2");
+        assert_eq!(g, saved);
+        c.select(Selection::from(["red".into()]));
+        c.change_value(&mut g, "LED", "Green");
+        assert_eq!(c.diagram.parts["red"].caption, "red  Green LED");
+        c.select(Selection::from(["r1".into(), "red".into(), "uno".into()]));
+        c.execute(&mut g, Command::Rotate);
+        let before = g.clone();
+        c.execute(&mut g, Command::Copy);
+        c.execute(&mut g, Command::Paste);
+        assert_eq!(c.selected, Selection::from(["R1".into(), "D1".into()]));
+        assert_eq!(g["rotations"]["R1"], 90);
+        assert_eq!(g["properties"]["R1"]["ohms"], 4700);
+        assert_eq!(g["properties"]["D1"]["color"], "green");
+        assert_eq!(g["wires"].as_array().unwrap().len(), 18);
+        assert!(c.diagram.wires.contains(&["D1.A".into(), "R1.2".into()]));
+        assert_eq!(origin(&g, "D1") - origin(&g, "R1"), vec2(200., 0.));
+        c.execute(&mut g, Command::Cut);
+        assert_eq!(g, before);
+        c.rename(&mut g, "r1", "uno");
+        assert_eq!(g, before);
+        c.rename(&mut g, "r1", "R1000");
+        assert_eq!(g["rotations"]["R1000"], 90);
+        assert_eq!(g["properties"]["R1000"]["ohms"], 4700);
+        assert!(
+            c.diagram
+                .wires
+                .contains(&["R1000.2".into(), "red.A".into()])
+        );
+        c.execute(&mut g, Command::Undo);
+        assert_eq!(g, before);
+    }
+    #[test]
+    fn all_library_parts_have_slots_and_pin_targets() {
+        let mut g = crate::project::Project::new("Circuit").graph.unwrap();
+        let mut c = Canvas::load(&g).unwrap();
+        for item in c.info["palette"].as_array().unwrap().clone() {
+            let kind = item.as_str().unwrap();
+            let mut next = g.clone();
+            let at = c.slot(kind);
+            c.add(&mut next, kind, at, 90);
+            c.apply(&mut g, next, true).unwrap();
+            let part = &c.diagram.parts[c.selected.first().unwrap()];
+            assert_eq!(part.mid.to_vec2(), at);
+            assert_eq!(part.angle, if kind == "Junction" { 0 } else { 90 });
+            for (name, (pin, _)) in &part.pins {
+                assert_eq!(c.diagram.hit(*pin).as_ref(), Some(name));
+            }
+        }
+        assert_eq!(c.diagram.parts.len(), 15);
+        let mut fixture: Value =
+            serde_json::from_str(include_str!("../../fixtures/button.json")).unwrap();
+        let mut c = Canvas::load(&fixture).unwrap();
+        assert_eq!(c.diagram.parts["uno"].bounds.height(), 214.);
+        c.select(Selection::from(["uno".into()]));
+        c.execute(&mut fixture, Command::Rotate);
+        assert_eq!(fixture["version"], 2);
+        c.execute(&mut fixture, Command::Undo);
+        assert_eq!(fixture["version"], 1);
     }
 }

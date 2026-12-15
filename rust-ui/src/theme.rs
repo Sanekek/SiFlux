@@ -146,3 +146,69 @@ pub fn gradient(p: &Painter, r: Rect, from: Color32, to: Color32) {
     mesh.add_triangle(2, 3, 0);
     p.add(mesh);
 }
+
+// Keep egui's wheel, track and thumb handling. Reserve space at each end for
+// the step buttons and draw a thin outline around the movable thumb.
+pub fn scroll_style(ui: &mut Ui) {
+    let scroll = &mut ui.style_mut().spacing.scroll;
+    *scroll = style::ScrollStyle::solid();
+    scroll.bar_width = 14.;
+    scroll.bar_inner_margin = 0.;
+    scroll.foreground_color = true;
+    ui.visuals_mut().widgets.inactive.fg_stroke.color = PANEL;
+}
+pub fn scroll_ends<R>(ui: &mut Ui, mut scroll: scroll_area::ScrollAreaOutput<R>, vertical: bool) {
+    let axis = usize::from(vertical);
+    let content = scroll.content_size[axis];
+    let visible = scroll.inner_rect.size()[axis];
+    if content <= visible || visible < 50. {
+        return;
+    }
+    let direction = if vertical { Vec2::Y } else { Vec2::X };
+    let start = if vertical {
+        scroll.inner_rect.right_top()
+    } else {
+        scroll.inner_rect.left_bottom()
+    };
+    let mut button = Rect::from_min_size(start, Vec2::splat(14.));
+    let p = ui.painter();
+    for sign in [-1, 1] {
+        let res = ui.interact(button, scroll.id.with(sign), Sense::click());
+        p.rect(
+            button.shrink(0.5),
+            0.,
+            if res.hovered() { BORDER } else { PANEL },
+            Stroke::new(1_f32, MUTED),
+            StrokeKind::Inside,
+        );
+        let at = button.center();
+        let v = direction * sign as f32;
+        p.add(Shape::convex_polygon(
+            vec![
+                at + v * 2.,
+                at - v * 2. + v.rot90() * 3.,
+                at - v * 2. - v.rot90() * 3.,
+            ],
+            MUTED,
+            Stroke::NONE,
+        ));
+        if res.clicked() {
+            scroll.state.offset[axis] =
+                (scroll.state.offset[axis] + sign as f32 * 24.).clamp(0., content - visible);
+            scroll.state.store(ui.ctx(), scroll.id);
+            ui.ctx().request_repaint();
+        }
+        button = button.translate(direction * (visible - 14.));
+    }
+    let length = visible - 28.;
+    let thumb = (length * visible / content).clamp(12., length);
+    let at = start
+        + direction * (14. + (length - thumb) * scroll.state.offset[axis] / (content - visible));
+    let size = direction * thumb + direction.rot90().abs() * 14.;
+    p.rect_stroke(
+        Rect::from_min_size(at, size).shrink(0.5),
+        0.,
+        Stroke::new(1_f32, INK),
+        StrokeKind::Inside,
+    );
+}

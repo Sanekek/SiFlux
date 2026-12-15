@@ -20,15 +20,30 @@ pub fn lead(kind: &str) -> f32 {
         _ => 40.,
     }
 }
+pub fn icon(p: &Painter, mid: Pos2, kind: &str) {
+    paint(p, mid, kind, 0.52, 0, 46., None);
+}
 pub fn draw(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, lit: bool, tint: Color32) {
+    paint(p, mid, kind, z, deg, lead(kind), Some((lit, tint)));
+}
+fn paint(
+    p: &Painter,
+    mid: Pos2,
+    kind: &str,
+    z: f32,
+    deg: u64,
+    span: f32,
+    state: Option<(bool, Color32)>,
+) {
+    let (lit, tint) = state.unwrap_or((false, rgb(0xeb9388)));
     let point = |x: f32, y: f32| mid + rotate(vec2(x, y), deg) * z;
     let ink = Stroke::new(2.2 * z, rgb(0xe1e3e6));
     let line = |x, y, u, v| {
         p.line_segment([point(x, y), point(u, v)], ink);
     };
     let leads = |gap: f32| {
-        line(-lead(kind), 0., -gap, 0.);
-        line(gap, 0., lead(kind), 0.);
+        line(-span, 0., -gap, 0.);
+        line(gap, 0., span, 0.);
     };
     let rect = |x: f32, y: f32| {
         p.rect_stroke(
@@ -39,8 +54,9 @@ pub fn draw(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, lit: bool, tin
         );
     };
     match kind {
-        "Uno Rev3" => {
-            let body = Rect::from_two_pos(point(-61., -183.), point(61., 183.));
+        "Uno Rev3" | "kit" => {
+            let half = if kind == "kit" { 107. } else { 183. };
+            let body = Rect::from_two_pos(point(-61., -half), point(61., half));
             p.rect(
                 body,
                 0.,
@@ -48,10 +64,10 @@ pub fn draw(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, lit: bool, tin
                 Stroke::new(1.8 * z, rgb(0xc1c5ca)),
                 StrokeKind::Middle,
             );
-            let title = Rect::from_two_pos(point(-60., -182.), point(60., -149.));
+            let title = Rect::from_two_pos(point(-60., 1. - half), point(60., 34. - half));
             p.rect_filled(title, 0., rgb(0x2d3034));
             if z >= 0.58 {
-                let galley = p.layout_no_wrap(kind.into(), FontId::monospace(14. * z), INK);
+                let galley = p.layout_no_wrap("Uno Rev3".into(), FontId::monospace(14. * z), INK);
                 let angle = if deg.is_multiple_of(180) {
                     0.
                 } else {
@@ -59,6 +75,15 @@ pub fn draw(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, lit: bool, tin
                 };
                 let start = title.center() - emath::Rot2::from_angle(angle) * galley.size() * 0.5;
                 p.add(epaint::TextShape::new(start, galley, INK).with_angle(angle));
+                if kind == "kit" {
+                    let ink = rgb(0xa0a5ab);
+                    let galley =
+                        p.layout_no_wrap("ATmega328P".into(), FontId::monospace(14. * z), ink);
+                    let angle = (deg as f32 - 90.).to_radians();
+                    let start =
+                        point(-37., 15.) - emath::Rot2::from_angle(angle) * galley.size() * 0.5;
+                    p.add(epaint::TextShape::new(start, galley, ink).with_angle(angle));
+                }
             }
         }
         "LED" | "Diode" => {
@@ -82,7 +107,8 @@ pub fn draw(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, lit: bool, tin
         "Capacitor" | "Battery" => {
             let gap = if kind == "Battery" { 6. } else { 5. };
             leads(gap);
-            line(-gap, -16., -gap, 16.);
+            let h = if kind == "Battery" { 17. } else { 16. };
+            line(-gap, -h, -gap, h);
             let h = if kind == "Battery" { 9. } else { 16. };
             line(gap, -h, gap, h);
         }

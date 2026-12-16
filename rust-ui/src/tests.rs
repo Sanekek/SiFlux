@@ -1276,6 +1276,10 @@ fn clipboard_click(app: &mut App, ctx: &Context, action: &str) -> String {
     let pos = text_shapes(frame(app, ctx, vec![]))
         .find_map(|(label, rect, _)| (label == action).then(|| rect.center()))
         .unwrap_or_else(|| panic!("Missing {action}"));
+    clipboard_at(app, ctx, pos)
+}
+
+fn clipboard_at(app: &mut App, ctx: &Context, pos: Pos2) -> String {
     for event in click_events(pos) {
         for command in frame(app, ctx, vec![event]).platform_output.commands {
             if let OutputCommand::CopyText(text) = command {
@@ -1283,7 +1287,7 @@ fn clipboard_click(app: &mut App, ctx: &Context, action: &str) -> String {
             }
         }
     }
-    panic!("No clipboard output from {action}");
+    panic!("No clipboard output at {pos:?}");
 }
 
 #[test]
@@ -1451,18 +1455,77 @@ fn serial_search_copy_and_clear_preserve_measurement() {
         click(app, &ctx, pos);
     };
     frame(&mut app, &ctx, vec![]);
-    press(&mut app, "Autoscroll");
-    press(&mut app, "Timestamps");
+    let icon = |name: &str| ctx.read_response(Id::new(("serial", false, name))).unwrap().rect.center();
+    click(&mut app, &ctx, icon("Autoscroll"));
+    click(&mut app, &ctx, icon("Timestamps"));
     press(&mut app, "Search output");
     let output = frame(&mut app, &ctx, vec![Event::Text("pass".into())]);
     assert!(labels(output).contains("PASS 2 Hz"));
-    assert_eq!(clipboard_click(&mut app, &ctx, "Copy output"), "[~0.000 s] PASS 2 Hz\r\n");
+    assert_eq!(clipboard_at(&mut app, &ctx, icon("Copy output")), "[~0.000 s] PASS 2 Hz\r\n");
     press(&mut app, "×");
-    press(&mut app, "Search output");
+    // Clearing the filter keeps focus in the field for the next search.
     let output = frame(&mut app, &ctx, vec![Event::Text("xyz".into())]);
     assert!(labels(output).contains("No matching lines"));
     press(&mut app, "×");
-    press(&mut app, "Clear output");
+    click(&mut app, &ctx, icon("Clear output"));
     assert!(labels(frame(&mut app, &ctx, vec![])).contains("Output cleared"));
     assert_eq!(app.monitor.result, result);
+}
+
+#[test]
+fn serial_baud_presets_custom_input_and_restore() {
+    let (fixture, mut app, ctx) = desktop();
+    app.monitor.show = true;
+    app.monitor.tab = 2;
+    app.monitor.baud = 9600;
+    let press = |app: &mut App, label: &str| {
+        frame(app, &ctx, vec![]);
+        let pos = text_shapes(frame(app, &ctx, vec![]))
+            .find_map(|(text, rect, clip)| (text == label && clip.contains(rect.center())).then(|| rect.center()))
+            .unwrap_or_else(|| panic!("Missing {label}"));
+        click(app, &ctx, pos);
+    };
+    press(&mut app, "9600 baud");
+    press(&mut app, "74880");
+    assert_eq!(app.monitor.baud, 74880);
+    press(&mut app, "74880 baud");
+    press(&mut app, "Custom baud");
+    frame(&mut app, &ctx, vec![Event::Text("0".into())]);
+    press(&mut app, "Apply");
+    assert_eq!(app.monitor.baud, 74880);
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    press(&mut app, "74880 baud");
+    press(&mut app, "0");
+    frame(&mut app, &ctx, vec![key(Key::A, Modifiers::COMMAND), Event::Text("123456".into())]);
+    press(&mut app, "Apply");
+    assert_eq!(app.monitor.baud, 123456);
+    app.save_preferences().unwrap();
+    drop(app);
+    assert_eq!(fixture.app().monitor.baud, 123456);
+}
+
+#[test]
+fn serial_icons_explain_actions_on_hover_even_when_disabled() {
+    let (_fixture, mut app, ctx) = desktop();
+    ctx.style_mut(|s| {
+        s.interaction.tooltip_delay = 0.;
+        s.interaction.show_tooltips_only_when_still = false;
+    });
+    for populated in [true, false] {
+        app.monitor.replay(populated).unwrap();
+        app.monitor.tab = 2;
+        frame(&mut app, &ctx, vec![Event::PointerGone]);
+        for name in ["Autoscroll", "Timestamps", "Copy output", "Clear output"] {
+            let icon = ctx.read_response(Id::new(("serial", false, name))).unwrap();
+            let disabled = !populated && matches!(name, "Copy output" | "Clear output");
+            assert_eq!(icon.enabled(), !disabled);
+            frame(&mut app, &ctx, vec![Event::PointerMoved(icon.rect.center())]);
+            for _ in 0..10 {
+                frame(&mut app, &ctx, vec![]);
+            }
+            let shown = labels(frame(&mut app, &ctx, vec![]));
+            assert!(shown.contains(name), "Missing {name} in {shown}");
+            assert_eq!(shown.contains("No output available."), disabled);
+        }
+    }
 }

@@ -80,7 +80,7 @@ impl App {
         }
         self.monitor.show = prefs.output;
         self.monitor.tab = if prefs.serial { 2 } else { 0 };
-        if matches!(prefs.baud, 300 | 9600 | 115200) {
+        if prefs.baud != 0 {
             self.monitor.baud = prefs.baud;
         }
         self.monitor.zoom = prefs.zoom;

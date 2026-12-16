@@ -173,13 +173,19 @@ This reads only the selected project and leaves the original in place.
   **Pin inspector**, **D13 trace** and **Serial monitor**. Replaying
   captured bytes changes no measurement. GPIO panel levels and LED
   symbols are qualitative. No board port access or uploads.
-- In **Tools → Serial monitor**, turn off **Autoscroll** to read earlier
-  lines. Search filters lines as you type, ignoring case. **×** resets
-  the filter. **Copy output** copies all displayed lines, including any
+- In **Tools → Serial monitor**, hover over the double chevron, clock, overlapping
+  pages or trash can for the control name and description. Pale blue indicates
+  an active toggle. Turn off **Autoscroll** to read earlier
+  lines. Search filters lines as you type, ignoring case. The **×** inside
+  the search field clears the filter and keeps the field focused. **Copy output** copies all displayed lines, including any
   timestamps. **Clear output** hides bytes received so far and leaves
   new output visible. **Replay 8N1** restores the retained bytes. The
   byte and omission counts still describe the original capture.
-  **Timestamps** shows an estimate of each line’s start in seconds from byte zero
+  Choose one of 36 baud presets from 50 to 4,000,000 or enter a positive
+  whole number up to 4,294,967,295 in **Custom baud** and press Enter or
+  **Apply**. The rate is saved on exit. It controls replay and estimated
+  timestamps only. The sketch sets the simulated UART rate.
+  **Timestamps** estimates each line’s start in seconds from byte zero
   at the selected baud rate, assuming continuous 8N1 transmission.
   The capture contains no per-line timing or idle gaps.
 - On Linux the Rust desktop looks for Uno tools in
@@ -473,7 +479,7 @@ window evidence and [M3 checks](../M3.md#checks) for the reference suite.
 
 ## Verification record
 
-On Linux x86-64 the three commands above passed with 89 offline frontend
+On Linux x86-64 the three commands above passed with 91 offline frontend
 tests. Scripted Codex checks cover progress, cancellation, commentary
 filtering and incomplete, failed or oversized streams. A headless chat
 test checks prompt placement, diff colors and scroll position on expansion. Checks cover signal colors, branches, wire previews, recovery after

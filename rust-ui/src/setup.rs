@@ -1,9 +1,19 @@
+mod installer;
 use crate::{Book, Result};
+use embedded_lab::desktop::{Requirement, Simulator, simulator};
+use installer::Job;
+
 use eframe::egui::{Key, Ui};
 use std::{
     env,
     path::{Path, PathBuf},
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Install,
+    Update,
+}
 
 fn data_path(xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
     xdg.filter(|p| !p.as_os_str().is_empty())
@@ -29,54 +39,95 @@ pub fn tools() -> Result<PathBuf> {
     resolve(env::var_os("M1A_HOME").map(Into::into), data_dir())
 }
 
-fn inspect(path: &Path) -> Result<()> {
+fn inspect(path: &Path) -> Result<Simulator> {
     if !path.try_exists()? {
-        return Err(
-            "No installation here. To install from the repository root, run the command below. It may download about 78 MB from Arduino and GitHub.".into(),
-        );
+        return Err("Uno tools are missing. Install them to build and run sketches.".into());
     }
-    if path.canonicalize()? != path {
-        return Err("Choose a folder without symbolic links.".into());
+    if !path.join("ready").is_file() {
+        return Err("Incomplete Uno installation. Keep this folder intact and select a fresh M1A_HOME.".into());
     }
-    use std::os::unix::fs::MetadataExt;
-    let meta = path.metadata()?;
-    // SAFETY: geteuid has no arguments or preconditions.
-    if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
-        return Err("Choose a private Uno directory owned by your account (mode 0700).".into());
-    }
-    for name in ["ready", "arduino-cli", "observe", "data/package_index.json"] {
+    let support = simulator(path).map_err(|e| {
+        format!("Cannot verify the Uno simulator. {e}. Check folder permissions or choose a fresh M1A_HOME.")
+    })?;
+    for name in ["arduino-cli", "observe", "data/package_index.json"] {
         if !path.join(name).is_file() {
             return Err(format!("Missing {name}. Select an existing Uno installation or install into a fresh folder. Keep the original folder intact.").into());
         }
     }
-    Ok(())
+    Ok(support)
 }
 
 pub struct Status {
-    pub found: bool,
+    support: Option<Simulator>,
     book: String,
-    path: String,
+    root: Option<PathBuf>,
     detail: String,
-    install: bool,
+    action: Option<Action>,
+    job: Option<Job>,
+    feedback: String,
 }
 
 impl Status {
     pub fn new(book: &Book) -> Self {
-        let root = tools();
+        let mut status = Self::inspect(tools());
+        status.book = book.location().map(|p| p.display().to_string()).unwrap_or_else(|e| e.to_string());
+        status
+    }
+
+    pub(super) fn inspect(root: Result<PathBuf>) -> Self {
         let check = root.as_ref().map_err(|e| e.to_string()).and_then(|p| inspect(p).map_err(|e| e.to_string()));
-        Self {
-            found: check.is_ok(),
-            detail: check
-                .map(|_| "Uno files found. Full checks run when you build.".to_string())
-                .unwrap_or_else(|e| e),
-            book: book.location().map(|p| p.display().to_string()).unwrap_or_else(|e| e.to_string()),
-            install: root
-                .as_ref()
-                .is_ok_and(|p| p.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)),
-            path: root.map(|p| p.display().to_string()).unwrap_or_default(),
+        let support = check.as_ref().ok().copied();
+        let (detail, action) = match check {
+            Ok(Simulator::Current) => (
+                "Simulator ready for digital, analog and serial inputs. Full toolchain checks run at build time.".into(),
+                None,
+            ),
+            Ok(Simulator::OutputOnly) => (
+                "Update the simulator to send messages from the serial monitor.".into(),
+                Some(Action::Update),
+            ),
+            Ok(Simulator::DigitalOnly) => (
+                "This simulator supports digital circuits only. Update it to run sketches with analog or serial inputs."
+                    .into(),
+                Some(Action::Update),
+            ),
+            Ok(Simulator::Missing) => {
+                ("The interactive simulator is missing, outdated or damaged.".into(), Some(Action::Update))
+            }
+            Err(e) => {
+                let absent = root
+                    .as_ref()
+                    .is_ok_and(|p| p.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
+                (e, absent.then_some(Action::Install))
+            }
+        };
+        Self { support, book: String::new(), root: root.ok(), detail, action, job: None, feedback: String::new() }
+    }
+
+    pub fn ready(&self, requirement: Requirement) -> bool {
+        match requirement {
+            Requirement::None => true,
+            Requirement::Digital => {
+                matches!(self.support, Some(Simulator::DigitalOnly | Simulator::OutputOnly | Simulator::Current))
+            }
+            Requirement::Analog => matches!(self.support, Some(Simulator::OutputOnly | Simulator::Current)),
         }
     }
-    pub fn show(&self, ui: &mut Ui) -> bool {
+
+    fn refresh(&mut self, result: Result<()>) {
+        let mut next = Self::inspect(tools());
+        next.book = std::mem::take(&mut self.book);
+        next.feedback = match result {
+            Ok(()) if next.support == Some(Simulator::Current) => {
+                "Setup complete. Close this window and press F5 to run.".into()
+            }
+            Ok(()) => "Setup finished but the simulator check failed.".into(),
+            Err(e) => e.to_string(),
+        };
+        *self = next;
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) -> bool {
         ui.spacing_mut().item_spacing.y = 9.;
         ui.heading("Setup and folders");
         ui.strong("Sketchbook");
@@ -88,14 +139,49 @@ impl Status {
         } else {
             "Uno tools · default location"
         });
-        ui.monospace(&self.path);
-        ui.label(&self.detail);
-        if self.install {
-            let cmd = "python3 tools/provision.py --desktop-install";
-            ui.monospace(cmd);
-            if ui.button("Copy install command").clicked() {
-                ui.ctx().copy_text(cmd.into());
+        if let Some(root) = &self.root {
+            ui.monospace(root.display().to_string());
+        }
+        if let Some(job) = &mut self.job {
+            match job.poll() {
+                Ok(false) => {
+                    ui.spinner();
+                    ui.label(job.message());
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                    if ui.button("Cancel setup").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        job.cancel();
+                    }
+                    return true;
+                }
+                result => self.refresh(result.map(|_| ())),
             }
+        }
+        ui.label(&self.detail);
+        if let (Some(action), Some(root)) = (self.action, &self.root) {
+            let label = match action {
+                Action::Install => {
+                    ui.label("May download 78 MB from Arduino and GitHub. Builds the simulator and installs the pinned Arduino tools here.");
+                    "Install Uno tools"
+                }
+                Action::Update => {
+                    ui.label("May download 3.3 MB of simavr source from GitHub. Builds a new worker alongside the original. Existing tools and sketches stay in place.");
+                    "Update simulator"
+                }
+            };
+            ui.label("Requires Python 3.12+, a C compiler and util-linux with user namespaces.");
+            if ui.button(label).clicked() {
+                match Job::start(root, action) {
+                    Ok(job) => {
+                        self.job = Some(job);
+                        ui.ctx().request_repaint();
+                        return true;
+                    }
+                    Err(e) => self.feedback = format!("Cannot start /usr/bin/python3. {e}"),
+                }
+            }
+        }
+        if !self.feedback.is_empty() {
+            ui.strong(&self.feedback);
         }
         ui.label("To use tools elsewhere, set M1A_HOME to the folder containing arduino-cli and ready before launch. Unset it to use the default.");
         ui.label("You can edit and try Tools → Replay 1 Hz without installing tools.");

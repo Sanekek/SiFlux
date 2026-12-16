@@ -266,6 +266,10 @@ impl Design {
 
     // Compare complete nets, so a stray branch cannot silently disappear.
     fn interactive(&self, nets: &Nets) -> Result<Value, String> {
+        // A standalone Uno can interact entirely through its virtual UART.
+        if self.parts.len() == 1 && self.wires.is_empty() {
+            return Ok(json!({"inputs":{}, "outputs":{}}));
+        }
         let mut digital = self.clone();
         let mut wires = nets.clone();
         let adc = analog::adc::Plan::partition(&mut digital, &mut wires)?;

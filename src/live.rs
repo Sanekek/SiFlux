@@ -22,6 +22,9 @@ use crate::boards::{Board, Pins, UNO};
 #[cfg(feature = "desktop")]
 mod esp32;
 
+#[cfg(all(feature = "desktop", target_os = "linux"))]
+pub(crate) mod interactive;
+
 impl Pins {
     fn check_variant(self, root: &Path) -> Result<()> {
         // The common preflight also verifies standard, included by eightanaloginputs.
@@ -538,6 +541,9 @@ impl Tools {
 
     #[cfg(feature = "desktop")]
     pub(crate) fn desktop(&self, control: &process::Control, sketch: &crate::desktop::Sketch) -> Result<Value> {
+        #[cfg(target_os = "linux")]
+        let selected =
+            sketch.panel.as_ref().map(|plan| interactive::required(&self.root, plan.adc.is_some())).transpose()?;
         let run = new_id("desktop")?;
         let source = sketch.source.as_bytes();
         let dir = self.begin(&run, "desktop", source)?;
@@ -555,23 +561,13 @@ impl Tools {
             {
                 use std::os::unix::fs::FileExt;
                 use std::sync::atomic::Ordering::Relaxed;
-                let worker = tool(&self.root, "interactive");
-                let record = &build.observer;
-                // The original GPIO-only worker uses precisely the same first
-                // 4114 bytes. Never send an ADC plan to that version.
-                const GPIO_ONLY: &str = "39942121a6a73adcdbf972ee07038609f8bfe40d11222644662f2a74552c0f89";
-                if record.interactive_source != Some(sha(include_bytes!("../tools/interactive.c")))
-                    && !(plan.adc.is_none() && record.interactive_source.as_deref() == Some(GPIO_ONLY))
-                {
-                    return Err("Interactive worker missing or outdated. Provision a fresh M1A_HOME.".into());
-                }
-                check_path(&worker)?;
-                if record.interactive_binary != Some(sha(&read(&worker, 8 * 1024 * 1024)?)) {
-                    return Err("Interactive worker mismatch".into());
+                let (worker, worker_hash) = selected.ok_or("Missing simulator selection")?;
+                if sha(&read(&worker, 8 * 1024 * 1024)?) != worker_hash {
+                    return Err("Simulator changed during compilation".into());
                 }
                 write_json(&dir, "circuit.json", &json!(sketch.circuit))?;
                 result["interactive"] =
-                    json!({"plan":plan,"backend":BACKEND,"worker":record.interactive_binary,"clock_hz":16000000});
+                    json!({"plan":plan,"backend":BACKEND,"worker":worker_hash,"clock_hz":16000000});
                 let work = dir.join("work");
                 let file = fs::File::options().create_new(true).read(true).write(true).open(work.join("panel"))?;
                 // Linux x86-64 panel. Bits 2..13 correspond to Uno digital pins.
@@ -598,6 +594,9 @@ impl Tools {
                         None
                     }
                 };
+                if sketch.probe.is_none() {
+                    file.set_len(RX_READY + 2 + crate::desktop::UART_MESSAGE_LIMIT as u64)?;
+                }
                 file.write_all_at(&inputs.to_le_bytes(), 6)?;
                 file.write_all_at(&pulls.to_le_bytes(), 8)?;
                 write_json(&dir, "build.json", &result)?;
@@ -614,6 +613,9 @@ impl Tools {
                         None => control.command.load(Relaxed),
                     };
                     file.write_all_at(&command.to_le_bytes(), 0)?;
+                    if sketch.probe.is_none() && command & 3 == 0 {
+                        poll_input(&file, control)?;
+                    }
                     if let Some((config, feed)) = &mut adc
                         && command & 3 == 0
                     {
@@ -720,6 +722,36 @@ mod tests {
     }
 }
 
+// Following the ADC block in tools/interactive.c. Older workers leave
+// ready at zero so the serial monitor remains read-only.
+#[cfg(all(feature = "desktop", target_os = "linux"))]
+const RX_READY: u64 = 4116 + 1200;
+
+#[cfg(all(feature = "desktop", target_os = "linux"))]
+fn poll_input(file: &fs::File, control: &process::Control) -> std::io::Result<()> {
+    use crate::desktop::UartInput;
+    use std::os::unix::fs::FileExt;
+    let mut header = [0; 2];
+    file.read_exact_at(&mut header, RX_READY)?;
+    let mut slot = control.uart_input.lock().map_err(|_| std::io::Error::other("UART input unavailable"))?;
+    match header {
+        [1, 0] => {
+            if let UartInput::Queued(bytes) = &*slot {
+                // Publish length last. Wait for the worker to clear it before reuse.
+                file.write_all_at(bytes, RX_READY + 2)?;
+                file.write_all_at(&[bytes.len() as u8], RX_READY + 1)?;
+                *slot = UartInput::Pending;
+            } else {
+                *slot = UartInput::Ready;
+            }
+        }
+        [0, 0] if !matches!(*slot, UartInput::Queued(_)) => *slot = UartInput::Closed,
+        [0 | 1, _] => (),
+        _ => return Err(std::io::Error::other("invalid UART receiver status")),
+    }
+    Ok(())
+}
+
 #[cfg(all(feature = "desktop", target_os = "linux"))]
 fn poll_uart(file: &fs::File, control: &process::Control) -> std::io::Result<()> {
     use std::os::unix::fs::FileExt;
@@ -744,6 +776,34 @@ fn poll_uart(file: &fs::File, control: &process::Control) -> std::io::Result<()>
         }
         *snapshot = (total, tail);
     }
+    Ok(())
+}
+
+#[cfg(all(test, feature = "desktop", target_os = "linux"))]
+#[test]
+fn uart_input_waits_for_acknowledgement() -> Result<()> {
+    use crate::desktop::UartInput;
+    use std::os::unix::fs::FileExt;
+    let path = env::temp_dir().join(new_id("uart input µ")?);
+    let file = fs::File::options().create_new(true).read(true).write(true).open(&path)?;
+    fs::remove_file(path)?;
+    let control = process::Control::default();
+    assert!(poll_input(&file, &control).is_err());
+    file.write_all_at(&[1, 0], RX_READY)?;
+    poll_input(&file, &control)?;
+    assert!(matches!(*control.uart_input.lock().unwrap(), UartInput::Ready));
+    *control.uart_input.lock().unwrap() = UartInput::Queued(b"abc".to_vec());
+    poll_input(&file, &control)?;
+    poll_input(&file, &control)?;
+    let mut data = [0; 5];
+    file.read_exact_at(&mut data, RX_READY)?;
+    assert_eq!(&data, b"\x01\x03abc");
+    assert!(matches!(*control.uart_input.lock().unwrap(), UartInput::Pending));
+    file.write_all_at(&[0], RX_READY + 1)?;
+    poll_input(&file, &control)?;
+    assert!(matches!(*control.uart_input.lock().unwrap(), UartInput::Ready));
+    file.write_all_at(&[2], RX_READY)?;
+    assert!(poll_input(&file, &control).is_err());
     Ok(())
 }
 

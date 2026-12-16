@@ -1,4 +1,5 @@
 use super::*;
+use embedded_lab::desktop::{UART_MESSAGE_LIMIT, UartStatus};
 use std::fmt::Write;
 
 const ACCENT: Color32 = rgb(0xabc7e6);
@@ -104,14 +105,20 @@ enum Icon {
     Time(bool),
     Copy,
     Clear,
+    Send,
 }
 
 impl Icon {
     fn button(self, ui: &mut Ui, preview: bool, enabled: bool) -> bool {
+        self.with_hint(ui, preview, enabled, "No output available.")
+    }
+
+    fn with_hint(self, ui: &mut Ui, preview: bool, enabled: bool, hint: &str) -> bool {
         let (name, tip, selected) = match self {
             Self::Follow(on) => ("Autoscroll", "Follow new output as it arrives.", Some(on)),
             Self::Time(on) => ("Timestamps", "Show estimated line times at the selected 8N1 baud rate.", Some(on)),
             Self::Copy => ("Copy output", "Copy displayed lines with the current filter and timestamps.", None),
+            Self::Send => ("Send", "Send to the simulated Uno (Enter).", None),
             Self::Clear => ("Clear output", "Hide output so far. Replay restores retained bytes.", None),
         };
         let response = ui.add_enabled(enabled, |ui: &mut Ui| {
@@ -163,6 +170,11 @@ impl Icon {
                         outline,
                     ));
                 }
+                Self::Send => {
+                    let stroke = Stroke::new(1.6_f32, ACCENT);
+                    p.add(Shape::closed_line(vec![at(-7., -7.), at(8., 0.), at(-7., 7.), at(-4., 0.)], stroke));
+                    p.line_segment([at(-4., 0.), at(2., 0.)], stroke);
+                }
                 Self::Clear => {
                     line(-7., -5., 7., -5.);
                     line(-2.5, -8., 2.5, -8.);
@@ -182,7 +194,7 @@ impl Icon {
             })
             .on_disabled_hover_ui(|ui| {
                 ui.strong(name);
-                ui.label("No output available.");
+                ui.label(hint);
             })
             .clicked()
     }
@@ -192,11 +204,12 @@ impl Icon {
 pub(super) struct Options {
     follow: bool,
     timestamps: bool,
+    ending: &'static str,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { follow: true, timestamps: false }
+        Self { follow: true, timestamps: false, ending: "\n" }
     }
 }
 
@@ -205,11 +218,80 @@ pub(super) struct SerialView {
     pub(super) options: Options,
     query: String,
     baud_draft: String,
+    message: String,
     // Absolute stream position so cleared bytes stay hidden as the UART tail rotates.
     cleared: u64,
 }
 
 impl SerialView {
+    fn composer(
+        &mut self,
+        ui: &mut Ui,
+        preview: bool,
+        unavailable: Option<&str>,
+        live: bool,
+        send: impl FnOnce(&[u8]) -> bool,
+    ) {
+        const ENDINGS: [(&str, &str); 4] = [("No ending", ""), ("LF", "\n"), ("CR", "\r"), ("CRLF", "\r\n")];
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.;
+            let size = vec2((ui.available_width() - 144.).max(60.), 26.);
+            let (_, rect) = ui.allocate_space(size);
+            let p = ui.painter().clone();
+            p.rect_filled(rect, 6., PAPER);
+            let edit = pane(ui, rect, "serial-message").add_enabled(
+                live,
+                TextEdit::singleline(&mut self.message)
+                    .id(Id::new(("serial", preview, "Message")))
+                    .hint_text(RichText::new(unavailable.unwrap_or("Send a message")).color(MUTED))
+                    .char_limit(UART_MESSAGE_LIMIT + 1)
+                    .frame(false)
+                    .margin(Margin::symmetric(9, 0))
+                    .min_size(size)
+                    .desired_width(size.x - 18.)
+                    .vertical_align(Align::Center),
+            );
+            let ending = &mut self.options.ending;
+            let label = ENDINGS.iter().find(|(_, value)| value == ending).map_or("", |item| item.0);
+            ComboBox::from_id_salt("serial-ending")
+                .width(104.)
+                .selected_text(label)
+                .show_ui(ui, |ui| {
+                    for (name, suffix) in ENDINGS {
+                        ui.selectable_value(ending, suffix, name);
+                    }
+                })
+                .response
+                .on_hover_text("Line ending appended to each message");
+            let too_long = self.message.len() + ending.len() > UART_MESSAGE_LIMIT;
+            let reason = unavailable.or({
+                if too_long {
+                    Some("Shorten the message to 255 UTF-8 bytes including the line ending.")
+                } else if self.message.is_empty() && ending.is_empty() {
+                    Some("Enter a message.")
+                } else {
+                    None
+                }
+            });
+            let color = if too_long {
+                Color32::LIGHT_RED
+            } else if edit.has_focus() {
+                ACCENT
+            } else {
+                BORDER
+            };
+            p.rect_stroke(rect, 6., Stroke::new(1_f32, color), StrokeKind::Inside);
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            let clicked = Icon::Send.with_hint(ui, preview, reason.is_none(), reason.unwrap_or_default());
+            if (clicked || enter) && live {
+                if reason.is_none() && send(format!("{}{}", self.message, ending).as_bytes()) {
+                    self.message.clear();
+                }
+                edit.request_focus();
+            }
+        });
+    }
+
     fn output(&self, bytes: &[u8], omitted: u64, baud: u32) -> String {
         let skip = self.cleared.saturating_sub(omitted).min(bytes.len() as u64) as usize;
         let query = self.query.to_lowercase();
@@ -251,7 +333,7 @@ impl Monitor {
         });
     }
 
-    pub(super) fn serial(&mut self, ui: &mut Ui) {
+    pub(super) fn serial(&mut self, ui: &mut Ui, wiring: bool) {
         let omitted = self.uart.0.saturating_sub(self.uart.1.len() as u64);
         let view = &mut self.serial;
         let mut n = self.uart.1.len();
@@ -286,11 +368,38 @@ impl Monitor {
             })
             .inner;
         ui.separator();
+        let area = ui.available_rect_before_wrap();
+        let (lines, composer) = area.split_top_bottom_at_y((area.bottom() - 31.).max(area.top()));
+        let op = self.worker.as_ref().filter(|w| w.interactive && !w.handle.is_finished()).map(|w| &w.op);
+        let unavailable = match op {
+            None => Some("Start a live Uno circuit to send"),
+            Some(_) if self.contacts.paused => Some("Resume to send"),
+            Some(_) if self.contacts.stop || self.contacts.restart => Some("Simulation stopping"),
+            Some(op) => match op.uart_status() {
+                UartStatus::Unavailable => Some("Waiting for UART · check Serial.begin or update simulator"),
+                UartStatus::Sending => Some("Sending…"),
+                UartStatus::Ready => None,
+            },
+        };
+        view.composer(
+            &mut pane(ui, composer, "serial-composer"),
+            self.preview,
+            unavailable,
+            op.is_some(),
+            |bytes| op.is_some_and(|op| op.send_uart(bytes)),
+        );
+        // The wiring scrollbar uses the panel color for inactive widgets.
+        // Keep that style local to the output, away from text inputs.
+        let mut lines = pane(ui, lines, "serial-output");
+        if wiring {
+            scroll_style(&mut lines);
+        }
         ScrollArea::both()
+            .min_scrolled_height(0.)
             .id_salt("serial-lines")
             .auto_shrink([false, false])
             .stick_to_bottom(view.options.follow)
-            .show(ui, |ui| {
+            .show(&mut lines, |ui| {
                 if output.is_empty() {
                     ui.weak(if !view.query.is_empty() {
                         "No matching lines"
@@ -321,6 +430,80 @@ fn clear_tracks_the_stream_across_tail_rotation() {
     view.options.timestamps = true;
     view.query = "µs".into();
     assert_eq!(view.output("abc\r\n10 µS".as_bytes(), 7, 300), "[~0.400 s] 10 µS");
+}
+
+#[test]
+fn serial_composer_sends_once_and_keeps_rejected_input() {
+    let ctx = Context::default();
+    crate::theme::setup(&ctx);
+    let mut view = SerialView::default();
+    let mut sent = Vec::new();
+    let mut frame = |view: &mut SerialView, events, accept| {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(620., 31.))),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+                view.composer(ui, false, None, true, |bytes| {
+                    sent.push(bytes.to_vec());
+                    accept
+                });
+            });
+        });
+    };
+    frame(&mut view, vec![], true);
+    let center = |name: &str| ctx.read_response(Id::new(("serial", false, name))).unwrap().rect.center();
+    for event in crate::tests::click_events(center("Message")) {
+        frame(&mut view, vec![event], true);
+    }
+    frame(&mut view, vec![Event::Text("µ".into())], true);
+    let enter = Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    frame(&mut view, vec![enter.clone()], true);
+    assert!(view.message.is_empty());
+    view.options.ending = "\r\n";
+    frame(&mut view, vec![Event::Text("next".into())], true);
+    for event in crate::tests::click_events(center("Send")) {
+        frame(&mut view, vec![event], false);
+    }
+    assert_eq!(view.message, "next");
+    frame(&mut view, vec![enter.clone()], true);
+    assert!(view.message.is_empty());
+    view.message = "µ".repeat(127);
+    frame(&mut view, vec![enter], true);
+    assert_eq!(view.message.len(), 254);
+    assert_eq!(sent, ["µ\n".as_bytes(), b"next\r\n", b"next\r\n"]);
+}
+
+#[test]
+fn wiring_monitor_keeps_light_input_colors() {
+    let ctx = Context::default();
+    crate::theme::setup(&ctx);
+    let mut monitor = Monitor::preview_serial(String::new());
+    monitor.serial.query = "needle".into();
+    monitor.serial.message = "draft".into();
+    let output = ctx.run(RawInput::default(), |ctx| {
+        CentralPanel::default().show(ctx, |ui| monitor.output(ui, false, true));
+    });
+    for label in ["needle", "draft", "LF"] {
+        let text = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == label => Some(t),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {label}"));
+        let color = text.override_text_color.unwrap_or(text.fallback_color);
+        assert!(color.to_srgba_unmultiplied()[0] > 150, "{label}: {color:?}");
+    }
 }
 
 #[test]

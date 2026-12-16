@@ -31,7 +31,8 @@ if not root.is_absolute() or root.resolve() != root:
 contacts = sys.argv[1:2] == ["--test-contacts"]
 if contacts and (not linux or len(sys.argv) != 3):
     raise SystemExit("Linux usage: python3 tools/provision.py --test-contacts FLASH_BIN")
-if not contacts and root.exists():
+update = linux and sys.argv[1:] == ["--desktop-update"]
+if not contacts and not update and root.exists():
     raise SystemExit(f"Tools directory already exists at {root}. Choose a fresh M1A_HOME.")
 simavr = Path(os.environ.get("SIMAVR_ARCHIVE", "/tmp/simavr-1.7.tar.gz"))
 simavr_sha = "e7b3d5f0946e84fbe76a37519d0f146d162bbf88641ee91883b3970b02c77093"
@@ -120,6 +121,12 @@ def build_observer(root, simavr):
                     raise SystemExit("Partial input escaped detection")
                 sys.stdout.buffer.write(traces[0])
                 raise SystemExit(0)
+            if update:
+                run(cc, *flags, "-Isim", "-I.", "interactive.c", *sources[1:], "-lm", "-o", "interactive")
+                worker = root / "interactive"
+                (build / "interactive").rename(worker)
+                (root / "sha256").write_text(digest(worker))
+                return
             run(cc, *flags, "-Isim", "-I.", *sources, "-lm", "-o", "observe" + exe)
             if linux:
                 run(cc, *flags, "-Isim", "-I.", "button.c", *sources[1:], "-lm", "-o", "button")
@@ -191,9 +198,13 @@ def install(root, cli, simavr, staging):
     (root / "ready").write_text(json.dumps(observer))
 
 
-if linux and sys.argv[1:] == ["--desktop-install"]:
+if update or (linux and sys.argv[1:] == ["--desktop-install"]):
     import runpy
     setup = runpy.run_path(str(Path(__file__).with_name("uno_setup.py")))
-    setup["main"](root, install, cli, cli_sha, simavr, simavr_sha, staging, archives)
+    if update:
+        revision = digest(Path(__file__).with_name("interactive.c"))
+        setup["main"](root / ("interactive-" + revision), build_observer, simavr, simavr_sha, update=True)
+    else:
+        setup["main"](root, install, cli, cli_sha, simavr, simavr_sha, staging, archives)
 else:
     install(root, cli, simavr, staging)

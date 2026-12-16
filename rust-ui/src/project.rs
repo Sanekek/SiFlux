@@ -19,6 +19,7 @@ pub struct Snapshot {
     pub board: String,
     pub simulate: bool,
     pub probing: bool,
+    pub requirement: desktop::Requirement,
     pub bytes: Vec<u8>,
 }
 
@@ -174,8 +175,15 @@ impl Project {
             "source":self.files[&main], "tabs":tabs,
             "circuit":if simulate { self.graph.as_ref() } else { None }
         }))?;
-        desktop::validate(&bytes)?;
-        Ok(Snapshot { project: self.clone(), board: board.into(), simulate, probing: probe.is_some(), bytes })
+        let requirement = desktop::simulator_requirement(&bytes)?;
+        Ok(Snapshot {
+            project: self.clone(),
+            board: board.into(),
+            simulate,
+            probing: probe.is_some(),
+            requirement,
+            bytes,
+        })
     }
     pub fn review(&self, reply: &str, free: bool) -> Result<(Self, String)> {
         self.response(reply, free, false)?.edit.ok_or_else(|| "No changes".into())

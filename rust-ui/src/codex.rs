@@ -191,6 +191,9 @@ fn read_turn(output: impl Read, report: Report<'_>) -> io::Result<Vec<u8>> {
                 started = true;
                 report(Progress::Stage("Waiting for Codex"));
             }
+            // The CLI may publish session notices before the actual turn.
+            // Never treat pre-turn items as replies or progress.
+            "item.completed" if !started && item["type"] == "error" => continue,
             "item.started" | "item.completed" | "turn.completed" if !started => return Err(invalid()),
             "item.started" | "item.completed" if item["type"] == "reasoning" => {
                 report(Progress::Stage("Thinking"))
@@ -254,7 +257,13 @@ fn supervise(
             let mut buf = Vec::new();
             stdout.take(262145).read_to_end(&mut buf).map(|_| buf)
         });
-        let err = s.spawn(move || io::copy(&mut stderr, &mut io::sink()));
+        let err = s.spawn(move || -> io::Result<bool> {
+            // Only expose a known category. Diagnostics may contain private data.
+            let mut prefix = Vec::new();
+            stderr.by_ref().take(16384).read_to_end(&mut prefix)?;
+            io::copy(&mut stderr, &mut io::sink())?;
+            Ok(String::from_utf8_lossy(&prefix).contains("Error: Not logged in"))
+        });
         let pid = child.id() as i32;
         let result = loop {
             if stop.load(Ordering::Relaxed) {
@@ -290,6 +299,10 @@ fn supervise(
         }
         let status = child.wait()?;
         result?;
+        let signed_out = err.join().map_err(|_| "Codex diagnostics failed")??;
+        if input.is_some() && !status.success() && signed_out {
+            return Err("Codex is signed out. Run /usr/bin/codex login in a terminal, then retry.".into());
+        }
         let bytes = out.join().map_err(|_| "Codex output failed")??;
         if bytes.len() > 262144 {
             return Err("Codex reply exceeded 256 KiB. Ask for a smaller change.".into());
@@ -300,7 +313,7 @@ fn supervise(
         if let Some(write) = write {
             write.join().map_err(|_| "Codex input failed")??;
         }
-        err.join().map_err(|_| "Codex diagnostics failed")??;
+
         Ok(String::from_utf8(bytes)?)
     })
 }
@@ -417,6 +430,19 @@ mod tests {
     }
 
     #[test]
+    fn session_notice_before_turn_cannot_supply_a_reply() {
+        let stream = r#"{"type":"thread.started"}
+{"type":"item.completed","item":{"type":"error","message":"notice"}}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"type":"agent_message","text":"OK"}}
+{"type":"turn.completed"}
+"#;
+        assert_eq!(read_turn(stream.as_bytes(), &|_| {}).unwrap(), b"OK");
+        assert!(read_turn(stream.replace("error", "agent_message").as_bytes(), &|_| {}).is_err());
+        assert!(read_turn(stream.replace("turn.completed", "turn.failed").as_bytes(), &|_| {}).is_err());
+    }
+
+    #[test]
     fn incomplete_failed_or_oversized_turns_never_return_edits() {
         let prefix = r#"{"type":"turn.started"}
 {"type":"item.completed","item":{"type":"agent_message","text":"{}"}}
@@ -523,6 +549,9 @@ time.sleep(10)
         assert!(read_limits(Vec::new(), vec![b'a'; 262145].as_slice()).is_err());
         let mut cmd = fixture("import sys;sys.stderr.write('x'*1000000);sys.stdout.write(sys.stdin.read())");
         assert_eq!(run(&mut cmd, "hello µ", &stop, timeout).unwrap(), "hello µ");
+        let mut signed_out = fixture("import sys;sys.stderr.write('private Error: Not logged in');sys.exit(1)");
+        let msg = supervise(&mut signed_out, Some(""), &stop, timeout, Some(&|_| {})).unwrap_err().to_string();
+        assert!(msg.contains("signed out") && !msg.contains("private"));
         let mut cmd = fixture("print('x'*262145)");
         assert!(run(&mut cmd, "", &stop, timeout).unwrap_err().to_string().contains("256 KiB"));
         let mut cmd = fixture("import os,time;os.fork();time.sleep(10)");

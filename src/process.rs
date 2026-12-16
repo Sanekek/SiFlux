@@ -40,6 +40,8 @@ pub struct Control {
     pub adc: std::sync::Mutex<std::collections::BTreeMap<String, u16>>,
     #[cfg(feature = "desktop")]
     pub uart: std::sync::Mutex<(u64, Vec<u8>)>,
+    #[cfg(feature = "desktop")]
+    pub(crate) uart_input: std::sync::Mutex<crate::desktop::UartInput>,
     pub session_end: Option<Instant>,
     pub cancelled: AtomicBool,
     // Only an interactive desktop build opts into local diagnostics.

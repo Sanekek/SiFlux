@@ -51,6 +51,50 @@ class Installer(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already exists"):
             setup.setup(self.root, self.install, *self.sources)
 
+    def test_side_by_side_update(self):
+        self.root.mkdir(mode=0o700)
+        old = {"ready": b"original", "interactive": b"gpio", "arduino-cli": b"cli"}
+        for name, data in old.items():
+            (self.root / name).write_bytes(data)
+        target = self.root / "interactive-revision"
+
+        def build(folder, sim):
+            self.assertEqual(sim.read_bytes(), b"sim")
+            folder.mkdir(mode=0o700)
+            (folder / "interactive").write_bytes(b"updated")
+
+        def cancel(folder, sim):
+            build(folder, sim)
+            setup.stop(signal.SIGTERM, None)
+
+        def update(builder):
+            setup.setup(target, builder, self.sim, sha(b"sim"), update=True)
+
+        with self.assertRaisesRegex(SystemExit, "cancelled"):
+            update(cancel)
+        self.assertEqual(set(self.root.iterdir()), {self.root / key for key in old})
+        fd = os.open(self.root, os.O_DIRECTORY)
+        try:
+            setup.fcntl.flock(fd, setup.fcntl.LOCK_EX)
+            with self.assertRaisesRegex(ValueError, "Another setup"):
+                update(build)
+        finally:
+            os.close(fd)
+        update(build)
+        self.assertEqual((target / "interactive").read_bytes(), b"updated")
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            update(build)
+        for name, data in old.items():
+            self.assertEqual((self.root / name).read_bytes(), data)
+
+    def test_bad_update_root(self):
+        self.root.mkdir(mode=0o700)
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, "private"):
+                setup.setup(self.root / "revision", self.install, self.sim, sha(b"sim"), update=True)
+            (self.root / "ready").touch()
+            self.root.chmod(0o755)
+
     def test_missing_or_bad_cache(self):
         self.sim.unlink()
         self.cli.write_bytes(b"wrong")

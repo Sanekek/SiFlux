@@ -121,7 +121,9 @@ fn snapshots_exclude_instructions_and_validate_board_and_contacts() {
     assert!(p.snapshot("nano", true, None).is_err());
     assert!(p.snapshot("nano", false, None).is_ok());
     assert!(p.snapshot("--help", false, None).is_err());
-    assert!(Project::new("Circuit").snapshot("uno", true, None).is_err());
+    let uno = Project::new("Circuit");
+    assert_eq!(uno.snapshot("uno", true, None).unwrap().requirement, embedded_lab::desktop::Requirement::Digital);
+    assert!(uno.snapshot("uno", true, Some(3)).is_err());
     assert!(Project::new("Sketch").snapshot("uno", true, Some(5)).is_err());
 }
 #[test]
@@ -1527,5 +1529,36 @@ fn serial_icons_explain_actions_on_hover_even_when_disabled() {
             assert!(shown.contains(name), "Missing {name} in {shown}");
             assert_eq!(shown.contains("No output available."), disabled);
         }
+    }
+}
+
+#[test]
+fn simulator_setup_prompts_preserve_projects_and_match_protocol() {
+    use embedded_lab::desktop::Requirement;
+    let (fixture, mut app, ctx) = desktop();
+    let root = fixture.0.join("Uno");
+    let original = app.project.clone();
+    let status = setup::Status::inspect(Ok(root.clone()));
+    app.dialog = Some(Dialog::Setup(Box::new(status)));
+    assert!(dialog_labels(&mut app, &ctx).contains("Install Uno tools"));
+    dialog_click(&mut app, &ctx, "Done");
+    assert!(!root.exists());
+    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    fs::create_dir(root.join("data")).unwrap();
+    for name in ["arduino-cli", "observe", "data/package_index.json"] {
+        fs::write(root.join(name), []).unwrap();
+    }
+    fs::write(root.join("ready"), br#"{"simavr_archive":"","observer_source":"","observer_binary":""}"#).unwrap();
+    let status = setup::Status::inspect(Ok(root));
+    assert!(!status.ready(Requirement::Analog));
+    app.dialog = Some(Dialog::Setup(Box::new(status)));
+    assert!(dialog_labels(&mut app, &ctx).contains("Update simulator"));
+    dialog_click(&mut app, &ctx, "Done");
+    assert!(app.dialog.is_none() && !app.monitor.busy());
+    assert!(app.project == original);
+    for (kind, expected) in [("RGB", Requirement::Digital), ("Analog", Requirement::Analog)] {
+        let project = Project::new(kind);
+        assert_eq!(project.snapshot("uno", true, None).unwrap().requirement, expected);
+        assert_eq!(project.snapshot("uno", false, None).unwrap().requirement, Requirement::None);
     }
 }

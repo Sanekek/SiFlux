@@ -61,6 +61,14 @@ def reuse(source, path, expected, limit):
         return False
 
 
+def simulator_source(folder, simavr, simavr_sha):
+    simulator = folder / "simavr-1.7.tar.gz"
+    if not reuse(simavr, simulator, simavr_sha, 3322387):
+        download("codeload.github.com", "/buserror/simavr/tar.gz/refs/tags/v1.7",
+                 simulator, simavr_sha, 3322387)
+    return simulator
+
+
 def inputs(folder, cli, cli_sha, simavr, simavr_sha, staging, archives):
     report("Checking local Arduino and simulator files…")
     binary = folder / "arduino-cli"
@@ -73,10 +81,7 @@ def inputs(folder, cli, cli_sha, simavr, simavr_sha, staging, archives):
                 raise ValueError("Invalid Arduino CLI package")
             with bundle.extractfile(member) as stream:
                 copy_checked(stream, binary, cli_sha, 64 << 20)
-    simulator = folder / "simavr-1.7.tar.gz"
-    if not reuse(simavr, simulator, simavr_sha, 3322387):
-        download("codeload.github.com", "/buserror/simavr/tar.gz/refs/tags/v1.7",
-                 simulator, simavr_sha, 3322387)
+    simulator = simulator_source(folder, simavr, simavr_sha)
     for target, name, sha in archives:
         if reuse(staging / name, folder / name, sha, 40 << 20):
             continue
@@ -92,9 +97,12 @@ def inputs(folder, cli, cli_sha, simavr, simavr_sha, staging, archives):
     return binary, simulator
 
 
-def setup(destination, install, *sources):
+def setup(destination, install, *sources, update=False):
     parent = destination.parent
-    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not update:
+        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    elif parent.stat().st_mode & 0o077 or not (parent / "ready").is_file() or (parent / "ready").is_symlink():
+        raise ValueError("Update requires a private, provisioned Uno folder.")
     info = parent.stat()
     if parent.resolve() != parent or info.st_uid != os.getuid() or info.st_mode & 0o022:
         raise ValueError("Choose an owned tools parent without links or group/other write access.")
@@ -108,9 +116,14 @@ def setup(destination, install, *sources):
             raise ValueError(f"{destination} already exists. Choose a fresh M1A_HOME or restore the installation.")
         with tempfile.TemporaryDirectory(dir=parent, prefix=".uno-") as scratch:
             folder = Path(scratch)
-            binary, simulator = inputs(folder, *sources)
-            report("Building the simulator and installing Arduino tools…")
-            install(folder / "Uno", binary, simulator, folder)
+            if update:
+                simulator = simulator_source(folder, *sources)
+                report("Building the updated simulator…")
+                install(folder / "Uno", simulator)
+            else:
+                binary, simulator = inputs(folder, *sources)
+                report("Building the simulator and installing Arduino tools…")
+                install(folder / "Uno", binary, simulator, folder)
             if os.path.lexists(destination):
                 raise ValueError("Tools directory appeared during setup. Existing files were preserved.")
             (folder / "Uno").rename(destination)
@@ -122,13 +135,13 @@ def stop(signum, frame):
     raise SystemExit("Setup cancelled." if signum == signal.SIGTERM else "Setup timed out. Try again.")
 
 
-def main(*args):
+def main(*args, update=False):
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGALRM, stop)
     signal.alarm(600)
     if not shutil.which("cc") or not Path("/usr/bin/unshare").is_file():
         raise SystemExit("Install the system C compiler and util-linux before setting up Uno tools.")
     try:
-        setup(*args)
+        setup(*args, update=update)
     except Exception as error:
         raise SystemExit(f"Setup failed. {error}") from error

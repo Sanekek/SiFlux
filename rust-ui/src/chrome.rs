@@ -404,7 +404,7 @@ impl App {
         });
         menu(ui, "Tools", 280., 170., |ui, item| {
             if item(ui, "Setup and folders…", "", true) {
-                self.dialog = Some(Dialog::Setup(crate::setup::Status::new(&self.book)));
+                self.dialog = Some(Dialog::Setup(Box::new(crate::setup::Status::new(&self.book))));
             }
             if item(ui, "Serial monitor", "", true) {
                 self.monitor.tab = 2;

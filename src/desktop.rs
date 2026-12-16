@@ -1,6 +1,8 @@
 //! Trusted desktop builds only. No new CLI or MCP operations.
 //! The UI freezes the full snapshot before asking the operator to trust it.
 pub use crate::design::{analog, describe, part_offset, project};
+#[cfg(target_os = "linux")]
+pub use crate::live::interactive::{Simulator, simulator};
 use crate::{Result, Trace, live, process::Control, score, summary};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -177,10 +179,26 @@ pub fn board_labels() -> Vec<(String, String)> {
 
 /// Check a frozen snapshot without loading tools or touching the filesystem.
 pub fn validate(input: &[u8]) -> Result<()> {
+    simulator_requirement(input).map(|_| ())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Requirement {
+    None,
+    Digital,
+    Analog,
+}
+
+/// Validate once and report which interactive protocol the snapshot needs.
+pub fn simulator_requirement(input: &[u8]) -> Result<Requirement> {
     if input.len() > 3_200_000 {
         return Err("request too large".into());
     }
-    prepared(input).map(|_| ())
+    Ok(match prepared(input)?.0.panel {
+        None => Requirement::None,
+        Some(panel) if panel.adc.is_some() => Requirement::Analog,
+        Some(_) => Requirement::Digital,
+    })
 }
 
 fn prepared(input: &[u8]) -> Result<(Sketch, Option<crate::circuit::Graph>)> {
@@ -205,6 +223,24 @@ fn prepared(input: &[u8]) -> Result<(Sketch, Option<crate::circuit::Graph>)> {
     Ok((sketch, None))
 }
 
+pub const UART_MESSAGE_LIMIT: usize = u8::MAX as usize;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UartStatus {
+    Unavailable,
+    Ready,
+    Sending,
+}
+
+#[derive(Default)]
+pub(crate) enum UartInput {
+    #[default]
+    Closed,
+    Ready,
+    Queued(Vec<u8>),
+    Pending,
+}
+
 /// One worker per operator-approved snapshot. Only the worker calls run.
 /// The event loop can cancel and exchange panel state without FFI or blocking.
 pub struct Operation(Control);
@@ -225,7 +261,11 @@ impl Operation {
         if snapshot.len() > 3_200_000 || snapshot.first() != Some(&b'{') {
             return json!({"error":"Expected a bounded sketch snapshot"});
         }
-        match request_with_tools(&self.0, snapshot, tools) {
+        let result = request_with_tools(&self.0, snapshot, tools);
+        if let Ok(mut input) = self.0.uart_input.lock() {
+            *input = UartInput::Closed;
+        }
+        match result {
             Ok(value) => value,
             Err(e) => {
                 let log = self.0.diagnostics.as_ref().and_then(|d| d.lock().ok()).map(|d| d.clone());
@@ -250,6 +290,36 @@ impl Operation {
         {
             controls.clone_from(values);
         }
+    }
+
+    fn running(&self) -> bool {
+        !self.0.cancelled.load(Ordering::Relaxed) && self.0.command.load(Ordering::Relaxed) & 3 == 0
+    }
+
+    pub fn uart_status(&self) -> UartStatus {
+        if !self.running() {
+            return UartStatus::Unavailable;
+        }
+        match self.0.uart_input.try_lock().as_deref() {
+            Ok(UartInput::Closed) => UartStatus::Unavailable,
+            Ok(UartInput::Ready) => UartStatus::Ready,
+            _ => UartStatus::Sending,
+        }
+    }
+
+    /// Queue one message for this virtual Uno only. Acceptance does not
+    /// guarantee the sketch will read it before the simulation ends.
+    pub fn send_uart(&self, bytes: &[u8]) -> bool {
+        if !(1..=UART_MESSAGE_LIMIT).contains(&bytes.len()) || !self.running() {
+            return false;
+        }
+        if let Ok(mut slot) = self.0.uart_input.try_lock()
+            && matches!(*slot, UartInput::Ready)
+        {
+            *slot = UartInput::Queued(bytes.to_vec());
+            return true;
+        }
+        false
     }
 
     pub fn uart(&self, previous: u64) -> Option<(u64, Vec<u8>)> {
@@ -329,6 +399,26 @@ unsafe extern "C" fn lab_free(data: *mut c_char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serial_messages_require_a_ready_running_receiver() {
+        let op = Operation::default();
+        assert_eq!(op.uart_status(), UartStatus::Unavailable);
+        assert!(!op.send_uart(b"offline"));
+        *op.0.uart_input.lock().unwrap() = UartInput::Ready;
+        op.panel(2);
+        assert!(!op.send_uart(b"paused"));
+        op.panel(0);
+        assert!(!op.send_uart(b""));
+        assert!(!op.send_uart(&[1; 256]));
+        assert_eq!(op.uart_status(), UartStatus::Ready);
+        assert!(op.send_uart(&[2; 255]));
+        assert_eq!(op.uart_status(), UartStatus::Sending);
+        assert!(!op.send_uart(b"second"));
+        *op.0.uart_input.lock().unwrap() = UartInput::Ready;
+        op.cancel();
+        assert!(!op.send_uart(b"cancelled"));
+    }
 
     #[test]
     #[ignore = "requires an approved offline Uno build with the ADC-capable worker"]

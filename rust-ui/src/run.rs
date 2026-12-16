@@ -17,7 +17,7 @@ mod serial;
 
 struct Worker {
     op: Arc<Operation>,
-    probing: bool,
+    interactive: bool,
     handle: JoinHandle<Value>,
 }
 impl Drop for Monitor {
@@ -92,8 +92,13 @@ impl Monitor {
             ctx.request_repaint();
             result
         })?;
+        let interactive = !snapshot.probing && snapshot.requirement != embedded_lab::desktop::Requirement::None;
+        let serial_open = self.tab == 2 && interactive;
         self.reset_run();
-        self.worker = Some(Worker { op, handle, probing: snapshot.probing });
+        if serial_open {
+            self.tab = 2;
+        }
+        self.worker = Some(Worker { op, handle, interactive });
         self.source = Some((snapshot.project, snapshot.board));
         self.show = true;
         self.data = "Running approved snapshot…".into();
@@ -147,7 +152,7 @@ impl Monitor {
             if ctx.input(|i| !i.pointer.primary_down() || !i.focused) {
                 self.contacts.release();
             }
-            if !w.probing {
+            if w.interactive {
                 if !self.contacts.adc.is_empty() {
                     w.op.adc_controls(&self.contacts.adc);
                 }
@@ -238,7 +243,7 @@ impl Monitor {
         let rect = Rect::from_min_max(r.min + vec2(0., 41.), r.max);
         ui.painter().rect_filled(rect, 0., rgb(0x161719));
         let mut body = pane(ui, rect.shrink2(vec2(16., if self.tab == 2 { 7. } else { 16. })), "output-body");
-        if wiring {
+        if wiring && self.tab != 2 {
             scroll_style(&mut body);
         }
         let ui = &mut body;
@@ -253,7 +258,7 @@ impl Monitor {
         }
         match self.tab {
             1 => trace(ui, &self.result["measurement"], &mut self.zoom),
-            2 => self.serial(ui),
+            2 => self.serial(ui, wiring),
             _ => {
                 let mut area = ScrollArea::both();
                 if wiring {

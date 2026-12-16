@@ -173,6 +173,18 @@ This reads only the selected project and leaves the original in place.
   **Pin inspector**, **D13 trace** and **Serial monitor**. Replaying
   captured bytes changes no measurement. GPIO panel levels and LED
   symbols are qualitative. No board port access or uploads.
+- To send text to a simulated Uno, use **File → New circuit** or
+  **Project → Add wiring to sketch**. The Uno can run by itself. For an
+  echo test, put `Serial.begin(9600);` in `setup()` and
+  `if (Serial.available()) Serial.write(Serial.read());` in `loop()`.
+  Start the trusted circuit with F5, open **Tools → Serial monitor**,
+  type in the bottom field and press Enter or click the send arrow.
+  Select LF (default), CR, CRLF or **No ending**. Each message can contain
+  up to 255 UTF-8 bytes including the ending. The monitor shows only
+  sketch output. Queuing input does not confirm that the sketch read it.
+  Stop discards pending input. Replay, sampling and fixed D13 checks are
+  read-only. Older simulators need **Tools → Setup and folders → Update simulator**
+  to receive input. No physical port is opened.
 - In **Tools → Serial monitor**, hover over the double chevron, clock, overlapping
   pages or trash can for the control name and description. Pale blue indicates
   an active toggle. Turn off **Autoscroll** to read earlier
@@ -190,13 +202,16 @@ This reads only the selected project and leaves the original in place.
   The capture contains no per-line timing or idle gaps.
 - On Linux the Rust desktop looks for Uno tools in
   `${XDG_DATA_HOME:-$HOME/.local/share}/SiFlux/Uno`. An explicit
-  `M1A_HOME` takes priority even when invalid. With an empty sketchbook,
-  missing tools and no pending recovery, setup guidance opens at startup.
-  On Linux x86-64, review the [setup requirements](../M3.md#uno-tool-setup)
-  before running `python3 tools/provision.py --desktop-install` from the
-  repository root. This can download about 78 MB. SiFlux itself does not
-  download or install anything. Retry Build after setup. Keep incomplete
-  folders intact and use a fresh destination for a new installation.
+  `M1A_HOME` takes priority even when invalid. At startup SiFlux checks
+  the installed simulator locally. Missing or outdated tools open
+  **Tools → Setup and folders** unless a pending dialog or recovery
+  takes priority. Interactive runs check compatibility before approval.
+  See [Uno setup](../M3.md#uno-tool-setup) for Linux x86-64 prerequisites.
+  Choose **Install Uno tools** for a fresh installation (up to 78 MB)
+  or **Update simulator** for an existing toolchain (up to 3.3 MB).
+  Only the explicit setup buttons can initiate downloads. Close the
+  dialog after setup and start the build separately. Keep incomplete
+  or damaged installations intact and select a fresh destination.
   Ctrl+B builds, F5 requests Uno simulation, Esc cancels, F8 navigates
   to a retained diagnostic. **Project → Sample pins and UART** uses
   host-time observations. The trust dialog lists filenames. Review the
@@ -282,11 +297,13 @@ repository root. See the [independent ngspice checks](../M4.md#independent-spice
 
 ## Live ADC and buzzer
 
-For live analog input use a fresh Uno tool folder provisioned from this
-revision. The earlier GPIO-only worker remains usable for digital circuits.
-Follow [Uno setup](../M3.md#uno-tool-setup) with a new absolute
-`M1A_HOME` and use that same variable when starting SiFlux. The previous
-installation can stay in place.
+If the existing worker only supports digital circuits, choose
+**Tools → Setup and folders → Update simulator**. The old worker
+remains available to earlier app versions. No restart or change to
+`M1A_HOME` is required after the update in this version. The terminal
+equivalents from a trusted checkout are `python3 tools/provision.py
+--desktop-update` and, for new installations, `python3 tools/provision.py
+--desktop-install`. Both may download missing pinned inputs.
 
 1. Open **Tools → Analog example**. Review the [sketch](../fixtures/analog.ino)
    and [wiring](../fixtures/analog.json). Press **F5** and approve only a
@@ -365,6 +382,10 @@ executable at `/usr/lib/openai-codex/bin/codex` and requires Linux Landlock.
 Version 0.177.4 is the minimum. Newer version numbers have no upper limit.
 The client must still support the restricted execution options and structured
 output. A failed request never retries with weaker restrictions.
+CLI 0.177.4 can emit an error item before a turn starts. SiFlux skips
+that session notice and still requires a completed turn and a final reply.
+A signed-in dummy request with gpt-6.1-terra and medium effort passed
+on Linux without sending a project.
 
 - The **5h** and **7d** bars beside **Codex** show the percentage left.
   Hover for usage, local reset times and the last update. Click either bar
@@ -461,7 +482,7 @@ paste this reply and click **Preview**.
 
 M2b, M3 and M4 stay open. Use the [Qt frontend](../M3.md#launch) for
 saved chat sessions,
-setup dialogs, native file selection and the full serial load test. The Rust version
+native file selection and the full serial load test. The Rust version
 still differs in multi-file operations, keyboard navigation, session
 handling and accessibility. The Qt sources and C ABI remain for that build. The Rust
 executable calls the library directly.
@@ -479,7 +500,7 @@ window evidence and [M3 checks](../M3.md#checks) for the reference suite.
 
 ## Verification record
 
-On Linux x86-64 the three commands above passed with 91 offline frontend
+On Linux x86-64 the three commands above passed with 93 offline frontend
 tests. Scripted Codex checks cover progress, cancellation, commentary
 filtering and incomplete, failed or oversized streams. A headless chat
 test checks prompt placement, diff colors and scroll position on expansion. Checks cover signal colors, branches, wire previews, recovery after

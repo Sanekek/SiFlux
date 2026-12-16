@@ -68,10 +68,12 @@ fn main() -> eframe::Result {
         opts,
         Box::new(move |cc| {
             theme::setup(&cc.egui_ctx);
-            if !app.dirty() && app.book.names().is_ok_and(|names| names.is_empty()) {
-                let status = setup::Status::new(&app.book);
-                if !status.found {
-                    app.dialog = Some(Dialog::Setup(status));
+            let status = setup::Status::new(&app.book);
+            if !status.ready(embedded_lab::desktop::Requirement::Analog) {
+                if !app.dirty() && app.dialog.is_none() {
+                    app.dialog = Some(Dialog::Setup(Box::new(status)));
+                } else {
+                    app.notice = "Check Uno simulator compatibility in Tools → Setup and folders".into();
                 }
             }
             Ok(Box::new(app))
@@ -100,7 +102,7 @@ enum Dialog {
     FileName(Option<String>, String),
     Save(String, bool),
     Open(Vec<String>),
-    Setup(setup::Status),
+    Setup(Box<setup::Status>),
     Import(String, Option<(Book, Vec<String>)>),
     Replace(Project, bool),
     Close(Option<String>),
@@ -360,8 +362,20 @@ impl App {
             return;
         }
         match self.project.snapshot(&self.board, simulate, probe) {
-            Ok(b) if self.book.trusted(&self.project, &self.board) => self.start_build(ctx, b),
-            Ok(b) => self.dialog = Some(Dialog::Build(b)),
+            Ok(b) => {
+                if b.requirement != embedded_lab::desktop::Requirement::None {
+                    let status = setup::Status::new(&self.book);
+                    if !status.ready(b.requirement) {
+                        self.dialog = Some(Dialog::Setup(Box::new(status)));
+                        return;
+                    }
+                }
+                if self.book.trusted(&self.project, &self.board) {
+                    self.start_build(ctx, b)
+                } else {
+                    self.dialog = Some(Dialog::Build(b))
+                }
+            }
             Err(e) => self.notice = e.to_string(),
         }
     }

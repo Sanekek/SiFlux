@@ -30,6 +30,47 @@ static void uart_output(avr_irq_t *irq, uint32_t value, void *context) {
   tail->bytes[tail->total++ % sizeof tail->bytes] = (uint8_t)value;
 }
 
+// Optional single-message mailbox after the ADC block. Only the host
+// publishes a nonzero length. Only the worker clears it, after injection.
+enum { RX_READY = 5316, RX_LENGTH, RX_DATA };
+struct receiver {
+  avr_irq_t *input;
+  uint8_t full, ready, length, offset, bytes[255];
+};
+
+static void flow(avr_irq_t *irq, uint32_t value, void *context) {
+  (void)irq;
+  struct receiver *rx = context;
+  rx->full = value != 0;
+}
+
+static void receive(int fd, avr_t *avr, struct receiver *rx) {
+  // ATmega328P UCSR0B.RXEN0. simavr signals FIFO backpressure via XOFF.
+  uint8_t enabled = !!(avr->data[0xc1] & (1 << 4));
+  if (enabled != rx->ready) {
+    rx->ready = enabled;
+    if (pwrite(fd, &enabled, 1, RX_READY) != 1)
+      fail("UART receive status");
+  }
+  if (!enabled)
+    return;
+  if (!rx->length) {
+    if (pread(fd, &rx->length, 1, RX_LENGTH) != 1)
+      fail("UART input length");
+    if (!rx->length)
+      return;
+    if (pread(fd, rx->bytes, rx->length, RX_DATA) != rx->length)
+      fail("UART input");
+  }
+  while (!rx->full && rx->offset < rx->length)
+    avr_raise_irq(rx->input, rx->bytes[rx->offset++]);
+  if (rx->offset == rx->length) {
+    rx->offset = rx->length = 0;
+    if (pwrite(fd, &rx->length, 1, RX_LENGTH) != 1)
+      fail("UART input acknowledgement");
+  }
+}
+
 // A single producer publishes one complete 10 ms block before setting
 // ready. The MCU never advances past a block while the next one is missing.
 enum { ADC_MASK = 4114, ADC_READY, ADC_DATA, ADC_ROWS = 100 };
@@ -120,6 +161,19 @@ int main(void) {
       fail("ADC trigger");
     avr_irq_register_notify(trigger, convert, &analog);
   }
+  struct receiver rx = {0};
+  // Older panels and the fixed GPIO fixture end before this extension.
+  ssize_t mailbox = pread(fd, &rx.ready, 1, RX_READY);
+  if (mailbox < 0 || rx.ready)
+    fail("UART mailbox");
+  if (mailbox) {
+    rx.input = avr_io_getirq(avr, AVR_IOCTL_UART_GETIRQ('0'), UART_IRQ_INPUT);
+    avr_irq_t *xoff =
+        avr_io_getirq(avr, AVR_IOCTL_UART_GETIRQ('0'), UART_IRQ_OUT_XOFF);
+    if (!rx.input || !xoff)
+      fail("UART input IRQ");
+    avr_irq_register_notify(xoff, flow, &rx);
+  }
   uint16_t previous = 0xffff;
   for (;;) {
     uint16_t command;
@@ -164,6 +218,8 @@ int main(void) {
           avr_raise_irq(pins[i], (high >> i) & 1);
       previous = high;
     }
+    if (mailbox)
+      receive(fd, avr, &rx);
     uint64_t end = avr->cycle + 160000;
     while (avr->cycle < end) {
       // ATmega328P DDRC and PORTC. Feedback and internal pulls would

@@ -23,9 +23,33 @@ pub struct Preferences {
     // Added later; older preference files default to the stable UI.
     #[serde(default)]
     dev: bool,
+    #[serde(default)]
+    ai_disabled: bool,
 }
 
 impl App {
+    pub fn apply_preferences(&mut self, dev: bool, ai_disabled: bool) -> Result<()> {
+        let old = (self.dev, self.ai_disabled);
+        (self.dev, self.ai_disabled) = (dev, ai_disabled);
+        if let Err(error) = self.save_preferences() {
+            (self.dev, self.ai_disabled) = old;
+            return Err(error);
+        }
+        if old.1 != ai_disabled {
+            if ai_disabled {
+                if self.agent.verifying {
+                    self.cancel_run();
+                }
+                self.agent.reset();
+                self.agent.limits.cancel();
+                self.panes.reset_draft();
+            } else {
+                self.agent.limits.schedule_refresh();
+            }
+        }
+        Ok(())
+    }
+
     pub fn save_preferences(&self) -> Result<()> {
         self.book.save_preferences(&Preferences {
             layout: self.panes.layout.clone(),
@@ -38,8 +62,9 @@ impl App {
             model: MODELS[self.agent.model].into(),
             effort: EFFORTS[self.agent.effort].into(),
             chat_only: self.agent.chat_only,
-            turbo: self.agent.turbo,
+            turbo: !self.ai_disabled && self.agent.turbo,
             dev: self.dev,
+            ai_disabled: self.ai_disabled,
         })
     }
 
@@ -63,16 +88,11 @@ impl App {
             self.board.clone_from(&prefs.board);
             self.sketch_board = prefs.board;
         }
-        self.agent.model = MODELS
-            .iter()
-            .position(|s| *s == prefs.model)
-            .unwrap_or_default();
-        self.agent.effort = EFFORTS
-            .iter()
-            .position(|s| *s == prefs.effort)
-            .unwrap_or_default();
+        self.agent.model = MODELS.iter().position(|s| *s == prefs.model).unwrap_or_default();
+        self.agent.effort = EFFORTS.iter().position(|s| *s == prefs.effort).unwrap_or_default();
         self.agent.chat_only = prefs.chat_only;
-        self.agent.turbo = prefs.turbo && !prefs.chat_only;
+        self.ai_disabled = prefs.ai_disabled;
+        self.agent.turbo = !self.ai_disabled && prefs.turbo && !prefs.chat_only;
         self.dev = prefs.dev;
         Ok(())
     }

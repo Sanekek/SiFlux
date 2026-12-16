@@ -9,6 +9,6 @@ struct Port {
 // Rectangles include clearance. Routes contain the two terminals and only
 // the corners between them, in endpoint order.
 QPolygonF route(Port a, Port b, const QList<QRectF> &obstacles, const QList<QPolygonF> &occupied,
-                const QPolygonF &previous = {}, const QList<QPolygonF> &shared = {});
+                const QPolygonF &previous = {}, const QList<QPolygonF> &shared = {}, bool preview = false);
 bool intersects(const QPolygonF &path, const QRectF &box);
 } // namespace Routing

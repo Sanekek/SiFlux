@@ -2,7 +2,21 @@
 
 Linux x86-64 development target. Separate Cargo manifest to isolate the native
 window system dependencies and lockfile from the CLI, MCP and Qt builds.
-Rust 1.89 or later.
+Rust 1.89 or later. See [offline checks](#scope-and-checks) and the [refactor benchmark](PERFORMANCE.md).
+
+## Find the code
+
+| Working on | Start here |
+|---|---|
+| Editor, shortcuts and recovery | [App state and dialogs](src/main.rs), [panes and menus](src/chrome.rs), [text editing](src/editor.rs) |
+| Files and build approval | [Snapshots and replies](src/project.rs), [private sketchbook](src/store.rs), [workers and replay](src/run.rs) |
+| Agent changes | [Prompts and review](src/agent.rs), [client transport](src/codex.rs), [shared proposal checks](../src/design/proposal.rs) |
+| Wiring | [Canvas edits](src/canvas.rs), [geometry](src/canvas/geometry.rs), [drawing](src/canvas/paint.rs), [shared validation](../src/design.rs) |
+
+The root Cargo commands cover the engine. Run the preview tests separately
+from the repository root with `cargo test --manifest-path rust-ui/Cargo.toml --locked --offline`.
+Append a test name or substring such as `wiring` to narrow the run.
+[Headless UI tests](src/tests.rs) use temporary sketchbooks and scripted replies.
 
 ## Dependencies
 
@@ -56,12 +70,22 @@ Pin inspector or Files, output or serial view, replay speed and trace zoom.
 Hidden panels retain their size. The window and panels fit within the
 available space. Sketches remember the selected board. Wiring uses Uno.
 
+To work without AI, select **Edit → Preferences… → Disable AI features**
+and click **Apply**. The setting takes effect immediately and persists for
+this sketchbook. SiFlux cancels Codex requests and agent verification,
+clears chat and unsent messages, turns off Turbo and hides the sidebar,
+review controls and related Dev previews. Startup skips account checks.
+New sketches, circuits and examples omit `AGENTS.md`. Existing project
+files and recovered drafts stay intact. Clear the checkbox to restore AI
+with the previous panel visibility. AI is enabled by default, including
+for older preferences that lack this setting.
+
 Codex remembers Agent or Chat only, model, reasoning level and Turbo.
 Check Turbo before sending because it skips wiring review. Switching modes,
 opening another project or starting a new chat still clears Turbo.
 The preferences file contains no chat, pending actions or build approvals.
-Delete it with SiFlux closed to reset these choices. Invalid files fall
-back to defaults. A forced exit can lose changes since the last normal exit.
+Delete it with SiFlux closed to reset these choices. If preferences cannot be read, SiFlux disables AI
+and uses defaults for other settings. A forced exit can lose changes since the last normal exit.
 
 **Edit → Preferences…** has a **Dev version** option. It adds a **Dev** menu
 last in the top bar. Its **Previews** section shows sample visual scenarios
@@ -87,11 +111,22 @@ from another folder**. The suggested folder is the Qt Sketches directory.
 Choose **Find sketches**, open a project and press Ctrl+S to save a copy.
 This reads only the selected project and leaves the original in place.
 
+- In **Files**, right-click a file to open it, copy its name or create a file.
+  Ctrl-click toggles individual files. Shift-click selects a range from the
+  last plain or Ctrl-click, and Ctrl+Shift-click adds a range. These gestures
+  leave the current editor or canvas open. Right-click a selection to copy
+  its filenames in tree order. A plain click opens one file and clears the
+  group. Opening `circuit.json` keeps **Files** visible beside the canvas.
+  Right-click the folder or empty space to expand or collapse the tree or
+  create a file. A mint robot marks `AGENTS.md`. Headers and C++ sources
+  also support **Rename** and **Delete**. Deletion requires confirmation.
+  Save to apply changes on disk. Update any affected `#include` lines manually.
 - **File** creates, opens and saves projects in this book. **+ File** adds
   headers, C++ sources or project instructions. Ctrl+S saves, Ctrl+Shift+S
   saves a new copy, Ctrl+F searches, F3 repeats, Ctrl+G navigates to a
   line, Ctrl+Z undoes typing and Ctrl+W closes the active editor.
-  Drafts are local plaintext. SiFlux automatically opens an available draft
+  After 700 ms without further edits, SiFlux saves a local plaintext recovery draft.
+  SiFlux automatically opens an available draft
   as an unsaved copy at startup. With unsaved changes,
   **Save and quit** saves the project (asking for a name when it is new)
   and **Quit** keeps a draft for next time. Both exit
@@ -140,7 +175,8 @@ This reads only the selected project and leaves the original in place.
   code in the editor and verify the selected board before
   approving a run. **Run once** approves only this request. **Trust forever**
   also remembers the current project version and board across restarts for
-  manual builds, simulation and sampling. Changes prompt again. Returning to
+  manual builds, simulation and sampling. Changing any file, wiring or the board
+  invalidates a pending approval. Returning to
   the remembered version restores trust. Each project name has one record
   in the private sketchbook, including Untitled. **Project → Forget project trust**
   clears it. Agent requests still require separate approval. No sandbox for
@@ -164,12 +200,28 @@ Version 0.177.4 is the minimum. Newer version numbers have no upper limit.
 The client must still support the restricted execution options and structured
 output. A failed request never retries with weaker restrictions.
 
+- The **5h** and **7d** bars beside **Codex** show the percentage left.
+  Hover for usage, local reset times and the last update. Click either bar
+  to refresh, even during a reply. Repeated clicks share the same request.
+  Startup queues a background account check that can contact OpenAI as
+  soon as the Codex panel is visible and the window has focus. Under the
+  same conditions, the bars refresh after turns, at reported resets and
+  every five minutes. A failed read shows **!** and pauses
+  scheduled retries until another click or turn.
+- Use trusted local Codex settings. A separate official
+  [app server](https://developers.openai.com/codex/app-server/) reads
+  `account/rateLimits/read` over stdio with a 15-second deadline after
+  version detection. SiFlux sends no chat or project content for this read.
+  Only the default bucket is shown, using the returned window lengths.
+  Credits and model-specific buckets are excluded.
 - Choose a model and reasoning level below the composer. The fixed choices
   come from the installed 0.177.4 catalog. Availability depends on your
   account. Leave both at default to use the installed client's defaults.
 - **Agent** sends the board, all current files including unsaved text and
   read-only project instructions, wiring if present and completed chat turns
-  to the default Codex account. Hover over the scope line to see filenames.
+  to the default Codex account. The prompt lists standard pins once per part
+  type and keeps separate pin lists for the Uno and legacy names. Hover over
+  the scope line to see filenames.
   Inspect files before sending. The local filter catches only some secrets
   and host paths. **Chat only** excludes project data and disallows changes
   and runs. Switching modes, changing projects or **New chat** resets the
@@ -187,7 +239,7 @@ output. A failed request never retries with weaker restrictions.
   tools and dependencies. Review all generated code. There is no sandbox
   for untrusted builds. Agents cannot delete files, install libraries,
   invoke a shell or access physical boards.
-- One request at a time, 32 messages, 1 MiB prompt, 256 KiB reply, 5 seconds
+- One chat request at a time, 32 messages, 1 MiB prompt, 256 KiB reply, 5 seconds
   for the version and 120 seconds for the reply. Start a new chat on overflow.
   CLI requests use private temporary directories, restricted execution and
   ephemeral sessions. Landlock limits executable launches only. Use a trusted
@@ -233,7 +285,7 @@ paste this reply and click **Preview**.
 ## Scope and checks
 
 M2b, M3 and M4 stay open. Use the [Qt frontend](../M3.md#launch) for
-quota refresh, saved chat sessions,
+saved chat sessions,
 setup dialogs, native file selection and the full serial load test. The Rust version
 still differs in multi-file operations, keyboard navigation, session
 handling and accessibility. The Qt sources and C ABI remain for that build. The Rust
@@ -252,8 +304,9 @@ window evidence and [M3 checks](../M3.md#checks) for the reference suite.
 
 ## Verification record
 
-On Linux x86-64 the three commands above passed with 57 offline frontend
-tests. New checks cover the Dev preference round-trip, older preference
+On Linux x86-64 the three commands above passed with 72 offline frontend
+tests. Checks cover recovery after typing and undo, rejected NUL input,
+shortcut modifiers, stale approvals, pin lists in prompts, the Dev preference round-trip, older preference
 files without it, Dev-menu placement after Help at the minimum window size,
 restart-path resolution, all visual previews and the close dialog's save,
 recovery, cancel and failure paths. A process-spawning
@@ -273,7 +326,11 @@ expired build approval. Version parser fixtures include newer minor and
 major versions. The optional restricted launch passed with the local
 0.177.4 package using only version and help output. Run it from `rust-ui`
 with `cargo test --locked --offline restricted_client_help -- --ignored`.
-Signed-in replies and actual newer binaries remain unverified.
+Scripted checks cover disabling AI during a chat, reopening without Codex,
+failed preference writes, cancelled usage reads, automatic startup refresh,
+the stdio handshake, malformed responses, overlapping refreshes, focus
+changes and typing during a failed refresh.
+Signed-in replies, live account limits and actual newer binaries remain unverified.
 
 The tests also cover both recorded verdicts, file bounds, CRLF, Unicode,
 permissions, links, recovery, conflicts, rename and undo, invalid wires,

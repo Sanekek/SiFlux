@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const UNO: &str = "Uno Rev3";
 const BOARD: &[&str] = &[
-    "5V", "D2", "GND", "D13", "3V3", "D0", "D1", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10",
-    "D11", "D12", "A0", "A1", "A2", "A3", "A4", "A5",
+    "5V", "D2", "GND", "D13", "3V3", "D0", "D1", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12",
+    "A0", "A1", "A2", "A3", "A4", "A5",
 ];
 const PARTS: &[(&str, &[&str])] = &[
     ("Resistor", &["1", "2"]),
@@ -28,10 +28,15 @@ const PARTS: &[(&str, &[&str])] = &[
     ("Ground", &["GND"]),
     ("Junction", &["J"]),
 ];
-const SIGNALS: &[&str] = &[
-    "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12", "D13", "A0",
-    "A1", "A2", "A3", "A4", "A5",
-];
+pub fn part_offset(kind: &str) -> [i32; 2] {
+    match kind {
+        UNO => [79, 183],
+        "Junction" => [27, 33],
+        "Ground" => [73, 48],
+        "Potentiometer" => [73, 42],
+        _ => [73, 56],
+    }
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -58,10 +63,8 @@ impl Property {
     fn valid_for(&self, kind: &str) -> bool {
         matches!(
             (self, kind),
-            (
-                Self::Ohms(1..=1_000_000_000),
-                "Resistor" | "Potentiometer" | "Photoresistor"
-            ) | (Self::Picofarads(1..=1_000_000_000), "Capacitor")
+            (Self::Ohms(1..=1_000_000_000), "Resistor" | "Potentiometer" | "Photoresistor")
+                | (Self::Picofarads(1..=1_000_000_000), "Capacitor")
                 | (Self::Nanohenries(1..=1_000_000_000), "Inductor")
                 | (Self::Millivolts(1..=1_000_000_000), "Battery")
                 | (Self::Milliamps(1..=1_000_000_000), "Fuse")
@@ -102,24 +105,18 @@ struct Design {
 type Nets = Vec<BTreeSet<String>>;
 
 fn join(nets: &mut Nets, a: String, b: String) {
-    let mut joined = BTreeSet::from([a.clone(), b.clone()]);
-    nets.retain(|net| {
-        if net.contains(&a) || net.contains(&b) {
-            joined.extend(net.iter().cloned());
-            false
-        } else {
-            true
-        }
-    });
+    // Nets are disjoint. Move the matching sets instead of cloning every pin on each join.
+    let mut joined = BTreeSet::new();
+    for mut net in nets.extract_if(.., |net| net.contains(&a) || net.contains(&b)) {
+        joined.append(&mut net);
+    }
+    joined.extend([a, b]);
     nets.push(joined);
 }
 
 fn supply_conflict(nets: &Nets) -> Option<String> {
     nets.iter().find_map(|net| {
-        let rails: Vec<_> = ["uno.GND", "uno.5V", "uno.3V3"]
-            .into_iter()
-            .filter(|p| net.contains(*p))
-            .collect();
+        let rails: Vec<_> = ["uno.GND", "uno.5V", "uno.3V3"].into_iter().filter(|p| net.contains(*p)).collect();
         (rails.len() > 1).then(|| format!("Supply conflict: {}", rails.join(", ")))
     })
 }
@@ -131,14 +128,13 @@ fn connected(nets: &Nets, a: &str, b: &str) -> bool {
 // Topology only. No pin direction, component rating or electrical model is assumed.
 fn wiring_issue(nets: &Nets, parts: &BTreeMap<String, String>) -> Option<String> {
     for net in nets {
-        let mut signals: Vec<&str> = net
+        let signals: Vec<&str> = net
             .iter()
             .filter_map(|pin| {
                 let (id, label) = pin.split_once('.')?;
-                (id == "uno" && SIGNALS.contains(&label)).then_some(label)
+                (id == "uno" && label.starts_with(['D', 'A'])).then_some(label)
             })
             .collect();
-        signals.sort_unstable();
         if signals.len() > 1 {
             return Some(format!("Possible MCU pin short: {}", signals.join(", ")));
         }
@@ -148,18 +144,8 @@ fn wiring_issue(nets: &Nets, parts: &BTreeMap<String, String>) -> Option<String>
         if id == "uno" || matches!(kind, "Pushbutton" | "Switch" | "Junction") {
             continue;
         }
-        let labels = PARTS
-            .iter()
-            .find(|part| part.0 == kind)
-            .map(|part| part.1)
-            .unwrap_or(&[]);
-        if labels.len() == 2
-            && connected(
-                nets,
-                &format!("{id}.{}", labels[0]),
-                &format!("{id}.{}", labels[1]),
-            )
-        {
+        let labels = PARTS.iter().find(|part| part.0 == kind).map(|part| part.1).unwrap_or(&[]);
+        if labels.len() == 2 && connected(nets, &format!("{id}.{}", labels[0]), &format!("{id}.{}", labels[1])) {
             return Some(format!("Shorted part: {id} ({kind})"));
         }
         if matches!(kind, "LED" | "Diode") {
@@ -188,20 +174,13 @@ pub fn describe(bytes: &[u8]) -> crate::Result<Value> {
         design.validate()?
     };
     response["palette"] = json!(PARTS.iter().map(|p| p.0).collect::<Vec<_>>());
-    let mut components = BTreeMap::new();
-    if let Some(parts) = response["graph"]["parts"].as_object() {
-        for (id, part) in parts {
-            let (kind, default) = component(part.as_str().unwrap_or_default());
-            let property = &response["graph"]["properties"][id];
-            let value = if property.is_null() {
-                json!(default)
-            } else {
-                property.clone()
-            };
-            components.insert(id.clone(), json!({"kind":kind,"value":value}));
-        }
+    let mut components = serde_json::Map::new();
+    for (id, part) in &design.parts {
+        let (kind, default) = component(part);
+        let value = design.properties.get(id).or(default.as_ref());
+        components.insert(id.clone(), json!({"kind":kind,"value":value}));
     }
-    response["components"] = json!(components);
+    response["components"] = Value::Object(components);
     if design.version == 2 {
         response["library"] = json!(PARTS.iter().copied().collect::<BTreeMap<_, _>>());
     }
@@ -217,8 +196,9 @@ impl Design {
             match component(part).0 {
                 UNO | "Pushbutton" | "Switch" | "LED" => (),
                 "Junction" => {
+                    let pin = format!("{id}.J");
                     for net in &mut nodes {
-                        net.remove(&format!("{id}.J"));
+                        net.remove(&pin);
                     }
                 }
                 "Resistor" => {
@@ -235,9 +215,7 @@ impl Design {
                 .find(|i| same(signal, &format!("uno.D{i}")))
                 .ok_or_else(|| format!("Wire {signal} to D2–D13"))?;
             if let Some(other) = used.insert(pin, id.to_owned()) {
-                return Err(format!(
-                    "D{pin} shared by {other} and {id} · use separate pins"
-                ));
+                return Err(format!("D{pin} shared by {other} and {id} · use separate pins"));
             }
             Ok(pin)
         };
@@ -315,30 +293,18 @@ impl Design {
             return Err("Use at most 128 parts including Uno and 256 wires".into());
         }
         if self.layout.keys().ne(self.parts.keys())
-            || self
-                .layout
-                .values()
-                .flatten()
-                .any(|x| !(-4096..=4096).contains(x))
+            || self.layout.values().flatten().any(|x| !(-4096..=4096).contains(x))
         {
             return Err("Place each part within ±4096".into());
         }
         for (id, degrees) in &self.rotations {
             if !self.parts.contains_key(id) || !matches!(degrees, 0 | 90 | 180 | 270) {
-                return Err(
-                    format!("Expected an existing part and a quarter turn for {id}").into(),
-                );
+                return Err(format!("Expected an existing part and a quarter turn for {id}").into());
             }
         }
         for (id, value) in &self.properties {
-            if !self
-                .parts
-                .get(id)
-                .is_some_and(|part| value.valid_for(component(part).0))
-            {
-                return Err(
-                    format!("Invalid property for {id} or value outside 1–1000000000").into(),
-                );
+            if !self.parts.get(id).is_some_and(|part| value.valid_for(component(part).0)) {
+                return Err(format!("Invalid property for {id} or value outside 1–1000000000").into());
             }
         }
         let mut pins = BTreeMap::new();
@@ -350,11 +316,7 @@ impl Design {
             let labels = if id == "uno" {
                 BOARD
             } else {
-                PARTS
-                    .iter()
-                    .find(|p| p.0 == component(kind).0)
-                    .ok_or("Unknown component")?
-                    .1
+                PARTS.iter().find(|p| p.0 == component(kind).0).ok_or("Unknown component")?.1
             };
             pins.insert(id.as_str(), labels);
             if id != "uno" {
@@ -381,19 +343,17 @@ impl Design {
             return Err("Duplicate wire".into());
         }
         nets.sort();
-        let mut closed = nets.clone();
+        let mut closed = None;
         for (id, kind) in &self.parts {
             if matches!(component(kind).0, "Pushbutton" | "Switch") {
-                join(&mut closed, format!("{id}.A"), format!("{id}.B"));
+                join(closed.get_or_insert_with(|| nets.clone()), format!("{id}.A"), format!("{id}.B"));
             }
         }
         let warning = supply_conflict(&nets)
             .or_else(|| wiring_issue(&nets, &self.parts))
-            .or_else(|| supply_conflict(&closed).map(|s| format!("{s} with switches closed")))
+            .or_else(|| closed.as_ref().and_then(supply_conflict).map(|s| format!("{s} with switches closed")))
             .or_else(|| {
-                endpoints
-                    .first()
-                    .map(|pin| format!("{} unwired pins, starting with {pin}", endpoints.len()))
+                endpoints.first().map(|pin| format!("{} unwired pins, starting with {pin}", endpoints.len()))
             });
         let plan = warning.map_or_else(|| self.interactive(&nets), Err);
         let issue = match &plan {
@@ -405,10 +365,8 @@ impl Design {
         } else {
             json!([self.version, self.parts, nets, self.properties])
         };
-        Ok(
-            json!({"graph":self,"pins":pins,"nets":nets,"ready":plan.is_ok(),"interactive":plan.ok(),"issue":issue,
-            "connectivity_sha256":sha(identity.to_string().as_bytes())}),
-        )
+        Ok(json!({"graph":self,"pins":pins,"nets":nets,"ready":plan.is_ok(),"interactive":plan.ok(),"issue":issue,
+            "connectivity_sha256":sha(identity.to_string().as_bytes())}))
     }
 }
 
@@ -429,8 +387,7 @@ mod tests {
     #[test]
     fn all_twelve_pins_can_be_inputs_or_outputs() {
         for input in [true, false] {
-            let mut graph =
-                json!({"version":2,"parts":{"uno":UNO},"layout":{"uno":[0,0]},"wires":[]});
+            let mut graph = json!({"version":2,"parts":{"uno":UNO},"layout":{"uno":[0,0]},"wires":[]});
             for n in 2..=13 {
                 let id = format!("p{n}");
                 let r = format!("r{n}");
@@ -459,23 +416,16 @@ mod tests {
 
     #[test]
     fn multiple_channels_are_independent_and_order_invariant() {
-        let mut graph: Value =
-            serde_json::from_str(include_str!("../fixtures/multi.json")).unwrap();
+        let mut graph: Value = serde_json::from_str(include_str!("../fixtures/multi.json")).unwrap();
         let plan = check(&graph).unwrap()["interactive"].clone();
         assert_eq!(plan["outputs"], json!({"red":13,"green":12,"blue":5}));
-        assert_eq!(
-            plan["inputs"]["b"],
-            json!({"pin":3,"toggle":true,"pull":false})
-        );
+        assert_eq!(plan["inputs"]["b"], json!({"pin":3,"toggle":true,"pull":false}));
         assert_eq!(plan["inputs"]["a"]["pull"], true);
         graph["wires"].as_array_mut().unwrap().reverse();
         assert_eq!(check(&graph).unwrap()["interactive"], plan);
-        for (from, to) in [
-            ("uno.D3", "uno.D2"),
-            ("uno.D8", "uno.D5"),
-            ("uno.D12", "uno.D13"),
-            ("uno.D5", "uno.D1"),
-        ] {
+        for (from, to) in
+            [("uno.D3", "uno.D2"), ("uno.D8", "uno.D5"), ("uno.D12", "uno.D13"), ("uno.D5", "uno.D1")]
+        {
             let bad: Value = serde_json::from_str(&graph.to_string().replace(from, to)).unwrap();
             assert_eq!(check(&bad).unwrap()["ready"], false);
         }
@@ -483,8 +433,7 @@ mod tests {
 
     #[test]
     fn interactive_uses_exact_nets_and_custom_pins() {
-        let mut graph: Value =
-            serde_json::from_str(include_str!("../fixtures/button.json")).unwrap();
+        let mut graph: Value = serde_json::from_str(include_str!("../fixtures/button.json")).unwrap();
         graph["version"] = json!(2);
         graph["parts"]["sw"] = json!("Switch");
         graph["parts"]["j"] = json!("Junction");
@@ -500,30 +449,18 @@ mod tests {
             ["led.K", "uno.GND"]
         ]);
         let plan = check(&graph).unwrap()["interactive"].clone();
-        assert_eq!(
-            plan,
-            json!({"inputs":{"sw":{"pin":9,"toggle":true,"pull":true}},"outputs":{"led":4}})
-        );
+        assert_eq!(plan, json!({"inputs":{"sw":{"pin":9,"toggle":true,"pull":true}},"outputs":{"led":4}}));
         graph["wires"].as_array_mut().unwrap().reverse();
         assert_eq!(check(&graph).unwrap()["interactive"], plan);
-        graph["wires"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!(["uno.3V3", "led.A"]));
+        graph["wires"].as_array_mut().unwrap().push(json!(["uno.3V3", "led.A"]));
         assert_eq!(check(&graph).unwrap()["ready"], false);
         graph["wires"].as_array_mut().unwrap().pop();
         graph["wires"].as_array_mut().unwrap().drain(3..5);
         for key in ["layout", "parts"] {
             graph[key].as_object_mut().unwrap().remove("r2");
         }
-        assert_eq!(
-            check(&graph).unwrap()["interactive"]["inputs"]["sw"]["pull"],
-            false
-        );
-        graph["wires"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!(["uno.D4", "j.J"]));
+        assert_eq!(check(&graph).unwrap()["interactive"]["inputs"]["sw"]["pull"], false);
+        graph["wires"].as_array_mut().unwrap().push(json!(["uno.D4", "j.J"]));
         assert_eq!(check(&graph).unwrap()["ready"], false);
     }
 
@@ -537,12 +474,7 @@ mod tests {
         for key in ["nets", "interactive", "connectivity_sha256"] {
             assert_eq!(before[key], after[key]);
         }
-        for bad in [
-            json!({"missing":90}),
-            json!({"a":45}),
-            json!({"a":360}),
-            json!({"red":-90}),
-        ] {
+        for bad in [json!({"missing":90}), json!({"a":45}), json!({"a":360}), json!({"red":-90})] {
             plan["rotations"] = bad;
             assert!(check(&plan).is_err());
         }
@@ -559,19 +491,9 @@ mod tests {
         let b = check(&plan).unwrap();
         assert_eq!(a["connectivity_sha256"], b["connectivity_sha256"]);
         plan["wires"] = json!([["uno.5V", "b.+"], ["b.+", "uno.3V3"]]);
-        assert!(
-            check(&plan).unwrap()["issue"]
-                .as_str()
-                .unwrap()
-                .contains("5V, uno.3V3")
-        );
+        assert!(check(&plan).unwrap()["issue"].as_str().unwrap().contains("5V, uno.3V3"));
         plan["wires"] = json!([]);
-        assert!(
-            check(&plan).unwrap()["issue"]
-                .as_str()
-                .unwrap()
-                .contains("4 unwired")
-        );
+        assert!(check(&plan).unwrap()["issue"].as_str().unwrap().contains("4 unwired"));
     }
 
     #[test]
@@ -613,12 +535,7 @@ mod tests {
         plan["wires"] = json!([["uno.5V", "s.J"], ["s.J", "b.-"], ["s.J", "uno.GND"]]);
         let report = check(&plan).unwrap();
         assert_eq!(report["nets"].as_array().unwrap().len(), 1);
-        assert!(
-            report["issue"]
-                .as_str()
-                .unwrap()
-                .contains("Supply conflict")
-        );
+        assert!(report["issue"].as_str().unwrap().contains("Supply conflict"));
     }
 
     #[test]
@@ -675,11 +592,7 @@ mod tests {
             plan["wires"] = json!([]);
             check(&plan).unwrap();
         }
-        for bad in [
-            json!({"s": {"ohms": 5}}),
-            json!({"s": {"millivolts": 5}}),
-            json!({"s": {"color": "red"}}),
-        ] {
+        for bad in [json!({"s": {"ohms": 5}}), json!({"s": {"millivolts": 5}}), json!({"s": {"color": "red"}})] {
             let mut plan = design();
             plan["parts"]["s"] = json!("Battery");
             plan["properties"] = bad;
@@ -723,25 +636,10 @@ mod tests {
         let mut plan = design();
         plan["parts"]["b"] = json!("LED");
         plan["wires"] = json!([["b.A", "uno.GND"], ["b.K", "uno.5V"]]);
-        assert!(
-            check(&plan).unwrap()["issue"]
-                .as_str()
-                .unwrap()
-                .contains("reverse-biased")
-        );
+        assert!(check(&plan).unwrap()["issue"].as_str().unwrap().contains("reverse-biased"));
         plan["wires"] = json!([["uno.D2", "uno.D3"]]);
-        assert!(
-            check(&plan).unwrap()["issue"]
-                .as_str()
-                .unwrap()
-                .contains("MCU pin short")
-        );
+        assert!(check(&plan).unwrap()["issue"].as_str().unwrap().contains("MCU pin short"));
         plan["wires"] = json!([["b.A", "b.K"]]);
-        assert!(
-            check(&plan).unwrap()["issue"]
-                .as_str()
-                .unwrap()
-                .contains("Shorted part: b (LED)")
-        );
+        assert!(check(&plan).unwrap()["issue"].as_str().unwrap().contains("Shorted part: b (LED)"));
     }
 }

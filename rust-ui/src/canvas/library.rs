@@ -19,20 +19,16 @@ fn help(kind: &str) -> &'static str {
     }
 }
 
-fn combo(
+fn combo<T, S: AsRef<str>>(
     ui: &mut Ui,
     r: Rect,
     id: &str,
     shown: &str,
-    options: &[String],
+    options: impl IntoIterator<Item = (T, S)>,
     editable: bool,
-) -> Option<usize> {
+) -> Option<T> {
     let arrow = r.right_center() - vec2(8., 0.);
-    let button = if editable {
-        Rect::from_min_max(r.right_top() - vec2(20., 0.), r.max)
-    } else {
-        r
-    };
+    let button = if editable { Rect::from_min_max(r.right_top() - vec2(20., 0.), r.max) } else { r };
     let res = ui.interact(button, ui.id().with(id), Sense::click());
     let p = ui.painter();
     p.rect(
@@ -43,11 +39,7 @@ fn combo(
         StrokeKind::Inside,
     );
     p.add(Shape::convex_polygon(
-        vec![
-            arrow - vec2(4., 2.),
-            arrow + vec2(4., -2.),
-            arrow + vec2(0., 2.),
-        ],
+        vec![arrow - vec2(4., 2.), arrow + vec2(4., -2.), arrow + vec2(0., 2.)],
         rgb(0x929498),
         Stroke::NONE,
     ));
@@ -62,35 +54,24 @@ fn combo(
         );
     }
     let mut chosen = None;
-    Popup::menu(&res)
-        .anchor(r)
-        .width(r.width())
-        .frame(Frame::NONE.fill(FIELD).stroke(SEP))
-        .show(|ui| {
-            ui.set_width(r.width() - 2.);
-            ui.spacing_mut().item_spacing.y = 0.;
-            ScrollArea::vertical().max_height(300.).show(ui, |ui| {
-                for (i, s) in options.iter().enumerate() {
-                    let (rect, entry) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 29.), Sense::click());
-                    if entry.hovered() || s == shown {
-                        ui.painter().rect_filled(rect, 0., rgb(0x484a4e));
-                    }
-                    text(
-                        ui.painter(),
-                        rect.left_center() + vec2(10., 0.),
-                        Align2::LEFT_CENTER,
-                        s,
-                        13.,
-                        INK,
-                    );
-                    if entry.clicked() {
-                        chosen = Some(i);
-                        ui.close();
-                    }
+    Popup::menu(&res).anchor(r).width(r.width()).frame(Frame::NONE.fill(FIELD).stroke(SEP)).show(|ui| {
+        ui.set_width(r.width() - 2.);
+        ui.spacing_mut().item_spacing.y = 0.;
+        ScrollArea::vertical().max_height(300.).show(ui, |ui| {
+            for (option, label) in options {
+                let s = label.as_ref();
+                let (rect, entry) = ui.allocate_exact_size(vec2(ui.available_width(), 29.), Sense::click());
+                if entry.hovered() || s == shown {
+                    ui.painter().rect_filled(rect, 0., rgb(0x484a4e));
                 }
-            });
+                text(ui.painter(), rect.left_center() + vec2(10., 0.), Align2::LEFT_CENTER, s, 13., INK);
+                if entry.clicked() {
+                    chosen = Some(option);
+                    ui.close();
+                }
+            }
         });
+    });
     chosen
 }
 
@@ -117,18 +98,16 @@ fn field(
         .show(&mut child);
     if focus {
         output.response.request_focus();
-        output.state.cursor.set_char_range(Some(CCursorRange::two(
-            CCursor::new(0),
-            CCursor::new(buf.chars().count()),
-        )));
+        output
+            .state
+            .cursor
+            .set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(buf.chars().count()))));
         output.state.store(ui.ctx(), output.response.id);
     }
     if let Some(q) = property(kind) {
         let hint = q.hint(buf);
         let at = output.galley_pos + vec2(output.galley.size().x, 0.);
-        child
-            .painter()
-            .text(at, Align2::LEFT_TOP, hint, font, rgb(0x909297));
+        child.painter().text(at, Align2::LEFT_TOP, hint, font, rgb(0x909297));
     }
     output.response
 }
@@ -145,61 +124,35 @@ impl Canvas {
             return;
         };
         let area = view.rect(if edit.value { part.value } else { part.name });
-        let kind = if edit.value {
-            self.info["components"][&edit.id]["kind"]
-                .as_str()
-                .unwrap_or_default()
-        } else {
-            ""
-        }
-        .to_owned();
-        let size = vec2(
-            (area.width() + 16.).max(if edit.value { 96. } else { 64. }),
-            (area.height() + 8.).max(24.),
-        )
-        .min(view.bounds.size() - Vec2::splat(4.));
+        let kind =
+            if edit.value { self.info["components"][&edit.id]["kind"].as_str().unwrap_or_default() } else { "" };
+        let size =
+            vec2((area.width() + 16.).max(if edit.value { 96. } else { 64. }), (area.height() + 8.).max(24.))
+                .min(view.bounds.size() - Vec2::splat(4.));
         let r = Rect::from_center_size(area.center(), size);
         let r = Rect::from_min_size(
-            r.min.clamp(
-                view.bounds.min + Vec2::splat(2.),
-                view.bounds.max - size - Vec2::splat(2.),
-            ),
+            r.min.clamp(view.bounds.min + Vec2::splat(2.), view.bounds.max - size - Vec2::splat(2.)),
             size,
         );
-        ui.painter()
-            .rect(r, 3., FIELD, Stroke::new(1_f32, INK), StrokeKind::Inside);
-        let response = field(
-            ui,
-            r.shrink(1.),
-            &mut edit.text,
-            &kind,
-            edit.focus,
-            (14. * view.z).round().clamp(11., 20.),
-            "",
-        );
+        ui.painter().rect(r, 3., FIELD, Stroke::new(1_f32, INK), StrokeKind::Inside);
+        let response =
+            field(ui, r.shrink(1.), &mut edit.text, kind, edit.focus, (14. * view.z).round().clamp(11., 20.), "");
         if ui.input(|i| i.key_pressed(Key::Escape)) {
             return;
         }
-        if !edit.focus
-            && (response.lost_focus()
-                || ui.input(|i| i.key_pressed(Key::Enter))
-                || response.clicked_elsewhere())
-        {
-            self.inline = Some(edit);
+        let commit = !edit.focus
+            && (response.lost_focus() || ui.input(|i| i.key_pressed(Key::Enter)) || response.clicked_elsewhere());
+        edit.focus = false;
+        self.inline = Some(edit);
+        if commit {
             self.finish_fields(g);
-        } else {
-            edit.focus = false;
-            self.inline = Some(edit);
         }
     }
     pub fn finish_fields(&mut self, g: &mut Value) -> bool {
         if let Some(edit) = self.inline.take() {
             self.error.clear();
             if edit.value {
-                let kind = self.info["components"][&edit.id]["kind"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string();
+                let kind = self.info["components"][&edit.id]["kind"].as_str().unwrap_or_default().to_string();
                 self.change_value(g, &kind, &edit.text)
             } else {
                 self.rename(g, &edit.id, edit.text.trim())
@@ -229,14 +182,7 @@ impl Canvas {
             }
             same &= first["value"] == component["value"];
         }
-        Some((
-            kind,
-            if same {
-                q.display(first)
-            } else {
-                String::new()
-            },
-        ))
+        Some((kind, if same { q.display(first) } else { String::new() }))
     }
     pub fn tools(&mut self, ui: &mut Ui, g: &mut Value) {
         let bounds = ui.max_rect();
@@ -258,17 +204,14 @@ impl Canvas {
         let mut list = pane(ui, area.shrink(1.), "palette");
         scroll_style(&mut list);
         let mut add = None;
-        let scroll = ScrollArea::vertical()
-            .scroll_bar_rect(list.max_rect().shrink2(vec2(0., 14.)))
-            .show(&mut list, |ui| {
+        let scroll =
+            ScrollArea::vertical().scroll_bar_rect(list.max_rect().shrink2(vec2(0., 14.))).show(&mut list, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.;
                 let items = palette.as_array().map_or(&[][..], Vec::as_slice);
                 for (i, item) in items.iter().enumerate() {
                     let kind = item.as_str().unwrap_or_default();
-                    let (r, res) = ui.allocate_exact_size(
-                        vec2(ui.available_width(), 42.),
-                        Sense::click_and_drag(),
-                    );
+                    let (r, res) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::click_and_drag());
                     if res.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::Grab);
                     }
@@ -276,22 +219,14 @@ impl Canvas {
                         ui.painter().rect_filled(r, 0., rgb(0x303236));
                     }
                     if i == self.library {
-                        ui.painter()
-                            .vline(r.left() + 1., r.y_range(), Stroke::new(2_f32, INK));
+                        ui.painter().vline(r.left() + 1., r.y_range(), Stroke::new(2_f32, INK));
                     }
                     symbol::icon(
                         ui.painter(),
                         r.left_center() + vec2(41., if kind == "Potentiometer" { -7. } else { 4. }),
                         kind,
                     );
-                    text(
-                        ui.painter(),
-                        r.left_center() + vec2(75., -1.),
-                        Align2::LEFT_CENTER,
-                        kind,
-                        13.,
-                        INK,
-                    );
+                    text(ui.painter(), r.left_center() + vec2(75., -1.), Align2::LEFT_CENTER, kind, 13., INK);
                     if res.clicked() || res.drag_started() {
                         self.library = i;
                         res.request_focus();
@@ -317,9 +252,7 @@ impl Canvas {
                         ui.data_mut(|d| d.remove::<usize>(Id::new("focus-part")));
                     }
                     if res.double_clicked()
-                        || ui.is_enabled()
-                            && res.has_focus()
-                            && ui.input(|i| i.key_pressed(Key::Enter))
+                        || ui.is_enabled() && res.has_focus() && ui.input(|i| i.key_pressed(Key::Enter))
                     {
                         add = Some(kind.to_owned());
                     }
@@ -327,63 +260,36 @@ impl Canvas {
             });
         scroll_ends(&mut list, scroll, true);
         if let Some(kind) = add {
-            let mut next = g.clone();
-            self.add(&mut next, &kind, self.slot(&kind), 0);
-            self.commit(g, next);
+            self.edit(g, |canvas, next| canvas.add(next, &kind, canvas.slot(&kind), 0));
             self.reveal = true;
         }
-        ui.painter()
-            .galley(area.left_bottom() + vec2(0., 10.), tip, MUTED);
-        let row = Rect::from_min_size(
-            pos2(bounds.left(), bounds.bottom() - 36. - extra),
-            vec2(bounds.width(), 34.),
-        );
-        text(
-            ui.painter(),
-            row.left_top() - vec2(0., 19.),
-            Align2::LEFT_CENTER,
-            "PROPERTIES",
-            13.,
-            INK,
-        );
-        let ids: Vec<_> = self.diagram.parts.keys().cloned().collect();
-        let entries: Vec<_> = ids
-            .iter()
-            .map(|id| {
-                format!(
-                    "{id} · {}",
-                    self.info["components"][id]["kind"]
-                        .as_str()
-                        .unwrap_or_default()
-                )
-            })
-            .collect();
+        ui.painter().galley(area.left_bottom() + vec2(0., 10.), tip, MUTED);
+        let row =
+            Rect::from_min_size(pos2(bounds.left(), bounds.bottom() - 36. - extra), vec2(bounds.width(), 34.));
+        text(ui.painter(), row.left_top() - vec2(0., 19.), Align2::LEFT_CENTER, "PROPERTIES", 13., INK);
+        let entry = |id: &String| {
+            let kind = self.info["components"][id]["kind"].as_str().unwrap_or_default();
+            format!("{id} · {kind}")
+        };
         let label = match self.selected.len() {
             0 => "Select a part".into(),
-            1 => ids
-                .iter()
-                .position(|id| self.selected.contains(id))
-                .map(|n| entries[n].clone())
-                .unwrap_or_default(),
+            1 => self.selected.first().map(entry).unwrap_or_default(),
             n => format!("{n} selected"),
         };
-        if let Some(i) = combo(
+        if let Some(id) = combo(
             ui,
-            Rect::from_min_max(row.min, row.max - vec2(79., 0.)),
+            row.with_max_x(row.right() - 79.),
             "part",
             &label,
-            &entries,
+            self.diagram.parts.keys().map(|id| (id, entry(id))),
             false,
         ) {
-            self.select(Selection::from([ids[i].clone()]));
+            self.select(Selection::from([id.clone()]));
         }
         let remove = Rect::from_min_size(row.right_top() + vec2(-69., 1.), vec2(69., 32.));
         let mut button = pane(ui, remove, "remove");
         if button
-            .add_enabled(
-                self.enabled(Command::Delete),
-                Button::new("Remove").min_size(remove.size()),
-            )
+            .add_enabled(self.enabled(Command::Delete), Button::new("Remove").min_size(remove.size()))
             .on_hover_text("Remove selected parts and their wires · Delete")
             .clicked()
         {
@@ -395,28 +301,19 @@ impl Canvas {
         {
             let kind = kind.to_owned();
             let row = row.translate(vec2(0., 44.));
-            let label = ui.painter().text(
-                row.left_center(),
-                Align2::LEFT_CENTER,
-                q.label,
-                FontId::monospace(13.),
-                INK,
-            );
-            let rect = Rect::from_min_max(
-                pos2((label.right() + 10.).min(row.right() - 52.), row.top()),
-                row.max,
-            );
-            let options: Vec<_> = q.presets.iter().map(|s| s.to_string()).collect();
+            let label =
+                ui.painter().text(row.left_center(), Align2::LEFT_CENTER, q.label, FontId::monospace(13.), INK);
+            let rect = Rect::from_min_max(pos2((label.right() + 10.).min(row.right() - 52.), row.top()), row.max);
             let editable = kind != "LED";
             let choice = combo(
                 ui,
                 rect,
                 "presets",
                 if shown.is_empty() { "Mixed" } else { &shown },
-                &options,
+                q.presets.iter().map(|&s| (s, s)),
                 editable,
             );
-            let mut change = choice.map(|i| options[i].clone());
+            let mut change = choice.map(str::to_owned);
             if editable {
                 let buf = self.field.get_or_insert_with(|| shown.clone());
                 let res = field(
@@ -426,17 +323,10 @@ impl Canvas {
                     &kind,
                     false,
                     13.,
-                    if shown.is_empty() {
-                        "Mixed"
-                    } else {
-                        q.presets[0]
-                    },
+                    if shown.is_empty() { "Mixed" } else { q.presets[0] },
                 );
                 if ui.is_enabled() && res.lost_focus() {
-                    if change.is_none()
-                        && *buf != shown
-                        && !ui.input(|i| i.key_pressed(Key::Escape))
-                    {
+                    if change.is_none() && *buf != shown && !ui.input(|i| i.key_pressed(Key::Escape)) {
                         change = Some(buf.clone())
                     }
                     self.field = None;

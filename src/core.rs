@@ -1,10 +1,13 @@
 mod boards;
+// Evidence hashes cover both scorers. CI checks their original formatting separately.
+#[rustfmt::skip]
 mod circuit;
 mod live;
 mod m2;
 mod process;
 
 // Keep the original scorer file byte-identical for evidence replay.
+#[rustfmt::skip]
 #[path = "lib.rs"]
 mod scoring;
 pub use scoring::*;
@@ -101,11 +104,7 @@ pub fn cli() -> ExitCode {
     let line = summary.to_string();
     let mut stdout = io::stdout().lock();
     if line.len() >= 4096 {
-        let _ = writeln!(
-            stdout,
-            "{}",
-            json!({"schema":1,"verdict":"execution_error"})
-        );
+        let _ = writeln!(stdout, "{}", json!({"schema":1,"verdict":"execution_error"}));
         return ExitCode::from(3);
     }
     if writeln!(stdout, "{line}").is_err() {
@@ -142,13 +141,8 @@ mod button_replay {
     #[test]
     fn compromised_stimulus_cannot_pass() {
         let schedule = circuit::example().schedule().unwrap();
-        for (index, reason) in [
-            "incomplete_trace",
-            "conflicting_D2_direction",
-            "D2_stimulus_mismatch",
-        ]
-        .iter()
-        .enumerate()
+        for (index, reason) in
+            ["incomplete_trace", "conflicting_D2_direction", "D2_stimulus_mismatch"].iter().enumerate()
         {
             let mut data = capture();
             match index {

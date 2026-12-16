@@ -39,11 +39,7 @@ fn start(mode: &str) -> Result<()> {
     let now = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
     if mode.starts_with("authorize-") {
         let expires = now + WINDOW * 1000;
-        let approval = if mode == "authorize-circuit" {
-            circuit_policy(expires)
-        } else {
-            policy(expires)
-        };
+        let approval = if mode == "authorize-circuit" { circuit_policy(expires) } else { policy(expires) };
         let mut file = fs::File::create_new(path)?;
         writeln!(file, "{approval}")?;
         file.sync_all()?;
@@ -54,9 +50,7 @@ fn start(mode: &str) -> Result<()> {
     let data = live::read(&path, 1024)?;
     fs::remove_file(path)?;
     let approval = input::decode(&data).ok_or("invalid approval")?;
-    let expires = approval["expires_unix_ms"]
-        .as_u64()
-        .ok_or("missing expiry")?;
+    let expires = approval["expires_unix_ms"].as_u64().ok_or("missing expiry")?;
     let remaining = expires.saturating_sub(now);
     let circuit = approval == circuit_policy(expires);
     if !(1..=WINDOW * 1000).contains(&remaining) || (!circuit && approval != policy(expires)) {
@@ -99,11 +93,7 @@ fn serve(session: &mut Session, mut protocol: Protocol) -> Result<()> {
         let mut input = io::stdin().lock();
         loop {
             let mut frame = Vec::new();
-            match input
-                .by_ref()
-                .take(MAX_INPUT as u64 + 1)
-                .read_until(b'\n', &mut frame)
-            {
+            match input.by_ref().take(MAX_INPUT as u64 + 1).read_until(b'\n', &mut frame) {
                 Ok(0) => break,
                 Ok(_) if frame.last() == Some(&b'\n') && frame.len() <= MAX_INPUT => {
                     if send.send(Some(frame)).is_err() {
@@ -160,12 +150,7 @@ fn serve(session: &mut Session, mut protocol: Protocol) -> Result<()> {
                 return Err("response too large".into());
             }
             out.send(line)?;
-            ack.recv_timeout(
-                session
-                    .end
-                    .saturating_duration_since(Instant::now())
-                    .min(Duration::from_secs(2)),
-            )?;
+            ack.recv_timeout(session.end.saturating_duration_since(Instant::now()).min(Duration::from_secs(2)))?;
         }
         if frame.is_none() {
             return Err("invalid framing".into());

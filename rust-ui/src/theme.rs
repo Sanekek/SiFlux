@@ -9,10 +9,7 @@ pub const INK: Color32 = rgb(0xe0e1e3);
 pub const MUTED: Color32 = rgb(0xadafb4);
 pub const BORDER: Color32 = rgb(0x38393c);
 pub const FIELD: Color32 = rgb(0x151618);
-pub const SEP: Stroke = Stroke {
-    width: 1.,
-    color: BORDER,
-};
+pub const SEP: Stroke = Stroke { width: 1., color: BORDER };
 
 pub fn setup(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
@@ -22,15 +19,9 @@ pub fn setup(ctx: &Context) {
         "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
     ] {
         if let Ok(bytes) = std::fs::read(path) {
-            fonts
-                .font_data
-                .insert("host".into(), FontData::from_owned(bytes).into());
+            fonts.font_data.insert("host".into(), FontData::from_owned(bytes).into());
             for family in [FontFamily::Monospace, FontFamily::Proportional] {
-                fonts
-                    .families
-                    .entry(family)
-                    .or_default()
-                    .insert(0, "host".into());
+                fonts.families.entry(family).or_default().insert(0, "host".into());
             }
             break;
         }
@@ -57,11 +48,7 @@ pub fn setup(ctx: &Context) {
         s.visuals.widgets.noninteractive.fg_stroke.color = INK;
         s.visuals.widgets.inactive.fg_stroke.color = INK;
         s.visuals.widgets.noninteractive.bg_stroke = SEP;
-        for w in [
-            &mut s.visuals.widgets.inactive,
-            &mut s.visuals.widgets.hovered,
-            &mut s.visuals.widgets.active,
-        ] {
+        for w in [&mut s.visuals.widgets.inactive, &mut s.visuals.widgets.hovered, &mut s.visuals.widgets.active] {
             w.corner_radius = 3.into();
             w.bg_stroke = Stroke::new(1_f32, rgb(0x454649));
             w.weak_bg_fill = rgb(0x292a2d);
@@ -72,12 +59,7 @@ pub fn setup(ctx: &Context) {
     });
 }
 pub fn pane(ui: &mut Ui, r: Rect, id: &str) -> Ui {
-    let mut child = ui.new_child(
-        UiBuilder::new()
-            .id_salt(id)
-            .max_rect(r)
-            .layout(Layout::top_down(Align::Min)),
-    );
+    let mut child = ui.new_child(UiBuilder::new().id_salt(id).max_rect(r).layout(Layout::top_down(Align::Min)));
     child.set_clip_rect(r.intersect(ui.clip_rect()));
     child
 }
@@ -89,14 +71,7 @@ pub fn flat(ui: &mut Ui, r: Rect, label: &str, on: bool) -> Response {
     if on || res.hovered() || res.has_focus() {
         ui.painter().rect_filled(r, 3., rgb(0x343639));
     }
-    text(
-        ui.painter(),
-        r.center(),
-        Align2::CENTER_CENTER,
-        label,
-        13.,
-        INK,
-    );
+    text(ui.painter(), r.center(), Align2::CENTER_CENTER, label, 13., INK);
     res
 }
 pub fn tab(ui: &mut Ui, x: f32, label: &str, width: f32, on: bool) -> Response {
@@ -116,11 +91,7 @@ pub fn tab(ui: &mut Ui, x: f32, label: &str, width: f32, on: bool) -> Response {
     );
     p.vline(r.right() - 0.5, r.y_range(), SEP);
     if on {
-        p.rect_filled(
-            Rect::from_min_size(r.min, vec2(width, 2.)),
-            0.,
-            rgb(0xd6d8db),
-        );
+        p.rect_filled(Rect::from_min_size(r.min, vec2(width, 2.)), 0., rgb(0xd6d8db));
     }
     text(
         p,
@@ -134,12 +105,9 @@ pub fn tab(ui: &mut Ui, x: f32, label: &str, width: f32, on: bool) -> Response {
 }
 pub fn gradient(p: &Painter, r: Rect, from: Color32, to: Color32) {
     let mut mesh = Mesh::default();
-    for (point, color) in [
-        (r.left_top(), from),
-        (r.right_top(), from),
-        (r.right_bottom(), to),
-        (r.left_bottom(), to),
-    ] {
+    for (point, color) in
+        [(r.left_top(), from), (r.right_top(), from), (r.right_bottom(), to), (r.left_bottom(), to)]
+    {
         mesh.colored_vertex(point, color)
     }
     mesh.add_triangle(0, 1, 2);
@@ -165,11 +133,7 @@ pub fn scroll_ends<R>(ui: &mut Ui, mut scroll: scroll_area::ScrollAreaOutput<R>,
         return;
     }
     let direction = if vertical { Vec2::Y } else { Vec2::X };
-    let start = if vertical {
-        scroll.inner_rect.right_top()
-    } else {
-        scroll.inner_rect.left_bottom()
-    };
+    let start = if vertical { scroll.inner_rect.right_top() } else { scroll.inner_rect.left_bottom() };
     let mut button = Rect::from_min_size(start, Vec2::splat(14.));
     let p = ui.painter();
     for sign in [-1, 1] {
@@ -184,11 +148,7 @@ pub fn scroll_ends<R>(ui: &mut Ui, mut scroll: scroll_area::ScrollAreaOutput<R>,
         let at = button.center();
         let v = direction * sign as f32;
         p.add(Shape::convex_polygon(
-            vec![
-                at + v * 2.,
-                at - v * 2. + v.rot90() * 3.,
-                at - v * 2. - v.rot90() * 3.,
-            ],
+            vec![at + v * 2., at - v * 2. + v.rot90() * 3., at - v * 2. - v.rot90() * 3.],
             MUTED,
             Stroke::NONE,
         ));
@@ -202,13 +162,13 @@ pub fn scroll_ends<R>(ui: &mut Ui, mut scroll: scroll_area::ScrollAreaOutput<R>,
     }
     let length = visible - 28.;
     let thumb = (length * visible / content).clamp(12., length);
-    let at = start
-        + direction * (14. + (length - thumb) * scroll.state.offset[axis] / (content - visible));
+    let at = start + direction * (14. + (length - thumb) * scroll.state.offset[axis] / (content - visible));
     let size = direction * thumb + direction.rot90().abs() * 14.;
-    p.rect_stroke(
-        Rect::from_min_size(at, size).shrink(0.5),
-        0.,
-        Stroke::new(1_f32, INK),
-        StrokeKind::Inside,
-    );
+    p.rect_stroke(Rect::from_min_size(at, size).shrink(0.5), 0., Stroke::new(1_f32, INK), StrokeKind::Inside);
+}
+
+pub fn chat_message(ui: &mut Ui, role: &str, body: &str) {
+    ui.add_space(9.);
+    ui.colored_label(if role == "You" { MUTED } else { crate::TEAL }, role);
+    ui.add(Label::new(body).wrap().selectable(true));
 }

@@ -1,6 +1,6 @@
 //! Trusted desktop builds only. No new CLI or MCP operations.
 //! The UI freezes the full snapshot before asking the operator to trust it.
-pub use crate::design::{describe, project};
+pub use crate::design::{describe, part_offset, project};
 use crate::{Result, Trace, live, process::Control, score, summary};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -10,7 +10,7 @@ use std::{
     sync::atomic::Ordering,
 };
 
-#[derive(Deserialize, serde::Serialize)]
+#[derive(Default, Deserialize, serde::Serialize)]
 pub(crate) struct Panel {
     pub inputs: BTreeMap<String, Contact>,
     pub outputs: BTreeMap<String, u8>,
@@ -41,9 +41,7 @@ impl Sketch {
     fn parse(input: &[u8]) -> Result<Self> {
         let sketch: Sketch = serde_json::from_slice(input)?;
         if sketch.board != crate::boards::UNO && (sketch.simulate || sketch.circuit.is_some()) {
-            return Err(
-                "Simulation and wiring require Arduino Uno. Use Build for this board.".into(),
-            );
+            return Err("Simulation and wiring require Arduino Uno. Use Build for this board.".into());
         }
         if let Some(pin) = sketch.probe
             && (!sketch.simulate
@@ -60,9 +58,7 @@ impl Sketch {
             if matches!(sketch.board.pins, crate::boards::Pins::Esp32(_))
                 && name.eq_ignore_ascii_case("build_opt.h")
             {
-                return Err(
-                    "ESP32 reserves build_opt.h for compiler flags. Rename this header.".into(),
-                );
+                return Err("ESP32 reserves build_opt.h for compiler flags. Rename this header.".into());
             }
             let Some((base, "h" | "cpp")) = name.split_once('.') else {
                 return Err("only .h and .cpp tabs are supported".into());
@@ -80,7 +76,7 @@ impl Sketch {
     }
 }
 
-fn valid_base(base: &str) -> bool {
+pub fn valid_base(base: &str) -> bool {
     base.len() <= 32
         && base.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
         && base.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -95,10 +91,7 @@ pub fn measurement(trace: &Trace, uart: &[u8], backend: &str) -> Value {
     data["end_exclusive"] = json!(trace.end_exclusive);
     // The display never receives an unbounded event vector. Score every edge
     // first, then send a contiguous window around the first offending period.
-    let index = report
-        .first_violation_cycle
-        .map(|t| trace.events.partition_point(|e| e.cycle < t))
-        .unwrap_or(0);
+    let index = report.first_violation_cycle.map(|t| trace.events.partition_point(|e| e.cycle < t)).unwrap_or(0);
     let start = index.saturating_sub(128);
     let end = trace.events.len().min(start + 256);
     data["events"] = json!(&trace.events[start..end]);
@@ -107,26 +100,20 @@ pub fn measurement(trace: &Trace, uart: &[u8], backend: &str) -> Value {
 }
 
 fn validated_panel(data: &Value) -> Result<Panel> {
-    let checked = crate::design::describe(&serde_json::to_vec(data)?)?;
+    let mut checked = crate::design::describe(&serde_json::to_vec(data)?)?;
     if checked["ready"] != true {
         return Err(checked["issue"].to_string().into());
     }
-    Ok(serde_json::from_value(checked["interactive"].clone())?)
+    Ok(serde_json::from_value(checked["interactive"].take())?)
 }
 
 fn request(control: &Control, input: &[u8]) -> Result<Value> {
     request_with_tools(control, input, None)
 }
 
-fn request_with_tools(
-    control: &Control,
-    input: &[u8],
-    tools: Option<&std::path::Path>,
-) -> Result<Value> {
+fn request_with_tools(control: &Control, input: &[u8], tools: Option<&std::path::Path>) -> Result<Value> {
     let lock = || match tools {
-        Some(path) => {
-            live::desktop_tools(path).map_err(|e| format!("Check Tools → Setup and folders. {e}"))
-        }
+        Some(path) => live::desktop_tools(path).map_err(|e| format!("Check Tools → Setup and folders. {e}")),
         None => live::lock_root().map_err(|e| e.to_string()),
     };
     if input == b"boards" {
@@ -141,39 +128,13 @@ fn request_with_tools(
     if let Some(bytes) = input.strip_prefix(b"proposal:") {
         return crate::design::propose(bytes);
     }
-    #[cfg(test)]
-    if input == b"1hz" || input == b"2hz" {
-        let (bytes, uart): (&[u8], &[u8]) = if input == b"1hz" {
-            (
-                include_bytes!("../evidence/m1a/simavr/1hz/trace.json"),
-                include_bytes!("../evidence/m1a/simavr/1hz/uart.bin"),
-            )
-        } else {
-            (include_bytes!("../evidence/m1a/simavr/2hz/trace.json"), b"")
-        };
-        return Ok(
-            json!({"measurement":measurement(&serde_json::from_slice(bytes)?, uart, "M1a replay · simavr 1.7")}),
-        );
-    }
     if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         return Err("desktop builds await host qualification, use replay".into());
     }
-    let sketch = prepared(input)?;
-    if sketch.panel.is_some() {
-        return lock()?.desktop(control, &sketch);
-    }
-    if sketch.simulate
-        && let Some(data) = &sketch.circuit
-    {
-        let mut graph: crate::circuit::Graph = serde_json::from_value(data.clone())?;
-        graph.normalize()?;
-        let obs = lock()?.button(
-            control,
-            &live::new_id("button")?,
-            &graph,
-            sketch.source.as_bytes(),
-            &sketch.tabs,
-        )?;
+    let (sketch, kit) = prepared(input)?;
+    if let Some(graph) = kit {
+        let obs =
+            lock()?.button(control, &live::new_id("button")?, &graph, sketch.source.as_bytes(), &sketch.tabs)?;
         let mut result = obs.summary.clone();
         result["flash_sha256"] = obs.digests["flash"].clone();
         let mut data = obs.summary;
@@ -187,9 +148,29 @@ fn request_with_tools(
     lock()?.desktop(control, &sketch)
 }
 
+/// Replay the bundled trace without a worker or any access to tools.
+pub fn replay(slow: bool) -> Result<Value> {
+    let (trace, uart): (&[u8], &[u8]) = if slow {
+        (
+            include_bytes!("../evidence/m1a/simavr/1hz/trace.json"),
+            include_bytes!("../evidence/m1a/simavr/1hz/uart.bin"),
+        )
+    } else {
+        (include_bytes!("../evidence/m1a/simavr/2hz/trace.json"), &[])
+    };
+    Ok(measurement(&serde_json::from_slice(trace)?, uart, "Replay · simavr 1.7"))
+}
+
 /// Fixed profiles shared by the desktop frontends.
 pub fn boards() -> Value {
     json!(crate::boards::BOARDS)
+}
+
+pub fn board_labels() -> Vec<(String, String)> {
+    crate::boards::BOARDS
+        .iter()
+        .map(|b| (b.id.into(), format!("{} {}", b.name, b.processor).trim_end().into()))
+        .collect()
 }
 
 /// Check a frozen snapshot without loading tools or touching the filesystem.
@@ -200,31 +181,26 @@ pub fn validate(input: &[u8]) -> Result<()> {
     prepared(input).map(|_| ())
 }
 
-fn prepared(input: &[u8]) -> Result<Sketch> {
+fn prepared(input: &[u8]) -> Result<(Sketch, Option<crate::circuit::Graph>)> {
     let mut sketch = Sketch::parse(input)?;
-    if let Some(pin) = sketch.probe {
-        let panel = match &sketch.circuit {
-            None => Panel {
-                inputs: BTreeMap::new(),
-                outputs: BTreeMap::new(),
-            },
-            Some(data) => validated_panel(data)?,
-        };
-        if pin != 0 && !panel.inputs.values().any(|contact| contact.pin == pin) {
-            return Err("choose a wired digital contact for the pin test".into());
-        }
-        sketch.panel = Some(panel);
-    } else if sketch.simulate
-        && let Some(data) = &sketch.circuit
-    {
-        if data["version"] == 2 {
-            sketch.panel = Some(validated_panel(data)?);
-        } else {
-            let mut graph: crate::circuit::Graph = serde_json::from_value(data.clone())?;
-            graph.normalize()?;
+    if sketch.simulate {
+        match &sketch.circuit {
+            Some(data) if data["version"] == 2 => sketch.panel = Some(validated_panel(data)?),
+            Some(data) => {
+                let mut graph = crate::circuit::Graph::deserialize(data)?;
+                graph.normalize()?;
+                return Ok((sketch, Some(graph)));
+            }
+            None if sketch.probe.is_some() => sketch.panel = Some(Panel::default()),
+            None => (),
         }
     }
-    Ok(sketch)
+    if let Some(pin @ 1..) = sketch.probe
+        && !sketch.panel.as_ref().is_some_and(|p| p.inputs.values().any(|c| c.pin == pin))
+    {
+        return Err("choose a wired digital contact for the pin test".into());
+    }
+    Ok((sketch, None))
 }
 
 /// One worker per operator-approved snapshot. Only the worker calls run.
@@ -233,10 +209,7 @@ pub struct Operation(Control);
 
 impl Default for Operation {
     fn default() -> Self {
-        Self(Control {
-            diagnostics: Some(Default::default()),
-            ..Default::default()
-        })
+        Self(Control { diagnostics: Some(Default::default()), ..Default::default() })
     }
 }
 
@@ -253,12 +226,7 @@ impl Operation {
         match request_with_tools(&self.0, snapshot, tools) {
             Ok(value) => value,
             Err(e) => {
-                let log = self
-                    .0
-                    .diagnostics
-                    .as_ref()
-                    .and_then(|d| d.lock().ok())
-                    .map(|d| d.clone());
+                let log = self.0.diagnostics.as_ref().and_then(|d| d.lock().ok()).map(|d| d.clone());
                 json!({"error":e.to_string(),"log":log})
             }
         }
@@ -283,10 +251,7 @@ impl Operation {
 // finishes. Cancellation and panel polling may run concurrently. No exceptions cross FFI.
 #[unsafe(no_mangle)]
 pub extern "C" fn lab_control() -> *mut Control {
-    Box::into_raw(Box::new(Control {
-        diagnostics: Some(Default::default()),
-        ..Default::default()
-    }))
+    Box::into_raw(Box::new(Control { diagnostics: Some(Default::default()), ..Default::default() }))
 }
 
 #[unsafe(no_mangle)]
@@ -334,20 +299,14 @@ unsafe extern "C" fn lab_run(handle: *const Control, data: *const u8, len: usize
         match request(control, bytes) {
             Ok(value) => value,
             Err(e) => {
-                let log = control
-                    .diagnostics
-                    .as_ref()
-                    .and_then(|d| d.lock().ok())
-                    .map(|d| d.clone());
+                let log = control.diagnostics.as_ref().and_then(|d| d.lock().ok()).map(|d| d.clone());
                 json!({"error":e.to_string(),"log":log})
             }
         }
     })
     .unwrap_or_else(|_| json!({"error":"worker panicked"}));
     // JSON escapes all NUL bytes.
-    CString::new(result.to_string())
-        .expect("serialized JSON")
-        .into_raw()
+    CString::new(result.to_string()).expect("serialized JSON").into_raw()
 }
 
 #[unsafe(no_mangle)]
@@ -462,12 +421,7 @@ mod tests {
 
     #[test]
     fn esp32_rejects_recipe_inputs_before_tool_access() {
-        for name in [
-            "build_opt.h",
-            "BUILD_OPT.h",
-            "partitions.csv",
-            "bootloader.bin",
-        ] {
+        for name in ["build_opt.h", "BUILD_OPT.h", "partitions.csv", "bootloader.bin"] {
             let input = json!({"board":"esp32s3","source":"","tabs":{name:""},"simulate":false});
             assert!(Sketch::parse(&serde_json::to_vec(&input).unwrap()).is_err());
         }
@@ -481,22 +435,9 @@ mod tests {
         }
         let unwired = br#"{"source":"","tabs":{},"simulate":true,"probe":2}"#;
         if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            assert!(
-                request(&Control::default(), unwired)
-                    .unwrap_err()
-                    .to_string()
-                    .contains("wired")
-            );
+            assert!(request(&Control::default(), unwired).unwrap_err().to_string().contains("wired"));
         }
-        for name in [
-            "../x.h",
-            "bad\\path.cpp",
-            "/etc/.h",
-            "a.ino",
-            "sketch.yaml",
-            "x.a.h",
-            ".cpp",
-        ] {
+        for name in ["../x.h", "bad\\path.cpp", "/etc/.h", "a.ino", "sketch.yaml", "x.a.h", ".cpp"] {
             let data = json!({"source":"","tabs":{name:""},"simulate":true});
             assert!(Sketch::parse(data.to_string().as_bytes()).is_err());
         }
@@ -507,15 +448,11 @@ mod tests {
 
     #[test]
     fn desktop_replay_preserves_first_failure() {
-        let result = request(&Control::default(), b"1hz").unwrap();
-        let pulse = &result["measurement"];
+        let pulse = replay(true).unwrap();
         assert_eq!(pulse["verdict"], "fail");
         assert_eq!(pulse["first_violation_cycle"], 32_183_295);
         assert_eq!(pulse["measured"]["period_cycles"], 16_000_006);
         assert_eq!(pulse["uart"], json!(b"PASS 2 Hz\r\n"));
-        assert_eq!(
-            request(&Control::default(), b"2hz").unwrap()["measurement"]["verdict"],
-            "pass"
-        );
+        assert_eq!(replay(false).unwrap()["verdict"], "pass");
     }
 }

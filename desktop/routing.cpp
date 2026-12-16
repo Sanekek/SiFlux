@@ -16,7 +16,7 @@ struct Axis {
     int lower(double v) const { return std::lower_bound(lines.begin(), lines.end(), v) - lines.begin(); }
     int upper(double v) const { return std::upper_bound(lines.begin(), lines.end(), v) - lines.begin(); }
     int size() const { return int(lines.size()); }
-    void finish(double start, double end) {
+    void finish(double start, double end, int limit) {
         const auto [lo, hi] = std::minmax(start, end);
         const double mid = (lo + hi) / 2;
         lines.insert(lines.end(), {lo, hi, mid, lo - pitch, hi + pitch});
@@ -24,7 +24,7 @@ struct Axis {
         lines.erase(std::unique(lines.begin(), lines.end()), lines.end());
         // Bound the search even on a full canvas. Keep the outer bypasses,
         // both terminals and the tracks nearest the span of this connection.
-        if (size() > 80) {
+        if (size() > limit) {
             auto distance = [&](double v) {
                 if (v == lo || v == hi || v == mid)
                     return -1.;
@@ -32,8 +32,8 @@ struct Axis {
             };
             std::stable_sort(lines.begin() + 1, lines.end() - 1,
                              [&](double a, double b) { return distance(a) < distance(b); });
-            lines[79] = lines.back();
-            lines.resize(80);
+            lines[limit - 1] = lines.back();
+            lines.resize(limit);
             std::sort(lines.begin(), lines.end());
         }
     }
@@ -188,12 +188,19 @@ bool intersects(const QPolygonF &path, const QRectF &box) {
 }
 
 QPolygonF route(Port a, Port b, const QList<QRectF> &obstacles, const QList<QPolygonF> &occupied,
-                const QPolygonF &previous, const QList<QPolygonF> &shared) {
+                const QPolygonF &previous, const QList<QPolygonF> &shared, bool preview) {
     // Facing pins closer than two stubs already have a direct exit.
     const auto gap = b.point - a.point;
     if (gap.manhattanLength() < 2 * pitch && a.outward == -b.outward &&
         QPointF::dotProduct(gap, a.outward) == gap.manhattanLength())
         return {a.point, b.point};
+    // Keep the drag search near its endpoints. Include tracks a pitch
+    // outside the window for clearance, and retry without the window if
+    // the local grid cannot find an unobstructed path.
+    const bool local = preview && occupied.size() > 32;
+    constexpr double margin = 4 * pitch;
+    const auto window = QRectF(a.point, b.point).normalized().adjusted(-margin, -margin, margin, margin);
+    const auto nearby = window.adjusted(-pitch, -pitch, pitch, pitch);
     Grid grid;
     for (const auto &box : obstacles) {
         grid.x.lines.insert(grid.x.lines.end(), {box.left(), box.right()});
@@ -201,6 +208,8 @@ QPolygonF route(Port a, Port b, const QList<QRectF> &obstacles, const QList<QPol
     }
     auto addLanes = [&](const QPolygonF &wire) {
         for (int k = 1; k < wire.size(); ++k) {
+            if (local && !nearby.intersects(QRectF(wire[k - 1], wire[k]).normalized().adjusted(-1, -1, 1, 1)))
+                continue;
             bool vertical = wire[k].x() == wire[k - 1].x();
             double v = vertical ? wire[k].x() : wire[k].y();
             auto &lines = vertical ? grid.x.lines : grid.y.lines;
@@ -220,8 +229,19 @@ QPolygonF route(Port a, Port b, const QList<QRectF> &obstacles, const QList<QPol
         addLanes(wire);
     }
     const auto start = a.point + a.outward * pitch, end = b.point + b.outward * pitch;
-    grid.x.finish(start.x(), end.x());
-    grid.y.finish(start.y(), end.y());
+    if (local) {
+        auto trim = [](Axis &axis, double lo, double hi) {
+            auto &lines = axis.lines;
+            lines.erase(
+                std::remove_if(lines.begin(), lines.end(), [&](double v) { return v < lo || v > hi; }),
+                lines.end());
+            lines.insert(lines.end(), {lo, hi});
+        };
+        trim(grid.x, window.left(), window.right());
+        trim(grid.y, window.top(), window.bottom());
+    }
+    grid.x.finish(start.x(), end.x(), local ? 32 : 80);
+    grid.y.finish(start.y(), end.y(), local ? 32 : 80);
     grid.states.resize(2 * grid.x.size() * grid.y.size());
     for (const auto &box : obstacles)
         for (int axis : {0, 1})
@@ -249,8 +269,13 @@ QPolygonF route(Port a, Port b, const QList<QRectF> &obstacles, const QList<QPol
     for (const auto &wire : shared)
         grid.wire(wire, Grid::Wire::Shared);
     for (const auto &wire : occupied)
-        grid.wire(wire, Grid::Wire::Independent);
+        if (!local || intersects(wire, nearby))
+            grid.wire(wire, Grid::Wire::Independent);
     auto points = grid.search(start, end, a.outward, b.outward);
+    if (local &&
+        (points.isEmpty() || std::any_of(obstacles.cbegin(), obstacles.cend(),
+                                         [&](const QRectF &box) { return intersects(points, box); })))
+        return route(a, b, obstacles, occupied, previous, shared);
     points.prepend(a.point);
     points.append(b.point);
     QPolygonF result;

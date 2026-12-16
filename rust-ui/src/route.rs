@@ -22,11 +22,7 @@ fn finish(lines: &mut Vec<f32>, a: f32, b: f32) {
     if n > 80 {
         // Retain the outside bypasses, terminals and middle track.
         lines[1..n - 1].sort_by_key(|&v| {
-            if v == lo || v == hi || v == mid {
-                0
-            } else {
-                (lo - v).max(v - hi).max(0.).to_bits() + 1
-            }
+            if v == lo || v == hi || v == mid { 0 } else { (lo - v).max(v - hi).max(0.).to_bits() + 1 }
         });
         lines[79] = lines[n - 1];
         lines.truncate(80);
@@ -64,12 +60,8 @@ impl Grid {
     fn visit(&mut self, area: Rect, axis: usize, mut f: impl FnMut(&mut Edge, f32, f32, f32)) {
         let along = &self.axes[axis];
         let across = &self.axes[1 - axis];
-        let first = along
-            .partition_point(|&x| x <= area.min[axis])
-            .saturating_sub(1);
-        let last = along
-            .partition_point(|&x| x < area.max[axis])
-            .min(along.len() - 1);
+        let first = along.partition_point(|&x| x <= area.min[axis]).saturating_sub(1);
+        let last = along.partition_point(|&x| x < area.max[axis]).min(along.len() - 1);
         let top = across.partition_point(|&x| x <= area.min[1 - axis]);
         let bottom = across.partition_point(|&x| x < area.max[1 - axis]);
         let w = self.axes[0].len();
@@ -88,11 +80,7 @@ impl Grid {
             let mut margin = Vec2::splat(PITCH);
             margin[axis] = 0.;
             let area = run.expand2(margin);
-            let clearance = if kind == Track::Shared {
-                run.expand(PITCH)
-            } else {
-                area
-            };
+            let clearance = if kind == Track::Shared { run.expand(PITCH) } else { area };
             self.visit(clearance, axis, |edge, at, lo, hi| {
                 if kind != Track::Independent && at == lane {
                     if lo < run.max[axis] && hi > run.min[axis] {
@@ -123,10 +111,7 @@ impl Grid {
         let mut queue = BinaryHeap::new();
         let priority = |node: usize, cost: f64| {
             // Non-negative finite f64 values have the same order as their bits.
-            Reverse((
-                (cost + REUSE * distance(self.point(node) - end)).to_bits(),
-                node,
-            ))
+            Reverse(((cost + REUSE * distance(self.point(node) - end)).to_bits(), node))
         };
         for axis in 0..2 {
             if from == Vec2::ZERO || from[axis] != 0. {
@@ -147,12 +132,7 @@ impl Grid {
             }
             let base = node & !1;
             if base == target {
-                let total = cost
-                    + if to == Vec2::ZERO || to[node % 2] != 0. {
-                        0.
-                    } else {
-                        BEND
-                    };
+                let total = cost + if to == Vec2::ZERO || to[node % 2] != 0. { 0. } else { BEND };
                 if total < best {
                     best = total;
                     finish = Some(node);
@@ -170,18 +150,12 @@ impl Grid {
                     let next = if forward { base + step } else { base - step };
                     let edge = self.edges[base.min(next) + axis];
                     let delta = self.point(next) - here;
-                    if (base == source && delta.dot(from) < 0.)
-                        || (next == target && delta.dot(to) > 0.)
-                    {
+                    if (base == source && delta.dot(from) < 0.) || (next == target && delta.dot(to) > 0.) {
                         continue;
                     }
-                    let turn = if node % 2 == axis {
-                        0.
-                    } else {
-                        BEND + 0.001 * distance(here - start.lerp(end, 0.5))
-                    };
-                    let value =
-                        cost + turn + edge.cost + (edge.rate + edge.penalty) * distance(delta);
+                    let turn =
+                        if node % 2 == axis { 0. } else { BEND + 0.001 * distance(here - start.lerp(end, 0.5)) };
+                    let value = cost + turn + edge.cost + (edge.rate + edge.penalty) * distance(delta);
                     if value < states[next + axis].0 {
                         states[next + axis] = (value, Some(node));
                         queue.push(priority(next + axis, value));
@@ -234,17 +208,8 @@ pub fn path(
     for axis in 0..2 {
         finish(&mut axes[axis], start[axis], end[axis]);
     }
-    let mut grid = Grid {
-        edges: vec![
-            Edge {
-                cost: 0.,
-                rate: 1.,
-                penalty: 0.
-            };
-            2 * axes[0].len() * axes[1].len()
-        ],
-        axes,
-    };
+    let mut grid =
+        Grid { edges: vec![Edge { cost: 0., rate: 1., penalty: 0. }; 2 * axes[0].len() * axes[1].len()], axes };
     for &rect in obstacles {
         for axis in 0..2 {
             grid.visit(rect, axis, |e, _, _, _| e.cost = 1e9);
@@ -274,14 +239,7 @@ pub fn path(
     for shared in [true, false] {
         for &(wire, common) in tracks {
             if shared == common {
-                grid.wire(
-                    wire,
-                    if shared {
-                        Track::Shared
-                    } else {
-                        Track::Independent
-                    },
-                );
+                grid.wire(wire, if shared { Track::Shared } else { Track::Independent });
             }
         }
     }
@@ -301,17 +259,25 @@ pub fn path(
 }
 
 // Only the first divergence from a shared terminal is a real branch.
-pub fn branch(a: &[Pos2], b: &[Pos2]) -> Option<Pos2> {
-    let k = a.iter().zip(b).position(|(p, q)| p != q)?;
-    if k == 0 {
+pub fn branch(a: impl Iterator<Item = Pos2>, b: impl Iterator<Item = Pos2>) -> Option<Pos2> {
+    let mut points = a.zip(b);
+    let (start, other) = points.next()?;
+    if start != other {
         return None;
     }
-    let mut turn = a[k - 1];
-    let (u, v) = (a[k] - turn, b[k] - turn);
-    if u.dot(v) > 0. {
-        turn += if distance(u) < distance(v) { u } else { v };
+    let mut turn = start;
+    for (p, q) in points {
+        if p == q {
+            turn = p;
+            continue;
+        }
+        let (u, v) = (p - turn, q - turn);
+        if u.dot(v) > 0. {
+            turn += if distance(u) < distance(v) { u } else { v };
+        }
+        return (turn != start).then_some(turn);
     }
-    (turn != a[0]).then_some(turn)
+    None
 }
 #[test]
 fn centered_elbows_detours_and_shared_branches() {
@@ -326,8 +292,8 @@ fn centered_elbows_detours_and_shared_branches() {
         assert!(!Rect::from_two_pos(edge[0], edge[1]).intersects(block.shrink(0.01)));
     }
     assert_eq!(
-        branch(&direct, &[a.0, pos2(70., 0.), pos2(70., 10.)]),
+        branch(direct.iter().copied(), [a.0, pos2(70., 0.), pos2(70., 10.)].into_iter()),
         Some(pos2(50., 0.))
     );
-    assert_eq!(branch(&direct, &[a.0, pos2(0., 20.)]), None);
+    assert_eq!(branch(direct.into_iter(), [a.0, pos2(0., 20.)].into_iter()), None);
 }

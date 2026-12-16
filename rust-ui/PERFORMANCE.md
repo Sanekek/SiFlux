@@ -1,0 +1,46 @@
+# SiFlux Rust desktop performance · 16 December 2026
+
+The second cleanup made copying and validation faster. Full-frame CPU times moved by about 1% or less. A drag that crosses grid cells now costs about 4.6 µs more per preview update. No application-wide speedup follows from these measurements.
+
+## Editor and circuit operations
+
+Each time is the median of 15 release runs. The change column gives the median of the 15 paired percentage changes, with the middle half of those changes in parentheses. Negative means less time. Taking medians separately can give a slightly different ratio.
+
+| Workload | Before | After | Paired change (25th to 75th percentile) | Faster pairs |
+|---|---:|---:|---:|---:|
+| Copy resistor and LED | 12.91 µs | 0.60 µs | −95.4% (−95.5 to −95.3%) | 15/15 |
+| Repeat same snapped drag | 3.65 µs | 0.010 µs | −99.74% (−99.74 to −99.73%) | 15/15 |
+| Move to another grid cell | 14.47 µs | 19.10 µs | +31.7% (+29.6 to +33.8%) | 0/15 |
+| Validate and describe RGB circuit | 77.92 µs | 67.34 µs | −13.3% (−13.7 to −12.8%) | 15/15 |
+| Prepare Uno simulation snapshot | 192.27 µs | 168.31 µs | −12.8% (−13.3 to −12.3%) | 15/15 |
+| Route all 17 wires | 2.498 ms | 2.522 ms | +0.7% (+0.2 to +1.9%) | 3/15 |
+| Sketch frame | 51.09 µs | 51.72 µs | +1.2% (+0.3 to +1.7%) | 2/15 |
+| RGB circuit frame | 97.91 µs | 97.25 µs | −0.2% (−1.9 to +0.9%) | 9/15 |
+
+The copy command retains selected parts and their internal wires. Repeated drag events can now reuse a preview. The 10 ns result measures just that early return. Moving across cells rebuilds the diagram, including its new connected-pin index. Profiling that index separately would test whether it explains the regression. Routing and drawing are outside both drag measurements.
+
+With this fixture, roughly 56% of drag updates would need to reuse a position to offset the extra cost of changed positions. This estimate uses the two median time differences. Actual pointer-event distributions were not measured.
+
+## Window and binary measurements
+
+| Metric | Before | After |
+|---|---:|---:|
+| Warm launch to window mapped, median | 43.73 ms | 43.60 ms |
+| Warm launch, p95 | 49.41 ms | 48.48 ms |
+| Idle proportional memory, median | 96,087 KiB | 95,923 KiB |
+| Idle resident memory, median | 163,136 KiB | 162,868 KiB |
+| Stripped executable | 9,848,464 bytes | 9,839,544 bytes |
+
+Startup was effectively unchanged. Across 30 alternating pairs after one warm-up pair, the median paired change was −0.18% and the middle half ranged from −2.43% to +1.25%. The new build won 16 pairs. The executable shrank by 8,920 bytes (0.09%).
+
+A private Sway 1.12 session used a 1366 × 850 headless output, Pixman, software GL and empty temporary sketchbooks. Timing ended at the compositor’s new-window event. Sway reported that its optional wallpaper utility was missing. Both builds mapped successfully. Three separate idle launches per build settled for one second before five seconds of CPU sampling and a memory reading from Linux smaps_rollup. Both builds recorded zero additional CPU ticks in each interval. These short samples cannot establish a sustained CPU or memory improvement.
+
+## Method and reproduction
+
+The baseline is the saved working tree immediately before the second cleanup, including the first UI refactor. The candidate is the working tree immediately afterward. Both share Git base `a7a9ad699f15237aff312034f260ecae1429596f`. Neither snapshot is identical to that commit.
+
+- Linux x86-64 7.3.6-17-omarchy, Intel Core i5-13420H, powersave governor, rustc 1.99.1. Both builds used the same locked dependencies and release profile. No network, Qt, provider, firmware compiler or physical device was involved.
+- Each CPU run used a fresh release test process on logical CPU 2, alternating version order and discarding one warm-up pair. Each operation warmed up ten times, then ran in batches of 32 for at least 110 ms. Results use elapsed time per iteration. Other host activity and CPU frequency were uncontrolled.
+- The [RGB fixture](../fixtures/multi.json) has 11 parts including the Uno. Copy and drag use r1 and red. Drag repeats a fixed offset or alternates offsets 20 units apart. Routing starts with empty routes and runs to completion. The UI tests run 12 settling frames per view, then measure egui layout, dialogs and draft checks at 1362 × 822 without GPU presentation. These timings do not measure FPS, input latency, agent inference or firmware execution.
+- The local reproduction bundle is under `target/refactor-bench/`. Run `bash target/refactor-bench/reproduce.sh` from the trusted checkout with cached Cargo sources, Python 3, taskset and Sway. The script rebuilds both snapshots in temporary folders and prints their location. Raw data are in `samples.csv` and `windows.jsonl`. The bundle is a local build artifact and can be removed by Cargo clean.
+- SHA-256 of the sorted source checksum listing, produced by the reproduction script, was `2b0dbdcce0393c9c2451b71c33fc49250443404fe5204ec130e1b54f997f1498` before and `cabadb1c5197dd105a77678e6202308ed271713e3722af199edf33414a974e4a` after. The UI lockfile SHA-256 was `5c9687ac9ec9fb505d313b51c365537d7afaffbceaadaa67ef989e2d90fda691`.

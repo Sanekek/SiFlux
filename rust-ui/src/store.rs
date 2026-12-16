@@ -48,33 +48,22 @@ fn read(path: &Path, limit: u64) -> Result<String> {
     Ok(s)
 }
 fn write_new(path: &Path, data: &[u8]) -> Result<()> {
-    let mut file = File::options()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
+    let mut file = File::options().write(true).create_new(true).mode(0o600).open(path)?;
     file.write_all(data)?;
     file.sync_all()?;
     Ok(())
 }
 fn load(dir: &File, name: &str) -> Result<Project> {
-    let mut p = Project {
-        name: name.into(),
-        files: Default::default(),
-        graph: None,
-    };
+    let mut p = Project { name: name.into(), files: Default::default(), graph: None };
     for (i, item) in fs::read_dir(pinned(dir))?.enumerate() {
         if i >= 10 {
             return Err("Too many project entries".into());
         }
         let item = item?;
-        let key = item
-            .file_name()
-            .into_string()
-            .map_err(|_| "Invalid filename")?;
+        let key = item.file_name().into_string().map_err(|_| "Invalid filename")?;
         let text = read(&item.path(), 65536)?;
         if key == "circuit.json" {
-            p.graph = Some(embedded_lab::desktop::describe(text.as_bytes())?["graph"].clone());
+            p.graph = Some(embedded_lab::desktop::describe(text.as_bytes())?["graph"].take());
         } else {
             p.files.insert(key, text);
         }
@@ -101,11 +90,7 @@ impl Book {
         Ok(fs::read_link(pinned(&self.0))?)
     }
     fn access(path: &Path, create: bool) -> Result<Self> {
-        if !path.is_absolute()
-            || path
-                .components()
-                .any(|c| matches!(c, std::path::Component::ParentDir))
-        {
+        if !path.is_absolute() || path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
             return Err("Use an absolute private sketchbook path without traversal".into());
         }
         let parent = path.parent().ok_or("Choose a private folder")?;
@@ -135,8 +120,7 @@ impl Book {
         if file.metadata()?.mode() & 0o077 != 0 {
             return Err("Use a private sketchbook (mode 0700)".into());
         }
-        file.try_lock()
-            .map_err(|_| "Sketchbook is already in use")?;
+        file.try_lock().map_err(|_| "Sketchbook is already in use")?;
         Ok(Self(file))
     }
     pub fn names(&self) -> Result<Vec<String>> {
@@ -195,16 +179,10 @@ impl Book {
             }
             let fd = self.0.as_raw_fd();
             let name = CString::new(p.name.as_str())?;
-            let flags = if base.is_some() {
-                libc::RENAME_EXCHANGE
-            } else {
-                libc::RENAME_NOREPLACE
-            };
+            let flags = if base.is_some() { libc::RENAME_EXCHANGE } else { libc::RENAME_NOREPLACE };
             // SAFETY: both NUL-terminated single names and the pinned directory
             // descriptor stay alive throughout the atomic Linux rename.
-            if unsafe { libc::renameat2(fd, c".siflux-stage".as_ptr(), fd, name.as_ptr(), flags) }
-                != 0
-            {
+            if unsafe { libc::renameat2(fd, c".siflux-stage".as_ptr(), fd, name.as_ptr(), flags) } != 0 {
                 return Err(std::io::Error::last_os_error().into());
             }
             Ok(())
@@ -232,39 +210,39 @@ impl Book {
         }
         Ok(())
     }
-    pub fn preferences(&self) -> Result<Option<Preferences>> {
-        let path = pinned(&self.0).join(".rust-preferences.json");
+    fn read_json<T: serde::de::DeserializeOwned>(&self, name: &str, limit: u64) -> Result<Option<T>> {
+        let path = pinned(&self.0).join(name);
         match path.symlink_metadata() {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
-            Ok(_) => Ok(Some(serde_json::from_str(&read(&path, 4096)?)?)),
+            Ok(_) => Ok(Some(serde_json::from_str(&read(&path, limit)?)?)),
         }
     }
-
-    pub fn save_preferences(&self, preferences: &Preferences) -> Result<()> {
-        let root = pinned(&self.0);
-        let tmp = root.join(".rust-preferences.tmp");
-        // The exclusive sketchbook lock also covers interrupted preference writes.
-        if tmp.symlink_metadata().is_ok() {
-            fs::remove_file(&tmp)?;
+    // Only preference and trust writes can discard an interrupted staging file under the book lock.
+    fn replace_record(&self, tmp: &str, path: &Path, bytes: &[u8]) -> Result<()> {
+        let temp = pinned(&self.0).join(tmp);
+        if temp.symlink_metadata().is_ok() {
+            fs::remove_file(&temp)?;
         }
-        write_new(&tmp, &serde_json::to_vec(preferences)?)?;
-        fs::rename(tmp, root.join(".rust-preferences.json"))?;
+        write_new(&temp, bytes)?;
+        fs::rename(temp, path)?;
+        Ok(())
+    }
+    pub fn preferences(&self) -> Result<Option<Preferences>> {
+        self.read_json(".rust-preferences.json", 4096)
+    }
+    pub fn save_preferences(&self, preferences: &Preferences) -> Result<()> {
+        let path = pinned(&self.0).join(".rust-preferences.json");
+        self.replace_record(".rust-preferences.tmp", &path, &serde_json::to_vec(preferences)?)?;
         self.0.sync_all()?;
         Ok(())
     }
-
     pub fn draft(&self) -> Result<Option<Project>> {
-        let path = pinned(&self.0).join(".rust-draft");
-        if let Err(e) = path.symlink_metadata() {
-            if e.kind() == ErrorKind::NotFound {
-                return Ok(None);
-            }
-            return Err(e.into());
+        let draft: Option<Project> = self.read_json(".rust-draft", 4_000_000)?;
+        if let Some(p) = &draft {
+            p.check()?;
         }
-        let p: Project = serde_json::from_str(&read(&path, 4_000_000)?)?;
-        p.check()?;
-        Ok(Some(p))
+        Ok(draft)
     }
     pub fn recoverable(&self, p: Option<&Project>) -> Result<()> {
         let root = pinned(&self.0);
@@ -296,21 +274,12 @@ impl Book {
     pub fn trusted(&self, project: &Project, board: &str) -> bool {
         self.trust_path(&project.name)
             .and_then(|path| read(&path, 128))
-            .is_ok_and(|saved| {
-                Self::fingerprint(project, board).is_ok_and(|current| current == saved)
-            })
+            .is_ok_and(|saved| Self::fingerprint(project, board).is_ok_and(|current| current == saved))
     }
 
     pub fn trust(&self, project: &Project, board: &str) -> Result<()> {
         let path = self.trust_path(&project.name)?;
-        let temp = pinned(&self.0).join(".rust-trust-new.tmp");
-        // Recover a staging file left by an interrupted write under the book lock.
-        if temp.symlink_metadata().is_ok() {
-            fs::remove_file(&temp)?;
-        }
-        write_new(&temp, Self::fingerprint(project, board)?.as_bytes())?;
-        fs::rename(temp, path)?;
-        Ok(())
+        self.replace_record(".rust-trust-new.tmp", &path, Self::fingerprint(project, board)?.as_bytes())
     }
 
     pub fn forget_trust(&self, name: &str) -> Result<()> {

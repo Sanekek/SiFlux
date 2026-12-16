@@ -15,9 +15,7 @@ impl Probe {
         if sample & 1 == 0 {
             return 0;
         }
-        let ms = now
-            .duration_since(*self.start.get_or_insert(now))
-            .as_millis() as u64;
+        let ms = now.duration_since(*self.start.get_or_insert(now)).as_millis() as u64;
         // Read the preceding publication before issuing the next command.
         // Advance at most one phase at a time even if the host stalls.
         let mut command = 0;
@@ -58,10 +56,7 @@ impl Probe {
                     }
                 }
             }
-            pins.insert(
-                format!("D{pin}"),
-                json!({"samples":changes,"omitted":omitted}),
-            );
+            pins.insert(format!("D{pin}"), json!({"samples":changes,"omitted":omitted}));
         }
         Ok(json!({
             "coverage":"Latest panel samples only. Host ms since first poll, not MCU time. May repeat or miss changes. Input levels may float. No timing or electrical verdict.",
@@ -104,10 +99,7 @@ mod tests {
         assert_eq!(report["pins"]["D13"]["samples"][1], json!([10, true, true]));
         assert_eq!(report["pins"]["D13"]["omitted"], 4);
         assert_eq!(report["uart_omitted"], 4);
-        assert_eq!(
-            report["commands"],
-            json!([[0, 0], [1000, 8], [2000, 0], [3000, 1]])
-        );
+        assert_eq!(report["commands"], json!([[0, 0], [1000, 8], [2000, 0], [3000, 1]]));
         assert!(Probe::default().report(0, 0, &[]).is_err());
     }
 }

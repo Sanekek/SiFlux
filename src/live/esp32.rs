@@ -11,21 +11,13 @@ fn verify(path: &Path, expected: &str) -> Result<()> {
 
 fn preflight_esp(root: &Path, board: Board) -> Result<()> {
     // Pinned platform hooks interpolate the staged paths into Bash commands.
-    if !root
-        .as_os_str()
-        .as_encoded_bytes()
-        .iter()
-        .all(|b| b.is_ascii_alphanumeric() || b"/._+-".contains(b))
-    {
+    if !root.as_os_str().as_encoded_bytes().iter().all(|b| b.is_ascii_alphanumeric() || b"/._+-".contains(b)) {
         return Err("ESP32 requires a simple tool path without spaces or shell characters".into());
     }
     let esp = root.join("esp32");
     let pins = esp.join("archives.json");
     if !pins.is_file() {
-        return Err(
-            "ESP32 tools missing. Run python3 tools/esp32_setup.py with the cached archives."
-                .into(),
-        );
+        return Err("ESP32 tools missing. Run python3 tools/esp32_setup.py with the cached archives.".into());
     }
     check_path(&pins)?;
     if read(&pins, 8192)? != include_bytes!("../../tools/esp32-archives.json") {
@@ -40,14 +32,8 @@ fn preflight_esp(root: &Path, board: Board) -> Result<()> {
             Ok(_) => return Err("Unapproved ESP32 recipe override".into()),
         }
     }
-    verify(
-        &core.join("boards.txt"),
-        "31c820f215889dfb1da31fc437c59f6a5684f483de84f867942f9bcbf4828f37",
-    )?;
-    verify(
-        &core.join("platform.txt"),
-        "a205ad3ee8db95e95b4ba2419413af78dfb79145782ac847146f1396e875b187",
-    )?;
+    verify(&core.join("boards.txt"), "31c820f215889dfb1da31fc437c59f6a5684f483de84f867942f9bcbf4828f37")?;
+    verify(&core.join("platform.txt"), "a205ad3ee8db95e95b4ba2419413af78dfb79145782ac847146f1396e875b187")?;
     verify(
         &core.join("tools/gen_esp32part.py"),
         "b82195fe2ff6b0841a8c8927e07cc90efc31695168f4c6b776194fa9b4f2950c",
@@ -68,56 +54,25 @@ fn preflight_esp(root: &Path, board: Board) -> Result<()> {
         )?;
     }
     let (partition, expected) = if board.id == "esp32cam" {
-        (
-            "huge_app.csv",
-            "46c75a0243c80cae6a1a95cc28b47a29ff6c8239d370986c39332596758c17de",
-        )
+        ("huge_app.csv", "46c75a0243c80cae6a1a95cc28b47a29ff6c8239d370986c39332596758c17de")
     } else {
-        (
-            "default.csv",
-            "2683fd26b661bc909dcb8a9f05723d36c4000f9396995941a278fda409b753f7",
-        )
+        ("default.csv", "2683fd26b661bc909dcb8a9f05723d36c4000f9396995941a278fda409b753f7")
     };
     verify(&core.join("tools/partitions").join(partition), expected)?;
     let (variant, digest) = match board.id {
-        "esp32" | "esp32cam" => (
-            "esp32",
-            "4468b01f68155d1f5c8144c336ff1a702adfcd216e90528e52008f32d259cfd2",
-        ),
-        "esp32s2" => (
-            "esp32s2",
-            "a7f9e86b1d787a78776002d36e78300c8bcb1667ea97837d9f567daa06f6113e",
-        ),
-        "esp32s3" => (
-            "esp32s3",
-            "fe230e638996db32a1e4ea8a3ea43a7ed1b3197070898b8b5a0adbbf8eeb2c5d",
-        ),
-        "esp32c3" => (
-            "esp32c3",
-            "d8d56d687a293fa3a63a9f4ef1cd8f1eb2d9ff8f69424e60c37291e0f6eff7e0",
-        ),
-        "esp32c6" => (
-            "esp32c6",
-            "bc5ca79ead7b098eed0c2edc697426575a524cfa3a3cc8c34e1c54b71958ec4b",
-        ),
-        "nodemcu-32s" => (
-            "nodemcu-32s",
-            "f0800256f0b16691b20c7bb93ac83cb18efe76c3d13c125c0e12a1b39838edd9",
-        ),
-        "esp32doit-devkit-v1" => (
-            "doitESP32devkitV1",
-            "16027150f1a7fdb055f23d1d59fba3490f93b204d81a5cb2b765676bb248b522",
-        ),
-        "lolin32" => (
-            "lolin32",
-            "1d12842af264352bc17a2882c2575b13433d0643f0e02272aaa5a137dc9fa257",
-        ),
+        "esp32" | "esp32cam" => ("esp32", "4468b01f68155d1f5c8144c336ff1a702adfcd216e90528e52008f32d259cfd2"),
+        "esp32s2" => ("esp32s2", "a7f9e86b1d787a78776002d36e78300c8bcb1667ea97837d9f567daa06f6113e"),
+        "esp32s3" => ("esp32s3", "fe230e638996db32a1e4ea8a3ea43a7ed1b3197070898b8b5a0adbbf8eeb2c5d"),
+        "esp32c3" => ("esp32c3", "d8d56d687a293fa3a63a9f4ef1cd8f1eb2d9ff8f69424e60c37291e0f6eff7e0"),
+        "esp32c6" => ("esp32c6", "bc5ca79ead7b098eed0c2edc697426575a524cfa3a3cc8c34e1c54b71958ec4b"),
+        "nodemcu-32s" => ("nodemcu-32s", "f0800256f0b16691b20c7bb93ac83cb18efe76c3d13c125c0e12a1b39838edd9"),
+        "esp32doit-devkit-v1" => {
+            ("doitESP32devkitV1", "16027150f1a7fdb055f23d1d59fba3490f93b204d81a5cb2b765676bb248b522")
+        }
+        "lolin32" => ("lolin32", "1d12842af264352bc17a2882c2575b13433d0643f0e02272aaa5a137dc9fa257"),
         _ => return Err("Unsupported ESP32 profile".into()),
     };
-    verify(
-        &core.join("variants").join(variant).join("pins_arduino.h"),
-        digest,
-    )
+    verify(&core.join("variants").join(variant).join("pins_arduino.h"), digest)
 }
 
 fn validate_image(bytes: &[u8], chip: u16) -> Result<()> {
@@ -150,15 +105,7 @@ pub(super) fn build(
     let observer = preflight(root)?;
     let board = sketch.board;
     preflight_esp(root, board)?;
-    let (logs, ms) = run_compiler(
-        control,
-        root,
-        dir,
-        sketch.source.as_bytes(),
-        &sketch.tabs,
-        board,
-        deadline,
-    )?;
+    let (logs, ms) = run_compiler(control, root, dir, sketch.source.as_bytes(), &sketch.tabs, board, deadline)?;
     let work = dir.join("work");
     let path = work.join("build/blink.ino.bin");
     check_path(&path)?;
@@ -206,12 +153,7 @@ mod tests {
     fn reject_missing_addon_and_shell_metacharacters() {
         let board: Board = serde_json::from_str(r#""esp32""#).unwrap();
         for path in ["/tool root", "/tool'root", "/tool$(echo)", "/tmp/µ"] {
-            assert!(
-                preflight_esp(Path::new(path), board)
-                    .unwrap_err()
-                    .to_string()
-                    .contains("simple tool path")
-            );
+            assert!(preflight_esp(Path::new(path), board).unwrap_err().to_string().contains("simple tool path"));
         }
         let temp = std::env::temp_dir().join(new_id("esp32").unwrap());
         assert!(preflight_esp(&temp, board).is_err());

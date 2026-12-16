@@ -23,55 +23,26 @@ fn replay(bytes: &[u8], exit: i32) -> Value {
 #[test]
 fn original_measurements_replay_without_tools() {
     for (bytes, status, count, violation) in [
-        (
-            &include_bytes!("../evidence/m1a/simavr/2hz/trace.json")[..],
-            0,
-            6,
-            None,
-        ),
-        (
-            &include_bytes!("../evidence/m1a/simavr/1hz/trace.json")[..],
-            1,
-            2,
-            Some(32_183_295u64),
-        ),
+        (&include_bytes!("../evidence/m1a/simavr/2hz/trace.json")[..], 0, 6, None),
+        (&include_bytes!("../evidence/m1a/simavr/1hz/trace.json")[..], 1, 2, Some(32_183_295u64)),
     ] {
         let report = replay(bytes, status);
         assert_eq!(report["interval_count"], count);
-        assert_eq!(
-            report["first_violation_cycle"],
-            serde_json::json!(violation)
-        );
+        assert_eq!(report["first_violation_cycle"], serde_json::json!(violation));
         assert_eq!(report["backend"], "replay");
         assert_eq!(report["schema"], 1);
     }
 }
 
 fn reference(period: u64, high: u64) -> Trace {
-    let mut events = vec![Event {
-        cycle: 0,
-        output: Some(true),
-        high: false,
-    }];
+    let mut events = vec![Event { cycle: 0, output: Some(true), high: false }];
     // Exactly five complete intervals, including one rise at the boundary.
     for i in 0..=5 {
         let cycle = START + i * period;
-        events.push(Event {
-            cycle,
-            output: Some(true),
-            high: true,
-        });
-        events.push(Event {
-            cycle: cycle + high,
-            output: Some(true),
-            high: false,
-        });
+        events.push(Event { cycle, output: Some(true), high: true });
+        events.push(Event { cycle: cycle + high, output: Some(true), high: false });
     }
-    Trace {
-        events,
-        end_exclusive: END,
-        truncated: false,
-    }
+    Trace { events, end_exclusive: END, truncated: false }
 }
 
 #[test]
@@ -97,10 +68,7 @@ fn lost_reversed_ambiguous_or_out_of_window_events_are_inconclusive() {
     let t = || reference(8_000_000, 4_000_000);
     let check = |trace: Trace| {
         assert_eq!(score(&trace).verdict, Verdict::Inconclusive);
-        assert_eq!(
-            replay(&serde_json::to_vec(&trace).unwrap(), 2)["reason"],
-            "incomplete_trace"
-        );
+        assert_eq!(replay(&serde_json::to_vec(&trace).unwrap(), 2)["reason"], "incomplete_trace");
     };
     let mut a = t();
     a.events.remove(4);
@@ -129,16 +97,10 @@ fn static_output_and_high_input_are_distinct_failures() {
     let mut a = reference(8_000_000, 4_000_000);
     a.events.truncate(2);
     let r = score(&a);
-    assert_eq!(
-        (r.reason, r.first_violation_cycle),
-        ("insufficient_intervals", Some(END))
-    );
+    assert_eq!((r.reason, r.first_violation_cycle), ("insufficient_intervals", Some(END)));
     a.events[1].output = Some(false);
     let r = score(&a);
-    assert_eq!(
-        (r.reason, r.first_violation_cycle),
-        ("not_output", Some(START))
-    );
+    assert_eq!((r.reason, r.first_violation_cycle), ("not_output", Some(START)));
     a.truncated = true;
     assert_eq!(score(&a).verdict, Verdict::Inconclusive);
 }
@@ -175,14 +137,7 @@ fn malformed_json_shapes_are_bounded_execution_errors() {
 #[test]
 fn event_limit_is_inconclusive_and_crlf_is_accepted() {
     let oversized = Trace {
-        events: vec![
-            Event {
-                cycle: 0,
-                output: Some(true),
-                high: false,
-            };
-            MAX_EVENTS + 1
-        ],
+        events: vec![Event { cycle: 0, output: Some(true), high: false }; MAX_EVENTS + 1],
         end_exclusive: END,
         truncated: false,
     };
@@ -210,8 +165,7 @@ fn direction_and_level_at_the_scoring_boundary() {
 fn every_exported_firmware_case_replays() {
     for (id, status) in [("2hz", 0), ("1hz", 1), ("stuck-high", 1), ("pullup", 1)] {
         let dir = std::path::Path::new("evidence/m1b/linux-x86_64").join(id);
-        let manifest: Value =
-            serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+        let manifest: Value = serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
         let report = replay(&std::fs::read(dir.join("trace.json")).unwrap(), status);
         for key in [
             "verdict",

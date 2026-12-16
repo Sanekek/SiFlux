@@ -70,7 +70,7 @@ class Board : public QWidget {
     QMultiMap<QString, QPointF> branches;
     void arrange(const QString &id, QPointF origin);
     void markBranches();
-    void routeWires();
+    void routeWires(bool preview = false);
     QRectF body(const QString &id) const;
     QPointF pin(const QString &name) const;
     QString pinAt(QPointF pos) const;

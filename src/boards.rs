@@ -14,8 +14,8 @@ pub(crate) enum Pins {
 #[derive(Clone, Copy, PartialEq, Serialize)]
 pub(crate) struct Board {
     pub id: &'static str,
-    name: &'static str,
-    processor: &'static str,
+    pub name: &'static str,
+    pub processor: &'static str,
     #[serde(skip)]
     pub fqbn: &'static str,
     #[serde(skip)]
@@ -49,24 +49,10 @@ const fn profile(
     flash_limit: u64,
     pins: Pins,
 ) -> Board {
-    Board {
-        id,
-        name,
-        processor,
-        fqbn,
-        flash_limit,
-        pins,
-    }
+    Board { id, name, processor, fqbn, flash_limit, pins }
 }
 
-pub(crate) const UNO: Board = profile(
-    "uno",
-    "Arduino Uno",
-    "",
-    "arduino:avr:uno",
-    32256,
-    Pins::Standard,
-);
+pub(crate) const UNO: Board = profile("uno", "Arduino Uno", "", "arduino:avr:uno", 32256, Pins::Standard);
 
 // The first profile in each family is the default when selecting that board.
 #[rustfmt::skip]

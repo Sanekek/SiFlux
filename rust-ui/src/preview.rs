@@ -4,76 +4,47 @@ use crate::{App, Dialog, Project, Result, canvas, run::Monitor, theme::*};
 use eframe::egui::*;
 use serde_json::json;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Scenario {
-    CircuitDiff,
-    SerialBurst,
-    BuildFailure,
-    D13Trace,
-    ChatReply,
-    SourceDiff,
+#[derive(Clone, Copy)]
+pub struct Scenario {
+    pub title: &'static str,
+    build: fn() -> Result<Content>,
 }
 
-impl Scenario {
-    pub const ALL: [Self; 6] = [
-        Self::CircuitDiff,
-        Self::SerialBurst,
-        Self::BuildFailure,
-        Self::D13Trace,
-        Self::ChatReply,
-        Self::SourceDiff,
-    ];
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::CircuitDiff => "Circuit diff",
-            Self::SerialBurst => "Serial burst",
-            Self::BuildFailure => "Build failure",
-            Self::D13Trace => "D13 trace",
-            Self::ChatReply => "Chat reply",
-            Self::SourceDiff => "Source diff",
-        }
-    }
-}
+pub const SCENARIOS: &[Scenario] = &[
+    Scenario { title: "Circuit diff", build: || Ok(Content::Review(circuit_diff()?)) },
+    Scenario {
+        title: "Serial burst",
+        build: || Ok(Content::Monitor(Box::new(Monitor::preview_serial(serial_text())))),
+    },
+    Scenario {
+        title: "Build failure",
+        build: || Ok(Content::Monitor(Box::new(Monitor::preview_build(build_log())))),
+    },
+    Scenario {
+        title: "D13 trace",
+        build: || {
+            let mut monitor = Monitor::default();
+            monitor.replay(false)?;
+            Ok(Content::Monitor(Box::new(monitor)))
+        },
+    },
+    Scenario { title: "Chat reply", build: || Ok(Content::Chat) },
+    Scenario { title: "Source diff", build: || Ok(Content::SourceDiff) },
+];
 
 enum Content {
     Review(Box<canvas::Review>),
     Monitor(Box<Monitor>),
-    Chat(ChatPreview),
-    SourceDiff(&'static str),
-}
-
-struct ChatPreview {
-    messages: Vec<(&'static str, &'static str)>,
-    status: &'static str,
+    Chat,
+    SourceDiff,
 }
 
 pub struct Preview {
-    scenario: Scenario,
+    title: &'static str,
     content: Content,
 }
 
 impl Preview {
-    pub fn new(scenario: Scenario) -> Result<Self> {
-        let content = match scenario {
-            Scenario::CircuitDiff => Content::Review(circuit_diff()?),
-            Scenario::SerialBurst => {
-                Content::Monitor(Box::new(Monitor::preview_serial(serial_text())))
-            }
-            Scenario::BuildFailure => {
-                Content::Monitor(Box::new(Monitor::preview_build(build_log())))
-            }
-            Scenario::D13Trace => {
-                let mut monitor = Monitor::default();
-                monitor.replay(false)?;
-                monitor.tab = 1;
-                Content::Monitor(Box::new(monitor))
-            }
-            Scenario::ChatReply => Content::Chat(chat_preview()),
-            Scenario::SourceDiff => Content::SourceDiff(source_diff()),
-        };
-        Ok(Self { scenario, content })
-    }
-
     /// Returns false when the preview asks to close.
     pub fn show(&mut self, ui: &mut Ui) -> bool {
         let r = ui.max_rect();
@@ -81,7 +52,7 @@ impl Preview {
             ui.painter(),
             r.left_top() + vec2(2., 8.),
             Align2::LEFT_TOP,
-            &format!("Dev preview · {}", self.scenario.title()),
+            &format!("Dev preview · {}", self.title),
             14.,
             INK,
         );
@@ -100,50 +71,30 @@ impl Preview {
         let content = Rect::from_min_max(r.min + vec2(0., 40.), r.max);
         match &mut self.content {
             Content::Review(review) => {
-                let split = content.left() + (content.width() * 0.29).min(350.);
-                let mut side = pane(
-                    ui,
-                    Rect::from_min_max(content.min, pos2(split - 14., content.bottom())),
-                    "dev-preview-list",
-                );
-                side.heading(self.scenario.title());
-                side.add_space(10.);
-                review.list(&mut side);
-                let mut board = pane(
-                    ui,
-                    Rect::from_min_max(pos2(split, content.top()), content.max),
-                    "dev-preview-board",
-                );
-                if review.show(&mut board) == Some(false) {
-                    return false;
-                }
+                return review.show_read_only(ui, content, self.title);
             }
             Content::Monitor(monitor) => {
                 let mut body = pane(ui, content, "dev-preview-monitor");
                 monitor.output(&mut body, false, false);
             }
-            Content::Chat(chat) => {
+            Content::Chat => {
                 let mut body = pane(ui, content, "dev-preview-chat");
                 ScrollArea::vertical().show(&mut body, |ui| {
                     ui.heading("Codex conversation");
                     ui.add_space(8.);
-                    for (role, text) in &chat.messages {
-                        ui.add_space(9.);
-                        ui.colored_label(if *role == "You" { MUTED } else { crate::TEAL }, *role);
-                        ui.add(Label::new(*text).wrap().selectable(true));
+                    for &(role, body) in CHAT {
+                        chat_message(ui, role, body);
                     }
-                    if !chat.status.is_empty() {
-                        ui.add_space(8.);
-                        ui.add(Label::new(RichText::new(chat.status).color(INK)).wrap());
-                    }
+                    ui.add_space(8.);
+                    ui.label("Applied to editor · unsaved");
                 });
             }
-            Content::SourceDiff(diff) => {
+            Content::SourceDiff => {
                 let mut body = pane(ui, content, "dev-preview-diff");
                 body.heading("Proposed sketch change");
                 body.add_space(8.);
                 ScrollArea::both().show(&mut body, |ui| {
-                    ui.monospace(*diff);
+                    ui.monospace(SOURCE_DIFF);
                 });
             }
         }
@@ -153,8 +104,10 @@ impl Preview {
 
 impl App {
     pub fn open_preview(&mut self, scenario: Scenario) {
-        match Preview::new(scenario) {
-            Ok(preview) => self.dialog = Some(Dialog::Preview(Box::new(preview))),
+        match (scenario.build)() {
+            Ok(content) => {
+                self.dialog = Some(Dialog::Preview(Box::new(Preview { title: scenario.title, content })))
+            }
             Err(e) => self.notice = e.to_string(),
         }
     }
@@ -162,81 +115,24 @@ impl App {
 
 fn circuit_diff() -> Result<Box<canvas::Review>> {
     let before = Project::new("RGB");
-    let mut after = before.clone();
-    let graph = after
-        .graph
-        .as_mut()
-        .ok_or("The RGB example is missing its circuit")?;
-    graph["properties"]["r2"] = json!({"ohms": 470});
-    graph["properties"]["amber"] = json!({"color": "amber"});
-    graph["layout"]["green"] = json!([630, 170]);
-    graph["layout"]["r4"] = json!([520, 360]);
-    graph["layout"]["amber"] = json!([630, 360]);
-    for key in ["parts", "layout", "properties"] {
-        if let Some(map) = graph[key].as_object_mut() {
-            map.remove("pull");
-        }
-    }
-    if let Some(wires) = graph["wires"].as_array_mut() {
-        wires.retain(|wire| {
-            !wire.as_array().is_some_and(|pins| {
-                pins.iter()
-                    .any(|pin| pin.as_str().is_some_and(|pin| pin.starts_with("pull.")))
-            })
-        });
-        for wire in wires.iter_mut() {
-            let green = wire.as_array().is_some_and(|pins| {
-                pins.iter().any(|pin| pin.as_str() == Some("uno.D12"))
-                    && pins.iter().any(|pin| pin.as_str() == Some("r2.2"))
-            });
-            if green {
-                for pin in wire.as_array_mut().into_iter().flatten() {
-                    if pin.as_str() == Some("uno.D12") {
-                        *pin = json!("uno.D11");
-                    }
-                }
-            }
-        }
-        wires.extend([
-            json!(["uno.D6", "r4.1"]),
-            json!(["r4.2", "amber.A"]),
-            json!(["amber.K", "uno.GND"]),
-        ]);
-    }
-    graph["parts"]["r4"] = json!("Resistor");
-    graph["parts"]["amber"] = json!("LED");
-    after.check()?;
-    let diff = "\
-Reconnect the green channel to D11, raise its resistor,
-remove the pull-up and add an amber channel on D6
-
-r2  ·  Resistor
-- 330 Ω
-+ 470 Ω
-
-green  ·  Green LED
-- layout [630, 160]
-+ layout [630, 170]
-
-pull  ·  10 kΩ pull-up
-- removed
-
-r4  ·  Resistor
-+ 330 Ω
-
-amber  ·  LED
-+ amber
-
-wires
-- pull.1 ↔ uno.5V
-- pull.2 ↔ a.A
-- r2.2 ↔ uno.D12
-+ r2.2 ↔ uno.D11
-+ uno.D6 ↔ r4.1
-+ r4.2 ↔ amber.A
-+ amber.K ↔ uno.GND
-";
-    Ok(canvas::Review::new(&before, &after, diff.into())?.preview())
+    let reply = json!({
+        "summary": "Reconnect green to D11, raise its resistor, remove the pull-up and add amber on D6",
+        "files": [], "action": "none", "contact": 0,
+        "parts": [
+            {"id":"r2", "kind":"Resistor", "x":430, "y":160, "rotation":0, "value":"470"},
+            {"id":"green", "kind":"LED", "x":630, "y":170, "rotation":0, "value":""},
+            {"id":"r4", "kind":"Resistor", "x":520, "y":360, "rotation":0, "value":""},
+            {"id":"amber", "kind":"LED", "x":630, "y":360, "rotation":0, "value":"amber"}
+        ],
+        "remove": ["pull"],
+        "disconnect": [{"a":"r2.2","b":"uno.D12"}],
+        "connect": [
+            {"a":"r2.2","b":"uno.D11"}, {"a":"uno.D6","b":"r4.1"},
+            {"a":"r4.2","b":"amber.A"}, {"a":"amber.K","b":"uno.GND"}
+        ]
+    });
+    let (after, diff) = before.review(&reply.to_string(), true)?;
+    Ok(canvas::Review::new(&before, &after, diff)?.preview())
 }
 
 fn build_log() -> String {
@@ -260,40 +156,28 @@ Error compiling for board Arduino Uno.
     .into()
 }
 
-fn chat_preview() -> ChatPreview {
-    ChatPreview {
-        messages: vec![
-            (
-                "You",
-                "Make a D3 button control a D12 LED, print changes to Serial and test a press.",
-            ),
-            (
-                "Codex",
-                "I would make three changes:\n\n\
+const CHAT: &[(&str, &str)] = &[
+    ("You", "Make a D3 button control a D12 LED, print changes to Serial and test a press."),
+    (
+        "Codex",
+        "I would make three changes:\n\n\
                  • configure D3 as INPUT_PULLUP and D12 as OUTPUT\n\
                  • debounce the button for 20 ms without blocking\n\
                  • print the stable state to Serial at 9600 baud\n\n\
                  The loop uses millis() so button presses are not delayed by \
                  other work. The wiring stays on the existing Uno and does not \
                  need a new part.",
-            ),
-            (
-                "You",
-                "Keep the sketch non-blocking and show the diff before applying it.",
-            ),
-            (
-                "Codex",
-                "The proposed sketch keeps the last stable level and only prints \
+    ),
+    ("You", "Keep the sketch non-blocking and show the diff before applying it."),
+    (
+        "Codex",
+        "The proposed sketch keeps the last stable level and only prints \
                  when it changes. Review the diff, then accept it or undo the edit \
                  from the sidebar. A build request still needs separate approval.",
-            ),
-        ],
-        status: "Applied to editor · unsaved",
-    }
-}
+    ),
+];
 
-fn source_diff() -> &'static str {
-    "\
+const SOURCE_DIFF: &str = "\
 Summary: Make the built-in LED blink without delay
 
 Blink.ino
@@ -307,47 +191,24 @@ Blink.ino
 timing.h
 + #pragma once
 + constexpr unsigned HALF_PERIOD_MS = 500;
-"
-}
+";
 
 fn serial_text() -> String {
     let mut out = String::from("SiFlux preview · 115200 8N1 · sample stream\n");
     for i in 0..140u32 {
-        match i % 6 {
-            0 => out.push_str(&format!(
-                "[{i:04}] scan  D2={} D3={} D12={} A0={}\n",
-                if i % 2 == 0 { "HIGH" } else { "LOW" },
-                if i % 3 == 0 { "HIGH" } else { "LOW" },
-                if i % 4 == 0 { "HIGH" } else { "LOW" },
-                512 + i % 23
-            )),
-            1 => out.push_str(&format!(
-                "[{i:04}] debounce  button D2 stable 8 ms · temperature {:.1} °C\n",
-                23.5 + (i % 7) as f32 / 10.
-            )),
-            2 => out.push_str(&format!(
-                "[{i:04}] event  green channel {} · duty {:>3}% · period {} µs\n",
-                if i % 2 == 0 { "on" } else { "off" },
-                i % 101,
-                400 + i % 37
-            )),
-            3 => out.push_str(&format!(
-                "[{i:04}] serial  frame=RGB({:03},{:03},{:03}) heap={} B\n",
-                i % 256,
-                (i * 3) % 256,
-                (i * 7) % 256,
-                2048 - i * 2
-            )),
-            4 => out.push_str(&format!(
-                "[{i:04}] warning  sample interval {} µs is below the 1 ms budget\n",
-                300 + i % 90
-            )),
-            _ => out.push_str(&format!(
-                "[{i:04}] ok  checksum 0x{:04X}  dropped={}\n",
-                i.wrapping_mul(2654435761) & 0xffff,
-                i / 20
-            )),
-        }
+        use std::fmt::Write;
+        let level = if i % 4 == 0 { "HIGH" } else { "LOW" };
+        let line = match i % 6 {
+            0 => format!("scan  D2=HIGH D3=HIGH D12={level} A0={}", 512 + i % 23),
+            1 => format!("debounce  button D2 stable 8 ms · temperature {:.1} °C", 23.5 + (i % 7) as f32 / 10.),
+            2 => format!("event  green channel on · duty {:>3}% · period {} µs", i % 101, 400 + i % 37),
+            3 => {
+                format!("serial  frame=RGB({i:03},{:03},{:03}) heap={} B", i * 3 % 256, i * 7 % 256, 2048 - i * 2)
+            }
+            4 => format!("warning  sample interval {} µs is below the 1 ms budget", 300 + i % 90),
+            _ => format!("ok  checksum 0x{:04X}  dropped={}", i.wrapping_mul(2654435761) & 0xffff, i / 20),
+        };
+        let _ = writeln!(out, "[{i:04}] {line}");
     }
     out
 }

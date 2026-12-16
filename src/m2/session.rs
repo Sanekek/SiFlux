@@ -35,9 +35,7 @@ fn snapshot(high: u16, low: u16) -> Option<String> {
     }
     let (prefix, rest) = SOURCE.split_once("_delay_ms(500);")?;
     let (middle, suffix) = rest.split_once("_delay_ms(500);")?;
-    Some(format!(
-        "{prefix}_delay_ms({high});{middle}_delay_ms({low});{suffix}"
-    ))
+    Some(format!("{prefix}_delay_ms({high});{middle}_delay_ms({low});{suffix}"))
 }
 
 #[derive(Deserialize)]
@@ -54,10 +52,7 @@ struct Page {
 }
 
 enum State {
-    Active(
-        Arc<Control>,
-        JoinHandle<std::result::Result<live::Observation, std::io::ErrorKind>>,
-    ),
+    Active(Arc<Control>, JoinHandle<std::result::Result<live::Observation, std::io::ErrorKind>>),
     Complete(live::Observation),
     Cancelled,
     Error,
@@ -80,9 +75,7 @@ impl Attempt {
             self.state = match task.join() {
                 // A late cancellation must not hide committed evidence.
                 Ok(Ok(observation)) => State::Complete(observation),
-                Ok(Err(std::io::ErrorKind::Interrupted))
-                    if control.cancelled.load(Ordering::Relaxed) =>
-                {
+                Ok(Err(std::io::ErrorKind::Interrupted)) if control.cancelled.load(Ordering::Relaxed) => {
                     State::Cancelled
                 }
                 _ => State::Error,
@@ -172,11 +165,7 @@ impl Session {
             end,
             id: live::new_id("exercise")?,
             attempts: vec![],
-            wiring: circuit.then(|| Wiring {
-                graph: circuit::Graph::empty(),
-                revision: 0,
-                undo: vec![],
-            }),
+            wiring: circuit.then(|| Wiring { graph: circuit::Graph::empty(), revision: 0, undo: vec![] }),
         })
     }
 
@@ -231,10 +220,7 @@ impl Session {
     }
 
     fn lookup(&mut self, id: &str) -> std::result::Result<&mut Attempt, &'static str> {
-        self.attempts
-            .iter_mut()
-            .find(|a| a.id == id)
-            .ok_or("unknown_run")
+        self.attempts.iter_mut().find(|a| a.id == id).ok_or("unknown_run")
     }
 
     fn baseline_observed(&self) -> bool {
@@ -251,13 +237,7 @@ impl Session {
             let (change, pins) = match name {
                 "toggle_wire" => {
                     let t: Toggle = args(arguments)?;
-                    (
-                        Revision {
-                            exercise_id: t.exercise_id,
-                            revision: t.revision,
-                        },
-                        Some([t.a, t.b]),
-                    )
+                    (Revision { exercise_id: t.exercise_id, revision: t.revision }, Some([t.a, t.b]))
                 }
                 "undo_wire" | "check_circuit" => (args::<Revision>(arguments)?, None),
                 _ => return Err("unsupported_operation"),
@@ -278,9 +258,7 @@ impl Session {
                 if wiring.undo.len() == 64 {
                     wiring.undo.remove(0);
                 }
-                wiring
-                    .undo
-                    .push(std::mem::replace(&mut wiring.graph, updated));
+                wiring.undo.push(std::mem::replace(&mut wiring.graph, updated));
             } else {
                 wiring.graph = wiring.undo.pop().ok_or("nothing_to_undo")?;
             }
@@ -288,13 +266,11 @@ impl Session {
         } else if arguments != json!({}) {
             return Err("invalid_arguments");
         }
-        Ok(
-            json!({"exercise_id":self.id,"revision":wiring.revision,"undo_depth":wiring.undo.len(),
+        Ok(json!({"exercise_id":self.id,"revision":wiring.revision,"undo_depth":wiring.undo.len(),
            "circuit":wiring.graph.describe(),"source":circuit::SOURCE,
            "goal":"Pull D2 up via R2 to 5V. Ground via sw.B on press. Drive LED anode via R1 from D13. LED cathode to GND.",
            "remaining_attempts":ATTEMPTS-self.attempts.len(),"max_seconds":WINDOW,"hardware":false,
-           "authentication":"none","providers":[]}),
-        )
+           "authentication":"none","providers":[]}))
     }
 
     fn start(&mut self, edit: Edit) -> Reply {
@@ -306,11 +282,7 @@ impl Session {
     }
 
     fn launch(&mut self, source: String, graph: Option<circuit::Graph>) -> Reply {
-        if self
-            .attempts
-            .iter()
-            .any(|a| matches!(a.state, State::Active(..)))
-        {
+        if self.attempts.iter().any(|a| matches!(a.state, State::Active(..))) {
             return Err("busy");
         }
         if self.attempts.len() >= ATTEMPTS {
@@ -320,33 +292,23 @@ impl Session {
             return Err("baseline_required");
         }
 
-        let id = live::new_id(if graph.is_some() { "button" } else { "repair" })
-            .map_err(|_| "execution_error")?;
-        let control = Arc::new(Control {
-            session_end: Some(self.end),
-            ..Default::default()
-        });
+        let id = live::new_id(if graph.is_some() { "button" } else { "repair" }).map_err(|_| "execution_error")?;
+        let control = Arc::new(Control { session_end: Some(self.end), ..Default::default() });
         let stop = control.clone();
         let tools = self.tools.clone();
         let run = id.clone();
         let task = thread::Builder::new()
             .spawn(move || {
                 match graph {
-                    Some(graph) => {
-                        tools.button(&stop, &run, &graph, source.as_bytes(), &Default::default())
-                    }
+                    Some(graph) => tools.button(&stop, &run, &graph, source.as_bytes(), &Default::default()),
                     None => tools.run(&stop, &run, "repair", source.as_bytes()),
                 }
                 .map_err(|e| {
-                    e.downcast_ref::<std::io::Error>()
-                        .map_or(std::io::ErrorKind::Other, std::io::Error::kind)
+                    e.downcast_ref::<std::io::Error>().map_or(std::io::ErrorKind::Other, std::io::Error::kind)
                 })
             })
             .map_err(|_| "execution_error")?;
-        let attempt = Attempt {
-            id,
-            state: State::Active(control, task),
-        };
+        let attempt = Attempt { id, state: State::Active(control, task) };
         let reply = attempt.status();
         self.attempts.push(attempt);
         Ok(reply)
@@ -360,19 +322,12 @@ pub fn tools(circuit: bool) -> Value {
     let run = json!({"run_id":string});
     let schema = |name: &str, description: &str, properties: Value| {
         // All property sets below are object literals.
-        let required: Vec<_> = properties
-            .as_object()
-            .expect("tool properties")
-            .keys()
-            .collect();
+        let required: Vec<_> = properties.as_object().expect("tool properties").keys().collect();
         json!({"name":name,"description":description,
             "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}})
     };
-    let mut list = vec![schema(
-        "capabilities",
-        "Read the exercise, pins, allowed actions and remaining budget.",
-        json!({}),
-    )];
+    let mut list =
+        vec![schema("capabilities", "Read the exercise, pins, allowed actions and remaining budget.", json!({}))];
     if circuit {
         let revision = json!({"type":"integer","minimum":0});
         let base = json!({"exercise_id":string,"revision":revision});
@@ -400,18 +355,14 @@ pub fn tools(circuit: bool) -> Value {
         schema(
             "run_status",
             "Look up a run. Wait briefly between polls. At completion inspect summary and hashes.",
-            run.clone()
+            run.clone(),
         ),
-        schema(
-            "cancel",
-            "Request cancellation of a run. Check run_status for the final outcome.",
-            run
-        ),
+        schema("cancel", "Request cancellation of a run. Check run_status for the final outcome.", run),
         schema(
             "evidence",
             "Read a page of simulated GPIO transitions. Start at offset zero and follow next_offset.",
-            json!({"run_id":string,"offset":{"type":"integer","minimum":0}})
-        )
+            json!({"run_id":string,"offset":{"type":"integer","minimum":0}}),
+        ),
     ]);
     Value::Array(list)
 }
@@ -424,9 +375,7 @@ mod tests {
         assert_eq!(snapshot(500, 500).unwrap(), SOURCE);
         assert_eq!(
             snapshot(100, 1000).unwrap(),
-            SOURCE
-                .replacen("_delay_ms(500)", "_delay_ms(100)", 1)
-                .replace("_delay_ms(500)", "_delay_ms(1000)")
+            SOURCE.replacen("_delay_ms(500)", "_delay_ms(100)", 1).replace("_delay_ms(500)", "_delay_ms(1000)")
         );
         assert!(snapshot(99, 500).is_none());
         assert!(snapshot(250, 1001).is_none());

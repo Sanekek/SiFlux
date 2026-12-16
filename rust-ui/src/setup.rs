@@ -12,25 +12,15 @@ fn data_path(xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
 }
 
 pub fn data_dir() -> Option<PathBuf> {
-    data_path(
-        env::var_os("XDG_DATA_HOME").map(Into::into),
-        env::var_os("HOME").map(Into::into),
-    )
+    data_path(env::var_os("XDG_DATA_HOME").map(Into::into), env::var_os("HOME").map(Into::into))
 }
 
 fn resolve(custom: Option<PathBuf>, data: Option<PathBuf>) -> Result<PathBuf> {
     let path = custom
         .or_else(|| data.map(|p| p.join("Uno")))
         .ok_or("Set HOME or M1A_HOME. See Tools → Setup and folders.")?;
-    if !path.is_absolute()
-        || path
-            .components()
-            .any(|c| c == std::path::Component::ParentDir)
-    {
-        return Err(
-            "Use an absolute tool folder without traversal. Check M1A_HOME and XDG_DATA_HOME."
-                .into(),
-        );
+    if !path.is_absolute() || path.components().any(|c| c == std::path::Component::ParentDir) {
+        return Err("Use an absolute tool folder without traversal. Check M1A_HOME and XDG_DATA_HOME.".into());
     }
     Ok(path)
 }
@@ -73,23 +63,16 @@ pub struct Status {
 impl Status {
     pub fn new(book: &Book) -> Self {
         let root = tools();
-        let check = root
-            .as_ref()
-            .map_err(|e| e.to_string())
-            .and_then(|p| inspect(p).map_err(|e| e.to_string()));
+        let check = root.as_ref().map_err(|e| e.to_string()).and_then(|p| inspect(p).map_err(|e| e.to_string()));
         Self {
             found: check.is_ok(),
             detail: check
                 .map(|_| "Uno files found. Full checks run when you build.".to_string())
                 .unwrap_or_else(|e| e),
-            book: book
-                .location()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|e| e.to_string()),
-            install: root.as_ref().is_ok_and(|p| {
-                p.symlink_metadata()
-                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-            }),
+            book: book.location().map(|p| p.display().to_string()).unwrap_or_else(|e| e.to_string()),
+            install: root
+                .as_ref()
+                .is_ok_and(|p| p.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)),
             path: root.map(|p| p.display().to_string()).unwrap_or_default(),
         }
     }
@@ -131,14 +114,8 @@ mod tests {
             Path::new("/home/demo/.local/share/SiFlux/Uno")
         );
         let data = data_path(Some("/data µ".into()), home);
-        assert_eq!(
-            resolve(None, data.clone()).unwrap(),
-            Path::new("/data µ/SiFlux/Uno")
-        );
-        assert_eq!(
-            resolve(Some("/custom".into()), data.clone()).unwrap(),
-            Path::new("/custom")
-        );
+        assert_eq!(resolve(None, data.clone()).unwrap(), Path::new("/data µ/SiFlux/Uno"));
+        assert_eq!(resolve(Some("/custom".into()), data.clone()).unwrap(), Path::new("/custom"));
         for invalid in ["", "relative", "/tmp/../tools"] {
             assert!(resolve(Some(invalid.into()), data.clone()).is_err());
         }

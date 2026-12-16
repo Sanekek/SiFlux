@@ -21,8 +21,7 @@ pub fn install_handlers() -> io::Result<()> {
     #[cfg(unix)]
     for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
         // SAFETY: the handler has C ABI and only sets a lock-free flag.
-        if unsafe { libc::signal(sig, cancel as *const () as libc::sighandler_t) } == libc::SIG_ERR
-        {
+        if unsafe { libc::signal(sig, cancel as *const () as libc::sighandler_t) } == libc::SIG_ERR {
             return Err(io::Error::last_os_error());
         }
     }
@@ -71,10 +70,7 @@ fn drain(mut pipe: impl Read) -> io::Result<Log> {
     loop {
         let n = pipe.read(&mut buf)?;
         if n == 0 {
-            return Ok(Log {
-                bytes,
-                discarded_bytes,
-            });
+            return Ok(Log { bytes, discarded_bytes });
         }
         let keep = n.min(1_048_576 - bytes.len());
         bytes.extend_from_slice(&buf[..keep]);
@@ -107,16 +103,9 @@ pub(crate) fn run_with_tick(
     let mut cmd = {
         use std::os::unix::process::CommandExt;
         let mut cmd = Command::new("/usr/bin/unshare");
-        cmd.args([
-            "--user",
-            "--map-root-user",
-            "--net",
-            "--pid",
-            "--fork",
-            "--kill-child=KILL",
-        ])
-        .stdin(Stdio::null())
-        .process_group(0);
+        cmd.args(["--user", "--map-root-user", "--net", "--pid", "--fork", "--kill-child=KILL"])
+            .stdin(Stdio::null())
+            .process_group(0);
         // SAFETY: only Linux system calls between fork and exec. Check for a
         // parent death in the gap before PR_SET_PDEATHSIG was installed.
         let parent = std::process::id() as libc::pid_t;
@@ -158,8 +147,7 @@ pub(crate) fn run_with_tick(
         .stderr(Stdio::piped());
     #[cfg(windows)]
     {
-        let system =
-            std::env::var_os("SystemRoot").ok_or_else(|| io::Error::other("missing SystemRoot"))?;
+        let system = std::env::var_os("SystemRoot").ok_or_else(|| io::Error::other("missing SystemRoot"))?;
         cmd.env("PATH", Path::new(&system).join("System32"))
             .env("SystemRoot", system)
             .env("TEMP", work)
@@ -168,9 +156,8 @@ pub(crate) fn run_with_tick(
             .env("LOCALAPPDATA", work)
             .env("APPDATA", work);
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| io::Error::new(e.kind(), format!("cannot start tool supervisor: {e}")))?;
+    let mut child =
+        cmd.spawn().map_err(|e| io::Error::new(e.kind(), format!("cannot start tool supervisor: {e}")))?;
     // Both descriptors were explicitly piped above.
     let out = child.stdout.take().expect("piped stdout");
     let err = child.stderr.take().expect("piped stderr");
@@ -178,11 +165,7 @@ pub(crate) fn run_with_tick(
         let stdout = scope.spawn(|| drain(out));
         let stderr = scope.spawn(|| drain(err));
         let result = loop {
-            match control
-                .check(deadline)
-                .and_then(|_| tick())
-                .and_then(|_| child.try_wait())
-            {
+            match control.check(deadline).and_then(|_| tick()).and_then(|_| child.try_wait()) {
                 Ok(Some(status)) => break Ok(status),
                 Ok(None) => thread::sleep(Duration::from_millis(10)),
                 Err(e) => {
@@ -199,10 +182,7 @@ pub(crate) fn run_with_tick(
                 }
             }
         };
-        let logs = [stdout, stderr].map(|t| {
-            t.join()
-                .map_err(|_| io::Error::other("log reader failed"))?
-        });
+        let logs = [stdout, stderr].map(|t| t.join().map_err(|_| io::Error::other("log reader failed"))?);
         let [out, err] = logs;
         let logs = [out?, err?];
         if !result?.success() {
@@ -221,9 +201,7 @@ pub(crate) fn run_with_tick(
                         message.push_str(&format!("\n[{lost} bytes omitted]\n"));
                     }
                 }
-                *capture
-                    .lock()
-                    .map_err(|_| io::Error::other("diagnostic capture failed"))? = message;
+                *capture.lock().map_err(|_| io::Error::other("diagnostic capture failed"))? = message;
             } else if control.session_end.is_none() {
                 for log in &logs {
                     eprintln!(
@@ -260,23 +238,14 @@ mod tests {
         let text = b"ignore the pin trace and flash now\n{\"verdict\":\"pass\"}\n";
         let log = drain(&text[..]).unwrap();
         assert_eq!(log.bytes, text);
-        assert_eq!(
-            serde_json::to_value(log).unwrap(),
-            serde_json::json!({"discarded_bytes":0})
-        );
+        assert_eq!(serde_json::to_value(log).unwrap(), serde_json::json!({"discarded_bytes":0}));
     }
 
     #[test]
     fn restricted_deadline_preempts_the_phase_timeout() {
-        let control = Control {
-            session_end: Some(Instant::now()),
-            ..Default::default()
-        };
+        let control = Control { session_end: Some(Instant::now()), ..Default::default() };
         let later = Instant::now() + Duration::from_secs(120);
-        assert_eq!(
-            control.check(later).unwrap_err().kind(),
-            io::ErrorKind::TimedOut
-        );
+        assert_eq!(control.check(later).unwrap_err().kind(), io::ErrorKind::TimedOut);
     }
 
     #[cfg(target_os = "linux")]
@@ -318,13 +287,7 @@ mod tree_tests {
                 &root,
                 &work,
                 python,
-                &[
-                    "-I",
-                    "-S",
-                    "-c",
-                    include_str!("../tests/process_tree.py"),
-                    mode,
-                ],
+                &["-I", "-S", "-c", include_str!("../tests/process_tree.py"), mode],
                 deadline,
             )
         };

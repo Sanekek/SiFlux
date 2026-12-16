@@ -24,8 +24,7 @@ impl Part {
         self.bounds.union(self.label)
     }
     fn obstacles(&self) -> impl Iterator<Item = Rect> {
-        std::iter::once(self.bounds.expand(10.))
-            .chain(self.label.is_positive().then(|| self.label.expand(6.)))
+        std::iter::once(self.bounds.expand(10.)).chain(self.label.is_positive().then(|| self.label.expand(6.)))
     }
     fn new(g: &Value, info: &Value, id: &str) -> Self {
         let comp = &info["components"][id];
@@ -34,26 +33,14 @@ impl Part {
         let labels = info["pins"][id].as_array().map_or(&[][..], Vec::as_slice);
         let kit = id == "uno" && labels.len() == 5;
         let half = if kit { 107. } else { 183. };
-        let mid = (origin(g, id)
-            + if kit {
-                vec2(79., half)
-            } else {
-                symbol::offset(kind)
-            })
-        .to_pos2();
+        let mid = (origin(g, id) + if kit { vec2(79., half) } else { symbol::offset(kind) }).to_pos2();
         let map = |x, y| mid + rotate(vec2(x, y), angle);
         let span = symbol::lead(kind);
         let mut pins = vec![];
         for (i, name) in labels.iter().enumerate() {
             let (at, direction) = if id == "uno" {
                 let side = if i < 12 { 1. } else { -1. };
-                (
-                    map(
-                        side * 79.,
-                        51. - half + (i % 12) as f32 * if kit { 34. } else { 27. },
-                    ),
-                    vec2(side, 0.),
-                )
+                (map(side * 79., 51. - half + (i % 12) as f32 * if kit { 34. } else { 27. }), vec2(side, 0.))
             } else if kind == "Junction" {
                 (mid, Vec2::ZERO)
             } else if kind == "Ground" {
@@ -64,10 +51,7 @@ impl Part {
                 let side = if i == 0 { -1. } else { 1. };
                 (map(span * side, 0.), vec2(side, 0.))
             };
-            pins.push((
-                format!("{id}.{}", name.as_str().unwrap_or_default()),
-                (at, rotate(direction, angle)),
-            ));
+            pins.push((format!("{id}.{}", name.as_str().unwrap_or_default()), (at, rotate(direction, angle))));
         }
         let bounds = match kind {
             "Uno Rev3" => Rect::from_two_pos(map(-79., -half), map(79., half)),
@@ -79,10 +63,7 @@ impl Part {
                     "LED" | "Photoresistor" | "Pushbutton" => 28.,
                     _ => 23.,
                 };
-                Rect::from_two_pos(
-                    map(-span, -top),
-                    map(span, if labels.len() == 3 { 32. } else { 18. }),
-                )
+                Rect::from_two_pos(map(-span, -top), map(span, if labels.len() == 3 { 32. } else { 18. }))
             }
         };
         let mut part = Self {
@@ -104,33 +85,15 @@ impl Part {
             "Junction" => String::new(),
             _ => property(kind).map(|q| q.display(comp)).unwrap_or_default(),
         };
-        part.caption = if caption.is_empty() {
-            id.into()
-        } else {
-            format!("{id}  {caption}")
-        };
+        part.caption = if caption.is_empty() { id.into() } else { format!("{id}  {caption}") };
         // Qt's 14 px monospace advance, in 1/64 px. Using a stable metric
         // keeps wire paths independent of display scale and zoom.
         const ADVANCE: f32 = 537. / 64.;
         let width = part.caption.chars().count() as f32 * ADVANCE + 4.;
         let left = if angle.is_multiple_of(180) == (kind == "Ground") {
-            pos2(
-                if angle == 270 {
-                    bounds.left() - width - 7.
-                } else {
-                    bounds.right() + 7.
-                },
-                mid.y - 10.,
-            )
+            pos2(if angle == 270 { bounds.left() - width - 7. } else { bounds.right() + 7. }, mid.y - 10.)
         } else {
-            pos2(
-                mid.x - width / 2.,
-                if angle == 180 {
-                    bounds.bottom() + 4.
-                } else {
-                    bounds.top() - 25.
-                },
-            )
+            pos2(mid.x - width / 2., if angle == 180 { bounds.bottom() + 4. } else { bounds.top() - 25. })
         };
         part.label = Rect::from_min_size(left, vec2(width, 21.));
         part.name = Rect::from_min_size(left + vec2(2., 0.), vec2(id.len() as f32 * ADVANCE, 21.));
@@ -145,6 +108,7 @@ pub struct Diagram {
     pub parts: BTreeMap<String, Part>,
     pub pins: BTreeMap<String, Port>,
     pub wires: Vec<[String; 2]>,
+    pub connected: std::collections::BTreeSet<String>,
 }
 // Only construct a diagram from desktop::describe or a position/rotation
 // preview of that graph. Every wire then has two catalogued pins. Route
@@ -162,6 +126,7 @@ impl Diagram {
                 diagram.wires.push([a.into(), b.into()]);
             }
         }
+        diagram.connected.extend(diagram.wires.iter().flatten().cloned());
         diagram
     }
     pub fn hit(&self, p: Pos2) -> Option<String> {
@@ -172,10 +137,7 @@ impl Diagram {
             .map(|(name, _)| name.clone())
     }
     pub fn body(&self, p: Pos2) -> Option<String> {
-        self.parts
-            .iter()
-            .find(|(_, s)| s.body().contains(p))
-            .map(|(id, _)| id.clone())
+        self.parts.iter().find(|(_, s)| s.body().contains(p)).map(|(id, _)| id.clone())
     }
 }
 
@@ -195,11 +157,7 @@ impl Routes {
             let gap = (d.pins[a].0 - d.pins[b].0).abs();
             (gap.x + gap.y).to_bits()
         });
-        Self {
-            paths: vec![vec![]; order.len()],
-            order,
-            ..Self::default()
-        }
+        Self { paths: vec![vec![]; order.len()], order, ..Self::default() }
     }
     pub fn moved(&self, d: &Diagram, translate: Option<Vec2>) -> Self {
         if let Some(delta) = translate
@@ -221,19 +179,14 @@ impl Routes {
     pub fn unchanged(&self, old: &Diagram, d: &Diagram) -> bool {
         old.wires == d.wires
             && old.parts.iter().all(|(id, p)| d.parts.get(id) == Some(p))
-            && d.parts
-                .iter()
-                .filter(|(id, _)| !old.parts.contains_key(*id))
-                .all(|(_, p)| {
-                    p.obstacles().all(|r| {
-                        self.paths.iter().all(|path| {
-                            path.windows(2).all(|edge| {
-                                !r.shrink(0.001)
-                                    .intersects(Rect::from_two_pos(edge[0], edge[1]))
-                            })
-                        })
+            && d.parts.iter().filter(|(id, _)| !old.parts.contains_key(*id)).all(|(_, p)| {
+                p.obstacles().all(|r| {
+                    self.paths.iter().all(|path| {
+                        path.windows(2)
+                            .all(|edge| !r.shrink(0.001).intersects(Rect::from_two_pos(edge[0], edge[1])))
                     })
                 })
+            })
     }
     // Yield between searches so a large plan cannot monopolize a frame.
     pub fn advance(&mut self, d: &Diagram) -> bool {
@@ -246,20 +199,13 @@ impl Routes {
                 .flat_map(|(id, part)| {
                     let own = part.pins.len() == 1
                         && part.pins[0].1.1 == Vec2::ZERO
-                        && pair
-                            .iter()
-                            .any(|p| p.split_once('.').is_some_and(|(k, _)| k == id));
+                        && pair.iter().any(|p| p.split_once('.').is_some_and(|(k, _)| k == id));
                     part.obstacles().skip(usize::from(own))
                 })
                 .collect();
             let tracks: Vec<_> = self.order[..self.done]
                 .iter()
-                .map(|&j| {
-                    (
-                        self.paths[j].as_slice(),
-                        d.wires[j].iter().any(|pin| pair.contains(pin)),
-                    )
-                })
+                .map(|&j| (self.paths[j].as_slice(), d.wires[j].iter().any(|pin| pair.contains(pin))))
                 .collect();
             self.paths[i] = route::path(
                 d.pins[&pair[0]],
@@ -271,14 +217,12 @@ impl Routes {
             for &j in &self.order[..self.done] {
                 for pin in pair.iter().filter(|p| d.wires[j].contains(p)) {
                     let oriented = |k: usize| {
-                        let mut line = self.paths[k].clone();
-                        if &d.wires[k][1] == pin {
-                            line.reverse()
-                        }
-                        line
+                        let line = &self.paths[k];
+                        let reverse = &d.wires[k][1] == pin;
+                        (0..line.len()).map(move |n| line[if reverse { line.len() - 1 - n } else { n }])
                     };
-                    if let Some(pt) = route::branch(&oriented(i), &oriented(j))
-                        && !self.branches.contains(&(pin.clone(), pt))
+                    if let Some(pt) = route::branch(oriented(i), oriented(j))
+                        && !self.branches.iter().any(|(id, at)| id == pin && *at == pt)
                     {
                         self.branches.push((pin.clone(), pt));
                     }
@@ -356,17 +300,13 @@ fn moving_the_whole_design_and_adding_a_clear_part_preserve_routes() {
     canvas.execute(&mut graph, super::Command::SelectAll);
     let start = canvas.diagram.parts["r1"].mid;
     canvas.free = true;
-    canvas.gesture = Some(super::Gesture::Move {
-        start,
-        anchor: start,
-        turns: 0,
-    });
+    canvas.gesture = Some(super::Gesture::Move { start, anchor: start, turns: 0 });
     let shift = vec2(-13., 21.);
     canvas.drag(&mut graph, start + shift, false);
     canvas.drag(&mut graph, start + shift, true);
     let mut next = graph.clone();
     canvas.add(&mut next, "Capacitor", vec2(1400., 890.), 0);
-    canvas.apply(&mut graph, next, true).unwrap();
+    canvas.apply(&mut graph, &next, true).unwrap();
     assert_eq!(canvas.routes.done, before.len());
     for (i, path) in before.iter().enumerate() {
         let translated: Vec<_> = path.iter().map(|&p| p + shift).collect();

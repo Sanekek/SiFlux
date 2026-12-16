@@ -30,17 +30,15 @@ pub struct Review {
     pan: Vec2,
     sketch: bool,
     pub diff: String,
-    applied: bool,
-    read_only_label: &'static str,
+    read_only: Option<&'static str>,
 }
 
-// describe normalizes endpoint order. Paths and wire indices can change
+// describe sorts both endpoints and the wire list. Paths and wire indices can change
 // between snapshots even when the connection is identical.
 fn connections(side: &Diagram, other: &Diagram, touched: &mut Selection) -> BTreeSet<usize> {
-    let existing: BTreeSet<_> = other.wires.iter().collect();
     let mut wires = BTreeSet::new();
     for (i, pair) in side.wires.iter().enumerate() {
-        if !existing.contains(pair) {
+        if other.wires.binary_search(pair).is_err() {
             wires.insert(i);
             for pin in pair {
                 if let Some((id, _)) = pin.split_once('.') {
@@ -54,12 +52,7 @@ fn connections(side: &Diagram, other: &Diagram, touched: &mut Selection) -> BTre
 
 impl Review {
     pub fn new(base: &crate::Project, next: &crate::Project, diff: String) -> Result<Self> {
-        let before = base
-            .graph
-            .as_ref()
-            .map(Canvas::load)
-            .transpose()?
-            .unwrap_or_default();
+        let before = base.graph.as_ref().map(Canvas::load).transpose()?.unwrap_or_default();
         let after = Canvas::load(next.graph.as_ref().ok_or("Missing proposed circuit")?)?;
         let mut touched = Selection::new();
         let mut old = Overlay {
@@ -67,10 +60,8 @@ impl Review {
             wires: connections(&before.diagram, &after.diagram, &mut touched),
             ..Default::default()
         };
-        let mut new = Overlay {
-            wires: connections(&after.diagram, &before.diagram, &mut touched),
-            ..Default::default()
-        };
+        let mut new =
+            Overlay { wires: connections(&after.diagram, &before.diagram, &mut touched), ..Default::default() };
         for id in before.diagram.parts.keys() {
             if !after.diagram.parts.contains_key(id) {
                 old.parts.insert(id.clone(), REMOVED);
@@ -100,8 +91,7 @@ impl Review {
             pan: Vec2::ZERO,
             sketch: base.files != next.files,
             diff,
-            applied: false,
-            read_only_label: "Applied · Read only",
+            read_only: None,
         })
     }
 
@@ -109,13 +99,13 @@ impl Review {
         self.mode = Mode::Changes;
         self.zoom = 1.;
         self.pan = Vec2::ZERO;
-        self.applied = true;
+        self.read_only = Some("Applied · Read only");
         Box::new(self)
     }
 
     pub fn preview(self) -> Box<Self> {
         let mut preview = self.applied();
-        preview.read_only_label = "Preview · sample changes";
+        preview.read_only = Some("Preview · sample changes");
         preview
     }
 
@@ -128,10 +118,7 @@ impl Review {
         let value = |v: &Value| property(kind(v)).map(|q| q.display(v)).unwrap_or_default();
         let mut details = vec![];
         let mut name = kind(if b.is_null() { a } else { b }).to_owned();
-        if let (Some(prev), Some(next)) = (
-            self.before.diagram.parts.get(id),
-            self.after.diagram.parts.get(id),
-        ) {
+        if let (Some(prev), Some(next)) = (self.before.diagram.parts.get(id), self.after.diagram.parts.get(id)) {
             if kind(a) != kind(b) {
                 name = format!("{} → {name}", kind(a));
             }
@@ -168,11 +155,9 @@ impl Review {
     pub fn list(&self, ui: &mut Ui) {
         ScrollArea::vertical().id_salt("proposal").show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.;
-            for (title, color, layer) in [
-                ("Added", ADDED, &self.new),
-                ("Changed", CHANGED, &self.new),
-                ("Removed", REMOVED, &self.old),
-            ] {
+            for (title, color, layer) in
+                [("Added", ADDED, &self.new), ("Changed", CHANGED, &self.new), ("Removed", REMOVED, &self.old)]
+            {
                 let mut ids = layer.parts.iter().filter(|(_, c)| **c == color).peekable();
                 if ids.peek().is_some() {
                     ui.colored_label(color, RichText::new(title).strong());
@@ -184,10 +169,9 @@ impl Review {
             }
             if !self.old.wires.is_empty() || !self.new.wires.is_empty() {
                 ui.strong("Connections");
-                for (side, layer, sign, color) in [
-                    (&self.before, &self.old, "−", REMOVED),
-                    (&self.after, &self.new, "+", ADDED),
-                ] {
+                for (side, layer, sign, color) in
+                    [(&self.before, &self.old, "−", REMOVED), (&self.after, &self.new, "+", ADDED)]
+                {
                     for &i in &layer.wires {
                         let [a, b] = &side.diagram.wires[i];
                         ui.colored_label(color, format!("{sign}  {a} ↔ {b}"));
@@ -205,7 +189,7 @@ impl Review {
             if self.sketch {
                 ui.add_space(10.);
                 ui.strong("Sketch included");
-                ui.label(if self.applied {
+                ui.label(if self.read_only.is_some() {
                     "Source changes were applied too."
                 } else {
                     "Accept applies the source changes too."
@@ -227,9 +211,7 @@ impl Review {
             }
         }
         let area = area.expand(30.);
-        let fit = (bounds.width() / area.width())
-            .min(bounds.height() / area.height())
-            .min(1.4);
+        let fit = (bounds.width() / area.width()).min(bounds.height() / area.height()).min(1.4);
         let response = ui.interact(bounds, ui.id().with("comparison"), Sense::drag());
         if response.dragged() {
             self.pan += response.drag_delta();
@@ -237,22 +219,15 @@ impl Review {
         if let Some(pos) = response.hover_pos() {
             let scroll = ui.input(|i| i.raw_scroll_delta.y);
             if scroll != 0. {
-                let next =
-                    (self.zoom * 1.12_f32.powf(scroll.signum())).clamp(0.35, (2.5 / fit).min(64.));
+                let next = (self.zoom * 1.12_f32.powf(scroll.signum())).clamp(0.35, (2.5 / fit).min(64.));
                 self.pan += (pos - bounds.center() - self.pan) * (1. - next / self.zoom);
                 self.zoom = next;
             }
         }
         response.on_hover_cursor(CursorIcon::Grab);
         let z = (fit * self.zoom).min(2.5);
-        let view = paint::View {
-            bounds,
-            z,
-            zero: bounds.center() + self.pan - area.center().to_vec2() * z,
-        };
-        let p = ui
-            .painter()
-            .with_clip_rect(ui.clip_rect().intersect(bounds));
+        let view = paint::View { bounds, z, zero: bounds.center() + self.pan - area.center().to_vec2() * z };
+        let p = ui.painter().with_clip_rect(ui.clip_rect().intersect(bounds));
         view.grid(&p);
         match self.mode {
             Mode::Before => self.before.render(&p, view, None, 0, None),
@@ -268,6 +243,16 @@ impl Review {
         }
     }
 
+    pub fn show_read_only(&mut self, ui: &mut Ui, rect: Rect, title: &str) -> bool {
+        let split = rect.left() + (rect.width() * 0.29).min(350.);
+        let mut side = pane(ui, rect.with_max_x(split - 14.), "review-list");
+        side.heading(title);
+        side.add_space(10.);
+        self.list(&mut side);
+        let mut board = pane(ui, rect.with_min_x(split), "review-board");
+        self.show(&mut board).is_none()
+    }
+
     pub fn show(&mut self, ui: &mut Ui) -> Option<bool> {
         let r = ui.max_rect();
         let mut x = r.left() + 8.;
@@ -276,11 +261,7 @@ impl Review {
             (Mode::Before, "Before", 66.),
             (Mode::Changes, "Changes", 74.),
             (Mode::After, "After", 58.),
-            (
-                Mode::Diff,
-                if combined { "Diff + sketch" } else { "Diff" },
-                if combined { 122. } else { 50. },
-            ),
+            (Mode::Diff, if combined { "Diff + sketch" } else { "Diff" }, if combined { 122. } else { 50. }),
         ] {
             let rect = Rect::from_min_size(pos2(x, r.top() + 6.), vec2(w, 30.));
             if flat(ui, rect, name, self.mode == mode).clicked() {
@@ -325,15 +306,8 @@ impl Review {
             );
         }
         let accept = Rect::from_min_size(r.max - vec2(80., 39.), vec2(70., 32.));
-        if self.applied {
-            text(
-                ui.painter(),
-                r.left_bottom() + vec2(10., -23.),
-                Align2::LEFT_CENTER,
-                self.read_only_label,
-                14.,
-                MUTED,
-            );
+        if let Some(label) = self.read_only {
+            text(ui.painter(), r.left_bottom() + vec2(10., -23.), Align2::LEFT_CENTER, label, 14., MUTED);
             return flat(ui, accept, "Close", true).clicked().then_some(false);
         }
         let undo = accept.translate(vec2(-74., 0.));
@@ -341,18 +315,11 @@ impl Review {
             ui.painter(),
             r.left_bottom() + vec2(10., -23.),
             Align2::LEFT_CENTER,
-            if self.sketch {
-                "Wiring + sketch"
-            } else {
-                "Wiring edit"
-            },
+            if self.sketch { "Wiring + sketch" } else { "Wiring edit" },
             15.,
             INK,
         );
-        if flat(ui, undo, "Undo", false)
-            .on_hover_text("Discard this proposal")
-            .clicked()
-        {
+        if flat(ui, undo, "Undo", false).on_hover_text("Discard this proposal").clicked() {
             return Some(false);
         }
         let res = ui.interact(accept, ui.id().with("accept"), Sense::click());
@@ -360,23 +327,10 @@ impl Review {
             ui.painter(),
             accept,
             Color32::WHITE,
-            if res.hovered() || res.has_focus() {
-                rgb(0xeeeeee)
-            } else {
-                rgb(0xc7c9cc)
-            },
+            if res.hovered() || res.has_focus() { rgb(0xeeeeee) } else { rgb(0xc7c9cc) },
         );
-        text(
-            ui.painter(),
-            accept.center(),
-            Align2::CENTER_CENTER,
-            "Accept",
-            13.,
-            FIELD,
-        );
-        res.on_hover_text("Apply to the editor without saving")
-            .clicked()
-            .then_some(true)
+        text(ui.painter(), accept.center(), Align2::CENTER_CENTER, "Accept", 13., FIELD);
+        res.on_hover_text("Apply to the editor without saving").clicked().then_some(true)
     }
 }
 
@@ -415,17 +369,8 @@ fn camera_survives_mode_changes_and_fit_resets_it() {
         );
     };
     let click = |review: &mut Review, pos| {
-        frame(review, vec![Event::PointerMoved(pos)]);
-        for pressed in [true, false] {
-            frame(
-                review,
-                vec![Event::PointerButton {
-                    pos,
-                    button: PointerButton::Primary,
-                    pressed,
-                    modifiers: Modifiers::NONE,
-                }],
-            );
+        for event in crate::tests::click_events(pos) {
+            frame(review, vec![event]);
         }
     };
     frame(&mut review, vec![]);
@@ -433,11 +378,7 @@ fn camera_survives_mode_changes_and_fit_resets_it() {
         &mut review,
         vec![
             Event::PointerMoved(pos2(230., 210.)),
-            Event::MouseWheel {
-                unit: MouseWheelUnit::Point,
-                delta: vec2(0., 20.),
-                modifiers: Modifiers::NONE,
-            },
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0., 20.), modifiers: Modifiers::NONE },
         ],
     );
     let camera = (review.zoom, review.pan);

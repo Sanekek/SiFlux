@@ -1,5 +1,7 @@
 # Embedded Lab
 
+**Desktop work targets [Rust](rust-ui/README.md).** Start in `rust-ui/` for UI, circuit editing, routing and performance work. The Qt prototype in `desktop/` is scheduled for removal. Unless the user explicitly requests Qt work, skip Qt changes, builds, tests and benchmarks. Do not use Qt results or open Qt checks in M3 and M4 to prioritize Rust work or claim Rust coverage.
+
 [M1b](M1B.md), [M3](M3.md) and [M4](M4.md) remain open. [M2](M2.md) passed on Linux x86-64. Later work awaits approval. ROADMAP.md authorizes no tool runs, downloads or hardware access. Before architectural changes read GOAL.txt, ROADMAP.md and relevant REVIEW.md decisions.
 
 **Current focus: Linux.** Defer Windows and macOS implementation, testing and qualification until the user explicitly resumes them. Preserve existing cross-platform support and CI. Keep deferred checks open without blocking Linux work or recommending them as the next step.
@@ -37,4 +39,4 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-For M2 run the [offline protocol checks](M2.md#reproduce). For desktop and circuit work run [M3](M3.md#checks) and [M4](M4.md#checks) checks. Keep physical operations disabled. Check documentation references and consistency. Report files changed, exact checks and results, reproduction steps, omissions, risks and next gate. Wait for a request before proceeding.
+For M2 run the [offline protocol checks](M2.md#reproduce). For desktop and circuit work run the [Rust desktop checks](rust-ui/README.md#scope-and-checks) and applicable shared engine and protocol checks. Keep physical operations disabled. Check documentation references and consistency. Report files changed, exact checks and results, reproduction steps, omissions, risks and next gate. Wait for a request before proceeding.

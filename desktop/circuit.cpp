@@ -593,18 +593,43 @@ QPointF Board::pin(const QString &name) const {
     return shapes.constFind(name.section('.', 0, 0))->ports.value(name.section('.', 1, 1)).point;
 }
 
-void Board::routeWires() {
+void Board::routeWires(bool preview) {
     const auto wires = graph["wires"].toArray();
     routes.resize(wires.size());
     QList<int> routed, pending;
-    QList<double> lengths;
+    QList<double> lengths(wires.size());
+    QList<QRectF> movingBoxes;
+    if (preview) {
+        for (const auto &id : std::as_const(selection)) {
+            const auto shape = shapes.constFind(id);
+            movingBoxes.append(shape->bounds.adjusted(-10, -10, 10, 10));
+            if (!shape->captionBox.isEmpty())
+                movingBoxes.append(shape->captionBox.adjusted(-6, -6, 6, 6));
+        }
+    }
     for (int i = 0; i < wires.size(); ++i) {
         const auto wire = wires[i].toArray();
         const auto a = wire[0].toString(), b = wire[1].toString();
-        lengths.append((pin(a) - pin(b)).manhattanLength());
+        // Reserve stationary tracks first so changed wires still account for
+        // their spacing and shared pins. A moving body or label can also
+        // displace a wire with two stationary endpoints.
+        if (preview && !selection.contains(a.section('.', 0, 0)) &&
+            !selection.contains(b.section('.', 0, 0))) {
+            auto clear = [&](const QPolygonF &path) {
+                return std::none_of(movingBoxes.cbegin(), movingBoxes.cend(),
+                                    [&](const QRectF &box) { return Routing::intersects(path, box); });
+            };
+            if (clear(beforeDrag.at(i)))
+                routes[i] = beforeDrag.at(i);
+            if (clear(routes.at(i))) {
+                routed.append(i);
+                continue;
+            }
+        }
+        lengths[i] = (pin(a) - pin(b)).manhattanLength();
         pending.append(i);
     }
-    // Use the same current geometry and priorities during a drag and on load.
+    // Route shorter pending connections first, breaking ties by wire order.
     std::stable_sort(pending.begin(), pending.end(), [&](int a, int b) { return lengths[a] < lengths[b]; });
     for (int i : pending) {
         const auto wire = wires[i].toArray();
@@ -627,7 +652,7 @@ void Board::routeWires() {
             else
                 occupied.append(routes[other]);
         }
-        routes[i] = Routing::route(port(a), port(b), boxes, occupied, routes[i], shared);
+        routes[i] = Routing::route(port(a), port(b), boxes, occupied, routes[i], shared, preview);
         routed.append(i);
     }
     markBranches();
@@ -1034,7 +1059,7 @@ void Board::previewDrag() {
             path.translate(delta.toPoint());
         markBranches();
     } else {
-        routeWires();
+        routeWires(true);
     }
     update();
 }

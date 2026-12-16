@@ -30,9 +30,7 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
 }
 
 fn only(object: &Value, keys: &[&str]) -> bool {
-    object
-        .as_object()
-        .is_some_and(|obj| obj.keys().all(|k| keys.contains(&k.as_str())))
+    object.as_object().is_some_and(|obj| obj.keys().all(|k| keys.contains(&k.as_str())))
 }
 
 fn operation(session: &mut Session, params: &Value) -> Value {
@@ -42,29 +40,17 @@ fn operation(session: &mut Session, params: &Value) -> Value {
     if !only(params, &["name", "arguments"]) {
         return json!({"error":"invalid_arguments"});
     }
-    let arguments = params
-        .get("arguments")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    session
-        .call(name, arguments)
-        .unwrap_or_else(|why| json!({"error":why}))
+    let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    session.call(name, arguments).unwrap_or_else(|why| json!({"error":why}))
 }
 
 impl Protocol {
     pub fn new(mcp: bool) -> Self {
-        Self {
-            mcp,
-            ..Self::default()
-        }
+        Self { mcp, ..Self::default() }
     }
 
     pub fn malformed(&self) -> Value {
-        if self.mcp {
-            error(&Value::Null, -32700, "Parse error")
-        } else {
-            json!({"error":"malformed_request"})
-        }
+        if self.mcp { error(&Value::Null, -32700, "Parse error") } else { json!({"error":"malformed_request"}) }
     }
 
     pub fn handle(&mut self, session: &mut Session, value: Value) -> Option<Value> {
@@ -112,8 +98,7 @@ impl Protocol {
             }
             if meta[VERSION] != MODERN {
                 let mut response = error(id, -32022, "Unsupported protocol version");
-                response["error"]["data"] =
-                    json!({"supported":[MODERN,LEGACY],"requested":meta[VERSION]});
+                response["error"]["data"] = json!({"supported":[MODERN,LEGACY],"requested":meta[VERSION]});
                 return Some(response);
             }
         } else if method != "initialize" && self.legacy == Legacy::New {

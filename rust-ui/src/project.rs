@@ -12,20 +12,35 @@ pub struct Project {
     pub graph: Option<Value>,
 }
 
+/// The exact project and board shown for approval, plus the validated worker input.
+#[derive(Clone)]
+pub struct Snapshot {
+    pub project: Project,
+    pub board: String,
+    pub simulate: bool,
+    pub probing: bool,
+    pub bytes: Vec<u8>,
+}
+
+pub struct Reply {
+    pub summary: String,
+    pub action: String,
+    pub edit: Option<(Project, String)>,
+}
+
+pub fn is_source_tab(name: &str) -> bool {
+    name.ends_with(".h") || name.ends_with(".cpp")
+}
+
 pub fn check_name(name: &str) -> Result<()> {
     let upper = name.to_ascii_uppercase();
-    if name.len() > 32
-        || !name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-        || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    if !desktop::valid_base(name)
         || matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || (upper.len() == 4
             && (upper.starts_with("COM") || upper.starts_with("LPT"))
             && upper.as_bytes()[3].is_ascii_digit())
     {
-        return Err(
-            "Use 1–32 letters, digits or underscores starting with a letter. Avoid device names."
-                .into(),
-        );
+        return Err("Use 1–32 letters, digits or underscores starting with a letter. Avoid device names.".into());
     }
     Ok(())
 }
@@ -36,30 +51,29 @@ impl Project {
         let mut graph = None;
         let code = match example {
             "RGB" => {
-                graph = Some(
-                    desktop::describe(include_bytes!("../../fixtures/multi.json"))
-                        .expect("tested RGB fixture")["graph"]
-                        .clone(),
-                );
+                graph =
+                    Some(
+                        desktop::describe(include_bytes!("../../fixtures/multi.json"))
+                            .expect("tested RGB fixture")["graph"]
+                            .take(),
+                    );
                 include_str!("../../fixtures/multi.ino")
             }
             "Blink" => {
-                files.insert(
-                    "timing.h".into(),
-                    "#pragma once\nconstexpr unsigned HALF_PERIOD_MS = 250;\n".into(),
-                );
+                files.insert("timing.h".into(), "#pragma once\nconstexpr unsigned HALF_PERIOD_MS = 250;\n".into());
                 "#include \"timing.h\"\n\nvoid setup() {\n  pinMode(LED_BUILTIN, OUTPUT);\n  Serial.begin(9600);\n  Serial.println(\"Blink ready\");\n}\n\nvoid loop() {\n  digitalWrite(LED_BUILTIN, HIGH);\n  delay(HALF_PERIOD_MS);\n  digitalWrite(LED_BUILTIN, LOW);\n  delay(HALF_PERIOD_MS);\n}\n"
             }
             _ => {
                 if example == "Circuit" {
-                    graph = Some(
-                        json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[61,37]},"wires":[]}),
-                    );
+                    graph =
+                        Some(json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[61,37]},"wires":[]}));
                 }
                 "void setup() {\n}\n\nvoid loop() {\n}\n"
             }
         };
-        files.insert("AGENTS.md".into(),r#"# Project instructions
+        files.insert(
+            "AGENTS.md".into(),
+            r#"# Project instructions
 
 ## Workflow
 - Inspect the available code and wiring before editing.
@@ -74,28 +88,40 @@ impl Project {
 - Use descriptive names and simple code. Prefer non-blocking timing where practical.
 - Avoid unnecessary dependencies.
 - Explain changes briefly and describe errors in beginner-friendly language.
-"#.into());
+"#
+            .into(),
+        );
         files.insert("Untitled.ino".into(), code.into());
-        Self {
-            name: "Untitled".into(),
-            files,
-            graph,
-        }
+        Self { name: "Untitled".into(), files, graph }
     }
     pub fn main(&self) -> String {
         format!("{}.ino", self.name)
     }
     pub fn rename(&mut self, name: &str) -> Result<()> {
         check_name(name)?;
-        let code = self
-            .files
-            .remove(&self.main())
-            .ok_or("Missing main sketch")?;
+        let code = self.files.remove(&self.main()).ok_or("Missing main sketch")?;
         self.name = name.into();
         self.files.insert(self.main(), code);
         Ok(())
     }
-    pub fn check(&self) -> Result<()> {
+    pub fn with_file_name(&self, original: Option<&str>, name: &str) -> Result<Self> {
+        let mut next = self.clone();
+        let text = if let Some(old) = original {
+            if !is_source_tab(old) || !is_source_tab(name) {
+                return Err("Only .h and .cpp files can be renamed".into());
+            }
+            next.files.remove(old).ok_or("File no longer exists")?
+        } else {
+            String::new()
+        };
+        if next.files.insert(name.into(), text).is_some() {
+            return Err("File exists".into());
+        }
+        next.check()?;
+        Ok(next)
+    }
+
+    pub fn check(&self) -> Result<Option<Value>> {
         check_name(&self.name)?;
         let mut seen = BTreeSet::new();
         let main = self.main();
@@ -111,57 +137,53 @@ impl Project {
                 };
                 check_name(base)?;
             }
-            if !seen.insert(name.to_ascii_lowercase()) || text.len() > 65536 || text.contains('\0')
-            {
+            if !seen.insert(name.to_ascii_lowercase()) || text.len() > 65536 || text.contains('\0') {
                 return Err("Use unique filenames and up to 64 KiB per file without NUL".into());
             }
         }
-        if let Some(graph) = &self.graph {
-            desktop::describe(&serde_json::to_vec(graph)?)?;
-        }
-        Ok(())
+        self.graph.as_ref().map(|graph| desktop::describe(&serde_json::to_vec(graph)?)).transpose()
     }
-    pub fn snapshot(&self, board: &str, simulate: bool, probe: Option<u8>) -> Result<Vec<u8>> {
+    pub fn firmware(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.files.iter().filter(|(name, _)| *name != "AGENTS.md")
+    }
+    pub fn snapshot(&self, board: &str, simulate: bool, probe: Option<u8>) -> Result<Snapshot> {
         self.check()?;
-        let mut tabs = self.files.clone();
-        tabs.remove("AGENTS.md");
-        let source = tabs.remove(&self.main());
-        let bytes = serde_json::to_vec(
-            &json!({"board":board,"simulate":simulate,"probe":probe,"source":source,"tabs":tabs,
-          "circuit":if simulate{self.graph.as_ref()}else{None}}),
-        )?;
+        let main = self.main();
+        let tabs: BTreeMap<_, _> = self.firmware().filter(|(name, _)| **name != main).collect();
+        let bytes = serde_json::to_vec(&json!({
+            "board":board, "simulate":simulate, "probe":probe,
+            "source":self.files[&main], "tabs":tabs,
+            "circuit":if simulate { self.graph.as_ref() } else { None }
+        }))?;
         desktop::validate(&bytes)?;
-        Ok(bytes)
+        Ok(Snapshot { project: self.clone(), board: board.into(), simulate, probing: probe.is_some(), bytes })
     }
     pub fn review(&self, reply: &str, free: bool) -> Result<(Self, String)> {
-        let (next, diff, _) = self.response(reply, free, false)?;
-        if &next == self {
-            return Err("No changes".into());
-        }
-        Ok((next, diff))
+        self.response(reply, free, false)?.edit.ok_or_else(|| "No changes".into())
     }
-    pub fn response(&self, reply: &str, free: bool, agent: bool) -> Result<(Self, String, Value)> {
+    pub fn response(&self, reply: &str, free: bool, agent: bool) -> Result<Reply> {
         if reply.len() > 1_000_000 {
             return Err("Proposal exceeds 1 MB".into());
         }
-        let editable: Vec<_> = self.files.keys().filter(|k| *k != "AGENTS.md").collect();
-        let actions = if agent {
-            json!(["none", "build", "check"])
-        } else {
-            json!(["none"])
-        };
+        let editable: Vec<_> = self.firmware().map(|(name, _)| name).collect();
+        let actions = if agent { json!(["none", "build", "check"]) } else { json!(["none"]) };
         let scope = json!({"free":free,"graph":self.graph,"editable":editable,"actions":actions});
-        let checked = desktop::project(format!("[{scope},{reply}]").as_bytes())?;
-        let mut next = self.clone();
-        let mut diff = format!(
-            "{}\n{}",
-            checked["summary"].as_str().unwrap_or_default(),
-            checked["changes"].as_str().unwrap_or_default()
-        );
-        if let Some(graph) = checked["design"].get("graph") {
-            next.graph = Some(graph.clone())
+        let mut checked = desktop::project(format!("[{scope},{reply}]").as_bytes())?;
+        let mut response = Reply {
+            summary: serde_json::from_value(checked["summary"].take())?,
+            action: serde_json::from_value(checked["action"].take())?,
+            edit: None,
+        };
+        let changes: BTreeMap<String, String> = serde_json::from_value(checked["files"].take())?;
+        let graph = checked["design"].get_mut("graph").map(Value::take);
+        if graph.is_none() && changes.is_empty() {
+            return Ok(response);
         }
-        let changes: BTreeMap<String, String> = serde_json::from_value(checked["files"].clone())?;
+        let mut next = self.clone();
+        let mut diff = format!("{}\n{}", response.summary, checked["changes"].as_str().unwrap_or_default());
+        if graph.is_some() {
+            next.graph = graph;
+        }
         for (name, text) in changes {
             let old = &self.files[&name];
             diff.push_str(&format!(
@@ -172,6 +194,9 @@ impl Project {
             next.files.insert(name, text);
         }
         next.check()?;
-        Ok((next, diff, checked))
+        if &next != self {
+            response.edit = Some((next, diff));
+        }
+        Ok(response)
     }
 }

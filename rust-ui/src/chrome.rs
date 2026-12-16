@@ -1,15 +1,10 @@
+use crate::project::is_source_tab;
 use crate::{App, Dialog, Project, theme::*};
 use eframe::egui::*;
 use serde::{Deserialize, Serialize};
 
 type MenuItem<'a> = &'a dyn Fn(&mut Ui, &str, &str, bool) -> bool;
-fn menu(
-    ui: &mut Ui,
-    name: &str,
-    width: f32,
-    column: f32,
-    content: impl FnOnce(&mut Ui, MenuItem<'_>),
-) {
+fn menu(ui: &mut Ui, name: &str, width: f32, column: f32, content: impl FnOnce(&mut Ui, MenuItem<'_>)) {
     let res = ui.button(name);
     let id = Popup::default_response_id(&res);
     if res.hovered()
@@ -21,40 +16,20 @@ fn menu(
     }
     if Popup::is_id_open(ui.ctx(), id) {
         ui.painter().rect_filled(res.rect, 3., rgb(0x484a4e));
-        text(
-            ui.painter(),
-            res.rect.center(),
-            Align2::CENTER_CENTER,
-            name,
-            13.,
-            INK,
-        );
+        text(ui.painter(), res.rect.center(), Align2::CENTER_CENTER, name, 13., INK);
     }
     let x = res.rect.left() + 8.;
-    ui.painter().hline(
-        x..=x + 7.,
-        res.rect.center().y + 8.,
-        Stroke::new(1_f32, MUTED),
-    );
-    Popup::menu(&res)
-        .frame(Frame::menu(ui.style()))
-        .width(width + 10.)
-        .show(|ui| {
-            ui.set_width(width);
-            ui.spacing_mut().item_spacing.y = 0.;
-            content(ui, &|ui, label, key, enabled| {
-                item(ui, label, key, enabled, column)
-            });
-        });
+    ui.painter().hline(x..=x + 7., res.rect.center().y + 8., Stroke::new(1_f32, MUTED));
+    Popup::menu(&res).frame(Frame::menu(ui.style())).width(width + 10.).show(|ui| {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing.y = 0.;
+        content(ui, &|ui, label, key, enabled| item(ui, label, key, enabled, column));
+    });
 }
 fn item(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool, column: f32) -> bool {
     let (r, res) = ui.allocate_exact_size(
         vec2(ui.available_width(), 31.),
-        if enabled {
-            Sense::click()
-        } else {
-            Sense::hover()
-        },
+        if enabled { Sense::click() } else { Sense::hover() },
     );
     let selected = enabled && (res.hovered() || res.has_focus());
     if selected {
@@ -69,14 +44,7 @@ fn item(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool, column: f32) ->
     };
     let at = r.left_center() + vec2(18., 0.);
     text(ui.painter(), at, Align2::LEFT_CENTER, label, 13., color);
-    text(
-        ui.painter(),
-        r.left_center() + vec2(column, 0.),
-        Align2::LEFT_CENTER,
-        shortcut,
-        13.,
-        color,
-    );
+    text(ui.painter(), r.left_center() + vec2(column, 0.), Align2::LEFT_CENTER, shortcut, 13., color);
     if enabled && res.clicked() {
         ui.close();
         true
@@ -84,21 +52,49 @@ fn item(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool, column: f32) ->
         false
     }
 }
+fn folder_icon(p: &Painter, center: Pos2, expanded: bool) {
+    let at = |x, y| center + vec2(x, y);
+    let back = rgb(0xce8e39);
+    let front = rgb(0xf3c46c);
+    p.add(Shape::convex_polygon(
+        vec![at(-8., -3.), at(-8., -6.), at(-7., -7.), at(-2., -7.), at(1., -4.), at(1., -3.)],
+        back,
+        Stroke::NONE,
+    ));
+    p.rect_filled(Rect::from_min_max(at(-8., -4.5), at(7., 6.)), 1.5, back);
+    if expanded {
+        p.rect_filled(Rect::from_min_max(at(-6.5, -3.), at(5.5, 4.)), 1., rgb(0xffefd0));
+        p.add(Shape::convex_polygon(
+            vec![at(-8., 6.), at(-5.5, -1.), at(9.5, -1.), at(7., 6.)],
+            front,
+            Stroke::NONE,
+        ));
+    } else {
+        p.rect_filled(Rect::from_min_max(at(-8., -3.), at(7., 6.)), 1.5, front);
+    }
+}
+
+fn agent_icon(p: &Painter, center: Pos2) {
+    let mint = rgb(0x83dfc4);
+    let stroke = Stroke::new(1.3_f32, mint);
+    p.line_segment([center - vec2(0., 7.), center - vec2(0., 4.)], stroke);
+    p.circle_filled(center - vec2(0., 7.), 1.4, mint);
+    let face = Rect::from_center_size(center + vec2(0., 1.), vec2(13., 10.));
+    p.rect_stroke(face, 3., stroke, StrokeKind::Inside);
+    for side in [-1., 1.] {
+        p.circle_filled(face.center() + vec2(side * 2.5, 0.), 1.2, mint);
+        let ear = face.center() + vec2(side * 7.5, 0.);
+        p.line_segment([ear - vec2(0., 1.5), ear + vec2(0., 1.5)], stroke);
+    }
+}
+
 fn separator(ui: &mut Ui) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 2.), Sense::hover());
-    ui.painter()
-        .hline(r.x_range(), r.center().y, Stroke::new(1_f32, PANEL));
+    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1_f32, PANEL));
 }
 fn section(ui: &mut Ui, label: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 23.), Sense::hover());
-    text(
-        ui.painter(),
-        r.left_center() + vec2(18., 0.),
-        Align2::LEFT_CENTER,
-        label,
-        11.,
-        MUTED,
-    );
+    text(ui.painter(), r.left_center() + vec2(18., 0.), Align2::LEFT_CENTER, label, 11., MUTED);
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -125,7 +121,32 @@ impl Default for LayoutPrefs {
     }
 }
 
+struct FileSelection {
+    active: String,
+    anchor: String,
+    names: std::collections::BTreeSet<String>,
+}
+
+impl FileSelection {
+    fn change(&mut self, rows: &[&str], index: usize, modifiers: Modifiers) {
+        let key = rows[index];
+        if modifiers.shift {
+            let start = rows.iter().position(|&row| row == self.anchor).unwrap_or(index);
+            if !modifiers.ctrl {
+                self.names.clear();
+            }
+            self.names.extend(rows[start.min(index)..=start.max(index)].iter().map(|&row| row.to_owned()));
+        } else {
+            self.anchor = key.into();
+            if !self.names.remove(key) {
+                self.names.insert(key.into());
+            }
+        }
+    }
+}
+
 pub struct Panes {
+    selection: Option<FileSelection>,
     pub section: usize,
     pub tabs: Vec<String>,
     pub layout: LayoutPrefs,
@@ -135,6 +156,7 @@ pub struct Panes {
 impl Default for Panes {
     fn default() -> Self {
         Self {
+            selection: None,
             section: 2,
             tabs: vec!["Untitled.ino".into()],
             layout: LayoutPrefs::default(),
@@ -145,6 +167,9 @@ impl Default for Panes {
 }
 
 impl Panes {
+    pub fn clear_selection(&mut self) {
+        self.selection = None;
+    }
     pub fn reset_draft(&mut self) {
         self.draft.clear();
     }
@@ -177,10 +202,7 @@ impl App {
         if tabs.is_empty() {
             return;
         }
-        let i = tabs
-            .iter()
-            .position(|id| *id == self.active)
-            .unwrap_or_default();
+        let i = tabs.iter().position(|id| *id == self.active).unwrap_or_default();
         self.active = tabs[(i + if back { tabs.len() - 1 } else { 1 }) % tabs.len()].clone();
         self.wiring = false;
         if self.panes.section == 0 {
@@ -189,11 +211,10 @@ impl App {
     }
     pub fn attach(&mut self) -> crate::Result<()> {
         if self.project.graph.is_none() {
-            let g = Project::new("Circuit")
-                .graph
-                .ok_or("Missing initial wiring")?;
+            let g = Project::new("Circuit").graph.ok_or("Missing initial wiring")?;
             self.canvas = crate::Canvas::load(&g)?;
             self.project.graph = Some(g);
+            self.edited();
             self.board = "uno".into();
             if self.monitor.source.is_none() {
                 self.reset_monitor(true);
@@ -219,10 +240,10 @@ impl App {
         let source = !self.wiring && !self.active.is_empty();
         menu(ui, "File", 220., 107., |ui, item| {
             if item(ui, "New sketch", "Ctrl+N", idle) {
-                self.choose(Project::new("Sketch"), false)
+                self.new_project("Sketch")
             }
             if item(ui, "New circuit", "", idle) {
-                self.choose(Project::new("Circuit"), false)
+                self.new_project("Circuit")
             }
             if item(ui, "Open…", "Ctrl+O", idle) {
                 self.open_menu()
@@ -254,118 +275,93 @@ impl App {
                 if name == "Cut" {
                     separator(ui)
                 }
-                let enabled =
-                    source || self.wiring && idle && cmd.is_some_and(|c| self.canvas.enabled(c));
-                if item(ui, name, key, enabled) {
-                    if self.wiring {
-                        self.canvas.command = cmd
-                    } else {
-                        let id = Id::new(("source", self.editor.session, &self.active));
-                        ui.memory_mut(|m| m.request_focus(id));
-                        match cmd {
-                            Some(Command::Cut) => {
-                                ui.ctx().send_viewport_cmd(ViewportCommand::RequestCut)
-                            }
-                            Some(Command::Copy) => {
-                                ui.ctx().send_viewport_cmd(ViewportCommand::RequestCopy)
-                            }
-                            Some(Command::Paste) => {
-                                ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste)
-                            }
-                            _ => {
-                                let modifiers = Modifiers::COMMAND
-                                    | if cmd.is_none() {
-                                        Modifiers::SHIFT
-                                    } else {
-                                        Modifiers::NONE
-                                    };
-                                let key = if matches!(cmd, Some(Command::SelectAll)) {
-                                    Key::A
-                                } else {
-                                    Key::Z
-                                };
-                                ui.input_mut(|i| {
-                                    i.events.push(Event::Key {
-                                        key,
-                                        physical_key: None,
-                                        pressed: true,
-                                        repeat: false,
-                                        modifiers,
-                                    })
-                                });
-                            }
-                        }
+                let enabled = source || self.wiring && idle && cmd.is_some_and(|c| self.canvas.enabled(c));
+                if !item(ui, name, key, enabled) {
+                    continue;
+                }
+                if self.wiring {
+                    self.canvas.command = cmd;
+                    continue;
+                }
+                let id = Id::new(("source", self.editor.session, &self.active));
+                ui.memory_mut(|m| m.request_focus(id));
+                match cmd {
+                    Some(Command::Cut) => ui.ctx().send_viewport_cmd(ViewportCommand::RequestCut),
+                    Some(Command::Copy) => ui.ctx().send_viewport_cmd(ViewportCommand::RequestCopy),
+                    Some(Command::Paste) => ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste),
+                    _ => {
+                        let (key, modifiers) = match cmd {
+                            Some(Command::SelectAll) => (Key::A, Modifiers::COMMAND),
+                            None => (Key::Z, Modifiers::COMMAND | Modifiers::SHIFT),
+                            _ => (Key::Z, Modifiers::COMMAND),
+                        };
+                        ui.input_mut(|i| {
+                            i.events.push(Event::Key {
+                                key,
+                                physical_key: None,
+                                pressed: true,
+                                repeat: false,
+                                modifiers,
+                            })
+                        });
                     }
                 }
             }
             separator(ui);
-            if item(ui, "Find", "Ctrl+F", !self.active.is_empty()) {
+            let active = !self.active.is_empty();
+            if item(ui, "Find", "Ctrl+F", active) {
                 self.wiring = false;
-                self.editor.go = false;
-                self.editor.focus_find = true;
+                self.editor.search_mode(false);
             }
-            if item(ui, "Find next", "F3", source) {
-                self.editor.find(&self.project.files[&self.active], false)
+            for (label, key, back) in [("Find next", "F3", false), ("Find previous", "Shift+F3", true)] {
+                if item(ui, label, key, source) {
+                    self.editor.find(&self.project.files[&self.active], back);
+                }
             }
-            if item(ui, "Find previous", "Shift+F3", source) {
-                self.editor.find(&self.project.files[&self.active], true)
-            }
-            if item(ui, "Go to line…", "Ctrl+G", !self.active.is_empty()) {
+            if item(ui, "Go to line…", "Ctrl+G", active) {
                 self.wiring = false;
-                self.editor.go = true;
-                self.editor.focus_find = true;
+                self.editor.search_mode(true);
             }
-            separator(ui);
-            if item(
-                ui,
-                "Last circuit diff",
-                "",
-                idle && self.last_wiring.is_some() && !self.agent.busy(),
-            ) {
-                self.dialog = Some(Dialog::CircuitDiff);
-            }
-            if item(ui, "Review edits…", "", idle) {
-                self.dialog = Some(Dialog::Proposal(String::new()))
-            }
-            let can = self
-                .undo_review
-                .as_ref()
-                .is_some_and(|(_, after)| after == &self.project);
-            if item(ui, "Undo reviewed edits", "", can && idle)
-                && let Some((old, _)) = self.undo_review.take()
-            {
-                let r = self.install(old);
-                self.report(r)
+            if !self.ai_disabled {
+                separator(ui);
+                if item(ui, "Last circuit diff", "", idle && self.last_wiring.is_some() && !self.agent.busy()) {
+                    self.dialog = Some(Dialog::CircuitDiff);
+                }
+                if item(ui, "Review edits…", "", idle) {
+                    self.dialog = Some(Dialog::Proposal(String::new()))
+                }
+                let can = self.undo_review.as_ref().is_some_and(|(_, after)| after == &self.project);
+                if item(ui, "Undo reviewed edits", "", can && idle)
+                    && let Some((old, _)) = self.undo_review.take()
+                {
+                    let r = self.install(old);
+                    self.report(r)
+                }
             }
             separator(ui);
             if item(ui, "Preferences…", "", true) {
-                self.dialog = Some(Dialog::Preferences(self.dev));
+                self.dialog = Some(Dialog::Preferences { dev: self.dev, ai_disabled: self.ai_disabled });
             }
         });
         menu(ui, "View", 260., 133., |ui, item| {
-            for (name, visible) in [
-                ("Side panel", &mut self.panes.layout.left),
-                ("Output", &mut self.monitor.show),
-                ("Codex", &mut self.panes.layout.right),
-            ] {
+            for (name, visible) in
+                [("Side panel", &mut self.panes.layout.left), ("Output", &mut self.monitor.show)]
+            {
                 if item(ui, name, if *visible { "✓" } else { "" }, true) {
                     *visible = !*visible;
                 }
+            }
+            if !self.ai_disabled && item(ui, "Codex", if self.panes.layout.right { "✓" } else { "" }, true) {
+                self.panes.layout.right = !self.panes.layout.right;
             }
             separator(ui);
             if item(ui, "Files", "Ctrl+Shift+E", true) {
                 self.panes.files()
             }
-            if item(ui, "Next tab", "Ctrl+Tab", !self.panes.tabs.is_empty()) {
-                self.cycle(false)
-            }
-            if item(
-                ui,
-                "Previous tab",
-                "Ctrl+Shift+Tab",
-                !self.panes.tabs.is_empty(),
-            ) {
-                self.cycle(true)
+            for (name, key, back) in [("Next tab", "Ctrl+Tab", false), ("Previous tab", "Ctrl+Shift+Tab", true)] {
+                if item(ui, name, key, !self.panes.tabs.is_empty()) {
+                    self.cycle(back)
+                }
             }
             if item(ui, "Pin inspector", "", true) {
                 self.panes.layout.left = true;
@@ -378,7 +374,7 @@ impl App {
         });
         menu(ui, "Project", 247., 181., |ui, item| {
             if item(ui, "New file…", "", true) {
-                self.dialog = Some(Dialog::Add)
+                self.dialog = Some(Dialog::new_file())
             }
             if item(ui, "Add wiring to sketch", "", idle) {
                 let r = self.attach();
@@ -400,9 +396,7 @@ impl App {
             if item(ui, "Run & Check", "F5", idle && self.board == "uno") {
                 self.ask_build(ui.ctx(), true, None)
             }
-            if (self.active.ends_with(".h") || self.active.ends_with(".cpp"))
-                && item(ui, "Delete active file", "", source)
-            {
+            if is_source_tab(&self.active) && item(ui, "Delete active file", "", source) {
                 self.dialog = Some(Dialog::Delete(self.active.clone()))
             }
         });
@@ -419,13 +413,8 @@ impl App {
             }
             separator(ui);
             for (label, kind) in [("Blink example", "Blink"), ("RGB example", "RGB")] {
-                if item(
-                    ui,
-                    label,
-                    if kind == "RGB" { "Ctrl+Shift+N" } else { "" },
-                    idle,
-                ) {
-                    self.choose(Project::new(kind), false)
+                if item(ui, label, if kind == "RGB" { "Ctrl+Shift+N" } else { "" }, idle) {
+                    self.new_project(kind)
                 }
             }
             for (label, slow) in [("Replay 1 Hz", true), ("Replay 2 Hz", false)] {
@@ -447,25 +436,28 @@ impl App {
             if item(ui, "About SiFlux", "", true) {
                 self.dialog = Some(Dialog::Info(
                     "About SiFlux",
-                    "Rust desktop preview · Arduino sketch editor with Uno simulation.\nReview all sources before approving a build. Physical devices are disabled. Send shares the indicated context with the official Codex CLI.",
+                    if self.ai_disabled {
+                        "Rust desktop preview · Arduino sketch editor with Uno simulation.\nReview all sources before approving a build. Physical devices are disabled."
+                    } else {
+                        "Rust desktop preview · Arduino sketch editor with Uno simulation.\nReview all sources before approving a build. Physical devices are disabled. Send shares the indicated context with the official Codex CLI."
+                    },
                 ));
             }
         });
         if self.dev {
             menu(ui, "Dev", 238., 0., |ui, item| {
                 section(ui, "Previews");
-                for scenario in crate::preview::Scenario::ALL {
-                    if item(ui, scenario.title(), "", true) {
+                for &scenario in crate::preview::SCENARIOS {
+                    if self.ai_disabled && matches!(scenario.title, "Chat reply" | "Circuit diff" | "Source diff")
+                    {
+                        continue;
+                    }
+                    if item(ui, scenario.title, "", true) {
                         self.open_preview(scenario);
                     }
                 }
                 separator(ui);
-                if item(
-                    ui,
-                    "Restart app",
-                    "",
-                    !self.monitor.busy() && !self.agent.busy(),
-                ) {
+                if item(ui, "Restart app", "", idle && !self.agent.busy()) {
                     self.request_restart();
                 }
             });
@@ -475,26 +467,12 @@ impl App {
         let r = ui.max_rect();
         let p = ui.painter().clone();
         gradient(&p, r, rgb(0x292a2c), rgb(0x202123));
-        p.hline(
-            r.x_range(),
-            r.bottom() - 0.5,
-            Stroke::new(1_f32, rgb(0x424346)),
-        );
-        let run_width = if self.project.graph.is_some() {
-            97.
-        } else {
-            159.
-        };
-        let run = Rect::from_min_size(
-            r.right_top() - vec2(run_width + 10., -6.),
-            vec2(run_width, 32.),
-        );
+        p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1_f32, rgb(0x424346)));
+        let run_width = if self.project.graph.is_some() { 97. } else { 159. };
+        let run = Rect::from_min_size(r.right_top() - vec2(run_width + 10., -6.), vec2(run_width, 32.));
         let build = Rect::from_min_size(run.min - vec2(78., 0.), vec2(61., 32.));
         let board_width = (r.width() - 670.).clamp(120., 216.);
-        let board = Rect::from_min_size(
-            build.min - vec2(board_width + 18., 1.),
-            vec2(board_width, 34.),
-        );
+        let board = Rect::from_min_size(build.min - vec2(board_width + 18., 1.), vec2(board_width, 34.));
         let end = if self.dev {
             (board.left() - 4.).min(r.left() + 420.)
         } else {
@@ -504,20 +482,11 @@ impl App {
         let mut bar = pane(ui, menu, "menu");
         MenuBar::new().ui(&mut bar, |ui| self.menus(ui));
         for x in [end, board.left() - 9., build.left() - 9., run.left() - 9.] {
-            p.vline(
-                x + 0.5,
-                r.center().y - 10. ..=r.center().y + 10.,
-                Stroke::new(1_f32, rgb(0x484a4e)),
-            );
+            p.vline(x + 0.5, r.center().y - 10. ..=r.center().y + 10., Stroke::new(1_f32, rgb(0x484a4e)));
         }
-        let title_rect =
-            Rect::from_min_max(pos2(end + 3., r.top()), board.left_bottom() - vec2(12., 0.));
+        let title_rect = Rect::from_min_max(pos2(end + 3., r.top()), board.left_bottom() - vec2(12., 0.));
         if title_rect.width() >= 24. {
-            let title = format!(
-                "{}{}",
-                self.project.main(),
-                if self.dirty() { " *" } else { "" }
-            );
+            let title = format!("{}{}", self.project.main(), if self.dirty() { " *" } else { "" });
             text(
                 &p.with_clip_rect(title_rect),
                 pos2(title_rect.center().x, r.center().y),
@@ -531,26 +500,21 @@ impl App {
         chooser.visuals_mut().widgets.inactive.weak_bg_fill = FIELD;
         chooser.spacing_mut().interact_size.y = 34.;
         chooser.add_enabled_ui(!self.monitor.busy() && self.project.graph.is_none(), |ui| {
-            ComboBox::from_id_salt("board")
-                .width(board.width())
-                .selected_text(self.board_name())
-                .show_ui(ui, |ui| {
+            ComboBox::from_id_salt("board").width(board.width()).selected_text(self.board_name()).show_ui(
+                ui,
+                |ui| {
                     for (id, name) in &self.profiles {
-                        if ui
-                            .selectable_value(&mut self.board, id.clone(), name)
-                            .changed()
-                        {
+                        if ui.selectable_label(self.board == *id, name).clicked() && self.board != *id {
+                            self.board.clone_from(id);
                             self.sketch_board.clone_from(id);
                         }
                     }
-                });
+                },
+            );
         });
         if self.monitor.busy() {
             if self.monitor.sample & 1 != 0 {
-                if ui
-                    .place(run, Button::new("Stop").min_size(run.size()))
-                    .clicked()
-                {
+                if ui.place(run, Button::new("Stop").min_size(run.size())).clicked() {
                     self.monitor.contacts.stop = true;
                 }
                 return;
@@ -558,30 +522,14 @@ impl App {
             if ui.place(build, Button::new("Cancel")).clicked() {
                 self.cancel_run()
             }
-        } else if ui
-            .place(build, Button::new("Build").min_size(build.size()))
-            .clicked()
-        {
+        } else if ui.place(build, Button::new("Build").min_size(build.size())).clicked() {
             self.ask_build(ui.ctx(), false, None)
         }
         let enabled = ui.is_enabled() && !self.monitor.busy() && self.board == "uno";
-        let res = ui.interact(
-            run,
-            ui.id().with("run"),
-            if enabled {
-                Sense::click()
-            } else {
-                Sense::hover()
-            },
-        );
+        let res = ui.interact(run, ui.id().with("run"), if enabled { Sense::click() } else { Sense::hover() });
         if enabled {
             gradient(&p, run, rgb(0xfafafa), rgb(0xc7c9cc));
-            p.rect_stroke(
-                run,
-                3.,
-                Stroke::new(1_f32, Color32::WHITE),
-                StrokeKind::Inside,
-            );
+            p.rect_stroke(run, 3., Stroke::new(1_f32, Color32::WHITE), StrokeKind::Inside);
         }
         let color = if enabled { FIELD } else { MUTED };
         let at = run.left_center() + vec2(14., 0.);
@@ -594,11 +542,7 @@ impl App {
             &p,
             at + vec2(15., 0.),
             Align2::LEFT_CENTER,
-            if self.project.graph.is_some() {
-                "Run  F5"
-            } else {
-                "Run & Check  F5"
-            },
+            if self.project.graph.is_some() { "Run  F5" } else { "Run & Check  F5" },
             13.,
             color,
         );
@@ -607,10 +551,7 @@ impl App {
         }
     }
     fn board_name(&self) -> &str {
-        self.profiles
-            .iter()
-            .find(|(id, _)| id == &self.board)
-            .map_or("No board", |(_, n)| n)
+        self.profiles.iter().find(|(id, _)| id == &self.board).map_or("No board", |(_, n)| n)
     }
     pub fn close_tab(&mut self) {
         self.panes.tabs.retain(|name| name != &self.active);
@@ -622,18 +563,30 @@ impl App {
         let list = Rect::from_min_max(r.min, r.max - vec2(0., 30.));
         p.rect_filled(list, 0., FIELD);
         let root = Rect::from_min_size(list.min, vec2(list.width(), 30.));
-        if ui
-            .interact(root, ui.id().with("root"), Sense::click())
-            .clicked()
-        {
+        let rows = if self.panes.layout.collapsed {
+            0
+        } else {
+            self.project.files.len() + usize::from(self.project.graph.is_some())
+        };
+        let mut folder = ui.interact(root, ui.id().with("root"), Sense::click());
+        let blank = Rect::from_min_max(root.left_bottom() + vec2(0., root.height() * rows as f32), list.max);
+        let mut toggle = folder.clicked();
+        if blank.is_positive() {
+            folder = folder.union(ui.interact(blank, ui.id().with("blank"), Sense::click()));
+        }
+        folder.context_menu(|ui| {
+            ui.set_width(160.);
+            let label = if self.panes.layout.collapsed { "Expand" } else { "Collapse" };
+            toggle |= item(ui, label, "", true, 0.);
+            if item(ui, "New file…", "", true, 0.) {
+                self.dialog = Some(Dialog::new_file());
+            }
+        });
+        if toggle {
             self.panes.layout.collapsed = !self.panes.layout.collapsed;
         }
         let start = root.left_center();
-        let direction = if self.panes.layout.collapsed {
-            vec2(4., 0.)
-        } else {
-            vec2(0., 4.)
-        };
+        let direction = if self.panes.layout.collapsed { vec2(4., 0.) } else { vec2(0., 4.) };
         let a = start + vec2(8., 0.);
         p.add(Shape::convex_polygon(
             vec![
@@ -644,81 +597,98 @@ impl App {
             MUTED,
             Stroke::NONE,
         ));
-        p.rect_stroke(
-            Rect::from_min_size(start + vec2(25., -4.), vec2(14., 10.)),
-            1.,
-            Stroke::new(1_f32, INK),
-            StrokeKind::Inside,
-        );
-        text(
-            &p,
-            start + vec2(46., 0.),
-            Align2::LEFT_CENTER,
-            &self.project.name,
-            13.,
-            INK,
-        );
+        folder_icon(&p, start + vec2(32., 0.), !self.panes.layout.collapsed);
+        text(&p, start + vec2(46., 0.), Align2::LEFT_CENTER, &self.project.name, 13., INK);
         if !self.panes.layout.collapsed {
             let main = self.project.main();
-            let mut keys = vec![main.clone()];
-            keys.extend(self.project.files.keys().filter(|k| **k != main).cloned());
-            if self.project.graph.is_some() {
-                keys.push("circuit.json".into())
+            let files = self.project.files.keys().map(String::as_str);
+            let current = if self.wiring { "circuit.json" } else { self.active.as_str() };
+            if self.panes.selection.as_ref().is_some_and(|s| s.active != current) {
+                self.panes.clear_selection();
             }
-            for (i, key) in keys.into_iter().enumerate() {
+            let keys: Vec<_> = std::iter::once(main.as_str())
+                .chain(files.filter(|&name| name != main))
+                .chain(self.project.graph.as_ref().map(|_| "circuit.json"))
+                .collect();
+            let modifiers = ui.input(|input| input.modifiers);
+            let mut target = None;
+            for (i, &key) in keys.iter().enumerate() {
                 let row = root.translate(vec2(0., 30. * (i + 1) as f32));
-                let res = ui.interact(row, ui.id().with(&key), Sense::click());
-                let active = if self.wiring {
-                    key == "circuit.json"
-                } else {
-                    self.active == key
-                };
-                if active || res.hovered() {
+                let res = ui.interact(row, ui.id().with(key), Sense::click());
+                let selection = self.panes.selection.as_ref();
+                let active = selection.map_or(key == current, |s| s.names.contains(key));
+                if active || res.hovered() || res.context_menu_opened() {
                     p.rect_filled(row, 0., if active { rgb(0x303236) } else { rgb(0x242629) });
                 }
-                let at = row.left_center() + vec2(44., -6.);
-                p.add(Shape::line(
-                    vec![
-                        at,
-                        at + vec2(5., 0.),
-                        at + vec2(9., 4.),
-                        at + vec2(9., 12.),
-                        at + vec2(0., 12.),
-                        at,
-                    ],
-                    Stroke::new(1.2_f32, if key == main { rgb(0xa7cde7) } else { INK }),
-                ));
+                if !self.ai_disabled && key == "AGENTS.md" {
+                    agent_icon(&p, row.left_center() + vec2(48.5, 0.));
+                } else {
+                    let at = row.left_center() + vec2(44., -6.);
+                    p.add(Shape::line(
+                        vec![at, at + vec2(5., 0.), at + vec2(9., 4.), at + vec2(9., 12.), at + vec2(0., 12.), at],
+                        Stroke::new(1.2_f32, if key == main { rgb(0xa7cde7) } else { INK }),
+                    ));
+                }
                 text(
                     &p,
                     row.left_center() + vec2(62., 0.),
                     Align2::LEFT_CENTER,
-                    &key,
+                    key,
                     13.,
-                    if active {
-                        Color32::WHITE
-                    } else {
-                        rgb(0xc7c9cc)
-                    },
+                    if active { Color32::WHITE } else { rgb(0xc7c9cc) },
                 );
-                if res.clicked() {
+                let mut open = false;
+                res.context_menu(|ui| {
+                    ui.set_width(160.);
+                    open |= item(ui, "Open", "", true, 0.);
+                    let group = selection.filter(|s| active && s.names.len() > 1);
+                    if let Some(group) = group {
+                        if item(ui, "Copy filenames", "", true, 0.) {
+                            let names: Vec<_> =
+                                keys.iter().copied().filter(|k| group.names.contains(*k)).collect();
+                            ui.ctx().copy_text(names.join("\n"));
+                        }
+                    } else if item(ui, "Copy filename", "", true, 0.) {
+                        ui.ctx().copy_text(key.into());
+                    }
+                    if item(ui, "New file…", "", true, 0.) {
+                        self.dialog = Some(Dialog::new_file());
+                    }
+                    if group.is_none() && is_source_tab(key) {
+                        separator(ui);
+                        if item(ui, "Rename…", "", true, 0.) {
+                            self.dialog = Some(Dialog::FileName(Some(key.into()), key.into()));
+                        }
+                        if item(ui, "Delete…", "", true, 0.) {
+                            self.dialog = Some(Dialog::Delete(key.into()));
+                        }
+                    }
+                });
+                if open || res.clicked() {
+                    target = Some((i, open));
+                }
+            }
+            if let Some((index, menu_open)) = target {
+                if !menu_open && (modifiers.ctrl || modifiers.shift) {
+                    let selection = self.panes.selection.get_or_insert_with(|| FileSelection {
+                        active: current.into(),
+                        anchor: current.into(),
+                        names: keys.iter().filter(|&&row| row == current).map(|&row| row.into()).collect(),
+                    });
+                    selection.change(&keys, index, modifiers);
+                    ui.ctx().request_repaint();
+                } else {
+                    let key = keys[index];
+                    self.panes.clear_selection();
                     self.wiring = key == "circuit.json";
-                    if self.wiring {
-                        self.panes.section = 0;
-                    } else {
-                        self.active = key;
+                    if !self.wiring {
+                        self.active = key.into();
                     }
                 }
             }
         }
-        if flat(
-            ui,
-            Rect::from_min_max(list.left_bottom(), r.max),
-            "+ New file",
-            false,
-        )
-        .clicked()
-        {
-            self.dialog = Some(Dialog::Add)
+        if flat(ui, Rect::from_min_max(list.left_bottom(), r.max), "+ New file", false).clicked() {
+            self.dialog = Some(Dialog::new_file())
         }
     }
     fn sidebar(&mut self, ui: &mut Ui) {
@@ -726,19 +696,13 @@ impl App {
         let r = ui.max_rect();
         if let Some(pending) = &self.agent.pending {
             tab(ui, 0., "Changes", 90., true);
-            let mut body = pane(
-                ui,
-                Rect::from_min_max(r.min + vec2(16., 54.), r.max - vec2(14., 12.)),
-                "change-list",
-            );
+            let mut body =
+                pane(ui, Rect::from_min_max(r.min + vec2(16., 54.), r.max - vec2(14., 12.)), "change-list");
             pending.review.list(&mut body);
             return;
         }
         let mut x = 0.;
-        for (i, (name, w)) in [("Parts", 74.), ("Pin inspector", 137.), ("Files", 74.)]
-            .into_iter()
-            .enumerate()
-        {
+        for (i, (name, w)) in [("Parts", 74.), ("Pin inspector", 137.), ("Files", 74.)].into_iter().enumerate() {
             if i == 0 && !self.wiring {
                 continue;
             }
@@ -802,83 +766,59 @@ impl App {
         let r = ui.max_rect();
         if self.active.is_empty() {
             if flat(ui, r, "Open a project file    Ctrl+Shift+E", false).clicked() {
-                self.panes.layout.left = true;
-                self.panes.section = 2;
+                self.panes.files();
             }
             return;
         }
-        self.panes
-            .tabs
-            .retain(|k| self.project.files.contains_key(k));
+        self.panes.tabs.retain(|k| self.project.files.contains_key(k));
         if !self.panes.tabs.contains(&self.active) {
             self.panes.tabs.push(self.active.clone())
         }
         let search_width = (r.width() - 240.).clamp(70., 208.);
-        let find = Rect::from_min_size(
-            r.right_top() + vec2(-search_width - 12., 6.),
-            vec2(search_width, 29.),
-        );
+        let find = Rect::from_min_size(r.right_top() + vec2(-search_width - 12., 6.), vec2(search_width, 29.));
         let add = Rect::from_min_size(find.min - vec2(72., 0.), vec2(66., 29.));
-        let mut tabs = pane(
-            ui,
-            Rect::from_min_max(r.min, add.left_bottom() + vec2(0., 7.)),
-            "tabs",
-        );
+        let mut tabs = pane(ui, Rect::from_min_max(r.min, add.left_bottom() + vec2(0., 7.)), "tabs");
         let mut x = 0.;
         let mut close = false;
-        ScrollArea::horizontal()
-            .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(&mut tabs, |ui| {
+        ScrollArea::horizontal().scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden).show(
+            &mut tabs,
+            |ui| {
                 for name in &self.panes.tabs {
                     let w = (name.len() as f32 * 7.8 + 65.).round();
                     let selected = name == &self.active;
                     if tab(ui, x, name, w - 27., selected).clicked() {
                         self.active = name.clone();
                     }
-                    let button = Rect::from_min_size(
-                        ui.max_rect().min + vec2(x + w - 27., 0.),
-                        vec2(27., 39.),
-                    );
+                    let button = Rect::from_min_size(ui.max_rect().min + vec2(x + w - 27., 0.), vec2(27., 39.));
                     if selected {
                         ui.painter().rect_filled(button, 0., PAPER);
-                        ui.painter().hline(
-                            button.x_range(),
-                            button.top() + 1.,
-                            Stroke::new(2_f32, INK),
-                        );
+                        ui.painter().hline(button.x_range(), button.top() + 1., Stroke::new(2_f32, INK));
                     }
-                    if ui
-                        .interact(button, ui.id().with(("close", name)), Sense::click())
-                        .clicked()
-                    {
+                    if ui.interact(button, ui.id().with(("close", name)), Sense::click()).clicked() {
                         self.active = name.clone();
                         close = true
                     }
-                    text(
-                        ui.painter(),
-                        button.center(),
-                        Align2::CENTER_CENTER,
-                        "×",
-                        16.,
-                        INK,
-                    );
+                    text(ui.painter(), button.center(), Align2::CENTER_CENTER, "×", 16., INK);
                     x += w;
                 }
                 ui.set_min_size(vec2(x, 39.));
-            });
+            },
+        );
         if close {
             self.close_tab();
             return;
         }
         if flat(ui, add, "+ File", false).clicked() {
-            self.dialog = Some(Dialog::Add)
+            self.dialog = Some(Dialog::new_file())
         }
         if let Some(code) = self.project.files.get_mut(&self.active) {
             self.editor.search(ui, find, code);
             let paper = Rect::from_min_max(r.min + vec2(0., 42.), r.max);
             ui.painter().rect_filled(paper, 0., PAPER);
             let mut source = pane(ui, paper, "source");
-            self.editor.show(&mut source, &self.active, code);
+            if self.editor.show(&mut source, &self.active, code) {
+                self.edited();
+            }
             if self.monitor.sample & 1 != 0 && self.stale() {
                 self.monitor.contacts.stop = true;
             }
@@ -888,11 +828,7 @@ impl App {
         ui.set_width(ui.available_width());
         if self.agent.messages.is_empty() && self.agent.status.is_empty() {
             ui.add_space(16.);
-            ui.strong(if self.agent.chat_only {
-                "Ask about Arduino"
-            } else {
-                "What should we change?"
-            });
+            ui.strong(if self.agent.chat_only { "Ask about Arduino" } else { "What should we change?" });
             ui.add_space(5.);
             let hint = if self.agent.chat_only {
                 "Ask a question without sharing project files."
@@ -910,9 +846,7 @@ impl App {
             }
         }
         for (role, body) in &self.agent.messages {
-            ui.add_space(9.);
-            ui.colored_label(if role == "You" { MUTED } else { crate::TEAL }, role);
-            ui.add(Label::new(body).wrap().selectable(true));
+            chat_message(ui, role, body);
         }
         if self.agent.busy() {
             ui.horizontal(|ui| {
@@ -949,13 +883,8 @@ impl App {
         }
         if self.agent.pending.is_none()
             && !self.agent.busy()
-            && self
-                .undo_review
-                .as_ref()
-                .is_some_and(|(_, after)| after == &self.project)
-            && ui
-                .add_enabled(!self.monitor.busy(), Button::new("Undo changes"))
-                .clicked()
+            && self.undo_review.as_ref().is_some_and(|(_, after)| after == &self.project)
+            && ui.add_enabled(!self.monitor.busy(), Button::new("Undo changes")).clicked()
             && let Some((old, _)) = self.undo_review.take()
         {
             let result = self.install(old);
@@ -970,35 +899,24 @@ impl App {
                 self.agent.build = None;
                 self.agent.status = "Snapshot changed. Build request expired.".into();
             } else {
-                let label = if *simulate {
-                    "Trust & simulate"
-                } else {
-                    "Trust & build"
-                };
+                let label = if *simulate { "Trust & simulate" } else { "Trust & build" };
                 ui.separator();
                 ui.strong(format!("{} · {}", base.name, self.board_name()));
-                ui.add(
-                    Label::new("Review all files. Only run trusted code and tools. No sandbox.")
-                        .wrap(),
-                );
+                ui.add(Label::new("Review all files. Only run trusted code and tools. No sandbox.").wrap());
                 if self.agent.turbo {
                     ui.add(Label::new("Turbo sends the project and first compiler error location for one repair if compilation fails.").wrap());
                 }
                 ui.collapsing("Snapshot", |ui| {
-                    for (name, source) in &base.files {
-                        if name != "AGENTS.md" {
-                            ui.colored_label(crate::TEAL, name);
-                            ui.add(Label::new(RichText::new(source).monospace()).wrap());
-                        }
+                    for (name, source) in base.firmware() {
+                        ui.colored_label(crate::TEAL, name);
+                        ui.add(Label::new(RichText::new(source).monospace()).wrap());
                     }
                     if *simulate && let Some(graph) = &base.graph {
                         ui.add(Label::new(format!("{graph:#}")).wrap());
                     }
                 });
                 ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(!self.monitor.busy(), Button::new(label))
-                        .clicked()
+                    if ui.add_enabled(!self.monitor.busy(), Button::new(label)).clicked()
                         && let Err(e) = self.trust_agent_build(ui.ctx().clone())
                     {
                         self.agent.status = e.to_string()
@@ -1013,32 +931,28 @@ impl App {
     fn chat(&mut self, ui: &mut Ui) {
         ui.set_min_size(ui.max_rect().size());
         let r = ui.max_rect().shrink2(vec2(12., 10.));
-        let mut header = pane(
-            ui,
-            Rect::from_min_size(r.min, vec2(r.width(), 32.)),
-            "chat-header",
-        );
+        let mut header = pane(ui, Rect::from_min_size(r.min, vec2(r.width(), 32.)), "chat-header");
+        let mut refreshed = false;
         header.horizontal(|ui| {
             ui.heading("Codex");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let label = if r.width() < 300. { "+" } else { "+ New chat" };
                 if ui
-                    .add_enabled(self.agent.pending.is_none(), Button::new("+ New chat"))
+                    .add_enabled(self.agent.pending.is_none(), Button::new(label))
+                    .on_hover_text("New chat")
                     .clicked()
                 {
                     self.agent.reset();
                     self.panes.draft.clear();
                 }
+                refreshed = self.agent.limits.show(ui);
             });
         });
         let compose = Rect::from_min_max(r.left_bottom() - vec2(0., 125.), r.max);
-        let mut settings = pane(
-            ui,
-            Rect::from_min_max(compose.min - vec2(0., 62.), compose.right_top()),
-            "chat-settings",
-        );
+        let mut settings =
+            pane(ui, Rect::from_min_max(compose.min - vec2(0., 62.), compose.right_top()), "chat-settings");
         settings.horizontal(|ui| {
-            let enabled =
-                !self.agent.busy() && !self.agent.verifying && self.agent.pending.is_none();
+            let enabled = self.agent.ready();
             ui.add_enabled_ui(enabled, |ui| {
                 let mut chat = self.agent.chat_only;
                 ComboBox::from_id_salt("mode")
@@ -1053,10 +967,8 @@ impl App {
                     self.agent.chat_only = chat;
                 }
                 if !chat {
-                    let hint =
-                        "Auto-apply wiring and repair failed approved builds. Devices stay off.";
-                    ui.checkbox(&mut self.agent.turbo, "Turbo")
-                        .on_hover_text(hint);
+                    let hint = "Auto-apply wiring and repair failed approved builds. Devices stay off.";
+                    ui.checkbox(&mut self.agent.turbo, "Turbo").on_hover_text(hint);
                     if ui.available_width() >= 94.
                         && self.project.files.contains_key("AGENTS.md")
                         && ui.button("AGENTS.md").clicked()
@@ -1073,60 +985,44 @@ impl App {
         } else {
             format!(
                 "Sends all tabs{} · {}",
-                if self.project.graph.is_some() {
-                    " + wiring"
-                } else {
-                    ""
-                },
+                if self.project.graph.is_some() { " + wiring" } else { "" },
                 self.board
             )
         };
-        let label =
-            settings.add(Label::new(RichText::new(scope).size(12.).color(MUTED)).truncate());
+        let label = settings.add(Label::new(RichText::new(scope).size(12.).color(MUTED)).truncate());
         if !self.agent.chat_only {
-            let names = self
-                .project
-                .files
-                .keys()
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ");
-            label.on_hover_text(format!("Includes unsaved files and chat history. Check for sensitive data before sending.\n{names}"));
+            label.on_hover_ui(|ui| {
+                let names = self.project.files.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
+                ui.label(format!(
+                    "Includes unsaved files and chat history. Check for sensitive data before sending.\n{names}"
+                ));
+            });
         }
         let mut history = pane(
             ui,
             Rect::from_min_max(r.min + vec2(0., 36.), compose.right_top() - vec2(0., 70.)),
             "conversation",
         );
-        ScrollArea::vertical()
-            .stick_to_bottom(true)
-            .auto_shrink([false, false])
-            .show(&mut history, |ui| {
-                self.conversation(ui);
-            });
-        ui.painter().rect(
-            compose,
-            8.,
-            rgb(0x202124),
-            Stroke::new(1_f32, rgb(0x606266)),
-            StrokeKind::Inside,
-        );
-        let mut input = pane(
-            ui,
-            Rect::from_min_max(compose.min + vec2(10., 9.), compose.max - vec2(10., 39.)),
-            "draft",
-        );
+        ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(&mut history, |ui| {
+            self.conversation(ui);
+        });
+        ui.painter().rect(compose, 8., rgb(0x202124), Stroke::new(1_f32, rgb(0x606266)), StrokeKind::Inside);
+        let mut input =
+            pane(ui, Rect::from_min_max(compose.min + vec2(10., 9.), compose.max - vec2(10., 39.)), "draft");
         let id = input.id().with("prompt");
         let enter = input.memory(|m| m.has_focus(id))
-            && input.is_enabled() && !Popup::is_any_open(input.ctx())
+            && input.is_enabled()
+            && !Popup::is_any_open(input.ctx())
             && input.input_mut(|i| {
-                let mut send=false;
-                i.events.retain(|event|{
-                    let plain=matches!(event,Event::Key{key:Key::Enter,pressed:true,modifiers,..} if modifiers.is_none());
-                    send|=plain;
-                    !plain
+                // consume_key ignores extra Shift modifiers, which would eat newlines.
+                let before = i.events.len();
+                i.events.retain(|event| {
+                    !matches!(event,
+                        Event::Key { key: Key::Enter, pressed: true, modifiers, .. }
+                            if modifiers.is_none()
+                    )
                 });
-                send
+                i.events.len() != before
             });
         ScrollArea::vertical().show(&mut input, |ui| {
             ui.add(
@@ -1139,47 +1035,31 @@ impl App {
                     .desired_rows(3),
             );
         });
+        if refreshed {
+            input.memory_mut(|m| m.request_focus(id));
+        }
         let mut controls = pane(
             ui,
-            Rect::from_min_max(
-                compose.left_bottom() + vec2(6., -34.),
-                compose.max - vec2(6., 3.),
-            ),
+            Rect::from_min_max(compose.left_bottom() + vec2(6., -34.), compose.max - vec2(6., 3.)),
             "chat-controls",
         );
         let busy = self.agent.busy() || self.agent.verifying;
+        let can_send = self.agent.ready() && !self.panes.draft.trim().is_empty();
         let mut send = enter;
         controls.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
             let width = ui.available_width() - 60.;
-            for (name, list, index, w) in [
-                (
-                    "Model",
-                    crate::codex::MODELS,
-                    &mut self.agent.model,
-                    width * 0.61,
-                ),
-                (
-                    "Reasoning",
-                    crate::codex::EFFORTS,
-                    &mut self.agent.effort,
-                    width * 0.39,
-                ),
-            ] {
+            let mut choice = |name: &str, list: &[&str], index: &mut usize, w| {
                 ui.allocate_ui_with_layout(vec2(w, 24.), Layout::top_down(Align::Min), |ui| {
                     ComboBox::from_id_salt(name)
-                        .selected_text(list[*index])
                         .width(w)
                         .truncate()
-                        .show_ui(ui, |ui| {
-                            for (i, label) in list.iter().enumerate() {
-                                ui.selectable_value(index, i, *label);
-                            }
-                        })
-                        .response
+                        .show_index(ui, index, list.len(), |i| list[i])
                         .on_hover_text(name);
                 });
-            }
+            };
+            choice("Model", crate::codex::MODELS, &mut self.agent.model, width * 0.61);
+            choice("Reasoning", crate::codex::EFFORTS, &mut self.agent.effort, width * 0.39);
             if busy {
                 if ui.button("Stop").clicked() {
                     if self.agent.verifying {
@@ -1190,19 +1070,16 @@ impl App {
                 }
             } else {
                 send |= ui
-                    .add_enabled(
-                        !self.panes.draft.trim().is_empty() && self.agent.pending.is_none(),
-                        Button::new("Send"),
-                    )
+                    .add_enabled(can_send, Button::new("Send"))
                     .on_hover_text("Enter sends · Shift+Enter adds a line")
                     .clicked();
             }
         });
-        if send && !busy && !self.panes.draft.trim().is_empty() && self.agent.pending.is_none() {
-            let text = self.panes.draft.clone();
-            match self.send_agent(&text, ui.ctx().clone()) {
-                Ok(()) => self.panes.draft.clear(),
-                Err(e) => self.agent.status = e.to_string(),
+        if send && can_send {
+            let text = std::mem::take(&mut self.panes.draft);
+            if let Err(e) = self.send_agent(&text, ui.ctx().clone()) {
+                self.panes.draft = text;
+                self.agent.status = e.to_string();
             }
         }
     }
@@ -1211,12 +1088,16 @@ impl App {
         let left = r.min + vec2(8., 2.);
         let side = Rect::from_min_size(left, vec2(116., 30.));
         let chat = Rect::from_min_size(r.right_top() - vec2(85., -2.), vec2(77., 30.));
-        let output = Rect::from_min_size(chat.min - vec2(89., 0.), vec2(84., 30.));
+        let output =
+            Rect::from_min_size(chat.min - vec2(if self.ai_disabled { 7. } else { 89. }, 0.), vec2(84., 30.));
         for (rect, label, on, index) in [
             (side, "Side panel", &mut self.panes.layout.left, 0),
             (output, "Output", &mut self.monitor.show, 1),
             (chat, "Codex", &mut self.panes.layout.right, 2),
         ] {
+            if index == 2 && self.ai_disabled {
+                continue;
+            }
             if flat(ui, rect, &format!("  {label}"), *on).clicked() {
                 *on = !*on;
             }
@@ -1226,69 +1107,32 @@ impl App {
             if index == 1 {
                 ui.painter().hline(icon.x_range(), icon.bottom() - 4., pen);
             } else {
-                ui.painter()
-                    .vline(icon.left() + 4. + index as f32 * 2., icon.y_range(), pen);
+                ui.painter().vline(icon.left() + 4. + index as f32 * 2., icon.y_range(), pen);
             }
         }
         let mut x = side.right() + 24.;
         if self.project.graph.is_some() && self.agent.pending.is_none() {
             let toggle = Rect::from_min_size(side.right_top() + vec2(12., 0.), vec2(108., 30.));
-            if flat(
-                ui,
-                toggle,
-                if self.wiring {
-                    "Show code"
-                } else {
-                    "Show wiring"
-                },
-                true,
-            )
-            .clicked()
-            {
+            let label = if self.wiring { "Show code" } else { "Show wiring" };
+            if flat(ui, toggle, label, true).clicked() {
                 self.wiring = !self.wiring;
                 self.panes.section = if self.wiring { 0 } else { 2 };
             }
             x = toggle.right() + 12.;
         }
-        let info = format!(
-            "Local   ·   Ln {}, Col {}   ·   UTF-8",
-            self.editor.line + 1,
-            self.editor.column + 1
-        );
         let status = Rect::from_min_max(pos2(x, r.top()), output.left_bottom() - vec2(12., 0.));
         let p = ui.painter().with_clip_rect(status);
         if status.width() > 330. {
-            text(
-                &p,
-                status.right_center(),
-                Align2::RIGHT_CENTER,
-                &info,
-                12.,
-                MUTED,
-            );
+            let (line, col) = (self.editor.line + 1, self.editor.column + 1);
+            let info = format!("Local   ·   Ln {line}, Col {col}   ·   UTF-8");
+            text(&p, status.right_center(), Align2::RIGHT_CENTER, &info, 12., MUTED);
         }
-        let line = if !self.editor.notice.is_empty() {
-            &self.editor.notice
-        } else {
-            &self.notice
-        };
-        text(
-            &p,
-            status.left_center(),
-            Align2::LEFT_CENTER,
-            line,
-            12.,
-            MUTED,
-        );
-        ui.interact(status, ui.id().with("status"), Sense::hover())
-            .on_hover_text(line);
+        let line = if self.editor.notice.is_empty() { &self.notice } else { &self.editor.notice };
+        text(&p, status.left_center(), Align2::LEFT_CENTER, line, 12., MUTED);
+        ui.interact(status, ui.id().with("status"), Sense::hover()).on_hover_text(line);
     }
     pub fn layout(&mut self, ctx: &Context) {
-        let title = format!(
-            "{}{}  —  SiFlux",
-            self.project.name,
-            if self.dirty() { " *" } else { "" }
-        );
+        let title = format!("{}{}  —  SiFlux", self.project.name, if self.dirty() { " *" } else { "" });
         if self.panes.last_title != title {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.panes.last_title = title;
@@ -1312,66 +1156,46 @@ impl App {
         let frame = Frame::NONE.fill(PANEL);
         let enabled = self.dialog.is_none();
         let reviewing = self.agent.pending.is_some();
-        TopBottomPanel::top("header")
-            .exact_height(44.)
-            .frame(frame)
-            .show(ctx, |ui| {
-                if !enabled || reviewing {
-                    ui.disable()
+        TopBottomPanel::top("header").exact_height(44.).frame(frame).show(ctx, |ui| {
+            if !enabled || reviewing {
+                ui.disable()
+            }
+            self.header(ui)
+        });
+        TopBottomPanel::bottom("status").exact_height(34.).frame(frame).show(ctx, |ui| self.status(ui));
+        for left in [true, false] {
+            let layout = &self.panes.layout;
+            let available = ctx.available_rect().width();
+            let panel = if left && layout.left {
+                SidePanel::left("side")
+                    .default_width(layout.left_width.unwrap_or(side + 2.))
+                    .width_range(180. ..=side.max(width * 0.36))
+            } else if !left && !self.ai_disabled && layout.right && (!reviewing || available >= 604.) {
+                let max = right.max(width * 0.38);
+                SidePanel::right("chat")
+                    .default_width(layout.right_width.unwrap_or(right + 2.))
+                    .width_range(262. ..=if reviewing { max.min(available - 340.) } else { max })
+            } else {
+                continue;
+            };
+            let panel = panel.frame(frame).show(ctx, |ui| {
+                if !enabled {
+                    ui.disable();
                 }
-                self.header(ui)
+                if left {
+                    self.sidebar(ui)
+                } else {
+                    self.chat(ui)
+                }
+                let rect = ui.max_rect();
+                let start = if left { rect.right_top() - vec2(2., 0.) } else { rect.min };
+                ui.painter().rect_filled(Rect::from_min_size(start, vec2(2., rect.height())), 0., BORDER);
             });
-        TopBottomPanel::bottom("status")
-            .exact_height(34.)
-            .frame(frame)
-            .show(ctx, |ui| self.status(ui));
-        if self.panes.layout.left {
-            let panel = SidePanel::left("side")
-                .default_width(self.panes.layout.left_width.unwrap_or(side + 2.))
-                .width_range(180. ..=side.max(width * 0.36))
-                .frame(frame)
-                .show(ctx, |ui| {
-                    if !enabled {
-                        ui.disable()
-                    }
-                    self.sidebar(ui);
-                    ui.painter().rect_filled(
-                        Rect::from_min_size(
-                            ui.max_rect().right_top() - vec2(2., 0.),
-                            vec2(2., ui.max_rect().height()),
-                        ),
-                        0.,
-                        BORDER,
-                    );
-                });
-            self.panes.layout.left_width = Some(panel.response.rect.width());
-        }
-        if self.panes.layout.right && (!reviewing || ctx.available_rect().width() >= 604.) {
-            let panel = SidePanel::right("chat")
-                .default_width(self.panes.layout.right_width.unwrap_or(right + 2.))
-                .width_range(
-                    262. ..=if reviewing {
-                        right
-                            .max(width * 0.38)
-                            .min(ctx.available_rect().width() - 340.)
-                    } else {
-                        right.max(width * 0.38)
-                    },
-                )
-                .frame(frame)
-                .show(ctx, |ui| {
-                    if !enabled {
-                        ui.disable()
-                    }
-                    self.chat(ui);
-                    ui.painter().rect_filled(
-                        Rect::from_min_size(ui.max_rect().min, vec2(2., ui.max_rect().height())),
-                        0.,
-                        BORDER,
-                    );
-                });
-            if !reviewing {
-                self.panes.layout.right_width = Some(panel.response.rect.width());
+            let width = Some(panel.response.rect.width());
+            if left {
+                self.panes.layout.left_width = width;
+            } else if !reviewing {
+                self.panes.layout.right_width = width;
             }
         }
         if self.monitor.show {

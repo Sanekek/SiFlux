@@ -77,6 +77,8 @@ From the repository root in Bash, run the software-only checks and build the CLI
 set -eu
 export CARGO_NET_OFFLINE=true
 cargo fmt --all -- --check
+# Evidence hashes pin the two scorers to their original formatting.
+rustfmt --edition 2024 --check --config "max_width=100,use_small_heuristics=Default" src/lib.rs src/circuit.rs
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 python3 tools/check_docs.py

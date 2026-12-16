@@ -28,32 +28,18 @@ impl Pins {
         let (variant, expected) = match self {
             Pins::Esp32(_) => return Err("ESP32 requires the desktop application builder".into()),
             Pins::Standard => return Ok(()),
-            Pins::Eight => (
-                "eightanaloginputs",
-                "f781478ed9f9507b6553e44dc90873103ea84e654528dc0e34901a32bfee3149",
-            ),
-            Pins::Mega => (
-                "mega",
-                "d563f983b968f8859b667bf586a6bea48de49c1a80621d40f1c60181b28cc8a3",
-            ),
+            Pins::Eight => {
+                ("eightanaloginputs", "f781478ed9f9507b6553e44dc90873103ea84e654528dc0e34901a32bfee3149")
+            }
+            Pins::Mega => ("mega", "d563f983b968f8859b667bf586a6bea48de49c1a80621d40f1c60181b28cc8a3"),
             Pins::Micro => {
                 // The Micro header includes the Leonardo pin map.
                 Pins::Leonardo.check_variant(root)?;
-                (
-                    "micro",
-                    "eb9aaa91e2a4131b0044f38ba29cdcc7160ab41c03ebbd7ba471226d83a566d0",
-                )
+                ("micro", "eb9aaa91e2a4131b0044f38ba29cdcc7160ab41c03ebbd7ba471226d83a566d0")
             }
-            Pins::Leonardo => (
-                "leonardo",
-                "449274743a34fc1a7601b9aa06035bc9f1f5d951b4c4bdc685b8bdfca2c41c1e",
-            ),
+            Pins::Leonardo => ("leonardo", "449274743a34fc1a7601b9aa06035bc9f1f5d951b4c4bdc685b8bdfca2c41c1e"),
         };
-        let path = root
-            .join(CORE)
-            .join("variants")
-            .join(variant)
-            .join("pins_arduino.h");
+        let path = root.join(CORE).join("variants").join(variant).join("pins_arduino.h");
         check_path(&path)?;
         if sha(&read(&path, 512 * 1024)?) != expected {
             return Err(format!("unexpected AVR pin definition: {variant}").into());
@@ -147,17 +133,11 @@ fn check_path(path: &Path) -> Result<()> {
 }
 
 fn private_root() -> Result<PathBuf> {
-    validate_root(PathBuf::from(
-        env::var_os("M1A_HOME").ok_or("set M1A_HOME after running tools/provision.py")?,
-    ))
+    validate_root(PathBuf::from(env::var_os("M1A_HOME").ok_or("set M1A_HOME after running tools/provision.py")?))
 }
 
 fn validate_root(root: PathBuf) -> Result<PathBuf> {
-    if !root.is_absolute()
-        || root
-            .components()
-            .any(|p| p == std::path::Component::ParentDir)
-    {
+    if !root.is_absolute() || root.components().any(|p| p == std::path::Component::ParentDir) {
         return Err("expected an absolute private tool directory".into());
     }
     check_path(&root)?;
@@ -229,18 +209,9 @@ fn preflight(root: &Path) -> Result<Observer> {
         }
     }
     for (file, expected) in [
-        (
-            "platform.txt",
-            "afc8745a57fcb6e88a818aebfdee241bf758c2f665cfd6541f00472809c5522a",
-        ),
-        (
-            "boards.txt",
-            "e49283dc7a276291e24e91d04b883ea4e884ea2375ed80ede0d69cbf25d40a5d",
-        ),
-        (
-            "variants/standard/pins_arduino.h",
-            "d313845f9916c1f21c8ba9848d40806f5caab52529ad510e81b3f15318441631",
-        ),
+        ("platform.txt", "afc8745a57fcb6e88a818aebfdee241bf758c2f665cfd6541f00472809c5522a"),
+        ("boards.txt", "e49283dc7a276291e24e91d04b883ea4e884ea2375ed80ede0d69cbf25d40a5d"),
+        ("variants/standard/pins_arduino.h", "d313845f9916c1f21c8ba9848d40806f5caab52529ad510e81b3f15318441631"),
     ] {
         if sha(&read(&root.join(CORE).join(file), 512 * 1024)?) != expected {
             return Err(format!("unexpected Uno definition: {file}").into());
@@ -267,16 +238,24 @@ fn preflight(root: &Path) -> Result<Observer> {
     let expected = if cfg!(target_os = "linux") {
         "5897b56f5eac106e60c902d6444f2923e918885aaeb119fc4b44ff9db5003ba8"
     } else {
-        observer
-            .arduino_cli
-            .as_deref()
-            .ok_or("missing Arduino CLI digest")?
+        observer.arduino_cli.as_deref().ok_or("missing Arduino CLI digest")?
     };
     if hex_digest(hash.finish()) != expected {
         return Err("unexpected Arduino CLI".into());
     }
     observer.arduino_cli = Some(expected.to_owned());
     Ok(observer)
+}
+
+fn save_tabs(dir: &Path, source: &[u8], tabs: &std::collections::BTreeMap<String, String>) -> Result<Value> {
+    let mut hashes = json!({"blink.ino":sha(source)});
+    let folder = dir.join("tabs");
+    private_dir(&folder)?;
+    for (name, text) in tabs {
+        fs::write(folder.join(name), text)?;
+        hashes[name] = json!(sha(text.as_bytes()));
+    }
+    Ok(hashes)
 }
 
 fn write_json(dir: &Path, name: &str, value: &Value) -> Result<()> {
@@ -316,25 +295,11 @@ fn run_compiler(
     for (name, text) in tabs {
         fs::write(work.join("blink").join(name), text)?;
     }
-    fs::write(
-        work.join("local.yaml"),
-        r#"{"updater":{"enable_notification":false}}"#,
-    )?;
+    fs::write(work.join("local.yaml"), r#"{"updater":{"enable_notification":false}}"#)?;
     let esp_root = root.join("esp32");
-    let data_root = if matches!(board.pins, Pins::Esp32(_)) {
-        &esp_root
-    } else {
-        root
-    };
+    let data_root = if matches!(board.pins, Pins::Esp32(_)) { &esp_root } else { root };
     let build_start = Instant::now();
-    let logs = process::run(
-        control,
-        data_root,
-        &work,
-        &tool(root, "arduino-cli"),
-        &board.args(),
-        deadline,
-    )?;
+    let logs = process::run(control, data_root, &work, &tool(root, "arduino-cli"), &board.args(), deadline)?;
     let build_ms = build_start.elapsed().as_millis();
     Ok((logs, build_ms))
 }
@@ -359,14 +324,7 @@ fn compile(
         root,
         &work,
         &tool(&root.join(GCC), "avr-objcopy"),
-        &[
-            "-I",
-            "ihex",
-            "-O",
-            "binary",
-            "build/blink.ino.hex",
-            "flash.bin",
-        ],
+        &["-I", "ihex", "-O", "binary", "build/blink.ino.hex", "flash.bin"],
         deadline,
     )?;
     let flash = read(&work.join("flash.bin"), board.flash_limit)?;
@@ -377,13 +335,7 @@ fn compile(
     fs::write(dir.join("blink.ino.hex"), &hex)?;
     fs::write(dir.join("flash.bin"), &flash)?;
     control.check(deadline)?;
-    Ok(Build {
-        observer,
-        logs,
-        build_ms,
-        hex,
-        flash,
-    })
+    Ok(Build { observer, logs, build_ms, hex, flash })
 }
 
 fn observe(
@@ -394,24 +346,11 @@ fn observe(
     source: &[u8],
     build: Build,
 ) -> Result<Observation> {
-    let Build {
-        observer,
-        logs,
-        build_ms,
-        hex,
-        flash,
-    } = build;
+    let Build { observer, logs, build_ms, hex, flash } = build;
     let work = dir.join("work");
     let sim_start = Instant::now();
     let sim_deadline = sim_start + Duration::from_secs(30);
-    let sim_logs = process::run(
-        control,
-        root,
-        &work,
-        &tool(root, "observe"),
-        &[],
-        sim_deadline,
-    )?;
+    let sim_logs = process::run(control, root, &work, &tool(root, "observe"), &[], sim_deadline)?;
     let sim_ms = sim_start.elapsed().as_millis();
     let trace: Trace = serde_json::from_slice(&read(&work.join("gpio.json"), 6_000_000)?)?;
     let uart = read(&work.join("uart.bin"), 4096)?;
@@ -449,11 +388,7 @@ fn observe(
     }
     write_json(dir, "manifest.json", &manifest)?;
     control.check(sim_deadline)?;
-    Ok(Observation {
-        summary,
-        trace,
-        digests: manifest["sha256"].take(),
-    })
+    Ok(Observation { summary, trace, digests: manifest["sha256"].take() })
 }
 
 fn private_dir(path: &Path) -> std::io::Result<()> {
@@ -498,34 +433,20 @@ fn lock_validated(root: PathBuf) -> Result<Tools> {
         if path.try_exists()? {
             check_path(&path)?;
         }
-        fs::File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(path)?
+        fs::File::options().create(true).truncate(false).read(true).write(true).open(path)?
     };
-    lock.try_lock()
-        .map_err(|_| "tool directory busy or locking unavailable")?;
+    lock.try_lock().map_err(|_| "tool directory busy or locking unavailable")?;
     Ok(Tools { root, _lock: lock })
 }
 
 pub fn new_id(id: &str) -> Result<String> {
     let mut nonce = [0; 16];
-    SystemRandom::new()
-        .fill(&mut nonce)
-        .map_err(|_| "no random run ID")?;
+    SystemRandom::new().fill(&mut nonce).map_err(|_| "no random run ID")?;
     Ok(format!("{id}-{:032x}", u128::from_le_bytes(nonce)))
 }
 
 impl Tools {
-    pub fn run(
-        &self,
-        control: &process::Control,
-        run: &str,
-        id: &str,
-        source: &[u8],
-    ) -> Result<Observation> {
+    pub fn run(&self, control: &process::Control, run: &str, id: &str, source: &[u8]) -> Result<Observation> {
         let dir = self.begin(run, id, source)?;
         let build = compile(control, &self.root, &dir, source, &Default::default(), UNO)?;
         let summary = observe(control, &self.root, &dir, id, source, build)?;
@@ -543,9 +464,7 @@ impl Tools {
             return Err("invalid runs directory or 64-run retention limit reached".into());
         }
         // Only locally minted IDs reach this boundary.
-        if !run.starts_with(&format!("{id}-"))
-            || !run.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        {
+        if !run.starts_with(&format!("{id}-")) || !run.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
             return Err("invalid run identifier".into());
         }
         let dir = runs.join(run);
@@ -570,28 +489,18 @@ impl Tools {
         let worker = tool(&self.root, "button");
         let record: Observer = serde_json::from_slice(&read(&self.root.join("ready"), 2048)?)?;
         if record.button_source != Some(sha(include_bytes!("../tools/button.c"))) {
-            return Err(
-                "Button worker missing or outdated. Provision a fresh tool directory.".into(),
-            );
+            return Err("Button worker missing or outdated. Provision a fresh tool directory.".into());
         }
         check_path(&worker)?;
         if record.button_binary != Some(sha(&read(&worker, 8 * 1024 * 1024)?)) {
             return Err("button worker mismatch".into());
         }
         let dir = self.begin(run, "button", source)?;
-        let mut hashes = json!({"blink.ino":sha(source)});
-        private_dir(&dir.join("tabs"))?;
-        for (name, text) in tabs {
-            fs::write(dir.join("tabs").join(name), text)?;
-            hashes[name] = json!(sha(text.as_bytes()));
-        }
+        let hashes = save_tabs(&dir, source, tabs)?;
         write_json(&dir, "circuit.json", &json!(graph))?;
         let build = compile(control, &self.root, &dir, source, tabs, UNO)?;
         let work = dir.join("work");
-        let drive: String = schedule
-            .iter()
-            .map(|&(t, v)| format!("{t} {}\n", u8::from(v)))
-            .collect();
+        let drive: String = schedule.iter().map(|&(t, v)| format!("{t} {}\n", u8::from(v))).collect();
         fs::write(work.join("drive.txt"), drive)?;
         let start = Instant::now();
         let deadline = start + Duration::from_secs(30);
@@ -624,39 +533,19 @@ impl Tools {
         fs::remove_dir_all(work)?;
         control.check(deadline)?;
         fs::remove_file(dir.join("incomplete"))?;
-        Ok(Observation {
-            trace,
-            summary,
-            digests,
-        })
+        Ok(Observation { trace, summary, digests })
     }
 
     #[cfg(feature = "desktop")]
-    pub(crate) fn desktop(
-        &self,
-        control: &process::Control,
-        sketch: &crate::desktop::Sketch,
-    ) -> Result<Value> {
+    pub(crate) fn desktop(&self, control: &process::Control, sketch: &crate::desktop::Sketch) -> Result<Value> {
         let run = new_id("desktop")?;
         let source = sketch.source.as_bytes();
         let dir = self.begin(&run, "desktop", source)?;
-        let mut hashes = json!({"blink.ino":sha(source)});
-        private_dir(&dir.join("tabs"))?;
-        for (name, text) in &sketch.tabs {
-            fs::write(dir.join("tabs").join(name), text)?;
-            hashes[name] = json!(sha(text.as_bytes()));
-        }
+        let hashes = save_tabs(&dir, source, &sketch.tabs)?;
         if let Pins::Esp32(chip) = sketch.board.pins {
             return esp32::build(control, &self.root, &dir, sketch, chip, &run, hashes);
         }
-        let build = compile(
-            control,
-            &self.root,
-            &dir,
-            source,
-            &sketch.tabs,
-            sketch.board,
-        )?;
+        let build = compile(control, &self.root, &dir, source, &sketch.tabs, sketch.board)?;
         let mut result = json!({"schema":1,"run":run,"board":sketch.board.fqbn,"source_sha256":hashes,
             "cli_sha256":build.observer.arduino_cli,"core":"arduino:avr@1.8.8","build_args":sketch.board.args(),
             "compile_ms":build.build_ms,"compile_logs":build.logs,"flash_bytes":build.flash.len(),
@@ -668,25 +557,18 @@ impl Tools {
                 use std::sync::atomic::Ordering::Relaxed;
                 let worker = tool(&self.root, "interactive");
                 let record = &build.observer;
-                if record.interactive_source != Some(sha(include_bytes!("../tools/interactive.c")))
-                {
-                    return Err(
-                        "Interactive worker missing or outdated. Provision a fresh M1A_HOME."
-                            .into(),
-                    );
+                if record.interactive_source != Some(sha(include_bytes!("../tools/interactive.c"))) {
+                    return Err("Interactive worker missing or outdated. Provision a fresh M1A_HOME.".into());
                 }
                 check_path(&worker)?;
                 if record.interactive_binary != Some(sha(&read(&worker, 8 * 1024 * 1024)?)) {
                     return Err("Interactive worker mismatch".into());
                 }
                 write_json(&dir, "circuit.json", &json!(sketch.circuit))?;
-                result["interactive"] = json!({"plan":plan,"backend":BACKEND,"worker":record.interactive_binary,"clock_hz":16000000});
+                result["interactive"] =
+                    json!({"plan":plan,"backend":BACKEND,"worker":record.interactive_binary,"clock_hz":16000000});
                 let work = dir.join("work");
-                let file = fs::File::options()
-                    .create_new(true)
-                    .read(true)
-                    .write(true)
-                    .open(work.join("panel"))?;
+                let file = fs::File::options().create_new(true).read(true).write(true).open(work.join("panel"))?;
                 // Linux x86-64 panel. Bits 2..13 correspond to Uno digital pins.
                 let mut inputs = 0u16;
                 let mut pulls = 0u16;
@@ -723,8 +605,7 @@ impl Tools {
                     result["probe"] = probe.report(pin, uart.0, &uart.1)?;
                     write_json(&dir, "samples.json", &probe.raw())?;
                     result["samples_sha256"] = json!(sha(&read(&dir.join("samples.json"), 65536)?));
-                    result["circuit_sha256"] =
-                        json!(sha(&read(&dir.join("circuit.json"), 3_200_000)?));
+                    result["circuit_sha256"] = json!(sha(&read(&dir.join("circuit.json"), 3_200_000)?));
                     write_json(&dir, "probe.json", &result)?;
                 }
                 fs::remove_dir_all(work)?;
@@ -733,20 +614,13 @@ impl Tools {
                 return Ok(result);
             }
             #[cfg(not(target_os = "linux"))]
-            return Err(format!(
-                "Interactive simulation with {} inputs requires Linux",
-                plan.inputs.len()
-            )
-            .into());
+            return Err(format!("Interactive simulation with {} inputs requires Linux", plan.inputs.len()).into());
         }
         write_json(&dir, "build.json", &result)?;
         if sketch.simulate {
             let observation = observe(control, &self.root, &dir, "desktop", source, build)?;
-            result["measurement"] = crate::desktop::measurement(
-                &observation.trace,
-                &read(&dir.join("uart.bin"), 4096)?,
-                BACKEND,
-            );
+            result["measurement"] =
+                crate::desktop::measurement(&observation.trace, &read(&dir.join("uart.bin"), 4096)?, BACKEND);
         } else {
             fs::remove_dir_all(dir.join("work"))?;
         }
@@ -769,14 +643,7 @@ mod tests {
             assert_eq!(&board.args()[6..8], &["--fqbn", board.fqbn]);
             if let Pins::Esp32(_) = board.pins {
                 assert_eq!(board.fqbn, format!("esp32:esp32:{}", board.id));
-                assert_eq!(
-                    board.flash_limit,
-                    if board.id == "esp32cam" {
-                        3145728
-                    } else {
-                        1310720
-                    }
-                );
+                assert_eq!(board.flash_limit, if board.id == "esp32cam" { 3145728 } else { 1310720 });
                 continue;
             }
             assert!(board.fqbn.starts_with("arduino:avr:"));
@@ -803,10 +670,7 @@ mod tests {
         let runs = root.join("runs");
         let prior = runs.join(before["evidence"]["run"].as_str().unwrap());
         let prior_hex = fs::read(prior.join("blink.ino.hex")).unwrap();
-        let existing: Vec<_> = fs::read_dir(&runs)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect();
+        let existing: Vec<_> = fs::read_dir(&runs).unwrap().map(|entry| entry.unwrap().path()).collect();
         let error = execute("bad-sketch", b"#error M1b deliberate compiler failure\r\n")
             .expect_err("bad source must fail before simulation");
         assert_eq!(error.to_string(), "offline tool failed");
@@ -833,10 +697,7 @@ fn poll_uart(file: &fs::File, control: &process::Control) -> std::io::Result<()>
         Ok::<_, std::io::Error>(u64::from_le_bytes(bytes))
     };
     let total = count()?;
-    let mut snapshot = control
-        .uart
-        .lock()
-        .map_err(|_| std::io::Error::other("UART unavailable"))?;
+    let mut snapshot = control.uart.lock().map_err(|_| std::io::Error::other("UART unavailable"))?;
     if total == u64::MAX || total == snapshot.0 {
         return Ok(());
     }
@@ -859,11 +720,7 @@ fn poll_uart(file: &fs::File, control: &process::Control) -> std::io::Result<()>
 fn uart_tail_wrap_and_partial_publication() -> Result<()> {
     use std::os::unix::fs::FileExt;
     let path = env::temp_dir().join(new_id("uart µ")?);
-    let file = fs::File::options()
-        .create_new(true)
-        .read(true)
-        .write(true)
-        .open(&path)?;
+    let file = fs::File::options().create_new(true).read(true).write(true).open(&path)?;
     fs::remove_file(path)?;
     let control = process::Control::default();
     let publish = |total: u64| file.write_all_at(&total.to_le_bytes(), 10);

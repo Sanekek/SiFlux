@@ -68,11 +68,9 @@ impl Part {
                 _ => None,
             };
             if let Some((unit, example)) = required {
-                return Err(format!(
-                    "New {} requires a value in {unit}, for example \"{example}\".",
-                    self.kind
-                )
-                .into());
+                return Err(
+                    format!("New {} requires a value in {unit}, for example \"{example}\".", self.kind).into()
+                );
             }
         }
         let mut position = [self.x, self.y];
@@ -81,13 +79,7 @@ impl Part {
             if position.iter().any(|v| !(-4096..=4096).contains(v)) {
                 return Err("Place each part within ±4096".into());
             }
-            let offset = match self.kind.as_str() {
-                "Junction" => [27, 33],
-                "Ground" => [73, 48],
-                "Potentiometer" => [73, 42],
-                _ => [73, 56],
-            };
-            for (v, d) in position.iter_mut().zip(offset) {
+            for (v, d) in position.iter_mut().zip(part_offset(&self.kind)) {
                 let center = *v + d;
                 *v = (center + 10 * center.signum()) / 20 * 20 - d;
             }
@@ -112,16 +104,9 @@ fn part_lines(plan: &Design) -> BTreeMap<&str, String> {
         let [x, y] = plan.layout[id]; // Validated layouts have exactly the same keys as parts.
         let angle = plan.rotations.get(id).copied().unwrap_or(0);
         let (_, default) = component(kind);
-        let property = plan
-            .properties
-            .get(id)
-            .or(default.as_ref())
-            .map(|p| format!(" {}", json!(p)))
-            .unwrap_or_default();
-        lines.insert(
-            id.as_str(),
-            format!("{id}  {kind}{property}  ({x}, {y})  {angle}°"),
-        );
+        let property =
+            plan.properties.get(id).or(default.as_ref()).map(|p| format!(" {}", json!(p))).unwrap_or_default();
+        lines.insert(id.as_str(), format!("{id}  {kind}{property}  ({x}, {y})  {angle}°"));
     }
     lines
 }
@@ -220,14 +205,7 @@ pub fn project(input: &[u8]) -> crate::Result<Value> {
 }
 
 fn apply(free: bool, graph: Value, reply: Proposal) -> crate::Result<Value> {
-    let Proposal {
-        summary,
-        sketch,
-        parts,
-        remove,
-        disconnect,
-        connect,
-    } = reply;
+    let Proposal { summary, sketch, parts, remove, disconnect, connect } = reply;
     if summary.trim().is_empty()
         || parts.len() + remove.len() > 127
         || disconnect.len() > 256
@@ -239,8 +217,8 @@ fn apply(free: bool, graph: Value, reply: Proposal) -> crate::Result<Value> {
     if parts.is_empty() && remove.is_empty() && disconnect.is_empty() && connect.is_empty() {
         return Ok(answer);
     }
-    let base = describe(&serde_json::to_vec(&graph)?)?;
-    let old: Design = serde_json::from_value(base["graph"].clone())?;
+    let mut base = describe(&serde_json::to_vec(&graph)?)?;
+    let old: Design = serde_json::from_value(base["graph"].take())?;
     if old.version == 1 && (!parts.is_empty() || !remove.is_empty()) {
         return Err("The button kit permits wire edits only".into());
     }
@@ -248,10 +226,7 @@ fn apply(free: bool, graph: Value, reply: Proposal) -> crate::Result<Value> {
     let mut touched = BTreeSet::new();
     for wire in disconnect {
         let pair = wire.pair();
-        let index = next
-            .wires
-            .binary_search(&pair)
-            .map_err(|_| "Wire to disconnect is missing")?;
+        let index = next.wires.binary_search(&pair).map_err(|_| "Wire to disconnect is missing")?;
         next.wires.remove(index);
     }
     for id in remove {
@@ -262,8 +237,7 @@ fn apply(free: bool, graph: Value, reply: Proposal) -> crate::Result<Value> {
         next.rotations.remove(&id);
         next.properties.remove(&id);
         let prefix = format!("{id}.");
-        next.wires
-            .retain(|pair| !pair.iter().any(|pin| pin.starts_with(&prefix)));
+        next.wires.retain(|pair| !pair.iter().any(|pin| pin.starts_with(&prefix)));
         touched.insert(id);
     }
     for part in parts {
@@ -274,7 +248,7 @@ fn apply(free: bool, graph: Value, reply: Proposal) -> crate::Result<Value> {
     }
     next.wires.extend(connect.into_iter().map(Wire::pair));
     let checked = describe(&serde_json::to_vec(&next)?)?;
-    let normalized: Design = serde_json::from_value(checked["graph"].clone())?;
+    let normalized: Design = Design::deserialize(&checked["graph"])?;
     let changes = diff(&old, &normalized);
     if changes.is_empty() {
         return Err("The proposed wiring is unchanged".into());
@@ -371,17 +345,9 @@ mod tests {
         let deletion = json!({"summary":"Remove LED","sketch":"","parts":[],"remove":["lamp"],
                               "connect":[],"disconnect":[]});
         let deleted = propose(graph, &deletion).unwrap();
-        assert_eq!(
-            deleted["design"]["graph"]["wires"],
-            json!([["r.1", "uno.D6"]])
-        );
+        assert_eq!(deleted["design"]["graph"]["wires"], json!([["r.1", "uno.D6"]]));
         assert!(deleted["design"]["graph"]["rotations"].is_null());
-        assert!(
-            deleted["changes"]
-                .as_str()
-                .unwrap()
-                .contains("- lamp.K ↔ uno.GND")
-        );
+        assert!(deleted["changes"].as_str().unwrap().contains("- lamp.K ↔ uno.GND"));
         assert_eq!(deleted["design"]["ready"], false);
     }
 
@@ -395,10 +361,7 @@ mod tests {
             ("disconnect", json!([{"a":"uno.D4","b":"r.2"}])),
             ("connect", json!([{"a":"uno.D14","b":"r.2"}])),
             ("connect", json!([{"a":"r.2","b":"r.2"}])),
-            (
-                "connect",
-                json!([{"a":"r.1","b":"r.2"},{"a":"r.2","b":"r.1"}]),
-            ),
+            ("connect", json!([{"a":"r.1","b":"r.2"},{"a":"r.2","b":"r.1"}])),
             ("connect", json!(vec![json!({"a":"r.1","b":"r.2"}); 257])),
         ] {
             let mut delta = change();

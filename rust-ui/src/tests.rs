@@ -43,6 +43,9 @@ impl Fixture {
     fn root(&self) -> PathBuf {
         self.0.join("Book with spaces")
     }
+    fn app(&self) -> App {
+        App::new(Ok(self.book())).unwrap()
+    }
     fn book(&self) -> Book {
         Book::new(&self.root()).unwrap()
     }
@@ -110,8 +113,8 @@ fn refuses_links_oversize_and_group_write() {
 #[test]
 fn snapshots_exclude_instructions_and_validate_board_and_contacts() {
     let p = Project::new("RGB");
-    let bytes = p.snapshot("uno", true, Some(3)).unwrap();
-    let request: Value = serde_json::from_slice(&bytes).unwrap();
+    let snapshot = p.snapshot("uno", true, Some(3)).unwrap();
+    let request: Value = serde_json::from_slice(&snapshot.bytes).unwrap();
     assert!(request["tabs"].get("AGENTS.md").is_none());
     assert_eq!(request["circuit"]["version"], 2);
     assert!(p.snapshot("uno", true, Some(4)).is_err());
@@ -119,11 +122,7 @@ fn snapshots_exclude_instructions_and_validate_board_and_contacts() {
     assert!(p.snapshot("nano", false, None).is_ok());
     assert!(p.snapshot("--help", false, None).is_err());
     assert!(Project::new("Circuit").snapshot("uno", true, None).is_err());
-    assert!(
-        Project::new("Sketch")
-            .snapshot("uno", true, Some(5))
-            .is_err()
-    );
+    assert!(Project::new("Sketch").snapshot("uno", true, Some(5)).is_err());
 }
 #[test]
 fn proposal_limits_and_explicit_review() {
@@ -149,15 +148,15 @@ fn replay_uses_recorded_measurements() {
         assert!(!monitor.busy());
     }
 }
+fn edit_draft(app: &mut App) {
+    app.project.files.get_mut(&app.active).unwrap().push_str("// draft");
+}
+
 #[test]
 fn dirty_switch_and_build_stay_pending() {
     let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
-    app.project
-        .files
-        .get_mut(&app.active)
-        .unwrap()
-        .push_str("// draft");
+    let mut app = fixture.app();
+    edit_draft(&mut app);
     app.choose(Project::new("RGB"), false);
     assert!(matches!(app.dialog, Some(Dialog::Replace(..))));
     assert!(app.project.graph.is_none());
@@ -168,17 +167,12 @@ fn dirty_switch_and_build_stay_pending() {
 }
 #[test]
 fn headless_layout_all_views() {
-    let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
-    let ctx = Context::default();
-    theme::setup(&ctx);
+    let (_fixture, mut app, ctx) = desktop();
     for name in ["Sketch", "Circuit", "Blink", "RGB"] {
         app.replace(Project::new(name), false).unwrap();
         for size in [vec2(1024., 640.), vec2(1366., 850.)] {
-            let input = RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
-                ..Default::default()
-            };
+            let input =
+                RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
             let output = ctx.run(input, |ctx| app.layout(ctx));
             assert!(output.shapes.len() > 40);
             assert!(!app.monitor.busy());
@@ -187,113 +181,120 @@ fn headless_layout_all_views() {
 }
 
 #[test]
+fn shortcut_modifiers_select_the_requested_project_or_save_mode() {
+    let (_fixture, mut app, ctx) = desktop();
+    let mut press = |modifiers, key_code| {
+        let input = RawInput { events: vec![key(key_code, modifiers)], ..Default::default() };
+        let _ = ctx.run(input, |ctx| app.shortcuts(ctx));
+        app.project.clone()
+    };
+    let shift = Modifiers::CTRL | Modifiers::SHIFT;
+    assert_eq!(press(shift, Key::N), Project::new("RGB"));
+    assert_eq!(press(Modifiers::CTRL | Modifiers::ALT, Key::N), Project::new("Circuit"));
+    assert_eq!(press(Modifiers::CTRL, Key::N), Project::new("Sketch"));
+    press(shift, Key::S);
+    assert!(matches!(app.dialog, Some(Dialog::Save(_, false))));
+}
+
+#[test]
 fn approval_bound_to_exact_board_and_inputs() {
     let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
-    let bytes = app.project.snapshot("uno", false, None).unwrap();
-    assert!(app.matches_snapshot(&bytes));
+    let mut app = fixture.app();
+    let snapshot = app.project.snapshot("uno", false, None).unwrap();
+    assert!(app.matches_snapshot(&snapshot));
+    app.project.files.get_mut("AGENTS.md").unwrap().push(' ');
+    assert!(!app.matches_snapshot(&snapshot));
+    app.project.files.get_mut("AGENTS.md").unwrap().pop();
     app.board = "nano".into();
-    assert!(!app.matches_snapshot(&bytes));
+    assert!(!app.matches_snapshot(&snapshot));
     app.board = "uno".into();
     app.project.files.get_mut(&app.active).unwrap().push(' ');
-    assert!(!app.matches_snapshot(&bytes));
+    assert!(!app.matches_snapshot(&snapshot));
+    app.dialog = Some(Dialog::Build(snapshot));
+    frame(&mut app, &context(), vec![]);
+    assert!(app.dialog.is_none() && app.notice.contains("Snapshot changed"));
     assert!(!app.monitor.busy());
 }
 
-fn frame(app: &mut App, ctx: &Context, events: Vec<Event>) {
+fn desktop() -> (Fixture, App, Context) {
+    let fixture = Fixture::new();
+    let app = fixture.app();
+    (fixture, app, context())
+}
+
+fn context() -> Context {
+    let ctx = Context::default();
+    theme::setup(&ctx);
+    ctx
+}
+
+fn key(key: Key, modifiers: Modifiers) -> Event {
+    Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+}
+
+fn frame(app: &mut App, ctx: &Context, events: Vec<Event>) -> FullOutput {
     let input = RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1362., 822.))),
         events,
         ..Default::default()
     };
-    let _ = ctx.run(input, |ctx| {
+    ctx.run(input, |ctx| {
         app.layout(ctx);
-        app.dialog(ctx)
-    });
+        app.dialog(ctx);
+        if !app.closing {
+            app.update_draft(ctx);
+        }
+    })
+}
+
+pub(super) fn pointer(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+}
+
+pub(super) fn click_events(pos: Pos2) -> [Event; 3] {
+    [Event::PointerMoved(pos), pointer(pos, true), pointer(pos, false)]
 }
 
 fn click(app: &mut App, ctx: &Context, pos: Pos2) {
-    frame(app, ctx, vec![Event::PointerMoved(pos)]);
-    for pressed in [true, false] {
-        frame(
-            app,
-            ctx,
-            vec![Event::PointerButton {
-                pos,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            }],
-        );
+    for event in click_events(pos) {
+        frame(app, ctx, vec![event]);
     }
+}
+
+fn text_shapes(output: FullOutput) -> impl Iterator<Item = (String, Rect, Rect)> {
+    output.shapes.into_iter().filter_map(|s| match s.shape {
+        Shape::Text(t) => {
+            Some((t.galley.text().to_owned(), Rect::from_min_size(t.pos, t.galley.size()), s.clip_rect))
+        }
+        _ => None,
+    })
+}
+
+fn labels(output: FullOutput) -> String {
+    text_shapes(output).map(|(s, ..)| s).collect::<Vec<_>>().join("\n")
 }
 
 fn dialog_labels(app: &mut App, ctx: &Context) -> String {
     frame(app, ctx, vec![]);
-    let input = RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1362., 822.))),
-        ..Default::default()
-    };
-    ctx.run(input, |ctx| {
-        app.layout(ctx);
-        app.dialog(ctx);
-    })
-    .shapes
-    .into_iter()
-    .filter_map(|s| match s.shape {
-        Shape::Text(t) => Some(t.galley.text().to_owned()),
-        _ => None,
-    })
-    .collect::<Vec<_>>()
-    .join("\n")
+    labels(frame(app, ctx, vec![]))
 }
+
 fn dialog_click(app: &mut App, ctx: &Context, label: &str) {
     frame(app, ctx, vec![]);
-    let input = RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1362., 822.))),
-        ..Default::default()
-    };
-    let pos = ctx
-        .run(input, |ctx| {
-            app.layout(ctx);
-            app.dialog(ctx);
-        })
-        .shapes
-        .into_iter()
-        .find_map(|shape| match shape.shape {
-            Shape::Text(text) if text.galley.text() == label => {
-                Some(Rect::from_min_size(text.pos, text.galley.size()).center())
-            }
-            _ => None,
-        })
+    let pos = text_shapes(frame(app, ctx, vec![]))
+        .find_map(|(s, r, _)| (s == label).then(|| r.center()))
         .unwrap_or_else(|| panic!("Missing dialog control {label}"));
     click(app, ctx, pos);
 }
 
 #[test]
 fn close_dialog_offers_save_recovery_and_cancel() {
-    let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
-    app.project
-        .files
-        .get_mut(&app.active)
-        .unwrap()
-        .push_str("// draft");
+    let (_fixture, mut app, ctx) = desktop();
+    edit_draft(&mut app);
     app.dialog = Some(Dialog::Close);
-    let ctx = Context::default();
-    theme::setup(&ctx);
     let labels = dialog_labels(&mut app, &ctx);
-    for expected in [
-        "Close SiFlux?",
-        "Unsaved changes in Untitled.ino",
-        "Save and quit",
-        "Quit",
-        "Cancel",
-    ] {
-        assert!(
-            labels.contains(expected),
-            "{expected} missing from {labels}"
-        );
+    for expected in ["Close SiFlux?", "Unsaved changes in Untitled.ino", "Save and quit", "Quit", "Cancel"] {
+        assert!(labels.contains(expected), "{expected} missing from {labels}");
     }
     dialog_click(&mut app, &ctx, "Cancel");
     assert!(app.dialog.is_none());
@@ -302,16 +303,9 @@ fn close_dialog_offers_save_recovery_and_cancel() {
 
 #[test]
 fn close_dialog_quit_keeps_recovery_copy() {
-    let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
-    app.project
-        .files
-        .get_mut(&app.active)
-        .unwrap()
-        .push_str("// draft");
+    let (fixture, mut app, ctx) = desktop();
+    edit_draft(&mut app);
     app.dialog = Some(Dialog::Close);
-    let ctx = Context::default();
-    theme::setup(&ctx);
     dialog_click(&mut app, &ctx, "Quit");
     assert!(app.closing);
     assert!(app.dialog.is_none());
@@ -319,27 +313,20 @@ fn close_dialog_quit_keeps_recovery_copy() {
 
     let draft = app.project.clone();
     drop(app);
-    let reopened = App::new(Ok(fixture.book())).unwrap();
+    let reopened = fixture.app();
     assert!(reopened.dialog.is_none());
     assert!(reopened.dirty());
-    assert!(reopened.base.is_none());
+    assert!(!reopened.saved);
     assert_eq!(reopened.project, draft);
     assert_eq!(reopened.book.draft().unwrap(), Some(draft));
 }
 
 #[test]
 fn close_dialog_save_saves_project_and_quits() {
-    let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
+    let (_fixture, mut app, ctx) = desktop();
     app.save(Some("Blink")).unwrap();
-    app.project
-        .files
-        .get_mut(&app.active)
-        .unwrap()
-        .push_str("// draft");
+    edit_draft(&mut app);
     app.dialog = Some(Dialog::Close);
-    let ctx = Context::default();
-    theme::setup(&ctx);
     dialog_click(&mut app, &ctx, "Save and quit");
     assert!(app.closing);
     assert!(app.dialog.is_none());
@@ -349,16 +336,9 @@ fn close_dialog_save_saves_project_and_quits() {
 
 #[test]
 fn close_dialog_save_new_project_asks_for_name_then_quits() {
-    let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
-    app.project
-        .files
-        .get_mut(&app.active)
-        .unwrap()
-        .push_str("// draft");
+    let (_fixture, mut app, ctx) = desktop();
+    edit_draft(&mut app);
     app.dialog = Some(Dialog::Close);
-    let ctx = Context::default();
-    theme::setup(&ctx);
     dialog_click(&mut app, &ctx, "Save and quit");
     assert!(!app.closing);
     assert!(matches!(app.dialog, Some(Dialog::Save(_, true))));
@@ -371,18 +351,11 @@ fn close_dialog_save_new_project_asks_for_name_then_quits() {
 
 #[test]
 fn close_dialog_save_failure_stays_open_and_keeps_recovery_option() {
-    let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
+    let (fixture, mut app, ctx) = desktop();
     app.save(Some("Blink")).unwrap();
-    app.project
-        .files
-        .get_mut(&app.active)
-        .unwrap()
-        .push_str("// draft");
+    edit_draft(&mut app);
     fs::write(fixture.root().join("Blink/Blink.ino"), "// changed on disk").unwrap();
     app.dialog = Some(Dialog::Close);
-    let ctx = Context::default();
-    theme::setup(&ctx);
     dialog_click(&mut app, &ctx, "Save and quit");
     assert!(!app.closing);
     assert!(matches!(app.dialog, Some(Dialog::Close)));
@@ -395,10 +368,7 @@ fn close_dialog_save_failure_stays_open_and_keeps_recovery_option() {
 
 #[test]
 fn desktop_controls_change_views_and_require_approval() {
-    let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
-    let ctx = Context::default();
-    theme::setup(&ctx);
+    let (_fixture, mut app, ctx) = desktop();
     frame(&mut app, &ctx, vec![]);
     click(&mut app, &ctx, pos2(90., 158.));
     assert_eq!(app.active, "AGENTS.md");
@@ -407,6 +377,12 @@ fn desktop_controls_change_views_and_require_approval() {
     click(&mut app, &ctx, pos2(520., 108.));
     frame(&mut app, &ctx, vec![Event::Text("/* test */".into())]);
     assert!(app.project.files[&app.active].contains("/* test */"));
+    let due = app.draft_due.unwrap();
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.draft_due, Some(due));
+    app.draft_due = Some(Instant::now());
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.book.draft().unwrap().as_ref(), Some(&app.project));
     click(&mut app, &ctx, pos2(530., 613.));
     assert_eq!(app.monitor.tab, 2);
     click(&mut app, &ctx, pos2(1270., 22.));
@@ -414,32 +390,41 @@ fn desktop_controls_change_views_and_require_approval() {
     assert!(!app.monitor.busy());
 }
 #[test]
+fn rejected_text_does_not_change_the_file_or_schedule_recovery() {
+    let (_fixture, mut app, ctx) = desktop();
+    frame(&mut app, &ctx, vec![]);
+    click(&mut app, &ctx, pos2(520., 108.));
+    frame(&mut app, &ctx, vec![Event::Paste("bad\0text".into())]);
+    assert!(app.editor.notice.contains("NUL"));
+    assert!(!app.dirty() && app.draft_due.is_none());
+}
+
+#[test]
 fn canvas_pointer_wires_and_undo() {
-    let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
+    let (_fixture, mut app, ctx) = desktop();
     app.replace(Project::new("Circuit"), false).unwrap();
-    let ctx = Context::default();
-    theme::setup(&ctx);
     frame(&mut app, &ctx, vec![]);
     frame(&mut app, &ctx, vec![]);
     click(&mut app, &ctx, pos2(579., 246.));
     click(&mut app, &ctx, pos2(579., 262.));
-    assert_eq!(
-        app.project.graph.as_ref().unwrap()["wires"],
-        json!([["uno.5V", "uno.D2"]])
-    );
+    assert_eq!(app.project.graph.as_ref().unwrap()["wires"], json!([["uno.5V", "uno.D2"]]));
+    assert!(app.draft_due.is_some());
+    app.draft_due = Some(Instant::now());
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.book.draft().unwrap().as_ref(), Some(&app.project));
     click(&mut app, &ctx, pos2(405., 64.));
+    assert!(app.draft_due.is_some());
+    app.draft_due = Some(Instant::now());
+    frame(&mut app, &ctx, vec![]);
+    assert!(app.book.draft().unwrap().is_none());
     assert_eq!(app.project.graph.as_ref().unwrap()["wires"], json!([]));
 }
 
 #[test]
 fn project_menu_attaches_wiring_without_replacing_firmware() {
-    let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
+    let (_fixture, mut app, ctx) = desktop();
     app.replace(Project::new("Blink"), false).unwrap();
     let files = app.project.files.clone();
-    let ctx = Context::default();
-    theme::setup(&ctx);
     frame(&mut app, &ctx, vec![]);
     click(&mut app, &ctx, pos2(214., 22.));
     frame(&mut app, &ctx, vec![]);
@@ -451,28 +436,15 @@ fn project_menu_attaches_wiring_without_replacing_firmware() {
 }
 #[test]
 fn circuit_inline_value_and_keyboard_undo() {
-    let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
+    let (_fixture, mut app, ctx) = desktop();
     app.replace(Project::new("RGB"), false).unwrap();
-    let ctx = Context::default();
-    theme::setup(&ctx);
     frame(&mut app, &ctx, vec![]);
     let label = pos2(764., 203.);
     click(&mut app, &ctx, label);
     click(&mut app, &ctx, label);
     frame(&mut app, &ctx, vec![Event::Text("4.7k".into())]);
-    let key = |key, modifiers| Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers,
-    };
     frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
-    assert_eq!(
-        app.project.graph.as_ref().unwrap()["properties"]["r1"]["ohms"],
-        4700
-    );
+    assert_eq!(app.project.graph.as_ref().unwrap()["properties"]["r1"]["ohms"], 4700);
     frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
     assert_eq!(app.project, app.clean);
 }
@@ -481,10 +453,9 @@ fn circuit_inline_value_and_keyboard_undo() {
 fn save_commits_in_progress_caption_and_invalid_value_blocks_save() {
     for input in ["1.23", "2.2k"] {
         let fixture = Fixture::new();
-        let mut app = App::new(Ok(fixture.book())).unwrap();
+        let mut app = fixture.app();
         app.replace(Project::new("RGB"), false).unwrap();
-        let ctx = Context::default();
-        theme::setup(&ctx);
+        let ctx = context();
         frame(&mut app, &ctx, vec![]);
         let label = pos2(764., 203.);
         click(&mut app, &ctx, label);
@@ -496,16 +467,20 @@ fn save_commits_in_progress_caption_and_invalid_value_blocks_save() {
             assert_eq!(app.project, app.clean);
         } else {
             assert!(matches!(app.dialog, Some(Dialog::Save(..))));
-            assert_eq!(
-                app.project.graph.as_ref().unwrap()["properties"]["r1"]["ohms"],
-                2200
-            );
+            assert_eq!(app.project.graph.as_ref().unwrap()["properties"]["r1"]["ohms"], 2200);
         }
     }
 }
 
 fn answer() -> Value {
     json!({"summary":"Hello!","files":[],"parts":[],"remove":[],"connect":[],"disconnect":[],"action":"none","contact":0})
+}
+
+fn lamp() -> Value {
+    let mut reply = answer();
+    reply["summary"] = json!("Add a lamp");
+    reply["parts"] = json!([{"id":"lamp","kind":"LED","value":"blue","x":520,"y":60,"rotation":90}]);
+    reply
 }
 
 fn finish_reply(app: &mut App, ctx: &Context) {
@@ -519,48 +494,24 @@ fn finish_reply(app: &mut App, ctx: &Context) {
 
 #[test]
 fn composer_sends_plain_language_and_preserves_shift_enter() {
-    let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
-    let ctx = Context::default();
-    theme::setup(&ctx);
+    let (_fixture, mut app, ctx) = desktop();
     frame(&mut app, &ctx, vec![]);
     click(&mut app, &ctx, pos2(1110., 680.));
-    let enter = |modifiers| Event::Key {
-        key: Key::Enter,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers,
-    };
-    frame(
-        &mut app,
-        &ctx,
-        vec![Event::Text("hello".into()), enter(Modifiers::SHIFT)],
-    );
+    let enter = |modifiers| key(Key::Enter, modifiers);
+    frame(&mut app, &ctx, vec![Event::Text("hello".into()), enter(Modifiers::SHIFT)]);
     assert!(!app.agent.busy());
     app.agent.scripted = Some(answer().to_string());
-    frame(
-        &mut app,
-        &ctx,
-        vec![Event::Text("there".into()), enter(Modifiers::NONE)],
-    );
+    frame(&mut app, &ctx, vec![Event::Text("there".into()), enter(Modifiers::NONE)]);
     assert!(app.dialog.is_none());
     assert!(app.agent.busy());
     finish_reply(&mut app, &ctx);
-    assert_eq!(
-        app.agent.messages,
-        [
-            ("You".into(), "hello\nthere".into()),
-            ("Codex".into(), "Hello!".into())
-        ]
-    );
+    assert_eq!(app.agent.messages, [("You".into(), "hello\nthere".into()), ("Codex".into(), "Hello!".into())]);
     assert!(!app.dirty());
 }
 
 #[test]
 fn agent_edits_are_undoable_and_build_authority_expires() {
-    let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
+    let (_fixture, mut app, _) = desktop();
     let mut reply = answer();
     reply["files"] = json!([{"name":app.active,"text":"// edited\r\n"}]);
     reply["action"] = json!("build");
@@ -570,6 +521,7 @@ fn agent_edits_are_undoable_and_build_authority_expires() {
     app.receive_agent(&reply.to_string()).unwrap();
     assert_eq!(app.project.files[&app.active], "// edited\r\n");
     assert_eq!(app.undo_review.as_ref().unwrap().0, app.clean);
+    assert!(app.draft_due.is_some());
     assert!(app.agent.build.is_some() && app.dialog.is_none() && !app.monitor.busy());
     app.board = "other".into();
     assert!(app.trust_agent_build(Context::default()).is_err());
@@ -584,13 +536,12 @@ fn agent_edits_are_undoable_and_build_authority_expires() {
 #[test]
 fn turbo_wiring_and_new_chat_reset() {
     let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
+    let mut app = fixture.app();
     app.replace(Project::new("Circuit"), false).unwrap();
-    let mut reply = answer();
-    reply["parts"] =
-        json!([{"id":"lamp","kind":"LED","value":"blue","x":520,"y":60,"rotation":90}]);
+    let reply = lamp();
     app.receive_agent(&reply.to_string()).unwrap();
     assert_eq!(app.project, app.clean);
+    assert!(app.draft_due.is_none());
     assert!(app.agent.pending.is_some());
     app.agent.reset();
     app.agent.turbo = true;
@@ -602,9 +553,7 @@ fn turbo_wiring_and_new_chat_reset() {
 
 #[test]
 fn stale_and_cancelled_replies_never_apply() {
-    let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
-    let ctx = Context::default();
+    let (_fixture, mut app, ctx) = desktop();
     let mut reply = answer();
     reply["files"] = json!([{"name":app.active,"text":"// edited"}]);
     for cancel in [false, true] {
@@ -616,20 +565,14 @@ fn stale_and_cancelled_replies_never_apply() {
             app.board = "other".into()
         }
         finish_reply(&mut app, &ctx);
-        assert!(
-            app.agent
-                .status
-                .contains(if cancel { "Stopped" } else { "discarded" })
-        );
+        assert!(app.agent.status.contains(if cancel { "Stopped" } else { "discarded" }));
         assert!(!app.dirty());
     }
 }
 
 #[test]
 fn turbo_feedback_only_shares_the_validated_location() {
-    let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
-    let ctx = Context::default();
+    let (_fixture, mut app, ctx) = desktop();
     app.agent.turbo = true;
     app.agent.verifying = true;
     app.agent.scripted = Some(answer().to_string());
@@ -645,20 +588,15 @@ fn turbo_feedback_only_shares_the_validated_location() {
 
 #[test]
 fn composer_model_and_effort_menus() {
-    let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
-    let ctx = Context::default();
-    theme::setup(&ctx);
+    let (_fixture, mut app, ctx) = desktop();
     frame(&mut app, &ctx, vec![]);
-    click(&mut app, &ctx, pos2(1090., 759.));
-    frame(&mut app, &ctx, vec![]);
-    assert!(Popup::is_any_open(&ctx));
-    click(&mut app, &ctx, pos2(1090., 680.));
-    assert!(app.agent.model > 0);
-    click(&mut app, &ctx, pos2(1225., 759.));
-    frame(&mut app, &ctx, vec![]);
-    assert!(Popup::is_any_open(&ctx));
-    click(&mut app, &ctx, pos2(1225., 680.));
+    for x in [1090., 1225.] {
+        click(&mut app, &ctx, pos2(x, 759.));
+        frame(&mut app, &ctx, vec![]);
+        assert!(Popup::is_any_open(&ctx));
+        click(&mut app, &ctx, pos2(x, 680.));
+        assert!(app.agent.model > 0);
+    }
     assert!(app.agent.effort > 0);
     click(&mut app, &ctx, pos2(1110., 680.));
     frame(&mut app, &ctx, vec![Event::Text("hello".into())]);
@@ -684,11 +622,7 @@ fn local_trust_is_private_versioned_and_revocable() {
     edited.graph = None;
     assert!(!book.trusted(&edited, "uno"));
     edited = project.clone();
-    edited
-        .files
-        .get_mut("Untitled.ino")
-        .unwrap()
-        .push_str("// changed");
+    edited.files.get_mut("Untitled.ino").unwrap().push_str("// changed");
     assert!(!book.trusted(&edited, "uno"));
     book.forget_trust(&project.name).unwrap();
     assert!(!book.trusted(&project, "uno"));
@@ -713,9 +647,9 @@ fn import_preserves_original_and_never_creates_missing_source() {
     let original = Project::new("RGB");
     source.book().save(&original, None).unwrap();
     let other = Book::existing(&source.root()).unwrap();
-    let mut app = App::new(Ok(dest.book())).unwrap();
+    let mut app = dest.app();
     app.choose(other.open("Untitled").unwrap(), false);
-    assert!(app.base.is_none());
+    assert!(!app.saved);
     app.save(Some("Copied")).unwrap();
     assert_eq!(other.names().unwrap(), ["Untitled"]);
     assert_eq!(other.open("Untitled").unwrap(), original);
@@ -727,10 +661,7 @@ fn import_preserves_original_and_never_creates_missing_source() {
 
 #[test]
 fn preferences_restore_hidden_resized_panels_and_agent_on_exit() {
-    let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
-    let ctx = Context::default();
-    theme::setup(&ctx);
+    let (fixture, mut app, ctx) = desktop();
     frame(&mut app, &ctx, vec![]);
     for (from, to) in [
         (pos2(372., 300.), pos2(314., 300.)),
@@ -738,22 +669,10 @@ fn preferences_restore_hidden_resized_panels_and_agent_on_exit() {
         (pos2(600., 591.), pos2(600., 530.)),
     ] {
         frame(&mut app, &ctx, vec![Event::PointerMoved(from)]);
-        for (pos, pressed) in [(from, true), (to, false)] {
-            frame(
-                &mut app,
-                &ctx,
-                vec![Event::PointerButton {
-                    pos,
-                    pressed,
-                    button: PointerButton::Primary,
-                    modifiers: Modifiers::NONE,
-                }],
-            );
-            if pressed {
-                frame(&mut app, &ctx, vec![Event::PointerMoved(to)]);
-                frame(&mut app, &ctx, vec![]);
-            }
-        }
+        frame(&mut app, &ctx, vec![pointer(from, true)]);
+        frame(&mut app, &ctx, vec![Event::PointerMoved(to)]);
+        frame(&mut app, &ctx, vec![]);
+        frame(&mut app, &ctx, vec![pointer(to, false)]);
     }
     let check_sizes = |layout: &chrome::LayoutPrefs| {
         assert_eq!(layout.left_width, Some(314.));
@@ -773,29 +692,20 @@ fn preferences_restore_hidden_resized_panels_and_agent_on_exit() {
     app.agent.model = 2;
     app.agent.effort = 3;
     app.agent.turbo = true;
-    app.agent
-        .messages
-        .push(("You".into(), "private text".into()));
-    app.sketch_board
-        .clone_from(&app.profiles.iter().find(|(id, _)| id != "uno").unwrap().0);
+    app.agent.messages.push(("You".into(), "private text".into()));
+    app.sketch_board.clone_from(&app.profiles.iter().find(|(id, _)| id != "uno").unwrap().0);
     let board = app.sketch_board.clone();
     frame(&mut app, &ctx, vec![]);
     eframe::App::on_exit(&mut app, None);
     drop(app);
     let path = fixture.root().join(".rust-preferences.json");
-    assert_eq!(
-        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     assert!(!fs::read_to_string(&path).unwrap().contains("private text"));
-    let mut app = App::new(Ok(fixture.book())).unwrap();
+    let mut app = fixture.app();
     check_sizes(&app.panes.layout);
     assert!(!app.panes.layout.left && !app.panes.layout.right && !app.monitor.show);
     assert!(app.panes.layout.collapsed && app.monitor.zoom);
-    assert_eq!(
-        (app.panes.section, app.monitor.tab, app.monitor.baud),
-        (1, 2, 115200)
-    );
+    assert_eq!((app.panes.section, app.monitor.tab, app.monitor.baud), (1, 2, 115200));
     assert_eq!((app.agent.model, app.agent.effort), (2, 3));
     assert!(app.agent.turbo && app.agent.messages.is_empty());
     assert_eq!(app.board, board);
@@ -807,20 +717,19 @@ fn preferences_restore_hidden_resized_panels_and_agent_on_exit() {
     app.panes.layout.left = true;
     app.panes.layout.right = true;
     app.monitor.show = true;
-    let ctx = Context::default();
-    theme::setup(&ctx);
+    let ctx = context();
     frame(&mut app, &ctx, vec![]);
     check_sizes(&app.panes.layout);
     app.agent.chat_only = true;
     app.save_preferences().unwrap();
     drop(app);
-    assert!(App::new(Ok(fixture.book())).unwrap().agent.chat_only);
+    assert!(fixture.app().agent.chat_only);
 }
 
 #[test]
 fn preferences_reject_links_corruption_and_unknown_choices() {
     let fixture = Fixture::new();
-    let app = App::new(Ok(fixture.book())).unwrap();
+    let app = fixture.app();
     app.save_preferences().unwrap();
     drop(app);
     let path = fixture.root().join(".rust-preferences.json");
@@ -832,7 +741,7 @@ fn preferences_reject_links_corruption_and_unknown_choices() {
     data["chat_only"] = json!(true);
     data["turbo"] = json!(true);
     fs::write(&path, data.to_string()).unwrap();
-    let app = App::new(Ok(fixture.book())).unwrap();
+    let app = fixture.app();
     assert_eq!(app.panes.layout.window, [840., 8192.]);
     assert_eq!((app.agent.model, app.agent.effort), (0, 0));
     assert_eq!(app.board, "uno");
@@ -840,15 +749,16 @@ fn preferences_reject_links_corruption_and_unknown_choices() {
     drop(app);
     for invalid in ["{".to_owned(), format!("{data}{}", " ".repeat(4096))] {
         fs::write(&path, invalid).unwrap();
-        let app = App::new(Ok(fixture.book())).unwrap();
+        let app = fixture.app();
         assert!(app.notice.contains("Preferences unavailable"));
+        assert!(app.ai_disabled);
         assert!(!app.agent.turbo);
     }
     let other = fixture.0.join("other");
     fs::rename(&path, &other).unwrap();
     fs::write(&other, data.to_string()).unwrap();
     symlink(&other, &path).unwrap();
-    let app = App::new(Ok(fixture.book())).unwrap();
+    let app = fixture.app();
     assert!(app.notice.contains("Preferences unavailable"));
     symlink(&other, fixture.root().join(".rust-preferences.tmp")).unwrap();
     app.save_preferences().unwrap();
@@ -858,29 +768,28 @@ fn preferences_reject_links_corruption_and_unknown_choices() {
 #[test]
 fn dev_preference_round_trips_and_old_files_still_load() {
     let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
+    let mut app = fixture.app();
     assert!(!app.dev);
     app.dev = true;
     app.save_preferences().unwrap();
     drop(app);
-    let app = App::new(Ok(fixture.book())).unwrap();
+    let app = fixture.app();
     assert!(app.dev);
     let path = fixture.root().join(".rust-preferences.json");
     let mut data: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     data.as_object_mut().unwrap().remove("dev");
+    data.as_object_mut().unwrap().remove("ai_disabled");
     fs::write(&path, data.to_string()).unwrap();
     drop(app);
-    let app = App::new(Ok(fixture.book())).unwrap();
+    let app = fixture.app();
     assert!(!app.dev);
     assert!(!app.notice.contains("Preferences unavailable"));
+    assert!(!app.ai_disabled);
 }
 
 #[test]
 fn dev_menu_is_in_the_top_bar_only_in_dev_mode() {
-    let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
-    let ctx = Context::default();
-    theme::setup(&ctx);
+    let (_fixture, mut app, ctx) = desktop();
     let labels = |app: &mut App, ctx: &Context| {
         let out = ctx.run(
             RawInput {
@@ -889,31 +798,12 @@ fn dev_menu_is_in_the_top_bar_only_in_dev_mode() {
             },
             |ctx| app.layout(ctx),
         );
-        out.shapes
-            .into_iter()
-            .filter_map(|shape| match shape.shape {
-                Shape::Text(text) => Some((
-                    text.galley.text().to_owned(),
-                    Rect::from_min_size(text.pos, text.galley.size()),
-                    shape.clip_rect,
-                )),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
+        text_shapes(out).collect::<Vec<_>>()
     };
-    assert!(
-        !labels(&mut app, &ctx)
-            .iter()
-            .any(|(text, ..)| text == "Dev")
-    );
+    assert!(!labels(&mut app, &ctx).iter().any(|(text, ..)| text == "Dev"));
     app.dev = true;
     let labels = labels(&mut app, &ctx);
-    let menu = |name: &str| {
-        labels
-            .iter()
-            .find(|(text, ..)| text == name)
-            .map(|(_, rect, clip)| (*rect, *clip))
-    };
+    let menu = |name: &str| labels.iter().find(|(text, ..)| text == name).map(|(_, rect, clip)| (*rect, *clip));
     let (dev, clip) = menu("Dev").unwrap();
     let (help, _) = menu("Help").unwrap();
     assert!(
@@ -925,109 +815,53 @@ fn dev_menu_is_in_the_top_bar_only_in_dev_mode() {
     assert!(app.restart);
 }
 
-#[test]
-fn dev_preview_circuit_diff_is_read_only() {
-    let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
-    app.open_preview(preview::Scenario::CircuitDiff);
+fn check_preview(title: &str, expected: &[&str]) {
+    let scenario = *preview::SCENARIOS.iter().find(|s| s.title == title).unwrap();
+    let (_fixture, mut app, ctx) = desktop();
+    app.open_preview(scenario);
     assert!(matches!(app.dialog, Some(Dialog::Preview(_))));
-    let ctx = Context::default();
-    theme::setup(&ctx);
     let labels = dialog_labels(&mut app, &ctx);
-    for expected in [
-        "Dev preview · Circuit diff",
-        "Sample data · nothing is applied, saved, built or sent",
-        "330 Ω → 470 Ω",
-        "−  r2.2 ↔ uno.D12",
-        "+  r2.2 ↔ uno.D11",
-        "2 added",
-        "1 removed",
-        "Preview · sample changes",
-    ] {
-        assert!(
-            labels.contains(expected),
-            "{expected} missing from {labels}"
-        );
+    assert!(labels.contains(&format!("Dev preview · {title}")));
+    for text in expected {
+        assert!(labels.contains(text), "{text} missing from {labels}");
     }
     assert_eq!(app.project, Project::new("Sketch"));
+    assert!(app.draft_due.is_none() && !app.monitor.busy() && !app.agent.busy());
+}
+
+#[test]
+fn dev_preview_circuit_diff_is_read_only() {
+    check_preview(
+        "Circuit diff",
+        &[
+            "Sample data · nothing is applied, saved, built or sent",
+            "330 Ω → 470 Ω",
+            "−  r2.2 ↔ uno.D12",
+            "+  r2.2 ↔ uno.D11",
+            "2 added",
+            "1 removed",
+            "Preview · sample changes",
+        ],
+    );
 }
 
 #[test]
 fn dev_previews_cover_output_chat_and_source() {
-    let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
-    let ctx = Context::default();
-    theme::setup(&ctx);
-    for (scenario, expected) in [
-        (
-            preview::Scenario::BuildFailure,
-            &[
-                "Dev preview · Build failure",
-                "Failed · sample diagnostics",
-                "error: 'D12' was not declared in this scope",
-            ][..],
-        ),
-        (
-            preview::Scenario::D13Trace,
-            &[
-                "Dev preview · D13 trace",
-                "D13 trace",
-                "D13  ·",
-                "Measured interval",
-            ][..],
-        ),
-        (
-            preview::Scenario::ChatReply,
-            &[
-                "Dev preview · Chat reply",
-                "Codex conversation",
-                "You",
-                "Codex",
-                "Applied to editor · unsaved",
-            ][..],
-        ),
-        (
-            preview::Scenario::SourceDiff,
-            &[
-                "Dev preview · Source diff",
-                "Proposed sketch change",
-                "-   delay(500);",
-                "+   if (millis() - last >= HALF_PERIOD_MS) {",
-            ][..],
-        ),
-    ] {
-        app.open_preview(scenario);
-        let labels = dialog_labels(&mut app, &ctx);
-        for expected in expected {
-            assert!(
-                labels.contains(expected),
-                "{expected} missing from {labels}"
-            );
-        }
-        assert_eq!(app.project, Project::new("Sketch"));
-    }
+    check_preview(
+        "Build failure",
+        &["Failed · sample diagnostics", "error: 'D12' was not declared in this scope"],
+    );
+    check_preview("D13 trace", &["D13 trace", "D13  ·", "Measured interval"]);
+    check_preview("Chat reply", &["Codex conversation", "You", "Codex", "Applied to editor · unsaved"]);
+    check_preview(
+        "Source diff",
+        &["Proposed sketch change", "-   delay(500);", "+   if (millis() - last >= HALF_PERIOD_MS) {"],
+    );
 }
 
 #[test]
 fn dev_preview_serial_burst_streams_quickly() {
-    let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
-    app.open_preview(preview::Scenario::SerialBurst);
-    let ctx = Context::default();
-    theme::setup(&ctx);
-    let labels = dialog_labels(&mut app, &ctx);
-    for expected in [
-        "Dev preview · Serial burst",
-        "Serial monitor",
-        "115200",
-        "bytes ·",
-    ] {
-        assert!(
-            labels.contains(expected),
-            "{expected} missing from {labels}"
-        );
-    }
-    assert_eq!(app.project, Project::new("Sketch"));
+    check_preview("Serial burst", &["Serial monitor", "115200", "bytes ·"]);
 }
 
 #[test]
@@ -1038,11 +872,9 @@ fn restart_target_is_an_existing_executable() {
 
 #[test]
 fn circuit_review_matches_switch_fixture_and_keeps_edits_pending() {
-    let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
+    let (_fixture, mut app, ctx) = desktop();
     let mut base = Project::new("Circuit");
-    let mut graph: Value =
-        serde_json::from_str(include_str!("../../fixtures/button.json")).unwrap();
+    let mut graph: Value = serde_json::from_str(include_str!("../../fixtures/button.json")).unwrap();
     graph["version"] = json!(2);
     base.graph = Some(graph);
     app.replace(base.clone(), true).unwrap();
@@ -1052,25 +884,14 @@ fn circuit_review_matches_switch_fixture_and_keeps_edits_pending() {
         {"id":"r1","kind":"Resistor","x":360,"y":286,"rotation":0,"value":"470"}
     ]);
     reply["remove"] = json!(["sw"]);
-    reply["connect"] = json!([{"a":"uno.D2","b":"toggle.A"},{"a":"toggle.B","b":"uno.GND"},{"a":"r2.2","b":"toggle.A"}]);
+    reply["connect"] =
+        json!([{"a":"uno.D2","b":"toggle.A"},{"a":"toggle.B","b":"uno.GND"},{"a":"r2.2","b":"toggle.A"}]);
     reply["files"] = json!([{"name":base.main(),"text":"// proposed\n"}]);
     reply["action"] = json!("build");
     let reply = reply.to_string();
     app.receive_agent(&reply).unwrap();
-    let ctx = Context::default();
-    theme::setup(&ctx);
     frame(&mut app, &ctx, vec![]);
-    let labels = |app: &mut App| {
-        let out = ctx.run(RawInput::default(), |ctx| app.layout(ctx));
-        out.shapes
-            .into_iter()
-            .filter_map(|s| match s.shape {
-                Shape::Text(t) => Some(t.galley.text().to_owned()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
+    let labels = |app: &mut App| labels(ctx.run(RawInput::default(), |ctx| app.layout(ctx)));
     let named = |s: &str, id: &str| s.lines().any(|line| line == id);
     let changes = labels(&mut app);
     for s in [
@@ -1109,21 +930,18 @@ fn circuit_review_matches_switch_fixture_and_keeps_edits_pending() {
     assert!(app.agent.pending.is_none() && app.agent.build.is_some());
     assert!(app.dirty() && !app.monitor.busy());
     assert_eq!(app.project.files[&base.main()], "// proposed\n");
-    assert_eq!(
-        app.project.graph.as_ref().unwrap()["properties"]["r1"]["ohms"],
-        470
-    );
+    assert_eq!(app.project.graph.as_ref().unwrap()["properties"]["r1"]["ohms"], 470);
     assert_eq!(app.undo_review.unwrap().0, base);
 }
 
 #[test]
 fn offline_wiring_review_works_with_both_sidebars_hidden() {
     let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
+    let mut app = fixture.app();
     app.replace(Project::new("Circuit"), false).unwrap();
     app.panes.layout.left = false;
     app.panes.layout.right = false;
-    let (next,diff)=app.project.review(r#"{"summary":"Add an LED","files":[],"parts":[{"id":"lamp","kind":"LED","value":"blue","x":520,"y":60,"rotation":90}],"remove":[],"connect":[],"disconnect":[],"action":"none","contact":0}"#,false).unwrap();
+    let (next, diff) = app.project.review(&lamp().to_string(), false).unwrap();
     app.review_wiring(next.clone(), diff, None).unwrap();
     let ctx = Context::default();
     frame(&mut app, &ctx, vec![]);
@@ -1135,7 +953,7 @@ fn offline_wiring_review_works_with_both_sidebars_hidden() {
 #[test]
 fn missing_part_values_block_the_whole_reply_until_corrected() {
     let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
+    let mut app = fixture.app();
     let base = Project::new("Circuit");
     app.replace(base.clone(), true).unwrap();
     for (kind, unit, value) in [
@@ -1145,12 +963,8 @@ fn missing_part_values_block_the_whole_reply_until_corrected() {
     ] {
         let mut reply = answer();
         reply["files"] = json!([{"name":base.main(),"text":"// proposed"}]);
-        reply["parts"] =
-            json!([{"id":"part1","kind":kind,"value":"","x":400,"y":100,"rotation":0}]);
-        let error = app
-            .receive_agent(&reply.to_string())
-            .unwrap_err()
-            .to_string();
+        reply["parts"] = json!([{"id":"part1","kind":kind,"value":"","x":400,"y":100,"rotation":0}]);
+        let error = app.receive_agent(&reply.to_string()).unwrap_err().to_string();
         assert!(error.contains(kind) && error.contains(unit) && error.contains(value));
         assert_eq!(app.project, base);
         assert!(app.agent.pending.is_none());
@@ -1164,13 +978,9 @@ fn missing_part_values_block_the_whole_reply_until_corrected() {
 
 #[test]
 fn last_circuit_diff_survives_sketch_changes_and_is_read_only() {
-    let fixture = Fixture::new();
-    let mut app = App::new(Ok(fixture.book())).unwrap();
+    let (_fixture, mut app, ctx) = desktop();
     app.replace(Project::new("Circuit"), false).unwrap();
-    let mut wiring = answer();
-    wiring["summary"] = json!("Add a lamp");
-    wiring["parts"] =
-        json!([{"id":"lamp","kind":"LED","value":"blue","x":520,"y":60,"rotation":90}]);
+    let mut wiring = lamp();
     app.receive_agent(&wiring.to_string()).unwrap();
     app.decide_wiring(true);
     let mut sketch = answer();
@@ -1178,44 +988,14 @@ fn last_circuit_diff_survives_sketch_changes_and_is_read_only() {
     app.receive_agent(&sketch.to_string()).unwrap();
     assert!(app.agent.status.contains("wiring unchanged"));
     let applied = app.project.clone();
-    let ctx = Context::default();
-    theme::setup(&ctx);
     frame(&mut app, &ctx, vec![]);
     click(&mut app, &ctx, pos2(686., 64.));
     assert!(matches!(app.dialog, Some(Dialog::CircuitDiff)));
-    let out = ctx.run(RawInput::default(), |ctx| {
-        app.layout(ctx);
-        app.dialog(ctx)
-    });
-    let labels = out
-        .shapes
-        .iter()
-        .filter_map(|shape| match &shape.shape {
-            Shape::Text(t) => Some(t.galley.text()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert!(
-        labels.contains(&"1 added") && labels.contains(&"Close") && !labels.contains(&"Accept")
-    );
-    assert!(
-        app.last_wiring
-            .as_ref()
-            .unwrap()
-            .diff
-            .contains("Add a lamp")
-    );
-    frame(
-        &mut app,
-        &ctx,
-        vec![Event::Key {
-            key: Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        }],
-    );
+    let labels = dialog_labels(&mut app, &ctx);
+    let named = |s| labels.lines().any(|line| line == s);
+    assert!(named("1 added") && named("Close") && !named("Accept"));
+    assert!(app.last_wiring.as_ref().unwrap().diff.contains("Add a lamp"));
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
     assert!(app.dialog.is_none() && app.agent.build.is_none());
     assert_eq!(app.project, applied);
     assert_eq!(app.undo_review.as_ref().unwrap().1, applied);
@@ -1225,4 +1005,253 @@ fn last_circuit_diff_survives_sketch_changes_and_is_read_only() {
     wiring["parts"][0]["id"] = json!("lamp2");
     app.receive_agent(&wiring.to_string()).unwrap();
     assert!(app.last_wiring.is_some() && app.agent.pending.is_none());
+}
+
+#[test]
+fn disabling_ai_cancels_chat_and_survives_restart() {
+    let (fixture, mut app, ctx) = desktop();
+    let project = app.project.clone();
+    app.agent.scripted = Some(answer().to_string());
+    app.send_agent("hello", ctx.clone()).unwrap();
+    app.agent.turbo = true;
+    app.dialog = Some(Dialog::Preferences { dev: false, ai_disabled: false });
+    dialog_click(&mut app, &ctx, "Disable AI features");
+    dialog_click(&mut app, &ctx, "Apply");
+    assert!(app.ai_disabled && app.dialog.is_none());
+    finish_reply(&mut app, &ctx);
+    assert!(app.agent.messages.is_empty() && !app.agent.turbo);
+    assert_eq!(app.project, project);
+    assert!(app.send_agent("hello", ctx.clone()).is_err());
+    assert!(app.receive_agent(&answer().to_string()).is_err());
+    drop(app);
+
+    let mut app = fixture.app();
+    assert!(app.ai_disabled && !app.dirty());
+    assert!(!app.project.files.contains_key("AGENTS.md"));
+    app.agent.limits.scripted = Some(r#"{"primary":{"usedPercent":35}}"#.into());
+    let output = dialog_labels(&mut app, &ctx);
+    assert!(!output.contains("Codex") && !output.contains("5h"));
+    assert!(app.agent.limits.scripted.is_some());
+    app.new_project("Circuit");
+    assert!(app.wiring && !app.project.files.contains_key("AGENTS.md"));
+    app.apply_preferences(false, false).unwrap();
+    assert!(dialog_labels(&mut app, &ctx).contains("Codex"));
+    assert!(app.agent.limits.scripted.is_none());
+    drop(app);
+    assert!(!fixture.app().ai_disabled);
+}
+
+#[test]
+fn failed_preference_save_does_not_enable_ai() {
+    let (fixture, mut app, ctx) = desktop();
+    app.apply_preferences(false, true).unwrap();
+    fs::create_dir(fixture.root().join(".rust-preferences.tmp")).unwrap();
+    assert!(app.apply_preferences(true, false).is_err());
+    assert!(app.ai_disabled && !app.dev);
+    assert!(app.send_agent("hello", ctx).is_err());
+}
+
+#[test]
+fn startup_loads_limits_once_without_a_chat_or_click() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.agent.limits.scripted = Some(r#"{"primary":{"usedPercent":35,"windowDurationMins":300}}"#.into());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !labels(frame(&mut app, &ctx, vec![])).contains("65%") {
+        assert!(Instant::now() < deadline);
+    }
+    app.agent.limits.scripted = Some("{}".into());
+    app.agent.reset();
+    frame(&mut app, &ctx, vec![]);
+    assert!(app.agent.limits.scripted.is_some());
+    assert!(app.agent.messages.is_empty() && app.agent.ready());
+}
+
+#[test]
+fn limit_refresh_preserves_active_chat_and_composer() {
+    let (_fixture, mut app, ctx) = desktop();
+    frame(&mut app, &ctx, vec![]);
+    let meter = text_shapes(frame(&mut app, &ctx, vec![])).find(|(s, _, _)| s == "5h").unwrap().1.center();
+    app.agent.scripted = Some(answer().to_string());
+    app.send_agent("hello", ctx.clone()).unwrap();
+    click(&mut app, &ctx, pos2(1110., 680.));
+    frame(&mut app, &ctx, vec![Event::Text("follow".into())]);
+    app.agent.status = "waiting".into();
+    click(&mut app, &ctx, meter);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !labels(frame(&mut app, &ctx, vec![])).lines().any(|s| s == "!") {
+        assert!(Instant::now() < deadline);
+    }
+    assert!(app.agent.busy());
+    assert_eq!(app.agent.status, "waiting");
+    frame(&mut app, &ctx, vec![Event::Text(" up".into())]);
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains("follow up"));
+    app.agent.limits.scripted = Some(r#"{"primary":{"usedPercent":35,"windowDurationMins":300},"secondary":{"usedPercent":7,"windowDurationMins":10080}}"#.into());
+    finish_reply(&mut app, &ctx);
+    loop {
+        let output = labels(frame(&mut app, &ctx, vec![]));
+        if output.contains("65%") && output.contains("93%") {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+    }
+    assert_eq!(app.agent.messages, [("You".into(), "hello".into()), ("Codex".into(), "Hello!".into())]);
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains("follow up"));
+    assert!(app.agent.ready());
+    // Send the preserved draft immediately after another manual refresh.
+    app.agent.scripted = Some(answer().to_string());
+    click(&mut app, &ctx, meter);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(app.agent.busy());
+    finish_reply(&mut app, &ctx);
+    assert_eq!(app.agent.messages[2].1, "follow up");
+    assert_eq!(app.agent.messages.len(), 4);
+}
+
+fn file_menu(app: &mut App, ctx: &Context, y: f32) -> String {
+    let pos = pos2(90., y);
+    frame(app, ctx, vec![Event::PointerMoved(pos)]);
+    for pressed in [true, false] {
+        frame(
+            app,
+            ctx,
+            vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+    }
+    dialog_labels(app, ctx)
+}
+
+#[test]
+fn files_menu_targets_the_clicked_row_and_confirms_removal() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.project.files.insert("extra.h".into(), "original".into());
+    app.active = "AGENTS.md".into();
+    frame(&mut app, &ctx, vec![]);
+    let menu = file_menu(&mut app, &ctx, 188.);
+    assert!(menu.contains("Rename…") && menu.contains("Delete…"), "{menu}");
+    dialog_click(&mut app, &ctx, "Rename…");
+    let Some(Dialog::FileName(Some(old), name)) = &mut app.dialog else { panic!("missing rename") };
+    assert_eq!(old, "extra.h");
+    *name = "new.h".into();
+    dialog_click(&mut app, &ctx, "Rename");
+    assert_eq!(app.project.files["new.h"], "original");
+    assert!(!app.project.files.contains_key("extra.h"));
+    assert_eq!(app.active, "AGENTS.md");
+    file_menu(&mut app, &ctx, 188.);
+    dialog_click(&mut app, &ctx, "Delete…");
+    assert_eq!(app.project.files["new.h"], "original");
+    dialog_click(&mut app, &ctx, "Remove");
+    assert!(!app.project.files.contains_key("new.h"));
+    assert_eq!(app.active, "AGENTS.md");
+    assert!(app.draft_due.is_some());
+}
+
+#[test]
+fn files_menu_protects_special_files_and_opens_without_selecting_on_right_click() {
+    let (_fixture, mut app, ctx) = desktop();
+    frame(&mut app, &ctx, vec![]);
+    for y in [128., 158.] {
+        let menu = file_menu(&mut app, &ctx, y);
+        assert!(menu.contains("Copy filename") && menu.contains("New file…"));
+        assert!(!menu.contains("Rename…") && !menu.contains("Delete…"));
+        assert_eq!(app.active, "Untitled.ino");
+        dialog_click(&mut app, &ctx, "Open");
+    }
+    assert_eq!(app.active, "AGENTS.md");
+    file_menu(&mut app, &ctx, 98.);
+    dialog_click(&mut app, &ctx, "Collapse");
+    assert!(app.panes.layout.collapsed);
+    file_menu(&mut app, &ctx, 250.);
+    dialog_click(&mut app, &ctx, "New file…");
+    assert!(matches!(app.dialog, Some(Dialog::FileName(None, _))));
+}
+
+#[test]
+fn rename_rejects_collisions_and_invalid_paths_without_losing_content() {
+    let mut project = Project::new("");
+    project.files.insert("one.h".into(), "first".into());
+    project.files.insert("two.h".into(), "second".into());
+    for name in ["two.h", "TWO.h", "../escape.h", "AGENTS.md", "bad.ino"] {
+        assert!(project.with_file_name(Some("one.h"), name).is_err());
+    }
+    assert_eq!(project.files["one.h"], "first");
+    assert_eq!(project.files["two.h"], "second");
+}
+
+fn select_file(app: &mut App, ctx: &Context, y: f32, modifiers: Modifiers) {
+    frame(app, ctx, vec![]);
+    let pos = pos2(90., y);
+    for pressed in [true, false] {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1362., 822.))),
+            modifiers,
+            events: vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers },
+            ],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.layout(ctx));
+    }
+}
+
+fn copied_names(app: &mut App, ctx: &Context, y: f32) -> String {
+    let menu = file_menu(app, ctx, y);
+    assert!(!menu.contains("Delete…"), "{menu}");
+    let pos = text_shapes(frame(app, ctx, vec![]))
+        .find_map(|(label, rect, _)| (label == "Copy filenames").then(|| rect.center()))
+        .unwrap_or_else(|| panic!("{menu}"));
+    for event in click_events(pos) {
+        for command in frame(app, ctx, vec![event]).platform_output.commands {
+            if let OutputCommand::CopyText(text) = command {
+                return text;
+            }
+        }
+    }
+    panic!("No filenames copied");
+}
+
+#[test]
+fn files_ctrl_toggles_and_shift_extends_in_tree_order_without_switching_views() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.project.files.insert("extra.h".into(), String::new());
+    app.attach().unwrap();
+    app.panes.files();
+    frame(&mut app, &ctx, vec![]);
+    click(&mut app, &ctx, pos2(90., 128.));
+    select_file(&mut app, &ctx, 218., Modifiers::CTRL);
+    assert!(!app.wiring);
+    assert_eq!(copied_names(&mut app, &ctx, 128.), "Untitled.ino\ncircuit.json");
+    select_file(&mut app, &ctx, 158., Modifiers::SHIFT);
+    assert_eq!(copied_names(&mut app, &ctx, 188.), "AGENTS.md\nextra.h\ncircuit.json");
+    select_file(&mut app, &ctx, 188., Modifiers::CTRL);
+    assert_eq!(copied_names(&mut app, &ctx, 158.), "AGENTS.md\ncircuit.json");
+    select_file(&mut app, &ctx, 128., Modifiers::CTRL | Modifiers::SHIFT);
+    assert_eq!(copied_names(&mut app, &ctx, 128.), "Untitled.ino\nAGENTS.md\nextra.h\ncircuit.json");
+    assert_eq!(app.active, "Untitled.ino");
+    click(&mut app, &ctx, pos2(90., 218.));
+    assert!(app.wiring);
+    assert_eq!(app.panes.section, 2);
+    assert!(file_menu(&mut app, &ctx, 218.).contains("Copy filename\n"));
+}
+
+#[test]
+fn opening_circuit_from_files_keeps_tree_and_hides_empty_design_prompt() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.attach().unwrap();
+    app.panes.files();
+    app.wiring = false;
+    frame(&mut app, &ctx, vec![]);
+    file_menu(&mut app, &ctx, 188.);
+    dialog_click(&mut app, &ctx, "Open");
+    let text = dialog_labels(&mut app, &ctx);
+    assert!(app.wiring && text.contains("circuit.json") && text.contains("Free placement"));
+    assert!(!text.contains("Add a button, switch or LED"));
+    click(&mut app, &ctx, pos2(90., 158.));
+    assert!(!app.wiring);
+    assert_eq!(app.active, "AGENTS.md");
 }

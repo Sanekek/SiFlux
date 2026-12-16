@@ -2366,6 +2366,15 @@ print(json.dumps(dict(type="turn.completed")))
             CHECK(!Routing::intersects(weave, box));
         const QList<QRectF> middle{{120, -50, 140, 100}};
         const auto above = Routing::route(left, right, middle, {});
+        // The central barrier extends beyond both edges of the local
+        // preview grid. The full search must recover a clear detour.
+        const QList<QPolygonF> distant(40, QPolygonF{{0, 500}, {380, 500}});
+        const auto detour = Routing::route(left, right, middle, distant, {}, {}, true);
+        CHECK(detour.size() >= 4 && !Routing::intersects(detour, middle.first()));
+        const QPolygonF innerLane{{70, 0}, {310, 0}};
+        const auto lane =
+            Routing::route(left, right, {}, distant + QList<QPolygonF>{innerLane}, {}, {}, true);
+        CHECK(lane.size() >= 4 && !Routing::intersects(lane, QRectF(80, -11, 220, 22)));
         auto near = left;
         near.point.ry() += above[2].y() < 0 ? 2 : -2;
         const auto shifted = Routing::route(near, right, middle, {}, above);
@@ -2466,6 +2475,32 @@ print(json.dumps(dict(type="turn.completed")))
         }
         b->pan = {50, 0};
         capture("module");
+
+        // A disconnected part can still push a stationary wire aside. Check
+        // caption-only and body obstructions, then leave no detour behind.
+        c.load(QJsonDocument::fromJson(R"({
+            "version":2,"parts":{"uno":"Uno Rev3","r1":"Resistor","r2":"Resistor","r3":"Resistor"},
+            "layout":{"uno":[10,10],"r1":[200,110],"r2":[600,110],"r3":[400,270]},
+            "wires":[["r1.2","r2.1"]]
+        })")
+                   .object());
+        b->pan = {};
+        const auto straight = b->routes;
+        CHECK(straight.size() == 1 && straight.first().size() == 2);
+        const auto handle = b->transform().map(b->shapes.value("r3").pose.map(QPointF())).toPoint();
+        QTest::mousePress(b, Qt::LeftButton, {}, handle);
+        for (int dy : {-120, -160, -40}) {
+            const auto pos = handle + QPoint(0, qRound(dy * b->transform().m11()));
+            QTest::mouseMove(b, pos);
+            const auto shape = b->shapes.value("r3");
+            CHECK(Routing::intersects(straight.first(), shape.captionBox) == (dy == -120));
+            CHECK(Routing::intersects(straight.first(), shape.bounds) == (dy == -160));
+            CHECK(!Routing::intersects(b->routes.first(), shape.captionBox));
+            CHECK(!Routing::intersects(b->routes.first(), shape.bounds));
+            CHECK((b->routes == straight) == (dy == -40));
+        }
+        QTest::mouseRelease(b, Qt::LeftButton, {}, handle);
+        CHECK(b->routes == straight);
 
         // Two elbows retained from earlier drags approach the same resistor
         // pin four units apart. They should form a single T at the lower pin row.

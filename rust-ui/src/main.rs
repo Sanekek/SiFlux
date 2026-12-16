@@ -3,6 +3,7 @@ mod canvas;
 mod chrome;
 mod codex;
 mod editor;
+mod limits;
 mod preferences;
 mod preview;
 mod project;
@@ -15,17 +16,11 @@ mod theme;
 use canvas::{Canvas, TEAL};
 use editor::Editor;
 use eframe::egui::*;
-use project::Project;
+use project::{Project, Snapshot};
 use run::Monitor;
 use std::time::{Duration, Instant};
 use store::Book;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-enum CloseAction {
-    Save,
-    Quit,
-    Cancel,
-}
 
 // Prefer the path the app was launched from. /proc/self/exe can point at a
 // deleted inode after cargo replaces the binary, but argv[0] resolves the
@@ -33,19 +28,13 @@ enum CloseAction {
 fn launch_path() -> Option<std::path::PathBuf> {
     let argument = std::env::args_os().next()?;
     let name = std::path::Path::new(&argument);
-    let path = if name.is_absolute() {
-        name.to_owned()
-    } else {
-        std::env::current_dir().ok()?.join(name)
-    };
+    let path = if name.is_absolute() { name.to_owned() } else { std::env::current_dir().ok()?.join(name) };
     if path.is_file() {
         return Some(path);
     }
     if name.components().count() == 1
         && let Some(paths) = std::env::var_os("PATH")
-        && let Some(found) = std::env::split_paths(&paths)
-            .map(|dir| dir.join(name))
-            .find(|path| path.is_file())
+        && let Some(found) = std::env::split_paths(&paths).map(|dir| dir.join(name)).find(|path| path.is_file())
     {
         return Some(found);
     }
@@ -55,19 +44,13 @@ fn launch_path() -> Option<std::path::PathBuf> {
 fn relaunch() -> std::io::Error {
     use std::os::unix::process::CommandExt;
     let Some(path) = launch_path() else {
-        return std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "Cannot locate the SiFlux executable",
-        );
+        return std::io::Error::new(std::io::ErrorKind::NotFound, "Cannot locate the SiFlux executable");
     };
-    std::process::Command::new(path)
-        .args(std::env::args_os().skip(1))
-        .exec()
+    std::process::Command::new(path).args(std::env::args_os().skip(1)).exec()
 }
 
 fn main() -> eframe::Result {
-    let mut app =
-        App::new(Book::from_env()).map_err(|e| eframe::Error::AppCreation(e.to_string().into()))?;
+    let mut app = App::new(Book::from_env()).map_err(|e| eframe::Error::AppCreation(e.to_string().into()))?;
     let opts = eframe::NativeOptions {
         // Hidden workspaces can withhold frame callbacks while the UI
         // thread needs to answer compositor pings. Match winit's selection.
@@ -99,20 +82,36 @@ fn main() -> eframe::Result {
 enum Dialog {
     Sample,
     Info(&'static str, &'static str),
-    Add,
+    FileName(Option<String>, String),
     Save(String, bool),
     Open(Vec<String>),
     Setup(setup::Status),
     Import(String, Option<(Book, Vec<String>)>),
     Replace(Project, bool),
     Close,
-    Build(Vec<u8>),
+    Build(Snapshot),
     Proposal(String),
     CircuitDiff,
     Review(Project, Project, String),
     Delete(String),
-    Preferences(bool),
+    Preferences { dev: bool, ai_disabled: bool },
     Preview(Box<preview::Preview>),
+}
+
+impl Dialog {
+    fn new_file() -> Self {
+        Self::FileName(None, String::new())
+    }
+}
+
+fn choose_sketch<'a>(ui: &mut Ui, names: &'a [String], height: f32) -> Option<&'a str> {
+    if names.is_empty() {
+        ui.label("No saved sketches here yet.");
+    }
+    ScrollArea::vertical()
+        .max_height(height)
+        .show(ui, |ui| names.iter().map(String::as_str).find(|name| ui.button(*name).clicked()))
+        .inner
 }
 
 struct App {
@@ -120,11 +119,11 @@ struct App {
     agent: agent::Agent,
     book: Book,
     project: Project,
-    base: Option<Project>,
+    // Saved projects use the clean copy for both conflict checks and dirty state.
+    saved: bool,
     clean: Project,
     editor: Editor,
     active: String,
-    filename: String,
     board: String,
     sketch_board: String,
     profiles: Vec<(String, String)>,
@@ -136,6 +135,7 @@ struct App {
     draft_due: Option<Instant>,
     closing: bool,
     dev: bool,
+    ai_disabled: bool,
     restart: bool,
 
     undo_review: Option<(Project, Project)>,
@@ -146,33 +146,18 @@ impl App {
     fn new(book: Result<Book>) -> Result<Self> {
         let book = book?;
         let project = Project::new("Sketch");
-        let mut profiles = vec![];
-        for b in embedded_lab::desktop::boards()
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            if let (Some(id), Some(name), Some(cpu)) = (
-                b["id"].as_str(),
-                b["name"].as_str(),
-                b["processor"].as_str(),
-            ) {
-                profiles.push((id.into(), format!("{name} {cpu}").trim().into()))
-            }
-        }
         let mut app = Self {
             panes: Default::default(),
             agent: Default::default(),
             book,
             active: project.main(),
-            base: None,
+            saved: false,
             clean: project.clone(),
             project,
             editor: Editor::default(),
-            filename: String::new(),
             board: "uno".into(),
             sketch_board: "uno".into(),
-            profiles,
+            profiles: embedded_lab::desktop::board_labels(),
             wiring: false,
             canvas: Canvas::default(),
             monitor: Monitor::initial(false),
@@ -181,18 +166,27 @@ impl App {
             draft_due: None,
             closing: false,
             dev: false,
+            ai_disabled: false,
             restart: false,
 
             undo_review: None,
             last_wiring: None,
         };
         if let Err(e) = app.restore_preferences() {
-            app.notice = format!("Preferences unavailable, using defaults. {e}");
+            app.ai_disabled = true;
+            app.notice = format!("Preferences unavailable, AI disabled. {e}");
             eprintln!("{}", app.notice);
+        }
+        if app.ai_disabled {
+            app.project.files.remove("AGENTS.md");
+            app.clean = app.project.clone();
+        } else {
+            app.agent.limits.schedule_refresh();
         }
         if let Some(draft) = app.book.draft()? {
             app.install(draft)?;
             app.clean.files.clear();
+            app.draft_due = None;
         }
         Ok(app)
     }
@@ -200,10 +194,8 @@ impl App {
         if !self.finish_fields() {
             return;
         }
-        let saved = self
-            .book
-            .recoverable(self.dirty().then_some(&self.project))
-            .and_then(|()| self.save_preferences());
+        let saved =
+            self.book.recoverable(self.dirty().then_some(&self.project)).and_then(|()| self.save_preferences());
         if let Err(e) = saved {
             self.notice = format!("Could not restart. {e}");
             eprintln!("Could not restart SiFlux. {e}");
@@ -221,14 +213,28 @@ impl App {
         monitor.zoom = self.monitor.zoom;
         self.monitor = monitor;
     }
+    fn edited(&mut self) {
+        self.draft_due = Some(Instant::now() + Duration::from_millis(700));
+    }
+    fn update_draft(&mut self, ctx: &Context) {
+        if std::mem::take(&mut self.canvas.changed) {
+            self.edited();
+        }
+        let Some(due) = self.draft_due else { return };
+        let now = Instant::now();
+        if now < due {
+            ctx.request_repaint_after(due - now);
+            return;
+        }
+        self.draft_due = None;
+        let result = self.book.recoverable(self.dirty().then_some(&self.project));
+        self.report(result);
+    }
     fn dirty(&self) -> bool {
         self.project != self.clean
     }
     fn stale(&self) -> bool {
-        self.monitor
-            .source
-            .as_ref()
-            .is_some_and(|(p, b)| p != &self.project || b != &self.board)
+        self.monitor.source.as_ref().is_some_and(|(p, b)| p != &self.project || b != &self.board)
     }
     fn report(&mut self, r: Result<()>) {
         if let Err(e) = r {
@@ -236,12 +242,7 @@ impl App {
         }
     }
     fn install(&mut self, p: Project) -> Result<()> {
-        p.check()?;
-        self.canvas = if let Some(g) = &p.graph {
-            Canvas::load(g)?
-        } else {
-            Canvas::default()
-        };
+        self.canvas = p.check()?.map(Canvas::from_description).unwrap_or_default();
         self.active = p.main();
         self.wiring = p.graph.is_some();
         if self.wiring {
@@ -253,6 +254,7 @@ impl App {
                 self.panes.section = 2;
             }
         }
+        self.panes.clear_selection();
         self.panes.tabs = vec![self.active.clone()];
         let session = self.editor.session + 1;
         self.editor = Editor::default();
@@ -261,14 +263,14 @@ impl App {
             self.last_wiring = None;
         }
         self.project = p;
-        self.filename.clear();
+        self.edited();
         self.undo_review = None;
         Ok(())
     }
     fn replace(&mut self, p: Project, saved: bool) -> Result<()> {
         self.install(p)?;
         self.last_wiring = None;
-        self.base = saved.then(|| self.project.clone());
+        self.saved = saved;
         self.clean = self.project.clone();
         self.reset_monitor(self.wiring);
         self.panes.reset_draft();
@@ -276,6 +278,13 @@ impl App {
         self.draft_due = None;
         self.notice = "Ready".into();
         self.book.recoverable(None)
+    }
+    fn new_project(&mut self, kind: &str) {
+        let mut project = Project::new(kind);
+        if self.ai_disabled {
+            project.files.remove("AGENTS.md");
+        }
+        self.choose(project, false);
     }
     fn choose(&mut self, p: Project, saved: bool) {
         if self.dirty() {
@@ -286,44 +295,37 @@ impl App {
         }
     }
     fn save(&mut self, as_new: Option<&str>) -> Result<()> {
-        let mut p = self.project.clone();
         if let Some(name) = as_new {
-            p.rename(name.trim_end_matches(".ino"))?;
-        }
-        self.book.save(
-            &p,
-            if as_new.is_some() {
-                None
-            } else {
-                self.base.as_ref()
-            },
-        )?;
-        if self.active == self.project.main() {
-            self.active = p.main();
-        }
-        for key in &mut self.panes.tabs {
-            if key.ends_with(".ino") {
-                *key = p.main();
+            let mut copy = self.project.clone();
+            copy.rename(name.trim_end_matches(".ino"))?;
+            self.book.save(&copy, None)?;
+            if self.active == self.project.main() {
+                self.active = copy.main();
             }
+            for key in &mut self.panes.tabs {
+                if key.ends_with(".ino") {
+                    *key = copy.main();
+                }
+            }
+            self.panes.clear_selection();
+            self.project = copy;
+        } else {
+            self.book.save(&self.project, self.saved.then_some(&self.clean))?;
         }
-        self.project = p.clone();
-        self.clean = p.clone();
-        self.base = Some(p);
+        self.clean.clone_from(&self.project);
+        self.saved = true;
         self.draft_due = None;
         self.notice = "Saved".into();
         self.book.recoverable(None)
     }
     fn finish_fields(&mut self) -> bool {
-        self.project
-            .graph
-            .as_mut()
-            .is_none_or(|g| self.canvas.finish_fields(g))
+        self.project.graph.as_mut().is_none_or(|g| self.canvas.finish_fields(g))
     }
     fn ask_save(&mut self, copy: bool) {
         if !self.finish_fields() {
             return;
         }
-        if copy || self.base.is_none() {
+        if copy || !self.saved {
             self.dialog = Some(Dialog::Save(self.project.name.clone(), false));
         } else {
             let r = self.save(None);
@@ -340,20 +342,49 @@ impl App {
             Err(e) => self.notice = e.to_string(),
         }
     }
-    fn start_build(&mut self, ctx: &Context, bytes: Vec<u8>) {
-        let result =
-            self.monitor
-                .start(bytes, self.project.clone(), self.board.clone(), ctx.clone());
+    fn start_build(&mut self, ctx: &Context, snapshot: Snapshot) {
+        let result = self.monitor.start(snapshot, ctx.clone());
         self.report(result);
     }
-    fn matches_snapshot(&self, bytes: &[u8]) -> bool {
-        let Ok(data) = serde_json::from_slice::<serde_json::Value>(bytes) else {
-            return false;
-        };
-        let probe = data["probe"].as_u64().and_then(|n| u8::try_from(n).ok());
-        self.project
-            .snapshot(&self.board, data["simulate"] == true, probe)
-            .is_ok_and(|b| b == bytes)
+    fn matches_snapshot(&self, snapshot: &Snapshot) -> bool {
+        self.board == snapshot.board && self.project == snapshot.project
+    }
+    fn shortcuts(&mut self, ctx: &Context) {
+        let idle = !self.monitor.busy();
+        let ctrl = |key, extra| ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | extra, key));
+        let plain = |key| ctrl(key, Modifiers::NONE);
+        let shift = |key| ctrl(key, Modifiers::SHIFT);
+        if idle && plain(Key::O) {
+            self.open_menu()
+        } else if plain(Key::Q) {
+            self.quit(ctx)
+        } else if shift(Key::Tab) {
+            self.cycle(true)
+        } else if plain(Key::Tab) {
+            self.cycle(false)
+        } else if !self.wiring && plain(Key::W) {
+            self.close_tab()
+        } else if shift(Key::E) {
+            self.panes.files()
+        } else if idle && ctrl(Key::N, Modifiers::ALT) {
+            self.new_project("Circuit")
+        } else if idle && shift(Key::N) {
+            self.new_project("RGB")
+        } else if idle && plain(Key::N) {
+            self.new_project("Sketch")
+        } else if shift(Key::S) {
+            self.ask_save(true)
+        } else if plain(Key::S) {
+            self.ask_save(false)
+        } else if ctx.input(|i| i.key_pressed(Key::F8)) {
+            self.diagnostic()
+        } else if idle && ctx.input(|i| i.key_pressed(Key::F5)) {
+            self.ask_build(ctx, true, None)
+        } else if idle && plain(Key::B) {
+            self.ask_build(ctx, false, None)
+        } else if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.cancel_run()
+        }
     }
     fn diagnostic(&mut self) {
         if !self.stale()
@@ -370,7 +401,6 @@ impl App {
         let Some(mut dialog) = self.dialog.take() else {
             return;
         };
-        let mut keep = true;
         let mut modal = Modal::new(Id::new("confirm"));
         match &dialog {
             Dialog::Close => {
@@ -381,10 +411,7 @@ impl App {
             }
             _ => {}
         }
-        modal.show(ctx, |ui| {
-            keep = self.dialog_body(ui, &mut dialog);
-        });
-        if keep {
+        if modal.show(ctx, |ui| self.dialog_body(ui, &mut dialog)).inner {
             self.dialog = Some(dialog)
         }
     }
@@ -396,8 +423,7 @@ impl App {
         if dirty {
             ui.add(
                 Label::new(
-                    RichText::new(format!("Unsaved changes in {}", self.project.main()))
-                        .color(theme::MUTED),
+                    RichText::new(format!("Unsaved changes in {}", self.project.main())).color(theme::MUTED),
                 )
                 .wrap(),
             );
@@ -407,76 +433,50 @@ impl App {
         }
         if self.notice != "Ready" && self.notice != "Saved" {
             ui.add_space(8.);
-            ui.add(
-                Label::new(
-                    RichText::new(&self.notice)
-                        .size(12.5)
-                        .color(Color32::LIGHT_RED),
-                )
-                .wrap(),
-            );
+            ui.add(Label::new(RichText::new(&self.notice).size(12.5).color(Color32::LIGHT_RED)).wrap());
         }
         ui.add_space(6.);
-        let mut action = None;
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if (dirty || self.base.is_none()) && ui.button("Save and quit").clicked() {
-                action = Some(CloseAction::Save);
+        let (save, quit, cancel) = ui
+            .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let save = (dirty || !self.saved) && ui.button("Save and quit").clicked();
+                let quit = ui.button("Quit").on_hover_text("Quit SiFlux").clicked();
+                let cancel = ui.button("Cancel").on_hover_text("Return to SiFlux (Esc)").clicked();
+                (save, quit, cancel)
+            })
+            .inner;
+        let result = if cancel {
+            return false;
+        } else if quit {
+            self.book.recoverable(dirty.then_some(&self.project))
+        } else if save {
+            if !self.finish_fields() {
+                self.notice = "Fix the invalid value before saving".into();
+                return true;
             }
-            if ui.button("Quit").on_hover_text("Quit SiFlux").clicked() {
-                action = Some(CloseAction::Quit);
+            if !self.saved {
+                self.dialog = Some(Dialog::Save(self.project.name.clone(), true));
+                return false;
             }
-            if ui
-                .button("Cancel")
-                .on_hover_text("Return to SiFlux (Esc)")
-                .clicked()
-            {
-                action = Some(CloseAction::Cancel);
-            }
-        });
-        match action {
-            Some(CloseAction::Cancel) => false,
-            Some(CloseAction::Quit) => {
-                if let Err(e) = self.book.recoverable(dirty.then_some(&self.project)) {
-                    self.notice = e.to_string();
-                    return true;
-                }
-                self.closing = true;
-                ctx.send_viewport_cmd(ViewportCommand::Close);
-                false
-            }
-            Some(CloseAction::Save) => {
-                if !self.finish_fields() {
-                    self.notice = "Fix the invalid value before saving".into();
-                    return true;
-                }
-                if self.base.is_none() {
-                    self.dialog = Some(Dialog::Save(self.project.name.clone(), true));
-                    return false;
-                }
-                match self.save(None) {
-                    Ok(()) => {
-                        self.closing = true;
-                        ctx.send_viewport_cmd(ViewportCommand::Close);
-                        false
-                    }
-                    Err(e) => {
-                        self.notice = e.to_string();
-                        true
-                    }
-                }
-            }
-            None => !ctx.input(|i| i.key_pressed(Key::Escape)),
+            self.save(None)
+        } else {
+            return !ctx.input(|i| i.key_pressed(Key::Escape));
+        };
+        if let Err(e) = result {
+            self.notice = e.to_string();
+            return true;
         }
+        self.closing = true;
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+        false
     }
     fn dialog_body(&mut self, ui: &mut Ui, dialog: &mut Dialog) -> bool {
         let ctx = ui.ctx().clone();
-        if matches!(dialog, Dialog::Close) {
-            return self.close_dialog(ui, &ctx);
-        }
         let mut keep = true;
-        ui.set_width(510.);
+        if !matches!(dialog, Dialog::Close) {
+            ui.set_width(510.);
+        }
         match dialog {
-            Dialog::Close => return false,
+            Dialog::Close => return self.close_dialog(ui, &ctx),
             Dialog::Info(title, body) => {
                 ui.heading(*title);
                 ui.label(*body);
@@ -486,11 +486,7 @@ impl App {
                 ui.heading("Sample pins and UART");
                 ui.label("Observe all pins or pulse a single wired contact during simulation.");
                 let mut choice = ui.button("Observe only").clicked().then_some(0);
-                for (id, input) in self.canvas.panel()["inputs"]
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                {
+                for (id, input) in self.canvas.panel()["inputs"].as_object().into_iter().flatten() {
                     if let Some(n) = input["pin"].as_u64()
                         && ui.button(format!("Pulse {id} · D{n}")).clicked()
                     {
@@ -502,26 +498,38 @@ impl App {
                     return false;
                 }
             }
-            Dialog::Add => {
-                ui.heading("Add file");
-                ui.label("File name (.h, .cpp or AGENTS.md)");
-                ui.text_edit_singleline(&mut self.filename);
-                if ui.button("Add").clicked() {
-                    let mut new = self.project.clone();
-                    if new
-                        .files
-                        .insert(self.filename.clone(), String::new())
-                        .is_some()
-                    {
-                        self.notice = "File exists".into()
-                    } else if let Err(e) = new.check() {
-                        self.notice = e.to_string()
-                    } else {
-                        self.project = new;
-                        self.active = std::mem::take(&mut self.filename);
-                        self.wiring = false;
-                        self.editor.session += 1;
-                        keep = false;
+            Dialog::FileName(original, name) => {
+                let rename = original.is_some();
+                ui.heading(if rename { "Rename file" } else { "Add file" });
+                ui.label(if rename || self.ai_disabled {
+                    "File name (.h or .cpp)"
+                } else {
+                    "File name (.h, .cpp or AGENTS.md)"
+                });
+                ui.text_edit_singleline(name);
+                if ui.button(if rename { "Rename" } else { "Add" }).clicked() {
+                    match self.project.with_file_name(original.as_deref(), name) {
+                        Err(e) => self.notice = e.to_string(),
+                        Ok(new) => {
+                            self.panes.clear_selection();
+                            self.project = new;
+                            self.edited();
+                            if let Some(old) = original {
+                                for tab in &mut self.panes.tabs {
+                                    if tab == old {
+                                        tab.clone_from(name);
+                                    }
+                                }
+                                if self.active == *old {
+                                    self.active.clone_from(name);
+                                }
+                            } else {
+                                self.active.clone_from(name);
+                                self.wiring = false;
+                            }
+                            self.editor.session += 1;
+                            keep = false;
+                        }
                     }
                 }
             }
@@ -546,22 +554,15 @@ impl App {
                 }
                 if let Some((book, names)) = source {
                     ui.label("Use Ctrl+S to save a new copy in your active sketchbook.");
-                    if names.is_empty() {
-                        ui.label("No sketch folders found.");
-                    }
-                    ScrollArea::vertical().max_height(240.).show(ui, |ui| {
-                        for name in names {
-                            if ui.button(name.as_str()).clicked() {
-                                match book.open(name) {
-                                    Ok(p) => {
-                                        self.choose(p, false);
-                                        keep = false;
-                                    }
-                                    Err(e) => self.notice = format!("Cannot open {name}. {e}"),
-                                }
+                    if let Some(name) = choose_sketch(ui, names, 240.) {
+                        match book.open(name) {
+                            Ok(p) => {
+                                self.choose(p, false);
+                                keep = false;
                             }
+                            Err(e) => self.notice = format!("Cannot open {name}. {e}"),
                         }
-                    });
+                    }
                 }
             }
             Dialog::Open(names) => {
@@ -571,45 +572,28 @@ impl App {
                 }
                 if ui.button("Open a copy from another folder…").clicked() {
                     self.dialog = Some(Dialog::Import(
-                        setup::data_dir()
-                            .map(|d| d.join("Sketches").display().to_string())
-                            .unwrap_or_default(),
+                        setup::data_dir().map(|d| d.join("Sketches").display().to_string()).unwrap_or_default(),
                         None,
                     ));
                     return false;
                 }
-                if names.is_empty() {
-                    ui.label("No saved sketches here yet.");
-                }
-                ScrollArea::vertical().max_height(310.).show(ui, |ui| {
-                    for name in names {
-                        if ui.button(name.as_str()).clicked() {
-                            match self.book.open(name) {
-                                Ok(p) => {
-                                    self.choose(p, true);
-                                    keep = false
-                                }
-                                Err(e) => self.notice = e.to_string(),
-                            }
+                if let Some(name) = choose_sketch(ui, names, 310.) {
+                    match self.book.open(name) {
+                        Ok(p) => {
+                            self.choose(p, true);
+                            keep = false;
                         }
+                        Err(e) => self.notice = e.to_string(),
                     }
-                });
+                }
             }
             Dialog::Save(name, close_after) => {
-                ui.heading(if *close_after {
-                    "Save project"
-                } else {
-                    "Save a new sketch"
-                });
+                ui.heading(if *close_after { "Save project" } else { "Save a new sketch" });
                 if *close_after {
                     ui.label("Choose a name, save the project and quit SiFlux.");
                 }
                 ui.text_edit_singleline(name);
-                let label = if *close_after {
-                    "Save and quit"
-                } else {
-                    "Save copy"
-                };
+                let label = if *close_after { "Save and quit" } else { "Save copy" };
                 if ui.button(label).clicked() {
                     match self.save(Some(name)) {
                         Ok(()) => {
@@ -627,13 +611,21 @@ impl App {
                 ui.heading(format!("Remove {name}?"));
                 ui.label("Saving will remove this file from disk.");
                 if ui.button("Remove").clicked() {
+                    self.panes.clear_selection();
                     self.project.files.remove(name);
-                    self.active = self.project.main();
+                    self.panes.tabs.retain(|tab| tab != name);
+                    self.edited();
+                    if self.active == *name {
+                        self.active = self.project.main();
+                    }
                     keep = false;
                 }
             }
-            Dialog::Preferences(dev) => {
+            Dialog::Preferences { dev, ai_disabled } => {
                 ui.heading("Preferences");
+                ui.checkbox(ai_disabled, "Disable AI features");
+                ui.label("Stops Codex and usage checks, clears chat and unsent messages, and hides AI controls. Existing project files stay unchanged.");
+                ui.separator();
                 ui.label("Dev version");
                 ui.checkbox(dev, "Enable dev version");
                 ui.add(
@@ -643,8 +635,7 @@ impl App {
                     .wrap(),
                 );
                 if ui.button("Apply").clicked() {
-                    self.dev = *dev;
-                    match self.save_preferences() {
+                    match self.apply_preferences(*dev, *ai_disabled) {
                         Ok(()) => {
                             self.notice = "Preferences saved".into();
                             keep = false;
@@ -661,32 +652,31 @@ impl App {
                     keep = false;
                 }
             }
-            Dialog::Build(bytes) => {
-                if !self.matches_snapshot(bytes) {
+            Dialog::Build(snapshot) => {
+                if !self.matches_snapshot(snapshot) {
                     self.notice = "Snapshot changed. Review the new request.".into();
                     return false;
                 }
                 ui.spacing_mut().item_spacing = vec2(12., 9.);
                 ui.heading("Do you trust this project?");
                 ui.label("Build tools run locally without a sandbox.");
-                let text = serde_json::from_slice::<serde_json::Value>(bytes).unwrap_or_default();
                 ui.add_space(6.);
                 ui.label(format!("Board: {}", self.board));
-                ui.strong(if !text["probe"].is_null() {
+                ui.strong(if snapshot.probing {
                     "Build and sample GPIO / UART"
-                } else if text["simulate"] == true {
+                } else if snapshot.simulate {
                     "Build and simulate"
                 } else {
                     "Build only"
                 });
                 ScrollArea::both().max_height(305.).show(ui, |ui| {
-                    for name in self.project.files.keys() {
-                        if name != "AGENTS.md" {
-                            ui.colored_label(TEAL, name);
-                        }
+                    for (name, _) in snapshot.project.firmware() {
+                        ui.colored_label(TEAL, name);
                     }
-                    if !text["circuit"].is_null() {
-                        ui.monospace(format!("{:#}", text["circuit"]));
+                    if snapshot.simulate
+                        && let Some(graph) = &snapshot.project.graph
+                    {
+                        ui.monospace(format!("{graph:#}"));
                     }
                 });
                 ui.add_space(8.);
@@ -703,24 +693,17 @@ impl App {
                             self.notice = format!("Could not save trust. {e}");
                             return;
                         }
-                        self.start_build(&ctx, bytes.clone());
+                        self.start_build(&ctx, snapshot.clone());
                         keep = false;
                     }
                 });
             }
             Dialog::Proposal(reply) => {
                 ui.heading("Local project proposal");
-                ui.label(
-                    "Paste a project reply as JSON. Only existing firmware and wiring may change.",
-                );
+                ui.label("Paste a project reply as JSON. Only existing firmware and wiring may change.");
                 ui.label("No data is sent and tools stay off.");
                 ScrollArea::vertical().max_height(280.).show(ui, |ui| {
-                    ui.add(
-                        TextEdit::multiline(reply)
-                            .char_limit(1_000_000)
-                            .code_editor()
-                            .desired_rows(9),
-                    );
+                    ui.add(TextEdit::multiline(reply).char_limit(1_000_000).code_editor().desired_rows(9));
                 });
                 if ui.button("Preview").clicked() && self.finish_fields() {
                     match self.project.review(reply, self.canvas.free) {
@@ -738,39 +721,16 @@ impl App {
                     }
                 }
             }
-            Dialog::Preview(preview) => {
+            Dialog::Preview(_) | Dialog::CircuitDiff => {
                 let size = (ctx.content_rect().size() - vec2(64., 64.)).min(vec2(1500., 960.));
                 ui.set_width(size.x);
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-                let mut body = theme::pane(ui, rect, "dev-preview");
-                if !preview.show(&mut body) || ctx.input(|i| i.key_pressed(Key::Escape)) {
-                    keep = false;
-                }
-                return keep;
-            }
-            Dialog::CircuitDiff => {
-                let Some(review) = &mut self.last_wiring else {
-                    return false;
+                let open = if let Dialog::Preview(preview) = dialog {
+                    preview.show(&mut theme::pane(ui, rect, "dev-preview"))
+                } else {
+                    self.last_wiring.as_mut().is_some_and(|r| r.show_read_only(ui, rect, "Last circuit diff"))
                 };
-                let size = (ctx.content_rect().size() - vec2(64., 64.)).min(vec2(1500., 960.));
-                ui.set_width(size.x);
-                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-                let split = rect.left() + (rect.width() * 0.29).min(350.);
-                let mut side = theme::pane(
-                    ui,
-                    Rect::from_min_max(rect.min, pos2(split - 14., rect.bottom())),
-                    "applied-list",
-                );
-                side.heading("Last circuit diff");
-                side.add_space(10.);
-                review.list(&mut side);
-                let mut board = theme::pane(
-                    ui,
-                    Rect::from_min_max(pos2(split, rect.top()), rect.max),
-                    "applied-circuit",
-                );
-                return review.show(&mut board).is_none()
-                    && !ctx.input(|i| i.key_pressed(Key::Escape));
+                return open && !ctx.input(|i| i.key_pressed(Key::Escape));
             }
             Dialog::Review(base, next, diff) => {
                 if *base != self.project || self.monitor.busy() {
@@ -782,11 +742,13 @@ impl App {
                     ui.monospace(diff.as_str());
                 });
                 if ui.button("Apply to editor").clicked() {
-                    let old = self.project.clone();
-                    let r = self.install(next.clone());
-                    self.report(r);
-                    self.undo_review = Some((old, next.clone()));
-                    keep = false;
+                    match self.install(next.clone()) {
+                        Ok(()) => {
+                            self.undo_review = Some((base.clone(), next.clone()));
+                            keep = false;
+                        }
+                        Err(e) => self.notice = e.to_string(),
+                    }
                 }
             }
         }
@@ -823,57 +785,14 @@ impl eframe::App for App {
         if running && !self.monitor.busy() && self.monitor.result["measurement"].is_object() {
             self.panes.section = 1;
         }
-        if !self.closing
-            && ctx.input(|i| i.viewport().close_requested())
-            && (self.dirty() || self.monitor.busy())
+        if !self.closing && ctx.input(|i| i.viewport().close_requested()) && (self.dirty() || self.monitor.busy())
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.dialog = Some(Dialog::Close);
         }
-        let before = self.project.clone();
         self.poll_agent(ctx);
-        let unlocked = self.dialog.is_none() && self.agent.pending.is_none();
-        if unlocked {
-            if !self.monitor.busy() && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::O)) {
-                self.open_menu()
-            } else if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Q)) {
-                self.quit(ctx)
-            } else if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab))
-            {
-                self.cycle(true)
-            } else if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Tab)) {
-                self.cycle(false)
-            } else if !self.wiring && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::W)) {
-                self.close_tab()
-            } else if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::E)) {
-                self.panes.files()
-            } else if !self.monitor.busy()
-                && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::ALT, Key::N))
-            {
-                self.choose(Project::new("Circuit"), false)
-            } else if !self.monitor.busy()
-                && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::N))
-            {
-                self.choose(Project::new("RGB"), false);
-            } else if !self.monitor.busy()
-                && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::N))
-            {
-                self.choose(Project::new("Sketch"), false);
-            } else if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::S)) {
-                self.ask_save(true)
-            } else if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::S)) {
-                self.ask_save(false)
-            } else if ctx.input(|i| i.key_pressed(Key::F8)) {
-                self.diagnostic()
-            } else if !self.monitor.busy() && ctx.input(|i| i.key_pressed(Key::F5)) {
-                self.ask_build(ctx, true, None)
-            } else if !self.monitor.busy()
-                && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::B))
-            {
-                self.ask_build(ctx, false, None)
-            } else if ctx.input(|i| i.key_pressed(Key::Escape)) {
-                self.cancel_run()
-            }
+        if self.dialog.is_none() && self.agent.pending.is_none() {
+            self.shortcuts(ctx);
         }
         self.layout(ctx);
         self.dialog(ctx);
@@ -883,18 +802,7 @@ impl eframe::App for App {
         if std::mem::take(&mut self.restart) {
             self.restart();
         }
-        if self.project != before {
-            self.draft_due = Some(Instant::now() + Duration::from_millis(700));
-        }
-        if let Some(due) = self.draft_due {
-            if Instant::now() >= due {
-                self.draft_due = None;
-                let r = self.book.recoverable(self.dirty().then_some(&self.project));
-                self.report(r);
-            } else {
-                ctx.request_repaint_after(due.saturating_duration_since(Instant::now()));
-            }
-        }
+        self.update_draft(ctx);
     }
 }
 

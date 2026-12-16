@@ -29,7 +29,9 @@ jobs:
           cargo clippy --workspace --all-targets --locked --offline -- -D warnings
           cargo test --workspace --locked --offline
       - name: Formatting
-        run: cargo fmt --all -- --check
+        run: |
+          cargo fmt --all -- --check
+          rustfmt --edition 2024 --check --config "max_width=100,use_small_heuristics=Default" src/lib.rs src/circuit.rs
       - name: Lints
         run: cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings
       - name: Software-only tests

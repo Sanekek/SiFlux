@@ -10,9 +10,7 @@ use std::{
 };
 
 struct Job {
-    base: Project,
-    board: String,
-    free: bool,
+    base: Option<(Project, String, bool)>,
     stop: Arc<AtomicBool>,
     handle: JoinHandle<std::result::Result<String, String>>,
 }
@@ -36,6 +34,7 @@ pub struct Pending {
 
 #[derive(Default)]
 pub struct Agent {
+    pub limits: crate::limits::Limits,
     job: Option<Job>,
     #[cfg(test)]
     pub scripted: Option<String>,
@@ -53,7 +52,7 @@ pub struct Agent {
 
 fn sensitive(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    if [
+    const SENSITIVE: &[&str] = &[
         "/home/",
         "/root/",
         "/users/",
@@ -69,40 +68,19 @@ fn sensitive(text: &str) -> bool {
         "ghp_",
         "sk-proj-",
         "bearer ",
-    ]
-    .iter()
-    .any(|s| lower.contains(s))
-    {
+    ];
+    if SENSITIVE.iter().any(|s| lower.contains(s)) {
         return true;
     }
-    if lower
-        .as_bytes()
-        .windows(3)
-        .any(|w| w[0].is_ascii_alphabetic() && w[1] == b':' && w[2] == b'/')
+    if lower.as_bytes().windows(3).any(|w| w[0].is_ascii_alphabetic() && w[1] == b':' && w[2] == b'/')
         || lower.contains(":\\\\")
     {
         return true;
     }
     lower.lines().any(|line| {
-        let compact: String = line
-            .chars()
-            .filter(|c| !c.is_whitespace() && !"[]".contains(*c))
-            .collect();
-        [
-            "password",
-            "passwd",
-            "api_key",
-            "apikey",
-            "secret",
-            "token",
-            "wifi_pass",
-            "wifipass",
-        ]
-        .iter()
-        .any(|key| {
-            compact
-                .match_indices(key)
-                .any(|(i, _)| compact[i + key.len()..].starts_with(['=', ':', '"']))
+        let compact: String = line.chars().filter(|c| !c.is_whitespace() && !"[]".contains(*c)).collect();
+        ["password", "passwd", "api_key", "apikey", "secret", "token", "wifi_pass", "wifipass"].iter().any(|key| {
+            compact.match_indices(key).any(|(i, _)| compact[i + key.len()..].starts_with(['=', ':', '"']))
         })
     })
 }
@@ -110,6 +88,9 @@ fn sensitive(text: &str) -> bool {
 impl Agent {
     pub fn busy(&self) -> bool {
         self.job.is_some()
+    }
+    pub fn ready(&self) -> bool {
+        !self.busy() && !self.verifying && self.pending.is_none()
     }
     pub fn cancel(&self) {
         if let Some(job) = &self.job {
@@ -134,27 +115,31 @@ impl Agent {
             return Err("Chat full. Start a new chat.".into());
         }
         // A stopped or failed task must never become a new instruction on the next send.
-        let history = self
-            .messages
-            .windows(2)
-            .filter(|pair| pair[0].0 == "You" && pair[1].0 == "Codex")
-            .collect::<Vec<_>>();
+        let history =
+            self.messages.windows(2).filter(|pair| pair[0].0 == "You" && pair[1].0 == "Codex").collect::<Vec<_>>();
         let mut data = json!({"history":history,"request":text});
         let mut wiring = "";
         let scope = if self.chat_only {
             "Chat only. Answer in summary. No edits or actions."
         } else {
-            project.check()?;
+            let design = project.check()?;
             data["project"] = json!(project);
             data["board"] = json!(board);
-            if let Some(graph) = &project.graph {
-                let design = embedded_lab::desktop::describe(&serde_json::to_vec(graph)?)?;
-                data["library"] = design["library"].clone();
-                data["pins"] = design["pins"].clone();
-                wiring = if graph["version"] == 1 {
+            if let Some(mut design) = design {
+                // Keep Uno and legacy pin lists. The catalog already covers standard parts.
+                data["library"] = design["library"].take();
+                let mut pins = design["pins"].take();
+                if let Some(pins) = pins.as_object_mut() {
+                    pins.retain(|id, labels| {
+                        let kind = design["graph"]["parts"][id].as_str().unwrap_or_default();
+                        data["library"][kind] != *labels
+                    });
+                }
+                data["pins"] = pins;
+                wiring = if design["graph"]["version"] == 1 {
                     "The button kit allows wire edits only. Use id.pin endpoints."
                 } else {
-                    r#"Use wiring deltas with library kinds, id.pin endpoints, integer coordinates and 1–16 alphanumeric ASCII characters per ID. Leave room for labels.
+                    r#"Use wiring deltas with library kinds, id.pin endpoints, integer coordinates and 1–16 ASCII letters or digits per ID. Find pins by kind in library or by ID in pins. Leave room for labels.
 Numeric part values are decimal strings from 1 to 1000000000 without suffixes. New parts of these kinds REQUIRE a nonempty value:
 Potentiometer in ohms (e.g. "10000"), Capacitor in picofarads (e.g. "100000"), Inductor in nanohenries (e.g. "10000").
 Resistor and Photoresistor use ohms, Battery millivolts, Fuse milliamps. LED uses red, green, blue, amber or white.
@@ -170,7 +155,9 @@ Use value "" for parts without editable values, to preserve an existing value, o
             return Err("Context exceeds 1 MiB. Start a new chat or reduce the project.".into());
         }
         if sensitive(&prompt) {
-            return Err("Possible credential or local path. Remove it or use Chat only without project context.".into());
+            return Err(
+                "Possible credential or local path. Remove it or use Chat only without project context.".into()
+            );
         }
         Ok(prompt)
     }
@@ -178,7 +165,10 @@ Use value "" for parts without editable values, to preserve an existing value, o
 
 impl App {
     pub fn send_agent(&mut self, text: &str, ctx: Context) -> Result<()> {
-        if self.agent.busy() || self.agent.verifying || self.agent.pending.is_some() {
+        if self.ai_disabled {
+            return Err("AI features are disabled".into());
+        }
+        if !self.agent.ready() {
             return Err("Finish the current request first.".into());
         }
         if !self.agent.chat_only && !self.finish_fields() {
@@ -191,25 +181,20 @@ impl App {
         let (model, effort) = (agent.model, agent.effort);
         #[cfg(test)]
         let scripted = agent.scripted.take();
-        let handle = thread::Builder::new()
-            .name("siflux-codex".into())
-            .spawn(move || {
-                let request =
-                    || codex::request(&prompt, model, effort, &flag).map_err(|e| e.to_string());
-                #[cfg(test)]
-                let answer = {
-                    let _ = request;
-                    scripted.ok_or_else(|| "No scripted response".to_string())
-                };
-                #[cfg(not(test))]
-                let answer = request();
-                ctx.request_repaint();
-                answer
-            })?;
+        let handle = thread::Builder::new().name("siflux-codex".into()).spawn(move || {
+            let request = || codex::request(&prompt, model, effort, &flag).map_err(|e| e.to_string());
+            #[cfg(test)]
+            let answer = {
+                let _ = request;
+                scripted.ok_or_else(|| "No scripted response".to_string())
+            };
+            #[cfg(not(test))]
+            let answer = request();
+            ctx.request_repaint();
+            answer
+        })?;
         agent.job = Some(Job {
-            base: self.project.clone(),
-            board: self.board.clone(),
-            free: self.canvas.free,
+            base: (!agent.chat_only).then(|| (self.project.clone(), self.board.clone(), self.canvas.free)),
             stop,
             handle,
         });
@@ -229,12 +214,14 @@ impl App {
     }
 
     pub fn trust_agent_build(&mut self, ctx: Context) -> Result<()> {
+        if self.ai_disabled {
+            return Err("AI features are disabled".into());
+        }
         let (base, board, simulate) = self.agent.build.take().ok_or("Build request expired")?;
         if !self.finish_fields() || base != self.project || board != self.board {
             return Err("Snapshot changed. Build request expired.".into());
         }
-        let bytes = base.snapshot(&board, simulate, None)?;
-        self.monitor.start(bytes, base, board, ctx)?;
+        self.monitor.start(base.snapshot(&board, simulate, None)?, ctx)?;
         self.agent.verifying = true;
         self.agent.status = "Running trusted snapshot…".into();
         Ok(())
@@ -280,6 +267,10 @@ impl App {
             return;
         };
         let answer = job.handle.join();
+        if self.ai_disabled {
+            return;
+        }
+        self.agent.limits.schedule_refresh();
         if job.stop.load(Ordering::Relaxed) {
             if !self.agent.messages.is_empty() {
                 self.agent.status = "Stopped".into()
@@ -288,11 +279,13 @@ impl App {
         }
         let result = (|| -> Result<()> {
             let reply = answer.map_err(|_| "Codex worker failed")??;
-            if !self.agent.chat_only
-                && (!self.finish_fields()
-                    || job.base != self.project
-                    || job.board != self.board
-                    || job.free != self.canvas.free)
+            if job.base.is_none() != self.agent.chat_only
+                || job.base.is_some_and(|(project, board, free)| {
+                    !self.finish_fields()
+                        || project != self.project
+                        || board != self.board
+                        || free != self.canvas.free
+                })
             {
                 return Err("Project or board changed. Reply discarded. Send again.".into());
             }
@@ -304,58 +297,74 @@ impl App {
     }
 
     pub fn receive_agent(&mut self, reply: &str) -> Result<()> {
-        let (next, diff, checked) = self
+        if self.ai_disabled {
+            return Err("AI features are disabled".into());
+        }
+        let response = self
             .project
             .response(reply, self.canvas.free, !self.agent.chat_only)
-            .map_err(|error| {
-                format!("Codex returned an invalid change. Nothing applied. {error}")
-            })?;
-        if self.agent.chat_only && next != self.project {
+            .map_err(|error| format!("Codex returned an invalid change. Nothing applied. {error}"))?;
+        if self.agent.chat_only && response.edit.is_some() {
             return Err("Edits disabled in Chat only.".into());
         }
-        let summary = checked["summary"].as_str().unwrap_or_default();
-        self.agent.messages.push(("Codex".into(), summary.into()));
-        let action = checked["action"].as_str().unwrap_or("none");
-        if next != self.project {
+        self.agent.messages.push(("Codex".into(), response.summary));
+        if let Some((next, diff)) = response.edit {
             if self.dialog.is_some() || self.monitor.busy() {
                 return Err("Editor busy. Changes discarded. Send again.".into());
             }
             if next.graph != self.project.graph {
-                if !self.agent.turbo {
-                    return self.review_wiring(next, diff, Some(action.into()));
-                }
-                let review = crate::canvas::Review::new(&self.project, &next, diff)?;
-                self.apply_agent(next, action)?;
-                self.agent.diff.clone_from(&review.diff);
-                self.last_wiring = Some(review.applied());
-                return Ok(());
+                return self.review_wiring(next, diff, Some(response.action));
             }
+            let old = std::mem::replace(&mut self.project, next);
+            self.edited();
+            self.editor.session += 1;
             self.agent.diff = diff;
+            self.agent.status = if self.project.graph.is_some() {
+                "Sketch applied · wiring unchanged · unsaved"
+            } else {
+                "Applied to editor · unsaved"
+            }
+            .into();
+            self.undo_review = Some((old, self.project.clone()));
         }
-        self.apply_agent(next, action)
+        self.offer_build(&response.action);
+        Ok(())
     }
 
-    pub fn review_wiring(
-        &mut self,
-        next: Project,
-        diff: String,
-        action: Option<String>,
-    ) -> Result<()> {
+    fn offer_build(&mut self, action: &str) {
+        if action != "none" {
+            self.agent.build = Some((self.project.clone(), self.board.clone(), action == "check"));
+        }
+    }
+
+    pub fn review_wiring(&mut self, next: Project, diff: String, action: Option<String>) -> Result<()> {
         if self.agent.pending.is_some() || self.agent.busy() || self.monitor.busy() {
             return Err("Finish the current request before reviewing wiring.".into());
         }
         let review = crate::canvas::Review::new(&self.project, &next, diff)?;
+        let pending = Pending { base: self.project.clone(), next, board: self.board.clone(), action, review };
+        if pending.action.is_some() && self.agent.turbo {
+            return self.accept_wiring(pending);
+        }
         self.canvas.cancel();
-        if action.is_some() {
+        if pending.action.is_some() {
             self.agent.status = "Review in wiring view · Accept or Undo".into();
         }
-        self.agent.pending = Some(Box::new(Pending {
-            base: self.project.clone(),
-            next,
-            board: self.board.clone(),
-            action,
-            review,
-        }));
+        self.agent.pending = Some(Box::new(pending));
+        Ok(())
+    }
+
+    fn accept_wiring(&mut self, pending: Pending) -> Result<()> {
+        self.install(pending.next)?;
+        self.undo_review = Some((pending.base, self.project.clone()));
+        if let Some(action) = pending.action {
+            self.offer_build(&action);
+            self.agent.diff.clone_from(&pending.review.diff);
+            self.agent.status = "Applied to editor · unsaved".into();
+        } else {
+            self.notice = "Applied to editor · unsaved".into();
+        }
+        self.last_wiring = Some(pending.review.applied());
         Ok(())
     }
 
@@ -363,6 +372,7 @@ impl App {
         let Some(pending) = self.agent.pending.take() else {
             return;
         };
+        let agent = pending.action.is_some();
         let message = if !accept {
             "Rejected".into()
         } else if self.monitor.busy()
@@ -371,53 +381,17 @@ impl App {
             || self.board != pending.board
         {
             "Project changed or busy. Request a fresh proposal.".into()
-        } else if let Some(action) = pending.action {
-            match self.apply_agent(pending.next, &action) {
-                Ok(()) => {
-                    self.agent.diff.clone_from(&pending.review.diff);
-                    self.last_wiring = Some(pending.review.applied());
-                }
-                Err(e) => self.agent.status = e.to_string(),
-            }
-            return;
         } else {
-            match self.install(pending.next) {
-                Ok(()) => {
-                    self.last_wiring = Some(pending.review.applied());
-                    self.undo_review = Some((pending.base, self.project.clone()));
-                    "Applied to editor · unsaved".into()
-                }
+            match self.accept_wiring(*pending) {
+                Ok(()) => return,
                 Err(e) => e.to_string(),
             }
         };
-        if pending.action.is_some() {
+        if agent {
             self.agent.status = message;
         } else {
             self.notice = message;
         }
-    }
-
-    pub fn apply_agent(&mut self, next: Project, action: &str) -> Result<()> {
-        if next != self.project {
-            let old = self.project.clone();
-            if old.graph == next.graph {
-                self.project = next;
-                self.editor.session += 1;
-            } else {
-                self.install(next)?;
-            }
-            self.agent.status = if old.graph == self.project.graph && old.graph.is_some() {
-                "Sketch applied · wiring unchanged · unsaved"
-            } else {
-                "Applied to editor · unsaved"
-            }
-            .into();
-            self.undo_review = Some((old, self.project.clone()));
-        }
-        if action != "none" {
-            self.agent.build = Some((self.project.clone(), self.board.clone(), action == "check"));
-        }
-        Ok(())
     }
 }
 
@@ -439,12 +413,20 @@ mod tests {
         }
         assert!(!prompt.contains("empty default value"));
         agent.chat_only = true;
-        assert!(
-            !agent
-                .prompt(&project, "uno", "hello")
-                .unwrap()
-                .contains("picofarads")
-        );
+        assert!(!agent.prompt(&project, "uno", "hello").unwrap().contains("picofarads"));
+    }
+
+    #[test]
+    fn prompt_keeps_all_pin_labels_without_repeating_the_catalog() {
+        let project = Project::new("RGB");
+        let prompt = Agent::default().prompt(&project, "uno", "review").unwrap();
+        let data: serde_json::Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
+        let design = project.check().unwrap().unwrap();
+        assert!(data["pins"]["r2"].is_null());
+        for (id, labels) in design["pins"].as_object().unwrap() {
+            let kind = design["graph"]["parts"][id].as_str().unwrap();
+            assert_eq!(data["pins"].get(id).unwrap_or(&data["library"][kind]), labels);
+        }
     }
 
     #[test]

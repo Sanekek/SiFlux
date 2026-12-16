@@ -59,6 +59,14 @@ impl Project {
                     );
                 include_str!("../../fixtures/multi.ino")
             }
+            "Analog" => {
+                graph = Some(
+                    desktop::describe(include_bytes!("../../fixtures/analog.json"))
+                        .expect("tested analog fixture")["graph"]
+                        .take(),
+                );
+                include_str!("../../fixtures/analog.ino")
+            }
             "Blink" => {
                 files.insert("timing.h".into(), "#pragma once\nconstexpr unsigned HALF_PERIOD_MS = 250;\n".into());
                 "#include \"timing.h\"\n\nvoid setup() {\n  pinMode(LED_BUILTIN, OUTPUT);\n  Serial.begin(9600);\n  Serial.println(\"Blink ready\");\n}\n\nvoid loop() {\n  digitalWrite(LED_BUILTIN, HIGH);\n  delay(HALF_PERIOD_MS);\n  digitalWrite(LED_BUILTIN, LOW);\n  delay(HALF_PERIOD_MS);\n}\n"
@@ -114,11 +122,22 @@ impl Project {
         } else {
             String::new()
         };
-        if next.files.insert(name.into(), text).is_some() {
+        next.insert_file(name, text)
+    }
+
+    pub fn with_copy(&self, name: &str, text: &str) -> Result<Self> {
+        if !is_source_tab(name) {
+            return Err("Paste into a .h or .cpp file".into());
+        }
+        self.clone().insert_file(name, text.into())
+    }
+
+    fn insert_file(mut self, name: &str, text: String) -> Result<Self> {
+        if self.files.insert(name.into(), text).is_some() {
             return Err("File exists".into());
         }
-        next.check()?;
-        Ok(next)
+        self.check()?;
+        Ok(self)
     }
 
     pub fn check(&self) -> Result<Option<Value>> {

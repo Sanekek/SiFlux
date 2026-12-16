@@ -94,7 +94,7 @@ impl Preview {
                 body.heading("Proposed sketch change");
                 body.add_space(8.);
                 ScrollArea::both().show(&mut body, |ui| {
-                    ui.monospace(SOURCE_DIFF);
+                    show_diff(ui, SOURCE_DIFF);
                 });
             }
         }

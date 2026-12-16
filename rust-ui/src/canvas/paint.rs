@@ -42,6 +42,96 @@ impl View {
         p.add(dots);
     }
 }
+// The same priority resolves a preview and the net formed by joining its pins.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Net {
+    Ground,
+    Power,
+    Signal(usize),
+}
+
+impl Net {
+    fn color(self) -> Color32 {
+        match self {
+            Self::Ground => rgb(0x939ca6),
+            Self::Power => rgb(0xff5050),
+            Self::Signal(i) => {
+                const PALETTE: [u32; 10] = [
+                    0x89b2d5, 0xd5b887, 0xb6a0d5, 0x88bf9c, 0xd39ab9, 0x80bfc3, 0xd5a187, 0xb3bf83, 0x989fd0,
+                    0xc9bba2,
+                ];
+                if let Some(&color) = PALETTE.get(i) {
+                    return rgb(color);
+                }
+                // Spread larger plans across the hue wheel, leaving red for power.
+                let hue = (36 + 2 * (i * 53 % 137)) as f32 / 360.;
+                let (saturation, value) = if i.is_multiple_of(2) { (0.57, 0.62) } else { (0.46, 0.49) };
+                ecolor::Hsva::new(hue, saturation, value, 1.).into()
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct WireColors {
+    pins: BTreeMap<String, Net>,
+    next: usize,
+}
+
+impl WireColors {
+    fn rail(pin: &str) -> Option<Net> {
+        match pin {
+            "uno.GND" => Some(Net::Ground),
+            "uno.5V" | "uno.3V3" => Some(Net::Power),
+            _ => None,
+        }
+    }
+
+    fn preview(&self, start: &str, end: Option<&str>) -> Color32 {
+        std::iter::once(start)
+            .chain(end)
+            .filter_map(|pin| self.pins.get(pin).copied().or_else(|| Self::rail(pin)))
+            .min()
+            .unwrap_or(Net::Signal(self.next))
+            .color()
+    }
+
+    pub(super) fn updated(&self, info: &Value) -> Self {
+        let mut colors = Self::default();
+        let mut used = BTreeSet::new();
+        let mut fresh = Vec::new();
+        // Reserve surviving signals first so a new wire cannot recolor unrelated nets.
+        for net in info["nets"].as_array().into_iter().flatten() {
+            let pins = net.as_array().into_iter().flatten().filter_map(Value::as_str);
+            let previous = pins
+                .clone()
+                .filter_map(|pin| {
+                    Self::rail(pin).or_else(|| self.pins.get(pin).copied().filter(|n| matches!(n, Net::Signal(_))))
+                })
+                .min();
+            if let Some(n) = previous
+                && (!matches!(n, Net::Signal(_)) || used.insert(n))
+            {
+                colors.pins.extend(pins.map(|p| (p.to_owned(), n)));
+            } else {
+                fresh.push(pins);
+            }
+        }
+        let mut fresh = fresh.into_iter();
+        for i in 0.. {
+            if used.contains(&Net::Signal(i)) {
+                continue;
+            }
+            let Some(pins) = fresh.next() else {
+                colors.next = i;
+                break;
+            };
+            colors.pins.extend(pins.map(|p| (p.to_owned(), Net::Signal(i))));
+        }
+        colors
+    }
+}
+
 impl Canvas {
     pub(super) fn render(
         &self,
@@ -56,15 +146,6 @@ impl Canvas {
             if let Some((_, d, r)) = &self.preview { (d, r) } else { (&self.diagram, &self.routes) };
         let hovered = pointer.and_then(|pt| diagram.hit(pt));
         let ghosts = overlay.is_some_and(|layer| layer.removed);
-        let wire_color = |pair: &[String; 2]| {
-            if pair.iter().any(|p| p == "uno.GND") {
-                rgb(0x939ca6)
-            } else if pair.iter().any(|p| p == "uno.5V" || p == "uno.3V3") {
-                rgb(0xd7998c)
-            } else {
-                rgb(0x93b3c6)
-            }
-        };
         // Paint ordinary wires before highlights. The old layer only shows removals.
         for highlight in [false, true] {
             if ghosts && !highlight {
@@ -77,7 +158,7 @@ impl Canvas {
                     continue;
                 }
                 let points: Vec<_> = path.iter().map(|&pt| view.point(pt)).collect();
-                let mut color = wire_color(pair);
+                let mut color = self.colors.pins[&pair[0]].color();
                 p.add(Shape::line(points.clone(), Stroke::new(7. * z, PAPER)));
                 if ghosts {
                     p.add(Shape::line(points.clone(), Stroke::new(4.8 * z, review::REMOVED)));
@@ -86,26 +167,23 @@ impl Canvas {
                 } else if changed {
                     p.add(Shape::line(points.clone(), Stroke::new(4.8 * z, review::ADDED)));
                 } else if pending {
-                    color = GOLD;
+                    p.add(Shape::line(points.clone(), Stroke::new(4. * z, color.gamma_multiply(0.35))));
                 }
                 p.add(Shape::line(points, Stroke::new(2. * z, color)));
             }
         }
         if !ghosts {
             for (pin, at) in &routes.branches {
-                p.circle_filled(
-                    view.point(*at),
-                    3.8 * z,
-                    if self.pending.as_ref() == Some(pin) { GOLD } else { rgb(0xb4c5ce) },
-                );
+                p.circle_filled(view.point(*at), 3.8 * z, self.colors.pins[pin].color());
             }
-            if let Some(start) = self.pending.as_ref().and_then(|id| diagram.pins.get(id))
+            if let Some(id) = self.pending.as_deref()
+                && let Some(start) = diagram.pins.get(id)
                 && let Some(end) = pointer
             {
                 let to = hovered.as_ref().map_or(end, |id| diagram.pins[id].0);
                 p.extend(Shape::dashed_line(
                     &[view.point(start.0), view.point(to)],
-                    Stroke::new(1.5 * z, GOLD),
+                    Stroke::new(1.5 * z, self.colors.preview(id, hovered.as_deref())),
                     6. * z,
                     3. * z,
                 ));
@@ -164,7 +242,8 @@ impl Canvas {
                 Some("white") => rgb(0xf4f5f7),
                 _ => rgb(0xeb9388),
             };
-            let active = panel["outputs"][id].as_u64().is_some_and(|n| sample & (sample >> 16) & (1 << n) != 0)
+            let active = self.analog.active(id, kind)
+                || panel["outputs"][id].as_u64().is_some_and(|n| sample & (sample >> 16) & (1 << n) != 0)
                 || panel["inputs"][id]["pin"].as_u64().is_some_and(|n| sample & 1 != 0 && sample & (1 << n) == 0);
             let uno = id == "uno";
             if kind != "Junction" {
@@ -191,11 +270,20 @@ impl Canvas {
             for (name, (at, out)) in &part.pins {
                 let pt = view.point(*at);
                 let chosen = self.pending.as_ref() == Some(name);
-                let color = if chosen { GOLD } else { rgb(0xd3d6da) };
+                let color = if chosen {
+                    GOLD
+                } else if kind == "Junction"
+                    && !ghosts
+                    && let Some(net) = self.colors.pins.get(name)
+                {
+                    net.color()
+                } else {
+                    rgb(0xd3d6da)
+                };
                 if uno {
                     p.line_segment([pt, pt - *out * 18. * z], Stroke::new(2. * z, rgb(0xdadddf)));
                 }
-                if chosen || !ghosts && diagram.connected.contains(name) {
+                if chosen || !ghosts && self.colors.pins.contains_key(name) {
                     p.circle_filled(pt, 4.6 * z, color);
                 } else {
                     p.circle(pt, 3.75 * z, PAPER, Stroke::new(1.7 * z, color));
@@ -249,5 +337,66 @@ impl Canvas {
                 p.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
         }
+    }
+}
+
+#[test]
+fn dashed_wire_uses_the_start_and_snapped_pin_colors() {
+    let mut canvas = Canvas::default();
+    canvas.diagram.pins.insert("uno.5V".into(), (pos2(10., 10.), Vec2::X));
+    canvas.diagram.pins.insert("uno.GND".into(), (pos2(90., 10.), Vec2::X));
+    canvas.diagram.pins.insert("uno.D2".into(), (pos2(10., 90.), Vec2::X));
+    let ctx = Context::default();
+    let view = View { bounds: Rect::EVERYTHING, z: 1., zero: Pos2::ZERO };
+    for (start, pointer, expected) in [
+        ("uno.5V", pos2(50., 50.), rgb(0xff5050)),
+        ("uno.D2", pos2(50., 50.), rgb(0x89b2d5)),
+        ("uno.D2", pos2(90., 10.), rgb(0x939ca6)),
+        ("uno.D2", pos2(10., 10.), rgb(0xff5050)),
+    ] {
+        canvas.pending = Some(start.into());
+        let output = ctx.run(RawInput::default(), |ctx| {
+            canvas.render(&ctx.debug_painter(), view, Some(pointer), 0, None);
+        });
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(s.shape, Shape::LineSegment { stroke, .. } if stroke.color == expected))
+        );
+    }
+}
+
+#[test]
+fn signal_colors_follow_branches_and_survive_unrelated_edits() {
+    let graph = crate::project::Project::new("RGB").graph.unwrap();
+    let canvas = Canvas::load(&graph).unwrap();
+    let colors = &canvas.colors;
+    let color = |pin| colors.preview(pin, None);
+    assert_eq!(color("uno.D2"), color("pull.2"));
+    assert_ne!(color("uno.D2"), color("uno.D3"));
+    assert_eq!(color("a.B"), rgb(0x939ca6));
+    assert_eq!(color("pull.1"), rgb(0xff5050));
+
+    let first = WireColors::default().updated(&json!({"nets":[["z.1", "uno.D3"]]}));
+    let next = first.updated(&json!({"nets":[["a.1", "uno.D2"], ["z.1", "uno.D3"]]}));
+    assert_eq!(first.preview("uno.D3", None), next.preview("uno.D3", None));
+    assert_eq!(first.preview("a.1", None), next.preview("uno.D2", None));
+    let joined = next.updated(&json!({"nets":[["a.1", "uno.D2", "z.1", "uno.D3"]]}));
+    assert_eq!(next.preview("uno.D2", Some("z.1")), joined.preview("a.1", None));
+    let split = joined.updated(&json!({"nets":[["a.1", "uno.D2"], ["z.1", "uno.D3"]]}));
+    assert_ne!(split.preview("a.1", None), split.preview("z.1", None));
+}
+
+#[test]
+fn signal_palette_stays_muted_and_distinct_through_the_wire_limit() {
+    let mut seen = BTreeSet::from([Net::Power.color().to_array(), Net::Ground.color().to_array()]);
+    for i in 0..256 {
+        let color = Net::Signal(i).color();
+        let [r, g, b, _] = color.to_array();
+        let low = r.min(g).min(b);
+        let high = r.max(g).max(b);
+        assert!(low >= 125 && high - low <= 80, "signal {i} is too dark or saturated");
+        assert!(seen.insert(color.to_array()), "duplicate at {i}");
     }
 }

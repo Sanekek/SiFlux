@@ -108,7 +108,6 @@ pub struct Diagram {
     pub parts: BTreeMap<String, Part>,
     pub pins: BTreeMap<String, Port>,
     pub wires: Vec<[String; 2]>,
-    pub connected: std::collections::BTreeSet<String>,
 }
 // Only construct a diagram from desktop::describe or a position/rotation
 // preview of that graph. Every wire then has two catalogued pins. Route
@@ -126,7 +125,6 @@ impl Diagram {
                 diagram.wires.push([a.into(), b.into()]);
             }
         }
-        diagram.connected.extend(diagram.wires.iter().flatten().cloned());
         diagram
     }
     pub fn hit(&self, p: Pos2) -> Option<String> {

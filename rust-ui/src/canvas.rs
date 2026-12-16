@@ -4,6 +4,8 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub const TEAL: Color32 = Color32::from_rgb(72, 212, 190);
+mod analog;
+mod buzzer;
 mod geometry;
 mod library;
 mod paint;
@@ -52,6 +54,9 @@ struct CopiedPart {
 #[derive(Default)]
 pub struct Canvas {
     info: Value,
+    analog: analog::Panel,
+    buzzer: buzzer::Buzzer,
+    colors: paint::WireColors,
     diagram: Diagram,
     routes: Routes,
     preview: Option<((Vec2, u64), Diagram, Routes)>,
@@ -150,7 +155,8 @@ impl Canvas {
     pub fn from_description(info: Value) -> Self {
         let diagram = Diagram::new(&info["graph"], &info);
         let routes = Routes::new(&diagram);
-        Self { info, diagram, routes, ..Default::default() }
+        let colors = paint::WireColors::default().updated(&info);
+        Self { info, colors, diagram, routes, ..Default::default() }
     }
     pub fn panel(&self) -> &Value {
         &self.info["interactive"]
@@ -160,6 +166,9 @@ impl Canvas {
         let previous = std::mem::replace(g, info["graph"].clone());
         let changed = *g != previous;
         self.changed |= changed;
+        if changed {
+            self.analog.reset();
+        }
         if record && changed {
             if self.undo.len() >= 64 {
                 self.undo.pop_front();
@@ -176,6 +185,7 @@ impl Canvas {
             self.routes = Routes::new(&diagram);
         }
         self.diagram = diagram;
+        self.colors = self.colors.updated(&info);
         self.info = info;
         self.selected.retain(|id| g["parts"].get(id).is_some());
         self.field = None;
@@ -422,19 +432,59 @@ impl Canvas {
             }
             return message;
         }
+        if self.analog.open {
+            return "Analog · select a voltage or current to plot it. Editing the circuit closes the analysis."
+                .into();
+        }
         if self.panel().is_object() {
             return format!("F5 to simulate · {}", self.pin_plan());
         }
-        if self.info["issue"] == "Add a button, switch or LED · Design only" {
+        if self.info["graph"]["parts"].as_object().is_some_and(|parts| parts.len() == 1)
+            && self.info["graph"]["wires"] == json!([])
+        {
             return String::new();
         }
         self.info["issue"].as_str().filter(|s|!s.is_empty()).unwrap_or("Click two pins to add or remove a wire. Drag to select · Ctrl/Shift-click to toggle · Middle-drag or Space + left-drag to pan · Scroll to zoom. Double-click a part label to edit its value or name.").into()
+    }
+    fn model_notes(&self) -> String {
+        let kinds: BTreeSet<_> = self.info["components"]
+            .as_object()
+            .into_iter()
+            .flat_map(|parts| parts.iter())
+            .filter(|(id, _)| {
+                !self.panel()["adc"]["ids"].as_array().is_some_and(|ids| ids.iter().any(|v| v == *id))
+            })
+            .filter_map(|(_, p)| p["kind"].as_str())
+            .collect();
+        let mut notes = vec![];
+        for (kind, note) in [
+            ("Potentiometer", "click pot for HIGH/LOW"),
+            ("Photoresistor", "click sensor for dark/light"),
+            ("Capacitor", "capacitor open"),
+            ("Inductor", "coil short"),
+            ("Fuse", "fuse intact"),
+            ("Battery", "ideal 5 V"),
+            ("Buzzer", "play tone when HIGH"),
+            ("Diode", "diode drive only"),
+        ] {
+            if kinds.contains(kind) {
+                notes.push(note);
+            }
+        }
+        if notes.is_empty() { String::new() } else { format!("\nDigital model · {}", notes.join(" · ")) }
     }
     fn pin_plan(&self) -> String {
         if self.info["graph"]["version"] == 1 {
             return "sw D2 INPUT · led D13 OUTPUT".into();
         }
         let mut labels = vec![];
+        if let Some(mask) = self.panel()["adc"]["mask"].as_u64() {
+            for n in 0..6 {
+                if mask & (1 << n) != 0 {
+                    labels.push(format!("A{n} analogRead"));
+                }
+            }
+        }
         for (id, v) in self.panel()["inputs"].as_object().into_iter().flatten() {
             labels.push(format!(
                 "{id} D{} {}",
@@ -445,10 +495,13 @@ impl Canvas {
         for (id, pin) in self.panel()["outputs"].as_object().into_iter().flatten() {
             labels.push(format!("{id} D{pin} OUTPUT"));
         }
-        labels.join(" · ")
+        labels.join(" · ") + &self.model_notes()
     }
     fn levels(&self, sample: u32) -> String {
         let mut levels = vec![];
+        if self.panel()["adc"].is_object() {
+            levels.push("Live ADC · 5 V reference".into());
+        }
         for group in ["inputs", "outputs"] {
             for (id, v) in self.panel()[group].as_object().into_iter().flatten() {
                 let Some(pin) = v.as_u64().or_else(|| v["pin"].as_u64()) else {
@@ -461,10 +514,20 @@ impl Canvas {
                 } else {
                     "HIGH"
                 };
-                levels.push(format!("{id} D{pin} {level}"));
+                let state = match (self.info["components"][id]["kind"].as_str(), level) {
+                    (Some("Photoresistor"), "HIGH") => "HIGH (dark)",
+                    (Some("Photoresistor"), "LOW") => "LOW (light)",
+                    (Some("Buzzer"), "HIGH") => "HIGH (on)",
+                    _ => level,
+                };
+                levels.push(format!("{id} D{pin} {state}"));
             }
         }
-        format!("{}\nLEDs qualitative · Shift-click to hold or release buttons", levels.join("   ·   "))
+        format!(
+            "{}{}\nQualitative GPIO · Shift-click to hold or release buttons",
+            levels.join("   ·   "),
+            self.model_notes()
+        )
     }
     fn toolbar(&mut self, ui: &mut Ui, g: &mut Value, locked: bool, sample: u32, contacts: &mut Contacts) -> Rect {
         let r = ui.max_rect();
@@ -498,10 +561,26 @@ impl Canvas {
             });
         });
         let hint = if sample & 1 != 0 { self.levels(sample) } else { self.hint() };
-        let label = ui.painter().layout(hint.clone(), FontId::monospace(13.), INK, (r.width() - 176.).max(40.));
+        let analog = self.info["graph"]["version"] == 2 && !locked;
+        let left = if analog { 100. } else { 14. };
+        let label =
+            ui.painter().layout(hint.clone(), FontId::monospace(13.), INK, (r.width() - left - 162.).max(40.));
         let height = (label.rows.len() as f32 * 18. + 21.).max(39.).min((r.height() - 100.).max(39.));
         let footer = Rect::from_min_max(r.left_bottom() - vec2(0., height), r.max - vec2(0., 7.));
-        let area = Rect::from_min_max(footer.min + vec2(14., 0.), footer.max - vec2(151., 0.));
+        if analog
+            && flat(
+                ui,
+                Rect::from_center_size(footer.left_center() + vec2(49., 0.), vec2(80., 30.)),
+                "Analog",
+                self.analog.open,
+            )
+            .on_hover_text("DC and transient analysis · no firmware or hardware")
+            .clicked()
+            && self.finish_fields(g)
+        {
+            self.analog.open = !self.analog.open;
+        }
+        let area = Rect::from_min_max(footer.min + vec2(left, 0.), footer.max - vec2(151., 0.));
         ui.painter().with_clip_rect(area.intersect(ui.clip_rect())).galley(
             area.left_center() - vec2(0., label.size().y / 2.),
             label,
@@ -688,8 +767,55 @@ impl Canvas {
             }
         }
     }
+    fn live_inputs(&mut self, ui: &Ui, contacts: &mut Contacts, sample: u32) {
+        let panel = &self.info["interactive"];
+        let buzzers: Vec<_> = panel["outputs"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(id, _)| self.info["components"][*id]["kind"] == "Buzzer")
+            .filter_map(|(_, v)| v.as_u64())
+            .collect();
+        if panel["adc"].is_null() && buzzers.is_empty() {
+            return;
+        }
+        Window::new("Live circuit").default_width(300.).vscroll(true).show(ui.ctx(), |ui| {
+            if panel["adc"].is_object() {
+                ui.label("A0–A5 · 5 V reference · 100 µs step");
+                for (id, kind) in panel["adc"]["controls"].as_object().into_iter().flatten() {
+                    match kind.as_str() {
+                        Some("Potentiometer" | "Photoresistor") => {
+                            let position = contacts.adc.entry(id.clone()).or_insert(500);
+                            let label = if kind == "Potentiometer" { "wiper" } else { "light" };
+                            ui.add(Slider::new(position, 0..=1000).text(format!("{id} {label}")));
+                        }
+                        _ => {
+                            let position = contacts.adc.entry(id.clone()).or_default();
+                            let mut closed = *position != 0;
+                            if ui.checkbox(&mut closed, format!("{id} closed")).changed() {
+                                *position = if closed { 1000 } else { 0 };
+                            }
+                        }
+                    }
+                }
+            }
+            if !buzzers.is_empty() {
+                let active = buzzers.iter().any(|n| sample & (sample >> 16) & (1 << n) != 0);
+                self.buzzer.button(ui, active);
+            }
+        });
+    }
+
     pub fn draw(&mut self, ui: &mut Ui, g: &mut Value, sample: u32, locked: bool, contacts: &mut Contacts) {
         let bounds = self.toolbar(ui, g, locked, sample, contacts);
+        if locked {
+            self.analog.open = false;
+        } else {
+            self.analog.show(ui, &self.info, &mut self.buzzer);
+        }
+        if sample & 1 != 0 && ui.is_enabled() {
+            self.live_inputs(ui, contacts, sample);
+        }
         if !bounds.is_positive() {
             return;
         }
@@ -815,6 +941,20 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sensor_and_buzzer_show_digital_states() {
+        let graph = json!({"version":2,"parts":{"uno":"Uno Rev3","s":"Photoresistor","b":"Buzzer","g":"Ground"},
+            "layout":{"uno":[0,0],"s":[200,0],"b":[200,100],"g":[200,200]},
+            "wires":[["s.1","uno.D2"],["s.2","g.GND"],["b.+","uno.D4"],["b.-","g.GND"]]});
+        let canvas = Canvas::load(&graph).unwrap();
+        assert!(canvas.hint().contains("s D2 INPUT_PULLUP"));
+        assert!(canvas.hint().contains("play tone when HIGH"));
+        assert!(canvas.levels(1 | 4 | 16).contains("b D4 undriven"));
+        assert!(canvas.levels(1 | 4).contains("HIGH (dark)"));
+        let driven = canvas.levels(1 | 16 | (16 << 16));
+        assert!(driven.contains("HIGH (on)") && driven.contains("LOW (light)"));
+    }
+
     #[test]
     fn wire_toggle_rename_delete_undo_and_invalid_edit() {
         let mut g = crate::project::Project::new("Circuit").graph.unwrap();

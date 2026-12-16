@@ -24,7 +24,8 @@ pub fn draw(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, lit: bool, tin
 fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state: Option<(bool, Color32)>) {
     let (lit, tint) = state.unwrap_or((false, rgb(0xeb9388)));
     let point = |x: f32, y: f32| mid + rotate(vec2(x, y), deg) * z;
-    let ink = Stroke::new(2.2 * z, rgb(0xe1e3e6));
+    let highlight = lit && matches!(kind, "Buzzer" | "Potentiometer" | "Photoresistor");
+    let ink = Stroke::new(2.2 * z, if highlight { rgb(0x48d4be) } else { rgb(0xe1e3e6) });
     let line = |x, y, u, v| {
         p.line_segment([point(x, y), point(u, v)], ink);
     };
@@ -125,7 +126,12 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
             }
         }
         "Fuse" => {
-            leads(0.);
+            if lit {
+                leads(22.);
+                p.line_segment([point(-15., 6.), point(15., -6.)], Stroke::new(2.2 * z, rgb(0xeb9388)));
+            } else {
+                leads(0.);
+            }
             rect(22., 10.);
         }
         _ => {

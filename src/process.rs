@@ -37,6 +37,8 @@ pub struct Control {
     #[cfg(feature = "desktop")]
     pub sample: std::sync::atomic::AtomicU32,
     #[cfg(feature = "desktop")]
+    pub adc: std::sync::Mutex<std::collections::BTreeMap<String, u16>>,
+    #[cfg(feature = "desktop")]
     pub uart: std::sync::Mutex<(u64, Vec<u8>)>,
     pub session_end: Option<Instant>,
     pub cancelled: AtomicBool,

@@ -284,7 +284,7 @@ impl Review {
                 ui.painter().rect_filled(bounds, 0., PAPER);
                 let mut body = pane(ui, bounds.shrink(10.), "review-diff");
                 ScrollArea::both().show(&mut body, |ui| {
-                    ui.monospace(&self.diff);
+                    show_diff(ui, &self.diff);
                 });
             } else {
                 self.diagram(ui, bounds);

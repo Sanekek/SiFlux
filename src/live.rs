@@ -557,7 +557,12 @@ impl Tools {
                 use std::sync::atomic::Ordering::Relaxed;
                 let worker = tool(&self.root, "interactive");
                 let record = &build.observer;
-                if record.interactive_source != Some(sha(include_bytes!("../tools/interactive.c"))) {
+                // The original GPIO-only worker uses precisely the same first
+                // 4114 bytes. Never send an ADC plan to that version.
+                const GPIO_ONLY: &str = "39942121a6a73adcdbf972ee07038609f8bfe40d11222644662f2a74552c0f89";
+                if record.interactive_source != Some(sha(include_bytes!("../tools/interactive.c")))
+                    && !(plan.adc.is_none() && record.interactive_source.as_deref() == Some(GPIO_ONLY))
+                {
                     return Err("Interactive worker missing or outdated. Provision a fresh M1A_HOME.".into());
                 }
                 check_path(&worker)?;
@@ -578,7 +583,21 @@ impl Tools {
                         pulls |= 1 << contact.pin;
                     }
                 }
-                file.set_len(18 + 4096)?;
+                let mut adc = match (&plan.adc, &sketch.circuit) {
+                    (Some(config), Some(graph)) => {
+                        result["interactive"]["adc_model"] = json!({
+                            "solver":crate::design::analog::MODEL,"step_us":100,"block_steps":100,
+                            "reference_mv":5000,"input_unit":"mV","controls_recorded":false
+                        });
+                        file.set_len(4116 + 1200)?;
+                        file.write_all_at(&[config.mask], 4114)?;
+                        Some((config, crate::design::analog::adc::Feed::new(graph, config)?))
+                    }
+                    _ => {
+                        file.set_len(18 + 4096)?;
+                        None
+                    }
+                };
                 file.write_all_at(&inputs.to_le_bytes(), 6)?;
                 file.write_all_at(&pulls.to_le_bytes(), 8)?;
                 write_json(&dir, "build.json", &result)?;
@@ -595,6 +614,19 @@ impl Tools {
                         None => control.command.load(Relaxed),
                     };
                     file.write_all_at(&command.to_le_bytes(), 0)?;
+                    if let Some((config, feed)) = &mut adc
+                        && command & 3 == 0
+                    {
+                        let mut ready = [0];
+                        file.read_exact_at(&mut ready, 4115)?;
+                        if ready[0] == 0 {
+                            let positions =
+                                control.adc.lock().map_err(|_| std::io::Error::other("ADC unavailable"))?.clone();
+                            let block = feed.block(config, &positions).map_err(std::io::Error::other)?;
+                            file.write_all_at(&block, 4116)?;
+                            file.write_all_at(&[1], 4115)?;
+                        }
+                    }
                     control.sample.store(sample, Relaxed);
                     Ok(())
                 })?;

@@ -13,6 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod serial;
+
 struct Worker {
     op: Arc<Operation>,
     probing: bool,
@@ -28,6 +30,7 @@ impl Drop for Monitor {
 }
 #[derive(Default)]
 pub struct Contacts {
+    pub adc: std::collections::BTreeMap<String, u16>,
     pub paused: bool,
     pub restart: bool,
     closed: u16,
@@ -65,6 +68,7 @@ pub struct Monitor {
     pub tab: usize,
     pub source: Option<(Project, String)>,
     uart: (u64, Vec<u8>),
+    serial: serial::SerialView,
     playback: Option<Instant>,
     pub baud: u32,
     pub zoom: bool,
@@ -88,15 +92,19 @@ impl Monitor {
             ctx.request_repaint();
             result
         })?;
-        let (baud, zoom) = (self.baud, self.zoom);
-        *self = Self::default();
+        self.reset_run();
         self.worker = Some(Worker { op, handle, probing: snapshot.probing });
         self.source = Some((snapshot.project, snapshot.board));
         self.show = true;
         self.data = "Running approved snapshot…".into();
+        Ok(())
+    }
+    fn reset_run(&mut self) {
+        let (baud, zoom, options) = (self.baud, self.zoom, self.serial.options);
+        *self = Self::default();
         self.baud = baud;
         self.zoom = zoom;
-        Ok(())
+        self.serial.options = options;
     }
     pub fn cancel(&self) {
         if let Some(worker) = &self.worker {
@@ -108,7 +116,7 @@ impl Monitor {
             return Err("Stop the active operation first".into());
         }
         let m = replay(slow)?;
-        *self = Self::default();
+        self.reset_run();
         self.finish(json!({"measurement":m}));
         Ok(())
     }
@@ -140,6 +148,9 @@ impl Monitor {
                 self.contacts.release();
             }
             if !w.probing {
+                if !self.contacts.adc.is_empty() {
+                    w.op.adc_controls(&self.contacts.adc);
+                }
                 self.sample = w.op.panel(self.contacts.command());
             }
             if let Some(data) = w.op.uart(self.uart.0) {
@@ -170,7 +181,7 @@ impl Monitor {
         out.show = true;
         out.baud = 9600;
         out.data = if wiring {
-            "Drag a part from the library. Click two pins to wire them. Esc cancels.\nShow code edits firmware. F5 runs grounded contacts and resistor-fed LEDs on supported plans."
+            "Drag a part from the library. Click two pins to wire them. Esc cancels.\nShow code edits firmware. Analog plots voltages and currents without firmware. F5 runs supported digital circuits."
         } else {
             "Ctrl+B   Compile for the selected board.\nF5       Uno only · Check D13 over four virtual seconds."
         }.into();
@@ -218,9 +229,15 @@ impl Monitor {
         if self.result["measurement"].is_object() && tab(ui, 274., "D13 trace", 107., self.tab == 1).clicked() {
             self.tab = 1;
         }
+        if self.tab == 2 {
+            let left = if self.result["measurement"].is_object() { 381. } else { 274. };
+            let controls =
+                Rect::from_min_max(area.min + vec2(left + 6., 0.), pos2(area.right() - 12., area.top() + 39.));
+            self.replay_controls(&mut pane(ui, controls, "serial-replay"));
+        }
         let rect = Rect::from_min_max(r.min + vec2(0., 41.), r.max);
         ui.painter().rect_filled(rect, 0., rgb(0x161719));
-        let mut body = pane(ui, rect.shrink(16.), "output-body");
+        let mut body = pane(ui, rect.shrink2(vec2(16., if self.tab == 2 { 7. } else { 16. })), "output-body");
         if wiring {
             scroll_style(&mut body);
         }
@@ -250,34 +267,6 @@ impl Monitor {
                 }
             }
         }
-    }
-    fn serial(&mut self, ui: &mut Ui) {
-        if self.baud == 0 {
-            self.baud = 9600
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!(
-                "{} bytes · {} omitted",
-                self.uart.0,
-                self.uart.0.saturating_sub(self.uart.1.len() as u64)
-            ));
-            for baud in [300, 9600, 115200] {
-                ui.selectable_value(&mut self.baud, baud, baud.to_string());
-            }
-            if ui.add_enabled(!self.busy(), Button::new("Replay 8N1")).clicked() {
-                self.playback = Some(Instant::now());
-            }
-        });
-        let mut n = self.uart.1.len();
-        if let Some(start) = self.playback {
-            n = n.min((start.elapsed().as_secs_f32() * self.baud as f32 / 10.) as usize);
-            if n < self.uart.1.len() {
-                ui.ctx().request_repaint_after(Duration::from_millis(16));
-            }
-        }
-        ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
-            ui.monospace(String::from_utf8_lossy(&self.uart.1[..n]));
-        });
     }
 }
 fn trace(ui: &mut Ui, m: &Value, zoom: &mut bool) {

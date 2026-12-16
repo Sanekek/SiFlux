@@ -64,6 +64,7 @@ fn command(work: &Path) -> Result<Command> {
 fn configure(cmd: &mut Command, model: usize, effort: usize) {
     cmd.args([
         "exec",
+        "--json",
         "--ephemeral",
         "--ignore-user-config",
         "--ignore-rules",
@@ -147,12 +148,86 @@ fn read_limits(mut input: impl Write, output: impl Read) -> io::Result<Vec<u8>> 
     Err(io::ErrorKind::UnexpectedEof.into())
 }
 
+pub enum Progress<'a> {
+    Stage(&'static str),
+    Commentary(&'a str),
+}
+
+type Report<'a> = &'a (dyn Fn(Progress<'_>) + Sync);
+
+// Only a completed turn may supply the structured reply. Never forward raw
+// events, reasoning, diagnostics or partial edits to the conversation.
+fn read_turn(output: impl Read, report: Report<'_>) -> io::Result<Vec<u8>> {
+    const LIMIT: u64 = 1024 * 1024;
+    let mut stream = BufReader::new(output.take(LIMIT + 1));
+    let mut line = Vec::new();
+    let mut reply = None;
+    let mut started = false;
+    let mut completed = false;
+    let invalid = || {
+        io::Error::other(
+            "Incomplete or invalid Codex event stream. Check /usr/bin/codex login status and CLI compatibility.",
+        )
+    };
+    loop {
+        line.clear();
+        if stream.read_until(b'\n', &mut line)? == 0 {
+            break;
+        }
+        if stream.get_ref().limit() == 0 {
+            return Err(io::Error::other("Codex events exceeded 1 MiB. Ask for a smaller change."));
+        }
+        if completed || line.last() != Some(&b'\n') {
+            return Err(invalid());
+        }
+        let event: serde_json::Value = serde_json::from_slice(&line).map_err(|_| invalid())?;
+        let item = &event["item"];
+        match event["type"].as_str().ok_or_else(invalid)? {
+            "thread.started" => report(Progress::Stage("Session started")),
+            "turn.started" => {
+                if started {
+                    return Err(invalid());
+                }
+                started = true;
+                report(Progress::Stage("Waiting for Codex"));
+            }
+            "item.started" | "item.completed" | "turn.completed" if !started => return Err(invalid()),
+            "item.started" | "item.completed" if item["type"] == "reasoning" => {
+                report(Progress::Stage("Thinking"))
+            }
+            "item.completed" if item["type"] == "agent_message" => {
+                let text = item["text"].as_str().ok_or_else(invalid)?;
+                reply = None;
+                if item["phase"] == "commentary" {
+                    report(Progress::Commentary(text));
+                } else if item["phase"].is_null() || item["phase"] == "final_answer" {
+                    reply = Some(text.as_bytes().to_vec());
+                    report(Progress::Stage("Reply received"));
+                }
+            }
+            "error" => report(Progress::Stage("Codex reported an error")),
+            "turn.completed" => completed = true,
+            "turn.failed" => {
+                return Err(io::Error::other("Codex turn failed. Check connectivity and model access."));
+            }
+            _ => {}
+        }
+    }
+    reply.filter(|_| completed).ok_or_else(invalid)
+}
+
 fn run(cmd: &mut Command, input: &str, stop: &AtomicBool, timeout: Duration) -> Result<String> {
-    supervise(cmd, Some(input), stop, timeout)
+    supervise(cmd, Some(input), stop, timeout, None)
 }
 
 // A missing one-shot input selects the interactive account handshake.
-fn supervise(cmd: &mut Command, input: Option<&str>, stop: &AtomicBool, timeout: Duration) -> Result<String> {
+fn supervise(
+    cmd: &mut Command,
+    input: Option<&str>,
+    stop: &AtomicBool,
+    timeout: Duration,
+    report: Option<Report<'_>>,
+) -> Result<String> {
     if stop.load(Ordering::Relaxed) {
         return Err("Stopped".into());
     }
@@ -172,6 +247,9 @@ fn supervise(cmd: &mut Command, input: Option<&str>, stop: &AtomicBool, timeout:
         let out = s.spawn(move || {
             if let Some(pipe) = stdin {
                 return read_limits(pipe, stdout);
+            }
+            if let Some(report) = report {
+                return read_turn(stdout, report);
             }
             let mut buf = Vec::new();
             stdout.take(262145).read_to_end(&mut buf).map(|_| buf)
@@ -254,11 +332,18 @@ fn supported(output: &str) -> bool {
     parts.next().is_none() && numbers >= [0, 177, 4]
 }
 
-pub fn request(prompt: &str, model: usize, effort: usize, stop: &AtomicBool) -> Result<String> {
+pub fn request(
+    prompt: &str,
+    model: usize,
+    effort: usize,
+    stop: &AtomicBool,
+    report: Report<'_>,
+) -> Result<String> {
     with_client(stop, |work, mut cmd| {
         fs::write(work.join("reply.json"), include_str!("reply.json"))?;
         configure(&mut cmd, model, effort);
-        run(&mut cmd, prompt, stop, Duration::from_secs(120))
+        report(Progress::Stage("Starting Codex"));
+        supervise(&mut cmd, Some(prompt), stop, Duration::from_secs(120), Some(report))
     })
 }
 
@@ -279,7 +364,7 @@ pub fn limits(stop: &AtomicBool) -> Result<String> {
             "skip_host_skill_discovery",
         ]);
         disable_tools(&mut cmd);
-        supervise(&mut cmd, None, stop, Duration::from_secs(15))
+        supervise(&mut cmd, None, stop, Duration::from_secs(15), None)
     })
 }
 
@@ -304,6 +389,51 @@ fn with_client(stop: &AtomicBool, action: impl FnOnce(&Path, Command) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turn_separates_progress_from_the_structured_reply() {
+        let stream = r#"{"type":"thread.started"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"type":"reasoning","text":"hidden"}}
+{"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":"Checking pin assignments"}}
+{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":"{\"summary\":\"µ\"}"}}
+{"type":"turn.completed"}
+"#;
+        for events in [stream.to_owned(), stream.replace(r#""phase":"final_answer","#, "")] {
+            let updates = std::sync::Mutex::new(Vec::new());
+            let reply = read_turn(events.as_bytes(), &|event| {
+                let text = match event {
+                    Progress::Stage(s) | Progress::Commentary(s) => s,
+                };
+                updates.lock().unwrap().push(text.to_owned());
+            })
+            .unwrap();
+            assert_eq!(reply, r#"{"summary":"µ"}"#.as_bytes());
+            assert_eq!(
+                updates.into_inner().unwrap(),
+                ["Session started", "Waiting for Codex", "Thinking", "Checking pin assignments", "Reply received"]
+            );
+        }
+    }
+
+    #[test]
+    fn incomplete_failed_or_oversized_turns_never_return_edits() {
+        let prefix = r#"{"type":"turn.started"}
+{"type":"item.completed","item":{"type":"agent_message","text":"{}"}}
+"#;
+        for suffix in [
+            "",
+            "bad\n",
+            r#"{"type":"turn.completed"}"#,
+            "{\"type\":\"turn.failed\"}\n",
+            "{\"type\":\"turn.completed\"}\n{}\n",
+        ] {
+            assert!(read_turn(format!("{prefix}{suffix}").as_bytes(), &|_| {}).is_err());
+        }
+        let commentary = prefix.replace(r#""text""#, r#""phase":"commentary","text""#);
+        assert!(read_turn(format!("{commentary}{{\"type\":\"turn.completed\"}}\n").as_bytes(), &|_| {}).is_err());
+        assert!(read_turn(vec![b'a'; 1048577].as_slice(), &|_| {}).unwrap_err().to_string().contains("1 MiB"));
+    }
 
     #[test]
     fn accepts_newer_cli_versions() {
@@ -332,6 +462,7 @@ mod tests {
         assert!(args.contains(&"model_reasoning_effort=\"high\""));
         assert!(args.windows(2).any(|w| w == ["--sandbox", "read-only"]));
         assert!(args.contains(&"--ignore-user-config"));
+        assert!(args.contains(&"--json"));
         let _: serde_json::Value = serde_json::from_str(include_str!("reply.json")).unwrap();
     }
 
@@ -346,6 +477,7 @@ mod tests {
         configure(&mut cmd, 1, 2);
         let help = run(cmd.arg("--help"), "", &stop, Duration::from_secs(5)).unwrap();
         assert!(help.contains("--output-schema"));
+        assert!(help.contains("--json"));
     }
 
     #[test]
@@ -374,10 +506,13 @@ print('{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":42}}}}',flush=Tr
 time.sleep(10)
 "#,
         );
-        assert_eq!(supervise(&mut server, None, &stop, timeout).unwrap(), r#"{"primary":{"usedPercent":42}}"#);
+        assert_eq!(
+            supervise(&mut server, None, &stop, timeout, None).unwrap(),
+            r#"{"primary":{"usedPercent":42}}"#
+        );
         let mut stalled = fixture("import time;input();time.sleep(10)");
         assert!(
-            supervise(&mut stalled, None, &stop, Duration::from_millis(150))
+            supervise(&mut stalled, None, &stop, Duration::from_millis(150), None)
                 .unwrap_err()
                 .to_string()
                 .contains("timed out")

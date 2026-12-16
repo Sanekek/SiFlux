@@ -168,7 +168,7 @@ fn dirty_switch_and_build_stay_pending() {
 #[test]
 fn headless_layout_all_views() {
     let (_fixture, mut app, ctx) = desktop();
-    for name in ["Sketch", "Circuit", "Blink", "RGB"] {
+    for name in ["Sketch", "Circuit", "Blink", "RGB", "Analog"] {
         app.replace(Project::new(name), false).unwrap();
         for size in [vec2(1024., 640.), vec2(1366., 850.)] {
             let input =
@@ -291,8 +291,10 @@ fn dialog_click(app: &mut App, ctx: &Context, label: &str) {
 fn close_dialog_offers_save_recovery_and_cancel() {
     let (_fixture, mut app, ctx) = desktop();
     edit_draft(&mut app);
-    app.dialog = Some(Dialog::Close);
+    app.notice = "Unrelated status".into();
+    app.dialog = Some(Dialog::Close(None));
     let labels = dialog_labels(&mut app, &ctx);
+    assert_eq!(labels.matches("Unrelated status").count(), 1);
     for expected in ["Close SiFlux?", "Unsaved changes in Untitled.ino", "Save and quit", "Quit", "Cancel"] {
         assert!(labels.contains(expected), "{expected} missing from {labels}");
     }
@@ -305,7 +307,7 @@ fn close_dialog_offers_save_recovery_and_cancel() {
 fn close_dialog_quit_keeps_recovery_copy() {
     let (fixture, mut app, ctx) = desktop();
     edit_draft(&mut app);
-    app.dialog = Some(Dialog::Close);
+    app.dialog = Some(Dialog::Close(None));
     dialog_click(&mut app, &ctx, "Quit");
     assert!(app.closing);
     assert!(app.dialog.is_none());
@@ -326,7 +328,7 @@ fn close_dialog_save_saves_project_and_quits() {
     let (_fixture, mut app, ctx) = desktop();
     app.save(Some("Blink")).unwrap();
     edit_draft(&mut app);
-    app.dialog = Some(Dialog::Close);
+    app.dialog = Some(Dialog::Close(None));
     dialog_click(&mut app, &ctx, "Save and quit");
     assert!(app.closing);
     assert!(app.dialog.is_none());
@@ -338,7 +340,7 @@ fn close_dialog_save_saves_project_and_quits() {
 fn close_dialog_save_new_project_asks_for_name_then_quits() {
     let (_fixture, mut app, ctx) = desktop();
     edit_draft(&mut app);
-    app.dialog = Some(Dialog::Close);
+    app.dialog = Some(Dialog::Close(None));
     dialog_click(&mut app, &ctx, "Save and quit");
     assert!(!app.closing);
     assert!(matches!(app.dialog, Some(Dialog::Save(_, true))));
@@ -355,11 +357,12 @@ fn close_dialog_save_failure_stays_open_and_keeps_recovery_option() {
     app.save(Some("Blink")).unwrap();
     edit_draft(&mut app);
     fs::write(fixture.root().join("Blink/Blink.ino"), "// changed on disk").unwrap();
-    app.dialog = Some(Dialog::Close);
+    app.dialog = Some(Dialog::Close(None));
     dialog_click(&mut app, &ctx, "Save and quit");
     assert!(!app.closing);
-    assert!(matches!(app.dialog, Some(Dialog::Close)));
     assert!(app.notice.contains("Files changed on disk"));
+    app.notice = "Ready".into();
+    assert!(dialog_labels(&mut app, &ctx).contains("Files changed on disk"));
     dialog_click(&mut app, &ctx, "Quit");
     assert!(app.closing);
     assert!(app.dialog.is_none());
@@ -490,6 +493,62 @@ fn finish_reply(app: &mut App, ctx: &Context) {
         std::thread::yield_now();
         app.poll_agent(ctx);
     }
+}
+
+#[test]
+fn chat_offsets_prompts_and_preserves_position_when_expanding_changes() {
+    let (_fixture, mut app, ctx) = desktop();
+    ctx.style_mut(|style| style.animation_time = 0.);
+    app.agent.messages = vec![("You".into(), "My request".into()), ("Codex".into(), "My reply".into())];
+    app.agent.diff = format!("main.ino\n- old\n+ new\n{}", "+ longer line\n".repeat(100));
+    frame(&mut app, &ctx, vec![]);
+    let initial = frame(&mut app, &ctx, vec![]);
+    let rect = |out: FullOutput, label: &str| {
+        text_shapes(out).find(|(text, ..)| text == label).unwrap_or_else(|| panic!("missing {label}")).1
+    };
+    assert!(!labels(initial.clone()).lines().any(|line| line == "You"));
+    assert!(rect(initial.clone(), "My request").left() > rect(initial, "My reply").left());
+    app.agent.messages[1].1 = "Long reply\n".repeat(60);
+    app.agent.build = Some((app.project.clone(), app.board.clone(), false));
+    frame(&mut app, &ctx, vec![]);
+    let before = rect(frame(&mut app, &ctx, vec![]), "Changes");
+    click(&mut app, &ctx, before.center());
+    for _ in 0..4 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    let expanded = frame(&mut app, &ctx, vec![]);
+    assert_eq!(before.top(), rect(expanded.clone(), "Changes").top());
+    for (prefix, foreground, background) in [("- old", 0xf0b4b6, 0x3c2126), ("+ new", 0xb1e5c2, 0x173327)] {
+        assert!(expanded.shapes.iter().any(|shape| matches!(&shape.shape,
+            Shape::Text(text) if text.galley.text().starts_with(prefix)
+                && text.galley.job.sections[0].format.color == theme::rgb(foreground)
+        )));
+        assert!(expanded.shapes.iter().any(|shape| matches!(&shape.shape,
+            Shape::Rect(rect) if rect.fill == theme::rgb(background)
+        )));
+    }
+    assert!(labels(expanded).contains("main.ino"));
+}
+
+#[test]
+fn progress_is_scoped_to_the_active_request() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.agent.scripted = Some(answer().to_string());
+    app.send_agent("review", ctx.clone()).unwrap();
+    let activity = app.agent.activity().unwrap();
+    assert!(activity.scope.contains(&app.board) && activity.scope.contains("file"));
+    app.agent.cancel();
+    assert_eq!(app.agent.activity().unwrap().stage, "Stopping");
+    finish_reply(&mut app, &ctx);
+    assert!(app.agent.activity().is_none());
+    assert_eq!(app.agent.status, "Stopped");
+    app.agent.reset();
+    app.agent.chat_only = true;
+    app.agent.scripted = Some(answer().to_string());
+    app.send_agent("hello", ctx.clone()).unwrap();
+    assert_eq!(app.agent.activity().unwrap().scope, "Chat only");
+    finish_reply(&mut app, &ctx);
+    assert!(app.agent.activity().is_none());
 }
 
 #[test]
@@ -852,7 +911,10 @@ fn dev_previews_cover_output_chat_and_source() {
         &["Failed · sample diagnostics", "error: 'D12' was not declared in this scope"],
     );
     check_preview("D13 trace", &["D13 trace", "D13  ·", "Measured interval"]);
-    check_preview("Chat reply", &["Codex conversation", "You", "Codex", "Applied to editor · unsaved"]);
+    check_preview(
+        "Chat reply",
+        &["Codex conversation", "Make a D3 button", "Codex", "Applied to editor · unsaved"],
+    );
     check_preview(
         "Source diff",
         &["Proposed sketch change", "-   delay(500);", "+   if (millis() - last >= HALF_PERIOD_MS) {"],
@@ -1017,6 +1079,7 @@ fn disabling_ai_cancels_chat_and_survives_restart() {
     app.dialog = Some(Dialog::Preferences { dev: false, ai_disabled: false });
     dialog_click(&mut app, &ctx, "Disable AI features");
     dialog_click(&mut app, &ctx, "Apply");
+    assert_eq!(app.notice, "Ready");
     assert!(app.ai_disabled && app.dialog.is_none());
     finish_reply(&mut app, &ctx);
     assert!(app.agent.messages.is_empty() && !app.agent.turbo);
@@ -1070,7 +1133,11 @@ fn startup_loads_limits_once_without_a_chat_or_click() {
 fn limit_refresh_preserves_active_chat_and_composer() {
     let (_fixture, mut app, ctx) = desktop();
     frame(&mut app, &ctx, vec![]);
-    let meter = text_shapes(frame(&mut app, &ctx, vec![])).find(|(s, _, _)| s == "5h").unwrap().1.center();
+    let label_shapes = text_shapes(frame(&mut app, &ctx, vec![])).collect::<Vec<_>>();
+    let meter = label_shapes.iter().find(|(s, _, _)| s == "5h").unwrap().1.center();
+    let five_hour_x = label_shapes.iter().find(|(s, _, _)| s == "5h").unwrap().1.left();
+    let seven_day_x = label_shapes.iter().find(|(s, _, _)| s == "7d").unwrap().1.left();
+    assert!(seven_day_x - five_hour_x > 84.);
     app.agent.scripted = Some(answer().to_string());
     app.send_agent("hello", ctx.clone()).unwrap();
     click(&mut app, &ctx, pos2(1110., 680.));
@@ -1156,7 +1223,7 @@ fn files_menu_protects_special_files_and_opens_without_selecting_on_right_click(
     frame(&mut app, &ctx, vec![]);
     for y in [128., 158.] {
         let menu = file_menu(&mut app, &ctx, y);
-        assert!(menu.contains("Copy filename") && menu.contains("New file…"));
+        assert!(menu.contains("Copy Relative Path") && menu.contains("New file…"));
         assert!(!menu.contains("Rename…") && !menu.contains("Delete…"));
         assert_eq!(app.active, "Untitled.ino");
         dialog_click(&mut app, &ctx, "Open");
@@ -1202,9 +1269,13 @@ fn select_file(app: &mut App, ctx: &Context, y: f32, modifiers: Modifiers) {
 fn copied_names(app: &mut App, ctx: &Context, y: f32) -> String {
     let menu = file_menu(app, ctx, y);
     assert!(!menu.contains("Delete…"), "{menu}");
+    clipboard_click(app, ctx, "Copy Relative Path")
+}
+
+fn clipboard_click(app: &mut App, ctx: &Context, action: &str) -> String {
     let pos = text_shapes(frame(app, ctx, vec![]))
-        .find_map(|(label, rect, _)| (label == "Copy filenames").then(|| rect.center()))
-        .unwrap_or_else(|| panic!("{menu}"));
+        .find_map(|(label, rect, _)| (label == action).then(|| rect.center()))
+        .unwrap_or_else(|| panic!("Missing {action}"));
     for event in click_events(pos) {
         for command in frame(app, ctx, vec![event]).platform_output.commands {
             if let OutputCommand::CopyText(text) = command {
@@ -1212,7 +1283,53 @@ fn copied_names(app: &mut App, ctx: &Context, y: f32) -> String {
             }
         }
     }
-    panic!("No filenames copied");
+    panic!("No clipboard output from {action}");
+}
+
+#[test]
+fn files_copy_paths_and_paste_snapshot_without_overwriting() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.project.files.insert("extra.h".into(), "original".into());
+    app.save(Some("Example")).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    file_menu(&mut app, &ctx, 188.);
+    assert_eq!(
+        clipboard_click(&mut app, &ctx, "Copy Path"),
+        app.book.location().unwrap().join("Example/extra.h").to_str().unwrap()
+    );
+    file_menu(&mut app, &ctx, 188.);
+    assert_eq!(clipboard_click(&mut app, &ctx, "Copy"), "original");
+    app.project.files.insert("extra.h".into(), "edited".into());
+    file_menu(&mut app, &ctx, 250.);
+    dialog_click(&mut app, &ctx, "Paste As…");
+    dialog_click(&mut app, &ctx, "Paste");
+    assert_eq!(app.project.files["extra.h"], "edited");
+    let Some(Dialog::PasteCopy(name, _)) = &mut app.dialog else { panic!("missing paste") };
+    *name = "duplicate.h".into();
+    dialog_click(&mut app, &ctx, "Paste");
+    assert_eq!(app.active, "duplicate.h");
+    assert_eq!(app.project.files["duplicate.h"], "original");
+    assert!(app.project.with_copy("../escape.h", "").is_err());
+    assert!(app.project.with_copy("EXTRA.h", "").is_err());
+}
+
+#[test]
+fn files_cut_waits_for_confirmed_destination() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.project.files.insert("extra.h".into(), "original".into());
+    frame(&mut app, &ctx, vec![]);
+    file_menu(&mut app, &ctx, 188.);
+    dialog_click(&mut app, &ctx, "Cut");
+    file_menu(&mut app, &ctx, 98.);
+    dialog_click(&mut app, &ctx, "Paste As…");
+    assert_eq!(app.project.files["extra.h"], "original");
+    let Some(Dialog::FileName(Some(old), name)) = &mut app.dialog else { panic!("missing move") };
+    assert_eq!(old, "extra.h");
+    *name = "moved.h".into();
+    dialog_click(&mut app, &ctx, "Rename");
+    assert_eq!(app.project.files["moved.h"], "original");
+    assert!(!app.project.files.contains_key("extra.h"));
+    assert!(app.file_clipboard.is_none());
 }
 
 #[test]
@@ -1236,7 +1353,7 @@ fn files_ctrl_toggles_and_shift_extends_in_tree_order_without_switching_views() 
     click(&mut app, &ctx, pos2(90., 218.));
     assert!(app.wiring);
     assert_eq!(app.panes.section, 2);
-    assert!(file_menu(&mut app, &ctx, 218.).contains("Copy filename\n"));
+    assert!(file_menu(&mut app, &ctx, 218.).contains("Copy Relative Path\n"));
 }
 
 #[test]
@@ -1254,4 +1371,98 @@ fn opening_circuit_from_files_keeps_tree_and_hides_empty_design_prompt() {
     click(&mut app, &ctx, pos2(90., 158.));
     assert!(!app.wiring);
     assert_eq!(app.active, "AGENTS.md");
+}
+
+#[test]
+fn analog_window_solves_without_firmware_and_switches_to_transient() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("Analog");
+    let before = app.project.clone();
+    dialog_click(&mut app, &ctx, "Analog");
+    let wait_for = |app: &mut App, expected: &str| {
+        let until = Instant::now() + Duration::from_secs(2);
+        loop {
+            let text = dialog_labels(app, &ctx);
+            assert!(!text.contains("use of widget ID"), "{text}");
+            if text.contains(expected) {
+                break;
+            }
+            assert!(Instant::now() < until, "missing {expected} in {text}");
+            std::thread::yield_now();
+        }
+    };
+    wait_for(&mut app, "ADC 512 / 1023");
+    dialog_click(&mut app, &ctx, "Transient");
+    wait_for(&mut app, "t = 10.000000 ms");
+    dialog_click(&mut app, &ctx, "LOW");
+    wait_for(&mut app, "ADC 5 / 1023");
+    assert_eq!(app.project, before);
+    assert!(!app.monitor.busy() && app.dialog.is_none());
+}
+
+#[test]
+#[ignore = "explicit offline ADC fixture, fresh private M1A_HOME, audio compiled for null PCM only"]
+fn live_analog_window() {
+    assert!(std::env::var_os("M1A_HOME").is_some());
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("Analog");
+    let snapshot = app.project.snapshot("uno", true, None).unwrap();
+    app.start_build(&ctx, snapshot);
+    let until = Instant::now() + Duration::from_secs(30);
+    let wait = |app: &mut App, high: bool| {
+        loop {
+            app.monitor.poll(&ctx);
+            assert!(app.monitor.busy() && Instant::now() < until, "{}", app.monitor.data);
+            let state = app.monitor.sample;
+            if state & 1 != 0 && state & (1 << 23) != 0 && (state & (1 << 7) != 0) == high {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    wait(&mut app, false);
+    let labels = dialog_labels(&mut app, &ctx);
+    assert!(labels.contains("RV1 wiper") && labels.contains("Play buzzer"), "{labels}");
+    assert_eq!(app.monitor.contacts.adc["RV1"], 500);
+    app.monitor.contacts.adc.insert("RV1".into(), 1000);
+    wait(&mut app, true);
+    dialog_click(&mut app, &ctx, "Play buzzer · 0.2 s");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!dialog_labels(&mut app, &ctx).contains("Audio unavailable"));
+    app.monitor.contacts.stop = true;
+    while app.monitor.busy() {
+        assert!(Instant::now() < until);
+        app.monitor.poll(&ctx);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.monitor.result["error"].is_null(), "{}", app.monitor.data);
+}
+
+#[test]
+fn serial_search_copy_and_clear_preserve_measurement() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.monitor.replay(true).unwrap();
+    app.monitor.tab = 2;
+    let result = app.monitor.result.clone();
+    let press = |app: &mut App, label: &str| {
+        let pos = text_shapes(frame(app, &ctx, vec![]))
+            .find_map(|(text, rect, _)| (text == label).then(|| rect.center()))
+            .unwrap_or_else(|| panic!("Missing {label}"));
+        click(app, &ctx, pos);
+    };
+    frame(&mut app, &ctx, vec![]);
+    press(&mut app, "Autoscroll");
+    press(&mut app, "Timestamps");
+    press(&mut app, "Search output");
+    let output = frame(&mut app, &ctx, vec![Event::Text("pass".into())]);
+    assert!(labels(output).contains("PASS 2 Hz"));
+    assert_eq!(clipboard_click(&mut app, &ctx, "Copy output"), "[~0.000 s] PASS 2 Hz\r\n");
+    press(&mut app, "×");
+    press(&mut app, "Search output");
+    let output = frame(&mut app, &ctx, vec![Event::Text("xyz".into())]);
+    assert!(labels(output).contains("No matching lines"));
+    press(&mut app, "×");
+    press(&mut app, "Clear output");
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Output cleared"));
+    assert_eq!(app.monitor.result, result);
 }

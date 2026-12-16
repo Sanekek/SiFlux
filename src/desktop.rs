@@ -1,6 +1,6 @@
 //! Trusted desktop builds only. No new CLI or MCP operations.
 //! The UI freezes the full snapshot before asking the operator to trust it.
-pub use crate::design::{describe, part_offset, project};
+pub use crate::design::{analog, describe, part_offset, project};
 use crate::{Result, Trace, live, process::Control, score, summary};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -14,6 +14,8 @@ use std::{
 pub(crate) struct Panel {
     pub inputs: BTreeMap<String, Contact>,
     pub outputs: BTreeMap<String, u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adc: Option<analog::adc::Plan>,
 }
 
 #[derive(Deserialize, serde::Serialize)]
@@ -241,6 +243,15 @@ impl Operation {
         self.0.sample.load(Ordering::Relaxed)
     }
 
+    pub fn adc_controls(&self, values: &BTreeMap<String, u16>) {
+        if values.len() <= 12
+            && values.keys().all(|id| id.len() <= 16)
+            && let Ok(mut controls) = self.0.adc.try_lock()
+        {
+            controls.clone_from(values);
+        }
+    }
+
     pub fn uart(&self, previous: u64) -> Option<(u64, Vec<u8>)> {
         let data = self.0.uart.try_lock().ok()?;
         (data.0 != previous).then(|| data.clone())
@@ -318,6 +329,110 @@ unsafe extern "C" fn lab_free(data: *mut c_char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires an approved offline Uno build with the ADC-capable worker"]
+    fn live_adc_fixture() {
+        use std::time::{Duration, Instant};
+        let graph: Value = serde_json::from_slice(include_bytes!("../fixtures/analog.json")).unwrap();
+        let args =
+            json!({"source":include_str!("../fixtures/analog.ino"),"tabs":{},"simulate":true,"circuit":graph});
+        let operation = Operation::default();
+        std::thread::scope(|scope| {
+            let task = scope.spawn(|| operation.run(args.to_string().as_bytes()));
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let mut previous = 0;
+            let mut passed = 0;
+            for (wiper, expected, high) in [(500, "511", false), (1000, "1023", true), (0, "0", false)] {
+                operation.adc_controls(&BTreeMap::from([("RV1".into(), wiper)]));
+                while Instant::now() < deadline && !task.is_finished() {
+                    let state = operation.panel(0);
+                    if let Some((count, tail)) = operation.uart(previous) {
+                        previous = count;
+                        if String::from_utf8_lossy(&tail).lines().rev().take(2).any(|v| v == expected)
+                            && state & (1 << 23) != 0
+                            && (state & (1 << 7) != 0) == high
+                        {
+                            eprintln!("wiper {wiper} ADC {expected} GPIO D7 high {high}");
+                            passed += 1;
+                            break;
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            operation.panel(1);
+            let result = task.join().unwrap();
+            assert!(result["error"].is_null(), "{result}");
+            assert_eq!(
+                passed,
+                3,
+                "{:?}",
+                operation.uart(0).map(|(_, s)| String::from_utf8_lossy(&s)
+                    .chars()
+                    .rev()
+                    .take(80)
+                    .collect::<String>())
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "requires approved offline Uno fixtures and ADC worker"]
+    fn live_adc_fixture_rejects_conflicts() {
+        let graph: Value = serde_json::from_slice(include_bytes!("../fixtures/analog.json")).unwrap();
+        for (code, expected) in [
+            ("pinMode(A0,OUTPUT);", "high-impedance"),
+            ("pinMode(A0,INPUT_PULLUP);", "high-impedance"),
+            ("analogRead(A5);", "connected A0-A5"),
+            ("analogReference(INTERNAL); analogRead(A0);", "DEFAULT"),
+        ] {
+            let source = format!("void setup() {{ {code} }} void loop() {{}}");
+            let args = json!({"source":source,"tabs":{},"simulate":true,"circuit":graph});
+            let op = Operation::default();
+            let result = std::thread::scope(|scope| {
+                let task = scope.spawn(|| op.run(args.to_string().as_bytes()));
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                while !task.is_finished() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                if !task.is_finished() {
+                    op.cancel();
+                }
+                task.join().unwrap()
+            });
+            assert!(
+                result["error"].is_string() && result["log"].as_str().unwrap_or_default().contains(expected),
+                "{result}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires approved offline Uno ADC and digital regression fixtures"]
+    fn live_adc_fixture_channels_and_gpio() {
+        let mut graph = json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[0,0]},"wires":[]});
+        for i in 0..6 {
+            let id = format!("b{i}");
+            graph["parts"][&id] = json!("Battery");
+            graph["properties"][&id] = json!({"millivolts":500+i*800});
+            graph["layout"][&id] = json!([0, 0]);
+            graph["wires"]
+                .as_array_mut()
+                .unwrap()
+                .extend([json!([format!("{id}.+"), format!("uno.A{i}")]), json!([format!("{id}.-"), "uno.GND"])]);
+        }
+        let source =
+            "void setup(){Serial.begin(9600);for(int i=0;i<6;i++)Serial.println(analogRead(A0+i));} void loop(){}";
+        let args = json!({"source":source,"tabs":{},"simulate":true,"probe":0,"circuit":graph});
+        let result = Operation::default().run(args.to_string().as_bytes());
+        let expected: String = (0..6).map(|i| format!("{}\r\n", (500 + i * 800) * 1023 / 5000)).collect();
+        assert_eq!(result["probe"]["uart"], json!(expected.as_bytes()), "{result}");
+        let digital: Value = serde_json::from_slice(include_bytes!("../fixtures/multi.json")).unwrap();
+        let args = json!({"source":include_str!("../fixtures/multi.ino"),"tabs":{},"simulate":true,"probe":3,"circuit":digital});
+        let result = Operation::default().run(args.to_string().as_bytes());
+        assert_eq!(result["probe"]["uart"], json!(b"RGB 000\r\nRGB 010\r\nRGB 000\r\n"), "{result}");
+    }
 
     #[test]
     fn desktop_targets_are_fixed_and_build_only() {

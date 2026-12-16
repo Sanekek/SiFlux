@@ -1,5 +1,6 @@
 // Uno Rev3, simavr 1.7. Keep the original M1 observer independently
 // reproducible.
+#include "avr_adc.h"
 #include "avr_ioport.h"
 #include "avr_uart.h"
 #include "sim_avr.h"
@@ -27,6 +28,40 @@ static void uart_output(avr_irq_t *irq, uint32_t value, void *context) {
   if (value > UINT8_MAX)
     fail("invalid UART0 byte");
   tail->bytes[tail->total++ % sizeof tail->bytes] = (uint8_t)value;
+}
+
+// A single producer publishes one complete 10 ms block before setting
+// ready. The MCU never advances past a block while the next one is missing.
+enum { ADC_MASK = 4114, ADC_READY, ADC_DATA, ADC_ROWS = 100 };
+struct stimulus {
+  avr_t *avr;
+  uint8_t mask;
+  avr_cycle_count_t start;
+  uint16_t mv[ADC_ROWS][6];
+};
+
+static void convert(avr_irq_t *irq, uint32_t value, void *context) {
+  (void)irq;
+  struct stimulus *s = context;
+  union {
+    uint32_t raw;
+    avr_adc_mux_t mux;
+  } channel = {.raw = value};
+  unsigned pin = channel.mux.src;
+  if (channel.mux.kind != ADC_MUX_SINGLE || pin >= 6 ||
+      !(s->mask & (1u << pin)))
+    fail("analogRead requires a connected A0-A5 channel");
+  if ((s->avr->data[0x7c] >> 6) != 1)
+    fail("ADC requires DEFAULT (5 V AVCC) reference");
+  size_t row = (s->avr->cycle - s->start) / 1600;
+  // A conversion can complete just across the last instruction boundary.
+  if (row >= ADC_ROWS)
+    row = ADC_ROWS - 1;
+  avr_irq_t *input =
+      avr_io_getirq(s->avr, AVR_IOCTL_ADC_GETIRQ, ADC_IRQ_ADC0 + pin);
+  if (!input || s->mv[row][pin] > 5000)
+    fail("invalid ADC input");
+  avr_raise_irq(input, s->mv[row][pin]);
 }
 
 int main(void) {
@@ -72,6 +107,19 @@ int main(void) {
       if (!pins[i])
         fail("GPIO");
     }
+  struct stimulus analog = {.avr = avr};
+  // The fixed digital fixture ends before ADC_MASK.
+  ssize_t length = pread(fd, &analog.mask, 1, ADC_MASK);
+  if (length < 0 || (analog.mask & ~0x3f))
+    fail("ADC mask");
+  if (analog.mask) {
+    avr->vcc = avr->avcc = 5000;
+    avr_irq_t *trigger =
+        avr_io_getirq(avr, AVR_IOCTL_ADC_GETIRQ, ADC_IRQ_OUT_TRIGGER);
+    if (!trigger)
+      fail("ADC trigger");
+    avr_irq_register_notify(trigger, convert, &analog);
+  }
   uint16_t previous = 0xffff;
   for (;;) {
     uint16_t command;
@@ -82,6 +130,21 @@ int main(void) {
     if (command & 2) {
       usleep(10000);
       continue;
+    }
+    if (analog.mask) {
+      uint8_t ready;
+      if (pread(fd, &ready, 1, ADC_READY) != 1 || ready > 1)
+        fail("ADC status");
+      if (!ready) {
+        usleep(1000);
+        continue;
+      }
+      ready = 0;
+      if (pread(fd, analog.mv, sizeof analog.mv, ADC_DATA) !=
+              sizeof analog.mv ||
+          pwrite(fd, &ready, 1, ADC_READY) != 1)
+        fail("ADC block");
+      analog.start = avr->cycle;
     }
     uint16_t high = inputs & ~command;
     if (previous != high) {
@@ -103,6 +166,10 @@ int main(void) {
     }
     uint64_t end = avr->cycle + 160000;
     while (avr->cycle < end) {
+      // ATmega328P DDRC and PORTC. Feedback and internal pulls would
+      // change the external circuit and cannot be ignored.
+      if (analog.mask & (avr->data[0x27] | avr->data[0x28]))
+        fail("ADC network requires high-impedance inputs without pull-ups");
       uint16_t conflict =
           inputs & (avr->data[PIND + 1] | (avr->data[PINB + 1] << 8));
       uint16_t floating =

@@ -111,15 +111,22 @@ from another folder**. The suggested folder is the Qt Sketches directory.
 Choose **Find sketches**, open a project and press Ctrl+S to save a copy.
 This reads only the selected project and leaves the original in place.
 
-- In **Files**, right-click a file to open it, copy its name or create a file.
+- In **Files**, right-click a file to open it or use **Copy** to copy its
+  current contents as text. **Copy Path** uses the saved sketch folder and
+  becomes available after the first save. **Copy Relative Path** copies
+  the filename. New or renamed paths may only exist after the next save.
   Ctrl-click toggles individual files. Shift-click selects a range from the
   last plain or Ctrl-click, and Ctrl+Shift-click adds a range. These gestures
   leave the current editor or canvas open. Right-click a selection to copy
-  its filenames in tree order. A plain click opens one file and clears the
+  its paths in tree order, one per line. A plain click opens one file and clears the
   group. Opening `circuit.json` keeps **Files** visible beside the canvas.
   Right-click the folder or empty space to expand or collapse the tree or
   create a file. A mint robot marks `AGENTS.md`. Headers and C++ sources
-  also support **Rename** and **Delete**. Deletion requires confirmation.
+  also support **Cut**, **Rename** and **Delete**. Deletion requires confirmation.
+  After **Cut** or **Copy** on a single header or C++ source, right-click
+  the folder, empty space or a file and choose **Paste As…** in the same
+  sketch. Give the file a new name. Cut moves the file on confirmation,
+  while Copy duplicates the contents captured when you copied it.
   Save to apply changes on disk. Update any affected `#include` lines manually.
 - **File** creates, opens and saves projects in this book. **+ File** adds
   headers, C++ sources or project instructions. Ctrl+S saves, Ctrl+Shift+S
@@ -130,7 +137,8 @@ This reads only the selected project and leaves the original in place.
   as an unsaved copy at startup. With unsaved changes,
   **Save and quit** saves the project (asking for a name when it is new)
   and **Quit** keeps a draft for next time. Both exit
-  SiFlux. **Cancel** returns to the app. Closing during active work warns
+  SiFlux. **Cancel** returns to the app. The quit dialog shows save
+  and recovery errors without repeating unrelated status messages. Closing during active work warns
   that operations will be cancelled. If a save is interrupted, preserve and inspect
   the project, `.siflux-stage` and `.rust-draft*` before making further
   changes. Save publishes an entire
@@ -149,8 +157,13 @@ This reads only the selected project and leaves the original in place.
 - Double-click a name or value on the canvas, or use **Properties** to
   apply a preset, color or value to same-kind selections. Type `4.7k` or
   `4700` for 4.7 kΩ. Enter applies and Esc cancels. Click two pins to
-  toggle a wire. Right-click a pin to disconnect it. Dots mark shared
-  branches. Only explicit pin pairs connect. The bounded router yields
+  toggle a wire. Uno 5V and 3V3 connections are bright red and Uno GND
+  connections are gray. Each signal gets its own muted color, shared by
+  its branches and junctions. The dashed preview updates when it snaps to
+  another pin. Signal colors are assigned on load and may change on reopening
+  after edits. On dense plans, similar shades can be hard to distinguish.
+  Right-click a pin to disconnect it. Dots mark shared
+  branches. Wired Ground symbols share Uno GND. Other connections require explicit pin pairs. The bounded router yields
   between wires on large drawings. Some wires may be absent while
   **Routing…** is visible. Crowded plans can still have overlaps.
 - During approved interactive simulation, hold a pushbutton, Shift-click
@@ -159,7 +172,16 @@ This reads only the selected project and leaves the original in place.
 - **Tools → Replay** uses committed 1 Hz and 2 Hz observations. Check
   **Pin inspector**, **D13 trace** and **Serial monitor**. Replaying
   captured bytes changes no measurement. GPIO panel levels and LED
-  symbols are qualitative. No physical ports, uploads or device I/O.
+  symbols are qualitative. No board port access or uploads.
+- In **Tools → Serial monitor**, turn off **Autoscroll** to read earlier
+  lines. Search filters lines as you type, ignoring case. **×** resets
+  the filter. **Copy output** copies all displayed lines, including any
+  timestamps. **Clear output** hides bytes received so far and leaves
+  new output visible. **Replay 8N1** restores the retained bytes. The
+  byte and omission counts still describe the original capture.
+  **Timestamps** shows an estimate of each line’s start in seconds from byte zero
+  at the selected baud rate, assuming continuous 8N1 transmission.
+  The capture contains no per-line timing or idle gaps.
 - On Linux the Rust desktop looks for Uno tools in
   `${XDG_DATA_HOME:-$HOME/.local/share}/SiFlux/Uno`. An explicit
   `M1A_HOME` takes priority even when invalid. With an empty sketchbook,
@@ -189,6 +211,144 @@ This reads only the selected project and leaves the original in place.
 ```json
 {"summary":"Add a comment","files":[{"name":"Untitled.ino","text":"// Example\nvoid setup() {}\nvoid loop() {}\n"}],"parts":[],"remove":[],"disconnect":[],"connect":[],"action":"none","contact":0}
 ```
+
+## Analog simulation
+
+Choose **Tools → Analog example**, then **Analog** at the bottom of the
+circuit canvas. The example connects a 10 kΩ potentiometer across 5 V and
+ground, with its wiper connected to A0 and a 1 µF capacitor to ground.
+At the midpoint, **DC** gives 2.5 V and an ideal ADC code of 512.
+Switch to **Transient** to see the capacitor charge over 10 ms.
+The two 5 kΩ halves in parallel give a 2.5 ms time constant. Drag the
+cursor to that time to see about 1.58 V. Select a node or branch to plot
+voltage or current. Change the wiper to run again.
+
+The [solver](../src/design/analog.rs) works offline with any version 2
+custom drawing within its limits. It runs on demand in a worker thread.
+It uses no compiler, firmware, external simulator or physical device.
+The standalone A0–A5 readout uses an ideal 10-bit converter with a 5 V
+reference. Editing clears the analysis. Controls and samples are temporary.
+For sketch input use [F5 with live ADC](#live-adc-and-buzzer).
+
+### Model assumptions
+
+- **Sources and probes.** Battery voltage uses the selected millivolts.
+  Batteries and Uno supply pins are ideal sources. Wired Ground symbols
+  share Uno GND. An isolated circuit without Uno connections uses the
+  first battery negative by ID as its reference. Connect every component
+  terminal. A floating net or incompatible ideal sources can prevent a
+  solution. Current is positive from the first terminal to the second,
+  including + to − for a battery and A to K for a diode.
+- **Stimuli.** Wired Uno signal pins start at high impedance. HIGH and LOW
+  drive 5 V and 0 V through 25 Ω. Pull-up uses 30 kΩ. Pulse drives HIGH
+  over the middle half of a transient and LOW otherwise. Switches and
+  buttons are open or closed with 10 mΩ contact resistance.
+- **Resistive sensors.** Wiper position divides the specified resistance
+  between 1–W and W–2 with a 1 mΩ minimum per leg. Light varies the
+  photoresistor logarithmically from 100 times its nominal resistance
+  through nominal at the midpoint to 0.01 times nominal. This control
+  is relative and has no lux calibration.
+- **Energy storage.** DC opens capacitors and uses 10 mΩ coil resistance.
+  Transients start with zero capacitor voltage and zero coil current.
+  The first sample is one step after startup. The solver uses fixed-step
+  backward Euler integration. Increase the step count or shorten the
+  window to check resolution. Sharp edges and oscillations can be missed
+  or damped.
+- **Diodes and indicators.** A piecewise linear diode uses a 0.7 V knee.
+  LED knees are 1.8 V red, 2 V amber, 2.2 V green and 3 V blue or white.
+  Each uses 10 Ω above the knee and 10 GΩ below. Symbols highlight above
+  1 µA forward current. The buzzer is a 250 Ω load with a visual indicator
+  at 2 V forward bias. **Play buzzer** previews a fixed tone. Sound
+  pressure and LED brightness are unmodeled.
+- **Fuses.** A 10 mΩ fuse opens immediately above its rated absolute
+  current. The solver repeats that step with the fuse open. The trip time
+  appears in the results and the fuse stays open until a new analysis.
+  There is no thermal delay, damage model or safety qualification.
+
+The combined limit is 96 nets and ideal voltage sources, 32 diode
+iterations per solve, 2,048 samples and a three-second solve budget.
+The window spans 1 ns to 60 s. Failed runs return a diagnostic without
+partial traces. Offline numerical tests check divider voltage, RC and RL
+at one time constant with 128 and 256 steps, source and diode polarity,
+sensor controls, pulse timing, fuses, invalid requests and floating nets.
+Run `cargo test --all-features --locked --offline design::analog` in the
+repository root. See the [independent ngspice checks](../M4.md#independent-spice-checks).
+
+## Live ADC and buzzer
+
+For live analog input use a fresh Uno tool folder provisioned from this
+revision. The earlier GPIO-only worker remains usable for digital circuits.
+Follow [Uno setup](../M3.md#uno-tool-setup) with a new absolute
+`M1A_HOME` and use that same variable when starting SiFlux. The previous
+installation can stay in place.
+
+1. Open **Tools → Analog example**. Review the [sketch](../fixtures/analog.ino)
+   and [wiring](../fixtures/analog.json). Press **F5** and approve only a
+   trusted snapshot. The circuit view shows **Live circuit**.
+2. Open **Tools → Serial monitor** and adjust **RV1 wiper** from 0 to 1000.
+   After C1 settles, the midpoint reads 511. At 1000 the sketch reads
+   1023 and drives D7 HIGH. At zero it reads 0 and drives D7 LOW.
+3. When BZ1 is on, **Play buzzer · 0.2 s** requests one quiet 1 kHz
+   sine tone on the default PipeWire output. The button also works in
+   standalone Analog when the selected sample supplies at least 2 V
+   forward bias. No automatic sound, recording or device enumeration.
+
+The [ADC solver](../src/design/analog/adc.rs) accepts up to 24 nets and
+12 live controls in the A0–A5 network. Adjust potentiometers and light
+levels with sliders. Switch and button inputs use checkboxes. Each F5
+run starts at the midpoint with contacts open and zero stored energy.
+Analog networks can share 5V, 3V3 and GND with the digital circuit.
+Digital output feedback into the analog network is unsupported. Use
+high-impedance inputs and DEFAULT reference. In an ADC run, disconnected
+channel reads, output mode, internal pull-ups, unstable or floating nets,
+voltages outside 0–5 V and other references stop the run.
+
+The [worker](../tools/interactive.c) consumes 100 samples per 10 ms
+of simulated time. Each sample holds six millivolt values for 1,600
+cycles at 16 MHz. A ready byte prevents partial block reads. Each slice
+ends on an instruction boundary. The fixed 100 µs resolution can miss
+faster signals. Changes apply to the next block produced. Host polling,
+buffering and pauses affect latency. The solver preserves capacitor,
+coil and fuse state between blocks. Simavr 1.7 truncates millivolts
+times 1023 divided by 5000, so 2.5 V gives 511 while the standalone
+ideal conversion gives 512. Controls are absent from replay evidence.
+The sampled digital panel provides no ADC timing or electrical verdict.
+
+### Optional Linux sound
+
+The [tone helper](src/canvas/buzzer.rs) uses the system
+`/usr/bin/aplay` from [ALSA utils](https://www.alsa-project.org/),
+tested with version 1.2.16, ALSA lib and the PipeWire ALSA plugin. It
+sends 1,600 generated mono S16_LE samples at 8 kHz with short fades.
+It takes no filenames or project options and times out after two seconds.
+Missing support gives a playback error while simulation continues.
+These user-provided Linux packages stay outside the binary. ALSA utils
+is GPL-2.0-or-later. Review source, license, notices and redistribution
+requirements before packaging any tools. See [M4 verification](../M4.md#live-analog-verification).
+
+## Digital component models
+
+For F5, give each digital channel a distinct Uno D2–D13 pin.
+A design with only ADC inputs also works. A wired Ground symbol anywhere in the
+drawing shares Uno GND, including in existing version 2 files. Check older
+drawings for newly joined returns. Unwired pins and unsupported branches
+still leave the design editable with a diagnostic.
+
+| Part | Wiring and digital behavior |
+|---|---|
+| Potentiometer | Connect 1 and 2 across 5V and GND in either order. Connect W to a digital INPUT. Click to switch between HIGH and LOW. |
+| Photoresistor | Connect between a digital pin and GND. Use INPUT_PULLUP or a resistor to 5V with INPUT. Click to switch between dark (HIGH) and light (LOW). |
+| Battery | A separate 5000 mV source can supply a pull-up or potentiometer. Connect − to GND and keep + separate from Uno supply pins. |
+| Capacitor | Connect a supply or an existing digital channel to GND through the capacitor. It is open at steady state. |
+| Inductor and fuse | Series links conduct continuously. The fuse stays intact. |
+| Diode | Like the LED, connect A through a resistor to a digital output and K to GND. The fill indicates a driven HIGH. |
+| Buzzer | Connect + to a digital output, optionally through a resistor, and − to GND. A driven HIGH highlights the symbol and enables **Play buzzer**. |
+
+These are qualitative GPIO models. They do not calculate analog readings,
+light levels, voltage drops, current, transients or component ratings.
+For a quick editor check, connect a buzzer to D4 and a Ground symbol.
+The footer should list D4 OUTPUT. Move the return to 5V to see the wiring
+diagnostic. No build or hardware is needed.
 
 ## Codex panel
 
@@ -229,7 +389,9 @@ output. A failed request never retries with weaker restrictions.
 - Enter or **Send** submits a message. Shift+Enter adds a line. Try
   “Make the built-in LED blink at 2 Hz.” **Stop** cancels the active request.
   Firmware edits apply to existing tabs in memory. Expand **Changes** to
-  inspect them. **Undo changes** restores the previous snapshot while
+  inspect them without jumping to the bottom of the chat. Green `+` lines
+  show additions and red `-` lines show removals. Firmware replacements
+  show the complete old and new file. **Undo changes** restores the previous snapshot while
   the project still matches. Save explicitly. Wiring proposals open the
   [circuit comparison](#review-wiring), including any accompanying source edits.
 - **Turbo** skips wiring review. For an approved run with a recognized
@@ -239,6 +401,13 @@ output. A failed request never retries with weaker restrictions.
   tools and dependencies. Review all generated code. There is no sandbox
   for untrusted builds. Agents cannot delete files, install libraries,
   invoke a shell or access physical boards.
+- During a request the panel shows the submitted scope, elapsed seconds
+  and the latest stage from the CLI event stream. Longer requests ask
+  Codex for short updates. The panel shows up to three recent messages
+  explicitly marked as commentary. Some clients or models send none.
+  Updates disappear when the request ends and stay out of chat history.
+  Reasoning text and raw events are hidden. Only a completed turn can
+  supply a reply for validation. The JSON event stream is limited to 1 MiB.
 - One chat request at a time, 32 messages, 1 MiB prompt, 256 KiB reply, 5 seconds
   for the version and 120 seconds for the reply. Start a new chat on overflow.
   CLI requests use private temporary directories, restricted execution and
@@ -304,8 +473,11 @@ window evidence and [M3 checks](../M3.md#checks) for the reference suite.
 
 ## Verification record
 
-On Linux x86-64 the three commands above passed with 72 offline frontend
-tests. Checks cover recovery after typing and undo, rejected NUL input,
+On Linux x86-64 the three commands above passed with 89 offline frontend
+tests. Scripted Codex checks cover progress, cancellation, commentary
+filtering and incomplete, failed or oversized streams. A headless chat
+test checks prompt placement, diff colors and scroll position on expansion. Checks cover signal colors, branches, wire previews, recovery after
+typing and undo, rejected NUL input,
 shortcut modifiers, stale approvals, pin lists in prompts, the Dev preference round-trip, older preference
 files without it, Dev-menu placement after Help at the minimum window size,
 restart-path resolution, all visual previews and the close dialog's save,

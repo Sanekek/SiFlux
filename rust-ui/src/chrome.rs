@@ -1,5 +1,5 @@
 use crate::project::is_source_tab;
-use crate::{App, Dialog, Project, theme::*};
+use crate::{App, Dialog, FileClipboard, Project, theme::*};
 use eframe::egui::*;
 use serde::{Deserialize, Serialize};
 
@@ -151,6 +151,7 @@ pub struct Panes {
     pub tabs: Vec<String>,
     pub layout: LayoutPrefs,
     draft: String,
+    changes_open: bool,
     last_title: String,
 }
 impl Default for Panes {
@@ -161,6 +162,7 @@ impl Default for Panes {
             tabs: vec!["Untitled.ino".into()],
             layout: LayoutPrefs::default(),
             draft: String::new(),
+            changes_open: false,
             last_title: String::new(),
         }
     }
@@ -187,7 +189,7 @@ impl App {
     }
     pub fn quit(&mut self, ctx: &Context) {
         if self.dirty() || self.monitor.busy() {
-            self.dialog = Some(Dialog::Close)
+            self.dialog = Some(Dialog::Close(None))
         } else {
             ctx.send_viewport_cmd(ViewportCommand::Close)
         }
@@ -412,7 +414,8 @@ impl App {
                 self.diagnostic()
             }
             separator(ui);
-            for (label, kind) in [("Blink example", "Blink"), ("RGB example", "RGB")] {
+            for (label, kind) in [("Blink example", "Blink"), ("RGB example", "RGB"), ("Analog example", "Analog")]
+            {
                 if item(ui, label, if kind == "RGB" { "Ctrl+Shift+N" } else { "" }, idle) {
                     self.new_project(kind)
                 }
@@ -557,6 +560,15 @@ impl App {
         self.panes.tabs.retain(|name| name != &self.active);
         self.active = self.panes.tabs.last().cloned().unwrap_or_default();
     }
+    fn file_paths(book: &crate::Book, project: &str, names: &[&str]) -> crate::Result<String> {
+        let dir = book.location()?.join(project);
+        let paths = names
+            .iter()
+            .map(|name| dir.join(name).into_os_string().into_string())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| "Cannot copy a non-UTF-8 path as text")?;
+        Ok(paths.join("\n"))
+    }
     fn files(&mut self, ui: &mut Ui) {
         let r = ui.max_rect();
         let p = ui.painter().clone();
@@ -574,10 +586,18 @@ impl App {
         if blank.is_positive() {
             folder = folder.union(ui.interact(blank, ui.id().with("blank"), Sense::click()));
         }
+        let paste = |ui: &mut Ui, clipboard: &Option<FileClipboard>, dialog: &mut Option<Dialog>| {
+            if let Some(file) = clipboard
+                && item(ui, "Paste As…", "", true, 0.)
+            {
+                *dialog = Some(file.paste());
+            }
+        };
         folder.context_menu(|ui| {
             ui.set_width(160.);
             let label = if self.panes.layout.collapsed { "Expand" } else { "Collapse" };
             toggle |= item(ui, label, "", true, 0.);
+            paste(ui, &self.file_clipboard, &mut self.dialog);
             if item(ui, "New file…", "", true, 0.) {
                 self.dialog = Some(Dialog::new_file());
             }
@@ -642,19 +662,41 @@ impl App {
                     ui.set_width(160.);
                     open |= item(ui, "Open", "", true, 0.);
                     let group = selection.filter(|s| active && s.names.len() > 1);
-                    if let Some(group) = group {
-                        if item(ui, "Copy filenames", "", true, 0.) {
-                            let names: Vec<_> =
-                                keys.iter().copied().filter(|k| group.names.contains(*k)).collect();
-                            ui.ctx().copy_text(names.join("\n"));
+                    let names = group.map_or_else(
+                        || vec![key],
+                        |group| keys.iter().copied().filter(|k| group.names.contains(*k)).collect(),
+                    );
+                    let source = group.is_none() && is_source_tab(key);
+                    separator(ui);
+                    if item(ui, "Cut", "", source, 0.) {
+                        self.file_clipboard = Some(FileClipboard::Cut(key.into()));
+                        self.notice = format!("Cut {key}. Choose Paste As… to move it.");
+                    }
+                    if item(ui, "Copy", "", group.is_none(), 0.) {
+                        let text = if let Some(text) = self.project.files.get(key) {
+                            text.clone()
+                        } else {
+                            self.project.graph.as_ref().map(ToString::to_string).unwrap_or_default()
+                        };
+                        ui.ctx().copy_text(text.clone());
+                        self.file_clipboard = source.then(|| FileClipboard::Copy(key.into(), text));
+                        self.notice = format!("Copied {key}");
+                    }
+                    paste(ui, &self.file_clipboard, &mut self.dialog);
+                    separator(ui);
+                    if item(ui, "Copy Path", "", self.saved, 0.) {
+                        match Self::file_paths(&self.book, &self.project.name, &names) {
+                            Ok(paths) => ui.ctx().copy_text(paths),
+                            Err(e) => self.notice = e.to_string(),
                         }
-                    } else if item(ui, "Copy filename", "", true, 0.) {
-                        ui.ctx().copy_text(key.into());
+                    }
+                    if item(ui, "Copy Relative Path", "", true, 0.) {
+                        ui.ctx().copy_text(names.join("\n"));
                     }
                     if item(ui, "New file…", "", true, 0.) {
                         self.dialog = Some(Dialog::new_file());
                     }
-                    if group.is_none() && is_source_tab(key) {
+                    if source {
                         separator(ui);
                         if item(ui, "Rename…", "", true, 0.) {
                             self.dialog = Some(Dialog::FileName(Some(key.into()), key.into()));
@@ -848,10 +890,18 @@ impl App {
         for (role, body) in &self.agent.messages {
             chat_message(ui, role, body);
         }
-        if self.agent.busy() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Working…");
+        if let Some(activity) = self.agent.activity() {
+            ui.add_space(9.);
+            ui.add(Label::new(RichText::new(activity.scope).color(MUTED)).wrap());
+            for update in activity.updates {
+                ui.add_space(4.);
+                ui.add(Label::new(update).wrap().selectable(true));
+            }
+            ui.add_space(4.);
+            ui.horizontal_wrapped(|ui| {
+                ui.add(Spinner::new().size(14.).color(crate::TEAL));
+                ui.label(activity.stage);
+                ui.colored_label(MUTED, format!("· {}s", activity.started.elapsed().as_secs()));
             });
         }
         if !self.agent.status.is_empty() {
@@ -877,9 +927,15 @@ impl App {
             self.dialog = Some(Dialog::CircuitDiff);
         }
         if !self.agent.diff.is_empty() {
-            ui.collapsing("Changes", |ui| {
-                ui.add(Label::new(RichText::new(&self.agent.diff).monospace()).wrap());
-            });
+            // Apply clicks next frame so scrolling and expansion change together,
+            // even when egui animations are disabled.
+            let changes = CollapsingHeader::new("Changes")
+                .open(Some(self.panes.changes_open))
+                .show(ui, |ui| show_diff(ui, &self.agent.diff));
+            if changes.header_response.clicked() {
+                self.panes.changes_open = !self.panes.changes_open;
+                ui.ctx().request_repaint();
+            }
         }
         if self.agent.pending.is_none()
             && !self.agent.busy()
@@ -1003,9 +1059,15 @@ impl App {
             Rect::from_min_max(r.min + vec2(0., 36.), compose.right_top() - vec2(0., 70.)),
             "conversation",
         );
-        ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(&mut history, |ui| {
-            self.conversation(ui);
-        });
+        if self.agent.diff.is_empty() {
+            self.panes.changes_open = false;
+        }
+        ScrollArea::vertical().stick_to_bottom(!self.panes.changes_open).auto_shrink([false, false]).show(
+            &mut history,
+            |ui| {
+                self.conversation(ui);
+            },
+        );
         ui.painter().rect(compose, 8., rgb(0x202124), Stroke::new(1_f32, rgb(0x606266)), StrokeKind::Inside);
         let mut input =
             pane(ui, Rect::from_min_max(compose.min + vec2(10., 9.), compose.max - vec2(10., 39.)), "draft");

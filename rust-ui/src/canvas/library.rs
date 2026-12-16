@@ -3,19 +3,25 @@ use eframe::egui::text::{CCursor, CCursorRange};
 
 fn help(kind: &str) -> &'static str {
     match kind {
-        "LED" | "Diode" => "A is the anode. The bar marks K, the cathode.",
+        "LED" | "Diode" => {
+            "A is the anode, K the cathode. Analog uses a forward knee and series resistance. F5 requires a series resistor."
+        }
         "Resistor" => "Pins 1 and 2 are interchangeable. Select a resistor to set its value.",
-        "Potentiometer" => "Pins 1 and 2 are the ends of the resistor. W is the moving contact.",
+        "Potentiometer" => {
+            "Analog adjusts W from terminal 1 to 2. Connect W to A0–A5 for live analogRead or D2–D13 for two states."
+        }
         "Pushbutton" => "Normally open. Pressing the button connects A and B.",
-        "Buzzer" => "The buzzer has a positive (+) and a negative (−) terminal.",
-        "Battery" => "+ is the positive terminal. Select the battery to set its voltage.",
-        "Fuse" => "The fuse opens above its current rating. Select it to set the rating.",
+        "Buzzer" => "Analog uses a 250 Ω load and highlights at 2 V across + and −. Use Play buzzer when active.",
+        "Battery" => "Set the voltage for Analog. F5 supports 5 V for a pull-up or potentiometer.",
+        "Fuse" => "Analog opens the fuse above its current rating until the next run. F5 assumes an intact link.",
         "Switch" => "A toggle switch connects A and B when closed.",
-        "Photoresistor" => "Resistance falls as light increases. Select it to set a nominal value.",
-        "Ground" => "A ground reference. Wire its terminal to the Uno GND pin.",
+        "Photoresistor" => {
+            "Set the midpoint resistance, then vary light in Analog. Use a divider on A0–A5 for live light control."
+        }
+        "Ground" => "All wired Ground symbols share Uno GND. Connect a return wire here.",
         "Junction" => "Connect several wires to this point. Crossings alone do not connect.",
-        "Inductor" => "The coil represents inductance, measured in henries.",
-        _ => "The two plates represent a nonpolarized capacitor. Either pin can go first.",
+        "Inductor" => "Set inductance and use Analog → Transient to plot coil current.",
+        _ => "Nonpolarized capacitor. Set capacitance and use Analog → Transient to inspect charging.",
     }
 }
 

@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "parts": {"uno":"Uno Rev3","RV1":"Potentiometer","C1":"Capacitor","GND1":"Ground","BZ1":"Buzzer"},
+  "layout": {"uno":[321,37],"RV1":[167,78],"C1":[107,224],"GND1":[107,312],"BZ1":[567,164]},
+  "properties": {"RV1":{"ohms":10000},"C1":{"picofarads":1000000}},
+  "rotations": {"C1":90},
+  "wires": [
+    ["uno.5V","RV1.2"],["RV1.1","GND1.GND"],["RV1.W","uno.A0"],
+    ["RV1.W","C1.1"],["C1.2","GND1.GND"],["uno.D7","BZ1.+"],["BZ1.-","uno.GND"]
+  ]
+}

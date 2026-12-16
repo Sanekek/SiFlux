@@ -79,7 +79,22 @@ fn main() -> eframe::Result {
     )
 }
 
+enum FileClipboard {
+    Cut(String),
+    Copy(String, String),
+}
+
+impl FileClipboard {
+    fn paste(&self) -> Dialog {
+        match self {
+            Self::Cut(name) => Dialog::FileName(Some(name.clone()), name.clone()),
+            Self::Copy(name, text) => Dialog::PasteCopy(name.clone(), text.clone()),
+        }
+    }
+}
+
 enum Dialog {
+    PasteCopy(String, String),
     Sample,
     Info(&'static str, &'static str),
     FileName(Option<String>, String),
@@ -88,7 +103,7 @@ enum Dialog {
     Setup(setup::Status),
     Import(String, Option<(Book, Vec<String>)>),
     Replace(Project, bool),
-    Close,
+    Close(Option<String>),
     Build(Snapshot),
     Proposal(String),
     CircuitDiff,
@@ -122,6 +137,7 @@ struct App {
     // Saved projects use the clean copy for both conflict checks and dirty state.
     saved: bool,
     clean: Project,
+    file_clipboard: Option<FileClipboard>,
     editor: Editor,
     active: String,
     board: String,
@@ -154,6 +170,7 @@ impl App {
             saved: false,
             clean: project.clone(),
             project,
+            file_clipboard: None,
             editor: Editor::default(),
             board: "uno".into(),
             sketch_board: "uno".into(),
@@ -230,6 +247,11 @@ impl App {
         let result = self.book.recoverable(self.dirty().then_some(&self.project));
         self.report(result);
     }
+    fn clear_cut(&mut self, name: &str) {
+        if matches!(&self.file_clipboard, Some(FileClipboard::Cut(old)) if old == name) {
+            self.file_clipboard = None;
+        }
+    }
     fn dirty(&self) -> bool {
         self.project != self.clean
     }
@@ -243,6 +265,7 @@ impl App {
     }
     fn install(&mut self, p: Project) -> Result<()> {
         self.canvas = p.check()?.map(Canvas::from_description).unwrap_or_default();
+        self.file_clipboard = None;
         self.active = p.main();
         self.wiring = p.graph.is_some();
         if self.wiring {
@@ -403,7 +426,7 @@ impl App {
         };
         let mut modal = Modal::new(Id::new("confirm"));
         match &dialog {
-            Dialog::Close => {
+            Dialog::Close(_) => {
                 modal = modal.frame(Frame::popup(&ctx.style()).inner_margin(14));
             }
             Dialog::Build(_) | Dialog::Setup(_) | Dialog::Import(..) => {
@@ -415,7 +438,7 @@ impl App {
             self.dialog = Some(dialog)
         }
     }
-    fn close_dialog(&mut self, ui: &mut Ui, ctx: &Context) -> bool {
+    fn close_dialog(&mut self, ui: &mut Ui, ctx: &Context, error: &mut Option<String>) -> bool {
         let dirty = self.dirty();
         let busy = self.monitor.busy() || self.agent.busy();
         ui.set_width(if dirty { 400. } else { 290. });
@@ -431,9 +454,9 @@ impl App {
         if busy {
             ui.colored_label(Color32::LIGHT_RED, "Active operations will be cancelled.");
         }
-        if self.notice != "Ready" && self.notice != "Saved" {
+        if let Some(message) = error.as_deref() {
             ui.add_space(8.);
-            ui.add(Label::new(RichText::new(&self.notice).size(12.5).color(Color32::LIGHT_RED)).wrap());
+            ui.add(Label::new(RichText::new(message).size(12.5).color(Color32::LIGHT_RED)).wrap());
         }
         ui.add_space(6.);
         let (save, quit, cancel) = ui
@@ -451,6 +474,7 @@ impl App {
         } else if save {
             if !self.finish_fields() {
                 self.notice = "Fix the invalid value before saving".into();
+                *error = Some(self.notice.clone());
                 return true;
             }
             if !self.saved {
@@ -463,6 +487,7 @@ impl App {
         };
         if let Err(e) = result {
             self.notice = e.to_string();
+            *error = Some(self.notice.clone());
             return true;
         }
         self.closing = true;
@@ -472,11 +497,11 @@ impl App {
     fn dialog_body(&mut self, ui: &mut Ui, dialog: &mut Dialog) -> bool {
         let ctx = ui.ctx().clone();
         let mut keep = true;
-        if !matches!(dialog, Dialog::Close) {
+        if !matches!(dialog, Dialog::Close(_)) {
             ui.set_width(510.);
         }
         match dialog {
-            Dialog::Close => return self.close_dialog(ui, &ctx),
+            Dialog::Close(error) => return self.close_dialog(ui, &ctx, error),
             Dialog::Info(title, body) => {
                 ui.heading(*title);
                 ui.label(*body);
@@ -498,6 +523,25 @@ impl App {
                     return false;
                 }
             }
+            Dialog::PasteCopy(name, text) => {
+                ui.heading("Paste file as");
+                ui.label("New file name (.h or .cpp)");
+                ui.text_edit_singleline(name);
+                if ui.button("Paste").clicked() {
+                    match self.project.with_copy(name, text) {
+                        Err(e) => self.notice = e.to_string(),
+                        Ok(next) => {
+                            self.project = next;
+                            self.panes.clear_selection();
+                            self.active.clone_from(name);
+                            self.wiring = false;
+                            self.editor.session += 1;
+                            self.edited();
+                            keep = false;
+                        }
+                    }
+                }
+            }
             Dialog::FileName(original, name) => {
                 let rename = original.is_some();
                 ui.heading(if rename { "Rename file" } else { "Add file" });
@@ -515,6 +559,7 @@ impl App {
                             self.project = new;
                             self.edited();
                             if let Some(old) = original {
+                                self.clear_cut(old);
                                 for tab in &mut self.panes.tabs {
                                     if tab == old {
                                         tab.clone_from(name);
@@ -612,6 +657,7 @@ impl App {
                 ui.label("Saving will remove this file from disk.");
                 if ui.button("Remove").clicked() {
                     self.panes.clear_selection();
+                    self.clear_cut(name);
                     self.project.files.remove(name);
                     self.panes.tabs.retain(|tab| tab != name);
                     self.edited();
@@ -637,7 +683,7 @@ impl App {
                 if ui.button("Apply").clicked() {
                     match self.apply_preferences(*dev, *ai_disabled) {
                         Ok(()) => {
-                            self.notice = "Preferences saved".into();
+                            self.notice = "Ready".into();
                             keep = false;
                         }
                         Err(e) => self.notice = e.to_string(),
@@ -788,7 +834,7 @@ impl eframe::App for App {
         if !self.closing && ctx.input(|i| i.viewport().close_requested()) && (self.dirty() || self.monitor.busy())
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.dialog = Some(Dialog::Close);
+            self.dialog = Some(Dialog::Close(None));
         }
         self.poll_agent(ctx);
         if self.dialog.is_none() && self.agent.pending.is_none() {

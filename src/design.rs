@@ -1,4 +1,5 @@
 //! Desktop wiring plans and the supported active-low digital topology.
+pub mod analog;
 mod proposal;
 pub use proposal::{project, propose};
 
@@ -82,6 +83,9 @@ fn component(kind: &str) -> (&str, Option<Property>) {
         "Red LED" | "LED" => ("LED", Some(Property::Color(Color::Red))),
         "Green LED" => ("LED", Some(Property::Color(Color::Green))),
         "Blue LED" => ("LED", Some(Property::Color(Color::Blue))),
+        "Potentiometer" => ("Potentiometer", Some(Property::Ohms(10000))),
+        "Capacitor" => ("Capacitor", Some(Property::Picofarads(100000))),
+        "Inductor" => ("Inductor", Some(Property::Nanohenries(10000))),
         "Battery" => ("Battery", Some(Property::Millivolts(5000))),
         "Fuse" => ("Fuse", Some(Property::Milliamps(500))),
         "Photoresistor" => ("Photoresistor", Some(Property::Ohms(10000))),
@@ -188,27 +192,123 @@ pub fn describe(bytes: &[u8]) -> crate::Result<Value> {
 }
 
 impl Design {
+    // Project only the supported steady-state wiring onto digital nets. Keep
+    // physical terminals and values in the saved design and connectivity hash.
+    fn digital_nets(&self, nets: &Nets) -> Result<Nets, String> {
+        let mut nodes = nets.clone();
+        let mut hidden = BTreeSet::new();
+        let mut links = false;
+        for (id, part) in &self.parts {
+            let kind = component(part).0;
+            match kind {
+                "Ground" | "Junction" => {
+                    hidden.insert(format!("{id}.{}", if kind == "Ground" { "GND" } else { "J" }));
+                }
+                "Fuse" | "Inductor" => {
+                    let a = format!("{id}.1");
+                    let b = format!("{id}.2");
+                    links = true;
+                    for terminal in [&a, &b] {
+                        if !nets.iter().any(|net| {
+                            net.contains(terminal)
+                                && net.iter().any(|other| other != terminal && !other.ends_with(".J"))
+                        }) {
+                            return Err(format!("Connect {terminal} in series with a channel or supply"));
+                        }
+                    }
+                    if connected(&nodes, &a, &b) {
+                        return Err(format!("Bypassed {kind} {id}"));
+                    }
+                    join(&mut nodes, a.clone(), b.clone());
+                    hidden.extend([a, b]);
+                }
+                _ => (),
+            }
+        }
+        for net in &mut nodes {
+            net.retain(|pin| !hidden.contains(pin));
+        }
+        if links && let Some(issue) = supply_conflict(&nodes).or_else(|| wiring_issue(&nodes, &self.parts)) {
+            return Err(issue);
+        }
+        hidden.clear();
+        for (id, part) in &self.parts {
+            if part == "Capacitor" {
+                let a = format!("{id}.1");
+                let b = format!("{id}.2");
+                let high = if connected(&nodes, &a, "uno.GND") {
+                    &b
+                } else if connected(&nodes, &b, "uno.GND") {
+                    &a
+                } else {
+                    return Err(format!("Wire {id} between GND and a supply or digital channel"));
+                };
+                let battery = self
+                    .parts
+                    .iter()
+                    .any(|(name, kind)| kind == "Battery" && connected(&nodes, high, &format!("{name}.+")));
+                if !battery
+                    && !["uno.5V", "uno.3V3"].iter().any(|p| connected(&nodes, high, p))
+                    && !(2..=13).any(|n| connected(&nodes, high, &format!("uno.D{n}")))
+                {
+                    return Err(format!("Wire {high} to 5V, 3V3 or a digital channel"));
+                }
+                hidden.extend([a, b]);
+            }
+        }
+        for net in &mut nodes {
+            net.retain(|pin| !hidden.contains(pin));
+        }
+        // A rail may have only ground symbols or bypass capacitors on it.
+        nodes.retain(|net| !(net.len() == 1 && ["uno.GND", "uno.5V", "uno.3V3"].iter().any(|p| net.contains(*p))));
+        Ok(nodes)
+    }
+
     // Compare complete nets, so a stray branch cannot silently disappear.
     fn interactive(&self, nets: &Nets) -> Result<Value, String> {
-        let mut nodes = nets.clone();
+        let mut digital = self.clone();
+        let mut wires = nets.clone();
+        let adc = analog::adc::Plan::partition(&mut digital, &mut wires)?;
+        digital.channels(&wires, adc)
+    }
+
+    fn channels(&self, nets: &Nets, adc: Option<analog::adc::Plan>) -> Result<Value, String> {
+        let mut nodes = self.digital_nets(nets)?;
+        let same = |a: &str, b: &str| connected(&nodes, a, b);
+        let ground = "uno.GND";
+        let mut expected = vec![];
         let mut resistors = BTreeSet::new();
+        let mut sources = vec!["uno.5V".to_owned()];
         for (id, part) in &self.parts {
             match component(part).0 {
-                UNO | "Pushbutton" | "Switch" | "LED" => (),
-                "Junction" => {
-                    let pin = format!("{id}.J");
-                    for net in &mut nodes {
-                        net.remove(&pin);
-                    }
-                }
                 "Resistor" => {
                     resistors.insert(id);
                 }
-                _ => return Err(format!("Unsupported part: {id} ({part})")),
+                "Battery" => {
+                    if self.properties.get(id).is_some_and(|v| !matches!(v, Property::Millivolts(5000))) {
+                        return Err(format!("Use a 5 V battery for digital pull-ups ({id})"));
+                    }
+                    let minus = format!("{id}.-");
+                    if !same(&minus, ground) {
+                        return Err(format!("Wire {minus} to GND"));
+                    }
+                    join(&mut expected, minus, ground.into());
+                    let plus = format!("{id}.+");
+                    if same(&plus, "uno.3V3") || sources.iter().any(|rail| same(&plus, rail)) {
+                        return Err(format!("Supply conflict: keep {plus} separate from other sources"));
+                    }
+                    sources.push(plus);
+                }
+                _ => (),
             }
         }
-        let same = |a: &str, b: &str| connected(&nodes, a, b);
-        let mut expected = vec![];
+        let supply = |pin: &str| {
+            sources
+                .iter()
+                .find(|s| same(pin, s))
+                .cloned()
+                .ok_or_else(|| format!("Wire {pin} to 5V or a separate 5 V battery positive"))
+        };
         let mut used = BTreeMap::new();
         let mut gpio = |signal: &str, id: &str| -> Result<u8, String> {
             let pin = (2..=13)
@@ -221,16 +321,25 @@ impl Design {
         };
         let mut inputs = BTreeMap::new();
         let mut outputs = BTreeMap::new();
-        let ground = "uno.GND";
         for (id, part) in &self.parts {
             let kind = component(part).0;
-            let input = matches!(kind, "Pushbutton" | "Switch");
-            if !input && kind != "LED" {
-                continue;
-            }
-            let mut signal = format!("{id}.A");
-            let mut common = format!("{id}.{}", if input { "B" } else { "K" });
-            if input && same(&signal, ground) {
+            let (signal_label, common_label, input) = match kind {
+                "Pushbutton" | "Switch" => ("A", "B", true),
+                "Photoresistor" => ("1", "2", true),
+                "Potentiometer" => ("W", "2", true),
+                "LED" | "Diode" => ("A", "K", false),
+                "Buzzer" => ("+", "-", false),
+                _ => continue,
+            };
+            let mut signal = format!("{id}.{signal_label}");
+            let mut common = format!("{id}.{common_label}");
+            if kind == "Potentiometer" {
+                let mut end = format!("{id}.1");
+                if same(&end, ground) {
+                    std::mem::swap(&mut common, &mut end);
+                }
+                join(&mut expected, end.clone(), supply(&end)?);
+            } else if input && same(&signal, ground) {
                 std::mem::swap(&mut signal, &mut common)
             }
             if !same(&common, ground) {
@@ -248,31 +357,31 @@ impl Design {
                     None
                 }
             });
-            let pull = resistor.is_some();
+            let pull = resistor.is_some() || kind == "Potentiometer";
             if let Some((r, near, far)) = resistor {
                 resistors.remove(r);
                 join(&mut expected, near, signal.clone());
                 if input {
-                    if !same(&far, "uno.5V") {
-                        return Err(format!("Wire {far} to 5V for the pull-up on {id}"));
+                    if kind == "Potentiometer" {
+                        return Err(format!("Wire {id}.W directly to D2–D13 without a pull-up"));
                     }
-                    join(&mut expected, far, "uno.5V".into());
+                    join(&mut expected, far.clone(), supply(&far)?);
                 } else {
                     signal = far;
                 }
-            } else if !input {
+            } else if !input && kind != "Buzzer" {
                 return Err(format!("Wire {signal} through a series resistor to D2–D13"));
             }
             let pin = gpio(&signal, id)?;
             join(&mut expected, signal, format!("uno.D{pin}"));
             if input {
-                inputs.insert(id, json!({"pin":pin,"pull":pull,"toggle":kind=="Switch"}));
+                inputs.insert(id, json!({"pin":pin,"pull":pull,"toggle":kind!="Pushbutton"}));
             } else {
                 outputs.insert(id, pin);
             }
         }
-        if inputs.is_empty() && outputs.is_empty() {
-            return Err("Add a button, switch or LED".into());
+        if adc.is_none() && inputs.is_empty() && outputs.is_empty() {
+            return Err("Add a digital input or output on D2–D13".into());
         }
         if let Some(id) = resistors.first() {
             return Err(format!("Unused resistor {id} · use one per LED or pull-up"));
@@ -282,7 +391,11 @@ impl Design {
         if nodes != expected {
             return Err("Unexpected branch or short in digital circuit".into());
         }
-        Ok(json!({"inputs":inputs,"outputs":outputs}))
+        let mut result = json!({"inputs":inputs,"outputs":outputs});
+        if let Some(adc) = adc {
+            result["adc"] = json!(adc);
+        }
+        Ok(result)
     }
 
     fn validate(&mut self) -> crate::Result<Value> {
@@ -342,6 +455,12 @@ impl Design {
         if self.wires.windows(2).any(|w| w[0] == w[1]) {
             return Err("Duplicate wire".into());
         }
+        // A wired ground symbol names the common Uno return everywhere.
+        for (id, kind) in &self.parts {
+            if kind == "Ground" && !endpoints.contains(&format!("{id}.GND")) {
+                join(&mut nets, format!("{id}.GND"), "uno.GND".into());
+            }
+        }
         nets.sort();
         let mut closed = None;
         for (id, kind) in &self.parts {
@@ -358,7 +477,7 @@ impl Design {
         let plan = warning.map_or_else(|| self.interactive(&nets), Err);
         let issue = match &plan {
             Ok(_) => String::new(),
-            Err(reason) => format!("{reason} · Design only"),
+            Err(reason) => format!("F5 digital · {reason}"),
         };
         let identity = if self.properties.is_empty() {
             json!([self.version, self.parts, nets])
@@ -382,6 +501,92 @@ mod tests {
 
     fn check(value: &Value) -> crate::Result<Value> {
         describe(value.to_string().as_bytes())
+    }
+
+    fn digital_parts() -> Value {
+        let mut graph = json!({"version":2, "parts":{
+            "uno":UNO, "Common":"Ground", "g":"Ground", "c":"Capacitor", "l":"Inductor",
+            "f":"Fuse", "b":"Battery", "pot":"Potentiometer", "sensor":"Photoresistor",
+            "buzz":"Buzzer", "d":"Diode", "r":"Resistor", "pull":"Resistor"
+        }, "layout":{}, "wires":[
+            ["Common.GND","b.-"], ["b.+","f.2"], ["f.1","pot.2"], ["pot.1","g.GND"],
+            ["pot.W","uno.D2"], ["sensor.2","uno.D3"], ["sensor.1","Common.GND"],
+            ["pull.1","sensor.2"], ["pull.2","uno.5V"], ["c.1","uno.5V"], ["c.2","g.GND"],
+            ["uno.D4","l.1"], ["l.2","buzz.+"], ["buzz.-","g.GND"],
+            ["uno.D5","r.2"], ["r.1","d.A"], ["d.K","Common.GND"]
+        ]});
+        for id in graph["parts"].clone().as_object().unwrap().keys() {
+            graph["layout"][id] = json!([0, 0]);
+        }
+        graph
+    }
+
+    #[test]
+    fn digital_library_models_share_ground_and_preserve_physical_nets() {
+        let mut graph = digital_parts();
+        let before = check(&graph).unwrap();
+        assert_eq!(before["ready"], true, "{}", before["issue"]);
+        assert_eq!(
+            before["interactive"],
+            json!({"inputs":{
+            "pot":{"pin":2,"toggle":true,"pull":true},
+            "sensor":{"pin":3,"toggle":true,"pull":true}
+        },"outputs":{"buzz":4,"d":5}})
+        );
+        let nets: Nets = serde_json::from_value(before["nets"].clone()).unwrap();
+        assert!(connected(&nets, "Common.GND", "uno.GND") && connected(&nets, "g.GND", "Common.GND"));
+        assert!(!connected(&nets, "l.1", "l.2"));
+        graph["wires"].as_array_mut().unwrap().reverse();
+        for pair in graph["wires"].as_array_mut().unwrap() {
+            pair.as_array_mut().unwrap().reverse();
+        }
+        assert_eq!(check(&graph).unwrap(), before);
+        graph["wires"].as_array_mut().unwrap().push(json!(["Common.GND", "uno.GND"]));
+        assert_eq!(check(&graph).unwrap()["interactive"], before["interactive"]);
+    }
+
+    #[test]
+    fn digital_models_fail_closed_on_invalid_branches_and_sources() {
+        for (a, b) in [
+            ("g.GND", "uno.5V"),
+            ("f.1", "uno.5V"),
+            ("l.2", "uno.D6"),
+            ("f.1", "b.+"),
+            ("pot.W", "uno.5V"),
+            ("sensor.2", "uno.GND"),
+            ("d.K", "d.A"),
+            ("buzz.+", "uno.3V3"),
+        ] {
+            let mut graph = digital_parts();
+            graph["wires"].as_array_mut().unwrap().push(json!([a, b]));
+            let result = check(&graph).unwrap();
+            assert_eq!(result["ready"], false, "{a} {b}");
+            assert!(result["interactive"].is_null());
+        }
+        let mut graph = digital_parts();
+        graph["properties"] = json!({"b":{"millivolts":9000}});
+        assert!(check(&graph).unwrap()["issue"].as_str().unwrap().contains("5 V"));
+        for (i, pair) in [(9, json!(["c.1", "pot.W"])), (9, json!(["c.1", "b.+"])), (10, json!(["c.2", "uno.D3"]))]
+        {
+            let mut graph = digital_parts();
+            graph["wires"][i] = pair;
+            assert_eq!(check(&graph).unwrap()["ready"], i == 9);
+        }
+    }
+
+    #[test]
+    fn series_links_cannot_hide_dead_ends_or_supply_shorts() {
+        let mut graph = digital_parts();
+        graph["parts"]["j"] = json!("Junction");
+        graph["layout"]["j"] = json!([0, 0]);
+        graph["wires"][11] = json!(["j.J", "l.1"]);
+        graph["wires"].as_array_mut().unwrap().push(json!(["uno.D4", "buzz.+"]));
+        assert!(check(&graph).unwrap()["issue"].as_str().unwrap().contains("l.1"));
+        let mut graph = digital_parts();
+        graph["wires"][11] = json!(["uno.5V", "l.1"]);
+        graph["wires"][12] = json!(["Common.GND", "l.2"]);
+        graph["wires"].as_array_mut().unwrap().push(json!(["uno.D4", "buzz.+"]));
+        assert!(check(&graph).unwrap()["issue"].as_str().unwrap().contains("Supply conflict"));
     }
 
     #[test]

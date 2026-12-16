@@ -189,12 +189,13 @@ impl Limits {
             tip.push_str(&format!(" · updated {}", local_time(t)));
         }
         let count = if self.windows.is_empty() { 2 } else { self.windows.len() };
-        let width = rect.width() / count as f32;
+        let gap = if count == 2 { 4. } else { 0. };
+        let width = (rect.width() - gap) / count as f32;
         for i in 0..count {
             let window = self.windows.get(i);
             let label = window.map_or(["5h", "7d"][i], |w| w.label.as_str());
             let left = window.map(|w| 100 - w.used);
-            let x = rect.left() + i as f32 * width + 4.;
+            let x = rect.left() + i as f32 * (width + gap) + 4.;
             let y = rect.center().y;
             let color = match left {
                 _ if stale => MUTED,
@@ -220,12 +221,12 @@ impl Limits {
                 if stale { rgb(0xeb8b4c) } else { INK },
             );
             let mut bar = Rect::from_min_size(pos2(x, y + 5.), vec2(width - 8., 5.));
-            ui.painter().rect_filled(bar, 2., if response.hovered() { rgb(0x55585d) } else { BORDER });
+            ui.painter().rect_filled(bar, 0., if response.hovered() { rgb(0x55585d) } else { BORDER });
             if let Some(w) = window {
                 let remaining = 100 - w.used;
                 bar.set_width(bar.width() * remaining as f32 / 100.);
                 if remaining > 0 {
-                    ui.painter().rect_filled(bar, 2., color);
+                    ui.painter().rect_filled(bar, 0., color);
                 }
                 tip.push_str(&format!("\n{label} · {remaining}% left ({}% used)", w.used));
                 if let Some(reset) = w.reset {

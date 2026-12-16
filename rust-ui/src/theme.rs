@@ -137,7 +137,7 @@ pub fn scroll_ends<R>(ui: &mut Ui, mut scroll: scroll_area::ScrollAreaOutput<R>,
     let mut button = Rect::from_min_size(start, Vec2::splat(14.));
     let p = ui.painter();
     for sign in [-1, 1] {
-        let res = ui.interact(button, scroll.id.with(sign), Sense::click());
+        let res = ui.interact(button, scroll.id.with(("arrow", sign)), Sense::click());
         p.rect(
             button.shrink(0.5),
             0.,
@@ -169,6 +169,46 @@ pub fn scroll_ends<R>(ui: &mut Ui, mut scroll: scroll_area::ScrollAreaOutput<R>,
 
 pub fn chat_message(ui: &mut Ui, role: &str, body: &str) {
     ui.add_space(9.);
-    ui.colored_label(if role == "You" { MUTED } else { crate::TEAL }, role);
-    ui.add(Label::new(body).wrap().selectable(true));
+    if role == "You" {
+        Frame::new()
+            .outer_margin(Margin { left: 16, ..Default::default() })
+            .inner_margin(Margin::symmetric(10, 7))
+            .corner_radius(6)
+            .fill(rgb(0x27292c))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(Label::new(body).wrap().selectable(true));
+            });
+    } else {
+        ui.colored_label(crate::TEAL, role);
+        ui.add(Label::new(body).wrap().selectable(true));
+    }
+}
+
+pub fn show_diff(ui: &mut Ui, diff: &str) {
+    let colors = |line: &str| match line.as_bytes() {
+        [b'+', b' ', ..] => (rgb(0xb1e5c2), rgb(0x173327)),
+        [b'-', b' ', ..] => (rgb(0xf0b4b6), rgb(0x3c2126)),
+        _ => (INK, Color32::TRANSPARENT),
+    };
+    // Group adjacent lines so large file replacements stay selectable as blocks.
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.;
+        let mut remaining = diff;
+        let mut lines = diff.split_inclusive('\n').peekable();
+        while let Some(line) = lines.next() {
+            let (fg, bg) = colors(line);
+            let mut len = line.len();
+            while let Some(next) = lines.next_if(|next| colors(next) == (fg, bg)) {
+                len += next.len();
+            }
+            let (block, rest) = remaining.split_at(len);
+            remaining = rest;
+            let text = block.strip_suffix('\n').unwrap_or(block);
+            Frame::new().fill(bg).inner_margin(Margin::symmetric(4, 2)).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.add(Label::new(RichText::new(text).monospace().color(fg)).selectable(true));
+            });
+        }
+    });
 }

@@ -1398,6 +1398,11 @@ fn analog_window_solves_without_firmware_and_switches_to_transient() {
         }
     };
     wait_for(&mut app, "ADC 512 / 1023");
+    assert_eq!(app.sound.requested_gain(), 0);
+    let d7 = text_shapes(frame(&mut app, &ctx, vec![])).filter(|(s, ..)| s == "HIGH").last().unwrap().1.center();
+    click(&mut app, &ctx, d7);
+    wait_for(&mut app, "ADC 512 / 1023");
+    assert_eq!(app.sound.requested_gain(), 25);
     dialog_click(&mut app, &ctx, "Transient");
     wait_for(&mut app, "t = 10.000000 ms");
     dialog_click(&mut app, &ctx, "LOW");
@@ -1428,13 +1433,11 @@ fn live_analog_window() {
     };
     wait(&mut app, false);
     let labels = dialog_labels(&mut app, &ctx);
-    assert!(labels.contains("RV1 wiper") && labels.contains("Play buzzer"), "{labels}");
+    assert!(labels.contains("RV1 · A0") && labels.contains("Wiper") && labels.contains("BZ1 · D7"), "{labels}");
     assert_eq!(app.monitor.contacts.adc["RV1"], 500);
     app.monitor.contacts.adc.insert("RV1".into(), 1000);
     wait(&mut app, true);
-    dialog_click(&mut app, &ctx, "Play buzzer · 0.2 s");
-    std::thread::sleep(Duration::from_millis(100));
-    assert!(!dialog_labels(&mut app, &ctx).contains("Audio unavailable"));
+    assert!(dialog_labels(&mut app, &ctx).contains("On · HIGH"));
     app.monitor.contacts.stop = true;
     while app.monitor.busy() {
         assert!(Instant::now() < until);
@@ -1561,4 +1564,46 @@ fn simulator_setup_prompts_preserve_projects_and_match_protocol() {
         assert_eq!(project.snapshot("uno", true, None).unwrap().requirement, expected);
         assert_eq!(project.snapshot("uno", false, None).unwrap().requirement, Requirement::None);
     }
+}
+
+#[test]
+fn live_circuit_master_volume_follows_output_pause_and_stop() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("Analog");
+    app.monitor.sample = 1 | (1 << 7);
+    let text = dialog_labels(&mut app, &ctx);
+    assert!(!text.contains("Play buzzer") && text.contains("Undriven"), "{text}");
+    assert_eq!(app.sound.requested_gain(), 0);
+    app.monitor.sample |= 1 << 23;
+    let text = dialog_labels(&mut app, &ctx);
+    for s in ["RV1 · A0", "Potentiometer", "50.0%", "BZ1 · D7", "On · HIGH"] {
+        assert!(text.contains(s), "{s} missing in {text}");
+    }
+    assert_eq!(app.sound.requested_gain(), 25);
+    app.monitor.sample &= !(1 << 7);
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.sound.requested_gain(), 0);
+    app.monitor.sample |= 1 << 7;
+    let control = |name| ctx.read_response(Id::new(name)).unwrap().rect.center();
+    click(&mut app, &ctx, control("circuit-mute"));
+    assert_eq!(app.sound.requested_gain(), 0);
+    click(&mut app, &ctx, control("circuit-mute"));
+    assert_eq!(app.sound.requested_gain(), 25);
+    click(&mut app, &ctx, control("circuit-volume"));
+    let output = frame(&mut app, &ctx, vec![]);
+    let pct = text_shapes(output).find(|(label, ..)| label == "25%").unwrap().1;
+    click(&mut app, &ctx, pct.left_center() - vec2(30., 0.));
+    let gain = app.sound.requested_gain();
+    assert!(gain > 50, "{gain}");
+    click(&mut app, &ctx, control("circuit-volume"));
+    dialog_click(&mut app, &ctx, "Pause");
+    assert_eq!(app.sound.requested_gain(), 0);
+    dialog_click(&mut app, &ctx, "Resume");
+    assert_eq!(app.sound.requested_gain(), gain);
+    app.wiring = false;
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.sound.requested_gain(), gain);
+    app.monitor.contacts.stop = true;
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.sound.requested_gain(), 0);
 }

@@ -35,6 +35,7 @@ pub struct Contacts {
     pub restart: bool,
     closed: u16,
     held: u16,
+    held_adc: Option<String>,
     pub stop: bool,
 }
 impl Contacts {
@@ -49,7 +50,22 @@ impl Contacts {
             }
         }
     }
+    pub fn press_adc(&mut self, id: &str, toggle: bool) {
+        let value = self.adc.entry(id.into()).or_default();
+        if toggle {
+            *value = if *value == 0 { 1000 } else { 0 };
+        } else {
+            *value = 1000;
+            self.held_adc = Some(id.into());
+        }
+    }
+    pub fn closed(&self, pin: u64) -> bool {
+        self.closed & (1 << pin) != 0
+    }
     pub fn release(&mut self) {
+        if let Some(id) = self.held_adc.take() {
+            self.adc.insert(id, 0);
+        }
         self.closed &= !self.held;
         self.held = 0;
     }
@@ -82,13 +98,14 @@ impl Monitor {
         if self.busy() {
             return Err("An operation is already active".into());
         }
-        let op = Arc::new(Operation::default());
+        let op = Arc::new(Operation::for_project(&snapshot.project.name));
         let task = op.clone();
         let handle = thread::Builder::new().name("siflux-build".into()).spawn(move || {
-            let result = match crate::setup::tools() {
+            let mut result = match crate::setup::tools() {
                 Ok(path) => task.run_with_tools(&snapshot.bytes, Some(&path)),
                 Err(e) => json!({"error":e.to_string()}),
             };
+            explain_adc_failure(&mut result, &snapshot.bytes);
             ctx.request_repaint();
             result
         })?;
@@ -128,7 +145,9 @@ impl Monitor {
     fn finish(&mut self, mut value: Value) {
         self.sample = 0;
         self.show = true;
-        if value["measurement"].is_object() {
+        if value["error"].is_string() {
+            self.tab = 0;
+        } else if value["measurement"].is_object() {
             self.tab = 1;
         }
         let uart =
@@ -253,7 +272,13 @@ impl Monitor {
         if self.result["error"].is_string() {
             ui.colored_label(
                 Color32::LIGHT_RED,
-                if self.preview { "Failed · sample diagnostics" } else { "Failed · F8 diagnostic" },
+                if self.preview {
+                    "Failed · sample diagnostics"
+                } else if self.data.contains("error:") {
+                    "Failed · F8 diagnostic"
+                } else {
+                    "Failed · see Build output"
+                },
             );
         }
         match self.tab {
@@ -351,4 +376,43 @@ fn simulated_contact_commands() {
     assert_eq!(contacts.command(), 2);
     contacts.restart = true;
     assert_eq!(contacts.command(), 1);
+}
+
+#[test]
+fn failures_reveal_build_output() {
+    let mut monitor = Monitor::initial(true);
+    monitor.tab = 2;
+    monitor.finish(json!({"error":"All runs kept"}));
+    assert!(monitor.show);
+    assert_eq!(monitor.tab, 0);
+    assert!(monitor.data.contains("All runs kept"));
+}
+
+// Older workers report the ADC requirement without identifying the offending pin.
+// Use the approved snapshot, never the currently edited wiring.
+fn explain_adc_failure(result: &mut Value, snapshot: &[u8]) {
+    if result["error"] != "offline tool failed"
+        || !result["log"].as_str().is_some_and(|log| {
+            log.lines().any(|l| l == "Digital simulation failed: analogRead requires a connected A0-A5 channel")
+        })
+    {
+        return;
+    }
+    let Ok(input) = serde_json::from_slice::<Value>(snapshot) else { return };
+    let Ok(graph) = serde_json::to_vec(&input["circuit"]) else { return };
+    let Ok(info) = embedded_lab::desktop::describe(&graph) else { return };
+    let Some(mask) = info["interactive"]["adc"]["mask"].as_u64() else { return };
+    let pins = (0..6).filter(|n| mask & (1 << n) != 0).map(|n| format!("A{n}")).collect::<Vec<_>>().join(", ");
+    result["error"] = json!(format!(
+        "Simulation stopped during analogRead(). Connected inputs: {pins}.\nCheck every analogRead(), including calls inside randomSeed(). Use a wired input or connect the missing pin."
+    ));
+}
+
+#[test]
+fn disconnected_adc_explains_wiring_and_preserves_log() {
+    let log = "Digital simulation failed: analogRead requires a connected A0-A5 channel\n";
+    let mut failure = json!({"error":"offline tool failed","log":log});
+    explain_adc_failure(&mut failure, &Project::new("Analog").snapshot("uno", true, None).unwrap().bytes);
+    assert!(failure["error"].as_str().unwrap().contains("Connected inputs: A0."));
+    assert_eq!(failure["log"], log);
 }

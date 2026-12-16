@@ -3,6 +3,7 @@ mod canvas;
 mod chrome;
 mod codex;
 mod editor;
+mod history;
 mod limits;
 mod preferences;
 mod preview;
@@ -103,6 +104,7 @@ enum Dialog {
     Save(String, bool),
     Open(Vec<String>),
     Setup(Box<setup::Status>),
+    History(history::History),
     Import(String, Option<(Book, Vec<String>)>),
     Replace(Project, bool),
     Close(Option<String>),
@@ -147,6 +149,7 @@ struct App {
     profiles: Vec<(String, String)>,
     wiring: bool,
     canvas: Canvas,
+    sound: canvas::Buzzer,
     monitor: Monitor,
     dialog: Option<Dialog>,
     notice: String,
@@ -179,6 +182,7 @@ impl App {
             profiles: embedded_lab::desktop::board_labels(),
             wiring: false,
             canvas: Canvas::default(),
+            sound: canvas::Buzzer::default(),
             monitor: Monitor::initial(false),
             dialog: None,
             notice: "Ready".into(),
@@ -592,6 +596,7 @@ impl App {
                     }
                 }
             }
+            Dialog::History(history) => return history.show(ui),
             Dialog::Setup(status) => return status.show(ui),
             Dialog::Import(path, source) => {
                 ui.heading("Open a copy from another sketchbook");

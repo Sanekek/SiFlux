@@ -6,8 +6,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub const TEAL: Color32 = Color32::from_rgb(72, 212, 190);
 mod analog;
 mod buzzer;
+pub(crate) use buzzer::Buzzer;
 mod geometry;
 mod library;
+mod live;
 mod paint;
 mod review;
 pub use review::Review;
@@ -55,7 +57,7 @@ struct CopiedPart {
 pub struct Canvas {
     info: Value,
     analog: analog::Panel,
-    buzzer: buzzer::Buzzer,
+    live: live::State,
     colors: paint::WireColors,
     diagram: Diagram,
     routes: Routes,
@@ -78,6 +80,12 @@ pub struct Canvas {
     pub command: Option<Command>,
     pasted: bool,
     pub show_library: bool,
+}
+fn view_fit(bounds: Rect) -> f32 {
+    (bounds.width() / 800.).min(bounds.height() / 410.).clamp(0.01, 2.5)
+}
+fn driven_high(sample: u32, pin: u64) -> bool {
+    sample & (sample >> 16) & (1 << pin) != 0
 }
 fn snap(p: Vec2, free: bool) -> Vec2 {
     if free { p.round() } else { (p / 20.).round() * 20. }
@@ -157,6 +165,21 @@ impl Canvas {
         let routes = Routes::new(&diagram);
         let colors = paint::WireColors::default().updated(&info);
         Self { info, colors, diagram, routes, ..Default::default() }
+    }
+    pub fn buzzer_active(&self, sample: u32, analog_visible: bool) -> bool {
+        if sample & 1 != 0 {
+            return self.panel()["outputs"].as_object().into_iter().flatten().any(|(id, pin)| {
+                self.info["components"][id]["kind"] == "Buzzer"
+                    && pin.as_u64().is_some_and(|n| driven_high(sample, n))
+            });
+        }
+        analog_visible
+            && self.analog.open
+            && self.info["components"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .any(|(id, c)| c["kind"] == "Buzzer" && self.analog.active(id, "Buzzer"))
     }
     pub fn panel(&self) -> &Value {
         &self.info["interactive"]
@@ -464,7 +487,7 @@ impl Canvas {
             ("Inductor", "coil short"),
             ("Fuse", "fuse intact"),
             ("Battery", "ideal 5 V"),
-            ("Buzzer", "play tone when HIGH"),
+            ("Buzzer", "sounds when HIGH"),
             ("Diode", "diode drive only"),
         ] {
             if kinds.contains(kind) {
@@ -529,7 +552,17 @@ impl Canvas {
             self.model_notes()
         )
     }
+    pub fn end_live(&mut self) {
+        if let Some(camera) = self.live.editor {
+            (self.zoom, self.pan) = camera;
+            self.live = live::State::default();
+        }
+    }
     fn toolbar(&mut self, ui: &mut Ui, g: &mut Value, locked: bool, sample: u32, contacts: &mut Contacts) -> Rect {
+        if sample & 1 != 0 {
+            return self.live_toolbar(ui, contacts);
+        }
+        self.end_live();
         let r = ui.max_rect();
         let mut bar =
             pane(ui, Rect::from_min_size(r.min + vec2(12., 5.), vec2(r.width() - 24., 30.)), "wiring-actions");
@@ -545,14 +578,6 @@ impl Canvas {
             if ui.add(Button::new("Reset view").frame(false)).clicked() {
                 self.zoom = 0.;
             }
-            if sample & 1 != 0 {
-                if ui.add(Button::new(if contacts.paused { "Resume" } else { "Pause" }).frame(false)).clicked() {
-                    contacts.paused = !contacts.paused;
-                }
-                if ui.add(Button::new("Restart").frame(false)).clicked() {
-                    contacts.restart = true;
-                }
-            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(9.);
                 if ui.add_enabled(!locked, Button::new("Clear wires").frame(false)).clicked() {
@@ -560,7 +585,7 @@ impl Canvas {
                 }
             });
         });
-        let hint = if sample & 1 != 0 { self.levels(sample) } else { self.hint() };
+        let hint = self.hint();
         let analog = self.info["graph"]["version"] == 2 && !locked;
         let left = if analog { 100. } else { 14. };
         let label =
@@ -603,7 +628,7 @@ impl Canvas {
         Rect::from_min_max(r.min + vec2(0., 40.), footer.right_top())
     }
     fn view(&mut self, ui: &Ui, bounds: Rect, res: &Response) -> paint::View {
-        let fit = (bounds.width() / 800.).min(bounds.height() / 410.).clamp(0.01, 2.5);
+        let fit = view_fit(bounds);
         if self.zoom == 0. {
             self.zoom = 0.78;
             self.pan = Vec2::ZERO;
@@ -611,17 +636,20 @@ impl Canvas {
         let mut z = (self.zoom * fit).min(2.5);
         let center = pos2(400., 205.);
         if self.gesture.is_none()
+            && self.live.drag.is_none()
+            && (!res.ctx.is_using_pointer() || self.live.editor.is_none())
             && let Some(pos) = res.hover_pos()
         {
             let scroll = ui.input(|i| i.raw_scroll_delta.y);
             if scroll != 0. {
+                self.live.auto_fit = false;
                 self.zoom = (self.zoom * 1.12_f32.powf(scroll.signum())).clamp(0.35, 4_f32.min(2.5 / fit));
                 let next = self.zoom * fit;
                 self.pan += (pos - bounds.center() - self.pan) * (1. - next / z);
                 z = next;
             }
         }
-        if std::mem::take(&mut self.reveal) {
+        if self.live.editor.is_none() && std::mem::take(&mut self.reveal) {
             let area = self
                 .selected
                 .iter()
@@ -767,60 +795,20 @@ impl Canvas {
             }
         }
     }
-    fn live_inputs(&mut self, ui: &Ui, contacts: &mut Contacts, sample: u32) {
-        let panel = &self.info["interactive"];
-        let buzzers: Vec<_> = panel["outputs"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(id, _)| self.info["components"][*id]["kind"] == "Buzzer")
-            .filter_map(|(_, v)| v.as_u64())
-            .collect();
-        if panel["adc"].is_null() && buzzers.is_empty() {
-            return;
-        }
-        Window::new("Live circuit").default_width(300.).vscroll(true).show(ui.ctx(), |ui| {
-            if panel["adc"].is_object() {
-                ui.label("A0–A5 · 5 V reference · 100 µs step");
-                for (id, kind) in panel["adc"]["controls"].as_object().into_iter().flatten() {
-                    match kind.as_str() {
-                        Some("Potentiometer" | "Photoresistor") => {
-                            let position = contacts.adc.entry(id.clone()).or_insert(500);
-                            let label = if kind == "Potentiometer" { "wiper" } else { "light" };
-                            ui.add(Slider::new(position, 0..=1000).text(format!("{id} {label}")));
-                        }
-                        _ => {
-                            let position = contacts.adc.entry(id.clone()).or_default();
-                            let mut closed = *position != 0;
-                            if ui.checkbox(&mut closed, format!("{id} closed")).changed() {
-                                *position = if closed { 1000 } else { 0 };
-                            }
-                        }
-                    }
-                }
-            }
-            if !buzzers.is_empty() {
-                let active = buzzers.iter().any(|n| sample & (sample >> 16) & (1 << n) != 0);
-                self.buzzer.button(ui, active);
-            }
-        });
-    }
-
     pub fn draw(&mut self, ui: &mut Ui, g: &mut Value, sample: u32, locked: bool, contacts: &mut Contacts) {
+        let running = sample & 1 != 0;
+        let locked = locked || running;
         let bounds = self.toolbar(ui, g, locked, sample, contacts);
         if locked {
             self.analog.open = false;
         } else {
-            self.analog.show(ui, &self.info, &mut self.buzzer);
-        }
-        if sample & 1 != 0 && ui.is_enabled() {
-            self.live_inputs(ui, contacts, sample);
+            self.analog.show(ui, &self.info);
         }
         if !bounds.is_positive() {
             return;
         }
         let response = ui.interact(bounds, ui.id().with("board"), Sense::click_and_drag());
-        let view = self.view(ui, bounds, &response);
+        let mut view = self.view(ui, bounds, &response);
         let pos = ui.input(|i| i.pointer.interact_pos());
         let pointer = pos.map(|pt| view.local(pt));
         let mods = ui.input(|i| i.modifiers);
@@ -828,15 +816,15 @@ impl Canvas {
         let space = ui.input(|i| i.key_down(Key::Space));
         let canceled = ui.input(|i| i.key_pressed(Key::Escape) || i.events.contains(&Event::WindowFocused(false)));
         let editing = self.inline.is_some();
-        if sample & 1 != 0
-            && ui.is_enabled()
-            && response.is_pointer_button_down_on()
-            && ui.input(|i| i.pointer.primary_pressed())
-            && let Some(id) = pointer.and_then(|p| self.diagram.body(p))
-        {
-            contacts.press(&self.panel()["inputs"][id], mods.shift);
+        if running {
+            self.live_controls(ui, &response, &mut view, sample, contacts);
         }
-        if locked && response.dragged() && (space || response.dragged_by(PointerButton::Middle)) {
+        if locked
+            && self.live.drag.is_none()
+            && response.dragged()
+            && (space || response.dragged_by(PointerButton::Middle))
+        {
+            self.live.auto_fit = false;
             self.pan += response.drag_delta();
             ui.ctx().request_repaint();
         }
@@ -926,10 +914,13 @@ impl Canvas {
         self.render(
             &p,
             view,
-            pointer.filter(|_| response.contains_pointer() || self.gesture.is_some()),
-            sample,
+            pointer.filter(|_| !running && (response.contains_pointer() || self.gesture.is_some())),
+            running.then_some((sample, &*contacts)),
             None,
         );
+        if running {
+            self.live_overlay(ui, &p, view, sample, contacts);
+        }
         if self.inline.is_some() {
             self.edit_label(ui, g, view);
         }
@@ -948,7 +939,7 @@ mod tests {
             "wires":[["s.1","uno.D2"],["s.2","g.GND"],["b.+","uno.D4"],["b.-","g.GND"]]});
         let canvas = Canvas::load(&graph).unwrap();
         assert!(canvas.hint().contains("s D2 INPUT_PULLUP"));
-        assert!(canvas.hint().contains("play tone when HIGH"));
+        assert!(canvas.hint().contains("sounds when HIGH"));
         assert!(canvas.levels(1 | 4 | 16).contains("b D4 undriven"));
         assert!(canvas.levels(1 | 4).contains("HIGH (dark)"));
         let driven = canvas.levels(1 | 16 | (16 << 16));

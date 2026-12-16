@@ -2,6 +2,8 @@
 //! The UI freezes the full snapshot before asking the operator to trust it.
 pub use crate::design::{analog, describe, part_offset, project};
 #[cfg(target_os = "linux")]
+pub use crate::live::history::{HistoryEntry, run_history};
+#[cfg(target_os = "linux")]
 pub use crate::live::interactive::{Simulator, simulator};
 use crate::{Result, Trace, live, process::Control, score, summary};
 use serde::Deserialize;
@@ -112,12 +114,22 @@ fn validated_panel(data: &Value) -> Result<Panel> {
 }
 
 fn request(control: &Control, input: &[u8]) -> Result<Value> {
-    request_with_tools(control, input, None)
+    request_with_tools(control, input, None, None)
 }
 
-fn request_with_tools(control: &Control, input: &[u8], tools: Option<&std::path::Path>) -> Result<Value> {
+fn request_with_tools(
+    control: &Control,
+    input: &[u8],
+    tools: Option<&std::path::Path>,
+    name: Option<&str>,
+) -> Result<Value> {
     let lock = || match tools {
-        Some(path) => live::desktop_tools(path).map_err(|e| format!("Check Tools → Setup and folders. {e}")),
+        Some(path) => live::desktop_tools(path)
+            .map(|mut t| {
+                t.history_name = name.filter(|n| valid_base(n)).map(str::to_owned);
+                t
+            })
+            .map_err(|e| format!("Check Tools → Setup and folders. {e}")),
         None => live::lock_root().map_err(|e| e.to_string()),
     };
     if input == b"boards" {
@@ -243,15 +255,19 @@ pub(crate) enum UartInput {
 
 /// One worker per operator-approved snapshot. Only the worker calls run.
 /// The event loop can cancel and exchange panel state without FFI or blocking.
-pub struct Operation(Control);
+pub struct Operation(Control, Option<String>);
 
 impl Default for Operation {
     fn default() -> Self {
-        Self(Control { diagnostics: Some(Default::default()), ..Default::default() })
+        Self(Control { diagnostics: Some(Default::default()), ..Default::default() }, None)
     }
 }
 
 impl Operation {
+    pub fn for_project(name: &str) -> Self {
+        Self(Self::default().0, Some(name.to_owned()))
+    }
+
     pub fn run(&self, snapshot: &[u8]) -> Value {
         self.run_with_tools(snapshot, None)
     }
@@ -261,7 +277,7 @@ impl Operation {
         if snapshot.len() > 3_200_000 || snapshot.first() != Some(&b'{') {
             return json!({"error":"Expected a bounded sketch snapshot"});
         }
-        let result = request_with_tools(&self.0, snapshot, tools);
+        let result = request_with_tools(&self.0, snapshot, tools, self.1.as_deref());
         if let Ok(mut input) = self.0.uart_input.lock() {
             *input = UartInput::Closed;
         }

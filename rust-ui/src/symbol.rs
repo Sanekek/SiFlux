@@ -15,14 +15,24 @@ pub fn lead(kind: &str) -> f32 {
         _ => 40.,
     }
 }
+pub struct State {
+    pub lit: bool,
+    pub tint: Color32,
+    pub setting: Option<f32>,
+}
+impl Default for State {
+    fn default() -> Self {
+        Self { lit: false, tint: rgb(0xeb9388), setting: None }
+    }
+}
 pub fn icon(p: &Painter, mid: Pos2, kind: &str) {
-    paint(p, mid, kind, 0.52, 0, 46., None);
+    paint(p, mid, kind, 0.52, 0, 46., State::default());
 }
-pub fn draw(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, lit: bool, tint: Color32) {
-    paint(p, mid, kind, z, deg, lead(kind), Some((lit, tint)));
+pub fn draw(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, state: State) {
+    paint(p, mid, kind, z, deg, lead(kind), state);
 }
-fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state: Option<(bool, Color32)>) {
-    let (lit, tint) = state.unwrap_or((false, rgb(0xeb9388)));
+fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state: State) {
+    let State { lit, tint, setting } = state;
     let point = |x: f32, y: f32| mid + rotate(vec2(x, y), deg) * z;
     let highlight = lit && matches!(kind, "Buzzer" | "Potentiometer" | "Photoresistor");
     let ink = Stroke::new(2.2 * z, if highlight { rgb(0x48d4be) } else { rgb(0xe1e3e6) });
@@ -138,9 +148,14 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
             leads(24.);
             rect(24., 8.);
             if kind == "Potentiometer" {
-                p.arrow(point(0., 32.), rotate(vec2(0., -23.), deg) * z, ink);
+                let wiper = (setting.unwrap_or(0.5) - 0.5) * 40.;
+                p.arrow(point(0., 32.), rotate(vec2(wiper, -23.), deg) * z, ink);
             }
             if kind == "Photoresistor" {
+                if let Some(light) = setting {
+                    let bar = Rect::from_two_pos(point(-21., -5.), point(-21. + light * 42., 5.));
+                    p.rect_filled(bar, 1., rgb(0xf2cc93));
+                }
                 for x in [-8., 4.] {
                     p.arrow(point(x - 8., -24.), rotate(vec2(8., 10.), deg) * z, ink);
                 }

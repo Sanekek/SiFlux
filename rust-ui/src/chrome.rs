@@ -406,6 +406,9 @@ impl App {
             if item(ui, "Setup and folders…", "", true) {
                 self.dialog = Some(Dialog::Setup(Box::new(crate::setup::Status::new(&self.book))));
             }
+            if item(ui, "Run history…", "", idle) {
+                self.dialog = Some(Dialog::History(crate::history::History::load(ui.ctx(), None)));
+            }
             if item(ui, "Serial monitor", "", true) {
                 self.monitor.tab = 2;
                 self.monitor.show = true;
@@ -745,7 +748,7 @@ impl App {
         }
         let mut x = 0.;
         for (i, (name, w)) in [("Parts", 74.), ("Pin inspector", 137.), ("Files", 74.)].into_iter().enumerate() {
-            if i == 0 && !self.wiring {
+            if i == 0 && (!self.wiring || self.monitor.sample & 1 != 0) {
                 continue;
             }
             if tab(ui, x, name, w, self.panes.section == i).clicked() {
@@ -1145,7 +1148,12 @@ impl App {
             }
         }
     }
+    // Reclaim the disabled parts library while the live inspector is open.
+    fn hide_parts(&self) -> bool {
+        self.wiring && self.monitor.sample & 1 != 0 && self.panes.section == 0
+    }
     fn status(&mut self, ui: &mut Ui) {
+        let hide_parts = self.hide_parts();
         let r = ui.max_rect();
         let left = r.min + vec2(8., 2.);
         let side = Rect::from_min_size(left, vec2(116., 30.));
@@ -1160,8 +1168,14 @@ impl App {
             if index == 2 && self.ai_disabled {
                 continue;
             }
-            if flat(ui, rect, &format!("  {label}"), *on).clicked() {
-                *on = !*on;
+            let hidden = index == 0 && hide_parts;
+            if flat(ui, rect, &format!("  {label}"), *on && !hidden).clicked() {
+                if hidden {
+                    self.panes.section = 1;
+                    *on = true;
+                } else {
+                    *on = !*on;
+                }
             }
             let icon = Rect::from_center_size(rect.left_center() + vec2(16., 0.), vec2(12., 12.));
             let pen = Stroke::new(1.3_f32, INK);
@@ -1182,7 +1196,12 @@ impl App {
             }
             x = toggle.right() + 12.;
         }
-        let status = Rect::from_min_max(pos2(x, r.top()), output.left_bottom() - vec2(12., 0.));
+        let mut status = Rect::from_min_max(pos2(x, r.top()), output.left_bottom() - vec2(12., 0.));
+        if self.project.graph.is_some() {
+            let volume = Rect::from_min_size(output.min - vec2(66., 0.), vec2(56., 30.));
+            self.sound.control(ui, volume);
+            status.max.x = volume.left() - 14.;
+        }
         let p = ui.painter().with_clip_rect(status);
         if status.width() > 330. {
             let (line, col) = (self.editor.line + 1, self.editor.column + 1);
@@ -1198,6 +1217,9 @@ impl App {
         if self.panes.last_title != title {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.panes.last_title = title;
+        }
+        if !self.wiring && self.monitor.sample & 1 == 0 {
+            self.canvas.end_live();
         }
         if self.wiring && std::mem::take(&mut self.canvas.show_library) {
             self.panes.section = 0;
@@ -1228,7 +1250,7 @@ impl App {
         for left in [true, false] {
             let layout = &self.panes.layout;
             let available = ctx.available_rect().width();
-            let panel = if left && layout.left {
+            let panel = if left && layout.left && !self.hide_parts() {
                 SidePanel::left("side")
                     .default_width(layout.left_width.unwrap_or(side + 2.))
                     .width_range(180. ..=side.max(width * 0.36))
@@ -1278,5 +1300,11 @@ impl App {
             }
             self.workspace(ui)
         });
+        let contacts = &self.monitor.contacts;
+        let live = self.monitor.sample & 1 != 0;
+        let active = !self.closing
+            && (!live || !(contacts.stop || contacts.restart || contacts.paused))
+            && self.canvas.buzzer_active(self.monitor.sample, self.wiring && !reviewing && !self.monitor.busy());
+        self.sound.sync(ctx, active);
     }
 }

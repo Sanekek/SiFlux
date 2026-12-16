@@ -21,6 +21,8 @@ use crate::boards::{Board, Pins, UNO};
 
 #[cfg(feature = "desktop")]
 mod esp32;
+#[cfg(all(feature = "desktop", target_os = "linux"))]
+pub(crate) mod history;
 
 #[cfg(all(feature = "desktop", target_os = "linux"))]
 pub(crate) mod interactive;
@@ -416,6 +418,9 @@ pub fn execute(id: &str, source: &[u8]) -> Result<Value> {
 pub struct Tools {
     pub root: PathBuf,
     _lock: fs::File,
+    runs: PathBuf,
+    #[cfg(feature = "desktop")]
+    pub(crate) history_name: Option<String>,
 }
 
 pub fn lock_root() -> Result<Tools> {
@@ -424,7 +429,10 @@ pub fn lock_root() -> Result<Tools> {
 
 #[cfg(feature = "desktop")]
 pub(crate) fn desktop_tools(path: &Path) -> Result<Tools> {
-    lock_validated(validate_root(path.to_owned())?)
+    let tools = lock_validated(validate_root(path.to_owned())?)?;
+    #[cfg(target_os = "linux")]
+    let tools = Tools { runs: tools.root.join("desktop-history"), ..tools };
+    Ok(tools)
 }
 
 fn lock_validated(root: PathBuf) -> Result<Tools> {
@@ -439,7 +447,13 @@ fn lock_validated(root: PathBuf) -> Result<Tools> {
         fs::File::options().create(true).truncate(false).read(true).write(true).open(path)?
     };
     lock.try_lock().map_err(|_| "tool directory busy or locking unavailable")?;
-    Ok(Tools { root, _lock: lock })
+    Ok(Tools {
+        runs: root.join("runs"),
+        root,
+        _lock: lock,
+        #[cfg(feature = "desktop")]
+        history_name: None,
+    })
 }
 
 pub fn new_id(id: &str) -> Result<String> {
@@ -458,22 +472,30 @@ impl Tools {
     }
 
     fn begin(&self, run: &str, id: &str, source: &[u8]) -> Result<PathBuf> {
-        let runs = self.root.join("runs");
-        if !runs.try_exists()? {
-            private_dir(&runs)?;
-        }
-        check_path(&runs)?;
-        if fs::read_dir(&runs)?.take(64).count() == 64 {
-            return Err("invalid runs directory or 64-run retention limit reached".into());
-        }
         // Only locally minted IDs reach this boundary.
         if !run.starts_with(&format!("{id}-")) || !run.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
             return Err("invalid run identifier".into());
+        }
+        let runs = self.runs.as_path();
+        if !runs.try_exists()? {
+            private_dir(runs)?;
+        }
+        check_path(runs)?;
+        #[cfg(all(feature = "desktop", target_os = "linux"))]
+        if runs.ends_with("desktop-history") {
+            history::make_room(self)?;
+        }
+        if fs::read_dir(runs)?.take(64).count() == 64 {
+            return Err("Run storage full. Archive evidence and provision a fresh tool directory.".into());
         }
         let dir = runs.join(run);
         private_dir(&dir)?;
         fs::write(dir.join("incomplete"), [])?;
         fs::write(dir.join("source.ino"), source)?;
+        #[cfg(feature = "desktop")]
+        if let Some(name) = &self.history_name {
+            fs::write(dir.join("project-name"), name)?;
+        }
         Ok(dir)
     }
 

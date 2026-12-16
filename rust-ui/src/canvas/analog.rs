@@ -166,7 +166,7 @@ impl Panel {
         changed
     }
 
-    pub fn show(&mut self, ui: &Ui, info: &Value, buzzer: &mut buzzer::Buzzer) {
+    pub fn show(&mut self, ui: &Ui, info: &Value) {
         if !self.open {
             return;
         }
@@ -198,15 +198,6 @@ impl Panel {
                     ui.label("Solving…");
                 }
                 if let Some(trace) = &self.result {
-                    let mut loads = info["components"]
-                        .as_object()
-                        .into_iter()
-                        .flatten()
-                        .filter(|(_, v)| v["kind"] == "Buzzer")
-                        .peekable();
-                    if loads.peek().is_some() {
-                        buzzer.button(ui, loads.any(|(id, _)| self.active(id, "Buzzer")));
-                    }
                     ui.push_id("analog-results", |ui| measurements(ui, trace, &mut self.cursor, &mut self.probe));
                 }
             });

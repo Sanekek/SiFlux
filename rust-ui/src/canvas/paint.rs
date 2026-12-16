@@ -132,16 +132,38 @@ impl WireColors {
     }
 }
 
+pub(super) fn symbol_state(
+    comp: &Value,
+    panel: &Value,
+    id: &str,
+    live: Option<(u32, &Contacts)>,
+) -> symbol::State {
+    let tint = match comp["value"]["color"].as_str() {
+        Some("green") => rgb(0x92c9a6),
+        Some("blue") => rgb(0x8dbceb),
+        Some("amber") => rgb(0xf1bf76),
+        Some("white") => rgb(0xf4f5f7),
+        _ => rgb(0xeb9388),
+    };
+    let Some((sample, contacts)) = live else { return symbol::State { tint, ..Default::default() } };
+    let setting = contacts.adc.get(id).map(|n| *n as f32 / 1000.);
+    let lit = setting == Some(1.) && matches!(comp["kind"].as_str(), Some("Pushbutton" | "Switch"))
+        || panel["outputs"][id].as_u64().is_some_and(|pin| driven_high(sample, pin))
+        || panel["inputs"][id]["pin"].as_u64().is_some_and(|pin| contacts.closed(pin));
+    symbol::State { lit, tint, setting }
+}
+
 impl Canvas {
     pub(super) fn render(
         &self,
         p: &Painter,
         view: View,
         pointer: Option<Pos2>,
-        sample: u32,
+        live: Option<(u32, &Contacts)>,
         overlay: Option<&review::Overlay>,
     ) {
         let z = view.z;
+
         let (diagram, routes) =
             if let Some((_, d, r)) = &self.preview { (d, r) } else { (&self.diagram, &self.routes) };
         let hovered = pointer.and_then(|pt| diagram.hit(pt));
@@ -224,7 +246,7 @@ impl Canvas {
             let comp = &self.info["components"][id];
             let kind = comp["kind"].as_str().unwrap_or_default();
             let mid = view.point(part.mid);
-            if self.selected.contains(id) {
+            if live.is_none() && self.selected.contains(id) {
                 let r =
                     view.rect(Rect::from_min_max(part.bounds.min - vec2(7., 5.), part.bounds.max + vec2(7., 6.)));
                 p.rect_filled(r, 0., Color32::from_rgba_unmultiplied(159, 190, 212, 14));
@@ -235,35 +257,20 @@ impl Canvas {
                     2. * z,
                 ));
             }
-            let tint = match comp["value"]["color"].as_str() {
-                Some("green") => rgb(0x92c9a6),
-                Some("blue") => rgb(0x8dbceb),
-                Some("amber") => rgb(0xf1bf76),
-                Some("white") => rgb(0xf4f5f7),
-                _ => rgb(0xeb9388),
-            };
-            let active = self.analog.active(id, kind)
-                || panel["outputs"][id].as_u64().is_some_and(|n| sample & (sample >> 16) & (1 << n) != 0)
-                || panel["inputs"][id]["pin"].as_u64().is_some_and(|n| sample & 1 != 0 && sample & (1 << n) == 0);
+            let mut state = symbol_state(comp, panel, id, live);
+            state.lit |= self.analog.active(id, kind);
             let uno = id == "uno";
             if kind != "Junction" {
-                symbol::draw(
-                    p,
-                    mid,
-                    if uno && part.pins.len() == 5 { "kit" } else { kind },
-                    z,
-                    part.angle,
-                    active,
-                    tint,
-                );
+                symbol::draw(p, mid, if uno && part.pins.len() == 5 { "kit" } else { kind }, z, part.angle, state);
             }
-            if !uno && z * p.ctx().pixels_per_point() >= 0.58 {
+            let readable = z * p.ctx().pixels_per_point() >= 0.58;
+            if !uno && (readable || live.is_some() && z >= 0.43) {
                 text(
                     p,
                     view.point(part.label.center()),
                     Align2::CENTER_CENTER,
-                    &part.caption,
-                    14. * z,
+                    if readable { &part.caption } else { id },
+                    (14. * z).max(if live.is_some() { 10. } else { 0. }),
                     rgb(0xedeef0),
                 );
             }
@@ -291,7 +298,7 @@ impl Canvas {
                 if chosen || hovered.as_ref() == Some(name) {
                     p.circle_stroke(pt, 8.5 * z, Stroke::new(1.7 * z, color));
                 }
-                if z * p.ctx().pixels_per_point() >= 0.58 && !matches!(kind, "Ground" | "Junction") {
+                if (readable || live.is_some() && uno && z >= 0.43) && !matches!(kind, "Ground" | "Junction") {
                     let shift = if uno {
                         -*out * 39.
                     } else if out.x == 0. {
@@ -306,7 +313,7 @@ impl Canvas {
                         pt + shift * z,
                         Align2::CENTER_CENTER,
                         name.split('.').next_back().unwrap_or_default(),
-                        size * z,
+                        (size * z).max(if live.is_some() && uno { 9. } else { 0. }),
                         ink.gamma_multiply(0.804),
                     );
                 }
@@ -322,8 +329,7 @@ impl Canvas {
                     kind,
                     z,
                     *angle,
-                    false,
-                    rgb(0xeb9388),
+                    symbol::State::default(),
                 );
             } else if let Some(Gesture::Box { start, .. }) = self.gesture {
                 p.rect(
@@ -356,7 +362,7 @@ fn dashed_wire_uses_the_start_and_snapped_pin_colors() {
     ] {
         canvas.pending = Some(start.into());
         let output = ctx.run(RawInput::default(), |ctx| {
-            canvas.render(&ctx.debug_painter(), view, Some(pointer), 0, None);
+            canvas.render(&ctx.debug_painter(), view, Some(pointer), None, None);
         });
         assert!(
             output

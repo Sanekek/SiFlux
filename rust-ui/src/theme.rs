@@ -20,9 +20,7 @@ pub fn setup(ctx: &Context) {
     ] {
         if let Ok(bytes) = std::fs::read(path) {
             fonts.font_data.insert("host".into(), FontData::from_owned(bytes).into());
-            for family in [FontFamily::Monospace, FontFamily::Proportional] {
-                fonts.families.entry(family).or_default().insert(0, "host".into());
-            }
+            fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "host".into());
             break;
         }
     }

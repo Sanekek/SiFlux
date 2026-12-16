@@ -11,7 +11,9 @@ fn help(kind: &str) -> &'static str {
             "Analog adjusts W from terminal 1 to 2. Connect W to A0–A5 for live analogRead or D2–D13 for two states."
         }
         "Pushbutton" => "Normally open. Pressing the button connects A and B.",
-        "Buzzer" => "Analog uses a 250 Ω load and highlights at 2 V across + and −. Use Play buzzer when active.",
+        "Buzzer" => {
+            "Analog uses a 250 Ω load and highlights at 2 V across + and −. Use the speaker in the bottom bar to mute or adjust the volume."
+        }
         "Battery" => "Set the voltage for Analog. F5 supports 5 V for a pull-up or potentiometer.",
         "Fuse" => "Analog opens the fuse above its current rating until the next run. F5 assumes an intact link.",
         "Switch" => "A toggle switch connects A and B when closed.",

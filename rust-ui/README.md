@@ -11,6 +11,7 @@ Rust 1.89 or later. See [offline checks](#scope-and-checks) and the [refactor be
 | Editor, shortcuts and recovery | [App state and dialogs](src/main.rs), [panes and menus](src/chrome.rs), [text editing](src/editor.rs) |
 | Files and build approval | [Snapshots and replies](src/project.rs), [private sketchbook](src/store.rs), [workers and replay](src/run.rs) |
 | Agent changes | [Prompts and review](src/agent.rs), [client transport](src/codex.rs), [shared proposal checks](../src/design/proposal.rs) |
+| Live simulation | [Inspector and schematic interaction](src/canvas/live.rs), [circuit audio](src/canvas/buzzer.rs) |
 | Wiring | [Canvas edits](src/canvas.rs), [geometry](src/canvas/geometry.rs), [drawing](src/canvas/paint.rs), [shared validation](../src/design.rs) |
 
 The root Cargo commands cover the engine. Run the preview tests separately
@@ -185,6 +186,14 @@ This reads only the selected project and leaves the original in place.
   Stop discards pending input. Replay, sampling and fixed D13 checks are
   read-only. Older simulators need **Tools → Setup and folders → Update simulator**
   to receive input. No physical port is opened.
+- **Tools → Run history** lists desktop attempts by project, newest first.
+  Hover a name for its full run ID. Check **Keep** to protect an attempt
+  across restarts. At 64 attempts the next desktop build removes the oldest
+  unchecked entry, including failed or interrupted attempts. If all 64 are
+  kept, uncheck one before retrying. Stop active builds to manage history.
+  Linux desktop builds use the private `desktop-history` folder in the tool
+  directory. Existing `runs` and protocol evidence stay separate and untouched.
+  Failed runs open Build output automatically.
 - In **Tools → Serial monitor**, hover over the double chevron, clock, overlapping
   pages or trash can for the control name and description. Pale blue indicates
   an active toggle. Turn off **Autoscroll** to read earlier
@@ -279,8 +288,9 @@ For sketch input use [F5 with live ADC](#live-adc-and-buzzer).
   LED knees are 1.8 V red, 2 V amber, 2.2 V green and 3 V blue or white.
   Each uses 10 Ω above the knee and 10 GΩ below. Symbols highlight above
   1 µA forward current. The buzzer is a 250 Ω load with a visual indicator
-  at 2 V forward bias. **Play buzzer** previews a fixed tone. Sound
-  pressure and LED brightness are unmodeled.
+  at 2 V forward bias. It sounds while the selected sample meets that
+  threshold in the open Analog view. Sound pressure and LED brightness
+  are unmodeled. See [circuit volume](#optional-linux-sound).
 - **Fuses.** A 10 mΩ fuse opens immediately above its rated absolute
   current. The solver repeats that step with the fuse open. The trip time
   appears in the results and the fuse stays open until a new analysis.
@@ -306,19 +316,34 @@ equivalents from a trusted checkout are `python3 tools/provision.py
 --desktop-install`. Both may download missing pinned inputs.
 
 1. Open **Tools → Analog example**. Review the [sketch](../fixtures/analog.ino)
-   and [wiring](../fixtures/analog.json). Press **F5** and approve only a
-   trusted snapshot. The circuit view shows **Live circuit**.
-2. Open **Tools → Serial monitor** and adjust **RV1 wiper** from 0 to 1000.
-   After C1 settles, the midpoint reads 511. At 1000 the sketch reads
-   1023 and drives D7 HIGH. At zero it reads 0 and drives D7 LOW.
-3. When BZ1 is on, **Play buzzer · 0.2 s** requests one quiet 1 kHz
-   sine tone on the default PipeWire output. The button also works in
-   standalone Analog when the selected sample supplies at least 2 V
-   forward bias. No automatic sound, recording or device enumeration.
+   and [wiring](../fixtures/analog.json). Click the speaker next to **Output**
+   to mute before running if desired. Press **F5** and approve only a
+   trusted snapshot.
+2. Hover over **Potentiometer** in **Live circuit**. The blue outline
+   identifies RV1 on the schematic. Click its name to center it without changing zoom.
+   Drag the symbol horizontally, move the slider, or enter a percentage
+   in **Wiper**. The arrow moves from terminal 1 toward terminal 2.
+3. Open **Tools → Serial monitor**. After C1 settles, the midpoint reads
+   511. At 100% the sketch reads 1023 and drives D7 HIGH, activating BZ1.
+   At 0% it reads 0 and drives D7 LOW. The card shows the sampled output
+   state independently of the sketch's serial text.
+
+The live inspector docks beside the circuit or below it on narrow panes.
+**Live circuit** (**Controls** on small panes) hides or restores it.
+The parts library steps aside during the run. **Side panel** can still
+open the pin inspector and files. Click a label to select a component
+without operating it. Click a switch symbol to toggle it, hold a
+pushbutton, or Shift-click to latch or release. The matching card scrolls
+into view. **Reset view** fits the circuit. Stopping restores the editor
+camera and selection. Crowded layouts can leave no clear space for a
+value badge, so the current setting also appears below the schematic.
 
 The [ADC solver](../src/design/analog/adc.rs) accepts up to 24 nets and
-12 live controls in the A0–A5 network. Adjust potentiometers and light
-levels with sliders. Switch and button inputs use checkboxes. Each F5
+12 live controls in the A0–A5 network. Wiper and relative light settings
+have 0.1% resolution (0–1000 internally). The inspector names directly
+connected ADC pins and uses **ADC network** for indirect connections.
+Percentages describe the requested settings. **Simulation details**
+shows qualitative GPIO levels. The live panel has no ADC readback. Each F5
 run starts at the midpoint with contacts open and zero stored energy.
 Analog networks can share 5V, 3V3 and GND with the digital circuit.
 Digital output feedback into the analog network is unsupported. Use
@@ -339,12 +364,24 @@ The sampled digital panel provides no ADC timing or electrical verdict.
 
 ### Optional Linux sound
 
+Click the speaker in the bottom bar to mute or restore the last nonzero
+volume. The arrow opens **Circuit volume**. The setting starts at 25% and
+applies to all projects for this app session, in both live and standalone
+Analog views. An active buzzer produces a continuous 1 kHz tone. Multiple
+active buzzers share one tone at the same level. Pausing or stopping
+silences the live circuit. Muting leaves the simulated outputs unchanged.
+The indicator follows sampled activity, so brief pulses can be missed.
+The tone does not reproduce firmware PWM frequency.
+
 The [tone helper](src/canvas/buzzer.rs) uses the system
 `/usr/bin/aplay` from [ALSA utils](https://www.alsa-project.org/),
-tested with version 1.2.16, ALSA lib and the PipeWire ALSA plugin. It
-sends 1,600 generated mono S16_LE samples at 8 kHz with short fades.
-It takes no filenames or project options and times out after two seconds.
-Missing support gives a playback error while simulation continues.
+tested with version 1.2.16 against the null PCM. Audible output requires
+ALSA lib and the PipeWire ALSA plugin. The worker streams 10 ms blocks of
+mono S16_LE at 8 kHz with 5 ms gain ramps. It exits after 200 ms of
+silence or two seconds of stalled writes. Audio buffering adds latency.
+It takes no filenames or project options and performs no recording or
+device enumeration. If the speaker turns amber, open the arrow for the
+error and **Retry audio**. Simulation continues without sound.
 These user-provided Linux packages stay outside the binary. ALSA utils
 is GPL-2.0-or-later. Review source, license, notices and redistribution
 requirements before packaging any tools. See [M4 verification](../M4.md#live-analog-verification).
@@ -365,7 +402,7 @@ still leave the design editable with a diagnostic.
 | Capacitor | Connect a supply or an existing digital channel to GND through the capacitor. It is open at steady state. |
 | Inductor and fuse | Series links conduct continuously. The fuse stays intact. |
 | Diode | Like the LED, connect A through a resistor to a digital output and K to GND. The fill indicates a driven HIGH. |
-| Buzzer | Connect + to a digital output, optionally through a resistor, and − to GND. A driven HIGH highlights the symbol and enables **Play buzzer**. |
+| Buzzer | Connect + to a digital output, optionally through a resistor, and − to GND. A driven HIGH highlights the symbol and sounds the buzzer unless muted. |
 
 These are qualitative GPIO models. They do not calculate analog readings,
 light levels, voltage drops, current, transients or component ratings.
@@ -500,7 +537,7 @@ window evidence and [M3 checks](../M3.md#checks) for the reference suite.
 
 ## Verification record
 
-On Linux x86-64 the three commands above passed with 93 offline frontend
+On Linux x86-64 the three commands above passed with 100 offline frontend
 tests. Scripted Codex checks cover progress, cancellation, commentary
 filtering and incomplete, failed or oversized streams. A headless chat
 test checks prompt placement, diff colors and scroll position on expansion. Checks cover signal colors, branches, wire previews, recovery after

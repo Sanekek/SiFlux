@@ -75,7 +75,7 @@ impl Part {
         }
         let mut position = [self.x, self.y];
         if !free && plan.layout.get(&id) != Some(&position) {
-            // Match the rotation centers in desktop/circuit.cpp. Check bounds before rounding.
+            // Snap around the part's rotation center. Check bounds before rounding.
             if position.iter().any(|v| !(-4096..=4096).contains(v)) {
                 return Err("Place each part within ±4096".into());
             }

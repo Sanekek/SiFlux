@@ -1,8 +1,12 @@
 # SiFlux desktop in Rust
 
-Linux x86-64 development target. Separate Cargo manifest to isolate the native
-window system dependencies and lockfile from the CLI, MCP and Qt builds.
-Rust 1.89 or later. See [offline checks](#scope-and-checks) and the [refactor benchmark](PERFORMANCE.md).
+`rust-ui/` is the sole desktop frontend and the authoritative desktop
+application. The shared engine remains Rust in the repository root. The
+former Qt prototype has been removed; Qt is unsupported with no frontend,
+dependency, fallback or development target. Linux x86-64 is the current
+desktop target. The separate Cargo manifest isolates the native window system
+dependencies and lockfile from the CLI and MCP package. Rust 1.89 or later.
+See [offline checks](#scope-and-checks) and the [refactor benchmark](PERFORMANCE.md).
 
 ## Find the code
 
@@ -14,7 +18,7 @@ Rust 1.89 or later. See [offline checks](#scope-and-checks) and the [refactor be
 | Live simulation | [Inspector and schematic interaction](src/canvas/live.rs), [circuit audio](src/canvas/buzzer.rs) |
 | Wiring | [Canvas edits](src/canvas.rs), [geometry](src/canvas/geometry.rs), [drawing](src/canvas/paint.rs), [shared validation](../src/design.rs) |
 
-The root Cargo commands cover the engine. Run the preview tests separately
+The root Cargo commands cover the engine. Run the desktop tests separately
 from the repository root with `cargo test --manifest-path rust-ui/Cargo.toml --locked --offline`.
 Append a test name or substring such as `wiring` to narrow the run.
 [Headless UI tests](src/tests.rs) use temporary sketchbooks and scripted replies.
@@ -57,7 +61,7 @@ cargo build --manifest-path rust-ui/Cargo.toml --release --locked --offline
 ./rust-ui/target/release/siflux
 ```
 
-On Linux Wayland the preview requests nonblocking buffer swaps to keep
+On Linux Wayland the desktop requests nonblocking buffer swaps to keep
 the UI responsive when a workspace stops receiving frame callbacks.
 The driver can override this request. X11 retains the default swap interval.
 To check on Hyprland, leave an editor open, switch to another workspace
@@ -70,10 +74,10 @@ Use Linux with procfs, a local filesystem supporting renameat2, and a
 trusted private sketchbook. The default is `$HOME/SiFlux`. Set
 `SIFLUX_HOME` to an absolute folder under an existing trusted parent to
 select another book. The app creates the final directory with mode 0700
-when missing. Use a separate book for this preview. It takes a directory
-lock, which does not coordinate with the Qt lock file. Never run both on
-one book. Copy trusted sketch directories into it with matching folder
-and main file names such as `Pulse/Pulse.ino`. Keep backups.
+when missing. Use a separate trusted book for each instance. It takes a
+directory lock; never run two app instances on one book. Copy trusted
+sketch directories into it with matching folder and main file names such
+as `Pulse/Pulse.ino`. Keep backups.
 
 On normal exit, SiFlux saves preferences in `.rust-preferences.json` in
 the private sketchbook. Reopen with the same sketchbook to restore the
@@ -558,27 +562,32 @@ paste this reply and click **Preview**.
 
 ## Scope and checks
 
-M2b, M3 and M4 stay open. Use the [Qt frontend](../M3.md#launch) for
-saved chat sessions,
-general file selection and the full serial load test. The Rust version
-still differs in multi-file operations, keyboard navigation, session
-handling and accessibility. The Qt sources and C ABI remain for that build. The Rust
-executable calls the library directly.
+M2b, M3 and M4 stay open. `rust-ui/` is the sole desktop frontend and
+calls the shared Rust engine in the repository root directly. There is no
+Qt frontend, dependency, fallback or development target. The Rust desktop
+still differs from the removed prototype in saved chat sessions, a manual
+attachment picker, separate current-view context sharing, selected-range
+one-edit actions, some multi-file operations, keyboard navigation and
+accessibility. Native display and resource qualification also remain open.
+All future desktop, circuit, routing, accessibility and performance work
+targets Rust only. See the [historical transition comparison](COMPARISON.md)
+for provenance only.
 
 ```sh
 cd rust-ui
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 cargo test --workspace --locked --offline
+cargo build --release --locked --offline
 ```
 
 These tests run without hardware, network access, tool provisioning or a
-display. See the [Linux comparison](COMPARISON.md) for separate native
-window evidence and [M3 checks](../M3.md#checks) for the reference suite.
+display. See [M3 checks](../M3.md#checks) for the desktop and shared
+engine verification suite.
 
 ## Verification record
 
-On Linux x86-64 the three commands above passed with 105 offline frontend
+On Linux x86-64 the frontend checks above passed with 107 offline frontend
 tests. Sketch picker checks cover filtering, keyboard scrolling, click and
 double-click selection, failed reads, unsaved changes and opening copies
 from a second private book. Scripted Codex checks cover progress, cancellation, commentary
@@ -590,7 +599,7 @@ files without it, Dev-menu placement after Help at the minimum window size,
 restart-path resolution, all visual previews and the close dialog's save,
 recovery, cancel and failure paths. A process-spawning
 transport test takes an exclusive test lock so forked descriptor inheritance
-cannot race sketchbook locks. Scripted wiring review checks cover the Qt
+cannot race sketchbook locks. Scripted wiring review checks cover the
 switch and resistor fixture, shared zoom and Fit, mixed source edits, stale
 proposals, rejection, acceptance and local review with both sidebars hidden. A temporary fixture loaded the
 same switch proposal on private headless Wayland at 1× and 1.5× for a
@@ -615,32 +624,33 @@ The tests also cover both recorded verdicts, file bounds, CRLF, Unicode,
 permissions, links, recovery, conflicts, rename and undo, invalid wires,
 proposal scope, board and contact validation, input-bound approvals and
 headless egui pointer and keyboard events. Circuit tests cover all 14
-library parts, the 17 reference routes and five branch points, value
-conversion, group edits, clipboard, drag cancellation, atomic undo,
-invalid edits at save time and simulated contact commands. Native
+library parts, the 17 reference routes and five branch points, obstacle
+weave and detour routing, lane separation, value conversion, group edits,
+clipboard, drag cancellation, atomic undo, invalid edits at save time and
+simulated contact commands. Native
 release checks used a private Wayland compositor and virtual input
 for the [populated schematic comparison](COMPARISON.md#populated-circuit-check).
 The Rust UI has no new live compiler, simulator, provider, physical
 display or bench qualification from these checks.
 
 From the repository root, the following reference checks passed with
-`CARGO_NET_OFFLINE=true`. Both original Qt offscreen scales passed.
-The ignored tests requiring real tools were left disabled.
+`CARGO_NET_OFFLINE=true`. The ignored tests requiring real tools were left
+disabled. Historical Qt offscreen results from the removed prototype are
+provenance only and do not count as Rust coverage.
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+cargo test --workspace --locked --offline
 cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings
 cargo test --workspace --all-features --locked --offline
-cargo build --release --locked
+cargo build --release --locked --offline
 python3 tests/m2.py
 python3 tests/m4.py
-clang-format --dry-run --Werror desktop/*.cpp desktop/*.h
-cmake --build target/m3 -j3
-ctest --test-dir target/m3 --output-on-failure --timeout 20
 python3 tools/desktop.py --verify
 python3 tests/setup_linux.py
+python3 tests/guard.py
 python3 tools/check_docs.py
 python3 tests/integrity.py
+python3 tools/qualify.py --verify evidence/m1b/linux-x86_64
 ```

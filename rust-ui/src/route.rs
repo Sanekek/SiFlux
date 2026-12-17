@@ -280,6 +280,42 @@ pub fn branch(a: impl Iterator<Item = Pos2>, b: impl Iterator<Item = Pos2>) -> O
     None
 }
 #[test]
+fn obstacle_weave_detour_and_lane_separation() {
+    let left = (pos2(0., 0.), Vec2::X);
+    let right = (pos2(380., 0.), -Vec2::X);
+    let direct = path(left, (pos2(18., 0.), -Vec2::X), &[], &[], &[]);
+    assert_eq!(direct, [pos2(0., 0.), pos2(18., 0.)]);
+    let obstacles = [
+        Rect::from_min_size(pos2(70., -180.), Vec2::new(40., 215.)),
+        Rect::from_min_size(pos2(170., -35.), Vec2::new(40., 215.)),
+        Rect::from_min_size(pos2(270., -180.), Vec2::new(40., 215.)),
+    ];
+    let weave = path(left, right, &obstacles, &[], &[]);
+    assert_eq!(weave.first().copied(), Some(left.0));
+    assert_eq!(weave.last().copied(), Some(right.0));
+    assert!(weave.len() >= 8);
+    let crosses = |edge: &[Pos2], box_: Rect| {
+        let run = Rect::from_two_pos(edge[0], edge[1]);
+        run.min.x < box_.max.x && run.max.x > box_.min.x && run.min.y < box_.max.y && run.max.y > box_.min.y
+    };
+    for edge in weave.windows(2) {
+        assert!(edge[0].x == edge[1].x || edge[0].y == edge[1].y);
+        for obstacle in &obstacles {
+            assert!(!crosses(edge, *obstacle));
+        }
+    }
+    let middle = [Rect::from_min_size(pos2(120., -50.), Vec2::new(140., 100.))];
+    let detour = path(left, right, &middle, &[], &[]);
+    assert!(detour.len() >= 4);
+    for edge in detour.windows(2) {
+        assert!(!crosses(edge, middle[0]));
+    }
+    let inner = path(left, (pos2(0., 100.), Vec2::X), &[], &[], &[]);
+    let outer = path((pos2(0., -30.), Vec2::X), (pos2(0., 130.), Vec2::X), &[], &[(&inner, false)], &[]);
+    assert!(outer[1].x >= inner[1].x + PITCH);
+}
+
+#[test]
 fn centered_elbows_detours_and_shared_branches() {
     let a = (Pos2::ZERO, Vec2::X);
     let b = (pos2(100., 40.), -Vec2::X);

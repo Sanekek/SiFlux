@@ -86,7 +86,7 @@ impl Part {
             _ => property(kind).map(|q| q.display(comp)).unwrap_or_default(),
         };
         part.caption = if caption.is_empty() { id.into() } else { format!("{id}  {caption}") };
-        // Qt's 14 px monospace advance, in 1/64 px. Using a stable metric
+        // A 14 px monospace advance, in 1/64 px. Using a stable metric
         // keeps wire paths independent of display scale and zoom.
         const ADVANCE: f32 = 537. / 64.;
         let width = part.caption.chars().count() as f32 * ADVANCE + 4.;
@@ -244,7 +244,7 @@ fn rgb_reference() {
     let mut canvas = super::Canvas::load(&graph).unwrap();
     while canvas.routes.advance(&canvas.diagram) {}
 
-    // Interior coordinates from Qt Board::routeWires on fixtures/multi.json.
+    // Interior coordinates from the reference router on fixtures/multi.json.
     // Each entry lists successive elbow coordinates along alternating axes.
     let expected: &[&[f32]] = &[
         &[17., 334., 147.14844, 416.],

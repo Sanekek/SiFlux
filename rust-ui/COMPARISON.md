@@ -1,12 +1,22 @@
-# Linux desktop comparison · 2026-12-15
+# Historical Linux desktop comparison · 2026-12-15
+
+**Historical provenance only.** These measurements compare the current Rust
+desktop at that time with the removed Qt/C++ prototype. Qt has since been
+removed: there is no Qt frontend, dependency, fallback or development target.
+The Qt numbers are historical records and do not count as Rust coverage. The
+comparison scripts, Qt build and Qt benchmark tools were removed; only the
+measurements and their provenance remain. Rust is the sole desktop frontend
+and the authoritative desktop application. Current Rust measurements and
+provenance are documented separately in [PERFORMANCE.md](PERFORMANCE.md).
 
 ## Release builds
 
 The startup, memory, size and blank-window measurements below cover the
-initial Rust preview. The later circuit changes have separate display
-checks below. Resource measurements have not been repeated for those changes.
+initial Rust release sample and the historical Qt baseline. The later circuit
+changes have separate display checks below. Resource measurements have not
+been repeated for those changes.
 
-| Metric | Qt 6.12.1 / C++ | eframe 0.33.3 / Rust |
+| Metric | Qt 6.12.1 / C++ (historical, removed) | eframe 0.33.3 / Rust |
 | --- | ---: | ---: |
 | Warm window map, median | 116.3 ms | 111.4 ms |
 | Warm window map, p95 | 150.9 ms | 131.9 ms |
@@ -19,16 +29,16 @@ checks below. Resource measurements have not been repeated for those changes.
 
 The 4.8 ms difference between medians is small relative to run-to-run
 variation. Both missed the 50 MB RSS target in this software-rendered
-session. The executable counts exclude shared libraries, including Qt,
-and exclude separately provisioned compilers and simulators. The Rust
-build embeds its UI library and fallback fonts. The desktop builds have
+session. The executable counts exclude shared libraries and exclude separately
+provisioned compilers and simulators. The Rust build embeds its UI library and
+fallback fonts. The desktop builds have
 [different feature coverage](README.md#scope-and-checks).
 
 Omarchy 4.6.1, Linux x86-64, i5-13420H, 15.2 GiB usable RAM, Rust 1.99.1,
-GCC 16.2.1, CMake Release and Cargo release. Private Sway 1.12 headless
-Wayland, Pixman, 1366×850 at 1×, software GL forced. Empty private books,
-all panes visible, untitled sketch. No build, provider, simulator or device
-activity in the applications. Sway warned about the missing optional
+GCC 16.2.1, historical CMake Release and Cargo release. Private Sway 1.12
+headless Wayland, Pixman, 1366×850 at 1×, software GL forced. Empty private
+books, all panes visible, untitled sketch. No build, provider, simulator or
+device activity in the applications. Sway warned about the missing optional
 wallpaper helper and logged an IPC disconnect on teardown after all
 measurements. Both app windows mapped.
 
@@ -41,52 +51,49 @@ ticks. RSS and PSS come from Linux smaps_rollup. This small sample
 does not establish peak memory, real GPU cost, editing latency or
 the [M3 resource gate](../ROADMAP.md#m3--native-desktop-and-resource-gate).
 
-Reproduce from the repository root with trusted local release builds,
-Sway and Python 3. The [comparison script](compare.py) creates its own
-temporary home and compositor and prints raw timings and idle counters.
-
-```sh
-cmake -S desktop -B target/m3 -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build target/m3 -j3
-cargo build --release --locked --offline --manifest-path rust-ui/Cargo.toml
-timeout 230 python3 rust-ui/compare.py
-strip -o target/qt-stripped target/m3/siflux
-strip -o target/rs-stripped rust-ui/target/release/siflux
-wc -c target/qt-stripped target/rs-stripped
-```
+**Historical reproduction note.** The comparison was originally driven by
+removed comparison tooling and a removed Qt build target. Those files and
+commands no longer exist and must not be used. The numbers above are
+retained as immutable historical provenance. No active Qt reproduction path
+remains.
 
 ## Visual comparison
+
+**Historical capture comparison.** The Qt images below came from the removed
+Qt prototype and are retained as provenance only.
 
 | Sway output | Blank editor | New Uno circuit |
 | --- | ---: | ---: |
 | 1366×850 | 99.44% | 98.57% |
 | 1244×828 | 99.37% | 98.56% |
 
-For each resolution launch each frontend separately with a fresh private
-home, sketchbook and XDG data directory, the host JetBrains Mono Nerd
-Font, all panes visible and a tiled window. Capture the initial window
-and **File → New circuit** with grim after layout settles. The comparison
-used a temporary Qt harness triggering that same menu action and
-Ctrl+Alt+N in Rust. The smaller output gives a 1240×800 client area.
-Compare each pair with `magick compare -metric MAE qt.png rust.png null:`.
-The percentage is 100 times one minus the normalized mean absolute
-channel error in parentheses, over the full output including compositor
-decorations. Uniform backgrounds contribute heavily. This is not the
-percentage of identical pixels or a functional equivalence test.
+For each resolution the historical comparison launched each frontend
+separately with a fresh private home, sketchbook and XDG data directory, the
+host JetBrains Mono Nerd Font, all panes visible and a tiled window. It
+captured the initial window and **File → New circuit** with grim after layout
+settles. The comparison used a temporary removed Qt harness triggering that
+same menu action and Ctrl+Alt+N in Rust. The smaller output gives a 1240×800
+client area. Each pair was compared with
+`magick compare -metric MAE qt.png rust.png null:`. The percentage is 100 times
+one minus the normalized mean absolute channel error in parentheses, over the
+full output including compositor decorations. Uniform backgrounds contribute
+heavily. This is not the percentage of identical pixels or a functional
+equivalence test.
 
-At measurement time, differences included glyph rasterization, the then-offline sidebar,
-scrollbars, some control geometry and grid rendering. Populated circuits,
-dialogs, saved layouts, different fonts and other scales are outside this
-comparison. No Qt evidence was replaced.
+At measurement time, differences included glyph rasterization, the then-offline
+sidebar, scrollbars, some control geometry and grid rendering. Populated
+circuits, dialogs, saved layouts, different fonts and other scales are outside
+this comparison. No Qt evidence was replaced.
 
 ## Populated circuit check
 
 Linux x86-64 release builds, private Sway Wayland at 1366×850, 1×,
 software rendering and the host font above. Both editors loaded the
-[same 11 parts and 17 wires](../fixtures/multi.json). The Qt test launcher
-loaded the fixture into a new circuit and selected r1. The Rust preview
-opened **Tools → RGB example**. Virtual pointer and keyboard input
-exercised the following sequence on both windows.
+[same 11 parts and 17 wires](../fixtures/multi.json). The removed Qt test
+launcher loaded the fixture into a new circuit and selected r1. The Rust
+desktop opened **Tools → RGB example**. Virtual pointer and keyboard input
+exercised the following sequence on both windows during that historical
+comparison.
 
 | State | Schematic region | Whole output |
 | --- | ---: | ---: |
@@ -99,7 +106,7 @@ exercised the following sequence on both windows.
 | Drag a resistor from Parts, press R and drop | 99.35% | 98.77% |
 
 These are color similarities using the same mean absolute error formula.
-For the schematic column, crop both captures with
+For the schematic column, both captures were cropped with
 `magick input.png -crop 638x432+374+110 +repage board.png` before comparing.
 This fixed region excludes the toolbar, properties pane and output.
 It covers the drawing and grid, including empty space. Text antialiasing,
@@ -109,7 +116,7 @@ establish visual equivalence across the application.
 
 For a repeatable check independent of screen colors, run the following
 from the repository root. It compares every bend and branch to the
-coordinates taken from the Qt router for the RGB fixture.
+coordinates recorded from the reference router for the RGB fixture.
 
 ```sh
 cargo test --manifest-path rust-ui/Cargo.toml --locked --offline rgb_reference

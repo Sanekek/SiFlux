@@ -10,11 +10,7 @@ pub use crate::live::needs_observer_update;
 use crate::{Result, Trace, live, process::Control, score, summary};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    ffi::{CString, c_char},
-    sync::atomic::Ordering,
-};
+use std::{collections::BTreeMap, sync::atomic::Ordering};
 
 #[derive(Default, Deserialize, serde::Serialize)]
 pub(crate) struct Panel {
@@ -125,6 +121,7 @@ fn validated_panel(data: &Value) -> Result<Panel> {
     Ok(serde_json::from_value(checked["interactive"].take())?)
 }
 
+#[cfg(test)]
 fn request(control: &Control, input: &[u8]) -> Result<Value> {
     request_with_tools(control, input, None, None)
 }
@@ -354,74 +351,6 @@ impl Operation {
         let data = self.0.uart.try_lock().ok()?;
         (data.0 != previous).then(|| data.clone())
     }
-}
-
-// One owned handle per operation. The caller keeps it alive until the worker
-// finishes. Cancellation and panel polling may run concurrently. No exceptions cross FFI.
-#[unsafe(no_mangle)]
-pub extern "C" fn lab_control() -> *mut Control {
-    Box::into_raw(Box::new(Control { diagnostics: Some(Default::default()), ..Default::default() }))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn lab_panel(handle: *const Control, command: u16) -> u32 {
-    // SAFETY: same borrowed lifetime as lab_cancel. No UI-thread filesystem access.
-    let control = unsafe { &*handle };
-    control.command.store(command, Ordering::Relaxed);
-    control.sample.load(Ordering::Relaxed)
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn lab_uart(handle: *const Control, previous: u64, output: *mut u8) -> u64 {
-    // SAFETY: UI owns the handle and lends a writable 4096-byte array.
-    let control = unsafe { &*handle };
-    if let Ok(snapshot) = control.uart.try_lock() {
-        if snapshot.0 != previous {
-            // SAFETY: poll_uart retains at most 4096 bytes, disjoint from Qt storage.
-            unsafe { std::ptr::copy_nonoverlapping(snapshot.1.as_ptr(), output, snapshot.1.len()) };
-        }
-        return snapshot.0;
-    }
-    previous
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn lab_cancel(handle: *const Control) {
-    // SAFETY: borrowed handle from lab_control, retained by the UI.
-    unsafe { &*handle }.cancelled.store(true, Ordering::Relaxed);
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn lab_release(handle: *mut Control) {
-    // SAFETY: sole owner, worker already joined.
-    drop(unsafe { Box::from_raw(handle) });
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn lab_run(handle: *const Control, data: *const u8, len: usize) -> *mut c_char {
-    let result = std::panic::catch_unwind(|| {
-        if len > 3_200_000 {
-            return json!({"error":"request too large"});
-        }
-        // SAFETY: C++ holds the handle and immutable byte array for this call.
-        let (control, bytes) = unsafe { (&*handle, std::slice::from_raw_parts(data, len)) };
-        match request(control, bytes) {
-            Ok(value) => value,
-            Err(e) => {
-                let log = control.diagnostics.as_ref().and_then(|d| d.lock().ok()).map(|d| d.clone());
-                json!({"error":e.to_string(),"log":log})
-            }
-        }
-    })
-    .unwrap_or_else(|_| json!({"error":"worker panicked"}));
-    // JSON escapes all NUL bytes.
-    CString::new(result.to_string()).expect("serialized JSON").into_raw()
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn lab_free(data: *mut c_char) {
-    // SAFETY: the UI returns exactly one untouched lab_run allocation.
-    drop(unsafe { CString::from_raw(data) });
 }
 
 #[cfg(test)]

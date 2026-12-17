@@ -1,6 +1,6 @@
 # Embedded Lab
 
-**Desktop work targets [Rust](rust-ui/README.md).** Start in `rust-ui/` for UI, circuit editing, routing and performance work. The Qt prototype in `desktop/` is scheduled for removal. Unless the user explicitly requests Qt work, skip Qt changes, builds, tests and benchmarks. Do not use Qt results or open Qt checks in M3 and M4 to prioritize Rust work or claim Rust coverage.
+**Desktop work targets [Rust](rust-ui/README.md).** Start in `rust-ui/` for UI, circuit editing, routing and performance work. `rust-ui/` is the sole desktop frontend and the authoritative desktop application; the shared engine remains Rust in the repository root. The former Qt/C++ prototype has been removed. Qt is unsupported: there is no Qt frontend, dependency, fallback or development target. Do not use historical Qt results or open checks in M3 and M4 to prioritize desktop work or claim Rust coverage. All future desktop, circuit, routing, accessibility and performance work targets Rust only.
 
 [M1b](M1B.md), [M3](M3.md) and [M4](M4.md) remain open. [M2](M2.md) passed on Linux x86-64. Later work awaits approval. ROADMAP.md authorizes no tool runs, downloads or hardware access. Before architectural changes read GOAL.txt, ROADMAP.md and relevant REVIEW.md decisions.
 

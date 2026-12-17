@@ -38,7 +38,7 @@ jobs:
         run: cargo test --workspace --all-features --locked --offline
       - name: Replay saved Linux evidence independently
         run: python tools/qualify.py --verify evidence/m1b/linux-x86_64
-      - name: Verify desktop simulations without Qt or hardware
+      - name: Verify desktop simulations without a display or hardware
         run: python tools/desktop.py --verify
       - name: Documentation and verifier integrity
         run: |

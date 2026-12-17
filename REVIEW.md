@@ -57,7 +57,7 @@ Evaluate [serialport-rs](https://github.com/serialport/serialport-rs) with bound
 
 ### Native footprint and distribution
 
-**M3 experiment, 2026-12-12.** The [Qt Widgets prototype](M3.md) links a Rust static library only in the desktop target. Qt was installed and the planned eframe sources were unavailable offline. Keeping the same scorer and execution code allowed a real two-file Arduino build while leaving the renderer choice open. Test theme plugins as well as the renderer when measuring memory.
+**M3 experiment, 2026-12-12 (historical).** The removed Qt Widgets prototype linked a Rust static library only in the desktop target. Qt was installed and the planned eframe sources were unavailable offline. Keeping the same scorer and execution code allowed a real two-file Arduino build while leaving the renderer choice open. Qt has since been removed; Rust is the sole desktop frontend and authoritative desktop application. Test theme plugins as well as the renderer when measuring memory.
 
 Benchmark [egui/eframe](https://github.com/emilk/egui) with minimal native features, comparing glow and wgpu for startup, driver coverage, accessibility and packaging. Prefer event-driven redraw, visible-range trace rendering and bounded decimation preserving extrema. Score full observations independently of display sampling. Test low-end graphics, mixed DPI and keyboard-only use before locking the toolkit. Keep SDK storage and child processes visible in cost comparisons.
 

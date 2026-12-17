@@ -51,55 +51,6 @@ fn baud_picker(ui: &mut Ui, baud: &mut u32, draft: &mut String) {
         });
 }
 
-fn search_field(ui: &mut Ui, query: &mut String) {
-    let width = (ui.available_width() - 160.).clamp(150., 248.);
-    let (_, rect) = ui.allocate_space(vec2(width, 26.));
-    let p = ui.painter().clone();
-    p.rect_filled(rect, 6., PAPER);
-    let mut field = rect;
-    let mut cleared = false;
-    if !query.is_empty() {
-        let (input, clear) = rect.split_left_right_at_x(rect.right() - 26.);
-        field = input;
-        let button = ui.interact(clear, ui.id().with("clear-search"), Sense::click());
-        button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), "Clear search"));
-        if button.hovered() || button.has_focus() {
-            p.circle_filled(clear.center(), 9., BORDER);
-        }
-        text(&p, clear.center(), Align2::CENTER_CENTER, "×", 15., INK);
-        if button.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Clear search").clicked() {
-            query.clear();
-            cleared = true;
-        }
-    }
-    let edit = pane(ui, field, "serial-search").add(
-        TextEdit::singleline(query)
-            .hint_text(RichText::new("Search output").color(MUTED))
-            .char_limit(256)
-            .frame(false)
-            .margin(Margin { left: 28, right: 5, top: 0, bottom: 0 })
-            .min_size(field.size())
-            .desired_width(field.width() - 33.)
-            .vertical_align(Align::Center),
-    );
-    if cleared {
-        edit.request_focus();
-    }
-    let accent = if edit.has_focus() { ACCENT } else { MUTED };
-    let border = if edit.has_focus() {
-        ACCENT
-    } else if edit.hovered() {
-        MUTED
-    } else {
-        BORDER
-    };
-    p.rect_stroke(rect, 6., Stroke::new(1_f32, border), StrokeKind::Inside);
-    let center = rect.left_center() + vec2(12., -1.);
-    let stroke = Stroke::new(1.5_f32, accent);
-    p.circle_stroke(center, 4.5, stroke);
-    p.line_segment([center + vec2(3., 3.), center + vec2(7., 7.)], stroke);
-}
-
 enum Icon {
     Follow(bool),
     Time(bool),
@@ -348,7 +299,15 @@ impl Monitor {
         let (resume, output) = ui
             .horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
-                search_field(ui, &mut view.query);
+                let width = (ui.available_width() - 160.).clamp(150., 248.);
+                search_field(
+                    ui,
+                    ui.make_persistent_id("serial-search"),
+                    &mut view.query,
+                    "Search output",
+                    vec2(width, 26.),
+                    ACCENT,
+                );
                 ui.add_space(4.);
                 let toggle = Icon::Follow(view.options.follow).button(ui, self.preview, true);
                 view.options.follow ^= toggle;

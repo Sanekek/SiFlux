@@ -3,8 +3,10 @@ mod canvas;
 mod chrome;
 mod codex;
 mod editor;
+mod folder;
 mod history;
 mod limits;
+mod picker;
 mod preferences;
 mod preview;
 mod project;
@@ -102,10 +104,9 @@ enum Dialog {
     Info(&'static str, &'static str),
     FileName(Option<String>, String),
     Save(String, bool),
-    Open(Vec<String>),
+    Open(Box<picker::Picker>),
     Setup(Box<setup::Status>),
     History(history::History),
-    Import(String, Option<(Book, Vec<String>)>),
     Replace(Project, bool),
     Close(Option<String>),
     Build(Snapshot),
@@ -121,16 +122,6 @@ impl Dialog {
     fn new_file() -> Self {
         Self::FileName(None, String::new())
     }
-}
-
-fn choose_sketch<'a>(ui: &mut Ui, names: &'a [String], height: f32) -> Option<&'a str> {
-    if names.is_empty() {
-        ui.label("No saved sketches here yet.");
-    }
-    ScrollArea::vertical()
-        .max_height(height)
-        .show(ui, |ui| names.iter().map(String::as_str).find(|name| ui.button(*name).clicked()))
-        .inner
 }
 
 struct App {
@@ -447,7 +438,10 @@ impl App {
             Dialog::Close(_) => {
                 modal = modal.frame(Frame::popup(&ctx.style()).inner_margin(14));
             }
-            Dialog::Build(_) | Dialog::Setup(_) | Dialog::Import(..) => {
+            Dialog::Open(_) => {
+                modal = modal.frame(Frame::popup(&ctx.style()).inner_margin(20).corner_radius(3));
+            }
+            Dialog::Build(_) | Dialog::Setup(_) => {
                 modal = modal.frame(Frame::popup(&ctx.style()).inner_margin(22));
             }
             _ => {}
@@ -515,7 +509,7 @@ impl App {
     fn dialog_body(&mut self, ui: &mut Ui, dialog: &mut Dialog) -> bool {
         let ctx = ui.ctx().clone();
         let mut keep = true;
-        if !matches!(dialog, Dialog::Close(_)) {
+        if !matches!(dialog, Dialog::Close(_) | Dialog::Open(_)) {
             ui.set_width(510.);
         }
         match dialog {
@@ -598,59 +592,7 @@ impl App {
             }
             Dialog::History(history) => return history.show(ui),
             Dialog::Setup(status) => return status.show(ui),
-            Dialog::Import(path, source) => {
-                ui.heading("Open a copy from another sketchbook");
-                ui.label("Close other editors first. Choose the private folder containing your sketch folders.");
-                if ui.text_edit_singleline(path).changed() {
-                    *source = None;
-                }
-                if ui.button("Find sketches").clicked() {
-                    match Book::existing(std::path::Path::new(path)).and_then(|book| {
-                        let names = book.names()?;
-                        Ok((book, names))
-                    }) {
-                        Ok(found) => {
-                            *source = Some(found);
-                            self.notice = "Ready".into();
-                        }
-                        Err(e) => self.notice = format!("Cannot read this sketchbook. {e}"),
-                    }
-                }
-                if let Some((book, names)) = source {
-                    ui.label("Use Ctrl+S to save a new copy in your active sketchbook.");
-                    if let Some(name) = choose_sketch(ui, names, 240.) {
-                        match book.open(name) {
-                            Ok(p) => {
-                                self.choose(p, false);
-                                keep = false;
-                            }
-                            Err(e) => self.notice = format!("Cannot open {name}. {e}"),
-                        }
-                    }
-                }
-            }
-            Dialog::Open(names) => {
-                ui.heading("Open from sketchbook");
-                if let Ok(path) = self.book.location() {
-                    ui.monospace(path.display().to_string());
-                }
-                if ui.button("Open a copy from another folder…").clicked() {
-                    self.dialog = Some(Dialog::Import(
-                        setup::data_dir().map(|d| d.join("Sketches").display().to_string()).unwrap_or_default(),
-                        None,
-                    ));
-                    return false;
-                }
-                if let Some(name) = choose_sketch(ui, names, 310.) {
-                    match self.book.open(name) {
-                        Ok(p) => {
-                            self.choose(p, true);
-                            keep = false;
-                        }
-                        Err(e) => self.notice = e.to_string(),
-                    }
-                }
-            }
+            Dialog::Open(picker) => return picker.show(ui, self),
             Dialog::Save(name, close_after) => {
                 ui.heading(if *close_after { "Save project" } else { "Save a new sketch" });
                 if *close_after {

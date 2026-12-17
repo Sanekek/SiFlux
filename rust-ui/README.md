@@ -9,7 +9,7 @@ Rust 1.89 or later. See [offline checks](#scope-and-checks) and the [refactor be
 | Working on | Start here |
 |---|---|
 | Editor, shortcuts and recovery | [App state and dialogs](src/main.rs), [panes and menus](src/chrome.rs), [text editing](src/editor.rs) |
-| Files and build approval | [Snapshots and replies](src/project.rs), [private sketchbook](src/store.rs), [workers and replay](src/run.rs) |
+| Files and build approval | [Snapshots and replies](src/project.rs), [sketch picker](src/picker.rs), [private sketchbook](src/store.rs), [workers and replay](src/run.rs) |
 | Agent changes | [Prompts and review](src/agent.rs), [client transport](src/codex.rs), [shared proposal checks](../src/design/proposal.rs) |
 | Live simulation | [Inspector and schematic interaction](src/canvas/live.rs), [circuit audio](src/canvas/buzzer.rs) |
 | Wiring | [Canvas edits](src/canvas.rs), [geometry](src/canvas/geometry.rs), [drawing](src/canvas/paint.rs), [shared validation](../src/design.rs) |
@@ -34,6 +34,17 @@ Linux tree includes OFL-1.1 and Ubuntu-font-1.0 font terms and Unicode-3.0,
 ISC, BSD, MIT and Apache notices. Host fonts are read from fixed system paths
 and are not bundled by this project. No release
 or system library redistribution is approved.
+
+**Other folder…** uses the Linux desktop FileChooser portal and the configured
+folder chooser. The [embedded helper](src/folder.py) runs only on request
+with the system Python 3 in isolated mode. It uses GNOME's maintained
+[PyGObject](https://pygobject.gnome.org/) bindings for GLib/GIO and Flatpak's
+[libportal](https://github.com/flatpak/libportal) 0.10+ with the Xdp 1.0
+typelib. Tested with python-gobject 3.58.1, libportal 0.11.0 and
+xdg-desktop-portal 1.22.1 on Linux. These are optional host packages, loaded
+by the helper and excluded from the binary. PyGObject is LGPL-2.1-or-later
+and libportal is LGPL-3.0-only. Review notices, source and relinking
+requirements before redistributing any libraries.
 
 ## Run
 
@@ -107,10 +118,21 @@ loaded. Restart stays unavailable while a build, simulation or Codex request
 is active.
 
 **Tools → Setup and folders** shows the active sketchbook and Uno location.
-To recover Qt sketches, close Qt and select **File → Open → Open a copy
-from another folder**. The suggested folder is the Qt Sketches directory.
-Choose **Find sketches**, open a project and press Ctrl+S to save a copy.
-This reads only the selected project and leaves the original in place.
+
+**File → Open…** (Ctrl+O) lists the active sketchbook. Type to filter names
+without matching case. Use ↑ and ↓ to select a sketch and Enter to open it.
+You can also double-click a row or select it and click **Open**. **Current**
+marks the saved sketch in the editor. Esc cancels. Reopen the dialog to
+refresh the list after changing folders on disk.
+
+To bring in a copy, close other editors and choose **Other folder…**.
+Select the private sketchbook containing your sketch folders in the system
+chooser. SiFlux lists the sketches automatically. Cancelling preserves your
+search. Only local folders are supported. If the chooser is unavailable,
+check the portal and [optional host packages](#dependencies).
+**← Sketchbook** returns to your previous search and selection. **Open copy**
+reads the selected project and leaves the original in place. Press Ctrl+S
+to save the copy in your active sketchbook.
 
 - In **Files**, right-click a file to open it or use **Copy** to copy its
   current contents as text. **Copy Path** uses the saved sketch folder and
@@ -519,7 +541,7 @@ paste this reply and click **Preview**.
 
 M2b, M3 and M4 stay open. Use the [Qt frontend](../M3.md#launch) for
 saved chat sessions,
-native file selection and the full serial load test. The Rust version
+general file selection and the full serial load test. The Rust version
 still differs in multi-file operations, keyboard navigation, session
 handling and accessibility. The Qt sources and C ABI remain for that build. The Rust
 executable calls the library directly.
@@ -537,8 +559,10 @@ window evidence and [M3 checks](../M3.md#checks) for the reference suite.
 
 ## Verification record
 
-On Linux x86-64 the three commands above passed with 100 offline frontend
-tests. Scripted Codex checks cover progress, cancellation, commentary
+On Linux x86-64 the three commands above passed with 105 offline frontend
+tests. Sketch picker checks cover filtering, keyboard scrolling, click and
+double-click selection, failed reads, unsaved changes and opening copies
+from a second private book. Scripted Codex checks cover progress, cancellation, commentary
 filtering and incomplete, failed or oversized streams. A headless chat
 test checks prompt placement, diff colors and scroll position on expansion. Checks cover signal colors, branches, wire previews, recovery after
 typing and undo, rejected NUL input,

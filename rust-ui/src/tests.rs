@@ -289,6 +289,110 @@ fn dialog_click(app: &mut App, ctx: &Context, label: &str) {
     click(app, ctx, pos);
 }
 
+fn save_sketch(book: &Book, name: &str) {
+    let mut project = Project::new("Sketch");
+    project.rename(name).unwrap();
+    book.save(&project, None).unwrap();
+}
+
+#[test]
+fn picker_filters_scrolls_and_opens_from_the_keyboard() {
+    let (_fixture, mut app, ctx) = desktop();
+    save_sketch(&app.book, "Alpha");
+    for n in 0..9 {
+        save_sketch(&app.book, &format!("Lamp_{n}"));
+    }
+    app.open_menu();
+    assert!(dialog_labels(&mut app, &ctx).contains("10 sketches"));
+    let filtered = labels(frame(&mut app, &ctx, vec![Event::Text("aMP".into())]));
+    assert!(filtered.contains("9 of 10") && !filtered.contains("Alpha"), "{filtered}");
+    for _ in 0..10 {
+        frame(&mut app, &ctx, vec![key(Key::ArrowDown, Modifiers::NONE)]);
+    }
+    assert!(
+        text_shapes(frame(&mut app, &ctx, vec![]))
+            .any(|(s, rect, clip)| s == "Lamp_8" && clip.contains_rect(rect))
+    );
+    frame(&mut app, &ctx, vec![key(Key::ArrowUp, Modifiers::NONE)]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(app.dialog.is_none() && app.saved);
+    assert_eq!(app.project.name, "Lamp_7");
+    app.open_menu();
+    dialog_labels(&mut app, &ctx);
+    frame(&mut app, &ctx, vec![Event::Text("lamp_7".into())]);
+    assert!(dialog_labels(&mut app, &ctx).contains("Current"));
+}
+
+#[test]
+fn picker_empty_filter_cancel_and_read_failure_preserve_edits() {
+    let (fixture, mut app, ctx) = desktop();
+    edit_draft(&mut app);
+    let draft = app.project.clone();
+    app.open_menu();
+    assert!(dialog_labels(&mut app, &ctx).contains("No saved sketches"));
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(app.dialog.is_none());
+    save_sketch(&app.book, "Valid");
+    fs::create_dir(fixture.root().join("Broken")).unwrap();
+    app.open_menu();
+    dialog_labels(&mut app, &ctx);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(dialog_labels(&mut app, &ctx).contains("Cannot open Broken"));
+    frame(&mut app, &ctx, vec![Event::Text("absent".into())]);
+    let empty = dialog_labels(&mut app, &ctx);
+    assert!(empty.contains("No matching sketches") && !empty.contains("Cannot open Broken"));
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(matches!(app.dialog, Some(Dialog::Open(_))));
+    let clear = text_shapes(frame(&mut app, &ctx, vec![]))
+        .filter_map(|(s, rect, _)| (s == "×").then(|| rect.center()))
+        .last()
+        .unwrap();
+    click(&mut app, &ctx, clear);
+    dialog_click(&mut app, &ctx, "Valid");
+    assert!(matches!(app.dialog, Some(Dialog::Open(_))));
+    dialog_click(&mut app, &ctx, "Open");
+    assert!(matches!(app.dialog, Some(Dialog::Replace(ref p, true)) if p.name == "Valid"));
+    dialog_click(&mut app, &ctx, "Cancel");
+    assert!(app.dialog.is_none() && app.project == draft);
+}
+
+#[test]
+fn picker_switches_books_and_opens_only_an_unsaved_copy() {
+    let (_fixture, mut app, ctx) = desktop();
+    let other = Fixture::new();
+    save_sketch(&other.book(), "Imported");
+    save_sketch(&app.book, "Local");
+    app.open_menu();
+    dialog_labels(&mut app, &ctx);
+    frame(&mut app, &ctx, vec![Event::Text("loc".into())]);
+    let select = |app: &mut App, result| {
+        let Some(Dialog::Open(picker)) = &mut app.dialog else { panic!("Expected sketch picker") };
+        picker.selected_folder(result);
+    };
+    select(&mut app, Ok(None));
+    assert!(dialog_labels(&mut app, &ctx).contains("1 of 1"));
+    select(&mut app, Ok(Some(other.root().join("missing"))));
+    assert!(dialog_labels(&mut app, &ctx).contains("Cannot read this sketchbook"));
+    for back in [true, false] {
+        select(&mut app, Ok(Some(other.root())));
+        let found = dialog_labels(&mut app, &ctx);
+        assert!(found.contains("Imported"), "{found}");
+        assert!(Book::existing(&other.root()).is_err());
+        if back {
+            dialog_click(&mut app, &ctx, "← Sketchbook");
+            let local = dialog_labels(&mut app, &ctx);
+            assert!(local.contains("1 of 1"), "{local}");
+            assert!(Book::existing(&other.root()).is_ok());
+        }
+    }
+    dialog_click(&mut app, &ctx, "Imported");
+    dialog_click(&mut app, &ctx, "Imported");
+    assert!(app.dialog.is_none() && !app.saved);
+    assert_eq!(app.project.name, "Imported");
+    assert_eq!(app.book.names().unwrap(), ["Local"]);
+    assert!(other.book().open("Imported").unwrap() == app.project);
+}
+
 #[test]
 fn close_dialog_offers_save_recovery_and_cancel() {
     let (_fixture, mut app, ctx) = desktop();

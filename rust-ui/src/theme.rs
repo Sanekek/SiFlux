@@ -210,3 +210,62 @@ pub fn show_diff(ui: &mut Ui, diff: &str) {
         }
     });
 }
+
+pub fn search_field(
+    ui: &mut Ui,
+    id: Id,
+    query: &mut String,
+    hint: &str,
+    size: Vec2,
+    focus_color: Color32,
+) -> Response {
+    let (_, rect) = ui.allocate_space(size);
+    let p = ui.painter().clone();
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    p.rect_filled(rect, radius, PAPER);
+    let mut field = rect;
+    let mut cleared = false;
+    if !query.is_empty() {
+        let (input, clear) = rect.split_left_right_at_x(rect.right() - 26.);
+        field = input;
+        let button = ui.interact(clear, id.with("clear"), Sense::click());
+        button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), "Clear search"));
+        if button.hovered() || button.has_focus() {
+            p.circle_filled(clear.center(), 9., BORDER);
+        }
+        text(&p, clear.center(), Align2::CENTER_CENTER, "×", 15., INK);
+        if button.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Clear search").clicked() {
+            query.clear();
+            cleared = true;
+        }
+    }
+    let mut edit = pane(ui, field, "search").add(
+        TextEdit::singleline(query)
+            .id(id)
+            .hint_text(RichText::new(hint).color(MUTED))
+            .char_limit(256)
+            .frame(false)
+            .margin(Margin { left: 28, right: 5, top: 0, bottom: 0 })
+            .min_size(field.size())
+            .desired_width(field.width() - 33.)
+            .vertical_align(Align::Center),
+    );
+    if cleared {
+        edit.mark_changed();
+        edit.request_focus();
+    }
+    let accent = if edit.has_focus() { focus_color } else { MUTED };
+    let border = if edit.has_focus() {
+        focus_color
+    } else if edit.hovered() {
+        MUTED
+    } else {
+        BORDER
+    };
+    p.rect_stroke(rect, radius, Stroke::new(1_f32, border), StrokeKind::Inside);
+    let center = rect.left_center() + vec2(12., -1.);
+    let stroke = Stroke::new(1.5_f32, accent);
+    p.circle_stroke(center, 4.5, stroke);
+    p.line_segment([center + vec2(3., 3.), center + vec2(7., 7.)], stroke);
+    edit
+}

@@ -52,7 +52,7 @@ fn item(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool, column: f32) ->
         false
     }
 }
-fn folder_icon(p: &Painter, center: Pos2, expanded: bool) {
+pub(super) fn folder_icon(p: &Painter, center: Pos2, expanded: bool) {
     let at = |x, y| center + vec2(x, y);
     let back = rgb(0xce8e39);
     let front = rgb(0xf3c46c);
@@ -181,12 +181,6 @@ impl Panes {
     }
 }
 impl App {
-    pub fn open_menu(&mut self) {
-        match self.book.names() {
-            Ok(names) => self.dialog = Some(Dialog::Open(names)),
-            Err(e) => self.notice = e.to_string(),
-        }
-    }
     pub fn quit(&mut self, ctx: &Context) {
         if self.dirty() || self.monitor.busy() {
             self.dialog = Some(Dialog::Close(None))

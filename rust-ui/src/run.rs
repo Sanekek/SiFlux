@@ -207,7 +207,7 @@ impl Monitor {
         out.data = if wiring {
             "Drag a part from the library. Click two pins to wire them. Esc cancels.\nShow code edits firmware. Analog plots voltages and currents without firmware. F5 runs supported digital circuits."
         } else {
-            "Ctrl+B   Compile for the selected board.\nF5       Check D13 over four virtual seconds on AVR boards."
+            "Ctrl+B   Compile for the selected board.\nF5       Check AVR D13 or supported ESP GPIO13 registers over four virtual seconds."
         }.into();
         out
     }
@@ -250,7 +250,8 @@ impl Monitor {
         if tab(ui, 129., "Serial monitor", 145., self.tab == 2).clicked() {
             self.tab = 2;
         }
-        if self.result["measurement"].is_object() && tab(ui, 274., "D13 trace", 107., self.tab == 1).clicked() {
+        let label = if self.result["measurement"]["pin"] == "GPIO13" { "GPIO13 trace" } else { "D13 trace" };
+        if self.result["measurement"].is_object() && tab(ui, 274., label, 107., self.tab == 1).clicked() {
             self.tab = 1;
         }
         if self.tab == 2 {
@@ -305,16 +306,25 @@ fn trace(ui: &mut Ui, m: &Value, zoom: &mut bool) {
         return;
     };
     ui.horizontal_wrapped(|ui| {
-        ui.strong(format!("D13  ·  {}  ·  {}", m["verdict"], m["reason"]));
+        let pin = if m["pin"] == "GPIO13" { "GPIO13" } else { "D13" };
+        ui.strong(format!("{pin}  ·  {}  ·  {}", m["verdict"], m["reason"]));
         ui.label(format!("{}  ·  {} events omitted  ·  truncated {}", m["backend"], m["omitted"], m["truncated"]));
         ui.checkbox(zoom, "Measured interval");
     });
+    let esp = m["pin"] == "GPIO13";
+    if esp {
+        ui.label(format!(
+            "Experimental GPIO output and enable registers only. No pin routing. UART0 bytes omitted: {}",
+            m["uart_omitted"]
+        ));
+    }
     if m["uart_port"] == "Serial1" {
         ui.label("D13 is PC7. Serial replay captures Serial1 (UART1). USB Serial is unavailable.");
     }
+    let unit = if esp { "ticks" } else { "cycles" };
     let interval = &m["measured"];
     ui.label(format!(
-        "Period {} cycles   High {} cycles   First violation {}   Clock {} Hz",
+        "Period {} {unit}   High {} {unit}   First violation {}   Time base {} Hz",
         interval["period_cycles"], interval["high_cycles"], m["first_violation_cycle"], m["clock_hz"]
     ));
     let (r, p) =

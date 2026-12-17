@@ -671,6 +671,11 @@ impl App {
                 ui.label(format!("Board: {}", self.board));
                 ui.strong(if snapshot.probing {
                     "Build and sample GPIO / UART"
+                } else if snapshot.simulate && snapshot.board == "esp32s2" {
+                    "Check GPIO13 in the experimental S2 prototype (S3 CPU model, limited peripherals)"
+                } else if snapshot.simulate && embedded_lab::desktop::check_pin(&snapshot.board) == Some("GPIO13")
+                {
+                    "Build and check GPIO13 registers in QEMU (experimental)"
                 } else if snapshot.simulate {
                     "Build and simulate"
                 } else {

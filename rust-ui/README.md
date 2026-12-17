@@ -245,6 +245,15 @@ to save the copy in your active sketchbook.
   or damaged installations intact and select a fresh destination.
   Ctrl+B builds. For plain sketches, F5 checks D13 over four virtual seconds
   on [all 19 AVR profiles](../M3.md#avr-build-targets).
+  All nine [ESP profiles](../M3.md#experimental-esp32-run--check) also support
+  F5 with a separately installed Espressif QEMU observer. Use the
+  [GPIO13 example](../fixtures/esp32-gpio13.ino) in simulation only.
+  The check measures GPIO13 output and enable registers after a boot
+  allowance. Pin routing and physical levels are unverified. S2 uses a separate
+  experimental machine with the S3 CPU model and limited peripherals.
+  Install it with `python3 tools/esp32_qemu.py /absolute/cache --s2` from
+  the repository root after caching the pinned inputs listed in M3.
+  Older installations need the C6 ROM upgrade described in M3.
   Select the complete board and processor in the board menu. On Mega, the
   check observes PB7 and captures serial output from UART0 only.
   On Leonardo and Micro, D13 is PC7. Use `Serial1` (UART1) for captured

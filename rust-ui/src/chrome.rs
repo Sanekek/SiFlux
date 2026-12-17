@@ -437,9 +437,9 @@ impl App {
                 self.dialog = Some(Dialog::Info(
                     "About SiFlux",
                     if self.ai_disabled {
-                        "Rust desktop preview · Arduino sketch editor with AVR sketch simulation.\nReview all sources before approving a build. Physical devices are disabled."
+                        "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP sketch simulation.\nReview all sources before approving a build. Physical devices are disabled."
                     } else {
-                        "Rust desktop preview · Arduino sketch editor with AVR sketch simulation.\nReview all sources before approving a build. Physical devices are disabled. Send shares the indicated context with the official Codex CLI."
+                        "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP sketch simulation.\nReview all sources before approving a build. Physical devices are disabled. Send shares the indicated context with the official Codex CLI."
                     },
                 ));
             }
@@ -549,6 +549,15 @@ impl App {
         );
         if res.clicked() && enabled {
             self.ask_build(ui.ctx(), true, None)
+        }
+        match embedded_lab::desktop::check_pin(&self.board) {
+            Some("GPIO13") => {
+                res.on_hover_text("Experimental QEMU check for 2 Hz on GPIO13 output and enable registers. Pin routing is unavailable.");
+            }
+            None => {
+                res.on_hover_text("Build only. No verified simulator for this board.");
+            }
+            _ => {}
         }
     }
     fn board_name(&self) -> &str {

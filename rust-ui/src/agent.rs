@@ -169,6 +169,11 @@ impl Agent {
             data["project"] = json!(project);
             data["board"] = json!(board);
             data["can_run_check"] = json!(embedded_lab::desktop::supports_run_check(board));
+            if design.is_none() && embedded_lab::desktop::check_pin(board) == Some("GPIO13") {
+                data["check"] = json!(
+                    "Experimental QEMU GPIO13 output and enable registers, 2 Hz at 50% duty. No pin routing or hardware access."
+                );
+            }
             if let Some(mut design) = design {
                 // Keep Uno and legacy pin lists. The catalog already covers standard parts.
                 data["library"] = design["library"].take();

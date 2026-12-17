@@ -45,16 +45,16 @@ pub(crate) struct Sketch {
     pub panel: Option<Panel>,
 }
 
-pub use crate::live::supports_run_check;
+pub use crate::live::{check_pin, supports_run_check};
 
 impl Sketch {
-    fn parse(input: &[u8]) -> Result<Self> {
+    pub(crate) fn parse(input: &[u8]) -> Result<Self> {
         let sketch: Sketch = serde_json::from_slice(input)?;
         if sketch.board != crate::boards::UNO && (sketch.probe.is_some() || sketch.circuit.is_some()) {
             return Err("Wiring and pin sampling require Arduino Uno.".into());
         }
         if sketch.simulate && !supports_run_check(sketch.board.id) {
-            return Err("Run & Check requires a supported AVR board. Use Build for this board.".into());
+            return Err("Run & Check is unavailable for this board. Use Build.".into());
         }
         if let Some(pin) = sketch.probe
             && (!sketch.simulate
@@ -562,8 +562,7 @@ mod tests {
             assert!(Sketch::parse(&serde_json::to_vec(&data).unwrap()).is_err());
             data["circuit"] = Value::Null;
             data["simulate"] = json!(true);
-            let supported = profile.fqbn.starts_with("arduino:avr:");
-            assert_eq!(validate(&serde_json::to_vec(&data).unwrap()).is_ok(), supported, "{board}");
+            assert!(validate(&serde_json::to_vec(&data).unwrap()).is_ok(), "{board}");
             data["probe"] = json!(0);
             assert!(Sketch::parse(&serde_json::to_vec(&data).unwrap()).is_err());
         }

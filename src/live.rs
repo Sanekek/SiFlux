@@ -4,7 +4,12 @@ use clock::{Clock, Target};
 
 #[cfg(feature = "desktop")]
 pub fn supports_run_check(board: &str) -> bool {
-    Target::for_profile(board).is_some()
+    check_pin(board).is_some()
+}
+
+#[cfg(feature = "desktop")]
+pub fn check_pin(board: &str) -> Option<&'static str> {
+    if Target::for_profile(board).is_some() { Some("D13") } else { esp32::qemu::machine(board).map(|_| "GPIO13") }
 }
 use ring::{
     digest,

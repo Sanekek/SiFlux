@@ -63,8 +63,8 @@ impl Control {
 #[derive(Serialize)]
 pub struct Log {
     #[serde(skip)]
-    bytes: Vec<u8>,
-    discarded_bytes: usize,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) discarded_bytes: usize,
 }
 
 fn drain(mut pipe: impl Read) -> io::Result<Log> {

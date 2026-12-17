@@ -1,5 +1,6 @@
-//! Linux desktop application images only. No bootloader, upload or simulator.
+//! Linux desktop ESP32 application builds. No device access.
 use super::*;
+pub(super) mod qemu;
 
 fn verify(path: &Path, expected: &str) -> Result<()> {
     check_path(path)?;
@@ -91,6 +92,39 @@ fn validate_image(bytes: &[u8], chip: u16) -> Result<()> {
     Ok(())
 }
 
+// The pinned Arduino boards.txt places the S2 bootloader at the same
+// offset as the original ESP32. Layout support alone cannot enable F5.
+fn bootloader_offset(chip: u16) -> Result<usize> {
+    match chip {
+        0 | 2 => Ok(0x1000),
+        5 | 9 | 13 => Ok(0),
+        _ => Err("Unsupported virtual flash layout".into()),
+    }
+}
+
+// Assemble fresh virtual flash from the same four inputs as the pinned
+// platform's merge-bin recipe. Never reuse writable flash across checks.
+fn virtual_flash(chip: u16, boot: &[u8], partitions: &[u8], ota: &[u8], app: &[u8]) -> Result<Vec<u8>> {
+    let offset = bootloader_offset(chip)?;
+    validate_image(boot, chip)?;
+    validate_image(app, chip)?;
+    // Third partition in both default.csv and huge_app.csv is app0.
+    if boot.len() > 0x8000 - offset
+        || partitions.len() != 0xc00
+        || partitions[64..72] != [0xaa, 0x50, 0, 0x10, 0, 0, 1, 0]
+        || ota.len() != 0x2000
+        || app.len() > 0x300000
+        || app.len() > u32::from_le_bytes(partitions[72..76].try_into()?) as usize
+    {
+        return Err("Unexpected ESP32 virtual flash layout".into());
+    }
+    let mut flash = vec![0xff; 4 * 1024 * 1024];
+    for (start, bytes) in [(offset, boot), (0x8000, partitions), (0xe000, ota), (0x10000, app)] {
+        flash[start..start + bytes.len()].copy_from_slice(bytes);
+    }
+    Ok(flash)
+}
+
 pub(super) fn build(
     control: &process::Control,
     root: &Path,
@@ -105,6 +139,12 @@ pub(super) fn build(
     let observer = preflight(root)?;
     let board = sketch.board;
     preflight_esp(root, board)?;
+    let simulator = if sketch.simulate {
+        let machine = qemu::machine(board.id).ok_or("No ESP simulator for this board")?;
+        Some((machine, qemu::preflight(root, machine)?))
+    } else {
+        None
+    };
     let (logs, ms) = run_compiler(control, root, dir, sketch.source.as_bytes(), &sketch.tabs, board, deadline)?;
     let work = dir.join("work");
     let path = work.join("build/blink.ino.bin");
@@ -112,12 +152,41 @@ pub(super) fn build(
     let image = read(&path, board.flash_limit)?;
     validate_image(&image, chip)?;
     fs::write(dir.join("blink.ino.bin"), &image)?;
-    let result = json!({"schema":1,"run":run,"board":board.fqbn,"source_sha256":hashes,
+    let mut result = json!({"schema":1,"run":run,"board":board.fqbn,"source_sha256":hashes,
         "cli_sha256":observer.arduino_cli,"core":"esp32:esp32@3.3.12","build_args":board.args(),
         "archives_sha256":sha(include_bytes!("../../tools/esp32-archives.json")),
         "compile_ms":ms,"compile_logs":logs,"flash_bytes":image.len(),"flash_sha256":sha(&image),
-        "artifact":"blink.ino.bin","chip_id":chip,"simulation_requested":false});
-    write_json(dir, "build.json", &result)?;
+        "artifact":"blink.ino.bin","chip_id":chip,"simulation_requested":sketch.simulate});
+    if let Some((machine, pins)) = simulator {
+        let load = |name: &str, limit| {
+            let path = work.join("build").join(name);
+            check_path(&path)?;
+            read(&path, limit)
+        };
+        let ota = load("boot_app0.bin", 8192)?;
+        if sha(&ota) != "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0" {
+            return Err("Unexpected ESP OTA data".into());
+        }
+
+        let flash = virtual_flash(
+            chip,
+            &load("blink.ino.bootloader.bin", 0x8000)?,
+            &load("blink.ino.partitions.bin", 0xc00)?,
+            &ota,
+            &image,
+        )?;
+        if flash != load("blink.ino.merged.bin", 4 * 1024 * 1024)? {
+            return Err("virtual flash differs from Arduino merge-bin".into());
+        }
+        fs::write(dir.join("flash.bin"), &flash)?;
+        result["merged_sha256"] = json!(sha(&flash));
+        result["flash_offsets"] =
+            json!({"bootloader":bootloader_offset(chip)?,"partitions":32768,"ota":57344,"application":65536});
+        write_json(dir, "build.json", &result)?;
+        qemu::run(control, root, dir, machine, pins, &mut result)?;
+    } else {
+        write_json(dir, "build.json", &result)?;
+    }
     fs::remove_dir_all(work)?;
     control.check(deadline)?;
     fs::remove_file(dir.join("incomplete"))?;
@@ -146,6 +215,69 @@ mod tests {
             bytes[offset] ^= 0xff;
             assert!(validate_image(&bytes, 9).is_err());
             bytes[offset] ^= 0xff;
+        }
+    }
+
+    #[test]
+    #[ignore = "one approved offline Arduino build and QEMU GPIO13 check"]
+    fn check_gpio13() -> Result<()> {
+        let id = env::var("SIFLUX_TEST_ESP32")?;
+        let machine = qemu::machine(&id).ok_or("unsupported ESP simulator")?;
+        let mut tools = lock_root()?;
+        tools.runs = tools.root.join("esp32-checks");
+        let fixture = include_str!("../../fixtures/esp32-gpio13.ino");
+        let case = env::var("SIFLUX_CASE").unwrap_or_else(|_| "blink".into());
+        let (source, verdict, reason) = match case.as_str() {
+            "blink" => (fixture.to_string(), "pass", "within_bounds"),
+            "slow" => (fixture.replace("= 250;", "= 500;"), "fail", "period"),
+            "stuck" => (fixture.replace("13, LOW", "13, HIGH"), "fail", "insufficient_intervals"),
+            "input" => (fixture.replace("13, OUTPUT", "13, INPUT_PULLUP"), "fail", "not_output"),
+            _ => return Err("unknown GPIO fixture".into()),
+        };
+        let sketch = crate::desktop::Sketch::parse(&serde_json::to_vec(
+            &json!({"board":id,"source":source,"tabs":{},"simulate":true}),
+        )?)?;
+        let result = tools.desktop(&process::Control::default(), &sketch)?;
+        let m = &result["measurement"];
+        eprintln!("{id} {case} {} {} {} {}", result["run"], m["verdict"], m["reason"], m["measured"]);
+        assert_eq!(result["simulation"]["machine"], machine);
+        assert_eq!(m["pin"], "GPIO13");
+        let uart: Vec<u8> = serde_json::from_value(m["uart"].clone())?;
+        assert!(String::from_utf8_lossy(&uart).contains("GPIO13 passes at 2 Hz"));
+        assert_eq!(m["truncated"], false);
+        assert_eq!(m["end_exclusive"], crate::END);
+        assert_eq!(m["verdict"], verdict);
+        assert_eq!(m["reason"], reason);
+        Ok(())
+    }
+
+    #[test]
+    fn virtual_flash_checks_offsets_and_bounds() {
+        let mut table = [0xff; 0xc00];
+        table[64..76].copy_from_slice(&[0xaa, 0x50, 0, 0x10, 0, 0, 1, 0, 0, 0, 0x14, 0]);
+        let ota = [0; 0x2000];
+        for (chip, offset) in [(0u16, 0x1000), (2, 0x1000), (5, 0), (9, 0), (13, 0)] {
+            let mut image = vec![0; 64];
+            image[0] = 0xe9;
+            image[1] = 1;
+            image[12..14].copy_from_slice(&chip.to_le_bytes());
+            image[23] = 1;
+            let hash = digest::digest(&digest::SHA256, &image);
+            image.extend_from_slice(hash.as_ref());
+            let flash = virtual_flash(chip, &image, &table, &ota, &image).unwrap();
+            assert!(flash[..offset].iter().all(|&b| b == 0xff));
+            assert_eq!(&flash[offset..offset + image.len()], image);
+            if chip == 2 {
+                assert!(virtual_flash(9, &image, &table, &ota, &image).is_err());
+            }
+            assert_eq!(&flash[0x10000..0x10000 + image.len()], image);
+            assert_eq!(&flash[0xe000..0x10000], ota);
+            assert!(flash[0x9000..0xe000].iter().all(|&v| v == 0xff));
+            assert!(virtual_flash(chip, &image, &table[..64], &ota, &image).is_err());
+            assert!(virtual_flash(chip, &image, &table, &ota[..1], &image).is_err());
+            let mut bad = table;
+            bad[70] = 2;
+            assert!(virtual_flash(chip, &image, &bad, &ota, &image).is_err());
         }
     }
 

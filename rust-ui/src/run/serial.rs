@@ -270,6 +270,8 @@ impl Monitor {
             self.baud = 9600;
         }
         let omitted = self.uart.0.saturating_sub(self.uart.1.len() as u64);
+        let omitted = omitted + self.result["measurement"]["uart_omitted"].as_u64().unwrap_or(0);
+        let total = omitted + self.uart.1.len() as u64;
         let busy = self.busy();
         let view = &mut self.serial;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -278,9 +280,7 @@ impl Monitor {
                 self.playback = Some(Instant::now());
             }
             baud_picker(ui, &mut self.baud, &mut view.baud_draft);
-            ui.add(
-                Label::new(RichText::new(format!("{} bytes · {omitted} omitted", self.uart.0)).weak()).truncate(),
-            );
+            ui.add(Label::new(RichText::new(format!("{total} bytes · {omitted} omitted")).weak()).truncate());
         });
     }
 

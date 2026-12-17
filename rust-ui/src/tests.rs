@@ -199,7 +199,7 @@ fn shortcut_modifiers_select_the_requested_project_or_save_mode() {
 }
 
 #[test]
-fn f5_requests_approval_for_the_selected_avr_profile() {
+fn f5_requests_approval_for_the_selected_supported_profile() {
     for board in [
         "nano",
         "nano-old",
@@ -221,16 +221,19 @@ fn f5_requests_approval_for_the_selected_avr_profile() {
         "leonardo",
         "esp32",
         "esp32c3",
+        "esp32s3",
+        "esp32cam",
+        "nodemcu-32s",
+        "esp32doit-devkit-v1",
+        "lolin32",
+        "esp32s2",
+        "esp32c6",
     ] {
         let (_fixture, mut app, ctx) = desktop();
         app.board = board.into();
         let input = RawInput { events: vec![key(Key::F5, Modifiers::NONE)], ..Default::default() };
         let _ = ctx.run(input, |ctx| app.shortcuts(ctx));
-        if board.starts_with("esp32") {
-            assert!(app.dialog.is_none() && app.notice.contains("AVR board"));
-        } else {
-            assert!(matches!(app.dialog, Some(Dialog::Build(ref b)) if b.board == board && b.simulate));
-        }
+        assert!(matches!(app.dialog, Some(Dialog::Build(ref b)) if b.board == board && b.simulate));
         assert!(!app.monitor.busy());
     }
 }

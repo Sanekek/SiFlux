@@ -17,6 +17,15 @@ venv/
 .env.*
 !.env.example
 !.env.template
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa
+id_ed25519
+.ssh/
 
 # IDE and editor files
 .idea/

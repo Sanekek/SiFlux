@@ -199,6 +199,43 @@ fn shortcut_modifiers_select_the_requested_project_or_save_mode() {
 }
 
 #[test]
+fn f5_requests_approval_for_the_selected_avr_profile() {
+    for board in [
+        "nano",
+        "nano-old",
+        "pro",
+        "mini",
+        "diecimila",
+        "pro328-8",
+        "fio",
+        "lilypad",
+        "pro168-8",
+        "nano168",
+        "pro168",
+        "lilypad168",
+        "mini168",
+        "diecimila168",
+        "mega2560",
+        "mega1280",
+        "micro",
+        "leonardo",
+        "esp32",
+        "esp32c3",
+    ] {
+        let (_fixture, mut app, ctx) = desktop();
+        app.board = board.into();
+        let input = RawInput { events: vec![key(Key::F5, Modifiers::NONE)], ..Default::default() };
+        let _ = ctx.run(input, |ctx| app.shortcuts(ctx));
+        if board.starts_with("esp32") {
+            assert!(app.dialog.is_none() && app.notice.contains("AVR board"));
+        } else {
+            assert!(matches!(app.dialog, Some(Dialog::Build(ref b)) if b.board == board && b.simulate));
+        }
+        assert!(!app.monitor.busy());
+    }
+}
+
+#[test]
 fn approval_bound_to_exact_board_and_inputs() {
     let fixture = Fixture::new();
     let mut app = fixture.app();

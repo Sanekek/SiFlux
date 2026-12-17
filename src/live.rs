@@ -1,6 +1,11 @@
-use crate::{Result, process, summary};
+use crate::{Result, Trace, process};
+mod clock;
+use clock::{Clock, Target};
 
-use crate::{END, START, Trace, score};
+#[cfg(feature = "desktop")]
+pub fn supports_run_check(board: &str) -> bool {
+    Target::for_profile(board).is_some()
+}
 use ring::{
     digest,
     rand::{SecureRandom, SystemRandom},
@@ -159,6 +164,53 @@ fn validate_root(root: PathBuf) -> Result<PathBuf> {
     Ok(root)
 }
 
+// Older observer revisions can only run models they registered.
+const CLOCK_328P: &str = "e968605dd10cba21c947bddfae25195ca695ec7dc501058b3379f900e46c1863";
+
+const CLOCK_168: &str = "4451d04d965d5089eaca3805ef7c3ab299da89eb5bf4c9d5f4f388adb899196b";
+
+const CLOCK_MEGA: &str = "42fd158413d3994cbd095698e2f39411c116c08961ba1107e68da231dfec0565";
+
+fn observer_path(root: &Path, record: &mut Observer, target: Target) -> Result<PathBuf> {
+    if target == Target::Mega328P(Clock::Mhz16) {
+        return Ok(tool(root, "observe"));
+    }
+    let current = sha(include_bytes!("../tools/observe_clock.c"));
+    let compatible: &[&str] = match target {
+        Target::Mega32U4 => &[],
+        Target::Mega1280 | Target::Mega2560 => &[CLOCK_MEGA],
+        Target::Mega168(_) => &[CLOCK_MEGA, CLOCK_168],
+        Target::Mega328P(_) => &[CLOCK_MEGA, CLOCK_168, CLOCK_328P],
+    };
+    let mut revision = current.as_str();
+    for older in compatible {
+        if root.join(format!("observe-{revision}")).try_exists()? {
+            break;
+        }
+        revision = older;
+    }
+    let dir = validate_root(root.join(format!("observe-{revision}")))
+        .map_err(|_| "Choose Tools → Setup and folders → Install AVR sketch simulator.")?;
+    let path = dir.join("observe");
+    check_path(&path)?;
+    let digest = String::from_utf8(read(&dir.join("sha256"), 64)?)?;
+    if sha(&read(&path, 8 * 1024 * 1024)?) != digest {
+        return Err("AVR observer checksum mismatch. Choose a fresh tool folder.".into());
+    }
+    record.observer_source = revision.into();
+    record.observer_binary = digest;
+    record.compiler = Some(String::from_utf8(read(&dir.join("compiler"), 512)?)?);
+    record.disabled_source = Some(sha(include_bytes!("../tools/disabled.c")));
+    Ok(path)
+}
+
+#[cfg(all(feature = "desktop", target_os = "linux"))]
+pub fn needs_observer_update(root: &Path) -> Result<bool> {
+    validate_root(root.to_owned())?;
+    let revision = sha(include_bytes!("../tools/observe_clock.c"));
+    Ok(!root.join(format!("observe-{revision}")).try_exists()?)
+}
+
 fn preflight(root: &Path) -> Result<Observer> {
     let mut observer: Observer = serde_json::from_slice(&read(&root.join("ready"), 2048)?)
         .map_err(|_| "provision a fresh M1A_HOME with simavr using tools/provision.py")?;
@@ -277,6 +329,7 @@ pub struct Observation {
 }
 
 struct Build {
+    board: Board,
     observer: Observer,
     logs: [process::Log; 2],
     build_ms: u128,
@@ -340,7 +393,7 @@ fn compile(
     fs::write(dir.join("blink.ino.hex"), &hex)?;
     fs::write(dir.join("flash.bin"), &flash)?;
     control.check(deadline)?;
-    Ok(Build { observer, logs, build_ms, hex, flash })
+    Ok(Build { board, observer, logs, build_ms, hex, flash })
 }
 
 fn observe(
@@ -351,34 +404,45 @@ fn observe(
     source: &[u8],
     build: Build,
 ) -> Result<Observation> {
-    let Build { observer, logs, build_ms, hex, flash } = build;
+    let Build { board, mut observer, logs, build_ms, hex, flash } = build;
+    let target = Target::for_profile(board.id).ok_or("Unsupported D13 observer profile")?;
+    let worker = observer_path(root, &mut observer, target)?;
+    let args = target.args();
+    let clock = target.clock();
+    let mcu = target.mcu();
+    let backend = format!("simavr 1.7 ({mcu})");
     let work = dir.join("work");
     let sim_start = Instant::now();
     let sim_deadline = sim_start + Duration::from_secs(30);
-    let sim_logs = process::run(control, root, &work, &tool(root, "observe"), &[], sim_deadline)?;
+    let sim_logs = process::run(control, root, &work, &worker, args, sim_deadline)?;
     let sim_ms = sim_start.elapsed().as_millis();
     let trace: Trace = serde_json::from_slice(&read(&work.join("gpio.json"), 6_000_000)?)?;
     let uart = read(&work.join("uart.bin"), 4096)?;
     fs::remove_dir_all(&work)?;
-    let report = score(&trace);
-    let mut summary = summary(&report);
-    summary["backend"] = json!(BACKEND);
+    let (report, mut summary) = clock.evaluate(&trace);
+    let pin = target.d13();
+    let uart_index = target.uart();
+    summary["pin"] = json!(format!("D13/P{pin}"));
+    if target == Target::Mega32U4 {
+        summary["uart_port"] = json!("Serial1");
+    }
+    summary["backend"] = json!(backend);
     summary["fixture"] = json!(id);
     summary["evidence"] = json!({"run":dir.file_name().and_then(|s|s.to_str()),"manifest":"manifest.json","trace":"trace.json","uart":"uart.bin"});
     write_json(dir, "trace.json", &json!(trace))?;
     fs::write(dir.join("uart.bin"), &uart)?;
     let mut manifest = json!({
         "schema":1, "summary":summary, "evaluation":report,
-        "observation":{"origin":"application reset, byte 0, no bootloader","cycles":[0, END],
-            "score_from_cycle":START,"end_exclusive":true,"direction":"DDRB5",
-            "level":"PINB5 at instruction boundaries","uart":"UART0 output IRQ at UDR write"},
-        "board":"arduino:avr:uno","mcu":"atmega328p","build_args":UNO.args(),
+        "observation":{"origin":"application reset, byte 0, no bootloader","cycles":[0, clock.hz()*4],
+            "score_from_cycle":clock.hz()/2,"end_exclusive":true,"direction":format!("DDR{pin}"),
+            "level":format!("PIN{pin} at instruction boundaries"),"uart":format!("UART{uart_index} output IRQ at UDR write")},
+        "board":board.fqbn,"mcu":mcu,"build_args":board.args(),
         "toolchain":{"arduino_cli":"1.6.0 50a0e80da","core":"arduino:avr@1.8.8",
             "avr_gcc":"7.3.0-atmel3.6.1-arduino7","ctags":"5.8-arduino11","binutils":"2.26.20160125","avr_libc":"2.0.0",
             "platform_sha256":sha(&read(&root.join(CORE).join("platform.txt"),65536)?)},
-        "backend":BACKEND, "simulation_logs":sim_logs,
+        "backend":backend, "simulation_logs":sim_logs,
         "observation_gap":trace.truncated.then_some("trace overflow"),
-        "flags":{"mcu":"atmega328p","F_CPU":"16000000L","optimization":"-Os -flto","cpp":"-std=gnu++11","link":"-Wl,--gc-sections"},
+        "flags":{"mcu":mcu,"F_CPU":format!("{}L", clock.hz()),"optimization":"-Os -flto","cpp":"-std=gnu++11","link":"-Wl,--gc-sections"},
         "host":{"os":env::consts::OS,"arch":env::consts::ARCH,"observer_compiler":observer.compiler},
         "sha256":{"source":sha(source),"check":sha(include_bytes!("lib.rs")),
             "arduino_cli":observer.arduino_cli,"guard":observer.guard_binary,"disabled_source":observer.disabled_source,
@@ -388,6 +452,10 @@ fn observe(
         "flash_bytes_half_open":[0,flash.len()],"compile_logs":logs,
         "wall_ms":{"compile":build_ms,"simulation":sim_ms}
     });
+    if !args.is_empty() {
+        manifest["sha256"]["clock_adapter"] = json!(sha(include_bytes!("live/clock.rs")));
+        manifest["observer_args"] = json!(args);
+    }
     if id == "desktop" {
         manifest["sha256"]["build_manifest"] = json!(sha(&read(&dir.join("build.json"), 16384)?));
     }
@@ -675,8 +743,11 @@ impl Tools {
         write_json(&dir, "build.json", &result)?;
         if sketch.simulate {
             let observation = observe(control, &self.root, &dir, "desktop", source, build)?;
-            result["measurement"] =
-                crate::desktop::measurement(&observation.trace, &read(&dir.join("uart.bin"), 4096)?, BACKEND);
+            result["measurement"] = crate::desktop::display_measurement(
+                &observation.trace,
+                &read(&dir.join("uart.bin"), 4096)?,
+                observation.summary,
+            );
         } else {
             fs::remove_dir_all(dir.join("work"))?;
         }
@@ -688,6 +759,47 @@ impl Tools {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(feature = "desktop", target_os = "linux"))]
+    #[test]
+    fn legacy_observer_never_runs_at_eight_mhz() -> Result<()> {
+        let root = env::temp_dir().join(new_id("Observer µ")?);
+        private_dir(&root)?;
+        let ready = json!({"simavr_archive":"","observer_source":sha(include_bytes!("../tools/observe.c")),"observer_binary":""});
+        write_json(&root, "ready", &ready)?;
+        let mut record: Observer = serde_json::from_value(ready)?;
+        assert!(needs_observer_update(&root)?);
+        assert_eq!(observer_path(&root, &mut record, Target::Mega328P(Clock::Mhz16))?, root.join("observe"));
+        assert!(observer_path(&root, &mut record, Target::Mega328P(Clock::Mhz8)).is_err());
+        let revision = sha(include_bytes!("../tools/observe_clock.c"));
+        let dir = root.join(format!("observe-{revision}"));
+        private_dir(&dir)?;
+        fs::write(dir.join("compiler"), "test")?;
+        fs::write(dir.join("sha256"), sha(b"worker"))?;
+        fs::write(dir.join("observe"), b"changed")?;
+        assert!(observer_path(&root, &mut record, Target::Mega328P(Clock::Mhz8)).is_err());
+        fs::write(dir.join("observe"), b"worker")?;
+        assert!(!needs_observer_update(&root)?);
+        assert_eq!(observer_path(&root, &mut record, Target::Mega328P(Clock::Mhz8))?, dir.join("observe"));
+        assert_eq!(record.observer_source, revision);
+        let old = root.join(format!("observe-{CLOCK_328P}"));
+        fs::rename(dir, &old)?;
+        assert!(needs_observer_update(&root)?);
+        assert_eq!(observer_path(&root, &mut record, Target::Mega328P(Clock::Mhz8))?, old.join("observe"));
+        for clock in [Clock::Mhz16, Clock::Mhz8] {
+            assert!(observer_path(&root, &mut record, Target::Mega168(clock)).is_err());
+        }
+        fs::rename(old, root.join(format!("observe-{CLOCK_168}")))?;
+        assert!(observer_path(&root, &mut record, Target::Mega168(Clock::Mhz16)).is_ok());
+        for target in [Target::Mega1280, Target::Mega2560] {
+            assert!(observer_path(&root, &mut record, target).is_err());
+        }
+        fs::rename(root.join(format!("observe-{CLOCK_168}")), root.join(format!("observe-{CLOCK_MEGA}")))?;
+        assert!(observer_path(&root, &mut record, Target::Mega2560).is_ok());
+        assert!(observer_path(&root, &mut record, Target::Mega32U4).is_err());
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
 
     #[test]
     fn build_profiles() {

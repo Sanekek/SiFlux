@@ -285,6 +285,9 @@ impl Monitor {
     }
 
     pub(super) fn serial(&mut self, ui: &mut Ui, wiring: bool) {
+        if self.result["measurement"]["uart_port"] == "Serial1" {
+            ui.label("Serial1 (UART1) output · USB Serial is unavailable.");
+        }
         let omitted = self.uart.0.saturating_sub(self.uart.1.len() as u64);
         let view = &mut self.serial;
         let mut n = self.uart.1.len();

@@ -13,6 +13,7 @@ use std::{
 enum Action {
     Install,
     Update,
+    Observer,
 }
 
 fn data_path(xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
@@ -63,6 +64,7 @@ pub struct Status {
     root: Option<PathBuf>,
     detail: String,
     action: Option<Action>,
+    observer_update: bool,
     job: Option<Job>,
     feedback: String,
 }
@@ -101,7 +103,18 @@ impl Status {
                 (e, absent.then_some(Action::Install))
             }
         };
-        Self { support, book: String::new(), root: root.ok(), detail, action, job: None, feedback: String::new() }
+        let observer_update = support.is_some()
+            && root.as_ref().is_ok_and(|path| embedded_lab::desktop::needs_observer_update(path).unwrap_or(false));
+        Self {
+            observer_update,
+            support,
+            book: String::new(),
+            root: root.ok(),
+            detail,
+            action,
+            job: None,
+            feedback: String::new(),
+        }
     }
 
     pub fn ready(&self, requirement: Requirement) -> bool {
@@ -118,7 +131,10 @@ impl Status {
         let mut next = Self::inspect(tools());
         next.book = std::mem::take(&mut self.book);
         next.feedback = match result {
-            Ok(()) if next.support == Some(Simulator::Current) => {
+            Ok(())
+                if next.support == Some(Simulator::Current)
+                    || (self.observer_update && !next.observer_update && next.support.is_some()) =>
+            {
                 "Setup complete. Close this window and press F5 to run.".into()
             }
             Ok(()) => "Setup finished but the simulator check failed.".into(),
@@ -157,11 +173,17 @@ impl Status {
             }
         }
         ui.label(&self.detail);
-        if let (Some(action), Some(root)) = (self.action, &self.root) {
+        let actions = [self.action, self.observer_update.then_some(Action::Observer)];
+        for action in actions.into_iter().flatten() {
+            let Some(root) = &self.root else { break };
             let label = match action {
                 Action::Install => {
                     ui.label("May download 78 MB from Arduino and GitHub. Builds the simulator and installs the pinned Arduino tools here.");
                     "Install Uno tools"
+                }
+                Action::Observer => {
+                    ui.label("The updated observer supports all AVR sketch profiles, including Leonardo and Micro. May download 3.3 MB of simavr source from GitHub. Existing tools stay in place.");
+                    "Install AVR sketch simulator"
                 }
                 Action::Update => {
                     ui.label("May download 3.3 MB of simavr source from GitHub. Builds a new worker alongside the original. Existing tools and sketches stay in place.");

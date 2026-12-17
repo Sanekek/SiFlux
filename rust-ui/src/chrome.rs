@@ -389,7 +389,7 @@ impl App {
             if item(ui, "Build", "Ctrl+B", idle) {
                 self.ask_build(ui.ctx(), false, None)
             }
-            if item(ui, "Run & Check", "F5", idle && self.board == "uno") {
+            if item(ui, "Run & Check", "F5", idle && embedded_lab::desktop::supports_run_check(&self.board)) {
                 self.ask_build(ui.ctx(), true, None)
             }
             if is_source_tab(&self.active) && item(ui, "Delete active file", "", source) {
@@ -437,9 +437,9 @@ impl App {
                 self.dialog = Some(Dialog::Info(
                     "About SiFlux",
                     if self.ai_disabled {
-                        "Rust desktop preview · Arduino sketch editor with Uno simulation.\nReview all sources before approving a build. Physical devices are disabled."
+                        "Rust desktop preview · Arduino sketch editor with AVR sketch simulation.\nReview all sources before approving a build. Physical devices are disabled."
                     } else {
-                        "Rust desktop preview · Arduino sketch editor with Uno simulation.\nReview all sources before approving a build. Physical devices are disabled. Send shares the indicated context with the official Codex CLI."
+                        "Rust desktop preview · Arduino sketch editor with AVR sketch simulation.\nReview all sources before approving a build. Physical devices are disabled. Send shares the indicated context with the official Codex CLI."
                     },
                 ));
             }
@@ -525,7 +525,8 @@ impl App {
         } else if ui.place(build, Button::new("Build").min_size(build.size())).clicked() {
             self.ask_build(ui.ctx(), false, None)
         }
-        let enabled = ui.is_enabled() && !self.monitor.busy() && self.board == "uno";
+        let enabled =
+            ui.is_enabled() && !self.monitor.busy() && embedded_lab::desktop::supports_run_check(&self.board);
         let res = ui.interact(run, ui.id().with("run"), if enabled { Sense::click() } else { Sense::hover() });
         if enabled {
             gradient(&p, run, rgb(0xfafafa), rgb(0xc7c9cc));

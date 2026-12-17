@@ -27,6 +27,7 @@ fn command(root: &Path, action: Action) -> Command {
         "uno_setup.py",
         "archives.json",
         "observe.c",
+        "observe_clock.c",
         "button.c",
         "interactive.c",
         "disabled.c",
@@ -42,6 +43,7 @@ fn command(root: &Path, action: Action) -> Command {
         .arg(match action {
             Action::Install => "--desktop-install",
             Action::Update => "--desktop-update",
+            Action::Observer => "--desktop-observer",
         })
         .stdin(Stdio::null())
         .stdout(Stdio::null())

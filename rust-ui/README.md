@@ -243,7 +243,17 @@ to save the copy in your active sketchbook.
   Only the explicit setup buttons can initiate downloads. Close the
   dialog after setup and start the build separately. Keep incomplete
   or damaged installations intact and select a fresh destination.
-  Ctrl+B builds, F5 requests Uno simulation, Esc cancels, F8 navigates
+  Ctrl+B builds. For plain sketches, F5 checks D13 over four virtual seconds
+  on [all 19 AVR profiles](../M3.md#avr-build-targets).
+  Select the complete board and processor in the board menu. On Mega, the
+  check observes PB7 and captures serial output from UART0 only.
+  On Leonardo and Micro, D13 is PC7. Use `Serial1` (UART1) for captured
+  output. USB `Serial` has no host, so a sketch waiting in `while (!Serial)`
+  may never reach the code under test.
+  Older installations offer **Install AVR sketch simulator** in
+  **Tools → Setup and folders**. This can download 3.3 MB of pinned simavr
+  source and builds a separate observer. Fresh installations include all five
+  processors. Wiring and interactive pin sampling require Uno. Esc cancels and F8 navigates
   to a retained diagnostic. **Project → Sample pins and UART** uses
   host-time observations. The trust dialog lists filenames. Review the
   code in the editor and verify the selected board before

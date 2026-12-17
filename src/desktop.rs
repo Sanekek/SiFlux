@@ -5,6 +5,8 @@ pub use crate::design::{analog, describe, part_offset, project};
 pub use crate::live::history::{HistoryEntry, run_history};
 #[cfg(target_os = "linux")]
 pub use crate::live::interactive::{Simulator, simulator};
+#[cfg(target_os = "linux")]
+pub use crate::live::needs_observer_update;
 use crate::{Result, Trace, live, process::Control, score, summary};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -43,11 +45,16 @@ pub(crate) struct Sketch {
     pub panel: Option<Panel>,
 }
 
+pub use crate::live::supports_run_check;
+
 impl Sketch {
     fn parse(input: &[u8]) -> Result<Self> {
         let sketch: Sketch = serde_json::from_slice(input)?;
-        if sketch.board != crate::boards::UNO && (sketch.simulate || sketch.circuit.is_some()) {
-            return Err("Simulation and wiring require Arduino Uno. Use Build for this board.".into());
+        if sketch.board != crate::boards::UNO && (sketch.probe.is_some() || sketch.circuit.is_some()) {
+            return Err("Wiring and pin sampling require Arduino Uno.".into());
+        }
+        if sketch.simulate && !supports_run_check(sketch.board.id) {
+            return Err("Run & Check requires a supported AVR board. Use Build for this board.".into());
         }
         if let Some(pin) = sketch.probe
             && (!sketch.simulate
@@ -92,12 +99,17 @@ pub fn measurement(trace: &Trace, uart: &[u8], backend: &str) -> Value {
     let report = score(trace);
     let mut data = summary(&report);
     data["backend"] = json!(backend);
+    display_measurement(trace, uart, data)
+}
+
+pub(crate) fn display_measurement(trace: &Trace, uart: &[u8], mut data: Value) -> Value {
     data["uart"] = json!(uart);
     data["truncated"] = json!(trace.truncated);
     data["end_exclusive"] = json!(trace.end_exclusive);
     // The display never receives an unbounded event vector. Score every edge
     // first, then send a contiguous window around the first offending period.
-    let index = report.first_violation_cycle.map(|t| trace.events.partition_point(|e| e.cycle < t)).unwrap_or(0);
+    let index =
+        data["first_violation_cycle"].as_u64().map(|t| trace.events.partition_point(|e| e.cycle < t)).unwrap_or(0);
     let start = index.saturating_sub(128);
     let end = trace.events.len().min(start + 256);
     data["events"] = json!(&trace.events[start..end]);
@@ -541,7 +553,7 @@ mod tests {
     }
 
     #[test]
-    fn desktop_targets_are_fixed_and_build_only() {
+    fn desktop_targets_enforce_simulation_capabilities() {
         for profile in &crate::boards::BOARDS[1..] {
             let board = profile.id;
             let mut data = json!({"board":board,"source":"","tabs":{},"simulate":false});
@@ -550,11 +562,96 @@ mod tests {
             assert!(Sketch::parse(&serde_json::to_vec(&data).unwrap()).is_err());
             data["circuit"] = Value::Null;
             data["simulate"] = json!(true);
+            let supported = profile.fqbn.starts_with("arduino:avr:");
+            assert_eq!(validate(&serde_json::to_vec(&data).unwrap()).is_ok(), supported, "{board}");
+            data["probe"] = json!(0);
             assert!(Sketch::parse(&serde_json::to_vec(&data).unwrap()).is_err());
         }
         for board in ["nano:cpu=atmega168", "--help", "arduino:avr:uno", ""] {
             let data = json!({"board":board,"source":"","tabs":{},"simulate":false});
             assert!(Sketch::parse(&serde_json::to_vec(&data).unwrap()).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "five real Arduino builds and simavr runs in an explicitly provisioned private tool root"]
+    fn check_atmega328p_sketches() {
+        check_profiles("328P", &["nano", "nano-old", "pro", "mini", "diecimila"], 16_000_000);
+    }
+
+    #[test]
+    #[ignore = "three approved Arduino builds and simavr runs with the clock-aware observer"]
+    fn check_atmega328p_8mhz() {
+        check_profiles("328P", &["pro328-8", "lilypad", "fio"], 8_000_000);
+    }
+
+    #[test]
+    #[ignore = "six approved ATmega168 builds and simavr runs"]
+    fn check_atmega168() {
+        check_profiles("168", &["nano168", "pro168", "mini168", "diecimila168"], 16_000_000);
+        check_profiles("168", &["pro168-8", "lilypad168"], 8_000_000);
+    }
+
+    #[test]
+    #[ignore = "two approved Mega builds and simavr runs"]
+    fn check_mega_sketches() {
+        check_profiles("2560", &["mega2560"], 16_000_000);
+        check_profiles("1280", &["mega1280"], 16_000_000);
+    }
+
+    #[test]
+    #[ignore = "two approved ATmega32U4 builds and simavr runs"]
+    fn check_atmega32u4() {
+        check_profiles("32U4", &["leonardo", "micro"], 16_000_000);
+    }
+
+    fn check_profiles(cpu: &str, ids: &[&str], hz: u64) {
+        let (pin, uart) = match cpu {
+            "1280" | "2560" => ("B7", 0),
+            "32U4" => ("C7", 1),
+            _ => ("B5", 0),
+        };
+        let mut fixture = include_str!("../fixtures/2hz.ino").replace("B5", pin);
+        if cpu == "32U4" {
+            fixture = fixture
+                .replace("DDRB", "DDRC")
+                .replace("PORTB", "PORTC")
+                .replace("int main() {", "int main() {\n  Serial1.begin(9600);\n  Serial1.write('U');");
+        }
+        let source = format!(
+            "#include <Arduino.h>\n#if !defined(__AVR_ATmega{cpu}__) || F_CPU != {hz}L || LED_BUILTIN != 13\n#error Wrong target\n#endif\n{}",
+            fixture
+        );
+        for id in ids {
+            let profile = crate::boards::BOARDS.iter().find(|b| b.id == *id).unwrap();
+            let data = json!({"board":profile.id,"source":source,"tabs":{},"simulate":true});
+            let result = request(&Control::default(), &serde_json::to_vec(&data).unwrap()).unwrap();
+            assert_eq!(result["board"], profile.fqbn);
+            assert_eq!(result["measurement"]["verdict"], "pass", "{result}");
+            let path = std::path::PathBuf::from(std::env::var_os("M1A_HOME").unwrap())
+                .join("runs")
+                .join(result["run"].as_str().unwrap())
+                .join("manifest.json");
+            let manifest: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            let mcu = format!("atmega{}", cpu.to_ascii_lowercase());
+            assert_eq!(manifest["observation"]["direction"], format!("DDR{pin}"));
+            assert_eq!(manifest["observation"]["level"], format!("PIN{pin} at instruction boundaries"));
+            assert_eq!(result["measurement"]["pin"], format!("D13/P{pin}"));
+            assert_eq!(manifest["observation"]["uart"], format!("UART{uart} output IRQ at UDR write"));
+            if cpu == "32U4" {
+                assert_eq!(result["measurement"]["uart_port"], "Serial1");
+                assert_eq!(result["measurement"]["uart"], json!(b"U"));
+            }
+            assert_eq!(manifest["mcu"], mcu);
+            assert_eq!(manifest["flags"]["mcu"], mcu);
+            assert_eq!(result["measurement"]["backend"], format!("simavr 1.7 ({mcu})"));
+            assert_eq!(result["measurement"]["clock_hz"], hz);
+            assert_eq!(result["measurement"]["end_exclusive"], 4 * hz);
+            assert_eq!(manifest["flags"]["F_CPU"], format!("{hz}L"));
+            assert_eq!(manifest["observation"]["score_from_cycle"], hz / 2);
+            assert_eq!(manifest["summary"]["measured"], result["measurement"]["measured"]);
+            assert_eq!(manifest["board"], profile.fqbn);
+            assert_eq!(manifest["build_args"], result["build_args"]);
         }
     }
 

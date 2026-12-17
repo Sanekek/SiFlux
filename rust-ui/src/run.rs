@@ -207,7 +207,7 @@ impl Monitor {
         out.data = if wiring {
             "Drag a part from the library. Click two pins to wire them. Esc cancels.\nShow code edits firmware. Analog plots voltages and currents without firmware. F5 runs supported digital circuits."
         } else {
-            "Ctrl+B   Compile for the selected board.\nF5       Uno only · Check D13 over four virtual seconds."
+            "Ctrl+B   Compile for the selected board.\nF5       Check D13 over four virtual seconds on AVR boards."
         }.into();
         out
     }
@@ -301,7 +301,7 @@ impl Monitor {
 }
 fn trace(ui: &mut Ui, m: &Value, zoom: &mut bool) {
     let Some(events) = m["events"].as_array() else {
-        ui.weak("Run an Uno check or replay a saved trace.");
+        ui.weak("Run a D13 check or replay a saved trace.");
         return;
     };
     ui.horizontal_wrapped(|ui| {
@@ -309,6 +309,9 @@ fn trace(ui: &mut Ui, m: &Value, zoom: &mut bool) {
         ui.label(format!("{}  ·  {} events omitted  ·  truncated {}", m["backend"], m["omitted"], m["truncated"]));
         ui.checkbox(zoom, "Measured interval");
     });
+    if m["uart_port"] == "Serial1" {
+        ui.label("D13 is PC7. Serial replay captures Serial1 (UART1). USB Serial is unavailable.");
+    }
     let interval = &m["measured"];
     ui.label(format!(
         "Period {} cycles   High {} cycles   First violation {}   Clock {} Hz",

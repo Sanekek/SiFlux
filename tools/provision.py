@@ -31,7 +31,8 @@ if not root.is_absolute() or root.resolve() != root:
 contacts = sys.argv[1:2] == ["--test-contacts"]
 if contacts and (not linux or len(sys.argv) != 3):
     raise SystemExit("Linux usage: python3 tools/provision.py --test-contacts FLASH_BIN")
-update = linux and sys.argv[1:] == ["--desktop-update"]
+observer_update = linux and sys.argv[1:] == ["--desktop-observer"]
+update = observer_update or (linux and sys.argv[1:] == ["--desktop-update"])
 if not contacts and not update and root.exists():
     raise SystemExit(f"Tools directory already exists at {root}. Choose a fresh M1A_HOME.")
 simavr = Path(os.environ.get("SIMAVR_ARCHIVE", "/tmp/simavr-1.7.tar.gz"))
@@ -121,6 +122,29 @@ def build_observer(root, simavr):
                     raise SystemExit("Partial input escaped detection")
                 sys.stdout.buffer.write(traces[0])
                 raise SystemExit(0)
+            # Keep the original 16 MHz source and worker pinned for M1/M2 replay.
+            if linux and (observer_update or not update):
+                source = Path(__file__).with_name("observe_clock.c")
+                destination = root if observer_update else root / ("observe-" + digest(source))
+                destination.mkdir(mode=0o700, exist_ok=observer_update)
+                # Keep the translation unit name stable for reproducible binaries.
+                shutil.copyfile(source, build / "observe.c")
+                registry = build / "sim_core_decl.h"
+                original = registry.read_text()
+                registry.write_text(
+                    '#include "sim_core_config.h"\nextern avr_kind_t mega328, mega168, mega1280, mega2560, mega32u4;\n'
+                    'avr_kind_t *avr_kind[] = { &mega328, &mega168, &mega1280, &mega2560, &mega32u4, NULL };\n')
+                extra = ["cores/sim_mega168.c", "cores/sim_mega1280.c", "cores/sim_mega2560.c",
+                         "cores/sim_mega32u4.c", "sim/avr_usb.c"]
+                run(cc, *flags, "-Isim", "-I.", "-Icores", *sources, *extra, "-lm", "-o", "observe")
+                registry.write_text(original)
+                worker = destination / "observe"
+                (build / "observe").rename(worker)
+                (destination / "compiler").write_bytes(run(cc, "--version").splitlines()[0])
+                (destination / "sha256").write_text(digest(worker))
+                if observer_update:
+                    return
+                shutil.copyfile(Path(__file__).with_name("observe.c"), build / "observe.c")
             if update:
                 run(cc, *flags, "-Isim", "-I.", "interactive.c", *sources[1:], "-lm", "-o", "interactive")
                 worker = root / "interactive"
@@ -202,8 +226,9 @@ if update or (linux and sys.argv[1:] == ["--desktop-install"]):
     import runpy
     setup = runpy.run_path(str(Path(__file__).with_name("uno_setup.py")))
     if update:
-        revision = digest(Path(__file__).with_name("interactive.c"))
-        setup["main"](root / ("interactive-" + revision), build_observer, simavr, simavr_sha, update=True)
+        name = "observe" if observer_update else "interactive"
+        revision = digest(Path(__file__).with_name("observe_clock.c" if observer_update else "interactive.c"))
+        setup["main"](root / (name + "-" + revision), build_observer, simavr, simavr_sha, update=True)
     else:
         setup["main"](root, install, cli, cli_sha, simavr, simavr_sha, staging, archives)
 else:

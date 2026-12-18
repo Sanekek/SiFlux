@@ -1,0 +1,39 @@
+{
+  "version": 2,
+  "parts": {
+    "uno": "Uno Rev3",
+    "b1": "Pushbutton",
+    "b2": "Pushbutton",
+    "r1": "Resistor",
+    "r2": "Resistor",
+    "led1": "LED",
+    "led2": "LED"
+  },
+  "layout": {
+    "uno": [160, 104],
+    "b1": [40, 140],
+    "b2": [40, 250],
+    "r1": [380, 118],
+    "r2": [380, 228],
+    "led1": [540, 118],
+    "led2": [540, 228]
+  },
+  "properties": {
+    "r1": {"ohms": 330},
+    "r2": {"ohms": 330},
+    "led1": {"color": "red"},
+    "led2": {"color": "green"}
+  },
+  "wires": [
+    ["uno.D2", "b1.A"],
+    ["b1.B", "uno.GND"],
+    ["uno.D4", "b2.A"],
+    ["b2.B", "uno.GND"],
+    ["uno.D13", "r1.1"],
+    ["r1.2", "led1.A"],
+    ["led1.K", "uno.GND"],
+    ["uno.D12", "r2.1"],
+    ["r2.2", "led2.A"],
+    ["led2.K", "uno.GND"]
+  ]
+}

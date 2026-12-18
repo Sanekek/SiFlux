@@ -1,0 +1,26 @@
+{
+  "version": 2,
+  "parts": {
+    "uno": "AVR leonardo",
+    "sw": "Switch",
+    "r1": "Resistor",
+    "led": "LED"
+  },
+  "layout": {
+    "uno": [160, 104],
+    "sw": [40, 150],
+    "r1": [380, 118],
+    "led": [540, 118]
+  },
+  "properties": {
+    "r1": {"ohms": 330},
+    "led": {"color": "green"}
+  },
+  "wires": [
+    ["uno.D2", "sw.A"],
+    ["sw.B", "uno.GND"],
+    ["uno.D13", "r1.1"],
+    ["r1.2", "led.A"],
+    ["led.K", "uno.GND"]
+  ]
+}

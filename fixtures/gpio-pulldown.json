@@ -1,0 +1,31 @@
+{
+  "version": 2,
+  "parts": {
+    "uno": "AVR mega2560",
+    "btn": "Pushbutton",
+    "pull": "Resistor",
+    "r1": "Resistor",
+    "led": "LED"
+  },
+  "layout": {
+    "uno": [160, 104],
+    "btn": [40, 150],
+    "pull": [40, 270],
+    "r1": [380, 118],
+    "led": [540, 118]
+  },
+  "properties": {
+    "pull": {"ohms": 10000},
+    "r1": {"ohms": 330},
+    "led": {"color": "red"}
+  },
+  "wires": [
+    ["uno.5V", "btn.B"],
+    ["btn.A", "uno.D2"],
+    ["pull.1", "btn.A"],
+    ["pull.2", "uno.GND"],
+    ["uno.D13", "r1.1"],
+    ["r1.2", "led.A"],
+    ["led.K", "uno.GND"]
+  ]
+}

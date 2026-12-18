@@ -1,0 +1,26 @@
+{
+  "version": 2,
+  "parts": {
+    "uno": "ESP esp32",
+    "btn": "Pushbutton",
+    "r1": "Resistor",
+    "led": "LED"
+  },
+  "layout": {
+    "uno": [160, 104],
+    "btn": [40, 150],
+    "r1": [380, 118],
+    "led": [540, 118]
+  },
+  "properties": {
+    "r1": {"ohms": 330},
+    "led": {"color": "red"}
+  },
+  "wires": [
+    ["uno.3V3", "btn.B"],
+    ["uno.GPIO5", "btn.A"],
+    ["uno.GPIO13", "r1.1"],
+    ["r1.2", "led.A"],
+    ["led.K", "uno.GND"]
+  ]
+}

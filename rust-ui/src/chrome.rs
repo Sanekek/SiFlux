@@ -442,7 +442,10 @@ impl App {
                 self.diagnostic()
             }
             separator(ui);
-            for (label, kind) in [("Blink example", "Blink"), ("RGB example", "RGB"), ("Analog example", "Analog")]
+            let examples = [("Blink example", "Blink"), ("RGB example", "RGB"), ("Analog example", "Analog")];
+            for (label, kind) in examples
+                .into_iter()
+                .chain(crate::project::GPIO_EXAMPLES.iter().map(|&(kind, label)| (label, kind)))
             {
                 if item(ui, label, if kind == "RGB" { "Ctrl+Shift+N" } else { "" }, idle) {
                     self.new_project(kind)
@@ -593,10 +596,13 @@ impl App {
         }
         match embedded_lab::desktop::check_pin(&self.board) {
             Some("GPIO13") if self.project.graph.is_some() => {
-                res.on_hover_text("Experimental ESP GPIO register simulation. Use INPUT_PULLUP to GND or INPUT_PULLDOWN to 3V3. Use INPUT with an external pull. Pin routing is unavailable.");
+                res.on_hover_text("Experimental ESP GPIO register simulation. Active-low: contact to GND with INPUT_PULLUP, or INPUT with an external pull-up to 3V3. Active-high: contact to 3V3 with INPUT_PULLDOWN, or INPUT with an external pull-down to GND. Classic ESP32 GPIO34–39 require external pulls. These pins and S2 GPIO46 are input-only. Pin routing is unavailable.");
             }
             Some("GPIO13") => {
                 res.on_hover_text("Experimental QEMU check for 2 Hz on GPIO13 output and enable registers. Pin routing is unavailable.");
+            }
+            Some(_) if self.project.graph.is_some() => {
+                res.on_hover_text("Interactive AVR GPIO simulation. Active-low: contact to GND with INPUT_PULLUP, or INPUT with an external pull-up to the logic supply. Active-high: contact to the logic supply with INPUT and an external pull-down to GND. AVR has no internal pull-down, so INPUT_PULLDOWN is unavailable. Pin routing is unavailable.");
             }
             None => {
                 res.on_hover_text("Build only. No verified simulator for this board.");

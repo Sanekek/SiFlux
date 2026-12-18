@@ -46,31 +46,60 @@ pub fn check_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Bundled GPIO example keys and their Tools menu labels.
+pub const GPIO_EXAMPLES: &[(&str, &str)] = &[
+    ("GPIO LED", "GPIO LED example"),
+    ("GPIO Pull-up", "GPIO pull-up example"),
+    ("GPIO Pull-down", "GPIO pull-down example"),
+    ("ESP32 Pull-down", "ESP32 pull-down example"),
+    ("GPIO Switch", "GPIO switch example"),
+    ("GPIO Two Buttons", "GPIO two buttons example"),
+];
+
+fn fixture_graph(bytes: &[u8]) -> Value {
+    desktop::describe(bytes).expect("tested example fixture")["graph"].take()
+}
+
 impl Project {
     pub fn new(example: &str) -> Self {
         let mut files = BTreeMap::new();
         let mut graph = None;
         let code = match example {
             "RGB" => {
-                graph =
-                    Some(
-                        desktop::describe(include_bytes!("../../fixtures/multi.json"))
-                            .expect("tested RGB fixture")["graph"]
-                            .take(),
-                    );
+                graph = Some(fixture_graph(include_bytes!("../../fixtures/multi.json")));
                 include_str!("../../fixtures/multi.ino")
             }
             "Analog" => {
-                graph = Some(
-                    desktop::describe(include_bytes!("../../fixtures/analog.json"))
-                        .expect("tested analog fixture")["graph"]
-                        .take(),
-                );
+                graph = Some(fixture_graph(include_bytes!("../../fixtures/analog.json")));
                 include_str!("../../fixtures/analog.ino")
             }
             "Blink" => {
                 files.insert("timing.h".into(), "#pragma once\nconstexpr unsigned HALF_PERIOD_MS = 250;\n".into());
                 "#include \"timing.h\"\n\nvoid setup() {\n  pinMode(LED_BUILTIN, OUTPUT);\n  Serial.begin(9600);\n  Serial.println(\"Blink ready\");\n}\n\nvoid loop() {\n  digitalWrite(LED_BUILTIN, HIGH);\n  delay(HALF_PERIOD_MS);\n  digitalWrite(LED_BUILTIN, LOW);\n  delay(HALF_PERIOD_MS);\n}\n"
+            }
+            "GPIO LED" => {
+                graph = Some(fixture_graph(include_bytes!("../../fixtures/gpio-led.json")));
+                include_str!("../../fixtures/gpio-led.ino")
+            }
+            "GPIO Pull-up" => {
+                graph = Some(fixture_graph(include_bytes!("../../fixtures/gpio-pullup.json")));
+                include_str!("../../fixtures/gpio-pullup.ino")
+            }
+            "GPIO Pull-down" => {
+                graph = Some(fixture_graph(include_bytes!("../../fixtures/gpio-pulldown.json")));
+                include_str!("../../fixtures/gpio-pulldown.ino")
+            }
+            "ESP32 Pull-down" => {
+                graph = Some(fixture_graph(include_bytes!("../../fixtures/gpio-esp-pulldown.json")));
+                include_str!("../../fixtures/gpio-esp-pulldown.ino")
+            }
+            "GPIO Switch" => {
+                graph = Some(fixture_graph(include_bytes!("../../fixtures/gpio-switch.json")));
+                include_str!("../../fixtures/gpio-switch.ino")
+            }
+            "GPIO Two Buttons" => {
+                graph = Some(fixture_graph(include_bytes!("../../fixtures/gpio-two-buttons.json")));
+                include_str!("../../fixtures/gpio-two-buttons.ino")
             }
             _ => {
                 if example == "Circuit" {

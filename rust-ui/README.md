@@ -173,7 +173,7 @@ to save the copy in your active sketchbook.
   metadata are not retained. Shared writers and network filesystems are
   unsupported. Bounded local file operations can still stall on slow disk.
 - **File → New circuit** or Ctrl+Alt+N uses the selected AVR or ESP profile.
-  **Project → Add wiring to sketch** keeps existing files and the selected board. **Tools → RGB example** or Ctrl+Shift+N opens the populated demo.
+  **Project → Add wiring to sketch** keeps existing files and the selected board. **Tools → RGB example** or Ctrl+Shift+N opens the populated demo. The **Tools** menu also lists the bundled GPIO examples for LED output, pull-up and pull-down buttons, switches and two-button control.
   Follow the [circuit editing walkthrough](../M4.md#create-a-custom-circuit).
   Drag parts from the library, double-click or use Enter to place them.
   R rotates during placement or movement. Esc cancels. Select with a
@@ -437,10 +437,22 @@ Install the separate QEMU panel worker for all nine profiles. Use GPIO numbers
 and 3V3. UART0 capture is available at completion.
 
 For [digital inputs](../M4.md#digital-input-modes), wire a switch or button
-to GND with `INPUT_PULLUP`, or to the logic supply with `INPUT_PULLDOWN`
-on ESP. With `INPUT`, add a resistor to the opposite rail. AVR needs this
-external resistor for active-high wiring. Classic ESP32 GPIO34–39 require
-one for both polarities. The editor shows the expected mode for each pin.
+to GND with `INPUT_PULLUP` (active-low), or to the logic supply with
+`INPUT_PULLDOWN` on ESP (active-high). With `INPUT`, add a resistor to the
+opposite rail: a pull-up to the supply for active-low wiring or a pull-down
+to GND for active-high wiring. AVR has no internal pull-down, so active-high
+wiring always needs an external pull-down and `INPUT`. Classic ESP32
+GPIO34–39 and S2 GPIO46 are input-only. Classic GPIO34–39 require external
+pulls in either direction. The simulator accepts internal pulls on S2 GPIO46. The editor shows the expected
+mode for each pin, and footer hover details explain internal or external pulls,
+active-high/low polarity and input-only pins.
+
+Bundled **Tools** GPIO examples open prewired circuits and matching sketches:
+**GPIO LED example** (Uno output), **GPIO pull-up example** (Uno active-low),
+**GPIO pull-down example** (Mega active-high external pull-down),
+**ESP32 pull-down example** (ESP32 active-high internal pull-down),
+**GPIO switch example** (Leonardo) and **GPIO two buttons example** (Uno
+with two inputs and two LEDs). They validate offline without a firmware build.
 
 For AVR F5, give each channel a distinct digital pin. Use D0–D19 on
 ATmega328P and ATmega168, D0–D69 on Mega or D0–D23 on Leonardo and

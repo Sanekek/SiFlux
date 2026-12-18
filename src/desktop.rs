@@ -232,6 +232,13 @@ pub fn board_labels() -> Vec<(String, String)> {
         .collect()
 }
 
+/// True for an ESP input-only pin (valid GPIO with no output driver).
+pub fn input_only_gpio(board: &str, pin: u8) -> bool {
+    pin < 64
+        && crate::design::esp_gpio(board)
+            .is_some_and(|(valid, outputs)| valid & (1u64 << pin) != 0 && outputs & (1u64 << pin) == 0)
+}
+
 /// Check a frozen snapshot without loading tools or touching the filesystem.
 pub fn validate(input: &[u8]) -> Result<()> {
     simulator_requirement(input).map(|_| ())

@@ -505,10 +505,16 @@ impl Canvas {
         if notes.is_empty() { String::new() } else { format!("\nDigital model · {}", notes.join(" · ")) }
     }
     fn pin_plan(&self) -> String {
+        self.format_pin_plan(false)
+    }
+    fn format_pin_plan(&self, detailed: bool) -> String {
         if self.info["graph"]["version"] == 1 {
-            return "sw D2 INPUT · led D13 OUTPUT".into();
+            let detail = if detailed { " (external pull-up, active-low)" } else { "" };
+            return format!("sw D2 INPUT{detail} · led D13 OUTPUT");
         }
         let prefix = digital_prefix(&self.info);
+        let board_kind = self.info["graph"]["parts"]["uno"].as_str().unwrap_or_default();
+        let board = embedded_lab::desktop::wiring_board(board_kind).unwrap_or_default();
         let mut labels = vec![];
         if let Some(mask) = self.panel()["adc"]["mask"].as_u64() {
             for n in 0..6 {
@@ -518,22 +524,42 @@ impl Canvas {
             }
         }
         for (id, v) in self.panel()["inputs"].as_object().into_iter().flatten() {
-            labels.push(format!(
-                "{id} {prefix}{} {}",
-                v["pin"],
-                if v["pull"] == true {
-                    "INPUT"
-                } else if v["active_high"] == true {
-                    "INPUT_PULLDOWN"
+            let pin = v["pin"].as_u64().unwrap_or_default();
+            let external = v["pull"] == true;
+            let active_high = v["active_high"] == true;
+            let (mode, wiring) = match (external, active_high) {
+                (true, true) => ("INPUT", "external pull-down, active-high"),
+                (true, false) => ("INPUT", "external pull-up, active-low"),
+                (false, true) => ("INPUT_PULLDOWN", "internal pull-down, active-high"),
+                (false, false) => ("INPUT_PULLUP", "internal pull-up, active-low"),
+            };
+            let mut label = format!("{id} {prefix}{pin} {mode}");
+            if detailed {
+                let suffix = if pin < 64 && embedded_lab::desktop::input_only_gpio(board, pin as u8) {
+                    ", input-only pin"
                 } else {
-                    "INPUT_PULLUP"
-                }
-            ));
+                    ""
+                };
+                label.push_str(&format!(" ({wiring}{suffix})"));
+            }
+            labels.push(label);
         }
         for (id, pin) in self.panel()["outputs"].as_object().into_iter().flatten() {
             labels.push(format!("{id} {prefix}{pin} OUTPUT"));
         }
         labels.join(" · ") + &self.model_notes()
+    }
+    fn hover_hint(&self) -> String {
+        if self.error.is_empty()
+            && self.inline.is_none()
+            && self.pending.is_none()
+            && !self.analog.open
+            && self.panel().is_object()
+        {
+            format!("F5 to simulate · {}", self.format_pin_plan(true))
+        } else {
+            self.hint()
+        }
     }
     fn levels(&self, sample: Sample) -> String {
         let mut levels = vec![];
@@ -608,6 +634,7 @@ impl Canvas {
             });
         });
         let hint = self.hint();
+        let hover_hint = self.hover_hint();
         let analog = self.info["graph"]["version"] == 2 && !locked;
         let left = if analog { 100. } else { 14. };
         let label =
@@ -633,8 +660,8 @@ impl Canvas {
             label,
             INK,
         );
-        if !hint.is_empty() {
-            ui.interact(area, ui.id().with("issue"), Sense::hover()).on_hover_text(hint);
+        if !hover_hint.is_empty() {
+            ui.interact(area, ui.id().with("issue"), Sense::hover()).on_hover_text(hover_hint);
         }
         if flat(
             ui,
@@ -959,9 +986,78 @@ mod tests {
         let mut graph = json!({"version":2,"parts":{"uno":"ESP esp32","b":"Pushbutton"},
             "layout":{"uno":[0,0],"b":[200,0]},
             "wires":[["b.A","uno.GPIO5"],["b.B","uno.3V3"]]});
-        assert!(Canvas::load(&graph).unwrap().hint().contains("b GPIO5 INPUT_PULLDOWN"));
+        let hint = Canvas::load(&graph).unwrap().hover_hint();
+        assert!(hint.contains("b GPIO5 INPUT_PULLDOWN"));
+        assert!(hint.contains("internal pull-down, active-high"));
         graph["wires"][1][1] = json!("uno.GND");
-        assert!(Canvas::load(&graph).unwrap().hint().contains("b GPIO5 INPUT_PULLUP"));
+        let hint = Canvas::load(&graph).unwrap().hover_hint();
+        assert!(hint.contains("b GPIO5 INPUT_PULLUP"));
+        assert!(hint.contains("internal pull-up, active-low"));
+    }
+
+    #[test]
+    fn gpio_hints_explain_pulls_polarity_and_input_only_pins() {
+        let mut graph = json!({
+            "version":2,
+            "parts":{"uno":"ESP esp32","b":"Pushbutton","pull":"Resistor","r":"Resistor","led":"LED"},
+            "layout":{"uno":[0,0],"b":[200,0],"pull":[200,80],"r":[200,160],"led":[200,240]},
+            "properties":{"pull":{"ohms":10000},"r":{"ohms":330},"led":{"color":"red"}},
+            "wires":[
+                ["b.A","uno.GPIO34"],["b.B","uno.GND"],["pull.1","b.A"],["pull.2","uno.3V3"],
+                ["uno.GPIO13","r.1"],["r.2","led.A"],["led.K","uno.GND"]
+            ]
+        });
+        let hint = Canvas::load(&graph).unwrap().hover_hint();
+        assert!(hint.contains("b GPIO34 INPUT (external pull-up, active-low, input-only pin)"), "{hint}");
+        let s2 = json!({
+            "version":2, "parts":{"uno":"ESP esp32s2","b":"Pushbutton"},
+            "layout":{"uno":[0,0],"b":[200,0]},
+            "wires":[["b.A","uno.GPIO46"],["b.B","uno.3V3"]]
+        });
+        let canvas = Canvas::load(&s2).unwrap();
+        assert!(canvas.hint().contains("b GPIO46 INPUT_PULLDOWN"));
+        assert!(
+            canvas
+                .hover_hint()
+                .contains("b GPIO46 INPUT_PULLDOWN (internal pull-down, active-high, input-only pin)")
+        );
+
+        graph["parts"]["uno"] = json!("Uno Rev3");
+        graph["wires"] = json!([
+            ["b.A", "uno.D2"],
+            ["b.B", "uno.5V"],
+            ["pull.1", "b.A"],
+            ["pull.2", "uno.GND"],
+            ["uno.D13", "r.1"],
+            ["r.2", "led.A"],
+            ["led.K", "uno.GND"]
+        ]);
+        let hint = Canvas::load(&graph).unwrap().hover_hint();
+        assert!(hint.contains("b D2 INPUT (external pull-down, active-high)"), "{hint}");
+
+        graph["wires"] = json!([
+            ["b.A", "uno.D2"],
+            ["b.B", "uno.GND"],
+            ["uno.D13", "r.1"],
+            ["r.2", "led.A"],
+            ["led.K", "uno.GND"]
+        ]);
+        graph["layout"].as_object_mut().unwrap().remove("pull");
+        graph["parts"].as_object_mut().unwrap().remove("pull");
+        graph["properties"].as_object_mut().unwrap().remove("pull");
+        let hint = Canvas::load(&graph).unwrap().hover_hint();
+        assert!(hint.contains("b D2 INPUT_PULLUP (internal pull-up, active-low)"), "{hint}");
+
+        let invalid = json!({
+            "version":2,
+            "parts":{"uno":"ESP esp32","r":"Resistor","led":"LED"},
+            "layout":{"uno":[0,0],"r":[200,0],"led":[200,80]},
+            "properties":{"r":{"ohms":330},"led":{"color":"red"}},
+            "wires":[["uno.GPIO34","r.1"],["r.2","led.A"],["led.K","uno.GND"]]
+        });
+        let hint = Canvas::load(&invalid).unwrap().hint();
+        assert!(hint.contains("ESP32 Dev Module (esp32)") && hint.contains("GPIO34 is input only"), "{hint}");
+        assert!(hint.contains("Fix") && hint.contains("output-capable"), "{hint}");
     }
     #[test]
     fn sensor_and_buzzer_show_digital_states() {

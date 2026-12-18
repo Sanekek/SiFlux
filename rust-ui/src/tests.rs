@@ -170,7 +170,8 @@ fn dirty_switch_and_build_stay_pending() {
 #[test]
 fn headless_layout_all_views() {
     let (_fixture, mut app, ctx) = desktop();
-    for name in ["Sketch", "Circuit", "Blink", "RGB", "Analog"] {
+    let examples = ["Sketch", "Circuit", "Blink", "RGB", "Analog"];
+    for name in examples.into_iter().chain(crate::project::GPIO_EXAMPLES.iter().map(|&(kind, _)| kind)) {
         app.replace(Project::new(name), false).unwrap();
         for size in [vec2(1024., 640.), vec2(1366., 850.)] {
             let input =
@@ -179,6 +180,105 @@ fn headless_layout_all_views() {
             assert!(output.shapes.len() > 40);
             assert!(!app.monitor.busy());
         }
+    }
+}
+
+#[test]
+fn bundled_gpio_examples_validate_and_round_trip() {
+    let fixture = Fixture::new();
+    let book = fixture.book();
+    let cases = [
+        ("GPIO LED", "uno", json!({"inputs":{},"outputs":{"led":13}}), "pinMode(LED_BUILTIN, OUTPUT)"),
+        (
+            "GPIO Pull-up",
+            "uno",
+            json!({"inputs":{"btn":{"pin":2,"pull":false,"toggle":false}},"outputs":{"led":13}}),
+            "pinMode(2, INPUT_PULLUP)",
+        ),
+        (
+            "GPIO Pull-down",
+            "mega2560",
+            json!({"inputs":{"btn":{"pin":2,"pull":true,"toggle":false,"active_high":true}},"outputs":{"led":13}}),
+            "pinMode(2, INPUT)",
+        ),
+        (
+            "ESP32 Pull-down",
+            "esp32",
+            json!({"inputs":{"btn":{"pin":5,"pull":false,"toggle":false,"active_high":true}},"outputs":{"led":13}}),
+            "pinMode(5, INPUT_PULLDOWN)",
+        ),
+        (
+            "GPIO Switch",
+            "leonardo",
+            json!({"inputs":{"sw":{"pin":2,"pull":false,"toggle":true}},"outputs":{"led":13}}),
+            "pinMode(2, INPUT_PULLUP)",
+        ),
+        (
+            "GPIO Two Buttons",
+            "uno",
+            json!({
+                "inputs":{
+                    "b1":{"pin":2,"pull":false,"toggle":false},
+                    "b2":{"pin":4,"pull":false,"toggle":false}
+                },
+                "outputs":{"led1":13,"led2":12}
+            }),
+            "pinMode(4, INPUT_PULLUP)",
+        ),
+    ];
+    assert_eq!(crate::project::GPIO_EXAMPLES.len(), cases.len());
+    for (index, (key, board, plan, mode)) in cases.into_iter().enumerate() {
+        assert_eq!(crate::project::GPIO_EXAMPLES[index].0, key);
+        let project = Project::new(key);
+        let checked = project.check().unwrap().unwrap();
+        assert_eq!(checked["ready"], true, "{key}: {}", checked["issue"]);
+        assert_eq!(checked["interactive"], plan, "{key}");
+        assert_eq!(
+            embedded_lab::desktop::wiring_board(checked["graph"]["parts"]["uno"].as_str().unwrap()),
+            Some(board),
+            "{key}"
+        );
+        let source = &project.files[&project.main()];
+        assert!(source.contains(mode), "{key} missing {mode}");
+        let graph = checked["graph"].clone();
+        let round = embedded_lab::desktop::describe(&serde_json::to_vec(&graph).unwrap()).unwrap();
+        assert_eq!(round["graph"], graph, "{key}");
+        assert_eq!(round["interactive"], plan, "{key}");
+        let snapshot = project.snapshot(board, true, None).unwrap();
+        assert_eq!(snapshot.board, board, "{key}");
+        let encoded = serde_json::to_string(&project).unwrap();
+        assert_eq!(serde_json::from_str::<Project>(&encoded).unwrap(), project, "{key}");
+        let mut saved = project.clone();
+        let name = format!("GpioExample{index}");
+        saved.rename(&name).unwrap();
+        book.save(&saved, None).unwrap();
+        assert_eq!(book.open(&name).unwrap(), saved, "{key}");
+    }
+}
+
+#[test]
+fn every_board_profile_project_round_trips() {
+    let labels = embedded_lab::desktop::board_labels();
+    assert_eq!(labels.len(), 28);
+    for (board, _) in labels {
+        let mut project = Project::new("GPIO LED");
+        let kind = embedded_lab::desktop::wiring_kind(&board).unwrap();
+        let prefix = if kind.starts_with("ESP ") { "GPIO" } else { "D" };
+        project.graph.as_mut().unwrap()["parts"]["uno"] = json!(&kind);
+        for wire in project.graph.as_mut().unwrap()["wires"].as_array_mut().unwrap() {
+            for pin in wire.as_array_mut().unwrap() {
+                if pin == "uno.D13" {
+                    *pin = json!(format!("uno.{prefix}13"));
+                }
+            }
+        }
+        let checked = project.check().unwrap().unwrap();
+        assert_eq!(checked["ready"], true, "{board}: {}", checked["issue"]);
+        assert_eq!(checked["interactive"]["outputs"]["led"], 13, "{board}");
+        let encoded = serde_json::to_string(&project).unwrap();
+        let decoded: Project = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, project, "{board}");
+        assert_eq!(decoded.snapshot(&board, true, None).unwrap().board, board, "{board}");
     }
 }
 

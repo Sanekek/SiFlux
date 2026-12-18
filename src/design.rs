@@ -13,6 +13,79 @@ const BOARD: &[&str] = &[
     "5V", "D2", "GND", "D13", "3V3", "D0", "D1", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12",
     "A0", "A1", "A2", "A3", "A4", "A5",
 ];
+// Keep the stable "uno" endpoint ID in existing nets. The board part
+// carries the exact profile, including processor and clock variants.
+pub fn wiring_kind(id: &str) -> Option<String> {
+    if esp_gpio(id).is_some() {
+        return Some(format!("ESP {id}"));
+    }
+    gpio_count(id).map(|_| if id == "uno" { UNO.into() } else { format!("AVR {id}") })
+}
+
+pub fn wiring_board(kind: &str) -> Option<&str> {
+    if kind == UNO {
+        return Some("uno");
+    }
+    if let Some(id) = kind.strip_prefix("ESP ") {
+        return esp_gpio(id).map(|_| id);
+    }
+    let id = kind.strip_prefix("AVR ")?;
+    (id != "uno" && gpio_count(id).is_some()).then_some(id)
+}
+
+pub(crate) fn gpio_count(id: &str) -> Option<u8> {
+    use crate::boards::Pins;
+    match crate::boards::BOARDS.iter().find(|b| b.id == id)?.pins {
+        Pins::Mega => Some(70),
+        Pins::Leonardo | Pins::Micro => Some(24),
+        Pins::Standard | Pins::Eight => Some(20),
+        Pins::Esp32(_) => None,
+    }
+}
+
+// Arduino-ESP32 3.3.12 soc_caps.h valid GPIO and output masks.
+// Numbers refer to the SoC, independently of header routing or peripherals.
+pub(crate) fn esp_gpio(id: &str) -> Option<(u64, u64)> {
+    let crate::boards::Pins::Esp32(chip) = crate::boards::BOARDS.iter().find(|b| b.id == id)?.pins else {
+        return None;
+    };
+    let (count, holes, inputs) = match chip {
+        0 => (40, 0xf100_0000u64, 0x3f_u64 << 34),
+        2 => (47, 0xf << 22, 1 << 46),
+        9 => (49, 0xf << 22, 0),
+        5 => (22, 0, 0),
+        13 => (31, 0, 0),
+        _ => return None,
+    };
+    let valid = ((1u64 << count) - 1) & !holes;
+    Some((valid, valid & !inputs))
+}
+
+fn prefix(kind: &str) -> &'static str {
+    if kind.starts_with("ESP ") { "GPIO" } else { "D" }
+}
+
+fn low_voltage(kind: &str) -> bool {
+    kind.starts_with("ESP ") || matches!(wiring_board(kind), Some("pro328-8" | "pro168-8" | "fio"))
+}
+
+fn labels(kind: &str) -> Vec<String> {
+    let Some(board) = wiring_board(kind) else { return vec![] };
+    if let Some((valid, _)) = esp_gpio(board) {
+        let mut pins = vec!["3V3".into(), "GND".into()];
+        pins.extend((0..64).filter(|n| valid & (1u64 << n) != 0).map(|p| format!("GPIO{p}")));
+        return pins;
+    }
+    let low = low_voltage(kind);
+    let mut pins = BOARD
+        .iter()
+        .filter(|p| (board == "uno" || !p.starts_with('A')) && !(low && **p == "5V"))
+        .map(|p| p.to_string())
+        .collect::<Vec<_>>();
+    pins.extend((14..gpio_count(board).unwrap_or_default()).map(|p| format!("D{p}")));
+    pins
+}
+
 const PARTS: &[(&str, &[&str])] = &[
     ("Resistor", &["1", "2"]),
     ("LED", &["A", "K"]),
@@ -32,6 +105,10 @@ const PARTS: &[(&str, &[&str])] = &[
 pub fn part_offset(kind: &str) -> [i32; 2] {
     match kind {
         UNO => [79, 183],
+        kind if wiring_board(kind).is_some() => {
+            let rows = labels(kind).len().div_ceil(2) as i32;
+            [79, 183 + (rows - 12).max(0) * 14]
+        }
         "Junction" => [27, 33],
         "Ground" => [73, 48],
         "Potentiometer" => [73, 42],
@@ -136,7 +213,7 @@ fn wiring_issue(nets: &Nets, parts: &BTreeMap<String, String>) -> Option<String>
             .iter()
             .filter_map(|pin| {
                 let (id, label) = pin.split_once('.')?;
-                (id == "uno" && label.starts_with(['D', 'A'])).then_some(label)
+                (id == "uno" && (label.starts_with(['D', 'A']) || label.starts_with("GPIO"))).then_some(label)
             })
             .collect();
         if signals.len() > 1 {
@@ -249,7 +326,7 @@ impl Design {
                     .any(|(name, kind)| kind == "Battery" && connected(&nodes, high, &format!("{name}.+")));
                 if !battery
                     && !["uno.5V", "uno.3V3"].iter().any(|p| connected(&nodes, high, p))
-                    && !(2..=13).any(|n| connected(&nodes, high, &format!("uno.D{n}")))
+                    && !(0..70).any(|n| connected(&nodes, high, &format!("uno.{}{n}", prefix(&self.parts["uno"]))))
                 {
                     return Err(format!("Wire {high} to 5V, 3V3 or a digital channel"));
                 }
@@ -266,7 +343,7 @@ impl Design {
 
     // Compare complete nets, so a stray branch cannot silently disappear.
     fn interactive(&self, nets: &Nets) -> Result<Value, String> {
-        // A standalone Uno can interact entirely through its virtual UART.
+        // Allow observing a standalone board without external components.
         if self.parts.len() == 1 && self.wires.is_empty() {
             return Ok(json!({"inputs":{}, "outputs":{}}));
         }
@@ -282,15 +359,23 @@ impl Design {
         let ground = "uno.GND";
         let mut expected = vec![];
         let mut resistors = BTreeSet::new();
-        let mut sources = vec!["uno.5V".to_owned()];
+        let low = low_voltage(&self.parts["uno"]);
+        let rail = if low { "uno.3V3" } else { "uno.5V" };
+        let mv = if low { 3300 } else { 5000 };
+        let rating = if low { "3.3 V" } else { "5 V" };
+        let mut sources = vec![rail.to_owned()];
         for (id, part) in &self.parts {
             match component(part).0 {
                 "Resistor" => {
                     resistors.insert(id);
                 }
                 "Battery" => {
-                    if self.properties.get(id).is_some_and(|v| !matches!(v, Property::Millivolts(5000))) {
-                        return Err(format!("Use a 5 V battery for digital pull-ups ({id})"));
+                    let supply = match self.properties.get(id) {
+                        Some(Property::Millivolts(n)) => *n,
+                        _ => 5000,
+                    };
+                    if supply != mv {
+                        return Err(format!("Use a {rating} battery for digital pull-ups ({id})"));
                     }
                     let minus = format!("{id}.-");
                     if !same(&minus, ground) {
@@ -311,15 +396,16 @@ impl Design {
                 .iter()
                 .find(|s| same(pin, s))
                 .cloned()
-                .ok_or_else(|| format!("Wire {pin} to 5V or a separate 5 V battery positive"))
+                .ok_or_else(|| format!("Wire {pin} to {rail} or a separate {rating} battery positive"))
         };
+        let prefix = prefix(&self.parts["uno"]);
         let mut used = BTreeMap::new();
         let mut gpio = |signal: &str, id: &str| -> Result<u8, String> {
-            let pin = (2..=13)
-                .find(|i| same(signal, &format!("uno.D{i}")))
-                .ok_or_else(|| format!("Wire {signal} to D2–D13"))?;
+            let pin = (0..70)
+                .find(|i| same(signal, &format!("uno.{prefix}{i}")))
+                .ok_or_else(|| format!("Wire {signal} to a digital pin"))?;
             if let Some(other) = used.insert(pin, id.to_owned()) {
-                return Err(format!("D{pin} shared by {other} and {id} · use separate pins"));
+                return Err(format!("{prefix}{pin} shared by {other} and {id} · use separate pins"));
             }
             Ok(pin)
         };
@@ -347,7 +433,7 @@ impl Design {
                 std::mem::swap(&mut signal, &mut common)
             }
             if !same(&common, ground) {
-                return Err(format!("Wire {common} to Uno GND"));
+                return Err(format!("Wire {common} to board GND"));
             }
             join(&mut expected, common, ground.into());
             let resistor = resistors.iter().find_map(|&r| {
@@ -367,17 +453,25 @@ impl Design {
                 join(&mut expected, near, signal.clone());
                 if input {
                     if kind == "Potentiometer" {
-                        return Err(format!("Wire {id}.W directly to D2–D13 without a pull-up"));
+                        return Err(format!("Wire {id}.W directly to a digital pin without a pull-up"));
                     }
                     join(&mut expected, far.clone(), supply(&far)?);
                 } else {
                     signal = far;
                 }
             } else if !input && kind != "Buzzer" {
-                return Err(format!("Wire {signal} through a series resistor to D2–D13"));
+                return Err(format!("Wire {signal} through a series resistor to a digital pin"));
             }
             let pin = gpio(&signal, id)?;
-            join(&mut expected, signal, format!("uno.D{pin}"));
+            if let Some((_, outputs)) = wiring_board(&self.parts["uno"]).and_then(esp_gpio) {
+                if !input && outputs & (1 << pin) == 0 {
+                    return Err(format!("GPIO{pin} is input only"));
+                }
+                if input && !pull {
+                    return Err(format!("Wire a pull-up resistor from GPIO{pin} to 3V3 for ESP simulation"));
+                }
+            }
+            join(&mut expected, signal, format!("uno.{prefix}{pin}"));
             if input {
                 inputs.insert(id, json!({"pin":pin,"pull":pull,"toggle":kind!="Pushbutton"}));
             } else {
@@ -385,7 +479,7 @@ impl Design {
             }
         }
         if adc.is_none() && inputs.is_empty() && outputs.is_empty() {
-            return Err("Add a digital input or output on D2–D13".into());
+            return Err("Add a digital input or output on a digital pin".into());
         }
         if let Some(id) = resistors.first() {
             return Err(format!("Unused resistor {id} · use one per LED or pull-up"));
@@ -403,11 +497,11 @@ impl Design {
     }
 
     fn validate(&mut self) -> crate::Result<Value> {
-        if self.version != 2 || self.parts.get("uno").map(String::as_str) != Some(UNO) {
-            return Err("Expected a version 2 Uno Rev3 design".into());
+        if self.version != 2 || self.parts.get("uno").and_then(|k| wiring_board(k)).is_none() {
+            return Err("Expected a version 2 board design".into());
         }
         if self.parts.len() > 128 || self.wires.len() > 256 {
-            return Err("Use at most 128 parts including Uno and 256 wires".into());
+            return Err("Use at most 128 parts including the board and 256 wires".into());
         }
         if self.layout.keys().ne(self.parts.keys())
             || self.layout.values().flatten().any(|x| !(-4096..=4096).contains(x))
@@ -424,6 +518,8 @@ impl Design {
                 return Err(format!("Invalid property for {id} or value outside 1–1000000000").into());
             }
         }
+        let board_pins = labels(&self.parts["uno"]);
+        let board_labels = board_pins.iter().map(String::as_str).collect::<Vec<_>>();
         let mut pins = BTreeMap::new();
         let mut endpoints = BTreeSet::new();
         for (id, kind) in &self.parts {
@@ -431,7 +527,7 @@ impl Design {
                 return Err("Invalid part ID".into());
             }
             let labels = if id == "uno" {
-                BOARD
+                board_labels.as_slice()
             } else {
                 PARTS.iter().find(|p| p.0 == component(kind).0).ok_or("Unknown component")?.1
             };
@@ -449,7 +545,7 @@ impl Design {
             for pin in wire.iter() {
                 let (id, label) = pin.split_once('.').ok_or("Missing pin")?;
                 if !pins.get(id).is_some_and(|labels| labels.contains(&label)) {
-                    return Err("Unknown pin".into());
+                    return Err(format!("Unknown pin {pin}").into());
                 }
                 endpoints.remove(pin);
             }
@@ -459,10 +555,19 @@ impl Design {
         if self.wires.windows(2).any(|w| w[0] == w[1]) {
             return Err("Duplicate wire".into());
         }
-        // A wired ground symbol names the common Uno return everywhere.
+        // A wired ground symbol names the common board return everywhere.
         for (id, kind) in &self.parts {
             if kind == "Ground" && !endpoints.contains(&format!("{id}.GND")) {
                 join(&mut nets, format!("{id}.GND"), "uno.GND".into());
+            }
+        }
+        if self.parts["uno"] == UNO {
+            for n in 0..6 {
+                if nets.iter().any(|net| net.contains(&format!("uno.A{n}")))
+                    && nets.iter().any(|net| net.contains(&format!("uno.D{}", 14 + n)))
+                {
+                    return Err(format!("A{n} and D{} share one pin. Use only one name.", 14 + n).into());
+                }
             }
         }
         nets.sort();
@@ -594,6 +699,47 @@ mod tests {
     }
 
     #[test]
+    fn avr_profiles_validate_gpio_bounds_and_aliases() {
+        for board in crate::boards::BOARDS {
+            let Some(count) = gpio_count(board.id) else {
+                assert!(esp_gpio(board.id).is_some());
+                continue;
+            };
+            let mut g = design();
+            g["parts"]["uno"] = json!(wiring_kind(board.id));
+            g["wires"] = json!([
+                ["uno.D0", "s.A"],
+                ["s.B", "uno.GND"],
+                [format!("uno.D{}", count - 1), "b.+"],
+                ["b.-", "uno.GND"]
+            ]);
+            let info = check(&g).unwrap();
+            assert_eq!(info["ready"], true, "{info}");
+            assert_eq!(info["interactive"]["outputs"]["b"], count - 1);
+            assert_eq!(info["interactive"]["inputs"]["s"]["pin"], 0);
+            g["wires"][2][0] = json!(format!("uno.D{count}"));
+            assert!(check(&g).is_err());
+        }
+        let mut g = design();
+        g["wires"] = json!([["uno.A0", "s.A"], ["uno.D14", "b.+"]]);
+        assert!(check(&g).is_err());
+        g["parts"]["uno"] = json!("AVR pro328-8");
+        g["parts"]["r"] = json!("Resistor");
+        g["layout"]["r"] = json!([30, 30]);
+        g["wires"] = json!([
+            ["uno.D1", "s.A"],
+            ["s.B", "uno.GND"],
+            ["uno.D19", "b.+"],
+            ["b.-", "uno.GND"],
+            ["r.1", "s.A"],
+            ["r.2", "uno.3V3"]
+        ]);
+        assert_eq!(check(&g).unwrap()["ready"], true);
+        g["wires"][5][1] = json!("uno.5V");
+        assert!(check(&g).is_err());
+    }
+
+    #[test]
     fn all_twelve_pins_can_be_inputs_or_outputs() {
         for input in [true, false] {
             let mut graph = json!({"version":2,"parts":{"uno":UNO},"layout":{"uno":[0,0]},"wires":[]});
@@ -633,7 +779,7 @@ mod tests {
         graph["wires"].as_array_mut().unwrap().reverse();
         assert_eq!(check(&graph).unwrap()["interactive"], plan);
         for (from, to) in
-            [("uno.D3", "uno.D2"), ("uno.D8", "uno.D5"), ("uno.D12", "uno.D13"), ("uno.D5", "uno.D1")]
+            [("uno.D3", "uno.D2"), ("uno.D8", "uno.D5"), ("uno.D12", "uno.D13"), ("uno.D5", "uno.D2")]
         {
             let bad: Value = serde_json::from_str(&graph.to_string().replace(from, to)).unwrap();
             assert_eq!(check(&bad).unwrap()["ready"], false);
@@ -751,7 +897,7 @@ mod tests {
     fn invalid_designs_are_rejected() {
         for wires in [
             json!([["s.A", "s.A"]]),
-            json!([["b.-", "uno.D14"]]),
+            json!([["b.-", "uno.D20"]]),
             json!([["missing.A", "s.B"]]),
             json!([["s.A", "b.+"], ["b.+", "s.A"]]),
             json!(vec![["uno.D0", "uno.D1"]; 65]),

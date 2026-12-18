@@ -84,7 +84,7 @@ the private sketchbook. Reopen with the same sketchbook to restore the
 window size, panel visibility and divider positions, Files tree expansion,
 Pin inspector or Files, output or serial view, replay speed and trace zoom.
 Hidden panels retain their size. The window and panels fit within the
-available space. Sketches remember the selected board. Wiring uses Uno.
+available space. Sketches remember the selected board. Each circuit saves its board profile.
 
 To work without AI, select **Edit → Preferences… → Disable AI features**
 and click **Apply**. The setting takes effect immediately and persists for
@@ -172,9 +172,8 @@ to save the copy in your active sketchbook.
   replacement directory. Original inode numbers, modes and file
   metadata are not retained. Shared writers and network filesystems are
   unsupported. Bounded local file operations can still stall on slow disk.
-- **File → New circuit** or Ctrl+Alt+N creates a custom Uno design.
-  **Project → Add wiring to sketch** keeps existing files and selects the
-  Uno. **Tools → RGB example** or Ctrl+Shift+N opens the populated demo.
+- **File → New circuit** or Ctrl+Alt+N uses the selected AVR or ESP profile.
+  **Project → Add wiring to sketch** keeps existing files and the selected board. **Tools → RGB example** or Ctrl+Shift+N opens the populated demo.
   Follow the [circuit editing walkthrough](../M4.md#create-a-custom-circuit).
   Drag parts from the library, double-click or use Enter to place them.
   R rotates during placement or movement. Esc cancels. Select with a
@@ -200,8 +199,8 @@ to save the copy in your active sketchbook.
   **Pin inspector**, **D13 trace** and **Serial monitor**. Replaying
   captured bytes changes no measurement. GPIO panel levels and LED
   symbols are qualitative. No board port access or uploads.
-- To send text to a simulated Uno, use **File → New circuit** or
-  **Project → Add wiring to sketch**. The Uno can run by itself. For an
+- To send text to a simulated AVR, use **File → New circuit** or
+  **Project → Add wiring to sketch**. The board can run by itself. For an
   echo test, put `Serial.begin(9600);` in `setup()` and
   `if (Serial.available()) Serial.write(Serial.read());` in `loop()`.
   Start the trusted circuit with F5, open **Tools → Serial monitor**,
@@ -240,7 +239,7 @@ to save the copy in your active sketchbook.
   `M1A_HOME` takes priority even when invalid. At startup SiFlux checks
   the installed simulator locally. Missing or outdated tools open
   **Tools → Setup and folders** unless a pending dialog or recovery
-  takes priority. Interactive runs check compatibility before approval.
+  takes priority. AVR interactive runs check compatibility before approval. ESP tool checks run after approval.
   See [Uno setup](../M3.md#uno-tool-setup) for Linux x86-64 prerequisites.
   Choose **Install Uno tools** for a fresh installation (up to 78 MB)
   or **Update simulator** for an existing toolchain (up to 3.3 MB).
@@ -266,7 +265,7 @@ to save the copy in your active sketchbook.
   Older installations offer **Install AVR sketch simulator** in
   **Tools → Setup and folders**. This can download 3.3 MB of pinned simavr
   source and builds a separate observer. Fresh installations include all five
-  processors. Wiring and interactive pin sampling require Uno. Esc cancels and F8 navigates
+  processors. All 19 AVR profiles support wiring and interactive pin sampling. Esc cancels and F8 navigates
   to a retained diagnostic. **Project → Sample pins and UART** uses
   host-time observations. The trust dialog lists filenames. Review the
   code in the editor and verify the selected board before
@@ -433,9 +432,20 @@ requirements before packaging any tools. See [M4 verification](../M4.md#live-ana
 
 ## Digital component models
 
-For F5, give each digital channel a distinct Uno D2–D13 pin.
+For ESP circuits, see [ESP wiring and GPIO](../M4.md#esp-wiring-and-gpio).
+Install the separate QEMU panel worker for all nine profiles. Use GPIO numbers
+and external pull-ups to 3V3. UART0 capture is available at completion.
+
+For AVR F5, give each channel a distinct digital pin. Use D0–D19 on
+ATmega328P and ATmega168, D0–D69 on Mega or D0–D23 on Leonardo and
+Micro. Use **Tools → Setup and folders → Update simulator** on older
+installations. **Project → Sample pins and UART** captures the full
+digital range. See [AVR wiring and GPIO](../M4.md#avr-wiring-and-gpio)
+for pin aliases, UART conflicts and test coverage. Live ADC remains
+Uno-only. The 3.3 V Pro and Fio profiles use 3V3 and 3300 mV in
+place of 5V and 5000 mV in the table below.
 A design with only ADC inputs also works. A wired Ground symbol anywhere in the
-drawing shares Uno GND, including in existing version 2 files. Check older
+drawing shares board GND, including in existing version 2 files. Check older
 drawings for newly joined returns. Unwired pins and unsupported branches
 still leave the design editable with a diagnostic.
 
@@ -489,7 +499,7 @@ on Linux without sending a project.
 - **Agent** sends the board, all current files including unsaved text and
   read-only project instructions, wiring if present and completed chat turns
   to the default Codex account. The prompt lists standard pins once per part
-  type and keeps separate pin lists for the Uno and legacy names. Hover over
+  type and keeps separate pin lists for the board and legacy names. Hover over
   the scope line to see filenames.
   Inspect files before sending. The local filter catches only some secrets
   and host paths. **Chat only** excludes project data and disallows changes

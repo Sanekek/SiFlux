@@ -69,7 +69,7 @@ impl Icon {
             Self::Follow(on) => ("Autoscroll", "Follow new output as it arrives.", Some(on)),
             Self::Time(on) => ("Timestamps", "Show estimated line times at the selected 8N1 baud rate.", Some(on)),
             Self::Copy => ("Copy output", "Copy displayed lines with the current filter and timestamps.", None),
-            Self::Send => ("Send", "Send to the simulated Uno (Enter).", None),
+            Self::Send => ("Send", "Send to the simulated AVR (Enter).", None),
             Self::Clear => ("Clear output", "Hide output so far. Replay restores retained bytes.", None),
         };
         let response = ui.add_enabled(enabled, |ui: &mut Ui| {
@@ -334,7 +334,15 @@ impl Monitor {
         let (lines, composer) = area.split_top_bottom_at_y((area.bottom() - 31.).max(area.top()));
         let op = self.worker.as_ref().filter(|w| w.interactive && !w.handle.is_finished()).map(|w| &w.op);
         let unavailable = match op {
-            None => Some("Start a live Uno circuit to send"),
+            Some(_)
+                if self
+                    .source
+                    .as_ref()
+                    .is_some_and(|(_, board)| embedded_lab::desktop::check_pin(board) == Some("GPIO13")) =>
+            {
+                Some("ESP UART capture only · send unavailable")
+            }
+            None => Some("Start a live AVR circuit to send"),
             Some(_) if self.contacts.paused => Some("Resume to send"),
             Some(_) if self.contacts.stop || self.contacts.restart => Some("Simulation stopping"),
             Some(op) => match op.uart_status() {

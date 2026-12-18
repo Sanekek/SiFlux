@@ -637,8 +637,12 @@ impl Tools {
     #[cfg(feature = "desktop")]
     pub(crate) fn desktop(&self, control: &process::Control, sketch: &crate::desktop::Sketch) -> Result<Value> {
         #[cfg(target_os = "linux")]
-        let selected =
-            sketch.panel.as_ref().map(|plan| interactive::required(&self.root, plan.adc.is_some())).transpose()?;
+        let selected = sketch
+            .panel
+            .as_ref()
+            .filter(|_| !matches!(sketch.board.pins, Pins::Esp32(_)))
+            .map(|plan| interactive::required(&self.root, plan.adc.is_some(), sketch.needs_avr(plan)))
+            .transpose()?;
         let run = new_id("desktop")?;
         let source = sketch.source.as_bytes();
         let dir = self.begin(&run, "desktop", source)?;
@@ -654,20 +658,20 @@ impl Tools {
         if let Some(plan) = &sketch.panel {
             #[cfg(target_os = "linux")]
             {
+                use crate::desktop::Sample;
                 use std::os::unix::fs::FileExt;
-                use std::sync::atomic::Ordering::Relaxed;
-                let (worker, worker_hash) = selected.ok_or("Missing simulator selection")?;
+                let target = Target::for_profile(sketch.board.id).ok_or("Unsupported interactive target")?;
+                let (worker, worker_hash, wide) = selected.ok_or("Missing simulator selection")?;
                 if sha(&read(&worker, 8 * 1024 * 1024)?) != worker_hash {
                     return Err("Simulator changed during compilation".into());
                 }
                 write_json(&dir, "circuit.json", &json!(sketch.circuit))?;
-                result["interactive"] =
-                    json!({"plan":plan,"backend":BACKEND,"worker":worker_hash,"clock_hz":16000000});
+                result["interactive"] = json!({"plan":plan,"backend":format!("simavr 1.7 ({})",target.mcu()),"uart":target.uart(),"worker":worker_hash,"clock_hz":target.clock().hz()});
                 let work = dir.join("work");
                 let file = fs::File::options().create_new(true).read(true).write(true).open(work.join("panel"))?;
-                // Linux x86-64 panel. Bits 2..13 correspond to Uno digital pins.
-                let mut inputs = 0u16;
-                let mut pulls = 0u16;
+                // Linux x86-64 panel. Bit n corresponds to Dn.
+                let mut inputs = 0u128;
+                let mut pulls = 0u128;
                 for contact in plan.inputs.values() {
                     inputs |= 1 << contact.pin;
                     if contact.pull {
@@ -692,22 +696,53 @@ impl Tools {
                 if sketch.probe.is_none() {
                     file.set_len(RX_READY + 2 + crate::desktop::UART_MESSAGE_LIMIT as u64)?;
                 }
-                file.write_all_at(&inputs.to_le_bytes(), 6)?;
-                file.write_all_at(&pulls.to_le_bytes(), 8)?;
+                if wide {
+                    let outputs = plan.outputs.values().fold(0u128, |mask, pin| mask | (1 << pin));
+                    file.set_len(5696)?;
+                    file.write_all_at(&inputs.to_le_bytes(), 5600)?;
+                    file.write_all_at(&pulls.to_le_bytes(), 5616)?;
+                    file.write_all_at(&outputs.to_le_bytes(), 5632)?;
+                } else {
+                    file.write_all_at(&(inputs as u16).to_le_bytes(), 6)?;
+                    file.write_all_at(&(pulls as u16).to_le_bytes(), 8)?;
+                }
                 write_json(&dir, "build.json", &result)?;
                 let mut probe = crate::probe::Probe::default();
                 let timeout = if sketch.probe.is_some() { 30 } else { 300 };
                 let deadline = Instant::now() + Duration::from_secs(timeout);
-                process::run_with_tick(control, &self.root, &work, &worker, &[], deadline, || {
-                    let mut state = [0; 4];
-                    file.read_exact_at(&mut state, 2)?;
+                process::run_with_tick(control, &self.root, &work, &worker, target.args(), deadline, || {
+                    let sample = if wide {
+                        let mut bytes = [0; 32];
+                        file.read_exact_at(&mut bytes, 5664)?;
+                        let (lo, hi) = bytes.split_at(16);
+                        let levels = u128::from_le_bytes(lo.try_into().expect("16-byte level mask"));
+                        Sample {
+                            ready: levels >> 127 != 0,
+                            levels: levels & !(1 << 127),
+                            outputs: u128::from_le_bytes(hi.try_into().expect("16-byte direction mask")),
+                        }
+                    } else {
+                        let mut bytes = [0; 4];
+                        file.read_exact_at(&mut bytes, 2)?;
+                        let state = u128::from(u32::from_le_bytes(bytes));
+                        Sample { ready: state & 1 != 0, levels: state & 0x3ffc, outputs: state >> 16 }
+                    };
                     poll_uart(&file, control)?;
-                    let sample = u32::from_le_bytes(state);
                     let command = match sketch.probe {
                         Some(pin) => probe.tick(Instant::now(), sample, pin),
-                        None => control.command.load(Relaxed),
+                        None => {
+                            let mut panel =
+                                control.panel.lock().map_err(|_| std::io::Error::other("Panel unavailable"))?;
+                            panel.1 = sample;
+                            panel.0
+                        }
                     };
-                    file.write_all_at(&command.to_le_bytes(), 0)?;
+                    if wide {
+                        file.write_all_at(&command.to_le_bytes(), 5648)?;
+                    } else {
+                        let legacy = ((command & 3) | ((command >> 2) & 0x3ffc)) as u16;
+                        file.write_all_at(&legacy.to_le_bytes(), 0)?;
+                    }
                     if sketch.probe.is_none() && command & 3 == 0 {
                         poll_input(&file, control)?;
                     }
@@ -724,14 +759,18 @@ impl Tools {
                             file.write_all_at(&[1], 4115)?;
                         }
                     }
-                    control.sample.store(sample, Relaxed);
                     Ok(())
                 })?;
                 // The last worker publication can race the final process tick.
                 poll_uart(&file, control)?;
                 if let Some(pin) = sketch.probe {
                     let uart = control.uart.lock().map_err(|_| "UART unavailable")?;
-                    result["probe"] = probe.report(pin, uart.0, &uart.1)?;
+                    result["probe"] = probe.report(
+                        crate::design::gpio_count(sketch.board.id).ok_or("Missing GPIO map")?,
+                        pin,
+                        uart.0,
+                        &uart.1,
+                    )?;
                     write_json(&dir, "samples.json", &probe.raw())?;
                     result["samples_sha256"] = json!(sha(&read(&dir.join("samples.json"), 65536)?));
                     result["circuit_sha256"] = json!(sha(&read(&dir.join("circuit.json"), 3_200_000)?));
@@ -975,4 +1014,18 @@ fn uart_tail_wrap_and_partial_publication() -> Result<()> {
     publish(1)?;
     assert!(poll_uart(&file, &control).is_err());
     Ok(())
+}
+
+#[cfg(all(test, feature = "desktop", target_os = "linux"))]
+pub(crate) fn wiring_test_tools() -> Result<Tools> {
+    let mut tools = lock_root()?;
+    tools.runs = tools.root.join(format!("avr-wiring-{}", sha(include_bytes!("../tools/interactive.c"))));
+    Ok(tools)
+}
+
+#[cfg(all(test, feature = "desktop", target_os = "linux"))]
+pub(crate) fn esp_wiring_tools() -> Result<Tools> {
+    let mut tools = lock_root()?;
+    tools.runs = tools.root.join(format!("esp-wiring-{}", sha(include_bytes!("../tools/esp-panel.inc.c"))));
+    Ok(tools)
 }

@@ -1,5 +1,6 @@
 use crate::{Result, run::Contacts, symbol, theme::*};
 use eframe::egui::*;
+use embedded_lab::desktop::Sample;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -84,8 +85,12 @@ pub struct Canvas {
 fn view_fit(bounds: Rect) -> f32 {
     (bounds.width() / 800.).min(bounds.height() / 410.).clamp(0.01, 2.5)
 }
-fn driven_high(sample: u32, pin: u64) -> bool {
-    sample & (sample >> 16) & (1 << pin) != 0
+fn digital_prefix(info: &Value) -> &'static str {
+    if info["graph"]["parts"]["uno"].as_str().is_some_and(|k| k.starts_with("ESP ")) { "GPIO" } else { "D" }
+}
+
+fn driven_high(sample: Sample, pin: u64) -> bool {
+    sample.levels & sample.outputs & (1 << pin) != 0
 }
 fn snap(p: Vec2, free: bool) -> Vec2 {
     if free { p.round() } else { (p / 20.).round() * 20. }
@@ -166,8 +171,8 @@ impl Canvas {
         let colors = paint::WireColors::default().updated(&info);
         Self { info, colors, diagram, routes, ..Default::default() }
     }
-    pub fn buzzer_active(&self, sample: u32, analog_visible: bool) -> bool {
-        if sample & 1 != 0 {
+    pub fn buzzer_active(&self, sample: Sample, analog_visible: bool) -> bool {
+        if sample.ready {
             return self.panel()["outputs"].as_object().into_iter().flatten().any(|(id, pin)| {
                 self.info["components"][id]["kind"] == "Buzzer"
                     && pin.as_u64().is_some_and(|n| driven_high(sample, n))
@@ -480,13 +485,16 @@ impl Canvas {
             .filter_map(|(_, p)| p["kind"].as_str())
             .collect();
         let mut notes = vec![];
+        if digital_prefix(&self.info) == "GPIO" {
+            notes.push("ESP registers only · no pin routing");
+        }
         for (kind, note) in [
             ("Potentiometer", "click pot for HIGH/LOW"),
             ("Photoresistor", "click sensor for dark/light"),
             ("Capacitor", "capacitor open"),
             ("Inductor", "coil short"),
             ("Fuse", "fuse intact"),
-            ("Battery", "ideal 5 V"),
+            ("Battery", "ideal supply"),
             ("Buzzer", "sounds when HIGH"),
             ("Diode", "diode drive only"),
         ] {
@@ -500,6 +508,7 @@ impl Canvas {
         if self.info["graph"]["version"] == 1 {
             return "sw D2 INPUT · led D13 OUTPUT".into();
         }
+        let prefix = digital_prefix(&self.info);
         let mut labels = vec![];
         if let Some(mask) = self.panel()["adc"]["mask"].as_u64() {
             for n in 0..6 {
@@ -510,17 +519,17 @@ impl Canvas {
         }
         for (id, v) in self.panel()["inputs"].as_object().into_iter().flatten() {
             labels.push(format!(
-                "{id} D{} {}",
+                "{id} {prefix}{} {}",
                 v["pin"],
                 if v["pull"] == true { "INPUT" } else { "INPUT_PULLUP" }
             ));
         }
         for (id, pin) in self.panel()["outputs"].as_object().into_iter().flatten() {
-            labels.push(format!("{id} D{pin} OUTPUT"));
+            labels.push(format!("{id} {prefix}{pin} OUTPUT"));
         }
         labels.join(" · ") + &self.model_notes()
     }
-    fn levels(&self, sample: u32) -> String {
+    fn levels(&self, sample: Sample) -> String {
         let mut levels = vec![];
         if self.panel()["adc"].is_object() {
             levels.push("Live ADC · 5 V reference".into());
@@ -530,9 +539,9 @@ impl Canvas {
                 let Some(pin) = v.as_u64().or_else(|| v["pin"].as_u64()) else {
                     continue;
                 };
-                let level = if group == "outputs" && sample & (1 << (pin + 16)) == 0 {
+                let level = if group == "outputs" && sample.outputs & (1 << pin) == 0 {
                     "undriven"
-                } else if sample & (1 << pin) == 0 {
+                } else if sample.levels & (1 << pin) == 0 {
                     "LOW"
                 } else {
                     "HIGH"
@@ -543,7 +552,7 @@ impl Canvas {
                     (Some("Buzzer"), "HIGH") => "HIGH (on)",
                     _ => level,
                 };
-                levels.push(format!("{id} D{pin} {state}"));
+                levels.push(format!("{id} {}{pin} {state}", digital_prefix(&self.info)));
             }
         }
         format!(
@@ -558,8 +567,15 @@ impl Canvas {
             self.live = live::State::default();
         }
     }
-    fn toolbar(&mut self, ui: &mut Ui, g: &mut Value, locked: bool, sample: u32, contacts: &mut Contacts) -> Rect {
-        if sample & 1 != 0 {
+    fn toolbar(
+        &mut self,
+        ui: &mut Ui,
+        g: &mut Value,
+        locked: bool,
+        sample: Sample,
+        contacts: &mut Contacts,
+    ) -> Rect {
+        if sample.ready {
             return self.live_toolbar(ui, contacts);
         }
         self.end_live();
@@ -795,8 +811,8 @@ impl Canvas {
             }
         }
     }
-    pub fn draw(&mut self, ui: &mut Ui, g: &mut Value, sample: u32, locked: bool, contacts: &mut Contacts) {
-        let running = sample & 1 != 0;
+    pub fn draw(&mut self, ui: &mut Ui, g: &mut Value, sample: Sample, locked: bool, contacts: &mut Contacts) {
+        let running = sample.ready;
         let locked = locked || running;
         let bounds = self.toolbar(ui, g, locked, sample, contacts);
         if locked {
@@ -940,9 +956,9 @@ mod tests {
         let canvas = Canvas::load(&graph).unwrap();
         assert!(canvas.hint().contains("s D2 INPUT_PULLUP"));
         assert!(canvas.hint().contains("sounds when HIGH"));
-        assert!(canvas.levels(1 | 4 | 16).contains("b D4 undriven"));
-        assert!(canvas.levels(1 | 4).contains("HIGH (dark)"));
-        let driven = canvas.levels(1 | 16 | (16 << 16));
+        assert!(canvas.levels(Sample { levels: 20, ..Default::default() }).contains("b D4 undriven"));
+        assert!(canvas.levels(Sample { levels: 4, ..Default::default() }).contains("HIGH (dark)"));
+        let driven = canvas.levels(Sample { levels: 16, outputs: 16, ready: true });
         assert!(driven.contains("HIGH (on)") && driven.contains("LOW (light)"));
     }
 

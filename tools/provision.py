@@ -106,14 +106,16 @@ def build_observer(root, simavr):
                 (build / "flash.bin").write_bytes(flash)
                 run(cc, *flags, "-Isim", "-I.", "contacts.c", *sources[1:], "-lm", "-o", "contacts")
                 traces = []
+                panel = bytes(5600) + (0x10c).to_bytes(16, "little") + (4).to_bytes(16, "little") + bytes(64)
                 for args in [(), ("reverse",)]:
-                    (build / "panel").write_bytes(bytes(6) + bytes([12, 1, 4, 0]) + bytes(4104))
+                    (build / "panel").write_bytes(panel)
                     traces.append(run("./contacts", *args))
                 # Pin every cycle and GPIO mask, including intermediate LED writes.
                 expected = "7706935610564987e9c94bbd2e7a65b95ee2eed4b03731a2398e705b1274e03a"
                 if traces[0] != traces[1] or hashlib.sha256(traces[0]).hexdigest() != expected:
                     raise SystemExit("Unexpected simultaneous GPIO trace")
                 try:
+                    (build / "panel").write_bytes(panel)
                     run("./contacts", "reverse", "split")
                 except subprocess.CalledProcessError as error:
                     if b"Partial input" not in error.stdout:
@@ -123,10 +125,11 @@ def build_observer(root, simavr):
                 sys.stdout.buffer.write(traces[0])
                 raise SystemExit(0)
             # Keep the original 16 MHz source and worker pinned for M1/M2 replay.
-            if linux and (observer_update or not update):
+            if linux:
                 source = Path(__file__).with_name("observe_clock.c")
                 destination = root if observer_update else root / ("observe-" + digest(source))
-                destination.mkdir(mode=0o700, exist_ok=observer_update)
+                if not update:
+                    destination.mkdir(mode=0o700)
                 # Keep the translation unit name stable for reproducible binaries.
                 shutil.copyfile(source, build / "observe.c")
                 registry = build / "sim_core_decl.h"
@@ -136,6 +139,13 @@ def build_observer(root, simavr):
                     'avr_kind_t *avr_kind[] = { &mega328, &mega168, &mega1280, &mega2560, &mega32u4, NULL };\n')
                 extra = ["cores/sim_mega168.c", "cores/sim_mega1280.c", "cores/sim_mega2560.c",
                          "cores/sim_mega32u4.c", "sim/avr_usb.c"]
+                if not observer_update:
+                    run(cc, *flags, "-Isim", "-I.", "-Icores", "interactive.c", *sources[1:], *extra, "-lm", "-o", "interactive")
+                    worker = root / "interactive"
+                    (build / "interactive").rename(worker)
+                    if update:
+                        (root / "sha256").write_text(digest(worker))
+                        return
                 run(cc, *flags, "-Isim", "-I.", "-Icores", *sources, *extra, "-lm", "-o", "observe")
                 registry.write_text(original)
                 worker = destination / "observe"
@@ -145,18 +155,10 @@ def build_observer(root, simavr):
                 if observer_update:
                     return
                 shutil.copyfile(Path(__file__).with_name("observe.c"), build / "observe.c")
-            if update:
-                run(cc, *flags, "-Isim", "-I.", "interactive.c", *sources[1:], "-lm", "-o", "interactive")
-                worker = root / "interactive"
-                (build / "interactive").rename(worker)
-                (root / "sha256").write_text(digest(worker))
-                return
             run(cc, *flags, "-Isim", "-I.", *sources, "-lm", "-o", "observe" + exe)
             if linux:
                 run(cc, *flags, "-Isim", "-I.", "button.c", *sources[1:], "-lm", "-o", "button")
                 (build / "button").rename(root / "button")
-                run(cc, *flags, "-Isim", "-I.", "interactive.c", *sources[1:], "-lm", "-o", "interactive")
-                (build / "interactive").rename(root / "interactive")
             if not linux:
                 run(cc, *flags, *(["-municode"] if windows else []),
                     "guard.c", "-o", "guard" + exe)

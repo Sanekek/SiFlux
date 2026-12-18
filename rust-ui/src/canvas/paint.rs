@@ -136,7 +136,7 @@ pub(super) fn symbol_state(
     comp: &Value,
     panel: &Value,
     id: &str,
-    live: Option<(u32, &Contacts)>,
+    live: Option<(Sample, &Contacts)>,
 ) -> symbol::State {
     let tint = match comp["value"]["color"].as_str() {
         Some("green") => rgb(0x92c9a6),
@@ -159,7 +159,7 @@ impl Canvas {
         p: &Painter,
         view: View,
         pointer: Option<Pos2>,
-        live: Option<(u32, &Contacts)>,
+        live: Option<(Sample, &Contacts)>,
         overlay: Option<&review::Overlay>,
     ) {
         let z = view.z;
@@ -308,6 +308,16 @@ impl Canvas {
                     };
                     let size = if uno && part.angle % 180 != 0 { 12. } else { 14. };
                     let ink = if uno { rgb(0xe3e5e8) } else { rgb(0xbdc1c6) };
+                    // Long GPIO names need to follow a quarter-turned board.
+                    if let Some(label) = name.strip_prefix("uno.")
+                        && kind.starts_with("ESP ")
+                    {
+                        let angle = if part.angle % 180 == 0 { 0. } else { -std::f32::consts::FRAC_PI_2 };
+                        let galley = p.layout_no_wrap(label.into(), FontId::monospace(12. * z), ink);
+                        let start = pt + shift * z - emath::Rot2::from_angle(angle) * galley.size() * 0.5;
+                        p.add(epaint::TextShape::new(start, galley, ink).with_angle(angle));
+                        continue;
+                    }
                     text(
                         p,
                         pt + shift * z,

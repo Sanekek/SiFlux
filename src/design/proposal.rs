@@ -42,7 +42,7 @@ impl Part {
     fn apply(self, plan: &mut Design, free: bool) -> crate::Result<()> {
         let id = self.id;
         if id == "uno" || !PARTS.iter().any(|p| p.0 == self.kind) {
-            return Err("Use a library part and leave the Uno unchanged".into());
+            return Err("Use a library part and leave the board unchanged".into());
         }
         let existing = plan.parts.get(&id);
         if existing.is_some_and(|old| component(old).0 != self.kind) {
@@ -231,7 +231,7 @@ fn apply(free: bool, graph: Value, reply: Proposal) -> crate::Result<Value> {
     }
     for id in remove {
         if id == "uno" || next.parts.remove(&id).is_none() {
-            return Err("Cannot remove the Uno or a missing part".into());
+            return Err("Cannot remove the board or a missing part".into());
         }
         next.layout.remove(&id);
         next.rotations.remove(&id);
@@ -359,7 +359,7 @@ mod tests {
             ("remove", json!(["uno"])),
             ("remove", json!(["missing"])),
             ("disconnect", json!([{"a":"uno.D4","b":"r.2"}])),
-            ("connect", json!([{"a":"uno.D14","b":"r.2"}])),
+            ("connect", json!([{"a":"uno.D20","b":"r.2"}])),
             ("connect", json!([{"a":"r.2","b":"r.2"}])),
             ("connect", json!([{"a":"r.1","b":"r.2"},{"a":"r.2","b":"r.1"}])),
             ("connect", json!(vec![json!({"a":"r.1","b":"r.2"}); 257])),

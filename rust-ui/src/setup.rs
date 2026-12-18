@@ -81,9 +81,10 @@ impl Status {
         let support = check.as_ref().ok().copied();
         let (detail, action) = match check {
             Ok(Simulator::Current) => (
-                "Simulator ready for digital, analog and serial inputs. Full toolchain checks run at build time.".into(),
+                "Simulator ready for AVR digital and serial inputs and Uno analog inputs. Full toolchain checks run at build time.".into(),
                 None,
             ),
+            Ok(Simulator::UnoSerial)=>("Update the simulator for all AVR boards and extended GPIO.".into(),Some(Action::Update)),
             Ok(Simulator::OutputOnly) => (
                 "Update the simulator to send messages from the serial monitor.".into(),
                 Some(Action::Update),
@@ -119,11 +120,19 @@ impl Status {
 
     pub fn ready(&self, requirement: Requirement) -> bool {
         match requirement {
-            Requirement::None => true,
+            Requirement::None | Requirement::Esp => true,
+            Requirement::Avr => self.support == Some(Simulator::Current),
             Requirement::Digital => {
-                matches!(self.support, Some(Simulator::DigitalOnly | Simulator::OutputOnly | Simulator::Current))
+                matches!(
+                    self.support,
+                    Some(
+                        Simulator::DigitalOnly | Simulator::OutputOnly | Simulator::UnoSerial | Simulator::Current
+                    )
+                )
             }
-            Requirement::Analog => matches!(self.support, Some(Simulator::OutputOnly | Simulator::Current)),
+            Requirement::Analog => {
+                matches!(self.support, Some(Simulator::OutputOnly | Simulator::UnoSerial | Simulator::Current))
+            }
         }
     }
 

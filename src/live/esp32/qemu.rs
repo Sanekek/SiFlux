@@ -2,6 +2,7 @@
 use super::*;
 
 const QEMU_SHA256: &str = "939874d6509a0a2a5ce0c93d98533777ff54b1b4297e90e242c4318ac21f884f";
+const PANEL: &[u8] = include_bytes!("../../../tools/esp-panel.inc.c");
 const PATCH: &[u8] = include_bytes!("../../../tools/esp32-gpio.patch");
 const S2_MACHINE: &[u8] = include_bytes!("../../../tools/esp32s2.inc.c");
 const S2_ROM: &str = "esp32s2-rom.bin";
@@ -33,9 +34,18 @@ fn observer_dir(root: &Path, machine: &str) -> PathBuf {
     root.join(if machine == "esp32s2" { "esp-qemu-s2" } else { "esp-qemu" })
 }
 
-pub(super) fn preflight(root: &Path, machine: &str) -> Result<Value> {
-    let dir = observer_dir(root, machine);
+fn tool_dir(root: &Path, machine: &str, panel: bool) -> PathBuf {
+    if panel { root.join(format!("esp-panel-{}", sha(PANEL))) } else { observer_dir(root, machine) }
+}
+
+pub(super) fn preflight(root: &Path, machine: &str, panel: bool) -> Result<Value> {
+    let dir = tool_dir(root, machine, panel);
     let ready = dir.join("ready.json");
+    if panel && !ready.is_file() {
+        return Err(
+            "Missing ESP interactive simulator. Run python3 tools/esp32_qemu.py /absolute/cache --panel".into()
+        );
+    }
     if machine == "esp32s2" && !ready.is_file() {
         return Err("Missing S2 prototype. Run python3 tools/esp32_qemu.py /absolute/cache --s2".into());
     }
@@ -44,7 +54,10 @@ pub(super) fn preflight(root: &Path, machine: &str) -> Result<Value> {
     }
     check_path(&ready)?;
     let pins: Value = serde_json::from_slice(&read(&ready, 4096)?)?;
-    if pins["patch"] != sha(PATCH) || pins["sources"]["qemu"] != QEMU_SHA256 {
+    if (panel && pins["panel"] != sha(PANEL))
+        || pins["patch"] != sha(PATCH)
+        || pins["sources"]["qemu"] != QEMU_SHA256
+    {
         return Err("ESP simulator version mismatch".into());
     }
     if machine == "esp32s2" && (pins["s2_machine"] != sha(S2_MACHINE) || pins[S2_ROM] != S2_ROM_HASH) {
@@ -108,18 +121,21 @@ pub(super) fn run(
     control: &process::Control,
     root: &Path,
     dir: &Path,
-    machine: &str,
+    sketch: &crate::desktop::Sketch,
     pins: Value,
     result: &mut Value,
 ) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    if preflight(root, machine)? != pins {
+    let machine = machine(sketch.board.id).ok_or("Unsupported ESP board")?;
+    let panel = sketch.panel.is_some();
+    let seconds = if panel && sketch.probe.is_none() { 300 } else { 30 };
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    if preflight(root, machine, panel)? != pins {
         return Err("ESP simulator changed during build".into());
     }
     let work = dir.join("work");
     let sim = work.join("sim");
     private_dir(&sim)?;
-    let tool_dir = observer_dir(root, machine);
+    let tool_dir = tool_dir(root, machine, panel);
     let program = tool_dir.join(files(machine)[0]);
     let roms = tool_dir.to_str().ok_or("Invalid ESP tool path")?;
     fs::copy(dir.join("flash.bin"), sim.join("flash.bin"))?;
@@ -149,6 +165,77 @@ pub(super) fn run(
         args.extend(["-drive", "file=flash.bin,if=mtd,format=raw"]);
     }
     let start = Instant::now();
+    if let Some(plan) = &sketch.panel {
+        #[cfg(not(target_os = "linux"))]
+        return Err(format!("ESP panel with {} contacts requires Linux", plan.inputs.len()).into());
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::FileExt;
+            let (valid, outputs) = crate::design::esp_gpio(sketch.board.id).ok_or("Missing GPIO map")?;
+            let inputs = plan.inputs.values().try_fold(0u64, |mask, c| {
+                if !c.pull || c.pin >= 64 || valid & (1 << c.pin) == 0 {
+                    return Err("Expected a pulled-up GPIO contact");
+                }
+                Ok(mask | (1 << c.pin))
+            })?;
+            let file = fs::File::options().create_new(true).read(true).write(true).open(sim.join("panel"))?;
+            file.set_len(40)?;
+            file.write_all_at(&inputs.to_le_bytes(), 0)?;
+            write_json(dir, "circuit.json", &json!(sketch.circuit))?;
+            result["circuit_sha256"] = json!(sha(&read(&dir.join("circuit.json"), 3_200_000)?));
+            result["interactive"] = json!({"backend":"Espressif QEMU 9.2.2-20261109 · GPIO registers","machine":machine,
+                "s2_prototype":machine=="esp32s2","plan":plan,"observer":pins,"icount_shift":3,
+                "coverage":"GPIO OUT/ENABLE and wired contacts only. Other inputs read low. No pad mux, internal pulls, peripheral signals or electrical verdict.",
+                "step_ns":10000000,"first_sample_ns":500000000,"controls_recorded":sketch.probe.is_some()});
+            write_json(dir, "build.json", result)?;
+            let mut probe = crate::probe::Probe::default();
+            let logs = process::run_with_tick(control, root, &sim, &program, &args, deadline, || {
+                let mut bytes = [0; 16];
+                file.read_exact_at(&mut bytes, 16)?;
+                let levels = u64::from_le_bytes(bytes[..8].try_into().expect("eight level bytes"));
+                let direction = u64::from_le_bytes(bytes[8..].try_into().expect("eight direction bytes"));
+                let sample = crate::desktop::Sample {
+                    ready: levels >> 63 != 0,
+                    levels: (levels & valid).into(),
+                    outputs: (direction & outputs).into(),
+                };
+                let command = match sketch.probe {
+                    Some(pin) => probe.tick(Instant::now(), sample, pin),
+                    None => {
+                        let mut state =
+                            control.panel.lock().map_err(|_| std::io::Error::other("Panel unavailable"))?;
+                        state.1 = sample;
+                        state.0
+                    }
+                };
+                file.write_all_at(&(command as u64).to_le_bytes(), 8)
+            })?;
+            let mut done = [0; 8];
+            file.read_exact_at(&mut done, 32)?;
+            if u64::from_le_bytes(done) != 1 {
+                return Err("ESP simulation stopped before panel completion".into());
+            }
+            let uart = &logs[0].bytes;
+            let total = (uart.len() + logs[0].discarded_bytes) as u64;
+            fs::write(dir.join("uart.bin"), uart)?;
+            result["interactive"]["uart_sha256"] = json!(sha(uart));
+            result["interactive"]["logs"] = json!(logs);
+            result["interactive"]["simulation_ms"] = json!(start.elapsed().as_millis());
+            if let Some(pin) = sketch.probe {
+                let labels = (0u8..64).filter(|n| valid & (1u64 << n) != 0).map(|n| (n, format!("GPIO{n}")));
+                result["probe"] = probe.report_pins(labels, pin, total, &uart[..uart.len().min(4096)])?;
+                write_json(dir, "samples.json", &probe.raw())?;
+                result["samples_sha256"] = json!(sha(&read(&dir.join("samples.json"), 65536)?));
+                write_json(dir, "probe.json", result)?;
+            } else {
+                *control.uart.lock().map_err(|_| "UART unavailable")? =
+                    (total, uart[..uart.len().min(4096)].to_vec());
+                write_json(dir, "observation.json", result)?;
+            }
+            control.check(deadline)?;
+            return Ok(());
+        }
+    }
     let logs = process::run(control, root, &sim, &program, &args, deadline)?;
     let raw = read(&sim.join("gpio13.trace"), 1_500_000)?;
     let trace = parse(&raw)?;
@@ -228,19 +315,42 @@ mod tests {
             pins[*name] = json!(sha(name.as_bytes()));
         }
         write_json(&dir, "ready.json", &pins)?;
-        preflight(&root, "esp32c3")?;
-        assert!(preflight(&root, "esp32s2").unwrap_err().to_string().contains("--s2"));
+        preflight(&root, "esp32c3", false)?;
+        assert!(preflight(&root, "esp32s2", false).unwrap_err().to_string().contains("--s2"));
         let s2 = observer_dir(&root, "esp32s2");
         fs::create_dir(&s2)?;
         write_json(&s2, "ready.json", &pins)?;
-        assert!(preflight(&root, "esp32s2").unwrap_err().to_string().contains("version mismatch"));
-        assert!(preflight(&root, "esp32c6").unwrap_err().to_string().contains("--add-c6"));
+        assert!(preflight(&root, "esp32s2", false).unwrap_err().to_string().contains("version mismatch"));
+        assert!(preflight(&root, "esp32c6", false).unwrap_err().to_string().contains("--add-c6"));
         pins["esp32c6-rom.bin"] = json!(sha(b"c6"));
         write_json(&dir, "ready.json", &pins)?;
         fs::write(dir.join("esp32c6-rom.bin"), b"c3")?;
-        assert!(preflight(&root, "esp32c6").is_err());
+        assert!(preflight(&root, "esp32c6", false).is_err());
         fs::write(dir.join("esp32c6-rom.bin"), b"c6")?;
-        preflight(&root, "esp32c6")?;
+        preflight(&root, "esp32c6", false)?;
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn panel_requires_its_own_verified_worker() -> Result<()> {
+        let root = env::temp_dir().canonicalize()?.join(new_id("panel")?);
+        let dir = tool_dir(&root, "esp32c3", true);
+        assert_ne!(dir, observer_dir(&root, "esp32c3"));
+        assert!(preflight(&root, "esp32c3", true).unwrap_err().to_string().contains("--panel"));
+        fs::create_dir_all(&dir)?;
+        let mut pins = json!({"patch":sha(PATCH),"sources":{"qemu":QEMU_SHA256}});
+        for name in files("esp32c3") {
+            fs::write(dir.join(name), name)?;
+            pins[*name] = json!(sha(name.as_bytes()));
+        }
+        write_json(&dir, "ready.json", &pins)?;
+        assert!(preflight(&root, "esp32c3", true).is_err());
+        pins["panel"] = json!(sha(PANEL));
+        write_json(&dir, "ready.json", &pins)?;
+        preflight(&root, "esp32c3", true)?;
+        fs::write(dir.join(files("esp32c3")[0]), "changed")?;
+        assert!(preflight(&root, "esp32c3", true).is_err());
         fs::remove_dir_all(root)?;
         Ok(())
     }
@@ -248,7 +358,7 @@ mod tests {
     #[test]
     fn observer_required_only_for_simulation() {
         let root = env::temp_dir().join(new_id("absent").unwrap());
-        assert!(preflight(&root, "esp32").unwrap_err().to_string().contains("esp32_qemu.py"));
+        assert!(preflight(&root, "esp32", false).unwrap_err().to_string().contains("esp32_qemu.py"));
         assert!(!root.exists());
     }
 }

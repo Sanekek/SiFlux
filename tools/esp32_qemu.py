@@ -1,4 +1,4 @@
-"""Build the private Linux GPIO13 observer from cached, pinned sources."""
+"""Build the private Linux GPIO observers from cached, pinned sources."""
 import fcntl
 from hashlib import sha256
 import json
@@ -65,7 +65,25 @@ def prepare_s2(cache, src):
         unit.write('\n#include "esp32s2.inc.c"\n')
 
 
-def build(cache, src, out, s2=False):
+PANEL = PATCH.with_name("esp-panel.inc.c")
+
+
+def prepare_panel(src):
+    # Apply after the pinned GPIO13 patch. Keep its register fallbacks
+    # but replace the observation timer and GPIO operations.
+    unit = src / "hw/gpio/esp32_gpio.c"
+    text = unit.read_text()
+    start = text.index("static const MemoryRegionOps gpio_ops = {")
+    end = text.index("\n};", start) + 3
+    text = (text[:start] + text[start:end].replace("gpio_ops", "upstream_gpio_ops")
+            + '\n#include "esp-panel.inc.c"\n' + text[end:])
+    start = text.index('    trace13 = fopen(')
+    end = text.index("\n}", start)
+    unit.write_text(text[:start] + '    panel_init(errp);' + text[end:])
+    shutil.copyfile(PANEL, unit.with_name(PANEL.name))
+
+
+def build(cache, src, out, s2=False, panel=False):
     for name, digest in ARCHIVES.items():
         target = src if name == "qemu" else src / "subprojects" / name
         unpack(cache, src.parent, target.relative_to(src.parent), name + ".tar.gz", digest)
@@ -73,11 +91,13 @@ def build(cache, src, out, s2=False):
     for name in ARCHIVES:
         if name.startswith("berkeley-"):
             shutil.copytree(sub / "packagefiles" / name, sub / name, dirs_exist_ok=True)
-    if s2:
+    if s2 or panel:
         prepare_s2(cache, src)
     out.mkdir()
     env = dict(PATH="/usr/bin:/bin", HOME=str(out), LC_ALL="C.UTF-8", PIP_NO_INDEX="1")
     subprocess.run(["patch", "--batch", "-p1", "-i", PATCH], cwd=src, env=env, check=True)
+    if panel:
+        prepare_panel(src)
     subprocess.run([src / "configure", "--target-list=xtensa-softmmu,riscv32-softmmu",
                     "--disable-download", "--disable-docs", "--disable-werror", "--disable-debug-info",
                     "--without-default-features", "--enable-gcrypt", "--enable-tcg", "--enable-fdt=internal",
@@ -88,15 +108,21 @@ def build(cache, src, out, s2=False):
     subprocess.run(["ninja", "-j6", *programs], cwd=out, env=env, check=True)
 
 
-def install(root, src, out, s2=False):
+def install(root, src, out, s2=False, panel=False):
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         stage = Path(tmp) / ("esp-qemu-s2" if s2 else "esp-qemu")
+        if panel:
+            digest = sha256((src / "hw/gpio" / PANEL.name).read_bytes()).hexdigest()
+            stage = Path(tmp) / ("esp-panel-" + digest)
         stage.mkdir()
         hashes = {"patch": sha256(PATCH.read_bytes()).hexdigest(), "sources": ARCHIVES}
-        if s2:
+        if panel:
+            hashes["panel"] = digest
+        if s2 or panel:
             hashes["s2_machine"] = sha256((src / "hw/xtensa" / S2_MACHINE.name).read_bytes()).hexdigest()
             hashes["rom_archive"] = S2_ARCHIVE
-        for name in ([PROGRAMS[0], S2_ROM] if s2 else PROGRAMS + ROMS):
+        files = [PROGRAMS[0], S2_ROM] if s2 else PROGRAMS + ROMS
+        for name in files + ([S2_ROM] if panel else []):
             path = stage / name
             shutil.copyfile((out if name in PROGRAMS else src / "pc-bios") / name, path)
             path.chmod(0o500 if name in PROGRAMS else 0o400)
@@ -140,10 +166,11 @@ def add_c6(root, src):
 
 
 if __name__ == "__main__":
+    panel = sys.argv[2:] == ["--panel"]
     s2 = sys.argv[2:] == ["--s2"]
     upgrade = sys.argv[2:] == ["--add-c6"]
-    if sys.platform != "linux" or platform.machine() != "x86_64" or (len(sys.argv) != 2 and not (upgrade or s2)):
-        sys.exit("Linux x86-64: python3 tools/esp32_qemu.py /absolute/cache [--add-c6 | --s2]")
+    if sys.platform != "linux" or platform.machine() != "x86_64" or (len(sys.argv) != 2 and not (upgrade or s2 or panel)):
+        sys.exit("Linux x86-64: python3 tools/esp32_qemu.py /absolute/cache [--add-c6 | --s2 | --panel]")
     os.umask(0o077)
     default = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share") / "SiFlux/Uno"
     root = Path(os.getenv("M1A_HOME", default))
@@ -157,5 +184,5 @@ if __name__ == "__main__":
             unpack(cache, src.parent, src.name, "qemu.tar.gz", ARCHIVES["qemu"])
             add_c6(root, src)
         else:
-            build(cache, src, out, s2)
-            install(root, src, out, s2)
+            build(cache, src, out, s2, panel)
+            install(root, src, out, s2, panel)

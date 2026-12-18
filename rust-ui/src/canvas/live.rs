@@ -38,9 +38,9 @@ impl Item {
                 let component = &info["components"][id];
                 let kind = component["kind"].as_str().unwrap_or_default();
                 let (channel, pin) = if let Some(pin) = entry.as_u64() {
-                    (Channel::Output(pin), format!("D{pin}"))
+                    (Channel::Output(pin), format!("{}{pin}", super::digital_prefix(info)))
                 } else if let Some(pin) = entry["pin"].as_u64() {
-                    (Channel::Input(pin), format!("D{pin}"))
+                    (Channel::Input(pin), format!("{}{pin}", super::digital_prefix(info)))
                 } else {
                     // Only name ADC pins on a shared net. A divider can have
                     // controls on other nets, so the plan's mask isn't enough.
@@ -67,14 +67,14 @@ impl Item {
         self.channel == Channel::Analog && matches!(self.kind.as_str(), "Potentiometer" | "Photoresistor")
     }
 
-    fn on(&self, sample: u32) -> bool {
+    fn on(&self, sample: Sample) -> bool {
         matches!(self.channel, Channel::Output(n) if driven_high(sample, n))
     }
 
-    fn status(&self, sample: u32, contacts: &Contacts) -> String {
+    fn status(&self, sample: Sample, contacts: &Contacts) -> String {
         let closed = match self.channel {
             Channel::Output(pin) => {
-                return if sample & (1 << (pin + 16)) == 0 {
+                return if sample.outputs & (1 << pin) == 0 {
                     "Undriven"
                 } else if self.on(sample) {
                     "On · HIGH"
@@ -202,7 +202,7 @@ impl Canvas {
         ui: &mut Ui,
         response: &Response,
         view: &mut paint::View,
-        sample: u32,
+        sample: Sample,
         contacts: &mut Contacts,
     ) {
         let (pos, down, pressed, mods, pan, cancel) = ui.input(|i| {
@@ -327,7 +327,7 @@ struct Action {
 }
 
 impl Item {
-    fn card(&self, ui: &mut Ui, sample: u32, contacts: &mut Contacts, info: &Value) -> InnerResponse<Action> {
+    fn card(&self, ui: &mut Ui, sample: Sample, contacts: &mut Contacts, info: &Value) -> InnerResponse<Action> {
         Frame::NONE.fill(rgb(0x23262b)).stroke(SEP).corner_radius(7).inner_margin(8).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 3.;
@@ -417,7 +417,14 @@ impl Item {
 }
 
 impl Canvas {
-    pub(super) fn live_overlay(&self, ui: &Ui, p: &Painter, view: paint::View, sample: u32, contacts: &Contacts) {
+    pub(super) fn live_overlay(
+        &self,
+        ui: &Ui,
+        p: &Painter,
+        view: paint::View,
+        sample: Sample,
+        contacts: &Contacts,
+    ) {
         let active = self.live.focus();
         let mut note = if self.live.items.is_empty() {
             "Simulation running".to_owned()

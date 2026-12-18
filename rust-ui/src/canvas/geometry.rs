@@ -32,15 +32,24 @@ impl Part {
         let angle = g["rotations"][id].as_u64().unwrap_or_default();
         let labels = info["pins"][id].as_array().map_or(&[][..], Vec::as_slice);
         let kit = id == "uno" && labels.len() == 5;
-        let half = if kit { 107. } else { 183. };
+        let half = if kit { 107. } else { symbol::offset(kind).y };
+        let rows = if kind == "Uno Rev3" { 12 } else { labels.len().div_ceil(2).max(12) };
         let mid = (origin(g, id) + if kit { vec2(79., half) } else { symbol::offset(kind) }).to_pos2();
         let map = |x, y| mid + rotate(vec2(x, y), angle);
         let span = symbol::lead(kind);
         let mut pins = vec![];
         for (i, name) in labels.iter().enumerate() {
             let (at, direction) = if id == "uno" {
-                let side = if i < 12 { 1. } else { -1. };
-                (map(side * 79., 51. - half + (i % 12) as f32 * if kit { 34. } else { 27. }), vec2(side, 0.))
+                let side = if i < rows { 1. } else { -1. };
+                // Keep existing Uno digital wiring anchored. The analog and
+                // digital aliases share the remaining left edge.
+                let row = if i < rows { i } else { i - rows };
+                let y = if kind == "Uno Rev3" && row > 4 && side < 0. {
+                    108. + (row - 4) as f32 * 16.
+                } else {
+                    row as f32 * if kit { 34. } else { 27. }
+                };
+                (map(side * 79., 51. - half + y), vec2(side, 0.))
             } else if kind == "Junction" {
                 (mid, Vec2::ZERO)
             } else if kind == "Ground" {
@@ -54,7 +63,7 @@ impl Part {
             pins.push((format!("{id}.{}", name.as_str().unwrap_or_default()), (at, rotate(direction, angle))));
         }
         let bounds = match kind {
-            "Uno Rev3" => Rect::from_two_pos(map(-79., -half), map(79., half)),
+            _ if id == "uno" => Rect::from_two_pos(map(-79., -half), map(79., half)),
             "Junction" => Rect::from_center_size(mid, Vec2::splat(20.)),
             "Ground" => Rect::from_two_pos(map(-18., 0.), map(18., 21.)),
             _ => {
@@ -309,5 +318,36 @@ fn moving_the_whole_design_and_adding_a_clear_part_preserve_routes() {
     for (i, path) in before.iter().enumerate() {
         let translated: Vec<_> = path.iter().map(|&p| p + shift).collect();
         assert_eq!(canvas.routes.paths[i], translated);
+    }
+}
+
+#[test]
+fn board_pin_targets_are_distinct_and_inside_the_rotated_board() {
+    let mut g = crate::project::Project::new("Circuit").graph.unwrap();
+    for (id, count) in [
+        ("uno", 20),
+        ("nano168", 20),
+        ("mega2560", 70),
+        ("micro", 24),
+        ("esp32", 35),
+        ("esp32s2", 43),
+        ("esp32s3", 45),
+        ("esp32c3", 22),
+        ("esp32c6", 31),
+    ] {
+        g["parts"]["uno"] = serde_json::json!(embedded_lab::desktop::wiring_kind(id));
+        for angle in [0, 90, 180, 270] {
+            g["rotations"] = serde_json::json!({"uno":angle});
+            let canvas = super::Canvas::load(&g).unwrap();
+            let diagram = &canvas.diagram;
+            let prefix = if id.starts_with("esp") { "uno.GPIO" } else { "uno.D" };
+            let names: Vec<_> = diagram.pins.keys().filter(|name| name.starts_with(prefix)).cloned().collect();
+            assert_eq!(names.len(), count);
+            for name in names {
+                let pt = diagram.pins[&name].0;
+                assert!(diagram.parts["uno"].bounds.contains(pt));
+                assert_eq!(diagram.hit(pt), Some(name));
+            }
+        }
     }
 }

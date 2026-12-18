@@ -28,15 +28,15 @@ static void add(unsigned state) {
 }
 
 static ssize_t panel_read(int fd, void *dst, size_t size, off_t offset) {
-  if (offset)
+  if (offset != 5648)
     return pread(fd, dst, size, offset);
-  if (size != 2 || pending)
+  if (size != 16 || pending)
     return -1;
-  *(uint16_t *)dst = step == count ? 1 : commands[step++];
+  *(unsigned __int128 *)dst = step == count ? 1 : commands[step++] << 2;
   // Withhold D8 on the first simultaneous D2 + D8 press.
-  if (split && *(uint16_t *)dst == 0x104)
-    *(uint16_t *)dst = 4;
-  return 2;
+  if (split && *(uint16_t *)dst == (0x104 << 2))
+    *(unsigned __int128 *)dst = 4 << 2;
+  return 16;
 }
 
 static int observe(avr_t *avr) {
@@ -94,5 +94,5 @@ int main(int argc, char **argv) {
     }
     add(0);
   }
-  return worker() || step != 57;
+  return worker(1, NULL) || step != 57;
 }

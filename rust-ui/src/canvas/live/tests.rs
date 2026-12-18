@@ -7,7 +7,7 @@ struct Board {
     graph: Value,
     ctx: Context,
     size: Vec2,
-    sample: u32,
+    sample: Sample,
 }
 
 impl Board {
@@ -18,8 +18,14 @@ impl Board {
         let mut canvas = Canvas::load(&graph).unwrap();
         canvas.pan = vec2(52., 40.);
         canvas.zoom = 1.2;
-        let mut board =
-            Self { canvas, graph, ctx, size: vec2(960., 520.), contacts: Contacts::default(), sample: 1 };
+        let mut board = Self {
+            canvas,
+            graph,
+            ctx,
+            size: vec2(960., 520.),
+            contacts: Contacts::default(),
+            sample: Sample { ready: true, ..Default::default() },
+        };
         board.frame(vec![]);
         board.frame(vec![]);
         board
@@ -104,7 +110,7 @@ fn locate_hover_and_drag_leave_graph_and_editor_camera_intact() {
     let toggle = b.label("Live circuit");
     b.click(toggle.center());
     assert!(b.canvas.live.dock.is_none());
-    b.sample = 0;
+    b.sample = Sample::default();
     b.frame(vec![]);
     assert_eq!((b.canvas.zoom, b.canvas.pan), (1.2, vec2(52., 40.)));
     assert_eq!(b.graph, graph);

@@ -45,7 +45,7 @@ impl Panel {
             .flat_map(|net| net.as_array().into_iter().flatten())
             .filter_map(Value::as_str)
         {
-            if pin.starts_with("uno.A") || pin.starts_with("uno.D") {
+            if pin.starts_with("uno.A") || pin.starts_with("uno.D") || pin.starts_with("uno.GPIO") {
                 self.controls.insert(pin.into(), Setting::Drive(Drive::Floating));
             }
         }
@@ -282,7 +282,10 @@ fn measurements(ui: &mut Ui, t: &Trace, cursor: &mut usize, probe: &mut usize) {
         if net.len() > 3 {
             label += &format!(" +{}", net.len() - 3);
         }
-        if net.iter().any(|p| p.starts_with("uno.A") || p.starts_with("uno.D")) && !(0.0..=5.).contains(&v) {
+        if net.iter().any(|p| p.starts_with("uno.GPIO")) && !(0.0..=3.3).contains(&v) {
+            label += "  outside 0–3.3 V";
+        } else if net.iter().any(|p| p.starts_with("uno.A") || p.starts_with("uno.D")) && !(0.0..=5.).contains(&v)
+        {
             label += "  outside 0–5 V";
         } else if net.iter().any(|p| p.starts_with("uno.A")) {
             label += &format!("  ADC {} / 1023", (v * 1024. / 5.).floor().min(1023.));

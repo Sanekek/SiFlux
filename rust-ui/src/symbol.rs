@@ -47,14 +47,21 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
         p.rect_stroke(Rect::from_two_pos(point(-x, -y), point(x, y)), 0., ink, StrokeKind::Middle);
     };
     match kind {
-        "Uno Rev3" | "kit" => {
-            let half = if kind == "kit" { 107. } else { 183. };
+        _ if kind == "kit" || embedded_lab::desktop::wiring_board(kind).is_some() => {
+            let half = if kind == "kit" { 107. } else { offset(kind).y };
             let body = Rect::from_two_pos(point(-61., -half), point(61., half));
             p.rect(body, 0., rgb(0x1d1f22), Stroke::new(1.8 * z, rgb(0xc1c5ca)), StrokeKind::Middle);
             let title = Rect::from_two_pos(point(-60., 1. - half), point(60., 34. - half));
             p.rect_filled(title, 0., rgb(0x2d3034));
             if z * p.ctx().pixels_per_point() >= 0.58 {
-                let galley = p.layout_no_wrap("Uno Rev3".into(), FontId::monospace(14. * z), INK);
+                let galley = p.layout_no_wrap(
+                    kind.split_once(' ')
+                        .filter(|_| kind.starts_with("ESP ") || kind.starts_with("AVR "))
+                        .map_or("Uno Rev3", |(_, name)| name)
+                        .into(),
+                    FontId::monospace(if kind.len() > 17 { 10. * z } else { 14. * z }),
+                    INK,
+                );
                 let angle = if deg.is_multiple_of(180) { 0. } else { -std::f32::consts::FRAC_PI_2 };
                 let start = title.center() - emath::Rot2::from_angle(angle) * galley.size() * 0.5;
                 p.add(epaint::TextShape::new(start, galley, INK).with_angle(angle));

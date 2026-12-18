@@ -54,7 +54,7 @@ enum Model {
     Diode(f64),
     Fuse(f64),
     Bias(f64, f64),
-    Pulse,
+    Pulse(f64),
     Open,
 }
 
@@ -73,7 +73,7 @@ impl Branch {
         match self.model {
             Model::Source(..) | Model::Open => (0., 0.),
             Model::Resistance(r) => (1. / r, 0.),
-            Model::Pulse => (0.04, if self.on { -0.2 } else { 0. }),
+            Model::Pulse(v) => (0.04, if self.on { -v / 25. } else { 0. }),
             Model::Bias(v, r) => (1. / r, -v / r),
             Model::Capacitor(c) => {
                 let g = dt.map_or(0., |t| c / t);
@@ -121,15 +121,18 @@ impl Circuit {
                 c.source(rail, node, 0, v)?;
             }
         }
-        for pin in BOARD.iter().filter(|p| p.starts_with(['A', 'D'])) {
+        // ADC partitions omit the board part and always use Uno rails.
+        let kind = graph.parts.get("uno").map(String::as_str).unwrap_or(UNO);
+        let high = if low_voltage(kind) { 3.3 } else { 5. };
+        for pin in labels(kind).iter().filter(|p| p.starts_with(['A', 'D']) || p.starts_with("GPIO")) {
             let name = format!("uno.{pin}");
             if let Some(&node) = c.nodes.get(&name) {
                 let model = match unused.remove(&name) {
                     None | Some(Setting::Drive(Drive::Floating)) => Model::Open,
-                    Some(Setting::Drive(Drive::Pulse)) => Model::Pulse,
+                    Some(Setting::Drive(Drive::Pulse)) => Model::Pulse(high),
                     Some(Setting::Drive(Drive::Low)) => Model::Bias(0., 25.),
-                    Some(Setting::Drive(Drive::High)) => Model::Bias(5., 25.),
-                    Some(Setting::Drive(Drive::PullUp)) => Model::Bias(5., 30000.),
+                    Some(Setting::Drive(Drive::High)) => Model::Bias(high, 25.),
+                    Some(Setting::Drive(Drive::PullUp)) => Model::Bias(high, 30000.),
                     _ => return Err(format!("Invalid pin drive for {name}")),
                 };
                 c.add(&name, node, 0, model);
@@ -137,7 +140,7 @@ impl Circuit {
         }
         for (id, part) in &graph.parts {
             let (kind, default) = component(part);
-            if kind == UNO {
+            if id == "uno" {
                 continue;
             }
             let labels = PARTS.iter().find(|p| p.0 == kind).ok_or("Unknown component")?.1;
@@ -397,12 +400,12 @@ pub fn analyze(bytes: &[u8], settings: &BTreeMap<String, Setting>, analysis: Ana
         samples: Vec::with_capacity(steps),
         tripped: BTreeMap::new(),
     };
-    if circuit.parts.iter().any(|p| matches!(p.model, Model::Pulse)) && (dt.is_none() || steps < 4) {
+    if circuit.parts.iter().any(|p| matches!(p.model, Model::Pulse(_))) && (dt.is_none() || steps < 4) {
         return Err("Pulse requires a transient with at least four steps".into());
     }
     for step in 1..=steps {
         for part in &mut circuit.parts {
-            if matches!(part.model, Model::Pulse) {
+            if matches!(part.model, Model::Pulse(_)) {
                 part.on = step > steps / 4 && step <= steps * 3 / 4;
             }
         }

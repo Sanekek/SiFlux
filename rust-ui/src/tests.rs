@@ -1569,7 +1569,7 @@ fn live_analog_window() {
             app.monitor.poll(&ctx);
             assert!(app.monitor.busy() && Instant::now() < until, "{}", app.monitor.data);
             let state = app.monitor.sample;
-            if state & 1 != 0 && state & (1 << 23) != 0 && (state & (1 << 7) != 0) == high {
+            if state.ready && state.outputs & (1 << 7) != 0 && (state.levels & (1 << 7) != 0) == high {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -1714,20 +1714,20 @@ fn simulator_setup_prompts_preserve_projects_and_match_protocol() {
 fn live_circuit_master_volume_follows_output_pause_and_stop() {
     let (_fixture, mut app, ctx) = desktop();
     app.new_project("Analog");
-    app.monitor.sample = 1 | (1 << 7);
+    app.monitor.sample = embedded_lab::desktop::Sample { ready: true, levels: 1 << 7, outputs: 0 };
     let text = dialog_labels(&mut app, &ctx);
     assert!(!text.contains("Play buzzer") && text.contains("Undriven"), "{text}");
     assert_eq!(app.sound.requested_gain(), 0);
-    app.monitor.sample |= 1 << 23;
+    app.monitor.sample.outputs |= 1 << 7;
     let text = dialog_labels(&mut app, &ctx);
     for s in ["RV1 · A0", "Potentiometer", "50.0%", "BZ1 · D7", "On · HIGH"] {
         assert!(text.contains(s), "{s} missing in {text}");
     }
     assert_eq!(app.sound.requested_gain(), 25);
-    app.monitor.sample &= !(1 << 7);
+    app.monitor.sample.levels &= !(1 << 7);
     frame(&mut app, &ctx, vec![]);
     assert_eq!(app.sound.requested_gain(), 0);
-    app.monitor.sample |= 1 << 7;
+    app.monitor.sample.levels |= 1 << 7;
     let control = |name| ctx.read_response(Id::new(name)).unwrap().rect.center();
     click(&mut app, &ctx, control("circuit-mute"));
     assert_eq!(app.sound.requested_gain(), 0);
@@ -1750,4 +1750,60 @@ fn live_circuit_master_volume_follows_output_pause_and_stop() {
     app.monitor.contacts.stop = true;
     frame(&mut app, &ctx, vec![]);
     assert_eq!(app.sound.requested_gain(), 0);
+}
+
+#[test]
+fn avr_wiring_follows_the_saved_board_and_rejects_incompatible_switches() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.select_board("mega2560".into()).unwrap();
+    app.attach().unwrap();
+    assert_eq!(app.board, "mega2560");
+    let graph = app.project.graph.as_mut().unwrap();
+    graph["parts"]["sw"] = json!("Switch");
+    graph["layout"]["sw"] = json!([300, 100]);
+    graph["wires"] = json!([["sw.A", "uno.D69"], ["sw.B", "uno.GND"]]);
+    app.select_board("mega1280".into()).unwrap();
+    let p = app.project.clone();
+    assert!(app.select_board("nano".into()).is_err());
+    assert!(app.select_board("esp32".into()).is_err());
+    assert_eq!(app.project, p);
+    assert_eq!(app.board, "mega1280");
+    assert_eq!(
+        p.snapshot("mega1280", true, Some(69)).unwrap().requirement,
+        embedded_lab::desktop::Requirement::Avr
+    );
+    assert!(p.snapshot("mega2560", true, None).is_err());
+    app.book.save(&p, None).unwrap();
+    app.replace(Project::new("Sketch"), false).unwrap();
+    app.replace(app.book.open(&p.name).unwrap(), true).unwrap();
+    assert_eq!(app.board, "mega1280");
+    assert_eq!(app.canvas.panel()["inputs"]["sw"]["pin"], 69);
+    frame(&mut app, &ctx, vec![]);
+}
+
+#[test]
+fn esp_wiring_retains_chip_and_gpio_names() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.select_board("esp32s3".into()).unwrap();
+    app.attach().unwrap();
+    let graph = app.project.graph.as_mut().unwrap();
+    graph["parts"]["buzz"] = json!("Buzzer");
+    graph["layout"]["buzz"] = json!([350, 100]);
+    graph["wires"] = json!([["uno.GPIO48", "buzz.+"], ["uno.GND", "buzz.-"]]);
+    app.select_board("esp32s3".into()).unwrap();
+    assert!(app.select_board("esp32s2".into()).is_err());
+    assert!(app.select_board("mega2560".into()).is_err());
+    let p = app.project.clone();
+    for probe in [Some(0), None] {
+        assert_eq!(
+            p.snapshot("esp32s3", true, probe).unwrap().requirement,
+            embedded_lab::desktop::Requirement::Esp
+        );
+    }
+    app.book.save(&p, None).unwrap();
+    app.replace(Project::new("Sketch"), false).unwrap();
+    app.replace(app.book.open(&p.name).unwrap(), true).unwrap();
+    assert_eq!(app.board, "esp32s3");
+    assert_eq!(app.canvas.panel()["outputs"]["buzz"], 48);
+    frame(&mut app, &ctx, vec![]);
 }

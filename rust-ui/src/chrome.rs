@@ -205,13 +205,39 @@ impl App {
             self.panes.files()
         }
     }
+    pub(crate) fn select_board(&mut self, id: String) -> crate::Result<()> {
+        if !self.finish_fields() {
+            return Err("Finish the current edit before changing boards.".into());
+        }
+        if let Some(graph) = &self.project.graph {
+            if graph["version"] != 2 {
+                return Err("The fixed button kit requires Uno.".into());
+            }
+            let mut next = graph.clone();
+            next["parts"]["uno"] =
+                embedded_lab::desktop::wiring_kind(&id).ok_or("Wiring requires a supported board.")?.into();
+            let canvas = crate::Canvas::load(&next)
+                .map_err(|e| format!("Cannot switch boards. Check the connected pins. {e}"))?;
+            self.canvas = canvas;
+            self.project.graph = Some(next);
+            self.last_wiring = None;
+            self.undo_review = None;
+            self.edited();
+        } else {
+            self.sketch_board.clone_from(&id);
+        }
+        self.board = id;
+        Ok(())
+    }
     pub fn attach(&mut self) -> crate::Result<()> {
         if self.project.graph.is_none() {
-            let g = Project::new("Circuit").graph.ok_or("Missing initial wiring")?;
+            let mut g = Project::new("Circuit").graph.ok_or("Missing initial wiring")?;
+            g["parts"]["uno"] = embedded_lab::desktop::wiring_kind(&self.board)
+                .ok_or("Select a supported board to attach wiring.")?
+                .into();
             self.canvas = crate::Canvas::load(&g)?;
             self.project.graph = Some(g);
             self.edited();
-            self.board = "uno".into();
             if self.monitor.source.is_none() {
                 self.reset_monitor(true);
             }
@@ -383,7 +409,12 @@ impl App {
                     Err(e) => self.notice = e.to_string(),
                 }
             }
-            if item(ui, "Sample pins and UART…", "", idle && self.board == "uno") {
+            if item(
+                ui,
+                "Sample pins and UART…",
+                "",
+                idle && embedded_lab::desktop::wiring_kind(&self.board).is_some(),
+            ) {
                 self.dialog = Some(Dialog::Sample)
             }
             if item(ui, "Build", "Ctrl+B", idle) {
@@ -499,21 +530,31 @@ impl App {
         let mut chooser = pane(ui, board, "boards");
         chooser.visuals_mut().widgets.inactive.weak_bg_fill = FIELD;
         chooser.spacing_mut().interact_size.y = 34.;
-        chooser.add_enabled_ui(!self.monitor.busy() && self.project.graph.is_none(), |ui| {
-            ComboBox::from_id_salt("board").width(board.width()).selected_text(self.board_name()).show_ui(
-                ui,
-                |ui| {
-                    for (id, name) in &self.profiles {
-                        if ui.selectable_label(self.board == *id, name).clicked() && self.board != *id {
-                            self.board.clone_from(id);
-                            self.sketch_board.clone_from(id);
+        let mut selected = None;
+        chooser.add_enabled_ui(
+            !self.monitor.busy() && self.project.graph.as_ref().is_none_or(|g| g["version"] == 2),
+            |ui| {
+                ComboBox::from_id_salt("board").width(board.width()).selected_text(self.board_name()).show_ui(
+                    ui,
+                    |ui| {
+                        for (id, name) in &self.profiles {
+                            if self.project.graph.is_some() && embedded_lab::desktop::wiring_kind(id).is_none() {
+                                continue;
+                            }
+                            if ui.selectable_label(self.board == *id, name).clicked() && self.board != *id {
+                                selected = Some(id.clone());
+                            }
                         }
-                    }
-                },
-            );
-        });
+                    },
+                );
+            },
+        );
+        if let Some(id) = selected {
+            let result = self.select_board(id);
+            self.report(result);
+        }
         if self.monitor.busy() {
-            if self.monitor.sample & 1 != 0 {
+            if self.monitor.sample.ready {
                 if ui.place(run, Button::new("Stop").min_size(run.size())).clicked() {
                     self.monitor.contacts.stop = true;
                 }
@@ -551,6 +592,9 @@ impl App {
             self.ask_build(ui.ctx(), true, None)
         }
         match embedded_lab::desktop::check_pin(&self.board) {
+            Some("GPIO13") if self.project.graph.is_some() => {
+                res.on_hover_text("Experimental ESP GPIO register simulation. Wire active-low contacts with a pull-up to 3V3. Pin routing is unavailable.");
+            }
             Some("GPIO13") => {
                 res.on_hover_text("Experimental QEMU check for 2 Hz on GPIO13 output and enable registers. Pin routing is unavailable.");
             }
@@ -752,7 +796,7 @@ impl App {
         }
         let mut x = 0.;
         for (i, (name, w)) in [("Parts", 74.), ("Pin inspector", 137.), ("Files", 74.)].into_iter().enumerate() {
-            if i == 0 && (!self.wiring || self.monitor.sample & 1 != 0) {
+            if i == 0 && (!self.wiring || self.monitor.sample.ready) {
                 continue;
             }
             if tab(ui, x, name, w, self.panes.section == i).clicked() {
@@ -868,7 +912,7 @@ impl App {
             if self.editor.show(&mut source, &self.active, code) {
                 self.edited();
             }
-            if self.monitor.sample & 1 != 0 && self.stale() {
+            if self.monitor.sample.ready && self.stale() {
                 self.monitor.contacts.stop = true;
             }
         }
@@ -1154,7 +1198,7 @@ impl App {
     }
     // Reclaim the disabled parts library while the live inspector is open.
     fn hide_parts(&self) -> bool {
-        self.wiring && self.monitor.sample & 1 != 0 && self.panes.section == 0
+        self.wiring && self.monitor.sample.ready && self.panes.section == 0
     }
     fn status(&mut self, ui: &mut Ui) {
         let hide_parts = self.hide_parts();
@@ -1222,7 +1266,7 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.panes.last_title = title;
         }
-        if !self.wiring && self.monitor.sample & 1 == 0 {
+        if !self.wiring && !self.monitor.sample.ready {
             self.canvas.end_live();
         }
         if self.wiring && std::mem::take(&mut self.canvas.show_library) {
@@ -1305,7 +1349,7 @@ impl App {
             self.workspace(ui)
         });
         let contacts = &self.monitor.contacts;
-        let live = self.monitor.sample & 1 != 0;
+        let live = self.monitor.sample.ready;
         let active = !self.closing
             && (!live || !(contacts.stop || contacts.restart || contacts.paused))
             && self.canvas.buzzer_active(self.monitor.sample, self.wiring && !reviewing && !self.monitor.busy());

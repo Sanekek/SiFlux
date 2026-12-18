@@ -1,4 +1,4 @@
-// Uno Rev3, simavr 1.7. Keep the original M1 observer independently
+// AVR desktop, simavr 1.7. Keep the original M1 observer independently
 // reproducible.
 #include "avr_adc.h"
 #include "avr_ioport.h"
@@ -26,7 +26,7 @@ static void uart_output(avr_irq_t *irq, uint32_t value, void *context) {
   (void)irq;
   struct uart_tail *tail = context;
   if (value > UINT8_MAX)
-    fail("invalid UART0 byte");
+    fail("invalid UART byte");
   tail->bytes[tail->total++ % sizeof tail->bytes] = (uint8_t)value;
 }
 
@@ -35,7 +35,7 @@ static void uart_output(avr_irq_t *irq, uint32_t value, void *context) {
 enum { RX_READY = 5316, RX_LENGTH, RX_DATA };
 struct receiver {
   avr_irq_t *input;
-  uint8_t full, ready, length, offset, bytes[255];
+  uint8_t control, full, ready, length, offset, bytes[255];
 };
 
 static void flow(avr_irq_t *irq, uint32_t value, void *context) {
@@ -45,8 +45,8 @@ static void flow(avr_irq_t *irq, uint32_t value, void *context) {
 }
 
 static void receive(int fd, avr_t *avr, struct receiver *rx) {
-  // ATmega328P UCSR0B.RXEN0. simavr signals FIFO backpressure via XOFF.
-  uint8_t enabled = !!(avr->data[0xc1] & (1 << 4));
+  // UCSRnB.RXENn. simavr signals FIFO backpressure via XOFF.
+  uint8_t enabled = !!(avr->data[rx->control] & (1 << 4));
   if (enabled != rx->ready) {
     rx->ready = enabled;
     if (pwrite(fd, &enabled, 1, RX_READY) != 1)
@@ -105,19 +105,55 @@ static void convert(avr_irq_t *irq, uint32_t value, void *context) {
   avr_raise_irq(input, s->mv[row][pin]);
 }
 
-int main(void) {
-  enum { PINB = 0x23, PIND = 0x29 };
-  avr_t *avr = avr_make_mcu_by_name("atmega328p");
-  if (!avr || avr_init(avr))
+// Arduino AVR core 1.8.8 variant tables in digital pin order.
+// Include analog-capable GPIO once. D24-D29 on 32U4 are aliases.
+typedef unsigned __int128 mask_t;
+#define BIT(i) ((mask_t)1 << (i))
+static const char standard[] = "D0D1D2D3D4D5D6D7B0B1B2B3B4B5C0C1C2C3C4C5";
+static const char mega[] =
+    "E0E1E4E5G5E3H3H4H5H6B4B5B6B7J1J0H1H0D3D2D1D0"
+    "A0A1A2A3A4A5A6A7C7C6C5C4C3C2C1C0D7G2G1G0"
+    "L7L6L5L4L3L2L1L0B3B2B1B0F0F1F2F3F4F5F6F7K0K1K2K3K4K5K6K7";
+static const char usb[] = "D2D3D1D0D4C6D7E6B4B5B6B7D6C7B3B1B2B0F7F6F5F4F1F0";
+
+struct channel {
+  uint16_t addr;
+  uint8_t bit;
+  avr_irq_t *irq;
+};
+
+int main(int argc, char **argv) {
+  static const struct {
+    const char *model, *map;
+    size_t limit;
+  } targets[] = {{"atmega328p", standard, 32256},
+                 {"atmega168", standard, 14336},
+                 {"atmega1280", mega, 126976},
+                 {"atmega2560", mega, 253952},
+                 {"atmega32u4", usb, 28672}};
+  int index = 0;
+  for (int i = 1; i < 5; i++)
+    if (argc > 1 && !strncmp(argv[1], "--", 2) &&
+        !strcmp(argv[1] + 2, targets[i].model))
+      index = i;
+  int next = 1 + (index != 0);
+  int slow = index < 2 && argc > next && !strcmp(argv[next], "--8mhz");
+  if (argc != next + slow)
+    fail("unexpected target");
+  const char *map = targets[index].map;
+  const int count = strlen(map) / 2;
+  const char uart = index == 4 ? '1' : '0';
+  avr_t *avr = avr_make_mcu_by_name(targets[index].model);
+  if (!avr || avr_init(avr) || targets[index].limit > avr->flashend + 1)
     fail("MCU");
-  avr->frequency = 16000000;
-  uint8_t image[32257];
+  avr->frequency = slow ? 8000000 : 16000000;
+  static uint8_t image[253953];
   FILE *flash = fopen("flash.bin", "rb");
   if (!flash)
     fail("image");
-  size_t size = fread(image, 1, sizeof image, flash);
+  size_t size = fread(image, 1, targets[index].limit + 1, flash);
   if (ferror(flash) || fclose(flash) || !size || size % 2 ||
-      size >= sizeof image)
+      size > targets[index].limit)
     fail("image size");
   avr_loadcode(avr, image, size, 0);
   avr->codeend = size;
@@ -129,29 +165,36 @@ int main(void) {
   struct uart_tail tail = {0};
   uint64_t published = 0;
   avr_irq_t *tx =
-      avr_io_getirq(avr, AVR_IOCTL_UART_GETIRQ('0'), UART_IRQ_OUTPUT);
-  if (!tx || avr_ioctl(avr, AVR_IOCTL_UART_SET_FLAGS('0'), &flags))
+      avr_io_getirq(avr, AVR_IOCTL_UART_GETIRQ(uart), UART_IRQ_OUTPUT);
+  if (!tx || avr_ioctl(avr, AVR_IOCTL_UART_SET_FLAGS(uart), &flags))
     fail("UART");
   avr_irq_register_notify(tx, uart_output, &tail);
-  // Linux x86-64. Command at 0, sample at 2, input and pull masks at 6.
+  // Linux x86-64 little endian. Preserve UART and ADC offsets.
   int fd = open("panel", O_RDWR);
-  uint16_t masks[2];
-  if (fd < 0 || pread(fd, masks, sizeof masks, 6) != sizeof masks ||
-      (masks[0] & ~0x3ffc) || (masks[1] & ~masks[0]))
+  mask_t masks[3];
+  if (fd < 0 || pread(fd, masks, sizeof masks, 5600) != sizeof masks ||
+      ((masks[0] | masks[2]) >> count) || (masks[1] & ~masks[0]) ||
+      (masks[0] & masks[2]))
     fail("panel");
-  uint16_t inputs = masks[0], internal = inputs & ~masks[1];
-  avr_irq_t *pins[14] = {0};
-  for (int i = 2; i <= 13; i++)
-    if (inputs & (1u << i)) {
-      pins[i] =
-          avr_io_getirq(avr, AVR_IOCTL_IOPORT_GETIRQ(i < 8 ? 'D' : 'B'), i % 8);
-      if (!pins[i])
+  mask_t inputs = masks[0], internal = inputs & ~masks[1],
+         wired = inputs | masks[2];
+  struct channel pins[70] = {0};
+  for (int i = 0; i < count; i++) {
+    char port = map[2 * i];
+    unsigned bit = map[2 * i + 1] - '0';
+    // PINx, DDRx and PORTx are consecutive. Extended I/O skips I.
+    pins[i].addr = port <= 'G' ? 0x20 + 3 * (port - 'A')
+                               : 0x100 + 3 * (port - 'H' - (port > 'I'));
+    pins[i].bit = 1u << bit;
+    if (inputs & BIT(i)) {
+      pins[i].irq = avr_io_getirq(avr, AVR_IOCTL_IOPORT_GETIRQ(port), bit);
+      if (!pins[i].irq)
         fail("GPIO");
     }
+  }
   struct stimulus analog = {.avr = avr};
-  // The fixed digital fixture ends before ADC_MASK.
   ssize_t length = pread(fd, &analog.mask, 1, ADC_MASK);
-  if (length < 0 || (analog.mask & ~0x3f))
+  if (length != 1 || (analog.mask & ~0x3f) || (analog.mask && (index || slow)))
     fail("ADC mask");
   if (analog.mask) {
     avr->vcc = avr->avcc = 5000;
@@ -161,23 +204,37 @@ int main(void) {
       fail("ADC trigger");
     avr_irq_register_notify(trigger, convert, &analog);
   }
-  struct receiver rx = {0};
-  // Older panels and the fixed GPIO fixture end before this extension.
+  struct receiver rx = {.control = uart == '1' ? 0xc9 : 0xc1};
+  // simavr 1.7 avr_uart_reset enables TX for debug printf. Restore the
+  // reset TXEN value on wired pins before executing any firmware.
+  const uint16_t control[] = {rx.control, 0xc9, 0xd1, 0x131};
+  const int tx_pin[] = {1, 18, 16, 14};
+  const int rx_pin[] = {0, 19, 17, 15};
+  uint8_t check[4] = {0};
+  int ports = map == mega ? 4 : 1;
+  for (int i = 0; i < ports; i++) {
+    if (wired & BIT(tx_pin[i])) {
+      avr->data[control[i]] &= ~0x08;
+      check[i] |= 0x08;
+    }
+    if (wired & BIT(rx_pin[i]))
+      check[i] |= 0x10;
+  }
   ssize_t mailbox = pread(fd, &rx.ready, 1, RX_READY);
   if (mailbox < 0 || rx.ready)
     fail("UART mailbox");
   if (mailbox) {
-    rx.input = avr_io_getirq(avr, AVR_IOCTL_UART_GETIRQ('0'), UART_IRQ_INPUT);
+    rx.input = avr_io_getirq(avr, AVR_IOCTL_UART_GETIRQ(uart), UART_IRQ_INPUT);
     avr_irq_t *xoff =
-        avr_io_getirq(avr, AVR_IOCTL_UART_GETIRQ('0'), UART_IRQ_OUT_XOFF);
+        avr_io_getirq(avr, AVR_IOCTL_UART_GETIRQ(uart), UART_IRQ_OUT_XOFF);
     if (!rx.input || !xoff)
       fail("UART input IRQ");
     avr_irq_register_notify(xoff, flow, &rx);
   }
-  uint16_t previous = 0xffff;
+  mask_t previous = ~(mask_t)0;
   for (;;) {
-    uint16_t command;
-    if (pread(fd, &command, sizeof command, 0) != sizeof command)
+    mask_t command;
+    if (pread(fd, &command, sizeof command, 5648) != sizeof command)
       fail("input");
     if (command & 1)
       break;
@@ -200,44 +257,52 @@ int main(void) {
         fail("ADC block");
       analog.start = avr->cycle;
     }
-    uint16_t high = inputs & ~command;
+    mask_t high = inputs & ~(command >> 2);
     if (previous != high) {
-      // SET_EXTERNAL replaces a whole port. Install both masks before
-      // raising changed pins in Uno order, with no intervening MCU step.
-      for (int bank = 0; bank < 2; bank++) {
-        int port = bank ? 'B' : 'D';
-        avr_ioport_external_t ext = {.name = port,
-                                     .mask = inputs >> (8 * bank),
-                                     .value = high >> (8 * bank)};
+      // Install each port's complete drive before delivering IRQs in pin order.
+      for (char port = 'A'; port <= 'L'; port++) {
+        avr_ioport_external_t ext = {.name = port};
+        for (int i = 0; i < count; i++)
+          if (map[2 * i] == port && pins[i].irq) {
+            ext.mask |= pins[i].bit;
+            if (high & BIT(i))
+              ext.value |= pins[i].bit;
+          }
         if (ext.mask &&
             avr_ioctl(avr, AVR_IOCTL_IOPORT_SET_EXTERNAL(port), &ext))
           fail("drive");
       }
-      for (int i = 2; i <= 13; i++)
-        if (pins[i] && ((previous ^ high) & (1u << i) || previous == 0xffff))
-          avr_raise_irq(pins[i], (high >> i) & 1);
+      for (int i = 0; i < count; i++)
+        if (pins[i].irq &&
+            (previous == ~(mask_t)0 || ((previous ^ high) & BIT(i))))
+          avr_raise_irq(pins[i].irq, !!(high & BIT(i)));
       previous = high;
     }
     if (mailbox)
       receive(fd, avr, &rx);
-    uint64_t end = avr->cycle + 160000;
+    uint64_t end = avr->cycle + avr->frequency / 100;
     while (avr->cycle < end) {
       // ATmega328P DDRC and PORTC. Feedback and internal pulls would
       // change the external circuit and cannot be ignored.
       if (analog.mask & (avr->data[0x27] | avr->data[0x28]))
         fail("ADC network requires high-impedance inputs without pull-ups");
-      uint16_t conflict =
-          inputs & (avr->data[PIND + 1] | (avr->data[PINB + 1] << 8));
-      uint16_t floating =
-          internal & ~(avr->data[PIND + 2] | (avr->data[PINB + 2] << 8));
-      if (conflict || (avr->cycle >= 1600000 && floating)) {
-        unsigned bad = conflict ? conflict : floating;
-        for (int i = 2; i <= 13; i++)
-          if (bad & (1u << i))
-            fprintf(stderr, "D%d ", i);
-        fail(conflict ? "Driver conflict: contact configured as OUTPUT"
-                      : "Floating input: use INPUT_PULLUP or a pull-up "
-                        "resistor to 5V");
+      for (int i = 0; i < ports; i++)
+        if (avr->data[control[i]] & check[i])
+          fail("UART enabled on a wired GPIO pin");
+      for (mask_t remaining = inputs; remaining; remaining &= remaining - 1) {
+        uint64_t low = remaining;
+        int i =
+            low ? __builtin_ctzll(low) : 64 + __builtin_ctzll(remaining >> 64);
+        struct channel *pin = &pins[i];
+        int conflict = avr->data[pin->addr + 1] & pin->bit;
+        if (conflict ||
+            (avr->cycle >= avr->frequency / 10 && (internal & BIT(i)) &&
+             !(avr->data[pin->addr + 2] & pin->bit))) {
+          fprintf(stderr, "D%d ", i);
+          fail(conflict
+                   ? "Driver conflict: contact configured as OUTPUT"
+                   : "Floating input: use INPUT_PULLUP or a pull-up resistor");
+        }
       }
       if (avr->pc >= avr->codeend || avr_run(avr) != cpu_Running)
         fail("MCU stopped");
@@ -251,10 +316,14 @@ int main(void) {
         fail("UART panel");
       published = tail.total;
     }
-    uint32_t levels = avr->data[PIND] | (avr->data[PINB] << 8);
-    uint32_t directions = avr->data[PIND + 1] | (avr->data[PINB + 1] << 8);
-    uint32_t state = 1 | (levels & 0x3ffc) | ((directions & 0x3ffc) << 16);
-    if (pwrite(fd, &state, sizeof state, 2) != sizeof state)
+    mask_t state[2] = {BIT(127), 0};
+    for (int i = 0; i < count; i++) {
+      if (avr->data[pins[i].addr] & pins[i].bit)
+        state[0] |= BIT(i);
+      if (avr->data[pins[i].addr + 1] & pins[i].bit)
+        state[1] |= BIT(i);
+    }
+    if (pwrite(fd, state, sizeof state, 5664) != sizeof state)
       fail("output");
     usleep(1000);
   }

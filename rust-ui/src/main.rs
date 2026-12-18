@@ -76,7 +76,7 @@ fn main() -> eframe::Result {
                 if !app.dirty() && app.dialog.is_none() {
                     app.dialog = Some(Dialog::Setup(Box::new(status)));
                 } else {
-                    app.notice = "Check Uno simulator compatibility in Tools → Setup and folders".into();
+                    app.notice = "Check AVR simulator compatibility in Tools → Setup and folders".into();
                 }
             }
             Ok(Box::new(app))
@@ -266,7 +266,13 @@ impl App {
         self.active = p.main();
         self.wiring = p.graph.is_some();
         if self.wiring {
-            self.board = "uno".into();
+            self.board = p
+                .graph
+                .as_ref()
+                .and_then(|g| g["parts"]["uno"].as_str())
+                .and_then(embedded_lab::desktop::wiring_board)
+                .unwrap_or("uno")
+                .into();
             self.panes.section = 0;
         } else {
             self.board.clone_from(&self.sketch_board);
@@ -301,6 +307,12 @@ impl App {
     }
     fn new_project(&mut self, kind: &str) {
         let mut project = Project::new(kind);
+        if kind == "Circuit"
+            && let Some(g) = &mut project.graph
+            && let Some(part) = embedded_lab::desktop::wiring_kind(&self.board)
+        {
+            g["parts"]["uno"] = part.into();
+        }
         if self.ai_disabled {
             project.files.remove("AGENTS.md");
         }
@@ -358,7 +370,10 @@ impl App {
         }
         match self.project.snapshot(&self.board, simulate, probe) {
             Ok(b) => {
-                if b.requirement != embedded_lab::desktop::Requirement::None {
+                if !matches!(
+                    b.requirement,
+                    embedded_lab::desktop::Requirement::None | embedded_lab::desktop::Requirement::Esp
+                ) {
                     let status = setup::Status::new(&self.book);
                     if !status.ready(b.requirement) {
                         self.dialog = Some(Dialog::Setup(Box::new(status)));
@@ -520,16 +535,20 @@ impl App {
                 return !ui.button("OK").clicked() && !ctx.input(|i| i.key_pressed(Key::Escape));
             }
             Dialog::Sample => {
+                let prefix =
+                    if embedded_lab::desktop::check_pin(&self.board) == Some("GPIO13") { "GPIO" } else { "D" };
                 ui.heading("Sample pins and UART");
                 ui.label("Observe all pins or pulse a single wired contact during simulation.");
                 let mut choice = ui.button("Observe only").clicked().then_some(0);
-                for (id, input) in self.canvas.panel()["inputs"].as_object().into_iter().flatten() {
-                    if let Some(n) = input["pin"].as_u64()
-                        && ui.button(format!("Pulse {id} · D{n}")).clicked()
-                    {
-                        choice = Some(n as u8)
+                ScrollArea::vertical().max_height(300.).show(ui, |ui| {
+                    for (id, input) in self.canvas.panel()["inputs"].as_object().into_iter().flatten() {
+                        if let Some(n) = input["pin"].as_u64()
+                            && ui.button(format!("Pulse {id} · {prefix}{n}")).clicked()
+                        {
+                            choice = Some(if n == 0 { embedded_lab::desktop::PULSE_D0 } else { n as u8 })
+                        }
                     }
-                }
+                });
                 if let Some(pin) = choice {
                     self.ask_build(&ctx, true, Some(pin));
                     return false;
@@ -669,7 +688,13 @@ impl App {
                 ui.label("Build tools run locally without a sandbox.");
                 ui.add_space(6.);
                 ui.label(format!("Board: {}", self.board));
-                ui.strong(if snapshot.probing {
+                ui.strong(if snapshot.requirement == embedded_lab::desktop::Requirement::Esp {
+                    if snapshot.board == "esp32s2" {
+                        "Simulate GPIO registers · S2 prototype with S3 CPU model"
+                    } else {
+                        "Simulate GPIO registers in QEMU (experimental)"
+                    }
+                } else if snapshot.probing {
                     "Build and sample GPIO / UART"
                 } else if snapshot.simulate && snapshot.board == "esp32s2" {
                     "Check GPIO13 in the experimental S2 prototype (S3 CPU model, limited peripherals)"

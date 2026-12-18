@@ -1,6 +1,6 @@
 //! Trusted desktop builds only. No new CLI or MCP operations.
 //! The UI freezes the full snapshot before asking the operator to trust it.
-pub use crate::design::{analog, describe, part_offset, project};
+pub use crate::design::{analog, describe, part_offset, project, wiring_board, wiring_kind};
 #[cfg(target_os = "linux")]
 pub use crate::live::history::{HistoryEntry, run_history};
 #[cfg(target_os = "linux")]
@@ -41,23 +41,54 @@ pub(crate) struct Sketch {
     pub panel: Option<Panel>,
 }
 
+// Probe 0 historically means observe without a pulse.
+pub const PULSE_D0: u8 = u8::MAX;
+pub(crate) fn probe_pin(n: u8) -> u8 {
+    if n == PULSE_D0 { 0 } else { n }
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Sample {
+    pub ready: bool,
+    pub levels: u128,
+    pub outputs: u128,
+}
+
 pub use crate::live::{check_pin, supports_run_check};
 
 impl Sketch {
+    pub(crate) fn needs_avr(&self, p: &Panel) -> bool {
+        self.board != crate::boards::UNO
+            || self.probe.is_some()
+            || p.inputs.values().map(|c| c.pin).chain(p.outputs.values().copied()).any(|n| !(2..=13).contains(&n))
+    }
     pub(crate) fn parse(input: &[u8]) -> Result<Self> {
         let sketch: Sketch = serde_json::from_slice(input)?;
-        if sketch.board != crate::boards::UNO && (sketch.probe.is_some() || sketch.circuit.is_some()) {
-            return Err("Wiring and pin sampling require Arduino Uno.".into());
+        let count = crate::design::gpio_count(sketch.board.id);
+        let esp = crate::design::esp_gpio(sketch.board.id);
+        if let Some(graph) = &sketch.circuit {
+            let profile = if graph["version"] == 1 {
+                Some("uno")
+            } else {
+                graph["parts"]["uno"].as_str().and_then(wiring_board)
+            };
+            if profile != Some(sketch.board.id) {
+                return Err("Wiring must match the selected board.".into());
+            }
         }
         if sketch.simulate && !supports_run_check(sketch.board.id) {
             return Err("Run & Check is unavailable for this board. Use Build.".into());
         }
         if let Some(pin) = sketch.probe
             && (!sketch.simulate
-                || !matches!(pin, 0 | 2..=13)
+                || pin != 0
+                    && !match esp {
+                        Some((valid, _)) => probe_pin(pin) < 64 && valid & (1 << probe_pin(pin)) != 0,
+                        None => probe_pin(pin) < count.unwrap_or_default(),
+                    }
                 || sketch.circuit.as_ref().is_some_and(|c| c["version"] != 2))
         {
-            return Err("pin sampling requires a plain sketch or custom Uno simulation".into());
+            return Err("pin sampling requires a plain sketch or custom simulation".into());
         }
         if sketch.tabs.len() > 7 {
             return Err("use at most seven additional files".into());
@@ -205,6 +236,8 @@ pub fn validate(input: &[u8]) -> Result<()> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Requirement {
+    Esp,
+    Avr,
     None,
     Digital,
     Analog,
@@ -215,7 +248,10 @@ pub fn simulator_requirement(input: &[u8]) -> Result<Requirement> {
     if input.len() > 3_200_000 {
         return Err("request too large".into());
     }
-    Ok(match prepared(input)?.0.panel {
+    let sketch = prepared(input)?.0;
+    Ok(match sketch.panel {
+        Some(_) if matches!(sketch.board.pins, crate::boards::Pins::Esp32(_)) => Requirement::Esp,
+        Some(ref p) if sketch.needs_avr(p) => Requirement::Avr,
         None => Requirement::None,
         Some(panel) if panel.adc.is_some() => Requirement::Analog,
         Some(_) => Requirement::Digital,
@@ -237,7 +273,7 @@ fn prepared(input: &[u8]) -> Result<(Sketch, Option<crate::circuit::Graph>)> {
         }
     }
     if let Some(pin @ 1..) = sketch.probe
-        && !sketch.panel.as_ref().is_some_and(|p| p.inputs.values().any(|c| c.pin == pin))
+        && !sketch.panel.as_ref().is_some_and(|p| p.inputs.values().any(|c| c.pin == probe_pin(pin)))
     {
         return Err("choose a wired digital contact for the pin test".into());
     }
@@ -303,9 +339,10 @@ impl Operation {
         self.0.cancelled.store(true, Ordering::Relaxed);
     }
 
-    pub fn panel(&self, command: u16) -> u32 {
-        self.0.command.store(command, Ordering::Relaxed);
-        self.0.sample.load(Ordering::Relaxed)
+    pub fn panel(&self, command: u128) -> Sample {
+        let Ok(mut panel) = self.0.panel.lock() else { return Sample::default() };
+        panel.0 = command;
+        panel.1
     }
 
     pub fn adc_controls(&self, values: &BTreeMap<String, u16>) {
@@ -318,7 +355,7 @@ impl Operation {
     }
 
     fn running(&self) -> bool {
-        !self.0.cancelled.load(Ordering::Relaxed) && self.0.command.load(Ordering::Relaxed) & 3 == 0
+        !self.0.cancelled.load(Ordering::Relaxed) && self.0.panel.lock().is_ok_and(|panel| panel.0 & 3 == 0)
     }
 
     pub fn uart_status(&self) -> UartStatus {
@@ -332,7 +369,7 @@ impl Operation {
         }
     }
 
-    /// Queue one message for this virtual Uno only. Acceptance does not
+    /// Queue one message for this virtual AVR only. Acceptance does not
     /// guarantee the sketch will read it before the simulation ends.
     pub fn send_uart(&self, bytes: &[u8]) -> bool {
         if !(1..=UART_MESSAGE_LIMIT).contains(&bytes.len()) || !self.running() {
@@ -397,8 +434,8 @@ mod tests {
                     if let Some((count, tail)) = operation.uart(previous) {
                         previous = count;
                         if String::from_utf8_lossy(&tail).lines().rev().take(2).any(|v| v == expected)
-                            && state & (1 << 23) != 0
-                            && (state & (1 << 7) != 0) == high
+                            && state.outputs & (1 << 7) != 0
+                            && (state.levels & (1 << 7) != 0) == high
                         {
                             eprintln!("wiper {wiper} ADC {expected} GPIO D7 high {high}");
                             passed += 1;
@@ -493,7 +530,7 @@ mod tests {
             data["simulate"] = json!(true);
             assert!(validate(&serde_json::to_vec(&data).unwrap()).is_ok(), "{board}");
             data["probe"] = json!(0);
-            assert!(Sketch::parse(&serde_json::to_vec(&data).unwrap()).is_err());
+            assert_eq!(Sketch::parse(&serde_json::to_vec(&data).unwrap()).is_ok(), wiring_kind(board).is_some());
         }
         for board in ["nano:cpu=atmega168", "--help", "arduino:avr:uno", ""] {
             let data = json!({"board":board,"source":"","tabs":{},"simulate":false});
@@ -675,7 +712,7 @@ mod tests {
 
     #[test]
     fn reject_non_source_inputs_before_tool_access() {
-        for (pin, simulate) in [(1, true), (14, true), (0, false)] {
+        for (pin, simulate) in [(20, true), (70, true), (0, false)] {
             let data = json!({"source":"","tabs":{},"simulate":simulate,"probe":pin});
             assert!(Sketch::parse(data.to_string().as_bytes()).is_err());
         }
@@ -700,5 +737,266 @@ mod tests {
         assert_eq!(pulse["measured"]["period_cycles"], 16_000_006);
         assert_eq!(pulse["uart"], json!(b"PASS 2 Hz\r\n"));
         assert_eq!(replay(false).unwrap()["verdict"], "pass");
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod esp_wiring_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+    fn esp_circuit(board: &str, input: u8, output: u8) -> Value {
+        json!({"version":2,"parts":{"uno":wiring_kind(board),"sw":"Pushbutton","led":"LED","r":"Resistor","pull":"Resistor"},
+        "layout":{"uno":[0,0],"sw":[300,0],"led":[300,100],"r":[300,200],"pull":[300,300]},
+        "properties":{"pull":{"ohms":10000}},
+        "wires":[["sw.A",format!("uno.GPIO{input}")],["sw.B","uno.GND"],["pull.1","sw.A"],["pull.2","uno.3V3"],
+                 ["r.1",format!("uno.GPIO{output}")],["r.2","led.A"],["led.K","uno.GND"]]})
+    }
+
+    #[test]
+    fn esp_snapshots_validate_banks_rails_contacts_and_board_identity() {
+        for board in crate::boards::BOARDS {
+            let Some((valid, outputs)) = crate::design::esp_gpio(board.id) else { continue };
+            let input = 63 - valid.leading_zeros() as u8;
+            let graph = esp_circuit(board.id, input, 0);
+            let mut request =
+                json!({"board":board.id,"source":"","tabs":{},"simulate":true,"probe":input,"circuit":graph});
+            let check = |v: &Value| simulator_requirement(v.to_string().as_bytes());
+            assert_eq!(check(&request).unwrap(), Requirement::Esp);
+            request["probe"] = json!(PULSE_D0);
+            assert!(check(&request).is_err());
+            request["probe"] = json!(0);
+            request["circuit"] = esp_circuit(board.id, 0, input);
+            assert_eq!(check(&request).is_ok(), outputs & (1 << input) != 0);
+            request["circuit"] = esp_circuit(board.id, 0, 4);
+            request["probe"] = json!(PULSE_D0);
+            assert_eq!(check(&request).unwrap(), Requirement::Esp);
+            request["circuit"]["wires"][3][1] = json!("uno.5V");
+            assert!(check(&request).is_err());
+            request["circuit"] = esp_circuit(board.id, 0, 4);
+            request["circuit"]["wires"].as_array_mut().unwrap().drain(2..4);
+            for key in ["layout", "parts", "properties"] {
+                request["circuit"][key].as_object_mut().unwrap().remove("pull");
+            }
+            assert!(check(&request).unwrap_err().to_string().contains("pull-up"));
+            request["circuit"] = graph;
+            request["board"] = json!("uno");
+            assert!(check(&request).is_err());
+        }
+        for (id, bad) in
+            [("esp32", 24), ("esp32", 31), ("esp32s2", 22), ("esp32s3", 25), ("esp32c3", 22), ("esp32c6", 31)]
+        {
+            assert!(validated_panel(&esp_circuit(id, bad, 4)).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "approved offline ESP Arduino and QEMU contact and conflict checks"]
+    fn esp_wiring() -> Result<()> {
+        let tools = live::esp_wiring_tools()?;
+        let selected = std::env::var("SIFLUX_TEST_ESP32").ok();
+        if selected.as_ref().is_some_and(|id| crate::design::esp_gpio(id).is_none()) {
+            return Err("Unknown ESP profile".into());
+        }
+        for board in crate::boards::BOARDS {
+            if selected.as_ref().is_some_and(|id| id != board.id) {
+                continue;
+            }
+            let crate::boards::Pins::Esp32(chip) = board.pins else { continue };
+            let (input, output) = match chip {
+                0 => (34, 33),
+                2 => (39, 40),
+                9 => (41, 42),
+                5 => (4, 5),
+                13 => (18, 19),
+                _ => return Err("Unexpected ESP chip".into()),
+            };
+            let graph = esp_circuit(board.id, input, output);
+            for mode in ["INPUT", "OUTPUT"] {
+                // Use an output-capable input for the direction conflict.
+                let contact = if mode == "OUTPUT" { 4 } else { input };
+                let circuit =
+                    if mode == "OUTPUT" { esp_circuit(board.id, contact, output) } else { graph.clone() };
+                let source = format!(
+                    "void setup() {{ pinMode({contact},{mode}); pinMode({output},OUTPUT); Serial.begin(115200); Serial.println(\"ESP contact\"); }}\nvoid loop() {{ digitalWrite({output},!digitalRead({contact})); delay(1); }}"
+                );
+                let (sketch, _) = prepared(&serde_json::to_vec(
+                    &json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"probe":contact,"circuit":circuit}),
+                )?)?;
+                let control = Control { diagnostics: Some(Default::default()), ..Default::default() };
+                let result = tools.desktop(&control, &sketch);
+                let log = control.diagnostics.unwrap().into_inner().unwrap();
+                eprintln!("{} {mode} {log}", board.id);
+                if mode == "OUTPUT" {
+                    assert!(result.is_err() && log.contains("Driver conflict on GPIO4"), "{result:?}");
+                    continue;
+                }
+                let value = result?;
+                let probe = &value["probe"];
+                let uart: Vec<u8> = serde_json::from_value(probe["uart"].clone())?;
+                eprintln!("{} {}", value["run"], String::from_utf8_lossy(&uart));
+                assert!(String::from_utf8_lossy(&uart).contains("ESP contact"));
+                assert_eq!(
+                    probe["pins"].as_object().unwrap().len(),
+                    crate::design::esp_gpio(board.id).unwrap().0.count_ones() as usize
+                );
+                for (pin, driven) in [(input, false), (output, true)] {
+                    let states = probe["pins"][format!("GPIO{pin}")]["samples"].as_array().unwrap();
+                    eprintln!("GPIO{pin} {states:?}");
+                    let levels =
+                        states.iter().filter(|v| v[1] == driven).map(|v| v[2] == true).collect::<Vec<_>>();
+                    assert!(levels.ends_with(&[!driven, driven, !driven]), "{states:?}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "approved offline ESP live panel, pause, resume and GPIO0"]
+    fn esp_live_panel() -> Result<()> {
+        let tools = live::esp_wiring_tools()?;
+        let source = "void setup(){pinMode(0,INPUT);pinMode(42,OUTPUT);}
+void loop(){digitalWrite(42,!digitalRead(0));delay(1);}";
+        let (sketch, _) = prepared(&serde_json::to_vec(
+            &json!({"board":"esp32s3","source":source,"tabs":{},"simulate":true,"circuit":esp_circuit("esp32s3",0,42)}),
+        )?)?;
+        let op = Operation::default();
+        std::thread::scope(|scope| {
+            let job = scope.spawn(|| tools.desktop(&op.0, &sketch).map_err(|e| e.to_string()));
+            let deadline = Instant::now() + Duration::from_secs(150);
+            let mut passed = 0;
+            for (command, lit) in [(0, false), (4, true), (6, true), (2, true), (0, false)] {
+                if command & 2 != 0 {
+                    op.panel(command);
+                    std::thread::sleep(Duration::from_millis(180));
+                }
+                while Instant::now() < deadline && !job.is_finished() {
+                    let state = op.panel(command);
+                    if state.ready
+                        && state.outputs & (1 << 42) != 0
+                        && (state.levels & (1 << 42) != 0) == lit
+                        && (state.levels & 1 == 0) == lit
+                    {
+                        passed += 1;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+            }
+            op.panel(1);
+            let result = job.join().unwrap();
+            assert!(result.is_ok(), "{result:?} {:?}", op.0.diagnostics);
+            assert_eq!(passed, 5);
+        });
+        Ok(())
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod wiring_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+    #[test]
+    #[ignore = "approved offline AVR wiring and conflict fixtures"]
+    fn check_wiring() -> Result<()> {
+        let tools = live::wiring_test_tools()?;
+        for board in crate::boards::BOARDS {
+            let Some(count) = crate::design::gpio_count(board.id) else { continue };
+            let input = count - 1;
+            let output = count - 2;
+            let graph = json!({"version":2,"parts":{"uno":crate::design::wiring_kind(board.id),"sw":"Pushbutton","led":"LED","r":"Resistor"},
+            "layout":{"uno":[0,0],"sw":[200,0],"led":[200,100],"r":[200,200]},
+            "wires":[["sw.A",format!("uno.D{input}")],["sw.B","uno.GND"],["r.1",format!("uno.D{output}")],["r.2","led.A"],["led.K","uno.GND"]]});
+            let serial = if matches!(board.pins, crate::boards::Pins::Micro | crate::boards::Pins::Leonardo) {
+                "Serial1"
+            } else {
+                "Serial"
+            };
+            for mode in ["INPUT_PULLUP", "OUTPUT"] {
+                let source = format!(
+                    "void setup() {{ pinMode({input},{mode}); pinMode({output},OUTPUT); {serial}.begin(9600); {serial}.write('W'); }}\nvoid loop() {{ digitalWrite({output},!digitalRead({input})); }}"
+                );
+                let (sketch, _) = prepared(&serde_json::to_vec(
+                    &json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"probe":input,"circuit":graph}),
+                )?)?;
+                let control = Control { diagnostics: Some(Default::default()), ..Default::default() };
+                let result = tools.desktop(&control, &sketch);
+                let log = control.diagnostics.unwrap().into_inner().unwrap();
+                eprintln!("{} {mode} {log}", board.id);
+                if mode == "OUTPUT" {
+                    assert!(result.is_err() && log.contains("Driver conflict"), "{result:?}");
+                    continue;
+                }
+                let value = result?;
+                let probe = &value["probe"];
+                eprintln!(
+                    "{} {} {}",
+                    value["run"],
+                    probe["pins"][format!("D{input}")],
+                    probe["pins"][format!("D{output}")]
+                );
+                assert_eq!(probe["uart"], json!([87]));
+                assert_eq!(probe["pins"].as_object().unwrap().len(), count as usize);
+                for (pin, driven) in [(input, false), (output, true)] {
+                    let states = probe["pins"][format!("D{pin}")]["samples"].as_array().unwrap();
+                    let levels =
+                        states.iter().filter(|v| v[1] == driven).map(|v| v[2] == true).collect::<Vec<_>>();
+                    assert!(levels.ends_with(&[!driven, driven, !driven]), "{states:?}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "approved live Mega GPIO and UART conflict fixtures"]
+    fn live_mega_panel() -> Result<()> {
+        let tools = live::wiring_test_tools()?;
+        let graph = json!({"version":2,"parts":{"uno":"AVR mega2560","a":"Switch","b":"Pushbutton","buzz":"Buzzer"},
+        "layout":{"uno":[0,0],"a":[200,0],"b":[200,200],"buzz":[200,400]},
+        "wires":[["a.A","uno.D0"],["a.B","uno.GND"],["b.A","uno.D69"],["b.B","uno.GND"],["buzz.+","uno.D1"],["buzz.-","uno.GND"]]});
+        for (setup, error) in [
+            ("pinMode(0,INPUT_PULLUP);", None),
+            ("", Some("Floating input")),
+            ("Serial.begin(9600);", Some("UART enabled")),
+        ] {
+            let source = format!(
+                "void setup() {{ {setup} pinMode(69,INPUT_PULLUP); pinMode(1,OUTPUT); }}\nvoid loop() {{ digitalWrite(1,!digitalRead(0) && !digitalRead(69)); }}"
+            );
+            let (sketch, _) = prepared(&serde_json::to_vec(
+                &json!({"board":"mega2560","source":source,"tabs":{},"simulate":true,"circuit":graph}),
+            )?)?;
+            let op = Operation::default();
+            if let Some(reason) = error {
+                assert!(tools.desktop(&op.0, &sketch).is_err());
+                assert!(op.0.diagnostics.as_ref().unwrap().lock().unwrap().contains(reason));
+                continue;
+            }
+            std::thread::scope(|scope| {
+                let job = scope.spawn(|| tools.desktop(&op.0, &sketch).map_err(|e| e.to_string()));
+                let deadline = Instant::now() + Duration::from_secs(45);
+                let mut passed = 0;
+                for closed in [0, 1, 1 | (1u128 << 69), 1 << 69, 0] {
+                    while Instant::now() < deadline && !job.is_finished() {
+                        let state = op.panel(closed << 2);
+                        let mask = 1 | (1 << 69);
+                        if state.ready
+                            && state.outputs & 2 == 2
+                            && state.levels & mask == mask ^ closed
+                            && (state.levels & 2 != 0) == (closed == mask)
+                        {
+                            passed += 1;
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(15));
+                    }
+                }
+                op.panel(1);
+                let result = job.join().unwrap();
+                assert!(result.is_ok(), "{result:?} {:?}", op.0.diagnostics);
+                assert_eq!(passed, 5);
+            });
+        }
+        Ok(())
     }
 }

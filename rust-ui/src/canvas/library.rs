@@ -8,19 +8,19 @@ fn help(kind: &str) -> &'static str {
         }
         "Resistor" => "Pins 1 and 2 are interchangeable. Select a resistor to set its value.",
         "Potentiometer" => {
-            "Analog adjusts W from terminal 1 to 2. Connect W to A0–A5 for live analogRead or D2–D13 for two states."
+            "Analog adjusts W from terminal 1 to 2. Connect W to Uno A0–A5 for live analogRead or a digital pin for two states."
         }
         "Pushbutton" => "Normally open. Pressing the button connects A and B.",
         "Buzzer" => {
             "Analog uses a 250 Ω load and highlights at 2 V across + and −. Use the speaker in the bottom bar to mute or adjust the volume."
         }
-        "Battery" => "Set the voltage for Analog. F5 supports 5 V for a pull-up or potentiometer.",
+        "Battery" => "Set the voltage for Analog. For F5 match the board’s pull-up supply.",
         "Fuse" => "Analog opens the fuse above its current rating until the next run. F5 assumes an intact link.",
         "Switch" => "A toggle switch connects A and B when closed.",
         "Photoresistor" => {
             "Set the midpoint resistance, then vary light in Analog. Use a divider on A0–A5 for live light control."
         }
-        "Ground" => "All wired Ground symbols share Uno GND. Connect a return wire here.",
+        "Ground" => "All wired Ground symbols share board GND. Connect a return wire here.",
         "Junction" => "Connect several wires to this point. Crossings alone do not connect.",
         "Inductor" => "Set inductance and use Analog → Transient to plot coil current.",
         _ => "Nonpolarized capacitor. Set capacitance and use Analog → Transient to inspect charging.",

@@ -33,14 +33,14 @@ pub struct Contacts {
     pub adc: std::collections::BTreeMap<String, u16>,
     pub paused: bool,
     pub restart: bool,
-    closed: u16,
-    held: u16,
+    closed: u128,
+    held: u128,
     held_adc: Option<String>,
     pub stop: bool,
 }
 impl Contacts {
     pub fn press(&mut self, input: &Value, shift: bool) {
-        if let Some(pin @ 2..=13) = input["pin"].as_u64() {
+        if let Some(pin @ 0..=69) = input["pin"].as_u64() {
             let mask = 1 << pin;
             if shift || input["toggle"] == true {
                 self.closed ^= mask
@@ -69,15 +69,15 @@ impl Contacts {
         self.closed &= !self.held;
         self.held = 0;
     }
-    fn command(&self) -> u16 {
-        if self.stop || self.restart { 1 } else { self.closed | ((self.paused as u16) << 1) }
+    fn command(&self) -> u128 {
+        if self.stop || self.restart { 1 } else { (self.closed << 2) | ((self.paused as u128) << 1) }
     }
 }
 #[derive(Default)]
 pub struct Monitor {
     pub contacts: Contacts,
     worker: Option<Worker>,
-    pub sample: u32,
+    pub sample: embedded_lab::desktop::Sample,
     pub result: Value,
     pub data: String,
     pub show: bool,
@@ -143,9 +143,9 @@ impl Monitor {
         Ok(())
     }
     fn finish(&mut self, mut value: Value) {
-        self.sample = 0;
+        self.sample = Default::default();
         self.show = true;
-        if value["error"].is_string() {
+        if value["error"].is_string() || value["probe"].is_object() {
             self.tab = 0;
         } else if value["measurement"].is_object() {
             self.tab = 1;
@@ -377,13 +377,13 @@ fn simulated_contact_commands() {
     let toggle = json!({"pin":3,"toggle":true});
     contacts.press(&toggle, false);
     contacts.press(&momentary, false);
-    assert_eq!(contacts.command(), 12);
+    assert_eq!(contacts.command(), 48);
     contacts.release();
-    assert_eq!(contacts.command(), 8);
+    assert_eq!(contacts.command(), 32);
     contacts.press(&momentary, true);
     contacts.release();
     contacts.paused = true;
-    assert_eq!(contacts.command(), 14);
+    assert_eq!(contacts.command(), 50);
     contacts.press(&toggle, false);
     contacts.press(&momentary, true);
     assert_eq!(contacts.command(), 2);
@@ -428,4 +428,18 @@ fn disconnected_adc_explains_wiring_and_preserves_log() {
     explain_adc_failure(&mut failure, &Project::new("Analog").snapshot("uno", true, None).unwrap().bytes);
     assert!(failure["error"].as_str().unwrap().contains("Connected inputs: A0."));
     assert_eq!(failure["log"], log);
+}
+
+#[test]
+fn high_and_uart_pins_do_not_overlap_panel_controls() {
+    let mut contacts = Contacts::default();
+    for pin in [0, 1, 69] {
+        contacts.press(&json!({"pin":pin,"toggle":true}), false);
+        assert!(contacts.closed(pin));
+    }
+    assert_eq!(contacts.command(), (1u128 << 71) | 12);
+    contacts.paused = true;
+    assert_eq!(contacts.command(), (1u128 << 71) | 14);
+    contacts.stop = true;
+    assert_eq!(contacts.command(), 1);
 }

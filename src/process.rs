@@ -33,9 +33,7 @@ pub fn install_handlers() -> io::Result<()> {
 #[derive(Default)]
 pub struct Control {
     #[cfg(feature = "desktop")]
-    pub command: std::sync::atomic::AtomicU16,
-    #[cfg(feature = "desktop")]
-    pub sample: std::sync::atomic::AtomicU32,
+    pub panel: std::sync::Mutex<(u128, crate::desktop::Sample)>,
     #[cfg(feature = "desktop")]
     pub adc: std::sync::Mutex<std::collections::BTreeMap<String, u16>>,
     #[cfg(feature = "desktop")]

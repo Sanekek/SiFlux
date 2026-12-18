@@ -141,7 +141,7 @@ pub(super) fn build(
     preflight_esp(root, board)?;
     let simulator = if sketch.simulate {
         let machine = qemu::machine(board.id).ok_or("No ESP simulator for this board")?;
-        Some((machine, qemu::preflight(root, machine)?))
+        Some(qemu::preflight(root, machine, sketch.panel.is_some())?)
     } else {
         None
     };
@@ -157,7 +157,7 @@ pub(super) fn build(
         "archives_sha256":sha(include_bytes!("../../tools/esp32-archives.json")),
         "compile_ms":ms,"compile_logs":logs,"flash_bytes":image.len(),"flash_sha256":sha(&image),
         "artifact":"blink.ino.bin","chip_id":chip,"simulation_requested":sketch.simulate});
-    if let Some((machine, pins)) = simulator {
+    if let Some(pins) = simulator {
         let load = |name: &str, limit| {
             let path = work.join("build").join(name);
             check_path(&path)?;
@@ -183,12 +183,14 @@ pub(super) fn build(
         result["flash_offsets"] =
             json!({"bootloader":bootloader_offset(chip)?,"partitions":32768,"ota":57344,"application":65536});
         write_json(dir, "build.json", &result)?;
-        qemu::run(control, root, dir, machine, pins, &mut result)?;
+        qemu::run(control, root, dir, sketch, pins, &mut result)?;
     } else {
         write_json(dir, "build.json", &result)?;
     }
     fs::remove_dir_all(work)?;
-    control.check(deadline)?;
+    if sketch.panel.is_none() {
+        control.check(deadline)?;
+    }
     fs::remove_file(dir.join("incomplete"))?;
     Ok(result)
 }

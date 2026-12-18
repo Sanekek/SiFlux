@@ -2,12 +2,14 @@
 //! A side-by-side update leaves the original ready record usable by older apps.
 use super::*;
 
+const UNO_SERIAL: &str = "ce89490fe6a78ce81b8acfd06b990a544df15a51902334334110d72716b8ee1d";
 const OUTPUT_ONLY: &str = "e6a88b945575e3e6f140646bf374a456f15f1e5b36c6f42e317795c36081a137";
 const GPIO_ONLY: &str = "39942121a6a73adcdbf972ee07038609f8bfe40d11222644662f2a74552c0f89";
 
 #[derive(Debug, PartialEq, Eq, Copy, Clone)]
 pub enum Simulator {
     Current,
+    UnoSerial,
     OutputOnly,
     DigitalOnly,
     Missing,
@@ -33,7 +35,11 @@ fn select(root: &Path) -> Result<Option<Worker>> {
     let record: Observer = serde_json::from_slice(&read(&root.join("ready"), 2048)?)
         .map_err(|_| "Invalid Uno installation record. Choose a fresh tool folder.")?;
     let revision = sha(include_bytes!("../../tools/interactive.c"));
-    for (source, support) in [(revision.as_str(), Simulator::Current), (OUTPUT_ONLY, Simulator::OutputOnly)] {
+    for (source, support) in [
+        (revision.as_str(), Simulator::Current),
+        (UNO_SERIAL, Simulator::UnoSerial),
+        (OUTPUT_ONLY, Simulator::OutputOnly),
+    ] {
         let updated = root.join(format!("interactive-{source}"));
         match updated.symlink_metadata() {
             Ok(_) => {
@@ -47,6 +53,7 @@ fn select(root: &Path) -> Result<Option<Worker>> {
     }
     let support = match record.interactive_source.as_deref() {
         Some(src) if src == revision => Simulator::Current,
+        Some(UNO_SERIAL) => Simulator::UnoSerial,
         Some(OUTPUT_ONLY) => Simulator::OutputOnly,
         Some(GPIO_ONLY) => Simulator::DigitalOnly,
         _ => return Ok(None),
@@ -60,7 +67,7 @@ pub fn simulator(root: &Path) -> Result<Simulator> {
     Ok(select(root)?.map_or(Simulator::Missing, |w| w.support))
 }
 
-pub(super) fn required(root: &Path, adc: bool) -> Result<(PathBuf, String)> {
+pub(super) fn required(root: &Path, adc: bool, wide: bool) -> Result<(PathBuf, String, bool)> {
     let worker = select(root)?
         .ok_or("Missing or outdated simulator. Choose Tools → Setup and folders → Update simulator.")?;
     if adc && worker.support == Simulator::DigitalOnly {
@@ -68,7 +75,10 @@ pub(super) fn required(root: &Path, adc: bool) -> Result<(PathBuf, String)> {
             "Analog inputs require a newer simulator. Choose Tools → Setup and folders → Update simulator.".into(),
         );
     }
-    Ok((worker.path, worker.digest))
+    if wide && worker.support != Simulator::Current {
+        return Err("AVR GPIO requires Tools → Setup and folders → Update simulator.".into());
+    }
+    Ok((worker.path, worker.digest, worker.support == Simulator::Current))
 }
 
 #[test]
@@ -98,28 +108,32 @@ fn worker_upgrades_are_versioned_and_checked() -> Result<()> {
     stub(&base, b"original")?;
     assert_eq!(simulator(&root)?, Simulator::Current);
     record("unknown")?;
-    assert!(required(&root, false).is_err());
+    assert!(required(&root, false, false).is_err());
+    record(UNO_SERIAL)?;
+    assert_eq!(simulator(&root)?, Simulator::UnoSerial);
+    assert!(required(&root, false, true).is_err());
+    assert!(required(&root, true, false).is_ok());
     record(OUTPUT_ONLY)?;
     assert_eq!(simulator(&root)?, Simulator::OutputOnly);
-    assert!(required(&root, true).is_ok());
+    assert!(required(&root, true, false).is_ok());
     record(GPIO_ONLY)?;
     assert_eq!(simulator(&root)?, Simulator::DigitalOnly);
-    assert_eq!(required(&root, false)?.0, base);
-    assert!(required(&root, true).unwrap_err().to_string().contains("Update simulator"));
+    assert_eq!(required(&root, false, false)?.0, base);
+    assert!(required(&root, true, false).unwrap_err().to_string().contains("Update simulator"));
     let overlay = root.join(format!("interactive-{revision}"));
     private_dir(&overlay)?;
     assert!(simulator(&root).is_err());
     let path = overlay.join("interactive");
     stub(&path, b"new")?;
     fs::write(overlay.join("sha256"), sha(b"new"))?;
-    assert_eq!(required(&root, true)?, (path.clone(), sha(b"new")));
+    assert_eq!(required(&root, true, false)?, (path.clone(), sha(b"new"), true));
     assert_eq!(simulator(&root)?, Simulator::Current);
     stub(&path, b"changed")?;
-    assert!(required(&root, true).is_err());
+    assert!(required(&root, true, false).is_err());
     fs::remove_file(&path)?;
     symlink(&base, &path)?;
     fs::write(overlay.join("sha256"), sha(b"original"))?;
-    assert!(required(&root, false).is_err());
+    assert!(required(&root, false, false).is_err());
     assert_eq!(read(&base, 8)?, b"original");
     fs::remove_dir_all(root)?;
     Ok(())

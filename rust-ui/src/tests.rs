@@ -2656,3 +2656,91 @@ fn narrow_pin_panel_keeps_values_and_live_controls_in_bounds() {
         assert!(clip.expand(1.).contains_rect(*r), "{title} {r:?} clipped at {clip:?}");
     }
 }
+
+#[test]
+fn analyzer_tab_finds_a_replay_edge_and_measures_between_cursors() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.monitor.replay(false).unwrap();
+    dialog_click(&mut app, &ctx, "Logic analyzer");
+    let labels = dialog_labels(&mut app, &ctx);
+    assert!(labels.contains("REPLAY") && labels.contains("2.000 Hz") && labels.contains("HIGH"), "{labels}");
+    dialog_click(&mut app, &ctx, "Rise");
+    assert!(dialog_labels(&mut app, &ctx).contains("Triggered"));
+    let lane =
+        text_shapes(frame(&mut app, &ctx, vec![])).find(|(s, r, _)| s == "D13" && r.top() > 500.).unwrap().1;
+    click(&mut app, &ctx, lane.center() + vec2(180., 0.));
+    assert!(dialog_labels(&mut app, &ctx).contains("Δ "));
+    dialog_click(&mut app, &ctx, "Clear");
+    assert!(!dialog_labels(&mut app, &ctx).contains("Triggered"));
+}
+
+#[test]
+fn signal_exports_are_private_exclusive_and_reject_links() {
+    use crate::run::analyzer::Export;
+    let (fixture, mut app, _) = desktop();
+    app.monitor.replay(false).unwrap();
+    let save = || {
+        app.book.export_trace(Export::Csv, app.monitor.analyzer.export_job(Export::Csv)).unwrap().join().unwrap()
+    };
+    let dir = fixture.root().join("Signal captures");
+    symlink(&fixture.0, &dir).unwrap();
+    assert!(save().starts_with("Export failed"));
+    assert!(!fixture.0.join("trace-01.csv").exists());
+    fs::remove_file(&dir).unwrap();
+    assert!(save().ends_with("trace-01.csv"));
+    let first = dir.join("trace-01.csv");
+    assert_eq!(fs::metadata(&first).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(fs::read_to_string(&first).unwrap().contains("input SHA256"));
+    fs::write(&first, b"original").unwrap();
+    assert!(save().ends_with("trace-02.csv"));
+    assert_eq!(fs::read(first).unwrap(), b"original");
+    for n in 3..=16 {
+        fs::write(dir.join(format!("trace-{n:02}.csv")), b"").unwrap();
+    }
+    assert!(save().contains("16 per format"));
+}
+
+#[test]
+fn inspector_watch_is_board_scoped_and_persistent() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("RGB");
+    dialog_click(&mut app, &ctx, "Pin inspector");
+    let pin = text_shapes(frame(&mut app, &ctx, vec![])).find(|(s, r, _)| s == "D2" && r.left() < 350.).unwrap().1;
+    let star = pos2(app.panes.layout.left_width.unwrap() - 26., pin.center().y);
+    click(&mut app, &ctx, star);
+    assert!(app.panes.layout.pins.watch.contains("uno/D2"), "{:?}", app.panes.layout.pins.watch);
+    dialog_click(&mut app, &ctx, "Watch");
+    let pins: Vec<_> =
+        text_shapes(frame(&mut app, &ctx, vec![])).filter(|(_, r, _)| r.left() < 350.).map(|(s, ..)| s).collect();
+    assert!(pins.iter().any(|s| s == "D2") && !pins.iter().any(|s| s == "D3"));
+    app.save_preferences().unwrap();
+    app.panes.layout.pins.watch.clear();
+    app.restore_preferences().unwrap();
+    assert!(app.panes.layout.pins.watch.contains("uno/D2"));
+}
+
+#[test]
+fn inspector_opens_matching_captures_and_suppresses_stale_pin_links() {
+    use embedded_lab::desktop::{
+        Sample,
+        capture::{Capture, Point, Signal},
+    };
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("RGB");
+    app.monitor.source = Some((app.project.clone(), app.board.clone()));
+    app.monitor.analyzer.append(Capture {
+        channels: vec![("D2".into(), Signal::Input(2))],
+        points: vec![Point { tick: 0, sample: Sample { ready: true, ..Default::default() }, gap: false }],
+        host: true,
+        hz: 1_000_000,
+        ..Default::default()
+    });
+    dialog_click(&mut app, &ctx, "Pin inspector");
+    dialog_click(&mut app, &ctx, "D2");
+    dialog_click(&mut app, &ctx, "Show in logic analyzer");
+    assert!(app.monitor.show && app.monitor.tab == 3);
+    assert!(dialog_labels(&mut app, &ctx).contains("Host samples"));
+    app.monitor.source = Some((app.project.clone(), "different".into()));
+    let labels = dialog_labels(&mut app, &ctx);
+    assert!(labels.contains("Previous snapshot") && !labels.contains("Show in logic analyzer"));
+}

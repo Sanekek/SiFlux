@@ -44,7 +44,14 @@ impl Board {
             if self.sample.ready && self.canvas.inspector_visible {
                 self.canvas.begin_live(&mut self.contacts);
                 SidePanel::left("pins").exact_width(self.width).frame(Frame::NONE).show(ctx, |ui| {
-                    self.canvas.pins(ui, self.sample, &mut self.contacts, false);
+                    self.canvas.pins(
+                        ui,
+                        self.sample,
+                        &mut self.contacts,
+                        false,
+                        &mut Default::default(),
+                        &mut Default::default(),
+                    );
                 });
             }
             CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {

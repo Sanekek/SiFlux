@@ -11,6 +11,7 @@ pub(crate) use buzzer::Buzzer;
 mod geometry;
 mod library;
 mod live;
+pub(crate) use live::PinPrefs;
 mod paint;
 mod review;
 mod trace;

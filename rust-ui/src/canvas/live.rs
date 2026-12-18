@@ -2,7 +2,7 @@
 use super::*;
 
 mod inspector;
-pub(crate) use inspector::Inspector;
+pub(crate) use inspector::{Inspector, PinPrefs};
 
 const FOCUS: Color32 = rgb(0x88bdff);
 

@@ -124,6 +124,43 @@ impl Book {
         file.try_lock().map_err(|_| "Sketchbook is already in use")?;
         Ok(Self(file))
     }
+    /// Reserve a fresh file under the pinned book. A failed export never replaces an earlier capture.
+    pub fn export_trace(
+        &self,
+        format: crate::run::analyzer::Export,
+        job: impl FnOnce() -> Result<String> + Send + 'static,
+    ) -> Result<std::thread::JoinHandle<String>> {
+        let root = self.0.try_clone()?;
+        Ok(std::thread::Builder::new().name("siflux-export".into()).spawn(move || {
+            let run = || -> Result<String> {
+                let data = job()?;
+                let dir = pinned(&root).join("Signal captures");
+                match DirBuilder::new().mode(0o700).create(&dir) {
+                    Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e.into()),
+                    _ => {}
+                }
+                let dir = open(&dir, true)?;
+                if dir.metadata()?.mode() & 0o077 != 0 {
+                    return Err("Signal captures must be private (0700)".into());
+                }
+                for n in 1..=16 {
+                    let name = format!("trace-{n:02}.{}", format.extension());
+                    let path = pinned(&dir).join(&name);
+                    let mut f = match File::options().write(true).create_new(true).mode(0o600).open(&path) {
+                        Ok(f) => f,
+                        Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                        Err(e) => return Err(e.into()),
+                    };
+                    if let Err(e) = f.write_all(data.as_bytes()).and_then(|_| f.sync_all()) {
+                        return Err(format!("Incomplete Signal captures/{name} · {e}").into());
+                    }
+                    return Ok(format!("Saved to Signal captures/{name}"));
+                }
+                Err("Move earlier exports out of Signal captures (16 per format)".into())
+            };
+            run().unwrap_or_else(|e| format!("Export failed · {e}"))
+        })?)
+    }
     pub fn names(&self) -> Result<Vec<String>> {
         let mut names = vec![];
         for (i, item) in fs::read_dir(pinned(&self.0))?.enumerate() {

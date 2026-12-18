@@ -99,6 +99,8 @@ fn section(ui: &mut Ui, label: &str) {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LayoutPrefs {
+    #[serde(default)]
+    pub pins: crate::canvas::PinPrefs,
     pub left: bool,
     pub right: bool,
     pub collapsed: bool,
@@ -110,6 +112,7 @@ pub struct LayoutPrefs {
 impl Default for LayoutPrefs {
     fn default() -> Self {
         Self {
+            pins: Default::default(),
             left: true,
             right: true,
             collapsed: false,
@@ -843,6 +846,10 @@ impl App {
             let mut inspector = pane(&mut body, area.shrink(9.), "inspector");
             let stale = self.stale();
             let measured = self.monitor.result["measurement"].is_object();
+            if self.monitor.analyzer.available() && inspector.button("Open logic analyzer").clicked() {
+                self.monitor.show = true;
+                self.monitor.tab = 3;
+            }
             if self.project.graph.is_some() {
                 if measured {
                     let kind = if self.monitor.source.is_none() {
@@ -857,7 +864,18 @@ impl App {
                         self.monitor.tab = 1;
                     }
                 }
-                self.canvas.pins(&mut inspector, self.monitor.sample, &mut self.monitor.contacts, stale);
+                self.canvas.pins(
+                    &mut inspector,
+                    self.monitor.sample,
+                    &mut self.monitor.contacts,
+                    stale,
+                    &mut self.panes.layout.pins,
+                    &mut self.monitor.analyzer,
+                );
+                if std::mem::take(&mut self.monitor.analyzer.open) {
+                    self.monitor.show = true;
+                    self.monitor.tab = 3;
+                }
                 if self.canvas.locating() {
                     self.wiring = true;
                 }
@@ -866,6 +884,12 @@ impl App {
                     inspector.strong("Replay");
                 }
                 self.monitor.inspector(&mut inspector, stale);
+            } else if self.monitor.analyzer.available() {
+                if stale {
+                    inspector.colored_label(Color32::YELLOW, "Previous snapshot");
+                }
+                inspector.strong("Sampled GPIO");
+                inspector.label("Choose pins in Signals. Host samples can miss pulses. Unwired inputs may float.");
             } else {
                 inspector.strong("No circuit");
                 inspector.label(
@@ -1390,12 +1414,33 @@ impl App {
             let panel = TopBottomPanel::bottom("output")
                 .resizable(true)
                 .default_height(self.panes.layout.output_height.unwrap_or(197.))
+                .min_height(if self.monitor.tab == 3 { (size.y * 0.32).min(280.) } else { 20. })
                 .max_height((size.y - if reviewing { 360. } else { 230. }).max(20.))
                 .frame(frame)
                 .show(ctx, |ui| self.monitor.output(ui, stale, self.wiring));
             if !reviewing {
                 self.panes.layout.output_height = Some(panel.response.rect.height());
             }
+        }
+        if let Some(format) = self.monitor.analyzer.export.take()
+            && self.export.is_none()
+        {
+            match self.book.export_trace(format, self.monitor.analyzer.export_job(format)) {
+                Ok(job) => {
+                    self.export = Some(job);
+                    self.monitor.analyzer.message = "Exporting…".into();
+                }
+                Err(e) => self.monitor.analyzer.message = e.to_string(),
+            }
+        }
+        if self.export.as_ref().is_some_and(|job| job.is_finished())
+            && let Some(job) = self.export.take()
+        {
+            self.notice = job.join().unwrap_or_else(|_| "Trace export interrupted".into());
+            self.monitor.analyzer.message = self.notice.clone();
+            ctx.request_repaint();
+        } else if self.export.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         self.canvas.inspector_visible = self.panes.layout.left && self.panes.section == 1;
         CentralPanel::default().frame(frame).show(ctx, |ui| {

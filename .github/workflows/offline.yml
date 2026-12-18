@@ -51,5 +51,6 @@ jobs:
           python3 tests/m2.py
           python3 tests/m4.py
           python3 tests/setup_linux.py
+          python3 tests/capture.py
       - name: Native supervisor and child teardown
         run: python tests/guard.py

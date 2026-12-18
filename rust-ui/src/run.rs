@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod analyzer;
 mod serial;
 
 struct Worker {
@@ -75,6 +76,7 @@ impl Contacts {
 }
 #[derive(Default)]
 pub struct Monitor {
+    pub(crate) analyzer: analyzer::Analyzer,
     pub contacts: Contacts,
     worker: Option<Worker>,
     pub sample: embedded_lab::desktop::Sample,
@@ -100,6 +102,7 @@ impl Monitor {
         }
         let op = Arc::new(Operation::for_project(&snapshot.project.name));
         let task = op.clone();
+        let identity = analyzer::fingerprint(&snapshot.bytes);
         let handle = thread::Builder::new().name("siflux-build".into()).spawn(move || {
             let mut result = match crate::setup::tools() {
                 Ok(path) => task.run_with_tools(&snapshot.bytes, Some(&path)),
@@ -112,6 +115,7 @@ impl Monitor {
         let interactive = !snapshot.probing && snapshot.requirement != embedded_lab::desktop::Requirement::None;
         let serial_open = self.tab == 2 && interactive;
         self.reset_run();
+        self.analyzer.identity = identity;
         if serial_open {
             self.tab = 2;
         }
@@ -144,6 +148,10 @@ impl Monitor {
     }
     fn finish(&mut self, mut value: Value) {
         self.sample = Default::default();
+        self.analyzer.failed = value["error"].is_string();
+        if value["measurement"].is_object() {
+            self.analyzer.measurement(&value["measurement"]);
+        }
         self.show = true;
         if value["error"].is_string() || value["probe"].is_object() {
             self.tab = 0;
@@ -180,9 +188,16 @@ impl Monitor {
             if let Some(data) = w.op.uart(self.uart.0) {
                 self.uart = data
             }
+            if let Some(batch) = w.op.take_capture() {
+                self.analyzer.append(batch);
+            }
             if w.handle.is_finished() {
                 if let Some(done) = self.worker.take() {
-                    self.finish(done.handle.join().unwrap_or_else(|_| json!({"error":"Build worker panicked"})))
+                    let result = done.handle.join().unwrap_or_else(|_| json!({"error":"Build worker panicked"}));
+                    if let Some(batch) = done.op.take_capture() {
+                        self.analyzer.append(batch);
+                    }
+                    self.finish(result)
                 }
             } else {
                 ctx.request_repaint_after(Duration::from_millis(33));
@@ -244,25 +259,40 @@ impl Monitor {
         ui.painter().rect_filled(border, 0., BORDER);
         let mut inner = pane(ui, area, "console");
         let ui = &mut inner;
-        if tab(ui, 0., "Build output", 129., self.tab == 0).clicked() {
-            self.tab = 0;
+        let measured = self.result["measurement"].is_object();
+        let analyzer = self.analyzer.available();
+        let compact = analyzer && area.width() < if measured { 540. } else { 420. };
+        let mut left = 0.;
+        for (id, full, short, w) in [
+            (0, "Build output", "Build", 129.),
+            (2, "Serial monitor", "Serial", 145.),
+            (
+                1,
+                if self.result["measurement"]["pin"] == "GPIO13" { "GPIO13 trace" } else { "D13 trace" },
+                "Trace",
+                120.,
+            ),
+            (3, "Logic analyzer", "Logic", 145.),
+        ] {
+            if id == 1 && !measured || id == 3 && !analyzer {
+                continue;
+            }
+            let width = if compact { (area.width() / if measured { 4. } else { 3. }).min(89.) } else { w };
+            if tab(ui, left, if compact { short } else { full }, width, self.tab == id).clicked() {
+                self.tab = id;
+            }
+            left += width;
         }
-        if tab(ui, 129., "Serial monitor", 145., self.tab == 2).clicked() {
-            self.tab = 2;
-        }
-        let label = if self.result["measurement"]["pin"] == "GPIO13" { "GPIO13 trace" } else { "D13 trace" };
-        if self.result["measurement"].is_object() && tab(ui, 274., label, 107., self.tab == 1).clicked() {
-            self.tab = 1;
-        }
+        let second_line = self.tab == 2 && analyzer && area.width() - left < 300.;
         if self.tab == 2 {
-            let left = if self.result["measurement"].is_object() { 381. } else { 274. };
+            let (left, top) = if second_line { (0., area.top() + 39.) } else { (left, area.top()) };
             let controls =
-                Rect::from_min_max(area.min + vec2(left + 6., 0.), pos2(area.right() - 12., area.top() + 39.));
+                Rect::from_min_max(pos2(area.left() + left + 6., top), pos2(area.right() - 12., top + 39.));
             self.replay_controls(&mut pane(ui, controls, "serial-replay"));
         }
-        let rect = Rect::from_min_max(r.min + vec2(0., 41.), r.max);
+        let rect = Rect::from_min_max(r.min + vec2(0., if second_line { 80. } else { 41. }), r.max);
         ui.painter().rect_filled(rect, 0., rgb(0x161719));
-        let mut body = pane(ui, rect.shrink2(vec2(16., if self.tab == 2 { 7. } else { 16. })), "output-body");
+        let mut body = pane(ui, rect.shrink2(vec2(16., if self.tab >= 2 { 7. } else { 16. })), "output-body");
         if wiring && self.tab != 2 {
             scroll_style(&mut body);
         }
@@ -285,6 +315,10 @@ impl Monitor {
         match self.tab {
             1 => trace(ui, &self.result["measurement"], &mut self.zoom),
             2 => self.serial(ui, wiring),
+            3 => {
+                let live = self.busy();
+                self.analyzer.show(ui, live)
+            }
             _ => {
                 let mut area = ScrollArea::both();
                 if wiring {

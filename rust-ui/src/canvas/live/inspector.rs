@@ -1,6 +1,59 @@
 //! The editor and simulator share one index of the validated wiring snapshot.
 //! Direct nets are distinct from the device that a digital plan drives through a resistor.
 use super::*;
+mod diagnostics;
+use crate::run::analyzer::Analyzer;
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PinPrefs {
+    pub watch: BTreeSet<String>,
+    collapsed: [bool; 7],
+}
+impl Default for PinPrefs {
+    fn default() -> Self {
+        Self { watch: BTreeSet::new(), collapsed: [false, false, false, false, true, true, true] }
+    }
+}
+
+impl PinPrefs {
+    fn star(&mut self, ui: &mut Ui, r: Rect, key: String) {
+        let on = self.watch.contains(&key);
+        let enabled = on || self.watch.len() < 64;
+        let res = ui.interact(r, ui.id().with("watch"), Sense::click());
+        let label = if on {
+            "Remove from Watch"
+        } else if enabled {
+            "Add to Watch"
+        } else {
+            "Watch is full · remove a pin first"
+        };
+        res.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, enabled, on, &key));
+        let color = if on {
+            GOLD
+        } else if res.hovered() || res.has_focus() {
+            INK
+        } else {
+            MUTED
+        };
+        let mut star: Vec<_> = (0..10)
+            .map(|i| {
+                r.center()
+                    + Vec2::angled(std::f32::consts::PI * (i as f32 / 5. - 0.5))
+                        * if i % 2 == 0 { 7. } else { 3.4 }
+            })
+            .collect();
+        star.push(star[0]);
+        ui.painter().add(Shape::line(star, Stroke::new(if on { 2_f32 } else { 1_f32 }, color)));
+        if res.on_hover_text(label).clicked() && enabled {
+            if on {
+                self.watch.remove(&key);
+            } else {
+                self.watch.insert(key);
+            }
+        }
+    }
+}
 
 const GROUPS: [&str; 7] = [
     "Analog inputs",
@@ -239,11 +292,19 @@ impl Row {
         );
     }
 
-    fn header(&self, ui: &mut Ui, selected: bool, sample: Sample) -> Response {
+    fn header(&self, ui: &mut Ui, selected: bool, sample: Sample, prefs: &mut PinPrefs, key: String) -> Response {
         let w = ui.available_width();
         let (value, color) = self.reading(sample);
         let narrow = w < 222. && !value.is_empty();
-        let (r, res) = ui.allocate_exact_size(vec2(w, if narrow { 44. } else { 30. }), Sense::click());
+        let (_, area) = ui.allocate_space(vec2(w, if narrow { 44. } else { 30. }));
+        let r = if self.group != NET {
+            let (body, star) = area.split_left_right_at_x(area.right() - 22.);
+            prefs.star(ui, star, key);
+            body
+        } else {
+            area
+        };
+        let res = ui.interact(r, ui.id().with("row"), Sense::click());
         let pin = self.pin.strip_prefix("uno.").unwrap_or("Net");
         res.widget_info(|| {
             WidgetInfo::selected(
@@ -306,7 +367,7 @@ pub(crate) struct Inspector {
     rows: Vec<Row>,
     query: String,
     filter: usize,
-    collapsed: [bool; 7],
+    issues: Vec<diagnostics::Issue>,
     selected: Option<usize>,
     hovered: Option<usize>,
     reveal: bool,
@@ -315,7 +376,7 @@ pub(crate) struct Inspector {
 
 impl Inspector {
     pub(crate) fn new(info: &Value) -> Self {
-        let mut this = Self { collapsed: [false, false, false, false, true, true, true], ..Default::default() };
+        let mut this = Self::default();
         this.refresh(info);
         this
     }
@@ -341,6 +402,7 @@ impl Inspector {
                 self.rows.push(Row::new(info, &pin, net, &[]));
             }
         }
+        self.issues = diagnostics::inspect(info, &self.rows);
         self.rows.sort_by_key(|r| {
             (
                 r.group,
@@ -351,8 +413,9 @@ impl Inspector {
     }
     pub(super) fn begin_live(&mut self) {
         self.query.clear();
-        self.filter = 0;
-        self.collapsed[ADC..=OUTPUT].fill(false);
+        if self.filter != 3 {
+            self.filter = 0;
+        }
     }
     pub(crate) fn clear(&mut self) {
         self.hovered = None;
@@ -362,9 +425,8 @@ impl Inspector {
     }
     fn reveal(&mut self, index: Option<usize>) {
         self.selected = index;
-        if let Some(i) = index {
+        if index.is_some() {
             self.reveal = true;
-            self.collapsed[self.rows[i].group] = false;
             self.filter = 0;
             self.query.clear();
         }
@@ -461,8 +523,18 @@ impl Canvas {
 }
 
 impl Canvas {
-    pub fn pins(&mut self, ui: &mut Ui, sample: Sample, contacts: &mut Contacts, stale: bool) {
+    pub fn pins(
+        &mut self,
+        ui: &mut Ui,
+        sample: Sample,
+        contacts: &mut Contacts,
+        stale: bool,
+        prefs: &mut PinPrefs,
+        analyzer: &mut Analyzer,
+    ) {
         let board = self.info["graph"]["parts"]["uno"].as_str().unwrap_or_default();
+        let profile = embedded_lab::desktop::wiring_board(board).unwrap_or_default();
+        let key = |r: &Row| format!("{profile}/{}", r.pin.trim_start_matches("uno."));
         let live = sample.ready;
         let state = if live && stale {
             "Previous snapshot"
@@ -509,7 +581,7 @@ impl Canvas {
         }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().button_padding.x = 5.;
-            for (i, label) in ["All", "Inputs", "Outputs"].into_iter().enumerate() {
+            for (i, label) in ["All", "Inputs", "Outputs", "Watch"].into_iter().enumerate() {
                 if ui.selectable_value(&mut s.filter, i, label).changed() {
                     s.clear();
                     self.live.selected = None;
@@ -519,6 +591,11 @@ impl Canvas {
         if search.changed() {
             s.clear();
             self.live.selected = None;
+        }
+        if s.reveal
+            && let Some(i) = s.selected
+        {
+            prefs.collapsed[s.rows[i].group] = false;
         }
         let query = s.query.trim().to_lowercase();
         let reveal = std::mem::take(&mut s.reveal);
@@ -532,24 +609,40 @@ impl Canvas {
             }
             if self.standalone_only {
                 ui.colored_label(GOLD, crate::project::ESP_ADC_SIMULATION_LIMIT);
-            } else if let Some(issue) = self.info["issue"].as_str().filter(|s| !s.is_empty()) {
-                ui.colored_label(GOLD, issue);
+            }
+            if let Some(target) = diagnostics::show(ui, s, sample, stale) {
+                s.reveal(s.rows.iter().position(|row| row.pin == target || row.ends.contains(&target)));
+                s.locate = self
+                    .diagram
+                    .pins
+                    .get(&target)
+                    .map(|v| v.0)
+                    .or_else(|| self.diagram.parts.get(&target).map(|p| p.mid));
+                ui.ctx().request_repaint();
             }
             for (group, name) in GROUPS.iter().enumerate() {
                 if s.filter == 1 && !matches!(group, ADC | INPUT) || s.filter == 2 && group != OUTPUT {
                     continue;
                 }
-                let rows =
-                    s.rows.iter().enumerate().filter(|(_, r)| r.group == group && r.search.contains(&query));
-                let count = rows.clone().count();
+                let rows: Vec<_> = s
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| {
+                        r.group == group
+                            && r.search.contains(&query)
+                            && (s.filter != 3 || prefs.watch.contains(&key(r)))
+                    })
+                    .collect();
+                let count = rows.len();
                 if count == 0 {
                     continue;
                 }
                 visible += count;
                 ui.add_space(5.);
-                let open = !s.collapsed[group] || !query.is_empty();
+                let open = !prefs.collapsed[group] || !query.is_empty() || s.filter == 3;
                 let title = format!("{}  {count}", name.to_uppercase());
-                if !query.is_empty() {
+                if !query.is_empty() || s.filter == 3 {
                     ui.small(title);
                 } else if ui
                     .add(
@@ -562,7 +655,7 @@ impl Canvas {
                     )
                     .clicked()
                 {
-                    s.collapsed[group] = open;
+                    prefs.collapsed[group] = open;
                     if open && s.selected.is_some_and(|i| s.rows[i].group == group) {
                         s.selected = None;
                         self.live.selected = None;
@@ -573,7 +666,7 @@ impl Canvas {
                 }
                 for (i, row) in rows {
                     ui.push_id(&row.pin, |ui| {
-                        let res = row.header(ui, s.selected == Some(i), sample);
+                        let res = row.header(ui, s.selected == Some(i), sample, prefs, key(row));
                         let device =
                             row.devices.first().or_else(|| (row.group == NET).then(|| row.ends.first()).flatten());
                         let target = device
@@ -593,7 +686,13 @@ impl Canvas {
                         if res.double_clicked() {
                             s.locate = target;
                         }
+                        let pin = row.pin.trim_start_matches("uno.");
+                        let available = !stale && analyzer.contains(pin);
                         res.context_menu(|ui| {
+                            if available && ui.button("Show in logic analyzer").clicked() {
+                                analyzer.select(pin);
+                                ui.close();
+                            }
                             if ui.button("Locate").clicked() {
                                 s.locate = target;
                                 s.selected = Some(i);
@@ -609,6 +708,9 @@ impl Canvas {
                         if selected {
                             if reveal {
                                 res.scroll_to_me_animation(Some(Align::Min), style::ScrollAnimation::none());
+                            }
+                            if available && ui.button("Show in logic analyzer").clicked() {
+                                analyzer.select(pin);
                             }
                             if row.details(ui, &self.info, self.standalone_only, live) {
                                 s.locate = target;
@@ -648,7 +750,7 @@ impl Canvas {
                     ui.small("Solver estimates. Firmware may sample a different instant.");
                 }
             }
-            if live && s.filter != 2 {
+            if live && s.filter < 2 {
                 for (index, item) in self.live.items.iter().enumerate() {
                     if item.channel != Channel::Analog
                         || s.rows.iter().any(|r| r.devices.contains(&item.id))
@@ -673,7 +775,11 @@ impl Canvas {
                 }
             }
             if visible == 0 {
-                ui.weak("No matching pins");
+                ui.weak(if s.filter == 3 && query.is_empty() {
+                    "Star a pin in All to watch it on this board."
+                } else {
+                    "No matching pins"
+                });
             }
             ui.add_space(6.);
             ui.separator();

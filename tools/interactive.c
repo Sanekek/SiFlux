@@ -124,6 +124,78 @@ struct channel {
   avr_irq_t *irq;
 };
 
+// Optional Linux little-endian extension after the wide ADC mailbox.
+// Append immutable records before publishing their count. The high bit
+// signals loss. A saturated capture must never stop the simulation.
+enum { TRACE_COUNT = 8904, TRACE_DATA = 8912, TRACE_LIMIT = 65536 };
+struct trace_row {
+  uint64_t cycle;
+  uint8_t levels[16], outputs[16];
+  uint16_t mv[16];
+};
+_Static_assert(sizeof(struct trace_row) == 72, "trace protocol");
+
+struct capture {
+  struct trace_row batch[512];
+  uint64_t published;
+  unsigned used, count, indices[70];
+  mask_t levels, outputs;
+  const uint16_t *row;
+  int enabled;
+};
+
+static void flush_trace(int fd, struct capture *c) {
+  if (!c->used)
+    return;
+  ssize_t bytes = c->used * sizeof(struct trace_row);
+  if (pwrite(fd, c->batch, bytes,
+             TRACE_DATA + c->published * sizeof(struct trace_row)) != bytes)
+    fail("trace data");
+  c->published += c->used;
+  c->used = 0;
+  if (pwrite(fd, &c->published, 8, TRACE_COUNT) != 8)
+    fail("trace count");
+}
+
+static void capture_step(int fd, struct capture *c, struct channel *pins,
+                         struct stimulus *analog) {
+  avr_t *avr = analog->avr;
+  mask_t levels = 0, outputs = 0;
+  for (unsigned j = 0; j < c->count; j++) {
+    unsigned i = c->indices[j];
+    if (avr->data[pins[i].addr] & pins[i].bit)
+      levels |= BIT(i);
+    if (avr->data[pins[i].addr + 1] & pins[i].bit)
+      outputs |= BIT(i);
+  }
+  size_t n = analog->mask
+                 ? (avr->cycle - analog->start) / (avr->frequency / 10000)
+                 : 0;
+  const uint16_t *row = analog->mv[n < ADC_ROWS ? n : ADC_ROWS - 1];
+  if (c->row && levels == c->levels && outputs == c->outputs &&
+      (row == c->row || !memcmp(row, c->row, 32))) {
+    c->row = row;
+    return;
+  }
+  if (c->published == TRACE_LIMIT) {
+    uint64_t full = c->published | (UINT64_C(1) << 63);
+    if (pwrite(fd, &full, 8, TRACE_COUNT) != 8)
+      fail("trace overflow");
+    c->enabled = 0;
+    return;
+  }
+  struct trace_row *out = &c->batch[c->used++];
+  out->cycle = avr->cycle;
+  memcpy(out->levels, &levels, 16);
+  memcpy(out->outputs, &outputs, 16);
+  memcpy(out->mv, row, 32);
+  c->levels = levels;
+  c->outputs = outputs;
+  c->row = row;
+  if (c->used == 512)
+    flush_trace(fd, c);
+}
+
 int main(int argc, char **argv) {
   static const struct {
     const char *model, *map;
@@ -257,6 +329,14 @@ int main(int argc, char **argv) {
       fail("UART input IRQ");
     avr_irq_register_notify(xoff, flow, &rx);
   }
+  struct capture trace = {0};
+  ssize_t ext = pread(fd, &trace.published, 8, TRACE_COUNT);
+  if ((ext != 0 && ext != 8) || trace.published)
+    fail("trace header");
+  trace.enabled = ext == 8;
+  for (int i = 0; i < count; i++)
+    if (wired & BIT(i))
+      trace.indices[trace.count++] = i;
   mask_t previous = ~(mask_t)0;
   for (;;) {
     mask_t command;
@@ -307,7 +387,12 @@ int main(int argc, char **argv) {
     if (mailbox)
       receive(fd, avr, &rx);
     uint64_t end = avr->cycle + avr->frequency / 100;
+    // One anchor per block, then every observed instruction-boundary
+    // change. The previous ADC block may have been replaced in place.
+    trace.row = NULL;
     while (avr->cycle < end) {
+      if (trace.enabled)
+        capture_step(fd, &trace, pins, &analog);
       for (int i = 0; i < guarded; i++) {
         uint16_t ddr = guards[i];
         if (bits[i] & (avr->data[ddr] | avr->data[ddr + 1]))
@@ -341,6 +426,7 @@ int main(int argc, char **argv) {
       if (avr->pc >= avr->codeend || avr_run(avr) != cpu_Running)
         fail("MCU stopped");
     }
+    flush_trace(fd, &trace);
     if (tail.total != published) {
       // Invalidate the count during replacement. Readers check it twice.
       uint64_t busy = UINT64_MAX;
@@ -360,6 +446,12 @@ int main(int argc, char **argv) {
     if (pwrite(fd, state, sizeof state, 5664) != sizeof state)
       fail("output");
     usleep(1000);
+  }
+  // Preserve the final quiet interval and the last instruction's GPIO state.
+  if (trace.enabled && trace.published) {
+    trace.row = NULL;
+    capture_step(fd, &trace, pins, &analog);
+    flush_trace(fd, &trace);
   }
   close(fd);
   avr_terminate(avr);

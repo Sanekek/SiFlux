@@ -242,6 +242,14 @@ pub(super) fn run(
                 });
             }
             write_json(dir, "build.json", result)?;
+            let mut recorder = crate::desktop::capture::Recorder::new(
+                control,
+                plan,
+                "Espressif QEMU 9.2.2-20261109",
+                sketch.board.id,
+                sketch.probe.is_some(),
+                None,
+            )?;
             let mut probe = crate::probe::Probe::default();
             let logs = process::run_with_tick(control, root, &sim, &program, &args, deadline, || {
                 let mut bytes = [0; 16];
@@ -263,6 +271,7 @@ pub(super) fn run(
                         state.0
                     }
                 };
+                recorder.poll(sample, command)?;
                 file.write_all_at(&(command as u64).to_le_bytes(), 8)?;
                 if plan.adc.is_some() && command & 3 == 0 {
                     let mut ready = [0; 8];

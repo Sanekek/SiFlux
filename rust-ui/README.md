@@ -331,6 +331,73 @@ An incomplete circuit can still show connections and the wiring issue.
   **Tools → Replay** opens the recorded trace separately from the current
   wiring. Use **Open trace** to return to it. **Previous snapshot** marks
   results from a different project revision or board.
+- Star a board pin and choose **Watch** to focus on it. The desktop saves
+  up to 64 stars keyed by board profile and pin, along with collapsed
+  groups, in local preferences. These choices leave the project unchanged.
+  Watched channels get first priority when a new capture arrives.
+- **Wiring checks** shows the engine's validation issue and offers **Locate**
+  when the message identifies a known endpoint, pin or part. Advisory checks
+  flag direct GPIO-to-LED-to-ground paths without a resistor, shared AVR UART
+  pins, restricted ESP ADC inputs and sampled directions inconsistent with
+  the wiring. Initialization can cause temporary warnings. These checks do
+  not read source code or change run eligibility.
+
+## Logic analyzer
+
+Try **Tools → Replay 2 Hz → Logic analyzer** in the bottom panel. Click
+**Rise** to place A on the next rising edge, then click another edge to
+measure the interval. During a run, expand or right-click a captured pin and
+choose **Show in logic analyzer**. The inspector also has **Open logic analyzer**.
+Replay stays separate from the open circuit.
+
+- **Signals** selects up to eight lanes. Click a lane label to choose the
+  digital trigger or measurement channel. Hover across a waveform to read all
+  lanes at that time. Blue traces show solver inputs in millivolts on a
+  0–5 V scale. Digital outputs with no drive have no level drawn.
+- Wheel over the plot or use **+** and **−** to zoom. Drag horizontally
+  to pan. Click to place alternating **A** and **B** cursors. Shift bypasses
+  snapping to nearby digital edges. **Clear** removes both and disarms the
+  trigger. **Fit** resets the time range and resumes following.
+- **Hold** freezes the view while recording continues. **Follow** returns
+  to the latest capture. **Pause** in the simulation controls pauses the
+  simulation itself. **Rise** and **Fall** hold on a new observed edge during
+  capture, or find the next edge after A in recorded data.
+- The readout uses the last complete rising-to-rising interval in view,
+  limited to the cursor range when both are set. It reports frequency,
+  period, HIGH time and duty cycle, or one complete pulse width when
+  available. Hover over the readout for source, clock, record count and gaps.
+  Timing requires a continuous simulated interval with known drive and
+  no failed or truncated capture. The analyzer never scores a run.
+
+**Capture sources.** The current AVR interactive worker reports wired PIN
+and DDR changes at instruction boundaries in simulator cycles. ADC values
+are the solver stimulus at those boundaries, with a 100 µs solver step.
+Events inside a single instruction may be missed. Older compatible workers
+still run with host sampling. **Tools → Setup and folders → Update simulator**
+offers the optional side-by-side update for cycle capture and can download
+source after approval. No update is needed for replay.
+
+Interactive ESP, older AVR and **Project → Sample pins and UART** use
+**HOST** microseconds from the first ready poll. Sampling includes unassigned
+GPIO for the pin test. Unwired levels may float. Host observations may repeat
+or miss transitions and the ADC estimate is the last row of the most recently
+queued block. Pauses and poll intervals above 50 ms break the trace. Only
+cursor distances are available as host timing. Fixed D13 and GPIO13 checks
+and **REPLAY** use the existing bounded trace window of up to 256 events.
+Omitted events mark the capture incomplete.
+
+The [recorder](../src/desktop/capture.rs) retains up to 65,536 records per
+interactive run. Overflow marks the capture incomplete and leaves simulation
+running. Starting another operation replaces the capture. **CSV** and **VCD**
+export the selected lanes and visible time range to the private **Signal
+captures** folder in the sketchbook. Each format has 16 sequential file slots
+and a 16 MiB limit per file. Move older files out to free slots. Existing files
+stay intact. The header carries the time base, backend, input digest (snapshot
+or replay measurement), range and coverage. CSV uses native ticks, a gap flag
+and empty unknowns. VCD uses picoseconds, unknown bits and 16-bit mV buses.
+A zoomed virtual trace can start with a held value labeled with its source tick.
+Host export preserves the original polls. These are simulation observations
+without bench or electrical qualification.
 
 ## Analog simulation
 
@@ -703,9 +770,11 @@ engine verification suite.
 
 ## Verification record
 
-On Linux x86-64 the frontend checks above passed with 144 offline frontend
+On Linux x86-64 the frontend checks above passed with 153 offline frontend
 tests and four opt-in tests skipped. Headless inspector checks cover search,
-filters, direct-net tracing, invalid circuits, replay labeling, the fixed kit,
+filters, watch persistence, advisory wiring checks, analyzer edge search,
+cursor timing, export permissions and gaps, direct-net tracing, invalid
+circuits, replay labeling, the fixed kit,
 live contacts, pause, stale results and a 180-pixel sidebar. Sketch picker checks cover filtering, keyboard scrolling, click and
 double-click selection, failed reads, unsaved changes and opening copies
 from a second private book. Scripted Codex checks cover progress, cancellation, commentary
@@ -768,6 +837,7 @@ python3 tests/m2.py
 python3 tests/m4.py
 python3 tools/desktop.py --verify
 python3 tests/setup_linux.py
+python3 tests/capture.py
 python3 tests/guard.py
 python3 tools/check_docs.py
 python3 tests/integrity.py

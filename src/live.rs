@@ -661,7 +661,11 @@ impl Tools {
                 use crate::desktop::Sample;
                 use std::os::unix::fs::FileExt;
                 let target = Target::for_profile(sketch.board.id).ok_or("Unsupported interactive target")?;
-                let (worker, worker_hash, wide) = selected.ok_or("Missing simulator selection")?;
+                let (worker, worker_hash, support) = selected.ok_or("Missing simulator selection")?;
+                let wide = matches!(support, interactive::Simulator::Current | interactive::Simulator::Wide);
+                let cycles = support == interactive::Simulator::Current
+                    && sketch.probe.is_none()
+                    && !(plan.inputs.is_empty() && plan.outputs.is_empty() && plan.adc.is_none());
                 if sha(&read(&worker, 8 * 1024 * 1024)?) != worker_hash {
                     return Err("Simulator changed during compilation".into());
                 }
@@ -719,6 +723,18 @@ impl Tools {
                     file.write_all_at(&(inputs as u16).to_le_bytes(), 6)?;
                     file.write_all_at(&(pulls as u16).to_le_bytes(), 8)?;
                 }
+                use crate::desktop::capture::Recorder;
+                if cycles {
+                    Recorder::enable(&file)?;
+                }
+                let mut recorder = Recorder::new(
+                    control,
+                    plan,
+                    &format!("simavr 1.7 ({})", target.mcu()),
+                    sketch.board.id,
+                    sketch.probe.is_some(),
+                    cycles.then_some(target.clock().hz()),
+                )?;
                 write_json(&dir, "build.json", &result)?;
                 let mut adc_mv = None;
                 let mut probe = crate::probe::Probe::default();
@@ -752,6 +768,11 @@ impl Tools {
                             panel.0
                         }
                     };
+                    if cycles {
+                        recorder.read(&file)?;
+                    } else {
+                        recorder.poll(sample, command)?;
+                    }
                     if wide {
                         file.write_all_at(&command.to_le_bytes(), 5648)?;
                     } else {
@@ -790,6 +811,9 @@ impl Tools {
                     }
                     Ok(())
                 })?;
+                if cycles {
+                    recorder.read(&file)?;
+                }
                 // The last worker publication can race the final process tick.
                 poll_uart(&file, control)?;
                 if let Some(pin) = sketch.probe {

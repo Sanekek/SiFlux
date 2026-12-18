@@ -2,6 +2,7 @@
 //! A side-by-side update leaves the original ready record usable by older apps.
 use super::*;
 
+const WIDE: &str = "d927aa9deab458c6e6a52a316c51017fdf22ddafa1d1146b91d2a174f021ad34";
 const UNO_SERIAL: &str = "ce89490fe6a78ce81b8acfd06b990a544df15a51902334334110d72716b8ee1d";
 const OUTPUT_ONLY: &str = "e6a88b945575e3e6f140646bf374a456f15f1e5b36c6f42e317795c36081a137";
 const GPIO_ONLY: &str = "39942121a6a73adcdbf972ee07038609f8bfe40d11222644662f2a74552c0f89";
@@ -9,6 +10,7 @@ const GPIO_ONLY: &str = "39942121a6a73adcdbf972ee07038609f8bfe40d11222644662f2a7
 #[derive(Debug, PartialEq, Eq, Copy, Clone)]
 pub enum Simulator {
     Current,
+    Wide,
     UnoSerial,
     OutputOnly,
     DigitalOnly,
@@ -37,6 +39,7 @@ fn select(root: &Path) -> Result<Option<Worker>> {
     let revision = sha(include_bytes!("../../tools/interactive.c"));
     for (source, support) in [
         (revision.as_str(), Simulator::Current),
+        (WIDE, Simulator::Wide),
         (UNO_SERIAL, Simulator::UnoSerial),
         (OUTPUT_ONLY, Simulator::OutputOnly),
     ] {
@@ -53,6 +56,7 @@ fn select(root: &Path) -> Result<Option<Worker>> {
     }
     let support = match record.interactive_source.as_deref() {
         Some(src) if src == revision => Simulator::Current,
+        Some(WIDE) => Simulator::Wide,
         Some(UNO_SERIAL) => Simulator::UnoSerial,
         Some(OUTPUT_ONLY) => Simulator::OutputOnly,
         Some(GPIO_ONLY) => Simulator::DigitalOnly,
@@ -67,7 +71,7 @@ pub fn simulator(root: &Path) -> Result<Simulator> {
     Ok(select(root)?.map_or(Simulator::Missing, |w| w.support))
 }
 
-pub(super) fn required(root: &Path, adc: bool, wide: bool) -> Result<(PathBuf, String, bool)> {
+pub(super) fn required(root: &Path, adc: bool, wide: bool) -> Result<(PathBuf, String, Simulator)> {
     let worker = select(root)?
         .ok_or("Missing or outdated simulator. Choose Tools → Setup and folders → Update simulator.")?;
     if adc && worker.support == Simulator::DigitalOnly {
@@ -75,10 +79,10 @@ pub(super) fn required(root: &Path, adc: bool, wide: bool) -> Result<(PathBuf, S
             "Analog inputs require a newer simulator. Choose Tools → Setup and folders → Update simulator.".into(),
         );
     }
-    if wide && worker.support != Simulator::Current {
+    if wide && !matches!(worker.support, Simulator::Current | Simulator::Wide) {
         return Err("AVR GPIO requires Tools → Setup and folders → Update simulator.".into());
     }
-    Ok((worker.path, worker.digest, worker.support == Simulator::Current))
+    Ok((worker.path, worker.digest, worker.support))
 }
 
 #[test]
@@ -109,6 +113,8 @@ fn worker_upgrades_are_versioned_and_checked() -> Result<()> {
     assert_eq!(simulator(&root)?, Simulator::Current);
     record("unknown")?;
     assert!(required(&root, false, false).is_err());
+    record(WIDE)?;
+    assert_eq!(required(&root, true, true)?.2, Simulator::Wide);
     record(UNO_SERIAL)?;
     assert_eq!(simulator(&root)?, Simulator::UnoSerial);
     assert!(required(&root, false, true).is_err());
@@ -126,7 +132,7 @@ fn worker_upgrades_are_versioned_and_checked() -> Result<()> {
     let path = overlay.join("interactive");
     stub(&path, b"new")?;
     fs::write(overlay.join("sha256"), sha(b"new"))?;
-    assert_eq!(required(&root, true, false)?, (path.clone(), sha(b"new"), true));
+    assert_eq!(required(&root, true, false)?, (path.clone(), sha(b"new"), Simulator::Current));
     assert_eq!(simulator(&root)?, Simulator::Current);
     stub(&path, b"changed")?;
     assert!(required(&root, true, false).is_err());

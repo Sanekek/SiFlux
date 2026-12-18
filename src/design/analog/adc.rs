@@ -1,9 +1,11 @@
-//! AVR ADC inputs are high impedance. Only the fixed supply rails may be
+//! AVR and ESP ADC inputs are high impedance. Only the fixed supply rails may be
 //! shared with digital I/O. There is no unsampled GPIO-to-ADC feedback.
 use super::*;
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct Plan {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gpios: Vec<u8>,
     pub mask: u16,
     pub reference_mv: u16,
     ids: BTreeSet<String>,
@@ -21,7 +23,14 @@ fn rail(pin: &str) -> bool {
 
 impl Plan {
     pub(in crate::design) fn partition(graph: &mut Design, nets: &mut Nets) -> Result<Option<Self>, String> {
-        let mut mask = 0;
+        let gpios: Vec<_> = graph.esp_adc.iter().copied().collect();
+        let selected: BTreeSet<_> = gpios.iter().map(|n| format!("uno.GPIO{n}")).collect();
+        for pin in &selected {
+            if !nets.iter().any(|net| net.contains(pin)) {
+                return Err(format!("Wire {pin} or turn off ADC mode"));
+            }
+        }
+        let mut mask = ((1u32 << gpios.len()) - 1) as u16;
         for n in 0..16 {
             if nets.iter().any(|net| net.contains(&format!("uno.A{n}"))) {
                 mask |= 1 << n;
@@ -38,9 +47,9 @@ impl Plan {
                 if net.iter().any(|p| rail(p)) {
                     continue;
                 }
-                if net.iter().any(|p| p.starts_with("uno.A") || ids.contains(owner(p))) {
+                if net.iter().any(|p| p.starts_with("uno.A") || selected.contains(p) || ids.contains(owner(p))) {
                     for p in net {
-                        if p.starts_with("uno.D") {
+                        if p.starts_with("uno.D") || (p.starts_with("uno.GPIO") && !selected.contains(p)) {
                             return Err(format!("Separate {p} from the ADC network"));
                         }
                         if owner(p) != "uno" {
@@ -68,7 +77,7 @@ impl Plan {
         for net in nets.iter_mut() {
             let mut pins = vec![];
             net.retain(|p| {
-                let adc = p.starts_with("uno.A") || ids.contains(owner(p));
+                let adc = p.starts_with("uno.A") || selected.contains(p) || ids.contains(owner(p));
                 if adc || rail(p) {
                     pins.push(p.clone());
                 }
@@ -89,7 +98,7 @@ impl Plan {
             return Err("Live ADC supports 24 nets and 12 controls".into());
         }
         let reference_mv = if low_voltage(&graph.parts["uno"]) { 3300 } else { 5000 };
-        Ok(Some(Self { reference_mv, mask, ids, controls, nets: inputs }))
+        Ok(Some(Self { gpios, reference_mv, mask, ids, controls, nets: inputs }))
     }
 }
 
@@ -108,7 +117,10 @@ impl Feed {
         let mut graph: Design = serde_json::from_value(data.clone()).map_err(|e| e.to_string())?;
         graph.parts.retain(|id, _| id == "uno" || plan.ids.contains(id));
         let circuit = Circuit::build(&graph, &plan.nets, &BTreeMap::new())?;
-        let channels = std::array::from_fn(|i| circuit.nodes.get(&format!("uno.A{i}")).copied());
+        let channels = std::array::from_fn(|i| {
+            let key = plan.gpios.get(i).map_or_else(|| format!("uno.A{i}"), |n| format!("uno.GPIO{n}"));
+            circuit.nodes.get(&key).copied()
+        });
         Ok(Self { graph, circuit, channels, tripped: BTreeMap::new(), ticks: 0, positions: BTreeMap::new() })
     }
 
@@ -158,7 +170,8 @@ impl Feed {
                     let v = sample.volts[*i];
                     let limit = f64::from(plan.reference_mv) / 1000.;
                     if !(-1e-9..=limit + 1e-9).contains(&v) {
-                        return Err(format!("A{pin} outside 0–{limit} V at ADC step {}", self.ticks));
+                        let label = plan.gpios.get(pin).map_or_else(|| format!("A{pin}"), |n| format!("GPIO{n}"));
+                        return Err(format!("{label} outside 0–{limit} V at ADC step {}", self.ticks));
                     }
                     row[pin * 2..pin * 2 + 2].copy_from_slice(&((v * 1000.).round() as u16).to_le_bytes());
                 }

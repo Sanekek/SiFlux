@@ -1,7 +1,9 @@
 //! Trusted desktop builds only. No new CLI or MCP operations.
 //! The UI freezes the full snapshot before asking the operator to trust it.
 pub use crate::design::{
-    analog, analog_only, describe, low_voltage, part_offset, project, wiring_board, wiring_kind,
+    ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, analog, analog_only,
+    describe, esp_adc, esp_adc_capability, esp_adc_pin, esp_gpio_direction, low_voltage, part_offset, project,
+    wiring_board, wiring_kind,
 };
 #[cfg(target_os = "linux")]
 pub use crate::live::history::{HistoryEntry, run_history};
@@ -238,9 +240,7 @@ pub fn board_labels() -> Vec<(String, String)> {
 
 /// True for an ESP input-only pin (valid GPIO with no output driver).
 pub fn input_only_gpio(board: &str, pin: u8) -> bool {
-    pin < 64
-        && crate::design::esp_gpio(board)
-            .is_some_and(|(valid, outputs)| valid & (1u64 << pin) != 0 && outputs & (1u64 << pin) == 0)
+    esp_gpio_direction(board, pin) == Some(EspGpioDirection::InputOnly)
 }
 
 /// Check a frozen snapshot without loading tools or touching the filesystem.
@@ -770,6 +770,161 @@ mod input_mode_tests {
             json!({"version":2,"parts":{"uno":"AVR nano"},"layout":{"uno":[0,0]},"wires":[["uno.A6","uno.GND"]]});
         let drives = BTreeMap::from([("uno.A6".into(), analog::Setting::Drive(analog::Drive::High))]);
         assert!(analog::analyze(g.to_string().as_bytes(), &drives, analog::Analysis::Dc).is_err());
+    }
+
+    fn esp_divider(board: &str) -> (Value, u8, u8) {
+        let pin = |unit, channel| crate::design::esp_adc_pin(board, crate::design::EspAdc { unit, channel });
+        let a = pin(1, 0).unwrap();
+        let b = if matches!(board, "esp32c3" | "esp32c6") { pin(1, 3) } else { pin(2, 0) }.unwrap();
+        (
+            json!({"version":2,"parts":{"uno":wiring_kind(board).unwrap(),"w":"Potentiometer","b":"Battery"},
+            "layout":{"uno":[0,0],"w":[200,0],"b":[200,100]},"properties":{"b":{"millivolts":825}},
+            "esp_adc":[a,b],"wires":[["uno.3V3","w.2"],["w.1","uno.GND"],["w.W",format!("uno.GPIO{a}")],
+            ["b.+",format!("uno.GPIO{b}")],["b.-","uno.GND"]]}),
+            a,
+            b,
+        )
+    }
+
+    #[test]
+    #[ignore = "requires approved offline ESP builds and ADC panel"]
+    fn firmware_esp_adc() -> Result<()> {
+        let selected = std::env::var("SIFLUX_TEST_BOARD").ok();
+        let tools = live::esp_wiring_tools()?;
+        let mut tested = 0;
+        for board in crate::boards::BOARDS.iter().filter(|b| crate::design::esp_gpio(b.id).is_some()) {
+            if selected.as_ref().is_some_and(|id| id != board.id) {
+                continue;
+            }
+            let (graph, a, b) = esp_divider(board.id);
+            let source = format!(
+                "void setup(){{Serial.begin(115200);int x=analogRead({a});int y=analogRead({b});Serial.printf(\"ADC=%d,%d!\\n\",x,y);}} void loop(){{delay(10);}}"
+            );
+            let (sketch, _) = prepared(&serde_json::to_vec(
+                &json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"probe":0,"circuit":graph}),
+            )?)?;
+            let control = Control { diagnostics: Some(Default::default()), ..Default::default() };
+            let result = tools.desktop(&control, &sketch);
+            eprintln!("{} {}", board.id, control.diagnostics.unwrap().into_inner().unwrap());
+            let result = result?;
+            let uart: Vec<u8> = serde_json::from_value(result["probe"]["uart"].clone())?;
+            let uart = String::from_utf8_lossy(&uart);
+            eprintln!("{} {} {uart}", board.id, result["run"]);
+            assert!(uart.contains(if board.id == "esp32s2" { "ADC=4096,2048!" } else { "ADC=2048,1024!" }));
+            tested += 1;
+        }
+        assert_eq!(tested, if selected.is_some() { 1 } else { 9 });
+        Ok(())
+    }
+
+    #[test]
+    fn esp_adc_selection_and_bounds() -> Result<()> {
+        let mut count = 0;
+        for board in crate::boards::BOARDS.iter().filter(|b| crate::design::esp_gpio(b.id).is_some()) {
+            let (mut graph, a, b) = esp_divider(board.id);
+            let plan = validated_panel(&graph)?.adc.unwrap();
+            assert_eq!(plan.gpios, [a.min(b), a.max(b)]);
+            let mut feed = analog::adc::Feed::new(&graph, &plan)?;
+            for (setting, expected) in [(0, 0), (500, 1650), (1000, 3300)] {
+                let block = feed.block(&plan, &BTreeMap::from([("w".into(), setting)]))?;
+                for row in block.as_chunks::<32>().0 {
+                    let mv = |i: usize| u16::from_le_bytes([row[i * 2], row[i * 2 + 1]]);
+                    assert_eq!(mv(usize::from(a > b)), expected);
+                    assert_eq!(mv(usize::from(b > a)), 825);
+                }
+            }
+            graph["properties"]["b"]["millivolts"] = json!(3400);
+            assert!(
+                analog::adc::Feed::new(&graph, &plan)?
+                    .block(&plan, &BTreeMap::new())
+                    .unwrap_err()
+                    .contains("outside")
+            );
+            graph["wires"].as_array_mut().unwrap().push(json!(["w.W", "uno.GPIO13"]));
+            assert!(validated_panel(&graph).is_err());
+            count += 1;
+        }
+        assert_eq!(count, 9);
+        let (mut graph, _, _) = esp_divider("esp32c3");
+        for bad in [json!([5]), json!([99]), json!([6]), json!([1]), json!([-1])] {
+            graph["esp_adc"] = bad;
+            assert!(validated_panel(&graph).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires approved ESP ADC panel and offline firmware fixtures"]
+    fn esp_adc_failures() -> Result<()> {
+        let tools = live::esp_wiring_tools()?;
+        let (graph, _, _) = esp_divider("esp32s3");
+        for (body, reason) in [
+            ("pinMode(1,OUTPUT);", "ADC input configured as output"),
+            ("analogRead(2);", "ADC1 channel 1 is not connected"),
+        ] {
+            let source = format!("void setup(){{{body}}} void loop(){{delay(1);}}");
+            let (sketch, _) = prepared(&serde_json::to_vec(
+                &json!({"board":"esp32s3","source":source,"tabs":{},"simulate":true,"probe":0,"circuit":graph}),
+            )?)?;
+            let control = Control { diagnostics: Some(Default::default()), ..Default::default() };
+            let result = tools.desktop(&control, &sketch);
+            let log = control.diagnostics.unwrap().into_inner().unwrap();
+            eprintln!("{log}");
+            assert!(result.is_err() && log.contains(reason), "{result:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires approved live ESP ADC fixture"]
+    fn esp_adc_live_sweep() -> Result<()> {
+        let tools = live::esp_wiring_tools()?;
+        let (graph, _, _) = esp_divider("esp32s3");
+        let source = r#"void setup(){Serial.begin(115200);pinMode(13,OUTPUT);}
+int previousReading = -1;
+void loop() {
+    int v = analogRead(1);
+    if (v != previousReading) {
+        Serial.printf("raw=%d!", v);
+        previousReading = v;
+    }
+    digitalWrite(13, v > 3000);
+    delay(1);
+}"#;
+        let (sketch, _) = prepared(&serde_json::to_vec(
+            &json!({"board":"esp32s3","source":source,"tabs":{},"simulate":true,"circuit":graph}),
+        )?)?;
+        let op = Operation::default();
+        std::thread::scope(|scope| -> Result<()> {
+            let task = scope.spawn(|| tools.desktop(&op.0, &sketch).map_err(|e| e.to_string()));
+            let start = std::time::Instant::now();
+            let mut passed = 0;
+            for (setting, mv) in [(500, 1650), (1000, 3300), (0, 0)] {
+                op.adc_controls(&BTreeMap::from([("w".into(), setting)]));
+                while !task.is_finished() && start.elapsed().as_secs() < 45 {
+                    let sample = op.panel(0);
+                    if sample.ready
+                        && sample.adc_mv.is_some_and(|v| v[0] == mv)
+                        && sample.outputs & (1 << 13) != 0
+                        && (sample.levels & (1 << 13) != 0) == (setting == 1000)
+                    {
+                        passed += 1;
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+            op.panel(1);
+            let result = task.join().unwrap();
+            assert!(result.is_ok(), "{result:?} {:?}", op.0.diagnostics);
+            let result = result?;
+            let (_, tail) = op.uart(0).ok_or("Missing firmware output")?;
+            let uart = String::from_utf8_lossy(&tail);
+            eprintln!("{} {uart}", result["run"]);
+            assert_eq!(passed, 3);
+            assert!(uart.contains("raw=2048!raw=4095!raw=0!"));
+            Ok(())
+        })
     }
 
     fn adc_graph(board: &crate::boards::Board) -> (Value, usize, u32) {

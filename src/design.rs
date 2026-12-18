@@ -65,6 +65,136 @@ fn prefix(kind: &str) -> &'static str {
     if kind.starts_with("ESP ") { "GPIO" } else { "D" }
 }
 
+/// Typed ADC unit and channel for one ESP GPIO.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EspAdc {
+    pub unit: u8,
+    pub channel: u8,
+}
+
+// Arduino-ESP32 3.3.12 include/soc/<chip>/include/soc/adc_channel.h.
+// Each entry is (GPIO number, ADC unit, channel).
+#[rustfmt::skip]
+const ESP32_ADC: &[(u8, u8, u8)] = &[
+    (36, 1, 0), (37, 1, 1), (38, 1, 2), (39, 1, 3),
+    (32, 1, 4), (33, 1, 5), (34, 1, 6), (35, 1, 7),
+    (4, 2, 0), (0, 2, 1), (2, 2, 2), (15, 2, 3), (13, 2, 4),
+    (12, 2, 5), (14, 2, 6), (27, 2, 7), (25, 2, 8), (26, 2, 9),
+];
+#[rustfmt::skip]
+const ESP32S2_ADC: &[(u8, u8, u8)] = &[
+    (1, 1, 0), (2, 1, 1), (3, 1, 2), (4, 1, 3), (5, 1, 4),
+    (6, 1, 5), (7, 1, 6), (8, 1, 7), (9, 1, 8), (10, 1, 9),
+    (11, 2, 0), (12, 2, 1), (13, 2, 2), (14, 2, 3), (15, 2, 4),
+    (16, 2, 5), (17, 2, 6), (18, 2, 7), (19, 2, 8), (20, 2, 9),
+];
+#[rustfmt::skip]
+const ESP32S3_ADC: &[(u8, u8, u8)] = &[
+    (1, 1, 0), (2, 1, 1), (3, 1, 2), (4, 1, 3), (5, 1, 4),
+    (6, 1, 5), (7, 1, 6), (8, 1, 7), (9, 1, 8), (10, 1, 9),
+    (11, 2, 0), (12, 2, 1), (13, 2, 2), (14, 2, 3), (15, 2, 4),
+    (16, 2, 5), (17, 2, 6), (18, 2, 7), (19, 2, 8), (20, 2, 9),
+];
+#[rustfmt::skip]
+const ESP32C3_ADC: &[(u8, u8, u8)] = &[
+    (0, 1, 0), (1, 1, 1), (2, 1, 2), (3, 1, 3), (4, 1, 4),
+    (5, 2, 0),
+];
+#[rustfmt::skip]
+const ESP32C6_ADC: &[(u8, u8, u8)] = &[
+    (0, 1, 0), (1, 1, 1), (2, 1, 2), (3, 1, 3),
+    (4, 1, 4), (5, 1, 5), (6, 1, 6),
+];
+
+fn esp_chip(id: &str) -> Option<u8> {
+    match crate::boards::BOARDS.iter().find(|b| b.id == id)?.pins {
+        crate::boards::Pins::Esp32(chip) => u8::try_from(chip).ok(),
+        _ => None,
+    }
+}
+
+fn esp_adc_table(id: &str) -> Option<&'static [(u8, u8, u8)]> {
+    Some(match esp_chip(id)? {
+        0 => ESP32_ADC,
+        2 => ESP32S2_ADC,
+        9 => ESP32S3_ADC,
+        5 => ESP32C3_ADC,
+        13 => ESP32C6_ADC,
+        _ => return None,
+    })
+}
+
+/// ADC unit and channel for a valid ESP GPIO, if that pin has an ADC channel.
+pub fn esp_adc(id: &str, pin: u8) -> Option<EspAdc> {
+    let table = esp_adc_table(id)?;
+    let (valid, _) = esp_gpio(id)?;
+    if pin >= 64 || valid & (1u64 << pin) == 0 {
+        return None;
+    }
+    let &(_, unit, channel) = table.iter().find(|&&(gpio, _, _)| gpio == pin)?;
+    Some(EspAdc { unit, channel })
+}
+
+/// GPIO for an ESP ADC unit and channel, if that channel exists on the profile.
+pub fn esp_adc_pin(id: &str, adc: EspAdc) -> Option<u8> {
+    let &(gpio, _, _) =
+        esp_adc_table(id)?.iter().find(|&&(_, unit, channel)| unit == adc.unit && channel == adc.channel)?;
+    (esp_adc(id, gpio) == Some(adc)).then_some(gpio)
+}
+
+/// Known one-shot restrictions in the pinned Arduino-ESP32 3.3.12 configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EspAdcFirmware {
+    NoKnownRestriction,
+    Restricted,
+}
+
+/// Shared explanation for the installed-driver ADC2 restriction.
+pub const ESP_ADC2_FIRMWARE_RESTRICTED: &str = "Firmware ADC2 restricted by installed driver";
+
+/// Physical ADC mapping for a valid ESP GPIO plus installed-driver availability.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EspAdcCapability {
+    pub adc: EspAdc,
+    pub firmware: EspAdcFirmware,
+}
+
+impl EspAdcCapability {
+    pub fn warning(self) -> Option<&'static str> {
+        (self.firmware == EspAdcFirmware::Restricted).then_some(ESP_ADC2_FIRMWARE_RESTRICTED)
+    }
+}
+
+/// Physical ADC metadata and installed-driver availability for one ESP GPIO.
+/// Arduino-ESP32 3.3.12 for ESP32-C3 leaves
+/// CONFIG_ADC_ONESHOT_FORCE_USE_ADC2_ON_C3 unset. Continuous sampling
+/// has separate restrictions and is outside this one-shot model.
+pub fn esp_adc_capability(id: &str, pin: u8) -> Option<EspAdcCapability> {
+    let adc = esp_adc(id, pin)?;
+    let firmware = if esp_chip(id) == Some(5) && adc.unit == 2 {
+        EspAdcFirmware::Restricted
+    } else {
+        EspAdcFirmware::NoKnownRestriction
+    };
+    Some(EspAdcCapability { adc, firmware })
+}
+
+/// Digital direction capability for a valid ESP GPIO.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EspGpioDirection {
+    InputOnly,
+    InputOutput,
+}
+
+/// Digital direction capability for a valid ESP GPIO.
+pub fn esp_gpio_direction(id: &str, pin: u8) -> Option<EspGpioDirection> {
+    let (valid, outputs) = esp_gpio(id)?;
+    if pin >= 64 || valid & (1u64 << pin) == 0 {
+        return None;
+    }
+    Some(if outputs & (1u64 << pin) == 0 { EspGpioDirection::InputOnly } else { EspGpioDirection::InputOutput })
+}
+
 /// Whether this wiring profile uses the 3V3 logic rail.
 pub fn low_voltage(kind: &str) -> bool {
     kind.starts_with("ESP ") || matches!(wiring_board(kind), Some("pro328-8" | "pro168-8" | "fio"))
@@ -270,6 +400,8 @@ struct Design {
     layout: BTreeMap<String, [i32; 2]>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     rotations: BTreeMap<String, u16>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    esp_adc: BTreeSet<u8>,
     wires: Vec<[String; 2]>,
 }
 
@@ -455,7 +587,7 @@ impl Design {
     // Compare complete nets, so a stray branch cannot silently disappear.
     fn interactive(&self, nets: &Nets) -> Result<Value, String> {
         // Allow observing a standalone board without external components.
-        if self.parts.len() == 1 && self.wires.is_empty() {
+        if self.esp_adc.is_empty() && self.parts.len() == 1 && self.wires.is_empty() {
             return Ok(json!({"inputs":{}, "outputs":{}}));
         }
         let mut digital = self.clone();
@@ -717,6 +849,17 @@ impl Design {
         if !aliases.is_empty() {
             choices += &format!(" or A0–A{} for analog inputs", aliases.len() - 1);
         }
+        if self.esp_adc.len() > 16 {
+            return Err("Select at most 16 ESP ADC inputs".into());
+        }
+        for &gpio in &self.esp_adc {
+            let cap = wiring_board(&self.parts["uno"])
+                .and_then(|id| esp_adc_capability(id, gpio))
+                .ok_or_else(|| format!("GPIO{gpio} has no ESP ADC channel"))?;
+            if let Some(reason) = cap.warning() {
+                return Err(format!("GPIO{gpio}: {reason}").into());
+            }
+        }
         let board_pins = labels(&self.parts["uno"]);
         let board_labels = board_pins.iter().map(String::as_str).collect::<Vec<_>>();
         let mut pins = BTreeMap::new();
@@ -807,7 +950,9 @@ impl Design {
             Ok(_) => String::new(),
             Err(reason) => format!("F5 digital · {reason}"),
         };
-        let identity = if self.properties.is_empty() {
+        let identity = if !self.esp_adc.is_empty() {
+            json!([self.version, self.parts, nets, self.properties, self.esp_adc])
+        } else if self.properties.is_empty() {
             json!([self.version, self.parts, nets])
         } else {
             json!([self.version, self.parts, nets, self.properties])
@@ -1482,5 +1627,296 @@ mod tests {
             }
         }
         assert_eq!(checked, 5 * 6 + 1, "five classic profiles and S2 GPIO46");
+    }
+
+    const CLASSIC_ADC: &[(u8, u8, u8)] = &[
+        (0, 2, 1),
+        (2, 2, 2),
+        (4, 2, 0),
+        (12, 2, 5),
+        (13, 2, 4),
+        (14, 2, 6),
+        (15, 2, 3),
+        (25, 2, 8),
+        (26, 2, 9),
+        (27, 2, 7),
+        (32, 1, 4),
+        (33, 1, 5),
+        (34, 1, 6),
+        (35, 1, 7),
+        (36, 1, 0),
+        (37, 1, 1),
+        (38, 1, 2),
+        (39, 1, 3),
+    ];
+    const S2_ADC: &[(u8, u8, u8)] = &[
+        (1, 1, 0),
+        (2, 1, 1),
+        (3, 1, 2),
+        (4, 1, 3),
+        (5, 1, 4),
+        (6, 1, 5),
+        (7, 1, 6),
+        (8, 1, 7),
+        (9, 1, 8),
+        (10, 1, 9),
+        (11, 2, 0),
+        (12, 2, 1),
+        (13, 2, 2),
+        (14, 2, 3),
+        (15, 2, 4),
+        (16, 2, 5),
+        (17, 2, 6),
+        (18, 2, 7),
+        (19, 2, 8),
+        (20, 2, 9),
+    ];
+    const S3_ADC: &[(u8, u8, u8)] = &[
+        (1, 1, 0),
+        (2, 1, 1),
+        (3, 1, 2),
+        (4, 1, 3),
+        (5, 1, 4),
+        (6, 1, 5),
+        (7, 1, 6),
+        (8, 1, 7),
+        (9, 1, 8),
+        (10, 1, 9),
+        (11, 2, 0),
+        (12, 2, 1),
+        (13, 2, 2),
+        (14, 2, 3),
+        (15, 2, 4),
+        (16, 2, 5),
+        (17, 2, 6),
+        (18, 2, 7),
+        (19, 2, 8),
+        (20, 2, 9),
+    ];
+    const C3_ADC: &[(u8, u8, u8)] = &[(0, 1, 0), (1, 1, 1), (2, 1, 2), (3, 1, 3), (4, 1, 4), (5, 2, 0)];
+    const C6_ADC: &[(u8, u8, u8)] = &[(0, 1, 0), (1, 1, 1), (2, 1, 2), (3, 1, 3), (4, 1, 4), (5, 1, 5), (6, 1, 6)];
+
+    fn mapped(board: &str) -> Vec<(u8, u8, u8)> {
+        let mut pins: Vec<_> =
+            (0..=u8::MAX).filter_map(|pin| esp_adc(board, pin).map(|adc| (pin, adc.unit, adc.channel))).collect();
+        pins.sort_unstable();
+        pins
+    }
+
+    #[test]
+    fn esp_adc_mapping_matches_headers_for_each_chip_family_and_profile() {
+        for board in ["esp32", "esp32cam", "nodemcu-32s", "esp32doit-devkit-v1", "lolin32"] {
+            assert_eq!(mapped(board), CLASSIC_ADC, "{board}");
+        }
+        assert_eq!(mapped("esp32s2"), S2_ADC);
+        assert_eq!(mapped("esp32s3"), S3_ADC);
+        assert_eq!(mapped("esp32c3"), C3_ADC);
+        assert_eq!(mapped("esp32c6"), C6_ADC);
+        let profiles: Vec<_> =
+            crate::boards::BOARDS.iter().filter(|b| esp_gpio(b.id).is_some()).map(|b| b.id).collect();
+        assert_eq!(profiles.len(), 9);
+        for id in ["uno", "nano", "mega2560", "unknown", ""] {
+            assert_eq!(mapped(id), Vec::new(), "{id}");
+            assert_eq!(esp_adc_pin(id, EspAdc { unit: 1, channel: 0 }), None);
+        }
+    }
+
+    #[test]
+    fn esp_adc_pins_and_channels_are_unique_valid_and_bidirectional() {
+        for board in crate::boards::BOARDS {
+            let Some((valid, outputs)) = esp_gpio(board.id) else { continue };
+            let table = mapped(board.id);
+            let mut pins = BTreeSet::new();
+            let mut channels = BTreeSet::new();
+            for &(pin, unit, channel) in &table {
+                assert!(pin < 64);
+                assert_ne!(valid & (1u64 << pin), 0, "{} GPIO{pin}", board.id);
+                assert!(pins.insert(pin), "{} duplicate GPIO{pin}", board.id);
+                assert!(channels.insert((unit, channel)), "{} duplicate ADC{unit} ch{channel}", board.id);
+                assert!(matches!(unit, 1 | 2));
+                assert!(channel < 10);
+                assert_eq!(esp_adc(board.id, pin), Some(EspAdc { unit, channel }));
+                assert_eq!(esp_adc_pin(board.id, EspAdc { unit, channel }), Some(pin));
+            }
+            for unit in 0..=3u8 {
+                for channel in 0..=15u8 {
+                    let expected =
+                        table.iter().find(|&&(_, u, c)| u == unit && c == channel).map(|&(pin, _, _)| pin);
+                    assert_eq!(esp_adc_pin(board.id, EspAdc { unit, channel }), expected);
+                }
+            }
+            for pin in 0..=63u8 {
+                let expected =
+                    table.iter().find(|&&(p, _, _)| p == pin).map(|&(_, unit, channel)| EspAdc { unit, channel });
+                assert_eq!(esp_adc(board.id, pin), expected, "{} GPIO{pin}", board.id);
+            }
+            assert_eq!(esp_adc(board.id, 64), None);
+            assert_eq!(esp_adc(board.id, u8::MAX), None);
+            let kind = wiring_kind(board.id).unwrap();
+            for pin in (0..=63u8).filter(|p| outputs & (1u64 << p) == 0 && valid & (1u64 << p) != 0) {
+                assert!(!analog_only(&kind, &format!("uno.GPIO{pin}")));
+            }
+            if let Some(&(pin, _, _)) = table.iter().find(|&&(p, _, _)| outputs & (1u64 << p) != 0) {
+                let g = led_graph(&kind, pin);
+                let result = check(&g).unwrap();
+                assert_eq!(result["ready"], true, "{} GPIO{pin}: {}", board.id, result["issue"]);
+                assert_eq!(result["interactive"]["outputs"]["led"], pin);
+            }
+        }
+        for pin in 34..=39 {
+            assert!(esp_adc("esp32", pin).is_some());
+            assert_eq!(esp_gpio("esp32").unwrap().1 & (1u64 << pin), 0);
+        }
+        let classic = mapped("esp32");
+        assert!(!classic.contains(&(1, 1, 0)));
+        assert_eq!(esp_adc_pin("esp32", EspAdc { unit: 1, channel: 8 }), None);
+        assert_eq!(esp_adc_pin("esp32c3", EspAdc { unit: 2, channel: 1 }), None);
+        assert_eq!(esp_adc_pin("esp32c6", EspAdc { unit: 2, channel: 0 }), None);
+        assert_eq!(esp_adc_pin("esp32s2", EspAdc { unit: 1, channel: 10 }), None);
+        assert_eq!(esp_adc_pin("esp32s3", EspAdc { unit: 0, channel: 0 }), None);
+        assert!(analog_only(&wiring_kind("nano").unwrap(), "uno.A6"));
+        assert!(analog_only(&wiring_kind("nano").unwrap(), "uno.A7"));
+    }
+
+    #[test]
+    fn esp_adc_mapping_rejects_invalid_endpoints_and_pin_shorts() {
+        for (board, bad) in [
+            ("esp32", "uno.GPIO40"),
+            ("esp32", "uno.GPIO46"),
+            ("esp32", "uno.GPIO"),
+            ("esp32", "uno.GPIO36x"),
+            ("esp32s2", "uno.GPIO22"),
+            ("esp32s2", "uno.GPIO47"),
+            ("esp32c3", "uno.GPIO22"),
+            ("esp32c6", "uno.GPIO31"),
+            ("esp32", "uno.A0"),
+        ] {
+            let kind = wiring_kind(board).unwrap();
+            let g = graph(&kind, &[("b", "Pushbutton")], json!([[bad, "b.A"], ["b.B", "uno.GND"]]));
+            let error = check(&g).unwrap_err().to_string();
+            for expected in ["Unknown pin", bad, "Fix"] {
+                assert!(error.contains(expected), "{board} {bad}: missing {expected} in {error}");
+            }
+        }
+        for (board, a, b) in [("esp32", "uno.GPIO36", "uno.GPIO4"), ("esp32s2", "uno.GPIO10", "uno.GPIO11")] {
+            let kind = wiring_kind(board).unwrap();
+            let g = graph(&kind, &[("sw", "Pushbutton")], json!([[a, "sw.A"], [b, "sw.A"], ["sw.B", "uno.GND"]]));
+            let result = check(&g).unwrap();
+            assert_eq!(result["ready"], false, "{board}");
+            let issue = result["issue"].as_str().unwrap();
+            for expected in
+                ["Possible MCU pin short", a.strip_prefix("uno.").unwrap(), b.strip_prefix("uno.").unwrap()]
+            {
+                assert!(issue.contains(expected), "{board}: missing {expected} in {issue}");
+            }
+        }
+    }
+
+    #[test]
+    fn esp_adc_pins_remain_digital_and_input_only_rules_still_apply() {
+        for board in crate::boards::BOARDS {
+            let Some((_, outputs)) = esp_gpio(board.id) else { continue };
+            let kind = wiring_kind(board.id).unwrap();
+            for (pin, mapping) in (0..=63u8).filter_map(|pin| esp_adc(board.id, pin).map(|adc| (pin, adc))) {
+                assert!(!analog_only(&kind, &format!("uno.GPIO{pin}")));
+                let input = contact_graph(&kind, "Pushbutton", pin, false, Some("pullup"));
+                let result = check(&input).unwrap();
+                assert_eq!(result["ready"], true, "{} GPIO{pin}: {}", board.id, result["issue"]);
+                assert_eq!(result["interactive"]["inputs"]["sw"]["pin"], pin);
+                let high = contact_graph(&kind, "Pushbutton", pin, true, Some("pulldown"));
+                let result = check(&high).unwrap();
+                assert_eq!(result["ready"], true, "{} GPIO{pin} active-high: {}", board.id, result["issue"]);
+                let result = check(&led_graph(&kind, pin)).unwrap();
+                if outputs & (1u64 << pin) != 0 {
+                    assert_eq!(result["ready"], true, "{} GPIO{pin} output: {}", board.id, result["issue"]);
+                    assert_eq!(result["interactive"]["outputs"]["led"], pin);
+                } else {
+                    assert_eq!(result["ready"], false, "{} GPIO{pin}", board.id);
+                    assert!(result["issue"].as_str().unwrap().contains("input only"));
+                }
+                assert_eq!(esp_adc(board.id, pin), Some(mapping));
+            }
+        }
+    }
+
+    #[test]
+    fn esp_adc_capabilities_separate_physical_mapping_from_driver_availability() {
+        assert_eq!(
+            esp_adc_capability("esp32c3", 5),
+            Some(EspAdcCapability { adc: EspAdc { unit: 2, channel: 0 }, firmware: EspAdcFirmware::Restricted })
+        );
+        assert_eq!(esp_adc_capability("esp32c3", 5).unwrap().warning(), Some(ESP_ADC2_FIRMWARE_RESTRICTED));
+        assert_eq!(
+            esp_adc_capability("esp32c3", 0),
+            Some(EspAdcCapability {
+                adc: EspAdc { unit: 1, channel: 0 },
+                firmware: EspAdcFirmware::NoKnownRestriction
+            })
+        );
+        assert_eq!(esp_adc_capability("esp32c3", 0).unwrap().warning(), None);
+        assert_eq!(
+            esp_adc_capability("esp32", 36),
+            Some(EspAdcCapability {
+                adc: EspAdc { unit: 1, channel: 0 },
+                firmware: EspAdcFirmware::NoKnownRestriction
+            })
+        );
+        assert_eq!(
+            esp_adc_capability("esp32", 4),
+            Some(EspAdcCapability {
+                adc: EspAdc { unit: 2, channel: 0 },
+                firmware: EspAdcFirmware::NoKnownRestriction
+            })
+        );
+        assert_eq!(esp_adc_capability("esp32", 23), None);
+        assert_eq!(esp_adc_capability("esp32c3", 6), None);
+        assert_eq!(esp_adc_capability("esp32c3", 64), None);
+        assert_eq!(esp_adc_capability("nano", 0), None);
+        assert_eq!(esp_adc_capability("unknown", 0), None);
+        for board in crate::boards::BOARDS {
+            let Some((valid, _)) = esp_gpio(board.id) else { continue };
+            for pin in 0..=63u8 {
+                let mapped = esp_adc(board.id, pin);
+                let capability = esp_adc_capability(board.id, pin);
+                assert_eq!(capability.map(|c| c.adc), mapped, "{} GPIO{pin}", board.id);
+                if let Some(cap) = capability {
+                    let restricted = board.id == "esp32c3" && cap.adc.unit == 2;
+                    assert_eq!(cap.firmware == EspAdcFirmware::Restricted, restricted, "{} GPIO{pin}", board.id);
+                    assert_eq!(cap.warning().is_some(), restricted, "{} GPIO{pin}", board.id);
+                } else {
+                    assert!(mapped.is_none(), "{} GPIO{pin}", board.id);
+                }
+                if valid & (1u64 << pin) == 0 {
+                    assert!(esp_adc_capability(board.id, pin).is_none());
+                    assert!(esp_gpio_direction(board.id, pin).is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn esp_gpio_direction_reports_input_only_and_bidirectional_pins() {
+        assert_eq!(esp_gpio_direction("esp32", 36), Some(EspGpioDirection::InputOnly));
+        assert_eq!(esp_gpio_direction("esp32", 34), Some(EspGpioDirection::InputOnly));
+        assert_eq!(esp_gpio_direction("esp32", 23), Some(EspGpioDirection::InputOutput));
+        assert_eq!(esp_gpio_direction("esp32s2", 46), Some(EspGpioDirection::InputOnly));
+        assert_eq!(esp_gpio_direction("esp32c3", 5), Some(EspGpioDirection::InputOutput));
+        assert_eq!(esp_gpio_direction("esp32c6", 6), Some(EspGpioDirection::InputOutput));
+        assert_eq!(esp_gpio_direction("esp32", 40), None);
+        assert_eq!(esp_gpio_direction("esp32c3", 22), None);
+        assert_eq!(esp_gpio_direction("esp32", 64), None);
+        assert_eq!(esp_gpio_direction("uno", 2), None);
+        assert_eq!(esp_gpio_direction("unknown", 2), None);
+        for board in crate::boards::BOARDS {
+            let Some((valid, outputs)) = esp_gpio(board.id) else { continue };
+            for pin in 0..=63u8 {
+                let expected = (valid & (1u64 << pin) != 0).then_some(if outputs & (1u64 << pin) == 0 {
+                    EspGpioDirection::InputOnly
+                } else {
+                    EspGpioDirection::InputOutput
+                });
+                assert_eq!(esp_gpio_direction(board.id, pin), expected, "{} GPIO{pin}", board.id);
+            }
+        }
     }
 }

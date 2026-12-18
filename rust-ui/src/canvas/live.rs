@@ -49,7 +49,8 @@ impl Item {
                         let ends = net.as_array().into_iter().flatten().filter_map(Value::as_str);
                         if ends.clone().any(|p| p.split_once('.').is_some_and(|(part, _)| part == id)) {
                             pins.extend(
-                                ends.filter_map(|p| p.strip_prefix("uno.")).filter(|p| p.starts_with('A')),
+                                ends.filter_map(|p| p.strip_prefix("uno."))
+                                    .filter(|p| p.starts_with('A') || p.starts_with("GPIO")),
                             );
                         }
                     }
@@ -304,6 +305,13 @@ impl Canvas {
                 if let Some(values) = sample.adc_mv {
                     for (n, mv) in values.into_iter().enumerate() {
                         if mask & (1 << n) != 0 {
+                            if let Some(pin) = adc["gpios"][n].as_u64() {
+                                let max =
+                                    if self.info["graph"]["parts"]["uno"] == "ESP esp32s2" { 8191 } else { 4095 };
+                                let code = (u64::from(mv) * max + reference / 2) / reference;
+                                ui.monospace(format!("GPIO{pin}  {:.3} V  ≈ {code}/{max}", f64::from(mv) / 1000.));
+                                continue;
+                            }
                             let code = u64::from(mv) * 1023 / reference;
                             ui.monospace(format!("A{n}  {:.3} V  ≈ {code}/1023", f64::from(mv) / 1000.));
                         }

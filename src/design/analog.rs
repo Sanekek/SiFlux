@@ -478,6 +478,68 @@ mod tests {
     }
 
     #[test]
+    fn esp_standalone_dividers_use_3v3_adc_gpio_and_digital_drives() {
+        for board in crate::boards::BOARDS {
+            let Some(pin) = crate::design::esp_adc_pin(board.id, crate::design::EspAdc { unit: 1, channel: 0 })
+            else {
+                continue;
+            };
+            let kind = crate::design::wiring_kind(board.id).unwrap();
+            let signal = format!("uno.GPIO{pin}");
+            let mut pot = graph(
+                json!({"RV1":"Potentiometer"}),
+                json!([["uno.3V3", "RV1.2"], ["RV1.1", "uno.GND"], ["RV1.W", signal]]),
+                json!({"RV1":{"ohms":10000}}),
+            );
+            pot["parts"]["uno"] = json!(kind);
+            for (wiper, expected) in [(0., 0.), (0.5, 1.65), (1., 3.3)] {
+                let t = run(&pot, &[("RV1", Setting::Wiper(wiper))], Dc).unwrap();
+                assert_eq!(t.supply_v, 3.3, "{}", board.id);
+                close(volts(&t, &signal), expected, 1e-4);
+            }
+            let mut photo = graph(
+                json!({"LDR1":"Photoresistor","R1":"Resistor"}),
+                json!([["uno.3V3", "R1.1"], ["R1.2", "LDR1.1"], ["LDR1.1", signal], ["LDR1.2", "uno.GND"]]),
+                json!({"LDR1":{"ohms":10000},"R1":{"ohms":10000}}),
+            );
+            photo["parts"]["uno"] = json!(kind);
+            let mut previous = f64::INFINITY;
+            for (light, ldr) in [(0., 1_000_000.), (0.5, 10_000.), (1., 100.)] {
+                let t = run(&photo, &[("LDR1", Setting::Light(light))], Dc).unwrap();
+                let voltage = volts(&t, &signal);
+                close(voltage, 3.3 * ldr / (10000. + ldr), 1e-8);
+                assert!(voltage < previous, "{} brighter light lowered {voltage} below {previous}", board.id);
+                previous = voltage;
+            }
+            let mut over = graph(
+                json!({"b":"Battery"}),
+                json!([[signal, "b.+"], ["b.-", "uno.GND"]]),
+                json!({"b":{"millivolts":6000}}),
+            );
+            over["parts"]["uno"] = json!(kind);
+            close(volts(&run(&over, &[], Dc).unwrap(), &signal), 6., 1e-9);
+        }
+        let mut driven = graph(
+            json!({"r":"Resistor"}),
+            json!([["uno.GPIO4", "r.1"], ["r.2", "uno.GND"]]),
+            json!({"r":{"ohms":1000}}),
+        );
+        driven["parts"]["uno"] = json!("ESP esp32");
+        for (setting, expected) in [
+            (Drive::Floating, 0.),
+            (Drive::Low, 0.),
+            (Drive::High, 3.3 * 1000. / 1025.),
+            (Drive::PullUp, 3.3 * 1000. / 31000.),
+        ] {
+            close(
+                volts(&run(&driven, &[("uno.GPIO4", Setting::Drive(setting))], Dc).unwrap(), "uno.GPIO4"),
+                expected,
+                1e-9,
+            );
+        }
+    }
+
+    #[test]
     fn rc_and_rl_at_one_time_constant_converge_with_halved_step() {
         for (kind, property, seconds) in [
             ("Capacitor", json!({"picofarads":1000000}), 0.001),

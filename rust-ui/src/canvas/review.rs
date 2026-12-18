@@ -230,8 +230,12 @@ impl Review {
         let p = ui.painter().with_clip_rect(ui.clip_rect().intersect(bounds));
         view.grid(&p);
         match self.mode {
-            Mode::Before => self.before.render(&p, view, None, None, None),
-            Mode::After => self.after.render(&p, view, None, None, None),
+            Mode::Before => {
+                self.before.render(&p, view, None, None, None);
+            }
+            Mode::After => {
+                self.after.render(&p, view, None, None, None);
+            }
             Mode::Changes => {
                 self.before.render(&p, view, None, None, Some(&self.old));
                 self.after.render(&p, view, None, None, Some(&self.new));

@@ -91,7 +91,9 @@ impl Panel {
                             self.probe = trace
                                 .nets
                                 .iter()
-                                .position(|net| net.iter().any(|p| p.starts_with("uno.A")))
+                                .position(|net| {
+                                    net.iter().any(|p| p.starts_with("uno.A") || p.starts_with("uno.GPIO"))
+                                })
                                 .unwrap_or(1.min(trace.nets.len() - 1));
                         }
                         self.result = Some(trace);
@@ -177,6 +179,7 @@ impl Panel {
         if self.steps == 0 {
             self.setup(info);
         }
+        let board = info["graph"]["parts"]["uno"].as_str().and_then(embedded_lab::desktop::wiring_board);
         let mut open = true;
         Window::new("Analog")
             .id(Id::new("analog-window"))
@@ -202,7 +205,9 @@ impl Panel {
                     ui.label("Solving…");
                 }
                 if let Some(trace) = &self.result {
-                    ui.push_id("analog-results", |ui| measurements(ui, trace, &mut self.cursor, &mut self.probe));
+                    ui.push_id("analog-results", |ui| {
+                        measurements(ui, trace, &mut self.cursor, &mut self.probe, board)
+                    });
                 }
             });
         self.open = open;
@@ -229,7 +234,35 @@ impl Panel {
     }
 }
 
-fn measurements(ui: &mut Ui, t: &Trace, cursor: &mut usize, probe: &mut usize) {
+fn ideal_esp_code(v: f64) -> u32 {
+    ((v / 3.3) * 4095.).round().clamp(0., 4095.) as u32
+}
+
+fn esp_gpio_note(net: &[String], board: Option<&str>, v: f64) -> Option<String> {
+    let board = board?;
+    let mut adc = vec![];
+    for pin in net {
+        let Some(n) = pin.strip_prefix("uno.GPIO").and_then(|n| n.parse::<u8>().ok()) else {
+            continue;
+        };
+        if let Some(cap) = embedded_lab::desktop::esp_adc_capability(board, n) {
+            let mut note = format!("GPIO{n} ADC{} ch{}", cap.adc.unit, cap.adc.channel);
+            if let Some(warning) = cap.warning() {
+                note.push_str(&format!(" · {warning}"));
+            }
+            adc.push(note);
+        }
+    }
+    if adc.is_empty() {
+        return None;
+    }
+    if !(0.0..=3.3).contains(&v) {
+        return Some(format!("  {} · outside 0–3.3 V", adc.join(", ")));
+    }
+    Some(format!("  {} · ideal 12-bit {} / 4095", adc.join(", "), ideal_esp_code(v)))
+}
+
+fn measurements(ui: &mut Ui, t: &Trace, cursor: &mut usize, probe: &mut usize, board: Option<&str>) {
     let count = t.samples.len();
     if count > 1 {
         let is_v = *probe < t.nets.len();
@@ -286,8 +319,12 @@ fn measurements(ui: &mut Ui, t: &Trace, cursor: &mut usize, probe: &mut usize) {
         if net.len() > 3 {
             label += &format!(" +{}", net.len() - 3);
         }
-        if net.iter().any(|p| p.starts_with("uno.GPIO")) && !(0.0..=3.3).contains(&v) {
-            label += "  outside 0–3.3 V";
+        if net.iter().any(|p| p.starts_with("uno.GPIO")) {
+            if let Some(note) = esp_gpio_note(net, board, v) {
+                label += &note;
+            } else if !(0.0..=3.3).contains(&v) {
+                label += "  outside 0–3.3 V";
+            }
         } else if net.iter().any(|p| p.starts_with("uno.A") || p.starts_with("uno.D"))
             && !(0.0..=t.supply_v).contains(&v)
         {
@@ -308,6 +345,59 @@ fn measurements(ui: &mut Ui, t: &Trace, cursor: &mut usize, probe: &mut usize) {
     }
     ui.colored_label(
         MUTED,
-        "Select a row to plot it. Ideal ADC codes use the board supply. Transients start with zero stored energy.",
+        "Select a row to plot it. Ideal AVR codes use the board supply (10-bit). ESP estimates are idealized 12-bit codes over 0–3.3 V with endpoint saturation, not a calibrated ADC transfer function. Transients start with zero stored energy.",
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn net(pins: &[&str]) -> Vec<String> {
+        pins.iter().map(|p| (*p).into()).collect()
+    }
+
+    #[test]
+    fn ideal_esp_codes_cover_zero_midpoint_full_scale_and_clamp() {
+        assert_eq!(ideal_esp_code(0.), 0);
+        assert_eq!(ideal_esp_code(1.65), 2048);
+        assert_eq!(ideal_esp_code(3.3), 4095);
+        assert_eq!(ideal_esp_code(1.0), 1241);
+        assert_eq!(ideal_esp_code(-1.0), 0);
+        assert_eq!(ideal_esp_code(4.0), 4095);
+    }
+
+    #[test]
+    fn esp_readout_lists_every_adc_pin_and_rejects_non_adc_or_out_of_range() {
+        let single = net(&["uno.GPIO36", "RV1.W"]);
+        assert_eq!(
+            esp_gpio_note(&single, Some("esp32"), 1.65).unwrap(),
+            "  GPIO36 ADC1 ch0 · ideal 12-bit 2048 / 4095"
+        );
+        let multiple = net(&["uno.GPIO36", "uno.GPIO4"]);
+        assert_eq!(
+            esp_gpio_note(&multiple, Some("esp32"), 3.3).unwrap(),
+            "  GPIO36 ADC1 ch0, GPIO4 ADC2 ch0 · ideal 12-bit 4095 / 4095"
+        );
+        let non_adc = net(&["uno.GPIO23"]);
+        assert_eq!(esp_gpio_note(&non_adc, Some("esp32"), 1.65), None);
+        assert_eq!(esp_gpio_note(&non_adc, Some("esp32"), 3.4), None);
+        for v in [3.4, -0.1, f64::NAN] {
+            assert_eq!(
+                esp_gpio_note(&single, Some("esp32"), v).as_deref(),
+                Some("  GPIO36 ADC1 ch0 · outside 0–3.3 V")
+            );
+            assert_eq!(esp_gpio_note(&single, None, v), None);
+        }
+        let c3 = net(&["uno.GPIO5"]);
+        assert_eq!(
+            esp_gpio_note(&c3, Some("esp32c3"), 1.65).unwrap(),
+            "  GPIO5 ADC2 ch0 · Firmware ADC2 restricted by installed driver · ideal 12-bit 2048 / 4095"
+        );
+        assert_eq!(
+            esp_gpio_note(&c3, Some("esp32c3"), 3.4).unwrap(),
+            "  GPIO5 ADC2 ch0 · Firmware ADC2 restricted by installed driver · outside 0–3.3 V"
+        );
+        assert_eq!(esp_gpio_note(&single, Some("nano"), 1.65), None);
+    }
 }

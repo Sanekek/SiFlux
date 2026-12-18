@@ -179,3 +179,26 @@ fn analog_only_panel_shows_solver_voltage_and_code() {
     b.label("ADC inputs · 3.3 V reference");
     b.label("A7  3.300 V  ≈ 1023/1023");
 }
+
+#[test]
+fn esp_dividers_show_native_codes_and_adjust_the_selected_control() {
+    for (board, pin, code) in
+        [("esp32", 36, "2048/4095"), ("esp32s2", 1, "4096/8191"), ("esp32c6", 0, "2048/4095")]
+    {
+        for (example, id, label) in
+            [("ESP32 Potentiometer", "RV1", "Wiper"), ("ESP32 Photoresistor", "LDR1", "Light")]
+        {
+            let graph = crate::project::Project::new_for(example, Some(board)).graph.unwrap();
+            let mut b = Board::new(&graph.to_string());
+            let mut mv = [0; 16];
+            mv[0] = 1650;
+            b.sample.adc_mv = Some(mv);
+            b.label(&format!("GPIO{pin}  1.650 V  ≈ {code}"));
+            let slider = b.label(label);
+            let dock = b.canvas.live.dock.unwrap();
+            b.click(pos2(dock.left() + 26., slider.center().y + 23.));
+            assert!(b.contacts.adc[id] < 100);
+            assert_eq!(b.graph, graph);
+        }
+    }
+}

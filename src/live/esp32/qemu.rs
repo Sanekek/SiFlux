@@ -188,7 +188,38 @@ pub(super) fn run(
                 }
             }
             let file = fs::File::options().create_new(true).read(true).write(true).open(sim.join("panel"))?;
-            file.set_len(56)?;
+            // The original 56 GPIO bytes precede a GPIO mask, 16 channel keys,
+            // an eight-byte ownership flag and 100 rows of 16 little-endian mV values.
+            // QEMU clears the flag only after copying the entire block.
+            file.set_len(3288)?;
+            let mut adc_mv = None;
+            let mut adc = if let Some(config) = &plan.adc {
+                let mut keys = [0u8; 16];
+                let mut mask = 0u64;
+                for (slot, &pin) in config.gpios.iter().enumerate() {
+                    let mapping = crate::design::esp_adc(sketch.board.id, pin).ok_or("Missing ESP ADC mapping")?;
+                    keys[slot] = mapping.unit * 16 + mapping.channel;
+                    mask |= 1 << pin;
+                }
+                file.write_all_at(&mask.to_le_bytes(), 56)?;
+                file.write_all_at(&keys, 64)?;
+                let graph = sketch.circuit.as_ref().ok_or("Missing ADC circuit")?;
+                Some((config, crate::design::analog::adc::Feed::new(graph, config)?))
+            } else {
+                None
+            };
+            let mut queue = |positions: &std::collections::BTreeMap<String, u16>| -> std::io::Result<_> {
+                let Some((config, feed)) = &mut adc else { return Ok(None) };
+                let block = feed.block(config, positions).map_err(std::io::Error::other)?;
+                file.write_all_at(&block, 88)?;
+                file.write_all_at(&1u64.to_le_bytes(), 80)?;
+                let last = &block[block.len() - 32..];
+                Ok(Some(std::array::from_fn(|i| u16::from_le_bytes([last[i * 2], last[i * 2 + 1]]))))
+            };
+            if plan.adc.is_some() {
+                let positions = control.adc.lock().map_err(|_| "ADC unavailable")?.clone();
+                adc_mv = queue(&positions)?;
+            }
             file.write_all_at(&external.to_le_bytes(), 40)?;
             file.write_all_at(&high.to_le_bytes(), 48)?;
             file.write_all_at(&inputs.to_le_bytes(), 0)?;
@@ -198,6 +229,18 @@ pub(super) fn run(
                 "s2_prototype":machine=="esp32s2","plan":plan,"observer":pins,"icount_shift":3,
                 "coverage":"GPIO OUT/ENABLE, digital pulls and wired contacts. Unbiased unwired inputs read low. No pad routing, peripheral signals or electrical verdict.",
                 "step_ns":10000000,"first_sample_ns":1000000000,"controls_recorded":sketch.probe.is_some()});
+            if plan.adc.is_some() {
+                result["interactive"]["backend"] =
+                    json!("Espressif QEMU 9.2.2-20261109 · GPIO and SAR ADC registers");
+                result["interactive"]["coverage"] = json!(
+                    "GPIO OUT/ENABLE, contacts and selected analogRead inputs. No ADC calibration, attenuation, loading, continuous mode or electrical verdict."
+                );
+                result["interactive"]["adc_model"] = json!({
+                    "mode":"ideal single-ended one-shot","full_scale_mv":3300,
+                    "bits":if machine=="esp32s2"{13}else{12},"step_ns":100000,
+                    "boot":"first block final sample held until first GPIO publication"
+                });
+            }
             write_json(dir, "build.json", result)?;
             let mut probe = crate::probe::Probe::default();
             let logs = process::run_with_tick(control, root, &sim, &program, &args, deadline, || {
@@ -206,7 +249,7 @@ pub(super) fn run(
                 let levels = u64::from_le_bytes(bytes[..8].try_into().expect("eight level bytes"));
                 let direction = u64::from_le_bytes(bytes[8..].try_into().expect("eight direction bytes"));
                 let sample = crate::desktop::Sample {
-                    adc_mv: None,
+                    adc_mv,
                     ready: levels >> 63 != 0,
                     levels: (levels & valid).into(),
                     outputs: (direction & outputs).into(),
@@ -220,7 +263,17 @@ pub(super) fn run(
                         state.0
                     }
                 };
-                file.write_all_at(&(command as u64).to_le_bytes(), 8)
+                file.write_all_at(&(command as u64).to_le_bytes(), 8)?;
+                if plan.adc.is_some() && command & 3 == 0 {
+                    let mut ready = [0; 8];
+                    file.read_exact_at(&mut ready, 80)?;
+                    if ready == [0; 8] {
+                        let positions =
+                            control.adc.lock().map_err(|_| std::io::Error::other("ADC unavailable"))?.clone();
+                        adc_mv = queue(&positions)?;
+                    }
+                }
+                Ok(())
             })?;
             let mut done = [0; 8];
             file.read_exact_at(&mut done, 32)?;

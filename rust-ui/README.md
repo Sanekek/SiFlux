@@ -300,8 +300,44 @@ voltage or current. Change the wiper to run again.
 The [solver](../src/design/analog.rs) works offline with any version 2
 custom drawing within its limits. It runs on demand in a worker thread.
 It uses no compiler, firmware, external simulator or physical device.
-The standalone AVR readout uses an ideal 10-bit converter with the board supply as its reference. Editing clears the analysis. Controls and samples are temporary.
+The standalone AVR readout uses an ideal 10-bit converter with the board supply as its reference. For ESP GPIO nets between 0 V and 3.3 V, the readout lists each mapped `GPIO`, ADC unit and channel with an idealized 12-bit estimate `round(v / 3.3 × 4095)` clamped to 0–4095. This is not a calibrated ESP ADC transfer function: attenuation, reference tolerance, noise and nonlinearity are unmodeled. Voltages outside 0–3.3 V display an `outside 0–3.3 V` warning and no estimate. Nets without a mapped ADC GPIO show no ADC note. Multiple mapped ADC GPIOs on one net are all listed. See the [ESP ADC mapping](../M4.md#esp-standalone-analog-inputs).
+Editing clears the analysis. Controls and samples are temporary.
+The ESP mapping keeps physical ADC capability separate from installed-driver availability. The Arduino-ESP32 3.3.12 driver configured for ESP32-C3 leaves ADC2 force-use options unset and restricts ADC2, so GPIO5 shows `ADC2 ch0 · Firmware ADC2 restricted by installed driver` in pin descriptions, editor hints and Analog readouts while retaining its mapping and idealized estimate. C3 ADC1 and the other eight profiles do not receive that warning. Hovering any ESP GPIO shows its digital direction capability, input-only status when applicable, mapped ADC unit and channel or `No ADC channel`, the C3 ADC2 restriction where relevant and standalone analog availability.
 For sketch input use [F5 with live ADC](#live-adc-and-buzzer).
+
+For an ESP example choose any of the nine ESP profiles, then
+**Tools → ESP32 potentiometer divider** or **Tools → ESP32 photoresistor
+divider**. The generator follows the selected ESP board, uses 3V3 and GND,
+and wires ADC1 channel 0 (GPIO36 on classic ESP32, GPIO1 on S2/S3, GPIO0
+on C3/C6). Open **Analog** at the bottom of the canvas. The potentiometer
+starts at 1.65 V, showing `ADC1 ch0 · ideal 12-bit 2048 / 4095`; 0% and
+100% wiper saturate at 0 and 4095. The photoresistor example uses R1 from
+3V3 to the GPIO and LDR1 from the GPIO to GND, so its 50% light midpoint
+is 1.65 V and brighter light lowers the GPIO voltage. ESP GPIOs keep
+their Hi-Z, LOW, HIGH, Pull-up and Pulse drive controls in Analog; ADC
+capability does not make them analog-only. The bundled sketches use `analogRead()` in F5.
+
+### Live ESP analog inputs
+
+Install the [updated QEMU panel](../M4.md#esp-wiring-and-gpio) and open either
+ESP divider. Press **F5** and move the wiper or light slider. The inspector
+shows the most recently queued voltage and estimated code. Stop the run
+to see captured UART0 output. Firmware can read a different sample.
+
+For custom circuits click the wired GPIO, then **Use ADC** in the canvas
+toolbar. Select the pin again and choose **Use digital** to switch back.
+Digital is the default. Keep ADC networks separate from digital signals
+except for shared supply rails. Up to 16 ADC inputs share the solver bounds
+below. C3 GPIO5 remains available for standalone analysis only as an ADC.
+Older projects carrying `.siflux-standalone-analog` remain standalone.
+Open a new divider from Tools to try the live version.
+
+The [live model](../M4.md#live-esp-adc) supports default one-shot raw reads
+over an ideal 0–3.3 V span. The S2 firmware defaults to 13 bits (0–8191).
+The other profiles default to 12 bits (0–4095). Standalone Analog always
+displays a 12-bit ESP estimate. Calibration, `analogReadMilliVolts()`,
+attenuation changes, continuous conversions and electrical loading are
+outside the model. Sketches are not scanned for unsupported calls.
 
 ### Model assumptions
 
@@ -312,7 +348,7 @@ For sketch input use [F5 with live ADC](#live-adc-and-buzzer).
   terminal. A floating net or incompatible ideal sources can prevent a
   solution. Current is positive from the first terminal to the second,
   including + to − for a battery and A to K for a diode.
-- **Stimuli.** Wired signals start at high impedance. Analog-only A6/A7 have no drive controls. HIGH and LOW
+- **Stimuli.** Wired signals start at high impedance. Analog-only A6/A7 have no drive controls; ESP GPIOs, including ADC-capable and input-only pins, keep their drive controls. HIGH and LOW
   drive the modeled logic supply and 0 V through 25 Ω. Pull-up uses 30 kΩ. Pulse drives HIGH
   over the middle half of a transient and LOW otherwise. Switches and
   buttons are open or closed with 10 mΩ contact resistance.
@@ -360,7 +396,9 @@ equivalents from a trusted checkout are `python3 tools/provision.py
 
 1. Select an AVR board and open **Tools → Analog example**. The example follows
    the selected AVR profile and uses Serial1 on Leonardo and Micro. With an
-   ESP profile selected it opens on Uno instead. Review the [sketch](../fixtures/analog.ino)
+   ESP profile selected **Tools → Analog example** still opens on Uno; use the
+   separate **Tools → ESP32 potentiometer divider** or **Tools → ESP32
+   photoresistor divider** entries for standalone ESP Analog. Review the [sketch](../fixtures/analog.ino)
    and [wiring](../fixtures/analog.json). Click the speaker next to **Output**
    to mute before running if desired. Press **F5** and approve only a
    trusted snapshot.
@@ -388,11 +426,12 @@ during F5 and compare the voltage on A15 with the sketch output. LDR1 and
 R1 are equal at 50% light, giving 2.5 V. Brighter light raises the voltage.
 
 The [ADC solver](../src/design/analog/adc.rs) accepts up to 24 nets and
-12 live controls across the wired AVR analog inputs. Wiper and relative light settings
+12 live controls across wired analog inputs on AVR and ESP.
+Wiper and relative light settings
 have 0.1% resolution (0–1000 internally). The inspector names directly
 connected ADC pins and uses **ADC network** for indirect connections.
 Percentages describe the requested settings. **Simulation details**
-shows qualitative GPIO levels. The live panel shows the last queued solver voltage and estimated 10-bit code for each wired input. The sketch may sample a different instant. Each F5
+shows qualitative GPIO levels. The live panel shows the last queued solver voltage and estimated code for each wired input (10-bit on AVR). The sketch may sample a different instant. Each F5
 run starts at the midpoint with contacts open and zero stored energy.
 Analog networks can share 5V, 3V3 and GND with the digital circuit.
 Digital output feedback into the analog network is unsupported. Use
@@ -436,9 +475,11 @@ requirements before packaging any tools. See [M4 verification](../M4.md#live-ana
 
 ## Digital component models
 
-For ESP circuits, see [ESP wiring and GPIO](../M4.md#esp-wiring-and-gpio).
+For ESP circuits, see [ESP wiring and GPIO](../M4.md#esp-wiring-and-gpio)
+and [ESP standalone analog inputs](../M4.md#esp-standalone-analog-inputs).
 Install the separate QEMU panel worker for all nine profiles. Use GPIO numbers
-and 3V3. UART0 capture is available at completion.
+and 3V3. UART0 capture is available at completion. The editor pin plan and
+hover details show `ADC<unit> ch<channel>` for mapped ESP GPIOs. For firmware reads see [Live ESP analog inputs](#live-esp-analog-inputs).
 
 For [digital inputs](../M4.md#digital-input-modes), wire a switch or button
 to GND with `INPUT_PULLUP` (active-low), or to the logic supply with

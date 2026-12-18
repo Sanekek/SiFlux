@@ -261,7 +261,9 @@ impl App {
         }
     }
     fn install(&mut self, p: Project) -> Result<()> {
+        let standalone = p.standalone_only();
         self.canvas = p.check()?.map(Canvas::from_description).unwrap_or_default();
+        self.canvas.standalone_only = standalone;
         self.file_clipboard = None;
         self.active = p.main();
         self.wiring = p.graph.is_some();
@@ -306,7 +308,7 @@ impl App {
         self.book.recoverable(None)
     }
     fn new_project(&mut self, kind: &str) {
-        let mut project = Project::new(kind);
+        let mut project = Project::new_for(kind, Some(&self.board));
         if kind == "Analog"
             && let Some(board) = embedded_lab::desktop::wiring_kind(&self.board)
             && board.starts_with("AVR ")
@@ -554,6 +556,9 @@ impl App {
                 let prefix =
                     if embedded_lab::desktop::check_pin(&self.board) == Some("GPIO13") { "GPIO" } else { "D" };
                 ui.heading("Sample pins and UART");
+                if self.project.standalone_only() {
+                    ui.add(Label::new(crate::project::ESP_ADC_SIMULATION_LIMIT).wrap());
+                }
                 ui.label("Observe all pins or pulse a single wired contact during simulation.");
                 let mut choice = ui.button("Observe only").clicked().then_some(0);
                 ScrollArea::vertical().max_height(300.).show(ui, |ui| {
@@ -704,7 +709,9 @@ impl App {
                 ui.label("Build tools run locally without a sandbox.");
                 ui.add_space(6.);
                 ui.label(format!("Board: {}", self.board));
-                ui.strong(if snapshot.requirement == embedded_lab::desktop::Requirement::Esp {
+                ui.strong(if snapshot.project.standalone_only() {
+                    "Build only · standalone project"
+                } else if snapshot.requirement == embedded_lab::desktop::Requirement::Esp && snapshot.simulate {
                     if snapshot.board == "esp32s2" {
                         "Simulate GPIO registers · S2 prototype with S3 CPU model"
                     } else {
@@ -722,6 +729,9 @@ impl App {
                 } else {
                     "Build only"
                 });
+                if snapshot.project.standalone_only() {
+                    ui.add(Label::new(crate::project::ESP_ADC_SIMULATION_LIMIT).wrap());
+                }
                 ScrollArea::both().max_height(305.).show(ui, |ui| {
                     for (name, _) in snapshot.project.firmware() {
                         ui.colored_label(TEAL, name);

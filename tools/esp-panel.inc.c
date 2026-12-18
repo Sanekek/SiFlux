@@ -69,6 +69,83 @@ static int panel_fd;
 static uint64_t contacts, closed, direction, latch;
 static QEMUTimer *panel_timer;
 
+/* Arduino-ESP32 3.3.12 hal/adc_ll.h and soc/{sens,apb_saradc}_reg.h.
+ * Host supplies (unit << 4 | channel) slots and ideal millivolts. A block
+ * is owned by one side at a time. The guest cannot address the panel. */
+static uint64_t adc_pins;
+static uint8_t adc_keys[16];
+static uint16_t adc_rows[100][16];
+static uint32_t sar[64];
+static unsigned start1, start2, full_scale;
+static int64_t block_start;
+
+static unsigned conversion(unsigned unit, unsigned channel)
+{
+    int64_t ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - block_start;
+    unsigned row = MIN(ns / 100000, 99);
+    for (unsigned i = 0; i < 16; i++) {
+        if (adc_keys[i] == ((unit << 4) | channel)) {
+            return (adc_rows[row][i] * full_scale + 1650) / 3300;
+        }
+    }
+    fprintf(stderr, "ADC%u channel %u is not connected for analog input\n", unit, channel);
+    exit(1);
+}
+
+static uint64_t sar_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return sar[addr / 4];
+}
+
+static void sar_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
+{
+    uint32_t v = value;
+    if (start1 && (addr == start1 || addr == start2)) {
+        unsigned pads = (v >> 19) & 1023;
+        v &= ~0x1ffffU;
+        if (v & BIT(17)) {
+            /* Driver self-calibration disconnects all external pads. */
+            v |= BIT(16);
+            if (pads) {
+                v |= conversion(addr == start1 ? 1 : 2, __builtin_ctz(pads));
+            }
+        }
+    } else if (!start1 && addr == 0x20 && (v & BIT(29))) {
+        unsigned ch = (v >> 25) & 15;
+        sar[0x2c / 4] = ch == 15 ? 0 : conversion(1, ch);
+        sar[0x44 / 4] |= BIT(31);
+    } else if (!start1 && addr == 0x4c) {
+        sar[0x44 / 4] &= ~v;
+    }
+    sar[addr / 4] = v;
+}
+
+static void map_sar(hwaddr base)
+{
+    static const MemoryRegionOps ops = {
+        .read = sar_read, .write = sar_write, .endianness = DEVICE_LITTLE_ENDIAN,
+        .valid = { .min_access_size = 4, .max_access_size = 4 },
+    };
+    MemoryRegion *mr = g_new0(MemoryRegion, 1);
+    memory_region_init_io(mr, NULL, &ops, sar, "panel-sar", sizeof(sar));
+    memory_region_add_subregion_overlap(get_system_memory(), base, mr, 10);
+}
+
+static void adc_block(void)
+{
+    uint64_t ready;
+    if (pread(panel_fd, &ready, 8, 80) != 8 || ready != 1 ||
+        pread(panel_fd, adc_rows, sizeof(adc_rows), 88) != sizeof(adc_rows)) {
+        fprintf(stderr, "Invalid ADC block\n");
+        exit(1);
+    }
+    ready = 0;
+    if (pwrite(panel_fd, &ready, 8, 80) != 8) {
+        exit(1);
+    }
+    block_start = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+}
+
 static uint64_t panel_levels(void)
 {
     uint64_t high = up | (external & ~active_high);
@@ -112,7 +189,21 @@ static void panel_tick(void *opaque)
         if (command & 2) {
             g_usleep(10000);
         }
-    } while (command & 2);
+        if (adc_pins && !(command & 2)) {
+            uint64_t ready;
+            if (pread(panel_fd, &ready, 8, 80) != 8) {
+                exit(1);
+            }
+            if (!ready) {
+                g_usleep(1000);
+                continue;
+            }
+            adc_block();
+        }
+        if (!(command & 2)) {
+            break;
+        }
+    } while (true);
     closed = (command >> 2) & contacts;
     timer_mod(panel_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 10000000);
 }
@@ -137,6 +228,26 @@ static void panel_init(Error **errp)
         map_pads(0x60009000, mux);
     } else {
         map_pads(!strcmp(name, "esp32c6") ? 0x60090000 : 0x60009000, mux);
+    }
+    if (pread(panel_fd, &adc_pins, 8, 56) != 8 ||
+        pread(panel_fd, adc_keys, 16, 64) != 16 || (adc_pins & contacts)) {
+        error_setg(errp, "Invalid ADC panel");
+        return;
+    }
+    if (adc_pins) {
+        bool s2 = !strcmp(name, "esp32s2");
+        full_scale = s2 ? 8191 : 4095;
+        if (classic || s2 || !strcmp(name, "esp32s3")) {
+            start1 = classic ? 0x54 : 0x0c;
+            start2 = classic ? 0x94 : 0x30;
+            map_sar(classic ? 0x3ff48800 : 0x60008800);
+            if (s2) {
+                map_sar(0x3f408800);
+            }
+        } else {
+            map_sar(!strcmp(name, "esp32c6") ? 0x6000e000 : 0x60040000);
+        }
+        adc_block();
     }
     panel_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, panel_tick, NULL);
     /* Classic ESP32 Arduino startup reaches pinMode after 600 ms. */
@@ -175,6 +286,11 @@ static void panel_write(void *opaque, hwaddr addr, uint64_t value, unsigned size
     case 0: *reg = (*reg & ~(0xffffffffULL << shift)) | bits; break;
     case 4: *reg |= bits; break;
     case 8: *reg &= ~bits; break;
+    }
+    if (direction & adc_pins) {
+        fprintf(stderr, "Driver conflict on GPIO%d: ADC input configured as output\n",
+                __builtin_ctzll(direction & adc_pins));
+        exit(1);
     }
     if (direction & contacts) {
         fprintf(stderr, "Driver conflict on GPIO%d: wired contact configured as output\n",

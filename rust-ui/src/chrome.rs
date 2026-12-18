@@ -216,8 +216,9 @@ impl App {
             let mut next = graph.clone();
             next["parts"]["uno"] =
                 embedded_lab::desktop::wiring_kind(&id).ok_or("Wiring requires a supported board.")?.into();
-            let canvas = crate::Canvas::load(&next)
+            let mut canvas = crate::Canvas::load(&next)
                 .map_err(|e| format!("Cannot switch boards. Check the connected pins. {e}"))?;
+            canvas.standalone_only = self.project.standalone_only();
             self.canvas = canvas;
             self.project.graph = Some(next);
             self.last_wiring = None;
@@ -451,6 +452,7 @@ impl App {
             for (label, kind) in examples
                 .into_iter()
                 .chain(crate::project::GPIO_EXAMPLES.iter().map(|&(kind, label)| (label, kind)))
+                .chain(crate::project::ESP_ANALOG_EXAMPLES.iter().map(|&(kind, label)| (label, kind)))
             {
                 if item(ui, label, if kind == "RGB" { "Ctrl+Shift+N" } else { "" }, idle) {
                     self.new_project(kind)
@@ -600,6 +602,9 @@ impl App {
             self.ask_build(ui.ctx(), true, None)
         }
         match embedded_lab::desktop::check_pin(&self.board) {
+            _ if self.project.standalone_only() => {
+                res.on_hover_text(crate::project::ESP_ADC_SIMULATION_LIMIT);
+            }
             Some("GPIO13") if self.project.graph.is_some() => {
                 res.on_hover_text("Experimental ESP GPIO register simulation. Active-low: contact to GND with INPUT_PULLUP, or INPUT with an external pull-up to 3V3. Active-high: contact to 3V3 with INPUT_PULLDOWN, or INPUT with an external pull-down to GND. Classic ESP32 GPIO34–39 require external pulls. These pins and S2 GPIO46 are input-only. Pin routing is unavailable.");
             }
@@ -640,7 +645,7 @@ impl App {
         let rows = if self.panes.layout.collapsed {
             0
         } else {
-            self.project.files.len() + usize::from(self.project.graph.is_some())
+            self.project.listed_files().count() + usize::from(self.project.graph.is_some())
         };
         let mut folder = ui.interact(root, ui.id().with("root"), Sense::click());
         let blank = Rect::from_min_max(root.left_bottom() + vec2(0., root.height() * rows as f32), list.max);
@@ -683,7 +688,7 @@ impl App {
         text(&p, start + vec2(46., 0.), Align2::LEFT_CENTER, &self.project.name, 13., INK);
         if !self.panes.layout.collapsed {
             let main = self.project.main();
-            let files = self.project.files.keys().map(String::as_str);
+            let files = self.project.listed_files().map(|(name, _)| name.as_str());
             let current = if self.wiring { "circuit.json" } else { self.active.as_str() };
             if self.panes.selection.as_ref().is_some_and(|s| s.active != current) {
                 self.panes.clear_selection();
@@ -1110,7 +1115,8 @@ impl App {
         let label = settings.add(Label::new(RichText::new(scope).size(12.).color(MUTED)).truncate());
         if !self.agent.chat_only {
             label.on_hover_ui(|ui| {
-                let names = self.project.files.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
+                let names =
+                    self.project.listed_files().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
                 ui.label(format!(
                     "Includes unsaved files and chat history. Check for sensitive data before sending.\n{names}"
                 ));

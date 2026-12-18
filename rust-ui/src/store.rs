@@ -56,7 +56,8 @@ fn write_new(path: &Path, data: &[u8]) -> Result<()> {
 fn load(dir: &File, name: &str) -> Result<Project> {
     let mut p = Project { name: name.into(), files: Default::default(), graph: None };
     for (i, item) in fs::read_dir(pinned(dir))?.enumerate() {
-        if i >= 10 {
+        // Nine source/guidance files, the standalone marker and circuit.json.
+        if i >= 11 {
             return Err("Too many project entries".into());
         }
         let item = item?;

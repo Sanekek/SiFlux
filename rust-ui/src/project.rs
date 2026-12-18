@@ -46,7 +46,14 @@ pub fn check_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Bundled GPIO example keys and their Tools menu labels.
+/// Preserve the simulation restriction on previously saved standalone examples.
+pub const STANDALONE_ANALOG: &str = ".siflux-standalone-analog";
+const STANDALONE_ANALOG_MARKER: &str =
+    "Standalone-only ESP ADC example. ESP ADC firmware simulation is unavailable.\n";
+/// Shared explanation for rejecting live ESP ADC firmware simulation.
+pub const ESP_ADC_SIMULATION_LIMIT: &str =
+    "This saved example is standalone only. Use Analog or open a new ESP divider from Tools for live ADC.";
+
 pub const GPIO_EXAMPLES: &[(&str, &str)] = &[
     ("GPIO LED", "GPIO LED example"),
     ("GPIO Pull-up", "GPIO pull-up example"),
@@ -56,61 +63,124 @@ pub const GPIO_EXAMPLES: &[(&str, &str)] = &[
     ("GPIO Two Buttons", "GPIO two buttons example"),
 ];
 
+/// Bundled live ESP analog example keys and their Tools menu labels.
+pub const ESP_ANALOG_EXAMPLES: &[(&str, &str)] = &[
+    ("ESP32 Potentiometer", "ESP32 potentiometer divider"),
+    ("ESP32 Photoresistor", "ESP32 photoresistor divider"),
+];
+
+fn esp_analog_example(example: &str, board: &str) -> Option<(Value, String)> {
+    let kind = embedded_lab::desktop::wiring_kind(board)?;
+    if !kind.starts_with("ESP ") {
+        return None;
+    }
+    let pin = embedded_lab::desktop::esp_adc_pin(board, embedded_lab::desktop::EspAdc { unit: 1, channel: 0 })?;
+    let (parts, layout, properties, wires, description) = match example {
+        "ESP32 Potentiometer" => (
+            json!({"uno":kind,"RV1":"Potentiometer"}),
+            json!({"uno":[321,37],"RV1":[167,78]}),
+            json!({"RV1":{"ohms":10000}}),
+            json!([["uno.3V3", "RV1.2"], ["RV1.1", "uno.GND"], ["RV1.W", format!("uno.GPIO{pin}")]]),
+            "potentiometer wiper",
+        ),
+        "ESP32 Photoresistor" => (
+            json!({"uno":kind,"LDR1":"Photoresistor","R1":"Resistor"}),
+            json!({"uno":[325,32],"LDR1":[68,120],"R1":[68,280]}),
+            json!({"LDR1":{"ohms":10000},"R1":{"ohms":10000}}),
+            json!([
+                ["uno.3V3", "R1.1"],
+                ["R1.2", "LDR1.1"],
+                ["LDR1.1", format!("uno.GPIO{pin}")],
+                ["LDR1.2", "uno.GND"]
+            ]),
+            "photoresistor divider",
+        ),
+        _ => return None,
+    };
+    let raw =
+        json!({"version":2,"parts":parts,"layout":layout,"properties":properties,"wires":wires,"esp_adc":[pin]});
+    let graph = desktop::describe(&serde_json::to_vec(&raw).expect("ESP analog graph")).ok()?["graph"].take();
+    let code = format!(
+        "// Live {description} on GPIO{pin} (ADC1).\nvoid setup() {{\n  Serial.begin(115200);\n}}\n\nvoid loop() {{\n  Serial.println(analogRead({pin}));\n  delay(100);\n}}\n"
+    );
+    Some((graph, code))
+}
+
 fn fixture_graph(bytes: &[u8]) -> Value {
     desktop::describe(bytes).expect("tested example fixture")["graph"].take()
 }
 
 impl Project {
     pub fn new(example: &str) -> Self {
+        Self::new_for(example, None)
+    }
+    pub fn new_for(example: &str, board: Option<&str>) -> Self {
         let mut files = BTreeMap::new();
         let mut graph = None;
-        let code = match example {
-            "RGB" => {
-                graph = Some(fixture_graph(include_bytes!("../../fixtures/multi.json")));
-                include_str!("../../fixtures/multi.ino")
-            }
-            "Light" => {
-                graph = Some(fixture_graph(include_bytes!("../../fixtures/avr-light.json")));
-                include_str!("../../fixtures/avr-light.ino")
-            }
-            "Analog" => {
-                graph = Some(fixture_graph(include_bytes!("../../fixtures/analog.json")));
-                include_str!("../../fixtures/analog.ino")
-            }
-            "Blink" => {
-                files.insert("timing.h".into(), "#pragma once\nconstexpr unsigned HALF_PERIOD_MS = 250;\n".into());
-                "#include \"timing.h\"\n\nvoid setup() {\n  pinMode(LED_BUILTIN, OUTPUT);\n  Serial.begin(9600);\n  Serial.println(\"Blink ready\");\n}\n\nvoid loop() {\n  digitalWrite(LED_BUILTIN, HIGH);\n  delay(HALF_PERIOD_MS);\n  digitalWrite(LED_BUILTIN, LOW);\n  delay(HALF_PERIOD_MS);\n}\n"
-            }
-            "GPIO LED" => {
-                graph = Some(fixture_graph(include_bytes!("../../fixtures/gpio-led.json")));
-                include_str!("../../fixtures/gpio-led.ino")
-            }
-            "GPIO Pull-up" => {
-                graph = Some(fixture_graph(include_bytes!("../../fixtures/gpio-pullup.json")));
-                include_str!("../../fixtures/gpio-pullup.ino")
-            }
-            "GPIO Pull-down" => {
-                graph = Some(fixture_graph(include_bytes!("../../fixtures/gpio-pulldown.json")));
-                include_str!("../../fixtures/gpio-pulldown.ino")
-            }
-            "ESP32 Pull-down" => {
-                graph = Some(fixture_graph(include_bytes!("../../fixtures/gpio-esp-pulldown.json")));
-                include_str!("../../fixtures/gpio-esp-pulldown.ino")
-            }
-            "GPIO Switch" => {
-                graph = Some(fixture_graph(include_bytes!("../../fixtures/gpio-switch.json")));
-                include_str!("../../fixtures/gpio-switch.ino")
-            }
-            "GPIO Two Buttons" => {
-                graph = Some(fixture_graph(include_bytes!("../../fixtures/gpio-two-buttons.json")));
-                include_str!("../../fixtures/gpio-two-buttons.ino")
-            }
-            _ => {
-                if example == "Circuit" {
-                    graph =
-                        Some(json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[61,37]},"wires":[]}));
+        let code: String = if example == "ESP32 Potentiometer" || example == "ESP32 Photoresistor" {
+            let target = board
+                .filter(|board| {
+                    embedded_lab::desktop::wiring_kind(board).is_some_and(|kind| kind.starts_with("ESP "))
+                })
+                .unwrap_or("esp32");
+            let (built, source) = esp_analog_example(example, target)
+                .or_else(|| esp_analog_example(example, "esp32"))
+                .expect("built-in ESP32 ADC mapping");
+            graph = Some(built);
+            source
+        } else {
+            match example {
+                "RGB" => {
+                    graph = Some(fixture_graph(include_bytes!("../../fixtures/multi.json")));
+                    include_str!("../../fixtures/multi.ino").into()
                 }
-                "void setup() {\n}\n\nvoid loop() {\n}\n"
+                "Light" => {
+                    graph = Some(fixture_graph(include_bytes!("../../fixtures/avr-light.json")));
+                    include_str!("../../fixtures/avr-light.ino").into()
+                }
+                "Analog" => {
+                    graph = Some(fixture_graph(include_bytes!("../../fixtures/analog.json")));
+                    include_str!("../../fixtures/analog.ino").into()
+                }
+                "Blink" => {
+                    files.insert(
+                        "timing.h".into(),
+                        "#pragma once\nconstexpr unsigned HALF_PERIOD_MS = 250;\n".into(),
+                    );
+                    "#include \"timing.h\"\n\nvoid setup() {\n  pinMode(LED_BUILTIN, OUTPUT);\n  Serial.begin(9600);\n  Serial.println(\"Blink ready\");\n}\n\nvoid loop() {\n  digitalWrite(LED_BUILTIN, HIGH);\n  delay(HALF_PERIOD_MS);\n  digitalWrite(LED_BUILTIN, LOW);\n  delay(HALF_PERIOD_MS);\n}\n".into()
+                }
+                "GPIO LED" => {
+                    graph = Some(fixture_graph(include_bytes!("../../fixtures/gpio-led.json")));
+                    include_str!("../../fixtures/gpio-led.ino").into()
+                }
+                "GPIO Pull-up" => {
+                    graph = Some(fixture_graph(include_bytes!("../../fixtures/gpio-pullup.json")));
+                    include_str!("../../fixtures/gpio-pullup.ino").into()
+                }
+                "GPIO Pull-down" => {
+                    graph = Some(fixture_graph(include_bytes!("../../fixtures/gpio-pulldown.json")));
+                    include_str!("../../fixtures/gpio-pulldown.ino").into()
+                }
+                "ESP32 Pull-down" => {
+                    graph = Some(fixture_graph(include_bytes!("../../fixtures/gpio-esp-pulldown.json")));
+                    include_str!("../../fixtures/gpio-esp-pulldown.ino").into()
+                }
+                "GPIO Switch" => {
+                    graph = Some(fixture_graph(include_bytes!("../../fixtures/gpio-switch.json")));
+                    include_str!("../../fixtures/gpio-switch.ino").into()
+                }
+                "GPIO Two Buttons" => {
+                    graph = Some(fixture_graph(include_bytes!("../../fixtures/gpio-two-buttons.json")));
+                    include_str!("../../fixtures/gpio-two-buttons.ino").into()
+                }
+                _ => {
+                    if example == "Circuit" {
+                        graph = Some(
+                            json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[61,37]},"wires":[]}),
+                        );
+                    }
+                    "void setup() {\n}\n\nvoid loop() {\n}\n".into()
+                }
             }
         };
         files.insert(
@@ -133,8 +203,18 @@ impl Project {
 "#
             .into(),
         );
-        files.insert("Untitled.ino".into(), code.into());
+        files.insert("Untitled.ino".into(), code);
         Self { name: "Untitled".into(), files, graph }
+    }
+    #[cfg(test)]
+    pub fn legacy_divider(board: &str) -> Self {
+        let mut p = Self::new_for("ESP32 Potentiometer", Some(board));
+        p.graph.as_mut().unwrap().as_object_mut().unwrap().remove("esp_adc");
+        p.files.insert(STANDALONE_ANALOG.into(), STANDALONE_ANALOG_MARKER.into());
+        p
+    }
+    pub fn standalone_only(&self) -> bool {
+        self.files.contains_key(STANDALONE_ANALOG)
     }
     pub fn main(&self) -> String {
         format!("{}.ino", self.name)
@@ -176,14 +256,32 @@ impl Project {
 
     pub fn check(&self) -> Result<Option<Value>> {
         check_name(&self.name)?;
+        let marker = self.files.get(STANDALONE_ANALOG);
+        if let Some(text) = marker {
+            if text != STANDALONE_ANALOG_MARKER {
+                return Err("Invalid standalone Analog marker".into());
+            }
+            let esp = self
+                .graph
+                .as_ref()
+                .and_then(|g| g["parts"]["uno"].as_str())
+                .is_some_and(|kind| kind.starts_with("ESP "));
+            if !esp {
+                return Err("Standalone Analog marker requires an ESP circuit".into());
+            }
+        }
         let mut seen = BTreeSet::new();
         let main = self.main();
         if !self.files.contains_key(&main)
-            || self.files.len() > 8 + usize::from(self.files.contains_key("AGENTS.md"))
+            || self.files.len() - usize::from(marker.is_some())
+                > 8 + usize::from(self.files.contains_key("AGENTS.md"))
         {
             return Err("Use one matching .ino file and up to seven .h or .cpp tabs".into());
         }
         for (name, text) in &self.files {
+            if name == STANDALONE_ANALOG {
+                continue;
+            }
             if name != &main && name != "AGENTS.md" {
                 let Some((base, "h" | "cpp")) = name.split_once('.') else {
                     return Err("Expected .h, .cpp or AGENTS.md".into());
@@ -196,11 +294,19 @@ impl Project {
         }
         self.graph.as_ref().map(|graph| desktop::describe(&serde_json::to_vec(graph)?)).transpose()
     }
+
+    /// Source files shown in the workspace, excluding the hidden standalone marker.
+    pub fn listed_files(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.files.iter().filter(|(name, _)| *name != STANDALONE_ANALOG)
+    }
     pub fn firmware(&self) -> impl Iterator<Item = (&String, &String)> {
-        self.files.iter().filter(|(name, _)| *name != "AGENTS.md")
+        self.listed_files().filter(|(name, _)| *name != "AGENTS.md")
     }
     pub fn snapshot(&self, board: &str, simulate: bool, probe: Option<u8>) -> Result<Snapshot> {
         self.check()?;
+        if simulate && self.standalone_only() {
+            return Err(ESP_ADC_SIMULATION_LIMIT.into());
+        }
         let main = self.main();
         let tabs: BTreeMap<_, _> = self.firmware().filter(|(name, _)| **name != main).collect();
         let bytes = serde_json::to_vec(&json!({
@@ -226,7 +332,11 @@ impl Project {
             return Err("Proposal exceeds 1 MB".into());
         }
         let editable: Vec<_> = self.firmware().map(|(name, _)| name).collect();
-        let actions = if agent { json!(["none", "build", "check"]) } else { json!(["none"]) };
+        let actions = if agent {
+            if self.standalone_only() { json!(["none", "build"]) } else { json!(["none", "build", "check"]) }
+        } else {
+            json!(["none"])
+        };
         let scope = json!({"free":free,"graph":self.graph,"editable":editable,"actions":actions});
         let mut checked = desktop::project(format!("[{scope},{reply}]").as_bytes())?;
         let mut response = Reply {

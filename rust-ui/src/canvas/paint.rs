@@ -161,7 +161,7 @@ impl Canvas {
         pointer: Option<Pos2>,
         live: Option<(Sample, &Contacts)>,
         overlay: Option<&review::Overlay>,
-    ) {
+    ) -> Option<String> {
         let z = view.z;
 
         let (diagram, routes) =
@@ -353,6 +353,7 @@ impl Canvas {
                 p.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
         }
+        hovered
     }
 }
 

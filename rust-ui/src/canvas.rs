@@ -81,6 +81,9 @@ pub struct Canvas {
     pub command: Option<Command>,
     pasted: bool,
     pub show_library: bool,
+    pub standalone_only: bool,
+    #[cfg(test)]
+    pub(crate) test_pins: BTreeMap<String, Pos2>,
 }
 fn view_fit(bounds: Rect) -> f32 {
     (bounds.width() / 800.).min(bounds.height() / 410.).clamp(0.01, 2.5)
@@ -465,6 +468,9 @@ impl Canvas {
                 .into();
         }
         if self.panel().is_object() {
+            if self.standalone_only {
+                return format!("{}   ·   {}", crate::project::ESP_ADC_SIMULATION_LIMIT, self.pin_plan());
+            }
             return format!("F5 to simulate · {}", self.pin_plan());
         }
         if self.info["graph"]["parts"].as_object().is_some_and(|parts| parts.len() == 1)
@@ -514,12 +520,30 @@ impl Canvas {
         }
         let prefix = digital_prefix(&self.info);
         let board_kind = self.info["graph"]["parts"]["uno"].as_str().unwrap_or_default();
-        let board = embedded_lab::desktop::wiring_board(board_kind).unwrap_or_default();
+        let board = embedded_lab::desktop::wiring_board(board_kind);
+        let adc_note = |pin: u64| {
+            board
+                .and_then(|board| {
+                    u8::try_from(pin).ok().and_then(|pin| embedded_lab::desktop::esp_adc_capability(board, pin))
+                })
+                .map(|cap| {
+                    let mut note = format!(" · ADC{} ch{}", cap.adc.unit, cap.adc.channel);
+                    if let Some(warning) = cap.warning() {
+                        note.push_str(&format!(" · {warning}"));
+                    }
+                    note
+                })
+                .unwrap_or_default()
+        };
         let mut labels = vec![];
         if let Some(mask) = self.panel()["adc"]["mask"].as_u64() {
             for n in 0..16 {
                 if mask & (1 << n) != 0 {
-                    labels.push(format!("A{n} analogRead"));
+                    if let Some(pin) = self.panel()["adc"]["gpios"][n].as_u64() {
+                        labels.push(format!("GPIO{pin} analogRead{}", adc_note(pin)));
+                    } else {
+                        labels.push(format!("A{n} analogRead"));
+                    }
                 }
             }
         }
@@ -535,17 +559,21 @@ impl Canvas {
             };
             let mut label = format!("{id} {prefix}{pin} {mode}");
             if detailed {
-                let suffix = if pin < 64 && embedded_lab::desktop::input_only_gpio(board, pin as u8) {
+                let suffix = if pin < 64
+                    && board.is_some_and(|board| embedded_lab::desktop::input_only_gpio(board, pin as u8))
+                {
                     ", input-only pin"
                 } else {
                     ""
                 };
                 label.push_str(&format!(" ({wiring}{suffix})"));
             }
+            label.push_str(&adc_note(pin));
             labels.push(label);
         }
         for (id, pin) in self.panel()["outputs"].as_object().into_iter().flatten() {
-            labels.push(format!("{id} {prefix}{pin} OUTPUT"));
+            let pin = pin.as_u64().unwrap_or_default();
+            labels.push(format!("{id} {prefix}{pin} OUTPUT{}", adc_note(pin)));
         }
         labels.join(" · ") + &self.model_notes()
     }
@@ -556,7 +584,11 @@ impl Canvas {
             && !self.analog.open
             && self.panel().is_object()
         {
-            format!("F5 to simulate · {}", self.format_pin_plan(true))
+            if self.standalone_only {
+                format!("{}   ·   {}", crate::project::ESP_ADC_SIMULATION_LIMIT, self.format_pin_plan(true))
+            } else {
+                format!("F5 to simulate · {}", self.format_pin_plan(true))
+            }
         } else {
             self.hint()
         }
@@ -622,6 +654,31 @@ impl Canvas {
             }
             if ui.add(Button::new("Reset view").frame(false)).clicked() {
                 self.zoom = 0.;
+            }
+            if !locked
+                && !self.standalone_only
+                && let Some(pin) = self
+                    .pending
+                    .as_deref()
+                    .and_then(|p| p.strip_prefix("uno.GPIO"))
+                    .and_then(|n| n.parse::<u8>().ok())
+                && let Some(board) = g["parts"]["uno"].as_str().and_then(embedded_lab::desktop::wiring_board)
+                && let Some(cap) = embedded_lab::desktop::esp_adc_capability(board, pin)
+                && cap.warning().is_none()
+            {
+                let enabled = g["esp_adc"].as_array().is_some_and(|pins| pins.contains(&json!(pin)));
+                let action = if enabled { "Use digital" } else { "Use ADC" };
+                if ui.button(format!("{action} · GPIO{pin}")).clicked() {
+                    self.edit(g, |_, next| {
+                        let mut pins = next["esp_adc"].as_array().cloned().unwrap_or_default();
+                        if enabled {
+                            pins.retain(|p| *p != pin);
+                        } else {
+                            pins.push(json!(pin));
+                        }
+                        next["esp_adc"] = json!(pins);
+                    });
+                }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(9.);
@@ -718,6 +775,30 @@ impl Canvas {
         self.placement = None;
         self.pending = None;
         self.error.clear();
+    }
+    fn gpio_tooltip(&self, pin: &str) -> Option<Vec<String>> {
+        let board = embedded_lab::desktop::wiring_board(self.info["graph"]["parts"]["uno"].as_str()?)?;
+        let n = pin.strip_prefix("uno.GPIO")?.parse::<u8>().ok()?;
+        let direction = embedded_lab::desktop::esp_gpio_direction(board, n)?;
+        let mut lines = vec![
+            format!("GPIO{n}"),
+            match direction {
+                embedded_lab::desktop::EspGpioDirection::InputOnly => "Digital input only".into(),
+                embedded_lab::desktop::EspGpioDirection::InputOutput => "Digital input/output".into(),
+            },
+        ];
+        if let Some(cap) = embedded_lab::desktop::esp_adc_capability(board, n) {
+            lines.push(format!("ADC{} · Channel {}", cap.adc.unit, cap.adc.channel));
+            if let Some(warning) = cap.warning() {
+                lines.push(warning.into());
+            } else if !self.standalone_only {
+                lines.push("Click the pin to choose ADC or digital mode".into());
+            }
+            lines.push("Standalone analog analysis available".into());
+        } else {
+            lines.push("No ADC channel".into());
+        }
+        Some(lines)
     }
     fn click(&mut self, g: &mut Value, pt: Pos2, double: bool, toggle: bool) {
         if !toggle && let Some(pin) = self.diagram.hit(pt) {
@@ -855,6 +936,11 @@ impl Canvas {
         }
         let response = ui.interact(bounds, ui.id().with("board"), Sense::click_and_drag());
         let mut view = self.view(ui, bounds, &response);
+        #[cfg(test)]
+        {
+            self.test_pins =
+                self.diagram.pins.iter().map(|(name, (at, _))| (name.clone(), view.point(*at))).collect();
+        }
         let pos = ui.input(|i| i.pointer.interact_pos());
         let pointer = pos.map(|pt| view.local(pt));
         let mods = ui.input(|i| i.modifiers);
@@ -957,13 +1043,34 @@ impl Canvas {
         if routing {
             view.routing(&p);
         }
-        self.render(
+        let hovered = self.render(
             &p,
             view,
             pointer.filter(|_| !running && (response.contains_pointer() || self.gesture.is_some())),
             running.then_some((sample, &*contacts)),
             None,
         );
+        if let Some(pin) = hovered.filter(|_| {
+            !running
+                && self.gesture.is_none()
+                && self.placement.is_none()
+                && self.pending.is_none()
+                && self.inline.is_none()
+        }) && let Some(lines) = self.gpio_tooltip(&pin)
+        {
+            let _ = Tooltip::always_open(
+                ui.ctx().clone(),
+                response.layer_id,
+                ui.id().with(("gpio-tooltip", &pin)),
+                PopupAnchor::Pointer,
+            )
+            .show(|ui| {
+                ui.strong(&lines[0]);
+                for line in &lines[1..] {
+                    ui.label(line);
+                }
+            });
+        }
         if running {
             self.live_overlay(ui, &p, view, sample, contacts);
         }
@@ -1056,6 +1163,47 @@ mod tests {
         assert!(hint.contains("ESP32 Dev Module (esp32)") && hint.contains("GPIO34 is input only"), "{hint}");
         assert!(hint.contains("Fix") && hint.contains("output-capable"), "{hint}");
     }
+    #[test]
+    fn esp_adc_hints_show_unit_and_channel_only_for_mapped_gpio() {
+        for (board, pin, expected) in [
+            ("esp32", 32, Some("ADC1 ch4")),
+            ("esp32cam", 4, Some("ADC2 ch0")),
+            ("esp32s2", 20, Some("ADC2 ch9")),
+            ("esp32s2", 46, None),
+            ("esp32s3", 10, Some("ADC1 ch9")),
+            ("esp32c3", 5, Some("ADC2 ch0")),
+            ("esp32c3", 6, None),
+            ("esp32c6", 6, Some("ADC1 ch6")),
+            ("esp32", 23, None),
+        ] {
+            let graph = json!({
+                "version":2,
+                "parts":{"uno":format!("ESP {board}"),"b":"Pushbutton","pull":"Resistor"},
+                "layout":{"uno":[0,0],"b":[200,0],"pull":[200,80]},
+                "properties":{"pull":{"ohms":10000}},
+                "wires":[
+                    ["b.A",format!("uno.GPIO{pin}")],["b.B","uno.GND"],
+                    ["pull.1",format!("uno.GPIO{pin}")],["pull.2","uno.3V3"]
+                ]
+            });
+            let canvas = Canvas::load(&graph).unwrap();
+            assert_eq!(canvas.info["ready"], true, "{board} GPIO{pin}: {}", canvas.info["issue"]);
+            let hint = canvas.hint();
+            let hover = canvas.hover_hint();
+            assert!(hint.contains(&format!("b GPIO{pin} INPUT")), "{board}: {hint}");
+            assert!(
+                hover.contains(&format!("b GPIO{pin} INPUT (external pull-up, active-low")),
+                "{board}: {hover}"
+            );
+            if let Some(adc) = expected {
+                assert!(hint.contains(&format!(" · {adc}")), "{board}: {hint}");
+                assert!(hover.contains(&format!(") · {adc}")), "{board}: {hover}");
+            } else {
+                assert!(!hint.contains("ADC") && !hover.contains("ADC"), "{board}: {hint} / {hover}");
+            }
+        }
+    }
+
     #[test]
     fn sensor_and_buzzer_show_digital_states() {
         let graph = json!({"version":2,"parts":{"uno":"Uno Rev3","s":"Photoresistor","b":"Buzzer","g":"Ground"},

@@ -26,7 +26,7 @@ fn menu(ui: &mut Ui, name: &str, width: f32, column: f32, content: impl FnOnce(&
         content(ui, &|ui, label, key, enabled| item(ui, label, key, enabled, column));
     });
 }
-fn item(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool, column: f32) -> bool {
+pub(crate) fn item(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool, column: f32) -> bool {
     let (r, res) = ui.allocate_exact_size(
         vec2(ui.available_width(), 31.),
         if enabled { Sense::click() } else { Sense::hover() },
@@ -88,7 +88,7 @@ fn agent_icon(p: &Painter, center: Pos2) {
     }
 }
 
-fn separator(ui: &mut Ui) {
+pub(crate) fn separator(ui: &mut Ui) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 2.), Sense::hover());
     ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1_f32, PANEL));
 }

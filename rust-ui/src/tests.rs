@@ -1425,7 +1425,10 @@ fn limit_refresh_preserves_active_chat_and_composer() {
 }
 
 fn file_menu(app: &mut App, ctx: &Context, y: f32) -> String {
-    let pos = pos2(90., y);
+    right_click(app, ctx, pos2(90., y))
+}
+
+fn right_click(app: &mut App, ctx: &Context, pos: Pos2) -> String {
     frame(app, ctx, vec![Event::PointerMoved(pos)]);
     for pressed in [true, false] {
         frame(
@@ -1440,6 +1443,68 @@ fn file_menu(app: &mut App, ctx: &Context, y: f32) -> String {
         );
     }
     dialog_labels(app, ctx)
+}
+
+#[test]
+fn circuit_context_menus_edit_only_the_clicked_target() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.replace(Project::new("RGB"), false).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    let original = app.project.graph.clone().unwrap();
+    let pin = app.canvas.test_pins["uno.GND"];
+    let menu = right_click(&mut app, &ctx, pin);
+    assert!(menu.contains("Remove wires") && !menu.contains("Ctrl+X"), "{menu}");
+    assert_eq!(app.project.graph.as_ref(), Some(&original));
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert_eq!(app.project.graph.as_ref(), Some(&original));
+    right_click(&mut app, &ctx, pin);
+    dialog_click(&mut app, &ctx, "Remove wires");
+    let mut expected = original.clone();
+    expected["wires"].as_array_mut().unwrap().retain(|w| w[0] != "uno.GND" && w[1] != "uno.GND");
+    assert_ne!(original, expected);
+    assert_eq!(app.project.graph.as_ref(), Some(&expected));
+    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
+    assert_eq!(app.project.graph.as_ref(), Some(&original));
+
+    let part = app.canvas.test_pins["pull.1"].lerp(app.canvas.test_pins["pull.2"], 0.5);
+    let menu = right_click(&mut app, &ctx, part);
+    for label in ["Cut", "Copy", "Paste", "Rotate", "Delete", "Undo", "Select all"] {
+        assert!(menu.lines().any(|s| s == label), "missing {label} in {menu}");
+    }
+    dialog_click(&mut app, &ctx, "Copy");
+    right_click(&mut app, &ctx, part);
+    dialog_click(&mut app, &ctx, "Paste");
+    assert_eq!(
+        app.project.graph.as_ref().unwrap()["parts"].as_object().unwrap().len(),
+        original["parts"].as_object().unwrap().len() + 1
+    );
+}
+
+#[test]
+fn background_menu_follows_the_current_circuit_selection() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.replace(Project::new("RGB"), false).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    let pins = &app.canvas.test_pins;
+    let part = pins["pull.1"].lerp(pins["pull.2"], 0.5);
+    let background = part + vec2(0., 48.);
+    let menu = right_click(&mut app, &ctx, background);
+    assert!(menu.contains("Ctrl+V") && !menu.contains("Ctrl+X"), "{menu}");
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    click(&mut app, &ctx, part);
+    for group in [false, true] {
+        if group {
+            frame(&mut app, &ctx, vec![key(Key::A, Modifiers::CTRL)]);
+        }
+        let menu = right_click(&mut app, &ctx, background);
+        for label in ["Cut", "Copy", "Paste", "Rotate", "Delete", "Undo", "Select all"] {
+            assert!(menu.lines().any(|s| s == label), "missing {label} in {menu}");
+        }
+        dialog_click(&mut app, &ctx, "Rotate");
+        let graph = app.project.graph.as_ref().unwrap();
+        assert_eq!(graph["rotations"]["pull"], if group { 180 } else { 90 });
+        assert_eq!(graph["rotations"]["a"] == 90, group);
+    }
 }
 
 #[test]

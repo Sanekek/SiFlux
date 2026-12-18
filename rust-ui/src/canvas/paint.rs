@@ -79,6 +79,10 @@ pub(super) struct WireColors {
 }
 
 impl WireColors {
+    pub(super) fn is_ground(&self, pin: &str) -> bool {
+        self.pins.get(pin) == Some(&Net::Ground)
+    }
+
     fn rail(pin: &str) -> Option<Net> {
         match pin {
             "uno.GND" => Some(Net::Ground),
@@ -168,6 +172,10 @@ impl Canvas {
             if let Some((_, d, r)) = &self.preview { (d, r) } else { (&self.diagram, &self.routes) };
         let hovered = pointer.and_then(|pt| diagram.hit(pt));
         let ghosts = overlay.is_some_and(|layer| layer.removed);
+        let trace = &self.trace;
+        let strength = trace.strength;
+        let dim = |color: Color32| color.lerp_to_gamma(PAPER, 0.45 * strength);
+        let bright = |color: Color32| color.lerp_to_gamma(Color32::WHITE, 0.32 * strength);
         // Paint ordinary wires before highlights. The old layer only shows removals.
         for highlight in [false, true] {
             if ghosts && !highlight {
@@ -176,7 +184,8 @@ impl Canvas {
             for (index, (pair, path)) in diagram.wires.iter().zip(&routes.paths).enumerate() {
                 let changed = overlay.is_some_and(|layer| layer.wires.contains(&index));
                 let pending = self.pending.as_ref().is_some_and(|pin| pair.contains(pin));
-                if path.len() < 2 || highlight != (pending || changed) {
+                let spans = trace.wires.get(index).filter(|s| strength > 0. && !s.is_empty());
+                if path.len() < 2 || highlight != (pending || changed || spans.is_some()) {
                     continue;
                 }
                 let points: Vec<_> = path.iter().map(|&pt| view.point(pt)).collect();
@@ -191,12 +200,34 @@ impl Canvas {
                 } else if pending {
                     p.add(Shape::line(points.clone(), Stroke::new(4. * z, color.gamma_multiply(0.35))));
                 }
-                p.add(Shape::line(points, Stroke::new(2. * z, color)));
+                p.add(Shape::line(points, Stroke::new(2. * z, dim(color))));
+                if let Some(spans) = spans {
+                    let stroke = Stroke::new((2. + 1.2 * strength) * z, bright(color));
+                    for span in spans {
+                        let len = span.a.distance(span.b);
+                        let left = (trace.radius - span.start).max(0.);
+                        let right = (trace.radius - span.end).max(0.);
+                        let a = view.point(span.a);
+                        let b = view.point(span.b);
+                        if left + right >= len {
+                            p.line_segment([a, b], stroke);
+                        } else {
+                            if left > 0. {
+                                p.line_segment([a, a.lerp(b, left / len)], stroke);
+                            }
+                            if right > 0. {
+                                p.line_segment([b, b.lerp(a, right / len)], stroke);
+                            }
+                        }
+                    }
+                }
             }
         }
         if !ghosts {
-            for (pin, at) in &routes.branches {
-                p.circle_filled(view.point(*at), 3.8 * z, self.colors.pins[pin].color());
+            for (i, (pin, at)) in routes.branches.iter().enumerate() {
+                let color = self.colors.pins[pin].color();
+                let reached = trace.branches.get(i).is_some_and(|d| *d <= trace.radius);
+                p.circle_filled(view.point(*at), 3.8 * z, if reached { bright(color) } else { dim(color) });
             }
             if let Some(id) = self.pending.as_deref()
                 && let Some(start) = diagram.pins.get(id)
@@ -294,6 +325,14 @@ impl Canvas {
                     p.circle_filled(pt, 4.6 * z, color);
                 } else {
                     p.circle(pt, 3.75 * z, PAPER, Stroke::new(1.7 * z, color));
+                }
+                if strength > 0.
+                    && trace.pins.get(name).is_some_and(|d| *d <= trace.radius)
+                    && let Some(net) = self.colors.pins.get(name)
+                {
+                    let tint = bright(net.color());
+                    p.circle_filled(pt, 8. * z, tint.gamma_multiply(0.28 * strength));
+                    p.circle_filled(pt, (4.6 + strength) * z, color.lerp_to_gamma(tint, strength));
                 }
                 if chosen || hovered.as_ref() == Some(name) {
                     p.circle_stroke(pt, 8.5 * z, Stroke::new(1.7 * z, color));

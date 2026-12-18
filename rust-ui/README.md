@@ -188,9 +188,22 @@ to save the copy in your active sketchbook.
   its branches and junctions. The dashed preview updates when it snaps to
   another pin. Signal colors are assigned on load and may change on reopening
   after edits. On dense plans, similar shades can be hard to distinguish.
-  Right-click a pin to disconnect it. Follow the straight run across a
+  Right-click a component for Cut, Copy, Paste, Rotate, Delete, Undo and
+  Select all. Clicking a selected part this way keeps the group selected.
+  With a selection, right-click anywhere on the background to open the
+  same menu and trace every selected component. With nothing selected,
+  the menu offers Paste, Undo and Select all. Pasting from the menu places
+  the copy near the pointer.
+  Right-click a pin or junction and choose **Remove wires** to disconnect
+  its direct wires together. One Undo restores them.
+  Follow the straight run across a
   small gap at a crossing. A dot marks a shared branch. Wired Ground
   symbols share Uno GND. Other connections require explicit pin pairs.
+  Right-click any selected component to trace the connections of the whole
+  selection. Right-click a pin to trace only its net. Hover over a wire for 150 ms to trace it
+  directly. The highlight spreads along branches over 225 ms, holds still,
+  then fades over 75 ms when the menu closes or you leave the wire.
+  It shows connectivity only and does not indicate current direction.
   The [router](src/route.rs) reserves pin exits and keeps crossings away
   from bends where space permits. It can move an earlier wire to reduce
   crossings. Some wires may be absent or shift while **Routing…** is

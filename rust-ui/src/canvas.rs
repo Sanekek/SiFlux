@@ -13,6 +13,7 @@ mod library;
 mod live;
 mod paint;
 mod review;
+mod trace;
 pub use review::Review;
 mod value;
 use geometry::{Diagram, Routes};
@@ -29,6 +30,10 @@ pub enum Command {
     Paste,
     Delete,
     SelectAll,
+}
+enum CanvasMenu {
+    Edit(Pos2),
+    Pin(String),
 }
 enum Gesture {
     Pan,
@@ -60,6 +65,8 @@ pub struct Canvas {
     analog: analog::Panel,
     live: live::State,
     colors: paint::WireColors,
+    trace: trace::Trace,
+    menu: Option<CanvasMenu>,
     diagram: Diagram,
     routes: Routes,
     preview: Option<((Vec2, u64), Diagram, Routes)>,
@@ -215,6 +222,8 @@ impl Canvas {
         } else if !self.routes.unchanged(&self.diagram, &diagram) {
             self.routes = Routes::new(&diagram);
         }
+        self.trace = trace::Trace::default();
+        self.menu = None;
         self.diagram = diagram;
         self.colors = self.colors.updated(&info);
         self.info = info;
@@ -277,11 +286,11 @@ impl Canvas {
         }
         center
     }
-    fn paste(&mut self, g: &mut Value) {
+    fn paste(&mut self, g: &mut Value, at: Option<Pos2>) {
         let Some(copy) = &self.copy else { return };
         let Some(first) = copy.parts.values().next() else { return };
         let anchor = first.mid;
-        let align = snap(anchor, self.free) - anchor;
+        let align = snap(at.map_or(anchor, |p| p.to_vec2()), self.free) - anchor;
         let free = |delta: Vec2| {
             copy.parts.values().all(|part| {
                 let at = part.origin + delta;
@@ -383,7 +392,7 @@ impl Canvas {
                 }
             }
             Command::Rotate => self.edit(g, |canvas, next| canvas.turn(next, 1)),
-            Command::Paste => self.edit(g, Self::paste),
+            Command::Paste => self.edit(g, |canvas, next| canvas.paste(next, None)),
             Command::Cut | Command::Delete => self.edit(g, |canvas, next| {
                 next["version"] = json!(2);
                 for id in canvas.selected.iter().filter(|id| *id != "uno") {
@@ -800,6 +809,54 @@ impl Canvas {
         }
         Some(lines)
     }
+    fn context_menu(&mut self, response: &Response, g: &mut Value) {
+        use crate::chrome::{item, separator};
+        response.context_menu(|ui| {
+            ui.set_width(190.);
+            if let Some(CanvasMenu::Pin(pin)) = &self.menu {
+                let wired = self.diagram.wires.iter().any(|pair| pair.contains(pin));
+                if item(ui, "Remove wires", "", wired, 0.) {
+                    let pin = pin.clone();
+                    self.edit(g, |_, next| {
+                        if let Some(wires) = next["wires"].as_array_mut() {
+                            wires.retain(|w| w[0] != pin && w[1] != pin);
+                        }
+                    });
+                }
+                return;
+            }
+            let Some(CanvasMenu::Edit(at)) = self.menu else { return };
+            for (label, key, command) in [
+                ("Cut", "Ctrl+X", Command::Cut),
+                ("Copy", "Ctrl+C", Command::Copy),
+                ("Paste", "Ctrl+V", Command::Paste),
+                ("Rotate", "R", Command::Rotate),
+                ("Delete", "Delete", Command::Delete),
+                ("Undo", "Ctrl+Z", Command::Undo),
+                ("Select all", "Ctrl+A", Command::SelectAll),
+            ] {
+                if self.selected.is_empty()
+                    && !matches!(command, Command::Paste | Command::Undo | Command::SelectAll)
+                {
+                    continue;
+                }
+                if matches!(command, Command::Rotate | Command::Undo) {
+                    separator(ui);
+                }
+                if item(ui, label, key, self.enabled(command), 116.) {
+                    if matches!(command, Command::Paste) {
+                        self.edit(g, |canvas, next| canvas.paste(next, Some(at)));
+                    } else {
+                        self.execute(g, command);
+                    }
+                    break;
+                }
+            }
+        });
+        if !response.context_menu_opened() {
+            self.menu = None;
+        }
+    }
     fn click(&mut self, g: &mut Value, pt: Pos2, double: bool, toggle: bool) {
         if !toggle && let Some(pin) = self.diagram.hit(pt) {
             self.error.clear();
@@ -1020,18 +1077,28 @@ impl Canvas {
                     ui.ctx().request_repaint();
                 } else if self.gesture.is_some() {
                     self.drag(g, pt, response.drag_stopped());
-                } else if response.clicked() && !space {
+                } else if response.clicked() && !space && self.menu.is_none() {
                     self.click(g, pt, response.double_clicked(), toggle);
-                } else if response.secondary_clicked()
-                    && let Some(pin) = self.diagram.hit(pt)
-                {
-                    let mut next = g.clone();
-                    if let Some(wires) = next["wires"].as_array_mut() {
-                        wires.retain(|w| w[0] != pin && w[1] != pin);
-                    }
-                    self.commit(g, next);
+                } else if response.secondary_clicked() {
+                    self.pending = None;
+                    self.menu = Some(if let Some(pin) = self.diagram.hit(pt) {
+                        CanvasMenu::Pin(pin)
+                    } else {
+                        if let Some(id) = self.diagram.body(pt)
+                            && !self.selected.contains(&id)
+                        {
+                            self.select(Selection::from([id]));
+                        }
+                        CanvasMenu::Edit(pt)
+                    });
                 }
             }
+        }
+        if locked || canceled || editing || self.gesture.is_some() || self.placement.is_some() {
+            self.menu = None;
+        }
+        if self.menu.is_some() {
+            self.context_menu(&response, g);
         }
         let p = ui.painter().with_clip_rect(bounds.intersect(ui.clip_rect()));
         view.grid(&p);
@@ -1043,6 +1110,20 @@ impl Canvas {
         if routing {
             view.routing(&p);
         }
+        if routing
+            || self.gesture.is_some()
+            || self.pending.is_some()
+            || self.inline.is_some()
+            || self.placement.is_some()
+            || self.preview.is_some()
+            || self.live.drag.is_some()
+        {
+            self.trace = trace::Trace::default();
+        } else {
+            let mut trace = std::mem::take(&mut self.trace);
+            trace.update(ui.ctx(), self, response.hover_pos().map(|pt| view.local(pt)), view.z);
+            self.trace = trace;
+        }
         let hovered = self.render(
             &p,
             view,
@@ -1052,6 +1133,7 @@ impl Canvas {
         );
         if let Some(pin) = hovered.filter(|_| {
             !running
+                && self.menu.is_none()
                 && self.gesture.is_none()
                 && self.placement.is_none()
                 && self.pending.is_none()

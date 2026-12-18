@@ -10,13 +10,17 @@ fn help(kind: &str) -> &'static str {
         "Potentiometer" => {
             "Analog adjusts W from terminal 1 to 2. Connect W to Uno A0–A5 for live analogRead or a digital pin for two states."
         }
-        "Pushbutton" => "Normally open. Pressing the button connects A and B.",
+        "Pushbutton" => {
+            "Press to connect A and B. For F5 wire to GND with INPUT_PULLUP or to the supply with a pull-down."
+        }
         "Buzzer" => {
             "Analog uses a 250 Ω load and highlights at 2 V across + and −. Use the speaker in the bottom bar to mute or adjust the volume."
         }
         "Battery" => "Set the voltage for Analog. For F5 match the board’s pull-up supply.",
         "Fuse" => "Analog opens the fuse above its current rating until the next run. F5 assumes an intact link.",
-        "Switch" => "A toggle switch connects A and B when closed.",
+        "Switch" => {
+            "Closing connects A and B. For F5 wire to GND with INPUT_PULLUP or to the supply with a pull-down."
+        }
         "Photoresistor" => {
             "Set the midpoint resistance, then vary light in Analog. Use a divider on A0–A5 for live light control."
         }

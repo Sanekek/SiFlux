@@ -434,7 +434,13 @@ requirements before packaging any tools. See [M4 verification](../M4.md#live-ana
 
 For ESP circuits, see [ESP wiring and GPIO](../M4.md#esp-wiring-and-gpio).
 Install the separate QEMU panel worker for all nine profiles. Use GPIO numbers
-and external pull-ups to 3V3. UART0 capture is available at completion.
+and 3V3. UART0 capture is available at completion.
+
+For [digital inputs](../M4.md#digital-input-modes), wire a switch or button
+to GND with `INPUT_PULLUP`, or to the logic supply with `INPUT_PULLDOWN`
+on ESP. With `INPUT`, add a resistor to the opposite rail. AVR needs this
+external resistor for active-high wiring. Classic ESP32 GPIO34–39 require
+one for both polarities. The editor shows the expected mode for each pin.
 
 For AVR F5, give each channel a distinct digital pin. Use D0–D19 on
 ATmega328P and ATmega168, D0–D69 on Mega or D0–D23 on Leonardo and

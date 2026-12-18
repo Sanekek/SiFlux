@@ -171,10 +171,11 @@ int main(int argc, char **argv) {
   avr_irq_register_notify(tx, uart_output, &tail);
   // Linux x86-64 little endian. Preserve UART and ADC offsets.
   int fd = open("panel", O_RDWR);
-  mask_t masks[3];
+  mask_t masks[3], active_high;
   if (fd < 0 || pread(fd, masks, sizeof masks, 5600) != sizeof masks ||
-      ((masks[0] | masks[2]) >> count) || (masks[1] & ~masks[0]) ||
-      (masks[0] & masks[2]))
+      pread(fd, &active_high, sizeof active_high, 5584) != sizeof active_high ||
+      (active_high & ~masks[1]) || ((masks[0] | masks[2]) >> count) ||
+      (masks[1] & ~masks[0]) || (masks[0] & masks[2]))
     fail("panel");
   mask_t inputs = masks[0], internal = inputs & ~masks[1],
          wired = inputs | masks[2];
@@ -257,7 +258,7 @@ int main(int argc, char **argv) {
         fail("ADC block");
       analog.start = avr->cycle;
     }
-    mask_t high = inputs & ~(command >> 2);
+    mask_t high = inputs & (~(command >> 2) ^ active_high);
     if (previous != high) {
       // Install each port's complete drive before delivering IRQs in pin order.
       for (char port = 'A'; port <= 'L'; port++) {
@@ -295,9 +296,16 @@ int main(int argc, char **argv) {
             low ? __builtin_ctzll(low) : 64 + __builtin_ctzll(remaining >> 64);
         struct channel *pin = &pins[i];
         int conflict = avr->data[pin->addr + 1] & pin->bit;
+        // MCUCR.PUD overrides PORTx pull-ups on all supported AVRs.
+        int pull = !(avr->data[0x55] & 0x10) &&
+                   (avr->data[pin->addr + 2] & pin->bit);
+        if (!conflict && (active_high & BIT(i)) && pull) {
+          fprintf(stderr, "D%d ", i);
+          fail("Opposing pulls: use INPUT with an external pull-down");
+        }
         if (conflict ||
             (avr->cycle >= avr->frequency / 10 && (internal & BIT(i)) &&
-             !(avr->data[pin->addr + 2] & pin->bit))) {
+             !pull)) {
           fprintf(stderr, "D%d ", i);
           fail(conflict
                    ? "Driver conflict: contact configured as OUTPUT"

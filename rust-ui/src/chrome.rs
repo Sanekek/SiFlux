@@ -593,7 +593,7 @@ impl App {
         }
         match embedded_lab::desktop::check_pin(&self.board) {
             Some("GPIO13") if self.project.graph.is_some() => {
-                res.on_hover_text("Experimental ESP GPIO register simulation. Wire active-low contacts with a pull-up to 3V3. Pin routing is unavailable.");
+                res.on_hover_text("Experimental ESP GPIO register simulation. Use INPUT_PULLUP to GND or INPUT_PULLDOWN to 3V3. Use INPUT with an external pull. Pin routing is unavailable.");
             }
             Some("GPIO13") => {
                 res.on_hover_text("Experimental QEMU check for 2 Hz on GPIO13 output and enable registers. Pin routing is unavailable.");

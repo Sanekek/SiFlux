@@ -1,4 +1,4 @@
-//! Desktop wiring plans and the supported active-low digital topology.
+//! Desktop wiring plans and the supported digital topology.
 pub mod analog;
 mod proposal;
 pub use proposal::{project, propose};
@@ -429,13 +429,18 @@ impl Design {
                     std::mem::swap(&mut common, &mut end);
                 }
                 join(&mut expected, end.clone(), supply(&end)?);
-            } else if input && same(&signal, ground) {
+            } else if input && (same(&signal, ground) || supply(&signal).is_ok()) {
                 std::mem::swap(&mut signal, &mut common)
             }
-            if !same(&common, ground) {
-                return Err(format!("Wire {common} to board GND"));
+            let active_high = matches!(kind, "Pushbutton" | "Switch") && supply(&common).is_ok();
+            if active_high {
+                join(&mut expected, common.clone(), supply(&common)?);
+            } else {
+                if !same(&common, ground) {
+                    return Err(format!("Wire {common} to board GND"));
+                }
+                join(&mut expected, common, ground.into());
             }
-            join(&mut expected, common, ground.into());
             let resistor = resistors.iter().find_map(|&r| {
                 let x = format!("{r}.1");
                 let y = format!("{r}.2");
@@ -455,7 +460,14 @@ impl Design {
                     if kind == "Potentiometer" {
                         return Err(format!("Wire {id}.W directly to a digital pin without a pull-up"));
                     }
-                    join(&mut expected, far.clone(), supply(&far)?);
+                    if active_high {
+                        if !same(&far, ground) {
+                            return Err(format!("Wire {far} to GND for a pull-down"));
+                        }
+                        join(&mut expected, far, ground.into());
+                    } else {
+                        join(&mut expected, far.clone(), supply(&far)?);
+                    }
                 } else {
                     signal = far;
                 }
@@ -467,13 +479,19 @@ impl Design {
                 if !input && outputs & (1 << pin) == 0 {
                     return Err(format!("GPIO{pin} is input only"));
                 }
-                if input && !pull {
-                    return Err(format!("Wire a pull-up resistor from GPIO{pin} to 3V3 for ESP simulation"));
+                if input && !pull && (34..=39).contains(&pin) && outputs & (1 << pin) == 0 {
+                    return Err(format!("GPIO{pin} needs an external pull resistor"));
                 }
+            } else if active_high && !pull {
+                return Err(format!("D{pin} needs a pull-down resistor to GND. AVR has no internal pull-down"));
             }
             join(&mut expected, signal, format!("uno.{prefix}{pin}"));
             if input {
-                inputs.insert(id, json!({"pin":pin,"pull":pull,"toggle":kind!="Pushbutton"}));
+                let mut contact = json!({"pin":pin,"pull":pull,"toggle":kind!="Pushbutton"});
+                if active_high {
+                    contact["active_high"] = json!(true);
+                }
+                inputs.insert(id, contact);
             } else {
                 outputs.insert(id, pin);
             }
@@ -482,7 +500,7 @@ impl Design {
             return Err("Add a digital input or output on a digital pin".into());
         }
         if let Some(id) = resistors.first() {
-            return Err(format!("Unused resistor {id} · use one per LED or pull-up"));
+            return Err(format!("Unused resistor {id} · use one per LED or pull resistor"));
         }
         expected.sort();
         nodes.sort();

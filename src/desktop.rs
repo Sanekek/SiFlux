@@ -25,6 +25,8 @@ pub(crate) struct Contact {
     pub pin: u8,
     pub toggle: bool,
     pub pull: bool,
+    #[serde(default)]
+    pub active_high: bool,
 }
 
 #[derive(Deserialize)]
@@ -60,6 +62,7 @@ impl Sketch {
     pub(crate) fn needs_avr(&self, p: &Panel) -> bool {
         self.board != crate::boards::UNO
             || self.probe.is_some()
+            || p.inputs.values().any(|c| c.active_high)
             || p.inputs.values().map(|c| c.pin).chain(p.outputs.values().copied()).any(|n| !(2..=13).contains(&n))
     }
     pub(crate) fn parse(input: &[u8]) -> Result<Self> {
@@ -741,6 +744,113 @@ mod tests {
 }
 
 #[cfg(all(test, target_os = "linux"))]
+mod input_mode_tests {
+    use super::*;
+
+    fn mixed(board: &str, external: bool) -> Value {
+        let esp = crate::design::esp_gpio(board).is_some();
+        let prefix = if esp { "GPIO" } else { "D" };
+        let rail = if esp || matches!(board, "pro328-8" | "pro168-8" | "fio") { "uno.3V3" } else { "uno.5V" };
+        let mut graph = json!({"version":2,"parts":{"uno":wiring_kind(board),"up":"Switch","down":"Pushbutton","buzz":"Buzzer"},
+            "layout":{"uno":[0,0],"up":[300,0],"down":[300,100],"buzz":[300,200]},
+            "wires":[["up.A",format!("uno.{prefix}4")],["up.B","uno.GND"],
+                     ["down.A",rail],["down.B",format!("uno.{prefix}5")],
+                     ["buzz.+",format!("uno.{prefix}13")],["buzz.-","uno.GND"]]});
+        if external {
+            graph["parts"]["r"] = json!("Resistor");
+            graph["layout"]["r"] = json!([300, 300]);
+            graph["properties"]["r"] = json!({"ohms":10000});
+            graph["wires"].as_array_mut().unwrap().extend([json!(["r.2", "down.B"]), json!(["r.1", "uno.GND"])]);
+        }
+        graph
+    }
+
+    #[test]
+    fn contact_polarity_and_required_resistors() {
+        for board in crate::boards::BOARDS {
+            let esp = crate::design::esp_gpio(board.id).is_some();
+            let mut graph = mixed(board.id, true);
+            let plan = validated_panel(&graph).unwrap();
+            assert!(plan.inputs["down"].active_high && plan.inputs["down"].pull);
+            assert!(!plan.inputs["up"].active_high && !plan.inputs["up"].pull);
+            graph["wires"][7][1] = graph["wires"][2][1].clone();
+            assert!(validated_panel(&graph).is_err());
+            let mut graph = mixed(board.id, false);
+            assert_eq!(validated_panel(&graph).is_ok(), esp);
+            if matches!(board.pins, crate::boards::Pins::Esp32(0)) {
+                graph["wires"][3][1] = json!("uno.GPIO34");
+                assert!(validated_panel(&graph).err().unwrap().to_string().contains("external pull"));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires approved offline Arduino CLI and updated local GPIO workers"]
+    fn firmware_input_modes() -> Result<()> {
+        let selected = std::env::var("SIFLUX_TEST_BOARD").ok();
+        let mut tested = 0;
+        for board in crate::boards::BOARDS {
+            if selected.as_ref().is_some_and(|id| id != board.id) {
+                continue;
+            }
+            let esp = crate::design::esp_gpio(board.id).is_some();
+            let tools = if esp { live::esp_wiring_tools()? } else { live::wiring_test_tools()? };
+            let prefix = if esp { "GPIO" } else { "D" };
+            let mode = if esp { "INPUT_PULLDOWN" } else { "INPUT" };
+            let mut cases = vec![("INPUT_PULLUP", mode, None)];
+            if matches!(board.id, "uno" | "esp32") {
+                cases.extend([
+                    ("INPUT", mode, Some("Floating input")),
+                    (
+                        "INPUT_PULLUP",
+                        "INPUT_PULLUP",
+                        Some(if esp { "Incompatible pull direction" } else { "Opposing pulls" }),
+                    ),
+                ]);
+            }
+            for (up, down, expected) in cases {
+                let source = format!(
+                    "void setup() {{pinMode(4,{up});pinMode(5,{down});pinMode(13,OUTPUT);}}\nvoid loop() {{digitalWrite(13,digitalRead(4) && digitalRead(5));delay(1);}}"
+                );
+                let (sketch, _) = prepared(&serde_json::to_vec(
+                    &json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"probe":5,"circuit":mixed(board.id,!esp)}),
+                )?)?;
+                let control = Control { diagnostics: Some(Default::default()), ..Default::default() };
+                let result = tools.desktop(&control, &sketch);
+                let log = control.diagnostics.unwrap().into_inner().unwrap();
+                eprintln!("{} {up} {down} {log}", board.id);
+                if let Some(reason) = expected {
+                    assert!(result.is_err() && log.contains(reason), "{result:?}");
+                    continue;
+                }
+                let value = result?;
+                let pins = &value["probe"]["pins"];
+                eprintln!(
+                    "{} {} {} {}",
+                    value["run"],
+                    pins[format!("{prefix}4")],
+                    pins[format!("{prefix}5")],
+                    pins[format!("{prefix}13")]
+                );
+                for pin in [4, 5, 13] {
+                    let states = pins[format!("{prefix}{pin}")]["samples"].as_array().unwrap();
+                    let levels =
+                        states.iter().filter(|s| s[1] == (pin == 13)).map(|s| s[2] == true).collect::<Vec<_>>();
+                    if pin == 4 {
+                        assert_eq!(levels.last(), Some(&true));
+                    } else {
+                        assert!(levels.ends_with(&[false, true, false]), "{states:?}");
+                    }
+                }
+            }
+            tested += 1;
+        }
+        assert!(tested > 0);
+        Ok(())
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
 mod esp_wiring_tests {
     use super::*;
     use std::time::{Duration, Instant};
@@ -777,7 +887,7 @@ mod esp_wiring_tests {
             for key in ["layout", "parts", "properties"] {
                 request["circuit"][key].as_object_mut().unwrap().remove("pull");
             }
-            assert!(check(&request).unwrap_err().to_string().contains("pull-up"));
+            assert_eq!(check(&request).unwrap(), Requirement::Esp);
             request["circuit"] = graph;
             request["board"] = json!("uno");
             assert!(check(&request).is_err());

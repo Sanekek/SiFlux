@@ -172,21 +172,32 @@ pub(super) fn run(
         {
             use std::os::unix::fs::FileExt;
             let (valid, outputs) = crate::design::esp_gpio(sketch.board.id).ok_or("Missing GPIO map")?;
-            let inputs = plan.inputs.values().try_fold(0u64, |mask, c| {
-                if !c.pull || c.pin >= 64 || valid & (1 << c.pin) == 0 {
-                    return Err("Expected a pulled-up GPIO contact");
+            let mut inputs = 0u64;
+            let mut external = 0u64;
+            let mut high = 0u64;
+            for c in plan.inputs.values() {
+                if c.pin >= 64 || valid & (1 << c.pin) == 0 {
+                    return Err("Invalid GPIO contact".into());
                 }
-                Ok(mask | (1 << c.pin))
-            })?;
+                inputs |= 1 << c.pin;
+                if c.pull {
+                    external |= 1 << c.pin;
+                }
+                if c.active_high {
+                    high |= 1 << c.pin;
+                }
+            }
             let file = fs::File::options().create_new(true).read(true).write(true).open(sim.join("panel"))?;
-            file.set_len(40)?;
+            file.set_len(56)?;
+            file.write_all_at(&external.to_le_bytes(), 40)?;
+            file.write_all_at(&high.to_le_bytes(), 48)?;
             file.write_all_at(&inputs.to_le_bytes(), 0)?;
             write_json(dir, "circuit.json", &json!(sketch.circuit))?;
             result["circuit_sha256"] = json!(sha(&read(&dir.join("circuit.json"), 3_200_000)?));
             result["interactive"] = json!({"backend":"Espressif QEMU 9.2.2-20261109 · GPIO registers","machine":machine,
                 "s2_prototype":machine=="esp32s2","plan":plan,"observer":pins,"icount_shift":3,
-                "coverage":"GPIO OUT/ENABLE and wired contacts only. Other inputs read low. No pad mux, internal pulls, peripheral signals or electrical verdict.",
-                "step_ns":10000000,"first_sample_ns":500000000,"controls_recorded":sketch.probe.is_some()});
+                "coverage":"GPIO OUT/ENABLE, digital pulls and wired contacts. Unbiased unwired inputs read low. No pad routing, peripheral signals or electrical verdict.",
+                "step_ns":10000000,"first_sample_ns":1000000000,"controls_recorded":sketch.probe.is_some()});
             write_json(dir, "build.json", result)?;
             let mut probe = crate::probe::Probe::default();
             let logs = process::run_with_tick(control, root, &sim, &program, &args, deadline, || {

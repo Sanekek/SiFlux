@@ -672,8 +672,12 @@ impl Tools {
                 // Linux x86-64 panel. Bit n corresponds to Dn.
                 let mut inputs = 0u128;
                 let mut pulls = 0u128;
+                let mut high = 0u128;
                 for contact in plan.inputs.values() {
                     inputs |= 1 << contact.pin;
+                    if contact.active_high {
+                        high |= 1 << contact.pin;
+                    }
                     if contact.pull {
                         pulls |= 1 << contact.pin;
                     }
@@ -699,6 +703,7 @@ impl Tools {
                 if wide {
                     let outputs = plan.outputs.values().fold(0u128, |mask, pin| mask | (1 << pin));
                     file.set_len(5696)?;
+                    file.write_all_at(&high.to_le_bytes(), 5584)?;
                     file.write_all_at(&inputs.to_le_bytes(), 5600)?;
                     file.write_all_at(&pulls.to_le_bytes(), 5616)?;
                     file.write_all_at(&outputs.to_le_bytes(), 5632)?;

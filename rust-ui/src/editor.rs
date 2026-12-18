@@ -32,7 +32,9 @@ fn highlight(mut s: &str) -> LayoutJob {
             let color = match &s[..n] {
                 "void" | "int" | "bool" | "unsigned" | "long" | "float" | "char" | "const" | "constexpr"
                 | "if" | "else" | "for" | "while" | "return" | "static" | "class" | "struct" => rgb(0xc6afe3),
-                "HIGH" | "LOW" | "OUTPUT" | "INPUT" | "INPUT_PULLUP" | "true" | "false" => rgb(0xe0bc91),
+                "HIGH" | "LOW" | "OUTPUT" | "INPUT" | "INPUT_PULLUP" | "INPUT_PULLDOWN" | "true" | "false" => {
+                    rgb(0xe0bc91)
+                }
                 _ if s.as_bytes()[0].is_ascii_digit() => rgb(0xe0bc91),
                 _ if s[n..].starts_with('(') => rgb(0xa7cde7),
                 _ => normal,

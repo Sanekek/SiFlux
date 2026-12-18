@@ -521,7 +521,13 @@ impl Canvas {
             labels.push(format!(
                 "{id} {prefix}{} {}",
                 v["pin"],
-                if v["pull"] == true { "INPUT" } else { "INPUT_PULLUP" }
+                if v["pull"] == true {
+                    "INPUT"
+                } else if v["active_high"] == true {
+                    "INPUT_PULLDOWN"
+                } else {
+                    "INPUT_PULLUP"
+                }
             ));
         }
         for (id, pin) in self.panel()["outputs"].as_object().into_iter().flatten() {
@@ -948,6 +954,15 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn input_mode_hint_follows_button_rail() {
+        let mut graph = json!({"version":2,"parts":{"uno":"ESP esp32","b":"Pushbutton"},
+            "layout":{"uno":[0,0],"b":[200,0]},
+            "wires":[["b.A","uno.GPIO5"],["b.B","uno.3V3"]]});
+        assert!(Canvas::load(&graph).unwrap().hint().contains("b GPIO5 INPUT_PULLDOWN"));
+        graph["wires"][1][1] = json!("uno.GND");
+        assert!(Canvas::load(&graph).unwrap().hint().contains("b GPIO5 INPUT_PULLUP"));
+    }
     #[test]
     fn sensor_and_buzzer_show_digital_states() {
         let graph = json!({"version":2,"parts":{"uno":"Uno Rev3","s":"Photoresistor","b":"Buzzer","g":"Ground"},

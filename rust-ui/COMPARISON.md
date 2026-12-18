@@ -114,12 +114,13 @@ some symbol strokes, inactive controls, the right sidebar and menu contents
 still differ. The comparison covers one fixture at one scale. It cannot
 establish visual equivalence across the application.
 
-For a repeatable check independent of screen colors, run the following
-from the repository root. It compares every bend and branch to the
-coordinates recorded from the reference router for the RGB fixture.
+The Rust router has changed since those captures. To check the current
+RGB fixture independently of color, run both geometry tests from the
+repository root. They check every bend and branch against the current
+Rust coordinates and verify that crossings stay clear of corners and dots.
 
 ```sh
-cargo test --manifest-path rust-ui/Cargo.toml --locked --offline rgb_reference
+cargo test --manifest-path rust-ui/Cargo.toml --locked --offline canvas::geometry::rgb_
 ```
 
 The Rust version [routes](src/route.rs) in schematic coordinates. The

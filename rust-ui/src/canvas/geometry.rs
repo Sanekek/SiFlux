@@ -4,7 +4,7 @@ use crate::route::{self, Path, Port};
 use eframe::egui::*;
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
 };
 
@@ -155,6 +155,8 @@ pub struct Routes {
     order: Vec<usize>,
     previous: Vec<Path>,
     done: usize,
+    // Ranks in the first pass, ordered shortest wire first.
+    retry: BTreeSet<usize>,
 }
 impl Routes {
     pub fn new(d: &Diagram) -> Self {
@@ -169,6 +171,7 @@ impl Routes {
     pub fn moved(&self, d: &Diagram, translate: Option<Vec2>) -> Self {
         if let Some(delta) = translate
             && self.done == self.order.len()
+            && self.retry.is_empty()
         {
             let mut shifted = self.clone();
             for point in shifted.paths.iter_mut().flatten() {
@@ -195,55 +198,114 @@ impl Routes {
                 })
             })
     }
+    fn route(&self, d: &Diagram, i: usize) -> Path {
+        let pair = &d.wires[i];
+        let obstacles: Vec<_> = d
+            .parts
+            .iter()
+            .flat_map(|(id, part)| {
+                let own = part.pins.len() == 1
+                    && part.pins[0].1.1 == Vec2::ZERO
+                    && pair.iter().any(|p| p.split_once('.').is_some_and(|(k, _)| k == id));
+                part.obstacles().skip(usize::from(own))
+            })
+            .collect();
+        // Later wires have fixed pin exits too. Keep the first route
+        // from taking the only lane out of an unrelated terminal.
+        let leads: Vec<_> = self.order[self.done..]
+            .iter()
+            .flat_map(|&j| &d.wires[j])
+            .filter(|pin| !pair.contains(pin))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|pin| {
+                let (at, dir) = d.pins[pin];
+                (dir != Vec2::ZERO).then_some([at, at + dir * route::PITCH])
+            })
+            .collect();
+        let tracks: Vec<_> = self.order[..self.done]
+            .iter()
+            .filter(|&&j| i != j)
+            .map(|&j| (self.paths[j].as_slice(), d.wires[j].iter().any(|pin| pair.contains(pin))))
+            .chain(leads.iter().map(|lead| (lead.as_slice(), false)))
+            .collect();
+        route::path(
+            d.pins[&pair[0]],
+            d.pins[&pair[1]],
+            &obstacles,
+            &tracks,
+            self.previous.get(i).map(Vec::as_slice).unwrap_or_default(),
+        )
+    }
+
+    fn add_wire(&mut self, d: &Diagram, i: usize) {
+        let pair = &d.wires[i];
+        let mut path = self.route(d, i);
+        // Start at each endpoint in turn. Two reversals restore pair order.
+        for pin in pair {
+            let tree = self.order[..self.done].iter().filter_map(|&j| {
+                d.wires[j].contains(pin).then_some((self.paths[j].as_slice(), &d.wires[j][1] == pin))
+            });
+            route::join(&mut path, tree);
+            path.reverse();
+        }
+        self.paths[i] = path;
+        for (rank, &j) in self.order[..self.done].iter().enumerate() {
+            if let Some(pin) = pair.iter().find(|pin| d.wires[j].contains(pin)) {
+                let oriented = |k: usize| route::oriented(&self.paths[k], &d.wires[k][1] == pin);
+                if let Some(pt) = route::branch(oriented(i), oriented(j))
+                    && !self.branches.iter().any(|(id, at)| id == pin && *at == pt)
+                {
+                    self.branches.push((pin.clone(), pt));
+                }
+            } else if route::intersections(&self.paths[i], &self.paths[j]) != 0 {
+                self.retry.insert(rank);
+            }
+        }
+        self.done += 1;
+    }
+
+    // Give earlier wires one chance to move around later ones. Keep shared
+    // trunks fixed so existing branches remain attached.
+    fn reconsider(&mut self, d: &Diagram, i: usize) {
+        if d.wires.iter().enumerate().any(|(j, pair)| i != j && pair.iter().any(|pin| d.wires[i].contains(pin))) {
+            return;
+        }
+        let conflicts = |path: &[Pos2]| {
+            self.paths
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| i != *j)
+                .map(|(_, other)| route::intersections(path, other))
+                .sum::<usize>()
+        };
+        let before = conflicts(&self.paths[i]);
+        if before != 0 {
+            let candidate = self.route(d, i);
+            if conflicts(&candidate) < before {
+                self.paths[i] = candidate;
+            }
+        }
+    }
+
     // Yield between searches so a large plan cannot monopolize a frame.
     pub fn advance(&mut self, d: &Diagram) -> bool {
         let start = Instant::now();
-        while let Some(&i) = self.order.get(self.done) {
-            let pair = &d.wires[i];
-            let obstacles: Vec<_> = d
-                .parts
-                .iter()
-                .flat_map(|(id, part)| {
-                    let own = part.pins.len() == 1
-                        && part.pins[0].1.1 == Vec2::ZERO
-                        && pair.iter().any(|p| p.split_once('.').is_some_and(|(k, _)| k == id));
-                    part.obstacles().skip(usize::from(own))
-                })
-                .collect();
-            let tracks: Vec<_> = self.order[..self.done]
-                .iter()
-                .map(|&j| (self.paths[j].as_slice(), d.wires[j].iter().any(|pin| pair.contains(pin))))
-                .collect();
-            self.paths[i] = route::path(
-                d.pins[&pair[0]],
-                d.pins[&pair[1]],
-                &obstacles,
-                &tracks,
-                self.previous.get(i).map(Vec::as_slice).unwrap_or_default(),
-            );
-            for &j in &self.order[..self.done] {
-                for pin in pair.iter().filter(|p| d.wires[j].contains(p)) {
-                    let oriented = |k: usize| {
-                        let line = &self.paths[k];
-                        let reverse = &d.wires[k][1] == pin;
-                        (0..line.len()).map(move |n| line[if reverse { line.len() - 1 - n } else { n }])
-                    };
-                    if let Some(pt) = route::branch(oriented(i), oriented(j))
-                        && !self.branches.iter().any(|(id, at)| id == pin && *at == pt)
-                    {
-                        self.branches.push((pin.clone(), pt));
-                    }
-                }
+        while self.done < self.order.len() || !self.retry.is_empty() {
+            if let Some(&i) = self.order.get(self.done) {
+                self.add_wire(d, i);
+            } else if let Some(rank) = self.retry.pop_first() {
+                self.reconsider(d, self.order[rank]);
             }
-            self.done += 1;
             if start.elapsed() > Duration::from_millis(8) {
                 break;
             }
         }
-        if self.done == self.order.len() {
+        let pending = self.done < self.order.len() || !self.retry.is_empty();
+        if !pending {
             self.previous.clear();
         }
-        self.done < self.order.len()
+        pending
     }
 }
 
@@ -253,24 +315,24 @@ fn rgb_reference() {
     let mut canvas = super::Canvas::load(&graph).unwrap();
     while canvas.routes.advance(&canvas.diagram) {}
 
-    // Interior coordinates from the reference router on fixtures/multi.json.
+    // Reviewed Rust routing coordinates for fixtures/multi.json.
     // Each entry lists successive elbow coordinates along alternating axes.
     let expected: &[&[f32]] = &[
         &[17., 334., 147.14844, 416.],
-        &[41., 8., 414., 108.],
-        &[210., 20., 402., 135.],
-        &[41., 142., 210., 20., 402., 135.],
-        &[210., 406., 390., 270.],
+        &[41., 8., 432.5, 108.],
+        &[196., 20., 402., 135.],
+        &[41., 142., 196., 20., 402., 135.],
+        &[196., 406., 390., 270.],
         &[],
         &[761.34375, 135.],
-        &[29., 130., 186., 81.],
-        &[198., 418., 402., 135.],
-        &[555., 244., 451., 216.],
+        &[29., 130., 208., 81.],
+        &[145., 142., 196., 20., 402., 135.],
+        &[567., 244., 451., 216.],
         &[761.34375, 135.],
-        &[5., -16., 390., 81.],
-        &[390., 162.],
+        &[5., -4., 390., 81.],
+        &[444.5, 162.],
         &[],
-        &[555., -4., 198., 189.],
+        &[555., 418., 208., 189.],
         &[420.5, 324.],
         &[747., 135.],
     ];
@@ -286,9 +348,10 @@ fn rgb_reference() {
         points.push(canvas.diagram.pins[b].0);
         assert_eq!(canvas.routes.paths[i], points, "{a} to {b}");
     }
-    assert_eq!(canvas.routes.branches.len(), 5);
+    assert_eq!(canvas.routes.branches.len(), 6);
     for (name, x, y) in [
-        ("uno.GND", 210., 86.),
+        ("uno.GND", 196., 86.),
+        ("uno.GND", 145., 142.),
         ("uno.GND", 402., 135.),
         ("a.A", 41., 86.),
         ("uno.GND", 747., 135.),
@@ -296,6 +359,43 @@ fn rgb_reference() {
     ] {
         assert!(canvas.routes.branches.contains(&(name.into(), pos2(x, y))));
     }
+}
+
+#[test]
+fn rgb_crossings_are_straight_and_clear_of_bends() {
+    let graph = crate::project::Project::new("RGB").graph.unwrap();
+    let mut canvas = super::Canvas::load(&graph).unwrap();
+    let d = &canvas.diagram;
+    let routes = &mut canvas.routes;
+    while routes.advance(d) {}
+
+    let mut crossings = BTreeSet::new();
+    for (i, pair) in d.wires.iter().enumerate() {
+        for j in 0..i {
+            if pair.iter().any(|pin| d.wires[j].contains(pin)) {
+                continue;
+            }
+            let mut count = 0;
+            for a in routes.paths[i].windows(2) {
+                for b in routes.paths[j].windows(2) {
+                    let first = Rect::from_two_pos(a[0], a[1]);
+                    let second = Rect::from_two_pos(b[0], b[1]);
+                    if first.intersects(second) {
+                        assert_ne!(first.width() == 0., second.width() == 0.);
+                        let at = first.intersect(second).min;
+                        for point in a.iter().chain(b) {
+                            assert!(point.distance(at) >= route::PITCH, "{pair:?} and {:?} at {at:?}", d.wires[j]);
+                        }
+                        assert!(routes.branches.iter().all(|(_, p)| p.distance(at) >= route::PITCH));
+                        crossings.insert((at.x.to_bits(), at.y.to_bits()));
+                        count += 1;
+                    }
+                }
+            }
+            assert!(count <= 1, "{pair:?} and {:?} cross twice", d.wires[j]);
+        }
+    }
+    assert_eq!(crossings.len(), 10);
 }
 
 #[test]

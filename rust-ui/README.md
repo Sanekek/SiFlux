@@ -188,10 +188,13 @@ to save the copy in your active sketchbook.
   its branches and junctions. The dashed preview updates when it snaps to
   another pin. Signal colors are assigned on load and may change on reopening
   after edits. On dense plans, similar shades can be hard to distinguish.
-  Right-click a pin to disconnect it. Dots mark shared
-  branches. Wired Ground symbols share Uno GND. Other connections require explicit pin pairs. The bounded router yields
-  between wires on large drawings. Some wires may be absent while
-  **Routing…** is visible. Crowded plans can still have overlaps.
+  Right-click a pin to disconnect it. Follow the straight run across a
+  small gap at a crossing. A dot marks a shared branch. Wired Ground
+  symbols share Uno GND. Other connections require explicit pin pairs.
+  The [router](src/route.rs) reserves pin exits and keeps crossings away
+  from bends where space permits. It can move an earlier wire to reduce
+  crossings. Some wires may be absent or shift while **Routing…** is
+  visible. Crowded plans can still have overlaps.
 - During approved interactive simulation, hold a pushbutton, Shift-click
   to latch or release it, or click a switch. Pause and Resume keep the
   same run. Restart requests fresh approval. Stop ends the run.
@@ -659,7 +662,7 @@ engine verification suite.
 
 ## Verification record
 
-On Linux x86-64 the frontend checks above passed with 107 offline frontend
+On Linux x86-64 the frontend checks above passed with 133 offline frontend
 tests. Sketch picker checks cover filtering, keyboard scrolling, click and
 double-click selection, failed reads, unsaved changes and opening copies
 from a second private book. Scripted Codex checks cover progress, cancellation, commentary
@@ -696,8 +699,9 @@ The tests also cover both recorded verdicts, file bounds, CRLF, Unicode,
 permissions, links, recovery, conflicts, rename and undo, invalid wires,
 proposal scope, board and contact validation, input-bound approvals and
 headless egui pointer and keyboard events. Circuit tests cover all 14
-library parts, the 17 reference routes and five branch points, obstacle
-weave and detour routing, lane separation, value conversion, group edits,
+library parts, the 17 RGB routes and six branch points, obstacle
+weave and detour routing, lane separation, shared trunks, crossing clearance,
+value conversion, group edits,
 clipboard, drag cancellation, atomic undo, invalid edits at save time and
 simulated contact commands. Native
 release checks used a private Wayland compositor and virtual input

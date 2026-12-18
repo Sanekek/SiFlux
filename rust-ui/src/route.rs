@@ -1,9 +1,12 @@
-//! Bounded orthogonal router. Keep the same costs, tie breaks and terminal
-//! geometry as the reference editor. Only explicit pairs connect pins.
+//! Bounded orthogonal router. Only explicit pairs connect pins.
 use eframe::egui::{Pos2, Rect, Vec2, pos2};
 use std::{cmp::Reverse, collections::BinaryHeap};
 
-const PITCH: f32 = 12.;
+pub const PITCH: f32 = 12.;
+// A gap this wide is cut in the lower wire at a crossing. Keep a full
+// gap between a crossing and a bend even when a full lane won't fit.
+pub const CROSSING_GAP: f32 = 6.;
+const CONTACT: f64 = 10_000.;
 const REUSE: f64 = 0.68;
 const BEND: f64 = 26.;
 pub type Port = (Pos2, Vec2);
@@ -34,6 +37,7 @@ struct Edge {
     cost: f64,
     rate: f64,
     penalty: f64,
+    crossing: f64,
 }
 struct Grid {
     axes: [Vec<f32>; 2],
@@ -77,11 +81,9 @@ impl Grid {
             let run = Rect::from_two_pos(pair[0], pair[1]);
             let axis = usize::from(run.width() == 0.);
             let lane = run.min[1 - axis];
-            let mut margin = Vec2::splat(PITCH);
-            margin[axis] = 0.;
-            let area = run.expand2(margin);
-            let clearance = if kind == Track::Shared { run.expand(PITCH) } else { area };
-            self.visit(clearance, axis, |edge, at, lo, hi| {
+            // Carry the clearance past both ends. A turn just beyond the
+            // end of a run can otherwise look like a broken connection.
+            self.visit(run.expand(PITCH), axis, |edge, at, lo, hi| {
                 if kind != Track::Independent && at == lane {
                     if lo < run.max[axis] && hi > run.min[axis] {
                         edge.rate = if kind == Track::Previous {
@@ -91,13 +93,31 @@ impl Grid {
                         };
                     }
                 } else if kind != Track::Previous {
-                    edge.penalty += if at == lane { 30. } else { 4. };
+                    let gap = (at - lane).abs();
+                    edge.penalty = edge.penalty.max(if gap < CROSSING_GAP { 40. } else { 6. });
+                    if kind == Track::Independent
+                        && gap < CROSSING_GAP
+                        && lo <= run.max[axis]
+                        && hi >= run.min[axis]
+                    {
+                        // Even a single point of contact hides a corner under the crossing gap.
+                        edge.cost = edge.cost.max(CONTACT);
+                    }
                 }
             });
             if kind == Track::Independent {
-                self.visit(area.expand(1.), 1 - axis, |edge, _, lo, hi| {
+                self.visit(run.expand(PITCH), 1 - axis, |edge, at, lo, hi| {
                     if lo <= lane && lane <= hi {
-                        edge.cost += if lo == lane || hi == lane { 28. } else { 56. };
+                        let room = (at - run.min[axis]).min(run.max[axis] - at);
+                        let cost = if room.abs() < CROSSING_GAP {
+                            CONTACT
+                        } else if room < PITCH {
+                            220.
+                        } else {
+                            88.
+                        };
+                        // A bundle of shared paths is one visible crossing.
+                        edge.crossing = edge.crossing.max(if lo == lane || hi == lane { cost / 2. } else { cost });
                     }
                 });
             }
@@ -155,7 +175,8 @@ impl Grid {
                     }
                     let turn =
                         if node % 2 == axis { 0. } else { BEND + 0.001 * distance(here - start.lerp(end, 0.5)) };
-                    let value = cost + turn + edge.cost + (edge.rate + edge.penalty) * distance(delta);
+                    let value =
+                        cost + turn + edge.cost + edge.crossing + (edge.rate + edge.penalty) * distance(delta);
                     if value < states[next + axis].0 {
                         states[next + axis] = (value, Some(node));
                         queue.push(priority(next + axis, value));
@@ -181,7 +202,7 @@ pub fn path(
     previous: &[Pos2],
 ) -> Path {
     let gap = q - p;
-    if distance(gap) < 24. && dp == -dq && gap.dot(dp) as f64 == distance(gap) {
+    if distance(gap) < 2. * f64::from(PITCH) && dp == -dq && gap.dot(dp) as f64 == distance(gap) {
         return vec![p, q];
     }
     let start = p + dp * PITCH;
@@ -193,23 +214,22 @@ pub fn path(
         }
     }
     for &(wire, shared) in tracks {
-        if shared {
-            for point in wire {
-                axes[0].push(point.x);
-                axes[1].push(point.y);
+        for point in wire {
+            for axis in 0..2 {
+                if shared {
+                    axes[axis].push(point[axis]);
+                }
+                axes[axis].extend([point[axis] - PITCH, point[axis] + PITCH]);
             }
-        }
-        for pair in wire.windows(2) {
-            let axis = usize::from(pair[0].x != pair[1].x);
-            let v = pair[0][axis];
-            axes[axis].extend([v - PITCH, v + PITCH]);
         }
     }
     for axis in 0..2 {
         finish(&mut axes[axis], start[axis], end[axis]);
     }
-    let mut grid =
-        Grid { edges: vec![Edge { cost: 0., rate: 1., penalty: 0. }; 2 * axes[0].len() * axes[1].len()], axes };
+    let mut grid = Grid {
+        edges: vec![Edge { cost: 0., rate: 1., penalty: 0., crossing: 0. }; 2 * axes[0].len() * axes[1].len()],
+        axes,
+    };
     for &rect in obstacles {
         for axis in 0..2 {
             grid.visit(rect, axis, |e, _, _, _| e.cost = 1e9);
@@ -243,10 +263,18 @@ pub fn path(
             }
         }
     }
-    let mut result = vec![p];
-    for point in grid.search((start, dp), (end, dq)).into_iter().chain([q]) {
+    let points = grid.search((start, dp), (end, dq));
+    simplify([p].into_iter().chain(points).chain([q]))
+}
+
+fn simplify(points: impl Iterator<Item = Pos2>) -> Path {
+    let mut result = Path::new();
+    for point in points {
         let n = result.len();
-        let last = result[n - 1];
+        let Some(&last) = result.last() else {
+            result.push(point);
+            continue;
+        };
         if point == last {
             continue;
         }
@@ -256,6 +284,57 @@ pub fn path(
         result.push(point);
     }
     result
+}
+
+// Only used between independent wires. Touching corners and collinear
+// overlaps also count as conflicts, even when they have zero length.
+pub fn intersections(a: &[Pos2], b: &[Pos2]) -> usize {
+    a.windows(2)
+        .map(|edge| {
+            let run = Rect::from_two_pos(edge[0], edge[1]);
+            b.windows(2).filter(|other| run.intersects(Rect::from_two_pos(other[0], other[1]))).count()
+        })
+        .sum()
+}
+
+// A shortest path can leave a shared trunk and meet it again after a
+// shortcut. Walk back from the new leaf to its first contact with the
+// existing tree, then follow that tree all the way to the common pin.
+// The caller supplies only wires incident to that exact pin.
+pub fn join<'a>(path: &mut Path, tree: impl Iterator<Item = (&'a [Pos2], bool)> + Clone) {
+    if tree.clone().next().is_none() {
+        return;
+    }
+    for (i, edge) in path.windows(2).enumerate().rev() {
+        let run = Rect::from_two_pos(edge[0], edge[1]);
+        let mut best = None;
+        let mut nearest = f64::INFINITY;
+        for (wire, reverse) in tree.clone() {
+            for (j, segment) in wire.windows(2).enumerate() {
+                let overlap = run.intersect(Rect::from_two_pos(segment[0], segment[1]));
+                if overlap.is_negative() {
+                    continue;
+                }
+                // Includes collinear overlaps, a corner or a single crossing.
+                let at = overlap.clamp(edge[1]);
+                let gap = distance(at - edge[1]);
+                if gap < nearest {
+                    nearest = gap;
+                    best = Some((wire, reverse, j, at));
+                }
+            }
+        }
+        if let Some((wire, reverse, j, at)) = best {
+            let trunk = if reverse { &wire[j + 1..] } else { &wire[..=j] };
+            let prefix = oriented(trunk, reverse);
+            *path = simplify(prefix.chain([at]).chain(path[i + 1..].iter().copied()));
+            return;
+        }
+    }
+}
+
+pub fn oriented(line: &[Pos2], reverse: bool) -> impl Iterator<Item = Pos2> + '_ {
+    (0..line.len()).map(move |n| line[if reverse { line.len() - 1 - n } else { n }])
 }
 
 // Only the first divergence from a shared terminal is a real branch.
@@ -332,4 +411,32 @@ fn centered_elbows_detours_and_shared_branches() {
         Some(pos2(50., 0.))
     );
     assert_eq!(branch(direct.into_iter(), [a.0, pos2(0., 20.)].into_iter()), None);
+}
+
+#[test]
+fn shared_wires_do_not_split_then_rejoin() {
+    let pin = pos2(0., 160.);
+    let trunk = [pin, pos2(0., 120.), pos2(50., 120.), pos2(50., -80.)];
+    // A shortcut across the two vertical runs would leave a horizontal
+    // stub each time another wire overpaints the right side.
+    for y in [60., 100.] {
+        let mut path = vec![pin, pos2(0., y), pos2(50., y), pos2(50., 0.), pos2(110., 0.)];
+        let mut reversed = trunk;
+        reversed.reverse();
+        join(&mut path, [(reversed.as_slice(), true)].into_iter());
+        assert_eq!(path, [pin, pos2(0., 120.), pos2(50., 120.), pos2(50., 0.), pos2(110., 0.)]);
+        assert_eq!(branch(trunk.into_iter(), path.into_iter()), Some(pos2(50., 0.)));
+    }
+}
+
+#[test]
+fn avoid_unrelated_elbows_even_when_they_barely_touch() {
+    let a = (pos2(0., 0.), Vec2::X);
+    let b = (pos2(100., 60.), -Vec2::X);
+    for x in [49., 50., 51.] {
+        let wire = [pos2(x, -60.), pos2(x, 0.), pos2(130., 0.)];
+        let routed = path(a, b, &[], &[(&wire, false)], &[]);
+        assert_eq!(intersections(&wire, &routed), 0);
+        assert!(routed[1].x <= x - PITCH, "{routed:?}");
+    }
 }

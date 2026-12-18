@@ -15,7 +15,7 @@ See [offline checks](#scope-and-checks) and the [refactor benchmark](PERFORMANCE
 | Editor, shortcuts and recovery | [App state and dialogs](src/main.rs), [panes and menus](src/chrome.rs), [text editing](src/editor.rs) |
 | Files and build approval | [Snapshots and replies](src/project.rs), [sketch picker](src/picker.rs), [private sketchbook](src/store.rs), [workers and replay](src/run.rs) |
 | Agent changes | [Prompts and review](src/agent.rs), [client transport](src/codex.rs), [shared proposal checks](../src/design/proposal.rs) |
-| Live simulation | [Inspector and schematic interaction](src/canvas/live.rs), [circuit audio](src/canvas/buzzer.rs) |
+| Live simulation | [Pin inspector](src/canvas/live/inspector.rs), [schematic interaction](src/canvas/live.rs), [circuit audio](src/canvas/buzzer.rs) |
 | Wiring | [Canvas edits](src/canvas.rs), [geometry](src/canvas/geometry.rs), [drawing](src/canvas/paint.rs), [shared validation](../src/design.rs) |
 
 The root Cargo commands cover the engine. Run the desktop tests separately
@@ -281,7 +281,7 @@ to save the copy in your active sketchbook.
   Older installations offer **Install AVR sketch simulator** in
   **Tools → Setup and folders**. This can download 3.3 MB of pinned simavr
   source and builds a separate observer. Fresh installations include all five
-  processors. All 19 AVR profiles support wiring and interactive pin sampling. Esc cancels and F8 navigates
+  processors. All 19 AVR profiles support wiring and interactive pin sampling. Esc clears active inspection before cancelling and F8 navigates
   to a retained diagnostic. **Project → Sample pins and UART** uses
   host-time observations. The trust dialog lists filenames. Review the
   code in the editor and verify the selected board before
@@ -302,10 +302,40 @@ to save the copy in your active sketchbook.
 {"summary":"Add a comment","files":[{"name":"Untitled.ino","text":"// Example\nvoid setup() {}\nvoid loop() {}\n"}],"parts":[],"remove":[],"disconnect":[],"connect":[],"action":"none","contact":0}
 ```
 
+## Pin inspector
+
+Open **Tools → RGB example** and select **Pin inspector** (**Pins** on a narrow
+sidebar). In **Design**, rows show the expected Arduino modes derived from
+validated wiring. Search by pin, component, type or mode. Filter to **Outputs**
+and search for `green` to find D12. Expand the row to see the LED and the
+resistor terminal directly wired to D12. **Unwired labels** counts board
+labels, including analog and digital aliases that may share a physical pin.
+An incomplete circuit can still show connections and the wiring issue.
+
+- Hover a row to trace its direct net. The blue outline identifies the
+  associated component even when a resistor separates it from that net.
+  A colored dot identifies an LED’s configured color.
+- Click a row to expand it. Double-click or use **Locate** to center the
+  schematic. Right-click to copy the pin name. Click a wire or connected
+  component label to reveal the matching entry. Double-click a component
+  label to edit it. Pin clicks still create wires.
+- **Analog** and **Free placement** are on the circuit toolbar. Wiring
+  messages appear over the canvas without moving the pins. Scroll the
+  toolbar horizontally if needed.
+- During an approved [live simulation](#live-adc-and-buzzer), the same
+  sidebar shows sampled GPIO levels and ADC estimates. Expand a digital
+  input for its control. **Undriven** means the output enable bit is clear.
+  A pulse can occur between samples. No timing verdict follows from these rows.
+- Esc clears an active inspection or search first. Esc with no active
+  inspection cancels a run. **Stop** remains available throughout.
+  **Tools → Replay** opens the recorded trace separately from the current
+  wiring. Use **Open trace** to return to it. **Previous snapshot** marks
+  results from a different project revision or board.
+
 ## Analog simulation
 
-Select Uno, choose **Tools → Analog example**, then **Analog** at the bottom of the
-circuit canvas. The example connects a 10 kΩ potentiometer across 5 V and
+Select Uno, choose **Tools → Analog example**, then **Analog** on the
+circuit toolbar. The example connects a 10 kΩ potentiometer across 5 V and
 ground, with its wiper connected to A0 and a 1 µF capacitor to ground.
 At the midpoint, **DC** gives 2.5 V and an ideal ADC code of 512.
 Switch to **Transient** to see the capacitor charge over 10 ms.
@@ -325,7 +355,7 @@ For an ESP example choose any of the nine ESP profiles, then
 **Tools → ESP32 potentiometer divider** or **Tools → ESP32 photoresistor
 divider**. The generator follows the selected ESP board, uses 3V3 and GND,
 and wires ADC1 channel 0 (GPIO36 on classic ESP32, GPIO1 on S2/S3, GPIO0
-on C3/C6). Open **Analog** at the bottom of the canvas. The potentiometer
+on C3/C6). Open **Analog** on the circuit toolbar. The potentiometer
 starts at 1.65 V, showing `ADC1 ch0 · ideal 12-bit 2048 / 4095`; 0% and
 100% wiper saturate at 0 and 4095. The photoresistor example uses R1 from
 3V3 to the GPIO and LDR1 from the GPIO to GND, so its 50% light midpoint
@@ -418,24 +448,22 @@ equivalents from a trusted checkout are `python3 tools/provision.py
    and [wiring](../fixtures/analog.json). Click the speaker next to **Output**
    to mute before running if desired. Press **F5** and approve only a
    trusted snapshot.
-2. Hover over **Potentiometer** in **Live circuit**. The blue outline
+2. Hover over **Potentiometer** in **Pin inspector**. The blue outline
    identifies RV1 on the schematic. Click its name to center it without changing zoom.
    Drag the symbol horizontally, move the slider, or enter a percentage
    in **Wiper**. The arrow moves from terminal 1 toward terminal 2.
 3. Open **Tools → Serial monitor**. After C1 settles, the midpoint reads
    511. At 100% the sketch reads 1023 and drives D7 HIGH, activating BZ1.
-   At 0% it reads 0 and drives D7 LOW. The card shows the sampled output
-   state independently of the sketch's serial text.
+   At 0% it reads 0 and drives D7 LOW. Expand D7 to see the buzzer state
+   independently of the sketch's serial text.
 
-The live inspector docks beside the circuit or below it on narrow panes.
-**Live circuit** (**Controls** on small panes) hides or restores it.
-The parts library steps aside during the run. **Side panel** can still
-open the pin inspector and files. Click a label to select a component
-without operating it. Click a switch symbol to toggle it, hold a
-pushbutton, or Shift-click to latch or release. The matching card scrolls
-into view. **Reset view** fits the circuit. Stopping restores the editor
-camera and selection. Crowded layouts can leave no clear space for a
-value badge, so the current setting also appears below the schematic.
+The [pin inspector](#pin-inspector) opens when live samples arrive.
+Use **Side panel** to hide it and **Pins** on the live toolbar to restore it.
+Click a component label to inspect without operating it. Click the switch
+symbol to toggle, hold a pushbutton, or Shift-click to latch or release.
+**Pause** holds the last samples while controls show requested settings.
+**Reset view** fits the circuit. Stopping restores the editor camera and
+previous sidebar. The inspector keeps values readable on crowded schematics.
 
 For a second example, choose **Tools → Mega light divider**. Adjust **Light**
 during F5 and compare the voltage on A15 with the sketch output. LDR1 and
@@ -446,8 +474,8 @@ The [ADC solver](../src/design/analog/adc.rs) accepts up to 24 nets and
 Wiper and relative light settings
 have 0.1% resolution (0–1000 internally). The inspector names directly
 connected ADC pins and uses **ADC network** for indirect connections.
-Percentages describe the requested settings. **Simulation details**
-shows qualitative GPIO levels. The live panel shows the last queued solver voltage and estimated code for each wired input (10-bit on AVR). The sketch may sample a different instant. Each F5
+Percentages describe the requested settings. Digital rows
+show qualitative GPIO levels. The live panel shows the last queued solver voltage and estimated code for each wired input (10-bit on AVR). The sketch may sample a different instant. Each F5
 run starts at the midpoint with contacts open and zero stored energy.
 Analog networks can share 5V, 3V3 and GND with the digital circuit.
 Digital output feedback into the analog network is unsupported. Use
@@ -494,8 +522,8 @@ requirements before packaging any tools. See [M4 verification](../M4.md#live-ana
 For ESP circuits, see [ESP wiring and GPIO](../M4.md#esp-wiring-and-gpio)
 and [ESP standalone analog inputs](../M4.md#esp-standalone-analog-inputs).
 Install the separate QEMU panel worker for all nine profiles. Use GPIO numbers
-and 3V3. UART0 capture is available at completion. The editor pin plan and
-hover details show `ADC<unit> ch<channel>` for mapped ESP GPIOs. For firmware reads see [Live ESP analog inputs](#live-esp-analog-inputs).
+and 3V3. UART0 capture is available at completion. Expanded pin rows and
+hover details show the ADC unit and channel for mapped ESP GPIOs. For firmware reads see [Live ESP analog inputs](#live-esp-analog-inputs).
 
 For [digital inputs](../M4.md#digital-input-modes), wire a switch or button
 to GND with `INPUT_PULLUP` (active-low), or to the logic supply with
@@ -505,7 +533,7 @@ to GND for active-high wiring. AVR has no internal pull-down, so active-high
 wiring always needs an external pull-down and `INPUT`. Classic ESP32
 GPIO34–39 and S2 GPIO46 are input-only. Classic GPIO34–39 require external
 pulls in either direction. The simulator accepts internal pulls on S2 GPIO46. The editor shows the expected
-mode for each pin, and footer hover details explain internal or external pulls,
+mode for each pin, and expanded pin rows explain internal or external pulls,
 active-high/low polarity and input-only pins.
 
 Bundled **Tools** GPIO examples open prewired circuits and matching sketches:
@@ -540,7 +568,7 @@ still leave the design editable with a diagnostic.
 These are qualitative GPIO models. They do not calculate analog readings,
 light levels, voltage drops, current, transients or component ratings.
 For a quick editor check, connect a buzzer to D4 and a Ground symbol.
-The footer should list D4 OUTPUT. Move the return to 5V to see the wiring
+Look for D4 under **Digital outputs** in **Pin inspector**. Move the return to 5V to see the wiring
 diagnostic. No build or hardware is needed.
 
 ## Codex panel
@@ -675,8 +703,10 @@ engine verification suite.
 
 ## Verification record
 
-On Linux x86-64 the frontend checks above passed with 133 offline frontend
-tests. Sketch picker checks cover filtering, keyboard scrolling, click and
+On Linux x86-64 the frontend checks above passed with 144 offline frontend
+tests and four opt-in tests skipped. Headless inspector checks cover search,
+filters, direct-net tracing, invalid circuits, replay labeling, the fixed kit,
+live contacts, pause, stale results and a 180-pixel sidebar. Sketch picker checks cover filtering, keyboard scrolling, click and
 double-click selection, failed reads, unsaved changes and opening copies
 from a second private book. Scripted Codex checks cover progress, cancellation, commentary
 filtering and incomplete, failed or oversized streams. A headless chat

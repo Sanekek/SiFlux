@@ -7,6 +7,7 @@ struct Board {
     graph: Value,
     ctx: Context,
     size: Vec2,
+    width: f32,
     sample: Sample,
 }
 
@@ -22,7 +23,8 @@ impl Board {
             canvas,
             graph,
             ctx,
-            size: vec2(960., 520.),
+            size: vec2(960., 660.),
+            width: 300.,
             contacts: Contacts::default(),
             sample: Sample { ready: true, ..Default::default() },
         };
@@ -38,6 +40,13 @@ impl Board {
             ..Default::default()
         };
         let output = self.ctx.run(input, |ctx| {
+            self.canvas.inspector_visible = self.width > 0.;
+            if self.sample.ready && self.canvas.inspector_visible {
+                self.canvas.begin_live(&mut self.contacts);
+                SidePanel::left("pins").exact_width(self.width).frame(Frame::NONE).show(ctx, |ui| {
+                    self.canvas.pins(ui, self.sample, &mut self.contacts, false);
+                });
+            }
             CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
                 self.canvas.draw(ui, &mut self.graph, self.sample, false, &mut self.contacts);
             });
@@ -70,11 +79,7 @@ impl Board {
     }
 
     fn part(&self, id: &str) -> Pos2 {
-        let bounds = split(
-            Rect::from_min_max(pos2(0., 40.), self.size.to_pos2() - vec2(0., 32.)),
-            !self.canvas.live.collapsed,
-        )
-        .0;
+        let bounds = Rect::from_min_max(pos2(self.width, 40.), self.size.to_pos2());
         let scale = self.canvas.zoom * (bounds.width() / 800.).min(bounds.height() / 410.);
         bounds.center() + self.canvas.pan + (self.canvas.diagram.parts[id].mid - pos2(400., 205.)) * scale
     }
@@ -84,7 +89,7 @@ impl Board {
 fn locate_hover_and_drag_leave_graph_and_editor_camera_intact() {
     let mut b = Board::new(include_str!("../../../../fixtures/analog.json"));
     let graph = b.graph.clone();
-    let bz = b.label("Buzzer");
+    let bz = b.label("D7");
     b.frame(vec![Event::PointerMoved(bz.center())]);
     assert_eq!(b.canvas.live.focus(), Some(1));
     let zoom = b.canvas.zoom;
@@ -99,17 +104,20 @@ fn locate_hover_and_drag_leave_graph_and_editor_camera_intact() {
     b.frame(vec![pointer(rv + vec2(70., 0.), false)]);
     assert_eq!(b.canvas.live.selected, Some(0));
     b.label("85.0%");
-    let dock = b.canvas.live.dock.unwrap();
+    let dock = Rect::from_min_size(Pos2::ZERO, vec2(b.width, b.size.y));
     let slider = b.label("Wiper");
     b.click(pos2(dock.left() + 26., slider.center().y + 23.));
     assert!(b.contacts.adc["RV1"] < 100);
-    b.click(bz.center());
+    let pin = b.label("D7");
+    b.click(pin.center());
+    let locate = b.label("Locate");
+    b.click(locate.center());
     assert_eq!(b.canvas.zoom, zoom);
     assert_eq!(b.canvas.live.selected, Some(1));
-    assert!(b.part("BZ1").distance(pos2(dock.left() * 0.5, dock.center().y)) < 0.1);
-    let toggle = b.label("Live circuit");
-    b.click(toggle.center());
-    assert!(b.canvas.live.dock.is_none());
+    assert!(b.part("BZ1").distance(pos2((dock.right() + b.size.x) * 0.5, dock.center().y + 20.)) < 0.1);
+    b.width = 0.;
+    b.frame(vec![]);
+    assert!(!b.canvas.inspector_visible);
     b.sample = Sample::default();
     b.frame(vec![]);
     assert_eq!((b.canvas.zoom, b.canvas.pan), (1.2, vec2(52., 40.)));
@@ -120,13 +128,14 @@ fn locate_hover_and_drag_leave_graph_and_editor_camera_intact() {
 #[test]
 fn narrow_inspector_reveals_selected_output_and_preserves_switches() {
     let mut b = Board::new(include_str!("../../../../fixtures/multi.json"));
-    b.size = vec2(430., 510.);
+    b.size = vec2(610., 510.);
+    b.width = 190.;
     b.frame(vec![]);
     b.frame(vec![]);
-    let dock = b.canvas.live.dock.unwrap();
-    assert_eq!(dock.width(), b.size.x);
+    let dock = Rect::from_min_size(Pos2::ZERO, vec2(b.width, b.size.y));
+    assert_eq!(dock.width(), 190.);
     let red = b.part("red");
-    assert!(red.y < dock.top());
+    assert!(red.x > dock.right());
     b.click(red);
     b.frame(vec![]);
     assert!(dock.contains(b.label("red · D13 · Red").center()));
@@ -177,7 +186,9 @@ fn analog_only_panel_shows_solver_voltage_and_code() {
     mv[7] = 3300;
     b.sample.adc_mv = Some(mv);
     b.label("ADC inputs · 3.3 V reference");
-    b.label("A7  3.300 V  ≈ 1023/1023");
+    b.label("A7");
+    b.label("3.300 V");
+    b.label("≈ 1023/1023");
 }
 
 #[test]
@@ -193,9 +204,11 @@ fn esp_dividers_show_native_codes_and_adjust_the_selected_control() {
             let mut mv = [0; 16];
             mv[0] = 1650;
             b.sample.adc_mv = Some(mv);
-            b.label(&format!("GPIO{pin}  1.650 V  ≈ {code}"));
+            b.label(&format!("GPIO{pin}"));
+            b.label("1.650 V");
+            b.label(&format!("≈ {code}"));
             let slider = b.label(label);
-            let dock = b.canvas.live.dock.unwrap();
+            let dock = Rect::from_min_size(Pos2::ZERO, vec2(b.width, b.size.y));
             b.click(pos2(dock.left() + 26., slider.center().y + 23.));
             assert!(b.contacts.adc[id] < 100);
             assert_eq!(b.graph, graph);

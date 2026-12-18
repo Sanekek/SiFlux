@@ -26,6 +26,11 @@ fn hit(d: &Diagram, r: &Routes, pt: Pos2, z: f32) -> Option<Target> {
         .map(|(i, _)| Target::Wire(i))
 }
 
+pub(super) fn wire_at(c: &Canvas, pt: Pos2, z: f32) -> Option<&str> {
+    let Target::Wire(i) = hit(&c.diagram, &c.routes, pt, z)? else { return None };
+    Some(&c.diagram.wires[i][0])
+}
+
 #[derive(Default)]
 pub(super) struct Trace {
     target: Option<Target>,
@@ -60,7 +65,9 @@ impl Trace {
                     .collect(),
             )),
             Some(CanvasMenu::Edit(_)) => None,
-            None => pointer.and_then(|pt| hit(&canvas.diagram, &canvas.routes, pt, z)),
+            None => pointer
+                .and_then(|pt| hit(&canvas.diagram, &canvas.routes, pt, z))
+                .or_else(|| canvas.inspection_seed().map(|p| Target::Pins(vec![p.to_owned()]))),
         };
         let delay = if matches!(next, Some(Target::Wire(_))) { 0.15 } else { 0. };
         if next != self.target {

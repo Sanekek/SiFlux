@@ -153,6 +153,7 @@ pub struct Panes {
     draft: String,
     changes_open: bool,
     last_title: String,
+    before_live: Option<(bool, usize)>,
 }
 impl Default for Panes {
     fn default() -> Self {
@@ -164,6 +165,7 @@ impl Default for Panes {
             draft: String::new(),
             changes_open: false,
             last_title: String::new(),
+            before_live: None,
         }
     }
 }
@@ -811,7 +813,12 @@ impl App {
             return;
         }
         let mut x = 0.;
-        for (i, (name, w)) in [("Parts", 74.), ("Pin inspector", 137.), ("Files", 74.)].into_iter().enumerate() {
+        let tabs = if r.width() < 285. {
+            [("Parts", 59.), ("Pins", 56.), ("Files", 60.)]
+        } else {
+            [("Parts", 74.), ("Pin inspector", 137.), ("Files", 74.)]
+        };
+        for (i, (name, w)) in tabs.into_iter().enumerate() {
             if i == 0 && (!self.wiring || self.monitor.sample.ready) {
                 continue;
             }
@@ -833,8 +840,38 @@ impl App {
             );
             lib.add_enabled_ui(!self.monitor.busy(), |ui| self.canvas.tools(ui, g));
         } else if self.panes.section == 1 {
-            let mut inspector = pane(&mut body, area.shrink(14.), "inspector");
-            self.monitor.inspector(&mut inspector, self.stale());
+            let mut inspector = pane(&mut body, area.shrink(9.), "inspector");
+            let stale = self.stale();
+            let measured = self.monitor.result["measurement"].is_object();
+            if self.project.graph.is_some() {
+                if measured {
+                    let kind = if self.monitor.source.is_none() {
+                        "Replay"
+                    } else if stale {
+                        "Previous snapshot"
+                    } else {
+                        "Check"
+                    };
+                    if inspector.button(format!("{kind} · Open trace")).clicked() {
+                        self.monitor.show = true;
+                        self.monitor.tab = 1;
+                    }
+                }
+                self.canvas.pins(&mut inspector, self.monitor.sample, &mut self.monitor.contacts, stale);
+                if self.canvas.locating() {
+                    self.wiring = true;
+                }
+            } else if measured {
+                if self.monitor.source.is_none() {
+                    inspector.strong("Replay");
+                }
+                self.monitor.inspector(&mut inspector, stale);
+            } else {
+                inspector.strong("No circuit");
+                inspector.label(
+                    "Use Project → Add wiring to sketch to inspect pins, or Tools → Replay to view a saved trace.",
+                );
+            }
         } else {
             self.files(&mut body)
         }
@@ -850,19 +887,7 @@ impl App {
         if self.wiring
             && let Some(g) = &mut self.project.graph
         {
-            if self.last_wiring.is_some()
-                && ui.max_rect().width() >= 540.
-                && !self.monitor.busy()
-                && !self.agent.busy()
-            {
-                let rect = Rect::from_min_size(ui.max_rect().min + vec2(255., 5.), vec2(122., 30.));
-                if flat(ui, rect, "Circuit diff", true)
-                    .on_hover_text("View the last applied wiring changes")
-                    .clicked()
-                {
-                    self.dialog = Some(Dialog::CircuitDiff);
-                }
-            }
+            self.canvas.diff_available = self.last_wiring.is_some() && !self.monitor.busy() && !self.agent.busy();
             self.canvas.draw(
                 ui,
                 g,
@@ -870,6 +895,9 @@ impl App {
                 self.monitor.busy() || !ui.is_enabled(),
                 &mut self.monitor.contacts,
             );
+            if std::mem::take(&mut self.canvas.show_diff) {
+                self.dialog = Some(Dialog::CircuitDiff);
+            }
             return;
         }
         let r = ui.max_rect();
@@ -1213,12 +1241,7 @@ impl App {
             }
         }
     }
-    // Reclaim the disabled parts library while the live inspector is open.
-    fn hide_parts(&self) -> bool {
-        self.wiring && self.monitor.sample.ready && self.panes.section == 0
-    }
     fn status(&mut self, ui: &mut Ui) {
-        let hide_parts = self.hide_parts();
         let r = ui.max_rect();
         let left = r.min + vec2(8., 2.);
         let side = Rect::from_min_size(left, vec2(116., 30.));
@@ -1233,14 +1256,8 @@ impl App {
             if index == 2 && self.ai_disabled {
                 continue;
             }
-            let hidden = index == 0 && hide_parts;
-            if flat(ui, rect, &format!("  {label}"), *on && !hidden).clicked() {
-                if hidden {
-                    self.panes.section = 1;
-                    *on = true;
-                } else {
-                    *on = !*on;
-                }
+            if flat(ui, rect, &format!("  {label}"), *on).clicked() {
+                *on = !*on;
             }
             let icon = Rect::from_center_size(rect.left_center() + vec2(16., 0.), vec2(12., 12.));
             let pen = Stroke::new(1.3_f32, INK);
@@ -1257,7 +1274,13 @@ impl App {
             let label = if self.wiring { "Show code" } else { "Show wiring" };
             if flat(ui, toggle, label, true).clicked() {
                 self.wiring = !self.wiring;
-                self.panes.section = if self.wiring { 0 } else { 2 };
+                self.panes.section = if self.monitor.sample.ready {
+                    1
+                } else if self.wiring {
+                    0
+                } else {
+                    2
+                };
             }
             x = toggle.right() + 12.;
         }
@@ -1283,11 +1306,26 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.panes.last_title = title;
         }
-        if !self.wiring && !self.monitor.sample.ready {
+        if self.monitor.sample.ready && self.project.graph.is_some() {
+            if self.panes.before_live.is_none() {
+                self.panes.before_live = Some((self.panes.layout.left, self.panes.section));
+                self.panes.section = 1;
+                self.panes.layout.left = true;
+            }
+            self.canvas.begin_live(&mut self.monitor.contacts);
+        } else {
             self.canvas.end_live();
+            if let Some((open, section)) = self.panes.before_live.take() {
+                self.panes.layout.left = open;
+                self.panes.section = if !self.wiring && section == 0 { 2 } else { section };
+            }
         }
-        if self.wiring && std::mem::take(&mut self.canvas.show_library) {
+        if self.wiring && std::mem::take(&mut self.canvas.show_library) && self.panes.section != 1 {
             self.panes.section = 0;
+        }
+        if std::mem::take(&mut self.canvas.show_inspector) {
+            self.panes.section = 1;
+            self.panes.layout.left = true;
         }
         let size = ctx.content_rect().size();
         if size.x >= 840.
@@ -1315,7 +1353,7 @@ impl App {
         for left in [true, false] {
             let layout = &self.panes.layout;
             let available = ctx.available_rect().width();
-            let panel = if left && layout.left && !self.hide_parts() {
+            let panel = if left && layout.left {
                 SidePanel::left("side")
                     .default_width(layout.left_width.unwrap_or(side + 2.))
                     .width_range(180. ..=side.max(width * 0.36))
@@ -1359,6 +1397,7 @@ impl App {
                 self.panes.layout.output_height = Some(panel.response.rect.height());
             }
         }
+        self.canvas.inspector_visible = self.panes.layout.left && self.panes.section == 1;
         CentralPanel::default().frame(frame).show(ctx, |ui| {
             if !enabled {
                 ui.disable()

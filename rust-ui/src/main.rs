@@ -447,7 +447,7 @@ impl App {
             self.ask_build(ctx, true, None)
         } else if idle && plain(Key::B) {
             self.ask_build(ctx, false, None)
-        } else if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        } else if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.canvas.clear_inspection() {
             self.cancel_run()
         }
     }

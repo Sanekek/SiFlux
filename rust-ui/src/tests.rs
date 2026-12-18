@@ -658,14 +658,16 @@ fn canvas_pointer_wires_and_undo() {
     app.replace(Project::new("Circuit"), false).unwrap();
     frame(&mut app, &ctx, vec![]);
     frame(&mut app, &ctx, vec![]);
-    click(&mut app, &ctx, pos2(579., 246.));
-    click(&mut app, &ctx, pos2(579., 262.));
+    let [a, b] = ["uno.5V", "uno.D2"].map(|pin| app.canvas.test_pins[pin]);
+    click(&mut app, &ctx, a);
+    assert_eq!(app.canvas.test_pins["uno.D2"], b);
+    click(&mut app, &ctx, b);
     assert_eq!(app.project.graph.as_ref().unwrap()["wires"], json!([["uno.5V", "uno.D2"]]));
     assert!(app.draft_due.is_some());
     app.draft_due = Some(Instant::now());
     frame(&mut app, &ctx, vec![]);
     assert_eq!(app.book.draft().unwrap().as_ref(), Some(&app.project));
-    click(&mut app, &ctx, pos2(405., 64.));
+    dialog_click(&mut app, &ctx, "Undo");
     assert!(app.draft_due.is_some());
     app.draft_due = Some(Instant::now());
     frame(&mut app, &ctx, vec![]);
@@ -692,7 +694,8 @@ fn circuit_inline_value_and_keyboard_undo() {
     let (_fixture, mut app, ctx) = desktop();
     app.replace(Project::new("RGB"), false).unwrap();
     frame(&mut app, &ctx, vec![]);
-    let label = pos2(764., 203.);
+    let label = text_shapes(frame(&mut app, &ctx, vec![])).find(|(s, _, _)| s.starts_with("r1  ")).unwrap().1;
+    let label = label.left_center() + Vec2::X * label.width() * 0.7;
     click(&mut app, &ctx, label);
     click(&mut app, &ctx, label);
     frame(&mut app, &ctx, vec![Event::Text("4.7k".into())]);
@@ -710,7 +713,8 @@ fn save_commits_in_progress_caption_and_invalid_value_blocks_save() {
         app.replace(Project::new("RGB"), false).unwrap();
         let ctx = context();
         frame(&mut app, &ctx, vec![]);
-        let label = pos2(764., 203.);
+        let label = text_shapes(frame(&mut app, &ctx, vec![])).find(|(s, _, _)| s.starts_with("r1  ")).unwrap().1;
+        let label = label.left_center() + Vec2::X * label.width() * 0.7;
         click(&mut app, &ctx, label);
         click(&mut app, &ctx, label);
         frame(&mut app, &ctx, vec![Event::Text(input.into())]);
@@ -1301,7 +1305,7 @@ fn last_circuit_diff_survives_sketch_changes_and_is_read_only() {
     assert!(app.agent.status.contains("wiring unchanged"));
     let applied = app.project.clone();
     frame(&mut app, &ctx, vec![]);
-    click(&mut app, &ctx, pos2(686., 64.));
+    dialog_click(&mut app, &ctx, "Circuit diff");
     assert!(matches!(app.dialog, Some(Dialog::CircuitDiff)));
     let labels = dialog_labels(&mut app, &ctx);
     let named = |s| labels.lines().any(|line| line == s);
@@ -1746,7 +1750,8 @@ fn live_analog_window() {
     };
     wait(&mut app, false);
     let labels = dialog_labels(&mut app, &ctx);
-    assert!(labels.contains("RV1 · A0") && labels.contains("Wiper") && labels.contains("BZ1 · D7"), "{labels}");
+    assert!(labels.contains("RV1 · A0") && labels.contains("Wiper") && labels.contains("BZ1"), "{labels}");
+    dialog_click(&mut app, &ctx, "D7");
     assert_eq!(app.monitor.contacts.adc["RV1"], 500);
     app.monitor.contacts.adc.insert("RV1".into(), 1000);
     wait(&mut app, true);
@@ -1889,9 +1894,11 @@ fn live_circuit_master_volume_follows_output_pause_and_stop() {
     assert_eq!(app.sound.requested_gain(), 0);
     app.monitor.sample.outputs |= 1 << 7;
     let text = dialog_labels(&mut app, &ctx);
-    for s in ["RV1 · A0", "Potentiometer", "50.0%", "BZ1 · D7", "On · HIGH"] {
+    for s in ["RV1 · A0", "Potentiometer", "50.0%", "BZ1", "D7", "HIGH"] {
         assert!(text.contains(s), "{s} missing in {text}");
     }
+    dialog_click(&mut app, &ctx, "D7");
+    assert!(dialog_labels(&mut app, &ctx).contains("On · HIGH"));
     assert_eq!(app.sound.requested_gain(), 25);
     app.monitor.sample.levels &= !(1 << 7);
     frame(&mut app, &ctx, vec![]);
@@ -2105,8 +2112,11 @@ fn analog_window_reports_esp_adc_mapping_units_and_limits() {
     app.select_board("esp32s3".into()).unwrap();
     app.new_project("ESP32 Potentiometer");
     assert_eq!(app.board, "esp32s3");
-    let footer = dialog_labels(&mut app, &ctx);
-    assert!(footer.contains("GPIO1 analogRead") && footer.contains("ADC1 ch0"), "{footer}");
+    assert!(!dialog_labels(&mut app, &ctx).contains("F5 to simulate ·"));
+    dialog_click(&mut app, &ctx, "Pin inspector");
+    dialog_click(&mut app, &ctx, "GPIO1");
+    let pins = dialog_labels(&mut app, &ctx);
+    assert!(pins.contains("Analog input · analogRead") && pins.contains("ADC1 · Channel 0"), "{pins}");
     dialog_click(&mut app, &ctx, "Analog");
     wait_for(&mut app, "GPIO1 ADC1 ch0 · ideal 12-bit 2048 / 4095");
     let text = dialog_labels(&mut app, &ctx);
@@ -2523,7 +2533,7 @@ fn gpio_hover_tooltips_report_esp_direction_and_adc_capability() {
     frame(&mut app, &ctx, vec![]);
     let a = pin_pos(&app, "uno.GPIO36");
     click(&mut app, &ctx, a);
-    // The pending-wire footer can change the viewport height.
+    // Pending wiring keeps the pin positions stable.
     frame(&mut app, &ctx, vec![]);
     let b = pin_pos(&app, "uno.GPIO4");
     click(&mut app, &ctx, b);
@@ -2549,5 +2559,100 @@ fn esp_adc_pin_mode_round_trip() {
             assert_eq!(info["interactive"]["adc"]["gpios"], json!([36]));
             assert_eq!(info["interactive"]["adc"]["controls"]["RV1"], "Potentiometer");
         }
+    }
+}
+
+#[test]
+fn inspector_filters_the_design_and_marks_replay_separately() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("RGB");
+    let original = app.project.clone();
+    dialog_click(&mut app, &ctx, "Pin inspector");
+    let pins = |app: &mut App| {
+        text_shapes(frame(app, &ctx, vec![]))
+            .filter(|(_, r, clip)| r.left() < 350. && clip.intersects(*r))
+            .map(|(s, ..)| s)
+            .collect::<Vec<_>>()
+    };
+    let list = pins(&mut app);
+    assert!(list.iter().any(|l| l == "Design"));
+    assert!(!list.iter().any(|l| matches!(l.as_str(), "HIGH" | "LOW" | "Undriven")));
+    let digital: Vec<_> = list
+        .iter()
+        .filter(|s| s.strip_prefix('D').is_some_and(|n| n.parse::<u8>().is_ok()))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(digital, ["D2", "D3", "D8", "D5", "D12", "D13"]);
+    dialog_click(&mut app, &ctx, "Outputs");
+    assert!(!pins(&mut app).iter().any(|l| l == "D2"));
+    dialog_click(&mut app, &ctx, "Find pin or component");
+    frame(&mut app, &ctx, vec![Event::Text("GrEeN".into())]);
+    let filtered = pins(&mut app);
+    assert!(filtered.iter().any(|l| l == "D12") && !filtered.iter().any(|l| l == "D13"), "{filtered:?}");
+    dialog_click(&mut app, &ctx, "D12");
+    let details = dialog_labels(&mut app, &ctx);
+    assert!(details.contains("OUTPUT · active-high") && details.contains("r2.2 · Resistor"), "{details}");
+    assert!(app.canvas.clear_inspection());
+    app.monitor.replay(false).unwrap();
+    let replay = dialog_labels(&mut app, &ctx);
+    assert!(replay.contains("Replay · Open trace") && replay.contains("Design"));
+    assert_eq!(app.project, original);
+}
+
+#[test]
+fn live_inspector_switches_views_and_preserves_contact_state_on_inspection() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("RGB");
+    let original = app.project.clone();
+    app.panes.layout.left = false;
+    app.monitor.sample = embedded_lab::desktop::Sample {
+        ready: true,
+        outputs: 1 << 13,
+        levels: (1 << 13) | (1 << 3),
+        adc_mv: None,
+    };
+    let text = dialog_labels(&mut app, &ctx);
+    assert!(text.contains("Live") && text.contains("Undriven") && text.contains("HIGH"), "{text}");
+    assert_eq!(app.panes.section, 1);
+    let label =
+        text_shapes(frame(&mut app, &ctx, vec![])).find(|(s, r, _)| s == "b" && r.left() > 380.).unwrap().1;
+    click(&mut app, &ctx, label.center());
+    let text = dialog_labels(&mut app, &ctx);
+    assert!(text.contains("INPUT_PULLUP") && text.contains("Close"), "{text}");
+    assert!(!app.monitor.contacts.closed(3));
+    dialog_click(&mut app, &ctx, "Close");
+    assert!(app.monitor.contacts.closed(3));
+    dialog_click(&mut app, &ctx, "Pause");
+    assert!(dialog_labels(&mut app, &ctx).contains("Paused"));
+    app.monitor.source = Some((original.clone(), "different".into()));
+    assert!(dialog_labels(&mut app, &ctx).contains("Previous snapshot"));
+    app.monitor.sample = Default::default();
+    frame(&mut app, &ctx, vec![]);
+    assert!(!app.panes.layout.left);
+    assert_eq!(app.panes.section, 0);
+    assert_eq!(app.project, original);
+}
+
+#[test]
+fn narrow_pin_panel_keeps_values_and_live_controls_in_bounds() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("Analog");
+    app.panes.layout.left_width = Some(180.);
+    app.monitor.sample =
+        embedded_lab::desktop::Sample { ready: true, adc_mv: Some([2500; 16]), levels: 0, outputs: 0 };
+    let mut render = || {
+        ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840., 550.))),
+                ..Default::default()
+            },
+            |ctx| app.layout(ctx),
+        )
+    };
+    render();
+    let shapes: Vec<_> = text_shapes(render()).collect();
+    for title in ["Pins", "2.500 V", "50.0%", "Wiper", "Pause", "Restart", "Reset view", "≈ 511/1023"] {
+        let (_, r, clip) = shapes.iter().find(|(s, ..)| s == title).unwrap_or_else(|| panic!("Missing {title}"));
+        assert!(clip.expand(1.).contains_rect(*r), "{title} {r:?} clipped at {clip:?}");
     }
 }

@@ -1,5 +1,6 @@
 //! Trusted desktop builds only. No new CLI or MCP operations.
 //! The UI freezes the full snapshot before asking the operator to trust it.
+pub mod capture;
 pub use crate::design::{
     ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, analog, analog_only,
     describe, esp_adc, esp_adc_capability, esp_adc_pin, esp_gpio_direction, low_voltage, part_offset, project,

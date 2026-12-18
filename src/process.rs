@@ -33,6 +33,8 @@ pub fn install_handlers() -> io::Result<()> {
 #[derive(Default)]
 pub struct Control {
     #[cfg(feature = "desktop")]
+    pub(crate) capture: std::sync::Mutex<crate::desktop::capture::Capture>,
+    #[cfg(feature = "desktop")]
     pub panel: std::sync::Mutex<(u128, crate::desktop::Sample)>,
     #[cfg(feature = "desktop")]
     pub adc: std::sync::Mutex<std::collections::BTreeMap<String, u16>>,

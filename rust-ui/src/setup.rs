@@ -84,6 +84,7 @@ impl Status {
                 "Simulator ready for AVR digital, serial and analog inputs. Full toolchain checks run at build time.".into(),
                 None,
             ),
+            Ok(Simulator::Wide)=>("AVR ready with host sampling. Update the simulator for cycle-stamped logic analysis.".into(), Some(Action::Update)),
             Ok(Simulator::UnoSerial)=>("Update the simulator for all AVR boards and extended GPIO.".into(),Some(Action::Update)),
             Ok(Simulator::OutputOnly) => (
                 "Update the simulator to send messages from the serial monitor.".into(),
@@ -121,17 +122,24 @@ impl Status {
     pub fn ready(&self, requirement: Requirement) -> bool {
         match requirement {
             Requirement::None | Requirement::Esp => true,
-            Requirement::Avr => self.support == Some(Simulator::Current),
+            Requirement::Avr => matches!(self.support, Some(Simulator::Wide | Simulator::Current)),
             Requirement::Digital => {
                 matches!(
                     self.support,
                     Some(
-                        Simulator::DigitalOnly | Simulator::OutputOnly | Simulator::UnoSerial | Simulator::Current
+                        Simulator::DigitalOnly
+                            | Simulator::OutputOnly
+                            | Simulator::UnoSerial
+                            | Simulator::Wide
+                            | Simulator::Current
                     )
                 )
             }
             Requirement::Analog => {
-                matches!(self.support, Some(Simulator::OutputOnly | Simulator::UnoSerial | Simulator::Current))
+                matches!(
+                    self.support,
+                    Some(Simulator::OutputOnly | Simulator::UnoSerial | Simulator::Wide | Simulator::Current)
+                )
             }
         }
     }

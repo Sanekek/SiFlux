@@ -142,6 +142,7 @@ struct App {
     canvas: Canvas,
     sound: canvas::Buzzer,
     monitor: Monitor,
+    export: Option<std::thread::JoinHandle<String>>,
     dialog: Option<Dialog>,
     notice: String,
     draft_due: Option<Instant>,
@@ -175,6 +176,7 @@ impl App {
             canvas: Canvas::default(),
             sound: canvas::Buzzer::default(),
             monitor: Monitor::initial(false),
+            export: None,
             dialog: None,
             notice: "Ready".into(),
             draft_due: None,
@@ -447,7 +449,7 @@ impl App {
             self.ask_build(ctx, true, None)
         } else if idle && plain(Key::B) {
             self.ask_build(ctx, false, None)
-        } else if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        } else if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.canvas.clear_inspection() {
             self.cancel_run()
         }
     }
@@ -829,6 +831,9 @@ impl App {
 
 impl eframe::App for App {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        if let Some(job) = self.export.take() {
+            let _ = job.join();
+        }
         if let Err(e) = self.save_preferences() {
             eprintln!("Could not save SiFlux preferences. {e}");
         }
@@ -836,7 +841,11 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let running = self.monitor.busy();
+        let first = !self.monitor.analyzer.available();
         self.monitor.poll(ctx);
+        if first && self.monitor.analyzer.available() {
+            self.monitor.analyzer.prioritize(&self.board, &self.panes.layout.pins.watch);
+        }
         if running
             && !self.monitor.busy()
             && std::mem::take(&mut self.monitor.contacts.restart)

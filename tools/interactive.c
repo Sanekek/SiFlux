@@ -73,12 +73,13 @@ static void receive(int fd, avr_t *avr, struct receiver *rx) {
 
 // A single producer publishes one complete 10 ms block before setting
 // ready. The MCU never advances past a block while the next one is missing.
-enum { ADC_MASK = 4114, ADC_READY, ADC_DATA, ADC_ROWS = 100 };
+enum { ADC_READY = 4115, ADC_MASK = 5696, ADC_DATA = 5700, ADC_ROWS = 100 };
 struct stimulus {
   avr_t *avr;
-  uint8_t mask;
+  uint16_t mask, reference;
+  uint8_t logical[16];
   avr_cycle_count_t start;
-  uint16_t mv[ADC_ROWS][6];
+  uint16_t mv[ADC_ROWS][16];
 };
 
 static void convert(avr_irq_t *irq, uint32_t value, void *context) {
@@ -88,19 +89,20 @@ static void convert(avr_irq_t *irq, uint32_t value, void *context) {
     uint32_t raw;
     avr_adc_mux_t mux;
   } channel = {.raw = value};
-  unsigned pin = channel.mux.src;
-  if (channel.mux.kind != ADC_MUX_SINGLE || pin >= 6 ||
-      !(s->mask & (1u << pin)))
-    fail("analogRead requires a connected A0-A5 channel");
+  unsigned src = channel.mux.src;
+  if (channel.mux.kind != ADC_MUX_SINGLE || src >= 16 ||
+      !(s->mask & (1u << s->logical[src])))
+    fail("analogRead requires a connected ADC channel");
+  unsigned pin = s->logical[src];
   if ((s->avr->data[0x7c] >> 6) != 1)
-    fail("ADC requires DEFAULT (5 V AVCC) reference");
-  size_t row = (s->avr->cycle - s->start) / 1600;
+    fail("ADC requires DEFAULT (AVCC) reference");
+  size_t row = (s->avr->cycle - s->start) / (s->avr->frequency / 10000);
   // A conversion can complete just across the last instruction boundary.
   if (row >= ADC_ROWS)
     row = ADC_ROWS - 1;
   avr_irq_t *input =
-      avr_io_getirq(s->avr, AVR_IOCTL_ADC_GETIRQ, ADC_IRQ_ADC0 + pin);
-  if (!input || s->mv[row][pin] > 5000)
+      avr_io_getirq(s->avr, AVR_IOCTL_ADC_GETIRQ, ADC_IRQ_ADC0 + src);
+  if (!input || s->mv[row][pin] > s->reference)
     fail("invalid ADC input");
   avr_raise_irq(input, s->mv[row][pin]);
 }
@@ -194,11 +196,34 @@ int main(int argc, char **argv) {
     }
   }
   struct stimulus analog = {.avr = avr};
-  ssize_t length = pread(fd, &analog.mask, 1, ADC_MASK);
-  if (length != 1 || (analog.mask & ~0x3f) || (analog.mask && (index || slow)))
+  // ADC blocks are in Arduino A-pin order. Convert the MCU mux back
+  // to that order and guard the corresponding DDR and PORT registers.
+  const uint8_t usb_mux[] = {7, 6, 5, 4, 1, 0, 8, 10, 11, 12, 13, 9};
+  const uint8_t usb_gpio[] = {18, 19, 20, 21, 22, 23, 4, 6, 8, 9, 10, 12};
+  int channels = map == usb ? 12 : map == mega ? 16 : 8;
+  uint16_t guards[16];
+  uint8_t bits[16];
+  int guarded = 0;
+  memset(analog.logical, 16, sizeof analog.logical);
+  if (pread(fd, &analog.mask, 2, ADC_MASK) != 2 || (analog.mask >> channels))
     fail("ADC mask");
   if (analog.mask) {
-    avr->vcc = avr->avcc = 5000;
+    if (pread(fd, &analog.reference, 2, ADC_MASK + 2) != 2 ||
+        (analog.reference != 5000 && analog.reference != 3300))
+      fail("ADC reference");
+    avr->vcc = avr->avcc = analog.reference;
+    for (int n = 0; n < channels; n++) {
+      if (!(analog.mask & (1u << n)))
+        continue;
+      analog.logical[map == usb ? usb_mux[n] : n] = n;
+      if (map == standard && n >= 6)
+        continue; // ADC6 and ADC7 have no GPIO alias.
+      int d = map == usb ? usb_gpio[n] : (map == mega ? 54 : 14) + n;
+      if (wired & BIT(d))
+        fail("ADC pin already wired as GPIO");
+      guards[guarded] = pins[d].addr + 1;
+      bits[guarded++] = pins[d].bit;
+    }
     avr_irq_t *trigger =
         avr_io_getirq(avr, AVR_IOCTL_ADC_GETIRQ, ADC_IRQ_OUT_TRIGGER);
     if (!trigger)
@@ -283,10 +308,11 @@ int main(int argc, char **argv) {
       receive(fd, avr, &rx);
     uint64_t end = avr->cycle + avr->frequency / 100;
     while (avr->cycle < end) {
-      // ATmega328P DDRC and PORTC. Feedback and internal pulls would
-      // change the external circuit and cannot be ignored.
-      if (analog.mask & (avr->data[0x27] | avr->data[0x28]))
-        fail("ADC network requires high-impedance inputs without pull-ups");
+      for (int i = 0; i < guarded; i++) {
+        uint16_t ddr = guards[i];
+        if (bits[i] & (avr->data[ddr] | avr->data[ddr + 1]))
+          fail("ADC network requires high-impedance inputs without pull-ups");
+      }
       for (int i = 0; i < ports; i++)
         if (avr->data[control[i]] & check[i])
           fail("UART enabled on a wired GPIO pin");

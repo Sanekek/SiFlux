@@ -288,7 +288,7 @@ to save the copy in your active sketchbook.
 
 ## Analog simulation
 
-Choose **Tools → Analog example**, then **Analog** at the bottom of the
+Select Uno, choose **Tools → Analog example**, then **Analog** at the bottom of the
 circuit canvas. The example connects a 10 kΩ potentiometer across 5 V and
 ground, with its wiper connected to A0 and a 1 µF capacitor to ground.
 At the midpoint, **DC** gives 2.5 V and an ideal ADC code of 512.
@@ -300,8 +300,7 @@ voltage or current. Change the wiper to run again.
 The [solver](../src/design/analog.rs) works offline with any version 2
 custom drawing within its limits. It runs on demand in a worker thread.
 It uses no compiler, firmware, external simulator or physical device.
-The standalone A0–A5 readout uses an ideal 10-bit converter with a 5 V
-reference. Editing clears the analysis. Controls and samples are temporary.
+The standalone AVR readout uses an ideal 10-bit converter with the board supply as its reference. Editing clears the analysis. Controls and samples are temporary.
 For sketch input use [F5 with live ADC](#live-adc-and-buzzer).
 
 ### Model assumptions
@@ -313,8 +312,8 @@ For sketch input use [F5 with live ADC](#live-adc-and-buzzer).
   terminal. A floating net or incompatible ideal sources can prevent a
   solution. Current is positive from the first terminal to the second,
   including + to − for a battery and A to K for a diode.
-- **Stimuli.** Wired Uno signal pins start at high impedance. HIGH and LOW
-  drive 5 V and 0 V through 25 Ω. Pull-up uses 30 kΩ. Pulse drives HIGH
+- **Stimuli.** Wired signals start at high impedance. Analog-only A6/A7 have no drive controls. HIGH and LOW
+  drive the modeled logic supply and 0 V through 25 Ω. Pull-up uses 30 kΩ. Pulse drives HIGH
   over the middle half of a transient and LOW otherwise. Switches and
   buttons are open or closed with 10 mΩ contact resistance.
 - **Resistive sensors.** Wiper position divides the specified resistance
@@ -351,7 +350,7 @@ repository root. See the [independent ngspice checks](../M4.md#independent-spice
 
 ## Live ADC and buzzer
 
-If the existing worker only supports digital circuits, choose
+For older installations, choose
 **Tools → Setup and folders → Update simulator**. The old worker
 remains available to earlier app versions. No restart or change to
 `M1A_HOME` is required after the update in this version. The terminal
@@ -359,7 +358,9 @@ equivalents from a trusted checkout are `python3 tools/provision.py
 --desktop-update` and, for new installations, `python3 tools/provision.py
 --desktop-install`. Both may download missing pinned inputs.
 
-1. Open **Tools → Analog example**. Review the [sketch](../fixtures/analog.ino)
+1. Select an AVR board and open **Tools → Analog example**. The example follows
+   the selected AVR profile and uses Serial1 on Leonardo and Micro. With an
+   ESP profile selected it opens on Uno instead. Review the [sketch](../fixtures/analog.ino)
    and [wiring](../fixtures/analog.json). Click the speaker next to **Output**
    to mute before running if desired. Press **F5** and approve only a
    trusted snapshot.
@@ -382,27 +383,30 @@ into view. **Reset view** fits the circuit. Stopping restores the editor
 camera and selection. Crowded layouts can leave no clear space for a
 value badge, so the current setting also appears below the schematic.
 
+For a second example, choose **Tools → Mega light divider**. Adjust **Light**
+during F5 and compare the voltage on A15 with the sketch output. LDR1 and
+R1 are equal at 50% light, giving 2.5 V. Brighter light raises the voltage.
+
 The [ADC solver](../src/design/analog/adc.rs) accepts up to 24 nets and
-12 live controls in the A0–A5 network. Wiper and relative light settings
+12 live controls across the wired AVR analog inputs. Wiper and relative light settings
 have 0.1% resolution (0–1000 internally). The inspector names directly
 connected ADC pins and uses **ADC network** for indirect connections.
 Percentages describe the requested settings. **Simulation details**
-shows qualitative GPIO levels. The live panel has no ADC readback. Each F5
+shows qualitative GPIO levels. The live panel shows the last queued solver voltage and estimated 10-bit code for each wired input. The sketch may sample a different instant. Each F5
 run starts at the midpoint with contacts open and zero stored energy.
 Analog networks can share 5V, 3V3 and GND with the digital circuit.
 Digital output feedback into the analog network is unsupported. Use
 high-impedance inputs and DEFAULT reference. In an ADC run, disconnected
 channel reads, output mode, internal pull-ups, unstable or floating nets,
-voltages outside 0–5 V and other references stop the run.
+voltages outside 0 V to AVCC and other references stop the run.
 
 The [worker](../tools/interactive.c) consumes 100 samples per 10 ms
-of simulated time. Each sample holds six millivolt values for 1,600
-cycles at 16 MHz. A ready byte prevents partial block reads. Each slice
+of simulated time. Each row holds 16 millivolt values for 1,600 cycles at 16 MHz or 800 cycles at 8 MHz. A ready byte prevents partial block reads. Each slice
 ends on an instruction boundary. The fixed 100 µs resolution can miss
 faster signals. Changes apply to the next block produced. Host polling,
 buffering and pauses affect latency. The solver preserves capacitor,
 coil and fuse state between blocks. Simavr 1.7 truncates millivolts
-times 1023 divided by 5000, so 2.5 V gives 511 while the standalone
+times 1023 divided by AVCC in millivolts. On Uno, 2.5 V gives 511 while the standalone
 ideal conversion gives 512. Controls are absent from replay evidence.
 The sampled digital panel provides no ADC timing or electrical verdict.
 
@@ -459,8 +463,7 @@ ATmega328P and ATmega168, D0–D69 on Mega or D0–D23 on Leonardo and
 Micro. Use **Tools → Setup and folders → Update simulator** on older
 installations. **Project → Sample pins and UART** captures the full
 digital range. See [AVR wiring and GPIO](../M4.md#avr-wiring-and-gpio)
-for pin aliases, UART conflicts and test coverage. Live ADC remains
-Uno-only. The 3.3 V Pro and Fio profiles use 3V3 and 3300 mV in
+for pin aliases, UART conflicts and test coverage. [Live ADC](../M4.md#avr-analog-inputs) supports all 19 AVR profiles. The 3.3 V Pro and Fio profiles use 3V3 and 3300 mV in
 place of 5V and 5000 mV in the table below.
 A design with only ADC inputs also works. A wired Ground symbol anywhere in the
 drawing shares board GND, including in existing version 2 files. Check older

@@ -406,7 +406,13 @@ fn failures_reveal_build_output() {
 fn explain_adc_failure(result: &mut Value, snapshot: &[u8]) {
     if result["error"] != "offline tool failed"
         || !result["log"].as_str().is_some_and(|log| {
-            log.lines().any(|l| l == "Digital simulation failed: analogRead requires a connected A0-A5 channel")
+            log.lines().any(|l| {
+                matches!(
+                    l,
+                    "Digital simulation failed: analogRead requires a connected A0-A5 channel"
+                        | "Digital simulation failed: analogRead requires a connected ADC channel"
+                )
+            })
         })
     {
         return;
@@ -415,7 +421,7 @@ fn explain_adc_failure(result: &mut Value, snapshot: &[u8]) {
     let Ok(graph) = serde_json::to_vec(&input["circuit"]) else { return };
     let Ok(info) = embedded_lab::desktop::describe(&graph) else { return };
     let Some(mask) = info["interactive"]["adc"]["mask"].as_u64() else { return };
-    let pins = (0..6).filter(|n| mask & (1 << n) != 0).map(|n| format!("A{n}")).collect::<Vec<_>>().join(", ");
+    let pins = (0..16).filter(|n| mask & (1 << n) != 0).map(|n| format!("A{n}")).collect::<Vec<_>>().join(", ");
     result["error"] = json!(format!(
         "Simulation stopped during analogRead(). Connected inputs: {pins}.\nCheck every analogRead(), including calls inside randomSeed(). Use a wired input or connect the missing pin."
     ));

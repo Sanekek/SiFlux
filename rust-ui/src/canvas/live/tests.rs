@@ -167,3 +167,15 @@ fn separate_analog_controls_and_momentary_contacts() {
     assert_eq!(b.contacts.adc["sw"], 1000);
     assert_eq!(b.graph, graph);
 }
+
+#[test]
+fn analog_only_panel_shows_solver_voltage_and_code() {
+    let mut b = Board::new(
+        r#"{"version":2,"parts":{"uno":"AVR fio"},"layout":{"uno":[0,0]},"wires":[["uno.A7","uno.3V3"]]}"#,
+    );
+    let mut mv = [0; 16];
+    mv[7] = 3300;
+    b.sample.adc_mv = Some(mv);
+    b.label("ADC inputs · 3.3 V reference");
+    b.label("A7  3.300 V  ≈ 1023/1023");
+}

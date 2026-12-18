@@ -150,13 +150,14 @@ impl Canvas {
                 contacts.adc.entry(item.id.clone()).or_insert(500);
             }
         }
+        let has_panel = !self.live.items.is_empty() || self.panel()["adc"].is_object();
         let r = ui.max_rect();
         let mut bar =
             pane(ui, Rect::from_min_max(r.min + vec2(6., 5.), r.right_top() + vec2(-6., 38.)), "live-bar");
         bar.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
             ui.spacing_mut().button_padding.x = 6.;
-            if !self.live.items.is_empty() {
+            if has_panel {
                 let label = if r.width() < 382. { "Controls" } else { "Live circuit" };
                 if ui
                     .selectable_label(!self.live.collapsed, label)
@@ -178,7 +179,7 @@ impl Canvas {
         });
         let (board, dock) = split(
             Rect::from_min_max(r.min + vec2(0., 40.), r.max - vec2(0., 32.)),
-            !self.live.collapsed && !self.live.items.is_empty(),
+            !self.live.collapsed && has_panel,
         );
         self.live.dock = dock;
         if self.live.auto_fit && board.is_positive() && self.live.drag.is_none() {
@@ -297,9 +298,24 @@ impl Canvas {
             if let Some(&rect) = state.focus().and_then(|i| frames.get(i)) {
                 ui.painter().rect_stroke(rect, 7., Stroke::new(1.5_f32, FOCUS), StrokeKind::Inside);
             }
+            let adc = &self.info["interactive"]["adc"];
+            if let (Some(mask), Some(reference)) = (adc["mask"].as_u64(), adc["reference_mv"].as_u64()) {
+                ui.label(format!("ADC inputs · {} V reference", reference as f64 / 1000.));
+                if let Some(values) = sample.adc_mv {
+                    for (n, mv) in values.into_iter().enumerate() {
+                        if mask & (1 << n) != 0 {
+                            let code = u64::from(mv) * 1023 / reference;
+                            ui.monospace(format!("A{n}  {:.3} V  ≈ {code}/1023", f64::from(mv) / 1000.));
+                        }
+                    }
+                } else {
+                    ui.label("Waiting for solver…");
+                }
+                ui.small("Simulated input estimates. Firmware may sample at a different time.");
+            }
             ui.collapsing("Simulation details", |ui| {
                 if self.info["interactive"]["adc"].is_object() {
-                    ui.label("A0–A5 · 5 V reference · 100 µs step");
+                    ui.label("ADC solver · 100 µs step");
                     ui.label("Percentages are input settings. Light is relative.");
                 }
                 ui.label(self.levels(sample));

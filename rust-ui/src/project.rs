@@ -69,6 +69,10 @@ impl Project {
                 graph = Some(fixture_graph(include_bytes!("../../fixtures/multi.json")));
                 include_str!("../../fixtures/multi.ino")
             }
+            "Light" => {
+                graph = Some(fixture_graph(include_bytes!("../../fixtures/avr-light.json")));
+                include_str!("../../fixtures/avr-light.ino")
+            }
             "Analog" => {
                 graph = Some(fixture_graph(include_bytes!("../../fixtures/analog.json")));
                 include_str!("../../fixtures/analog.ino")

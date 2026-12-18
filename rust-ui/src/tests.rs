@@ -170,7 +170,7 @@ fn dirty_switch_and_build_stay_pending() {
 #[test]
 fn headless_layout_all_views() {
     let (_fixture, mut app, ctx) = desktop();
-    let examples = ["Sketch", "Circuit", "Blink", "RGB", "Analog"];
+    let examples = ["Sketch", "Circuit", "Blink", "RGB", "Analog", "Light"];
     for name in examples.into_iter().chain(crate::project::GPIO_EXAMPLES.iter().map(|&(kind, _)| kind)) {
         app.replace(Project::new(name), false).unwrap();
         for size in [vec2(1024., 640.), vec2(1366., 850.)] {
@@ -1814,7 +1814,7 @@ fn simulator_setup_prompts_preserve_projects_and_match_protocol() {
 fn live_circuit_master_volume_follows_output_pause_and_stop() {
     let (_fixture, mut app, ctx) = desktop();
     app.new_project("Analog");
-    app.monitor.sample = embedded_lab::desktop::Sample { ready: true, levels: 1 << 7, outputs: 0 };
+    app.monitor.sample = embedded_lab::desktop::Sample { adc_mv: None, ready: true, levels: 1 << 7, outputs: 0 };
     let text = dialog_labels(&mut app, &ctx);
     assert!(!text.contains("Play buzzer") && text.contains("Undriven"), "{text}");
     assert_eq!(app.sound.requested_gain(), 0);
@@ -1906,4 +1906,24 @@ fn esp_wiring_retains_chip_and_gpio_names() {
     assert_eq!(app.board, "esp32s3");
     assert_eq!(app.canvas.panel()["outputs"]["buzz"], 48);
     frame(&mut app, &ctx, vec![]);
+}
+
+#[test]
+fn analog_examples_match_the_avr_board() {
+    let (_fixture, mut app, _) = desktop();
+    for (id, _) in embedded_lab::desktop::board_labels() {
+        if embedded_lab::desktop::check_pin(&id) != Some("D13") {
+            continue;
+        }
+        app.board = id.clone();
+        app.new_project("Analog");
+        assert_eq!(app.board, id);
+        app.project.snapshot(&id, true, None).unwrap();
+        let info = app.project.check().unwrap().unwrap();
+        assert_eq!(info["interactive"]["adc"]["mask"], 1);
+    }
+    app.new_project("Light");
+    assert_eq!(app.board, "mega2560");
+    app.project.snapshot("mega2560", true, None).unwrap();
+    assert_eq!(app.project.check().unwrap().unwrap()["interactive"]["adc"]["mask"], 1 << 15);
 }

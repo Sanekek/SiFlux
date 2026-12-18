@@ -38,6 +38,7 @@ impl Panel {
             };
             self.controls.insert(id.clone(), control);
         }
+        let kind = info["graph"]["parts"]["uno"].as_str().unwrap_or_default();
         for pin in info["nets"]
             .as_array()
             .into_iter()
@@ -45,7 +46,10 @@ impl Panel {
             .flat_map(|net| net.as_array().into_iter().flatten())
             .filter_map(Value::as_str)
         {
-            if pin.starts_with("uno.A") || pin.starts_with("uno.D") || pin.starts_with("uno.GPIO") {
+            if (pin.starts_with("uno.A") && !embedded_lab::desktop::analog_only(kind, pin))
+                || pin.starts_with("uno.D")
+                || pin.starts_with("uno.GPIO")
+            {
                 self.controls.insert(pin.into(), Setting::Drive(Drive::Floating));
             }
         }
@@ -284,11 +288,12 @@ fn measurements(ui: &mut Ui, t: &Trace, cursor: &mut usize, probe: &mut usize) {
         }
         if net.iter().any(|p| p.starts_with("uno.GPIO")) && !(0.0..=3.3).contains(&v) {
             label += "  outside 0–3.3 V";
-        } else if net.iter().any(|p| p.starts_with("uno.A") || p.starts_with("uno.D")) && !(0.0..=5.).contains(&v)
+        } else if net.iter().any(|p| p.starts_with("uno.A") || p.starts_with("uno.D"))
+            && !(0.0..=t.supply_v).contains(&v)
         {
-            label += "  outside 0–5 V";
+            label += &format!("  outside 0–{} V", t.supply_v);
         } else if net.iter().any(|p| p.starts_with("uno.A")) {
-            label += &format!("  ADC {} / 1023", (v * 1024. / 5.).floor().min(1023.));
+            label += &format!("  ADC {} / 1023", (v * 1024. / t.supply_v).floor().min(1023.));
         }
         if ui.selectable_label(index == *probe, label).on_hover_text(net.join(" · ")).clicked() {
             *probe = index;
@@ -303,6 +308,6 @@ fn measurements(ui: &mut Ui, t: &Trace, cursor: &mut usize, probe: &mut usize) {
     }
     ui.colored_label(
         MUTED,
-        "Select a row to plot it. ADC uses an ideal 5 V reference. Transients start with zero stored energy.",
+        "Select a row to plot it. Ideal ADC codes use the board supply. Transients start with zero stored energy.",
     );
 }

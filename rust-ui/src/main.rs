@@ -307,6 +307,22 @@ impl App {
     }
     fn new_project(&mut self, kind: &str) {
         let mut project = Project::new(kind);
+        if kind == "Analog"
+            && let Some(board) = embedded_lab::desktop::wiring_kind(&self.board)
+            && board.starts_with("AVR ")
+            && let Some(graph) = &mut project.graph
+        {
+            graph["parts"]["uno"] = board.as_str().into();
+            if embedded_lab::desktop::low_voltage(&board) {
+                for wire in graph["wires"].as_array_mut().into_iter().flatten() {
+                    for pin in wire.as_array_mut().into_iter().flatten() {
+                        if pin == "uno.5V" {
+                            *pin = "uno.3V3".into();
+                        }
+                    }
+                }
+            }
+        }
         if kind == "Circuit"
             && let Some(g) = &mut project.graph
             && let Some(part) = embedded_lab::desktop::wiring_kind(&self.board)

@@ -30,6 +30,7 @@ pub enum Analysis {
 }
 
 pub struct Trace {
+    pub supply_v: f64,
     pub identity: String,
     pub analysis: Analysis,
     pub controls: BTreeMap<String, Setting>,
@@ -121,7 +122,6 @@ impl Circuit {
                 c.source(rail, node, 0, v)?;
             }
         }
-        // ADC partitions omit the board part and always use Uno rails.
         let kind = graph.parts.get("uno").map(String::as_str).unwrap_or(UNO);
         let high = if low_voltage(kind) { 3.3 } else { 5. };
         for pin in labels(kind).iter().filter(|p| p.starts_with(['A', 'D']) || p.starts_with("GPIO")) {
@@ -129,6 +129,9 @@ impl Circuit {
             if let Some(&node) = c.nodes.get(&name) {
                 let model = match unused.remove(&name) {
                     None | Some(Setting::Drive(Drive::Floating)) => Model::Open,
+                    _ if analog_only(kind, &name) => {
+                        return Err(format!("{name} is analog-only and cannot be driven"));
+                    }
                     Some(Setting::Drive(Drive::Pulse)) => Model::Pulse(high),
                     Some(Setting::Drive(Drive::Low)) => Model::Bias(0., 25.),
                     Some(Setting::Drive(Drive::High)) => Model::Bias(high, 25.),
@@ -392,6 +395,7 @@ pub fn analyze(bytes: &[u8], settings: &BTreeMap<String, Setting>, analysis: Ana
         return Err("Add a source or a component to analyze".into());
     }
     let mut trace = Trace {
+        supply_v: if low_voltage(&graph.parts["uno"]) { 3.3 } else { 5. },
         analysis,
         controls: settings.clone(),
         identity: report["connectivity_sha256"].as_str().ok_or("Missing graph identity")?.to_owned(),

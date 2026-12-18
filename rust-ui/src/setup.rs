@@ -81,7 +81,7 @@ impl Status {
         let support = check.as_ref().ok().copied();
         let (detail, action) = match check {
             Ok(Simulator::Current) => (
-                "Simulator ready for AVR digital and serial inputs and Uno analog inputs. Full toolchain checks run at build time.".into(),
+                "Simulator ready for AVR digital, serial and analog inputs. Full toolchain checks run at build time.".into(),
                 None,
             ),
             Ok(Simulator::UnoSerial)=>("Update the simulator for all AVR boards and extended GPIO.".into(),Some(Action::Update)),

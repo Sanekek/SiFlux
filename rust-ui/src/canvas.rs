@@ -517,7 +517,7 @@ impl Canvas {
         let board = embedded_lab::desktop::wiring_board(board_kind).unwrap_or_default();
         let mut labels = vec![];
         if let Some(mask) = self.panel()["adc"]["mask"].as_u64() {
-            for n in 0..6 {
+            for n in 0..16 {
                 if mask & (1 << n) != 0 {
                     labels.push(format!("A{n} analogRead"));
                 }
@@ -563,9 +563,6 @@ impl Canvas {
     }
     fn levels(&self, sample: Sample) -> String {
         let mut levels = vec![];
-        if self.panel()["adc"].is_object() {
-            levels.push("Live ADC · 5 V reference".into());
-        }
         for group in ["inputs", "outputs"] {
             for (id, v) in self.panel()[group].as_object().into_iter().flatten() {
                 let Some(pin) = v.as_u64().or_else(|| v["pin"].as_u64()) else {
@@ -1069,7 +1066,7 @@ mod tests {
         assert!(canvas.hint().contains("sounds when HIGH"));
         assert!(canvas.levels(Sample { levels: 20, ..Default::default() }).contains("b D4 undriven"));
         assert!(canvas.levels(Sample { levels: 4, ..Default::default() }).contains("HIGH (dark)"));
-        let driven = canvas.levels(Sample { levels: 16, outputs: 16, ready: true });
+        let driven = canvas.levels(Sample { adc_mv: None, levels: 16, outputs: 16, ready: true });
         assert!(driven.contains("HIGH (on)") && driven.contains("LOW (light)"));
     }
 

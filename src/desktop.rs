@@ -1,6 +1,8 @@
 //! Trusted desktop builds only. No new CLI or MCP operations.
 //! The UI freezes the full snapshot before asking the operator to trust it.
-pub use crate::design::{analog, describe, part_offset, project, wiring_board, wiring_kind};
+pub use crate::design::{
+    analog, analog_only, describe, low_voltage, part_offset, project, wiring_board, wiring_kind,
+};
 #[cfg(target_os = "linux")]
 pub use crate::live::history::{HistoryEntry, run_history};
 #[cfg(target_os = "linux")]
@@ -54,6 +56,8 @@ pub struct Sample {
     pub ready: bool,
     pub levels: u128,
     pub outputs: u128,
+    /// Last row of the most recently queued solver block, not a firmware conversion.
+    pub adc_mv: Option<[u16; 16]>,
 }
 
 pub use crate::live::{check_pin, supports_run_check};
@@ -478,7 +482,7 @@ mod tests {
         for (code, expected) in [
             ("pinMode(A0,OUTPUT);", "high-impedance"),
             ("pinMode(A0,INPUT_PULLUP);", "high-impedance"),
-            ("analogRead(A5);", "connected A0-A5"),
+            ("analogRead(A5);", "connected ADC"),
             ("analogReference(INTERNAL); analogRead(A0);", "DEFAULT"),
         ] {
             let source = format!("void setup() {{ {code} }} void loop() {{}}");
@@ -753,6 +757,186 @@ mod tests {
 #[cfg(all(test, target_os = "linux"))]
 mod input_mode_tests {
     use super::*;
+
+    #[test]
+    fn analog_aliases_cannot_be_wired_twice() {
+        for (id, a, d) in [("mega1280", 15, 69), ("micro", 11, 12), ("leonardo", 6, 4), ("nano", 5, 19)] {
+            let g = json!({"version":2,"parts":{"uno":wiring_kind(id)},"layout":{"uno":[0,0]},
+                "wires":[[format!("uno.A{a}"),"uno.GND"],[format!("uno.D{d}"),"uno.5V"]]});
+            let error = describe(g.to_string().as_bytes()).unwrap_err().to_string();
+            assert!(error.contains(&format!("A{a} and D{d} share one pin")), "{error}");
+        }
+        let g =
+            json!({"version":2,"parts":{"uno":"AVR nano"},"layout":{"uno":[0,0]},"wires":[["uno.A6","uno.GND"]]});
+        let drives = BTreeMap::from([("uno.A6".into(), analog::Setting::Drive(analog::Drive::High))]);
+        assert!(analog::analyze(g.to_string().as_bytes(), &drives, analog::Analysis::Dc).is_err());
+    }
+
+    fn adc_graph(board: &crate::boards::Board) -> (Value, usize, u32) {
+        use crate::boards::Pins;
+        let count = match board.pins {
+            Pins::Standard => 6,
+            Pins::Eight => 8,
+            Pins::Mega => 16,
+            Pins::Leonardo | Pins::Micro => 12,
+            Pins::Esp32(_) => unreachable!(),
+        };
+        let reference = if matches!(board.id, "pro328-8" | "pro168-8" | "fio") { 3300 } else { 5000 };
+        let mut graph =
+            json!({"version":2,"parts":{"uno":wiring_kind(board.id).unwrap()},"layout":{"uno":[0,0]},"wires":[]});
+        for n in 0..count {
+            let id = format!("b{n}");
+            graph["parts"][&id] = json!("Battery");
+            graph["properties"][&id] = json!({"millivolts":200*(n+1)});
+            graph["layout"][&id] = json!([0, 0]);
+            graph["wires"]
+                .as_array_mut()
+                .unwrap()
+                .extend([json!([format!("{id}.+"), format!("uno.A{n}")]), json!([format!("{id}.-"), "uno.GND"])]);
+        }
+        (graph, count, reference)
+    }
+
+    #[test]
+    fn avr_adc_plans() {
+        for board in crate::boards::BOARDS.iter().filter(|b| crate::design::gpio_count(b.id).is_some()) {
+            let (mut g, count, reference) = adc_graph(board);
+            let plan = validated_panel(&g).unwrap().adc.unwrap();
+            assert_eq!(plan.reference_mv as u32, reference);
+            assert_eq!(plan.mask as u32, (1 << count) - 1);
+            let block = analog::adc::Feed::new(&g, &plan).unwrap().block(&plan, &BTreeMap::new()).unwrap();
+            for n in 0..count {
+                assert_eq!(u16::from_le_bytes([block[2 * n], block[2 * n + 1]]), 200 * (n as u16 + 1));
+            }
+            g["properties"]["b0"]["millivolts"] = json!(reference + 1);
+            assert!(
+                analog::adc::Feed::new(&g, &plan)
+                    .unwrap()
+                    .block(&plan, &BTreeMap::new())
+                    .unwrap_err()
+                    .contains("A0")
+            );
+            g["wires"][0][1] = json!(format!("uno.A{count}"));
+            assert!(validated_panel(&g).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires approved AVR CLI builds and simavr analog worker"]
+    fn firmware_avr_adc() -> Result<()> {
+        let selected = std::env::var("SIFLUX_TEST_BOARD").ok();
+        let tools = live::wiring_test_tools()?;
+        let mut tested = 0;
+        for board in crate::boards::BOARDS.iter().filter(|b| crate::design::gpio_count(b.id).is_some()) {
+            if selected.as_ref().is_some_and(|id| id != board.id) {
+                continue;
+            }
+            let (graph, count, reference) = adc_graph(board);
+            let serial = if matches!(board.id, "leonardo" | "micro") { "Serial1" } else { "Serial" };
+            let source = format!(
+                "void setup(){{{serial}.begin(9600);for(int i=0;i<{count};i++){serial}.println(analogRead(A0+i));}} void loop(){{}}"
+            );
+            let (sketch, _) = prepared(&serde_json::to_vec(
+                &json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"probe":0,"circuit":graph}),
+            )?)?;
+            let control = Control { diagnostics: Some(Default::default()), ..Default::default() };
+            let result = tools.desktop(&control, &sketch);
+            eprintln!("{} {}", board.id, control.diagnostics.unwrap().into_inner().unwrap());
+            let result = result?;
+            let expected: String =
+                (1..=count as u32).map(|i| format!("{}\r\n", 200 * i * 1023 / reference)).collect();
+            assert_eq!(
+                result["probe"]["uart"],
+                json!(expected.as_bytes()),
+                "{} {:?}",
+                board.id,
+                result["probe"]["uart"]
+            );
+            eprintln!("{} verified {count} inputs at {reference} mV {}", board.id, result["run"]);
+            tested += 1;
+        }
+        assert_eq!(tested, if selected.is_some() { 1 } else { 19 });
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires approved AVR ADC examples and failure fixtures"]
+    fn firmware_adc_examples() -> Result<()> {
+        let tools = live::wiring_test_tools()?;
+        for (board, code, reason) in [
+            ("mega2560", "pinMode(69, OUTPUT);", "high-impedance"),
+            ("micro", "pinMode(12, INPUT_PULLUP);", "high-impedance"),
+            ("pro168-8", "analogReference(INTERNAL);analogRead(A0);", "DEFAULT"),
+            ("nano", "analogRead(A7);", "connected ADC"),
+        ] {
+            let pin = match board {
+                "mega2560" => 15,
+                "micro" => 11,
+                _ => 0,
+            };
+            let graph = json!({"version":2,"parts":{"uno":wiring_kind(board)},"layout":{"uno":[0,0]},"wires":[[format!("uno.A{pin}"),"uno.GND"]]});
+            let source = format!("void setup(){{{code}}} void loop(){{}}");
+            let (sketch, _) = prepared(&serde_json::to_vec(
+                &json!({"board":board,"source":source,"tabs":{},"simulate":true,"probe":0,"circuit":graph}),
+            )?)?;
+            let control = Control { diagnostics: Some(Default::default()), ..Default::default() };
+            let result = tools.desktop(&control, &sketch);
+            let log = control.diagnostics.unwrap().into_inner().unwrap();
+            eprintln!("{board} {log}");
+            assert!(result.is_err() && log.contains(reason), "{result:?} {log}");
+        }
+        for (board, id) in [("mega2560", "LDR1"), ("leonardo", "RV1"), ("fio", "RV1")] {
+            let (source, bytes) = if id == "LDR1" {
+                (include_str!("../fixtures/avr-light.ino"), include_str!("../fixtures/avr-light.json"))
+            } else {
+                (include_str!("../fixtures/analog.ino"), include_str!("../fixtures/analog.json"))
+            };
+            let mut graph: Value =
+                serde_json::from_str(&bytes.replace("uno.5V", if board == "fio" { "uno.3V3" } else { "uno.5V" }))?;
+            graph["parts"]["uno"] = json!(wiring_kind(board));
+            let (sketch, _) = prepared(&serde_json::to_vec(
+                &json!({"board":board,"source":source,"tabs":{},"simulate":true,"circuit":graph}),
+            )?)?;
+            let op = Operation::default();
+            std::thread::scope(|scope| -> Result<()> {
+                let task = scope.spawn(|| tools.desktop(&op.0, &sketch).map_err(|e| e.to_string()));
+                let start = std::time::Instant::now();
+                let mut passed = 0;
+                for position in [500, 1000, 0] {
+                    op.adc_controls(&BTreeMap::from([(id.into(), position)]));
+                    while !task.is_finished() && start.elapsed().as_secs() < 30 {
+                        let sample = op.panel(0);
+                        let expected = match (id, position) {
+                            (_, 500) => 511,
+                            ("LDR1", 1000) => 1012,
+                            ("LDR1", 0) => 10,
+                            (_, 1000) => 1023,
+                            _ => 0,
+                        };
+                        if let Some((_, tail)) = op.uart(0)
+                            && String::from_utf8_lossy(&tail).lines().last() == Some(expected.to_string().as_str())
+                            && let Some(mv) = sample.adc_mv
+                            && u32::from(mv[if id == "LDR1" { 15 } else { 0 }]) * 1023
+                                / if board == "fio" { 3300 } else { 5000 }
+                                == expected
+                            && (id == "LDR1"
+                                || (sample.outputs & 128 != 0 && (sample.levels & 128 != 0) == (position == 1000)))
+                        {
+                            eprintln!("{board} {position} {expected}");
+                            passed += 1;
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                }
+                op.panel(1);
+                let result = task.join().unwrap()?;
+                assert_eq!(passed, 3, "{board} {}", result["run"]);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
 
     fn mixed(board: &str, external: bool) -> Value {
         let esp = crate::design::esp_gpio(board).is_some();

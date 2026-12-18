@@ -1,10 +1,11 @@
-//! Uno ADC inputs are high impedance. Only the fixed supply rails may be
+//! AVR ADC inputs are high impedance. Only the fixed supply rails may be
 //! shared with digital I/O. There is no unsampled GPIO-to-ADC feedback.
 use super::*;
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct Plan {
-    pub mask: u8,
+    pub mask: u16,
+    pub reference_mv: u16,
     ids: BTreeSet<String>,
     pub controls: BTreeMap<String, String>,
     nets: Vec<Vec<String>>,
@@ -21,7 +22,7 @@ fn rail(pin: &str) -> bool {
 impl Plan {
     pub(in crate::design) fn partition(graph: &mut Design, nets: &mut Nets) -> Result<Option<Self>, String> {
         let mut mask = 0;
-        for n in 0..6 {
+        for n in 0..16 {
             if nets.iter().any(|net| net.contains(&format!("uno.A{n}"))) {
                 mask |= 1 << n;
             }
@@ -87,14 +88,15 @@ impl Plan {
         if inputs.len() > 24 || controls.len() > 12 {
             return Err("Live ADC supports 24 nets and 12 controls".into());
         }
-        Ok(Some(Self { mask, ids, controls, nets: inputs }))
+        let reference_mv = if low_voltage(&graph.parts["uno"]) { 3300 } else { 5000 };
+        Ok(Some(Self { reference_mv, mask, ids, controls, nets: inputs }))
     }
 }
 
 pub(crate) struct Feed {
     graph: Design,
     circuit: Circuit,
-    channels: [Option<usize>; 6],
+    channels: [Option<usize>; 16],
     tripped: BTreeMap<String, f64>,
     ticks: u64,
     positions: BTreeMap<String, u16>,
@@ -104,7 +106,7 @@ impl Feed {
     pub fn new(data: &Value, plan: &Plan) -> Result<Self, String> {
         // The caller has validated this exact snapshot and derived the plan.
         let mut graph: Design = serde_json::from_value(data.clone()).map_err(|e| e.to_string())?;
-        graph.parts.retain(|id, _| plan.ids.contains(id));
+        graph.parts.retain(|id, _| id == "uno" || plan.ids.contains(id));
         let circuit = Circuit::build(&graph, &plan.nets, &BTreeMap::new())?;
         let channels = std::array::from_fn(|i| circuit.nodes.get(&format!("uno.A{i}")).copied());
         Ok(Self { graph, circuit, channels, tripped: BTreeMap::new(), ticks: 0, positions: BTreeMap::new() })
@@ -143,19 +145,20 @@ impl Feed {
         Ok(())
     }
 
-    pub fn block(&mut self, plan: &Plan, positions: &BTreeMap<String, u16>) -> Result<[u8; 1200], String> {
+    pub fn block(&mut self, plan: &Plan, positions: &BTreeMap<String, u16>) -> Result<[u8; 3200], String> {
         self.adjust(plan, positions)?;
-        let mut bytes = [0; 1200];
+        let mut bytes = [0; 3200];
         let deadline = Instant::now() + Duration::from_secs(1);
-        for row in bytes.as_chunks_mut::<12>().0 {
+        for row in bytes.as_chunks_mut::<32>().0 {
             self.ticks += 1;
             let sample =
                 self.circuit.step(Some(0.0001), self.ticks as f64 / 10000., &mut self.tripped, deadline)?;
             for (pin, index) in self.channels.iter().enumerate() {
                 if let Some(i) = index {
                     let v = sample.volts[*i];
-                    if !(-1e-9..=5.000000001).contains(&v) {
-                        return Err(format!("A{pin} outside 0–5 V at ADC step {}", self.ticks));
+                    let limit = f64::from(plan.reference_mv) / 1000.;
+                    if !(-1e-9..=limit + 1e-9).contains(&v) {
+                        return Err(format!("A{pin} outside 0–{limit} V at ADC step {}", self.ticks));
                     }
                     row[pin * 2..pin * 2 + 2].copy_from_slice(&((v * 1000.).round() as u16).to_le_bytes());
                 }
@@ -183,7 +186,7 @@ mod tests {
         assert_eq!(config.mask, 1);
         let mut feed = Feed::new(&g, &config).unwrap();
         let first = feed.block(&config, &BTreeMap::new()).unwrap();
-        let mv = |bytes: &[u8], i| u16::from_le_bytes([bytes[i * 12], bytes[i * 12 + 1]]);
+        let mv = |bytes: &[u8], i| u16::from_le_bytes([bytes[i * 32], bytes[i * 32 + 1]]);
         assert_eq!(mv(&first, 0usize), 96);
         assert!((2440..2460).contains(&mv(&first, 99usize)));
         let next = feed.block(&config, &BTreeMap::from([("RV1".into(), 750)])).unwrap();
@@ -211,7 +214,7 @@ mod tests {
         assert_eq!(c.mask, 63);
         let bytes = Feed::new(&g, &c).unwrap().block(&c, &BTreeMap::new()).unwrap();
         for (n, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
-            assert_eq!(u16::from_le_bytes(*pair), 500 + (n % 6) as u16 * 800);
+            assert_eq!(u16::from_le_bytes(*pair), if n % 16 < 6 { 500 + (n % 16) as u16 * 800 } else { 0 });
         }
         g["properties"]["s4"]["millivolts"] = json!(5001);
         let c = plan(&g);

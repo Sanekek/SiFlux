@@ -442,7 +442,12 @@ impl App {
                 self.diagnostic()
             }
             separator(ui);
-            let examples = [("Blink example", "Blink"), ("RGB example", "RGB"), ("Analog example", "Analog")];
+            let examples = [
+                ("Blink example", "Blink"),
+                ("RGB example", "RGB"),
+                ("Analog example", "Analog"),
+                ("Mega light divider", "Light"),
+            ];
             for (label, kind) in examples
                 .into_iter()
                 .chain(crate::project::GPIO_EXAMPLES.iter().map(|&(kind, label)| (label, kind)))

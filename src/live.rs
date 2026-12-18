@@ -686,10 +686,12 @@ impl Tools {
                     (Some(config), Some(graph)) => {
                         result["interactive"]["adc_model"] = json!({
                             "solver":crate::design::analog::MODEL,"step_us":100,"block_steps":100,
-                            "reference_mv":5000,"input_unit":"mV","controls_recorded":false
+                            "reference_mv":config.reference_mv,"input_unit":"mV","controls_recorded":false
                         });
-                        file.set_len(4116 + 1200)?;
-                        file.write_all_at(&[config.mask], 4114)?;
+                        if !wide {
+                            file.set_len(4116 + 1200)?;
+                            file.write_all_at(&[u8::try_from(config.mask)?], 4114)?;
+                        }
                         Some((config, crate::design::analog::adc::Feed::new(graph, config)?))
                     }
                     _ => {
@@ -702,7 +704,13 @@ impl Tools {
                 }
                 if wide {
                     let outputs = plan.outputs.values().fold(0u128, |mask, pin| mask | (1 << pin));
-                    file.set_len(5696)?;
+                    // Preserve UART and GPIO offsets. Wide ADC rows follow the GPIO state.
+                    file.set_len(5700)?;
+                    if let Some((config, _)) = &adc {
+                        file.set_len(5700 + 3200)?;
+                        file.write_all_at(&config.mask.to_le_bytes(), 5696)?;
+                        file.write_all_at(&config.reference_mv.to_le_bytes(), 5698)?;
+                    }
                     file.write_all_at(&high.to_le_bytes(), 5584)?;
                     file.write_all_at(&inputs.to_le_bytes(), 5600)?;
                     file.write_all_at(&pulls.to_le_bytes(), 5616)?;
@@ -712,6 +720,7 @@ impl Tools {
                     file.write_all_at(&(pulls as u16).to_le_bytes(), 8)?;
                 }
                 write_json(&dir, "build.json", &result)?;
+                let mut adc_mv = None;
                 let mut probe = crate::probe::Probe::default();
                 let timeout = if sketch.probe.is_some() { 30 } else { 300 };
                 let deadline = Instant::now() + Duration::from_secs(timeout);
@@ -722,6 +731,7 @@ impl Tools {
                         let (lo, hi) = bytes.split_at(16);
                         let levels = u128::from_le_bytes(lo.try_into().expect("16-byte level mask"));
                         Sample {
+                            adc_mv,
                             ready: levels >> 127 != 0,
                             levels: levels & !(1 << 127),
                             outputs: u128::from_le_bytes(hi.try_into().expect("16-byte direction mask")),
@@ -730,7 +740,7 @@ impl Tools {
                         let mut bytes = [0; 4];
                         file.read_exact_at(&mut bytes, 2)?;
                         let state = u128::from(u32::from_le_bytes(bytes));
-                        Sample { ready: state & 1 != 0, levels: state & 0x3ffc, outputs: state >> 16 }
+                        Sample { adc_mv, ready: state & 1 != 0, levels: state & 0x3ffc, outputs: state >> 16 }
                     };
                     poll_uart(&file, control)?;
                     let command = match sketch.probe {
@@ -760,8 +770,22 @@ impl Tools {
                             let positions =
                                 control.adc.lock().map_err(|_| std::io::Error::other("ADC unavailable"))?.clone();
                             let block = feed.block(config, &positions).map_err(std::io::Error::other)?;
-                            file.write_all_at(&block, 4116)?;
+                            if wide {
+                                file.write_all_at(&block, 5700)?;
+                            } else {
+                                // Older Uno workers accept six samples per row.
+                                let mut legacy = [0; 1200];
+                                for (to, from) in
+                                    legacy.as_chunks_mut::<12>().0.iter_mut().zip(block.as_chunks::<32>().0)
+                                {
+                                    to.copy_from_slice(&from[..12]);
+                                }
+                                file.write_all_at(&legacy, 4116)?;
+                            }
                             file.write_all_at(&[1], 4115)?;
+                            let last = &block[block.len() - 32..];
+                            adc_mv =
+                                Some(std::array::from_fn(|i| u16::from_le_bytes([last[2 * i], last[2 * i + 1]])));
                         }
                     }
                     Ok(())

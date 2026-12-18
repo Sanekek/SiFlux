@@ -206,6 +206,7 @@ pub(super) fn run(
                 let levels = u64::from_le_bytes(bytes[..8].try_into().expect("eight level bytes"));
                 let direction = u64::from_le_bytes(bytes[8..].try_into().expect("eight direction bytes"));
                 let sample = crate::desktop::Sample {
+                    adc_mv: None,
                     ready: levels >> 63 != 0,
                     levels: (levels & valid).into(),
                     outputs: (direction & outputs).into(),

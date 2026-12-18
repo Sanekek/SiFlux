@@ -8,7 +8,7 @@ fn help(kind: &str) -> &'static str {
         }
         "Resistor" => "Pins 1 and 2 are interchangeable. Select a resistor to set its value.",
         "Potentiometer" => {
-            "Analog adjusts W from terminal 1 to 2. Connect W to Uno A0–A5 for live analogRead or a digital pin for two states."
+            "Analog adjusts W from terminal 1 to 2. Connect W to an AVR analog pin for live analogRead or a digital pin for two states."
         }
         "Pushbutton" => {
             "Press to connect A and B. Active-low (open HIGH, closed LOW): return B to GND and use INPUT_PULLUP, or INPUT with a pull-up resistor to the logic supply. Active-high (open LOW, closed HIGH): return B to the logic supply and use INPUT with a pull-down resistor to GND; ESP can use INPUT_PULLDOWN except on classic GPIO34–39, which require external pulls in either direction. AVR has no internal pull-down."
@@ -22,7 +22,7 @@ fn help(kind: &str) -> &'static str {
             "Closing connects A and B. Active-low (open HIGH, closed LOW): return B to GND and use INPUT_PULLUP, or INPUT with a pull-up resistor to the logic supply. Active-high (open LOW, closed HIGH): return B to the logic supply and use INPUT with a pull-down resistor to GND; ESP can use INPUT_PULLDOWN except on classic GPIO34–39, which require external pulls in either direction. AVR has no internal pull-down."
         }
         "Photoresistor" => {
-            "Set the midpoint resistance, then vary light in Analog. Use a divider on A0–A5 for live light control."
+            "Set the midpoint resistance, then vary light in Analog. Use a divider on an AVR analog input for live light control."
         }
         "Ground" => "All wired Ground symbols share board GND. Connect a return wire here.",
         "Junction" => "Connect several wires to this point. Crossings alone do not connect.",

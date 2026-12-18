@@ -101,7 +101,10 @@ mod tests {
         assert_eq!(tick(0, Sample::default()), 0);
         assert_eq!(tick(10, Sample { ready: true, ..Default::default() }), 0);
         for i in 1..=14 {
-            tick(10 + i * 10, Sample { ready: true, outputs: 1 << 13, levels: ((i as u128 % 2) << 13) });
+            tick(
+                10 + i * 10,
+                Sample { adc_mv: None, ready: true, outputs: 1 << 13, levels: ((i as u128 % 2) << 13) },
+            );
         }
         assert_eq!(tick(1010, Sample { ready: true, ..Default::default() }), 32);
         assert_eq!(tick(2010, Sample { ready: true, ..Default::default() }), 0);

@@ -65,7 +65,8 @@ fn prefix(kind: &str) -> &'static str {
     if kind.starts_with("ESP ") { "GPIO" } else { "D" }
 }
 
-fn low_voltage(kind: &str) -> bool {
+/// Whether this wiring profile uses the 3V3 logic rail.
+pub fn low_voltage(kind: &str) -> bool {
     kind.starts_with("ESP ") || matches!(wiring_board(kind), Some("pro328-8" | "pro168-8" | "fio"))
 }
 
@@ -92,17 +93,55 @@ fn bit_ranges(mask: u64) -> String {
     ranges.join(", ")
 }
 
+// Arduino AVR 1.8.8 variants. The two extra channels on eight-input
+// variants have no digital aliases.
+fn adc_pins(id: &str) -> &'static [Option<u8>] {
+    use crate::boards::Pins;
+    const STANDARD: [Option<u8>; 8] = [Some(14), Some(15), Some(16), Some(17), Some(18), Some(19), None, None];
+    const MEGA: [Option<u8>; 16] = {
+        let mut pins = [None; 16];
+        let mut i = 0;
+        while i < 16 {
+            pins[i] = Some(54 + i as u8);
+            i += 1;
+        }
+        pins
+    };
+    const USB: [Option<u8>; 12] = [
+        Some(18),
+        Some(19),
+        Some(20),
+        Some(21),
+        Some(22),
+        Some(23),
+        Some(4),
+        Some(6),
+        Some(8),
+        Some(9),
+        Some(10),
+        Some(12),
+    ];
+    match crate::boards::BOARDS.iter().find(|b| b.id == id).map(|b| b.pins) {
+        Some(Pins::Standard) => &STANDARD[..6],
+        Some(Pins::Eight) => &STANDARD,
+        Some(Pins::Mega) => &MEGA,
+        Some(Pins::Leonardo | Pins::Micro) => &USB,
+        _ => &[],
+    }
+}
+
+pub fn analog_only(kind: &str, endpoint: &str) -> bool {
+    let Some(n) = endpoint.strip_prefix("uno.A").and_then(|n| n.parse::<usize>().ok()) else { return false };
+    wiring_board(kind).is_some_and(|id| adc_pins(id).get(n) == Some(&None))
+}
+
 fn pin_choices(kind: &str) -> String {
     let Some(id) = wiring_board(kind) else { return "a supported board pin".into() };
     if let Some((valid, _)) = esp_gpio(id) {
         return format!("GPIO {}", bit_ranges(valid));
     }
     let count = gpio_count(id).unwrap_or_default();
-    if id == "uno" {
-        format!("D0–D{} or A0–A5", count.saturating_sub(1))
-    } else {
-        format!("D0–D{}", count.saturating_sub(1))
-    }
+    format!("D0–D{}", count.saturating_sub(1))
 }
 
 fn output_pin_choices(kind: &str) -> String {
@@ -131,6 +170,9 @@ fn labels(kind: &str) -> Vec<String> {
         .map(|p| p.to_string())
         .collect::<Vec<_>>();
     pins.extend((14..gpio_count(board).unwrap_or_default()).map(|p| format!("D{p}")));
+    if board != "uno" {
+        pins.extend((0..adc_pins(board).len()).map(|p| format!("A{p}")));
+    }
     pins
 }
 
@@ -670,7 +712,11 @@ impl Design {
             }
         }
         let board = board_context(&self.parts["uno"]);
-        let choices = pin_choices(&self.parts["uno"]);
+        let aliases = adc_pins(wiring_board(&self.parts["uno"]).unwrap_or_default());
+        let mut choices = pin_choices(&self.parts["uno"]);
+        if !aliases.is_empty() {
+            choices += &format!(" or A0–A{} for analog inputs", aliases.len() - 1);
+        }
         let board_pins = labels(&self.parts["uno"]);
         let board_labels = board_pins.iter().map(String::as_str).collect::<Vec<_>>();
         let mut pins = BTreeMap::new();
@@ -724,17 +770,12 @@ impl Design {
                 join(&mut nets, format!("{id}.GND"), "uno.GND".into());
             }
         }
-        if self.parts["uno"] == UNO {
-            for n in 0..6 {
-                if nets.iter().any(|net| net.contains(&format!("uno.A{n}")))
-                    && nets.iter().any(|net| net.contains(&format!("uno.D{}", 14 + n)))
-                {
-                    return Err(format!(
-                        "A{n} and D{} share one pin on {board}. Use only one name. Fix: refer to the pin as either A{n} or D{}, not both.",
-                        14 + n,
-                        14 + n
-                    ).into());
-                }
+        for (n, alias) in aliases.iter().enumerate() {
+            if let Some(d) = alias
+                && nets.iter().any(|net| net.contains(&format!("uno.A{n}")))
+                && nets.iter().any(|net| net.contains(&format!("uno.D{d}")))
+            {
+                return Err(format!("A{n} and D{d} share one pin on {board}. Use only one name.").into());
             }
         }
         nets.sort();

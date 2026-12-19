@@ -156,14 +156,16 @@ to save the copy in your active sketchbook.
   while Copy duplicates the contents captured when you copied it.
   Save to apply changes on disk. Update any affected `#include` lines manually.
 - **File** creates, opens and saves projects in this book. The **+** beside the editor tabs adds
-  headers, C++ sources or project instructions. Ctrl+S saves, Ctrl+Shift+S
+  headers, C++ sources or project instructions. In **New file**, type the full
+  name and press Enter to create it or Esc to cancel. Filename errors appear
+  below the field. Ctrl+S saves, Ctrl+Shift+S
   saves a new copy, the magnifier or Ctrl+F opens search, F3 repeats, Ctrl+G navigates to a
   line, Ctrl+Z undoes typing and Ctrl+W closes the active editor.
   After 700 ms without further edits, SiFlux saves a local plaintext recovery draft.
   SiFlux automatically opens an available draft
   as an unsaved copy at startup. With unsaved changes,
   **Save and quit** saves the project (asking for a name when it is new)
-  and **Quit** keeps a draft for next time. Both exit
+  and **Don’t save** keeps a recovery draft without updating the project. Both exit
   SiFlux. **Cancel** returns to the app. The quit dialog shows save
   and recovery errors without repeating unrelated status messages. Closing during active work warns
   that operations will be cancelled. If a save is interrupted, preserve and inspect
@@ -285,7 +287,8 @@ to save the copy in your active sketchbook.
   to a retained diagnostic. **Project → Sample pins and UART** uses
   host-time observations. The trust dialog lists filenames. Review the
   code in the editor and verify the selected board before
-  approving a run. **Run once** approves only this request. **Trust forever**
+  approving a run. **Build once** or **Run once** approves only this request.
+  **Trust and build** or **Trust and run**
   also remembers the current project version and board across restarts for
   manual builds, simulation and sampling. Changing any file, wiring or the board
   invalidates a pending approval. Returning to

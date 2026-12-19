@@ -6,6 +6,25 @@ use serde::{Deserialize, Serialize};
 const RAIL: f32 = 44.;
 const SECTIONS: [&str; 3] = ["Parts", "Pin inspector", "Files"];
 
+// egui rounds rectangle radii to whole points. Sample each half-point corner
+// at its two tangents and midpoint so the folder and rectangles match.
+fn rail_outline(corners: &[Pos2], stroke: Stroke) -> Shape {
+    const RADIUS: f32 = 0.5;
+    let n = corners.len();
+    let mut path = Vec::with_capacity(3 * n);
+    for (i, &corner) in corners.iter().enumerate() {
+        let a = (corners[(i + n - 1) % n] - corner).normalized();
+        let b = (corners[(i + 1) % n] - corner).normalized();
+        // The folder tab has two 45-degree turns. All other turns are 90 degrees.
+        let trim = if a.dot(b) < -0.5 { RADIUS * (std::f32::consts::SQRT_2 - 1.) } else { RADIUS };
+        let center = (a + b).normalized() * trim.hypot(RADIUS);
+        path.push(corner + a * trim);
+        path.push(corner + center - center.normalized() * RADIUS);
+        path.push(corner + b * trim);
+    }
+    Shape::closed_line(path, stroke)
+}
+
 fn sidebar_rail(ui: &mut Ui, panes: &mut Panes, parts: bool, reviewing: bool) {
     let rail = ui.max_rect();
     let p = ui.painter();
@@ -51,12 +70,7 @@ fn sidebar_rail(ui: &mut Ui, panes: &mut Panes, parts: bool, reviewing: bool) {
         let at = |x, y| slot.center() + vec2(x, y);
         match index {
             0 => {
-                p.rect_stroke(
-                    Rect::from_center_size(slot.center(), Vec2::splat(13.)),
-                    2.,
-                    stroke,
-                    StrokeKind::Middle,
-                );
+                p.add(rail_outline(&[at(-6.5, -6.5), at(6.5, -6.5), at(6.5, 6.5), at(-6.5, 6.5)], stroke));
                 p.circle_filled(at(-3., -3.), 1.3, stroke.color);
                 for d in [-4., 0., 4.] {
                     for sign in [-1., 1.] {
@@ -66,14 +80,17 @@ fn sidebar_rail(ui: &mut Ui, panes: &mut Panes, parts: bool, reviewing: bool) {
                 }
             }
             1 => {
-                for (y, sign) in [(-7., 1.), (0., -1.), (7., 1.)] {
-                    p.circle_stroke(at(-6. * sign, y), 2.4, stroke);
-                    p.line_segment([at(-3.6 * sign, y), at(9. * sign, y)], stroke);
-                }
+                p.add(rail_outline(&[at(-10., -9.), at(10., -9.), at(10., 4.), at(-10., 4.)], stroke));
+                p.line_segment([at(0., 4.), at(0., 8.5)], stroke);
+                p.line_segment([at(-5., 8.5), at(5., 8.5)], stroke);
+                p.add(Shape::line(
+                    vec![at(-7., 0.), at(-3., 0.), at(-3., -5.), at(3., -5.), at(3., 0.), at(7., 0.)],
+                    stroke,
+                ));
             }
             _ => {
-                p.add(Shape::closed_line(
-                    vec![at(-10., -8.), at(-3., -8.), at(0., -5.), at(10., -5.), at(10., 8.), at(-10., 8.)],
+                p.add(rail_outline(
+                    &[at(-10., -8.), at(-3., -8.), at(0., -5.), at(10., -5.), at(10., 8.), at(-10., 8.)],
                     stroke,
                 ));
                 p.line_segment([at(-10., -2.), at(10., -2.)], stroke);

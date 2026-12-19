@@ -863,6 +863,76 @@ fn canvas_pointer_wires_and_undo() {
 }
 
 #[test]
+fn selecting_a_pin_highlights_connected_pins_without_rings() {
+    let (_fixture, mut app, ctx) = desktop();
+    let mut project = Project::new("Circuit");
+    project.graph.as_mut().unwrap()["board_slots"] = json!({"D2": 1, "D3": 2, "D4": 3, "D5": 4});
+    app.replace(project, false).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    frame(&mut app, &ctx, vec![]);
+    let pin = |app: &App, name: &str| app.canvas.test_pins[name];
+    let a = pin(&app, "uno.D2");
+    let b = pin(&app, "uno.D3");
+    click(&mut app, &ctx, a);
+    click(&mut app, &ctx, b);
+    frame(&mut app, &ctx, vec![]);
+    let b = pin(&app, "uno.D3");
+    let c = pin(&app, "uno.D4");
+    click(&mut app, &ctx, b);
+    click(&mut app, &ctx, c);
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.project.graph.as_ref().unwrap()["wires"], json!([["uno.D2", "uno.D3"], ["uno.D3", "uno.D4"]]));
+    let a = pin(&app, "uno.D2");
+    click(&mut app, &ctx, a);
+    let output = frame(&mut app, &ctx, vec![]);
+    let b = pin(&app, "uno.D3");
+    let c = pin(&app, "uno.D4");
+    let d = pin(&app, "uno.D5");
+    let tint = Color32::from_rgb(0xaf, 0xbd, 0xe2);
+    let halo = tint.gamma_multiply(0.28);
+    let circles = |at: Pos2| {
+        fn walk(shape: &Shape, at: Pos2, out: &mut Vec<(f32, Color32, Stroke)>) {
+            match shape {
+                Shape::Circle(circle) if circle.center.distance(at) < 1.5 => {
+                    out.push((circle.radius, circle.fill, circle.stroke))
+                }
+                Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, at, out)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for shape in &output.shapes {
+            walk(&shape.shape, at, &mut found);
+        }
+        found
+    };
+    let selected = circles(a);
+    let core = *selected.iter().find(|(_, fill, _)| *fill == tint).unwrap();
+    let glow = *selected.iter().find(|(_, fill, _)| *fill == halo).unwrap();
+    let ring = *selected.iter().find(|(_, _, stroke)| stroke.color == tint && stroke.width > 0.).unwrap();
+    let z = ring.2.width / 1.3;
+    assert!((core.0 - 4.6 * z).abs() < 0.01, "{core:?}");
+    assert!((glow.0 - 6.3 * z).abs() < 0.01, "{glow:?}");
+    assert!((ring.0 - 6.7 * z).abs() < 0.01, "{ring:?}");
+    for at in [b, c] {
+        let connected = circles(at);
+        let connected_core = *connected.iter().find(|(_, fill, _)| *fill == tint).unwrap();
+        let connected_glow = *connected.iter().find(|(_, fill, _)| *fill == halo).unwrap();
+        assert!((connected_core.0 - core.0).abs() < 0.01, "{connected_core:?} {core:?}");
+        assert!((connected_glow.0 - glow.0).abs() < 0.01, "{connected_glow:?} {glow:?}");
+        assert!(connected.iter().all(|(_, _, stroke)| stroke.width == 0.), "{connected:?}");
+    }
+    let standard = circles(d);
+    let hole = *standard
+        .iter()
+        .find(|(_, _, stroke)| stroke.color == Color32::from_rgb(0xd3, 0xd6, 0xda) && stroke.width > 0.)
+        .unwrap();
+    let outer = hole.0 + hole.2.width / 2.;
+    assert!((outer - 3.6 * z).abs() < 0.01, "{hole:?}");
+    assert!(outer < core.0, "{hole:?} {core:?}");
+}
+
+#[test]
 fn project_menu_attaches_wiring_without_replacing_firmware() {
     let (_fixture, mut app, ctx) = desktop();
     app.replace(Project::new("Blink"), false).unwrap();
@@ -3390,7 +3460,23 @@ fn usb_inventory_shows_partial_results_and_handles_worker_loss() {
 #[test]
 fn upload_uses_separate_build_trust_and_blocks_unsupported_profiles() {
     let (_fixture, mut app, ctx) = desktop();
-    for board in ["uno", "nano", "nano-old", "nano168", "mega2560", "mega1280"] {
+    for board in [
+        "uno",
+        "nano",
+        "nano-old",
+        "nano168",
+        "mega2560",
+        "mega1280",
+        "esp32",
+        "esp32s2",
+        "esp32s3",
+        "esp32c3",
+        "esp32c6",
+        "esp32cam",
+        "nodemcu-32s",
+        "esp32doit-devkit-v1",
+        "lolin32",
+    ] {
         app.select_board(board.into()).unwrap();
         dialog_click(&mut app, &ctx, "Upload");
         let text = dialog_labels(&mut app, &ctx);

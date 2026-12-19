@@ -4,7 +4,7 @@ use super::{Port, connection, scan};
 use crate::{
     Result,
     boards::{BOARDS, Board},
-    live::firmware,
+    live::{esp32, firmware},
 };
 use serde_json::Value;
 use std::{
@@ -15,6 +15,7 @@ use std::{
 };
 
 pub mod avrdude;
+pub mod esptool;
 pub(super) mod serial;
 
 pub(super) const SYS: &str = "/sys";
@@ -79,24 +80,55 @@ impl Device {
     }
 }
 
+#[derive(Clone)]
+pub(crate) enum Payload {
+    Avr { hex: Vec<u8>, flash: Vec<u8> },
+    Esp32 { chip: u16, boot: Vec<u8>, partitions: Vec<u8>, ota: Vec<u8>, app: Vec<u8> },
+}
+
+impl Payload {
+    fn prepare(&self, board: Board) -> Result<Value> {
+        match self {
+            Self::Avr { hex, flash } => firmware::prepare(board, hex, flash),
+            Self::Esp32 { chip, boot, partitions, ota, app } => {
+                esp32::prepare_firmware(board, *chip, boot, partitions, ota, app)
+            }
+        }
+    }
+}
+
 /// Owned bytes from a completed desktop compile. Never reconstructed from
 /// mutable history files, an exported manifest, or a project-selected path.
 pub struct Firmware {
     pub(crate) board: Board,
-    pub(crate) hex: Vec<u8>,
-    pub(crate) flash: Vec<u8>,
+    pub(crate) payload: Payload,
 }
 
 impl Firmware {
+    pub(crate) fn avr(board: Board, hex: Vec<u8>, flash: Vec<u8>) -> Self {
+        Self { board, payload: Payload::Avr { hex, flash } }
+    }
+
+    pub(crate) fn esp32(
+        board: Board,
+        chip: u16,
+        boot: Vec<u8>,
+        partitions: Vec<u8>,
+        ota: Vec<u8>,
+        app: Vec<u8>,
+    ) -> Self {
+        Self { board, payload: Payload::Esp32 { chip, boot, partitions, ota, app } }
+    }
+
     pub fn review(&self, port: &Port) -> Result<Review> {
-        Review::prepare(Path::new(SYS), port, self.board.id, &self.hex, &self.flash)
+        Review::prepare(Path::new(SYS), port, self.board.id, &self.payload)
     }
 
     pub fn begin(&self, grant: Grant) -> Result<Lease> {
         if self.board != grant.review.board {
             return Err("Board changed after approval".into());
         }
-        grant.acquire(Path::new(SYS), self.hex.clone(), &self.flash)
+        grant.acquire(Path::new(SYS), self.payload.clone())
     }
 }
 
@@ -115,9 +147,9 @@ pub struct Review {
 }
 
 impl Review {
-    fn prepare(sys: &Path, port: &Port, profile: &str, hex: &[u8], flash: &[u8]) -> Result<Self> {
+    fn prepare(sys: &Path, port: &Port, profile: &str, payload: &Payload) -> Result<Self> {
         let board = *BOARDS.iter().find(|b| b.id == profile).ok_or("Unknown board profile")?;
-        let manifest = firmware::prepare(board, hex, flash)?;
+        let manifest = payload.prepare(board)?;
         let device = Device::identify(sys, port)?;
         device.check(sys)?;
         Ok(Self { device, board, manifest })
@@ -167,13 +199,13 @@ pub struct Grant {
 }
 
 impl Grant {
-    fn acquire(self, sys: &Path, hex: Vec<u8>, flash: &[u8]) -> Result<Lease> {
+    fn acquire(self, sys: &Path, payload: Payload) -> Result<Lease> {
         let review = &self.review;
-        if firmware::prepare(review.board, &hex, flash)? != review.manifest {
+        if payload.prepare(review.board)? != review.manifest {
             return Err("Firmware changed after approval. Review the new image.".into());
         }
         review.device.usb.try_lock().map_err(|_| "USB device busy or exclusive locking unavailable")?;
-        Lease { grant: self, hex }.check(sys)
+        Lease { grant: self, payload }.check(sys)
     }
 }
 
@@ -182,7 +214,7 @@ impl Grant {
 #[must_use]
 pub struct Lease {
     grant: Grant,
-    hex: Vec<u8>,
+    payload: Payload,
 }
 
 impl Lease {
@@ -243,7 +275,12 @@ mod tests {
         }
 
         pub(super) fn review(&self, board: &str) -> Result<Review> {
-            Review::prepare(&self.0, &scan(&self.0)?.ports[0], board, HEX, IMAGE)
+            Review::prepare(
+                &self.0,
+                &scan(&self.0)?.ports[0],
+                board,
+                &Payload::Avr { hex: HEX.to_vec(), flash: IMAGE.to_vec() },
+            )
         }
 
         pub(super) fn approve(&self) -> Result<Grant> {
@@ -254,7 +291,7 @@ mod tests {
     #[test]
     fn upload_handoff_is_single_use_and_bound_to_the_build_profile() -> Result<()> {
         let operation = crate::desktop::Operation::default();
-        let image = || Firmware { board: crate::boards::UNO, hex: HEX.to_vec(), flash: IMAGE.to_vec() };
+        let image = || Firmware::avr(crate::boards::UNO, HEX.to_vec(), IMAGE.to_vec());
         *operation.0.firmware.lock().unwrap() = Some(image());
         let uno = operation.take_firmware().unwrap();
         assert!(operation.take_firmware().is_none());
@@ -276,15 +313,20 @@ mod tests {
         assert!(review.decide(Decision::Deny).is_err());
         let mut expired = sys.approve()?;
         expired.issued -= TTL;
-        assert!(expired.acquire(&sys.0, HEX.to_vec(), IMAGE).is_err());
+        assert!(expired.acquire(&sys.0, Payload::Avr { hex: HEX.to_vec(), flash: IMAGE.to_vec() }).is_err());
         let mut suspended = sys.approve()?;
         suspended.wall -= TTL;
-        assert!(suspended.acquire(&sys.0, HEX.to_vec(), IMAGE).is_err());
+        assert!(suspended.acquire(&sys.0, Payload::Avr { hex: HEX.to_vec(), flash: IMAGE.to_vec() }).is_err());
         let swapped = b":020000000103FA\n:00000001FF\n";
-        assert!(sys.approve()?.acquire(&sys.0, swapped.to_vec(), &[1, 3]).is_err());
+        assert!(
+            sys.approve()?.acquire(&sys.0, Payload::Avr { hex: swapped.to_vec(), flash: vec![1, 3] }).is_err()
+        );
         let changed = HEX.strip_suffix(b"\n").unwrap();
-        assert!(sys.approve()?.acquire(&sys.0, changed.to_vec(), IMAGE).is_err());
-        let mut lease = sys.approve()?.acquire(&sys.0, HEX.to_vec(), IMAGE)?;
+        assert!(
+            sys.approve()?.acquire(&sys.0, Payload::Avr { hex: changed.to_vec(), flash: IMAGE.to_vec() }).is_err()
+        );
+        let mut lease =
+            sys.approve()?.acquire(&sys.0, Payload::Avr { hex: HEX.to_vec(), flash: IMAGE.to_vec() })?;
         assert_eq!(lease.grant.review.target().1, "1-2");
         assert_eq!(lease.grant.review.target().2["mcu"], "atmega2560");
         lease.grant.issued -= TTL;
@@ -296,15 +338,15 @@ mod tests {
     fn disconnect_reuse_and_ambiguous_bridges() -> Result<()> {
         let sys = Fake::new()?;
         let grant = sys.approve()?;
-        let lease = sys.approve()?.acquire(&sys.0, HEX.to_vec(), IMAGE)?;
+        let lease = sys.approve()?.acquire(&sys.0, Payload::Avr { hex: HEX.to_vec(), flash: IMAGE.to_vec() })?;
         fs::remove_file(sys.0.join("class/tty/ttyUSB0"))?;
         assert!(lease.check(&sys.0).is_err());
         fs::remove_dir_all(sys.0.join(USB))?;
         sys.connect("1-2", "ttyUSB0")?;
-        assert!(grant.acquire(&sys.0, HEX.to_vec(), IMAGE).is_err());
+        assert!(grant.acquire(&sys.0, Payload::Avr { hex: HEX.to_vec(), flash: IMAGE.to_vec() }).is_err());
         let pending = sys.approve()?;
         sys.connect("1-3", "ttyUSB1")?;
-        assert!(pending.acquire(&sys.0, HEX.to_vec(), IMAGE).is_err());
+        assert!(pending.acquire(&sys.0, Payload::Avr { hex: HEX.to_vec(), flash: IMAGE.to_vec() }).is_err());
         assert!(sys.approve().is_err());
         for path in [USB, "devices/usb1/1-3"] {
             fs::write(sys.0.join(path).join("serial"), "same")?;
@@ -313,7 +355,7 @@ mod tests {
         fs::write(sys.0.join(USB).join("serial"), "unique")?;
         let grant = sys.approve()?;
         fs::write(sys.0.join(USB).join("serial"), "replaced")?;
-        assert!(grant.acquire(&sys.0, HEX.to_vec(), IMAGE).is_err());
+        assert!(grant.acquire(&sys.0, Payload::Avr { hex: HEX.to_vec(), flash: IMAGE.to_vec() }).is_err());
         Ok(())
     }
 
@@ -325,8 +367,10 @@ mod tests {
             return Ok(());
         }
         let sys = Fake::new()?;
-        let lease = sys.approve()?.acquire(&sys.0, HEX.to_vec(), IMAGE)?;
-        assert!(sys.approve()?.acquire(&sys.0, HEX.to_vec(), IMAGE).is_err());
+        let lease = sys.approve()?.acquire(&sys.0, Payload::Avr { hex: HEX.to_vec(), flash: IMAGE.to_vec() })?;
+        assert!(
+            sys.approve()?.acquire(&sys.0, Payload::Avr { hex: HEX.to_vec(), flash: IMAGE.to_vec() }).is_err()
+        );
         let child = Command::new(std::env::current_exe()?)
             .current_dir(&sys.0)
             .env("SIFLUX_TEST_USB_CHILD", "1")
@@ -334,7 +378,7 @@ mod tests {
             .output()?;
         assert!(child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"));
         drop(lease);
-        drop(sys.approve()?.acquire(&sys.0, HEX.to_vec(), IMAGE)?);
+        drop(sys.approve()?.acquire(&sys.0, Payload::Avr { hex: HEX.to_vec(), flash: IMAGE.to_vec() })?);
         Ok(())
     }
 }

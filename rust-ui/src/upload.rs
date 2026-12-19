@@ -25,7 +25,7 @@ impl App {
         if !embedded_lab::desktop::supports_upload(&self.board) {
             self.dialog = Some(Dialog::Info(
                 "Upload unavailable",
-                "Choose a supported classic AVR board (Uno, Nano, Mega, Pro Mini, Mini, Duemilanove, LilyPad, or Fio) in the board picker.",
+                "Choose a supported classic AVR or ESP32 board in the board picker.",
             ));
             return;
         }
@@ -113,9 +113,16 @@ fn confirmation(
     manifest: &serde_json::Value,
     checked: &mut bool,
 ) -> Choice {
-    let region = &manifest["regions"][0];
+    let regions = manifest["regions"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let esp = manifest["chip_id"].is_u64();
     ui.strong("Confirm the physical board");
     Grid::new("upload-target").spacing([20., 5.]).show(ui, |ui| {
+        let summary = if esp {
+            format!("{} regions   ·   No chip erase", regions.len())
+        } else {
+            let end = regions.first().and_then(|r| r["bytes_half_open"][1].as_u64()).unwrap_or(0);
+            format!("{end} bytes from address 0   ·   No chip erase")
+        };
         for (label, value) in [
             ("Port", format!("/dev/{}   ·   USB {}", port.tty, location)),
             (
@@ -129,7 +136,7 @@ fn confirmation(
             ),
             ("Serial number", port.serial.clone().unwrap_or_else(|| "Unavailable".into())),
             ("Processor", manifest["mcu"].as_str().unwrap_or_default().into()),
-            ("Application", format!("{} bytes from address 0   ·   No chip erase", region["bytes_half_open"][1])),
+            (if esp { "Flash" } else { "Application" }, summary),
         ] {
             ui.label(label);
             ui.add(Label::new(RichText::new(&value).monospace()).truncate()).on_hover_text(value);
@@ -139,9 +146,26 @@ fn confirmation(
     if port.serial.is_none() {
         ui.colored_label(theme::rgb(0xdfbf93), "No USB serial number. Check the cable and physical USB location.");
     }
-    for (name, hash) in [("Flash", &region["sha256"]), ("HEX", &manifest["hex_sha256"])] {
-        ui.label(RichText::new(format!("{name} SHA-256")).small());
-        ui.add(Label::new(RichText::new(hash.as_str().unwrap_or_default()).monospace().size(11.)).wrap());
+    if esp {
+        ScrollArea::vertical().max_height(140.).show(ui, |ui| {
+            for region in regions {
+                let role = region["role"].as_str().unwrap_or("region");
+                let start = region["bytes_half_open"][0].as_u64().unwrap_or(0);
+                let end = region["bytes_half_open"][1].as_u64().unwrap_or(0);
+                let len = end.saturating_sub(start);
+                ui.label(RichText::new(format!("{role} · 0x{start:x} · {len} bytes")).small());
+                ui.add(
+                    Label::new(RichText::new(region["sha256"].as_str().unwrap_or_default()).monospace().size(11.))
+                        .wrap(),
+                );
+            }
+        });
+    } else {
+        let region = regions.first().unwrap_or(&serde_json::Value::Null);
+        for (name, hash) in [("Flash", &region["sha256"]), ("HEX", &manifest["hex_sha256"])] {
+            ui.label(RichText::new(format!("{name} SHA-256")).small());
+            ui.add(Label::new(RichText::new(hash.as_str().unwrap_or_default()).monospace().size(11.)).wrap());
+        }
     }
     ui.separator();
     ui.label("Opening a serial port can reset the board. Flashing replaces its sketch.");
@@ -167,9 +191,7 @@ fn confirmation(
 fn outcome_text(outcome: &Outcome) -> (Color32, String) {
     match outcome {
         Outcome::NotStarted(reason) => (Color32::LIGHT_RED, format!("Upload did not start. {reason}")),
-        Outcome::ToolVerified { bytes, .. } => {
-            (crate::TEAL, format!("AVRDUDE verified {bytes} bytes of application flash."))
-        }
+        Outcome::ToolVerified { bytes, .. } => (crate::TEAL, format!("Uploader verified {bytes} bytes of flash.")),
         Outcome::Uncertain(reason) => (
             Color32::LIGHT_RED,
             format!(
@@ -228,7 +250,7 @@ impl Flow {
                 }
                 let label = match job.stage {
                     Progress::Preparing => "Checking device, firmware and uploader…",
-                    Progress::WritingAndVerifying => "Writing and verifying application flash…",
+                    Progress::WritingAndVerifying => "Writing and verifying flash…",
                     Progress::CheckingReport => "Checking the verification report…",
                 };
                 ui.horizontal(|ui| {
@@ -468,6 +490,29 @@ mod tests {
         let (_, error) = outcome_text(&Outcome::Uncertain("connection lost".into()));
         assert!(error.contains("uncertain") && error.contains("No automatic retry"));
         let (_, ok) = outcome_text(&Outcome::ToolVerified { bytes: 222, mega_marker: None });
-        assert!(ok.contains("AVRDUDE verified 222 bytes"));
+        assert!(ok.contains("verified 222 bytes"));
+    }
+
+    #[test]
+    fn esp32_confirmation_lists_all_four_regions() {
+        let ctx = Context::default();
+        theme::setup(&ctx);
+        let manifest = json!({
+            "mcu": "esp32",
+            "chip_id": 0,
+            "regions": [
+                {"role": "bootloader", "bytes_half_open": [0x1000, 0x5000], "sha256": "1".repeat(64)},
+                {"role": "partitions", "bytes_half_open": [0x8000, 0x8c00], "sha256": "2".repeat(64)},
+                {"role": "ota", "bytes_half_open": [0xe000, 0x10000], "sha256": "3".repeat(64)},
+                {"role": "application", "bytes_half_open": [0x10000, 0x20000], "sha256": "4".repeat(64)}
+            ]
+        });
+        let mut checked = false;
+        let labels = frame(&ctx, None, |ui| {
+            let _ = confirmation(ui, &port(), "1-2", &manifest, &mut checked);
+        });
+        for expected in ["esp32", "4 regions", "bootloader", "partitions", "ota", "application"] {
+            assert!(labels.iter().any(|(s, _)| s.contains(expected)), "{expected} missing in {labels:?}");
+        }
     }
 }

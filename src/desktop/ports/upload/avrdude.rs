@@ -1,6 +1,6 @@
 //! One supervised AVRDUDE attempt. No caller-supplied programs or flags.
 //! The physical tty stays in the parent. Only a temporary PTY reaches AVRDUDE.
-use super::{Lease, SYS, serial::Relay};
+use super::{Lease, Payload, SYS, esptool, serial::Relay};
 use crate::{Result, live, process};
 use std::{
     fs::{self, DirBuilder, File},
@@ -107,6 +107,9 @@ impl Upload {
 
     /// Run off the UI thread. An attempt consumes the lease on every path.
     pub fn run(&self, root: &Path, lease: Lease, progress: impl FnMut(Progress)) -> Outcome {
+        if matches!(lease.payload, Payload::Esp32 { .. }) {
+            return esptool::run_with_control(&self.control, root, lease, progress);
+        }
         self.attempt(root, Path::new(SYS), lease, Backend::Installed, TIMEOUT, progress)
     }
 
@@ -125,10 +128,13 @@ impl Upload {
         let mut execute = || -> Result<usize> {
             progress(Progress::Preparing);
             self.control.check(deadline)?;
+            let Payload::Avr { ref hex, .. } = lease.payload else {
+                return Err("Expected AVR firmware payload".into());
+            };
             let tools = live::desktop_tools(root)?;
             let stage = Stage::create(&tools.root)?;
             backend.stage(root, &stage)?;
-            stage.write("application.hex", &lease.hex, 0o400)?;
+            stage.write("application.hex", hex, 0o400)?;
             let review = &lease.grant.review;
             let spec =
                 crate::live::firmware::upload_spec(review.board.id).ok_or("Unsupported AVR upload target")?;
@@ -138,7 +144,7 @@ impl Upload {
             let bytes =
                 review.manifest["regions"][0]["bytes_half_open"][1].as_u64().ok_or("Missing image size")? as usize;
             let device = &review.device;
-            if live::read(&stage.0.join("application.hex"), lease.hex.len() as u64)? != lease.hex {
+            if live::read(&stage.0.join("application.hex"), hex.len() as u64)? != *hex {
                 return Err("Staged firmware changed".into());
             }
             let authorize = || -> Result<()> {
@@ -243,7 +249,7 @@ mod tests {
         let root = sys.0.join("tools µ");
         DirBuilder::new().mode(0o700).recursive(true).create(&root)?;
         let grant = sys.review(profile)?.decide(Decision::ConfirmBoardResetAndUpload)?;
-        let lease = grant.acquire(&sys.0, HEX.to_vec(), IMAGE)?;
+        let lease = grant.acquire(&sys.0, Payload::Avr { hex: HEX.to_vec(), flash: IMAGE.to_vec() })?;
         let outcome = upload.attempt(&root, &sys.0, lease, Backend::Fixture(script), timeout, progress);
         assert_eq!(fs::read_dir(root)?.count(), 0);
         Ok(outcome)
@@ -256,7 +262,7 @@ mod tests {
         let sys = Fake::new()?;
         let root = PathBuf::from(std::env::var_os("M1A_HOME").ok_or("set M1A_HOME")?);
         let (mut board, physical, _) = super::super::serial::pseudo()?;
-        let lease = sys.approve()?.acquire(&sys.0, HEX.to_vec(), IMAGE)?;
+        let lease = sys.approve()?.acquire(&sys.0, Payload::Avr { hex: HEX.to_vec(), flash: IMAGE.to_vec() })?;
         let worker = std::thread::spawn(move || {
             let mut request = Vec::new();
             let mut flash = vec![0xff; 256];

@@ -72,21 +72,27 @@ Start graph tests independently. Integrate simulation after M1a, agent edits aft
 
 ## M5a · Early physical Uno and ESP32
 
-**Open.** Linux desktop builds prepare classic Uno and Mega 2560 application
-manifests. Passive discovery found one operator-connected USB serial bridge
-(`1a86:7523`, `ch341`, no reported serial). This establishes neither MCU
-identity nor upload support. The desktop engine has fixture-tested single-use
-approval and per-connection advisory locking. The [AVRDUDE adapter](src/desktop/ports/upload/avrdude.rs)
-has passed fake-process tests for both AVR profiles. Run
-`cargo test --all-features --locked --offline` for firmware, discovery,
-denial, uploader and replay tests. The [Linux upload dialog](rust-ui/src/upload.rs)
-supports port selection, one-time review, cancellation and status reporting.
-Headless widget tests cover the controls. The pinned AVRDUDE 8.0.0-arduino1
-wrote and verified two synthetic bytes on an emulated Wiring target through
-the Linux PTY relay. The Linux operator path uses one exclusive descriptor and
-a single-use grant. The [Mega bench sketch](fixtures/mega-upload.ino) requests
-D13 at 2 Hz and emits a marker at 115200 baud. Mega 2560 is additional coverage.
-Physical Uno, ESP32, monitor handoff and idle unplug qualification remain open.
+**Open.** Linux desktop builds prepare classic serial-bootloader AVR
+application manifests and four-region ESP32 manifests for bootloader,
+partition table, OTA data and application. Passive discovery found one
+operator-connected USB serial bridge (`1a86:7523`, `ch341`, no reported
+serial). This establishes neither MCU identity nor upload support. The
+desktop engine has fixture-tested single-use approval and per-connection
+advisory locking. The [AVRDUDE adapter](src/desktop/ports/upload/avrdude.rs)
+has passed fake-process tests for representative classic AVR profiles; the
+[esptool adapter](src/desktop/ports/upload/esptool.rs) has passed
+fake-process tests for argument staging, four-region verification reporting
+and failure paths. Run `cargo test --all-features --locked --offline` for
+firmware, discovery, denial, uploader and replay tests. The [Linux upload
+dialog](rust-ui/src/upload.rs) supports port selection, one-time review,
+cancellation and status reporting. Headless widget tests cover the controls.
+The pinned AVRDUDE 8.0.0-arduino1 wrote and verified two synthetic bytes on an
+emulated Wiring target through the Linux PTY relay. The pinned esptool 5.3.1
+has only offline fake-process coverage. The Linux operator path uses one
+exclusive descriptor and a single-use grant. The [Mega bench sketch](fixtures/mega-upload.ino)
+requests D13 at 2 Hz and emits a marker at 115200 baud. Mega 2560 is additional
+coverage. Physical Uno, ESP32, monitor handoff and idle unplug qualification
+remain open.
 
 **First Mega upload · 2026-12-19, Linux x86-64.** The operator identified a
 Mega 2560 with a CH341 bridge at USB 3-2 and confirmed one reset, write,

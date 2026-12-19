@@ -92,14 +92,91 @@ fn validate_image(bytes: &[u8], chip: u16) -> Result<()> {
     Ok(())
 }
 
+pub(crate) const BOOT_APP0_SHA256: &str = "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0";
+pub(crate) const ESPTOOL_VERSION: &str = "5.3.1";
+pub(crate) const ESPTOOL_SHA256: &str = "4be9c2060450b6a5add9d909e353b405bab40a4781ddd79cf9fa9eb92f3f6a40";
+
+pub(crate) const fn chip_name(chip: u16) -> Option<&'static str> {
+    match chip {
+        0 => Some("esp32"),
+        2 => Some("esp32s2"),
+        5 => Some("esp32c3"),
+        9 => Some("esp32s3"),
+        13 => Some("esp32c6"),
+        _ => None,
+    }
+}
+
 // The pinned Arduino boards.txt places the S2 bootloader at the same
 // offset as the original ESP32. Layout support alone cannot enable F5.
-fn bootloader_offset(chip: u16) -> Result<usize> {
+pub(crate) fn bootloader_offset(chip: u16) -> Result<usize> {
     match chip {
         0 | 2 => Ok(0x1000),
         5 | 9 | 13 => Ok(0),
         _ => Err("Unsupported virtual flash layout".into()),
     }
+}
+
+/// Validate all four ESP32 flash regions and bind their offsets, byte ranges,
+/// and SHA-256 digests into the operator consent manifest.
+pub(crate) fn prepare_firmware(
+    board: Board,
+    chip: u16,
+    boot: &[u8],
+    partitions: &[u8],
+    ota: &[u8],
+    app: &[u8],
+) -> Result<Value> {
+    prepare_firmware_with_ota_hash(board, chip, boot, partitions, ota, app, BOOT_APP0_SHA256)
+}
+
+fn prepare_firmware_with_ota_hash(
+    board: Board,
+    chip: u16,
+    boot: &[u8],
+    partitions: &[u8],
+    ota: &[u8],
+    app: &[u8],
+    expected_ota: &str,
+) -> Result<Value> {
+    let mcu = chip_name(chip).ok_or("Unsupported ESP32 chip ID")?;
+    let boot_offset = bootloader_offset(chip)?;
+    validate_image(boot, chip)?;
+    validate_image(app, chip)?;
+    if sha(ota) != expected_ota {
+        return Err("Unexpected ESP OTA data".into());
+    }
+    if boot.len() > 0x8000 - boot_offset
+        || partitions.len() != 0xc00
+        || partitions[64..72] != [0xaa, 0x50, 0, 0x10, 0, 0, 1, 0]
+        || ota.len() != 0x2000
+        || app.len() > board.flash_limit as usize
+        || app.len() > u32::from_le_bytes(partitions[72..76].try_into()?) as usize
+    {
+        return Err("Unexpected ESP32 flash layout".into());
+    }
+    let region = |role: &str, offset: usize, bytes: &[u8]| {
+        json!({
+            "memory": "flash",
+            "role": role,
+            "offset": offset,
+            "bytes_half_open": [offset, offset + bytes.len()],
+            "sha256": sha(bytes),
+        })
+    };
+    Ok(json!({
+        "schema": 1,
+        "board": board.fqbn,
+        "mcu": mcu,
+        "chip_id": chip,
+        "chip_erase": false,
+        "regions": [
+            region("bootloader", boot_offset, boot),
+            region("partitions", 0x8000, partitions),
+            region("ota", 0xe000, ota),
+            region("application", 0x10000, app),
+        ]
+    }))
 }
 
 // Assemble fresh virtual flash from the same four inputs as the pinned
@@ -125,6 +202,12 @@ fn virtual_flash(chip: u16, boot: &[u8], partitions: &[u8], ota: &[u8], app: &[u
     Ok(flash)
 }
 
+pub(super) struct EspBuild {
+    pub result: Value,
+    #[cfg(target_os = "linux")]
+    pub firmware: Option<crate::desktop::ports::upload::Firmware>,
+}
+
 pub(super) fn build(
     control: &process::Control,
     root: &Path,
@@ -133,7 +216,7 @@ pub(super) fn build(
     chip: u16,
     run: &str,
     hashes: Value,
-) -> Result<Value> {
+) -> Result<EspBuild> {
     let deadline = Instant::now() + Duration::from_secs(120);
     control.check(deadline)?;
     let observer = preflight(root)?;
@@ -147,9 +230,12 @@ pub(super) fn build(
     };
     let (logs, ms) = run_compiler(control, root, dir, sketch.source.as_bytes(), &sketch.tabs, board, deadline)?;
     let work = dir.join("work");
-    let path = work.join("build/blink.ino.bin");
-    check_path(&path)?;
-    let image = read(&path, board.flash_limit)?;
+    let load = |name: &str, limit| {
+        let path = work.join("build").join(name);
+        check_path(&path)?;
+        read(&path, limit)
+    };
+    let image = load("blink.ino.bin", board.flash_limit)?;
     validate_image(&image, chip)?;
     fs::write(dir.join("blink.ino.bin"), &image)?;
     let mut result = json!({"schema":1,"run":run,"board":board.fqbn,"source_sha256":hashes,
@@ -157,24 +243,34 @@ pub(super) fn build(
         "archives_sha256":sha(include_bytes!("../../tools/esp32-archives.json")),
         "compile_ms":ms,"compile_logs":logs,"flash_bytes":image.len(),"flash_sha256":sha(&image),
         "artifact":"blink.ino.bin","chip_id":chip,"simulation_requested":sketch.simulate});
-    if let Some(pins) = simulator {
-        let load = |name: &str, limit| {
-            let path = work.join("build").join(name);
-            check_path(&path)?;
-            read(&path, limit)
-        };
-        let ota = load("boot_app0.bin", 8192)?;
-        if sha(&ota) != "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0" {
-            return Err("Unexpected ESP OTA data".into());
+    let boot = load("blink.ino.bootloader.bin", 0x8000)?;
+    let partitions = load("blink.ino.partitions.bin", 0xc00)?;
+    let ota = load("boot_app0.bin", 8192)?;
+    #[cfg(target_os = "linux")]
+    let mut firmware = None;
+    match prepare_firmware(board, chip, &boot, &partitions, &ota, &image) {
+        Ok(manifest) => {
+            result["firmware"] = manifest;
+            #[cfg(target_os = "linux")]
+            {
+                firmware = Some(crate::desktop::ports::upload::Firmware::esp32(
+                    board,
+                    chip,
+                    boot.clone(),
+                    partitions.clone(),
+                    ota.clone(),
+                    image.clone(),
+                ));
+            }
         }
-
-        let flash = virtual_flash(
-            chip,
-            &load("blink.ino.bootloader.bin", 0x8000)?,
-            &load("blink.ino.partitions.bin", 0xc00)?,
-            &ota,
-            &image,
-        )?;
+        Err(error) => result["firmware_error"] = json!(error.to_string()),
+    }
+    if let Some(pins) = simulator {
+        // Simulation still requires the pinned bootloader, partition table and OTA input.
+        if let Some(error) = result["firmware_error"].as_str() {
+            return Err(error.to_owned().into());
+        }
+        let flash = virtual_flash(chip, &boot, &partitions, &ota, &image)?;
         if flash != load("blink.ino.merged.bin", 4 * 1024 * 1024)? {
             return Err("virtual flash differs from Arduino merge-bin".into());
         }
@@ -192,12 +288,113 @@ pub(super) fn build(
         control.check(deadline)?;
     }
     fs::remove_file(dir.join("incomplete"))?;
-    Ok(result)
+    Ok(EspBuild {
+        result,
+        #[cfg(target_os = "linux")]
+        firmware,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::boards::BOARDS;
+
+    fn test_image(chip: u16, fill: u8, len: usize) -> Vec<u8> {
+        assert!(len >= 64);
+        let mut bytes = vec![fill; len];
+        bytes[0] = 0xe9;
+        bytes[1] = 1;
+        bytes[12..14].copy_from_slice(&chip.to_le_bytes());
+        bytes[23] = 1;
+        let (body, hash) = bytes.split_at_mut(len - 32);
+        let digest = digest::digest(&digest::SHA256, body);
+        hash.copy_from_slice(digest.as_ref());
+        bytes
+    }
+
+    fn test_partitions() -> Vec<u8> {
+        let mut table = vec![0xff; 0xc00];
+        table[64..76].copy_from_slice(&[0xaa, 0x50, 0, 0x10, 0, 0, 1, 0, 0, 0, 0x14, 0]);
+        table
+    }
+
+    fn firmware(board: Board, chip: u16, boot: &[u8], partitions: &[u8], ota: &[u8], app: &[u8]) -> Result<Value> {
+        prepare_firmware_with_ota_hash(board, chip, boot, partitions, ota, app, &sha(ota))
+    }
+
+    #[test]
+    fn firmware_manifest_binds_four_regions_for_each_chip() -> Result<()> {
+        for (id, chip, name, boot_offset) in [
+            ("esp32", 0, "esp32", 0x1000),
+            ("esp32s2", 2, "esp32s2", 0x1000),
+            ("esp32c3", 5, "esp32c3", 0),
+            ("esp32s3", 9, "esp32s3", 0),
+            ("esp32c6", 13, "esp32c6", 0),
+        ] {
+            let board = *BOARDS.iter().find(|b| b.id == id).unwrap();
+            let boot = test_image(chip, 0x11, 96);
+            let partitions = test_partitions();
+            let ota = vec![0x5a; 0x2000];
+            let app = test_image(chip, 0x5a, 128);
+            let manifest = firmware(board, chip, &boot, &partitions, &ota, &app)?;
+            assert_eq!(manifest["schema"], 1);
+            assert_eq!(manifest["board"], board.fqbn);
+            assert_eq!(manifest["mcu"], name);
+            assert_eq!(manifest["chip_id"], json!(chip));
+            assert_eq!(manifest["chip_erase"], json!(false));
+            assert_eq!(chip_name(chip), Some(name));
+            let regions = manifest["regions"].as_array().unwrap();
+            assert_eq!(regions.len(), 4);
+            for (region, role, offset, bytes) in [
+                (&regions[0], "bootloader", boot_offset, boot.as_slice()),
+                (&regions[1], "partitions", 0x8000, partitions.as_slice()),
+                (&regions[2], "ota", 0xe000, ota.as_slice()),
+                (&regions[3], "application", 0x10000, app.as_slice()),
+            ] {
+                assert_eq!(region["memory"], "flash");
+                assert_eq!(region["role"], role);
+                assert_eq!(region["offset"], json!(offset));
+                assert_eq!(region["bytes_half_open"], json!([offset, offset + bytes.len()]));
+                assert_eq!(region["sha256"], sha(bytes));
+            }
+        }
+        assert_eq!(chip_name(99), None);
+        Ok(())
+    }
+
+    #[test]
+    fn firmware_manifest_rejects_bad_ota_and_layout() -> Result<()> {
+        let board = *BOARDS.iter().find(|b| b.id == "esp32").unwrap();
+        let chip = 0;
+        let boot = test_image(chip, 0x11, 96);
+        let partitions = test_partitions();
+        let ota = vec![0x5a; 0x2000];
+        let app = test_image(chip, 0x5a, 128);
+        assert!(firmware(board, chip, &boot, &partitions, &ota, &app).is_ok());
+
+        let public = prepare_firmware(board, chip, &boot, &partitions, &ota, &app).unwrap_err();
+        assert_eq!(public.to_string(), "Unexpected ESP OTA data");
+        let wrong_ota =
+            prepare_firmware_with_ota_hash(board, chip, &boot, &partitions, &ota, &app, &"0".repeat(64));
+        assert_eq!(wrong_ota.unwrap_err().to_string(), "Unexpected ESP OTA data");
+
+        let wrong_chip = test_image(9, 0x5a, 128);
+        assert!(firmware(board, chip, &boot, &partitions, &ota, &wrong_chip).is_err());
+        let long_boot = test_image(chip, 0x11, 0x7001);
+        assert!(firmware(board, chip, &long_boot, &partitions, &ota, &app).is_err());
+        let short_ota = &ota[..0x1fff];
+        assert!(firmware(board, chip, &boot, &partitions, short_ota, &app).is_err());
+        assert!(firmware(board, chip, &boot, &partitions[..0xbff], &ota, &app).is_err());
+        let mut moved = partitions.clone();
+        moved[70] = 2;
+        assert!(firmware(board, chip, &boot, &moved, &ota, &app).is_err());
+        let mut small = partitions;
+        small[72..76].copy_from_slice(&16u32.to_le_bytes());
+        assert!(firmware(board, chip, &boot, &small, &ota, &app).is_err());
+        assert!(firmware(board, 99, &boot, &small, &ota, &app).is_err());
+        Ok(())
+    }
 
     #[test]
     fn reject_wrong_chip_corruption_and_truncation() {

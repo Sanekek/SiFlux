@@ -275,38 +275,58 @@ to save the copy in your active sketchbook.
   and flags incomplete results. The displayed path is inferred from the tty
   name. It does not establish access, availability or board identity. Driver
   and USB serial number may be missing, and serial numbers can be duplicated.
-  No port selection persists. Run the fixture tests from the repository root
-  with `cargo test --locked --offline --all-features desktop::ports` and
+  **Monitor…** opens a physical serial session after separate local
+  confirmation of the port, baud rate and confirmation that opening can reset
+  the board. The session is read-only unless TX is explicitly enabled in a
+  separate checkbox. A single-use approval expires after 30 seconds; the
+  session then holds the port exclusively until disconnected or the window
+  closes. Close other serial tools first. Hardware reset behavior and unplug
+  timing remain unqualified. No port selection persists. Run the fixture tests
+  from the repository root with
+  `cargo test --locked --offline --all-features desktop::ports` and
   `cargo test --manifest-path rust-ui/Cargo.toml --locked --offline usb_inventory`.
-- Linux classic Uno and Mega 2560 builds record a versioned `firmware` object in the
+- Linux classic AVR builds record a versioned `firmware` object in the
   run’s `build.json` alongside the source and tool identities. It describes
   application flash only, with a zero-based, end-exclusive byte range,
   original HEX and binary SHA-256 digests, and no chip erase. Preparation
   accepts contiguous checksummed HEX data matching the simulation binary
-  up to 32,256 bytes on Uno or 253,952 bytes on Mega 2560. Mega accepts
-  segment or linear address extensions at 64 KiB boundaries. A failure records
+  up to the profile application limit, including segment or linear address
+  extensions on Mega profiles at 64 KiB boundaries. A failure records
   `firmware_error` instead and leaves compilation and simulation available.
   Only completed runs are candidates. The record grants no device access.
+- Linux ESP32 builds record a versioned `firmware` object with four flash
+  regions: the bootloader at `0x1000` on classic ESP32 and ESP32-S2 or `0` on
+  ESP32-S3, C3 and C6; the partition table at `0x8000`; the pinned
+  `boot_app0.bin` OTA data at `0xe000`; and the application at `0x10000`.
+  Each region carries a half-open byte range and SHA-256 digest, with no chip
+  erase. Preparation rejects mismatched chip IDs, image digests, OTA data,
+  partition layout, region sizes or application bounds. A failure records
+  `firmware_error` and leaves compilation available; simulation still
+  requires valid regions. Only completed non-simulation runs supply upload
+  bytes. The record grants no device access.
 - The Linux engine prepares a single-use, 30-second approval for a
-  reset-capable open and application upload. It requires explicit local
-  confirmation of the board, USB location and exact image. Revalidation
-  checks the firmware and pinned USB and tty directories. Incomplete scans,
-  ambiguous bridges, changed connections and lock contention require a new
-  review. A single bridge without a serial number still requires physical
-  identification by the operator. The advisory USB directory lock coordinates
-  cooperating clients only. Close all external monitors first. Linux TIOCEXCL
-  prevents subsequent unprivileged opens but cannot evict an existing reader.
-  SiFlux keeps the original tty descriptor, controls DTR/RTS and relays bytes
-  through a local pseudoterminal. AVRDUDE never opens the physical port.
+  reset-capable open and upload. It requires explicit local confirmation of
+  the board, USB location and exact image or four-region ESP32 manifest.
+  Revalidation checks the firmware and pinned USB and tty directories.
+  Incomplete scans, ambiguous bridges, changed connections and lock
+  contention require a new review. A single bridge without a serial number
+  still requires physical identification by the operator. The advisory USB
+  directory lock coordinates cooperating clients only. Close all external
+  monitors first. Linux TIOCEXCL prevents subsequent unprivileged opens but
+  cannot evict an existing reader. SiFlux keeps the original tty descriptor,
+  controls DTR/RTS and relays bytes through a local pseudoterminal. AVRDUDE
+  and esptool never open the physical port.
 - **Upload** in the toolbar or **Project → Upload…** (Ctrl+U) starts a
-  physical upload review for Uno or Mega 2560. The desktop reuses the last successful
-  compile-only image in memory if the complete project and board still match.
-  Otherwise it builds the current snapshot through the usual trust check.
-  Failed builds and simulation results supply no upload bytes. The desktop
-  never reloads firmware from editable history or a project path.
+  physical upload review for classic serial-bootloader AVR boards or the nine
+  ESP32 profiles. The desktop reuses the last successful compile-only image
+  in memory if the complete project and board still match. Otherwise it
+  builds the current snapshot through the usual trust check. Failed builds
+  and simulation results supply no upload bytes. The desktop never reloads
+  firmware from editable history or a project path.
 - Choose **Review…** beside a USB port. Check the board, processor, USB
   location, serial number if available, application size and both SHA-256
-  digests. **Change port** discards the selection. Check the confirmation
+  digests on AVR, or all four region offsets, sizes and SHA-256 digests on
+  ESP32. **Change port** discards the selection. Check the confirmation
   box and click **Reset and upload** to replace the sketch. Stored build trust
   never skips this step. An incomplete scan blocks selection. Refresh after
   fixing a connection or driver issue. Escape cancels the current step.
@@ -336,10 +356,29 @@ to save the copy in your active sketchbook.
   in `M1A_HOME`, the opt-in `cargo test --locked --offline --all-features
   pinned_mega_on_pseudoterminals -- --ignored` runs actual AVRDUDE against a
   simulated Mega bootloader without touching physical ports.
+  For ESP32, the engine uses the pinned esptool 5.3.1 already installed by
+  `tools/esp32_setup.py` at
+  `esp32/data/packages/esp32/tools/esptool_py/5.3.1/esptool`, checking its
+  SHA-256 before staging a private executable copy with the approved regions.
+  It writes all four regions with `write-flash -z`, keeping flash mode,
+  frequency and size at 115200 baud. `--before no-reset` and `--after
+  no-reset` leave reset control in the parent’s PTY relay, which uses the
+  classic DTR/RTS EN/IO0 download sequence and a hard reset after
+  verification. Success requires a zero exit and four
+  `Hash of data verified.` report lines after stripping ANSI formatting.
+  A failure once esptool starts — cancellation, disconnect, timeout (360
+  seconds), lost or truncated output or a short report — leaves the write
+  uncertain; never retry automatically. Classic auto-reset wiring is assumed;
+  native USB Serial/JTAG or USB CDC ports and physical ESP32 hardware remain
+  unqualified. Reproduce fake-process
+  checks from the root with
+  `cargo test --locked --offline --all-features esptool` and manifest checks
+  with `cargo test --locked --offline --all-features firmware_manifest`.
   The [first physical Mega run](../ROADMAP.md#m5a--early-physical-uno-and-esp32)
   used the shared engine with separate operator consent to check a marker
-  on the same connection. The desktop upload button verifies the application
-  only. The physical serial monitor and Uno hardware checks remain open.
+  on the same connection. The AVR desktop upload path verifies application
+  flash only; ESP32 verifies all four regions. The physical serial monitor
+  and Uno and ESP32 hardware checks remain open.
 - To send text to a simulated AVR, use **File → New circuit** or
   **Project → Add wiring to sketch**. The board can run by itself. For an
   echo test, put `Serial.begin(9600);` in `setup()` and

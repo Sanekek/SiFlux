@@ -52,7 +52,7 @@ fn sidebar_rail(ui: &mut Ui, panes: &mut Panes, parts: bool, reviewing: bool) {
         });
         let hot = enabled && (res.hovered() || res.has_focus());
         if selected || hot {
-            p.rect_filled(slot.shrink(5.), 5., if hot { BORDER } else { rgb(0x292a2d) });
+            p.rect_filled(slot.shrink(5.), 2., if hot { BORDER } else { rgb(0x292a2d) });
         }
         if selected {
             p.rect_filled(Rect::from_center_size(slot.left_center() + vec2(1., 0.), vec2(2., 24.)), 1., INK);
@@ -93,7 +93,7 @@ fn sidebar_rail(ui: &mut Ui, panes: &mut Panes, parts: bool, reviewing: bool) {
                     &[at(-10., -8.), at(-3., -8.), at(0., -5.), at(10., -5.), at(10., 8.), at(-10., 8.)],
                     stroke,
                 ));
-                p.line_segment([at(-10., -2.), at(10., -2.)], stroke);
+                p.line_segment([at(-10., -1.), at(10., -1.)], stroke);
             }
         }
         if enabled {

@@ -306,7 +306,7 @@ to save the copy in your active sketchbook.
 
 Open **Tools → RGB example** and select **Pin inspector** in the left icon rail.
 Hover over an icon to see its name. The chip opens **Parts** while editing
-wiring, the three traces open **Pin inspector**, and the folder opens **Files**.
+wiring, the monitor with a square pulse opens **Pin inspector**, and the folder opens **Files**.
 Click the active icon to close its panel. The icons stay in place. Click an
 available icon to reopen the panel at its previous width.
 

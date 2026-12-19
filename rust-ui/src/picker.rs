@@ -117,7 +117,7 @@ impl Picker {
             if copy {
                 self.other = None;
             } else {
-                match folder::choose(ui.ctx().clone()) {
+                match folder::choose(ui.ctx().clone(), "Choose a sketchbook folder") {
                     Ok(request) => self.pending = Some(request),
                     Err(e) => self.local.error = format!("Cannot start folder chooser. {e}"),
                 }

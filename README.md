@@ -19,11 +19,11 @@ cargo build --manifest-path rust-ui/Cargo.toml --release --locked --offline
 
 Editing and wiring work immediately. ESP32 compilation needs the [separate offline add-on](M3.md#offline-esp32-setup). On Linux x86-64, click **Build** or **Run** with no Uno tools configured, or choose **Tools → Set up Uno tools…**. Review the destination and click **Install tools**. After setup, click **Build** or **Run** again and review the sketch trust prompt. No restart is needed.
 
-Setup reuses verified local inputs and downloads missing or mismatched ones from Arduino and GitHub only after approval (about 78 MB for all files). It requires system Python 3.12+, a C compiler and util-linux with [namespace support](#reproduce-offline). See [desktop setup](M3.md#uno-tool-setup) for details. For strictly offline installation, supply the [pinned inputs](#reproduce-offline), run `python3 tools/provision.py` and launch SiFlux.
+Setup reuses verified local inputs and downloads missing or mismatched ones from Arduino and GitHub only after approval (about 78 MB for all files). It requires system Python 3.12+, a C compiler and util-linux with [namespace support](#reproduce-offline). See [desktop setup](M3.md#uno-tool-setup) for details. For [offline desktop setup](rust-ui/README.md#offline-simulator-setup-linux-x86-64), choose **Local files**. For offline CLI installation, supply the [pinned inputs](#reproduce-offline), run `python3 tools/provision.py` and launch SiFlux.
 
 After upgrading, set `SIFLUX_HOME` to your existing sketchbook and `M1A_HOME` to your existing Uno installation to keep using them. The new defaults do not migrate data automatically.
 
-The desktop finds `${XDG_DATA_HOME:-$HOME/.local/share}/SiFlux/Uno` on future launches. An explicit `M1A_HOME` takes priority. The CLI and live tests still require that variable. Old tool directories without the button worker support Blink only. Use **Tools → Setup and folders → Update simulator** to add the AVR wiring worker. See [M3 controls](M3.md) and [M4 checks](M4.md#checks).
+The desktop finds `${XDG_DATA_HOME:-$HOME/.local/share}/SiFlux/Uno` on future launches. An explicit `M1A_HOME` takes priority. The CLI and live tests still require that variable. Old tool directories without the button worker support Blink only. Use **Tools → Simulator setup → Update simulator** to add the AVR wiring worker. See [M3 controls](M3.md) and [M4 checks](M4.md#checks).
 
 **[M2 · Repair an Uno sketch](M2.md)** runs on Linux x86-64. A manual CLI and local MCP stdio tools share the same restricted exercise. Change the high and low delays, compile and measure D13 in simavr. No provider account, API key, background service, GUI or physical device required.
 

@@ -73,14 +73,14 @@ pub fn simulator(root: &Path) -> Result<Simulator> {
 
 pub(super) fn required(root: &Path, adc: bool, wide: bool) -> Result<(PathBuf, String, Simulator)> {
     let worker = select(root)?
-        .ok_or("Missing or outdated simulator. Choose Tools → Setup and folders → Update simulator.")?;
+        .ok_or("Missing or outdated simulator. Choose Tools → Simulator setup → Update simulator.")?;
     if adc && worker.support == Simulator::DigitalOnly {
         return Err(
-            "Analog inputs require a newer simulator. Choose Tools → Setup and folders → Update simulator.".into(),
+            "Analog inputs require a newer simulator. Choose Tools → Simulator setup → Update simulator.".into()
         );
     }
     if wide && !matches!(worker.support, Simulator::Current | Simulator::Wide) {
-        return Err("AVR GPIO requires Tools → Setup and folders → Update simulator.".into());
+        return Err("AVR GPIO requires Tools → Simulator setup → Update simulator.".into());
     }
     Ok((worker.path, worker.digest, worker.support))
 }

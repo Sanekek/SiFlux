@@ -99,9 +99,8 @@ impl Editor {
         if !expanded {
             let button = ui.interact(r, Id::new("find-in-tab"), Sense::click()).on_hover_text("Find in tab");
             let p = ui.painter();
-            if button.hovered() || button.has_focus() {
-                p.rect_filled(r, 2., rgb(0x292a2d));
-            }
+            let fill = if button.hovered() || button.has_focus() { BORDER } else { rgb(0x222326) };
+            p.rect(r, 2., fill, BUTTON_BORDER, StrokeKind::Inside);
             let c = r.left_center() + vec2(14., -1.);
             let stroke = Stroke::new(1.4_f32, MUTED);
             p.circle_stroke(c, 4.7, stroke);

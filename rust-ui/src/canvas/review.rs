@@ -71,7 +71,10 @@ impl Review {
             let color = match before.diagram.parts.get(id) {
                 None => ADDED,
                 Some(prev)
-                    if prev != part
+                    // Automatic terminal reflow is a consequence of edits to other parts.
+                    if prev.mid != part.mid
+                        || prev.angle != part.angle
+                        || prev.pins.iter().map(|p| &p.0).ne(part.pins.iter().map(|p| &p.0))
                         || before.info["components"][id] != after.info["components"][id]
                         || touched.contains(id) =>
                 {

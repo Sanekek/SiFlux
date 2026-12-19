@@ -601,8 +601,10 @@ impl Canvas {
         let reveal = std::mem::take(&mut s.reveal);
         let mut visible = 0;
 
+        // Keep the expanded handle inside the gutter beside the watch stars.
+        let gutter = ui.spacing().scroll.bar_width;
         ScrollArea::vertical().id_salt("pin-list").auto_shrink([false, false]).show(ui, |ui| {
-            ui.set_width((ui.available_width() - 5.).max(1.));
+            ui.set_width((ui.available_width() - gutter).max(1.));
             ui.spacing_mut().item_spacing.y = 2.;
             if live && contacts.paused {
                 ui.small("Samples paused. Input settings apply on resume.");
@@ -672,7 +674,14 @@ impl Canvas {
                         let target = device
                             .and_then(|d| self.diagram.parts.get(part(d)))
                             .map(|p| p.mid)
-                            .or_else(|| self.diagram.pins.get(&row.pin).map(|v| v.0));
+                            .or_else(|| self.diagram.pins.get(&row.pin).map(|v| v.0))
+                            .or_else(|| {
+                                let name = row.pin.strip_prefix("uno.")?;
+                                let alias = self.info["pin_aliases"][name].as_str();
+                                alias
+                                    .and_then(|a| self.diagram.pins.get(&format!("uno.{a}")).map(|v| v.0))
+                                    .or_else(|| self.diagram.parts.get("uno").map(|p| p.mid))
+                            });
                         let item = self.live.items.iter().position(|item| row.devices.contains(&item.id));
                         if res.hovered() {
                             s.hovered = Some(i);
@@ -711,6 +720,9 @@ impl Canvas {
                             }
                             if available && ui.button("Show in logic analyzer").clicked() {
                                 analyzer.select(pin);
+                            }
+                            if !live && row.pin.starts_with("uno.") && !self.diagram.pins.contains_key(&row.pin) {
+                                ui.small("Right-click the board to add a pin. Aliases share one terminal.");
                             }
                             if row.details(ui, &self.info, self.standalone_only, live) {
                                 s.locate = target;

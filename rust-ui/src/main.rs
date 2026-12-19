@@ -1,4 +1,5 @@
 mod agent;
+mod board_picker;
 mod canvas;
 mod chrome;
 mod codex;
@@ -76,7 +77,7 @@ fn main() -> eframe::Result {
                 if !app.dirty() && app.dialog.is_none() {
                     app.dialog = Some(Dialog::Setup(Box::new(status)));
                 } else {
-                    app.notice = "Check AVR simulator compatibility in Tools → Setup and folders".into();
+                    app.notice = "Check AVR simulator compatibility in Tools → Simulator setup".into();
                 }
             }
             Ok(Box::new(app))
@@ -105,6 +106,7 @@ enum Dialog {
     FileName { original: Option<String>, name: String, error: String, focus: bool },
     Save(String, bool),
     Open(Box<picker::Picker>),
+    Board(board_picker::Picker),
     Setup(Box<setup::Status>),
     History(history::History),
     Replace(Project, bool),
@@ -482,7 +484,7 @@ impl App {
                         .stroke(theme::SEP),
                 );
             }
-            Dialog::FileName { .. } | Dialog::Build(..) => {
+            Dialog::FileName { .. } | Dialog::Build(..) | Dialog::Setup(_) | Dialog::Board(_) => {
                 modal = modal.frame(
                     Frame::popup(&ctx.style())
                         .inner_margin(0)
@@ -493,9 +495,6 @@ impl App {
             }
             Dialog::Open(_) => {
                 modal = modal.frame(Frame::popup(&ctx.style()).inner_margin(20).corner_radius(3));
-            }
-            Dialog::Setup(_) => {
-                modal = modal.frame(Frame::popup(&ctx.style()).inner_margin(22));
             }
             _ => {}
         }
@@ -508,7 +507,7 @@ impl App {
         widgets.inactive.weak_bg_fill = if primary { theme::BORDER } else { theme::rgb(0x222326) };
         widgets.hovered.weak_bg_fill = theme::rgb(if primary { 0x46484c } else { 0x292a2d });
         widgets.hovered.expansion = 0.;
-        let button = Button::new(RichText::new(label).color(color)).stroke(Stroke::NONE).corner_radius(2);
+        let button = Button::new(RichText::new(label).color(color)).corner_radius(2);
         ui.add_sized([width, 30.], button)
     }
     fn close_dialog(&mut self, ui: &mut Ui, ctx: &Context, error: &mut Option<String>) -> bool {
@@ -873,7 +872,15 @@ impl App {
     fn dialog_body(&mut self, ui: &mut Ui, dialog: &mut Dialog) -> bool {
         let ctx = ui.ctx().clone();
         let mut keep = true;
-        if !matches!(dialog, Dialog::Close(_) | Dialog::Open(_) | Dialog::FileName { .. } | Dialog::Build(..)) {
+        if !matches!(
+            dialog,
+            Dialog::Close(_)
+                | Dialog::Open(_)
+                | Dialog::FileName { .. }
+                | Dialog::Build(..)
+                | Dialog::Setup(_)
+                | Dialog::Board(_)
+        ) {
             ui.set_width(510.);
         }
         match dialog {
@@ -930,6 +937,7 @@ impl App {
             }
             Dialog::History(history) => return history.show(ui),
             Dialog::Setup(status) => return status.show(ui),
+            Dialog::Board(picker) => return picker.show(ui, self),
             Dialog::Open(picker) => return picker.show(ui, self),
             Dialog::Save(name, close_after) => {
                 ui.heading(if *close_after { "Save project" } else { "Save a new sketch" });
@@ -1096,7 +1104,7 @@ impl eframe::App for App {
             self.dialog = Some(Dialog::Close(None));
         }
         self.poll_agent(ctx);
-        if self.dialog.is_none() && self.agent.pending.is_none() {
+        if self.dialog.is_none() && self.agent.pending.is_none() && !self.canvas.choosing_pin() {
             self.shortcuts(ctx);
         }
         self.layout(ctx);

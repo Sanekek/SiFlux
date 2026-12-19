@@ -291,8 +291,11 @@ impl Canvas {
             let mut state = symbol_state(comp, panel, id, live);
             state.lit |= self.analog.active(id, kind);
             let uno = id == "uno";
-            if kind != "Junction" {
-                symbol::draw(p, mid, if uno && part.pins.len() == 5 { "kit" } else { kind }, z, part.angle, state);
+            let compact = uno && self.info["graph"]["version"] == 2;
+            if compact {
+                board::draw(p, view, part, kind);
+            } else if kind != "Junction" {
+                symbol::draw(p, mid, if uno { "kit" } else { kind }, z, part.angle, state);
             }
             let readable = z * p.ctx().pixels_per_point() >= 0.58;
             if !uno && (readable || live.is_some() && z >= 0.43) {
@@ -308,6 +311,7 @@ impl Canvas {
             for (name, (at, out)) in &part.pins {
                 let pt = view.point(*at);
                 let chosen = self.pending.as_ref() == Some(name);
+                let added = compact && self.pin_accent.as_ref().is_some_and(|(pin, _)| pin == name);
                 let color = if chosen {
                     GOLD
                 } else if kind == "Junction"
@@ -334,25 +338,37 @@ impl Canvas {
                     p.circle_filled(pt, 8. * z, tint.gamma_multiply(0.28 * strength));
                     p.circle_filled(pt, (4.6 + strength) * z, color.lerp_to_gamma(tint, strength));
                 }
+                if added {
+                    p.circle_stroke(pt, (10. * z).max(5.), Stroke::new(1.8_f32, TEAL));
+                }
                 if chosen || hovered.as_ref() == Some(name) {
                     p.circle_stroke(pt, 8.5 * z, Stroke::new(1.7 * z, color));
                 }
-                if (readable || live.is_some() && uno && z >= 0.43) && !matches!(kind, "Ground" | "Junction") {
+                if (readable || (live.is_some() || compact) && uno && z >= 0.43)
+                    && !matches!(kind, "Ground" | "Junction")
+                {
                     let shift = if uno {
-                        -*out * 39.
+                        -*out * if compact { 51. } else { 39. }
                     } else if out.x == 0. {
                         vec2(14., 0.)
                     } else {
                         vec2(0., -14.)
                     };
                     let size = if uno && part.angle % 180 != 0 { 12. } else { 14. };
-                    let ink = if uno { rgb(0xe3e5e8) } else { rgb(0xbdc1c6) };
+                    let ink = if added {
+                        TEAL
+                    } else if uno {
+                        rgb(0xe3e5e8)
+                    } else {
+                        rgb(0xbdc1c6)
+                    };
                     // Long GPIO names need to follow a quarter-turned board.
                     if let Some(label) = name.strip_prefix("uno.")
-                        && kind.starts_with("ESP ")
+                        && compact
                     {
                         let angle = if part.angle % 180 == 0 { 0. } else { -std::f32::consts::FRAC_PI_2 };
-                        let galley = p.layout_no_wrap(label.into(), FontId::monospace(12. * z), ink);
+                        let galley =
+                            p.layout_no_wrap(label.into(), FontId::monospace((14. * z).max(9.).min(24. * z)), ink);
                         let start = pt + shift * z - emath::Rot2::from_angle(angle) * galley.size() * 0.5;
                         p.add(epaint::TextShape::new(start, galley, ink).with_angle(angle));
                         continue;

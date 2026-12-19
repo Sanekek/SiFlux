@@ -195,7 +195,7 @@ fn observer_path(root: &Path, record: &mut Observer, target: Target) -> Result<P
         revision = older;
     }
     let dir = validate_root(root.join(format!("observe-{revision}")))
-        .map_err(|_| "Choose Tools → Setup and folders → Install AVR sketch simulator.")?;
+        .map_err(|_| "Choose Tools → Simulator setup → Install AVR sketch simulator.")?;
     let path = dir.join("observe");
     check_path(&path)?;
     let digest = String::from_utf8(read(&dir.join("sha256"), 64)?)?;

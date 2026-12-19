@@ -86,6 +86,16 @@ Pin inspector or Files, output or serial view, replay speed and trace zoom.
 Hidden panels retain their size. The window and panels fit within the
 available space. Sketches remember the selected board. Each circuit saves its board profile.
 
+Click the current board next to **Build** to open **Select board**. Filter by
+**Arduino AVR** or **ESP32**, or type a board name, processor option or
+profile ID. For example, `Nano old` finds the old bootloader variant.
+Use ↑ and ↓ in the search field or click a model, then review its processor
+and clock choices on the right. The check mark identifies the current board.
+The drawings are illustrative. Use the circuit canvas for pin connections.
+Choose **Select board** or press Enter in the search field to apply the
+highlighted profile. **Cancel** or Esc keeps the original board. If a
+connected pin is unavailable, the picker stays open and shows the problem.
+
 To work without AI, select **Edit → Preferences… → Disable AI features**
 and click **Apply**. The setting takes effect immediately and persists for
 this sketchbook. SiFlux cancels Codex requests and agent verification,
@@ -121,7 +131,28 @@ relaunches the executable path used at startup so a rebuilt local binary is
 loaded. Restart stays unavailable while a build, simulation or Codex request
 is active.
 
-**Tools → Setup and folders** shows the active sketchbook and Uno location.
+**Tools → Simulator setup → Setup details** shows your project and simulator folders.
+To use an existing trusted SiFlux Uno installation, set `M1A_HOME` before launch
+to the absolute folder containing `arduino-cli` and `ready`. Unset it to restore the default.
+
+### Offline simulator setup (Linux x86-64)
+
+1. Choose **Tools → Simulator setup → Local files** and **Copy download list**.
+   The [full list](../tools/uno-offline.txt) includes exact filenames, URLs and SHA-256 hashes.
+   Simulator updates need only the first archive.
+2. On a connected computer, download the listed archives directly from Arduino and GitHub.
+   Save them together using the exact filenames, including `simavr-1.7.tar.gz`.
+   Leave them compressed. Transfer the folder by USB if needed.
+3. Click **Browse…** to select the folder on the target computer, or type its absolute
+   path if the system chooser is unavailable. Then click the install
+   or update button. Use a real folder and regular files without symbolic links.
+   The installer checks the pinned hashes and stops on missing or invalid files.
+   It does not download replacements in local mode. Reopening setup restores the default mode.
+
+You still need the [Linux prerequisites](../M3.md#uno-tool-setup) on the target computer.
+Manual downloads let you inspect the archives before installation. You still need to trust
+SiFlux and its installer. The hash checks verify that the files match this release.
+
 
 **File → Open…** (Ctrl+O) lists the active sketchbook. Type to filter names
 without matching case. Use ↑ and ↓ to select a sketch and Enter to open it.
@@ -177,7 +208,27 @@ to save the copy in your active sketchbook.
 - **File → New circuit** or Ctrl+Alt+N uses the selected AVR or ESP profile.
   **Project → Add wiring to sketch** keeps existing files and the selected board. **Tools → RGB example** or Ctrl+Shift+N opens the populated demo. The **Tools** menu also lists the bundled GPIO examples for LED output, pull-up and pull-down buttons, switches and two-button control.
   Follow the [circuit editing walkthrough](../M4.md#create-a-custom-circuit).
-  Drag parts from the library, double-click or use Enter to place them.
+- **Right-click the board body → Add pin…** on any AVR or ESP circuit.
+  New boards show the supply and ground terminals. Type a pin name such as
+  `D53`, use ↑ and ↓ and press Enter, or click a result. Pins are placed
+  automatically. Read each family in numeric order down the left column
+  and then down the right. The newest pin is highlighted briefly.
+  Hold Shift while choosing to add another pin without reopening the menu.
+  Starting from a component terminal and then adding a board pin connects
+  the two in one undoable edit. Esc cancels the picker.
+- Right-click a board terminal to **Hide pin**. Only unwired pins can be
+  hidden. Disconnecting leaves a terminal visible. Adding pins or moving
+  connected parts can change the layout. Ten terminals fit before the board grows.
+  Analog and digital aliases share a slot. Hide an unwired alias before
+  choosing its other name. The [Pin inspector](#pin-inspector) retains
+  the full catalog. **Reset view** fits the drawing.
+- [Compact symbols](BOARD_SYMBOLS.md) apply when older version 2 drawings
+  open. Check the new wire paths and clearance around the board. Saved
+  visible pins use an optional `board_slots` field which older editors
+  may reject. Switching to a different pin catalog resets visibility and
+  keeps compatible wires. Switching between matching catalogs preserves
+  visible pins.
+- Drag parts from the library, double-click or use Enter to place them.
   R rotates during placement or movement. Esc cancels. Select with a
   rectangle, Ctrl or Shift. Use Ctrl+C, Ctrl+X and Ctrl+V within the
   circuit, Delete to remove and Ctrl+Z to undo. Middle-drag or hold Space
@@ -227,7 +278,7 @@ to save the copy in your active sketchbook.
   up to 255 UTF-8 bytes including the ending. The monitor shows only
   sketch output. Queuing input does not confirm that the sketch read it.
   Stop discards pending input. Replay, sampling and fixed D13 checks are
-  read-only. Older simulators need **Tools → Setup and folders → Update simulator**
+  read-only. Older simulators need **Tools → Simulator setup → Update simulator**
   to receive input. No physical port is opened.
 - **Tools → Run history** lists desktop attempts by project, newest first.
   Hover a name for its full run ID. Check **Keep** to protect an attempt
@@ -256,7 +307,7 @@ to save the copy in your active sketchbook.
   `${XDG_DATA_HOME:-$HOME/.local/share}/SiFlux/Uno`. An explicit
   `M1A_HOME` takes priority even when invalid. At startup SiFlux checks
   the installed simulator locally. Missing or outdated tools open
-  **Tools → Setup and folders** unless a pending dialog or recovery
+  **Tools → Simulator setup** unless a pending dialog or recovery
   takes priority. AVR interactive runs check compatibility before approval. ESP tool checks run after approval.
   See [Uno setup](../M3.md#uno-tool-setup) for Linux x86-64 prerequisites.
   Choose **Install Uno tools** for a fresh installation (up to 78 MB)
@@ -275,13 +326,13 @@ to save the copy in your active sketchbook.
   Install it with `python3 tools/esp32_qemu.py /absolute/cache --s2` from
   the repository root after caching the pinned inputs listed in M3.
   Older installations need the C6 ROM upgrade described in M3.
-  Select the complete board and processor in the board menu. On Mega, the
+  Choose the board and processor in **Select board**. On Mega, the
   check observes PB7 and captures serial output from UART0 only.
   On Leonardo and Micro, D13 is PC7. Use `Serial1` (UART1) for captured
   output. USB `Serial` has no host, so a sketch waiting in `while (!Serial)`
   may never reach the code under test.
   Older installations offer **Install AVR sketch simulator** in
-  **Tools → Setup and folders**. This can download 3.3 MB of pinned simavr
+  **Tools → Simulator setup**. This can download 3.3 MB of pinned simavr
   source and builds a separate observer. Fresh installations include all five
   processors. All 19 AVR profiles support wiring and interactive pin sampling. Esc clears active inspection before cancelling and F8 navigates
   to a retained diagnostic. **Project → Sample pins and UART** uses
@@ -385,7 +436,7 @@ panel spans the bottom of the window so the toolbar stays accessible.
 and DDR changes at instruction boundaries in simulator cycles. ADC values
 are the solver stimulus at those boundaries, with a 100 µs solver step.
 Events inside a single instruction may be missed. Older compatible workers
-still run with host sampling. **Tools → Setup and folders → Update simulator**
+still run with host sampling. **Tools → Simulator setup → Update simulator**
 offers the optional side-by-side update for cycle capture and can download
 source after approval. No update is needed for replay.
 
@@ -512,7 +563,7 @@ repository root. See the [independent ngspice checks](../M4.md#independent-spice
 ## Live ADC and buzzer
 
 For older installations, choose
-**Tools → Setup and folders → Update simulator**. The old worker
+**Tools → Simulator setup → Update simulator**. The old worker
 remains available to earlier app versions. No restart or change to
 `M1A_HOME` is required after the update in this version. The terminal
 equivalents from a trusted checkout are `python3 tools/provision.py
@@ -624,7 +675,7 @@ with two inputs and two LEDs). They validate offline without a firmware build.
 
 For AVR F5, give each channel a distinct digital pin. Use D0–D19 on
 ATmega328P and ATmega168, D0–D69 on Mega or D0–D23 on Leonardo and
-Micro. Use **Tools → Setup and folders → Update simulator** on older
+Micro. Use **Tools → Simulator setup → Update simulator** on older
 installations. **Project → Sample pins and UART** captures the full
 digital range. See [AVR wiring and GPIO](../M4.md#avr-wiring-and-gpio)
 for pin aliases, UART conflicts and test coverage. [Live ADC](../M4.md#avr-analog-inputs) supports all 19 AVR profiles. The 3.3 V Pro and Fio profiles use 3V3 and 3300 mV in
@@ -783,8 +834,13 @@ engine verification suite.
 
 ## Verification record
 
-On Linux x86-64 the frontend checks above passed with 159 offline frontend
-tests and six opt-in tests skipped by default. Separate runs covered the
+On Linux x86-64 the frontend checks above passed with 181 offline frontend
+tests and six opt-in tests skipped by default. Board picker checks cover
+family filters, processor and clock search, scrollbar hover and drag,
+keyboard navigation, empty
+results, cancellation and retrying an incompatible circuit switch. A private
+headless Wayland session at 840 × 550 also exercised toolbar opening and
+search for Nano and Pro Mini variants. Separate runs covered the
 [Uno timing fixture and private display](../M4.md#pin-capture-and-analysis)
 and the [eight-lane benchmark](PERFORMANCE.md#logic-analyzer). Headless inspector checks cover search,
 filters, watch persistence, advisory wiring checks, analyzer edge search,

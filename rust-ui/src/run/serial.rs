@@ -319,16 +319,18 @@ impl Monitor {
                 }
             } else if ui
                 .button("Connect…")
-                .on_hover_text("Open a read-only physical USB serial monitor. Confirmation required.")
+                .on_hover_text("Open a physical USB serial monitor. Sending requires separate approval.")
                 .clicked()
             {
                 connect = true;
             }
-            if ui.add_enabled(!busy && !physical_active && has_bytes, Button::new("Replay 8N1")).clicked() {
-                view.cleared = 0;
-                self.playback = Some(Instant::now());
+            if !physical_active {
+                if ui.add_enabled(!busy && has_bytes, Button::new("Replay 8N1")).clicked() {
+                    view.cleared = 0;
+                    self.playback = Some(Instant::now());
+                }
+                baud_picker(ui, &mut self.baud, &mut view.baud_draft);
             }
-            baud_picker(ui, &mut self.baud, &mut view.baud_draft);
             ui.add(Label::new(RichText::new(format!("{total} bytes · {omitted} omitted")).weak()).truncate());
         });
         #[cfg(target_os = "linux")]
@@ -352,6 +354,10 @@ impl Monitor {
         #[cfg(target_os = "linux")]
         if let Some(((color, label), _, _, _, tx_error)) = &physical_info {
             ui.colored_label(*color, label);
+            if self.physical.as_ref().is_some_and(|p| p.rx_burst) {
+                ui.colored_label(rgb(0xdfbf93), "RX exceeded baud rate · buffered or repeated data possible")
+                    .on_hover_text("The total counts all bytes read from Linux. Check sequence numbers before relying on message counts or timing.");
+            }
             if let Some(error) = tx_error {
                 ui.colored_label(Color32::LIGHT_RED, format!("TX · {error}"));
             }

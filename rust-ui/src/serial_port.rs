@@ -21,6 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+const READ_SIZE: usize = 4096;
 pub(super) const RING_LIMIT: usize = 1_048_576;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,6 +33,7 @@ pub(super) enum Status {
 
 struct Shared {
     total: u64,
+    rx_burst: bool,
     bytes: Vec<u8>,
     status: Status,
     tx_pending: bool,
@@ -40,7 +42,15 @@ struct Shared {
 
 impl Shared {
     fn new(status: Status) -> Self {
-        Self { total: 0, bytes: Vec::new(), status, tx_pending: false, tx_error: None }
+        Self { total: 0, rx_burst: false, bytes: Vec::new(), status, tx_pending: false, tx_error: None }
+    }
+
+    fn receive(&mut self, chunk: &[u8], baud: u32, elapsed: Duration) {
+        self.push(chunk);
+        // 8N1 uses ten bits per byte. Allow one read of queued data and
+        // 5% rate variation. Preserve the warning even after RX slows down.
+        let nominal = elapsed.as_nanos() * u128::from(baud) / 10_000_000_000;
+        self.rx_burst |= u128::from(self.total) > nominal + nominal / 20 + READ_SIZE as u128;
     }
 
     fn push(&mut self, chunk: &[u8]) {
@@ -70,6 +80,7 @@ pub(super) struct Physical {
     pub(super) status: Status,
     pub(super) tx_pending: bool,
     pub(super) tx_error: Option<String>,
+    pub(super) rx_burst: bool,
     pub(super) data: (u64, Vec<u8>),
 }
 
@@ -96,6 +107,7 @@ impl Physical {
         let shared = Arc::new(Mutex::new(Shared::new(Status::Opening)));
         let buf_ref = shared.clone();
         let handle = thread::Builder::new().name("siflux-serial-monitor".into()).spawn(move || {
+            let started = Instant::now();
             let mut session = match grant.open() {
                 Ok(session) => session,
                 Err(error) => {
@@ -111,7 +123,7 @@ impl Physical {
                 guard.status = Status::Connected;
             }
             ctx.request_repaint();
-            let mut chunk = [0u8; 4096];
+            let mut chunk = [0u8; READ_SIZE];
             let mut last_check = Instant::now();
             let mut reason = "Disconnected by user".to_owned();
             while !stop_flag.load(Ordering::Relaxed) {
@@ -153,7 +165,7 @@ impl Physical {
                 match session.read(&mut chunk) {
                     ReadStatus::Bytes(n) => {
                         if let Ok(mut guard) = buf_ref.lock() {
-                            guard.push(&chunk[..n]);
+                            guard.receive(&chunk[..n], baud, started.elapsed());
                         }
                         ctx.request_repaint();
                     }
@@ -192,6 +204,7 @@ impl Physical {
             status: Status::Opening,
             tx_pending: false,
             tx_error: None,
+            rx_burst: false,
             data: (0, Vec::new()),
         })
     }
@@ -226,6 +239,7 @@ impl Physical {
     fn sync_from_shared(&mut self) {
         if let Ok(guard) = self.shared.lock() {
             self.status = guard.status.clone();
+            self.rx_burst = guard.rx_burst;
             self.tx_pending = guard.tx_pending;
             self.tx_error.clone_from(&guard.tx_error);
             if self.data.0 != guard.total {
@@ -300,7 +314,7 @@ impl Flow {
     pub(super) fn show(&mut self, ui: &mut Ui, app: &mut App) -> bool {
         let escape = ui.input(|i| i.key_pressed(Key::Escape));
         ui.heading("Connect serial monitor");
-        ui.label("Read-only physical serial stream · Close other serial tools before approving.");
+        ui.label("Read-only by default. Close other serial tools before connecting.");
         ui.separator();
         if escape && !matches!(self, Self::Checking { .. }) {
             return false;
@@ -384,7 +398,7 @@ impl Flow {
                                     app.monitor.set_physical(session);
                                     app.monitor.tab = 2;
                                     app.monitor.show = true;
-                                    app.notice = "Connecting physical serial monitor…".into();
+                                    app.notice.clear();
                                     return false;
                                 }
                                 Err(error) => *self = Self::Failed(error.to_string()),
@@ -417,26 +431,29 @@ fn confirmation(
 ) -> Choice {
     let mode = if *allow_tx { "Read/write" } else { "Read-only" };
     ui.strong("Confirm the physical port");
-    Grid::new("serial-monitor-target").spacing([20., 5.]).show(ui, |ui| {
-        for (label, value) in [
-            ("Port", format!("/dev/{}   ·   USB {}", port.tty, location)),
-            (
-                "Bridge",
-                format!(
-                    "{:04x}:{:04x}   ·   {}",
-                    port.vendor,
-                    port.product,
-                    port.driver.as_deref().unwrap_or("Unknown")
+    Grid::new("serial-monitor-target")
+        .max_col_width((ui.available_width() - 145.).max(100.))
+        .spacing([20., 5.])
+        .show(ui, |ui| {
+            for (label, value) in [
+                ("Port", format!("/dev/{}   ·   USB {}", port.tty, location)),
+                (
+                    "Bridge",
+                    format!(
+                        "{:04x}:{:04x}   ·   {}",
+                        port.vendor,
+                        port.product,
+                        port.driver.as_deref().unwrap_or("Unknown")
+                    ),
                 ),
-            ),
-            ("Serial number", port.serial.clone().unwrap_or_else(|| "Unavailable".into())),
-            ("Settings", format!("{baud} baud   ·   8N1   ·   {mode}")),
-        ] {
-            ui.label(label);
-            ui.add(Label::new(RichText::new(&value).monospace()).truncate()).on_hover_text(value);
-            ui.end_row();
-        }
-    });
+                ("Serial number", port.serial.clone().unwrap_or_else(|| "Unavailable".into())),
+                ("Settings", format!("{baud} baud   ·   8N1   ·   {mode}")),
+            ] {
+                ui.label(label);
+                ui.add(Label::new(RichText::new(&value).monospace()).wrap()).on_hover_text(value);
+                ui.end_row();
+            }
+        });
     if port.serial.is_none() {
         ui.colored_label(theme::rgb(0xdfbf93), "No USB serial number. Check the cable and physical USB location.");
     }
@@ -491,10 +508,40 @@ mod tests {
             .shapes
             .into_iter()
             .filter_map(|s| match s.shape {
-                Shape::Text(t) => Some((t.galley.text().into(), Rect::from_min_size(t.pos, t.galley.size()))),
+                Shape::Text(t) if !t.galley.elided => {
+                    Some((t.galley.text().into(), Rect::from_min_size(t.pos, t.galley.size())))
+                }
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn rx_burst_is_session_local_and_never_filters_repeated_records() {
+        let mut shared = Shared::new(Status::Connected);
+        let record = b"SF 00000017 0000011528\r\n";
+        for _ in 0..10 {
+            shared.receive(&record.repeat(170), 115200, Duration::from_millis(150));
+        }
+        assert!(shared.rx_burst);
+        shared.receive(record, 115200, Duration::from_secs(10));
+        assert!(shared.rx_burst);
+        assert_eq!(shared.bytes, record.repeat(1701));
+        assert_eq!(shared.total, 1701 * 24);
+        assert!(!Shared::new(Status::Opening).rx_burst);
+    }
+
+    #[test]
+    fn rx_budget_allows_queue_and_rate_margin_at_selected_baud() {
+        let mut shared = Shared::new(Status::Connected);
+        shared.receive(&[0; 4096], 9600, Duration::ZERO);
+        shared.receive(&[0; 1008], 9600, Duration::from_secs(1));
+        assert!(!shared.rx_burst);
+        shared.receive(b"x", 9600, Duration::from_secs(1));
+        assert!(shared.rx_burst);
+        let mut fast = Shared::new(Status::Connected);
+        fast.receive(&[0; 8192], 115200, Duration::from_secs(1));
+        assert!(!fast.rx_burst);
     }
 
     #[test]

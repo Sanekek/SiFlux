@@ -88,11 +88,11 @@ dialog](rust-ui/src/upload.rs) supports port selection, one-time review,
 cancellation and status reporting. Headless widget tests cover the controls.
 The pinned AVRDUDE 8.0.0-arduino1 wrote and verified two synthetic bytes on an
 emulated Wiring target through the Linux PTY relay. The pinned esptool 5.3.1
-has only offline fake-process coverage. The Linux operator path uses one
+verified four regions on one classic ESP32 below. The Linux operator path uses one
 exclusive descriptor and a single-use grant. The [Mega bench sketch](fixtures/mega-upload.ino)
 requests D13 at 2 Hz and emits a marker at 115200 baud. Mega 2560 is additional
-coverage. Physical Uno, ESP32, monitor handoff and idle unplug qualification
-remain open.
+coverage. Physical Uno and exact ESP32 board revision remain open.
+One ESP32 passed idle unplug recovery below.
 
 **First Mega upload · 2026-12-19, Linux x86-64.** The operator identified a
 Mega 2560 with a CH341 bridge at USB 3-2 and confirmed one reset, write,
@@ -109,6 +109,144 @@ observation, exact PCB revision or live GUI exercise was recorded.
 - Source SHA-256 `7661c1299b249b0a5fdeab35d6c1e2b26bef60ec0c1615d7ee1893b60166f140`
 - HEX SHA-256 `051489b6af691f599d12d126e7a2d07ce3f9c8eb4535461020b8fba81b82ffc5`
 - Flash SHA-256 `9a9810431dd67e9264394e03d6cab0a605fccf4d4e1a6ee8959004b9c4e28e1e`
+
+**First verified ESP32 upload · 2026-12-20, Linux x86-64.** A temporary
+local driver exercised the Rust engine with the [UART fixture](fixtures/esp32-upload.ino),
+Arduino-ESP32 3.3.12, `esp32:esp32:esp32` and esptool 5.3.1 at 115200 baud.
+USB 3-2 had a CP2102 (10c4:ea60, cp210x), ESP32-D0WD-V3 revision v3.1
+and 4 MB flash. Initial auto-detection warned about a 15.55 MHz estimate.
+Explicit ESP32 checks reported 40 MHz and the ROM calibration estimate
+was 39.63 MHz. The initial discrepancy remains unexplained.
+
+Run `desktop-1a0984a4b3a1403d8cd80e316c7305ba` stopped with EAGAIN
+during upload. Its write state is uncertain. After fixing partial writes
+in the relay and reidentifying the device, run
+`desktop-f6a9e6ab6d90b23fd7336bd5c12fb378` reported four verified
+regions (305,248 bytes total, no full chip erase). The same descriptor
+received `SiFlux ESP32 serial v1` within three seconds of reset.
+This covers communication only. Exact PCB revision, independent readback,
+and electrical timing remain unverified. The later GUI run below covers handoff.
+
+| Input or flash offset | SHA-256 |
+|---|---|
+| Source | `3bb4a497ad3da866df17fa8b1a00c99c6b86d7e407ed9b90ae9bfc35697ecee7` |
+| Bootloader 0x1000 | `47bbbfca119fe87190f63a67af9d85adff6433bcf3812ec92a9b9c9416a53ad1` |
+| Partitions 0x8000 | `148b959cbff1c38aa8e1d5c0ba9d612c54997b945e56a63f41223eef650653a1` |
+| OTA 0xe000 | `f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0` |
+| Application 0x10000 | `8e44150845baff43b4900076be1755ca63401387e99cd4410578604f81b10285` |
+
+**Read-only GUI monitor · 2026-12-20, Linux x86-64.** The Rust release
+build ran in a private headless Sway session with the physical CP2102
+above. Tools → Connect serial monitor → 115200 baud → Monitor → Connect
+with TX off displayed repeated `SiFlux ESP32 serial v1` lines. The live
+counter rose from 363,048 to 363,528 bytes over approximately ten seconds.
+See the receive burst investigation below. Only the increase
+was used to check ongoing reception. Disconnect showed a user disconnect
+and released the tty. This covers read-only reception and manual release.
+The later unplug test below covers recovery.
+
+**Bidirectional GUI monitor · 2026-12-20, Linux x86-64.** On the same
+CP2102 and ESP32, a temporary driver used the desktop engine to upload the
+[echo sketch](fixtures/esp32-echo.ino) with the same core, profile, esptool
+and three non-application regions as above. Run
+`desktop-f0a0f4e56c869a4241e7073e75b6b8a4` reported all four regions
+verified (305,696 bytes). Source SHA-256
+`b9c0245e82c1d977de83d04a2bb01606a01e82aaed88f7745969b476ad7213e8`,
+application SHA-256
+`26a1fb5c2dbdf85cf022349f81102bbd0d8ecd51a1362093fb6e5603c19aa910`
+at 0x10000 (269,440 bytes).
+
+The Rust release GUI under private headless Sway opened a separate
+115200 baud 8N1 session with TX enabled. It displayed the echo v1 banner.
+The Send button and Enter both worked. The following requests produced
+three numbered replies in order with zero reported omissions.
+
+| GUI sends in order | Displayed reply |
+|---|---|
+| `ping-6273` + LF | `ESP32 #1 [9] ping-6273` |
+| `part-one/` without ending, then `part-two` + CRLF | `ESP32 #2 [17] part-one/part-two` |
+| `café-42` + CR, then `tail` + LF | `ESP32 #3 [13] café-42tail` |
+
+The last count includes the embedded CR, which the display hides. Neither
+partial message produced a reply before LF. Disconnect disabled sending
+and released the tty. This checks application-level exchange only.
+
+**GUI monitor-to-upload handoff · 2026-12-20, Linux x86-64.** The Rust
+release GUI in private headless Sway received `ESP32 #4 [12] handoff-8317`
+on the same ESP32 at USB 3-2. Upload released the read/write monitor before
+the build prompt. The tty was free during review. Build once compiled the
+[UART fixture](fixtures/esp32-upload.ino) for `esp32:esp32:esp32` with
+Arduino-ESP32 3.3.12. Run `desktop-ce997dead274811005c2476c9f3ec90f`
+used the same source and three non-application hashes as the first verified
+ESP32 upload. Application SHA-256 at 0x10000 was
+`06908f17cf67b87702c883ea8f247ecfe58acee692b0cb6346e509150750f964`.
+After separate approval, esptool 5.3.1 used the relay and the GUI reported
+305,248 verified bytes. The port was free after upload. Fresh read-only
+confirmation at 115200 baud displayed repeated `SiFlux ESP32 serial v1`.
+The counter grew by 240 bytes in about five seconds. Its initial total
+of 137,376 bytes prompted the investigation below. Cancelling at the build prompt or
+the cached-image port picker left the monitor disconnected. No automatic
+reopen or second write occurred.
+
+**GUI unplug recovery · 2026-12-20, Linux x86-64.** In private headless
+Sway, the release GUI monitored the same CP2102 at 115200 baud 8N1,
+read-only. With the UART marker running, physical removal produced
+`Disconnected` and `Serial connection closed`. After fresh confirmation,
+the marker returned and the counter rose from 136 to 304 bytes.
+
+For a silent UART, GUI run `desktop-db5e2bf40ca49e150dd14583bebc3104`
+used the echo source, profile, tools and non-application regions above.
+Application SHA-256 at 0x10000 was
+`43f181a82ed9a11b32df038ccdcd365830c1b30d4e553ed84a39a84a8dbe2095`.
+The uploader verified 305,696 bytes. The first private compositor exited
+before removal. After restarting and rechecking the device, the read-only
+monitor stayed at zero bytes and detected physical removal while silent.
+
+In both cycles the GUI released the tty and sysfs handles. Linux reused
+`/dev/ttyUSB0` at USB 3-2 with new sysfs identities, matching CP2102
+IDs and serial 0001. The GUI stayed disconnected and the tty remained
+free until fresh confirmation. After the silent cycle, enabling TX and
+sending with LF produced `ESP32 #1 [11] ecover-4829` with zero reported
+omissions. Keyboard automation attempted `recover-4829`. Repeating the same
+automation in a fresh session showed `ecover-4829` in the input field
+before sending. With a delay before typing, the field showed
+`recover-4829` and Send returned `ESP32 #2 [12] recover-4829` with zero
+reported omissions. Manual disconnect released the port. No removal during flash or latency bound was tested.
+
+**Serial receive burst · 2026-12-20, Linux x86-64, 7.3.8-4-omarchy.**
+On the same CP2102 at USB 3-2, Rust release GUI uploads used the same
+ESP32 profile, core, esptool and non-application regions as above.
+The marker source was unchanged. Both uploads reported verification.
+
+| Desktop run | Verified bytes | Application SHA-256 at 0x10000 |
+|---|---:|---|
+| `desktop-2949ce698281152f7ad337dd6f33d17a` | 305,248 | `e77a0d65a3678b7b487cd3202d51b7a225c49ad4e43f10f038dc7ade3d400a93` |
+| `desktop-c44b08e1a67ff3e16ef1e29369408ecd` | 305,360 | `ed6913954765245d144de8c863ec62eb6c6954d97857e1e5b7d25b0fb4182065` |
+
+The marker GUI reached 297,456 bytes within about five seconds.
+The monitor thread's Linux `rchar` was 297,798 near that sample,
+including metadata reads. For the second upload the
+[sequence sketch](fixtures/esp32-sequence.ino) (source SHA-256
+`8f5a2bd46edf76f0df28b7458d4917018d4f29a75d323f882a19236dfa991138`)
+added a hex sequence and decimal device milliseconds to distinguish
+records at the same requested cadence and size.
+
+A temporary read-only engine client opened about 11 seconds after upload
+at 115200 baud 8N1. In five seconds, 66 successful tty reads returned
+222,648 bytes, all 9,277 complete records, with only 12 distinct pairs.
+`00000016 0000011028` occurred 3,816 times and `00000017 0000011528`
+5,451 times. One record paired 16 hex with 11,528 ms and sequence 18 hex
+was absent. The first empty read came after 216 bytes, before the large
+burst. Discarding just the initial queue would miss it. Later reads
+returned 24 bytes about every 500 ms. This reproduces repetition before
+GUI accounting. It does not isolate the bridge, driver or another part
+of the path. No independent UART capture was taken.
+
+The updated GUI in private headless Sway warned at 396,336 bytes and
+retained the warning after disconnect. See the
+[desktop instructions](rust-ui/README.md#serial-receive-bursts) for
+thresholds and reproduction. Raw totals cannot establish distinct
+messages, timing or loss on the wire.
 
 Start alongside M1b and M2 using the proven build path. No emulator dependency. Qualify one exact ESP32 development board and one classic Uno. Record board revision, USB bridge, profile, pinned Arduino core and uploader. Before any live port access apply AGENTS.md hardware controls and pass the following denial tests.
 

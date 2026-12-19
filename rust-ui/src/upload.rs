@@ -116,33 +116,36 @@ fn confirmation(
     let regions = manifest["regions"].as_array().map(Vec::as_slice).unwrap_or_default();
     let esp = manifest["chip_id"].is_u64();
     ui.strong("Confirm the physical board");
-    Grid::new("upload-target").spacing([20., 5.]).show(ui, |ui| {
-        let summary = if esp {
-            format!("{} regions   ·   No chip erase", regions.len())
-        } else {
-            let end = regions.first().and_then(|r| r["bytes_half_open"][1].as_u64()).unwrap_or(0);
-            format!("{end} bytes from address 0   ·   No chip erase")
-        };
-        for (label, value) in [
-            ("Port", format!("/dev/{}   ·   USB {}", port.tty, location)),
-            (
-                "Bridge",
-                format!(
-                    "{:04x}:{:04x}   ·   {}",
-                    port.vendor,
-                    port.product,
-                    port.driver.as_deref().unwrap_or("Unknown")
+    Grid::new("upload-target").max_col_width((ui.available_width() - 145.).max(100.)).spacing([20., 5.]).show(
+        ui,
+        |ui| {
+            let summary = if esp {
+                format!("{} regions   ·   No chip erase", regions.len())
+            } else {
+                let end = regions.first().and_then(|r| r["bytes_half_open"][1].as_u64()).unwrap_or(0);
+                format!("{end} bytes from address 0   ·   No chip erase")
+            };
+            for (label, value) in [
+                ("Port", format!("/dev/{}   ·   USB {}", port.tty, location)),
+                (
+                    "Bridge",
+                    format!(
+                        "{:04x}:{:04x}   ·   {}",
+                        port.vendor,
+                        port.product,
+                        port.driver.as_deref().unwrap_or("Unknown")
+                    ),
                 ),
-            ),
-            ("Serial number", port.serial.clone().unwrap_or_else(|| "Unavailable".into())),
-            ("Processor", manifest["mcu"].as_str().unwrap_or_default().into()),
-            (if esp { "Flash" } else { "Application" }, summary),
-        ] {
-            ui.label(label);
-            ui.add(Label::new(RichText::new(&value).monospace()).truncate()).on_hover_text(value);
-            ui.end_row();
-        }
-    });
+                ("Serial number", port.serial.clone().unwrap_or_else(|| "Unavailable".into())),
+                ("Processor", manifest["mcu"].as_str().unwrap_or_default().into()),
+                (if esp { "Flash" } else { "Application" }, summary),
+            ] {
+                ui.label(label);
+                ui.add(Label::new(RichText::new(&value).monospace()).wrap()).on_hover_text(value);
+                ui.end_row();
+            }
+        },
+    );
     if port.serial.is_none() {
         ui.colored_label(theme::rgb(0xdfbf93), "No USB serial number. Check the cable and physical USB location.");
     }
@@ -382,7 +385,9 @@ mod tests {
             .shapes
             .into_iter()
             .filter_map(|s| match s.shape {
-                Shape::Text(t) => Some((t.galley.text().into(), Rect::from_min_size(t.pos, t.galley.size()))),
+                Shape::Text(t) if !t.galley.elided => {
+                    Some((t.galley.text().into(), Rect::from_min_size(t.pos, t.galley.size())))
+                }
                 _ => None,
             })
             .collect()
@@ -511,7 +516,18 @@ mod tests {
         let labels = frame(&ctx, None, |ui| {
             let _ = confirmation(ui, &port(), "1-2", &manifest, &mut checked);
         });
-        for expected in ["esp32", "4 regions", "bootloader", "partitions", "ota", "application"] {
+        for expected in [
+            "ttyUSB0",
+            "USB 1-2",
+            "1a86:7523",
+            "esp32",
+            "4 regions",
+            "No chip erase",
+            "bootloader",
+            "partitions",
+            "ota",
+            "application",
+        ] {
             assert!(labels.iter().any(|(s, _)| s.contains(expected)), "{expected} missing in {labels:?}");
         }
     }

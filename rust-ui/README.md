@@ -304,8 +304,13 @@ to save the copy in your active sketchbook.
 
 ## Pin inspector
 
-Open **Tools → RGB example** and select **Pin inspector** (**Pins** on a narrow
-sidebar). In **Design**, rows show the expected Arduino modes derived from
+Open **Tools → RGB example** and select **Pin inspector** in the left icon rail.
+Hover over an icon to see its name. The chip opens **Parts** while editing
+wiring, the three traces open **Pin inspector**, and the folder opens **Files**.
+Click the active icon to close its panel. The icons stay in place. Click an
+available icon to reopen the panel at its previous width.
+
+In **Design**, rows show the expected Arduino modes derived from
 validated wiring. Search by pin, component, type or mode. Filter to **Outputs**
 and search for `green` to find D12. Expand the row to see the LED and the
 resistor terminal directly wired to D12. **Unwired labels** counts board
@@ -529,7 +534,7 @@ equivalents from a trusted checkout are `python3 tools/provision.py
    independently of the sketch's serial text.
 
 The [pin inspector](#pin-inspector) opens when live samples arrive.
-Use **Side panel** to hide it and **Pins** on the live toolbar to restore it.
+Click the active inspector icon to hide it. Click it again or use **Pins** on the live toolbar to restore it.
 Click a component label to inspect without operating it. Click the switch
 symbol to toggle, hold a pushbutton, or Shift-click to latch or release.
 **Pause** holds the last samples while controls show requested settings.
@@ -723,7 +728,8 @@ With Turbo off, agent wiring edits open a read-only **Changes** view.
 Translucent green and blue boxes mark added and changed parts. Added wires
 keep their normal color with a slim green outline; removed wires are shown
 at 20% opacity with a red outline, and removed parts at 30% opacity.
-Counts refer to parts. The side panel lists values,
+Counts refer to parts. Use **±** on the rail to toggle the **Changes** panel.
+The side panel lists values,
 moves, rotations, changed connections and a proposed simulation pin plan
 or wiring issue. A rerouted wire with the same endpoints stays neutral.
 
@@ -774,14 +780,15 @@ engine verification suite.
 
 ## Verification record
 
-On Linux x86-64 the frontend checks above passed with 158 offline frontend
+On Linux x86-64 the frontend checks above passed with 159 offline frontend
 tests and six opt-in tests skipped by default. Separate runs covered the
 [Uno timing fixture and private display](../M4.md#pin-capture-and-analysis)
 and the [eight-lane benchmark](PERFORMANCE.md#logic-analyzer). Headless inspector checks cover search,
 filters, watch persistence, advisory wiring checks, analyzer edge search,
 cursor timing, export permissions and gaps, direct-net tracing, invalid
 circuits, replay labeling, the fixed kit,
-live contacts, pause, stale results and a 180-pixel sidebar. Sketch picker checks cover filtering, keyboard scrolling, click and
+live contacts, pause, stale results and a 180-point inspector beside the 44-point rail.
+Sketch picker checks cover filtering, keyboard scrolling, click and
 double-click selection, failed reads, unsaved changes and opening copies
 from a second private book. Scripted Codex checks cover progress, cancellation, commentary
 filtering and incomplete, failed or oversized streams. A headless chat

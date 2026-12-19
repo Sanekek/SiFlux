@@ -369,7 +369,7 @@ to save the copy in your active sketchbook.
   A failure once esptool starts — cancellation, disconnect, timeout (360
   seconds), lost or truncated output or a short report — leaves the write
   uncertain; never retry automatically. Classic auto-reset wiring is assumed;
-  native USB Serial/JTAG or USB CDC ports and physical ESP32 hardware remain
+  native USB Serial/JTAG and USB CDC ports remain
   unqualified. Reproduce fake-process
   checks from the root with
   `cargo test --locked --offline --all-features esptool` and manifest checks
@@ -377,8 +377,36 @@ to save the copy in your active sketchbook.
   The [first physical Mega run](../ROADMAP.md#m5a--early-physical-uno-and-esp32)
   used the shared engine with separate operator consent to check a marker
   on the same connection. The AVR desktop upload path verifies application
-  flash only; ESP32 verifies all four regions. The physical serial monitor
-  and Uno and ESP32 hardware checks remain open.
+  flash only. One classic ESP32 with a CP2102 passed four-region verification
+  and a serial marker check using the [UART fixture](../fixtures/esp32-upload.ino).
+  On that board the release GUI also displayed live markers in read-only
+  mode and released the port on Disconnect. During live monitoring the
+  toolbar shows the byte count and hides replay and baud controls. Select
+  the baud before connecting. A separate physical TX session on the same
+  board passed the [M5a echo checks](../ROADMAP.md#m5a--early-physical-uno-and-esp32).
+  To reproduce with authorized hardware, upload the [echo sketch](../fixtures/esp32-echo.ino),
+  then choose **Tools → Connect serial monitor** at 115200 baud. Select
+  **Monitor…**, enable **Allow sending messages (TX)**, verify the board
+  and settings, then connect. Send `ping-6273` with LF. The reply includes
+  a sequence number, `[9]` and the original text. Disconnect after testing.
+  To reproduce the handoff on the same ESP32, prepare the UART fixture
+  in the editor and click **Upload** with the echo monitor connected.
+  SiFlux releases the monitor before the build prompt or port picker.
+  Cancelling leaves the port closed. After verification, reconnect with
+  fresh approval at 115200 baud and TX off. Check for repeated
+  `SiFlux ESP32 serial v1` messages. This passed on the CP2102 board.
+  See [Serial receive bursts](#serial-receive-bursts) for high initial
+  byte counts. Uno checks remain open.
+  To repeat the idle unplug test, use the echo sketch above. Connect
+  read-only and wait for the byte count to stop changing. Unplug USB
+  while monitoring with no upload in progress. Check for **Disconnected**
+  and a released port. Replug into the same socket and verify the monitor
+  stays disconnected. Recheck the device, reconnect with TX enabled,
+  inspect the input before sending with LF and check for a fresh reply.
+  [Recovery passed on the CP2102 board](../ROADMAP.md#m5a--early-physical-uno-and-esp32).
+  When automating input, allow the virtual keyboard to initialize.
+  Immediate typing dropped the first character in the input field.
+  Checking the field before sending confirmed an exact echo.
 - To send text to a simulated AVR, use **File → New circuit** or
   **Project → Add wiring to sketch**. The board can run by itself. For an
   echo test, put `Serial.begin(9600);` in `setup()` and
@@ -466,6 +494,25 @@ to save the copy in your active sketchbook.
 ```json
 {"summary":"Add a comment","files":[{"name":"Untitled.ino","text":"// Example\nvoid setup() {}\nvoid loop() {}\n"}],"parts":[],"remove":[],"disconnect":[],"connect":[],"action":"none","contact":0}
 ```
+
+### Serial receive bursts
+
+The Linux physical monitor counts every byte returned by the tty.
+**RX exceeded baud rate** means the session total exceeded the nominal
+8N1 capacity since opening (baud × seconds ÷ 10), plus 5% and 4,096 bytes
+for rate variation and queued input. The warning stays with the capture.
+It can also appear with a buffered or native USB device. Slower bursts
+can go undetected. The monitor keeps repeated records within its usual
+1 MiB history. The omitted count describes history eviction only.
+
+To reproduce on the tested ESP32, upload the
+[sequence sketch](../fixtures/esp32-sequence.ino) with no external wiring.
+Leave the port closed for about 11 seconds, then connect read-only at
+115200 baud and observe for five seconds. Each 24-byte record contains
+`SF`, a hexadecimal sequence number and decimal device milliseconds.
+Look for repeated pairs and sequence gaps before interpreting the count.
+The burst was intermittent. See the [Linux results](../ROADMAP.md#m5a--early-physical-uno-and-esp32).
+Disconnect after the test.
 
 ## Pin inspector
 

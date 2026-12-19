@@ -102,13 +102,31 @@ pub(in crate::desktop::ports) fn pseudo() -> io::Result<(File, File, String)> {
     Ok((master, slave, name))
 }
 
-fn transfer(mut from: &File, mut to: &File) -> io::Result<()> {
-    let mut buffer = [0; 4096];
-    match from.read(&mut buffer) {
-        Ok(0) => Err(io::Error::other("Serial connection closed")),
-        Ok(n) => to.write_all(&buffer[..n]),
-        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(()),
-        Err(e) => Err(e),
+// Keep at most one chunk per direction. A short write must never replay
+// the accepted prefix or let subsequent input overtake the pending suffix.
+#[derive(Default)]
+struct Pending(Vec<u8>);
+
+impl Pending {
+    fn transfer(&mut self, mut from: impl Read, mut to: impl Write) -> io::Result<()> {
+        if self.0.is_empty() {
+            let mut buffer = [0; 4096];
+            match from.read(&mut buffer) {
+                Ok(0) => return Err(io::Error::other("Serial connection closed")),
+                Ok(n) => self.0.extend_from_slice(&buffer[..n]),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Err(e) => return Err(e),
+            }
+        }
+        match to.write(&self.0) {
+            Ok(0) => Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => {
+                self.0.drain(..n);
+                Ok(())
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 }
 
@@ -117,6 +135,8 @@ pub(super) struct Relay {
     _slave: File,
     pub name: String,
     physical: File,
+    tx: Pending,
+    rx: Pending,
 }
 
 impl Relay {
@@ -137,7 +157,7 @@ impl Relay {
         std::thread::sleep(Duration::from_millis(100));
         // SAFETY: tcflush acts only on the held descriptor's input.
         check(unsafe { libc::tcflush(fd, libc::TCIFLUSH) })?;
-        Ok(Self { master, _slave: slave, name, physical })
+        Ok(Self { master, _slave: slave, name, physical, tx: Pending::default(), rx: Pending::default() })
     }
 
     /// Open a physical tty exclusively and run the classic ESP32 EN/IO0
@@ -162,7 +182,7 @@ impl Relay {
         set_line(libc::TIOCM_DTR, false)?;
         // SAFETY: tcflush acts only on the held descriptor's input.
         check(unsafe { libc::tcflush(fd, libc::TCIFLUSH) })?;
-        Ok(Self { master, _slave: slave, name, physical })
+        Ok(Self { master, _slave: slave, name, physical, tx: Pending::default(), rx: Pending::default() })
     }
 
     /// Pulse EN (RTS) to reboot the ESP32 into the newly written application.
@@ -182,7 +202,7 @@ impl Relay {
     #[cfg(test)]
     pub fn simulated(physical: File) -> Result<Self> {
         let (master, slave, name) = pseudo()?;
-        Ok(Self { master, _slave: slave, name, physical })
+        Ok(Self { master, _slave: slave, name, physical, tx: Pending::default(), rx: Pending::default() })
     }
 
     pub fn mega_marker(&self, mut check: impl FnMut() -> Result<()>) -> Result<bool> {
@@ -210,9 +230,9 @@ impl Relay {
         Ok(false)
     }
 
-    pub fn pump(&self) -> io::Result<()> {
-        transfer(&self.master, &self.physical)?;
-        transfer(&self.physical, &self.master)
+    pub fn pump(&mut self) -> io::Result<()> {
+        self.tx.transfer(&self.master, &self.physical)?;
+        self.rx.transfer(&self.physical, &self.master)
     }
 }
 
@@ -220,13 +240,36 @@ impl Relay {
 mod tests {
     use super::*;
     #[test]
+    fn relay_preserves_partial_writes_and_propagates_disconnects() -> io::Result<()> {
+        let mut pending = Pending::default();
+        let mut first = [0; 2];
+        pending.transfer(&b"abcd"[..], &mut first[..])?;
+        assert_eq!(&first, b"ab");
+        let mut next = &b"ef"[..];
+        let (mut blocked, _peer) = std::os::unix::net::UnixStream::pair()?;
+        blocked.set_nonblocking(true)?;
+        let full = (0..4096).try_for_each(|_| blocked.write_all(&[0; 4096]));
+        assert_eq!(full.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        pending.transfer(&mut next, &mut blocked)?;
+        assert_eq!(next, b"ef");
+        let mut out = Vec::new();
+        pending.transfer(&mut next, &mut out)?;
+        pending.transfer(&mut next, &mut out)?;
+        assert_eq!(out, b"cdef");
+        assert!(pending.transfer(&mut next, &mut out).is_err());
+        assert_eq!(pending.transfer(&b"x"[..], &mut [][..]).unwrap_err().kind(), io::ErrorKind::WriteZero);
+        Ok(())
+    }
+
+    #[test]
     fn exclusive_and_bidirectional_without_reopening() -> Result<()> {
         let (mut board, physical, node) = pseudo()?;
         exclusive(&physical)?;
         assert_eq!(tty(Path::new(&node)).unwrap_err().raw_os_error(), Some(libc::EBUSY));
         let (master, slave, name) = pseudo()?;
         let mut tool = tty(Path::new(&name))?;
-        let relay = Relay { master, _slave: slave, name, physical };
+        let mut relay =
+            Relay { master, _slave: slave, name, physical, tx: Pending::default(), rx: Pending::default() };
         for byte in [0, 0x11, 0x13, 0xff, b'\n'] {
             tool.write_all(&[byte])?;
             relay.pump()?;

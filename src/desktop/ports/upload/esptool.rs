@@ -153,17 +153,17 @@ fn attempt(
             lease.validate(sys)
         };
         authorize()?;
-        let relay = match &backend {
+        let mut relay = match &backend {
             Backend::Installed => Some(Relay::open_esp32(device, authorize)?),
             #[cfg(test)]
             Backend::Fixture(_) => None,
         };
-        let port = relay.as_ref().map_or("fixture", |r| r.name.as_str());
+        let port = relay.as_ref().map_or("fixture", |r| r.name.as_str()).to_owned();
         let args = [
             "--chip",
             chip_arg,
             "--port",
-            port,
+            &port,
             "--baud",
             "115200",
             "--before",
@@ -197,7 +197,7 @@ fn attempt(
                     device.check(sys).map_err(|_| io::Error::other("USB connection lost or changed"))?;
                     next = Instant::now() + Duration::from_millis(100);
                 }
-                if let Some(relay) = &relay {
+                if let Some(relay) = &mut relay {
                     relay.pump()?;
                 }
                 Ok(())

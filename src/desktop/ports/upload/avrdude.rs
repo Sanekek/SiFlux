@@ -152,7 +152,7 @@ impl Upload {
                 lease.validate(sys)
             };
             authorize()?;
-            let relay = match &backend {
+            let mut relay = match &backend {
                 Backend::Installed => Some(Relay::open(device, spec.long_reset_pulse, authorize)?),
                 #[cfg(test)]
                 Backend::Simulated(file) => Some(Relay::simulated(file.try_clone()?)?),
@@ -188,7 +188,7 @@ impl Upload {
                         device.check(sys).map_err(|_| io::Error::other("USB connection lost or changed"))?;
                         next = Instant::now() + Duration::from_millis(100);
                     }
-                    if let Some(relay) = &relay {
+                    if let Some(relay) = &mut relay {
                         relay.pump()?;
                     }
                     Ok(())

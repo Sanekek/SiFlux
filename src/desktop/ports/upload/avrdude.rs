@@ -130,11 +130,11 @@ impl Upload {
             backend.stage(root, &stage)?;
             stage.write("application.hex", &lease.hex, 0o400)?;
             let review = &lease.grant.review;
-            let (part, protocol) = match review.board.id {
-                "uno" => ("-patmega328p", "-carduino"),
-                "mega2560" => ("-patmega2560", "-cwiring"),
-                _ => return Err("Unsupported AVR upload target".into()),
-            };
+            let spec =
+                crate::live::firmware::upload_spec(review.board.id).ok_or("Unsupported AVR upload target")?;
+            let part = format!("-p{}", spec.mcu);
+            let protocol = format!("-c{}", spec.protocol);
+            let baud = format!("-b{}", spec.baud);
             let bytes =
                 review.manifest["regions"][0]["bytes_half_open"][1].as_u64().ok_or("Missing image size")? as usize;
             let device = &review.device;
@@ -147,7 +147,7 @@ impl Upload {
             };
             authorize()?;
             let relay = match &backend {
-                Backend::Installed => Some(Relay::open(device, review.board.id == "uno", authorize)?),
+                Backend::Installed => Some(Relay::open(device, spec.long_reset_pulse, authorize)?),
                 #[cfg(test)]
                 Backend::Simulated(file) => Some(Relay::simulated(file.try_clone()?)?),
                 #[cfg(test)]
@@ -158,10 +158,10 @@ impl Upload {
                 "-Cavrdude.conf",
                 "-N",
                 "-v",
-                part,
-                protocol,
+                &part,
+                &protocol,
                 &port,
-                "-b115200",
+                &baud,
                 "-xnoautoreset",
                 "-D",
                 "-Uflash:w:application.hex:i",
@@ -331,6 +331,38 @@ test "$#" = 10
 test "$(cat avrdude.conf)" = fixture
 printf ':020000000102FB\n:00000001FF\n' | cmp - application.hex
 echo '2 bytes of flash verified' >&2
+"#[..],
+            ),
+            (
+                "nano",
+                &br#"#!/bin/sh
+set -eu
+test "$*" = "-Cavrdude.conf -N -v -patmega328p -carduino -Pfixture -b115200 -xnoautoreset -D -Uflash:w:application.hex:i"
+echo 'avrdude: 2 bytes of flash verified' >&2
+"#[..],
+            ),
+            (
+                "nano-old",
+                &br#"#!/bin/sh
+set -eu
+test "$*" = "-Cavrdude.conf -N -v -patmega328p -carduino -Pfixture -b57600 -xnoautoreset -D -Uflash:w:application.hex:i"
+echo 'avrdude: 2 bytes of flash verified' >&2
+"#[..],
+            ),
+            (
+                "nano168",
+                &br#"#!/bin/sh
+set -eu
+test "$*" = "-Cavrdude.conf -N -v -patmega168 -carduino -Pfixture -b19200 -xnoautoreset -D -Uflash:w:application.hex:i"
+echo 'avrdude: 2 bytes of flash verified' >&2
+"#[..],
+            ),
+            (
+                "mega1280",
+                &br#"#!/bin/sh
+set -eu
+test "$*" = "-Cavrdude.conf -N -v -patmega1280 -carduino -Pfixture -b57600 -xnoautoreset -D -Uflash:w:application.hex:i"
+echo 'avrdude: 2 bytes of flash verified' >&2
 "#[..],
             ),
             (

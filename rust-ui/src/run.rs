@@ -23,6 +23,10 @@ struct Worker {
 }
 impl Drop for Monitor {
     fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
+        if let Some(mut physical) = self.physical.take() {
+            physical.disconnect();
+        }
         if let Some(worker) = self.worker.take() {
             worker.op.cancel();
             let _ = worker.handle.join();
@@ -78,6 +82,10 @@ impl Contacts {
 pub struct Monitor {
     #[cfg(target_os = "linux")]
     pub firmware: Option<Arc<embedded_lab::desktop::ports::upload::Firmware>>,
+    #[cfg(target_os = "linux")]
+    physical: Option<crate::serial_port::Physical>,
+    #[cfg(target_os = "linux")]
+    pub connect_requested: bool,
     pub(crate) analyzer: analyzer::Analyzer,
     pub contacts: Contacts,
     worker: Option<Worker>,
@@ -129,10 +137,35 @@ impl Monitor {
     }
     fn reset_run(&mut self) {
         let (baud, zoom, options) = (self.baud, self.zoom, self.serial.options);
+        #[cfg(target_os = "linux")]
+        let physical = self.physical.take().filter(crate::serial_port::Physical::is_active);
         *self = Self::default();
         self.baud = baud;
         self.zoom = zoom;
         self.serial.options = options;
+        #[cfg(target_os = "linux")]
+        {
+            self.physical = physical;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn set_physical(&mut self, session: crate::serial_port::Physical) {
+        self.baud = session.baud;
+        self.serial.cleared = 0;
+        self.playback = None;
+        self.physical = Some(session);
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn disconnect_physical(&mut self) {
+        if let Some(physical) = &mut self.physical {
+            physical.disconnect();
+        }
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn release_physical(&mut self) -> bool {
+        let was_active = self.physical.as_ref().is_some_and(crate::serial_port::Physical::is_active);
+        self.disconnect_physical();
+        was_active
     }
     pub fn cancel(&self) {
         if let Some(worker) = &self.worker {
@@ -177,6 +210,12 @@ impl Monitor {
         self.result = value;
     }
     pub fn poll(&mut self, ctx: &Context) {
+        #[cfg(target_os = "linux")]
+        if let Some(physical) = &mut self.physical
+            && physical.poll()
+        {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
         if let Some(w) = &self.worker {
             if ctx.input(|i| !i.pointer.primary_down() || !i.focused) {
                 self.contacts.release();

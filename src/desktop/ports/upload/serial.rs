@@ -17,7 +17,7 @@ fn check(rc: libc::c_int) -> io::Result<()> {
     if rc < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
-fn raw(file: &File) -> io::Result<()> {
+pub(in crate::desktop::ports) fn raw_at(file: &File, speed: libc::speed_t) -> io::Result<()> {
     let fd = file.as_raw_fd();
     // SAFETY: tcgetattr initializes the termios before the subsequent calls.
     unsafe {
@@ -27,27 +27,62 @@ fn raw(file: &File) -> io::Result<()> {
         libc::cfmakeraw(&mut t);
         t.c_cflag &= !(libc::CRTSCTS | libc::CSTOPB);
         t.c_cflag |= libc::CLOCAL | libc::CREAD;
-        check(libc::cfsetspeed(&mut t, libc::B115200))?;
+        check(libc::cfsetspeed(&mut t, speed))?;
         check(libc::tcsetattr(fd, libc::TCSANOW, &t))
     }
 }
 
-fn exclusive(file: &File) -> Result<()> {
+fn raw(file: &File) -> io::Result<()> {
+    raw_at(file, libc::B115200)
+}
+
+pub(in crate::desktop::ports) fn exclusive(file: &File) -> Result<()> {
     file.try_lock().map_err(|_| "Serial port in use. Close other monitors.")?;
     // SAFETY: TIOCEXCL has no pointer argument.
     check(unsafe { libc::ioctl(file.as_raw_fd(), libc::TIOCEXCL) })?;
     Ok(())
 }
 
-fn tty(path: &Path) -> io::Result<File> {
+fn tty_mode(path: &Path, write: bool) -> io::Result<File> {
     File::options()
         .read(true)
-        .write(true)
+        .write(write)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_NOFOLLOW)
         .open(path)
 }
 
-pub(super) fn pseudo() -> io::Result<(File, File, String)> {
+fn tty(path: &Path) -> io::Result<File> {
+    tty_mode(path, true)
+}
+
+pub(in crate::desktop::ports) fn open_device_tty(
+    sys: &Path,
+    device: &Device,
+    write: bool,
+    speed: libc::speed_t,
+    authorize: impl Fn() -> Result<()>,
+) -> Result<File> {
+    let node = Path::new("/dev").join(&device.port.tty);
+    let meta = node.symlink_metadata()?;
+    let expected = std::fs::read_to_string(sys.join("class/tty").join(&device.port.tty).join("dev"))?;
+    if !meta.file_type().is_char_device()
+        || expected.trim() != format!("{}:{}", libc::major(meta.rdev()), libc::minor(meta.rdev()))
+    {
+        return Err("Serial node does not match the selected USB connection".into());
+    }
+    authorize()?;
+    let physical = tty_mode(&node, write)?;
+    exclusive(&physical)?;
+    let current = physical.metadata()?;
+    if (meta.dev(), meta.ino(), meta.rdev()) != (current.dev(), current.ino(), current.rdev()) {
+        return Err("Serial node changed on open".into());
+    }
+    device.check(sys)?;
+    raw_at(&physical, speed)?;
+    Ok(physical)
+}
+
+pub(in crate::desktop::ports) fn pseudo() -> io::Result<(File, File, String)> {
     // SAFETY: success returns one owned descriptor. The master pins this pts number.
     let master = unsafe {
         let fd = libc::posix_openpt(libc::O_RDWR | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC);
@@ -87,24 +122,7 @@ pub(super) struct Relay {
 impl Relay {
     pub fn open(device: &Device, uno: bool, authorize: impl Fn() -> Result<()>) -> Result<Self> {
         let (master, slave, name) = pseudo()?;
-        let node = Path::new("/dev").join(&device.port.tty);
-        let meta = node.symlink_metadata()?;
-        let expected =
-            std::fs::read_to_string(Path::new(SYS).join("class/tty").join(&device.port.tty).join("dev"))?;
-        if !meta.file_type().is_char_device()
-            || expected.trim() != format!("{}:{}", libc::major(meta.rdev()), libc::minor(meta.rdev()))
-        {
-            return Err("Serial node does not match the selected USB connection".into());
-        }
-        authorize()?;
-        let physical = tty(&node)?;
-        exclusive(&physical)?;
-        let current = physical.metadata()?;
-        if (meta.dev(), meta.ino(), meta.rdev()) != (current.dev(), current.ino(), current.rdev()) {
-            return Err("Serial node changed on open".into());
-        }
-        device.check(Path::new(SYS))?;
-        raw(&physical)?;
+        let physical = open_device_tty(Path::new(SYS), device, true, libc::B115200, &authorize)?;
         // Match the pinned Arduino/Wiring negative-logic USB auto-reset pulse.
         let fd = physical.as_raw_fd();
         let lines = libc::TIOCM_DTR | libc::TIOCM_RTS;

@@ -22,10 +22,15 @@ impl App {
         if self.monitor.busy() || !self.agent.ready() || !self.finish_fields() {
             return;
         }
-        if !matches!(self.board.as_str(), "uno" | "mega2560") {
-            self.dialog =
-                Some(Dialog::Info("Upload unavailable", "Choose Arduino Uno or Mega 2560 in the board picker."));
+        if !embedded_lab::desktop::supports_upload(&self.board) {
+            self.dialog = Some(Dialog::Info(
+                "Upload unavailable",
+                "Choose a supported classic AVR board (Uno, Nano, Mega, Pro Mini, Mini, Duemilanove, LilyPad, or Fio) in the board picker.",
+            ));
             return;
+        }
+        if self.monitor.release_physical() {
+            self.notice = "Released serial monitor before upload.".into();
         }
         if self.monitor.firmware.is_some() && self.monitor.source.is_some() && !self.stale() {
             self.dialog = Some(Dialog::Upload(Box::new(Flow::Pick(Ports::load(ctx)))));

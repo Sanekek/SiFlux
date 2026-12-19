@@ -3390,7 +3390,7 @@ fn usb_inventory_shows_partial_results_and_handles_worker_loss() {
 #[test]
 fn upload_uses_separate_build_trust_and_blocks_unsupported_profiles() {
     let (_fixture, mut app, ctx) = desktop();
-    for board in ["uno", "mega2560"] {
+    for board in ["uno", "nano", "nano-old", "nano168", "mega2560", "mega1280"] {
         app.select_board(board.into()).unwrap();
         dialog_click(&mut app, &ctx, "Upload");
         let text = dialog_labels(&mut app, &ctx);
@@ -3400,7 +3400,7 @@ fn upload_uses_separate_build_trust_and_blocks_unsupported_profiles() {
         dialog_click(&mut app, &ctx, "Cancel");
         assert!(!app.monitor.busy() && app.dialog.is_none());
     }
-    app.select_board("mega1280".into()).unwrap();
+    app.select_board("leonardo".into()).unwrap();
     app.ask_upload(&ctx);
     assert!(dialog_labels(&mut app, &ctx).contains("Upload unavailable"));
     dialog_click(&mut app, &ctx, "OK");

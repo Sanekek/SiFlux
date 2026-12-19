@@ -15,6 +15,8 @@ mod preview;
 mod project;
 mod route;
 mod run;
+#[cfg(target_os = "linux")]
+mod serial_port;
 mod setup;
 mod store;
 mod symbol;
@@ -120,6 +122,8 @@ enum Dialog {
     History(history::History),
     #[cfg(target_os = "linux")]
     Ports(ports::Ports),
+    #[cfg(target_os = "linux")]
+    SerialConnect(Box<serial_port::Flow>),
     #[cfg(target_os = "linux")]
     Upload(Box<upload::Flow>),
     Replace(Project, bool),
@@ -971,6 +975,8 @@ impl App {
             #[cfg(target_os = "linux")]
             Dialog::Ports(ports) => return ports.show(ui),
             #[cfg(target_os = "linux")]
+            Dialog::SerialConnect(flow) => return flow.show(ui, self),
+            #[cfg(target_os = "linux")]
             Dialog::Upload(flow) => return flow.show(ui, self),
             Dialog::Setup(status) => return status.show(ui),
             Dialog::Board(picker) => return picker.show(ui, self),
@@ -1108,6 +1114,8 @@ impl App {
 
 impl eframe::App for App {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        #[cfg(target_os = "linux")]
+        self.monitor.disconnect_physical();
         if let Some(job) = self.export.take() {
             let _ = job.join();
         }
@@ -1120,6 +1128,10 @@ impl eframe::App for App {
         let running = self.monitor.busy();
         let first = !self.monitor.analyzer.available();
         self.monitor.poll(ctx);
+        #[cfg(target_os = "linux")]
+        if std::mem::take(&mut self.monitor.connect_requested) && self.dialog.is_none() {
+            self.dialog = Some(Dialog::SerialConnect(Box::new(serial_port::Flow::new(ctx, self.monitor.baud))));
+        }
         if first && self.monitor.analyzer.available() {
             self.monitor.analyzer.prioritize(&self.board, &self.panes.layout.pins.watch);
         }

@@ -13,6 +13,10 @@ pub use crate::live::history::{HistoryEntry, run_history};
 #[cfg(target_os = "linux")]
 pub use crate::live::interactive::{Simulator, simulator};
 #[cfg(target_os = "linux")]
+pub fn supports_upload(board: &str) -> bool {
+    crate::live::firmware::upload_spec(board).is_some()
+}
+#[cfg(target_os = "linux")]
 pub use crate::live::needs_observer_update;
 use crate::{Result, Trace, live, process::Control, score, summary};
 use serde::Deserialize;

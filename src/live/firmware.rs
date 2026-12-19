@@ -1,12 +1,69 @@
-//! Classic Uno and Mega 2560 application images only. The enclosing build record supplies
+//! Classic serial-bootloader AVR application images. The enclosing build record supplies
 //! run, source, tool and board identities. No device authority is issued here.
-use super::{Board, Result, Target, Value, json, sha};
+use super::{Board, Result, Value, json, sha};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UploadSpec {
+    pub mcu: &'static str,
+    pub protocol: &'static str,
+    pub baud: u32,
+    pub extended_hex: bool,
+    pub long_reset_pulse: bool,
+}
+
+/// Verified against Arduino AVR 1.8.8 boards.txt.
+/// Native-USB boards (Leonardo/Micro) use 1200 bps touch re-enumeration and are excluded here.
+pub(crate) const fn upload_spec(id: &str) -> Option<UploadSpec> {
+    match id.as_bytes() {
+        b"uno" => Some(UploadSpec {
+            mcu: "atmega328p",
+            protocol: "arduino",
+            baud: 115200,
+            extended_hex: false,
+            long_reset_pulse: true,
+        }),
+        b"nano" | b"mini" => Some(UploadSpec {
+            mcu: "atmega328p",
+            protocol: "arduino",
+            baud: 115200,
+            extended_hex: false,
+            long_reset_pulse: true,
+        }),
+        b"nano-old" | b"pro" | b"pro328-8" | b"diecimila" | b"lilypad" | b"fio" => Some(UploadSpec {
+            mcu: "atmega328p",
+            protocol: "arduino",
+            baud: 57600,
+            extended_hex: false,
+            long_reset_pulse: true,
+        }),
+        b"nano168" | b"pro168" | b"pro168-8" | b"mini168" | b"diecimila168" | b"lilypad168" => Some(UploadSpec {
+            mcu: "atmega168",
+            protocol: "arduino",
+            baud: 19200,
+            extended_hex: false,
+            long_reset_pulse: true,
+        }),
+        b"mega2560" => Some(UploadSpec {
+            mcu: "atmega2560",
+            protocol: "wiring",
+            baud: 115200,
+            extended_hex: true,
+            long_reset_pulse: false,
+        }),
+        b"mega1280" => Some(UploadSpec {
+            mcu: "atmega1280",
+            protocol: "arduino",
+            baud: 57600,
+            extended_hex: true,
+            long_reset_pulse: true,
+        }),
+        _ => None,
+    }
+}
 
 pub(crate) fn prepare(board: Board, hex: &[u8], flash: &[u8]) -> Result<Value> {
-    if !matches!(board.id, "uno" | "mega2560") {
-        return Err("Unsupported upload profile".into());
-    }
-    let mcu = Target::for_profile(board.id).ok_or("Missing AVR target")?.mcu();
+    let spec = upload_spec(board.id).ok_or("Unsupported upload profile")?;
+    let mcu = spec.mcu;
     if flash.is_empty() || !flash.len().is_multiple_of(2) || flash.len() as u64 > board.flash_limit {
         return Err("AVR application must fit below the bootloader and contain whole words".into());
     }
@@ -52,7 +109,7 @@ pub(crate) fn prepare(board: Board, hex: &[u8], flash: &[u8]) -> Result<Value> {
             }
             1 if address == 0 && data.is_empty() && !extended => eof = true,
             // AVR objcopy can use segment or linear addresses above 64 KiB.
-            2 | 4 if board.id == "mega2560" && address == 0 && data.len() == 2 && !extended => {
+            2 | 4 if spec.extended_hex && address == 0 && data.len() == 2 && !extended => {
                 let shift = if bytes[3] == 2 { 4 } else { 16 };
                 base = usize::from(u16::from_be_bytes([data[0], data[1]])) << shift;
                 if base != offset || base == 0 || !base.is_multiple_of(65536) {

@@ -19,6 +19,7 @@ pub(crate) struct Analyzer {
     data: Capture,
     pub identity: String,
     lanes: Vec<usize>,
+    waves: [Option<plot::Wave>; LANES],
     focus: usize,
     hold: Option<usize>,
     window: Option<(u64, u64)>,
@@ -89,7 +90,9 @@ fn pulse(s: Signal, points: &[Point]) -> Option<(bool, u64)> {
 
 fn time(t: u64, hz: u64) -> String {
     let us = t as f64 * 1e6 / hz as f64;
-    if us >= 1e6 {
+    if t == 0 {
+        "0 s".into()
+    } else if us >= 1e6 {
         format!("{:.5} s", us / 1e6)
     } else if us >= 1000. {
         format!("{:.4} ms", us / 1000.)
@@ -298,8 +301,16 @@ impl Analyzer {
                 if ui.button("−").on_hover_text("Zoom out").clicked() {
                     self.zoom(2., 0.5);
                 }
-                if ui.button("+").on_hover_text("Zoom in").clicked() {
+                if ui.button("+").on_hover_text("Zoom in around cursor A or the center").clicked() {
+                    let (lo, hi) = self.window.unwrap_or_else(|| self.bounds());
+                    let anchor = self.cursors[0].filter(|t| (lo..=hi).contains(t));
                     self.zoom(0.5, 0.5);
+                    if let (Some(t), Some((a, b))) = (anchor, self.window) {
+                        let (first, last) = self.bounds();
+                        let width = b - a;
+                        let start = t.saturating_sub(width / 2).clamp(first, last - width);
+                        self.window = Some((start, start + width));
+                    }
                 }
                 if ui.button("Fit").clicked() {
                     self.resume();
@@ -403,7 +414,7 @@ impl Analyzer {
             let span = &points[first..points.partition_point(|p| p.tick <= b)];
             if let Some((period, high)) = timing(*signal, span) {
                 stats.push(format!(
-                    "{:.3} Hz   T {}   HIGH {}   {:.2}%",
+                    "{:.3} Hz   T {}   HIGH {}   {:.2}% duty",
                     hz as f64 / period as f64,
                     time(period, hz),
                     time(high, hz),
@@ -448,14 +459,14 @@ impl Analyzer {
             gaps,
             self.identity
         );
-        ui.add(
-            Label::new(
-                RichText::new(stats.join("  ·  "))
-                    .color(if self.failed || self.data.truncated || self.data.host { AMBER } else { TEAL }),
-            )
-            .truncate(),
-        )
-        .on_hover_text(info);
+        let color = if self.failed || self.data.truncated || self.data.host { AMBER } else { TEAL };
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size.y = 16.;
+            for (i, stat) in stats.iter().enumerate() {
+                let label = if i == 0 { stat.clone() } else { format!("· {stat}") };
+                ui.add(Label::new(RichText::new(label).color(color)).extend()).on_hover_text(&info);
+            }
+        });
         self.plot(ui, lo, hi, from.saturating_sub(1), end);
     }
 }

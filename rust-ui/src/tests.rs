@@ -2666,8 +2666,11 @@ fn analyzer_tab_finds_a_replay_edge_and_measures_between_cursors() {
     assert!(labels.contains("REPLAY") && labels.contains("2.000 Hz") && labels.contains("HIGH"), "{labels}");
     dialog_click(&mut app, &ctx, "Rise");
     assert!(dialog_labels(&mut app, &ctx).contains("Triggered"));
-    let lane =
-        text_shapes(frame(&mut app, &ctx, vec![])).find(|(s, r, _)| s == "D13" && r.top() > 500.).unwrap().1;
+    let lane = text_shapes(frame(&mut app, &ctx, vec![]))
+        .filter(|(s, _, _)| s == "D13")
+        .max_by_key(|(_, r, _)| r.top() as i32)
+        .unwrap()
+        .1;
     click(&mut app, &ctx, lane.center() + vec2(180., 0.));
     assert!(dialog_labels(&mut app, &ctx).contains("Δ "));
     dialog_click(&mut app, &ctx, "Clear");
@@ -2743,4 +2746,114 @@ fn inspector_opens_matching_captures_and_suppresses_stale_pin_links() {
     app.monitor.source = Some((app.project.clone(), "different".into()));
     let labels = dialog_labels(&mut app, &ctx);
     assert!(labels.contains("Previous snapshot") && !labels.contains("Show in logic analyzer"));
+}
+
+#[test]
+#[ignore = "release benchmark with full synthetic analyzer buffer"]
+fn analyzer_full_buffer_benchmark() {
+    use embedded_lab::desktop::{
+        Sample,
+        capture::{Capture, LIMIT, Point, Signal},
+    };
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("RGB");
+    app.panes.section = 1;
+    app.panes.layout.output_height = Some(452.);
+    app.monitor.show = true;
+    app.monitor.tab = 3;
+    let mut channels: Vec<_> = (2..8).map(|n| (format!("D{n}"), Signal::Output(n))).collect();
+    channels.extend([("A0".into(), Signal::Analog(0)), ("A1".into(), Signal::Analog(1))]);
+    let mut data = Capture {
+        channels,
+        backend: "Synthetic benchmark".into(),
+        hz: 16_000_000,
+        points: (0..LIMIT)
+            .map(|i| {
+                let mut adc = [0; 16];
+                adc[0] = (i % 5001) as u16;
+                adc[1] = 5000 - adc[0];
+                Point {
+                    tick: i as u64 * 100,
+                    gap: false,
+                    sample: Sample {
+                        ready: true,
+                        outputs: 0xfc,
+                        levels: (i as u128 & 63) << 2,
+                        adc_mv: Some(adc),
+                    },
+                }
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let mut tail = data.points.split_off(LIMIT - 112).into_iter();
+    app.monitor.analyzer.append(data);
+    for mode in ["Growing", "Full"] {
+        let mut timings = vec![];
+        for i in 0..112 {
+            if let Some(point) = tail.next() {
+                app.monitor.analyzer.append(Capture { points: vec![point], ..Default::default() });
+            }
+            let start = Instant::now();
+            let out = frame(&mut app, &ctx, vec![Event::PointerMoved(pos2(520. + (i * 3) as f32, 600.))]);
+            if i == 10 {
+                let labels = labels(out);
+                assert!(labels.contains("A1") && labels.contains("Signals  8"), "{labels}");
+                continue;
+            }
+            std::hint::black_box(ctx.tessellate(out.shapes, out.pixels_per_point));
+            if i >= 12 {
+                timings.push(start.elapsed().as_micros());
+            }
+        }
+        timings.sort_unstable();
+        eprintln!("{mode} analyzer · 100 frames · median {} µs · p95 {} µs", timings[49], timings[94]);
+    }
+}
+
+#[test]
+fn narrow_analyzer_keeps_controls_and_scale_visible_with_both_sidebars() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.monitor.replay(false).unwrap();
+    app.monitor.tab = 3;
+    app.panes.section = 1;
+    app.panes.layout.left_width = Some(302.);
+    app.panes.layout.right_width = Some(319.);
+    app.panes.layout.output_height = Some(272.);
+    let mut render = || {
+        ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840., 550.))),
+                ..Default::default()
+            },
+            |ctx| app.layout(ctx),
+        )
+    };
+    render();
+    let shapes: Vec<_> = text_shapes(render()).collect();
+    for name in ["Logic analyzer", "Signals  1", "Rise", "Fall", "CSV", "VCD", "REPLAY", "0.000 s", "4.000 s"] {
+        let (_, r, clip) = shapes.iter().find(|(s, _, _)| s == name).unwrap_or_else(|| panic!("missing {name}"));
+        assert!(clip.expand(1.).contains_rect(*r), "{name} {r:?} outside {clip:?}");
+    }
+    assert!(!shapes.iter().any(|(s, ..)| s.contains("null") || s.contains("within_bounds")));
+}
+
+#[test]
+fn wiring_view_keeps_analyzer_button_text_visible() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("RGB");
+    assert!(app.wiring);
+    app.monitor.replay(false).unwrap();
+    app.monitor.tab = 3;
+    frame(&mut app, &ctx, vec![]);
+    let frame = frame(&mut app, &ctx, vec![]);
+    let csv = frame
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == "CSV" => Some(t.override_text_color.unwrap_or(t.fallback_color)),
+            _ => None,
+        })
+        .unwrap();
+    assert!(csv.r() > 120 && csv.g() > 120 && csv.b() > 120, "CSV text {csv:?}");
 }

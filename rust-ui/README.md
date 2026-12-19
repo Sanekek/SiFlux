@@ -348,15 +348,19 @@ Try **Tools → Replay 2 Hz → Logic analyzer** in the bottom panel. Click
 **Rise** to place A on the next rising edge, then click another edge to
 measure the interval. During a run, expand or right-click a captured pin and
 choose **Show in logic analyzer**. The inspector also has **Open logic analyzer**.
-Replay stays separate from the open circuit.
+Replay stays separate from the open circuit. Its trace summary shows frequency
+and duty cycle. Hover over those values for period, HIGH time and clock rate.
+When the sidebars leave less than 620 points in the middle, the capture
+panel spans the bottom of the window so the toolbar stays accessible.
 
 - **Signals** selects up to eight lanes. Click a lane label to choose the
   digital trigger or measurement channel. Hover across a waveform to read all
   lanes at that time. Blue traces show solver inputs in millivolts on a
   0–5 V scale. Digital outputs with no drive have no level drawn.
-- Wheel over the plot or use **+** and **−** to zoom. Drag horizontally
-  to pan. Click to place alternating **A** and **B** cursors. Shift bypasses
-  snapping to nearby digital edges. **Clear** removes both and disarms the
+- Wheel over the plot to zoom around the pointer. **+** zooms around A
+  when A is visible, so a trigger near either end stays in view. Use **−**
+  to zoom out and drag horizontally to pan. Click to place alternating
+  **A** and **B** cursors. Shift bypasses snapping to nearby digital edges. **Clear** removes both and disarms the
   trigger. **Fit** resets the time range and resumes following.
 - **Hold** freezes the view while recording continues. **Follow** returns
   to the latest capture. **Pause** in the simulation controls pauses the
@@ -770,8 +774,10 @@ engine verification suite.
 
 ## Verification record
 
-On Linux x86-64 the frontend checks above passed with 153 offline frontend
-tests and four opt-in tests skipped. Headless inspector checks cover search,
+On Linux x86-64 the frontend checks above passed with 158 offline frontend
+tests and six opt-in tests skipped by default. Separate runs covered the
+[Uno timing fixture and private display](../M4.md#pin-capture-and-analysis)
+and the [eight-lane benchmark](PERFORMANCE.md#logic-analyzer). Headless inspector checks cover search,
 filters, watch persistence, advisory wiring checks, analyzer edge search,
 cursor timing, export permissions and gaps, direct-net tracing, invalid
 circuits, replay labeling, the fixed kit,
@@ -818,8 +824,9 @@ clipboard, drag cancellation, atomic undo, invalid edits at save time and
 simulated contact commands. Native
 release checks used a private Wayland compositor and virtual input
 for the [populated schematic comparison](COMPARISON.md#populated-circuit-check).
-The Rust UI has no new live compiler, simulator, provider, physical
-display or bench qualification from these checks.
+The [Uno capture checks](../M4.md#pin-capture-and-analysis) separately exercised
+the compiler and simulator. Live provider, physical display and bench
+qualification remain open.
 
 From the repository root, the following reference checks passed with
 `CARGO_NET_OFFLINE=true`. The ignored tests requiring real tools were left

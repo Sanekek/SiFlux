@@ -28,7 +28,7 @@ fn menu(ui: &mut Ui, name: &str, width: f32, column: f32, content: impl FnOnce(&
 }
 pub(crate) fn item(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool, column: f32) -> bool {
     let (r, res) = ui.allocate_exact_size(
-        vec2(ui.available_width(), 31.),
+        vec2(ui.available_width(), ((ui.ctx().content_rect().height() - 64.) / 18.).clamp(25., 31.)),
         if enabled { Sense::click() } else { Sense::hover() },
     );
     let selected = enabled && (res.hovered() || res.has_focus());
@@ -433,7 +433,7 @@ impl App {
                 self.dialog = Some(Dialog::Delete(self.active.clone()))
             }
         });
-        menu(ui, "Tools", 280., 170., |ui, item| {
+        menu(ui, "Tools", 294., 203., |ui, item| {
             if item(ui, "Setup and folders…", "", true) {
                 self.dialog = Some(Dialog::Setup(Box::new(crate::setup::Status::new(&self.book))));
             }
@@ -446,6 +446,15 @@ impl App {
             }
             if item(ui, "Go to first diagnostic", "F8", true) {
                 self.diagnostic()
+            }
+            separator(ui);
+            for (label, slow) in [("Replay 1 Hz", true), ("Replay 2 Hz", false)] {
+                if item(ui, label, "", idle) {
+                    let r = self.monitor.replay(slow);
+                    self.report(r);
+                    self.panes.section = 1;
+                    self.panes.layout.left = true;
+                }
             }
             separator(ui);
             let examples = [
@@ -461,14 +470,6 @@ impl App {
             {
                 if item(ui, label, if kind == "RGB" { "Ctrl+Shift+N" } else { "" }, idle) {
                     self.new_project(kind)
-                }
-            }
-            for (label, slow) in [("Replay 1 Hz", true), ("Replay 2 Hz", false)] {
-                if item(ui, label, "", idle) {
-                    let r = self.monitor.replay(slow);
-                    self.report(r);
-                    self.panes.section = 1;
-                    self.panes.layout.left = true;
                 }
             }
         });
@@ -883,7 +884,9 @@ impl App {
                 if self.monitor.source.is_none() {
                     inspector.strong("Replay");
                 }
-                self.monitor.inspector(&mut inspector, stale);
+                ScrollArea::vertical()
+                    .id_salt("trace-inspector")
+                    .show(&mut inspector, |ui| self.monitor.inspector(ui, stale));
             } else if self.monitor.analyzer.available() {
                 if stale {
                     inspector.colored_label(Color32::YELLOW, "Previous snapshot");
@@ -1123,7 +1126,9 @@ impl App {
                 refreshed = self.agent.limits.show(ui);
             });
         });
-        let compose = Rect::from_min_max(r.left_bottom() - vec2(0., 125.), r.max);
+        // Leave space for two rows of history when the capture dock spans the window.
+        let compose_height = (r.height() - 170.).clamp(80., 125.);
+        let compose = Rect::from_min_max(r.left_bottom() - vec2(0., compose_height), r.max);
         let mut settings =
             pane(ui, Rect::from_min_max(compose.min - vec2(0., 62.), compose.right_top()), "chat-settings");
         settings.horizontal(|ui| {
@@ -1315,14 +1320,30 @@ impl App {
             status.max.x = volume.left() - 14.;
         }
         let p = ui.painter().with_clip_rect(status);
-        if status.width() > 330. {
+        let line = if self.editor.notice.is_empty() { &self.notice } else { &self.editor.notice };
+        let notice = p.layout_no_wrap(line.clone(), FontId::monospace(12.), MUTED);
+        if status.width() > notice.size().x + 300. {
             let (line, col) = (self.editor.line + 1, self.editor.column + 1);
             let info = format!("Local   ·   Ln {line}, Col {col}   ·   UTF-8");
             text(&p, status.right_center(), Align2::RIGHT_CENTER, &info, 12., MUTED);
         }
-        let line = if self.editor.notice.is_empty() { &self.notice } else { &self.editor.notice };
-        text(&p, status.left_center(), Align2::LEFT_CENTER, line, 12., MUTED);
+        p.galley(status.left_center() - vec2(0., notice.size().y / 2.), notice, MUTED);
         ui.interact(status, ui.id().with("status"), Sense::hover()).on_hover_text(line);
+    }
+    fn output_panel(&mut self, ctx: &Context, frame: Frame, size: Vec2, reviewing: bool, wide_capture: bool) {
+        if self.monitor.show {
+            let stale = self.stale();
+            let panel = TopBottomPanel::bottom("output")
+                .resizable(true)
+                .default_height(self.panes.layout.output_height.unwrap_or(197.))
+                .min_height(if self.monitor.tab == 3 { (size.y * 0.32).min(280.) } else { 20. })
+                .max_height((size.y - if reviewing || wide_capture { 360. } else { 230. }).max(20.))
+                .frame(frame)
+                .show(ctx, |ui| self.monitor.output(ui, stale, self.wiring));
+            if !reviewing {
+                self.panes.layout.output_height = Some(panel.response.rect.height());
+            }
+        }
     }
     pub fn layout(&mut self, ctx: &Context) {
         let title = format!("{}{}  —  SiFlux", self.project.name, if self.dirty() { " *" } else { "" });
@@ -1374,6 +1395,16 @@ impl App {
             self.header(ui)
         });
         TopBottomPanel::bottom("status").exact_height(34.).frame(frame).show(ctx, |ui| self.status(ui));
+        // Reserve enough horizontal space for both cursors and export controls.
+        // Keep the same dock across tabs so switching views doesn't move the tabs.
+        let layout = &self.panes.layout;
+        let left_width = if layout.left { layout.left_width.unwrap_or(side + 2.) } else { 0. };
+        let right_width =
+            if layout.right && !self.ai_disabled { layout.right_width.unwrap_or(right + 2.) } else { 0. };
+        let wide_capture = self.monitor.analyzer.available() && width - left_width - right_width < 620.;
+        if wide_capture {
+            self.output_panel(ctx, frame, size, reviewing, wide_capture);
+        }
         for left in [true, false] {
             let layout = &self.panes.layout;
             let available = ctx.available_rect().width();
@@ -1409,18 +1440,8 @@ impl App {
                 self.panes.layout.right_width = width;
             }
         }
-        if self.monitor.show {
-            let stale = self.stale();
-            let panel = TopBottomPanel::bottom("output")
-                .resizable(true)
-                .default_height(self.panes.layout.output_height.unwrap_or(197.))
-                .min_height(if self.monitor.tab == 3 { (size.y * 0.32).min(280.) } else { 20. })
-                .max_height((size.y - if reviewing { 360. } else { 230. }).max(20.))
-                .frame(frame)
-                .show(ctx, |ui| self.monitor.output(ui, stale, self.wiring));
-            if !reviewing {
-                self.panes.layout.output_height = Some(panel.response.rect.height());
-            }
+        if !wide_capture {
+            self.output_panel(ctx, frame, size, reviewing, wide_capture);
         }
         if let Some(format) = self.monitor.analyzer.export.take()
             && self.export.is_none()
@@ -1437,7 +1458,7 @@ impl App {
             && let Some(job) = self.export.take()
         {
             self.notice = job.join().unwrap_or_else(|_| "Trace export interrupted".into());
-            self.monitor.analyzer.message = self.notice.clone();
+            self.monitor.analyzer.message.clear();
             ctx.request_repaint();
         } else if self.export.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));

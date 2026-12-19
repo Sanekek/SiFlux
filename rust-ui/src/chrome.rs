@@ -3,6 +3,100 @@ use crate::{App, Dialog, FileClipboard, Project, theme::*};
 use eframe::egui::*;
 use serde::{Deserialize, Serialize};
 
+const RAIL: f32 = 44.;
+const SECTIONS: [&str; 3] = ["Parts", "Pin inspector", "Files"];
+
+fn sidebar_rail(ui: &mut Ui, panes: &mut Panes, parts: bool, reviewing: bool) {
+    let rail = ui.max_rect();
+    let p = ui.painter();
+    p.vline(rail.right() - 0.5, rail.y_range(), SEP);
+    if !parts && panes.section == 0 && !reviewing {
+        panes.section = 2;
+    }
+    let buttons = std::array::from_fn::<_, { SECTIONS.len() }, _>(|index| {
+        let slot = Rect::from_min_size(rail.min + vec2(0., 3. + index as f32 * RAIL), Vec2::splat(RAIL));
+        let enabled = !reviewing && (index != 0 || parts);
+        let sense = if enabled { Sense::click() } else { Sense::hover() };
+        let res = ui.interact(slot, Id::new(("sidebar", SECTIONS[index])), sense);
+        if enabled && res.clicked() {
+            panes.layout.left = !panes.layout.left || panes.section != index;
+            panes.section = index;
+        }
+        (res, enabled)
+    });
+    for (index, (res, enabled)) in buttons.into_iter().enumerate() {
+        let slot = res.rect;
+        let name = SECTIONS[index];
+        let selected = enabled && panes.layout.left && panes.section == index;
+        res.widget_info(|| {
+            WidgetInfo::selected(WidgetType::SelectableLabel, enabled && ui.is_enabled(), selected, name)
+        });
+        let hot = enabled && (res.hovered() || res.has_focus());
+        if selected || hot {
+            p.rect_filled(slot.shrink(5.), 5., if hot { BORDER } else { rgb(0x292a2d) });
+        }
+        if selected {
+            p.rect_filled(Rect::from_center_size(slot.left_center() + vec2(1., 0.), vec2(2., 24.)), 1., INK);
+        }
+        let stroke = Stroke::new(
+            1.6_f32,
+            if !enabled {
+                rgb(0x66696e)
+            } else if selected || hot {
+                Color32::WHITE
+            } else {
+                MUTED
+            },
+        );
+        let at = |x, y| slot.center() + vec2(x, y);
+        match index {
+            0 => {
+                p.rect_stroke(
+                    Rect::from_center_size(slot.center(), Vec2::splat(13.)),
+                    2.,
+                    stroke,
+                    StrokeKind::Middle,
+                );
+                p.circle_filled(at(-3., -3.), 1.3, stroke.color);
+                for d in [-4., 0., 4.] {
+                    for sign in [-1., 1.] {
+                        p.line_segment([at(d, sign * 6.), at(d, sign * 10.)], stroke);
+                        p.line_segment([at(sign * 6., d), at(sign * 10., d)], stroke);
+                    }
+                }
+            }
+            1 => {
+                for (y, sign) in [(-7., 1.), (0., -1.), (7., 1.)] {
+                    p.circle_stroke(at(-6. * sign, y), 2.4, stroke);
+                    p.line_segment([at(-3.6 * sign, y), at(9. * sign, y)], stroke);
+                }
+            }
+            _ => {
+                p.add(Shape::closed_line(
+                    vec![at(-10., -8.), at(-3., -8.), at(0., -5.), at(10., -5.), at(10., 8.), at(-10., 8.)],
+                    stroke,
+                ));
+                p.line_segment([at(-10., -2.), at(10., -2.)], stroke);
+            }
+        }
+        if enabled {
+            res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name);
+        } else {
+            res.on_hover_text(if reviewing {
+                "Finish reviewing changes first"
+            } else {
+                "Parts · Available while editing wiring"
+            });
+        }
+    }
+    if reviewing {
+        let slot = Rect::from_min_size(rail.min + vec2(0., 3. + 3. * RAIL), Vec2::splat(RAIL));
+        if flat(ui, slot.shrink(5.), "±", panes.layout.left).on_hover_text("Changes").clicked() {
+            panes.layout.left = !panes.layout.left;
+        }
+    }
+}
+
 type MenuItem<'a> = &'a dyn Fn(&mut Ui, &str, &str, bool) -> bool;
 fn menu(ui: &mut Ui, name: &str, width: f32, column: f32, content: impl FnOnce(&mut Ui, MenuItem<'_>)) {
     let res = ui.button(name);
@@ -816,22 +910,17 @@ impl App {
             pending.review.list(&mut body);
             return;
         }
-        let mut x = 0.;
-        let tabs = if r.width() < 285. {
-            [("Parts", 59.), ("Pins", 56.), ("Files", 60.)]
-        } else {
-            [("Parts", 74.), ("Pin inspector", 137.), ("Files", 74.)]
-        };
-        for (i, (name, w)) in tabs.into_iter().enumerate() {
-            if i == 0 && (!self.wiring || self.monitor.sample.ready) {
-                continue;
-            }
-            if tab(ui, x, name, w, self.panes.section == i).clicked() {
-                self.panes.section = i
-            }
-            x += w;
-        }
-        let area = Rect::from_min_max(r.min + vec2(0., 39.), r.max);
+        let heading = Rect::from_min_size(r.min, vec2(r.width(), 39.));
+        text(
+            ui.painter(),
+            heading.left_center() + vec2(14., 0.),
+            Align2::LEFT_CENTER,
+            SECTIONS[self.panes.section],
+            13.,
+            INK,
+        );
+        ui.painter().hline(heading.x_range(), heading.bottom() - 0.5, SEP);
+        let area = Rect::from_min_max(heading.left_bottom(), r.max);
         let mut body = pane(ui, area, "side");
         if self.panes.section == 0
             && self.wiring
@@ -1273,16 +1362,14 @@ impl App {
     fn status(&mut self, ui: &mut Ui) {
         let r = ui.max_rect();
         let left = r.min + vec2(8., 2.);
-        let side = Rect::from_min_size(left, vec2(116., 30.));
         let chat = Rect::from_min_size(r.right_top() - vec2(85., -2.), vec2(77., 30.));
         let output =
             Rect::from_min_size(chat.min - vec2(if self.ai_disabled { 7. } else { 89. }, 0.), vec2(84., 30.));
-        for (rect, label, on, index) in [
-            (side, "Side panel", &mut self.panes.layout.left, 0),
-            (output, "Output", &mut self.monitor.show, 1),
-            (chat, "Codex", &mut self.panes.layout.right, 2),
+        for (rect, label, on, is_chat) in [
+            (output, "Output", &mut self.monitor.show, false),
+            (chat, "Codex", &mut self.panes.layout.right, true),
         ] {
-            if index == 2 && self.ai_disabled {
+            if is_chat && self.ai_disabled {
                 continue;
             }
             if flat(ui, rect, &format!("  {label}"), *on).clicked() {
@@ -1291,15 +1378,15 @@ impl App {
             let icon = Rect::from_center_size(rect.left_center() + vec2(16., 0.), vec2(12., 12.));
             let pen = Stroke::new(1.3_f32, INK);
             ui.painter().rect_stroke(icon, 0., pen, StrokeKind::Inside);
-            if index == 1 {
+            if !is_chat {
                 ui.painter().hline(icon.x_range(), icon.bottom() - 4., pen);
             } else {
-                ui.painter().vline(icon.left() + 4. + index as f32 * 2., icon.y_range(), pen);
+                ui.painter().vline(icon.right() - 4., icon.y_range(), pen);
             }
         }
-        let mut x = side.right() + 24.;
+        let mut x = left.x + 6.;
         if self.project.graph.is_some() && self.agent.pending.is_none() {
-            let toggle = Rect::from_min_size(side.right_top() + vec2(12., 0.), vec2(108., 30.));
+            let toggle = Rect::from_min_size(left, vec2(108., 30.));
             let label = if self.wiring { "Show code" } else { "Show wiring" };
             if flat(ui, toggle, label, true).clicked() {
                 self.wiring = !self.wiring;
@@ -1398,20 +1485,34 @@ impl App {
         // Reserve enough horizontal space for both cursors and export controls.
         // Keep the same dock across tabs so switching views doesn't move the tabs.
         let layout = &self.panes.layout;
-        let left_width = if layout.left { layout.left_width.unwrap_or(side + 2.) } else { 0. };
+        let parts = self.wiring && !self.monitor.sample.ready && self.project.graph.is_some();
+        let min_left = 180. + RAIL;
+        let left_width = if layout.left { layout.left_width.unwrap_or(side + 2.).max(min_left) } else { RAIL };
         let right_width =
             if layout.right && !self.ai_disabled { layout.right_width.unwrap_or(right + 2.) } else { 0. };
         let wide_capture = self.monitor.analyzer.available() && width - left_width - right_width < 620.;
         if wide_capture {
             self.output_panel(ctx, frame, size, reviewing, wide_capture);
         }
+        SidePanel::left("sidebar-rail")
+            .resizable(false)
+            .exact_width(RAIL)
+            .show_separator_line(false)
+            .frame(Frame::NONE.fill(PAPER))
+            .show(ctx, |ui| {
+                if !enabled {
+                    ui.disable();
+                }
+                sidebar_rail(ui, &mut self.panes, parts, reviewing);
+            });
+        // Saved widths include the rail, so existing layouts keep their divider position.
         for left in [true, false] {
             let layout = &self.panes.layout;
             let available = ctx.available_rect().width();
             let panel = if left && layout.left {
                 SidePanel::left("side")
-                    .default_width(layout.left_width.unwrap_or(side + 2.))
-                    .width_range(180. ..=side.max(width * 0.36))
+                    .default_width(layout.left_width.unwrap_or(side + 2.) - RAIL)
+                    .width_range(180. ..=(side.max(width * 0.36) - RAIL).max(180.))
             } else if !left && !self.ai_disabled && layout.right && (!reviewing || available >= 604.) {
                 let max = right.max(width * 0.38);
                 SidePanel::right("chat")
@@ -1433,11 +1534,11 @@ impl App {
                 let start = if left { rect.right_top() - vec2(2., 0.) } else { rect.min };
                 ui.painter().rect_filled(Rect::from_min_size(start, vec2(2., rect.height())), 0., BORDER);
             });
-            let width = Some(panel.response.rect.width());
+            let width = panel.response.rect.width();
             if left {
-                self.panes.layout.left_width = width;
+                self.panes.layout.left_width = Some(width + RAIL);
             } else if !reviewing {
-                self.panes.layout.right_width = width;
+                self.panes.layout.right_width = Some(width);
             }
         }
         if !wide_capture {

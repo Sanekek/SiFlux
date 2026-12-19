@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory(prefix="siflux-setup-", dir="/tmp") as folder:
     runpy.run_path(folder + "/provision.py", run_name="__main__")
 "#;
 
-fn command(root: &Path, action: Action) -> Command {
+fn command(root: &Path, action: Action, offline: Option<&Path>) -> Command {
     macro_rules! bundle {
         ($($name:literal),+) => {
             serde_json::json!({ $($name: include_str!(concat!("../../../tools/", $name))),+ })
@@ -53,6 +53,9 @@ fn command(root: &Path, action: Action) -> Command {
             cmd.env(name, path);
         }
     }
+    if let Some(folder) = offline {
+        cmd.env("SIFLUX_OFFLINE_DIR", folder);
+    }
     let parent = std::process::id() as libc::pid_t;
     // SAFETY: Linux prctl and getppid only, before exec.
     unsafe {
@@ -79,10 +82,10 @@ pub(super) struct Job {
 }
 
 impl Job {
-    pub(super) fn start(root: &Path, action: Action) -> Result<Self> {
+    pub(super) fn start(root: &Path, action: Action, offline: Option<&Path>) -> Result<Self> {
         let (stream, writer) = UnixStream::pair()?;
         stream.set_nonblocking(true)?;
-        let child = command(root, action).stderr(std::os::fd::OwnedFd::from(writer)).spawn()?;
+        let child = command(root, action, offline).stderr(std::os::fd::OwnedFd::from(writer)).spawn()?;
         Ok(Self {
             child,
             stream,
@@ -155,6 +158,16 @@ impl Drop for Job {
 }
 
 #[test]
+fn only_explicit_local_setup_passes_an_offline_directory() {
+    let folder = Path::new("/media/USB µ");
+    for source in [None, Some(folder)] {
+        let cmd = command(Path::new("/private/Uno"), Action::Install, source);
+        let local = cmd.get_envs().find(|(key, _)| *key == "SIFLUX_OFFLINE_DIR").and_then(|(_, value)| value);
+        assert_eq!(local, source.map(Path::as_os_str));
+    }
+}
+
+#[test]
 #[ignore = "explicit Linux setup only, pinned archives, isolated network"]
 fn provision_selected_folder() -> Result<()> {
     let root = PathBuf::from(env::var_os("M1A_HOME").ok_or("Specify a private M1A_HOME")?);
@@ -165,7 +178,7 @@ fn provision_selected_folder() -> Result<()> {
         _ => return Err("Choose install or update explicitly".into()),
     };
     assert!(status.action == Some(action), "{}", status.detail);
-    let mut job = Job::start(&root, action)?;
+    let mut job = Job::start(&root, action, None)?;
     while !job.poll()? {
         std::thread::sleep(Duration::from_millis(50));
     }

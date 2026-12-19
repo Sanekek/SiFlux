@@ -9,6 +9,7 @@ pub const INK: Color32 = rgb(0xe0e1e3);
 pub const MUTED: Color32 = rgb(0xadafb4);
 pub const BORDER: Color32 = rgb(0x38393c);
 pub const FIELD: Color32 = rgb(0x151618);
+pub const BUTTON_BORDER: Stroke = Stroke { width: 1., color: rgb(0x454649) };
 pub const SEP: Stroke = Stroke { width: 1., color: BORDER };
 
 pub fn setup(ctx: &Context) {
@@ -34,6 +35,12 @@ pub fn setup(ctx: &Context) {
                 _ => 13.,
             });
         }
+        s.spacing.scroll = style::ScrollStyle {
+            bar_width: 5.,
+            active_handle_opacity: 0.28,
+            interact_handle_opacity: 0.46,
+            ..style::ScrollStyle::floating()
+        };
         s.spacing.item_spacing = vec2(6., 6.);
         s.spacing.button_padding = vec2(9., 5.);
         s.spacing.interact_size.y = 29.;
@@ -48,7 +55,7 @@ pub fn setup(ctx: &Context) {
         s.visuals.widgets.noninteractive.bg_stroke = SEP;
         for w in [&mut s.visuals.widgets.inactive, &mut s.visuals.widgets.hovered, &mut s.visuals.widgets.active] {
             w.corner_radius = 3.into();
-            w.bg_stroke = Stroke::new(1_f32, rgb(0x454649));
+            w.bg_stroke = BUTTON_BORDER;
             w.weak_bg_fill = rgb(0x292a2d);
             w.bg_fill = FIELD;
         }
@@ -66,9 +73,8 @@ pub fn text(p: &Painter, at: Pos2, align: Align2, s: &str, size: f32, color: Col
 }
 pub fn flat(ui: &mut Ui, r: Rect, label: &str, on: bool) -> Response {
     let res = ui.interact(r, ui.id().with(label), Sense::click());
-    if on || res.hovered() || res.has_focus() {
-        ui.painter().rect_filled(r, 3., rgb(0x343639));
-    }
+    let fill = if on || res.hovered() || res.has_focus() { rgb(0x343639) } else { rgb(0x222326) };
+    ui.painter().rect(r, 2., fill, BUTTON_BORDER, StrokeKind::Inside);
     text(ui.painter(), r.center(), Align2::CENTER_CENTER, label, 13., INK);
     res
 }

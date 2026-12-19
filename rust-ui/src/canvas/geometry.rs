@@ -26,30 +26,34 @@ impl Part {
     fn obstacles(&self) -> impl Iterator<Item = Rect> {
         std::iter::once(self.bounds.expand(10.)).chain(self.label.is_positive().then(|| self.label.expand(6.)))
     }
-    fn new(g: &Value, info: &Value, id: &str) -> Self {
+    fn new(g: &Value, info: &Value, id: &str, diagram: &Diagram) -> Self {
         let comp = &info["components"][id];
         let kind = comp["kind"].as_str().unwrap_or_default();
         let angle = g["rotations"][id].as_u64().unwrap_or_default();
         let labels = info["pins"][id].as_array().map_or(&[][..], Vec::as_slice);
         let kit = id == "uno" && labels.len() == 5;
         let half = if kit { 107. } else { symbol::offset(kind).y };
-        let rows = if kind == "Uno Rev3" { 12 } else { labels.len().div_ceil(2).max(12) };
+
         let mid = (origin(g, id) + if kit { vec2(79., half) } else { symbol::offset(kind) }).to_pos2();
         let map = |x, y| mid + rotate(vec2(x, y), angle);
         let span = symbol::lead(kind);
         let mut pins = vec![];
+        if id == "uno" && !kit {
+            let (bounds, pins) = super::board::geometry(g, info, diagram, mid, angle);
+            return Self {
+                mid,
+                angle,
+                bounds,
+                caption: String::new(),
+                label: Rect::NOTHING,
+                name: Rect::NOTHING,
+                value: Rect::NOTHING,
+                pins,
+            };
+        }
         for (i, name) in labels.iter().enumerate() {
-            let (at, direction) = if id == "uno" {
-                let side = if i < rows { 1. } else { -1. };
-                // Keep existing Uno digital wiring anchored. The analog and
-                // digital aliases share the remaining left edge.
-                let row = if i < rows { i } else { i - rows };
-                let y = if kind == "Uno Rev3" && row > 4 && side < 0. {
-                    108. + (row - 4) as f32 * 16.
-                } else {
-                    row as f32 * if kit { 34. } else { 27. }
-                };
-                (map(side * 79., 51. - half + y), vec2(side, 0.))
+            let (at, direction) = if kit {
+                (map(79., 51. - half + i as f32 * 34.), Vec2::X)
             } else if kind == "Junction" {
                 (mid, Vec2::ZERO)
             } else if kind == "Ground" {
@@ -124,8 +128,10 @@ pub struct Diagram {
 impl Diagram {
     pub fn new(g: &Value, info: &Value) -> Self {
         let mut diagram = Self::default();
-        for id in g["parts"].as_object().into_iter().flat_map(|m| m.keys()) {
-            let part = Part::new(g, info, id);
+        // Place the board last so automatic placement can see actual terminal exits and labels.
+        let ids = g["parts"].as_object().into_iter().flat_map(|m| m.keys());
+        for id in ids.clone().filter(|id| *id != "uno").chain(ids.filter(|id| *id == "uno")) {
+            let part = Part::new(g, info, id, &diagram);
             diagram.pins.extend(part.pins.iter().cloned());
             diagram.parts.insert(id.clone(), part);
         }
@@ -315,26 +321,25 @@ fn rgb_reference() {
     let mut canvas = super::Canvas::load(&graph).unwrap();
     while canvas.routes.advance(&canvas.diagram) {}
 
-    // Reviewed Rust routing coordinates for fixtures/multi.json.
-    // Each entry lists successive elbow coordinates along alternating axes.
+    // Compact Uno in fixtures/multi.json, successive elbow coordinates along alternating axes.
     let expected: &[&[f32]] = &[
-        &[17., 334., 147.14844, 416.],
-        &[41., 8., 432.5, 108.],
-        &[196., 20., 402., 135.],
-        &[41., 142., 196., 20., 402., 135.],
-        &[196., 406., 390., 270.],
+        &[29., 334., 147.14844, 416.],
+        &[41., 136.],
+        &[145., 224., 432., 188.],
+        &[41., 224., 432., 188.],
+        &[176.5, 162.],
         &[],
-        &[761.34375, 135.],
-        &[29., 130., 208., 81.],
-        &[145., 142., 196., 20., 402., 135.],
+        &[761.34375, 256., 432., 188.],
+        &[5., 15., 432., 84.],
+        &[145., 224., 432., 188.],
         &[567., 244., 451., 216.],
-        &[761.34375, 135.],
-        &[5., -4., 390., 81.],
-        &[444.5, 162.],
+        &[747., 256., 432., 188.],
+        &[17., 27., 208., 84.],
+        &[444., 136.],
         &[],
-        &[555., 418., 208., 189.],
-        &[420.5, 324.],
-        &[747., 135.],
+        &[555., 162., 432., 110.],
+        &[208., 188.],
+        &[761.34375, 256., 432., 188.],
     ];
     assert_eq!(canvas.routes.paths.len(), expected.len());
     for (i, steps) in expected.iter().enumerate() {
@@ -348,14 +353,13 @@ fn rgb_reference() {
         points.push(canvas.diagram.pins[b].0);
         assert_eq!(canvas.routes.paths[i], points, "{a} to {b}");
     }
-    assert_eq!(canvas.routes.branches.len(), 6);
+    assert_eq!(canvas.routes.branches.len(), 5);
     for (name, x, y) in [
-        ("uno.GND", 196., 86.),
-        ("uno.GND", 145., 142.),
-        ("uno.GND", 402., 135.),
+        ("uno.GND", 432., 224.),
+        ("uno.GND", 145., 224.),
         ("a.A", 41., 86.),
-        ("uno.GND", 747., 135.),
-        ("uno.GND", 761.34375, 216.),
+        ("uno.GND", 747., 256.),
+        ("uno.GND", 761.34375, 256.),
     ] {
         assert!(canvas.routes.branches.contains(&(name.into(), pos2(x, y))));
     }
@@ -395,7 +399,7 @@ fn rgb_crossings_are_straight_and_clear_of_bends() {
             assert!(count <= 1, "{pair:?} and {:?} cross twice", d.wires[j]);
         }
     }
-    assert_eq!(crossings.len(), 10);
+    assert_eq!(crossings.len(), 6);
 }
 
 #[test]
@@ -435,7 +439,23 @@ fn board_pin_targets_are_distinct_and_inside_the_rotated_board() {
         ("esp32c3", 22),
         ("esp32c6", 31),
     ] {
+        g.as_object_mut().unwrap().remove("board_slots");
         g["parts"]["uno"] = serde_json::json!(embedded_lab::desktop::wiring_kind(id));
+        // Explicitly expose every GPIO, including digital aliases, for this dense layout test.
+        let prefix = if id.starts_with("esp") { "GPIO" } else { "D" };
+        let mut map = super::board::Slots::new();
+        let info = embedded_lab::desktop::describe(&serde_json::to_vec(&g).unwrap()).unwrap();
+        for (i, label) in info["pins"]["uno"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|s| s.starts_with(prefix))
+            .enumerate()
+        {
+            map.insert(label.into(), (1 + i / 2) as i8 * if i % 2 == 0 { 1 } else { -1 });
+        }
+        g["board_slots"] = serde_json::json!(map);
         for angle in [0, 90, 180, 270] {
             g["rotations"] = serde_json::json!({"uno":angle});
             let canvas = super::Canvas::load(&g).unwrap();

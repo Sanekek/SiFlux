@@ -18,7 +18,7 @@ fn baud_picker(ui: &mut Ui, baud: &mut u32, draft: &mut String) {
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.;
-            ui.set_min_width(322.);
+            ui.set_width(332.);
             ui.horizontal(|ui| {
                 let field = ui
                     .add(TextEdit::singleline(draft).hint_text("Custom baud").desired_width(210.).char_limit(32));
@@ -36,18 +36,34 @@ fn baud_picker(ui: &mut Ui, baud: &mut u32, draft: &mut String) {
                 }
             });
             ui.separator();
-            for row in BAUD_RATES.chunks(4) {
-                ui.horizontal(|ui| {
-                    for &rate in row {
-                        if ui.add_sized([76., 27.], Button::selectable(*baud == rate, rate.to_string())).clicked()
-                        {
-                            *baud = rate;
-                            draft.clear();
-                            ui.close();
+            // Leave the custom rate and Apply outside the scrolling presets.
+            ui.spacing_mut().scroll = style::ScrollStyle::solid();
+            ui.spacing_mut().scroll.bar_width = 6.;
+            let widgets = &mut ui.visuals_mut().widgets;
+            widgets.inactive.bg_fill = rgb(0x48494c);
+            widgets.hovered.bg_fill = rgb(0x696b70);
+            widgets.active.bg_fill = rgb(0x85888e);
+            ScrollArea::vertical().id_salt("baud-presets").max_height(262.).show(ui, |ui| {
+                for row in BAUD_RATES.chunks(4) {
+                    ui.horizontal(|ui| {
+                        for &rate in row {
+                            if ui
+                                .add_sized(
+                                    [76., 27.],
+                                    Button::selectable(*baud == rate, rate.to_string())
+                                        .stroke(Stroke::NONE)
+                                        .corner_radius(2),
+                                )
+                                .clicked()
+                            {
+                                *baud = rate;
+                                draft.clear();
+                                ui.close();
+                            }
                         }
-                    }
-                });
-            }
+                    });
+                }
+            });
         });
 }
 
@@ -83,7 +99,13 @@ impl Icon {
             let active = selected == Some(true);
             let style = ui.style().interact(&response);
             if active || response.hovered() || response.has_focus() || response.is_pointer_button_down_on() {
-                p.rect_filled(rect, 4., if active { rgb(0x293747) } else { style.weak_bg_fill });
+                p.rect(
+                    rect,
+                    4.,
+                    if active { rgb(0x293747) } else { style.weak_bg_fill },
+                    BUTTON_BORDER,
+                    StrokeKind::Inside,
+                );
             }
             if response.has_focus() {
                 p.rect_stroke(rect, 4., style.fg_stroke, StrokeKind::Inside);

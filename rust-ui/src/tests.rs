@@ -496,10 +496,18 @@ fn editor_tabs_switch_close_and_create_files() {
 #[test]
 fn new_file_focus_validation_and_keyboard_actions() {
     let (_fixture, mut app, ctx) = desktop();
+    ctx.style_mut(|s| s.animation_time = 0.);
     app.notice = "Unrelated setup notice".into();
     app.dialog = Some(Dialog::new_file());
     let title = dialog_labels(&mut app, &ctx);
     assert!(title.contains("New file") && !title.contains(".cpp or AGENTS.md"));
+    let output = frame(&mut app, &ctx, vec![]);
+    for label in ["Cancel", "Create"] {
+        let center = text_shapes(output.clone()).find(|(s, ..)| s == label).unwrap().1.center();
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+            Shape::Rect(r) if r.rect.contains(center) && r.rect.width() < 100. && r.stroke == theme::BUTTON_BORDER
+        )), "Missing button outline for {label}");
+    }
     assert!(title.matches("Unrelated setup notice").count() <= 1, "{title}");
     frame(&mut app, &ctx, vec![Event::Text("motor".into())]);
     frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
@@ -832,7 +840,9 @@ fn rejected_text_does_not_change_the_file_or_schedule_recovery() {
 #[test]
 fn canvas_pointer_wires_and_undo() {
     let (_fixture, mut app, ctx) = desktop();
-    app.replace(Project::new("Circuit"), false).unwrap();
+    let mut project = Project::new("Circuit");
+    project.graph.as_mut().unwrap()["board_slots"] = json!({"5V":-1,"D2":1});
+    app.replace(project, false).unwrap();
     frame(&mut app, &ctx, vec![]);
     frame(&mut app, &ctx, vec![]);
     let [a, b] = ["uno.5V", "uno.D2"].map(|pin| app.canvas.test_pins[pin]);
@@ -1147,6 +1157,42 @@ fn import_preserves_original_and_never_creates_missing_source() {
     let link = source.0.join("linked");
     symlink(source.root(), &link).unwrap();
     assert!(Book::existing(&link).is_err());
+}
+
+#[test]
+fn panel_dividers_fade_on_hover_and_leave() {
+    let (_fixture, mut app, ctx) = desktop();
+    frame(&mut app, &ctx, vec![]);
+    for name in ["side", "chat", "output"] {
+        let at = ctx.read_response(Id::new(name).with("__resize")).unwrap().rect.center();
+        let color = |output: FullOutput| {
+            output
+                .shapes
+                .iter()
+                .rev()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Rect(r) if r.rect.distance_to_pos(at) < 1. && r.rect.size().min_elem() == 2. => {
+                        Some(r.fill.r())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let first = color(frame(&mut app, &ctx, vec![Event::PointerMoved(at)]));
+        for _ in 0..10 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let bright = color(frame(&mut app, &ctx, vec![]));
+        let leaving = color(frame(&mut app, &ctx, vec![Event::PointerMoved(pos2(600., 200.))]));
+        for _ in 0..10 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let idle = color(frame(&mut app, &ctx, vec![]));
+        assert!(
+            bright < theme::MUTED.r() && idle < first && first < bright && idle < leaving && leaving < bright,
+            "{name}: {idle} {first} {bright} {leaving}"
+        );
+    }
 }
 
 #[test]
@@ -1992,6 +2038,26 @@ fn serial_baud_presets_custom_input_and_restore() {
         click(app, &ctx, pos);
     };
     press(&mut app, "9600 baud");
+    let position = |app: &mut App, name: &str| {
+        text_shapes(frame(app, &ctx, vec![])).find_map(|(s, rect, _)| (s == name).then(|| rect.center())).unwrap()
+    };
+    let custom = position(&mut app, "Custom baud");
+    let apply = position(&mut app, "Apply");
+    let preset = position(&mut app, "74880");
+    frame(
+        &mut app,
+        &ctx,
+        vec![
+            Event::PointerMoved(preset),
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0., -100.), modifiers: Modifiers::NONE },
+        ],
+    );
+    for _ in 0..10 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    assert!(position(&mut app, "74880").y < preset.y);
+    assert_eq!(position(&mut app, "Custom baud"), custom);
+    assert_eq!(position(&mut app, "Apply"), apply);
     press(&mut app, "74880");
     assert_eq!(app.monitor.baud, 74880);
     press(&mut app, "74880 baud");
@@ -2044,8 +2110,29 @@ fn simulator_setup_prompts_preserve_projects_and_match_protocol() {
     let original = app.project.clone();
     let status = setup::Status::inspect(Ok(root.clone()));
     app.dialog = Some(Dialog::Setup(Box::new(status)));
-    assert!(dialog_labels(&mut app, &ctx).contains("Install Uno tools"));
-    dialog_click(&mut app, &ctx, "Done");
+    let initial = dialog_labels(&mut app, &ctx);
+    assert!(initial.contains("Simulator setup") && initial.contains("Install Uno tools"));
+    assert!(!initial.contains("Replay 1 Hz") && !initial.contains("M1A_HOME"));
+    dialog_click(&mut app, &ctx, "Local files");
+    let local = dialog_labels(&mut app, &ctx);
+    assert!(local.contains("Browse…") && local.contains("Copy download list") && !local.contains("May download"));
+    dialog_click(&mut app, &ctx, "Install Uno tools");
+    assert!(!dialog_labels(&mut app, &ctx).contains("Enter an absolute folder path"));
+    dialog_click(&mut app, &ctx, "Copy download list");
+    assert!(dialog_labels(&mut app, &ctx).contains("List copied"));
+    dialog_click(&mut app, &ctx, "Setup details");
+    assert!(dialog_labels(&mut app, &ctx).contains("Simulator tools"));
+    dialog_click(&mut app, &ctx, "Setup details");
+    dialog_click(&mut app, &ctx, "Select a folder or paste its path");
+    frame(&mut app, &ctx, vec![Event::Text("relative".into())]);
+    dialog_click(&mut app, &ctx, "Install Uno tools");
+    assert!(dialog_labels(&mut app, &ctx).contains("Enter an absolute folder path"));
+    dialog_click(&mut app, &ctx, "Online");
+    let online = dialog_labels(&mut app, &ctx);
+    assert!(online.contains("Install Uno tools") && !online.contains("Browse…"));
+    dialog_click(&mut app, &ctx, "Local files");
+    assert!(dialog_labels(&mut app, &ctx).contains("relative"));
+    dialog_click(&mut app, &ctx, "Close");
     assert!(!root.exists());
     fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
     fs::create_dir(root.join("data")).unwrap();
@@ -2057,7 +2144,17 @@ fn simulator_setup_prompts_preserve_projects_and_match_protocol() {
     assert!(!status.ready(Requirement::Analog));
     app.dialog = Some(Dialog::Setup(Box::new(status)));
     assert!(dialog_labels(&mut app, &ctx).contains("Update simulator"));
-    dialog_click(&mut app, &ctx, "Done");
+    let buttons: Vec<_> = text_shapes(frame(&mut app, &ctx, vec![]))
+        .filter(|(s, _, _)| matches!(s.as_str(), "Update simulator" | "Install AVR sketch simulator" | "Close"))
+        .collect();
+    assert_eq!(buttons.len(), 3, "{buttons:?}");
+    for (_, rect, clip) in &buttons {
+        assert!(
+            clip.contains_rect(*rect) && (rect.center().y - buttons[0].1.center().y).abs() < 2.,
+            "{buttons:?}"
+        );
+    }
+    dialog_click(&mut app, &ctx, "Close");
     assert!(app.dialog.is_none() && !app.monitor.busy());
     assert!(app.project == original);
     for (kind, expected) in [("RGB", Requirement::Digital), ("Analog", Requirement::Analog)] {
@@ -2109,6 +2206,130 @@ fn live_circuit_master_volume_follows_output_pause_and_stop() {
     app.monitor.contacts.stop = true;
     frame(&mut app, &ctx, vec![]);
     assert_eq!(app.sound.requested_gain(), 0);
+}
+
+fn confirm_board(app: &mut App, ctx: &Context) {
+    let pos =
+        text_shapes(frame(app, ctx, vec![])).filter(|(s, ..)| s == "Select board").last().unwrap().1.center();
+    click(app, ctx, pos);
+}
+
+#[test]
+fn board_picker_scrollbar_stays_visible_on_hover_and_drag() {
+    let (_fixture, mut app, ctx) = desktop();
+    ctx.style_mut(|s| s.animation_time = 0.);
+    dialog_click(&mut app, &ctx, "Arduino Uno");
+    dialog_labels(&mut app, &ctx);
+    let handle = |output: FullOutput, color| {
+        output
+            .shapes
+            .into_iter()
+            .find_map(|shape| match shape.shape {
+                Shape::Rect(r) if r.fill == theme::rgb(color) && r.rect.width() == 5. => Some(r.rect),
+                _ => None,
+            })
+            .expect("visible board scrollbar")
+    };
+    let idle = handle(frame(&mut app, &ctx, vec![]), 0x48494c);
+    let at = idle.center();
+    assert_eq!(handle(frame(&mut app, &ctx, vec![Event::PointerMoved(at)]), 0x696b70), idle);
+    frame(&mut app, &ctx, vec![pointer(at, true)]);
+    let drag = handle(frame(&mut app, &ctx, vec![Event::PointerMoved(at + vec2(0., 30.))]), 0x85888e);
+    assert!(drag.top() > idle.top());
+}
+
+#[test]
+fn board_picker_stages_variants_and_searches_from_the_toolbar() {
+    let (_fixture, mut app, ctx) = desktop();
+    dialog_click(&mut app, &ctx, "Arduino Uno");
+    let initial = dialog_labels(&mut app, &ctx);
+    assert!(initial.contains("19 boards") && initial.contains("Search boards or processors"));
+    assert_eq!(initial.lines().filter(|&s| s == "Arduino Nano").count(), 1);
+    dialog_click(&mut app, &ctx, "Arduino Nano");
+    dialog_click(&mut app, &ctx, "ATmega328P · Old Bootloader");
+    assert_eq!(app.board, "uno");
+    dialog_click(&mut app, &ctx, "Cancel");
+    assert!(app.dialog.is_none());
+    assert_eq!(app.board, "uno");
+
+    dialog_click(&mut app, &ctx, "Arduino Uno");
+    dialog_labels(&mut app, &ctx);
+    frame(&mut app, &ctx, vec![Event::Text("nAno old".into())]);
+    let found = dialog_labels(&mut app, &ctx);
+    assert!(found.contains("ATmega328P · Old Bootloader") && !found.contains("Arduino Mega"), "{found}");
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.board, "nano-old");
+    assert_eq!(app.sketch_board, app.board);
+    dialog_click(&mut app, &ctx, "Nano 328P old");
+    assert!(dialog_labels(&mut app, &ctx).contains("Done"));
+    dialog_click(&mut app, &ctx, "ATmega168");
+    confirm_board(&mut app, &ctx);
+    assert_eq!(app.board, "nano168");
+    assert!(app.dialog.is_none());
+}
+
+#[test]
+fn board_picker_filters_navigates_and_handles_empty_results() {
+    let (_fixture, mut app, ctx) = desktop();
+    dialog_click(&mut app, &ctx, "Arduino Uno");
+    dialog_click(&mut app, &ctx, "ESP32");
+    let esp = dialog_labels(&mut app, &ctx);
+    assert!(esp.contains("9 boards") && esp.contains("NodeMCU-32S") && !esp.contains("Arduino Mega"), "{esp}");
+    frame(&mut app, &ctx, vec![key(Key::ArrowDown, Modifiers::NONE)]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(app.board, "esp32s3");
+    dialog_click(&mut app, &ctx, "ESP32-S3 Dev Module");
+    dialog_labels(&mut app, &ctx);
+    frame(&mut app, &ctx, vec![Event::Text("unsupported".into())]);
+    assert!(dialog_labels(&mut app, &ctx).contains("No matching boards"));
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    confirm_board(&mut app, &ctx);
+    assert!(matches!(app.dialog, Some(Dialog::Board(_))));
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.board, "esp32s3");
+}
+
+#[test]
+fn board_picker_finds_clock_variants_and_reveals_the_current_board() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.select_board("lolin32".into()).unwrap();
+    dialog_click(&mut app, &ctx, "WEMOS LOLIN32");
+    dialog_labels(&mut app, &ctx);
+    let rows = text_shapes(frame(&mut app, &ctx, vec![]))
+        .filter(|(name, rect, clip)| name == "WEMOS LOLIN32" && clip.contains_rect(*rect))
+        .count();
+    // Toolbar, list, detail pane and footer.
+    assert_eq!(rows, 4);
+    frame(&mut app, &ctx, vec![Event::Text("pro mini 168 3.3V".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(app.board, "pro168-8");
+    app.dialog = Some(Dialog::Board(board_picker::Picker::new(&app)));
+    dialog_labels(&mut app, &ctx);
+    frame(&mut app, &ctx, vec![Event::Text("Mega".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(app.board, "mega2560");
+}
+
+#[test]
+fn board_picker_keeps_incompatible_wiring_and_allows_retry() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("GPIO LED");
+    let project = app.project.clone();
+    dialog_click(&mut app, &ctx, "Arduino Uno");
+    dialog_click(&mut app, &ctx, "ESP32");
+    confirm_board(&mut app, &ctx);
+    assert!(dialog_labels(&mut app, &ctx).contains("Cannot switch boards"));
+    assert_eq!(app.project, project);
+    assert_eq!(app.board, "uno");
+    dialog_click(&mut app, &ctx, "Arduino AVR");
+    dialog_click(&mut app, &ctx, "Arduino Mega");
+    dialog_click(&mut app, &ctx, "ATmega1280");
+    confirm_board(&mut app, &ctx);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.board, "mega1280");
+    assert_eq!(app.project.graph.as_ref().unwrap()["parts"]["uno"], "AVR mega1280");
 }
 
 #[test]
@@ -2640,6 +2861,7 @@ fn gpio_hover_tooltips_report_esp_direction_and_adc_capability() {
         "version":2,
         "parts":{"uno":"ESP esp32","b":"Pushbutton"},
         "layout":{"uno":[0,0],"b":[220,0]},
+        "board_slots":{"GPIO36":-1,"GPIO23":-2},
         "wires":[["b.A","uno.GPIO4"],["b.B","uno.GND"]]
     });
     let mut project = Project::legacy_divider("esp32");
@@ -2709,6 +2931,7 @@ fn gpio_hover_tooltips_report_esp_direction_and_adc_capability() {
         "version":2,
         "parts":{"uno":"ESP esp32"},
         "layout":{"uno":[0,0]},
+        "board_slots":{"GPIO36":-1,"GPIO4":1},
         "wires":[]
     }));
     app.replace(empty, false).unwrap();
@@ -3042,4 +3265,88 @@ fn wiring_view_keeps_analyzer_button_text_visible() {
         })
         .unwrap();
     assert!(csv.r() > 120 && csv.g() > 120 && csv.b() > 120, "CSV text {csv:?}");
+}
+
+#[test]
+fn compact_board_pin_menu_and_undo() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.replace(Project::new("Circuit"), false).unwrap();
+    app.select_board("mega2560".into()).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    let original = app.project.clone();
+    let rail = app.canvas.test_pins["uno.5V"];
+    assert_eq!(app.canvas.test_pins.len(), 3);
+    let open = |app: &mut App| {
+        let menu = right_click(app, &ctx, rail + vec2(170., 12.));
+        assert!(menu.contains("Add pin…"), "{menu}");
+        dialog_click(app, &ctx, "Add pin…");
+        let picker = dialog_labels(app, &ctx);
+        assert!(picker.contains("Add pin · Mega 2560"));
+        assert!(!picker.lines().any(|s| matches!(s, "Left" | "Right" | "Top" | "Bottom")));
+    };
+    open(&mut app);
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert_eq!(app.project, original);
+    open(&mut app);
+    frame(&mut app, &ctx, vec![Event::Text("d53".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    frame(&mut app, &ctx, vec![]);
+    let d53 = app.canvas.test_pins["uno.D53"];
+    assert_eq!(rail, app.canvas.test_pins["uno.5V"]);
+    let saved = app.project.clone();
+    assert_ne!(saved, original);
+    assert_eq!(
+        saved.check().unwrap().unwrap()["connectivity_sha256"],
+        original.check().unwrap().unwrap()["connectivity_sha256"]
+    );
+    app.book.save(&saved, None).unwrap();
+    let reopened = app.book.open(&saved.name).unwrap();
+    assert_eq!(reopened, saved);
+    app.replace(reopened, true).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.canvas.test_pins["uno.D53"], d53);
+    let menu = right_click(&mut app, &ctx, d53);
+    assert!(!menu.contains("Move to other side"));
+    dialog_click(&mut app, &ctx, "Hide pin");
+    frame(&mut app, &ctx, vec![]);
+    assert!(!app.canvas.test_pins.contains_key("uno.D53"));
+    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
+    assert_eq!(app.project, saved);
+    click(&mut app, &ctx, rail);
+    open(&mut app);
+    frame(&mut app, &ctx, vec![Event::Text("a15".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(app.project.graph.as_ref().unwrap()["wires"], json!([["uno.5V", "uno.A15"]]));
+    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
+    assert_eq!(app.project, saved);
+}
+
+#[test]
+fn pin_picker_adds_a_batch_and_keeps_compatible_layouts() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.replace(Project::new("Circuit"), false).unwrap();
+    app.select_board("mega2560".into()).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    let at = app.canvas.test_pins["uno.5V"] + vec2(150., 10.);
+    right_click(&mut app, &ctx, at);
+    dialog_click(&mut app, &ctx, "Add pin…");
+    frame(&mut app, &ctx, vec![]);
+    frame(&mut app, &ctx, vec![Event::Text("D5".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::SHIFT)]);
+    frame(&mut app, &ctx, vec![]);
+    assert!(app.canvas.choosing_pin());
+    frame(&mut app, &ctx, vec![Event::Text("D5".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(app.canvas.choosing_pin());
+    assert!(!app.canvas.test_pins.contains_key("uno.D50"));
+    frame(&mut app, &ctx, vec![Event::Text("3".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(!app.canvas.choosing_pin());
+    app.select_board("mega1280".into()).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    assert!(app.canvas.test_pins.contains_key("uno.D53"));
+    assert!(app.canvas.test_pins.contains_key("uno.D5"));
+    app.select_board("uno".into()).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.canvas.test_pins.len(), 3);
 }

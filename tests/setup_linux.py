@@ -1,6 +1,8 @@
 """Offline installer tests with synthetic inputs, no compiler, devices or network."""
 import hashlib
 import io
+import json
+import re
 import os
 import signal
 from pathlib import Path
@@ -50,6 +52,83 @@ class Installer(unittest.TestCase):
         self.assertTrue((self.root / "ready").exists())
         with self.assertRaisesRegex(ValueError, "already exists"):
             setup.setup(self.root, self.install, *self.sources)
+
+    def test_download_list_matches_installer(self):
+        tools = Path(setup.__file__).parent
+        pins = json.loads((tools / "archives.json").read_text())
+        source_hash = re.search(r'simavr_sha = "(.*?)"', (tools / "provision.py").read_text())[1]
+        entries = []
+
+        def fetch(host, route, path, expected, limit):
+            entries.append(f"{path.name}\nhttps://{host}{route}\nSHA-256: {expected}")
+
+            if path.name == setup.CLI_ARCHIVE:
+                with tarfile.open(path, "w:gz") as bundle:
+                    member = tarfile.TarInfo("arduino-cli")
+                    member.size = 3
+                    bundle.addfile(member, io.BytesIO(b"cli"))
+
+        with patch.object(setup, "download", side_effect=fetch), patch.object(setup, "reuse", return_value=False):
+            setup.inputs(self.home, self.cli, sha(b"cli"), self.sim, source_hash, self.home,
+                         pins["common"] + pins["linux"], local=None)
+        # The simulator archive comes first so updates can copy just that entry.
+        entries[0], entries[1] = entries[1], entries[0]
+        self.assertEqual((tools / "uno-offline.txt").read_text(), "\n\n".join(entries) + "\n")
+
+    def test_manual_update_only_needs_simulator_archive(self):
+        folder = self.home / "USB µ"
+        folder.mkdir()
+        self.root.mkdir(mode=0o700)
+        (self.root / "ready").write_bytes(b"original")
+        target = self.root / "interactive-revision"
+
+        def build(output, source):
+            self.assertEqual(source.read_bytes(), b"sim")
+            output.mkdir(mode=0o700)
+
+        def update(path):
+            setup.setup(target, build, self.sim, sha(b"sim"), update=True, offline=path)
+
+        with self.assertRaises(FileNotFoundError):
+            update(folder)
+        (folder / "simavr-1.7.tar.gz").write_bytes(b"sim")
+        link = self.home / "link"
+        link.symlink_to(folder)
+        with self.assertRaises(OSError):
+            update(link)
+        with self.assertRaises(ValueError):
+            update(folder / "..")
+        update(folder)
+        self.assertTrue(target.is_dir())
+        self.assertEqual((self.root / "ready").read_bytes(), b"original")
+
+    def test_manual_archives_never_download_or_use_cache(self):
+        folder = self.home / "USB µ"
+        folder.mkdir()
+        archive = folder / setup.CLI_ARCHIVE
+        with tarfile.open(archive, "w:gz") as bundle:
+            member = tarfile.TarInfo("arduino-cli")
+            member.size = 3
+            bundle.addfile(member, io.BytesIO(b"cli"))
+        with patch.object(setup, "CLI_HASH", sha(archive.read_bytes())):
+            def install():
+                setup.setup(self.root, self.install, *self.sources, offline=folder)
+            with self.assertRaises(FileNotFoundError):
+                install()
+            (folder / "simavr-1.7.tar.gz").write_bytes(b"sim")
+            core = folder / "core"
+            core.write_bytes(b"wrong")
+            with self.assertRaisesRegex(ValueError, "Checksum"):
+                install()
+            core.unlink()
+            core.symlink_to(self.home / "core")
+            with self.assertRaises(OSError):
+                install()
+            self.assertFalse(self.root.exists())
+            core.unlink()
+            core.write_bytes(b"core")
+            install()
+            self.assertTrue((self.root / "ready").exists())
 
     def test_side_by_side_update(self):
         self.root.mkdir(mode=0o700)

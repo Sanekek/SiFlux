@@ -159,17 +159,7 @@ impl Canvas {
         });
         let board = Rect::from_min_max(r.min + vec2(0., 40.), r.max);
         if self.live.auto_fit && board.is_positive() && self.live.drag.is_none() {
-            let parts = self.diagram.parts.values().fold(Rect::NOTHING, |r, part| r.union(part.body()));
-            let scene = self.routes.paths.iter().flatten().fold(parts, |r, &pt| r.union(Rect::from_pos(pt)));
-            if scene.is_positive() {
-                let fit = view_fit(board);
-                let margin = (board.height() * 0.1).clamp(10., 44.);
-                let zoom = ((board.width() - margin).max(40.) / scene.width())
-                    .min((board.height() - margin).max(40.) / scene.height())
-                    .min(2.5);
-                self.zoom = zoom / fit;
-                self.pan = (pos2(400., 205.) - scene.center()) * zoom;
-            }
+            self.fit_scene(board, 2.5);
         }
         board
     }

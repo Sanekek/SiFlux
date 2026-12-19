@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub const TEAL: Color32 = Color32::from_rgb(72, 212, 190);
 mod analog;
+mod board;
 mod buzzer;
 pub(crate) use buzzer::Buzzer;
 mod geometry;
@@ -73,6 +74,7 @@ pub struct Canvas {
     colors: paint::WireColors,
     trace: trace::Trace,
     menu: Option<CanvasMenu>,
+    picker: Option<board::Picker>,
     diagram: Diagram,
     routes: Routes,
     preview: Option<((Vec2, u64), Diagram, Routes)>,
@@ -91,6 +93,8 @@ pub struct Canvas {
     placement: Option<(String, u64)>,
     copy: Option<Clipboard>,
     reveal: bool,
+    reveal_pin: Option<(String, Rect)>,
+    pin_accent: Option<(String, f64)>,
     pub command: Option<Command>,
     pasted: bool,
     pub show_library: bool,
@@ -240,7 +244,17 @@ impl Canvas {
         &self.info["interactive"]
     }
     fn apply(&mut self, g: &mut Value, next: &Value, record: bool) -> Result<()> {
-        let info = embedded_lab::desktop::describe(&serde_json::to_vec(next)?)?;
+        let mut info = embedded_lab::desktop::describe(&serde_json::to_vec(next)?)?;
+        // Keep an implicit terminal visible when its last wire is removed.
+        if record && next["version"] == 2 && next["board_slots"] == g["board_slots"] {
+            let existing = board::visible(g, &self.info);
+            let new = board::visible(next, &info);
+            if !existing.is_subset(&new) {
+                let mut fixed = next.clone();
+                fixed["board_slots"] = json!(self.arrange_pins(&existing, next));
+                info = embedded_lab::desktop::describe(&serde_json::to_vec(&fixed)?)?;
+            }
+        }
         let previous = std::mem::replace(g, info["graph"].clone());
         let changed = *g != previous;
         self.changed |= changed;
@@ -263,6 +277,8 @@ impl Canvas {
             self.routes = Routes::new(&diagram);
         }
         self.trace = trace::Trace::default();
+        self.pin_accent = None;
+        self.reveal_pin = None;
         self.menu = None;
         self.diagram = diagram;
         self.colors = self.colors.updated(&info);
@@ -517,6 +533,9 @@ impl Canvas {
             return "Analog · select a voltage or current to plot it. Editing the circuit closes the analysis."
                 .into();
         }
+        if self.info["graph"]["version"] == 2 && self.diagram.parts.len() == 1 && self.diagram.wires.is_empty() {
+            return "Right-click the board to add pins · Click two terminals to wire them".into();
+        }
         if self.standalone_only && self.panel().is_object() {
             return crate::project::ESP_ADC_SIMULATION_LIMIT.into();
         }
@@ -642,11 +661,11 @@ impl Canvas {
         ScrollArea::horizontal().id_salt("circuit-tools").show(&mut bar, |ui| {
             ui.horizontal(|ui| {
                 for (name, command) in [("Undo", Command::Undo), ("Rotate", Command::Rotate)] {
-                    if ui.add_enabled(!locked && self.enabled(command), Button::new(name).frame(false)).clicked() {
+                    if ui.add_enabled(!locked && self.enabled(command), Button::new(name)).clicked() {
                         self.command = Some(command);
                     }
                 }
-                if ui.add(Button::new("Reset view").frame(false)).clicked() {
+                if ui.add(Button::new("Reset view")).clicked() {
                     self.zoom = 0.;
                 }
                 if !locked
@@ -691,7 +710,7 @@ impl Canvas {
                 {
                     self.show_diff = true;
                 }
-                if ui.add_enabled(!locked, Button::new("Clear wires").frame(false)).clicked() {
+                if ui.add_enabled(!locked, Button::new("Clear wires")).clicked() {
                     self.edit(g, |_, next| next["wires"] = json!([]));
                 }
             })
@@ -713,11 +732,22 @@ impl Canvas {
         p.rect_filled(area, 0., PANEL);
         p.galley(area.min + vec2(12., 8.), label, INK);
     }
+    fn fit_scene(&mut self, bounds: Rect, limit: f32) {
+        let parts = self.diagram.parts.values().fold(Rect::NOTHING, |r, p| r.union(p.body()));
+        let scene = self.routes.paths.iter().flatten().fold(parts, |r, &pt| r.union(Rect::from_pos(pt)));
+        if scene.is_positive() {
+            let margin = (bounds.height() * 0.1).clamp(10., 44.);
+            let z = ((bounds.width() - margin).max(40.) / scene.width())
+                .min((bounds.height() - margin).max(40.) / scene.height())
+                .min(limit);
+            self.zoom = z / view_fit(bounds);
+            self.pan = (pos2(400., 205.) - scene.center()) * z;
+        }
+    }
     fn view(&mut self, ui: &Ui, bounds: Rect, res: &Response) -> paint::View {
         let fit = view_fit(bounds);
         if self.zoom == 0. {
-            self.zoom = 0.78;
-            self.pan = Vec2::ZERO;
+            self.fit_scene(bounds, 1.1);
         }
         let mut z = (self.zoom * fit).min(2.5);
         let center = pos2(400., 205.);
@@ -729,7 +759,7 @@ impl Canvas {
             let scroll = ui.input(|i| i.raw_scroll_delta.y);
             if scroll != 0. {
                 self.live.auto_fit = false;
-                self.zoom = (self.zoom * 1.12_f32.powf(scroll.signum())).clamp(0.35, 4_f32.min(2.5 / fit));
+                self.zoom = (self.zoom * 1.12_f32.powf(scroll.signum())).clamp(0.02, 2.5 / fit);
                 let next = self.zoom * fit;
                 self.pan += (pos - bounds.center() - self.pan) * (1. - next / z);
                 z = next;
@@ -750,6 +780,35 @@ impl Canvas {
                 self.pan = (center - area.center()) * z;
             }
         }
+        if self.pin_accent.as_ref().is_some_and(|(_, until)| ui.input(|i| i.time >= *until)) {
+            self.pin_accent = None;
+        }
+        if self.picker.is_none()
+            && let Some((pin, previous)) = self.reveal_pin.take()
+            && let Some((point, _)) = self.diagram.pins.get(&pin)
+        {
+            let projected = |r: Rect| {
+                Rect::from_center_size(bounds.center() + self.pan + (r.center() - center) * z, r.size() * z)
+            };
+            let board = self.diagram.parts["uno"].bounds;
+            // If the whole board was in view, keep it in view as it grows.
+            // Preserve the surrounding drawing and leave room for the bottom hint.
+            let mut area = bounds.shrink(8.);
+            area.max.y -= 36.;
+            if area.is_positive() && bounds.contains_rect(projected(previous)) {
+                let scene = area.union(projected(board));
+                let scale = (area.size() / scene.size()).min_elem();
+                self.pan = area.center() - bounds.center() + (bounds.center() + self.pan - scene.center()) * scale;
+                z *= scale;
+                self.zoom = z / fit;
+            } else {
+                let screen = bounds.center() + self.pan + (*point - center) * z;
+                let safe = bounds.shrink(50_f32.min(bounds.size().min_elem() / 4.));
+                self.pan += safe.clamp(screen) - screen;
+            }
+            self.pin_accent = Some((pin, ui.input(|i| i.time) + 1.5));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(1500));
+        }
         if let Some(at) = self.inspector.locate.take() {
             self.live.auto_fit = false;
             self.pan = (center - at) * z;
@@ -760,6 +819,7 @@ impl Canvas {
         self.gesture = None;
         self.preview = None;
         self.placement = None;
+        self.picker = None;
         self.pending = None;
         self.error.clear();
     }
@@ -769,6 +829,16 @@ impl Canvas {
             ui.set_width(190.);
             if let Some(CanvasMenu::Pin(pin)) = &self.menu {
                 let wired = self.diagram.wires.iter().any(|pair| pair.contains(pin));
+                if g["version"] == 2
+                    && let Some(name) = pin.strip_prefix("uno.")
+                {
+                    let name = name.to_owned();
+                    if item(ui, "Hide pin", "", !wired, 0.) {
+                        self.set_pin_visible(g, &name, false);
+                        return;
+                    }
+                    separator(ui);
+                }
                 if item(ui, "Remove wires", "", wired, 0.) {
                     let pin = pin.clone();
                     self.edit(g, |_, next| {
@@ -780,6 +850,13 @@ impl Canvas {
                 return;
             }
             let Some(CanvasMenu::Edit(at)) = self.menu else { return };
+            if g["version"] == 2 && self.diagram.parts["uno"].body().contains(at) {
+                if item(ui, "Add pin…", "", true, 0.) {
+                    self.picker = Some(board::Picker::new());
+                    return;
+                }
+                separator(ui);
+            }
             for (label, key, command) in [
                 ("Cut", "Ctrl+X", Command::Cut),
                 ("Copy", "Ctrl+C", Command::Copy),
@@ -958,7 +1035,7 @@ impl Canvas {
         let toggle = mods.ctrl || mods.shift;
         let space = ui.input(|i| i.key_down(Key::Space));
         let canceled = ui.input(|i| i.key_pressed(Key::Escape) || i.events.contains(&Event::WindowFocused(false)));
-        let editing = self.inline.is_some();
+        let editing = self.inline.is_some() || self.picker.is_some();
         if running {
             self.live_controls(ui, &response, &view, contacts);
         }
@@ -1044,7 +1121,7 @@ impl Canvas {
                 } else if response.clicked() && !space && self.menu.is_none() {
                     self.click(g, pt, response.double_clicked(), toggle);
                 } else if response.secondary_clicked() {
-                    self.pending = None;
+                    let from = self.pending.take();
                     self.menu = Some(if let Some(pin) = self.diagram.hit(pt) {
                         CanvasMenu::Pin(pin)
                     } else {
@@ -1052,6 +1129,9 @@ impl Canvas {
                             && !self.selected.contains(&id)
                         {
                             self.select(Selection::from([id]));
+                        }
+                        if g["version"] == 2 && self.diagram.parts["uno"].body().contains(pt) {
+                            self.pending = from;
                         }
                         CanvasMenu::Edit(pt)
                     });
@@ -1102,8 +1182,17 @@ impl Canvas {
                 && self.placement.is_none()
                 && self.pending.is_none()
                 && self.inline.is_none()
-        }) && let Some(lines) = gpio_details(&self.info, &pin, self.standalone_only)
-        {
+        }) && let Some(lines) = gpio_details(&self.info, &pin, self.standalone_only).or_else(|| {
+            let name = pin.strip_prefix("uno.")?;
+            let alias = self.info["pin_aliases"][name].as_str();
+            if let Some(alias) = alias {
+                Some(vec![format!("{name} · also {alias}")])
+            } else if view.z < 0.85 {
+                Some(vec![name.to_owned()])
+            } else {
+                None
+            }
+        }) {
             let _ = Tooltip::always_open(
                 ui.ctx().clone(),
                 response.layer_id,
@@ -1126,6 +1215,7 @@ impl Canvas {
         if self.inline.is_some() {
             self.edit_label(ui, g, view);
         }
+        self.pin_dialog(ui.ctx(), g);
         if response.clicked() || response.drag_stopped() || response.secondary_clicked() {
             ui.ctx().request_repaint();
         }

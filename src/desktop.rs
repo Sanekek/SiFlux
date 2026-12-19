@@ -179,7 +179,7 @@ fn request_with_tools(
                 t.history_name = name.filter(|n| valid_base(n)).map(str::to_owned);
                 t
             })
-            .map_err(|e| format!("Check Tools → Setup and folders. {e}")),
+            .map_err(|e| format!("Check Tools → Simulator setup. {e}")),
         None => live::lock_root().map_err(|e| e.to_string()),
     };
     if input == b"boards" {
@@ -232,11 +232,29 @@ pub fn boards() -> Value {
     json!(crate::boards::BOARDS)
 }
 
+/// Board picker metadata. The short ID remains the only build request input.
+#[derive(Clone, Copy)]
+pub struct BoardProfile {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub processor: &'static str,
+    pub family: &'static str,
+}
+
+pub fn board_profiles() -> impl Iterator<Item = BoardProfile> {
+    crate::boards::BOARDS.iter().map(|b| BoardProfile {
+        id: b.id,
+        name: b.name,
+        processor: b.processor,
+        family: match b.pins {
+            crate::boards::Pins::Esp32(_) => "ESP32",
+            _ => "Arduino AVR",
+        },
+    })
+}
+
 pub fn board_labels() -> Vec<(String, String)> {
-    crate::boards::BOARDS
-        .iter()
-        .map(|b| (b.id.into(), format!("{} {}", b.name, b.processor).trim_end().into()))
-        .collect()
+    board_profiles().map(|b| (b.id.into(), format!("{} {}", b.name, b.processor).trim_end().into())).collect()
 }
 
 /// True for an ESP input-only pin (valid GPIO with no output driver).

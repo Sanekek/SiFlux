@@ -173,7 +173,7 @@ impl Trace {
         }
         let mut distances = vec![f32::INFINITY; graph.len()];
         let mut queue = BinaryHeap::new();
-        for i in seeds.iter().map(|p| ids[p]).chain(source.map(|_| origin)) {
+        for i in seeds.iter().filter_map(|p| ids.get(p).copied()).chain(source.map(|_| origin)) {
             queue.push(Reverse((0u32, i)));
         }
         // Nonnegative float bits sort in distance order.

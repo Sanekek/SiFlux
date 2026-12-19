@@ -8,6 +8,8 @@ mod folder;
 mod history;
 mod limits;
 mod picker;
+#[cfg(target_os = "linux")]
+mod ports;
 mod preferences;
 mod preview;
 mod project;
@@ -17,6 +19,8 @@ mod setup;
 mod store;
 mod symbol;
 mod theme;
+#[cfg(target_os = "linux")]
+mod upload;
 use canvas::{Canvas, TEAL};
 use editor::Editor;
 use eframe::egui::*;
@@ -103,12 +107,21 @@ enum Dialog {
     PasteCopy(String, String),
     Sample,
     Info(&'static str, &'static str),
-    FileName { original: Option<String>, name: String, error: String, focus: bool },
+    FileName {
+        original: Option<String>,
+        name: String,
+        error: String,
+        focus: bool,
+    },
     Save(String, bool),
     Open(Box<picker::Picker>),
     Board(board_picker::Picker),
     Setup(Box<setup::Status>),
     History(history::History),
+    #[cfg(target_os = "linux")]
+    Ports(ports::Ports),
+    #[cfg(target_os = "linux")]
+    Upload(Box<upload::Flow>),
     Replace(Project, bool),
     Close(Option<String>),
     Build(Snapshot, Option<String>),
@@ -116,7 +129,10 @@ enum Dialog {
     CircuitDiff,
     Review(Project, Project, String),
     Delete(String),
-    Preferences { dev: bool, ai_disabled: bool },
+    Preferences {
+        dev: bool,
+        ai_disabled: bool,
+    },
     Preview(Box<preview::Preview>),
 }
 
@@ -405,17 +421,26 @@ impl App {
                         return;
                     }
                 }
-                if self.book.trusted(&self.project, &self.board) {
-                    self.start_build(ctx, b)
-                } else {
-                    self.dialog = Some(Dialog::Build(b, None))
-                }
+                self.approve_build(ctx, b)
             }
             Err(e) => self.notice = e.to_string(),
         }
     }
+    fn approve_build(&mut self, ctx: &Context, snapshot: Snapshot) {
+        if self.book.trusted(&self.project, &self.board) {
+            self.start_build(ctx, snapshot)
+        } else {
+            self.dialog = Some(Dialog::Build(snapshot, None))
+        }
+    }
     fn start_build(&mut self, ctx: &Context, snapshot: Snapshot) {
+        #[cfg(target_os = "linux")]
+        let for_upload = snapshot.for_upload;
         let result = self.monitor.start(snapshot, ctx.clone());
+        #[cfg(target_os = "linux")]
+        if for_upload && result.is_ok() {
+            self.dialog = Some(Dialog::Upload(Box::new(upload::Flow::Building)));
+        }
         self.report(result);
     }
     fn matches_snapshot(&self, snapshot: &Snapshot) -> bool {
@@ -426,6 +451,11 @@ impl App {
         let ctrl = |key, extra| ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | extra, key));
         let plain = |key| ctrl(key, Modifiers::NONE);
         let shift = |key| ctrl(key, Modifiers::SHIFT);
+        #[cfg(target_os = "linux")]
+        if idle && plain(Key::U) {
+            self.ask_upload(ctx);
+            return;
+        }
         if idle && plain(Key::O) {
             self.open_menu()
         } else if plain(Key::Q) {
@@ -752,6 +782,8 @@ impl App {
         } else {
             "Build only"
         };
+        #[cfg(target_os = "linux")]
+        let operation = if snapshot.for_upload { "Build for upload review" } else { operation };
         ui.set_width(496.);
         ui.spacing_mut().item_spacing = vec2(8., 0.);
         let (header, _) = ui.allocate_exact_size(vec2(496., 41.), Sense::hover());
@@ -936,6 +968,10 @@ impl App {
                 return self.file_name_dialog(ui, original.as_deref(), name, error, focus);
             }
             Dialog::History(history) => return history.show(ui),
+            #[cfg(target_os = "linux")]
+            Dialog::Ports(ports) => return ports.show(ui),
+            #[cfg(target_os = "linux")]
+            Dialog::Upload(flow) => return flow.show(ui, self),
             Dialog::Setup(status) => return status.show(ui),
             Dialog::Board(picker) => return picker.show(ui, self),
             Dialog::Open(picker) => return picker.show(ui, self),
@@ -1098,8 +1134,16 @@ impl eframe::App for App {
         if running && !self.monitor.busy() && self.monitor.result["measurement"].is_object() {
             self.panes.section = 1;
         }
-        if !self.closing && ctx.input(|i| i.viewport().close_requested()) && (self.dirty() || self.monitor.busy())
+        let mut close = !self.closing && ctx.input(|i| i.viewport().close_requested());
+        #[cfg(target_os = "linux")]
+        if close
+            && let Some(Dialog::Upload(flow)) = &mut self.dialog
+            && flow.stop_active()
         {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            close = false;
+        }
+        if close && (self.dirty() || self.monitor.busy()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.dialog = Some(Dialog::Close(None));
         }

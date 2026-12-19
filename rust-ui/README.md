@@ -268,6 +268,78 @@ to save the copy in your active sketchbook.
   **Pin inspector**, **D13 trace** and **Serial monitor**. Replaying
   captured bytes changes no measurement. GPIO panel levels and LED
   symbols are qualitative. No board port access or uploads.
+- On Linux, **Tools → USB serial ports…** lists kernel-registered `ttyACM`
+  and `ttyUSB` candidates. Choose **Refresh** after plugging or unplugging.
+  A background scan reads sysfs metadata only, with no idle polling, device
+  opens or USB probes. It examines up to 4,096 tty entries and 128 candidates
+  and flags incomplete results. The displayed path is inferred from the tty
+  name. It does not establish access, availability or board identity. Driver
+  and USB serial number may be missing, and serial numbers can be duplicated.
+  No port selection persists. Run the fixture tests from the repository root
+  with `cargo test --locked --offline --all-features desktop::ports` and
+  `cargo test --manifest-path rust-ui/Cargo.toml --locked --offline usb_inventory`.
+- Linux classic Uno and Mega 2560 builds record a versioned `firmware` object in the
+  run’s `build.json` alongside the source and tool identities. It describes
+  application flash only, with a zero-based, end-exclusive byte range,
+  original HEX and binary SHA-256 digests, and no chip erase. Preparation
+  accepts contiguous checksummed HEX data matching the simulation binary
+  up to 32,256 bytes on Uno or 253,952 bytes on Mega 2560. Mega accepts
+  segment or linear address extensions at 64 KiB boundaries. A failure records
+  `firmware_error` instead and leaves compilation and simulation available.
+  Only completed runs are candidates. The record grants no device access.
+- The Linux engine prepares a single-use, 30-second approval for a
+  reset-capable open and application upload. It requires explicit local
+  confirmation of the board, USB location and exact image. Revalidation
+  checks the firmware and pinned USB and tty directories. Incomplete scans,
+  ambiguous bridges, changed connections and lock contention require a new
+  review. A single bridge without a serial number still requires physical
+  identification by the operator. The advisory USB directory lock coordinates
+  cooperating clients only. Close all external monitors first. Linux TIOCEXCL
+  prevents subsequent unprivileged opens but cannot evict an existing reader.
+  SiFlux keeps the original tty descriptor, controls DTR/RTS and relays bytes
+  through a local pseudoterminal. AVRDUDE never opens the physical port.
+- **Upload** in the toolbar or **Project → Upload…** (Ctrl+U) starts a
+  physical upload review for Uno or Mega 2560. The desktop reuses the last successful
+  compile-only image in memory if the complete project and board still match.
+  Otherwise it builds the current snapshot through the usual trust check.
+  Failed builds and simulation results supply no upload bytes. The desktop
+  never reloads firmware from editable history or a project path.
+- Choose **Review…** beside a USB port. Check the board, processor, USB
+  location, serial number if available, application size and both SHA-256
+  digests. **Change port** discards the selection. Check the confirmation
+  box and click **Reset and upload** to replace the sketch. Stored build trust
+  never skips this step. An incomplete scan blocks selection. Refresh after
+  fixing a connection or driver issue. Escape cancels the current step.
+  During an active upload job, closing the window requests cancellation
+  and keeps the result visible. The operator controls are unavailable to agents.
+  Reproduce headless widget checks with
+  `cargo test --manifest-path rust-ui/Cargo.toml --locked --offline upload`.
+- Linux x86-64 upload preparation targets Arduino AVR 1.8.8 and AVRDUDE
+  8.0.0-arduino1. The adapter expects `bin/avrdude` and `etc/avrdude.conf`
+  under `data/packages/arduino/tools/avrdude/8.0.0-arduino1` in the private
+  tool folder. For a new installation, provision the
+  [pinned Arduino archive](../REVIEW.md#linux-avr-application-uploader-candidate)
+  separately. Verify the archive digest, then copy its `bin`, `etc` and
+  license into the version directory, keeping the binary executable and
+  the tree private. There is no automatic download or system fallback. The engine stages pinned copies and the
+  approved HEX in a private directory. It requests application flash only
+  at 115200 baud with auto-erase disabled and default verification enabled.
+  The Uno uses the Arduino protocol and Mega 2560 uses Wiring.
+  Progress covers preparation, write with verification, and report checking.
+  A successful tool report requires a zero exit and the full verified byte
+  count. It supplies no independent readback or bench evidence. Cancellation,
+  disconnect, timeout (120 seconds), lost output or failure after launch
+  leave the write uncertain. Never retry automatically.
+  Reproduce the fake-process checks from the root with
+  `cargo test --locked --offline --all-features avrdude`. With an approved
+  [pinned installation](../REVIEW.md#linux-avr-application-uploader-candidate)
+  in `M1A_HOME`, the opt-in `cargo test --locked --offline --all-features
+  pinned_mega_on_pseudoterminals -- --ignored` runs actual AVRDUDE against a
+  simulated Mega bootloader without touching physical ports.
+  The [first physical Mega run](../ROADMAP.md#m5a--early-physical-uno-and-esp32)
+  used the shared engine with separate operator consent to check a marker
+  on the same connection. The desktop upload button verifies the application
+  only. The physical serial monitor and Uno hardware checks remain open.
 - To send text to a simulated AVR, use **File → New circuit** or
   **Project → Add wiring to sketch**. The board can run by itself. For an
   echo test, put `Serial.begin(9600);` in `setup()` and

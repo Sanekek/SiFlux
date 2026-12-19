@@ -1,0 +1,190 @@
+//! Linux application upload transport. Only SiFlux opens the physical tty.
+//! AVRDUDE gets a fresh pseudoterminal and never sees a reusable USB path.
+use super::{Device, SYS};
+use crate::Result;
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
+    },
+    path::Path,
+    time::Duration,
+};
+
+fn check(rc: libc::c_int) -> io::Result<()> {
+    if rc < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+fn raw(file: &File) -> io::Result<()> {
+    let fd = file.as_raw_fd();
+    // SAFETY: tcgetattr initializes the termios before the subsequent calls.
+    unsafe {
+        let mut settings = std::mem::MaybeUninit::uninit();
+        check(libc::tcgetattr(fd, settings.as_mut_ptr()))?;
+        let mut t = settings.assume_init();
+        libc::cfmakeraw(&mut t);
+        t.c_cflag &= !(libc::CRTSCTS | libc::CSTOPB);
+        t.c_cflag |= libc::CLOCAL | libc::CREAD;
+        check(libc::cfsetspeed(&mut t, libc::B115200))?;
+        check(libc::tcsetattr(fd, libc::TCSANOW, &t))
+    }
+}
+
+fn exclusive(file: &File) -> Result<()> {
+    file.try_lock().map_err(|_| "Serial port in use. Close other monitors.")?;
+    // SAFETY: TIOCEXCL has no pointer argument.
+    check(unsafe { libc::ioctl(file.as_raw_fd(), libc::TIOCEXCL) })?;
+    Ok(())
+}
+
+fn tty(path: &Path) -> io::Result<File> {
+    File::options()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_NOFOLLOW)
+        .open(path)
+}
+
+pub(super) fn pseudo() -> io::Result<(File, File, String)> {
+    // SAFETY: success returns one owned descriptor. The master pins this pts number.
+    let master = unsafe {
+        let fd = libc::posix_openpt(libc::O_RDWR | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC);
+        check(fd)?;
+        File::from_raw_fd(fd)
+    };
+    let mut number = 0u32;
+    // SAFETY: the descriptor is live and TIOCGPTN writes one unsigned integer.
+    unsafe {
+        check(libc::grantpt(master.as_raw_fd()))?;
+        check(libc::unlockpt(master.as_raw_fd()))?;
+        check(libc::ioctl(master.as_raw_fd(), libc::TIOCGPTN, &mut number))?;
+    }
+    let name = format!("/dev/pts/{number}");
+    let slave = tty(Path::new(&name))?;
+    raw(&slave)?;
+    Ok((master, slave, name))
+}
+
+fn transfer(mut from: &File, mut to: &File) -> io::Result<()> {
+    let mut buffer = [0; 4096];
+    match from.read(&mut buffer) {
+        Ok(0) => Err(io::Error::other("Serial connection closed")),
+        Ok(n) => to.write_all(&buffer[..n]),
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+pub(super) struct Relay {
+    master: File,
+    _slave: File,
+    pub name: String,
+    physical: File,
+}
+
+impl Relay {
+    pub fn open(device: &Device, uno: bool, authorize: impl Fn() -> Result<()>) -> Result<Self> {
+        let (master, slave, name) = pseudo()?;
+        let node = Path::new("/dev").join(&device.port.tty);
+        let meta = node.symlink_metadata()?;
+        let expected =
+            std::fs::read_to_string(Path::new(SYS).join("class/tty").join(&device.port.tty).join("dev"))?;
+        if !meta.file_type().is_char_device()
+            || expected.trim() != format!("{}:{}", libc::major(meta.rdev()), libc::minor(meta.rdev()))
+        {
+            return Err("Serial node does not match the selected USB connection".into());
+        }
+        authorize()?;
+        let physical = tty(&node)?;
+        exclusive(&physical)?;
+        let current = physical.metadata()?;
+        if (meta.dev(), meta.ino(), meta.rdev()) != (current.dev(), current.ino(), current.rdev()) {
+            return Err("Serial node changed on open".into());
+        }
+        device.check(Path::new(SYS))?;
+        raw(&physical)?;
+        // Match the pinned Arduino/Wiring negative-logic USB auto-reset pulse.
+        let fd = physical.as_raw_fd();
+        let lines = libc::TIOCM_DTR | libc::TIOCM_RTS;
+        // SAFETY: both modem control operations read an int from the given pointer.
+        let toggle = |request| check(unsafe { libc::ioctl(fd, request, &lines) });
+        toggle(libc::TIOCMBIC)?;
+        std::thread::sleep(Duration::from_millis(if uno { 250 } else { 50 }));
+        authorize()?;
+        toggle(libc::TIOCMBIS)?;
+        std::thread::sleep(Duration::from_micros(100));
+        toggle(libc::TIOCMBIC)?;
+        std::thread::sleep(Duration::from_millis(100));
+        // SAFETY: tcflush acts only on the held descriptor's input.
+        check(unsafe { libc::tcflush(fd, libc::TCIFLUSH) })?;
+        Ok(Self { master, _slave: slave, name, physical })
+    }
+
+    #[cfg(test)]
+    pub fn simulated(physical: File) -> Result<Self> {
+        let (master, slave, name) = pseudo()?;
+        Ok(Self { master, _slave: slave, name, physical })
+    }
+
+    pub fn mega_marker(&self, mut check: impl FnMut() -> Result<()>) -> Result<bool> {
+        let mut input = &self.physical;
+        let mut data = [0u8; 512];
+        let mut size = 0;
+        let end = std::time::Instant::now() + Duration::from_secs(3);
+        while size < data.len() && std::time::Instant::now() < end {
+            check()?;
+            match input.read(&mut data[size..]) {
+                Ok(0) => return Err("Board disconnected during marker check".into()),
+                Ok(n) => {
+                    size += n;
+                    if data[..size]
+                        .split_inclusive(|&b| b == b'\n')
+                        .any(|line| line == b"SiFlux Mega 2560 D13 v1\r\n")
+                    {
+                        return Ok(true);
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(20)),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn pump(&self) -> io::Result<()> {
+        transfer(&self.master, &self.physical)?;
+        transfer(&self.physical, &self.master)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exclusive_and_bidirectional_without_reopening() -> Result<()> {
+        let (mut board, physical, node) = pseudo()?;
+        exclusive(&physical)?;
+        assert_eq!(tty(Path::new(&node)).unwrap_err().raw_os_error(), Some(libc::EBUSY));
+        let (master, slave, name) = pseudo()?;
+        let mut tool = tty(Path::new(&name))?;
+        let relay = Relay { master, _slave: slave, name, physical };
+        for byte in [0, 0x11, 0x13, 0xff, b'\n'] {
+            tool.write_all(&[byte])?;
+            relay.pump()?;
+            let mut got = [0];
+            board.read_exact(&mut got)?;
+            assert_eq!(got, [byte]);
+            board.write_all(&[byte])?;
+            relay.pump()?;
+            tool.read_exact(&mut got)?;
+            assert_eq!(got, [byte]);
+        }
+        board.write_all(b"SiFlux Mega 2560 D13 v1\r\n")?;
+        assert!(relay.mega_marker(|| Ok(()))?);
+        drop(board);
+        assert!(relay.pump().is_err());
+        Ok(())
+    }
+}

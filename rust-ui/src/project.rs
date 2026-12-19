@@ -19,6 +19,8 @@ pub struct Snapshot {
     pub board: String,
     pub simulate: bool,
     pub probing: bool,
+    #[cfg(target_os = "linux")]
+    pub for_upload: bool,
     pub requirement: desktop::Requirement,
     pub bytes: Vec<u8>,
 }
@@ -320,6 +322,8 @@ impl Project {
             board: board.into(),
             simulate,
             probing: probe.is_some(),
+            #[cfg(target_os = "linux")]
+            for_upload: false,
             requirement,
             bytes,
         })

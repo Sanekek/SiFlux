@@ -1,0 +1,416 @@
+//! One supervised AVRDUDE attempt. No caller-supplied programs or flags.
+//! The physical tty stays in the parent. Only a temporary PTY reaches AVRDUDE.
+use super::{Lease, SYS, serial::Relay};
+use crate::{Result, live, process};
+use std::{
+    fs::{self, DirBuilder, File},
+    io::{self, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
+
+pub const VERSION: &str = "8.0.0-arduino1";
+const BINARY: &str = "04eacdfa8a54734408be7a746cb5c725ea0817df2515c6d9013747a88ad02700";
+const CONFIG: &str = "1f7de8da35b354ef4600d3fa26780bbd713f112d0658a38c3ffa85fdb0e242db";
+const TIMEOUT: Duration = Duration::from_secs(120);
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Progress {
+    Preparing,
+    WritingAndVerifying,
+    CheckingReport,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    NotStarted(String),
+    /// The pinned tool reported a successful comparison. No independent
+    /// readback or electrical observations are implied.
+    ToolVerified {
+        bytes: usize,
+        mega_marker: Option<bool>,
+    },
+    /// Never retry automatically, even on cancellation or a lost port.
+    Uncertain(String),
+}
+
+#[derive(Default)]
+pub struct Upload {
+    control: process::Control,
+}
+
+struct Stage(PathBuf);
+impl Drop for Stage {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Stage {
+    fn create(root: &Path) -> Result<Self> {
+        let path = root.join(live::new_id("upload")?);
+        DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self(path))
+    }
+
+    fn write(&self, name: &str, bytes: &[u8], mode: u32) -> Result<()> {
+        File::options().create_new(true).write(true).mode(mode).open(self.0.join(name))?.write_all(bytes)?;
+        Ok(())
+    }
+}
+
+fn pinned(path: &Path, limit: u64, digest: &str) -> Result<Vec<u8>> {
+    live::check_path(path)
+        .map_err(|_| "Missing or linked AVRDUDE installation. Check the private tool folder.")?;
+    let bytes = live::read(path, limit)?;
+    if live::sha(&bytes) != digest {
+        return Err("Unexpected AVRDUDE executable or configuration. Restore the pinned installation.".into());
+    }
+    Ok(bytes)
+}
+
+enum Backend {
+    Installed,
+    #[cfg(test)]
+    Simulated(File),
+    #[cfg(test)]
+    Fixture(&'static [u8]),
+}
+
+impl Backend {
+    fn stage(&self, root: &Path, work: &Stage) -> Result<()> {
+        match self {
+            #[cfg(test)]
+            Self::Simulated(_) => Self::Installed.stage(root, work),
+            Self::Installed => {
+                let base = root.join("data/packages/arduino/tools/avrdude").join(VERSION);
+                let binary = pinned(&base.join("bin/avrdude"), 6_000_000, BINARY)?;
+                let config = pinned(&base.join("etc/avrdude.conf"), 1_000_000, CONFIG)?;
+                work.write("avrdude", &binary, 0o500)?;
+                work.write("avrdude.conf", &config, 0o400)
+            }
+            #[cfg(test)]
+            Self::Fixture(script) => {
+                work.write("avrdude", script, 0o500)?;
+                work.write("avrdude.conf", b"fixture", 0o400)
+            }
+        }
+    }
+}
+
+impl Upload {
+    pub fn cancel(&self) {
+        self.control.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    /// Run off the UI thread. An attempt consumes the lease on every path.
+    pub fn run(&self, root: &Path, lease: Lease, progress: impl FnMut(Progress)) -> Outcome {
+        self.attempt(root, Path::new(SYS), lease, Backend::Installed, TIMEOUT, progress)
+    }
+
+    fn attempt(
+        &self,
+        root: &Path,
+        sys: &Path,
+        lease: Lease,
+        backend: Backend,
+        timeout: Duration,
+        mut progress: impl FnMut(Progress),
+    ) -> Outcome {
+        let deadline = Instant::now() + timeout;
+        let mut started = false;
+        let mut mega_marker = None;
+        let mut execute = || -> Result<usize> {
+            progress(Progress::Preparing);
+            self.control.check(deadline)?;
+            let tools = live::desktop_tools(root)?;
+            let stage = Stage::create(&tools.root)?;
+            backend.stage(root, &stage)?;
+            stage.write("application.hex", &lease.hex, 0o400)?;
+            let review = &lease.grant.review;
+            let (part, protocol) = match review.board.id {
+                "uno" => ("-patmega328p", "-carduino"),
+                "mega2560" => ("-patmega2560", "-cwiring"),
+                _ => return Err("Unsupported AVR upload target".into()),
+            };
+            let bytes =
+                review.manifest["regions"][0]["bytes_half_open"][1].as_u64().ok_or("Missing image size")? as usize;
+            let device = &review.device;
+            if live::read(&stage.0.join("application.hex"), lease.hex.len() as u64)? != lease.hex {
+                return Err("Staged firmware changed".into());
+            }
+            let authorize = || -> Result<()> {
+                self.control.check(deadline)?;
+                lease.validate(sys)
+            };
+            authorize()?;
+            let relay = match &backend {
+                Backend::Installed => Some(Relay::open(device, review.board.id == "uno", authorize)?),
+                #[cfg(test)]
+                Backend::Simulated(file) => Some(Relay::simulated(file.try_clone()?)?),
+                #[cfg(test)]
+                Backend::Fixture(_) => None,
+            };
+            let port = format!("-P{}", relay.as_ref().map_or("fixture", |r| r.name.as_str()));
+            let args = [
+                "-Cavrdude.conf",
+                "-N",
+                "-v",
+                part,
+                protocol,
+                &port,
+                "-b115200",
+                "-xnoautoreset",
+                "-D",
+                "-Uflash:w:application.hex:i",
+            ];
+            progress(Progress::WritingAndVerifying);
+            authorize()?;
+            let mut next = Instant::now();
+            started = true;
+            let logs = process::run_with_tick(
+                &self.control,
+                root,
+                &stage.0,
+                &stage.0.join("avrdude"),
+                &args,
+                deadline,
+                || {
+                    if Instant::now() >= next {
+                        device.check(sys).map_err(|_| io::Error::other("USB connection lost or changed"))?;
+                        next = Instant::now() + Duration::from_millis(100);
+                    }
+                    if let Some(relay) = &relay {
+                        relay.pump()?;
+                    }
+                    Ok(())
+                },
+            )?;
+            device.check(sys)?;
+            progress(Progress::CheckingReport);
+            self.control.check(deadline)?;
+            if logs.iter().any(|log| log.discarded_bytes != 0) {
+                return Err("AVRDUDE output truncated".into());
+            }
+            let expected = format!("{bytes} bytes of flash verified");
+            if !String::from_utf8_lossy(&logs[1].bytes).lines().any(|line| {
+                let message = line.trim();
+                message == expected || message == format!("avrdude: {expected}")
+            }) {
+                return Err("Missing full-length AVRDUDE verification report".into());
+            }
+            if lease.grant.check_marker
+                && let Some(relay) = relay
+            {
+                mega_marker = Some(
+                    relay
+                        .mega_marker(|| {
+                            self.control.check(deadline)?;
+                            device.check(sys)
+                        })
+                        .unwrap_or(false),
+                );
+            }
+            Ok(bytes)
+        };
+        match execute() {
+            Ok(bytes) => Outcome::ToolVerified { bytes, mega_marker },
+            Err(e) if started => Outcome::Uncertain(e.to_string()),
+            Err(e) => Outcome::NotStarted(e.to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        Decision,
+        tests::{Fake, HEX, IMAGE},
+    };
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    fn run(
+        sys: &Fake,
+        profile: &str,
+        script: &'static [u8],
+        upload: &Upload,
+        timeout: Duration,
+        progress: impl FnMut(Progress),
+    ) -> Result<Outcome> {
+        let root = sys.0.join("tools µ");
+        DirBuilder::new().mode(0o700).recursive(true).create(&root)?;
+        let grant = sys.review(profile)?.decide(Decision::ConfirmBoardResetAndUpload)?;
+        let lease = grant.acquire(&sys.0, HEX.to_vec(), IMAGE)?;
+        let outcome = upload.attempt(&root, &sys.0, lease, Backend::Fixture(script), timeout, progress);
+        assert_eq!(fs::read_dir(root)?.count(), 0);
+        Ok(outcome)
+    }
+
+    #[test]
+    #[ignore = "explicit pinned AVRDUDE only, synthetic Mega on two PTYs"]
+    fn pinned_mega_on_pseudoterminals() -> Result<()> {
+        use std::io::Read;
+        let sys = Fake::new()?;
+        let root = PathBuf::from(std::env::var_os("M1A_HOME").ok_or("set M1A_HOME")?);
+        let (mut board, physical, _) = super::super::serial::pseudo()?;
+        let lease = sys.approve()?.acquire(&sys.0, HEX.to_vec(), IMAGE)?;
+        let worker = std::thread::spawn(move || {
+            let mut request = Vec::new();
+            let mut flash = vec![0xff; 256];
+            let mut address = 0;
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(6) {
+                let mut buf = [0; 512];
+                match board.read(&mut buf) {
+                    Ok(n) => request.extend_from_slice(&buf[..n]),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(1));
+                        continue;
+                    }
+                    _ => break,
+                }
+                if request.len() < 6
+                    || request.len() < 6 + usize::from(u16::from_be_bytes([request[2], request[3]]))
+                {
+                    continue;
+                }
+                assert_eq!(request.iter().fold(0, |a, b| a ^ b), 0);
+                let cmd = &request[5..request.len() - 1];
+                let mut reply = vec![cmd[0], 0];
+                match cmd[0] {
+                    1 => reply.extend_from_slice(b"\x08AVRISP_2"),
+                    3 => reply.push(1),
+                    6 => address = usize::from(u16::from_be_bytes([cmd[3], cmd[4]])) * 2,
+                    0x10 | 0x11 => (),
+                    0x13 => {
+                        flash[address..address + cmd.len() - 10].copy_from_slice(&cmd[10..]);
+                    }
+                    0x14 => {
+                        let n = usize::from(u16::from_be_bytes([cmd[1], cmd[2]]));
+                        reply.extend_from_slice(&flash[address..address + n]);
+                        reply.push(0);
+                    }
+                    0x1b => reply.extend_from_slice(&[[0x1e, 0x98, 0x01][cmd[4] as usize], 0]),
+                    _ => panic!("unexpected frame {cmd:?}"),
+                }
+                let mut frame = vec![0x1b, request[1], (reply.len() >> 8) as u8, reply.len() as u8, 0x0e];
+                frame.extend_from_slice(&reply);
+                frame.push(frame.iter().fold(0, |a, b| a ^ b));
+                board.write_all(&frame).unwrap();
+                request.clear();
+            }
+            flash
+        });
+        let result = Upload::default().attempt(
+            &root,
+            &sys.0,
+            lease,
+            Backend::Simulated(physical),
+            Duration::from_secs(5),
+            |_| {},
+        );
+        let flash = worker.join().unwrap();
+        assert_eq!(result, Outcome::ToolVerified { bytes: 2, mega_marker: None });
+        assert_eq!(&flash[..2], IMAGE);
+        Ok(())
+    }
+
+    #[test]
+    fn board_recipes_exact_image_and_progress() -> Result<()> {
+        let sys = Fake::new()?;
+        for (profile, script) in [
+            (
+                "uno",
+                &br#"#!/bin/sh
+set -eu
+test "$*" = "-Cavrdude.conf -N -v -patmega328p -carduino -Pfixture -b115200 -xnoautoreset -D -Uflash:w:application.hex:i"
+test "$#" = 10
+test "$(cat avrdude.conf)" = fixture
+printf ':020000000102FB\n:00000001FF\n' | cmp - application.hex
+echo '2 bytes of flash verified' >&2
+"#[..],
+            ),
+            (
+                "mega2560",
+                &br#"#!/bin/sh
+set -eu
+test "$*" = "-Cavrdude.conf -N -v -patmega2560 -cwiring -Pfixture -b115200 -xnoautoreset -D -Uflash:w:application.hex:i"
+test "$#" = 10
+echo 'avrdude: 2 bytes of flash verified' >&2
+"#[..],
+            ),
+        ] {
+            let mut phases = vec![];
+            let result = run(&sys, profile, script, &Upload::default(), TIMEOUT, |phase| phases.push(phase))?;
+            assert_eq!(result, Outcome::ToolVerified { bytes: 2, mega_marker: None });
+            assert_eq!(phases, [Progress::Preparing, Progress::WritingAndVerifying, Progress::CheckingReport]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_untrusted_tools() -> Result<()> {
+        let sys = Fake::new()?;
+        let path = sys.0.join("tool");
+        assert!(pinned(&path, 64, BINARY).is_err());
+        fs::write(&path, b"changed")?;
+        assert!(pinned(&path, 64, CONFIG).is_err());
+        let link = sys.0.join("linked");
+        symlink(&path, &link)?;
+        assert!(pinned(&link, 64, &live::sha(b"changed")).is_err());
+
+        Ok(())
+    }
+
+    #[test]
+    fn verification_and_process_failures_are_uncertain() -> Result<()> {
+        let sys = Fake::new()?;
+        for script in [
+            &b"#!/bin/sh\nexit 0\n"[..],
+            b"#!/bin/sh\necho '12 bytes of flash verified' >&2\n",
+            b"#!/bin/sh\necho '2 bytes of flash verified' >&2\nexit 1\n",
+            b"#!/bin/sh\necho '2 bytes of flash verified' >&2\nhead -c 1048577 /dev/zero\n",
+        ] {
+            let result = run(&sys, "uno", script, &Upload::default(), TIMEOUT, |_| {})?;
+            assert!(matches!(result, Outcome::Uncertain(_)), "{result:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cancel_timeout_and_disconnect_stop_the_attempt() -> Result<()> {
+        const BLOCK: &[u8] = b"#!/bin/sh\ntouch ../started\nsleep 20 &\nwait\n";
+        let sys = Fake::new()?;
+        let cancelled = Upload::default();
+        cancelled.cancel();
+        let outcome = run(&sys, "uno", BLOCK, &cancelled, TIMEOUT, |_| {})?;
+        assert!(matches!(outcome, Outcome::NotStarted(_)));
+        let marker = sys.0.join("tools µ/started");
+        assert!(!marker.exists());
+        for action in ["cancel", "timeout", "disconnect"] {
+            let upload = Upload::default();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let outcome = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !marker.exists() && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    assert!(marker.exists());
+                    fs::remove_file(&marker).unwrap();
+                    match action {
+                        "cancel" => upload.cancel(),
+                        "disconnect" => fs::remove_file(sys.0.join("class/tty/ttyUSB0")).unwrap(),
+                        _ => {}
+                    }
+                });
+                run(&sys, "mega2560", BLOCK, &upload, Duration::from_secs(1), |_| {})
+            })?;
+            assert!(matches!(outcome, Outcome::Uncertain(_)), "{outcome:?}");
+            assert!(Instant::now() < deadline);
+        }
+        Ok(())
+    }
+}

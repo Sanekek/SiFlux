@@ -155,9 +155,9 @@ to save the copy in your active sketchbook.
   sketch. Give the file a new name. Cut moves the file on confirmation,
   while Copy duplicates the contents captured when you copied it.
   Save to apply changes on disk. Update any affected `#include` lines manually.
-- **File** creates, opens and saves projects in this book. **+ File** adds
+- **File** creates, opens and saves projects in this book. The **+** beside the editor tabs adds
   headers, C++ sources or project instructions. Ctrl+S saves, Ctrl+Shift+S
-  saves a new copy, Ctrl+F searches, F3 repeats, Ctrl+G navigates to a
+  saves a new copy, the magnifier or Ctrl+F opens search, F3 repeats, Ctrl+G navigates to a
   line, Ctrl+Z undoes typing and Ctrl+W closes the active editor.
   After 700 ms without further edits, SiFlux saves a local plaintext recovery draft.
   SiFlux automatically opens an available draft

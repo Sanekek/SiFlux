@@ -658,7 +658,7 @@ impl Tools {
             "compile_ms":build.build_ms,"compile_logs":build.logs,"flash_bytes":build.flash.len(),
             "flash_sha256":sha(&build.flash),"hex_sha256":sha(&build.hex),"simulation_requested":sketch.simulate});
         #[cfg(target_os = "linux")]
-        if matches!(sketch.board.id, "uno" | "mega2560") {
+        if firmware::upload_spec(sketch.board.id).is_some() {
             match firmware::prepare(sketch.board, &build.hex, &build.flash) {
                 Ok(manifest) => result["firmware"] = manifest,
                 Err(error) => result["firmware_error"] = json!(error.to_string()),

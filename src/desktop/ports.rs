@@ -6,6 +6,7 @@ use std::{fs, path::Path};
 const ENTRY_LIMIT: usize = 4096;
 const PORT_LIMIT: usize = 128;
 
+pub mod monitor;
 pub mod upload;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -85,7 +85,7 @@ impl Icon {
             Self::Follow(on) => ("Autoscroll", "Follow new output as it arrives.", Some(on)),
             Self::Time(on) => ("Timestamps", "Show estimated line times at the selected 8N1 baud rate.", Some(on)),
             Self::Copy => ("Copy output", "Copy displayed lines with the current filter and timestamps.", None),
-            Self::Send => ("Send", "Send to the simulated AVR (Enter).", None),
+            Self::Send => ("Send", "Send message (Enter).", None),
             Self::Clear => ("Clear output", "Hide output so far. Replay restores retained bytes.", None),
         };
         let response = ui.add_enabled(enabled, |ui: &mut Ui| {
@@ -193,7 +193,7 @@ pub(super) struct SerialView {
     baud_draft: String,
     message: String,
     // Absolute stream position so cleared bytes stay hidden as the UART tail rotates.
-    cleared: u64,
+    pub(super) cleared: u64,
 }
 
 impl SerialView {
@@ -291,31 +291,87 @@ impl Monitor {
         if self.baud == 0 {
             self.baud = 9600;
         }
-        let omitted = self.uart.0.saturating_sub(self.uart.1.len() as u64);
-        let omitted = omitted + self.result["measurement"]["uart_omitted"].as_u64().unwrap_or(0);
-        let total = omitted + self.uart.1.len() as u64;
+        #[cfg(target_os = "linux")]
+        let (source, physical_active) = match &self.physical {
+            Some(p) => (Some(&p.data), p.is_active()),
+            None => (None, false),
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (source, physical_active): (Option<&(u64, Vec<u8>)>, bool) = (None, false);
+        let stream = source.unwrap_or(&self.uart);
+        let omitted = stream.0.saturating_sub(stream.1.len() as u64);
+        let omitted = if source.is_some() {
+            omitted
+        } else {
+            omitted + self.result["measurement"]["uart_omitted"].as_u64().unwrap_or(0)
+        };
+        let has_bytes = !stream.1.is_empty();
+        let total = omitted + stream.1.len() as u64;
         let busy = self.busy();
+        let mut disconnect = false;
+        let mut connect = false;
         let view = &mut self.serial;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.add_enabled(!busy && !self.uart.1.is_empty(), Button::new("Replay 8N1")).clicked() {
+            #[cfg(target_os = "linux")]
+            if physical_active {
+                if ui.button("Disconnect").on_hover_text("Close the port and release its lock.").clicked() {
+                    disconnect = true;
+                }
+            } else if ui
+                .button("Connect…")
+                .on_hover_text("Open a read-only physical USB serial monitor. Confirmation required.")
+                .clicked()
+            {
+                connect = true;
+            }
+            if ui.add_enabled(!busy && !physical_active && has_bytes, Button::new("Replay 8N1")).clicked() {
                 view.cleared = 0;
                 self.playback = Some(Instant::now());
             }
             baud_picker(ui, &mut self.baud, &mut view.baud_draft);
             ui.add(Label::new(RichText::new(format!("{total} bytes · {omitted} omitted")).weak()).truncate());
         });
+        #[cfg(target_os = "linux")]
+        if disconnect {
+            self.disconnect_physical();
+        }
+        #[cfg(target_os = "linux")]
+        if connect {
+            self.connect_requested = true;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (disconnect, connect);
     }
 
     pub(super) fn serial(&mut self, ui: &mut Ui, wiring: bool) {
+        #[cfg(target_os = "linux")]
+        let physical_info = self
+            .physical
+            .as_ref()
+            .map(|p| (p.status_label(), p.is_active(), p.allow_tx, p.tx_pending, p.tx_error.clone()));
+        #[cfg(target_os = "linux")]
+        if let Some(((color, label), _, _, _, tx_error)) = &physical_info {
+            ui.colored_label(*color, label);
+            if let Some(error) = tx_error {
+                ui.colored_label(Color32::LIGHT_RED, format!("TX · {error}"));
+            }
+        } else if self.result["measurement"]["uart_port"] == "Serial1" {
+            ui.label("Serial1 (UART1) output · USB Serial is unavailable.");
+        }
+        #[cfg(not(target_os = "linux"))]
         if self.result["measurement"]["uart_port"] == "Serial1" {
             ui.label("Serial1 (UART1) output · USB Serial is unavailable.");
         }
-        let omitted = self.uart.0.saturating_sub(self.uart.1.len() as u64);
+        #[cfg(target_os = "linux")]
+        let stream = self.physical.as_ref().map_or(&self.uart, |p| &p.data);
+        #[cfg(not(target_os = "linux"))]
+        let stream = &self.uart;
+        let omitted = stream.0.saturating_sub(stream.1.len() as u64);
         let view = &mut self.serial;
-        let mut n = self.uart.1.len();
+        let mut n = stream.1.len();
         if let Some(start) = self.playback {
             n = n.min((start.elapsed().as_secs_f32() * self.baud as f32 / 10.) as usize);
-            if n < self.uart.1.len() {
+            if n < stream.1.len() {
                 ui.ctx().request_repaint_after(Duration::from_millis(16));
             } else {
                 self.playback = None;
@@ -339,7 +395,7 @@ impl Monitor {
                 let resume = toggle && view.options.follow;
                 view.options.timestamps ^= Icon::Time(view.options.timestamps).button(ui, self.preview, true);
                 ui.separator();
-                let mut output = view.output(&self.uart.1[..n], omitted, self.baud);
+                let mut output = view.output(&stream.1[..n], omitted, self.baud);
                 if Icon::Copy.button(ui, self.preview, !output.is_empty()) {
                     ui.ctx().copy_text(output.clone());
                 }
@@ -354,31 +410,65 @@ impl Monitor {
         ui.separator();
         let area = ui.available_rect_before_wrap();
         let (lines, composer) = area.split_top_bottom_at_y((area.bottom() - 31.).max(area.top()));
-        let op = self.worker.as_ref().filter(|w| w.interactive && !w.handle.is_finished()).map(|w| &w.op);
-        let unavailable = match op {
-            Some(_)
-                if self
-                    .source
-                    .as_ref()
-                    .is_some_and(|(_, board)| embedded_lab::desktop::check_pin(board) == Some("GPIO13")) =>
-            {
-                Some("ESP UART capture only · send unavailable")
-            }
-            None => Some("Start a live AVR circuit to send"),
-            Some(_) if self.contacts.paused => Some("Resume to send"),
-            Some(_) if self.contacts.stop || self.contacts.restart => Some("Simulation stopping"),
-            Some(op) => match op.uart_status() {
-                UartStatus::Unavailable => Some("Waiting for UART · check Serial.begin or update simulator"),
-                UartStatus::Sending => Some("Sending…"),
-                UartStatus::Ready => None,
-            },
+        #[cfg(target_os = "linux")]
+        let physical_mode =
+            physical_info.as_ref().map(|(_, active, allow_tx, pending, _)| (*active, *allow_tx, *pending));
+        #[cfg(not(target_os = "linux"))]
+        let physical_mode: Option<(bool, bool, bool)> = None;
+        let op = if physical_mode.is_some() {
+            None
+        } else {
+            self.worker.as_ref().filter(|w| w.interactive && !w.handle.is_finished()).map(|w| &w.op)
         };
+        let unavailable = if let Some((active, allow_tx, pending)) = physical_mode {
+            if !allow_tx {
+                Some("Read-only session · enable TX when connecting")
+            } else if !active {
+                Some("Reconnect to send")
+            } else if pending {
+                Some("Sending…")
+            } else {
+                None
+            }
+        } else {
+            match op {
+                Some(_)
+                    if self
+                        .source
+                        .as_ref()
+                        .is_some_and(|(_, board)| embedded_lab::desktop::check_pin(board) == Some("GPIO13")) =>
+                {
+                    Some("ESP UART capture only · send unavailable")
+                }
+                None => Some("Start a live AVR circuit to send"),
+                Some(_) if self.contacts.paused => Some("Resume to send"),
+                Some(_) if self.contacts.stop || self.contacts.restart => Some("Simulation stopping"),
+                Some(op) => match op.uart_status() {
+                    UartStatus::Unavailable => Some("Waiting for UART · check Serial.begin or update simulator"),
+                    UartStatus::Sending => Some("Sending…"),
+                    UartStatus::Ready => None,
+                },
+            }
+        };
+        let composer_live = physical_mode.map_or(op.is_some(), |(active, allow_tx, _)| active && allow_tx);
+        #[cfg(target_os = "linux")]
+        let physical = self.physical.as_mut();
+        #[cfg(not(target_os = "linux"))]
+        let physical: Option<&mut ()> = None;
         view.composer(
             &mut pane(ui, composer, "serial-composer"),
             self.preview,
             unavailable,
-            op.is_some(),
-            |bytes| op.is_some_and(|op| op.send_uart(bytes)),
+            composer_live,
+            |bytes| {
+                #[cfg(target_os = "linux")]
+                if let Some(p) = physical {
+                    return p.send(bytes);
+                }
+                #[cfg(not(target_os = "linux"))]
+                let _ = physical;
+                op.is_some_and(|op| op.send_uart(bytes))
+            },
         );
         // The wiring scrollbar uses the panel color for inactive widgets.
         // Keep that style local to the output, away from text inputs.

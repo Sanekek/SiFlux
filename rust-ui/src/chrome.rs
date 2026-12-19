@@ -620,6 +620,13 @@ impl App {
             if item(ui, "USB serial ports…", "", true) {
                 self.dialog = Some(Dialog::Ports(crate::ports::Ports::load(ui.ctx())));
             }
+            #[cfg(target_os = "linux")]
+            if item(ui, "Connect serial monitor…", "", true) {
+                self.dialog = Some(Dialog::SerialConnect(Box::new(crate::serial_port::Flow::new(
+                    ui.ctx(),
+                    self.monitor.baud,
+                ))));
+            }
             if item(ui, "Serial monitor", "", true) {
                 self.monitor.tab = 2;
                 self.monitor.show = true;

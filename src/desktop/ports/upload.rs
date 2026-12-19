@@ -15,14 +15,14 @@ use std::{
 };
 
 pub mod avrdude;
-mod serial;
+pub(super) mod serial;
 
-const SYS: &str = "/sys";
-const TTL: Duration = Duration::from_secs(30);
+pub(super) const SYS: &str = "/sys";
+pub(super) const TTL: Duration = Duration::from_secs(30);
 
-struct Device {
-    port: Port,
-    location: String,
+pub(super) struct Device {
+    pub(super) port: Port,
+    pub(super) location: String,
     usb: File,
     tty: File,
 }
@@ -37,7 +37,7 @@ fn same(a: &File, b: &File) -> Result<bool> {
 }
 
 impl Device {
-    fn identify(sys: &Path, selected: &Port) -> Result<Self> {
+    pub(super) fn identify(sys: &Path, selected: &Port) -> Result<Self> {
         let inventory = scan(sys)?;
         if inventory.truncated
             || inventory.skipped != 0
@@ -65,13 +65,17 @@ impl Device {
         Ok(Self { port, location, usb: directory(&usb)?, tty: directory(&tty)? })
     }
 
-    fn check(&self, sys: &Path) -> Result<()> {
+    pub(super) fn check(&self, sys: &Path) -> Result<()> {
         let current = Self::identify(sys, &self.port)?;
         if current.location != self.location || !same(&current.usb, &self.usb)? || !same(&current.tty, &self.tty)?
         {
             return Err("USB connection replaced. Review the board again.".into());
         }
         Ok(())
+    }
+
+    pub(super) fn lock_usb(&self) -> Result<()> {
+        self.usb.try_lock().map_err(|_| "USB device busy or exclusive locking unavailable".into())
     }
 }
 
@@ -266,7 +270,7 @@ mod tests {
     #[test]
     fn explicit_reset_consent_expiry_and_changed_payload() -> Result<()> {
         let sys = Fake::new()?;
-        assert!(sys.review("mega1280").is_err());
+        assert!(sys.review("leonardo").is_err());
         let review = sys.review("uno")?;
         assert_eq!(review.target().2["mcu"], "atmega328p");
         assert!(review.decide(Decision::Deny).is_err());

@@ -39,6 +39,14 @@ impl Ports {
     }
 
     pub fn list(&mut self, ui: &mut Ui, picking: bool) -> Option<Port> {
+        self.list_action(ui, picking.then_some("Review…"))
+    }
+
+    pub fn list_with(&mut self, ui: &mut Ui, action: &str) -> Option<Port> {
+        self.list_action(ui, Some(action))
+    }
+
+    fn list_action(&mut self, ui: &mut Ui, action: Option<&str>) -> Option<Port> {
         let mut selected = None;
         ui.label("Refresh after connecting or unplugging a device. USB details cannot verify a board’s identity.");
         if let Self::Loading(rx) = self {
@@ -75,11 +83,11 @@ impl Ports {
                             ui.strong(format!("/dev/{}", port.tty));
                             ui.monospace(format!("{:04x}:{:04x}", port.vendor, port.product));
                             ui.label(port.driver.as_deref().unwrap_or("Unknown driver"));
-                            if picking {
+                            if let Some(label) = action {
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     let valid = !rows.truncated && rows.skipped == 0 && port.driver.is_some();
                                     if ui
-                                        .add_enabled(valid, Button::new("Review…"))
+                                        .add_enabled(valid, Button::new(label))
                                         .on_disabled_hover_text("Check the driver and refresh the full port list.")
                                         .clicked()
                                     {

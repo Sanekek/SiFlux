@@ -44,3 +44,37 @@ The baseline is the saved working tree immediately before the second cleanup, in
 - The [RGB fixture](../fixtures/multi.json) has 11 parts including the Uno. Copy and drag use r1 and red. Drag repeats a fixed offset or alternates offsets 20 units apart. Routing starts with empty routes and runs to completion. The UI tests run 12 settling frames per view, then measure egui layout, dialogs and draft checks at 1362 × 822 without GPU presentation. These timings do not measure FPS, input latency, agent inference or firmware execution.
 - The local reproduction bundle is under `target/refactor-bench/`. Run `bash target/refactor-bench/reproduce.sh` from the trusted checkout with cached Cargo sources, Python 3, taskset and Sway. The script rebuilds both snapshots in temporary folders and prints their location. Raw data are in `samples.csv` and `windows.jsonl`. The bundle is a local build artifact and can be removed by Cargo clean.
 - SHA-256 of the sorted source checksum listing, produced by the reproduction script, was `2b0dbdcce0393c9c2451b71c33fc49250443404fe5204ec130e1b54f997f1498` before and `cabadb1c5197dd105a77678e6202308ed271713e3722af199edf33414a974e4a` after. The UI lockfile SHA-256 was `5c9687ac9ec9fb505d313b51c365537d7afaffbceaadaa67ef989e2d90fda691`.
+
+## Logic analyzer
+
+Linux x86-64, 19 December 2026. The release benchmark uses the
+[RGB circuit and synthetic capture](src/tests.rs), both sidebars open,
+the pin inspector selected, a 1362 × 822 viewport and a 452-point output
+panel. Six digital lanes toggle at different rates and two analog lanes
+ramp in opposite directions. Records are 100 ticks apart at 16 MHz.
+The pointer moves across the plot. Each sample times one egui frame and
+tessellation, excluding data generation, simulator execution, GPU work,
+presentation and input latency.
+
+| Eight visible lanes | Median frame | 95th percentile |
+|---|---:|---:|
+| One new record before each frame, ending at 65,536 | 10.525 ms | 12.110 ms |
+| Inspecting the same 65,536 records | 3.508 ms | 4.121 ms |
+
+Values are the medians of the five per-process statistics. Each process
+ran the growing case first and then the fixed case. Each case discarded
+12 settling frames and measured 100. On fixed data the renderer reuses
+waveform shapes. Changing the signal, time range, lane rectangle or visible
+record count rebuilds them. Cursor positions and readouts update independently.
+The benchmark measures two workloads on the same build. Timings vary with
+host load and CPU frequency.
+
+Reproduce from `rust-ui/` on Linux with cached dependencies. The recorded
+runs used logical CPU 2 of an Intel Core i5-13420H, the powersave governor
+and rustc 1.99.1. The test needs no display, firmware tools or hardware.
+
+```sh
+for run in 1 2 3 4 5; do
+  taskset -c 2 cargo test --release --locked --offline analyzer_full_buffer_benchmark -- --ignored --nocapture
+done
+```

@@ -296,6 +296,42 @@ impl Panes {
         self.section = 2;
     }
 }
+fn file_tab(ui: &mut Ui, rect: Rect, name: &str, selected: bool) -> (bool, bool) {
+    let id = Id::new(("file-tab", name));
+    let mut label = rect;
+    label.max.x -= 28.;
+    let button = Rect::from_min_max(label.right_top(), rect.max);
+    let open = ui.interact(label, id, Sense::click());
+    let close = ui.interact(button, id.with("close"), Sense::click()).on_hover_text("Close tab");
+    let hot = open.hovered() || open.has_focus() || close.hovered() || close.has_focus();
+    let p = ui.painter();
+    if selected || hot {
+        p.rect_filled(rect, 0., if selected { rgb(0x292a2d) } else { rgb(0x212225) });
+    }
+    if selected {
+        p.hline(rect.left() + 12. ..=rect.right() - 10., rect.bottom() - 1., Stroke::new(2_f32, rgb(0xd6d8db)));
+    }
+    text(
+        p,
+        label.left_center() + vec2(12., 0.),
+        Align2::LEFT_CENTER,
+        name,
+        13.,
+        if selected || hot { Color32::WHITE } else { MUTED },
+    );
+    if selected || hot {
+        let c = button.center() - vec2(4., 0.);
+        let highlight = close.hovered() || close.has_focus();
+        if highlight {
+            p.rect_filled(Rect::from_center_size(c, Vec2::splat(20.)), 2., rgb(0x454649));
+        }
+        for d in [vec2(4., 4.), vec2(4., -4.)] {
+            p.line_segment([c - d, c + d], Stroke::new(1.4_f32, if highlight { INK } else { MUTED }));
+        }
+    }
+    (open.clicked(), close.clicked())
+}
+
 impl App {
     pub fn quit(&mut self, ctx: &Context) {
         if self.dirty() || self.monitor.busy() {
@@ -1044,46 +1080,49 @@ impl App {
         if !self.panes.tabs.contains(&self.active) {
             self.panes.tabs.push(self.active.clone())
         }
-        let search_width = (r.width() - 240.).clamp(70., 208.);
-        let find = Rect::from_min_size(r.right_top() + vec2(-search_width - 12., 6.), vec2(search_width, 29.));
-        let add = Rect::from_min_size(find.min - vec2(72., 0.), vec2(66., 29.));
-        let mut tabs = pane(ui, Rect::from_min_max(r.min, add.left_bottom() + vec2(0., 7.)), "tabs");
+        let bar = Rect::from_min_size(r.min, vec2(r.width(), 37.));
+        ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, SEP);
+        let Some(code) = self.project.files.get(&self.active) else { return };
+        let find = self.editor.search(ui, bar, code);
+        let strip = Rect::from_min_max(bar.min + vec2(3., 0.), pos2(find.left() - 33., bar.bottom()));
+        let mut tabs = pane(ui, strip, "tabs");
         let mut x = 0.;
         let mut close = false;
         ScrollArea::horizontal().scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden).show(
             &mut tabs,
             |ui| {
                 for name in &self.panes.tabs {
-                    let w = (name.len() as f32 * 7.8 + 65.).round();
-                    let selected = name == &self.active;
-                    if tab(ui, x, name, w - 27., selected).clicked() {
+                    let w = ui.painter().layout_no_wrap(name.clone(), FontId::monospace(13.), INK).size().x.ceil()
+                        + 52.;
+                    let rect = Rect::from_min_size(ui.max_rect().min + vec2(x, 0.), vec2(w, bar.height()));
+                    let (open, dismiss) = file_tab(ui, rect, name, name == &self.active);
+                    if open || dismiss {
                         self.active = name.clone();
+                        close = dismiss;
                     }
-                    let button = Rect::from_min_size(ui.max_rect().min + vec2(x + w - 27., 0.), vec2(27., 39.));
-                    if selected {
-                        ui.painter().rect_filled(button, 0., PAPER);
-                        ui.painter().hline(button.x_range(), button.top() + 1., Stroke::new(2_f32, INK));
-                    }
-                    if ui.interact(button, ui.id().with(("close", name)), Sense::click()).clicked() {
-                        self.active = name.clone();
-                        close = true
-                    }
-                    text(ui.painter(), button.center(), Align2::CENTER_CENTER, "×", 16., INK);
-                    x += w;
+                    x += w + 3.;
                 }
-                ui.set_min_size(vec2(x, 39.));
+                ui.set_min_size(vec2(x, bar.height()));
             },
         );
         if close {
             self.close_tab();
             return;
         }
-        if flat(ui, add, "+ File", false).clicked() {
+        let center = pos2((strip.left() + x).min(strip.right()) + 15., bar.center().y);
+        let add = Rect::from_center_size(center, Vec2::splat(30.));
+        let new = ui.interact(add, Id::new("new-file-tab"), Sense::click()).on_hover_text("New file");
+        if new.hovered() || new.has_focus() {
+            ui.painter().rect_filled(add, 2., rgb(0x292a2d));
+        }
+        for d in [vec2(6., 0.), vec2(0., 6.)] {
+            ui.painter().line_segment([center - d, center + d], Stroke::new(1.4_f32, MUTED));
+        }
+        if new.clicked() {
             self.dialog = Some(Dialog::new_file())
         }
         if let Some(code) = self.project.files.get_mut(&self.active) {
-            self.editor.search(ui, find, code);
-            let paper = Rect::from_min_max(r.min + vec2(0., 42.), r.max);
+            let paper = Rect::from_min_max(bar.left_bottom(), r.max);
             ui.painter().rect_filled(paper, 0., PAPER);
             let mut source = pane(ui, paper, "source");
             if self.editor.show(&mut source, &self.active, code) {

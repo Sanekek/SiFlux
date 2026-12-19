@@ -432,6 +432,56 @@ fn sidebar_click(app: &mut App, ctx: &Context, label: &str) {
 }
 
 #[test]
+fn editor_tabs_switch_close_and_create_files() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("RGB");
+    app.wiring = false;
+    let original = app.active.clone();
+    app.project.files.insert("extra.h".into(), String::new());
+    app.panes.tabs = vec![original.clone(), "extra.h".into()];
+    frame(&mut app, &ctx, vec![]);
+    let center = |id| ctx.read_response(id).unwrap().rect.center();
+    let extra = Id::new(("file-tab", "extra.h"));
+    click(&mut app, &ctx, center(extra));
+    assert_eq!(app.active, "extra.h");
+    click(&mut app, &ctx, center(extra.with("close")));
+    assert_eq!(app.active, original);
+    assert!(app.project.files.contains_key("extra.h"));
+    frame(&mut app, &ctx, vec![]);
+    click(&mut app, &ctx, center(Id::new("new-file-tab")));
+    assert!(matches!(app.dialog, Some(Dialog::FileName(None, _))));
+}
+
+#[test]
+fn compact_search_repeats_after_collapsing() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("RGB");
+    app.wiring = false;
+    app.project.files.insert(
+        app.active.clone(),
+        "first
+needle
+needle"
+            .into(),
+    );
+    frame(&mut app, &ctx, vec![]);
+    let find = Id::new("find-in-tab");
+    click(&mut app, &ctx, ctx.read_response(find).unwrap().rect.center());
+    frame(&mut app, &ctx, vec![]);
+    assert!(ctx.memory(|m| m.has_focus(Id::new("editor-find"))));
+    frame(&mut app, &ctx, vec![Event::Text("needle".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.editor.line, 1);
+    assert!(ctx.read_response(find).is_some());
+    frame(&mut app, &ctx, vec![key(Key::F3, Modifiers::NONE)]);
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.editor.line, 2);
+    frame(&mut app, &ctx, vec![key(Key::F, Modifiers::CTRL)]);
+    assert!(ctx.memory(|m| m.has_focus(Id::new("editor-find"))));
+}
+
+#[test]
 fn sidebar_icons_toggle_and_keep_their_positions_in_source_view() {
     let (_fixture, mut app, ctx) = desktop();
     app.new_project("RGB");

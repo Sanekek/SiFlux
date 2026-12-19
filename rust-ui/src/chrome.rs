@@ -3,6 +3,117 @@ use crate::{App, Dialog, FileClipboard, Project, theme::*};
 use eframe::egui::*;
 use serde::{Deserialize, Serialize};
 
+const RAIL: f32 = 44.;
+const SECTIONS: [&str; 3] = ["Parts", "Pin inspector", "Files"];
+
+// egui rounds rectangle radii to whole points. Sample each half-point corner
+// at its two tangents and midpoint so the folder and rectangles match.
+fn rail_outline(corners: &[Pos2], stroke: Stroke) -> Shape {
+    const RADIUS: f32 = 0.5;
+    let n = corners.len();
+    let mut path = Vec::with_capacity(3 * n);
+    for (i, &corner) in corners.iter().enumerate() {
+        let a = (corners[(i + n - 1) % n] - corner).normalized();
+        let b = (corners[(i + 1) % n] - corner).normalized();
+        // The folder tab has two 45-degree turns. All other turns are 90 degrees.
+        let trim = if a.dot(b) < -0.5 { RADIUS * (std::f32::consts::SQRT_2 - 1.) } else { RADIUS };
+        let center = (a + b).normalized() * trim.hypot(RADIUS);
+        path.push(corner + a * trim);
+        path.push(corner + center - center.normalized() * RADIUS);
+        path.push(corner + b * trim);
+    }
+    Shape::closed_line(path, stroke)
+}
+
+fn sidebar_rail(ui: &mut Ui, panes: &mut Panes, parts: bool, reviewing: bool) {
+    let rail = ui.max_rect();
+    let p = ui.painter();
+    p.vline(rail.right() - 0.5, rail.y_range(), SEP);
+    if !parts && panes.section == 0 && !reviewing {
+        panes.section = 2;
+    }
+    let buttons = std::array::from_fn::<_, { SECTIONS.len() }, _>(|index| {
+        let slot = Rect::from_min_size(rail.min + vec2(0., 3. + index as f32 * RAIL), Vec2::splat(RAIL));
+        let enabled = !reviewing && (index != 0 || parts);
+        let sense = if enabled { Sense::click() } else { Sense::hover() };
+        let res = ui.interact(slot, Id::new(("sidebar", SECTIONS[index])), sense);
+        if enabled && res.clicked() {
+            panes.layout.left = !panes.layout.left || panes.section != index;
+            panes.section = index;
+        }
+        (res, enabled)
+    });
+    for (index, (res, enabled)) in buttons.into_iter().enumerate() {
+        let slot = res.rect;
+        let name = SECTIONS[index];
+        let selected = enabled && panes.layout.left && panes.section == index;
+        res.widget_info(|| {
+            WidgetInfo::selected(WidgetType::SelectableLabel, enabled && ui.is_enabled(), selected, name)
+        });
+        let hot = enabled && (res.hovered() || res.has_focus());
+        if selected || hot {
+            p.rect_filled(slot.shrink(5.), 2., if hot { BORDER } else { rgb(0x292a2d) });
+        }
+        if selected {
+            p.rect_filled(Rect::from_center_size(slot.left_center() + vec2(1., 0.), vec2(2., 24.)), 1., INK);
+        }
+        let stroke = Stroke::new(
+            1.6_f32,
+            if !enabled {
+                rgb(0x66696e)
+            } else if selected || hot {
+                Color32::WHITE
+            } else {
+                MUTED
+            },
+        );
+        let at = |x, y| slot.center() + vec2(x, y);
+        match index {
+            0 => {
+                p.add(rail_outline(&[at(-6.5, -6.5), at(6.5, -6.5), at(6.5, 6.5), at(-6.5, 6.5)], stroke));
+                p.circle_filled(at(-3., -3.), 1.3, stroke.color);
+                for d in [-4., 0., 4.] {
+                    for sign in [-1., 1.] {
+                        p.line_segment([at(d, sign * 6.), at(d, sign * 10.)], stroke);
+                        p.line_segment([at(sign * 6., d), at(sign * 10., d)], stroke);
+                    }
+                }
+            }
+            1 => {
+                p.add(rail_outline(&[at(-10., -9.), at(10., -9.), at(10., 4.), at(-10., 4.)], stroke));
+                p.line_segment([at(0., 4.), at(0., 8.5)], stroke);
+                p.line_segment([at(-5., 8.5), at(5., 8.5)], stroke);
+                p.add(Shape::line(
+                    vec![at(-7., 0.), at(-3., 0.), at(-3., -5.), at(3., -5.), at(3., 0.), at(7., 0.)],
+                    stroke,
+                ));
+            }
+            _ => {
+                p.add(rail_outline(
+                    &[at(-10., -8.), at(-3., -8.), at(0., -5.), at(10., -5.), at(10., 8.), at(-10., 8.)],
+                    stroke,
+                ));
+                p.line_segment([at(-10., -1.), at(10., -1.)], stroke);
+            }
+        }
+        if enabled {
+            res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name);
+        } else {
+            res.on_hover_text(if reviewing {
+                "Finish reviewing changes first"
+            } else {
+                "Parts · Available while editing wiring"
+            });
+        }
+    }
+    if reviewing {
+        let slot = Rect::from_min_size(rail.min + vec2(0., 3. + 3. * RAIL), Vec2::splat(RAIL));
+        if flat(ui, slot.shrink(5.), "±", panes.layout.left).on_hover_text("Changes").clicked() {
+            panes.layout.left = !panes.layout.left;
+        }
+    }
+}
+
 type MenuItem<'a> = &'a dyn Fn(&mut Ui, &str, &str, bool) -> bool;
 fn menu(ui: &mut Ui, name: &str, width: f32, column: f32, content: impl FnOnce(&mut Ui, MenuItem<'_>)) {
     let res = ui.button(name);
@@ -28,7 +139,7 @@ fn menu(ui: &mut Ui, name: &str, width: f32, column: f32, content: impl FnOnce(&
 }
 pub(crate) fn item(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool, column: f32) -> bool {
     let (r, res) = ui.allocate_exact_size(
-        vec2(ui.available_width(), 31.),
+        vec2(ui.available_width(), ((ui.ctx().content_rect().height() - 64.) / 18.).clamp(25., 31.)),
         if enabled { Sense::click() } else { Sense::hover() },
     );
     let selected = enabled && (res.hovered() || res.has_focus());
@@ -433,7 +544,7 @@ impl App {
                 self.dialog = Some(Dialog::Delete(self.active.clone()))
             }
         });
-        menu(ui, "Tools", 280., 170., |ui, item| {
+        menu(ui, "Tools", 294., 203., |ui, item| {
             if item(ui, "Setup and folders…", "", true) {
                 self.dialog = Some(Dialog::Setup(Box::new(crate::setup::Status::new(&self.book))));
             }
@@ -446,6 +557,15 @@ impl App {
             }
             if item(ui, "Go to first diagnostic", "F8", true) {
                 self.diagnostic()
+            }
+            separator(ui);
+            for (label, slow) in [("Replay 1 Hz", true), ("Replay 2 Hz", false)] {
+                if item(ui, label, "", idle) {
+                    let r = self.monitor.replay(slow);
+                    self.report(r);
+                    self.panes.section = 1;
+                    self.panes.layout.left = true;
+                }
             }
             separator(ui);
             let examples = [
@@ -461,14 +581,6 @@ impl App {
             {
                 if item(ui, label, if kind == "RGB" { "Ctrl+Shift+N" } else { "" }, idle) {
                     self.new_project(kind)
-                }
-            }
-            for (label, slow) in [("Replay 1 Hz", true), ("Replay 2 Hz", false)] {
-                if item(ui, label, "", idle) {
-                    let r = self.monitor.replay(slow);
-                    self.report(r);
-                    self.panes.section = 1;
-                    self.panes.layout.left = true;
                 }
             }
         });
@@ -815,22 +927,17 @@ impl App {
             pending.review.list(&mut body);
             return;
         }
-        let mut x = 0.;
-        let tabs = if r.width() < 285. {
-            [("Parts", 59.), ("Pins", 56.), ("Files", 60.)]
-        } else {
-            [("Parts", 74.), ("Pin inspector", 137.), ("Files", 74.)]
-        };
-        for (i, (name, w)) in tabs.into_iter().enumerate() {
-            if i == 0 && (!self.wiring || self.monitor.sample.ready) {
-                continue;
-            }
-            if tab(ui, x, name, w, self.panes.section == i).clicked() {
-                self.panes.section = i
-            }
-            x += w;
-        }
-        let area = Rect::from_min_max(r.min + vec2(0., 39.), r.max);
+        let heading = Rect::from_min_size(r.min, vec2(r.width(), 39.));
+        text(
+            ui.painter(),
+            heading.left_center() + vec2(14., 0.),
+            Align2::LEFT_CENTER,
+            SECTIONS[self.panes.section],
+            13.,
+            INK,
+        );
+        ui.painter().hline(heading.x_range(), heading.bottom() - 0.5, SEP);
+        let area = Rect::from_min_max(heading.left_bottom(), r.max);
         let mut body = pane(ui, area, "side");
         if self.panes.section == 0
             && self.wiring
@@ -883,7 +990,9 @@ impl App {
                 if self.monitor.source.is_none() {
                     inspector.strong("Replay");
                 }
-                self.monitor.inspector(&mut inspector, stale);
+                ScrollArea::vertical()
+                    .id_salt("trace-inspector")
+                    .show(&mut inspector, |ui| self.monitor.inspector(ui, stale));
             } else if self.monitor.analyzer.available() {
                 if stale {
                     inspector.colored_label(Color32::YELLOW, "Previous snapshot");
@@ -1123,7 +1232,9 @@ impl App {
                 refreshed = self.agent.limits.show(ui);
             });
         });
-        let compose = Rect::from_min_max(r.left_bottom() - vec2(0., 125.), r.max);
+        // Leave space for two rows of history when the capture dock spans the window.
+        let compose_height = (r.height() - 170.).clamp(80., 125.);
+        let compose = Rect::from_min_max(r.left_bottom() - vec2(0., compose_height), r.max);
         let mut settings =
             pane(ui, Rect::from_min_max(compose.min - vec2(0., 62.), compose.right_top()), "chat-settings");
         settings.horizontal(|ui| {
@@ -1268,16 +1379,14 @@ impl App {
     fn status(&mut self, ui: &mut Ui) {
         let r = ui.max_rect();
         let left = r.min + vec2(8., 2.);
-        let side = Rect::from_min_size(left, vec2(116., 30.));
         let chat = Rect::from_min_size(r.right_top() - vec2(85., -2.), vec2(77., 30.));
         let output =
             Rect::from_min_size(chat.min - vec2(if self.ai_disabled { 7. } else { 89. }, 0.), vec2(84., 30.));
-        for (rect, label, on, index) in [
-            (side, "Side panel", &mut self.panes.layout.left, 0),
-            (output, "Output", &mut self.monitor.show, 1),
-            (chat, "Codex", &mut self.panes.layout.right, 2),
+        for (rect, label, on, is_chat) in [
+            (output, "Output", &mut self.monitor.show, false),
+            (chat, "Codex", &mut self.panes.layout.right, true),
         ] {
-            if index == 2 && self.ai_disabled {
+            if is_chat && self.ai_disabled {
                 continue;
             }
             if flat(ui, rect, &format!("  {label}"), *on).clicked() {
@@ -1286,15 +1395,15 @@ impl App {
             let icon = Rect::from_center_size(rect.left_center() + vec2(16., 0.), vec2(12., 12.));
             let pen = Stroke::new(1.3_f32, INK);
             ui.painter().rect_stroke(icon, 0., pen, StrokeKind::Inside);
-            if index == 1 {
+            if !is_chat {
                 ui.painter().hline(icon.x_range(), icon.bottom() - 4., pen);
             } else {
-                ui.painter().vline(icon.left() + 4. + index as f32 * 2., icon.y_range(), pen);
+                ui.painter().vline(icon.right() - 4., icon.y_range(), pen);
             }
         }
-        let mut x = side.right() + 24.;
+        let mut x = left.x + 6.;
         if self.project.graph.is_some() && self.agent.pending.is_none() {
-            let toggle = Rect::from_min_size(side.right_top() + vec2(12., 0.), vec2(108., 30.));
+            let toggle = Rect::from_min_size(left, vec2(108., 30.));
             let label = if self.wiring { "Show code" } else { "Show wiring" };
             if flat(ui, toggle, label, true).clicked() {
                 self.wiring = !self.wiring;
@@ -1315,14 +1424,30 @@ impl App {
             status.max.x = volume.left() - 14.;
         }
         let p = ui.painter().with_clip_rect(status);
-        if status.width() > 330. {
+        let line = if self.editor.notice.is_empty() { &self.notice } else { &self.editor.notice };
+        let notice = p.layout_no_wrap(line.clone(), FontId::monospace(12.), MUTED);
+        if status.width() > notice.size().x + 300. {
             let (line, col) = (self.editor.line + 1, self.editor.column + 1);
             let info = format!("Local   ·   Ln {line}, Col {col}   ·   UTF-8");
             text(&p, status.right_center(), Align2::RIGHT_CENTER, &info, 12., MUTED);
         }
-        let line = if self.editor.notice.is_empty() { &self.notice } else { &self.editor.notice };
-        text(&p, status.left_center(), Align2::LEFT_CENTER, line, 12., MUTED);
+        p.galley(status.left_center() - vec2(0., notice.size().y / 2.), notice, MUTED);
         ui.interact(status, ui.id().with("status"), Sense::hover()).on_hover_text(line);
+    }
+    fn output_panel(&mut self, ctx: &Context, frame: Frame, size: Vec2, reviewing: bool, wide_capture: bool) {
+        if self.monitor.show {
+            let stale = self.stale();
+            let panel = TopBottomPanel::bottom("output")
+                .resizable(true)
+                .default_height(self.panes.layout.output_height.unwrap_or(197.))
+                .min_height(if self.monitor.tab == 3 { (size.y * 0.32).min(280.) } else { 20. })
+                .max_height((size.y - if reviewing || wide_capture { 360. } else { 230. }).max(20.))
+                .frame(frame)
+                .show(ctx, |ui| self.monitor.output(ui, stale, self.wiring));
+            if !reviewing {
+                self.panes.layout.output_height = Some(panel.response.rect.height());
+            }
+        }
     }
     pub fn layout(&mut self, ctx: &Context) {
         let title = format!("{}{}  —  SiFlux", self.project.name, if self.dirty() { " *" } else { "" });
@@ -1374,13 +1499,37 @@ impl App {
             self.header(ui)
         });
         TopBottomPanel::bottom("status").exact_height(34.).frame(frame).show(ctx, |ui| self.status(ui));
+        // Reserve enough horizontal space for both cursors and export controls.
+        // Keep the same dock across tabs so switching views doesn't move the tabs.
+        let layout = &self.panes.layout;
+        let parts = self.wiring && !self.monitor.sample.ready && self.project.graph.is_some();
+        let min_left = 180. + RAIL;
+        let left_width = if layout.left { layout.left_width.unwrap_or(side + 2.).max(min_left) } else { RAIL };
+        let right_width =
+            if layout.right && !self.ai_disabled { layout.right_width.unwrap_or(right + 2.) } else { 0. };
+        let wide_capture = self.monitor.analyzer.available() && width - left_width - right_width < 620.;
+        if wide_capture {
+            self.output_panel(ctx, frame, size, reviewing, wide_capture);
+        }
+        SidePanel::left("sidebar-rail")
+            .resizable(false)
+            .exact_width(RAIL)
+            .show_separator_line(false)
+            .frame(Frame::NONE.fill(PAPER))
+            .show(ctx, |ui| {
+                if !enabled {
+                    ui.disable();
+                }
+                sidebar_rail(ui, &mut self.panes, parts, reviewing);
+            });
+        // Saved widths include the rail, so existing layouts keep their divider position.
         for left in [true, false] {
             let layout = &self.panes.layout;
             let available = ctx.available_rect().width();
             let panel = if left && layout.left {
                 SidePanel::left("side")
-                    .default_width(layout.left_width.unwrap_or(side + 2.))
-                    .width_range(180. ..=side.max(width * 0.36))
+                    .default_width(layout.left_width.unwrap_or(side + 2.) - RAIL)
+                    .width_range(180. ..=(side.max(width * 0.36) - RAIL).max(180.))
             } else if !left && !self.ai_disabled && layout.right && (!reviewing || available >= 604.) {
                 let max = right.max(width * 0.38);
                 SidePanel::right("chat")
@@ -1402,25 +1551,15 @@ impl App {
                 let start = if left { rect.right_top() - vec2(2., 0.) } else { rect.min };
                 ui.painter().rect_filled(Rect::from_min_size(start, vec2(2., rect.height())), 0., BORDER);
             });
-            let width = Some(panel.response.rect.width());
+            let width = panel.response.rect.width();
             if left {
-                self.panes.layout.left_width = width;
+                self.panes.layout.left_width = Some(width + RAIL);
             } else if !reviewing {
-                self.panes.layout.right_width = width;
+                self.panes.layout.right_width = Some(width);
             }
         }
-        if self.monitor.show {
-            let stale = self.stale();
-            let panel = TopBottomPanel::bottom("output")
-                .resizable(true)
-                .default_height(self.panes.layout.output_height.unwrap_or(197.))
-                .min_height(if self.monitor.tab == 3 { (size.y * 0.32).min(280.) } else { 20. })
-                .max_height((size.y - if reviewing { 360. } else { 230. }).max(20.))
-                .frame(frame)
-                .show(ctx, |ui| self.monitor.output(ui, stale, self.wiring));
-            if !reviewing {
-                self.panes.layout.output_height = Some(panel.response.rect.height());
-            }
+        if !wide_capture {
+            self.output_panel(ctx, frame, size, reviewing, wide_capture);
         }
         if let Some(format) = self.monitor.analyzer.export.take()
             && self.export.is_none()
@@ -1437,7 +1576,7 @@ impl App {
             && let Some(job) = self.export.take()
         {
             self.notice = job.join().unwrap_or_else(|_| "Trace export interrupted".into());
-            self.monitor.analyzer.message = self.notice.clone();
+            self.monitor.analyzer.message.clear();
             ctx.request_repaint();
         } else if self.export.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));

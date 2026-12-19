@@ -32,6 +32,8 @@ pub fn install_handlers() -> io::Result<()> {
 /// and never relay tool output to their client, even on failure.
 #[derive(Default)]
 pub struct Control {
+    #[cfg(all(feature = "desktop", target_os = "linux"))]
+    pub(crate) firmware: std::sync::Mutex<Option<crate::desktop::ports::upload::Firmware>>,
     #[cfg(feature = "desktop")]
     pub(crate) capture: std::sync::Mutex<crate::desktop::capture::Capture>,
     #[cfg(feature = "desktop")]

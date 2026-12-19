@@ -76,6 +76,8 @@ impl Contacts {
 }
 #[derive(Default)]
 pub struct Monitor {
+    #[cfg(target_os = "linux")]
+    pub firmware: Option<Arc<embedded_lab::desktop::ports::upload::Firmware>>,
     pub(crate) analyzer: analyzer::Analyzer,
     pub contacts: Contacts,
     worker: Option<Worker>,
@@ -196,6 +198,10 @@ impl Monitor {
                     let result = done.handle.join().unwrap_or_else(|_| json!({"error":"Build worker panicked"}));
                     if let Some(batch) = done.op.take_capture() {
                         self.analyzer.append(batch);
+                    }
+                    #[cfg(target_os = "linux")]
+                    if result["firmware"].is_object() && result.get("error").is_none() {
+                        self.firmware = done.op.take_firmware().map(Arc::new);
                     }
                     self.finish(result)
                 }

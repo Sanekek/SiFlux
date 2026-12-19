@@ -32,6 +32,8 @@ use crate::boards::{Board, Pins, UNO};
 #[cfg(feature = "desktop")]
 mod esp32;
 #[cfg(all(feature = "desktop", target_os = "linux"))]
+pub(crate) mod firmware;
+#[cfg(all(feature = "desktop", target_os = "linux"))]
 pub(crate) mod history;
 
 #[cfg(all(feature = "desktop", target_os = "linux"))]
@@ -130,7 +132,7 @@ fn tool(root: &Path, name: &str) -> PathBuf {
     root.join(format!("{name}{}", env::consts::EXE_SUFFIX))
 }
 
-fn check_path(path: &Path) -> Result<()> {
+pub(crate) fn check_path(path: &Path) -> Result<()> {
     #[cfg(unix)]
     if path.canonicalize()? != path {
         return Err("linked tool path".into());
@@ -655,6 +657,13 @@ impl Tools {
             "cli_sha256":build.observer.arduino_cli,"core":"arduino:avr@1.8.8","build_args":sketch.board.args(),
             "compile_ms":build.build_ms,"compile_logs":build.logs,"flash_bytes":build.flash.len(),
             "flash_sha256":sha(&build.flash),"hex_sha256":sha(&build.hex),"simulation_requested":sketch.simulate});
+        #[cfg(target_os = "linux")]
+        if matches!(sketch.board.id, "uno" | "mega2560") {
+            match firmware::prepare(sketch.board, &build.hex, &build.flash) {
+                Ok(manifest) => result["firmware"] = manifest,
+                Err(error) => result["firmware_error"] = json!(error.to_string()),
+            }
+        }
         if let Some(plan) = &sketch.panel {
             #[cfg(target_os = "linux")]
             {
@@ -847,6 +856,18 @@ impl Tools {
             );
         } else {
             fs::remove_dir_all(dir.join("work"))?;
+            #[cfg(target_os = "linux")]
+            if result["firmware"].is_object() {
+                let mut slot = control.firmware.lock().map_err(|_| "Firmware handoff unavailable")?;
+                control.check(Instant::now() + Duration::from_secs(1))?;
+                fs::remove_file(dir.join("incomplete"))?;
+                *slot = Some(crate::desktop::ports::upload::Firmware {
+                    board: build.board,
+                    hex: build.hex,
+                    flash: build.flash,
+                });
+                return Ok(result);
+            }
         }
         fs::remove_file(dir.join("incomplete"))?;
         Ok(result)

@@ -598,6 +598,10 @@ impl App {
             if item(ui, "Build", "Ctrl+B", idle) {
                 self.ask_build(ui.ctx(), false, None)
             }
+            #[cfg(target_os = "linux")]
+            if item(ui, "Upload…", "Ctrl+U", idle && self.agent.ready()) {
+                self.ask_upload(ui.ctx())
+            }
             if item(ui, "Run & Check", "F5", idle && embedded_lab::desktop::supports_run_check(&self.board)) {
                 self.ask_build(ui.ctx(), true, None)
             }
@@ -611,6 +615,10 @@ impl App {
             }
             if item(ui, "Run history…", "", idle) {
                 self.dialog = Some(Dialog::History(crate::history::History::load(ui.ctx(), None)));
+            }
+            #[cfg(target_os = "linux")]
+            if item(ui, "USB serial ports…", "", true) {
+                self.dialog = Some(Dialog::Ports(crate::ports::Ports::load(ui.ctx())));
             }
             if item(ui, "Serial monitor", "", true) {
                 self.monitor.tab = 2;
@@ -649,16 +657,16 @@ impl App {
             if item(ui, "Keyboard shortcuts", "", true) {
                 self.dialog = Some(Dialog::Info(
                     "Keyboard shortcuts",
-                    "Ctrl+N   New sketch\nCtrl+Alt+N   New circuit\nCtrl+O   Open sketch\nCtrl+S   Save all\nCtrl+Shift+E   Show files\nCtrl+Tab   Next tab\nCtrl+F   Find\nCtrl+G   Go to line\nCtrl+B   Build\nF5   Run & Check\nEsc   Cancel build, drag or wire\nR   Rotate selection or placement\nSpace + drag   Pan\nF8   First diagnostic",
+                    "Ctrl+N   New sketch\nCtrl+Alt+N   New circuit\nCtrl+O   Open sketch\nCtrl+S   Save all\nCtrl+Shift+E   Show files\nCtrl+Tab   Next tab\nCtrl+F   Find\nCtrl+G   Go to line\nCtrl+B   Build\nCtrl+U   Upload review\nF5   Run & Check\nEsc   Cancel build, drag or wire\nR   Rotate selection or placement\nSpace + drag   Pan\nF8   First diagnostic",
                 ));
             }
             if item(ui, "About SiFlux", "", true) {
                 self.dialog = Some(Dialog::Info(
                     "About SiFlux",
                     if self.ai_disabled {
-                        "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP sketch simulation.\nReview all sources before approving a build. Physical devices are disabled."
+                        "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP sketch simulation.\nReview all sources before approving a build. Uno and Mega 2560 uploads require separate approval."
                     } else {
-                        "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP sketch simulation.\nReview all sources before approving a build. Physical devices are disabled. Send shares the indicated context with the official Codex CLI."
+                        "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP sketch simulation.\nReview all sources before approving a build. Uno and Mega 2560 uploads require separate approval. Send shares the indicated context with the official Codex CLI."
                     },
                 ));
             }
@@ -687,15 +695,17 @@ impl App {
         let p = ui.painter().clone();
         gradient(&p, r, rgb(0x292a2c), rgb(0x202123));
         p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1_f32, rgb(0x424346)));
-        let run_width = if self.project.graph.is_some() { 97. } else { 159. };
+        let compact_run = self.project.graph.is_some() || r.width() < 900.;
+        let run_width = if compact_run { 97. } else { 159. };
         let run = Rect::from_min_size(r.right_top() - vec2(run_width + 10., -6.), vec2(run_width, 32.));
-        let build = Rect::from_min_size(run.min - vec2(78., 0.), vec2(61., 32.));
-        let board_width = (r.width() - 670.).clamp(120., 216.);
+        let upload = Rect::from_min_size(run.min - vec2(92., 0.), vec2(76., 32.));
+        let build = Rect::from_min_size(upload.min - vec2(69., 0.), vec2(61., 32.));
+        let board_width = (r.width() - 753.).clamp(120., 216.);
         let board = Rect::from_min_size(build.min - vec2(board_width + 18., 1.), vec2(board_width, 34.));
         let end = if self.dev {
             (board.left() - 4.).min(r.left() + 420.)
         } else {
-            (board.left() - 86.).min(r.left() + 368.)
+            (board.left() - 4.).min(r.left() + 368.)
         };
         let menu = Rect::from_min_max(r.min + vec2(12., 6.), pos2(end, r.bottom() - 6.));
         let mut bar = pane(ui, menu, "menu");
@@ -734,6 +744,18 @@ impl App {
         if chooser.add_sized(board.size(), button).on_hover_text(format!("Select board · {name}")).clicked() {
             self.dialog = Some(Dialog::Board(crate::board_picker::Picker::new(self)));
         }
+        #[cfg(target_os = "linux")]
+        {
+            let mut actions = pane(ui, upload, "upload");
+            let enabled = !self.monitor.busy() && self.agent.ready();
+            if actions
+                .add_enabled(enabled, Button::new("Upload").min_size(upload.size()))
+                .on_hover_text("Build and review a USB upload · Ctrl+U. Confirmation required.")
+                .clicked()
+            {
+                self.ask_upload(ui.ctx());
+            }
+        }
         if self.monitor.busy() {
             if self.monitor.sample.ready {
                 if ui.place(run, Button::new("Stop").min_size(run.size())).clicked() {
@@ -765,7 +787,7 @@ impl App {
             &p,
             at + vec2(15., 0.),
             Align2::LEFT_CENTER,
-            if self.project.graph.is_some() { "Run  F5" } else { "Run & Check  F5" },
+            if compact_run { "Run  F5" } else { "Run & Check  F5" },
             13.,
             color,
         );

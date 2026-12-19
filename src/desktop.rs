@@ -1,6 +1,8 @@
 //! Trusted desktop builds only. No new CLI or MCP operations.
 //! The UI freezes the full snapshot before asking the operator to trust it.
 pub mod capture;
+#[cfg(target_os = "linux")]
+pub mod ports;
 pub use crate::design::{
     ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, analog, analog_only,
     describe, esp_adc, esp_adc_capability, esp_adc_pin, esp_gpio_direction, low_voltage, part_offset, project,
@@ -352,6 +354,8 @@ impl Operation {
 
     /// Only the desktop operator configuration may select a tool directory.
     pub fn run_with_tools(&self, snapshot: &[u8], tools: Option<&std::path::Path>) -> Value {
+        #[cfg(target_os = "linux")]
+        let _ = self.take_firmware();
         if snapshot.len() > 3_200_000 || snapshot.first() != Some(&b'{') {
             return json!({"error":"Expected a bounded sketch snapshot"});
         }

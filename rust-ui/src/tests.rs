@@ -21,7 +21,7 @@ thread_local! {
         const { RefCell::new((0, None)) };
 }
 
-struct Fixture(PathBuf);
+pub(super) struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
         BOOK_GUARD.with(|state| {
@@ -403,7 +403,7 @@ fn approval_bound_to_exact_board_and_inputs() {
     assert!(!app.monitor.busy());
 }
 
-fn desktop() -> (Fixture, App, Context) {
+pub(super) fn desktop() -> (Fixture, App, Context) {
     let fixture = Fixture::new();
     let app = fixture.app();
     (fixture, app, context())
@@ -1340,6 +1340,11 @@ fn dev_menu_is_in_the_top_bar_only_in_dev_mode() {
     app.dev = true;
     let labels = labels(&mut app, &ctx);
     let menu = |name: &str| labels.iter().find(|(text, ..)| text == name).map(|(_, rect, clip)| (*rect, *clip));
+    #[cfg(target_os = "linux")]
+    for name in ["Upload", "Build", "Run  F5"] {
+        let (rect, clip) = menu(name).unwrap();
+        assert!(clip.contains_rect(rect), "{name} clipped at minimum width");
+    }
     let (dev, clip) = menu("Dev").unwrap();
     let (help, _) = menu("Help").unwrap();
     assert!(
@@ -3349,4 +3354,73 @@ fn pin_picker_adds_a_batch_and_keeps_compatible_layouts() {
     app.select_board("uno".into()).unwrap();
     frame(&mut app, &ctx, vec![]);
     assert_eq!(app.canvas.test_pins.len(), 3);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn usb_inventory_shows_partial_results_and_handles_worker_loss() {
+    use embedded_lab::desktop::ports::{Inventory, Port};
+    use ports::Ports;
+    let (_fixture, mut app, ctx) = desktop();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    app.dialog = Some(Dialog::Ports(Ports::Loading(rx)));
+    assert!(dialog_labels(&mut app, &ctx).contains("Reading Linux"));
+    let port = Port {
+        tty: "ttyACM0".into(),
+        vendor: 0x2341,
+        product: 0x43,
+        driver: Some("cdc_acm".into()),
+        serial: None,
+    };
+    assert!(tx.send(Ok(Inventory { ports: vec![port], skipped: 1, truncated: true })).is_ok());
+    let labels = dialog_labels(&mut app, &ctx);
+    for text in ["Skipped 1", "incomplete", "/dev/ttyACM0", "2341:0043", "cdc_acm", "Unavailable"] {
+        assert!(labels.contains(text), "{labels}");
+    }
+    app.dialog = Some(Dialog::Ports(Ports::Ready(Ok(Inventory::default()))));
+    assert!(dialog_labels(&mut app, &ctx).contains("No ttyACM"));
+    let (_, rx) = std::sync::mpsc::sync_channel(1);
+    app.dialog = Some(Dialog::Ports(Ports::Loading(rx)));
+    assert!(dialog_labels(&mut app, &ctx).contains("Scan interrupted"));
+    dialog_click(&mut app, &ctx, "Close");
+    assert!(app.dialog.is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn upload_uses_separate_build_trust_and_blocks_unsupported_profiles() {
+    let (_fixture, mut app, ctx) = desktop();
+    for board in ["uno", "mega2560"] {
+        app.select_board(board.into()).unwrap();
+        dialog_click(&mut app, &ctx, "Upload");
+        let text = dialog_labels(&mut app, &ctx);
+        assert!(text.contains("Build for upload review") && text.contains("Build once"), "{text}");
+        assert!(matches!(&app.dialog, Some(Dialog::Build(snapshot, _))
+            if snapshot.for_upload && !snapshot.simulate && snapshot.board == board));
+        dialog_click(&mut app, &ctx, "Cancel");
+        assert!(!app.monitor.busy() && app.dialog.is_none());
+    }
+    app.select_board("mega1280".into()).unwrap();
+    app.ask_upload(&ctx);
+    assert!(dialog_labels(&mut app, &ctx).contains("Upload unavailable"));
+    dialog_click(&mut app, &ctx, "OK");
+    assert!(!app.monitor.busy());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn upload_rejects_stale_and_failed_builds_without_scanning() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.monitor.source = Some((app.project.clone(), "mega2560".into()));
+    app.dialog = Some(Dialog::Upload(Box::new(upload::Flow::Building)));
+    frame(&mut app, &ctx, vec![]);
+    assert!(app.dialog.is_none() && app.notice.contains("changed"));
+    app.monitor.source = Some((app.project.clone(), app.board.clone()));
+    app.monitor.result = json!({"firmware_error":"Invalid HEX checksum"});
+    app.dialog = Some(Dialog::Upload(Box::new(upload::Flow::Building)));
+    let text = dialog_labels(&mut app, &ctx);
+    assert!(text.contains("Upload did not start") && text.contains("Invalid HEX checksum"), "{text}");
+    assert!(text.contains("Close other serial tools"));
+    dialog_click(&mut app, &ctx, "Close");
+    assert!(app.dialog.is_none());
 }

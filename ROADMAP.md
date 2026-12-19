@@ -72,6 +72,38 @@ Start graph tests independently. Integrate simulation after M1a, agent edits aft
 
 ## M5a · Early physical Uno and ESP32
 
+**Open.** Linux desktop builds prepare classic Uno and Mega 2560 application
+manifests. Passive discovery found one operator-connected USB serial bridge
+(`1a86:7523`, `ch341`, no reported serial). This establishes neither MCU
+identity nor upload support. The desktop engine has fixture-tested single-use
+approval and per-connection advisory locking. The [AVRDUDE adapter](src/desktop/ports/upload/avrdude.rs)
+has passed fake-process tests for both AVR profiles. Run
+`cargo test --all-features --locked --offline` for firmware, discovery,
+denial, uploader and replay tests. The [Linux upload dialog](rust-ui/src/upload.rs)
+supports port selection, one-time review, cancellation and status reporting.
+Headless widget tests cover the controls. The pinned AVRDUDE 8.0.0-arduino1
+wrote and verified two synthetic bytes on an emulated Wiring target through
+the Linux PTY relay. The Linux operator path uses one exclusive descriptor and
+a single-use grant. The [Mega bench sketch](fixtures/mega-upload.ino) requests
+D13 at 2 Hz and emits a marker at 115200 baud. Mega 2560 is additional coverage.
+Physical Uno, ESP32, monitor handoff and idle unplug qualification remain open.
+
+**First Mega upload · 2026-12-19, Linux x86-64.** The operator identified a
+Mega 2560 with a CH341 bridge at USB 3-2 and confirmed one reset, write,
+verification and three-second marker check. A temporary local driver used
+the same Rust desktop engine as the UI, with no persistent hardware CLI.
+Run `desktop-aeb6be960423f553beb60d8201b4a2c0` used Arduino AVR 1.8.8,
+`arduino:avr:mega:cpu=atmega2560`, Wiring at 115200 baud and no chip erase.
+AVRDUDE reported 2,700 verified application bytes in [0, 2700), with the
+last affected page ending at 2816 exclusive. The same open descriptor
+received `SiFlux Mega 2560 D13 v1` before release. This checks serial
+communication only. No independent flash readback, D13 measurement, light
+observation, exact PCB revision or live GUI exercise was recorded.
+
+- Source SHA-256 `7661c1299b249b0a5fdeab35d6c1e2b26bef60ec0c1615d7ee1893b60166f140`
+- HEX SHA-256 `051489b6af691f599d12d126e7a2d07ce3f9c8eb4535461020b8fba81b82ffc5`
+- Flash SHA-256 `9a9810431dd67e9264394e03d6cab0a605fccf4d4e1a6ee8959004b9c4e28e1e`
+
 Start alongside M1b and M2 using the proven build path. No emulator dependency. Qualify one exact ESP32 development board and one classic Uno. Record board revision, USB bridge, profile, pinned Arduino core and uploader. Before any live port access apply AGENTS.md hardware controls and pass the following denial tests.
 
 - Before live use, test denial, expired or reused consent, swapped image, competing processes, port reuse, disconnect, reset on open and interrupted upload with fakes. Reject unverified identity and require fresh authorization after loss. Keep agent hardware operations disabled until enforcement is demonstrated.

@@ -8,7 +8,7 @@
 
 The [sidebar](M3.md#codex-sidebar) uses a separately installed Codex CLI. Hide it from **Codex** at bottom right. **+ New chat** clears the in-memory conversation; chat history is not saved to disk. All editing and simulation also work manually without Codex.
 
-**[M3 · Native desktop](M3.md)** is the Rust desktop. It can create, edit and recover multi-file sketches, compile trusted sketches for [19 AVR profiles](M3.md#avr-build-targets) and [nine ESP32 boards](M3.md#esp32-build-targets), navigate diagnostics, measure D13, replay UART and [show live simulated serial output](M4.md#live-serial-monitor). Linux x86-64 headless tests and private display checks cover current work; native display and resource qualification remain open. Physical devices stay disabled.
+**[M3 · Native desktop](M3.md)** is the Rust desktop. It can create, edit and recover multi-file sketches, compile trusted sketches for [19 AVR profiles](M3.md#avr-build-targets) and [nine ESP32 boards](M3.md#esp32-build-targets), navigate diagnostics, measure D13, replay UART and [show live simulated serial output](M4.md#live-serial-monitor). Linux x86-64 headless tests and private display checks cover current work; native display and resource qualification remain open. Agent uploads and physical serial access stay disabled; operator-approved Linux uploads and physical serial monitoring are described in [M5a](ROADMAP.md#m5a--early-physical-uno-and-esp32).
 
 With cached Cargo dependencies on Linux x86-64, build and run the Rust desktop from the repository root.
 

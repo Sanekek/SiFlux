@@ -140,6 +140,45 @@ impl Relay {
         Ok(Self { master, _slave: slave, name, physical })
     }
 
+    /// Open a physical tty exclusively and run the classic ESP32 EN/IO0
+    /// download-mode reset sequence (IO0 low while EN pulses low -> high).
+    pub fn open_esp32(device: &Device, authorize: impl Fn() -> Result<()>) -> Result<Self> {
+        let (master, slave, name) = pseudo()?;
+        let physical = open_device_tty(Path::new(SYS), device, true, libc::B115200, &authorize)?;
+        let fd = physical.as_raw_fd();
+        let set_line = |line: libc::c_int, asserted: bool| -> io::Result<()> {
+            let req = if asserted { libc::TIOCMBIS } else { libc::TIOCMBIC };
+            // SAFETY: TIOCMBIS/TIOCMBIC read one int from the pointer.
+            check(unsafe { libc::ioctl(fd, req, &line) })
+        };
+        // Classic esptool default-reset: DTR controls IO0, RTS controls EN (active low).
+        set_line(libc::TIOCM_DTR, false)?;
+        set_line(libc::TIOCM_RTS, true)?;
+        std::thread::sleep(Duration::from_millis(100));
+        authorize()?;
+        set_line(libc::TIOCM_DTR, true)?;
+        set_line(libc::TIOCM_RTS, false)?;
+        std::thread::sleep(Duration::from_millis(50));
+        set_line(libc::TIOCM_DTR, false)?;
+        // SAFETY: tcflush acts only on the held descriptor's input.
+        check(unsafe { libc::tcflush(fd, libc::TCIFLUSH) })?;
+        Ok(Self { master, _slave: slave, name, physical })
+    }
+
+    /// Pulse EN (RTS) to reboot the ESP32 into the newly written application.
+    pub fn esp32_hard_reset(&self) -> io::Result<()> {
+        let fd = self.physical.as_raw_fd();
+        let rts = libc::TIOCM_RTS;
+        let dtr = libc::TIOCM_DTR;
+        // SAFETY: modem control ioctls read one int from the pointer.
+        unsafe {
+            check(libc::ioctl(fd, libc::TIOCMBIC, &dtr))?;
+            check(libc::ioctl(fd, libc::TIOCMBIS, &rts))?;
+            std::thread::sleep(Duration::from_millis(100));
+            check(libc::ioctl(fd, libc::TIOCMBIC, &rts))
+        }
+    }
+
     #[cfg(test)]
     pub fn simulated(physical: File) -> Result<Self> {
         let (master, slave, name) = pseudo()?;

@@ -30,7 +30,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use crate::boards::{Board, Pins, UNO};
 
 #[cfg(feature = "desktop")]
-mod esp32;
+pub(crate) mod esp32;
 #[cfg(all(feature = "desktop", target_os = "linux"))]
 pub(crate) mod firmware;
 #[cfg(all(feature = "desktop", target_os = "linux"))]
@@ -650,7 +650,18 @@ impl Tools {
         let dir = self.begin(&run, "desktop", source)?;
         let hashes = save_tabs(&dir, source, &sketch.tabs)?;
         if let Pins::Esp32(chip) = sketch.board.pins {
-            return esp32::build(control, &self.root, &dir, sketch, chip, &run, hashes);
+            let esp = esp32::build(control, &self.root, &dir, sketch, chip, &run, hashes)?;
+            #[cfg(target_os = "linux")]
+            if !sketch.simulate
+                && sketch.panel.is_none()
+                && let Some(firmware) = esp.firmware
+                && esp.result["firmware"].is_object()
+            {
+                let mut slot = control.firmware.lock().map_err(|_| "Firmware handoff unavailable")?;
+                control.check(Instant::now() + Duration::from_secs(1))?;
+                *slot = Some(firmware);
+            }
+            return Ok(esp.result);
         }
         let build = compile(control, &self.root, &dir, source, &sketch.tabs, sketch.board)?;
         let mut result = json!({"schema":1,"run":run,"board":sketch.board.fqbn,"source_sha256":hashes,
@@ -861,11 +872,7 @@ impl Tools {
                 let mut slot = control.firmware.lock().map_err(|_| "Firmware handoff unavailable")?;
                 control.check(Instant::now() + Duration::from_secs(1))?;
                 fs::remove_file(dir.join("incomplete"))?;
-                *slot = Some(crate::desktop::ports::upload::Firmware {
-                    board: build.board,
-                    hex: build.hex,
-                    flash: build.flash,
-                });
+                *slot = Some(crate::desktop::ports::upload::Firmware::avr(build.board, build.hex, build.flash));
                 return Ok(result);
             }
         }

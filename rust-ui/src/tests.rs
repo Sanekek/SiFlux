@@ -164,7 +164,7 @@ fn dirty_switch_and_build_stay_pending() {
     assert!(app.project.graph.is_none());
     app.dialog = None;
     app.ask_build(&Context::default(), true, None);
-    assert!(matches!(app.dialog, Some(Dialog::Build(_))));
+    assert!(matches!(app.dialog, Some(Dialog::Build(..))));
     assert!(!app.monitor.busy());
 }
 #[test]
@@ -337,9 +337,50 @@ fn f5_requests_approval_for_the_selected_supported_profile() {
         app.board = board.into();
         let input = RawInput { events: vec![key(Key::F5, Modifiers::NONE)], ..Default::default() };
         let _ = ctx.run(input, |ctx| app.shortcuts(ctx));
-        assert!(matches!(app.dialog, Some(Dialog::Build(ref b)) if b.board == board && b.simulate));
+        assert!(matches!(app.dialog, Some(Dialog::Build(ref b, _)) if b.board == board && b.simulate));
         assert!(!app.monitor.busy());
     }
+}
+
+#[test]
+fn build_prompt_shows_local_errors_and_blocks_execution_if_trust_fails() {
+    let (fixture, mut app, ctx) = desktop();
+    app.project.files.insert("motor.h".into(), String::new());
+    app.notice = "Unrelated board error".into();
+    let snapshot = app.project.snapshot("uno", false, None).unwrap();
+    app.dialog = Some(Dialog::Build(snapshot, None));
+    let labels = dialog_labels(&mut app, &ctx);
+    assert_eq!(labels.matches("Unrelated board error").count(), 1);
+    for expected in [
+        "Trust this project?",
+        "Board · uno",
+        "Build only",
+        "motor.h",
+        "Build tools run locally without a sandbox.",
+        "Build once",
+        "Trust and build",
+    ] {
+        assert!(labels.contains(expected), "{expected} missing from {labels}");
+    }
+    fs::create_dir(fixture.root().join(".rust-trust-Untitled")).unwrap();
+    dialog_click(&mut app, &ctx, "Trust and build");
+    assert!(dialog_labels(&mut app, &ctx).contains("Could not save trust"));
+    assert!(!app.monitor.busy() && !app.book.trusted(&app.project, &app.board));
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(app.dialog.is_none());
+}
+
+#[test]
+fn simulation_prompt_identifies_the_run_and_cancels_without_trust() {
+    let (_fixture, mut app, ctx) = desktop();
+    let snapshot = app.project.snapshot("uno", true, None).unwrap();
+    app.dialog = Some(Dialog::Build(snapshot, None));
+    let labels = dialog_labels(&mut app, &ctx);
+    for expected in ["Build and simulate", "Trust and run", "Run once"] {
+        assert!(labels.contains(expected), "{expected} missing from {labels}");
+    }
+    dialog_click(&mut app, &ctx, "Cancel");
+    assert!(app.dialog.is_none() && !app.monitor.busy() && !app.book.trusted(&app.project, &app.board));
 }
 
 #[test]
@@ -356,7 +397,7 @@ fn approval_bound_to_exact_board_and_inputs() {
     app.board = "uno".into();
     app.project.files.get_mut(&app.active).unwrap().push(' ');
     assert!(!app.matches_snapshot(&snapshot));
-    app.dialog = Some(Dialog::Build(snapshot));
+    app.dialog = Some(Dialog::Build(snapshot, None));
     frame(&mut app, &context(), vec![]);
     assert!(app.dialog.is_none() && app.notice.contains("Snapshot changed"));
     assert!(!app.monitor.busy());
@@ -449,7 +490,34 @@ fn editor_tabs_switch_close_and_create_files() {
     assert!(app.project.files.contains_key("extra.h"));
     frame(&mut app, &ctx, vec![]);
     click(&mut app, &ctx, center(Id::new("new-file-tab")));
-    assert!(matches!(app.dialog, Some(Dialog::FileName(None, _))));
+    assert!(matches!(app.dialog, Some(Dialog::FileName { original: None, .. })));
+}
+
+#[test]
+fn new_file_focus_validation_and_keyboard_actions() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.notice = "Unrelated setup notice".into();
+    app.dialog = Some(Dialog::new_file());
+    let title = dialog_labels(&mut app, &ctx);
+    assert!(title.contains("New file") && !title.contains(".cpp or AGENTS.md"));
+    assert!(title.matches("Unrelated setup notice").count() <= 1, "{title}");
+    frame(&mut app, &ctx, vec![Event::Text("motor".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(dialog_labels(&mut app, &ctx).contains("Expected .h"));
+    assert!(!app.project.files.contains_key("motor"));
+    frame(&mut app, &ctx, vec![Event::Text(".h".into())]);
+    assert!(!dialog_labels(&mut app, &ctx).contains("Expected .h"));
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.active, "motor.h");
+    assert!(app.project.files.contains_key("motor.h"));
+    app.dialog = Some(Dialog::new_file());
+    dialog_labels(&mut app, &ctx);
+    frame(&mut app, &ctx, vec![Event::Text("motor.h".into())]);
+    dialog_click(&mut app, &ctx, "Create");
+    assert!(dialog_labels(&mut app, &ctx).contains("File exists"));
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(app.dialog.is_none());
 }
 
 #[test]
@@ -630,12 +698,36 @@ fn close_dialog_offers_save_recovery_and_cancel() {
     app.dialog = Some(Dialog::Close(None));
     let labels = dialog_labels(&mut app, &ctx);
     assert_eq!(labels.matches("Unrelated status").count(), 1);
-    for expected in ["Close SiFlux?", "Unsaved changes in Untitled.ino", "Save and quit", "Quit", "Cancel"] {
+    for expected in [
+        "Save changes before quitting?",
+        "Untitled.ino has unsaved changes.",
+        "Save and quit",
+        "Don’t save",
+        "Cancel",
+    ] {
         assert!(labels.contains(expected), "{expected} missing from {labels}");
     }
+    let mut shapes = text_shapes(frame(&mut app, &ctx, vec![]));
+    let title = shapes.find(|(s, ..)| s == "Save changes before quitting?").unwrap().1;
+    let action = shapes.find(|(s, ..)| s == "Save and quit").unwrap().1;
+    assert!((50. ..90.).contains(&(action.center().y - title.center().y)), "{title:?} {action:?}");
     dialog_click(&mut app, &ctx, "Cancel");
     assert!(app.dialog.is_none());
     assert!(!app.closing);
+}
+
+#[test]
+fn close_dialog_saved_project_has_compact_quit_and_cancel_actions() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.save(Some("Blink")).unwrap();
+    app.dialog = Some(Dialog::Close(None));
+    let labels = dialog_labels(&mut app, &ctx);
+    assert!(labels.contains("Quit SiFlux?") && !labels.contains("Save and quit"));
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(app.dialog.is_none() && !app.closing);
+    app.dialog = Some(Dialog::Close(None));
+    dialog_click(&mut app, &ctx, "Quit");
+    assert!(app.closing);
 }
 
 #[test]
@@ -643,7 +735,7 @@ fn close_dialog_quit_keeps_recovery_copy() {
     let (fixture, mut app, ctx) = desktop();
     edit_draft(&mut app);
     app.dialog = Some(Dialog::Close(None));
-    dialog_click(&mut app, &ctx, "Quit");
+    dialog_click(&mut app, &ctx, "Don’t save");
     assert!(app.closing);
     assert!(app.dialog.is_none());
     assert_eq!(app.book.draft().unwrap(), Some(app.project.clone()));
@@ -698,7 +790,7 @@ fn close_dialog_save_failure_stays_open_and_keeps_recovery_option() {
     assert!(app.notice.contains("Files changed on disk"));
     app.notice = "Ready".into();
     assert!(dialog_labels(&mut app, &ctx).contains("Files changed on disk"));
-    dialog_click(&mut app, &ctx, "Quit");
+    dialog_click(&mut app, &ctx, "Don’t save");
     assert!(app.closing);
     assert!(app.dialog.is_none());
     assert_eq!(app.book.draft().unwrap(), Some(app.project.clone()));
@@ -724,7 +816,7 @@ fn desktop_controls_change_views_and_require_approval() {
     click(&mut app, &ctx, pos2(530., 613.));
     assert_eq!(app.monitor.tab, 2);
     click(&mut app, &ctx, pos2(1270., 22.));
-    assert!(matches!(app.dialog, Some(Dialog::Build(_))));
+    assert!(matches!(app.dialog, Some(Dialog::Build(..))));
     assert!(!app.monitor.busy());
 }
 #[test]
@@ -1609,7 +1701,9 @@ fn files_menu_targets_the_clicked_row_and_confirms_removal() {
     let menu = file_menu(&mut app, &ctx, 188.);
     assert!(menu.contains("Rename…") && menu.contains("Delete…"), "{menu}");
     dialog_click(&mut app, &ctx, "Rename…");
-    let Some(Dialog::FileName(Some(old), name)) = &mut app.dialog else { panic!("missing rename") };
+    let Some(Dialog::FileName { original: Some(old), name, .. }) = &mut app.dialog else {
+        panic!("missing rename")
+    };
     assert_eq!(old, "extra.h");
     *name = "new.h".into();
     dialog_click(&mut app, &ctx, "Rename");
@@ -1642,7 +1736,7 @@ fn files_menu_protects_special_files_and_opens_without_selecting_on_right_click(
     assert!(app.panes.layout.collapsed);
     file_menu(&mut app, &ctx, 250.);
     dialog_click(&mut app, &ctx, "New file…");
-    assert!(matches!(app.dialog, Some(Dialog::FileName(None, _))));
+    assert!(matches!(app.dialog, Some(Dialog::FileName { original: None, .. })));
 }
 
 #[test]
@@ -1735,7 +1829,7 @@ fn files_cut_waits_for_confirmed_destination() {
     file_menu(&mut app, &ctx, 98.);
     dialog_click(&mut app, &ctx, "Paste As…");
     assert_eq!(app.project.files["extra.h"], "original");
-    let Some(Dialog::FileName(Some(old), name)) = &mut app.dialog else { panic!("missing move") };
+    let Some(Dialog::FileName { original: Some(old), name, .. }) = &mut app.dialog else { panic!("missing move") };
     assert_eq!(old, "extra.h");
     *name = "moved.h".into();
     dialog_click(&mut app, &ctx, "Rename");
@@ -2470,7 +2564,7 @@ fn standalone_esp_analog_rejects_every_live_ui_path_and_keeps_build_analog() {
     assert!(app.dialog.is_none() && !app.monitor.busy());
 
     menu_click(&mut app, &ctx, "Project", "Build");
-    assert!(matches!(app.dialog, Some(Dialog::Build(ref b)) if !b.simulate));
+    assert!(matches!(app.dialog, Some(Dialog::Build(ref b, _)) if !b.simulate));
     let build = dialog_labels(&mut app, &ctx);
     assert!(build.contains("Build only · standalone project"), "{build}");
     assert!(build.contains(limit), "{build}");

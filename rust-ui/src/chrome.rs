@@ -919,7 +919,7 @@ impl App {
                     if source {
                         separator(ui);
                         if item(ui, "Rename…", "", true, 0.) {
-                            self.dialog = Some(Dialog::FileName(Some(key.into()), key.into()));
+                            self.dialog = Some(Dialog::rename_file(key));
                         }
                         if item(ui, "Delete…", "", true, 0.) {
                             self.dialog = Some(Dialog::Delete(key.into()));

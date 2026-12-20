@@ -416,7 +416,7 @@ that lock and rechecked the same USB and tty sysfs identities. A fresh
 TX-enabled monitor sent `crash-12061` with LF and received
 `ESP32 #3 [11] crash-12061` with CRLF. The port was free after close.
 No replug or flash was needed. This covers a standalone monitor process.
-Window restart and termination during upload remain untested.
+See the upload termination and full desktop recovery runs below.
 
 Reproduce the lease check without hardware using
 `cargo test --locked --offline --all-features killed_monitor_releases_usb_lease_for_fresh_session`.
@@ -480,8 +480,38 @@ the banner and `ESP32 #1 [12] rescue-14062` with CRLF after sending
 
 Separately, two launches of the release desktop under headless Sway
 displayed the warning for an unacknowledged fixture. Widget tests cover
-acknowledgment. Physical AVR recovery, a complete GUI crash during a
-live transfer, storage failure and independent readback remain untested.
+acknowledgment. Physical AVR recovery, storage failure and independent
+readback remain untested.
+
+**Full desktop crash recovery · 2026-12-20, Linux x86-64.**
+In an isolated headless Sway session (`1280×800`) with a separate `0700`
+`SIFLUX_HOME`, the release GUI (`bf11439`) opened
+[esp32-echo.ino](fixtures/esp32-echo.ino), built once for
+`esp32:esp32:esp32`, reviewed all four regions on `/dev/ttyUSB0`
+(CP2102 `10c4:ea60`, serial `0001`, USB `3-2`, no chip erase), and
+started a live upload. After `.siflux-upload-v1/.writing` appeared and
+`esptool` ran for four seconds under `unshare --kill-child=KILL`,
+`SIGKILL` terminated the GUI process (`93592`). Within 0.5 s all three
+`esptool` child processes exited and `/dev/ttyUSB0` was released.
+
+Relaunching the release GUI with the same `SIFLUX_HOME` automatically
+removed the staged binaries, `esptool` and `_MEIcohhGD` while keeping
+only `.writing`. No port was opened and no upload was retried. The GUI
+displayed **Upload interrupted** with the uncertain-firmware warning;
+clicking **Acknowledge** removed `.siflux-upload-v1/`.
+
+Recovery was then completed entirely through the GUI: reopen
+`esp32-echo.ino`, rebuild for `ESP32 Dev Module`, re-review and approve
+`/dev/ttyUSB0`, verify all four regions (`305,696` bytes in `22 s`),
+and confirm the stage directory was removed and the port released.
+A fresh GUI **Tools → Connect serial monitor…** session at 115200 baud
+8N1 with TX enabled received `SiFlux ESP32 echo v1`, sent
+`crash-rec-1501` with LF and displayed
+`ESP32 #1 [14] crash-rec-1501` (`121 bytes · 0 omitted`). Manual
+disconnect released `/dev/ttyUSB0`. Closing without acknowledging
+remains covered by the widget test
+`upload_recovery_waits_for_dialog_and_acknowledgement`. Physical AVR
+crash recovery, storage failure and independent readback remain untested.
 
 Start alongside M1b and M2 using the proven build path. No emulator dependency. Qualify one exact ESP32 development board and one classic Uno. Record board revision, USB bridge, profile, pinned Arduino core and uploader. Before any live port access apply AGENTS.md hardware controls and pass the following denial tests.
 

@@ -162,8 +162,12 @@ impl Monitor {
         }
     }
     #[cfg(target_os = "linux")]
+    pub(crate) fn physical_active(&self) -> bool {
+        self.physical.as_ref().is_some_and(crate::serial_port::Physical::is_active)
+    }
+    #[cfg(target_os = "linux")]
     pub(crate) fn release_physical(&mut self) -> bool {
-        let was_active = self.physical.as_ref().is_some_and(crate::serial_port::Physical::is_active);
+        let was_active = self.physical_active();
         self.disconnect_physical();
         was_active
     }
@@ -298,6 +302,9 @@ impl Monitor {
         trace(ui, &self.result["measurement"], &mut self.zoom);
     }
     pub fn output(&mut self, ui: &mut Ui, stale: bool, wiring: bool) {
+        self.output_with(ui, stale, wiring, |_| {});
+    }
+    pub fn output_with(&mut self, ui: &mut Ui, stale: bool, wiring: bool, top_banner: impl FnOnce(&mut Ui)) {
         ui.set_min_size(ui.max_rect().size());
         let r = ui.max_rect();
         let (border, area) = r.split_top_bottom_at_y(r.top() + 2.);
@@ -306,7 +313,7 @@ impl Monitor {
         let ui = &mut inner;
         let measured = self.result["measurement"].is_object();
         let analyzer = self.analyzer.available();
-        let compact = analyzer && area.width() < if measured { 540. } else { 420. };
+        let compact = (analyzer && area.width() < if measured { 540. } else { 420. }) || area.width() < 360.;
         let mut left = 0.;
         for (id, full, short, w) in [
             (0, "Build output", "Build", 129.),
@@ -328,20 +335,33 @@ impl Monitor {
             }
             left += width;
         }
-        let second_line = self.tab == 2 && analyzer && area.width() - left < 300.;
+        #[cfg(target_os = "linux")]
+        let controls_need = if self.physical_active() { 260. } else { 410. };
+        #[cfg(not(target_os = "linux"))]
+        let controls_need = 410.;
+        let second_line = self.tab == 2 && area.width() - left < controls_need;
         if self.tab == 2 {
-            let (left, top) = if second_line { (0., area.top() + 39.) } else { (left, area.top()) };
+            let (ctrl_left, top, h) =
+                if second_line { (8., area.top() + 39., 32.) } else { (left + 6., area.top(), 39.) };
+            if second_line {
+                let bar = Rect::from_min_max(pos2(area.left(), top), pos2(area.right(), top + h));
+                ui.painter().rect_filled(bar, 0., rgb(0x18191b));
+                ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, SEP);
+            }
             let controls =
-                Rect::from_min_max(pos2(area.left() + left + 6., top), pos2(area.right() - 12., top + 39.));
+                Rect::from_min_max(pos2(area.left() + ctrl_left, top), pos2(area.right() - 12., top + h));
             self.replay_controls(&mut pane(ui, controls, "serial-replay"));
         }
-        let rect = Rect::from_min_max(r.min + vec2(0., if second_line { 80. } else { 41. }), r.max);
+        let rect = Rect::from_min_max(r.min + vec2(0., if second_line { 73. } else { 41. }), r.max);
         ui.painter().rect_filled(rect, 0., rgb(0x161719));
-        let mut body = pane(ui, rect.shrink2(vec2(16., if self.tab >= 2 { 7. } else { 16. })), "output-body");
+        let mut body = pane(ui, rect.shrink2(vec2(16., if self.tab >= 2 { 7. } else { 14. })), "output-body");
         if wiring && self.tab == 0 {
             scroll_style(&mut body);
         }
         let ui = &mut body;
+        if self.tab == 0 {
+            top_banner(ui);
+        }
         if stale {
             ui.colored_label(Color32::YELLOW, "Previous snapshot");
         }

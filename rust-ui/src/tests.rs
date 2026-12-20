@@ -1632,7 +1632,7 @@ fn disabling_ai_cancels_chat_and_survives_restart() {
     app.agent.scripted = Some(answer().to_string());
     app.send_agent("hello", ctx.clone()).unwrap();
     app.agent.turbo = true;
-    app.dialog = Some(Dialog::Preferences { dev: false, ai_disabled: false });
+    app.dialog = Some(Dialog::Preferences { dev: false, ai_disabled: false, confirm_hardware: false });
     dialog_click(&mut app, &ctx, "Disable AI features");
     dialog_click(&mut app, &ctx, "Apply");
     assert_eq!(app.notice, "Ready");
@@ -1653,20 +1653,22 @@ fn disabling_ai_cancels_chat_and_survives_restart() {
     assert!(app.agent.limits.scripted.is_some());
     app.new_project("Circuit");
     assert!(app.wiring && !app.project.files.contains_key("AGENTS.md"));
-    app.apply_preferences(false, false).unwrap();
+    app.apply_preferences(false, false, true).unwrap();
+    assert!(app.confirm_hardware);
     assert!(dialog_labels(&mut app, &ctx).contains("Codex"));
     assert!(app.agent.limits.scripted.is_none());
     drop(app);
-    assert!(!fixture.app().ai_disabled);
+    let reopened = fixture.app();
+    assert!(!reopened.ai_disabled && reopened.confirm_hardware);
 }
 
 #[test]
 fn failed_preference_save_does_not_enable_ai() {
     let (fixture, mut app, ctx) = desktop();
-    app.apply_preferences(false, true).unwrap();
+    app.apply_preferences(false, true, false).unwrap();
     fs::create_dir(fixture.root().join(".rust-preferences.tmp")).unwrap();
-    assert!(app.apply_preferences(true, false).is_err());
-    assert!(app.ai_disabled && !app.dev);
+    assert!(app.apply_preferences(true, false, true).is_err());
+    assert!(app.ai_disabled && !app.dev && !app.confirm_hardware);
     assert!(app.send_agent("hello", ctx).is_err());
 }
 
@@ -3460,6 +3462,14 @@ fn usb_inventory_shows_partial_results_and_handles_worker_loss() {
 #[test]
 fn upload_uses_separate_build_trust_and_blocks_unsupported_profiles() {
     let (_fixture, mut app, ctx) = desktop();
+    // Pre-select a target port in the toolbar so Upload proceeds directly to build trust.
+    app.selected_port = Some(embedded_lab::desktop::ports::Port {
+        tty: "ttyUSB0".into(),
+        vendor: 0x1a86,
+        product: 0x7523,
+        driver: Some("ch341".into()),
+        serial: None,
+    });
     for board in [
         "uno",
         "nano",
@@ -3486,6 +3496,14 @@ fn upload_uses_separate_build_trust_and_blocks_unsupported_profiles() {
         dialog_click(&mut app, &ctx, "Cancel");
         assert!(!app.monitor.busy() && app.dialog.is_none());
     }
+    // Without a selected port, clicking Upload opens the port picker first.
+    app.selected_port = None;
+    app.select_board("uno".into()).unwrap();
+    dialog_click(&mut app, &ctx, "Upload");
+    assert!(matches!(app.dialog, Some(Dialog::Upload(_))));
+    dialog_click(&mut app, &ctx, "Cancel");
+    assert!(app.dialog.is_none());
+
     app.select_board("leonardo".into()).unwrap();
     app.ask_upload(&ctx);
     assert!(dialog_labels(&mut app, &ctx).contains("Upload unavailable"));
@@ -3498,17 +3516,18 @@ fn upload_uses_separate_build_trust_and_blocks_unsupported_profiles() {
 fn upload_rejects_stale_and_failed_builds_without_scanning() {
     let (_fixture, mut app, ctx) = desktop();
     app.monitor.source = Some((app.project.clone(), "mega2560".into()));
-    app.dialog = Some(Dialog::Upload(Box::new(upload::Flow::Building)));
-    frame(&mut app, &ctx, vec![]);
-    assert!(app.dialog.is_none() && app.notice.contains("changed"));
+    app.upload = Some(upload::InlineUpload::Building);
+    app.poll_inline_upload(&ctx);
+    assert!(app.upload.is_none() && app.notice.contains("changed"));
     app.monitor.source = Some((app.project.clone(), app.board.clone()));
     app.monitor.result = json!({"firmware_error":"Invalid HEX checksum"});
-    app.dialog = Some(Dialog::Upload(Box::new(upload::Flow::Building)));
+    app.upload = Some(upload::InlineUpload::Building);
+    app.poll_inline_upload(&ctx);
+    assert!(
+        matches!(&app.upload, Some(upload::InlineUpload::Failed(msg)) if msg.contains("Invalid HEX checksum"))
+    );
     let text = dialog_labels(&mut app, &ctx);
     assert!(text.contains("Upload did not start") && text.contains("Invalid HEX checksum"), "{text}");
-    assert!(text.contains("Close other serial tools"));
-    dialog_click(&mut app, &ctx, "Close");
-    assert!(app.dialog.is_none());
 }
 
 #[cfg(target_os = "linux")]

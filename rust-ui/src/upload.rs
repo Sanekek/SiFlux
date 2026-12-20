@@ -1,5 +1,9 @@
-//! Operator-only flow. Build trust never grants device consent.
-use crate::{App, Dialog, Result, ports::Ports, theme};
+//! Operator-only physical upload flow. Build trust never grants device consent.
+use crate::{
+    App, Dialog, Result,
+    ports::{HeaderIcon, Ports, action_button, friendly_bridge, modal_header, target_card},
+    theme::{INK, MUTED, PAPER, SEP, rgb},
+};
 use eframe::egui::*;
 use embedded_lab::desktop::ports::{
     Port,
@@ -48,8 +52,23 @@ impl App {
         self.recovery = None;
     }
 
+    pub(super) fn upload_busy(&self) -> bool {
+        matches!(
+            self.upload,
+            Some(InlineUpload::Building | InlineUpload::Checking { .. } | InlineUpload::Running { .. })
+        )
+    }
+
+    pub(super) fn stop_active_upload(&mut self) -> bool {
+        if let Some(InlineUpload::Running { job, .. }) = &mut self.upload {
+            job.stop();
+            return true;
+        }
+        false
+    }
+
     pub(super) fn ask_upload(&mut self, ctx: &Context) {
-        if self.monitor.busy() || !self.agent.ready() || !self.finish_fields() {
+        if self.monitor.busy() || self.upload_busy() || !self.agent.ready() || !self.finish_fields() {
             return;
         }
         if !embedded_lab::desktop::supports_upload(&self.board) {
@@ -62,8 +81,23 @@ impl App {
         if self.monitor.release_physical() {
             self.notice = "Released serial monitor before upload.".into();
         }
-        if self.monitor.firmware.is_some() && self.monitor.source.is_some() && !self.stale() {
+        if self.selected_port.is_none() {
             self.dialog = Some(Dialog::Upload(Box::new(Flow::Pick(Ports::load(ctx)))));
+            return;
+        }
+        self.continue_upload_with_port(ctx);
+    }
+
+    pub(super) fn continue_upload_with_port(&mut self, ctx: &Context) {
+        let Some(port) = self.selected_port.clone() else {
+            self.dialog = Some(Dialog::Upload(Box::new(Flow::Pick(Ports::load(ctx)))));
+            return;
+        };
+        if let Some(firmware) = self.monitor.firmware.clone()
+            && self.monitor.source.is_some()
+            && !self.stale()
+        {
+            self.start_device_check(ctx, port, firmware);
             return;
         }
         match self.project.snapshot(&self.board, false, None) {
@@ -74,14 +108,284 @@ impl App {
             Err(error) => self.notice = error.to_string(),
         }
     }
+
+    fn start_device_check(&mut self, ctx: &Context, port: Port, firmware: Arc<Firmware>) {
+        self.monitor.show = true;
+        self.monitor.tab = 0;
+        let check_port = port.clone();
+        let wake = ctx.clone();
+        match thread::Builder::new().name("upload-review".into()).spawn(move || {
+            let res = firmware.review(&check_port).map_err(|error| error.to_string());
+            wake.request_repaint();
+            res
+        }) {
+            Ok(handle) => {
+                self.notice = format!("Checking /dev/{}…", port.tty);
+                self.upload = Some(InlineUpload::Checking { port, handle });
+            }
+            Err(error) => {
+                self.notice = format!("Upload did not start. {error}");
+                self.upload = Some(InlineUpload::Failed(format!("Upload did not start. {error}")));
+            }
+        }
+    }
+
+    pub(super) fn start_upload_job(&mut self, ctx: &Context, review: Review, firmware: Arc<Firmware>) {
+        let tty = review.target().0.tty.clone();
+        self.monitor.show = true;
+        self.monitor.tab = 0;
+        match Job::start(review, firmware, ctx.clone()) {
+            Ok(job) => {
+                self.notice = format!("Uploading to /dev/{tty}…");
+                self.upload = Some(InlineUpload::Running { tty, job });
+            }
+            Err(error) => {
+                let message = format!("Upload did not start. {error}");
+                self.notice.clone_from(&message);
+                self.upload = Some(InlineUpload::Failed(message));
+            }
+        }
+    }
+
+    pub(super) fn poll_inline_upload(&mut self, ctx: &Context) {
+        let Some(state) = self.upload.take() else {
+            return;
+        };
+        match state {
+            InlineUpload::Building => {
+                if self.monitor.busy() {
+                    self.upload = Some(InlineUpload::Building);
+                    return;
+                }
+                if self.stale() || self.monitor.source.is_none() {
+                    self.notice = "Project or board changed. Start a new upload.".into();
+                    return;
+                }
+                let Some(firmware) = self.monitor.firmware.clone() else {
+                    let reason = self.monitor.result["firmware_error"]
+                        .as_str()
+                        .or_else(|| self.monitor.result["error"].as_str())
+                        .unwrap_or("No validated application image.")
+                        .to_owned();
+                    let message = format!("Upload did not start. {reason}");
+                    self.notice.clone_from(&message);
+                    self.upload = Some(InlineUpload::Failed(message));
+                    return;
+                };
+                if let Some(port) = self.selected_port.clone() {
+                    self.start_device_check(ctx, port, firmware);
+                } else {
+                    self.dialog = Some(Dialog::Upload(Box::new(Flow::Pick(Ports::load(ctx)))));
+                }
+            }
+            InlineUpload::Checking { port, handle } => {
+                if !handle.is_finished() {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                    self.upload = Some(InlineUpload::Checking { port, handle });
+                    return;
+                }
+                if self.stale() || self.monitor.source.is_none() {
+                    self.notice = "Project or board changed. Start a new upload.".into();
+                    return;
+                }
+                let Some(firmware) = self.monitor.firmware.clone() else {
+                    self.upload = Some(InlineUpload::Failed("No validated application image.".into()));
+                    return;
+                };
+                match handle.join().unwrap_or_else(|_| Err("Device check failed.".into())) {
+                    Ok(review) => {
+                        if self.confirm_hardware {
+                            self.dialog = Some(Dialog::Upload(Box::new(Flow::Confirm {
+                                review: Box::new(review),
+                                checked: false,
+                                details: false,
+                            })));
+                        } else {
+                            self.start_upload_job(ctx, review, firmware);
+                        }
+                    }
+                    Err(message) => {
+                        let text = format!("Upload did not start. {message}");
+                        self.notice.clone_from(&text);
+                        self.upload = Some(InlineUpload::Failed(text));
+                    }
+                }
+            }
+            InlineUpload::Running { tty, mut job } => {
+                for stage in job.progress.try_iter() {
+                    job.stage = stage;
+                }
+                if job.handle.as_ref().is_some_and(JoinHandle::is_finished)
+                    && let Some(handle) = job.handle.take()
+                {
+                    let outcome = handle
+                        .join()
+                        .unwrap_or_else(|_| Outcome::Uncertain("Upload worker stopped unexpectedly.".into()));
+                    self.finish_inline_upload(tty, outcome);
+                    ctx.request_repaint();
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                    self.upload = Some(InlineUpload::Running { tty, job });
+                }
+            }
+            other @ (InlineUpload::Verified { .. } | InlineUpload::Failed(_)) => {
+                self.upload = Some(other);
+            }
+        }
+    }
+
+    fn finish_inline_upload(&mut self, tty: String, outcome: Outcome) {
+        self.notice = outcome_text(&outcome).1;
+        match outcome {
+            Outcome::ToolVerified { bytes, .. } => {
+                self.upload = Some(InlineUpload::Verified { tty, bytes });
+            }
+            Outcome::NotStarted(reason) => {
+                self.upload = Some(InlineUpload::Failed(format!("Upload did not start. {reason}")));
+            }
+            outcome @ Outcome::Uncertain(_) => {
+                self.dialog = Some(Dialog::Upload(Box::new(Flow::Finished(outcome))));
+            }
+        }
+    }
+
+    pub(super) fn apply_inline_action(&mut self, ctx: &Context, action: InlineAction) {
+        match action {
+            InlineAction::None => {}
+            InlineAction::CancelBuild => {
+                self.monitor.cancel();
+                self.upload = None;
+                self.notice = "Build cancelled.".into();
+            }
+            InlineAction::Dismiss => {
+                self.upload = None;
+            }
+            InlineAction::PickPort => {
+                self.upload = None;
+                self.dialog = Some(Dialog::Upload(Box::new(Flow::Pick(Ports::load(ctx)))));
+            }
+            InlineAction::OpenSerial => {
+                self.upload = None;
+                self.monitor.tab = 2;
+                self.monitor.show = true;
+                self.monitor.connect_requested = true;
+            }
+        }
+    }
+}
+
+pub(super) enum InlineAction {
+    None,
+    CancelBuild,
+    Dismiss,
+    PickPort,
+    OpenSerial,
+}
+
+pub(super) fn show_inline_banner(
+    ui: &mut Ui,
+    upload: &mut Option<InlineUpload>,
+    sketch: &str,
+    selected_port: Option<&Port>,
+) -> InlineAction {
+    let Some(state) = upload.as_mut() else {
+        return InlineAction::None;
+    };
+    let mut action = InlineAction::None;
+    let (fill, stroke) = match state {
+        InlineUpload::Verified { .. } => (rgb(0x172522), Stroke::new(1_f32, rgb(0x2f5c52))),
+        InlineUpload::Failed(_) => (rgb(0x2a1b1d), Stroke::new(1_f32, rgb(0x69373c))),
+        _ => (rgb(0x1c1f24), Stroke::new(1_f32, rgb(0x35414f))),
+    };
+    Frame::NONE.fill(fill).stroke(stroke).corner_radius(3).inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| match state {
+            InlineUpload::Building => {
+                ui.spinner();
+                let target = selected_port.map(|p| format!(" for /dev/{}", p.tty)).unwrap_or_default();
+                ui.label(format!("Building {sketch}{target}…"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Cancel").clicked() {
+                        action = InlineAction::CancelBuild;
+                    }
+                });
+            }
+            InlineUpload::Checking { port, .. } => {
+                ui.spinner();
+                ui.label(format!("Checking /dev/{} ({})…", port.tty, friendly_bridge(port)));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Cancel").clicked() {
+                        action = InlineAction::Dismiss;
+                    }
+                });
+            }
+            InlineUpload::Running { tty, job } => {
+                ui.spinner();
+                let stage = if job.stopping {
+                    "Cancelling upload…"
+                } else {
+                    match job.stage {
+                        Progress::Preparing => "Preparing device and uploader…",
+                        Progress::WritingAndVerifying => "Writing and verifying flash…",
+                        Progress::CheckingReport => "Checking verification report…",
+                    }
+                };
+                ui.label(format!("/dev/{tty} · {stage}"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add_enabled(!job.stopping, Button::new("Cancel")).clicked() {
+                        job.stop();
+                    }
+                });
+            }
+            InlineUpload::Verified { tty, bytes } => {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("×").on_hover_text("Dismiss").clicked() {
+                        action = InlineAction::Dismiss;
+                    }
+                    if ui.button("Serial monitor").clicked() {
+                        action = InlineAction::OpenSerial;
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!("Verified {bytes} B on /dev/{tty}")).color(crate::TEAL),
+                            )
+                            .truncate(),
+                        );
+                    });
+                });
+            }
+            InlineUpload::Failed(reason) => {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("×").on_hover_text("Dismiss").clicked() {
+                        action = InlineAction::Dismiss;
+                    }
+                    if ui.button("Change port").clicked() {
+                        action = InlineAction::PickPort;
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(Label::new(RichText::new(reason.as_str()).color(Color32::LIGHT_RED)).truncate())
+                            .on_hover_text(reason.as_str());
+                    });
+                });
+            }
+        });
+    });
+    ui.add_space(6.);
+    action
+}
+
+pub(super) enum InlineUpload {
+    Building,
+    Checking { port: Port, handle: JoinHandle<std::result::Result<Review, String>> },
+    Running { tty: String, job: Job },
+    Verified { tty: String, bytes: usize },
+    Failed(String),
 }
 
 pub(super) enum Flow {
-    Building,
     Pick(Ports),
-    Checking(JoinHandle<std::result::Result<Review, String>>),
-    Confirm(Box<Review>, bool),
-    Running(Job),
+    Confirm { review: Box<Review>, checked: bool, details: bool },
     Finished(Outcome),
 }
 
@@ -95,7 +399,6 @@ pub(super) struct Job {
 
 impl Drop for Job {
     fn drop(&mut self) {
-        // Normal completion takes the handle before dropping the dialog.
         if let Some(handle) = self.handle.take() {
             self.upload.cancel();
             let _ = handle.join();
@@ -136,78 +439,124 @@ enum Choice {
     Approve,
 }
 
-fn confirmation(
-    ui: &mut Ui,
-    port: &Port,
-    location: &str,
-    manifest: &serde_json::Value,
-    checked: &mut bool,
-) -> Choice {
+struct ConfirmTarget<'a> {
+    sketch: &'a str,
+    board_name: &'a str,
+    port: &'a Port,
+    location: &'a str,
+    manifest: &'a serde_json::Value,
+}
+
+fn confirmation(ui: &mut Ui, target: &ConfirmTarget<'_>, checked: &mut bool, details: &mut bool) -> Choice {
+    let ConfirmTarget { sketch, board_name, port, location, manifest } = *target;
     let regions = manifest["regions"].as_array().map(Vec::as_slice).unwrap_or_default();
     let esp = manifest["chip_id"].is_u64();
-    ui.strong("Confirm the physical board");
-    Grid::new("upload-target").max_col_width((ui.available_width() - 145.).max(100.)).spacing([20., 5.]).show(
-        ui,
-        |ui| {
-            let summary = if esp {
-                format!("{} regions   ·   No chip erase", regions.len())
-            } else {
-                let end = regions.first().and_then(|r| r["bytes_half_open"][1].as_u64()).unwrap_or(0);
-                format!("{end} bytes from address 0   ·   No chip erase")
-            };
-            for (label, value) in [
-                ("Port", format!("/dev/{}   ·   USB {}", port.tty, location)),
-                (
-                    "Bridge",
-                    format!(
-                        "{:04x}:{:04x}   ·   {}",
-                        port.vendor,
-                        port.product,
-                        port.driver.as_deref().unwrap_or("Unknown")
-                    ),
-                ),
-                ("Serial number", port.serial.clone().unwrap_or_else(|| "Unavailable".into())),
-                ("Processor", manifest["mcu"].as_str().unwrap_or_default().into()),
-                (if esp { "Flash" } else { "Application" }, summary),
-            ] {
-                ui.label(label);
-                ui.add(Label::new(RichText::new(&value).monospace()).wrap()).on_hover_text(value);
-                ui.end_row();
-            }
-        },
-    );
-    if port.serial.is_none() {
-        ui.colored_label(theme::rgb(0xdfbf93), "No USB serial number. Check the cable and physical USB location.");
-    }
-    if esp {
-        ScrollArea::vertical().max_height(140.).show(ui, |ui| {
-            for region in regions {
-                let role = region["role"].as_str().unwrap_or("region");
-                let start = region["bytes_half_open"][0].as_u64().unwrap_or(0);
-                let end = region["bytes_half_open"][1].as_u64().unwrap_or(0);
-                let len = end.saturating_sub(start);
-                ui.label(RichText::new(format!("{role} · 0x{start:x} · {len} bytes")).small());
-                ui.add(
-                    Label::new(RichText::new(region["sha256"].as_str().unwrap_or_default()).monospace().size(11.))
-                        .wrap(),
-                );
-            }
-        });
+    let mcu = manifest["mcu"].as_str().unwrap_or_default();
+    let size_summary = if esp {
+        format!("{} regions · No chip erase", regions.len())
     } else {
-        let region = regions.first().unwrap_or(&serde_json::Value::Null);
-        for (name, hash) in [("Flash", &region["sha256"]), ("HEX", &manifest["hex_sha256"])] {
-            ui.label(RichText::new(format!("{name} SHA-256")).small());
-            ui.add(Label::new(RichText::new(hash.as_str().unwrap_or_default()).monospace().size(11.)).wrap());
-        }
+        let end = regions.first().and_then(|r| r["bytes_half_open"][1].as_u64()).unwrap_or(0);
+        format!("{end} bytes · No chip erase")
+    };
+
+    target_card(
+        ui,
+        &[
+            ("Sketch", format!("{sketch} · {size_summary}"), true),
+            ("Port", format!("/dev/{} · {} (USB {location})", port.tty, friendly_bridge(port)), false),
+        ],
+    );
+
+    ui.label(
+        RichText::new(format!(
+            "Replaces the sketch on {board_name} and restarts the board. Close other serial tools first."
+        ))
+        .color(MUTED)
+        .size(12.),
+    );
+
+    let toggle_label = format!(
+        "{} Firmware & USB details ({mcu}, SHA-256{})",
+        if *details { "▾" } else { "▸" },
+        if esp { format!(", {} regions", regions.len()) } else { String::new() }
+    );
+    if ui
+        .add(Button::new(RichText::new(toggle_label).color(MUTED).size(11.5)).frame(false))
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .clicked()
+    {
+        *details = !*details;
     }
-    ui.separator();
-    ui.label("Opening a serial port can reset the board. Flashing replaces its sketch.");
-    ui.checkbox(checked, "I checked the board, USB location, wiring and firmware.");
-    ui.label(RichText::new("Approval lasts 30 seconds and applies only to this attempt.").small());
+
+    if *details {
+        Frame::NONE.fill(PAPER).stroke(SEP).corner_radius(3).inner_margin(Margin::symmetric(10, 8)).show(
+            ui,
+            |ui| {
+                ui.set_width(ui.available_width());
+                ScrollArea::vertical().max_height(150.).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.;
+                    ui.label(
+                        RichText::new(format!(
+                            "Bridge: {:04x}:{:04x} · {} · Serial: {}",
+                            port.vendor,
+                            port.product,
+                            port.driver.as_deref().unwrap_or("Unknown"),
+                            port.serial.as_deref().unwrap_or("Unavailable")
+                        ))
+                        .color(MUTED)
+                        .size(11.),
+                    );
+                    if esp {
+                        for region in regions {
+                            let role = region["role"].as_str().unwrap_or("region");
+                            let start = region["bytes_half_open"][0].as_u64().unwrap_or(0);
+                            let end = region["bytes_half_open"][1].as_u64().unwrap_or(0);
+                            let len = end.saturating_sub(start);
+                            ui.label(
+                                RichText::new(format!("{role} · 0x{start:x} · {len} bytes")).color(INK).size(11.),
+                            );
+                            ui.add(
+                                Label::new(
+                                    RichText::new(region["sha256"].as_str().unwrap_or_default())
+                                        .monospace()
+                                        .color(MUTED)
+                                        .size(10.5),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    } else {
+                        let region = regions.first().unwrap_or(&serde_json::Value::Null);
+                        for (name, hash) in
+                            [("Flash SHA-256", &region["sha256"]), ("HEX SHA-256", &manifest["hex_sha256"])]
+                        {
+                            ui.label(RichText::new(name).color(INK).size(11.));
+                            ui.add(
+                                Label::new(
+                                    RichText::new(hash.as_str().unwrap_or_default())
+                                        .monospace()
+                                        .color(MUTED)
+                                        .size(10.5),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    }
+                });
+            },
+        );
+    }
+
+    ui.checkbox(checked, "Confirmed board, USB port and wiring");
+    ui.add_space(4.);
     ui.horizontal(|ui| {
-        let cancel = ui.button("Cancel").clicked();
-        let back = ui.button("Change port").clicked();
-        let approve = ui.add_enabled(*checked, Button::new("Reset and upload")).clicked();
+        let cancel = action_button(ui, "Cancel", false, true).clicked();
+        let back = action_button(ui, "Change port", false, true).clicked();
+        let approve = ui
+            .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                action_button(ui, "Upload", true, *checked).clicked()
+            })
+            .inner;
         if cancel {
             Choice::Cancel
         } else if back {
@@ -235,16 +584,8 @@ fn outcome_text(outcome: &Outcome) -> (Color32, String) {
 }
 
 impl Flow {
-    pub(super) fn stop_active(&mut self) -> bool {
-        if let Self::Running(job) = self {
-            job.stop();
-            return true;
-        }
-        false
-    }
-
     fn take(&mut self) -> Self {
-        std::mem::replace(self, Self::Building)
+        std::mem::replace(self, Self::Finished(Outcome::NotStarted(String::new())))
     }
 
     fn finish(&mut self, app: &mut App, outcome: Outcome) {
@@ -254,139 +595,100 @@ impl Flow {
 
     pub(super) fn show(&mut self, ui: &mut Ui, app: &mut App) -> bool {
         let escape = ui.input(|i| i.key_pressed(Key::Escape));
-        ui.heading("Upload sketch");
-        ui.label(format!("{}   ·   {}", app.project.main(), app.board_name()));
-        ui.colored_label(theme::rgb(0xdfbf93), "Physical upload · Close other serial tools before approving.");
-        ui.separator();
-        if !matches!(self, Self::Finished(_) | Self::Running(_)) && (app.stale() || app.monitor.source.is_none()) {
-            app.notice = "Project or board changed. Start a new upload review.".into();
-            return false;
-        }
-        match self {
-            Self::Building if app.monitor.busy() => {
-                ui.label("Building the approved sketch…");
-                if escape || ui.button("Cancel build").clicked() {
-                    app.monitor.cancel();
-                    return false;
-                }
-                return true;
-            }
-            Self::Finished(outcome) => {
-                let (color, text) = outcome_text(outcome);
-                ui.colored_label(color, text);
-                ui.separator();
-                return !escape && !ui.button("Close").clicked();
-            }
-            Self::Running(job) => {
-                for stage in job.progress.try_iter() {
-                    job.stage = stage;
-                }
-                let label = match job.stage {
-                    Progress::Preparing => "Checking device, firmware and uploader…",
-                    Progress::WritingAndVerifying => "Writing and verifying flash…",
-                    Progress::CheckingReport => "Checking the verification report…",
-                };
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(if job.stopping { "Cancelling…" } else { label });
-                });
-                if escape || ui.add_enabled(!job.stopping, Button::new("Cancel")).clicked() {
-                    job.stop();
-                }
-                if job.handle.as_ref().is_some_and(JoinHandle::is_finished)
-                    && let Some(handle) = job.handle.take()
-                {
-                    let outcome = handle
-                        .join()
-                        .unwrap_or_else(|_| Outcome::Uncertain("Upload worker stopped unexpectedly.".into()));
-                    self.finish(app, outcome);
-                    ui.ctx().request_repaint();
-                } else {
-                    ui.ctx().request_repaint_after(Duration::from_millis(50));
-                }
-                return true;
-            }
-            _ => {}
-        }
-        let Some(firmware) = app.monitor.firmware.clone() else {
-            let reason = app.monitor.result["firmware_error"]
-                .as_str()
-                .or_else(|| app.monitor.result["error"].as_str())
-                .unwrap_or("No validated application image.")
-                .to_owned();
-            self.finish(app, Outcome::NotStarted(format!("{reason} See Build output.")));
-            ui.ctx().request_repaint();
-            return true;
+        let width = 508.;
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing = vec2(8., 0.);
+        let (title, icon) = match self {
+            Self::Confirm { .. } => (format!("Upload to {}", app.board_name()), HeaderIcon::Upload),
+            Self::Finished(Outcome::Uncertain(_)) => ("Flash state uncertain".into(), HeaderIcon::Warning),
+            _ => ("Upload sketch".into(), HeaderIcon::Upload),
         };
-        if escape {
-            return false;
-        }
-        match self {
-            Self::Building => *self = Self::Pick(Ports::load(ui.ctx())),
-            Self::Pick(ports) => {
-                ui.strong("Choose a USB serial port");
-                let selected = ports.list(ui, true);
-                ui.separator();
-                if ui
-                    .horizontal(|ui| {
-                        ports.refresh(ui);
-                        ui.button("Cancel").clicked()
-                    })
-                    .inner
-                {
-                    return false;
-                }
-                let Some(port) = selected else { return true };
-                match thread::Builder::new()
-                    .name("upload-review".into())
-                    .spawn(move || firmware.review(&port).map_err(|error| error.to_string()))
-                {
-                    Ok(handle) => *self = Self::Checking(handle),
-                    Err(e) => self.finish(app, Outcome::NotStarted(e.to_string())),
-                }
-            }
-            Self::Checking(handle) => {
-                ui.label("Checking the selected USB connection…");
-                if ui.button("Cancel").clicked() {
-                    return false;
-                }
-                if !handle.is_finished() {
-                    ui.ctx().request_repaint_after(Duration::from_millis(50));
-                    return true;
-                }
-                if let Self::Checking(handle) = self.take() {
-                    match handle.join().unwrap_or_else(|_| Err("Device check failed.".into())) {
-                        Ok(review) => *self = Self::Confirm(Box::new(review), false),
-                        Err(message) => self.finish(app, Outcome::NotStarted(message)),
+        modal_header(ui, width, &title, Some(&app.project.main()), icon);
+
+        Frame::NONE
+            .inner_margin(Margin::symmetric(16, 14))
+            .show(ui, |ui| {
+                ui.set_width(width - 32.);
+                ui.spacing_mut().item_spacing = vec2(8., 10.);
+                match self {
+                    Self::Finished(outcome) => {
+                        let (color, text) = outcome_text(outcome);
+                        ui.colored_label(color, text);
+                        return ui
+                            .horizontal(|ui| {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    !escape && !action_button(ui, "Close", true, true).clicked()
+                                })
+                                .inner
+                            })
+                            .inner;
                     }
-                }
-            }
-            Self::Confirm(review, checked) => {
-                let (port, location, manifest) = review.target();
-                match confirmation(ui, port, location, manifest, checked) {
-                    Choice::Wait => return true,
-                    Choice::Cancel => return false,
-                    Choice::Back => *self = Self::Pick(Ports::load(ui.ctx())),
-                    Choice::Approve => {
-                        if let Self::Confirm(review, true) = self.take() {
-                            match Job::start(*review, firmware, ui.ctx().clone()) {
-                                Ok(job) => *self = Self::Running(job),
-                                Err(e) => self.finish(app, Outcome::NotStarted(e.to_string())),
+                    Self::Pick(ports) => {
+                        if escape {
+                            return false;
+                        }
+                        ui.strong("Choose a USB serial port");
+                        let selected = ports.list_with(ui, "Select");
+                        let cancelled = ui
+                            .horizontal(|ui| {
+                                ports.refresh(ui);
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    action_button(ui, "Cancel", false, true).clicked()
+                                })
+                                .inner
+                            })
+                            .inner;
+                        if cancelled {
+                            return false;
+                        }
+                        if let Some(port) = selected {
+                            app.selected_port = Some(port);
+                            app.continue_upload_with_port(ui.ctx());
+                            return false;
+                        }
+                        return true;
+                    }
+                    Self::Confirm { review, checked, details } => {
+                        if app.stale() || app.monitor.source.is_none() {
+                            app.notice = "Project or board changed. Start a new upload.".into();
+                            return false;
+                        }
+                        let Some(firmware) = app.monitor.firmware.clone() else {
+                            self.finish(app, Outcome::NotStarted("No validated application image.".into()));
+                            return true;
+                        };
+                        if escape {
+                            return false;
+                        }
+                        let (port, location, manifest) = review.target();
+                        let sketch = app.project.main();
+                        let board_name = app.board_name().to_owned();
+                        let target =
+                            ConfirmTarget { sketch: &sketch, board_name: &board_name, port, location, manifest };
+                        match confirmation(ui, &target, checked, details) {
+                            Choice::Wait => return true,
+                            Choice::Cancel => return false,
+                            Choice::Back => *self = Self::Pick(Ports::load(ui.ctx())),
+                            Choice::Approve => {
+                                if let Self::Confirm { review, checked: true, .. } = self.take() {
+                                    app.start_upload_job(ui.ctx(), *review, firmware);
+                                    return false;
+                                }
                             }
                         }
                     }
                 }
-            }
-            _ => {}
-        }
-        ui.ctx().request_repaint();
-        true
+                ui.ctx().request_repaint();
+                true
+            })
+            .inner
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme;
     use embedded_lab::desktop::ports::Inventory;
     use serde_json::json;
 
@@ -394,8 +696,6 @@ mod tests {
         Port { tty: "ttyUSB0".into(), vendor: 0x1a86, product: 0x7523, driver: Some("ch341".into()), serial: None }
     }
 
-    // Render real widgets into a minimum-size headless viewport. No USB inventory
-    // or tool process is involved in these input events.
     fn frame(ctx: &Context, click: Option<Pos2>, mut draw: impl FnMut(&mut Ui)) -> Vec<(String, Rect)> {
         let events = click.map(|pos| crate::tests::click_events(pos).to_vec()).unwrap_or_default();
         let output = ctx.run(
@@ -406,7 +706,7 @@ mod tests {
             },
             |ctx| {
                 CentralPanel::default().show(ctx, |ui| {
-                    ui.set_width(510.);
+                    ui.set_width(476.);
                     draw(ui);
                 });
             },
@@ -430,62 +730,61 @@ mod tests {
             theme::setup(&ctx);
             let mut ports = Ports::Ready(Ok(Inventory { ports: vec![port()], skipped, truncated: false }));
             let mut selected = None;
-            let mut draw = |ui: &mut Ui| selected = ports.list(ui, true);
+            let mut draw = |ui: &mut Ui| selected = ports.list_with(ui, "Select");
             frame(&ctx, None, &mut draw);
             let labels = frame(&ctx, None, &mut draw);
-            let pos = labels.iter().find(|(text, _)| text == "Review…").unwrap().1.center();
+            let pos = labels.iter().find(|(text, _)| text == "Select").unwrap().1.center();
             frame(&ctx, Some(pos), &mut draw);
             assert_eq!(selected, (skipped == 0).then(port));
         }
     }
 
     #[test]
-    fn confirmation_shows_both_hashes_and_needs_a_separate_click() {
+    fn confirmation_shows_hashes_when_expanded_and_needs_a_separate_click() {
         let ctx = Context::default();
         theme::setup(&ctx);
         let manifest = json!({"mcu":"atmega2560","hex_sha256":"a".repeat(64),
             "regions":[{"bytes_half_open":[0,253952],"sha256":"b".repeat(64)}]});
         let mut checked = false;
+        let mut details = false;
         let mut draw = |click| {
             let mut choice = Choice::Wait;
+            let p = port();
+            let target = ConfirmTarget {
+                sketch: "Sketch.ino",
+                board_name: "Arduino Mega 2560",
+                port: &p,
+                location: "1-2",
+                manifest: &manifest,
+            };
             let labels = frame(&ctx, click, |ui| {
-                ui.heading("Upload sketch");
-                ui.label("Sketch.ino · Arduino Mega 2560");
-                ui.label("Physical upload · Close other serial tools before approving.");
-                ui.separator();
-                choice = confirmation(ui, &port(), "1-2", &manifest, &mut checked);
+                choice = confirmation(ui, &target, &mut checked, &mut details);
             });
             (choice, labels)
         };
         draw(None);
         let (_, labels) = draw(None);
-        let pos = |label: &str| {
+        let find = |labels: &[(String, Rect)], needle: &str| {
             labels
                 .iter()
-                .find(|(s, _)| s.contains(label))
-                .unwrap_or_else(|| panic!("{label} missing in {labels:?}"))
+                .find(|(s, _)| s.contains(needle))
+                .unwrap_or_else(|| panic!("{needle} missing in {labels:?}"))
                 .1
                 .center()
         };
-        for label in [
-            "ttyUSB0",
-            "1a86:7523",
-            "USB 1-2",
-            "atmega2560",
-            "253952",
-            "No USB serial number",
-            "30 seconds",
-            "reset",
-        ] {
-            assert!(pos(label).y < 520.);
+        for expected in ["ttyUSB0", "CH340", "USB 1-2", "253952", "atmega2560"] {
+            assert!(find(&labels, expected).y < 520.);
         }
+        // Expand details to inspect both SHA-256 digests.
+        let toggle = find(&labels, "Firmware & USB details");
+        let _ = draw(Some(toggle));
+        let (_, expanded) = draw(None);
         for digest in ["a".repeat(64), "b".repeat(64)] {
-            assert!(labels.iter().any(|(s, _)| s == &digest));
+            assert!(expanded.iter().any(|(s, _)| s == &digest), "missing {digest} in {expanded:?}");
         }
-        let approve = pos("Reset and upload");
-        assert!(approve.y < 520.);
+        let approve = expanded.iter().find(|(s, _)| s == "Upload").unwrap().1.center();
         assert_eq!(draw(Some(approve)).0, Choice::Wait);
-        assert_eq!(draw(Some(pos("I checked"))).0, Choice::Wait);
+        assert_eq!(draw(Some(find(&expanded, "Confirmed"))).0, Choice::Wait);
         assert_eq!(draw(Some(approve)).0, Choice::Approve);
     }
 
@@ -494,27 +793,37 @@ mod tests {
         let (_fixture, mut app, ctx) = crate::tests::desktop();
         let (tx, progress) = mpsc::sync_channel(3);
         let (finish, wait) = mpsc::sync_channel(1);
-        let mut flow = Flow::Running(Job {
-            upload: Arc::new(Upload::default()),
-            progress,
-            stage: Progress::Preparing,
-            stopping: false,
-            handle: Some(thread::spawn(move || {
-                let _ = wait.recv_timeout(Duration::from_secs(3));
-                Outcome::Uncertain("cancelled after launch".into())
-            })),
+        app.upload = Some(InlineUpload::Running {
+            tty: "ttyUSB0".into(),
+            job: Job {
+                upload: Arc::new(Upload::default()),
+                progress,
+                stage: Progress::Preparing,
+                stopping: false,
+                handle: Some(thread::spawn(move || {
+                    let _ = wait.recv_timeout(Duration::from_secs(3));
+                    Outcome::Uncertain("cancelled after launch".into())
+                })),
+            },
         });
         tx.send(Progress::WritingAndVerifying).unwrap();
-        let labels = frame(&ctx, None, |ui| assert!(flow.show(ui, &mut app)));
+        app.poll_inline_upload(&ctx);
+        let labels = frame(&ctx, None, |ui| {
+            let _ = show_inline_banner(ui, &mut app.upload, "Sketch.ino", None);
+        });
         assert!(labels.iter().any(|(s, _)| s.contains("Writing and verifying")));
-        assert!(flow.stop_active());
-        let labels = frame(&ctx, None, |ui| assert!(flow.show(ui, &mut app)));
+        assert!(app.stop_active_upload());
+        let labels = frame(&ctx, None, |ui| {
+            let _ = show_inline_banner(ui, &mut app.upload, "Sketch.ino", None);
+        });
         assert!(labels.iter().any(|(s, _)| s.contains("Cancelling")));
         finish.send(()).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while !matches!(flow, Flow::Finished(_)) && std::time::Instant::now() < deadline {
-            frame(&ctx, None, |ui| assert!(flow.show(ui, &mut app)));
+        while app.dialog.is_none() && std::time::Instant::now() < deadline {
+            app.poll_inline_upload(&ctx);
+            std::thread::sleep(Duration::from_millis(2));
         }
+        assert!(matches!(app.dialog, Some(Dialog::Upload(_))));
         assert!(app.notice.contains("Flash state uncertain"));
     }
 
@@ -529,7 +838,7 @@ mod tests {
     }
 
     #[test]
-    fn esp32_confirmation_lists_all_four_regions() {
+    fn esp32_confirmation_lists_all_four_regions_when_expanded() {
         let ctx = Context::default();
         theme::setup(&ctx);
         let manifest = json!({
@@ -543,8 +852,17 @@ mod tests {
             ]
         });
         let mut checked = false;
+        let mut details = true;
+        let p = port();
+        let target = ConfirmTarget {
+            sketch: "Sketch.ino",
+            board_name: "ESP32 Dev Module",
+            port: &p,
+            location: "1-2",
+            manifest: &manifest,
+        };
         let labels = frame(&ctx, None, |ui| {
-            let _ = confirmation(ui, &port(), "1-2", &manifest, &mut checked);
+            let _ = confirmation(ui, &target, &mut checked, &mut details);
         });
         for expected in [
             "ttyUSB0",

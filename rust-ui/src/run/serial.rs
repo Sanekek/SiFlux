@@ -12,7 +12,7 @@ const BAUD_RATES: &[u32] = &[
 
 fn baud_picker(ui: &mut Ui, baud: &mut u32, draft: &mut String) {
     ComboBox::from_id_salt("serial-baud")
-        .width(154.)
+        .width(114.)
         .height(360.)
         .selected_text(format!("{baud} baud"))
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
@@ -348,20 +348,40 @@ impl Monitor {
 
     pub(super) fn serial(&mut self, ui: &mut Ui, wiring: bool) {
         #[cfg(target_os = "linux")]
-        let physical_info = self
-            .physical
-            .as_ref()
-            .map(|p| (p.status_label(), p.is_active(), p.allow_tx, p.tx_pending, p.tx_error.clone()));
+        let physical_info = self.physical.as_ref().map(|p| {
+            (p.status_label(), p.location.clone(), p.is_active(), p.allow_tx, p.tx_pending, p.tx_error.clone())
+        });
         #[cfg(target_os = "linux")]
-        if let Some(((color, label), _, _, _, tx_error)) = &physical_info {
-            ui.colored_label(*color, label);
-            if self.physical.as_ref().is_some_and(|p| p.rx_burst) {
-                ui.colored_label(rgb(0xdfbf93), "RX exceeded baud rate · buffered or repeated data possible")
-                    .on_hover_text("The total counts all bytes read from Linux. Check sequence numbers before relying on message counts or timing.");
-            }
-            if let Some(error) = tx_error {
-                ui.colored_label(Color32::LIGHT_RED, format!("TX · {error}"));
-            }
+        if let Some(((color, label), location, active, _, _, tx_error)) = &physical_info {
+            let rx_burst = self.physical.as_ref().is_some_and(|p| p.rx_burst);
+            Frame::NONE
+                .fill(rgb(0x1c1e21))
+                .stroke(SEP)
+                .corner_radius(3)
+                .inner_margin(Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let (dot, _) = ui.allocate_exact_size(vec2(8., 14.), Sense::hover());
+                        ui.painter().circle_filled(dot.center(), 3.2, *color);
+                        ui.add(Label::new(RichText::new(label).color(*color).size(11.5)).truncate())
+                            .on_hover_text(format!("USB {location}"));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if let Some(error) = tx_error {
+                                ui.colored_label(Color32::LIGHT_RED, RichText::new("TX error").size(11.))
+                                    .on_hover_text(format!("TX · {error}"));
+                            }
+                            if rx_burst {
+                                ui.colored_label(rgb(0xdfbf93), RichText::new("RX burst").size(11.))
+                                    .on_hover_text(
+                                        "RX exceeded baud rate · buffered or repeated data possible. Check sequence numbers before relying on message counts or timing.",
+                                    );
+                            }
+                            let _ = active;
+                        });
+                    });
+                });
+            ui.add_space(2.);
         } else if self.result["measurement"]["uart_port"] == "Serial1" {
             ui.label("Serial1 (UART1) output · USB Serial is unavailable.");
         }
@@ -419,7 +439,7 @@ impl Monitor {
         let (lines, composer) = area.split_top_bottom_at_y((area.bottom() - 31.).max(area.top()));
         #[cfg(target_os = "linux")]
         let physical_mode =
-            physical_info.as_ref().map(|(_, active, allow_tx, pending, _)| (*active, *allow_tx, *pending));
+            physical_info.as_ref().map(|(_, _, active, allow_tx, pending, _)| (*active, *allow_tx, *pending));
         #[cfg(not(target_os = "linux"))]
         let physical_mode: Option<(bool, bool, bool)> = None;
         let op = if physical_mode.is_some() {

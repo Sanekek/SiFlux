@@ -166,3 +166,29 @@ and 34,636 KiB private dirty.
 continuing to report RSS and PSS separately. These single headless samples do
 not substitute for real-desktop idle CPU, cold-launch, renderer-comparison or
 multi-run plateau measurements; M3 remains open.
+
+## Live Hyprland desktop sample
+
+Linux x86-64, 20 December 2026, Hyprland 0.57.2 (`eDP-1`, 1920×1080 at 144 Hz,
+scale 1, Intel UHD Graphics `8086:a7a8`, `/dev/dri/renderD128`). Isolated
+empty `0700` sketchbook launched silently on workspace 9 using the release
+binary built from `3c2786e` (HEAD `915321c` contains docs-only changes on top).
+
+| Metric | Value | Target |
+|---|---:|---:|
+| Warm launch to `openwindow`, median (30 runs, 2 warm-ups) | 52.32 ms | <500 ms (cold target) |
+| Warm launch, p95 / min / max | 55.18 / 49.27 / 56.81 ms | — |
+| Idle CPU over 60 s (4 ticks at 100 Hz) | 0.067% of one core | <1% |
+| Idle RSS (after 60 s) | 108,308 KiB | reported only |
+| Idle PSS (after 60 s) | 45,622 KiB | reported only |
+| Idle private (`Private_Dirty`, after 60 s) | 30,804 KiB | <40 MB |
+| Threads | 7 | — |
+
+Warm launch measured wall time from `hyprctl eval` dispatch of
+`hl.dsp.exec_cmd(..., {workspace = '9 silent'})` to Hyprland IPC
+`openwindow>>` on workspace 9, so it includes IPC dispatch overhead. On
+Hyprland, SiFlux currently reports an empty Wayland `class` / `initialClass`
+(`""`), which prevents class-based window rules. Cold fresh-boot launches,
+renderer comparison, memory plateau over repeated runs, standalone X11, and
+the full interactive workflow (edit/search/undo, IME, clipboard, focus,
+scaling) remain open for M3.

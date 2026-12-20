@@ -3727,17 +3727,18 @@ fn destination_menu_keeps_port_details_in_hover_text() {
     };
     let missing = Port { tty: "ttyUSB1".into(), vendor: 0x1a86, product: 0x7523, driver: None, serial: None };
     let render = |ports: Vec<Port>| {
-        let mut menu = crate::ports::Ports::Ready(Ok(Inventory { ports, skipped: 0, truncated: false }));
+        let mut menu = crate::ports::Watch::fixed(Ok(Inventory { ports, skipped: 0, truncated: false }));
         let out = ctx.run(RawInput::default(), |ctx| {
             CentralPanel::default().show(ctx, |ui| menu.popover(ui, true, true, None));
         });
         text_shapes(out).map(|(text, ..)| text).collect::<Vec<_>>().join("|")
     };
     let menu = render(vec![ready, missing]);
-    for text in ["Simulator", "CP210x USB-UART", "ttyUSB0", "CH340 USB-Serial", "No driver", "Refresh"] {
+    for text in ["Simulator", "CP210x USB-UART", "ttyUSB0", "CH340 USB-Serial", "No driver"] {
         assert!(menu.contains(text), "{text} in {menu}");
     }
-    for clutter in ["10c4:ea60", "cp210x", "0001", "/dev/", "Offline", "Ports stay closed", "Selected"] {
+    for clutter in ["10c4:ea60", "cp210x", "0001", "/dev/", "Offline", "Ports stay closed", "Selected", "Refresh"]
+    {
         assert!(!menu.contains(clutter), "{clutter} in {menu}");
     }
     assert!(render(vec![]).contains("No USB boards"));

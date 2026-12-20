@@ -859,7 +859,7 @@ impl App {
             p.hline(r.x_range(), r.bottom() - 1., Stroke::new(2_f32, accent.gamma_multiply(0.45)));
             if port_res.clicked() && target_enabled {
                 if !pop_open {
-                    self.port_popover = Some(crate::ports::Ports::load(ui.ctx()));
+                    self.port_popover.get_or_insert_with(crate::ports::Watch::new).rescan_now();
                 }
                 Popup::toggle_id(ui.ctx(), pop_id);
             }
@@ -870,7 +870,7 @@ impl App {
                 .align(RectAlign::BOTTOM_END)
                 .frame(Frame::popup(ui.style()).inner_margin(0).corner_radius(4).fill(PANEL).stroke(BUTTON_BORDER))
                 .show(|ui| {
-                    let ports = self.port_popover.get_or_insert_with(|| crate::ports::Ports::load(ui.ctx()));
+                    let ports = self.port_popover.get_or_insert_with(crate::ports::Watch::new);
                     let current = if on_board { self.selected_port.as_ref() } else { None };
                     if let Some(pick) = ports.popover(ui, !on_board, sim_ok, current) {
                         match pick {

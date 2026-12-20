@@ -185,7 +185,7 @@ struct App {
     #[cfg(target_os = "linux")]
     on_board: bool,
     #[cfg(target_os = "linux")]
-    port_popover: Option<ports::Ports>,
+    port_popover: Option<ports::Watch>,
     #[cfg(target_os = "linux")]
     upload: Option<upload::InlineUpload>,
     #[cfg(target_os = "linux")]

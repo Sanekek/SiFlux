@@ -69,6 +69,7 @@ fn main() -> eframe::Result {
             .iter()
             .any(|key| std::env::var(key).is_ok_and(|value| !value.is_empty())),
         viewport: ViewportBuilder::default()
+            .with_app_id("siflux")
             .with_inner_size(app.panes.layout.window)
             .with_min_inner_size([840., 550.]),
         ..Default::default()

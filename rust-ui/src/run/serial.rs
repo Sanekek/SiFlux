@@ -698,6 +698,115 @@ fn serial_render_benchmark() {
 }
 
 #[test]
+#[ignore = "60-second 1 MB/s serial replay benchmark"]
+fn serial_replay_1mbps_60s() {
+    const RING_LIMIT: usize = 1_048_576;
+    const TARGET_BYTES: u64 = 60_000_000;
+    const DURATION_SECS: u64 = 60;
+    const FPS: u64 = 60;
+    const TOTAL_FRAMES: u64 = DURATION_SECS * FPS;
+
+    let ctx = Context::default();
+    crate::theme::setup(&ctx);
+    let mut monitor = Monitor::preview_serial(String::new());
+    monitor.playback = None;
+
+    let mut ring: Vec<u8> = Vec::with_capacity(RING_LIMIT);
+    let mut total: u64 = 0;
+    let mut seq: u64 = 0;
+    let mut frame_us: Vec<u128> = Vec::with_capacity(TOTAL_FRAMES as usize);
+    let mut saw_omitted_label = false;
+
+    let start = Instant::now();
+    for frame in 1..=TOTAL_FRAMES {
+        let target = TARGET_BYTES * frame / TOTAL_FRAMES;
+        let mut chunk = Vec::with_capacity((target - total) as usize + 128);
+        while total + chunk.len() as u64 + 120 <= target {
+            use std::io::Write;
+            let _ = write!(&mut chunk, "SF {seq:08} {:0106}\r\n", seq);
+            seq += 1;
+        }
+        if total + (chunk.len() as u64) < target {
+            let rem = (target - total - chunk.len() as u64) as usize;
+            chunk.extend(std::iter::repeat_n(b'X', rem));
+        }
+        total += chunk.len() as u64;
+        if chunk.len() >= RING_LIMIT {
+            ring.clear();
+            ring.extend_from_slice(&chunk[chunk.len() - RING_LIMIT..]);
+        } else {
+            let overflow = (ring.len() + chunk.len()).saturating_sub(RING_LIMIT);
+            if overflow > 0 {
+                ring.drain(..overflow);
+            }
+            ring.extend_from_slice(&chunk);
+        }
+        monitor.uart = (total, ring.clone());
+
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(780., 400.))),
+            ..Default::default()
+        };
+        let t0 = Instant::now();
+        let out = ctx.run(input, |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                monitor.replay_controls(ui);
+                monitor.serial(ui, false);
+            });
+        });
+        let omitted = total.saturating_sub(ring.len() as u64);
+        if frame == TOTAL_FRAMES {
+            let expected = format!("{total} bytes · {omitted} omitted");
+            saw_omitted_label = out
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, epaint::Shape::Text(t) if t.galley.text().contains(&expected)));
+        }
+        std::hint::black_box(ctx.tessellate(out.shapes, out.pixels_per_point));
+        frame_us.push(t0.elapsed().as_micros());
+
+        if frame % (10 * FPS) == 0 || frame == 5 * FPS {
+            #[cfg(target_os = "linux")]
+            if let Ok(text) = std::fs::read_to_string("/proc/self/smaps_rollup") {
+                let mut rss = 0u64;
+                let mut priv_dirty = 0u64;
+                for line in text.lines() {
+                    if let Some(v) = line.strip_prefix("Rss:") {
+                        rss = v.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                    } else if let Some(v) = line.strip_prefix("Private_Dirty:") {
+                        priv_dirty = v.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                    }
+                }
+                eprintln!(
+                    "t={:2}s total={total} retained={} omitted={omitted} rss={rss} KiB priv={priv_dirty} KiB",
+                    frame / FPS,
+                    ring.len()
+                );
+            }
+        }
+
+        let due = Duration::from_nanos(frame * 1_000_000_000 / FPS);
+        if let Some(rem) = due.checked_sub(start.elapsed()) {
+            std::thread::sleep(rem);
+        }
+    }
+
+    let elapsed = start.elapsed().as_secs_f64();
+    assert_eq!(total, TARGET_BYTES);
+    assert_eq!(ring.len(), RING_LIMIT);
+    assert!(saw_omitted_label, "expected visible omitted count label in final frame");
+    frame_us.sort_unstable();
+    let median = frame_us[frame_us.len() / 2];
+    let p95 = frame_us[(frame_us.len() * 95) / 100];
+    let max = *frame_us.last().unwrap();
+    eprintln!(
+        "DONE elapsed={elapsed:.2}s total={total} retained={} omitted={} frame_median={median}us p95={p95}us max={max}us",
+        ring.len(),
+        total - ring.len() as u64
+    );
+}
+
+#[test]
 fn following_tail_stays_visible_when_short_records_roll_out() {
     let ctx = Context::default();
     crate::theme::setup(&ctx);

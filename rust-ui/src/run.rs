@@ -94,6 +94,7 @@ pub struct Monitor {
     pub data: String,
     pub show: bool,
     pub tab: usize,
+    pub live_plain: bool,
     pub source: Option<(Project, String)>,
     uart: (u64, Vec<u8>),
     serial: serial::SerialView,
@@ -123,9 +124,11 @@ impl Monitor {
             result
         })?;
         let interactive = !snapshot.probing && snapshot.requirement != embedded_lab::desktop::Requirement::None;
-        let serial_open = self.tab == 2 && interactive;
+        let live_plain = snapshot.live && snapshot.project.graph.is_none();
+        let serial_open = (self.tab == 2 && interactive) || live_plain;
         self.reset_run();
         self.analyzer.identity = identity;
+        self.live_plain = live_plain;
         if serial_open {
             self.tab = 2;
         }
@@ -271,7 +274,7 @@ impl Monitor {
         out.data = if wiring {
             "Drag a part from the library. Click two pins to wire them. Esc cancels.\nShow code edits firmware. Analog plots voltages and currents without firmware. F5 runs supported digital circuits."
         } else {
-            "Ctrl+B   Compile for the selected board.\nF5       Check AVR D13 or supported ESP GPIO13 registers over four virtual seconds."
+            "Ctrl+B      Compile for the selected board.\nF5          Check AVR D13 or supported ESP GPIO13 registers over four virtual seconds.\nShift+F5    Run a live interactive simulation with the Serial monitor."
         }.into();
         out
     }

@@ -1,5 +1,5 @@
 use super::*;
-use embedded_lab::desktop::{UART_MESSAGE_LIMIT, UartStatus};
+use embedded_lab::desktop::{EspUartMode, UART_MESSAGE_LIMIT, UartStatus, esp_uart_mode};
 use std::fmt::Write;
 
 const ACCENT: Color32 = rgb(0xabc7e6);
@@ -390,6 +390,76 @@ impl Monitor {
             ui.label("Serial1 (UART1) output · USB Serial is unavailable.");
         }
         #[cfg(target_os = "linux")]
+        let physical_active_banner = physical_info.is_some();
+        #[cfg(not(target_os = "linux"))]
+        let physical_active_banner = false;
+        let live_worker = !physical_active_banner
+            && self.worker.as_ref().is_some_and(|w| w.interactive && !w.handle.is_finished());
+        if live_worker {
+            let board = self.source.as_ref().map(|(_, b)| b.as_str()).unwrap_or_default();
+            let mode = esp_uart_mode(board);
+            let (dot_color, status_text, hover) = if !self.sample.ready {
+                (
+                    rgb(0xdfbf93),
+                    format!("Starting live simulation · {board}…"),
+                    "Compiling and booting firmware in the offline simulator.",
+                )
+            } else if self.contacts.paused {
+                (MUTED, format!("Paused · {board}"), "Simulation paused. Resume to continue UART I/O.")
+            } else {
+                match mode {
+                    Some(EspUartMode::Bidirectional) => (
+                        TEAL,
+                        format!("Live · {board} · QEMU UART0 RX/TX"),
+                        "Bidirectional UART0 connected to Espressif QEMU. Serial.available() and Serial.read() receive messages sent below.",
+                    ),
+                    Some(EspUartMode::BidirectionalFifoFull) => (
+                        TEAL,
+                        format!("Live · {board} · QEMU UART0 RX/TX (FIFO-full RX)"),
+                        "Bidirectional UART0 connected to Espressif QEMU. On ESP32-C6 QEMU, RX interrupts fire on FIFO full (call Serial.setRxFIFOFull(1) for immediate single-byte reads).",
+                    ),
+                    Some(EspUartMode::TxOnly) => (
+                        rgb(0xdfbf93),
+                        format!("Live · {board} · QEMU UART0 TX only"),
+                        "Experimental ESP32-S2 prototype streams live UART0 output. UART0 RX input is unavailable.",
+                    ),
+                    None => {
+                        (TEAL, format!("Live · {board} · simavr UART"), "Bidirectional UART connected to simavr.")
+                    }
+                }
+            };
+            Frame::NONE
+                .fill(rgb(0x1c1e21))
+                .stroke(SEP)
+                .corner_radius(3)
+                .inner_margin(Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let (dot, _) = ui.allocate_exact_size(vec2(8., 14.), Sense::hover());
+                        ui.painter().circle_filled(dot.center(), 3.2, dot_color);
+                        ui.add(Label::new(RichText::new(&status_text).color(dot_color).size(11.5)).truncate())
+                            .on_hover_text(hover);
+                        if self.live_plain && self.sample.ready {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 4.;
+                                if ui.small_button("Stop").clicked() {
+                                    self.contacts.stop = true;
+                                }
+                                if ui.small_button("Restart").clicked() {
+                                    self.contacts.restart = true;
+                                }
+                                if ui.small_button(if self.contacts.paused { "Resume" } else { "Pause" }).clicked()
+                                {
+                                    self.contacts.paused = !self.contacts.paused;
+                                }
+                            });
+                        }
+                    });
+                });
+            ui.add_space(2.);
+        }
+        #[cfg(target_os = "linux")]
         let stream = self.physical.as_ref().map_or(&self.uart, |p| &p.data);
         #[cfg(not(target_os = "linux"))]
         let stream = &self.uart;
@@ -447,6 +517,7 @@ impl Monitor {
         } else {
             self.worker.as_ref().filter(|w| w.interactive && !w.handle.is_finished()).map(|w| &w.op)
         };
+        let esp_mode = self.source.as_ref().and_then(|(_, board)| esp_uart_mode(board));
         let unavailable = if let Some((active, allow_tx, pending)) = physical_mode {
             if !allow_tx {
                 Some("Read-only session · enable TX when connecting")
@@ -459,25 +530,28 @@ impl Monitor {
             }
         } else {
             match op {
-                Some(_)
-                    if self
-                        .source
-                        .as_ref()
-                        .is_some_and(|(_, board)| embedded_lab::desktop::check_pin(board) == Some("GPIO13")) =>
-                {
-                    Some("ESP UART capture only · send unavailable")
+                Some(_) if esp_mode == Some(EspUartMode::TxOnly) => {
+                    Some("ESP32-S2 prototype · UART TX only (send unavailable)")
                 }
-                None => Some("Start a live AVR circuit to send"),
+                None if wiring => Some("Start a live simulation (F5) to send"),
+                None => Some("Start a live simulation (Shift+F5) to send"),
                 Some(_) if self.contacts.paused => Some("Resume to send"),
                 Some(_) if self.contacts.stop || self.contacts.restart => Some("Simulation stopping"),
                 Some(op) => match op.uart_status() {
+                    UartStatus::Unavailable if esp_mode.is_some() && !self.sample.ready => {
+                        Some("Waiting for ESP32 to boot…")
+                    }
+                    UartStatus::Unavailable if esp_mode.is_some() => Some("UART receiver unavailable"),
                     UartStatus::Unavailable => Some("Waiting for UART · check Serial.begin or update simulator"),
                     UartStatus::Sending => Some("Sending…"),
                     UartStatus::Ready => None,
                 },
             }
         };
-        let composer_live = physical_mode.map_or(op.is_some(), |(active, allow_tx, _)| active && allow_tx);
+        let composer_live = physical_mode
+            .map_or(op.is_some() && esp_mode != Some(EspUartMode::TxOnly), |(active, allow_tx, _)| {
+                active && allow_tx
+            });
         #[cfg(target_os = "linux")]
         let physical = self.physical.as_mut();
         #[cfg(not(target_os = "linux"))]

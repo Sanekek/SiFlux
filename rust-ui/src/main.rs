@@ -443,7 +443,18 @@ impl App {
         if !self.finish_fields() {
             return;
         }
-        match self.project.snapshot(&self.board, simulate, probe) {
+        let snapshot = self.project.snapshot(&self.board, simulate, probe);
+        self.begin_snapshot(ctx, snapshot);
+    }
+    fn ask_build_live(&mut self, ctx: &Context) {
+        if !self.finish_fields() {
+            return;
+        }
+        let snapshot = self.project.snapshot_live(&self.board);
+        self.begin_snapshot(ctx, snapshot);
+    }
+    fn begin_snapshot(&mut self, ctx: &Context, snapshot: Result<Snapshot>) {
+        match snapshot {
             Ok(b) => {
                 if !matches!(
                     b.requirement,
@@ -520,6 +531,8 @@ impl App {
             self.ask_save(false)
         } else if ctx.input(|i| i.key_pressed(Key::F8)) {
             self.diagnostic()
+        } else if idle && ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F5)) {
+            self.ask_build_live(ctx)
         } else if idle && ctx.input(|i| i.key_pressed(Key::F5)) {
             self.ask_build(ctx, true, None)
         } else if idle && plain(Key::B) {
@@ -815,11 +828,24 @@ impl App {
         }
         let operation = if snapshot.project.standalone_only() {
             "Build only · standalone project"
+        } else if snapshot.live && snapshot.project.graph.is_none() {
+            match embedded_lab::desktop::esp_uart_mode(&snapshot.board) {
+                Some(embedded_lab::desktop::EspUartMode::TxOnly) => {
+                    "Run live in QEMU · S2 prototype (UART TX only)"
+                }
+                Some(embedded_lab::desktop::EspUartMode::BidirectionalFifoFull) => {
+                    "Run live in QEMU · bidirectional UART0 (FIFO-full RX)"
+                }
+                Some(embedded_lab::desktop::EspUartMode::Bidirectional) => {
+                    "Run live in QEMU · bidirectional UART0"
+                }
+                None => "Run live in simavr · interactive UART",
+            }
         } else if snapshot.requirement == embedded_lab::desktop::Requirement::Esp && snapshot.simulate {
             if snapshot.board == "esp32s2" {
-                "Simulate GPIO registers · S2 prototype with S3 CPU model"
+                "Simulate GPIO & UART TX · S2 prototype with S3 CPU model"
             } else {
-                "Simulate GPIO registers in QEMU (experimental)"
+                "Simulate GPIO & bidirectional UART in QEMU"
             }
         } else if snapshot.probing {
             "Build and sample GPIO / UART"
@@ -1248,7 +1274,11 @@ impl eframe::App for App {
             && self.dialog.is_none()
             && !self.stale()
         {
-            self.ask_build(ctx, true, None);
+            if self.monitor.live_plain {
+                self.ask_build_live(ctx);
+            } else {
+                self.ask_build(ctx, true, None);
+            }
         }
         if running && !self.monitor.busy() && self.monitor.result["measurement"].is_object() {
             self.panes.section = 1;

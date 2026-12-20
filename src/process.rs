@@ -69,7 +69,13 @@ pub struct Log {
     pub(crate) discarded_bytes: usize,
 }
 
-fn drain(mut pipe: impl Read) -> io::Result<Log> {
+pub(crate) type ChunkCallback<'a> = &'a (dyn Fn(&[u8]) + Sync);
+
+fn drain(pipe: impl Read) -> io::Result<Log> {
+    drain_with(pipe, None)
+}
+
+fn drain_with(mut pipe: impl Read, on_chunk: Option<ChunkCallback<'_>>) -> io::Result<Log> {
     let mut bytes = Vec::new();
     let mut buf = [0; 8192];
     let mut discarded_bytes = 0;
@@ -77,6 +83,9 @@ fn drain(mut pipe: impl Read) -> io::Result<Log> {
         let n = pipe.read(&mut buf)?;
         if n == 0 {
             return Ok(Log { bytes, discarded_bytes });
+        }
+        if let Some(cb) = on_chunk {
+            cb(&buf[..n]);
         }
         let keep = n.min(1_048_576 - bytes.len());
         bytes.extend_from_slice(&buf[..keep]);
@@ -104,13 +113,44 @@ pub(crate) fn run_with_tick(
     deadline: Instant,
     mut tick: impl FnMut() -> io::Result<()>,
 ) -> io::Result<[Log; 2]> {
+    run_inner(control, root, work, program, args, deadline, false, None, |_| tick())
+}
+
+#[cfg(all(feature = "desktop", target_os = "linux"))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_with_io(
+    control: &Control,
+    root: &Path,
+    work: &Path,
+    program: &Path,
+    args: &[&str],
+    deadline: Instant,
+    pipe_stdin: bool,
+    on_stdout: Option<ChunkCallback<'_>>,
+    tick: impl FnMut(Option<&mut std::process::ChildStdin>) -> io::Result<()>,
+) -> io::Result<[Log; 2]> {
+    run_inner(control, root, work, program, args, deadline, pipe_stdin, on_stdout, tick)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_inner(
+    control: &Control,
+    root: &Path,
+    work: &Path,
+    program: &Path,
+    args: &[&str],
+    deadline: Instant,
+    pipe_stdin: bool,
+    on_stdout: Option<ChunkCallback<'_>>,
+    mut tick: impl FnMut(Option<&mut std::process::ChildStdin>) -> io::Result<()>,
+) -> io::Result<[Log; 2]> {
     control.check(deadline)?;
     #[cfg(target_os = "linux")]
     let mut cmd = {
         use std::os::unix::process::CommandExt;
         let mut cmd = Command::new("/usr/bin/unshare");
         cmd.args(["--user", "--map-root-user", "--net", "--pid", "--fork", "--kill-child=KILL"])
-            .stdin(Stdio::null())
+            .stdin(if pipe_stdin { Stdio::piped() } else { Stdio::null() })
             .process_group(0);
         // SAFETY: only Linux system calls between fork and exec. Check for a
         // parent death in the gap before PR_SET_PDEATHSIG was installed.
@@ -130,6 +170,7 @@ pub(crate) fn run_with_tick(
     };
     #[cfg(not(target_os = "linux"))]
     let mut cmd = {
+        let _ = pipe_stdin;
         let guard = root.join(format!("guard{}", std::env::consts::EXE_SUFFIX));
         let mut cmd = Command::new(guard);
         cmd.stdin(Stdio::piped());
@@ -167,14 +208,41 @@ pub(crate) fn run_with_tick(
     // Both descriptors were explicitly piped above.
     let out = child.stdout.take().expect("piped stdout");
     let err = child.stderr.take().expect("piped stderr");
+    #[cfg(target_os = "linux")]
+    let mut stdin = if pipe_stdin {
+        let pipe = child.stdin.take().expect("piped stdin");
+        use std::os::fd::AsRawFd;
+        let fd = pipe.as_raw_fd();
+        // SAFETY: fd is our owned child stdin pipe descriptor.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            let error = io::Error::last_os_error();
+            drop(pipe);
+            // SAFETY: unreaped group leader created with process_group(0).
+            unsafe {
+                libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+            }
+            let _ = child.wait();
+            return Err(error);
+        }
+        Some(pipe)
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "linux"))]
+    let mut stdin: Option<std::process::ChildStdin> = None;
     thread::scope(|scope| {
-        let stdout = scope.spawn(|| drain(out));
+        let stdout = scope.spawn(|| drain_with(out, on_stdout));
         let stderr = scope.spawn(|| drain(err));
         let result = loop {
-            match control.check(deadline).and_then(|_| tick()).and_then(|_| child.try_wait()) {
-                Ok(Some(status)) => break Ok(status),
+            match control.check(deadline).and_then(|_| tick(stdin.as_mut())).and_then(|_| child.try_wait()) {
+                Ok(Some(status)) => {
+                    drop(stdin.take());
+                    break Ok(status);
+                }
                 Ok(None) => thread::sleep(Duration::from_millis(10)),
                 Err(e) => {
+                    drop(stdin.take());
                     // SAFETY: unreaped group leader created with process_group(0).
                     #[cfg(target_os = "linux")]
                     unsafe {
@@ -237,6 +305,18 @@ mod tests {
         let log = drain(io::repeat(1).take(1_048_600)).unwrap();
         assert_eq!(log.bytes.len(), 1_048_576);
         assert_eq!(log.discarded_bytes, 24);
+    }
+
+    #[test]
+    fn drain_with_streams_chunks_past_log_cap() {
+        let streamed = std::sync::atomic::AtomicUsize::new(0);
+        let cb = |chunk: &[u8]| {
+            streamed.fetch_add(chunk.len(), Ordering::Relaxed);
+        };
+        let log = drain_with(io::repeat(b'x').take(1_048_600), Some(&cb)).unwrap();
+        assert_eq!(log.bytes.len(), 1_048_576);
+        assert_eq!(log.discarded_bytes, 24);
+        assert_eq!(streamed.load(Ordering::Relaxed), 1_048_600);
     }
 
     #[test]

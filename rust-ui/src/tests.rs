@@ -3557,3 +3557,87 @@ fn upload_recovery_waits_for_dialog_and_acknowledgement() {
     dialog_click(&mut app, &ctx, "Acknowledge");
     assert!(app.dialog.is_none() && !dir.exists() && !app.monitor.busy());
 }
+
+#[test]
+fn esp32_live_simulation_menu_shortcut_and_trust_labels() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    let ctx = Context::default();
+    theme::setup(&ctx);
+    let menu_click = |app: &mut App, ctx: &Context, menu: &str, item: &str| {
+        frame(app, ctx, vec![]);
+        let pos = text_shapes(frame(app, ctx, vec![]))
+            .find_map(|(text, rect, clip)| (text == menu && clip.contains_rect(rect)).then(|| rect.center()))
+            .unwrap_or_else(|| panic!("missing menu {menu}"));
+        click(app, ctx, pos);
+        frame(app, ctx, vec![]);
+        let pos = text_shapes(frame(app, ctx, vec![]))
+            .find_map(|(text, rect, _)| (text == item).then(|| rect.center()))
+            .unwrap_or_else(|| panic!("missing menu item {item}"));
+        click(app, ctx, pos);
+        frame(app, ctx, vec![]);
+    };
+    for (board, expected) in [
+        ("esp32", "Run live in QEMU · bidirectional UART0"),
+        ("esp32s3", "Run live in QEMU · bidirectional UART0"),
+        ("esp32c3", "Run live in QEMU · bidirectional UART0"),
+        ("esp32c6", "Run live in QEMU · bidirectional UART0 (FIFO-full RX)"),
+        ("esp32s2", "Run live in QEMU · S2 prototype (UART TX only)"),
+    ] {
+        app.select_board(board.into()).unwrap();
+        let snap = app.project.snapshot_live(board).unwrap();
+        assert!(snap.live && snap.simulate && !snap.probing);
+        assert_eq!(snap.requirement, embedded_lab::desktop::Requirement::Esp);
+        menu_click(&mut app, &ctx, "Project", "Run live");
+        let text = dialog_labels(&mut app, &ctx);
+        assert!(text.contains(expected), "{board}: {text}");
+        dialog_click(&mut app, &ctx, "Cancel");
+        assert!(app.dialog.is_none());
+    }
+    // Shift+F5 triggers live mode on a plain ESP32 sketch without changing F5 Run & Check.
+    app.select_board("esp32".into()).unwrap();
+    let _ = ctx.run(RawInput { events: vec![key(Key::F5, Modifiers::SHIFT)], ..Default::default() }, |ctx| {
+        app.shortcuts(ctx)
+    });
+    let live_text = dialog_labels(&mut app, &ctx);
+    assert!(live_text.contains("Run live in QEMU · bidirectional UART0"), "{live_text}");
+    dialog_click(&mut app, &ctx, "Cancel");
+
+    // Plain F5 still runs the four-second GPIO13 check.
+    let _ = ctx.run(RawInput { events: vec![key(Key::F5, Modifiers::NONE)], ..Default::default() }, |ctx| {
+        app.shortcuts(ctx)
+    });
+    let check_text = dialog_labels(&mut app, &ctx);
+    assert!(check_text.contains("Build and check GPIO13 registers in QEMU"), "{check_text}");
+    dialog_click(&mut app, &ctx, "Cancel");
+}
+
+#[test]
+fn serial_monitor_idle_hint_matches_sketch_and_circuit_modes() {
+    let ctx = Context::default();
+    theme::setup(&ctx);
+    for (wiring, expected) in
+        [(false, "Start a live simulation (Shift+F5) to send"), (true, "Start a live simulation (F5) to send")]
+    {
+        let mut monitor = Monitor::initial(wiring);
+        monitor.tab = 2;
+        let out = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840., 220.))),
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| monitor.output(ui, false, wiring));
+            },
+        );
+        let texts: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t.contains(expected)), "wiring={wiring}: {texts:?}");
+    }
+}

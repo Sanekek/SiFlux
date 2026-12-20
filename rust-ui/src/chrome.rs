@@ -609,6 +609,10 @@ impl App {
             if item(ui, "Run & Check", "F5", idle && embedded_lab::desktop::supports_run_check(&self.board)) {
                 self.ask_build(ui.ctx(), true, None)
             }
+            if item(ui, "Run live", "Shift+F5", idle && embedded_lab::desktop::wiring_kind(&self.board).is_some())
+            {
+                self.ask_build_live(ui.ctx())
+            }
             if is_source_tab(&self.active) && item(ui, "Delete active file", "", source) {
                 self.dialog = Some(Dialog::Delete(self.active.clone()))
             }
@@ -669,7 +673,7 @@ impl App {
             if item(ui, "Keyboard shortcuts", "", true) {
                 self.dialog = Some(Dialog::Info(
                     "Keyboard shortcuts",
-                    "Ctrl+N   New sketch\nCtrl+Alt+N   New circuit\nCtrl+O   Open sketch\nCtrl+S   Save all\nCtrl+Shift+E   Show files\nCtrl+Tab   Next tab\nCtrl+F   Find\nCtrl+G   Go to line\nCtrl+B   Build\nCtrl+U   Upload to board\nF5   Run & Check\nEsc   Cancel build, drag or wire\nR   Rotate selection or placement\nSpace + drag   Pan\nF8   First diagnostic",
+                    "Ctrl+N   New sketch\nCtrl+Alt+N   New circuit\nCtrl+O   Open sketch\nCtrl+S   Save all\nCtrl+Shift+E   Show files\nCtrl+Tab   Next tab\nCtrl+F   Find\nCtrl+G   Go to line\nCtrl+B   Build\nCtrl+U   Upload to board\nF5   Run & Check\nShift+F5   Run live simulation\nEsc   Cancel build, drag or wire\nR   Rotate selection or placement\nSpace + drag   Pan\nF8   First diagnostic",
                 ));
             }
             if item(ui, "About SiFlux", "", true) {
@@ -915,10 +919,10 @@ impl App {
                 res.on_hover_text(crate::project::ESP_ADC_SIMULATION_LIMIT);
             }
             Some("GPIO13") if self.project.graph.is_some() => {
-                res.on_hover_text("Experimental ESP GPIO register simulation. Active-low: contact to GND with INPUT_PULLUP, or INPUT with an external pull-up to 3V3. Active-high: contact to 3V3 with INPUT_PULLDOWN, or INPUT with an external pull-down to GND. Classic ESP32 GPIO34–39 require external pulls. These pins and S2 GPIO46 are input-only. Pin routing is unavailable.");
+                res.on_hover_text("Interactive ESP GPIO and UART0 simulation in QEMU. Active-low: contact to GND with INPUT_PULLUP, or INPUT with an external pull-up to 3V3. Active-high: contact to 3V3 with INPUT_PULLDOWN, or INPUT with an external pull-down to GND. Classic ESP32 GPIO34–39 require external pulls. These pins and S2 GPIO46 are input-only. UART0 is bidirectional on ESP32, S3, C3 and C6 (FIFO-full RX); S2 is TX-only. Pin routing is unavailable.");
             }
             Some("GPIO13") => {
-                res.on_hover_text("Experimental QEMU check for 2 Hz on GPIO13 output and enable registers. Pin routing is unavailable.");
+                res.on_hover_text("Experimental QEMU check for 2 Hz on GPIO13 output and enable registers. Use Project → Run live (Shift+F5) for interactive live simulation with Serial Monitor RX/TX.");
             }
             Some(_) if self.project.graph.is_some() => {
                 res.on_hover_text("Interactive AVR GPIO simulation. Active-low: contact to GND with INPUT_PULLUP, or INPUT with an external pull-up to the logic supply. Active-high: contact to the logic supply with INPUT and an external pull-down to GND. AVR has no internal pull-down, so INPUT_PULLDOWN is unavailable. Pin routing is unavailable.");

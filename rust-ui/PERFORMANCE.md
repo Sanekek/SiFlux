@@ -135,3 +135,34 @@ have rotated out. Clearing search showed `SF 9215`. The total of 4,304,736
 bytes includes the initial burst. These checks establish the visible
 cutoff and tail only. Clipboard retrieval failed in the private session,
 so the full contents were not compared. Manual disconnect freed the tty.
+
+## Idle memory breakdown
+
+Linux x86-64, 20 December 2026, commit `3c2786e`, rustc 1.99.1 (`58cf8f9c3`),
+Omarchy (`7.3.8-4-omarchy`), Intel Core i5-13420H, 15 GiB RAM, Intel UHD
+Graphics (`8086:a7a8`, `/dev/dri/renderD128`). Single 60 s idle sample per
+variant in a private Sway 1.12 headless session (`1280×800`, 1× scale,
+`WLR_RENDERER=gles2`, empty `0700` sketchbook, 1 s settle before sampling).
+Values from `/proc/<pid>/smaps_rollup` and `/proc/<pid>/smaps` (1 MiB = 1,024 KiB).
+
+| Variant | Executable | RSS | PSS | Private (`Private_Dirty`) | Idle CPU |
+|---|---:|---:|---:|---:|---:|
+| `siflux` (default release) | 11.91 MB | 107,188 KiB | 43,300 KiB | 30,092 KiB | 0.00% |
+| `siflux` (`__EGL_VENDOR_LIBRARY_FILENAMES=.../50_mesa.json`) | 11.91 MB | 66,016 KiB | 33,542 KiB | 23,220 KiB | 0.00% |
+| `hello` (blank eframe window, one text box) | 7.55 MB | 98,336 KiB | 34,771 KiB | 24,452 KiB | 0.00% |
+| `hello` (Mesa only) | 7.55 MB | 57,252 KiB | 25,088 KiB | 17,576 KiB | 0.00% |
+| `siflux` (`opt-level=s`, fat LTO, `codegen-units=1`) | 7.95 MB | 104,832 KiB | 41,013 KiB | 29,988 KiB | 0.00% |
+| `siflux` (Mesa only, size-optimized) | 7.95 MB | 63,696 KiB | 31,259 KiB | 23,100 KiB | 0.00% |
+| `siflux` (`MALLOC_ARENA_MAX=2`) | 11.91 MB | 107,324 KiB | 43,504 KiB | 30,076 KiB | 0.00% |
+
+For the default `siflux` sample, RSS breaks down into `nvidia-utils` libraries
+(39,068 KiB, loaded by GLVND despite no active NVIDIA device), Mesa/LLVM
+(30,764 KiB), anonymous heap/mappings (21,144 KiB), the executable
+(8,548 KiB) and other system libraries (7,664 KiB). A separate live Hyprland
+window (~1 h old, `astra_test` open) measured 112,732 KiB RSS, 49,550 KiB PSS
+and 34,636 KiB private dirty.
+
+`GOAL.txt` was updated to track **idle private memory <40 MB** while
+continuing to report RSS and PSS separately. These single headless samples do
+not substitute for real-desktop idle CPU, cold-launch, renderer-comparison or
+multi-run plateau measurements; M3 remains open.

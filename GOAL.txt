@@ -44,9 +44,10 @@ Design
 - Digital, analog and mixed-signal simulation are core long-term goals.
   Test analog solvers early. Validate accuracy before coupling models.
 - Measure from prototype onward. Per reference host target cold usable startup
-  <500 ms, idle resident memory <50 MB, stripped executable <20 MB and 60 Hz
-  editing. Follow ROADMAP.md workloads. Report idle CPU, installation and
-  toolchain sizes, peak process-tree memory and data loss separately.
+  <500 ms, idle private memory <40 MB (report RSS and PSS alongside), stripped
+  executable <20 MB and 60 Hz editing. Follow ROADMAP.md workloads. Report idle
+  CPU, installation and toolchain sizes, peak process-tree memory and data loss
+  separately.
 - Prefer interoperability. Defer full language tooling, hosted agents, cloud,
   marketplaces, custom engines, PCB layout and 3D mechanics. Publish reproducible examples.
   Benchmark repairs with and without tools on identical held-out checks

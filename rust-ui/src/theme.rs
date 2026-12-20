@@ -10,6 +10,8 @@ pub const MUTED: Color32 = rgb(0xadafb4);
 pub const BORDER: Color32 = rgb(0x38393c);
 pub const FIELD: Color32 = rgb(0x151618);
 pub const BUTTON_BORDER: Stroke = Stroke { width: 1., color: rgb(0x454649) };
+/// Simulator destination accent; USB board destinations use `canvas::TEAL`.
+pub const SIM: Color32 = rgb(0x8fa8ff);
 pub const SEP: Stroke = Stroke { width: 1., color: BORDER };
 
 pub fn setup(ctx: &Context) {

@@ -1298,6 +1298,17 @@ fn preferences_restore_hidden_resized_panels_and_agent_on_exit() {
     app.agent.model = 2;
     app.agent.effort = 3;
     app.agent.turbo = true;
+    #[cfg(target_os = "linux")]
+    {
+        app.on_board = true;
+        app.selected_port = Some(embedded_lab::desktop::ports::Port {
+            tty: "ttyUSB0".into(),
+            vendor: 0x1a86,
+            product: 0x7523,
+            driver: Some("ch341".into()),
+            serial: None,
+        });
+    }
     app.agent.messages.push(("You".into(), "private text".into()));
     app.sketch_board.clone_from(&app.profiles.iter().find(|(id, _)| id != "uno").unwrap().0);
     let board = app.sketch_board.clone();
@@ -1306,7 +1317,8 @@ fn preferences_restore_hidden_resized_panels_and_agent_on_exit() {
     drop(app);
     let path = fixture.root().join(".rust-preferences.json");
     assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-    assert!(!fs::read_to_string(&path).unwrap().contains("private text"));
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(!saved.contains("private text") && !saved.contains("ttyUSB0"), "{saved}");
     let mut app = fixture.app();
     check_sizes(&app.panes.layout);
     assert!(!app.panes.layout.left && !app.panes.layout.right && !app.monitor.show);
@@ -1314,6 +1326,9 @@ fn preferences_restore_hidden_resized_panels_and_agent_on_exit() {
     assert_eq!((app.panes.section, app.monitor.tab, app.monitor.baud), (1, 2, 115200));
     assert_eq!((app.agent.model, app.agent.effort), (2, 3));
     assert!(app.agent.turbo && app.agent.messages.is_empty());
+    // The board destination is remembered; the port is picked again each session.
+    #[cfg(target_os = "linux")]
+    assert!(app.on_board && app.selected_port.is_none());
     assert_eq!(app.board, board);
     app.replace(Project::new("Circuit"), false).unwrap();
     assert_eq!(app.board, "uno");
@@ -1396,7 +1411,7 @@ fn dev_preference_round_trips_and_old_files_still_load() {
 #[test]
 fn dev_menu_is_in_the_top_bar_only_in_dev_mode() {
     let (_fixture, mut app, ctx) = desktop();
-    let labels = |app: &mut App, ctx: &Context| {
+    let top_bar = |app: &mut App, ctx: &Context| {
         let out = ctx.run(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840., 822.))),
@@ -1406,14 +1421,26 @@ fn dev_menu_is_in_the_top_bar_only_in_dev_mode() {
         );
         text_shapes(out).collect::<Vec<_>>()
     };
-    assert!(!labels(&mut app, &ctx).iter().any(|(text, ..)| text == "Dev"));
+    assert!(!top_bar(&mut app, &ctx).iter().any(|(text, ..)| text == "Dev"));
     app.dev = true;
-    let labels = labels(&mut app, &ctx);
+    let labels = top_bar(&mut app, &ctx);
     let menu = |name: &str| labels.iter().find(|(text, ..)| text == name).map(|(_, rect, clip)| (*rect, *clip));
-    #[cfg(target_os = "linux")]
-    for name in ["Upload", "Build", "Run  F5"] {
+    for name in ["Build", "Run  F5"] {
         let (rect, clip) = menu(name).unwrap();
         assert!(clip.contains_rect(rect), "{name} clipped at minimum width");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // Run and Upload share the primary slot; the destination picks which one shows.
+        assert!(menu("Sim").is_some() && menu("Upload").is_none());
+        app.on_board = true;
+        let board = top_bar(&mut app, &ctx);
+        for name in ["Upload", "Build", "Port"] {
+            let (_, rect, clip) = board.iter().find(|(text, ..)| text == name).unwrap();
+            assert!(clip.contains_rect(*rect), "{name} clipped at minimum width");
+        }
+        assert!(!board.iter().any(|(text, ..)| text == "Run  F5"));
+        app.on_board = false;
     }
     let (dev, clip) = menu("Dev").unwrap();
     let (help, _) = menu("Help").unwrap();
@@ -3097,6 +3124,7 @@ fn live_inspector_switches_views_and_preserves_contact_state_on_inspection() {
     let text = dialog_labels(&mut app, &ctx);
     assert!(text.contains("Live") && text.contains("Undriven") && text.contains("HIGH"), "{text}");
     assert_eq!(app.panes.section, 1);
+    app.canvas.settle_routes();
     let label =
         text_shapes(frame(&mut app, &ctx, vec![])).find(|(s, r, _)| s == "b" && r.left() > 380.).unwrap().1;
     click(&mut app, &ctx, label.center());
@@ -3462,7 +3490,8 @@ fn usb_inventory_shows_partial_results_and_handles_worker_loss() {
 #[test]
 fn upload_uses_separate_build_trust_and_blocks_unsupported_profiles() {
     let (_fixture, mut app, ctx) = desktop();
-    // Pre-select a target port in the toolbar so Upload proceeds directly to build trust.
+    // Pre-select a USB board destination so Upload proceeds directly to build trust.
+    app.on_board = true;
     app.selected_port = Some(embedded_lab::desktop::ports::Port {
         tty: "ttyUSB0".into(),
         vendor: 0x1a86,
@@ -3640,4 +3669,46 @@ fn serial_monitor_idle_hint_matches_sketch_and_circuit_modes() {
             .collect();
         assert!(texts.iter().any(|t| t.contains(expected)), "wiring={wiring}: {texts:?}");
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn destination_picker_switches_primary_action_and_serial_controls() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.select_board("esp32".into()).unwrap();
+    app.monitor.tab = 2;
+    app.monitor.show = true;
+    let sim = dialog_labels(&mut app, &ctx);
+    for text in ["Simulator", "Run & Check  F5", "Replay 8N1"] {
+        assert!(sim.contains(text), "{text} in {sim}");
+    }
+    assert!(!sim.contains("Upload") && !sim.contains("Connect"), "{sim}");
+
+    // A board destination without a port asks for one and never shows simulator replay.
+    app.on_board = true;
+    let board = dialog_labels(&mut app, &ctx);
+    for text in ["No port", "Upload", "Connect…", "Not connected", "Choose a USB port in the toolbar to send"] {
+        assert!(board.contains(text), "{text} in {board}");
+    }
+    assert!(!board.contains("Run & Check") && !board.contains("Replay 8N1"), "{board}");
+    app.selected_port = Some(embedded_lab::desktop::ports::Port {
+        tty: "ttyUSB0".into(),
+        vendor: 0x1a86,
+        product: 0x7523,
+        driver: Some("ch341".into()),
+        serial: None,
+    });
+    let board = dialog_labels(&mut app, &ctx);
+    assert!(board.contains("ttyUSB0") && board.contains("Connect to /dev/ttyUSB0 to send"), "{board}");
+    assert!(matches!(&app.monitor.destination, crate::run::Destination::Board(Some(tty)) if tty == "ttyUSB0"));
+
+    // F5 returns to the simulator; Ctrl+U returns to the board. Neither forgets the port.
+    let press = |app: &mut App, key_event: Event| {
+        let _ = ctx.run(RawInput { events: vec![key_event], ..Default::default() }, |ctx| app.shortcuts(ctx));
+        app.dialog = None;
+    };
+    press(&mut app, key(Key::F5, Modifiers::NONE));
+    assert!(!app.on_board && app.selected_port.is_some());
+    press(&mut app, key(Key::U, Modifiers::CTRL));
+    assert!(app.on_board);
 }

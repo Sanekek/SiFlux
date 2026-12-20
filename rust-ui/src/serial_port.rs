@@ -446,6 +446,7 @@ impl Flow {
                         }
                         let Some(port) = selected else { return true };
                         app.selected_port = Some(port.clone());
+                        app.on_board = true;
                         let chosen = *baud;
                         if !app.confirm_hardware {
                             app.start_quick_serial(ui.ctx(), port, chosen);

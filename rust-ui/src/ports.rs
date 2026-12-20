@@ -106,6 +106,50 @@ pub fn target_card(ui: &mut Ui, rows: &[(&str, String, bool)]) {
     });
 }
 
+/// A destination chosen in the toolbar popover.
+pub enum Pick {
+    Simulator,
+    Port(Port),
+}
+
+/// Paints the simulator destination mark: a small diamond.
+pub fn diamond(p: &Painter, center: Pos2, r: f32, color: Color32) {
+    let points = vec![center - vec2(0., r), center + vec2(r, 0.), center + vec2(0., r), center - vec2(r, 0.)];
+    p.add(Shape::convex_polygon(points, color, Stroke::NONE));
+}
+
+fn simulator_row(ui: &mut Ui, selected: bool, available: bool) -> bool {
+    let accent = if available { theme::SIM } else { MUTED };
+    let resp = Frame::NONE
+        .fill(if selected { rgb(0x1d2233) } else { FIELD })
+        .stroke(Stroke::new(1_f32, if selected { accent } else { BORDER }))
+        .corner_radius(3)
+        .inner_margin(Margin::symmetric(9, 7))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (mark, _) = ui.allocate_exact_size(vec2(8., 14.), Sense::hover());
+                diamond(ui.painter(), mark.center(), 4., accent);
+                ui.label(
+                    RichText::new("Simulator").color(if available { INK } else { MUTED }).size(12.5).strong(),
+                );
+                if selected {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new("Selected").color(accent).size(11.));
+                    });
+                }
+            });
+            let sub = if available { "Offline · nothing touches USB" } else { "No simulator for this board" };
+            ui.add(Label::new(RichText::new(sub).color(MUTED).size(11.)).truncate());
+        })
+        .response;
+    let click = ui.interact(resp.rect, ui.id().with("port-pop-sim"), Sense::click());
+    if click.hovered() && !selected {
+        ui.painter().rect_stroke(resp.rect, 3., Stroke::new(1_f32, rgb(0x696b70)), StrokeKind::Inside);
+    }
+    click.clicked()
+}
+
 pub enum Ports {
     Loading(Receiver<Scan>),
     Ready(Scan),
@@ -165,8 +209,16 @@ impl Ports {
             .inner
     }
 
-    /// Compact toolbar dropdown popover. Returns `Some(choice)` when user picks or clears a port.
-    pub fn popover(&mut self, ui: &mut Ui, current: Option<&Port>) -> Option<Option<Port>> {
+    /// Toolbar destination popover: the simulator, then USB ports. Picking only selects a
+    /// destination; no port is opened. `current` is the selected port while the board is the
+    /// destination.
+    pub fn popover(
+        &mut self,
+        ui: &mut Ui,
+        on_sim: bool,
+        sim_available: bool,
+        current: Option<&Port>,
+    ) -> Option<Pick> {
         self.poll();
         let width = 336.;
         ui.set_width(width);
@@ -176,7 +228,7 @@ impl Ports {
         let p = ui.painter();
         p.rect_filled(head, CornerRadius { nw: 3, ne: 3, ..Default::default() }, rgb(0x1e1f22));
         p.hline(head.x_range(), head.bottom() - 0.5, SEP);
-        text(p, head.left_center() + vec2(12., 0.), Align2::LEFT_CENTER, "USB serial port", 12.5, INK);
+        text(p, head.left_center() + vec2(12., 0.), Align2::LEFT_CENTER, "Run on", 12.5, INK);
         let refresh_rect = Rect::from_min_size(head.right_top() + vec2(-76., 5.), vec2(66., 24.));
         let mut refresh_pane = theme::pane(ui, refresh_rect, "port-pop-refresh");
         if refresh_pane
@@ -191,10 +243,15 @@ impl Ports {
             *self = Self::load(ui.ctx());
         }
 
-        let mut picked: Option<Option<Port>> = None;
+        let mut picked: Option<Pick> = None;
         Frame::NONE.inner_margin(Margin::symmetric(8, 8)).show(ui, |ui| {
             ui.set_width(width - 16.);
             ui.spacing_mut().item_spacing = vec2(6., 6.);
+            if simulator_row(ui, on_sim, sim_available) {
+                picked = Some(Pick::Simulator);
+            }
+            ui.add_space(2.);
+            ui.label(RichText::new("USB board").color(MUTED).size(11.));
             match self {
                 Self::Loading(_) => {
                     ui.horizontal(|ui| {
@@ -289,7 +346,7 @@ impl Ports {
                                 );
                             }
                             if click.clicked() && valid {
-                                picked = Some(Some(port.clone()));
+                                picked = Some(Pick::Port(port.clone()));
                             } else if !valid {
                                 click.on_hover_text("Check the driver and refresh the full port list.");
                             }
@@ -307,24 +364,10 @@ impl Ports {
             p,
             foot.left_center() + vec2(10., 0.),
             Align2::LEFT_CENTER,
-            "Target only · port stays closed",
+            "Ports stay closed until Upload or Connect",
             11.,
             MUTED,
         );
-        if current.is_some() {
-            let clear_rect = Rect::from_min_size(foot.right_top() + vec2(-58., 3.), vec2(50., 22.));
-            let mut clear_pane = theme::pane(ui, clear_rect, "port-pop-clear");
-            if clear_pane
-                .add(
-                    Button::new(RichText::new("Clear").size(11.).color(MUTED))
-                        .frame(false)
-                        .min_size(clear_rect.size()),
-                )
-                .clicked()
-            {
-                picked = Some(None);
-            }
-        }
         picked
     }
 

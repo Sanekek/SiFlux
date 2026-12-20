@@ -311,6 +311,7 @@ impl Monitor {
         let busy = self.busy();
         let mut disconnect = false;
         let mut connect = false;
+        let on_board = matches!(self.destination, super::Destination::Board(_));
         let view = &mut self.serial;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             #[cfg(target_os = "linux")]
@@ -318,15 +319,20 @@ impl Monitor {
                 if ui.button("Disconnect").on_hover_text("Close the port and release its lock.").clicked() {
                     disconnect = true;
                 }
-            } else if ui
-                .button("Connect…")
-                .on_hover_text("Open a physical USB serial monitor. Sending requires separate approval.")
-                .clicked()
-            {
-                connect = true;
+            } else if on_board {
+                let (label, tip) = match &self.destination {
+                    super::Destination::Board(Some(tty)) => (
+                        "Connect",
+                        format!("Open /dev/{tty} at the selected baud rate. Sending requires approval."),
+                    ),
+                    _ => ("Connect…", "Choose a USB port, then open the serial monitor.".to_owned()),
+                };
+                if ui.button(label).on_hover_text(tip).clicked() {
+                    connect = true;
+                }
             }
             if !physical_active {
-                if ui.add_enabled(!busy && has_bytes, Button::new("Replay 8N1")).clicked() {
+                if !on_board && ui.add_enabled(!busy && has_bytes, Button::new("Replay 8N1")).clicked() {
                     view.cleared = 0;
                     self.playback = Some(Instant::now());
                 }
@@ -518,6 +524,11 @@ impl Monitor {
             self.worker.as_ref().filter(|w| w.interactive && !w.handle.is_finished()).map(|w| &w.op)
         };
         let esp_mode = self.source.as_ref().and_then(|(_, board)| esp_uart_mode(board));
+        let board_hint = match &self.destination {
+            super::Destination::Board(Some(tty)) => Some(format!("Connect to /dev/{tty} to send")),
+            super::Destination::Board(None) => Some("Choose a USB port in the toolbar to send".to_owned()),
+            super::Destination::Simulator => None,
+        };
         let unavailable = if let Some((active, allow_tx, pending)) = physical_mode {
             if !allow_tx {
                 Some("Read-only session · enable TX when connecting")
@@ -533,6 +544,7 @@ impl Monitor {
                 Some(_) if esp_mode == Some(EspUartMode::TxOnly) => {
                     Some("ESP32-S2 prototype · UART TX only (send unavailable)")
                 }
+                None if board_hint.is_some() => board_hint.as_deref(),
                 None if wiring => Some("Start a live simulation (F5) to send"),
                 None => Some("Start a live simulation (Shift+F5) to send"),
                 Some(_) if self.contacts.paused => Some("Resume to send"),
@@ -578,6 +590,7 @@ impl Monitor {
             scroll_style(&mut lines);
         }
         let row_height = lines.text_style_height(&TextStyle::Monospace);
+        let not_connected = physical_mode.is_none() && op.is_none() && board_hint.is_some();
         lines.spacing_mut().item_spacing.y = 0.;
         let rows = output.split_terminator('\n').count().max(1);
         let mut scroll = ScrollArea::both()
@@ -596,6 +609,8 @@ impl Monitor {
                     "No matching lines"
                 } else if view.cleared > omitted {
                     "Output cleared"
+                } else if not_connected {
+                    "Not connected"
                 } else {
                     "No serial output"
                 });

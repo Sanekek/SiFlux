@@ -604,13 +604,16 @@ impl App {
             }
             #[cfg(target_os = "linux")]
             if item(ui, "Upload…", "Ctrl+U", idle && self.agent.ready()) {
+                self.on_board = true;
                 self.ask_upload(ui.ctx())
             }
             if item(ui, "Run & Check", "F5", idle && embedded_lab::desktop::supports_run_check(&self.board)) {
+                self.use_simulator();
                 self.ask_build(ui.ctx(), true, None)
             }
             if item(ui, "Run live", "Shift+F5", idle && embedded_lab::desktop::wiring_kind(&self.board).is_some())
             {
+                self.use_simulator();
                 self.ask_build_live(ui.ctx())
             }
             if is_source_tab(&self.active) && item(ui, "Delete active file", "", source) {
@@ -713,19 +716,19 @@ impl App {
         p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1_f32, rgb(0x424346)));
         let compact_run = self.project.graph.is_some() || r.width() < 1020.;
         let narrow = r.width() < 920.;
+        #[cfg(target_os = "linux")]
+        let on_board = self.on_board;
         let run_width = if compact_run { if narrow { 92. } else { 97. } } else { 159. };
         let run = Rect::from_min_size(r.right_top() - vec2(run_width + 10., -6.), vec2(run_width, 32.));
-        let upload_width = if narrow { 72. } else { 80. };
-        let upload = Rect::from_min_size(run.min - vec2(upload_width + 16., 0.), vec2(upload_width, 32.));
-        let build_width = 61.;
-        let build = Rect::from_min_size(upload.min - vec2(build_width + 6., 0.), vec2(build_width, 32.));
+        let build_width = 68.;
+        let build = Rect::from_min_size(run.min - vec2(build_width + 16., 0.), vec2(build_width, 32.));
         #[cfg(target_os = "linux")]
-        let port_width = if narrow { 76. } else { 114. };
+        let port_width = if narrow { 96. } else { 128. };
         #[cfg(not(target_os = "linux"))]
         let port_width = 0.;
         let min_board = if self.dev && narrow { 70. } else { 96. };
         let board_width =
-            (r.width() - (if compact_run { 760. } else { 822. }) - port_width).clamp(min_board, 186.);
+            (r.width() - (if compact_run { 690. } else { 752. }) - port_width).clamp(min_board, 186.);
         let target_width = board_width + port_width;
         let target = Rect::from_min_size(build.min - vec2(target_width + 18., 1.), vec2(target_width, 34.));
         let board = Rect::from_min_size(target.min, vec2(board_width, 34.));
@@ -743,18 +746,13 @@ impl App {
             p.vline(x + 0.5, r.center().y - 10. ..=r.center().y + 10., Stroke::new(1_f32, rgb(0x484a4e)));
         }
         let title_rect = Rect::from_min_max(pos2(end + 3., r.top()), target.left_bottom() - vec2(12., 0.));
-        if title_rect.width() >= 52. {
-            let title = format!("{}{}", self.project.main(), if self.dirty() { " *" } else { "" });
-            text(
-                &p.with_clip_rect(title_rect),
-                pos2(title_rect.center().x, r.center().y),
-                Align2::CENTER_CENTER,
-                &title,
-                13.,
-                INK,
-            );
+        let title = format!("{}{}", self.project.main(), if self.dirty() { " *" } else { "" });
+        let galley = p.layout_no_wrap(title, FontId::monospace(13.), INK);
+        // Hide the name rather than clip it; the window title still carries it.
+        if title_rect.width() >= galley.size().x {
+            p.galley(pos2(title_rect.center().x, r.center().y) - galley.size() / 2., galley, INK);
         }
-        // Paired Board | Port target pill
+        // Board | destination pill
         let target_enabled = !self.monitor.busy() && !self.upload_busy();
         p.rect(target, 3., FIELD, BUTTON_BORDER, StrokeKind::Inside);
         let board_enabled = target_enabled && !self.project.graph.as_ref().is_some_and(|g| g["version"] != 2);
@@ -795,33 +793,57 @@ impl App {
         #[cfg(target_os = "linux")]
         {
             p.vline(board.right() + 0.5, target.top() + 5. ..=target.bottom() - 5., SEP);
+            let sim_ok = embedded_lab::desktop::supports_run_check(&self.board);
             let port_res = ui
                 .interact(
                     port_rect,
                     ui.id().with("port-pill"),
                     if target_enabled { Sense::click() } else { Sense::hover() },
                 )
-                .on_hover_text(match &self.selected_port {
-                    Some(port) => format!(
-                        "Selected USB port · /dev/{} ({}). Click to change.",
+                .on_hover_text(match (on_board, &self.selected_port) {
+                    (false, _) if sim_ok => "Runs in the offline simulator. Click to pick a USB board.".into(),
+                    (false, _) => "No simulator for this board · Build only. Click to pick a USB board.".into(),
+                    (true, Some(port)) => format!(
+                        "Uploads to /dev/{} ({}). Click to change.",
                         port.tty,
                         crate::ports::friendly_bridge(port)
                     ),
-                    None => "Select a USB serial port for upload and serial monitor.".into(),
+                    (true, None) => "Choose a USB port for upload and serial monitor.".into(),
                 });
             let pop_id = Popup::default_response_id(&port_res);
             let pop_open = Popup::is_id_open(ui.ctx(), pop_id);
-            if target_enabled && (port_res.hovered() || pop_open) {
-                p.rect_filled(port_rect.shrink(1.), CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, rgb(0x24262a));
-            }
-            let serial_live = self.monitor.physical_active();
-            let dot_color = if serial_live || self.selected_port.is_some() { crate::TEAL } else { rgb(0x64676e) };
-            p.circle_filled(port_rect.left_center() + vec2(11., 0.), 3.3, dot_color);
-            let port_label = self.selected_port.as_ref().map(|port| port.tty.as_str()).unwrap_or(if narrow {
-                "Port"
+            let hot = target_enabled && (port_res.hovered() || pop_open);
+            let tint = match (on_board, self.selected_port.is_some(), hot) {
+                (false, _, false) => rgb(0x1b2030),
+                (false, _, true) => rgb(0x232a3d),
+                (true, true, false) => rgb(0x172725),
+                (true, true, true) => rgb(0x1e322f),
+                (true, false, hot) => {
+                    if hot {
+                        rgb(0x24262a)
+                    } else {
+                        FIELD
+                    }
+                }
+            };
+            p.rect_filled(port_rect.shrink(1.), CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, tint);
+            let mark = port_rect.left_center() + vec2(11., 0.);
+            let live = on_board && (self.selected_port.is_some() || self.monitor.physical_active());
+            if on_board {
+                p.circle_filled(mark, 3.3, if live { crate::TEAL } else { rgb(0x64676e) });
             } else {
-                "No port"
-            });
+                crate::ports::diamond(&p, mark, 4., if sim_ok { SIM } else { MUTED });
+            }
+            let port_label = if !on_board {
+                if narrow { "Sim" } else { "Simulator" }
+            } else {
+                self.selected_port.as_ref().map(|port| port.tty.as_str()).unwrap_or(if narrow {
+                    "Port"
+                } else {
+                    "No port"
+                })
+            };
+            let ready = if on_board { self.selected_port.is_some() } else { sim_ok };
             let port_text_rect = Rect::from_min_max(port_rect.min + vec2(19., 0.), port_rect.max - vec2(16., 0.));
             text(
                 &p.with_clip_rect(port_text_rect),
@@ -829,9 +851,12 @@ impl App {
                 Align2::LEFT_CENTER,
                 port_label,
                 12.,
-                if self.selected_port.is_some() && target_enabled { INK } else { MUTED },
+                if ready && target_enabled { INK } else { MUTED },
             );
             text(&p, port_rect.right_center() - vec2(9., 0.), Align2::CENTER_CENTER, "▾", 11., MUTED);
+            // A thin accent under the header names the destination from anywhere in the window.
+            let accent = if on_board { crate::TEAL } else { SIM };
+            p.hline(r.x_range(), r.bottom() - 1., Stroke::new(2_f32, accent.gamma_multiply(0.45)));
             if port_res.clicked() && target_enabled {
                 if !pop_open {
                     self.port_popover = Some(crate::ports::Ports::load(ui.ctx()));
@@ -846,35 +871,18 @@ impl App {
                 .frame(Frame::popup(ui.style()).inner_margin(0).corner_radius(4).fill(PANEL).stroke(BUTTON_BORDER))
                 .show(|ui| {
                     let ports = self.port_popover.get_or_insert_with(|| crate::ports::Ports::load(ui.ctx()));
-                    if let Some(choice) = ports.popover(ui, self.selected_port.as_ref()) {
-                        self.selected_port = choice;
+                    let current = if on_board { self.selected_port.as_ref() } else { None };
+                    if let Some(pick) = ports.popover(ui, !on_board, sim_ok, current) {
+                        match pick {
+                            crate::ports::Pick::Simulator => self.use_simulator(),
+                            crate::ports::Pick::Port(port) => {
+                                self.selected_port = Some(port);
+                                self.on_board = true;
+                            }
+                        }
                         Popup::close_id(ui.ctx(), pop_id);
                     }
                 });
-
-            let upload_enabled = !self.monitor.busy() && !self.upload_busy() && self.agent.ready();
-            let has_port = self.selected_port.is_some() && embedded_lab::desktop::supports_upload(&self.board);
-            let mut actions = pane(ui, upload, "upload");
-            if has_port && upload_enabled {
-                let widgets = &mut actions.visuals_mut().widgets;
-                widgets.inactive.weak_bg_fill = rgb(0x212d2c);
-                widgets.inactive.bg_stroke = Stroke::new(1_f32, rgb(0x3f625c));
-                widgets.hovered.weak_bg_fill = rgb(0x293937);
-                widgets.hovered.bg_stroke = Stroke::new(1_f32, rgb(0x55837a));
-            }
-            let upload_tip = match (&self.selected_port, self.confirm_hardware) {
-                (Some(port), false) => format!("Build and upload to /dev/{} · Ctrl+U", port.tty),
-                (Some(port), true) => format!("Build and review upload to /dev/{} · Ctrl+U", port.tty),
-                (None, _) => "Select a USB port and upload · Ctrl+U".into(),
-            };
-            let res = actions
-                .add_enabled_ui(upload_enabled, |ui| {
-                    ui.add_sized(upload.size(), Button::new("Upload").corner_radius(3))
-                })
-                .inner;
-            if res.on_hover_text(upload_tip).clicked() {
-                self.ask_upload(ui.ctx());
-            }
         }
         if self.monitor.busy() {
             if self.monitor.sample.ready {
@@ -883,11 +891,19 @@ impl App {
                 }
                 return;
             }
-            if ui.place(build, Button::new("Cancel").min_size(build.size())).clicked() {
+            if ui
+                .place(build, Button::new("Cancel").wrap_mode(TextWrapMode::Extend).min_size(build.size()))
+                .clicked()
+            {
                 self.cancel_run()
             }
         } else if ui.place(build, Button::new("Build").min_size(build.size())).clicked() {
             self.ask_build(ui.ctx(), false, None)
+        }
+        #[cfg(target_os = "linux")]
+        if on_board {
+            self.upload_primary(ui, &p, run, compact_run);
+            return;
         }
         let enabled =
             ui.is_enabled() && !self.monitor.busy() && embedded_lab::desktop::supports_run_check(&self.board);
@@ -931,6 +947,42 @@ impl App {
                 res.on_hover_text("Build only. No verified simulator for this board.");
             }
             _ => {}
+        }
+    }
+    /// The Upload primary that replaces Run while a USB board is the destination.
+    #[cfg(target_os = "linux")]
+    fn upload_primary(&mut self, ui: &mut Ui, p: &Painter, rect: Rect, compact: bool) {
+        let supported = embedded_lab::desktop::supports_upload(&self.board);
+        let enabled =
+            ui.is_enabled() && supported && !self.monitor.busy() && !self.upload_busy() && self.agent.ready();
+        let res = ui.interact(rect, ui.id().with("upload"), if enabled { Sense::click() } else { Sense::hover() });
+        if enabled {
+            gradient(p, rect, rgb(0x66dcc7), rgb(0x3fae98));
+            p.rect_stroke(rect, 3., Stroke::new(1_f32, rgb(0x8ff0de)), StrokeKind::Inside);
+        }
+        let color = if enabled { FIELD } else { MUTED };
+        let at = rect.left_center() + vec2(18., 0.);
+        p.add(Shape::convex_polygon(
+            vec![at + vec2(-6., -1.), at + vec2(0., -7.), at + vec2(6., -1.)],
+            color,
+            Stroke::NONE,
+        ));
+        p.rect_filled(Rect::from_min_max(at + vec2(-2., -2.), at + vec2(2., 7.)), 0., color);
+        text(p, at + vec2(12., 0.), Align2::LEFT_CENTER, "Upload", 13., color);
+        if !compact {
+            let shortcut = if enabled { rgb(0x23463f) } else { MUTED };
+            text(p, rect.right_center() - vec2(12., 0.), Align2::RIGHT_CENTER, "Ctrl+U", 12., shortcut);
+        }
+        let tip = match (&self.selected_port, supported) {
+            (_, false) => "Upload unavailable for this board. Pick a classic AVR or ESP32 board.".into(),
+            (Some(port), _) if self.confirm_hardware => {
+                format!("Build and review upload to /dev/{} · Ctrl+U", port.tty)
+            }
+            (Some(port), _) => format!("Build and upload to /dev/{} · Ctrl+U", port.tty),
+            (None, _) => "Choose a USB port and upload · Ctrl+U".into(),
+        };
+        if res.on_hover_text(tip).clicked() && enabled {
+            self.ask_upload(ui.ctx());
         }
     }
     pub(super) fn board_name(&self) -> &str {
@@ -1635,6 +1687,22 @@ impl App {
         ui.interact(status, ui.id().with("status"), Sense::hover()).on_hover_text(line);
     }
     fn output_panel(&mut self, ctx: &Context, frame: Frame, size: Vec2, reviewing: bool, wide_capture: bool) {
+        #[cfg(target_os = "linux")]
+        {
+            use crate::run::Destination;
+            let tty = self.selected_port.as_ref().map(|port| port.tty.as_str());
+            let current = match &self.monitor.destination {
+                Destination::Board(selected) => self.on_board && selected.as_deref() == tty,
+                Destination::Simulator => !self.on_board,
+            };
+            if !current {
+                self.monitor.destination = if self.on_board {
+                    Destination::Board(tty.map(str::to_owned))
+                } else {
+                    Destination::Simulator
+                };
+            }
+        }
         if self.monitor.show {
             let stale = self.stale();
             #[cfg(target_os = "linux")]

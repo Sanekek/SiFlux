@@ -643,6 +643,7 @@ impl Flow {
                         }
                         if let Some(port) = selected {
                             app.selected_port = Some(port);
+                            app.on_board = true;
                             app.continue_upload_with_port(ui.ctx());
                             return false;
                         }

@@ -78,8 +78,18 @@ impl Contacts {
         if self.stop || self.restart { 1 } else { (self.closed << 2) | ((self.paused as u128) << 1) }
     }
 }
+/// Where Run and the Serial monitor point. Mirrors the toolbar destination picker.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Destination {
+    #[default]
+    Simulator,
+    /// A physical board on the selected USB port, if any.
+    Board(Option<String>),
+}
+
 #[derive(Default)]
 pub struct Monitor {
+    pub destination: Destination,
     #[cfg(target_os = "linux")]
     pub firmware: Option<Arc<embedded_lab::desktop::ports::upload::Firmware>>,
     #[cfg(target_os = "linux")]
@@ -140,12 +150,14 @@ impl Monitor {
     }
     fn reset_run(&mut self) {
         let (baud, zoom, options) = (self.baud, self.zoom, self.serial.options);
+        let destination = std::mem::take(&mut self.destination);
         #[cfg(target_os = "linux")]
         let physical = self.physical.take().filter(crate::serial_port::Physical::is_active);
         *self = Self::default();
         self.baud = baud;
         self.zoom = zoom;
         self.serial.options = options;
+        self.destination = destination;
         #[cfg(target_os = "linux")]
         {
             self.physical = physical;

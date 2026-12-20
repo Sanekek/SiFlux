@@ -215,6 +215,11 @@ pub fn rotate(v: Vec2, deg: u64) -> Vec2 {
 }
 
 impl Canvas {
+    /// Finishes time-sliced routing so tests do not depend on frame timing under load.
+    #[cfg(test)]
+    pub fn settle_routes(&mut self) {
+        while self.routes.advance(&self.diagram) {}
+    }
     pub fn load(graph: &Value) -> Result<Self> {
         let info = embedded_lab::desktop::describe(&serde_json::to_vec(graph)?)?;
         Ok(Self::from_description(info))

@@ -69,6 +69,7 @@ fn main() -> eframe::Result {
             .iter()
             .any(|key| std::env::var(key).is_ok_and(|value| !value.is_empty())),
         viewport: ViewportBuilder::default()
+            .with_app_id("siflux")
             .with_inner_size(app.panes.layout.window)
             .with_min_inner_size([840., 550.]),
         ..Default::default()
@@ -142,6 +143,7 @@ enum Dialog {
     Preferences {
         dev: bool,
         ai_disabled: bool,
+        confirm_hardware: bool,
     },
     Preview(Box<preview::Preview>),
 }
@@ -177,11 +179,20 @@ struct App {
     dialog: Option<Dialog>,
     #[cfg(target_os = "linux")]
     recovery: Option<upload::Recovery>,
+    #[cfg(target_os = "linux")]
+    selected_port: Option<embedded_lab::desktop::ports::Port>,
+    #[cfg(target_os = "linux")]
+    port_popover: Option<ports::Ports>,
+    #[cfg(target_os = "linux")]
+    upload: Option<upload::InlineUpload>,
+    #[cfg(target_os = "linux")]
+    serial_connect: Option<serial_port::QuickConnect>,
     notice: String,
     draft_due: Option<Instant>,
     closing: bool,
     dev: bool,
     ai_disabled: bool,
+    confirm_hardware: bool,
     restart: bool,
 
     undo_review: Option<(Project, Project)>,
@@ -213,11 +224,20 @@ impl App {
             dialog: None,
             #[cfg(target_os = "linux")]
             recovery: None,
+            #[cfg(target_os = "linux")]
+            selected_port: None,
+            #[cfg(target_os = "linux")]
+            port_popover: None,
+            #[cfg(target_os = "linux")]
+            upload: None,
+            #[cfg(target_os = "linux")]
+            serial_connect: None,
             notice: "Ready".into(),
             draft_due: None,
             closing: false,
             dev: false,
             ai_disabled: false,
+            confirm_hardware: false,
             restart: false,
 
             undo_review: None,
@@ -423,7 +443,18 @@ impl App {
         if !self.finish_fields() {
             return;
         }
-        match self.project.snapshot(&self.board, simulate, probe) {
+        let snapshot = self.project.snapshot(&self.board, simulate, probe);
+        self.begin_snapshot(ctx, snapshot);
+    }
+    fn ask_build_live(&mut self, ctx: &Context) {
+        if !self.finish_fields() {
+            return;
+        }
+        let snapshot = self.project.snapshot_live(&self.board);
+        self.begin_snapshot(ctx, snapshot);
+    }
+    fn begin_snapshot(&mut self, ctx: &Context, snapshot: Result<Snapshot>) {
+        match snapshot {
             Ok(b) => {
                 if !matches!(
                     b.requirement,
@@ -447,13 +478,19 @@ impl App {
             self.dialog = Some(Dialog::Build(snapshot, None))
         }
     }
+    #[cfg(not(target_os = "linux"))]
+    fn upload_busy(&self) -> bool {
+        false
+    }
     fn start_build(&mut self, ctx: &Context, snapshot: Snapshot) {
         #[cfg(target_os = "linux")]
         let for_upload = snapshot.for_upload;
         let result = self.monitor.start(snapshot, ctx.clone());
         #[cfg(target_os = "linux")]
         if for_upload && result.is_ok() {
-            self.dialog = Some(Dialog::Upload(Box::new(upload::Flow::Building)));
+            self.monitor.show = true;
+            self.monitor.tab = 0;
+            self.upload = Some(upload::InlineUpload::Building);
         }
         self.report(result);
     }
@@ -494,6 +531,8 @@ impl App {
             self.ask_save(false)
         } else if ctx.input(|i| i.key_pressed(Key::F8)) {
             self.diagnostic()
+        } else if idle && ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F5)) {
+            self.ask_build_live(ctx)
         } else if idle && ctx.input(|i| i.key_pressed(Key::F5)) {
             self.ask_build(ctx, true, None)
         } else if idle && plain(Key::B) {
@@ -529,6 +568,16 @@ impl App {
                 );
             }
             Dialog::FileName { .. } | Dialog::Build(..) | Dialog::Setup(_) | Dialog::Board(_) => {
+                modal = modal.frame(
+                    Frame::popup(&ctx.style())
+                        .inner_margin(0)
+                        .corner_radius(4)
+                        .fill(theme::PANEL)
+                        .stroke(theme::SEP),
+                );
+            }
+            #[cfg(target_os = "linux")]
+            Dialog::Ports(_) | Dialog::SerialConnect(_) | Dialog::Upload(_) | Dialog::InterruptedUpload(_) => {
                 modal = modal.frame(
                     Frame::popup(&ctx.style())
                         .inner_margin(0)
@@ -779,11 +828,24 @@ impl App {
         }
         let operation = if snapshot.project.standalone_only() {
             "Build only · standalone project"
+        } else if snapshot.live && snapshot.project.graph.is_none() {
+            match embedded_lab::desktop::esp_uart_mode(&snapshot.board) {
+                Some(embedded_lab::desktop::EspUartMode::TxOnly) => {
+                    "Run live in QEMU · S2 prototype (UART TX only)"
+                }
+                Some(embedded_lab::desktop::EspUartMode::BidirectionalFifoFull) => {
+                    "Run live in QEMU · bidirectional UART0 (FIFO-full RX)"
+                }
+                Some(embedded_lab::desktop::EspUartMode::Bidirectional) => {
+                    "Run live in QEMU · bidirectional UART0"
+                }
+                None => "Run live in simavr · interactive UART",
+            }
         } else if snapshot.requirement == embedded_lab::desktop::Requirement::Esp && snapshot.simulate {
             if snapshot.board == "esp32s2" {
-                "Simulate GPIO registers · S2 prototype with S3 CPU model"
+                "Simulate GPIO & UART TX · S2 prototype with S3 CPU model"
             } else {
-                "Simulate GPIO registers in QEMU (experimental)"
+                "Simulate GPIO & bidirectional UART in QEMU"
             }
         } else if snapshot.probing {
             "Build and sample GPIO / UART"
@@ -838,6 +900,7 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if inline {
                             ui.colored_label(INK, operation);
+                            ui.label(RichText::new("·").size(12.).color(MUTED));
                         }
                         ui.label(RichText::new(board).size(12.).color(MUTED));
                     });
@@ -926,7 +989,19 @@ impl App {
                 | Dialog::Build(..)
                 | Dialog::Setup(_)
                 | Dialog::Board(_)
-        ) {
+        ) && {
+            #[cfg(target_os = "linux")]
+            {
+                !matches!(
+                    dialog,
+                    Dialog::Ports(_) | Dialog::SerialConnect(_) | Dialog::Upload(_) | Dialog::InterruptedUpload(_)
+                )
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                true
+            }
+        } {
             ui.set_width(510.);
         }
         match dialog {
@@ -983,24 +1058,45 @@ impl App {
             }
             Dialog::History(history) => return history.show(ui),
             #[cfg(target_os = "linux")]
-            Dialog::Ports(ports) => return ports.show(ui),
+            Dialog::Ports(ports) => return ports.show(ui, &mut self.selected_port),
             #[cfg(target_os = "linux")]
             Dialog::SerialConnect(flow) => return flow.show(ui, self),
             #[cfg(target_os = "linux")]
             Dialog::Upload(flow) => return flow.show(ui, self),
             #[cfg(target_os = "linux")]
             Dialog::InterruptedUpload(attempt) => {
-                ui.heading("Upload interrupted");
-                ui.label("Firmware state is uncertain. SiFlux removed the temporary upload files. No upload was retried.");
-                ui.label("Refresh USB ports and identify the board again. Review a known-good build and all flash regions before approving a new upload.");
-                if ui.button("Acknowledge").clicked() {
-                    if attempt.acknowledge().is_err() {
-                        self.notice =
-                            "Could not clear the upload warning. Close other SiFlux jobs and restart.".into();
-                    }
-                    return false;
-                }
-                return true;
+                let width = 508.;
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing = vec2(8., 0.);
+                ports::modal_header(ui, width, "Upload interrupted", None, ports::HeaderIcon::Warning);
+                return Frame::NONE
+                    .inner_margin(Margin::symmetric(16, 14))
+                    .show(ui, |ui| {
+                        ui.set_width(width - 32.);
+                        ui.spacing_mut().item_spacing = vec2(8., 10.);
+                        ui.label("Firmware state is uncertain. SiFlux removed the temporary upload files. No upload was retried.");
+                        ui.label(
+                            RichText::new("Refresh USB ports and identify the board again. Review a known-good build and all flash regions before approving a new upload.")
+                                .color(theme::MUTED),
+                        );
+                        ui.add_space(4.);
+                        ui.horizontal(|ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ports::action_button(ui, "Acknowledge", true, true).clicked() {
+                                    if attempt.acknowledge().is_err() {
+                                        self.notice =
+                                            "Could not clear the upload warning. Close other SiFlux jobs and restart."
+                                                .into();
+                                    }
+                                    return false;
+                                }
+                                true
+                            })
+                            .inner
+                        })
+                        .inner
+                    })
+                    .inner;
             }
             Dialog::Setup(status) => return status.show(ui),
             Dialog::Board(picker) => return picker.show(ui, self),
@@ -1040,10 +1136,19 @@ impl App {
                     keep = false;
                 }
             }
-            Dialog::Preferences { dev, ai_disabled } => {
+            Dialog::Preferences { dev, ai_disabled, confirm_hardware } => {
                 ui.heading("Preferences");
                 ui.checkbox(ai_disabled, "Disable AI features");
                 ui.label("Stops Codex and usage checks, clears chat and unsent messages, and hides AI controls. Existing project files stay unchanged.");
+                ui.separator();
+                ui.label("Physical boards");
+                ui.checkbox(confirm_hardware, "Confirm before physical upload & serial");
+                ui.add(
+                    Label::new(
+                        "Shows target port, reset warning and firmware SHA-256 hashes before every upload or serial connection. Recommended for critical hardware.",
+                    )
+                    .wrap(),
+                );
                 ui.separator();
                 ui.label("Dev version");
                 ui.checkbox(dev, "Enable dev version");
@@ -1054,7 +1159,7 @@ impl App {
                     .wrap(),
                 );
                 if ui.button("Apply").clicked() {
-                    match self.apply_preferences(*dev, *ai_disabled) {
+                    match self.apply_preferences(*dev, *ai_disabled, *confirm_hardware) {
                         Ok(()) => {
                             self.notice = "Ready".into();
                             keep = false;
@@ -1153,8 +1258,12 @@ impl eframe::App for App {
         let first = !self.monitor.analyzer.available();
         self.monitor.poll(ctx);
         #[cfg(target_os = "linux")]
-        if std::mem::take(&mut self.monitor.connect_requested) && self.dialog.is_none() {
-            self.dialog = Some(Dialog::SerialConnect(Box::new(serial_port::Flow::new(ctx, self.monitor.baud))));
+        {
+            self.poll_inline_upload(ctx);
+            self.poll_quick_serial(ctx);
+            if std::mem::take(&mut self.monitor.connect_requested) && self.dialog.is_none() {
+                self.ask_serial_connect(ctx);
+            }
         }
         if first && self.monitor.analyzer.available() {
             self.monitor.analyzer.prioritize(&self.board, &self.panes.layout.pins.watch);
@@ -1165,21 +1274,22 @@ impl eframe::App for App {
             && self.dialog.is_none()
             && !self.stale()
         {
-            self.ask_build(ctx, true, None);
+            if self.monitor.live_plain {
+                self.ask_build_live(ctx);
+            } else {
+                self.ask_build(ctx, true, None);
+            }
         }
         if running && !self.monitor.busy() && self.monitor.result["measurement"].is_object() {
             self.panes.section = 1;
         }
         let mut close = !self.closing && ctx.input(|i| i.viewport().close_requested());
         #[cfg(target_os = "linux")]
-        if close
-            && let Some(Dialog::Upload(flow)) = &mut self.dialog
-            && flow.stop_active()
-        {
+        if close && self.stop_active_upload() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             close = false;
         }
-        if close && (self.dirty() || self.monitor.busy()) {
+        if close && (self.dirty() || self.monitor.busy() || self.upload_busy()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.dialog = Some(Dialog::Close(None));
         }

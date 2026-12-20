@@ -25,14 +25,16 @@ pub struct Preferences {
     dev: bool,
     #[serde(default)]
     ai_disabled: bool,
+    #[serde(default)]
+    confirm_hardware: bool,
 }
 
 impl App {
-    pub fn apply_preferences(&mut self, dev: bool, ai_disabled: bool) -> Result<()> {
-        let old = (self.dev, self.ai_disabled);
-        (self.dev, self.ai_disabled) = (dev, ai_disabled);
+    pub fn apply_preferences(&mut self, dev: bool, ai_disabled: bool, confirm_hardware: bool) -> Result<()> {
+        let old = (self.dev, self.ai_disabled, self.confirm_hardware);
+        (self.dev, self.ai_disabled, self.confirm_hardware) = (dev, ai_disabled, confirm_hardware);
         if let Err(error) = self.save_preferences() {
-            (self.dev, self.ai_disabled) = old;
+            (self.dev, self.ai_disabled, self.confirm_hardware) = old;
             return Err(error);
         }
         if old.1 != ai_disabled {
@@ -65,6 +67,7 @@ impl App {
             turbo: !self.ai_disabled && self.agent.turbo,
             dev: self.dev,
             ai_disabled: self.ai_disabled,
+            confirm_hardware: self.confirm_hardware,
         })
     }
 
@@ -94,6 +97,7 @@ impl App {
         self.ai_disabled = prefs.ai_disabled;
         self.agent.turbo = !self.ai_disabled && prefs.turbo && !prefs.chat_only;
         self.dev = prefs.dev;
+        self.confirm_hardware = prefs.confirm_hardware;
         Ok(())
     }
 }

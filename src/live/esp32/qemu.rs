@@ -9,6 +9,17 @@ const S2_ROM: &str = "esp32s2-rom.bin";
 const S2_ROM_HASH: &str = "7f9c7d4761d909a7f06fa99189229e05d09f72f5d9be1877c42295186661c98c";
 const VERSION: &str = "Espressif QEMU 9.2.2-20261109 · GPIO13 registers";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EspUartMode {
+    /// Live bidirectional UART0 RX/TX over QEMU stdio chardev.
+    Bidirectional,
+    /// Live bidirectional UART0 RX/TX, but Espressif QEMU 9.2.2 C6 UART
+    /// interrupts only on RXFIFO_FULL (not RX timeout).
+    BidirectionalFifoFull,
+    /// Live UART0 TX only (experimental S2 prototype has no UART0 RX peripheral).
+    TxOnly,
+}
+
 pub(crate) fn machine(id: &str) -> Option<&'static str> {
     match id {
         "esp32" | "esp32cam" | "nodemcu-32s" | "esp32doit-devkit-v1" | "lolin32" => Some("esp32"),
@@ -17,6 +28,130 @@ pub(crate) fn machine(id: &str) -> Option<&'static str> {
         "esp32c3" => Some("esp32c3"),
         "esp32c6" => Some("esp32c6"),
         _ => None,
+    }
+}
+
+pub(crate) fn uart_mode(machine: &str) -> EspUartMode {
+    match machine {
+        "esp32s2" => EspUartMode::TxOnly,
+        "esp32c6" => EspUartMode::BidirectionalFifoFull,
+        _ => EspUartMode::Bidirectional,
+    }
+}
+
+pub fn board_uart_mode(board: &str) -> Option<EspUartMode> {
+    machine(board).map(uart_mode)
+}
+
+#[cfg(target_os = "linux")]
+const ESP_UART_TAIL_LIMIT: usize = 65_536;
+
+#[cfg(target_os = "linux")]
+fn push_uart_tail(control: &process::Control, chunk: &[u8]) {
+    if chunk.is_empty() {
+        return;
+    }
+    if let Ok(mut slot) = control.uart.lock() {
+        slot.0 = slot.0.saturating_add(chunk.len() as u64);
+        if chunk.len() >= ESP_UART_TAIL_LIMIT {
+            slot.1.clear();
+            slot.1.extend_from_slice(&chunk[chunk.len() - ESP_UART_TAIL_LIMIT..]);
+        } else {
+            let overflow = (slot.1.len() + chunk.len()).saturating_sub(ESP_UART_TAIL_LIMIT);
+            if overflow > 0 {
+                slot.1.drain(..overflow);
+            }
+            slot.1.extend_from_slice(chunk);
+        }
+    }
+}
+
+/// Non-blocking host-to-QEMU stdin bridge for live ESP32 UART0 RX.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct UartTxPump {
+    buf: Vec<u8>,
+    offset: usize,
+    closed: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl UartTxPump {
+    fn poll(
+        &mut self,
+        control: &process::Control,
+        ready: bool,
+        command: u128,
+        pipe: Option<&mut dyn std::io::Write>,
+    ) -> std::io::Result<()> {
+        use crate::desktop::UartInput;
+        let close = |control: &process::Control| -> std::io::Result<()> {
+            let mut slot =
+                control.uart_input.lock().map_err(|_| std::io::Error::other("UART input unavailable"))?;
+            *slot = UartInput::Closed;
+            Ok(())
+        };
+        if self.closed || command & 1 != 0 {
+            self.buf.clear();
+            self.offset = 0;
+            return close(control);
+        }
+        if !ready {
+            return Ok(());
+        }
+        if command & 2 != 0 {
+            return Ok(());
+        }
+        if self.buf.is_empty() {
+            let mut slot =
+                control.uart_input.lock().map_err(|_| std::io::Error::other("UART input unavailable"))?;
+            match std::mem::replace(&mut *slot, UartInput::Ready) {
+                UartInput::Closed | UartInput::Ready => (),
+                UartInput::Queued(bytes) => {
+                    self.buf = bytes;
+                    self.offset = 0;
+                    *slot = UartInput::Pending;
+                }
+                UartInput::Pending => {
+                    *slot = UartInput::Pending;
+                }
+            }
+        }
+        if self.buf.is_empty() {
+            return Ok(());
+        }
+        let Some(pipe) = pipe else {
+            self.buf.clear();
+            self.closed = true;
+            return close(control);
+        };
+        while self.offset < self.buf.len() {
+            match pipe.write(&self.buf[self.offset..]) {
+                Ok(0) => {
+                    self.buf.clear();
+                    self.offset = 0;
+                    self.closed = true;
+                    return close(control);
+                }
+                Ok(n) => self.offset += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
+                    self.buf.clear();
+                    self.offset = 0;
+                    self.closed = true;
+                    return close(control);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        self.buf.clear();
+        self.offset = 0;
+        let mut slot = control.uart_input.lock().map_err(|_| std::io::Error::other("UART input unavailable"))?;
+        if matches!(*slot, UartInput::Pending) {
+            *slot = UartInput::Ready;
+        }
+        Ok(())
     }
 }
 
@@ -127,7 +262,10 @@ pub(super) fn run(
 ) -> Result<()> {
     let machine = machine(sketch.board.id).ok_or("Unsupported ESP board")?;
     let panel = sketch.panel.is_some();
-    let seconds = if panel && sketch.probe.is_none() { 300 } else { 30 };
+    let live_interactive = panel && sketch.probe.is_none();
+    let mode = uart_mode(machine);
+    let bidirectional = live_interactive && mode != EspUartMode::TxOnly;
+    let seconds = if live_interactive { 300 } else { 30 };
     let deadline = Instant::now() + Duration::from_secs(seconds);
     if preflight(root, machine, panel)? != pins {
         return Err("ESP simulator changed during build".into());
@@ -139,24 +277,19 @@ pub(super) fn run(
     let program = tool_dir.join(files(machine)[0]);
     let roms = tool_dir.to_str().ok_or("Invalid ESP tool path")?;
     fs::copy(dir.join("flash.bin"), sim.join("flash.bin"))?;
-    let mut args = vec![
-        "-L",
-        roms,
-        "-machine",
-        machine,
-        "-nodefaults",
-        "-display",
-        "none",
-        "-monitor",
-        "none",
-        "-serial",
-        "file:/dev/stdout",
+    let mut args = vec!["-L", roms, "-machine", machine, "-nodefaults", "-display", "none", "-monitor", "none"];
+    if bidirectional {
+        args.extend(["-chardev", "stdio,id=uart0,signal=off", "-serial", "chardev:uart0"]);
+    } else {
+        args.extend(["-serial", "file:/dev/stdout"]);
+    }
+    args.extend([
         "-nic",
         "none",
         "-no-reboot",
         "-icount",
-        "shift=3,sleep=off",
-    ];
+        if live_interactive { "shift=3,sleep=on" } else { "shift=3,sleep=off" },
+    ]);
     if machine == "esp32s2" {
         // The S2 prototype loads both files directly from the private working directory.
         fs::copy(tool_dir.join(S2_ROM), sim.join(S2_ROM))?;
@@ -225,16 +358,28 @@ pub(super) fn run(
             file.write_all_at(&inputs.to_le_bytes(), 0)?;
             write_json(dir, "circuit.json", &json!(sketch.circuit))?;
             result["circuit_sha256"] = json!(sha(&read(&dir.join("circuit.json"), 3_200_000)?));
+            let uart_mode_label = match mode {
+                EspUartMode::Bidirectional => "bidirectional",
+                EspUartMode::BidirectionalFifoFull => "bidirectional_fifo_full",
+                EspUartMode::TxOnly => "tx_only",
+            };
             result["interactive"] = json!({"backend":"Espressif QEMU 9.2.2-20261109 · GPIO registers","machine":machine,
                 "s2_prototype":machine=="esp32s2","plan":plan,"observer":pins,"icount_shift":3,
-                "coverage":"GPIO OUT/ENABLE, digital pulls and wired contacts. Unbiased unwired inputs read low. No pad routing, peripheral signals or electrical verdict.",
+                "icount_sleep":live_interactive,"uart_rx":bidirectional,"uart_mode":uart_mode_label,
+                "coverage":if bidirectional {
+                    "GPIO OUT/ENABLE, digital pulls, wired contacts and live bidirectional UART0. Unbiased unwired inputs read low. No pad routing, peripheral signals or electrical verdict."
+                } else {
+                    "GPIO OUT/ENABLE, digital pulls, wired contacts and UART0 TX capture. Unbiased unwired inputs read low. No pad routing, peripheral signals or electrical verdict."
+                },
                 "step_ns":10000000,"first_sample_ns":1000000000,"controls_recorded":sketch.probe.is_some()});
             if plan.adc.is_some() {
                 result["interactive"]["backend"] =
                     json!("Espressif QEMU 9.2.2-20261109 · GPIO and SAR ADC registers");
-                result["interactive"]["coverage"] = json!(
-                    "GPIO OUT/ENABLE, contacts and selected analogRead inputs. No ADC calibration, attenuation, loading, continuous mode or electrical verdict."
-                );
+                result["interactive"]["coverage"] = json!(if bidirectional {
+                    "GPIO OUT/ENABLE, contacts, selected analogRead inputs and live bidirectional UART0. No ADC calibration, attenuation, loading, continuous mode or electrical verdict."
+                } else {
+                    "GPIO OUT/ENABLE, contacts, selected analogRead inputs and UART0 TX capture. No ADC calibration, attenuation, loading, continuous mode or electrical verdict."
+                });
                 result["interactive"]["adc_model"] = json!({
                     "mode":"ideal single-ended one-shot","full_scale_mv":3300,
                     "bits":if machine=="esp32s2"{13}else{12},"step_ns":100000,
@@ -251,39 +396,59 @@ pub(super) fn run(
                 None,
             )?;
             let mut probe = crate::probe::Probe::default();
-            let logs = process::run_with_tick(control, root, &sim, &program, &args, deadline, || {
-                let mut bytes = [0; 16];
-                file.read_exact_at(&mut bytes, 16)?;
-                let levels = u64::from_le_bytes(bytes[..8].try_into().expect("eight level bytes"));
-                let direction = u64::from_le_bytes(bytes[8..].try_into().expect("eight direction bytes"));
-                let sample = crate::desktop::Sample {
-                    adc_mv,
-                    ready: levels >> 63 != 0,
-                    levels: (levels & valid).into(),
-                    outputs: (direction & outputs).into(),
-                };
-                let command = match sketch.probe {
-                    Some(pin) => probe.tick(Instant::now(), sample, pin),
-                    None => {
-                        let mut state =
-                            control.panel.lock().map_err(|_| std::io::Error::other("Panel unavailable"))?;
-                        state.1 = sample;
-                        state.0
+            let mut tx_pump = UartTxPump::default();
+            let on_stdout = |chunk: &[u8]| push_uart_tail(control, chunk);
+            let logs = process::run_with_io(
+                control,
+                root,
+                &sim,
+                &program,
+                &args,
+                deadline,
+                bidirectional,
+                live_interactive.then_some(&on_stdout as process::ChunkCallback<'_>),
+                |stdin| {
+                    let mut bytes = [0; 16];
+                    file.read_exact_at(&mut bytes, 16)?;
+                    let levels = u64::from_le_bytes(bytes[..8].try_into().expect("eight level bytes"));
+                    let direction = u64::from_le_bytes(bytes[8..].try_into().expect("eight direction bytes"));
+                    let sample = crate::desktop::Sample {
+                        adc_mv,
+                        ready: levels >> 63 != 0,
+                        levels: (levels & valid).into(),
+                        outputs: (direction & outputs).into(),
+                    };
+                    let command = match sketch.probe {
+                        Some(pin) => probe.tick(Instant::now(), sample, pin),
+                        None => {
+                            let mut state =
+                                control.panel.lock().map_err(|_| std::io::Error::other("Panel unavailable"))?;
+                            state.1 = sample;
+                            state.0
+                        }
+                    };
+                    recorder.poll(sample, command)?;
+                    file.write_all_at(&(command as u64).to_le_bytes(), 8)?;
+                    if bidirectional {
+                        tx_pump.poll(
+                            control,
+                            sample.ready,
+                            command,
+                            stdin.map(|pipe| pipe as &mut dyn std::io::Write),
+                        )?;
                     }
-                };
-                recorder.poll(sample, command)?;
-                file.write_all_at(&(command as u64).to_le_bytes(), 8)?;
-                if plan.adc.is_some() && command & 3 == 0 {
-                    let mut ready = [0; 8];
-                    file.read_exact_at(&mut ready, 80)?;
-                    if ready == [0; 8] {
-                        let positions =
-                            control.adc.lock().map_err(|_| std::io::Error::other("ADC unavailable"))?.clone();
-                        adc_mv = queue(&positions)?;
+                    if plan.adc.is_some() && command & 3 == 0 {
+                        let mut ready = [0; 8];
+                        file.read_exact_at(&mut ready, 80)?;
+                        if ready == [0; 8] {
+                            let positions =
+                                control.adc.lock().map_err(|_| std::io::Error::other("ADC unavailable"))?.clone();
+                            adc_mv = queue(&positions)?;
+                        }
                     }
-                }
-                Ok(())
-            })?;
+                    Ok(())
+                },
+            )?;
             let mut done = [0; 8];
             file.read_exact_at(&mut done, 32)?;
             if u64::from_le_bytes(done) != 1 {
@@ -302,8 +467,6 @@ pub(super) fn run(
                 result["samples_sha256"] = json!(sha(&read(&dir.join("samples.json"), 65536)?));
                 write_json(dir, "probe.json", result)?;
             } else {
-                *control.uart.lock().map_err(|_| "UART unavailable")? =
-                    (total, uart[..uart.len().min(4096)].to_vec());
                 write_json(dir, "observation.json", result)?;
             }
             control.check(deadline)?;
@@ -434,5 +597,109 @@ mod tests {
         let root = env::temp_dir().join(new_id("absent").unwrap());
         assert!(preflight(&root, "esp32", false).unwrap_err().to_string().contains("esp32_qemu.py"));
         assert!(!root.exists());
+    }
+
+    #[test]
+    fn esp_uart_modes_match_supported_profiles() {
+        for id in ["esp32", "esp32cam", "nodemcu-32s", "esp32doit-devkit-v1", "lolin32", "esp32s3", "esp32c3"] {
+            assert_eq!(board_uart_mode(id), Some(EspUartMode::Bidirectional), "{id}");
+        }
+        assert_eq!(board_uart_mode("esp32c6"), Some(EspUartMode::BidirectionalFifoFull));
+        assert_eq!(board_uart_mode("esp32s2"), Some(EspUartMode::TxOnly));
+        for id in ["uno", "nano", "mega2560", "leonardo", "unknown"] {
+            assert_eq!(board_uart_mode(id), None, "{id}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn uart_tail_streams_incrementally_and_rotates() {
+        let control = process::Control::default();
+        push_uart_tail(&control, b"");
+        assert_eq!(*control.uart.lock().unwrap(), (0, vec![]));
+        push_uart_tail(&control, b"boot\r\n");
+        push_uart_tail(&control, b"READY\r\n");
+        assert_eq!(*control.uart.lock().unwrap(), (13, b"boot\r\nREADY\r\n".to_vec()));
+        let filler = vec![b'A'; ESP_UART_TAIL_LIMIT - 4];
+        push_uart_tail(&control, &filler);
+        {
+            let slot = control.uart.lock().unwrap();
+            assert_eq!(slot.0, 13 + (ESP_UART_TAIL_LIMIT - 4) as u64);
+            assert_eq!(slot.1.len(), ESP_UART_TAIL_LIMIT);
+            assert!(slot.1.starts_with(b"DY\r\n"));
+            assert!(slot.1.ends_with(b"AAAA"));
+        }
+        let giant = [vec![b'B'; ESP_UART_TAIL_LIMIT], b"TAIL".to_vec()].concat();
+        push_uart_tail(&control, &giant);
+        {
+            let slot = control.uart.lock().unwrap();
+            assert_eq!(slot.1.len(), ESP_UART_TAIL_LIMIT);
+            assert!(slot.1.ends_with(b"TAIL"));
+            assert!(slot.1.starts_with(b"BBBB"));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn uart_tx_pump_handles_boot_partial_writes_pause_and_broken_pipe() -> Result<()> {
+        use crate::desktop::UartInput;
+        use std::io::{self, Write};
+        struct FlakyPipe {
+            written: Vec<u8>,
+            actions: std::collections::VecDeque<io::Result<usize>>,
+        }
+        impl Write for FlakyPipe {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                match self.actions.pop_front().unwrap_or(Ok(buf.len())) {
+                    Ok(n) => {
+                        let take = n.min(buf.len());
+                        self.written.extend_from_slice(&buf[..take]);
+                        Ok(take)
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let control = process::Control::default();
+        let mut pump = UartTxPump::default();
+        let mut pipe = FlakyPipe {
+            written: vec![],
+            actions: std::collections::VecDeque::from([
+                Err(io::Error::from(io::ErrorKind::Interrupted)),
+                Ok(2),
+                Err(io::Error::from(io::ErrorKind::WouldBlock)),
+                Ok(10),
+            ]),
+        };
+        // Stays closed until QEMU boots and publishes sample.ready.
+        pump.poll(&control, false, 0, Some(&mut pipe))?;
+        assert!(matches!(*control.uart_input.lock().unwrap(), UartInput::Closed));
+        // Transitions to Ready once booted.
+        pump.poll(&control, true, 0, Some(&mut pipe))?;
+        assert!(matches!(*control.uart_input.lock().unwrap(), UartInput::Ready));
+        // Queue message: partial write (2 bytes) then WouldBlock keeps Pending.
+        *control.uart_input.lock().unwrap() = UartInput::Queued(b"hello\n".to_vec());
+        pump.poll(&control, true, 0, Some(&mut pipe))?;
+        assert_eq!(pipe.written, b"he");
+        assert!(matches!(*control.uart_input.lock().unwrap(), UartInput::Pending));
+        // Pause does not write remaining bytes.
+        pump.poll(&control, true, 2, Some(&mut pipe))?;
+        assert_eq!(pipe.written, b"he");
+        // Resume finishes remaining bytes and returns to Ready.
+        pump.poll(&control, true, 0, Some(&mut pipe))?;
+        assert_eq!(pipe.written, b"hello\n");
+        assert!(matches!(*control.uart_input.lock().unwrap(), UartInput::Ready));
+        // BrokenPipe closes receiver cleanly without erroring the tick loop.
+        pipe.actions.push_back(Err(io::Error::from(io::ErrorKind::BrokenPipe)));
+        *control.uart_input.lock().unwrap() = UartInput::Queued(b"x".to_vec());
+        pump.poll(&control, true, 0, Some(&mut pipe))?;
+        assert!(matches!(*control.uart_input.lock().unwrap(), UartInput::Closed));
+        // Subsequent ticks stay closed.
+        pump.poll(&control, true, 0, Some(&mut pipe))?;
+        assert!(matches!(*control.uart_input.lock().unwrap(), UartInput::Closed));
+        Ok(())
     }
 }

@@ -166,3 +166,73 @@ and 34,636 KiB private dirty.
 continuing to report RSS and PSS separately. These single headless samples do
 not substitute for real-desktop idle CPU, cold-launch, renderer-comparison or
 multi-run plateau measurements; M3 remains open.
+
+## Live Hyprland desktop sample
+
+Linux x86-64, 20 December 2026, Hyprland 0.57.2 (`eDP-1`, 1920×1080 at 144 Hz,
+scale 1, Intel UHD Graphics `8086:a7a8`, `/dev/dri/renderD128`). Isolated
+empty `0700` sketchbook launched silently on workspace 9 using the release
+binary built from `3c2786e` (HEAD `915321c` contains docs-only changes on top).
+
+| Metric | Value | Target |
+|---|---:|---:|
+| Warm launch to `openwindow`, median (30 runs, 2 warm-ups) | 52.32 ms | <500 ms |
+| Warm launch, p95 / min / max | 55.18 / 49.27 / 56.81 ms | — |
+| Idle CPU over 60 s (4 ticks at 100 Hz) | 0.067% of one core | <1% |
+| Idle RSS (after 60 s) | 108,308 KiB | reported only |
+| Idle PSS (after 60 s) | 45,622 KiB | reported only |
+| Idle private (`Private_Dirty`, after 60 s) | 30,804 KiB | <40 MB |
+| Threads | 7 | — |
+
+Warm launch measured wall time from `hyprctl eval` dispatch of
+`hl.dsp.exec_cmd(..., {workspace = '9 silent'})` to Hyprland IPC
+`openwindow>>` on workspace 9, so it includes IPC dispatch overhead. Setting
+`.with_app_id("siflux")` on `ViewportBuilder` fixed the empty Wayland `class` /
+`initialClass` on Hyprland (now `"siflux"` on both Wayland and Xwayland).
+
+## M3 Linux resource and workflow checks · 20 December 2026
+
+Same machine (`i5-13420H`, 15 GiB RAM, Intel UHD `8086:a7a8`, Omarchy
+`7.3.8-4-omarchy`, rustc 1.99.1, release build with `app_id = "siflux"`):
+
+- **5-repetition memory plateau** (private Sway 1.12 GLES2, 1280×800, 5
+  consecutive Uno **Run & Check** cycles on `fixtures/1hz.ino`, 2 s settle
+  each):
+  - Baseline: 108,160 KiB RSS, 43,931 KiB PSS, 30,624 KiB private, 6 threads.
+  - Rep 1 → Rep 5: private `30,876 → 30,880 → 30,896 → 30,900 → 30,904 KiB`
+    (+28 KiB total across reps 2–5; RSS `108,756 → 108,784 KiB`, 6 threads).
+- **Compile comparison vs standalone `arduino-cli`** (5 measured runs after 1
+  warm-up on `fixtures/1hz.ino`, `--clean --jobs 2 --fqbn arduino:avr:uno`,
+  5 ms process-tree RSS polling):
+  - Standalone `arduino-cli`: median **970.7 ms** (910–1,071 ms), max peak tree
+    RSS **83,604 KiB**.
+  - SiFlux GUI Build: median **1,115 ms** internal `build.json` (1,026–1,351 ms;
+    1,098 ms child, 1,358 ms from click), max peak tree RSS **194,072 KiB**
+    (~108 MiB GUI + ~82 MiB CLI).
+  - All 5/5 standalone and 5/5 GUI builds produced identical HEX SHA-256
+    `52e837a2e95e979aa06c9f6d42beff1ed12eb059266ae4cf20f2400fc130b8a8`.
+- **1 MB/s serial replay for 60 s** (`cargo test --release --offline --locked
+  serial_replay_1mbps_60s -- --ignored --nocapture`, 60 Hz / 3,600 frames,
+  60,000,000 bytes total):
+  - Retained ring stayed bounded at **1,048,576 bytes** (1 MiB) with
+    **58,951,424 omitted** rendered visibly in the UI.
+  - Memory flat from t=20 s to t=60 s: RSS `17,940 → 17,976 KiB`, private
+    `10,260 → 10,296 KiB`.
+  - Layout + tessellation frame time: median **4.046 ms**, p95 **5.817 ms**,
+    max 17.440 ms.
+- **Display & renderer paths**:
+  - Live Hyprland Wayland (`glow`, Intel UHD): 30,804 KiB private, 45,622 KiB
+    PSS, 108,308 KiB RSS, 7 threads, 0.067% idle CPU.
+  - Live Hyprland X11 (`Xwayland`, `DISPLAY=:0`, `glow`, Intel UHD, 10 s idle):
+    24,056 KiB private, 31,372 KiB PSS, 68,860 KiB RSS, 6 threads, `class: "siflux"`.
+  - Software GL (`glow`, `LIBGL_ALWAYS_SOFTWARE=1`, 10 s idle): 47,092 KiB
+    private, 93,799 KiB PSS, 158,848 KiB RSS, 27 threads (llvmpipe).
+- **Interactive workflow pass** (private Sway 1.12 GLES2, Intel UHD):
+  - Verified multi-file project (`wf_multi.ino` + `helper.h`), Wayland
+    clipboard paste (`wl-copy` → `Ctrl+V`), undo (`Ctrl+Z`), search (`Ctrl+F`),
+    failed Uno build with diagnostic banner (`Failed · F8 diagnostic`),
+    unsaved-change `.rust-draft` recovery after `SIGKILL`, and live 2× HiDPI
+    scaling.
+  - Minor note: `arduino-cli` ANSI color escapes appear in raw build output.
+
+Deferred: standalone X11/Xorg, IME/accessibility qualification, and Windows/macOS hosts. M3 passed on Linux Wayland x86-64.

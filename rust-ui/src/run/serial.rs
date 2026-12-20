@@ -1,5 +1,5 @@
 use super::*;
-use embedded_lab::desktop::{UART_MESSAGE_LIMIT, UartStatus};
+use embedded_lab::desktop::{EspUartMode, UART_MESSAGE_LIMIT, UartStatus, esp_uart_mode};
 use std::fmt::Write;
 
 const ACCENT: Color32 = rgb(0xabc7e6);
@@ -12,7 +12,7 @@ const BAUD_RATES: &[u32] = &[
 
 fn baud_picker(ui: &mut Ui, baud: &mut u32, draft: &mut String) {
     ComboBox::from_id_salt("serial-baud")
-        .width(154.)
+        .width(114.)
         .height(360.)
         .selected_text(format!("{baud} baud"))
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
@@ -348,26 +348,116 @@ impl Monitor {
 
     pub(super) fn serial(&mut self, ui: &mut Ui, wiring: bool) {
         #[cfg(target_os = "linux")]
-        let physical_info = self
-            .physical
-            .as_ref()
-            .map(|p| (p.status_label(), p.is_active(), p.allow_tx, p.tx_pending, p.tx_error.clone()));
+        let physical_info = self.physical.as_ref().map(|p| {
+            (p.status_label(), p.location.clone(), p.is_active(), p.allow_tx, p.tx_pending, p.tx_error.clone())
+        });
         #[cfg(target_os = "linux")]
-        if let Some(((color, label), _, _, _, tx_error)) = &physical_info {
-            ui.colored_label(*color, label);
-            if self.physical.as_ref().is_some_and(|p| p.rx_burst) {
-                ui.colored_label(rgb(0xdfbf93), "RX exceeded baud rate · buffered or repeated data possible")
-                    .on_hover_text("The total counts all bytes read from Linux. Check sequence numbers before relying on message counts or timing.");
-            }
-            if let Some(error) = tx_error {
-                ui.colored_label(Color32::LIGHT_RED, format!("TX · {error}"));
-            }
+        if let Some(((color, label), location, active, _, _, tx_error)) = &physical_info {
+            let rx_burst = self.physical.as_ref().is_some_and(|p| p.rx_burst);
+            Frame::NONE
+                .fill(rgb(0x1c1e21))
+                .stroke(SEP)
+                .corner_radius(3)
+                .inner_margin(Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let (dot, _) = ui.allocate_exact_size(vec2(8., 14.), Sense::hover());
+                        ui.painter().circle_filled(dot.center(), 3.2, *color);
+                        ui.add(Label::new(RichText::new(label).color(*color).size(11.5)).truncate())
+                            .on_hover_text(format!("USB {location}"));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if let Some(error) = tx_error {
+                                ui.colored_label(Color32::LIGHT_RED, RichText::new("TX error").size(11.))
+                                    .on_hover_text(format!("TX · {error}"));
+                            }
+                            if rx_burst {
+                                ui.colored_label(rgb(0xdfbf93), RichText::new("RX burst").size(11.))
+                                    .on_hover_text(
+                                        "RX exceeded baud rate · buffered or repeated data possible. Check sequence numbers before relying on message counts or timing.",
+                                    );
+                            }
+                            let _ = active;
+                        });
+                    });
+                });
+            ui.add_space(2.);
         } else if self.result["measurement"]["uart_port"] == "Serial1" {
             ui.label("Serial1 (UART1) output · USB Serial is unavailable.");
         }
         #[cfg(not(target_os = "linux"))]
         if self.result["measurement"]["uart_port"] == "Serial1" {
             ui.label("Serial1 (UART1) output · USB Serial is unavailable.");
+        }
+        #[cfg(target_os = "linux")]
+        let physical_active_banner = physical_info.is_some();
+        #[cfg(not(target_os = "linux"))]
+        let physical_active_banner = false;
+        let live_worker = !physical_active_banner
+            && self.worker.as_ref().is_some_and(|w| w.interactive && !w.handle.is_finished());
+        if live_worker {
+            let board = self.source.as_ref().map(|(_, b)| b.as_str()).unwrap_or_default();
+            let mode = esp_uart_mode(board);
+            let (dot_color, status_text, hover) = if !self.sample.ready {
+                (
+                    rgb(0xdfbf93),
+                    format!("Starting live simulation · {board}…"),
+                    "Compiling and booting firmware in the offline simulator.",
+                )
+            } else if self.contacts.paused {
+                (MUTED, format!("Paused · {board}"), "Simulation paused. Resume to continue UART I/O.")
+            } else {
+                match mode {
+                    Some(EspUartMode::Bidirectional) => (
+                        TEAL,
+                        format!("Live · {board} · QEMU UART0 RX/TX"),
+                        "Bidirectional UART0 connected to Espressif QEMU. Serial.available() and Serial.read() receive messages sent below.",
+                    ),
+                    Some(EspUartMode::BidirectionalFifoFull) => (
+                        TEAL,
+                        format!("Live · {board} · QEMU UART0 RX/TX (FIFO-full RX)"),
+                        "Bidirectional UART0 connected to Espressif QEMU. On ESP32-C6 QEMU, RX interrupts fire on FIFO full (call Serial.setRxFIFOFull(1) for immediate single-byte reads).",
+                    ),
+                    Some(EspUartMode::TxOnly) => (
+                        rgb(0xdfbf93),
+                        format!("Live · {board} · QEMU UART0 TX only"),
+                        "Experimental ESP32-S2 prototype streams live UART0 output. UART0 RX input is unavailable.",
+                    ),
+                    None => {
+                        (TEAL, format!("Live · {board} · simavr UART"), "Bidirectional UART connected to simavr.")
+                    }
+                }
+            };
+            Frame::NONE
+                .fill(rgb(0x1c1e21))
+                .stroke(SEP)
+                .corner_radius(3)
+                .inner_margin(Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let (dot, _) = ui.allocate_exact_size(vec2(8., 14.), Sense::hover());
+                        ui.painter().circle_filled(dot.center(), 3.2, dot_color);
+                        ui.add(Label::new(RichText::new(&status_text).color(dot_color).size(11.5)).truncate())
+                            .on_hover_text(hover);
+                        if self.live_plain && self.sample.ready {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 4.;
+                                if ui.small_button("Stop").clicked() {
+                                    self.contacts.stop = true;
+                                }
+                                if ui.small_button("Restart").clicked() {
+                                    self.contacts.restart = true;
+                                }
+                                if ui.small_button(if self.contacts.paused { "Resume" } else { "Pause" }).clicked()
+                                {
+                                    self.contacts.paused = !self.contacts.paused;
+                                }
+                            });
+                        }
+                    });
+                });
+            ui.add_space(2.);
         }
         #[cfg(target_os = "linux")]
         let stream = self.physical.as_ref().map_or(&self.uart, |p| &p.data);
@@ -419,7 +509,7 @@ impl Monitor {
         let (lines, composer) = area.split_top_bottom_at_y((area.bottom() - 31.).max(area.top()));
         #[cfg(target_os = "linux")]
         let physical_mode =
-            physical_info.as_ref().map(|(_, active, allow_tx, pending, _)| (*active, *allow_tx, *pending));
+            physical_info.as_ref().map(|(_, _, active, allow_tx, pending, _)| (*active, *allow_tx, *pending));
         #[cfg(not(target_os = "linux"))]
         let physical_mode: Option<(bool, bool, bool)> = None;
         let op = if physical_mode.is_some() {
@@ -427,6 +517,7 @@ impl Monitor {
         } else {
             self.worker.as_ref().filter(|w| w.interactive && !w.handle.is_finished()).map(|w| &w.op)
         };
+        let esp_mode = self.source.as_ref().and_then(|(_, board)| esp_uart_mode(board));
         let unavailable = if let Some((active, allow_tx, pending)) = physical_mode {
             if !allow_tx {
                 Some("Read-only session · enable TX when connecting")
@@ -439,25 +530,28 @@ impl Monitor {
             }
         } else {
             match op {
-                Some(_)
-                    if self
-                        .source
-                        .as_ref()
-                        .is_some_and(|(_, board)| embedded_lab::desktop::check_pin(board) == Some("GPIO13")) =>
-                {
-                    Some("ESP UART capture only · send unavailable")
+                Some(_) if esp_mode == Some(EspUartMode::TxOnly) => {
+                    Some("ESP32-S2 prototype · UART TX only (send unavailable)")
                 }
-                None => Some("Start a live AVR circuit to send"),
+                None if wiring => Some("Start a live simulation (F5) to send"),
+                None => Some("Start a live simulation (Shift+F5) to send"),
                 Some(_) if self.contacts.paused => Some("Resume to send"),
                 Some(_) if self.contacts.stop || self.contacts.restart => Some("Simulation stopping"),
                 Some(op) => match op.uart_status() {
+                    UartStatus::Unavailable if esp_mode.is_some() && !self.sample.ready => {
+                        Some("Waiting for ESP32 to boot…")
+                    }
+                    UartStatus::Unavailable if esp_mode.is_some() => Some("UART receiver unavailable"),
                     UartStatus::Unavailable => Some("Waiting for UART · check Serial.begin or update simulator"),
                     UartStatus::Sending => Some("Sending…"),
                     UartStatus::Ready => None,
                 },
             }
         };
-        let composer_live = physical_mode.map_or(op.is_some(), |(active, allow_tx, _)| active && allow_tx);
+        let composer_live = physical_mode
+            .map_or(op.is_some() && esp_mode != Some(EspUartMode::TxOnly), |(active, allow_tx, _)| {
+                active && allow_tx
+            });
         #[cfg(target_os = "linux")]
         let physical = self.physical.as_mut();
         #[cfg(not(target_os = "linux"))]
@@ -695,6 +789,115 @@ fn serial_render_benchmark() {
         samples.sort_unstable();
         eprintln!("{size} bytes median {} µs p95 {} µs", samples[9], samples[18]);
     }
+}
+
+#[test]
+#[ignore = "60-second 1 MB/s serial replay benchmark"]
+fn serial_replay_1mbps_60s() {
+    const RING_LIMIT: usize = 1_048_576;
+    const TARGET_BYTES: u64 = 60_000_000;
+    const DURATION_SECS: u64 = 60;
+    const FPS: u64 = 60;
+    const TOTAL_FRAMES: u64 = DURATION_SECS * FPS;
+
+    let ctx = Context::default();
+    crate::theme::setup(&ctx);
+    let mut monitor = Monitor::preview_serial(String::new());
+    monitor.playback = None;
+
+    let mut ring: Vec<u8> = Vec::with_capacity(RING_LIMIT);
+    let mut total: u64 = 0;
+    let mut seq: u64 = 0;
+    let mut frame_us: Vec<u128> = Vec::with_capacity(TOTAL_FRAMES as usize);
+    let mut saw_omitted_label = false;
+
+    let start = Instant::now();
+    for frame in 1..=TOTAL_FRAMES {
+        let target = TARGET_BYTES * frame / TOTAL_FRAMES;
+        let mut chunk = Vec::with_capacity((target - total) as usize + 128);
+        while total + chunk.len() as u64 + 120 <= target {
+            use std::io::Write;
+            let _ = write!(&mut chunk, "SF {seq:08} {:0106}\r\n", seq);
+            seq += 1;
+        }
+        if total + (chunk.len() as u64) < target {
+            let rem = (target - total - chunk.len() as u64) as usize;
+            chunk.extend(std::iter::repeat_n(b'X', rem));
+        }
+        total += chunk.len() as u64;
+        if chunk.len() >= RING_LIMIT {
+            ring.clear();
+            ring.extend_from_slice(&chunk[chunk.len() - RING_LIMIT..]);
+        } else {
+            let overflow = (ring.len() + chunk.len()).saturating_sub(RING_LIMIT);
+            if overflow > 0 {
+                ring.drain(..overflow);
+            }
+            ring.extend_from_slice(&chunk);
+        }
+        monitor.uart = (total, ring.clone());
+
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(780., 400.))),
+            ..Default::default()
+        };
+        let t0 = Instant::now();
+        let out = ctx.run(input, |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                monitor.replay_controls(ui);
+                monitor.serial(ui, false);
+            });
+        });
+        let omitted = total.saturating_sub(ring.len() as u64);
+        if frame == TOTAL_FRAMES {
+            let expected = format!("{total} bytes · {omitted} omitted");
+            saw_omitted_label = out
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, epaint::Shape::Text(t) if t.galley.text().contains(&expected)));
+        }
+        std::hint::black_box(ctx.tessellate(out.shapes, out.pixels_per_point));
+        frame_us.push(t0.elapsed().as_micros());
+
+        if frame % (10 * FPS) == 0 || frame == 5 * FPS {
+            #[cfg(target_os = "linux")]
+            if let Ok(text) = std::fs::read_to_string("/proc/self/smaps_rollup") {
+                let mut rss = 0u64;
+                let mut priv_dirty = 0u64;
+                for line in text.lines() {
+                    if let Some(v) = line.strip_prefix("Rss:") {
+                        rss = v.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                    } else if let Some(v) = line.strip_prefix("Private_Dirty:") {
+                        priv_dirty = v.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                    }
+                }
+                eprintln!(
+                    "t={:2}s total={total} retained={} omitted={omitted} rss={rss} KiB priv={priv_dirty} KiB",
+                    frame / FPS,
+                    ring.len()
+                );
+            }
+        }
+
+        let due = Duration::from_nanos(frame * 1_000_000_000 / FPS);
+        if let Some(rem) = due.checked_sub(start.elapsed()) {
+            std::thread::sleep(rem);
+        }
+    }
+
+    let elapsed = start.elapsed().as_secs_f64();
+    assert_eq!(total, TARGET_BYTES);
+    assert_eq!(ring.len(), RING_LIMIT);
+    assert!(saw_omitted_label, "expected visible omitted count label in final frame");
+    frame_us.sort_unstable();
+    let median = frame_us[frame_us.len() / 2];
+    let p95 = frame_us[(frame_us.len() * 95) / 100];
+    let max = *frame_us.last().unwrap();
+    eprintln!(
+        "DONE elapsed={elapsed:.2}s total={total} retained={} omitted={} frame_median={median}us p95={p95}us max={max}us",
+        ring.len(),
+        total - ring.len() as u64
+    );
 }
 
 #[test]

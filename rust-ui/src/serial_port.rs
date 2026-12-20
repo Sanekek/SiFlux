@@ -1,8 +1,11 @@
 //! Linux physical serial monitor UI and confirmation flow.
-//! Build trust never grants device consent. Opening a port requires explicit
-//! local confirmation and holds the port exclusively until disconnected.
-//! Sending (TX) is off by default and requires a separate opt-in checkbox.
-use crate::{App, Result, ports::Ports, theme};
+//! Build trust never grants device consent. Opening a port holds it exclusively
+//! until disconnected. Extra-safety mode prompts before every connection.
+use crate::{
+    App, Dialog, Result,
+    ports::{HeaderIcon, Ports, action_button, friendly_bridge, modal_header, target_card},
+    theme::{self, MUTED},
+};
 use eframe::egui::*;
 use embedded_lab::desktop::{
     UART_MESSAGE_LIMIT,
@@ -283,20 +286,80 @@ impl Physical {
 
     pub(super) fn status_label(&self) -> (Color32, String) {
         match &self.status {
-            Status::Opening => {
-                (theme::rgb(0xdfbf93), format!("Opening /dev/{} (USB {})…", self.tty, self.location))
-            }
+            Status::Opening => (theme::rgb(0xdfbf93), format!("Opening /dev/{}…", self.tty)),
             Status::Connected => {
                 let mode = if self.allow_tx { "Read/write" } else { "Read-only" };
-                (
-                    crate::TEAL,
-                    format!("Physical · /dev/{} (USB {}) · {} baud · {mode}", self.tty, self.location, self.baud),
-                )
+                (crate::TEAL, format!("/dev/{} · {} baud · {mode}", self.tty, self.baud))
             }
-            Status::Disconnected(reason) => (
-                theme::rgb(0xdfbf93),
-                format!("Disconnected · /dev/{} (USB {}) · {reason}", self.tty, self.location),
-            ),
+            Status::Disconnected(reason) => {
+                (theme::rgb(0xdfbf93), format!("Disconnected · /dev/{} · {reason}", self.tty))
+            }
+        }
+    }
+}
+
+pub(super) struct QuickConnect {
+    pub(super) tty: String,
+    handle: JoinHandle<std::result::Result<Review, String>>,
+}
+
+impl App {
+    pub(super) fn ask_serial_connect(&mut self, ctx: &Context) {
+        let baud = if monitor::is_supported_baud(self.monitor.baud) { self.monitor.baud } else { 115200 };
+        if !self.confirm_hardware
+            && let Some(port) = self.selected_port.clone()
+        {
+            self.start_quick_serial(ctx, port, baud);
+            return;
+        }
+        self.dialog = Some(Dialog::SerialConnect(Box::new(Flow::new(ctx, baud, self.selected_port.clone()))));
+    }
+
+    fn start_quick_serial(&mut self, ctx: &Context, port: Port, baud: u32) {
+        let tty = port.tty.clone();
+        let wake = ctx.clone();
+        match thread::Builder::new().name("serial-monitor-review".into()).spawn(move || {
+            let res = monitor::review(&port, baud).map_err(|e| e.to_string());
+            wake.request_repaint();
+            res
+        }) {
+            Ok(handle) => {
+                self.notice = format!("Connecting to /dev/{tty}…");
+                self.serial_connect = Some(QuickConnect { tty, handle });
+            }
+            Err(error) => {
+                self.notice = format!("Could not connect. {error}");
+            }
+        }
+    }
+
+    pub(super) fn poll_quick_serial(&mut self, ctx: &Context) {
+        let Some(pending) = self.serial_connect.take() else {
+            return;
+        };
+        if !pending.handle.is_finished() {
+            ctx.request_repaint_after(Duration::from_millis(50));
+            self.serial_connect = Some(pending);
+            return;
+        }
+        match pending.handle.join().unwrap_or_else(|_| Err("Device check failed.".into())) {
+            Ok(review) => {
+                self.monitor.disconnect_physical();
+                match Physical::start(review, true, ctx.clone()) {
+                    Ok(session) => {
+                        self.monitor.set_physical(session);
+                        self.monitor.tab = 2;
+                        self.monitor.show = true;
+                        self.notice = format!("Connected to /dev/{}", pending.tty);
+                    }
+                    Err(error) => {
+                        self.notice = format!("Could not connect. {error}");
+                    }
+                }
+            }
+            Err(error) => {
+                self.notice = format!("Could not connect. {error}");
+            }
         }
     }
 }
@@ -309,8 +372,19 @@ pub(super) enum Flow {
 }
 
 impl Flow {
-    pub(super) fn new(ctx: &Context, baud: u32) -> Self {
+    pub(super) fn new(ctx: &Context, baud: u32, selected: Option<Port>) -> Self {
         let baud = if monitor::is_supported_baud(baud) { baud } else { 115200 };
+        if let Some(port) = selected {
+            let wake = ctx.clone();
+            match thread::Builder::new().name("serial-monitor-review".into()).spawn(move || {
+                let res = monitor::review(&port, baud).map_err(|error| error.to_string());
+                wake.request_repaint();
+                res
+            }) {
+                Ok(handle) => return Self::Checking { handle, baud },
+                Err(error) => return Self::Failed(error.to_string()),
+            }
+        }
         Self::Pick { ports: Ports::load(ctx), baud }
     }
 
@@ -320,103 +394,127 @@ impl Flow {
 
     pub(super) fn show(&mut self, ui: &mut Ui, app: &mut App) -> bool {
         let escape = ui.input(|i| i.key_pressed(Key::Escape));
-        ui.heading("Connect serial monitor");
-        ui.label("Read-only by default. Close other serial tools before connecting.");
-        ui.separator();
-        if escape && !matches!(self, Self::Checking { .. }) {
-            return false;
-        }
-        match self {
-            Self::Failed(reason) => {
-                ui.colored_label(Color32::LIGHT_RED, format!("Could not connect. {reason}"));
-                ui.separator();
-                return !escape && !ui.button("Close").clicked();
-            }
-            Self::Pick { ports, baud } => {
-                ui.horizontal(|ui| {
-                    ui.label("Baud rate");
-                    ComboBox::from_id_salt("physical-serial-baud")
-                        .width(120.)
-                        .selected_text(format!("{baud} baud"))
-                        .show_ui(ui, |ui| {
-                            for &rate in monitor::BAUD_RATES {
-                                ui.selectable_value(baud, rate, rate.to_string());
-                            }
+        let width = 508.;
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing = vec2(8., 0.);
+        modal_header(ui, width, "Connect serial monitor", None, HeaderIcon::Serial);
+        Frame::NONE
+            .inner_margin(Margin::symmetric(16, 14))
+            .show(ui, |ui| {
+                ui.set_width(width - 32.);
+                ui.spacing_mut().item_spacing = vec2(8., 10.);
+                if escape && !matches!(self, Self::Checking { .. }) {
+                    return false;
+                }
+                match self {
+                    Self::Failed(reason) => {
+                        ui.colored_label(Color32::LIGHT_RED, format!("Could not connect. {reason}"));
+                        return ui
+                            .horizontal(|ui| {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    !escape && !action_button(ui, "Close", true, true).clicked()
+                                })
+                                .inner
+                            })
+                            .inner;
+                    }
+                    Self::Pick { ports, baud } => {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Baud rate").color(MUTED));
+                            ComboBox::from_id_salt("physical-serial-baud")
+                                .width(120.)
+                                .selected_text(format!("{baud} baud"))
+                                .show_ui(ui, |ui| {
+                                    for &rate in monitor::BAUD_RATES {
+                                        ui.selectable_value(baud, rate, rate.to_string());
+                                    }
+                                });
                         });
-                });
-                ui.add_space(4.);
-                ui.strong("Choose a USB serial port");
-                let selected = ports.list_with(ui, "Monitor…");
-                ui.separator();
-                if ui
-                    .horizontal(|ui| {
-                        ports.refresh(ui);
-                        ui.button("Cancel").clicked()
-                    })
-                    .inner
-                {
-                    return false;
-                }
-                let Some(port) = selected else { return true };
-                let chosen = *baud;
-                match thread::Builder::new()
-                    .name("serial-monitor-review".into())
-                    .spawn(move || monitor::review(&port, chosen).map_err(|error| error.to_string()))
-                {
-                    Ok(handle) => *self = Self::Checking { handle, baud: chosen },
-                    Err(error) => *self = Self::Failed(error.to_string()),
-                }
-            }
-            Self::Checking { handle, baud } => {
-                ui.label("Checking the selected USB connection…");
-                if escape || ui.button("Cancel").clicked() {
-                    return false;
-                }
-                if !handle.is_finished() {
-                    ui.ctx().request_repaint_after(Duration::from_millis(50));
-                    return true;
-                }
-                let baud = *baud;
-                if let Self::Checking { handle, .. } = self.take() {
-                    match handle.join().unwrap_or_else(|_| Err("Device check failed.".into())) {
-                        Ok(review) => {
-                            *self = Self::Confirm { review: Box::new(review), checked: false, allow_tx: false }
+                        ui.strong("Choose a USB serial port");
+                        let selected = ports.list_with(ui, "Select");
+                        let cancelled = ui
+                            .horizontal(|ui| {
+                                ports.refresh(ui);
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    action_button(ui, "Cancel", false, true).clicked()
+                                })
+                                .inner
+                            })
+                            .inner;
+                        if cancelled {
+                            return false;
                         }
-                        Err(message) => *self = Self::Failed(message),
+                        let Some(port) = selected else { return true };
+                        app.selected_port = Some(port.clone());
+                        let chosen = *baud;
+                        if !app.confirm_hardware {
+                            app.start_quick_serial(ui.ctx(), port, chosen);
+                            return false;
+                        }
+                        let wake = ui.ctx().clone();
+                        match thread::Builder::new().name("serial-monitor-review".into()).spawn(move || {
+                            let res = monitor::review(&port, chosen).map_err(|error| error.to_string());
+                            wake.request_repaint();
+                            res
+                        }) {
+                            Ok(handle) => *self = Self::Checking { handle, baud: chosen },
+                            Err(error) => *self = Self::Failed(error.to_string()),
+                        }
                     }
-                    let _ = baud;
-                }
-            }
-            Self::Confirm { review, checked, allow_tx } => {
-                let (port, location, baud) = review.target();
-                match confirmation(ui, port, location, baud, checked, allow_tx) {
-                    Choice::Wait => return true,
-                    Choice::Cancel => return false,
-                    Choice::Back => {
-                        let chosen = baud;
-                        *self = Self::Pick { ports: Ports::load(ui.ctx()), baud: chosen };
-                    }
-                    Choice::Approve => {
-                        if let Self::Confirm { review, checked: true, allow_tx } = self.take() {
-                            // Release any previous physical monitor session first.
-                            app.monitor.disconnect_physical();
-                            match Physical::start(*review, allow_tx, ui.ctx().clone()) {
-                                Ok(session) => {
-                                    app.monitor.set_physical(session);
-                                    app.monitor.tab = 2;
-                                    app.monitor.show = true;
-                                    app.notice.clear();
-                                    return false;
+                    Self::Checking { handle, baud } => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Checking the selected USB connection…");
+                        });
+                        if escape || action_button(ui, "Cancel", false, true).clicked() {
+                            return false;
+                        }
+                        if !handle.is_finished() {
+                            ui.ctx().request_repaint_after(Duration::from_millis(50));
+                            return true;
+                        }
+                        let _ = *baud;
+                        if let Self::Checking { handle, .. } = self.take() {
+                            match handle.join().unwrap_or_else(|_| Err("Device check failed.".into())) {
+                                Ok(review) => {
+                                    *self =
+                                        Self::Confirm { review: Box::new(review), checked: false, allow_tx: false }
                                 }
-                                Err(error) => *self = Self::Failed(error.to_string()),
+                                Err(message) => *self = Self::Failed(message),
+                            }
+                        }
+                    }
+                    Self::Confirm { review, checked, allow_tx } => {
+                        let (port, location, baud) = review.target();
+                        match confirmation(ui, port, location, baud, checked, allow_tx) {
+                            Choice::Wait => return true,
+                            Choice::Cancel => return false,
+                            Choice::Back => {
+                                let chosen = baud;
+                                *self = Self::Pick { ports: Ports::load(ui.ctx()), baud: chosen };
+                            }
+                            Choice::Approve => {
+                                if let Self::Confirm { review, checked: true, allow_tx } = self.take() {
+                                    app.monitor.disconnect_physical();
+                                    match Physical::start(*review, allow_tx, ui.ctx().clone()) {
+                                        Ok(session) => {
+                                            app.monitor.set_physical(session);
+                                            app.monitor.tab = 2;
+                                            app.monitor.show = true;
+                                            app.notice.clear();
+                                            return false;
+                                        }
+                                        Err(error) => *self = Self::Failed(error.to_string()),
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            }
-        }
-        ui.ctx().request_repaint();
-        true
+                ui.ctx().request_repaint();
+                true
+            })
+            .inner
     }
 }
 
@@ -437,44 +535,40 @@ fn confirmation(
     allow_tx: &mut bool,
 ) -> Choice {
     let mode = if *allow_tx { "Read/write" } else { "Read-only" };
-    ui.strong("Confirm the physical port");
-    Grid::new("serial-monitor-target")
-        .max_col_width((ui.available_width() - 145.).max(100.))
-        .spacing([20., 5.])
-        .show(ui, |ui| {
-            for (label, value) in [
-                ("Port", format!("/dev/{}   ·   USB {}", port.tty, location)),
-                (
-                    "Bridge",
-                    format!(
-                        "{:04x}:{:04x}   ·   {}",
-                        port.vendor,
-                        port.product,
-                        port.driver.as_deref().unwrap_or("Unknown")
-                    ),
+    target_card(
+        ui,
+        &[
+            ("Port", format!("/dev/{} · {} (USB {location})", port.tty, friendly_bridge(port)), true),
+            ("Settings", format!("{baud} baud · 8N1 · {mode}"), false),
+            (
+                "Bridge",
+                format!(
+                    "{:04x}:{:04x} · {} · Serial: {}",
+                    port.vendor,
+                    port.product,
+                    port.driver.as_deref().unwrap_or("Unknown"),
+                    port.serial.as_deref().unwrap_or("Unavailable")
                 ),
-                ("Serial number", port.serial.clone().unwrap_or_else(|| "Unavailable".into())),
-                ("Settings", format!("{baud} baud   ·   8N1   ·   {mode}")),
-            ] {
-                ui.label(label);
-                ui.add(Label::new(RichText::new(&value).monospace()).wrap()).on_hover_text(value);
-                ui.end_row();
-            }
-        });
-    if port.serial.is_none() {
-        ui.colored_label(theme::rgb(0xdfbf93), "No USB serial number. Check the cable and physical USB location.");
-    }
-    ui.separator();
-    ui.label(
-        "Opening a serial port can reset the board. Monitoring holds the port exclusively until disconnected.",
+                false,
+            ),
+        ],
     );
-    ui.checkbox(allow_tx, "Allow sending messages (TX) to this board during this session.");
-    ui.checkbox(checked, "I checked the board, USB location and baud rate.");
-    ui.label(RichText::new("Approval lasts 30 seconds and applies only to this session.").small());
+    ui.label(
+        RichText::new("Opening a serial port can reset the board and holds exclusive access until disconnected.")
+            .color(MUTED)
+            .size(12.),
+    );
+    ui.checkbox(allow_tx, "Allow sending messages (TX) during this session");
+    ui.checkbox(checked, "Confirmed board, USB port and baud rate");
+    ui.add_space(4.);
     ui.horizontal(|ui| {
-        let cancel = ui.button("Cancel").clicked();
-        let back = ui.button("Change port").clicked();
-        let approve = ui.add_enabled(*checked, Button::new("Connect")).clicked();
+        let cancel = action_button(ui, "Cancel", false, true).clicked();
+        let back = action_button(ui, "Change port", false, true).clicked();
+        let approve = ui
+            .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                action_button(ui, "Connect", true, *checked).clicked()
+            })
+            .inner;
         if cancel {
             Choice::Cancel
         } else if back {
@@ -628,12 +722,12 @@ mod tests {
                 .1
                 .center()
         };
-        for label in ["ttyUSB0", "1a86:7523", "USB 3-2", "115200 baud", "Read-only", "reset", "30 seconds"] {
+        for label in ["ttyUSB0", "1a86:7523", "USB 3-2", "115200 baud", "Read-only", "reset"] {
             assert!(pos(label).y < 520.);
         }
         let connect = labels.iter().find(|(s, _)| s == "Connect").unwrap().1.center();
         assert_eq!(draw(Some(connect)).0, Choice::Wait);
-        let (choice, _, tx_enabled) = draw(Some(pos("I checked")));
+        let (choice, _, tx_enabled) = draw(Some(pos("Confirmed")));
         assert_eq!(choice, Choice::Wait);
         assert!(!tx_enabled);
         let (choice, _, tx_enabled) = draw(Some(pos("Allow sending")));

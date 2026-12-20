@@ -479,7 +479,7 @@ to save the copy in your active sketchbook.
   Ctrl+B builds. For plain sketches, F5 checks D13 over four virtual seconds
   on [all 19 AVR profiles](../M3.md#avr-build-targets).
   All nine [ESP profiles](../M3.md#experimental-esp32-run--check) also support
-  F5 with a separately installed Espressif QEMU observer. Use the
+  F5 with a separately installed Espressif QEMU observer, plus **Project → Run live** (**Shift+F5**) for interactive live simulation with the Serial monitor (live UART0 output on all nine profiles and live bidirectional UART0 RX/TX on `esp32`, `esp32cam`, `nodemcu-32s`, `esp32doit-devkit-v1`, `lolin32`, `esp32s3`, `esp32c3`, and `esp32c6`; call `Serial.setRxFIFOFull(1)` on `esp32c6` for immediate single-byte RX; `esp32s2` is TX-only). Use the
   [GPIO13 example](../fixtures/esp32-gpio13.ino) in simulation only.
   The check measures GPIO13 output and enable registers after a boot
   allowance. Pin routing and physical levels are unverified. S2 uses a separate
@@ -920,7 +920,7 @@ requirements before packaging any tools. See [M4 verification](../M4.md#live-ana
 For ESP circuits, see [ESP wiring and GPIO](../M4.md#esp-wiring-and-gpio)
 and [ESP standalone analog inputs](../M4.md#esp-standalone-analog-inputs).
 Install the separate QEMU panel worker for all nine profiles. Use GPIO numbers
-and 3V3. UART0 capture is available at completion. Expanded pin rows and
+and 3V3. Live UART0 output streams during simulation, and bidirectional UART0 RX/TX works on `esp32`, `esp32cam`, `nodemcu-32s`, `esp32doit-devkit-v1`, `lolin32`, `esp32s3`, `esp32c3`, and `esp32c6` (FIFO-full RX; call `Serial.setRxFIFOFull(1)` for single-byte reads). `esp32s2` streams live UART0 TX only. Expanded pin rows and
 hover details show the ADC unit and channel for mapped ESP GPIOs. For firmware reads see [Live ESP analog inputs](#live-esp-analog-inputs).
 
 For [digital inputs](../M4.md#digital-input-modes), wire a switch or button

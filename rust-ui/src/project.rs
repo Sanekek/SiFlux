@@ -18,6 +18,7 @@ pub struct Snapshot {
     pub project: Project,
     pub board: String,
     pub simulate: bool,
+    pub live: bool,
     pub probing: bool,
     #[cfg(target_os = "linux")]
     pub for_upload: bool,
@@ -305,6 +306,12 @@ impl Project {
         self.listed_files().filter(|(name, _)| *name != "AGENTS.md")
     }
     pub fn snapshot(&self, board: &str, simulate: bool, probe: Option<u8>) -> Result<Snapshot> {
+        self.snapshot_with(board, simulate, false, probe)
+    }
+    pub fn snapshot_live(&self, board: &str) -> Result<Snapshot> {
+        self.snapshot_with(board, true, true, None)
+    }
+    fn snapshot_with(&self, board: &str, simulate: bool, live: bool, probe: Option<u8>) -> Result<Snapshot> {
         self.check()?;
         if simulate && self.standalone_only() {
             return Err(ESP_ADC_SIMULATION_LIMIT.into());
@@ -312,7 +319,7 @@ impl Project {
         let main = self.main();
         let tabs: BTreeMap<_, _> = self.firmware().filter(|(name, _)| **name != main).collect();
         let bytes = serde_json::to_vec(&json!({
-            "board":board, "simulate":simulate, "probe":probe,
+            "board":board, "simulate":simulate, "live":live, "probe":probe,
             "source":self.files[&main], "tabs":tabs,
             "circuit":if simulate { self.graph.as_ref() } else { None }
         }))?;
@@ -321,6 +328,7 @@ impl Project {
             project: self.clone(),
             board: board.into(),
             simulate,
+            live,
             probing: probe.is_some(),
             #[cfg(target_os = "linux")]
             for_upload: false,

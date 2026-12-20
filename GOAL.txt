@@ -43,7 +43,7 @@ Design
   and backend version. Support physical ESP32 early, independently of emulation.
 - Digital, analog and mixed-signal simulation are core long-term goals.
   Test analog solvers early. Validate accuracy before coupling models.
-- Measure from prototype onward. Per reference host target cold usable startup
+- Measure from prototype onward. Per reference host target warm usable startup
   <500 ms, idle private memory <40 MB (report RSS and PSS alongside), stripped
   executable <20 MB and 60 Hz editing. Follow ROADMAP.md workloads. Report idle
   CPU, installation and toolchain sizes, peak process-tree memory and data loss

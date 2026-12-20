@@ -1632,7 +1632,7 @@ fn disabling_ai_cancels_chat_and_survives_restart() {
     app.agent.scripted = Some(answer().to_string());
     app.send_agent("hello", ctx.clone()).unwrap();
     app.agent.turbo = true;
-    app.dialog = Some(Dialog::Preferences { dev: false, ai_disabled: false });
+    app.dialog = Some(Dialog::Preferences { dev: false, ai_disabled: false, confirm_hardware: false });
     dialog_click(&mut app, &ctx, "Disable AI features");
     dialog_click(&mut app, &ctx, "Apply");
     assert_eq!(app.notice, "Ready");
@@ -1653,20 +1653,22 @@ fn disabling_ai_cancels_chat_and_survives_restart() {
     assert!(app.agent.limits.scripted.is_some());
     app.new_project("Circuit");
     assert!(app.wiring && !app.project.files.contains_key("AGENTS.md"));
-    app.apply_preferences(false, false).unwrap();
+    app.apply_preferences(false, false, true).unwrap();
+    assert!(app.confirm_hardware);
     assert!(dialog_labels(&mut app, &ctx).contains("Codex"));
     assert!(app.agent.limits.scripted.is_none());
     drop(app);
-    assert!(!fixture.app().ai_disabled);
+    let reopened = fixture.app();
+    assert!(!reopened.ai_disabled && reopened.confirm_hardware);
 }
 
 #[test]
 fn failed_preference_save_does_not_enable_ai() {
     let (fixture, mut app, ctx) = desktop();
-    app.apply_preferences(false, true).unwrap();
+    app.apply_preferences(false, true, false).unwrap();
     fs::create_dir(fixture.root().join(".rust-preferences.tmp")).unwrap();
-    assert!(app.apply_preferences(true, false).is_err());
-    assert!(app.ai_disabled && !app.dev);
+    assert!(app.apply_preferences(true, false, true).is_err());
+    assert!(app.ai_disabled && !app.dev && !app.confirm_hardware);
     assert!(app.send_agent("hello", ctx).is_err());
 }
 
@@ -3460,6 +3462,14 @@ fn usb_inventory_shows_partial_results_and_handles_worker_loss() {
 #[test]
 fn upload_uses_separate_build_trust_and_blocks_unsupported_profiles() {
     let (_fixture, mut app, ctx) = desktop();
+    // Pre-select a target port in the toolbar so Upload proceeds directly to build trust.
+    app.selected_port = Some(embedded_lab::desktop::ports::Port {
+        tty: "ttyUSB0".into(),
+        vendor: 0x1a86,
+        product: 0x7523,
+        driver: Some("ch341".into()),
+        serial: None,
+    });
     for board in [
         "uno",
         "nano",
@@ -3486,6 +3496,14 @@ fn upload_uses_separate_build_trust_and_blocks_unsupported_profiles() {
         dialog_click(&mut app, &ctx, "Cancel");
         assert!(!app.monitor.busy() && app.dialog.is_none());
     }
+    // Without a selected port, clicking Upload opens the port picker first.
+    app.selected_port = None;
+    app.select_board("uno".into()).unwrap();
+    dialog_click(&mut app, &ctx, "Upload");
+    assert!(matches!(app.dialog, Some(Dialog::Upload(_))));
+    dialog_click(&mut app, &ctx, "Cancel");
+    assert!(app.dialog.is_none());
+
     app.select_board("leonardo".into()).unwrap();
     app.ask_upload(&ctx);
     assert!(dialog_labels(&mut app, &ctx).contains("Upload unavailable"));
@@ -3498,17 +3516,18 @@ fn upload_uses_separate_build_trust_and_blocks_unsupported_profiles() {
 fn upload_rejects_stale_and_failed_builds_without_scanning() {
     let (_fixture, mut app, ctx) = desktop();
     app.monitor.source = Some((app.project.clone(), "mega2560".into()));
-    app.dialog = Some(Dialog::Upload(Box::new(upload::Flow::Building)));
-    frame(&mut app, &ctx, vec![]);
-    assert!(app.dialog.is_none() && app.notice.contains("changed"));
+    app.upload = Some(upload::InlineUpload::Building);
+    app.poll_inline_upload(&ctx);
+    assert!(app.upload.is_none() && app.notice.contains("changed"));
     app.monitor.source = Some((app.project.clone(), app.board.clone()));
     app.monitor.result = json!({"firmware_error":"Invalid HEX checksum"});
-    app.dialog = Some(Dialog::Upload(Box::new(upload::Flow::Building)));
+    app.upload = Some(upload::InlineUpload::Building);
+    app.poll_inline_upload(&ctx);
+    assert!(
+        matches!(&app.upload, Some(upload::InlineUpload::Failed(msg)) if msg.contains("Invalid HEX checksum"))
+    );
     let text = dialog_labels(&mut app, &ctx);
     assert!(text.contains("Upload did not start") && text.contains("Invalid HEX checksum"), "{text}");
-    assert!(text.contains("Close other serial tools"));
-    dialog_click(&mut app, &ctx, "Close");
-    assert!(app.dialog.is_none());
 }
 
 #[cfg(target_os = "linux")]
@@ -3537,4 +3556,88 @@ fn upload_recovery_waits_for_dialog_and_acknowledgement() {
     assert!(!dir.join("application.hex").exists() && dir.join(".writing").exists());
     dialog_click(&mut app, &ctx, "Acknowledge");
     assert!(app.dialog.is_none() && !dir.exists() && !app.monitor.busy());
+}
+
+#[test]
+fn esp32_live_simulation_menu_shortcut_and_trust_labels() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    let ctx = Context::default();
+    theme::setup(&ctx);
+    let menu_click = |app: &mut App, ctx: &Context, menu: &str, item: &str| {
+        frame(app, ctx, vec![]);
+        let pos = text_shapes(frame(app, ctx, vec![]))
+            .find_map(|(text, rect, clip)| (text == menu && clip.contains_rect(rect)).then(|| rect.center()))
+            .unwrap_or_else(|| panic!("missing menu {menu}"));
+        click(app, ctx, pos);
+        frame(app, ctx, vec![]);
+        let pos = text_shapes(frame(app, ctx, vec![]))
+            .find_map(|(text, rect, _)| (text == item).then(|| rect.center()))
+            .unwrap_or_else(|| panic!("missing menu item {item}"));
+        click(app, ctx, pos);
+        frame(app, ctx, vec![]);
+    };
+    for (board, expected) in [
+        ("esp32", "Run live in QEMU · bidirectional UART0"),
+        ("esp32s3", "Run live in QEMU · bidirectional UART0"),
+        ("esp32c3", "Run live in QEMU · bidirectional UART0"),
+        ("esp32c6", "Run live in QEMU · bidirectional UART0 (FIFO-full RX)"),
+        ("esp32s2", "Run live in QEMU · S2 prototype (UART TX only)"),
+    ] {
+        app.select_board(board.into()).unwrap();
+        let snap = app.project.snapshot_live(board).unwrap();
+        assert!(snap.live && snap.simulate && !snap.probing);
+        assert_eq!(snap.requirement, embedded_lab::desktop::Requirement::Esp);
+        menu_click(&mut app, &ctx, "Project", "Run live");
+        let text = dialog_labels(&mut app, &ctx);
+        assert!(text.contains(expected), "{board}: {text}");
+        dialog_click(&mut app, &ctx, "Cancel");
+        assert!(app.dialog.is_none());
+    }
+    // Shift+F5 triggers live mode on a plain ESP32 sketch without changing F5 Run & Check.
+    app.select_board("esp32".into()).unwrap();
+    let _ = ctx.run(RawInput { events: vec![key(Key::F5, Modifiers::SHIFT)], ..Default::default() }, |ctx| {
+        app.shortcuts(ctx)
+    });
+    let live_text = dialog_labels(&mut app, &ctx);
+    assert!(live_text.contains("Run live in QEMU · bidirectional UART0"), "{live_text}");
+    dialog_click(&mut app, &ctx, "Cancel");
+
+    // Plain F5 still runs the four-second GPIO13 check.
+    let _ = ctx.run(RawInput { events: vec![key(Key::F5, Modifiers::NONE)], ..Default::default() }, |ctx| {
+        app.shortcuts(ctx)
+    });
+    let check_text = dialog_labels(&mut app, &ctx);
+    assert!(check_text.contains("Build and check GPIO13 registers in QEMU"), "{check_text}");
+    dialog_click(&mut app, &ctx, "Cancel");
+}
+
+#[test]
+fn serial_monitor_idle_hint_matches_sketch_and_circuit_modes() {
+    let ctx = Context::default();
+    theme::setup(&ctx);
+    for (wiring, expected) in
+        [(false, "Start a live simulation (Shift+F5) to send"), (true, "Start a live simulation (F5) to send")]
+    {
+        let mut monitor = Monitor::initial(wiring);
+        monitor.tab = 2;
+        let out = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840., 220.))),
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| monitor.output(ui, false, wiring));
+            },
+        );
+        let texts: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t.contains(expected)), "wiring={wiring}: {texts:?}");
+    }
 }

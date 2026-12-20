@@ -8,6 +8,7 @@ pub use crate::design::{
     describe, esp_adc, esp_adc_capability, esp_adc_pin, esp_gpio_direction, low_voltage, part_offset, project,
     wiring_board, wiring_kind,
 };
+pub use crate::live::esp32::qemu::{EspUartMode, board_uart_mode as esp_uart_mode};
 #[cfg(target_os = "linux")]
 pub use crate::live::history::{HistoryEntry, run_history};
 #[cfg(target_os = "linux")]
@@ -49,6 +50,8 @@ pub(crate) struct Sketch {
     pub source: String,
     pub tabs: BTreeMap<String, String>,
     pub simulate: bool,
+    #[serde(default)]
+    pub live: bool,
     pub probe: Option<u8>,
     pub circuit: Option<Value>,
     #[serde(skip)]
@@ -95,6 +98,12 @@ impl Sketch {
         }
         if sketch.simulate && !supports_run_check(sketch.board.id) {
             return Err("Run & Check is unavailable for this board. Use Build.".into());
+        }
+        if sketch.live && (!sketch.simulate || sketch.probe.is_some()) {
+            return Err("live simulation requires simulation without pin sampling".into());
+        }
+        if sketch.live && sketch.circuit.is_none() && wiring_kind(sketch.board.id).is_none() {
+            return Err("Live simulation is unavailable for this board.".into());
         }
         if let Some(pin) = sketch.probe
             && (!sketch.simulate
@@ -308,7 +317,7 @@ fn prepared(input: &[u8]) -> Result<(Sketch, Option<crate::circuit::Graph>)> {
                 graph.normalize()?;
                 return Ok((sketch, Some(graph)));
             }
-            None if sketch.probe.is_some() => sketch.panel = Some(Panel::default()),
+            None if sketch.probe.is_some() || sketch.live => sketch.panel = Some(Panel::default()),
             None => (),
         }
     }
@@ -411,7 +420,7 @@ impl Operation {
         }
     }
 
-    /// Queue one message for this virtual AVR only. Acceptance does not
+    /// Queue one message for this virtual target only. Acceptance does not
     /// guarantee the sketch will read it before the simulation ends.
     pub fn send_uart(&self, bytes: &[u8]) -> bool {
         if !(1..=UART_MESSAGE_LIMIT).contains(&bytes.len()) || !self.running() {
@@ -1372,6 +1381,135 @@ void loop(){digitalWrite(42,!digitalRead(0));delay(1);}";
             assert!(result.is_ok(), "{result:?} {:?}", op.0.diagnostics);
             assert_eq!(passed, 5);
         });
+        Ok(())
+    }
+
+    #[test]
+    fn live_plain_sketch_validation_and_requirements() {
+        for board in crate::boards::BOARDS {
+            let live_req = json!({"board":board.id,"source":"void setup(){} void loop(){}","tabs":{},"simulate":true,"live":true});
+            let req = simulator_requirement(&serde_json::to_vec(&live_req).unwrap()).unwrap();
+            if matches!(board.pins, crate::boards::Pins::Esp32(_)) {
+                assert_eq!(req, Requirement::Esp, "{}", board.id);
+            } else if board.id == "uno" {
+                assert_eq!(req, Requirement::Digital);
+            } else {
+                assert_eq!(req, Requirement::Avr, "{}", board.id);
+            }
+        }
+        // Reject live without simulate or combined with probe.
+        for bad in [
+            json!({"board":"esp32","source":"","tabs":{},"simulate":false,"live":true}),
+            json!({"board":"esp32","source":"","tabs":{},"simulate":true,"live":true,"probe":0}),
+        ] {
+            assert!(Sketch::parse(&serde_json::to_vec(&bad).unwrap()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    #[ignore = "approved offline ESP live bidirectional UART RX/TX and interactive QEMU checks"]
+    fn esp_live_bidirectional_uart() -> Result<()> {
+        let tools = live::esp_wiring_tools()?;
+        let selected = std::env::var("SIFLUX_TEST_BOARD").ok();
+        let cases: &[(&str, bool)] =
+            &[("esp32", false), ("esp32s3", true), ("esp32c3", false), ("esp32c6", false), ("esp32s2", false)];
+        for &(board_id, with_circuit) in cases {
+            if selected.as_ref().is_some_and(|id| id != board_id) {
+                continue;
+            }
+            let mode = esp_uart_mode(board_id).unwrap();
+            let c6_init = if mode == EspUartMode::BidirectionalFifoFull { "Serial.setRxFIFOFull(1);" } else { "" };
+            let (source, circuit) = if with_circuit {
+                let src = format!(
+                    "void setup(){{pinMode(42,OUTPUT);digitalWrite(42,LOW);Serial.begin(115200);{c6_init}Serial.println(\"READY\");}}
+void loop(){{if(Serial.available()){{String line=Serial.readStringUntil('\\n');line.trim();if(line==\"LED1\")digitalWrite(42,HIGH);else if(line==\"LED0\")digitalWrite(42,LOW);Serial.print(\"ECHO:\");Serial.println(line);}}delay(10);}}"
+                );
+                (src, Some(esp_circuit(board_id, 0, 42)))
+            } else {
+                let src = format!(
+                    "void setup(){{Serial.begin(115200);{c6_init}Serial.println(\"READY\");}}
+void loop(){{if(Serial.available()){{String line=Serial.readStringUntil('\\n');line.trim();Serial.print(\"ECHO:\");Serial.println(line);}}delay(10);}}"
+                );
+                (src, None)
+            };
+            let request = json!({
+                "board": board_id,
+                "source": source,
+                "tabs": {},
+                "simulate": true,
+                "live": circuit.is_none(),
+                "circuit": circuit,
+            });
+            let (sketch, _) = prepared(&serde_json::to_vec(&request)?)?;
+            let op = Operation::default();
+            std::thread::scope(|scope| -> Result<()> {
+                let job = scope.spawn(|| tools.desktop(&op.0, &sketch).map_err(|e| e.to_string()));
+                let deadline = Instant::now() + Duration::from_secs(120);
+                let mut seen_total = 0u64;
+                let mut stream = String::new();
+                let wait_for = |op: &Operation,
+                                seen_total: &mut u64,
+                                stream: &mut String,
+                                needle: &str,
+                                expect_gpio42: Option<bool>|
+                 -> Result<()> {
+                    while Instant::now() < deadline && !job.is_finished() {
+                        let sample = op.panel(0);
+                        if let Some((total, tail)) = op.uart(*seen_total) {
+                            *seen_total = total;
+                            *stream = String::from_utf8_lossy(&tail).into_owned();
+                        }
+                        let gpio_ok = expect_gpio42.is_none_or(|high| {
+                            sample.ready
+                                && sample.outputs & (1 << 42) != 0
+                                && (sample.levels & (1 << 42) != 0) == high
+                        });
+                        if sample.ready && stream.contains(needle) && gpio_ok {
+                            return Ok(());
+                        }
+                        std::thread::sleep(Duration::from_millis(15));
+                    }
+                    Err(format!("{board_id} timed out waiting for {needle:?}, stream={stream:?}").into())
+                };
+                wait_for(&op, &mut seen_total, &mut stream, "READY", None)?;
+                if mode == EspUartMode::TxOnly {
+                    assert_eq!(op.uart_status(), UartStatus::Unavailable);
+                    assert!(!op.send_uart(b"blocked\n"));
+                } else {
+                    while Instant::now() < deadline && op.uart_status() != UartStatus::Ready {
+                        let _ = op.panel(0);
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    assert_eq!(op.uart_status(), UartStatus::Ready, "{board_id} receiver not ready");
+                    if with_circuit {
+                        assert!(op.send_uart(b"LED1\n"));
+                        wait_for(&op, &mut seen_total, &mut stream, "ECHO:LED1", Some(true))?;
+                        assert!(op.send_uart(b"LED0\n"));
+                        wait_for(&op, &mut seen_total, &mut stream, "ECHO:LED0", Some(false))?;
+                    } else {
+                        assert!(op.send_uart(b"hello\n"));
+                        wait_for(&op, &mut seen_total, &mut stream, "ECHO:hello", None)?;
+                        // Pause blocks sending, resume restores bidirectional I/O.
+                        let _ = op.panel(2);
+                        assert_eq!(op.uart_status(), UartStatus::Unavailable);
+                        assert!(!op.send_uart(b"paused\n"));
+                        let _ = op.panel(0);
+                        while Instant::now() < deadline && op.uart_status() != UartStatus::Ready {
+                            let _ = op.panel(0);
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        assert!(op.send_uart("µ42\n".as_bytes()));
+                        wait_for(&op, &mut seen_total, &mut stream, "ECHO:µ42", None)?;
+                    }
+                }
+                op.panel(1);
+                let result = job.join().unwrap().map_err(std::io::Error::other)?;
+                assert_eq!(result["interactive"]["icount_sleep"], json!(true));
+                assert_eq!(result["interactive"]["uart_rx"], json!(mode != EspUartMode::TxOnly));
+                eprintln!("{board_id} PASS run={} total_uart={seen_total}", result["run"]);
+                Ok(())
+            })?;
+        }
         Ok(())
     }
 }

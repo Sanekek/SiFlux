@@ -1,6 +1,6 @@
 //! Linux desktop ESP32 application builds. No device access.
 use super::*;
-pub(super) mod qemu;
+pub(crate) mod qemu;
 
 fn verify(path: &Path, expected: &str) -> Result<()> {
     check_path(path)?;

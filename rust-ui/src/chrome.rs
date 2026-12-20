@@ -540,7 +540,11 @@ impl App {
             }
             separator(ui);
             if item(ui, "Preferences…", "", true) {
-                self.dialog = Some(Dialog::Preferences { dev: self.dev, ai_disabled: self.ai_disabled });
+                self.dialog = Some(Dialog::Preferences {
+                    dev: self.dev,
+                    ai_disabled: self.ai_disabled,
+                    confirm_hardware: self.confirm_hardware,
+                });
             }
         });
         menu(ui, "View", 260., 133., |ui, item| {
@@ -605,6 +609,10 @@ impl App {
             if item(ui, "Run & Check", "F5", idle && embedded_lab::desktop::supports_run_check(&self.board)) {
                 self.ask_build(ui.ctx(), true, None)
             }
+            if item(ui, "Run live", "Shift+F5", idle && embedded_lab::desktop::wiring_kind(&self.board).is_some())
+            {
+                self.ask_build_live(ui.ctx())
+            }
             if is_source_tab(&self.active) && item(ui, "Delete active file", "", source) {
                 self.dialog = Some(Dialog::Delete(self.active.clone()))
             }
@@ -625,6 +633,7 @@ impl App {
                 self.dialog = Some(Dialog::SerialConnect(Box::new(crate::serial_port::Flow::new(
                     ui.ctx(),
                     self.monitor.baud,
+                    self.selected_port.clone(),
                 ))));
             }
             if item(ui, "Serial monitor", "", true) {
@@ -664,16 +673,16 @@ impl App {
             if item(ui, "Keyboard shortcuts", "", true) {
                 self.dialog = Some(Dialog::Info(
                     "Keyboard shortcuts",
-                    "Ctrl+N   New sketch\nCtrl+Alt+N   New circuit\nCtrl+O   Open sketch\nCtrl+S   Save all\nCtrl+Shift+E   Show files\nCtrl+Tab   Next tab\nCtrl+F   Find\nCtrl+G   Go to line\nCtrl+B   Build\nCtrl+U   Upload review\nF5   Run & Check\nEsc   Cancel build, drag or wire\nR   Rotate selection or placement\nSpace + drag   Pan\nF8   First diagnostic",
+                    "Ctrl+N   New sketch\nCtrl+Alt+N   New circuit\nCtrl+O   Open sketch\nCtrl+S   Save all\nCtrl+Shift+E   Show files\nCtrl+Tab   Next tab\nCtrl+F   Find\nCtrl+G   Go to line\nCtrl+B   Build\nCtrl+U   Upload to board\nF5   Run & Check\nShift+F5   Run live simulation\nEsc   Cancel build, drag or wire\nR   Rotate selection or placement\nSpace + drag   Pan\nF8   First diagnostic",
                 ));
             }
             if item(ui, "About SiFlux", "", true) {
                 self.dialog = Some(Dialog::Info(
                     "About SiFlux",
                     if self.ai_disabled {
-                        "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP sketch simulation.\nReview all sources before approving a build. Uno and Mega 2560 uploads require separate approval."
+                        "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP sketch simulation.\nReview all sources before approving a build. Classic AVR and ESP32 physical uploads are supported on Linux."
                     } else {
-                        "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP sketch simulation.\nReview all sources before approving a build. Uno and Mega 2560 uploads require separate approval. Send shares the indicated context with the official Codex CLI."
+                        "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP sketch simulation.\nReview all sources before approving a build. Classic AVR and ESP32 physical uploads are supported on Linux. Send shares the indicated context with the official Codex CLI."
                     },
                 ));
             }
@@ -702,26 +711,39 @@ impl App {
         let p = ui.painter().clone();
         gradient(&p, r, rgb(0x292a2c), rgb(0x202123));
         p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1_f32, rgb(0x424346)));
-        let compact_run = self.project.graph.is_some() || r.width() < 900.;
-        let run_width = if compact_run { 97. } else { 159. };
+        let compact_run = self.project.graph.is_some() || r.width() < 1020.;
+        let narrow = r.width() < 920.;
+        let run_width = if compact_run { if narrow { 92. } else { 97. } } else { 159. };
         let run = Rect::from_min_size(r.right_top() - vec2(run_width + 10., -6.), vec2(run_width, 32.));
-        let upload = Rect::from_min_size(run.min - vec2(92., 0.), vec2(76., 32.));
-        let build = Rect::from_min_size(upload.min - vec2(69., 0.), vec2(61., 32.));
-        let board_width = (r.width() - 753.).clamp(120., 216.);
-        let board = Rect::from_min_size(build.min - vec2(board_width + 18., 1.), vec2(board_width, 34.));
+        let upload_width = if narrow { 72. } else { 80. };
+        let upload = Rect::from_min_size(run.min - vec2(upload_width + 16., 0.), vec2(upload_width, 32.));
+        let build_width = 61.;
+        let build = Rect::from_min_size(upload.min - vec2(build_width + 6., 0.), vec2(build_width, 32.));
+        #[cfg(target_os = "linux")]
+        let port_width = if narrow { 76. } else { 114. };
+        #[cfg(not(target_os = "linux"))]
+        let port_width = 0.;
+        let min_board = if self.dev && narrow { 70. } else { 96. };
+        let board_width =
+            (r.width() - (if compact_run { 760. } else { 822. }) - port_width).clamp(min_board, 186.);
+        let target_width = board_width + port_width;
+        let target = Rect::from_min_size(build.min - vec2(target_width + 18., 1.), vec2(target_width, 34.));
+        let board = Rect::from_min_size(target.min, vec2(board_width, 34.));
+        #[cfg(target_os = "linux")]
+        let port_rect = Rect::from_min_size(pos2(board.right(), target.top()), vec2(port_width, 34.));
         let end = if self.dev {
-            (board.left() - 4.).min(r.left() + 420.)
+            (target.left() - 4.).min(r.left() + 420.)
         } else {
-            (board.left() - 4.).min(r.left() + 368.)
+            (target.left() - 4.).min(r.left() + 368.)
         };
         let menu = Rect::from_min_max(r.min + vec2(12., 6.), pos2(end, r.bottom() - 6.));
         let mut bar = pane(ui, menu, "menu");
         MenuBar::new().ui(&mut bar, |ui| self.menus(ui));
-        for x in [end, board.left() - 9., build.left() - 9., run.left() - 9.] {
+        for x in [end, target.left() - 9., build.left() - 9., run.left() - 9.] {
             p.vline(x + 0.5, r.center().y - 10. ..=r.center().y + 10., Stroke::new(1_f32, rgb(0x484a4e)));
         }
-        let title_rect = Rect::from_min_max(pos2(end + 3., r.top()), board.left_bottom() - vec2(12., 0.));
-        if title_rect.width() >= 24. {
+        let title_rect = Rect::from_min_max(pos2(end + 3., r.top()), target.left_bottom() - vec2(12., 0.));
+        if title_rect.width() >= 52. {
             let title = format!("{}{}", self.project.main(), if self.dirty() { " *" } else { "" });
             text(
                 &p.with_clip_rect(title_rect),
@@ -732,34 +754,125 @@ impl App {
                 INK,
             );
         }
-        let mut chooser = pane(ui, board, "boards");
-        chooser.visuals_mut().widgets.inactive.weak_bg_fill = FIELD;
-        if self.monitor.busy() || self.project.graph.as_ref().is_some_and(|g| g["version"] != 2) {
-            chooser.disable();
-        }
-        // Keep the distinguishing part of AVR variants visible even in a narrow toolbar.
+        // Paired Board | Port target pill
+        let target_enabled = !self.monitor.busy() && !self.upload_busy();
+        p.rect(target, 3., FIELD, BUTTON_BORDER, StrokeKind::Inside);
+        let board_enabled = target_enabled && !self.project.graph.as_ref().is_some_and(|g| g["version"] != 2);
         let name = self.board_name();
         let button_label = if name.contains("ATmega") {
             name.trim_start_matches("Arduino ")
                 .replace("ATmega", "")
                 .replace(" (Old Bootloader)", " old")
                 .replace("Pro / Pro Mini", "Pro Mini")
+        } else if narrow {
+            name.trim_start_matches("Arduino ").to_owned()
         } else {
             name.to_owned()
         };
-        let button = Button::new(button_label).truncate().right_text("›").corner_radius(2);
-        if chooser.add_sized(board.size(), button).on_hover_text(format!("Select board · {name}")).clicked() {
+        let board_res = ui
+            .interact(
+                board,
+                ui.id().with("board-pill"),
+                if board_enabled { Sense::click() } else { Sense::hover() },
+            )
+            .on_hover_text(format!("Select board · {name}"));
+        if board_enabled && board_res.hovered() {
+            p.rect_filled(board.shrink(1.), CornerRadius { nw: 2, sw: 2, ne: 0, se: 0 }, rgb(0x24262a));
+        }
+        let board_text_rect = Rect::from_min_max(board.min + vec2(9., 0.), board.max - vec2(18., 0.));
+        text(
+            &p.with_clip_rect(board_text_rect),
+            board_text_rect.left_center(),
+            Align2::LEFT_CENTER,
+            &button_label,
+            12.5,
+            if board_enabled { INK } else { MUTED },
+        );
+        text(&p, board.right_center() - vec2(10., 0.), Align2::CENTER_CENTER, "›", 13., MUTED);
+        if board_res.clicked() && board_enabled {
             self.dialog = Some(Dialog::Board(crate::board_picker::Picker::new(self)));
         }
         #[cfg(target_os = "linux")]
         {
+            p.vline(board.right() + 0.5, target.top() + 5. ..=target.bottom() - 5., SEP);
+            let port_res = ui
+                .interact(
+                    port_rect,
+                    ui.id().with("port-pill"),
+                    if target_enabled { Sense::click() } else { Sense::hover() },
+                )
+                .on_hover_text(match &self.selected_port {
+                    Some(port) => format!(
+                        "Selected USB port · /dev/{} ({}). Click to change.",
+                        port.tty,
+                        crate::ports::friendly_bridge(port)
+                    ),
+                    None => "Select a USB serial port for upload and serial monitor.".into(),
+                });
+            let pop_id = Popup::default_response_id(&port_res);
+            let pop_open = Popup::is_id_open(ui.ctx(), pop_id);
+            if target_enabled && (port_res.hovered() || pop_open) {
+                p.rect_filled(port_rect.shrink(1.), CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, rgb(0x24262a));
+            }
+            let serial_live = self.monitor.physical_active();
+            let dot_color = if serial_live || self.selected_port.is_some() { crate::TEAL } else { rgb(0x64676e) };
+            p.circle_filled(port_rect.left_center() + vec2(11., 0.), 3.3, dot_color);
+            let port_label = self.selected_port.as_ref().map(|port| port.tty.as_str()).unwrap_or(if narrow {
+                "Port"
+            } else {
+                "No port"
+            });
+            let port_text_rect = Rect::from_min_max(port_rect.min + vec2(19., 0.), port_rect.max - vec2(16., 0.));
+            text(
+                &p.with_clip_rect(port_text_rect),
+                port_text_rect.left_center(),
+                Align2::LEFT_CENTER,
+                port_label,
+                12.,
+                if self.selected_port.is_some() && target_enabled { INK } else { MUTED },
+            );
+            text(&p, port_rect.right_center() - vec2(9., 0.), Align2::CENTER_CENTER, "▾", 11., MUTED);
+            if port_res.clicked() && target_enabled {
+                if !pop_open {
+                    self.port_popover = Some(crate::ports::Ports::load(ui.ctx()));
+                }
+                Popup::toggle_id(ui.ctx(), pop_id);
+            }
+            Popup::from_response(&port_res)
+                .id(pop_id)
+                .open_memory(None)
+                .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                .align(RectAlign::BOTTOM_END)
+                .frame(Frame::popup(ui.style()).inner_margin(0).corner_radius(4).fill(PANEL).stroke(BUTTON_BORDER))
+                .show(|ui| {
+                    let ports = self.port_popover.get_or_insert_with(|| crate::ports::Ports::load(ui.ctx()));
+                    if let Some(choice) = ports.popover(ui, self.selected_port.as_ref()) {
+                        self.selected_port = choice;
+                        Popup::close_id(ui.ctx(), pop_id);
+                    }
+                });
+
+            let upload_enabled = !self.monitor.busy() && !self.upload_busy() && self.agent.ready();
+            let has_port = self.selected_port.is_some() && embedded_lab::desktop::supports_upload(&self.board);
             let mut actions = pane(ui, upload, "upload");
-            let enabled = !self.monitor.busy() && self.agent.ready();
-            if actions
-                .add_enabled(enabled, Button::new("Upload").min_size(upload.size()))
-                .on_hover_text("Build and review a USB upload · Ctrl+U. Confirmation required.")
-                .clicked()
-            {
+            if has_port && upload_enabled {
+                let widgets = &mut actions.visuals_mut().widgets;
+                widgets.inactive.weak_bg_fill = rgb(0x212d2c);
+                widgets.inactive.bg_stroke = Stroke::new(1_f32, rgb(0x3f625c));
+                widgets.hovered.weak_bg_fill = rgb(0x293937);
+                widgets.hovered.bg_stroke = Stroke::new(1_f32, rgb(0x55837a));
+            }
+            let upload_tip = match (&self.selected_port, self.confirm_hardware) {
+                (Some(port), false) => format!("Build and upload to /dev/{} · Ctrl+U", port.tty),
+                (Some(port), true) => format!("Build and review upload to /dev/{} · Ctrl+U", port.tty),
+                (None, _) => "Select a USB port and upload · Ctrl+U".into(),
+            };
+            let res = actions
+                .add_enabled_ui(upload_enabled, |ui| {
+                    ui.add_sized(upload.size(), Button::new("Upload").corner_radius(3))
+                })
+                .inner;
+            if res.on_hover_text(upload_tip).clicked() {
                 self.ask_upload(ui.ctx());
             }
         }
@@ -770,7 +883,7 @@ impl App {
                 }
                 return;
             }
-            if ui.place(build, Button::new("Cancel")).clicked() {
+            if ui.place(build, Button::new("Cancel").min_size(build.size())).clicked() {
                 self.cancel_run()
             }
         } else if ui.place(build, Button::new("Build").min_size(build.size())).clicked() {
@@ -806,10 +919,10 @@ impl App {
                 res.on_hover_text(crate::project::ESP_ADC_SIMULATION_LIMIT);
             }
             Some("GPIO13") if self.project.graph.is_some() => {
-                res.on_hover_text("Experimental ESP GPIO register simulation. Active-low: contact to GND with INPUT_PULLUP, or INPUT with an external pull-up to 3V3. Active-high: contact to 3V3 with INPUT_PULLDOWN, or INPUT with an external pull-down to GND. Classic ESP32 GPIO34–39 require external pulls. These pins and S2 GPIO46 are input-only. Pin routing is unavailable.");
+                res.on_hover_text("Interactive ESP GPIO and UART0 simulation in QEMU. Active-low: contact to GND with INPUT_PULLUP, or INPUT with an external pull-up to 3V3. Active-high: contact to 3V3 with INPUT_PULLDOWN, or INPUT with an external pull-down to GND. Classic ESP32 GPIO34–39 require external pulls. These pins and S2 GPIO46 are input-only. UART0 is bidirectional on ESP32, S3, C3 and C6 (FIFO-full RX); S2 is TX-only. Pin routing is unavailable.");
             }
             Some("GPIO13") => {
-                res.on_hover_text("Experimental QEMU check for 2 Hz on GPIO13 output and enable registers. Pin routing is unavailable.");
+                res.on_hover_text("Experimental QEMU check for 2 Hz on GPIO13 output and enable registers. Use Project → Run live (Shift+F5) for interactive live simulation with Serial Monitor RX/TX.");
             }
             Some(_) if self.project.graph.is_some() => {
                 res.on_hover_text("Interactive AVR GPIO simulation. Active-low: contact to GND with INPUT_PULLUP, or INPUT with an external pull-up to the logic supply. Active-high: contact to the logic supply with INPUT and an external pull-down to GND. AVR has no internal pull-down, so INPUT_PULLDOWN is unavailable. Pin routing is unavailable.");
@@ -1524,13 +1637,35 @@ impl App {
     fn output_panel(&mut self, ctx: &Context, frame: Frame, size: Vec2, reviewing: bool, wide_capture: bool) {
         if self.monitor.show {
             let stale = self.stale();
+            #[cfg(target_os = "linux")]
+            let mut inline_action = crate::upload::InlineAction::None;
+            let sketch = self.project.main();
             let panel = TopBottomPanel::bottom("output")
                 .resizable(true)
                 .default_height(self.panes.layout.output_height.unwrap_or(197.))
                 .min_height(if self.monitor.tab == 3 { (size.y * 0.32).min(280.) } else { 20. })
                 .max_height((size.y - if reviewing || wide_capture { 360. } else { 230. }).max(20.))
                 .frame(frame)
-                .show(ctx, |ui| self.monitor.output(ui, stale, self.wiring));
+                .show(ctx, |ui| {
+                    #[cfg(target_os = "linux")]
+                    {
+                        self.monitor.output_with(ui, stale, self.wiring, |ui| {
+                            inline_action = crate::upload::show_inline_banner(
+                                ui,
+                                &mut self.upload,
+                                &sketch,
+                                self.selected_port.as_ref(),
+                            );
+                        });
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        let _ = &sketch;
+                        self.monitor.output(ui, stale, self.wiring);
+                    }
+                });
+            #[cfg(target_os = "linux")]
+            self.apply_inline_action(ctx, inline_action);
             fade_divider(ctx, "output", panel.response.rect.with_max_y(panel.response.rect.top() + 2.));
             if !reviewing {
                 self.panes.layout.output_height = Some(panel.response.rect.height());

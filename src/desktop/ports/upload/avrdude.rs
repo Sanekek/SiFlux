@@ -1,13 +1,12 @@
 //! One supervised AVRDUDE attempt. No caller-supplied programs or flags.
 //! The physical tty stays in the parent. Only a temporary PTY reaches AVRDUDE.
+use super::stage::Stage;
 use super::{Lease, Payload, SYS, esptool, serial::Relay};
 use crate::{Result, live, process};
+use std::sync::atomic::Ordering;
 use std::{
-    fs::{self, DirBuilder, File},
-    io::{self, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
-    path::{Path, PathBuf},
-    sync::atomic::Ordering,
+    io,
+    path::Path,
     time::{Duration, Instant},
 };
 
@@ -41,26 +40,6 @@ pub struct Upload {
     control: process::Control,
 }
 
-struct Stage(PathBuf);
-impl Drop for Stage {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-impl Stage {
-    fn create(root: &Path) -> Result<Self> {
-        let path = root.join(live::new_id("upload")?);
-        DirBuilder::new().mode(0o700).create(&path)?;
-        Ok(Self(path))
-    }
-
-    fn write(&self, name: &str, bytes: &[u8], mode: u32) -> Result<()> {
-        File::options().create_new(true).write(true).mode(mode).open(self.0.join(name))?.write_all(bytes)?;
-        Ok(())
-    }
-}
-
 fn pinned(path: &Path, limit: u64, digest: &str) -> Result<Vec<u8>> {
     live::check_path(path)
         .map_err(|_| "Missing or linked AVRDUDE installation. Check the private tool folder.")?;
@@ -71,6 +50,8 @@ fn pinned(path: &Path, limit: u64, digest: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[cfg(test)]
+use std::{fs::File, io::Write};
 enum Backend {
     Installed,
     #[cfg(test)]
@@ -175,6 +156,8 @@ impl Upload {
             progress(Progress::WritingAndVerifying);
             authorize()?;
             let mut next = Instant::now();
+            stage.writing()?;
+            authorize()?;
             started = true;
             let logs = process::run_with_tick(
                 &self.control,
@@ -237,6 +220,11 @@ mod tests {
     };
     use super::*;
     use std::os::unix::fs::symlink;
+    use std::{
+        fs::{self, DirBuilder},
+        os::unix::fs::DirBuilderExt,
+        path::PathBuf,
+    };
 
     fn run(
         sys: &Fake,
@@ -326,6 +314,9 @@ mod tests {
 
     #[test]
     fn board_recipes_exact_image_and_progress() -> Result<()> {
+        if super::super::serial::isolated_test_parent()? {
+            return Ok(());
+        }
         let sys = Fake::new()?;
         for (profile, script) in [
             (
@@ -405,6 +396,9 @@ echo 'avrdude: 2 bytes of flash verified' >&2
 
     #[test]
     fn verification_and_process_failures_are_uncertain() -> Result<()> {
+        if super::super::serial::isolated_test_parent()? {
+            return Ok(());
+        }
         let sys = Fake::new()?;
         for script in [
             &b"#!/bin/sh\nexit 0\n"[..],
@@ -420,6 +414,9 @@ echo 'avrdude: 2 bytes of flash verified' >&2
 
     #[test]
     fn cancel_timeout_and_disconnect_stop_the_attempt() -> Result<()> {
+        if super::super::serial::isolated_test_parent()? {
+            return Ok(());
+        }
         const BLOCK: &[u8] = b"#!/bin/sh\ntouch ../started\nsleep 20 &\nwait\n";
         let sys = Fake::new()?;
         let cancelled = Upload::default();

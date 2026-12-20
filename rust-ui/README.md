@@ -278,10 +278,16 @@ to save the copy in your active sketchbook.
   **Monitor…** opens a physical serial session after separate local
   confirmation of the port, baud rate and confirmation that opening can reset
   the board. The session is read-only unless TX is explicitly enabled in a
-  separate checkbox. A single-use approval expires after 30 seconds; the
-  session then holds the port exclusively until disconnected or the window
-  closes. Close other serial tools first. Hardware reset behavior and unplug
-  timing remain unqualified. No port selection persists. Run the fixture tests
+  separate checkbox. A single-use approval expires after 30 seconds.
+  Close other serial tools first. Monitor and upload hold a per-device
+  SiFlux lock and block ordinary new opens with Linux `TIOCEXCL`. They
+  check visible `/proc` descriptors for existing holders before opening
+  and before configuring the port. Linux can hide earlier readers or
+  allow privileged opens. If busy, close the other client and start a
+  fresh review. After a monitor crash, refresh the inventory, verify
+  the board and approve a new session. No port selection persists.
+  Hardware reset behavior and unplug timing remain unqualified.
+  Run the fixture tests
   from the repository root with
   `cargo test --locked --offline --all-features desktop::ports` and
   `cargo test --manifest-path rust-ui/Cargo.toml --locked --offline usb_inventory`.
@@ -368,7 +374,23 @@ to save the copy in your active sketchbook.
   `Hash of data verified.` report lines after stripping ANSI formatting.
   A failure once esptool starts — cancellation, disconnect, timeout (360
   seconds), lost or truncated output or a short report — leaves the write
-  uncertain; never retry automatically. Classic auto-reset wiring is assumed;
+  uncertain. Never retry automatically. Wait for cancellation to finish
+  and the port to be released. Reidentify the board and USB connection.
+  For recovery, review the complete known-good image and its hashes again,
+  then explicitly approve a new upload. Check all four verification results
+  and confirm the running sketch separately with a fresh serial session.
+  If the cable was removed, refresh the port list and recheck the device
+  even when Linux reuses the same tty name.
+  After a crash follow [Upload recovery](#upload-recovery).
+  [One CP2102 ESP32 recovered after cancellation, physical removal and forced process termination](../ROADMAP.md#m5a--early-physical-uno-and-esp32).
+  With unprivileged Linux namespaces and trusted `/usr/bin/python3`,
+  test process cleanup without hardware using
+  `cargo test --locked --offline --all-features killed_client_stops_tool_and_descendant -- --ignored`.
+  Exercise this path without hardware from the repository root with
+  `cargo test --locked --offline --all-features --lib esptool_cancel_after_launch`.
+  To simulate replacement during upload at the same tty path, run
+  `cargo test --locked --offline --all-features --lib esptool_rejects_replaced_tty`.
+  Classic auto-reset wiring is assumed;
   native USB Serial/JTAG and USB CDC ports remain
   unqualified. Reproduce fake-process
   checks from the root with
@@ -513,6 +535,94 @@ Leave the port closed for about 11 seconds, then connect read-only at
 Look for repeated pairs and sequence gaps before interpreting the count.
 The burst was intermittent. See the [Linux results](../ROADMAP.md#m5a--early-physical-uno-and-esp32).
 Disconnect after the test.
+
+### Request-driven ESP32 capture
+
+For firmware you control, open the monitor before requesting a finite
+batch and let the batch finish before disconnecting. This avoided repeat
+bursts on subsequent opens of the tested CP2102. A boot fragment still
+repeated on the first open after flashing. Preserve the raw capture and
+check record IDs. Flushing the queue can lose valid bytes, and two
+identical lines may both be intentional.
+
+1. On an unwired test ESP32 Dev Module, build and upload the
+   [capture sketch](../fixtures/esp32-capture.ino). This replaces the sketch.
+2. Confirm the same board at 115200 baud, enable TX and select **No ending**.
+   Only with this sketch running, send uppercase `G` once.
+3. Look for nine `SF` lines sharing one eight-digit hexadecimal batch ID.
+   The ten-digit decimal indices should end in `0 1 2 3 3 4 5 6 7`.
+   Each line includes CRLF. Expect 216 bytes for the batch, excluding
+   any earlier boot traffic. Check both copies of index 3.
+4. Disconnect after the last line. Recheck the device and start a new
+   session. Check for a quiet start and request a new batch. The ID
+   increments unless the board resets. If the stream stays noisy or
+   records are missing, stop and treat the capture as unreliable.
+
+See the [Linux bench results](../ROADMAP.md#m5a--early-physical-uno-and-esp32)
+for the limits of this workaround.
+
+### Serial send limits and overflow
+
+The physical monitor allows one pending send. Each send can contain
+1 to 255 **bytes**, including the selected line ending. With LF, use
+up to 254 ASCII characters. A completed write means the host accepted
+the bytes. Check the board's reply separately.
+
+To test recovery with the [ESP32 echo sketch](../fixtures/esp32-echo.ino),
+enable TX at 115200 baud. Send 255 ASCII letters with **No ending**,
+then one more letter with **LF**. This exceeds the sketch's 255-byte
+line buffer across two valid sends. Expect `ERR too long`. Send
+`recover` with LF and check for a numbered reply containing `[7] recover`.
+Disconnect when finished. The [bench results](../ROADMAP.md#m5a--early-physical-uno-and-esp32)
+also cover rapid batches. To check history rotation offline, run
+`cargo test --locked --offline numbered_replies_retain_exact_tail`
+from this directory.
+
+### Serial display load
+
+The monitor lays out the visible rows of the retained output. Search and
+Copy still use the entire filtered output since Clear. Scrolling up lets
+you inspect older rows. Toggle Autoscroll off and back on to resume
+following the tail. Rows can still expire from the 1 MiB physical history.
+
+For the [release benchmark](PERFORMANCE.md#serial-monitor), run
+`cargo test --release --offline --locked serial_render_benchmark -- --ignored --nocapture`
+here. This uses synthetic data without a port. For a physical test,
+upload the [stream sketch](../fixtures/esp32-stream.ino) to an unwired
+ESP32 Dev Module. Open a fresh 115200 baud monitor with TX enabled.
+Check the initial count and any burst warning. With this fixture only,
+send one uppercase `G` with **No ending**. Expect 9,216 numbered records
+over about 96 seconds. Toggle timestamps, scroll back and resume.
+From a quiet start, expect 1,105,920 bytes and a final line starting
+`SF 9215`. Disconnect after the stream ends.
+
+### Upload recovery
+
+On Linux, reopen SiFlux with the same private tool folder after an AVR
+or ESP32 upload crash. A background check uses the upload lock and
+removes recognized temporary files in `.siflux-upload-v1`. A crash
+during preparation alone needs no firmware warning. If writing could
+have started, **Upload interrupted** appears after any existing dialog.
+Treat the board's firmware as uncertain. **Acknowledge** clears the
+warning and frees the staging folder. Closing without acknowledging
+keeps the warning for the next launch. Neither action opens a port,
+retries the upload or restores an approval.
+
+Refresh the USB inventory, identify the physical board again, review
+a known-good build and approve a new transfer. Check verification and
+serial behavior separately. Never flash leftover files.
+
+If recovery is unavailable, let any active job finish and restart.
+If the problem persists, preserve the folder for inspection. Missing
+or invalid markers, unexpected entries, links and unsafe permissions
+can block cleanup. Use a fresh trusted installation if necessary.
+Older unmarked `upload-*` and `esptool-upload-*` folders are untouched.
+This check covers process termination with the tool storage intact.
+It cannot detect every power loss or reconstruct a lost upload report.
+
+Run the hardware-free tests from the repository root with
+`cargo test --locked --offline --all-features restart_cleanup` and
+`cargo test --manifest-path rust-ui/Cargo.toml --locked --offline upload_recovery`.
 
 ## Pin inspector
 

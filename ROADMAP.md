@@ -248,6 +248,241 @@ retained the warning after disconnect. See the
 thresholds and reproduction. Raw totals cannot establish distinct
 messages, timing or loss on the wire.
 
+**CP2102 receive path · 2026-12-20, Linux x86-64.** Same USB 3-2
+connection, kernel and sequence image as above. A temporary engine
+client compared read-only 115200 baud 8N1 reads with the change in
+`/sys/bus/usb/devices/3-2/urbnum` from before open until just before
+close. This device-wide [USB request counter](https://github.com/torvalds/linux/blob/master/drivers/usb/core/hcd.c)
+includes setup traffic. It cannot identify payloads or direction.
+
+| Four-second read | USB requests | tty bytes | Complete records | Distinct pairs |
+|---|---:|---:|---:|---:|
+| Standard open | 10,292 | 246,816 | 10,284 | 10 |
+| Standard open, no burst, 24 leading NULs | 20 | 288 | 11 | 11 |
+| Standard open | 13,650 | 327,408 | 13,642 | 10 |
+| Already raw, redundant settings call skipped | 5,394 | 129,264 | 5,386 | 11 |
+
+In the last session an instrumented client compared termios flags,
+control characters and speeds, waited 20 ms and found 4,032 queued
+bytes with FIONREAD before reading or changing settings. Skipping
+tcsetattr did not prevent repetition. The upstream [cp210x open path](https://github.com/torvalds/linux/blob/master/drivers/usb/serial/cp210x.c)
+enables the UART and starts USB reads during open. The correlation
+narrows the fault to the USB path or earlier. No privileged USB payload
+capture or independent UART trace was available to isolate the cause.
+
+**Request-driven capture.** A GUI build ended with the private compositor
+before upload. A fresh engine run `desktop-252c5bea71418184674e4e16612184bb`
+uploaded the [capture sketch](fixtures/esp32-capture.ino) with the same
+profile, core, uploader and non-application regions. Source SHA-256
+`55acc50a6ffd40d7578633b343d54271d621419efe8640a1c6ac0169db5ad847`,
+application SHA-256 at 0x10000
+`6f944f6cd2952a2cc8324f6058be23e20f3016e6061a924547403183b46ca11b`.
+The tool verified 305,408 bytes.
+
+The first monitor stopped before TX after 464,679 bytes in two seconds.
+A separate four-second read-only session received 932,825 bytes with
+repeating `5b4\r\n` at both ends, consistent with a boot message tail.
+In a fresh session the client verified the initial repeating fragment
+and sent one `G` byte. Another 4,350 bytes preceded the first `SF`
+record. Capture 1 then matched all 216 expected bytes. Three subsequent
+sessions started quiet and returned 216 bytes each. Engine captures 2
+and 4 matched byte for byte, including the intentional duplicate.
+The release GUI under private headless Sway showed capture 3 ending at
+index 7 with zero omissions. Clipboard retrieval failed, so only the
+count and visible tail were checked in that session.
+
+[Request-driven capture instructions](rust-ui/README.md#request-driven-esp32-capture)
+apply only to cooperating firmware. A quiet sketch alone did not prevent
+the initial burst. No automatic TX, flushing or deduplication was added.
+
+**Physical serial stress · 2026-12-20, Linux x86-64.** The same
+ESP32 on USB 3-2 returned to the [echo sketch](fixtures/esp32-echo.ino).
+Engine run `desktop-128d788f3f4284c38768427316a51b7d` used the echo
+source hash, profile, tools and three non-application hashes above.
+Application SHA-256 at 0x10000 was
+`c2b0f6394d7bca39100c1c306a2855478316c0980ae21eecbc084e8397977121`.
+Esptool verified 305,696 bytes. Both monitor sessions used TX at
+115200 baud 8N1 with separate grants.
+
+A temporary engine client checked rejection of empty and 256-byte
+writes. It observed 91 startup bytes before the first matching reply.
+After `step7-sync` with LF it sent 255 lowercase z bytes and LF separately.
+The board echoed all 255. A line of 256 uppercase X bytes split across
+writes produced `ERR too long` followed by a valid `recover` echo.
+The client then sent 99 batches (003 through 101) of 24 separate
+seven-byte requests each, from `003-00` through `101-23` with LF.
+It sent each batch back to back and waited for the complete reply before
+the next batch. All 56,260 bytes from reply 1 through 2,379, including the
+error line, matched in order. A final read after 100 ms found no extra data.
+
+A private test harness drove the Rust desktop monitor worker directly
+without rendering. Each of 4,000 sends contained `s`, a four-digit
+index (0000 through 3999), 249 lowercase a bytes and LF. It waited at
+least 25 ms between sends and paused at 550 outstanding reply bytes.
+An immediate second send while pending was refused every time. The
+worker matched replies 2,380 through 6,379 incrementally over 112.23 s,
+with no unexpected bytes or rate warning. Of 1,096,000 received bytes,
+the retained tail matched the last 1,048,576 bytes exactly. The first
+47,424 bytes had rotated out. This tests bounded history and ordered
+traffic at the stated pacing. It does not qualify GUI rendering speed,
+unpaced overload or electrical timing.
+
+**Serial display load · 2026-12-20, Linux x86-64.** On the same
+ESP32 at USB 3-2, engine run `desktop-38d9fb82f8ffe819f8290fb52c2043d5`
+used the same profile, core, uploader and non-application hashes above.
+[Stream sketch](fixtures/esp32-stream.ino) SHA-256
+`49d9e87a7e6d2a996cb3dbfd3e1bda3d4706726e72bbe02470db7897d6e0ef5b`,
+application SHA-256 at 0x10000
+`1a052bc89eb348d7786f388e96bb7c6128aa6968fc7d7e765b5d2bee702ffb4c`.
+Esptool verified 305,392 bytes. An early run showed the burst warning
+and exposed a blank viewport when short records rotated out. A regression
+test now checks that the newest row stays visible under that condition.
+See the [release measurements](rust-ui/PERFORMANCE.md#serial-monitor)
+and [reproduction steps](rust-ui/README.md#serial-display-load).
+
+**Interrupted ESP32 upload and recovery · 2026-12-20, Linux x86-64.**
+On the same CP2102 at USB 3-2 a temporary engine harness built the
+[echo sketch](fixtures/esp32-echo.ino) once for `esp32:esp32:esp32`
+with Arduino-ESP32 3.3.12. Run `desktop-d1f2ecb513e6205ef45283b0c3a4167c`
+used the same echo source and three non-application hashes as above.
+Application SHA-256 at 0x10000 was
+`57cd3a4b3b9abdff9b5e460a9ed285e10d67eed0d6705128fe578d588c950754`.
+
+The harness observed successful host writes to the tty, decoded SLIP
+frames and called `Upload::cancel` after three of ten compressed
+application blocks at 9.75 s. SiFlux returned `Uncertain("cancelled")`
+at 10.14 s. The block count reflects host writes only. The flash
+contents at interruption were unknown. No uploader or tty holder remained
+and no automatic retry occurred.
+
+After a fresh inventory, identity and manifest check, a separate grant
+authorized the same in-memory image. Esptool 5.3.1 reported all four
+regions verified (305,696 bytes in 20.04 s). No rebuild or whole-chip
+erase occurred. A separately approved 115200 baud 8N1 monitor received
+the echo banner, sent `restore-9021` with LF and received
+`ESP32 #1 [12] restore-9021` with CRLF. The port was released.
+This covers software cancellation through the desktop engine. The GUI
+cancel control has separate widget tests. Power loss, USB removal during
+write and independent flash readback were not exercised.
+
+**Physical USB removal during flash · 2026-12-20, Linux x86-64.**
+Engine run `desktop-bebb7560b90e8d9ec4bd6b303f293977` built the same
+[echo sketch](fixtures/esp32-echo.ino) once with the profile, tools and
+non-application hashes above. The application SHA-256 at 0x10000 was
+`91368fbb459aa8210c74ea06fb412360fc99f74867721552d8f999b0361b0a8d`.
+
+The operator unplugged the CP2102 after the temporary harness observed
+the first compressed application block. The host had accepted five of
+ten blocks when SiFlux returned `Uncertain("Serial connection closed")`
+13.07 seconds into the attempt. The USB device and tty disappeared,
+esptool exited and the harness held no tty descriptor. No automatic
+reopen or retry occurred. The number of blocks programmed is unknown.
+
+On reconnect Linux reused USB 3-2 and `/dev/ttyUSB0` with new USB and
+tty sysfs objects. Inventory matched cp210x, `10c4:ea60`, serial `0001`.
+The port was free. After reidentification, manifest comparison and fresh
+approval, the engine used the same in-memory image. Esptool 5.3.1 verified
+all four regions (305,696 bytes in 20.12 s). A fresh 115200 baud 8N1
+monitor received the echo banner and returned `ESP32 #1 [12] replug-10472`
+with CRLF after sending `replug-10472` with LF. Closing released the tty.
+This covers one physical removal during application transfer. Recovery
+from interruption of other regions and independent readback remain untested.
+
+**Competing serial clients · 2026-12-20, Linux x86-64.**
+With the same CP2102 and echo firmware left connected after recovery,
+a controlled process opened the tty read-only without taking any lock.
+A separate SiFlux engine monitor refused it as in use. The holder's
+termios settings were unchanged. After release a fresh SiFlux monitor
+acquired the device. Another SiFlux process was denied by the USB lease
+and a nonprivileged external open failed with `EBUSY`. After the owner
+closed, a fresh 115200 baud session sent `lease-11082` with LF and received
+`ESP32 #2 [11] lease-11082` with CRLF. No tty holder remained.
+
+Monitor and upload share the [Linux open path](src/desktop/ports/upload/serial.rs).
+It checks visible descriptors before open and again after taking the tty
+locks, before configuration. Each scan budgets one second and 131,072
+directory entries. A PTY test covers an opener racing the first scan
+and release of exclusive mode on refusal. Only the monitor was exercised
+on hardware in this test. No flash was attempted. Procfs visibility and
+privileged access limit protection against external programs.
+
+**Forced monitor termination · 2026-12-20, Linux x86-64.**
+A temporary desktop engine process held a read-only 115200 baud monitor
+on the same CP2102 at USB 3-2. The harness confirmed its open descriptor
+for `/dev/ttyUSB0` and a second process received the USB busy error.
+After `SIGKILL` and confirmed exit, no visible tty holder remained and
+a separate nonblocking exclusive USB lock succeeded. The harness released
+that lock and rechecked the same USB and tty sysfs identities. A fresh
+TX-enabled monitor sent `crash-12061` with LF and received
+`ESP32 #3 [11] crash-12061` with CRLF. The port was free after close.
+No replug or flash was needed. This covers a standalone monitor process.
+Window restart and termination during upload remain untested.
+
+Reproduce the lease check without hardware using
+`cargo test --locked --offline --all-features killed_monitor_releases_usb_lease_for_fresh_session`.
+The [test](src/desktop/ports/monitor.rs) reuses the simulated USB identity
+with a new PTY pair. Only the bench run reopened the same physical tty.
+
+**Forced termination during ESP32 upload · 2026-12-20, Linux x86-64.**
+Run `desktop-37dfce1fcfa6c4ae5b57214ebb4cb8be` built the
+[echo sketch](fixtures/esp32-echo.ino) once for `esp32:esp32:esp32`
+using the same core and non-application hashes as above. Application
+SHA-256 at 0x10000 was
+`92c1d54bd3add80f875e811b958e121521c4403f383b0a19ce3e9ba286de84cd`.
+
+A temporary harness retained the in-memory build in a separate parent.
+The engine upload process received SIGKILL at 9.46 s after successful
+host writes of three of ten compressed application blocks. The number
+programmed is unknown. The killed process could return no verdict.
+The harness reaped the namespace supervisor and esptool launcher, both
+killed by signal 9. The other esptool process was also gone. No visible
+tty holder remained and a nonblocking USB lock succeeded. No automatic
+retry occurred. The private upload directory survived (55 MiB including
+the unpacked tool). After recovery we removed only
+that attempt's directory, having checked all four staged firmware hashes.
+The restart cleanup test below covers the subsequent implementation.
+
+With the same CP2102 at USB 3-2, unchanged USB and tty identities and
+a fresh grant after comparing the complete manifest, esptool 5.3.1
+verified all four regions (305,696 bytes in 20.25 s). A new 115200 baud
+8N1 session received the echo banner, sent `rescue-13051` with LF and
+received `ESP32 #1 [12] rescue-13051` with CRLF. No replug or rebuild
+was needed. This covers engine process death during application transfer.
+This run did not exercise desktop restart or independent flash readback. The [Linux supervisor test](src/process.rs)
+checks descendant cleanup without hardware.
+
+**Restart cleanup and interrupted upload warning · 2026-12-20, Linux x86-64.**
+The [shared AVR and ESP32 staging code](src/desktop/ports/upload/stage.rs)
+uses the existing tool-root lock. An atomic marker rename immediately
+before tool launch distinguishes a possible write from preparation.
+The desktop checks the configured root on startup, removes recognized
+temporary files and retains a possible-write warning until acknowledged.
+This grants no hardware access. See the [operator instructions](rust-ui/README.md#upload-recovery).
+
+Run `desktop-8678d647b602dd4305449280384c8aa1` used the same echo source,
+profile, core and non-application hashes as above. Application SHA-256
+at 0x10000 was
+`707ebd0871e5e758743a66f218b54ebf812d2c1ef0c487bdb00830ed4815710e`.
+A competing recovery process was denied while the engine held the
+tool-root lock. All four staged hashes still matched. SIGKILL stopped
+the engine at 9.69 s after the host sent three of ten compressed
+application blocks. Device contents at interruption were unknown.
+No orphaned uploader or visible tty holder remained.
+
+A new process ran startup recovery on the real 55 MiB staging directory.
+Only a 25-byte warning marker remained. A second process observed and
+acknowledged the warning. After reidentifying USB 3-2 and comparing the
+manifest, a fresh grant authorized the in-memory image retained by the
+test parent. Esptool 5.3.1 verified all four regions (305,696 bytes in
+20.07 s). The directory was gone. A new 115200 baud 8N1 session received
+the banner and `ESP32 #1 [12] rescue-14062` with CRLF after sending
+`rescue-14062` with LF. The port was released.
+
+Separately, two launches of the release desktop under headless Sway
+displayed the warning for an unacknowledged fixture. Widget tests cover
+acknowledgment. Physical AVR recovery, a complete GUI crash during a
+live transfer, storage failure and independent readback remain untested.
+
 Start alongside M1b and M2 using the proven build path. No emulator dependency. Qualify one exact ESP32 development board and one classic Uno. Record board revision, USB bridge, profile, pinned Arduino core and uploader. Before any live port access apply AGENTS.md hardware controls and pass the following denial tests.
 
 - Before live use, test denial, expired or reused consent, swapped image, competing processes, port reuse, disconnect, reset on open and interrupted upload with fakes. Reject unverified identity and require fresh authorization after loss. Keep agent hardware operations disabled until enforcement is demonstrated.

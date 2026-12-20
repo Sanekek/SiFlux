@@ -45,6 +45,17 @@ impl Shared {
         Self { total: 0, rx_burst: false, bytes: Vec::new(), status, tx_pending: false, tx_error: None }
     }
 
+    // Keep the shared lock across enqueue and publication so a fast worker
+    // cannot clear the pending flag before the sender sets it.
+    fn queue(&mut self, tx: &SyncSender<Vec<u8>>, bytes: &[u8]) -> bool {
+        if self.status != Status::Connected || self.tx_pending || tx.try_send(bytes.to_vec()).is_err() {
+            return false;
+        }
+        self.tx_pending = true;
+        self.tx_error = None;
+        true
+    }
+
     fn receive(&mut self, chunk: &[u8], baud: u32, elapsed: Duration) {
         self.push(chunk);
         // 8N1 uses ten bits per byte. Allow one read of queued data and
@@ -219,17 +230,13 @@ impl Physical {
             return false;
         }
         let Some(tx) = &self.tx else { return false };
-        if tx.try_send(bytes.to_vec()).is_ok() {
-            self.tx_pending = true;
-            self.tx_error = None;
-            if let Ok(mut guard) = self.shared.lock() {
-                guard.tx_pending = true;
-                guard.tx_error = None;
-            }
-            true
-        } else {
-            false
+        let Ok(mut guard) = self.shared.lock() else { return false };
+        if !guard.queue(tx, bytes) {
+            return false;
         }
+        self.tx_pending = true;
+        self.tx_error = None;
+        true
     }
 
     pub(super) fn is_active(&self) -> bool {
@@ -517,6 +524,25 @@ mod tests {
     }
 
     #[test]
+    fn pending_send_blocks_another_even_after_worker_takes_payload() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let mut shared = Shared::new(Status::Opening);
+        assert!(!shared.queue(&tx, b"early"));
+        shared.status = Status::Connected;
+        assert!(shared.queue(&tx, b"one"));
+        assert_eq!(rx.try_recv().unwrap(), b"one");
+        assert!(!shared.queue(&tx, b"two"));
+        shared.tx_pending = false;
+        shared.status = Status::Disconnected("closed".into());
+        assert!(!shared.queue(&tx, b"late"));
+        assert!(rx.try_recv().is_err());
+        drop(rx);
+        shared.status = Status::Connected;
+        assert!(!shared.queue(&tx, b"lost"));
+        assert!(!shared.tx_pending);
+    }
+
+    #[test]
     fn rx_burst_is_session_local_and_never_filters_repeated_records() {
         let mut shared = Shared::new(Status::Connected);
         let record = b"SF 00000017 0000011528\r\n";
@@ -542,6 +568,23 @@ mod tests {
         let mut fast = Shared::new(Status::Connected);
         fast.receive(&[0; 8192], 115200, Duration::from_secs(1));
         assert!(!fast.rx_burst);
+    }
+
+    #[test]
+    fn numbered_replies_retain_exact_tail_across_partial_reads() {
+        let payload = "a".repeat(249);
+        let mut replies = Vec::new();
+        for i in 0..4000 {
+            replies.extend_from_slice(format!("ESP32 #{} [254] s{i:04}{payload}\r\n", 2380 + i).as_bytes());
+        }
+        let mut shared = Shared::new(Status::Connected);
+        for (index, chunk) in replies.chunks(173).enumerate() {
+            shared.receive(chunk, 115200, Duration::from_millis(16 * index as u64));
+        }
+        assert!(!shared.rx_burst);
+        assert_eq!(shared.total, 1_096_000);
+        assert_eq!(shared.total - shared.bytes.len() as u64, 47_424);
+        assert_eq!(shared.bytes, replies[47_424..]);
     }
 
     #[test]

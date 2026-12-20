@@ -276,7 +276,7 @@ mod tests {
     use super::*;
     use crate::desktop::ports::{
         scan,
-        upload::serial::{exclusive, pseudo, raw_at},
+        upload::serial::{exclusive, isolated_test_parent, pseudo, raw_at},
     };
     use std::{fs, io::Write, os::unix::fs::symlink, path::PathBuf};
 
@@ -330,7 +330,65 @@ mod tests {
     }
 
     #[test]
+    fn killed_monitor_releases_usb_lease_for_fresh_session() -> Result<()> {
+        use std::{os::unix::process::ExitStatusExt, process::Command};
+
+        let open = |sys: &Path| -> Result<_> {
+            let (board, physical, _) = pseudo()?;
+            let grant = Review::prepare(sys, &scan(sys)?.ports[0], 115200)?
+                .decide(Decision::ConfirmBoardResetAndMonitor)?;
+            let session = grant.open_at(sys, |_, speed, authorize| {
+                authorize()?;
+                exclusive(&physical)?;
+                raw_at(&physical, speed)?;
+                Ok(physical)
+            })?;
+            Ok((board, session))
+        };
+        if std::env::var_os("SIFLUX_CRASH_MONITOR_CHILD").is_some() {
+            let (_board, _session) = open(&std::env::current_dir()?)?;
+            File::create_new("ready")?;
+            thread::sleep(Duration::from_secs(10));
+            return Err("Monitor child was never killed".into());
+        }
+        let sys = Fake::new()?;
+        let mut child = Command::new(std::env::current_exe()?)
+            .current_dir(&sys.0)
+            .env("SIFLUX_CRASH_MONITOR_CHILD", "1")
+            .args(["--exact", thread::current().name().unwrap()])
+            .spawn()?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !sys.0.join("ready").exists() {
+            if let Some(status) = child.try_wait()? {
+                return Err(format!("Monitor exited before readiness: {status}").into());
+            }
+            if Instant::now() >= deadline {
+                child.kill()?;
+                child.wait()?;
+                return Err("Timed out waiting for monitor".into());
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let conflict = open(&sys.0);
+        child.kill()?;
+        assert_eq!(child.wait()?.signal(), Some(libc::SIGKILL));
+        assert!(conflict.err().unwrap().to_string().contains("USB device busy"));
+
+        // Reuse the same USB identity. Each session owns both ends of its
+        // own PTY because a surviving master would retain TIOCEXCL.
+        let (mut board, mut session) = open(&sys.0)?;
+        board.write_all(b"alive")?;
+        let mut buf = [0; 5];
+        assert_eq!(session.read(&mut buf), ReadStatus::Bytes(5));
+        assert_eq!(&buf, b"alive");
+        Ok(())
+    }
+
+    #[test]
     fn exclusive_read_only_stream_disconnect_and_lock_release() -> Result<()> {
+        if isolated_test_parent()? {
+            return Ok(());
+        }
         let sys = Fake::new()?;
         let (mut board, physical, node) = pseudo()?;
         let grant = sys.approve(115200)?;
@@ -388,6 +446,9 @@ mod tests {
 
     #[test]
     fn tx_requires_explicit_grant_bounds_payload_and_marks_uncertain_writes() -> Result<()> {
+        if isolated_test_parent()? {
+            return Ok(());
+        }
         let sys = Fake::new()?;
         let (_board, physical_ro, _) = pseudo()?;
         let mut ro = sys.approve(115200)?.open_at(&sys.0, |_, speed, authorize| {

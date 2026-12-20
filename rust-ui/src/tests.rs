@@ -3734,7 +3734,7 @@ fn destination_menu_keeps_port_details_in_hover_text() {
         text_shapes(out).map(|(text, ..)| text).collect::<Vec<_>>().join("|")
     };
     let menu = render(vec![ready, missing]);
-    for text in ["✓", "Simulator", "CP210x USB-UART", "ttyUSB0", "CH340 USB-Serial", "No driver", "Refresh"] {
+    for text in ["Simulator", "CP210x USB-UART", "ttyUSB0", "CH340 USB-Serial", "No driver", "Refresh"] {
         assert!(menu.contains(text), "{text} in {menu}");
     }
     for clutter in ["10c4:ea60", "cp210x", "0001", "/dev/", "Offline", "Ports stay closed", "Selected"] {

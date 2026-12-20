@@ -118,7 +118,8 @@ pub fn diamond(p: &Painter, center: Pos2, r: f32, color: Color32) {
     p.add(Shape::convex_polygon(points, color, Stroke::NONE));
 }
 
-/// One menu row: check column, name, muted right-hand text. Returns the row response.
+/// One menu row: name, muted right-hand text and, when checked, the board picker's
+/// filled highlight and trailing check mark. Returns the row response.
 fn menu_row(
     ui: &mut Ui,
     id: Id,
@@ -129,27 +130,34 @@ fn menu_row(
     enabled: bool,
 ) -> Response {
     let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 26.), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 28.), Sense::hover());
     let res = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
-    if enabled && res.hovered() {
-        p.rect_filled(rect.shrink2(vec2(4., 0.)), 2., rgb(0x2a2b2e));
+    let row = rect.shrink2(vec2(4., 1.));
+    if checked || (enabled && res.hovered()) {
+        p.rect_filled(row, 2., if checked { rgb(0x313337) } else { rgb(0x292a2d) });
     }
+    let mut right_edge = row.right() - 10.;
     if checked {
-        text(p, rect.left_center() + vec2(18., 0.), Align2::CENTER_CENTER, "✓", 12., INK);
+        let v = pos2(row.right() - 15., row.center().y);
+        p.add(Shape::line(
+            vec![v - vec2(5., 0.), v + vec2(-1., 3.), v + vec2(5., -4.)],
+            Stroke::new(1.3_f32, MUTED),
+        ));
+        right_edge -= 22.;
     }
     let right_galley = p.layout_no_wrap(right.to_owned(), FontId::monospace(11.5), right_color);
-    let right_x = rect.right() - 12. - right_galley.size().x;
-    p.galley(pos2(right_x, rect.center().y - right_galley.size().y / 2.), right_galley, right_color);
-    let name_rect = Rect::from_min_max(pos2(rect.left() + 32., rect.top()), pos2(right_x - 10., rect.bottom()));
-    text(
-        &p.with_clip_rect(name_rect),
-        name_rect.left_center(),
-        Align2::LEFT_CENTER,
-        name,
-        12.5,
-        if enabled { INK } else { MUTED },
-    );
+    let right_x = right_edge - right_galley.size().x;
+    p.galley(pos2(right_x, row.center().y - right_galley.size().y / 2.), right_galley, right_color);
+    let name_rect = Rect::from_min_max(pos2(row.left() + 10., row.top()), pos2(right_x - 10., row.bottom()));
+    let color = if checked {
+        Color32::WHITE
+    } else if enabled {
+        INK
+    } else {
+        MUTED
+    };
+    text(&p.with_clip_rect(name_rect), name_rect.left_center(), Align2::LEFT_CENTER, name, 12.5, color);
     res
 }
 
@@ -275,7 +283,7 @@ impl Ports {
                 let (rect, _) = ui.allocate_exact_size(vec2(width, 26.), Sense::hover());
                 text(
                     &ui.painter().with_clip_rect(rect),
-                    rect.left_center() + vec2(32., 0.),
+                    rect.left_center() + vec2(14., 0.),
                     Align2::LEFT_CENTER,
                     label,
                     12.,
@@ -288,7 +296,7 @@ impl Ports {
                     let (rect, _) = ui.allocate_exact_size(vec2(width, 26.), Sense::hover());
                     text(
                         &ui.painter().with_clip_rect(rect),
-                        rect.left_center() + vec2(32., 0.),
+                        rect.left_center() + vec2(14., 0.),
                         Align2::LEFT_CENTER,
                         "Could not list ports",
                         12.,

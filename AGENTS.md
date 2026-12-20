@@ -6,6 +6,8 @@
 
 **Current focus: Linux.** Defer Windows and macOS implementation, testing and qualification until the user explicitly resumes them. Preserve existing cross-platform support and CI. Keep deferred checks open without blocking Linux work or recommending them as the next step.
 
+For UI work, [DESIGN.md](DESIGN.md) offers optional guidance on SiFlux’s style and when to preview ideas. Use judgment and follow the user’s direction.
+
 ## Changes
 
 - Inspect first. Preserve unrelated work. No repository initialization, history rewrites, commits, pushes or publishing without instruction.

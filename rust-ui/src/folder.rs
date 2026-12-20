@@ -20,12 +20,12 @@ pub struct Request {
     pub result: Receiver<Selection>,
 }
 
-pub fn choose(ctx: Context) -> std::io::Result<Request> {
+pub fn choose(ctx: Context, title: &'static str) -> std::io::Result<Request> {
     let mut cmd = Command::new("/usr/bin/python3");
     cmd.env_clear()
         .current_dir("/")
         .env("PATH", "/usr/bin:/bin")
-        .args(["-I", "-c", include_str!("folder.py")])
+        .args(["-I", "-c", include_str!("folder.py"), title])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

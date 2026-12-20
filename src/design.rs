@@ -324,11 +324,8 @@ const PARTS: &[(&str, &[&str])] = &[
 ];
 pub fn part_offset(kind: &str) -> [i32; 2] {
     match kind {
-        UNO => [79, 183],
-        kind if wiring_board(kind).is_some() => {
-            let rows = labels(kind).len().div_ceil(2) as i32;
-            [79, 183 + (rows - 12).max(0) * 14]
-        }
+        // Compact boards grow from a fixed pivot as terminals reflow.
+        kind if wiring_board(kind).is_some() => [100, 90],
         "Junction" => [27, 33],
         "Ground" => [73, 48],
         "Potentiometer" => [73, 42],
@@ -398,6 +395,9 @@ struct Design {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     properties: BTreeMap<String, Property>,
     layout: BTreeMap<String, [i32; 2]>,
+    // The keys preserve visibility. Signed row hints remain readable by older compact editors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    board_slots: Option<BTreeMap<String, i8>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     rotations: BTreeMap<String, u16>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -861,6 +861,26 @@ impl Design {
             }
         }
         let board_pins = labels(&self.parts["uno"]);
+        let mut pin_aliases = BTreeMap::new();
+        for (n, d) in aliases.iter().enumerate() {
+            if let Some(d) = d {
+                pin_aliases.insert(format!("A{n}"), format!("D{d}"));
+                pin_aliases.insert(format!("D{d}"), format!("A{n}"));
+            }
+        }
+        if let Some(slots) = &self.board_slots {
+            let mut rows = BTreeSet::new();
+            for (name, &row) in slots {
+                if !board_pins.contains(name)
+                    || row == 0
+                    || row.unsigned_abs() as usize > board_pins.len()
+                    || !rows.insert(row)
+                    || pin_aliases.get(name).is_some_and(|a| slots.contains_key(a))
+                {
+                    return Err(format!("Invalid or duplicate board pin placement for {name} on {board}").into());
+                }
+            }
+        }
         let board_labels = board_pins.iter().map(String::as_str).collect::<Vec<_>>();
         let mut pins = BTreeMap::new();
         let mut endpoints = BTreeSet::new();
@@ -957,8 +977,10 @@ impl Design {
         } else {
             json!([self.version, self.parts, nets, self.properties])
         };
-        Ok(json!({"graph":self,"pins":pins,"nets":nets,"ready":plan.is_ok(),"interactive":plan.ok(),"issue":issue,
-            "connectivity_sha256":sha(identity.to_string().as_bytes())}))
+        Ok(
+            json!({"graph":self,"pin_aliases":pin_aliases,"pins":pins,"nets":nets,"ready":plan.is_ok(),"interactive":plan.ok(),"issue":issue,
+            "connectivity_sha256":sha(identity.to_string().as_bytes())}),
+        )
     }
 }
 
@@ -1181,6 +1203,31 @@ mod tests {
         assert_eq!(check(&graph).unwrap()["interactive"]["inputs"]["sw"]["pull"], false);
         graph["wires"].as_array_mut().unwrap().push(json!(["uno.D4", "j.J"]));
         assert_eq!(check(&graph).unwrap()["ready"], false);
+    }
+
+    #[test]
+    fn board_slots_are_bounded_layout_and_share_aliases() {
+        let mut plan: Value = serde_json::from_str(include_str!("../fixtures/avr-light.json")).unwrap();
+        let before = check(&plan).unwrap();
+        plan["board_slots"] = json!({"5V":-1,"A15":2,"D53":1});
+        let after = check(&plan).unwrap();
+        assert_eq!(after["graph"]["board_slots"], plan["board_slots"]);
+        assert_eq!(after["pin_aliases"]["A15"], "D69");
+        assert_eq!(after["pin_aliases"]["D69"], "A15");
+        for key in ["pins", "nets", "interactive", "connectivity_sha256"] {
+            assert_eq!(after[key], before[key]);
+        }
+        for bad in [
+            json!({"D70":1}),
+            json!({"D5":0}),
+            json!({"D5":-128}),
+            json!({"GND":90}),
+            json!({"A15":1,"D69":2}),
+            json!({"5V":1,"GND":1}),
+        ] {
+            plan["board_slots"] = bad;
+            assert!(check(&plan).is_err());
+        }
     }
 
     #[test]

@@ -23,6 +23,10 @@ struct Worker {
 }
 impl Drop for Monitor {
     fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
+        if let Some(mut physical) = self.physical.take() {
+            physical.disconnect();
+        }
         if let Some(worker) = self.worker.take() {
             worker.op.cancel();
             let _ = worker.handle.join();
@@ -76,6 +80,12 @@ impl Contacts {
 }
 #[derive(Default)]
 pub struct Monitor {
+    #[cfg(target_os = "linux")]
+    pub firmware: Option<Arc<embedded_lab::desktop::ports::upload::Firmware>>,
+    #[cfg(target_os = "linux")]
+    physical: Option<crate::serial_port::Physical>,
+    #[cfg(target_os = "linux")]
+    pub connect_requested: bool,
     pub(crate) analyzer: analyzer::Analyzer,
     pub contacts: Contacts,
     worker: Option<Worker>,
@@ -127,10 +137,35 @@ impl Monitor {
     }
     fn reset_run(&mut self) {
         let (baud, zoom, options) = (self.baud, self.zoom, self.serial.options);
+        #[cfg(target_os = "linux")]
+        let physical = self.physical.take().filter(crate::serial_port::Physical::is_active);
         *self = Self::default();
         self.baud = baud;
         self.zoom = zoom;
         self.serial.options = options;
+        #[cfg(target_os = "linux")]
+        {
+            self.physical = physical;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn set_physical(&mut self, session: crate::serial_port::Physical) {
+        self.baud = session.baud;
+        self.serial.cleared = 0;
+        self.playback = None;
+        self.physical = Some(session);
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn disconnect_physical(&mut self) {
+        if let Some(physical) = &mut self.physical {
+            physical.disconnect();
+        }
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn release_physical(&mut self) -> bool {
+        let was_active = self.physical.as_ref().is_some_and(crate::serial_port::Physical::is_active);
+        self.disconnect_physical();
+        was_active
     }
     pub fn cancel(&self) {
         if let Some(worker) = &self.worker {
@@ -175,6 +210,12 @@ impl Monitor {
         self.result = value;
     }
     pub fn poll(&mut self, ctx: &Context) {
+        #[cfg(target_os = "linux")]
+        if let Some(physical) = &mut self.physical
+            && physical.poll()
+        {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
         if let Some(w) = &self.worker {
             if ctx.input(|i| !i.pointer.primary_down() || !i.focused) {
                 self.contacts.release();
@@ -196,6 +237,10 @@ impl Monitor {
                     let result = done.handle.join().unwrap_or_else(|_| json!({"error":"Build worker panicked"}));
                     if let Some(batch) = done.op.take_capture() {
                         self.analyzer.append(batch);
+                    }
+                    #[cfg(target_os = "linux")]
+                    if result["firmware"].is_object() && result.get("error").is_none() {
+                        self.firmware = done.op.take_firmware().map(Arc::new);
                     }
                     self.finish(result)
                 }
@@ -293,7 +338,7 @@ impl Monitor {
         let rect = Rect::from_min_max(r.min + vec2(0., if second_line { 80. } else { 41. }), r.max);
         ui.painter().rect_filled(rect, 0., rgb(0x161719));
         let mut body = pane(ui, rect.shrink2(vec2(16., if self.tab >= 2 { 7. } else { 16. })), "output-body");
-        if wiring && self.tab != 2 {
+        if wiring && self.tab == 0 {
             scroll_style(&mut body);
         }
         let ui = &mut body;
@@ -339,12 +384,32 @@ fn trace(ui: &mut Ui, m: &Value, zoom: &mut bool) {
         ui.weak("Run a D13 check or replay a saved trace.");
         return;
     };
-    ui.horizontal_wrapped(|ui| {
+    let compact = ui.available_width() < 275.;
+    let summary = |ui: &mut Ui| {
         let pin = if m["pin"] == "GPIO13" { "GPIO13" } else { "D13" };
-        ui.strong(format!("{pin}  ·  {}  ·  {}", m["verdict"], m["reason"]));
-        ui.label(format!("{}  ·  {} events omitted  ·  truncated {}", m["backend"], m["omitted"], m["truncated"]));
+        let verdict = m["verdict"].as_str().unwrap_or("unscored");
+        let reason = m["reason"].as_str().unwrap_or_default().replace('_', " ");
+        let color = if verdict == "pass" { TEAL } else { Color32::LIGHT_RED };
+        let title = format!("{pin}  ·  {}", verdict.to_uppercase());
+        if compact && verdict == "pass" {
+            ui.colored_label(color, title).on_hover_text(reason);
+        } else {
+            ui.colored_label(color, format!("{title}  ·  {reason}"));
+        }
+        ui.weak(m["backend"].as_str().unwrap_or_default());
+        if m["omitted"] != 0 || m["truncated"] == true {
+            ui.colored_label(
+                Color32::YELLOW,
+                format!("Incomplete · {} events omitted", m["omitted"].as_u64().unwrap_or(0)),
+            );
+        }
         ui.checkbox(zoom, "Measured interval");
-    });
+    };
+    if compact {
+        ui.vertical(summary);
+    } else {
+        ui.horizontal_wrapped(summary);
+    }
     let esp = m["pin"] == "GPIO13";
     if esp {
         ui.label(format!(
@@ -357,10 +422,23 @@ fn trace(ui: &mut Ui, m: &Value, zoom: &mut bool) {
     }
     let unit = if esp { "ticks" } else { "cycles" };
     let interval = &m["measured"];
-    ui.label(format!(
-        "Period {} {unit}   High {} {unit}   First violation {}   Time base {} Hz",
-        interval["period_cycles"], interval["high_cycles"], m["first_violation_cycle"], m["clock_hz"]
-    ));
+    if let Some(hz) = m["clock_hz"].as_u64().filter(|&v| v > 0) {
+        if let (Some(period), Some(high)) =
+            (interval["period_cycles"].as_u64().filter(|&v| v > 0), interval["high_cycles"].as_u64())
+        {
+            ui.label(format!(
+                "{:.3} Hz · {:.2}% duty",
+                hz as f64 / period as f64,
+                100. * high as f64 / period as f64
+            ))
+            .on_hover_text(format!("Period {period} {unit} · HIGH {high} {unit} · Clock {hz} Hz"));
+        } else {
+            ui.label(format!("Clock {hz} Hz"));
+        }
+    }
+    if let Some(t) = m["first_violation_cycle"].as_u64() {
+        ui.colored_label(Color32::LIGHT_RED, format!("First violation at {t} {unit}"));
+    }
     let (r, p) =
         ui.allocate_painter(vec2(ui.available_width(), ui.available_height().clamp(36., 128.)), Sense::hover());
     let first = events.first().and_then(|e| e["cycle"].as_u64()).unwrap_or_default();
@@ -394,11 +472,12 @@ fn trace(ui: &mut Ui, m: &Value, zoom: &mut bool) {
     if let Some(c) = m["first_violation_cycle"].as_u64() {
         p.vline(x(c), r.rect.y_range(), Stroke::new(2_f32, Color32::LIGHT_RED));
     }
+    let bounds = r.rect;
     r.on_hover_ui(|ui| {
         if let Some(pt) = ui.input(|i| i.pointer.hover_pos()) {
             ui.label(format!(
                 "Cycle {}",
-                lo + ((pt.x - p.clip_rect().left()) / p.clip_rect().width() * hi.saturating_sub(lo) as f32) as u64
+                lo + ((pt.x - bounds.left()) / bounds.width() * hi.saturating_sub(lo) as f32) as u64
             ));
         }
     });

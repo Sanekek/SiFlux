@@ -98,3 +98,29 @@ Both Arduino CLI and simavr identify GPL-3.0 at repository level. Review headers
 The exact task is [M1a in ROADMAP.md](ROADMAP.md#m1a--first-implementation-task-linux-x86-64-only). On Linux compile two trusted Uno sketches offline and observe D13 direction and edges for four virtual seconds. Score complete periods after 0.5 s against 495–505 ms and 49–51% duty. Require a 2 Hz pass and a 1 Hz failure despite deceptive UART output. Hand-check both traces and save compact machine-readable results with provenance. Missing evidence cannot pass.
 
 Stop after the two-case demonstration, tests and reproduction notes, or document the blocker. M1b retains negative fixtures, independent replay, repeated runs, process failure tests and cross-host comparisons. The owner approved M1a first, then [M1b](M1B.md). The [first experiment](README.md#what-was-checked) uses direct register sketches and avr-libc delays. The user supplied a verified upstream simavr 1.7 archive. The native observer reproduced both verdicts and all interval lengths. The temporary interpreter was retired after [explaining the UART startup difference](README.md#why-the-1-hz-startup-moved).
+
+### Linux AVR application uploader candidate
+
+The [Arduino AVR 1.8.8 recipe](https://github.com/arduino/ArduinoCore-avr/blob/1.8.8/platform.txt)
+and installed board definitions specify the Uno and Mega 2560 protocols.
+Arduino packages [AVRDUDE](https://github.com/avrdudes/avrdude) separately.
+The installed Arduino package index lists
+[8.0.0-arduino1 for Linux x86-64](https://downloads.arduino.cc/tools/avrdude_8.0-arduino.1_Linux_64bit.tar.gz)
+with archive SHA-256 `1d2edadb07e070fcd016e8c802e961e30bfa606c2db63625c930526e7044aaa6`.
+The [adapter](src/desktop/ports/upload/avrdude.rs) pins the observed local
+executable and configuration hashes. Both matched the official archive. The installed help confirmed
+the configuration, erase and verification options. The executable declares
+glibc, libm, libpthread and the x86-64 dynamic loader. Review Arduino patch
+changes and rerun compatibility tests before updating these pins.
+
+The [upstream source](https://github.com/avrdudes/avrdude/blob/v8.0/src/main.c)
+carries GPL-2.0-or-later terms. The [update implementation](https://github.com/avrdudes/avrdude/blob/v8.0/src/update.c)
+reports comparison counts. No binaries are bundled or linked. Review the
+exact fork, embedded libraries, notices, license copies and corresponding
+source obligations before redistribution. Fixture tests use an approved
+stand-in executable. A path-only serial argument cannot guarantee exclusive
+access across re-enumeration. The Linux desktop instead holds the tty under a device
+lease and TIOCEXCL, with a separate [PTY relay](src/desktop/ports/upload/serial.rs).
+Only the relay performs the reset pulse. The tool receives `-xnoautoreset`.
+Explicit operator authorization remains mandatory. Close other serial tools
+first because existing descriptors are unaffected by TIOCEXCL.

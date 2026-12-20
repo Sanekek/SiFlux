@@ -18,7 +18,7 @@ fn baud_picker(ui: &mut Ui, baud: &mut u32, draft: &mut String) {
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.;
-            ui.set_min_width(322.);
+            ui.set_width(332.);
             ui.horizontal(|ui| {
                 let field = ui
                     .add(TextEdit::singleline(draft).hint_text("Custom baud").desired_width(210.).char_limit(32));
@@ -36,18 +36,34 @@ fn baud_picker(ui: &mut Ui, baud: &mut u32, draft: &mut String) {
                 }
             });
             ui.separator();
-            for row in BAUD_RATES.chunks(4) {
-                ui.horizontal(|ui| {
-                    for &rate in row {
-                        if ui.add_sized([76., 27.], Button::selectable(*baud == rate, rate.to_string())).clicked()
-                        {
-                            *baud = rate;
-                            draft.clear();
-                            ui.close();
+            // Leave the custom rate and Apply outside the scrolling presets.
+            ui.spacing_mut().scroll = style::ScrollStyle::solid();
+            ui.spacing_mut().scroll.bar_width = 6.;
+            let widgets = &mut ui.visuals_mut().widgets;
+            widgets.inactive.bg_fill = rgb(0x48494c);
+            widgets.hovered.bg_fill = rgb(0x696b70);
+            widgets.active.bg_fill = rgb(0x85888e);
+            ScrollArea::vertical().id_salt("baud-presets").max_height(262.).show(ui, |ui| {
+                for row in BAUD_RATES.chunks(4) {
+                    ui.horizontal(|ui| {
+                        for &rate in row {
+                            if ui
+                                .add_sized(
+                                    [76., 27.],
+                                    Button::selectable(*baud == rate, rate.to_string())
+                                        .stroke(Stroke::NONE)
+                                        .corner_radius(2),
+                                )
+                                .clicked()
+                            {
+                                *baud = rate;
+                                draft.clear();
+                                ui.close();
+                            }
                         }
-                    }
-                });
-            }
+                    });
+                }
+            });
         });
 }
 
@@ -69,7 +85,7 @@ impl Icon {
             Self::Follow(on) => ("Autoscroll", "Follow new output as it arrives.", Some(on)),
             Self::Time(on) => ("Timestamps", "Show estimated line times at the selected 8N1 baud rate.", Some(on)),
             Self::Copy => ("Copy output", "Copy displayed lines with the current filter and timestamps.", None),
-            Self::Send => ("Send", "Send to the simulated AVR (Enter).", None),
+            Self::Send => ("Send", "Send message (Enter).", None),
             Self::Clear => ("Clear output", "Hide output so far. Replay restores retained bytes.", None),
         };
         let response = ui.add_enabled(enabled, |ui: &mut Ui| {
@@ -83,7 +99,13 @@ impl Icon {
             let active = selected == Some(true);
             let style = ui.style().interact(&response);
             if active || response.hovered() || response.has_focus() || response.is_pointer_button_down_on() {
-                p.rect_filled(rect, 4., if active { rgb(0x293747) } else { style.weak_bg_fill });
+                p.rect(
+                    rect,
+                    4.,
+                    if active { rgb(0x293747) } else { style.weak_bg_fill },
+                    BUTTON_BORDER,
+                    StrokeKind::Inside,
+                );
             }
             if response.has_focus() {
                 p.rect_stroke(rect, 4., style.fg_stroke, StrokeKind::Inside);
@@ -168,10 +190,11 @@ impl Default for Options {
 pub(super) struct SerialView {
     pub(super) options: Options,
     query: String,
+    away_from_tail: bool,
     baud_draft: String,
     message: String,
     // Absolute stream position so cleared bytes stay hidden as the UART tail rotates.
-    cleared: u64,
+    pub(super) cleared: u64,
 }
 
 impl SerialView {
@@ -269,31 +292,93 @@ impl Monitor {
         if self.baud == 0 {
             self.baud = 9600;
         }
-        let omitted = self.uart.0.saturating_sub(self.uart.1.len() as u64);
-        let omitted = omitted + self.result["measurement"]["uart_omitted"].as_u64().unwrap_or(0);
-        let total = omitted + self.uart.1.len() as u64;
+        #[cfg(target_os = "linux")]
+        let (source, physical_active) = match &self.physical {
+            Some(p) => (Some(&p.data), p.is_active()),
+            None => (None, false),
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (source, physical_active): (Option<&(u64, Vec<u8>)>, bool) = (None, false);
+        let stream = source.unwrap_or(&self.uart);
+        let omitted = stream.0.saturating_sub(stream.1.len() as u64);
+        let omitted = if source.is_some() {
+            omitted
+        } else {
+            omitted + self.result["measurement"]["uart_omitted"].as_u64().unwrap_or(0)
+        };
+        let has_bytes = !stream.1.is_empty();
+        let total = omitted + stream.1.len() as u64;
         let busy = self.busy();
+        let mut disconnect = false;
+        let mut connect = false;
         let view = &mut self.serial;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.add_enabled(!busy && !self.uart.1.is_empty(), Button::new("Replay 8N1")).clicked() {
-                view.cleared = 0;
-                self.playback = Some(Instant::now());
+            #[cfg(target_os = "linux")]
+            if physical_active {
+                if ui.button("Disconnect").on_hover_text("Close the port and release its lock.").clicked() {
+                    disconnect = true;
+                }
+            } else if ui
+                .button("Connect…")
+                .on_hover_text("Open a physical USB serial monitor. Sending requires separate approval.")
+                .clicked()
+            {
+                connect = true;
             }
-            baud_picker(ui, &mut self.baud, &mut view.baud_draft);
+            if !physical_active {
+                if ui.add_enabled(!busy && has_bytes, Button::new("Replay 8N1")).clicked() {
+                    view.cleared = 0;
+                    self.playback = Some(Instant::now());
+                }
+                baud_picker(ui, &mut self.baud, &mut view.baud_draft);
+            }
             ui.add(Label::new(RichText::new(format!("{total} bytes · {omitted} omitted")).weak()).truncate());
         });
+        #[cfg(target_os = "linux")]
+        if disconnect {
+            self.disconnect_physical();
+        }
+        #[cfg(target_os = "linux")]
+        if connect {
+            self.connect_requested = true;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (disconnect, connect);
     }
 
     pub(super) fn serial(&mut self, ui: &mut Ui, wiring: bool) {
+        #[cfg(target_os = "linux")]
+        let physical_info = self
+            .physical
+            .as_ref()
+            .map(|p| (p.status_label(), p.is_active(), p.allow_tx, p.tx_pending, p.tx_error.clone()));
+        #[cfg(target_os = "linux")]
+        if let Some(((color, label), _, _, _, tx_error)) = &physical_info {
+            ui.colored_label(*color, label);
+            if self.physical.as_ref().is_some_and(|p| p.rx_burst) {
+                ui.colored_label(rgb(0xdfbf93), "RX exceeded baud rate · buffered or repeated data possible")
+                    .on_hover_text("The total counts all bytes read from Linux. Check sequence numbers before relying on message counts or timing.");
+            }
+            if let Some(error) = tx_error {
+                ui.colored_label(Color32::LIGHT_RED, format!("TX · {error}"));
+            }
+        } else if self.result["measurement"]["uart_port"] == "Serial1" {
+            ui.label("Serial1 (UART1) output · USB Serial is unavailable.");
+        }
+        #[cfg(not(target_os = "linux"))]
         if self.result["measurement"]["uart_port"] == "Serial1" {
             ui.label("Serial1 (UART1) output · USB Serial is unavailable.");
         }
-        let omitted = self.uart.0.saturating_sub(self.uart.1.len() as u64);
+        #[cfg(target_os = "linux")]
+        let stream = self.physical.as_ref().map_or(&self.uart, |p| &p.data);
+        #[cfg(not(target_os = "linux"))]
+        let stream = &self.uart;
+        let omitted = stream.0.saturating_sub(stream.1.len() as u64);
         let view = &mut self.serial;
-        let mut n = self.uart.1.len();
+        let mut n = stream.1.len();
         if let Some(start) = self.playback {
             n = n.min((start.elapsed().as_secs_f32() * self.baud as f32 / 10.) as usize);
-            if n < self.uart.1.len() {
+            if n < stream.1.len() {
                 ui.ctx().request_repaint_after(Duration::from_millis(16));
             } else {
                 self.playback = None;
@@ -317,7 +402,7 @@ impl Monitor {
                 let resume = toggle && view.options.follow;
                 view.options.timestamps ^= Icon::Time(view.options.timestamps).button(ui, self.preview, true);
                 ui.separator();
-                let mut output = view.output(&self.uart.1[..n], omitted, self.baud);
+                let mut output = view.output(&stream.1[..n], omitted, self.baud);
                 if Icon::Copy.button(ui, self.preview, !output.is_empty()) {
                     ui.ctx().copy_text(output.clone());
                 }
@@ -332,31 +417,65 @@ impl Monitor {
         ui.separator();
         let area = ui.available_rect_before_wrap();
         let (lines, composer) = area.split_top_bottom_at_y((area.bottom() - 31.).max(area.top()));
-        let op = self.worker.as_ref().filter(|w| w.interactive && !w.handle.is_finished()).map(|w| &w.op);
-        let unavailable = match op {
-            Some(_)
-                if self
-                    .source
-                    .as_ref()
-                    .is_some_and(|(_, board)| embedded_lab::desktop::check_pin(board) == Some("GPIO13")) =>
-            {
-                Some("ESP UART capture only · send unavailable")
-            }
-            None => Some("Start a live AVR circuit to send"),
-            Some(_) if self.contacts.paused => Some("Resume to send"),
-            Some(_) if self.contacts.stop || self.contacts.restart => Some("Simulation stopping"),
-            Some(op) => match op.uart_status() {
-                UartStatus::Unavailable => Some("Waiting for UART · check Serial.begin or update simulator"),
-                UartStatus::Sending => Some("Sending…"),
-                UartStatus::Ready => None,
-            },
+        #[cfg(target_os = "linux")]
+        let physical_mode =
+            physical_info.as_ref().map(|(_, active, allow_tx, pending, _)| (*active, *allow_tx, *pending));
+        #[cfg(not(target_os = "linux"))]
+        let physical_mode: Option<(bool, bool, bool)> = None;
+        let op = if physical_mode.is_some() {
+            None
+        } else {
+            self.worker.as_ref().filter(|w| w.interactive && !w.handle.is_finished()).map(|w| &w.op)
         };
+        let unavailable = if let Some((active, allow_tx, pending)) = physical_mode {
+            if !allow_tx {
+                Some("Read-only session · enable TX when connecting")
+            } else if !active {
+                Some("Reconnect to send")
+            } else if pending {
+                Some("Sending…")
+            } else {
+                None
+            }
+        } else {
+            match op {
+                Some(_)
+                    if self
+                        .source
+                        .as_ref()
+                        .is_some_and(|(_, board)| embedded_lab::desktop::check_pin(board) == Some("GPIO13")) =>
+                {
+                    Some("ESP UART capture only · send unavailable")
+                }
+                None => Some("Start a live AVR circuit to send"),
+                Some(_) if self.contacts.paused => Some("Resume to send"),
+                Some(_) if self.contacts.stop || self.contacts.restart => Some("Simulation stopping"),
+                Some(op) => match op.uart_status() {
+                    UartStatus::Unavailable => Some("Waiting for UART · check Serial.begin or update simulator"),
+                    UartStatus::Sending => Some("Sending…"),
+                    UartStatus::Ready => None,
+                },
+            }
+        };
+        let composer_live = physical_mode.map_or(op.is_some(), |(active, allow_tx, _)| active && allow_tx);
+        #[cfg(target_os = "linux")]
+        let physical = self.physical.as_mut();
+        #[cfg(not(target_os = "linux"))]
+        let physical: Option<&mut ()> = None;
         view.composer(
             &mut pane(ui, composer, "serial-composer"),
             self.preview,
             unavailable,
-            op.is_some(),
-            |bytes| op.is_some_and(|op| op.send_uart(bytes)),
+            composer_live,
+            |bytes| {
+                #[cfg(target_os = "linux")]
+                if let Some(p) = physical {
+                    return p.send(bytes);
+                }
+                #[cfg(not(target_os = "linux"))]
+                let _ = physical;
+                op.is_some_and(|op| op.send_uart(bytes))
+            },
         );
         // The wiring scrollbar uses the panel color for inactive widgets.
         // Keep that style local to the output, away from text inputs.
@@ -364,30 +483,35 @@ impl Monitor {
         if wiring {
             scroll_style(&mut lines);
         }
-        ScrollArea::both()
+        let row_height = lines.text_style_height(&TextStyle::Monospace);
+        lines.spacing_mut().item_spacing.y = 0.;
+        let rows = output.split_terminator('\n').count().max(1);
+        let mut scroll = ScrollArea::both()
             .min_scrolled_height(0.)
             .id_salt("serial-lines")
             .auto_shrink([false, false])
-            .stick_to_bottom(view.options.follow)
-            .show(&mut lines, |ui| {
-                if output.is_empty() {
-                    ui.weak(if !view.query.is_empty() {
-                        "No matching lines"
-                    } else if view.cleared > omitted {
-                        "Output cleared"
-                    } else {
-                        "No serial output"
-                    });
+            .stick_to_bottom(view.options.follow);
+        // egui normally adjusts the offset after layout. When short lines
+        // rotate out faster than a viewport per frame that paints a blank pane.
+        if resume || (view.options.follow && !view.away_from_tail) {
+            scroll = scroll.vertical_scroll_offset((rows as f32 * row_height - lines.available_height()).max(0.));
+        }
+        let shown = scroll.show_rows(&mut lines, row_height, rows, |ui, visible| {
+            if output.is_empty() {
+                ui.weak(if !view.query.is_empty() {
+                    "No matching lines"
+                } else if view.cleared > omitted {
+                    "Output cleared"
                 } else {
-                    ui.add(
-                        Label::new(RichText::new(output.strip_suffix('\n').unwrap_or(&output)).monospace())
-                            .extend(),
-                    );
+                    "No serial output"
+                });
+            } else {
+                for line in output.split_terminator('\n').skip(visible.start).take(visible.len()) {
+                    ui.add(Label::new(RichText::new(line).monospace()).extend());
                 }
-                if resume {
-                    ui.scroll_to_cursor(Some(Align::BOTTOM));
-                }
-            });
+            }
+        });
+        view.away_from_tail = shown.state.offset.y + shown.inner_rect.height() + 1. < shown.content_size.y;
     }
 }
 
@@ -513,15 +637,13 @@ fn autoscroll_pauses_and_resumes() {
             CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| monitor.output(ui, false, false));
         });
         let toggle = ctx.read_response(Id::new(("serial", true, "Autoscroll"))).unwrap().rect.center();
-        let mut top = 0.;
-        for s in output.shapes {
-            if let Shape::Text(t) = s.shape
-                && t.galley.text().starts_with("first")
-            {
-                top = t.pos.y;
-            }
-        }
-        (toggle, top)
+        let visible = |label: &str| {
+            output.shapes.iter().any(|s| {
+                matches!(&s.shape, Shape::Text(t)
+                if t.galley.text() == label && s.clip_rect.intersects(t.galley.rect.translate(t.pos.to_vec2())))
+            })
+        };
+        (toggle, (visible("first"), visible("last")))
     };
     let (toggle, _) = frame(&mut monitor, vec![]);
     for event in crate::tests::click_events(toggle) {
@@ -529,9 +651,10 @@ fn autoscroll_pauses_and_resumes() {
     }
     assert!(!monitor.serial.options.follow);
     monitor.uart.1.extend_from_slice(&b"extra\n".repeat(50));
+    monitor.uart.1.extend_from_slice(b"last\n");
     monitor.uart.0 = monitor.uart.1.len() as u64;
     frame(&mut monitor, vec![]);
-    assert!(frame(&mut monitor, vec![]).1 > 0.);
+    assert_eq!(frame(&mut monitor, vec![]).1, (true, false));
     for event in crate::tests::click_events(toggle) {
         frame(&mut monitor, vec![event]);
     }
@@ -539,5 +662,66 @@ fn autoscroll_pauses_and_resumes() {
     for _ in 0..30 {
         frame(&mut monitor, vec![]);
     }
-    assert!(frame(&mut monitor, vec![]).1 < -500.);
+    assert_eq!(frame(&mut monitor, vec![]).1, (false, true));
+}
+
+#[test]
+#[ignore = "release serial layout and tessellation benchmark"]
+fn serial_render_benchmark() {
+    let ctx = Context::default();
+    crate::theme::setup(&ctx);
+    let mut monitor = Monitor::preview_serial(String::new());
+    monitor.playback = None;
+    let data = (0..9216).map(|i| format!("SF {i:04} {i:0110}\r\n")).collect::<String>();
+    for size in [65536, 524288, 1048576] {
+        let mut samples = vec![];
+        for i in 0..24 {
+            let end = size + i * 240;
+            monitor.uart = (end as u64, data.as_bytes()[end - size..end].to_vec());
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(780., 400.))),
+                events: vec![Event::PointerMoved(pos2(120. + i as f32, 180.))],
+                ..Default::default()
+            };
+            let start = Instant::now();
+            let out = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| monitor.serial(ui, false));
+            });
+            std::hint::black_box(ctx.tessellate(out.shapes, out.pixels_per_point));
+            if i >= 4 {
+                samples.push(start.elapsed().as_micros());
+            }
+        }
+        samples.sort_unstable();
+        eprintln!("{size} bytes median {} µs p95 {} µs", samples[9], samples[18]);
+    }
+}
+
+#[test]
+fn following_tail_stays_visible_when_short_records_roll_out() {
+    let ctx = Context::default();
+    crate::theme::setup(&ctx);
+    let mut monitor = Monitor::preview_serial(String::new());
+    monitor.playback = None;
+    for count in [1000, 1000, 1000, 500, 300, 200] {
+        let data = format!("{}latest-{count}\r\n", "old\r\n".repeat(count));
+        monitor.uart = (10000, data.into_bytes());
+        let out = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(780., 400.))),
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().show(ctx, |ui| monitor.serial(ui, false));
+            },
+        );
+        if count < 1000 {
+            assert!(
+                out.shapes.iter().any(|s| matches!(&s.shape, epaint::Shape::Text(t)
+                if t.galley.text().contains(&format!("latest-{count}")) &&
+                s.clip_rect.intersects(t.galley.rect.translate(t.pos.to_vec2())))),
+                "tail missing at {count}"
+            );
+        }
+    }
 }

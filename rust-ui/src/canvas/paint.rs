@@ -136,6 +136,45 @@ impl WireColors {
     }
 }
 
+const HIGHLIGHT_HUE_SHIFT: f32 = 16.;
+
+fn shift_hue(color: Color32, degrees: f32) -> Color32 {
+    let [r, g, b, a] = color.to_srgba_unmultiplied();
+    let (r, g, b) = (r as f32 / 255., g as f32 / 255., b as f32 / 255.);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) / 2.;
+    if (max - min).abs() < f32::EPSILON {
+        return color;
+    }
+    let d = max - min;
+    let s = d / if l > 0.5 { 2. - max - min } else { max + min };
+    let mut h = if max == r {
+        (g - b) / d + if g < b { 6. } else { 0. }
+    } else if max == g {
+        (b - r) / d + 2.
+    } else {
+        (r - g) / d + 4.
+    };
+    h = (h / 6. + degrees / 360.).rem_euclid(1.);
+    let q = if l < 0.5 { l * (1. + s) } else { l + s - l * s };
+    let p = 2. * l - q;
+    let channel = |t: f32| {
+        let t = t.rem_euclid(1.);
+        if t < 1. / 6. {
+            p + (q - p) * 6. * t
+        } else if t < 0.5 {
+            q
+        } else if t < 2. / 3. {
+            p + (q - p) * (2. / 3. - t) * 6.
+        } else {
+            p
+        }
+    };
+    let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+    Color32::from_rgba_unmultiplied(byte(channel(h + 1. / 3.)), byte(channel(h)), byte(channel(h - 1. / 3.)), a)
+}
+
 pub(super) fn symbol_state(
     comp: &Value,
     panel: &Value,
@@ -203,6 +242,7 @@ impl Canvas {
                 p.add(Shape::line(points, Stroke::new(2. * z, dim(color))));
                 if let Some(spans) = spans {
                     let stroke = Stroke::new((2. + 1.2 * strength) * z, bright(color));
+                    let mut ends = Vec::new();
                     for span in spans {
                         let len = span.a.distance(span.b);
                         let left = (trace.radius - span.start).max(0.);
@@ -211,12 +251,25 @@ impl Canvas {
                         let b = view.point(span.b);
                         if left + right >= len {
                             p.line_segment([a, b], stroke);
+                            ends.push((a, (b - a) / len));
+                            ends.push((b, (a - b) / len));
                         } else {
                             if left > 0. {
                                 p.line_segment([a, a.lerp(b, left / len)], stroke);
+                                ends.push((a, (b - a) / len));
                             }
                             if right > 0. {
                                 p.line_segment([b, b.lerp(a, right / len)], stroke);
+                                ends.push((b, (a - b) / len));
+                            }
+                        }
+                    }
+                    // Spans meet with butt caps; fill the outer notch at turns.
+                    for (i, &(at, dir)) in ends.iter().enumerate() {
+                        for &(other, other_dir) in &ends[..i] {
+                            if at.distance(other) < 0.01 && dir.dot(other_dir) > -0.999 {
+                                let square = Rect::from_center_size(at, Vec2::splat(stroke.width));
+                                p.rect_filled(square, 0., stroke.color);
                             }
                         }
                     }
@@ -225,7 +278,7 @@ impl Canvas {
         }
         if !ghosts {
             for (i, (pin, at)) in routes.branches.iter().enumerate() {
-                let color = self.colors.pins[pin].color();
+                let color = shift_hue(self.colors.pins[pin].color(), HIGHLIGHT_HUE_SHIFT);
                 let reached = trace.branches.get(i).is_some_and(|d| *d <= trace.radius);
                 p.circle_filled(view.point(*at), 3.8 * z, if reached { bright(color) } else { dim(color) });
             }
@@ -248,6 +301,11 @@ impl Canvas {
         }
         let p = &parts;
         let panel = &self.info["interactive"];
+        let pending_net = self.pending.as_deref().and_then(|pin| self.colors.pins.get(pin).copied());
+        let pending_tint = self.pending.as_deref().map(|pin| {
+            let base = pending_net.map(Net::color).unwrap_or_else(|| self.colors.preview(pin, None));
+            shift_hue(base, HIGHLIGHT_HUE_SHIFT).lerp_to_gamma(Color32::WHITE, 0.32)
+        });
         for (id, part) in &diagram.parts {
             if let Some(layer) = overlay {
                 if let Some(&accent) = layer.parts.get(id) {
@@ -291,8 +349,11 @@ impl Canvas {
             let mut state = symbol_state(comp, panel, id, live);
             state.lit |= self.analog.active(id, kind);
             let uno = id == "uno";
-            if kind != "Junction" {
-                symbol::draw(p, mid, if uno && part.pins.len() == 5 { "kit" } else { kind }, z, part.angle, state);
+            let compact = uno && self.info["graph"]["version"] == 2;
+            if compact {
+                board::draw(p, view, part, kind);
+            } else if kind != "Junction" {
+                symbol::draw(p, mid, if uno { "kit" } else { kind }, z, part.angle, state);
             }
             let readable = z * p.ctx().pixels_per_point() >= 0.58;
             if !uno && (readable || live.is_some() && z >= 0.43) {
@@ -308,9 +369,9 @@ impl Canvas {
             for (name, (at, out)) in &part.pins {
                 let pt = view.point(*at);
                 let chosen = self.pending.as_ref() == Some(name);
-                let color = if chosen {
-                    GOLD
-                } else if kind == "Junction"
+                let connected = !chosen && pending_net.is_some_and(|net| self.colors.pins.get(name) == Some(&net));
+                let added = compact && self.pin_accent.as_ref().is_some_and(|(pin, _)| pin == name);
+                let color = if kind == "Junction"
                     && !ghosts
                     && let Some(net) = self.colors.pins.get(name)
                 {
@@ -322,37 +383,56 @@ impl Canvas {
                     p.line_segment([pt, pt - *out * 18. * z], Stroke::new(2. * z, rgb(0xdadddf)));
                 }
                 if chosen || !ghosts && self.colors.pins.contains_key(name) {
-                    p.circle_filled(pt, 4.6 * z, color);
+                    p.circle_filled(pt, 3.6 * z, color);
                 } else {
-                    p.circle(pt, 3.75 * z, PAPER, Stroke::new(1.7 * z, color));
+                    p.circle(pt, 2.9 * z, PAPER, Stroke::new(1.4 * z, color));
                 }
                 if strength > 0.
                     && trace.pins.get(name).is_some_and(|d| *d <= trace.radius)
                     && let Some(net) = self.colors.pins.get(name)
                 {
-                    let tint = bright(net.color());
-                    p.circle_filled(pt, 8. * z, tint.gamma_multiply(0.28 * strength));
-                    p.circle_filled(pt, (4.6 + strength) * z, color.lerp_to_gamma(tint, strength));
+                    let tint = bright(shift_hue(net.color(), HIGHLIGHT_HUE_SHIFT));
+                    p.circle_filled(pt, 6.3 * z, tint.gamma_multiply(0.28 * strength));
+                    p.circle_filled(pt, (3.6 + strength) * z, color.lerp_to_gamma(tint, strength));
+                }
+                if (chosen || connected)
+                    && let Some(tint) = pending_tint
+                {
+                    p.circle_filled(pt, 6.3 * z, tint.gamma_multiply(0.28));
+                    p.circle_filled(pt, 4.6 * z, tint);
+                }
+                if added {
+                    p.circle_stroke(pt, (10. * z).max(5.), Stroke::new(1.8_f32, TEAL));
                 }
                 if chosen || hovered.as_ref() == Some(name) {
-                    p.circle_stroke(pt, 8.5 * z, Stroke::new(1.7 * z, color));
+                    let ring = if chosen { pending_tint.unwrap_or(color) } else { color };
+                    p.circle_stroke(pt, 6.7 * z, Stroke::new(1.3 * z, ring));
                 }
-                if (readable || live.is_some() && uno && z >= 0.43) && !matches!(kind, "Ground" | "Junction") {
+                if (readable || (live.is_some() || compact) && uno && z >= 0.43)
+                    && !matches!(kind, "Ground" | "Junction")
+                {
                     let shift = if uno {
-                        -*out * 39.
+                        -*out * if compact { 51. } else { 39. }
                     } else if out.x == 0. {
                         vec2(14., 0.)
                     } else {
                         vec2(0., -14.)
                     };
                     let size = if uno && part.angle % 180 != 0 { 12. } else { 14. };
-                    let ink = if uno { rgb(0xe3e5e8) } else { rgb(0xbdc1c6) };
+                    let ink = if added {
+                        TEAL
+                    } else if uno {
+                        rgb(0xe3e5e8)
+                    } else {
+                        rgb(0xbdc1c6)
+                    };
                     // Long GPIO names need to follow a quarter-turned board.
                     if let Some(label) = name.strip_prefix("uno.")
-                        && kind.starts_with("ESP ")
+                        && compact
                     {
                         let angle = if part.angle % 180 == 0 { 0. } else { -std::f32::consts::FRAC_PI_2 };
-                        let galley = p.layout_no_wrap(label.into(), FontId::monospace(12. * z), ink);
+                        let galley =
+                            p.layout_no_wrap(label.into(), FontId::monospace((14. * z).max(9.).min(24. * z)), ink);
                         let start = pt + shift * z - emath::Rot2::from_angle(angle) * galley.size() * 0.5;
                         p.add(epaint::TextShape::new(start, galley, ink).with_angle(angle));
                         continue;
@@ -421,6 +501,14 @@ fn dashed_wire_uses_the_start_and_snapped_pin_colors() {
                 .any(|s| matches!(s.shape, Shape::LineSegment { stroke, .. } if stroke.color == expected))
         );
     }
+}
+
+#[test]
+fn highlighted_nodes_and_pins_shift_hue_from_the_wire() {
+    assert_eq!(shift_hue(rgb(0x89b2d5), HIGHLIGHT_HUE_SHIFT), rgb(0x899ed5));
+    assert_eq!(shift_hue(rgb(0x939ca6), HIGHLIGHT_HUE_SHIFT), rgb(0x9397a6));
+    assert_eq!(shift_hue(rgb(0xff5050), HIGHLIGHT_HUE_SHIFT), rgb(0xff7f50));
+    assert_eq!(shift_hue(rgb(0x89b2d5), 0.), rgb(0x89b2d5));
 }
 
 #[test]

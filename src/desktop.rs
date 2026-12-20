@@ -1,6 +1,8 @@
 //! Trusted desktop builds only. No new CLI or MCP operations.
 //! The UI freezes the full snapshot before asking the operator to trust it.
 pub mod capture;
+#[cfg(target_os = "linux")]
+pub mod ports;
 pub use crate::design::{
     ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, analog, analog_only,
     describe, esp_adc, esp_adc_capability, esp_adc_pin, esp_gpio_direction, low_voltage, part_offset, project,
@@ -10,6 +12,11 @@ pub use crate::design::{
 pub use crate::live::history::{HistoryEntry, run_history};
 #[cfg(target_os = "linux")]
 pub use crate::live::interactive::{Simulator, simulator};
+#[cfg(target_os = "linux")]
+pub fn supports_upload(board: &str) -> bool {
+    crate::live::firmware::upload_spec(board).is_some()
+        || crate::boards::BOARDS.iter().any(|b| b.id == board && matches!(b.pins, crate::boards::Pins::Esp32(_)))
+}
 #[cfg(target_os = "linux")]
 pub use crate::live::needs_observer_update;
 use crate::{Result, Trace, live, process::Control, score, summary};
@@ -179,7 +186,7 @@ fn request_with_tools(
                 t.history_name = name.filter(|n| valid_base(n)).map(str::to_owned);
                 t
             })
-            .map_err(|e| format!("Check Tools → Setup and folders. {e}")),
+            .map_err(|e| format!("Check Tools → Simulator setup. {e}")),
         None => live::lock_root().map_err(|e| e.to_string()),
     };
     if input == b"boards" {
@@ -232,11 +239,29 @@ pub fn boards() -> Value {
     json!(crate::boards::BOARDS)
 }
 
+/// Board picker metadata. The short ID remains the only build request input.
+#[derive(Clone, Copy)]
+pub struct BoardProfile {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub processor: &'static str,
+    pub family: &'static str,
+}
+
+pub fn board_profiles() -> impl Iterator<Item = BoardProfile> {
+    crate::boards::BOARDS.iter().map(|b| BoardProfile {
+        id: b.id,
+        name: b.name,
+        processor: b.processor,
+        family: match b.pins {
+            crate::boards::Pins::Esp32(_) => "ESP32",
+            _ => "Arduino AVR",
+        },
+    })
+}
+
 pub fn board_labels() -> Vec<(String, String)> {
-    crate::boards::BOARDS
-        .iter()
-        .map(|b| (b.id.into(), format!("{} {}", b.name, b.processor).trim_end().into()))
-        .collect()
+    board_profiles().map(|b| (b.id.into(), format!("{} {}", b.name, b.processor).trim_end().into())).collect()
 }
 
 /// True for an ESP input-only pin (valid GPIO with no output driver).
@@ -334,6 +359,8 @@ impl Operation {
 
     /// Only the desktop operator configuration may select a tool directory.
     pub fn run_with_tools(&self, snapshot: &[u8], tools: Option<&std::path::Path>) -> Value {
+        #[cfg(target_os = "linux")]
+        let _ = self.take_firmware();
         if snapshot.len() > 3_200_000 || snapshot.first() != Some(&b'{') {
             return json!({"error":"Expected a bounded sketch snapshot"});
         }

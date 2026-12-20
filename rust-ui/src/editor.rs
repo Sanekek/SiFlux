@@ -85,19 +85,49 @@ impl Editor {
         self.go = go;
         self.focus_find = true;
     }
-    pub fn search(&mut self, ui: &mut Ui, r: Rect, text: &str) {
+    pub fn search(&mut self, ui: &mut Ui, bar: Rect, text: &str) -> Rect {
         if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::G)) {
             self.search_mode(true);
         }
         if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
             self.search_mode(false);
         }
+        let id = Id::new("editor-find");
+        let expanded = self.focus_find || ui.memory(|m| m.has_focus(id));
+        let width = if expanded { (bar.width() - 160.).clamp(70., 208.) } else { 78. };
+        let r = Rect::from_center_size(bar.right_center() - vec2(9. + width / 2., 0.), vec2(width, 29.));
+        if !expanded {
+            let button = ui.interact(r, Id::new("find-in-tab"), Sense::click()).on_hover_text("Find in tab");
+            let p = ui.painter();
+            let fill = if button.hovered() || button.has_focus() { BORDER } else { rgb(0x222326) };
+            p.rect(r, 2., fill, BUTTON_BORDER, StrokeKind::Inside);
+            let c = r.left_center() + vec2(14., -1.);
+            let stroke = Stroke::new(1.4_f32, MUTED);
+            p.circle_stroke(c, 4.7, stroke);
+            p.line_segment([c + vec2(3.3, 3.3), c + vec2(7., 7.)], stroke);
+            crate::theme::text(
+                p,
+                r.right_center() - vec2(7., 0.),
+                Align2::RIGHT_CENTER,
+                "Ctrl+F",
+                11.,
+                rgb(0x94979d),
+            );
+            if button.clicked() {
+                self.search_mode(false);
+                ui.ctx().request_repaint();
+            }
+            if ui.input(|i| i.key_pressed(Key::F3)) {
+                self.find(text, ui.input(|i| i.modifiers.shift));
+            }
+            return r;
+        }
         let widget = if self.go {
             TextEdit::singleline(&mut self.target).hint_text("Go to line").char_limit(6)
         } else {
-            TextEdit::singleline(&mut self.query).hint_text("Find in tab    Ctrl+F").char_limit(256)
+            TextEdit::singleline(&mut self.query).hint_text("Find in tab").char_limit(256)
         };
-        let search = ui.place(r, widget.desired_width(r.width()).margin(Margin::symmetric(6, 5)));
+        let search = ui.place(r, widget.id(id).desired_width(r.width()).margin(Margin::symmetric(6, 5)));
         if self.focus_find {
             search.request_focus();
             self.focus_find = false;
@@ -115,6 +145,7 @@ impl Editor {
                 self.find(text, ui.input(|i| i.modifiers.shift))
             }
         }
+        r
     }
     pub fn show(&mut self, ui: &mut Ui, name: &str, text: &mut String) -> bool {
         let area = ui.max_rect();

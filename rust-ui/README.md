@@ -86,6 +86,16 @@ Pin inspector or Files, output or serial view, replay speed and trace zoom.
 Hidden panels retain their size. The window and panels fit within the
 available space. Sketches remember the selected board. Each circuit saves its board profile.
 
+Click the current board next to **Build** to open **Select board**. Filter by
+**Arduino AVR** or **ESP32**, or type a board name, processor option or
+profile ID. For example, `Nano old` finds the old bootloader variant.
+Use ↑ and ↓ in the search field or click a model, then review its processor
+and clock choices on the right. The check mark identifies the current board.
+The drawings are illustrative. Use the circuit canvas for pin connections.
+Choose **Select board** or press Enter in the search field to apply the
+highlighted profile. **Cancel** or Esc keeps the original board. If a
+connected pin is unavailable, the picker stays open and shows the problem.
+
 To work without AI, select **Edit → Preferences… → Disable AI features**
 and click **Apply**. The setting takes effect immediately and persists for
 this sketchbook. SiFlux cancels Codex requests and agent verification,
@@ -121,7 +131,28 @@ relaunches the executable path used at startup so a rebuilt local binary is
 loaded. Restart stays unavailable while a build, simulation or Codex request
 is active.
 
-**Tools → Setup and folders** shows the active sketchbook and Uno location.
+**Tools → Simulator setup → Setup details** shows your project and simulator folders.
+To use an existing trusted SiFlux Uno installation, set `M1A_HOME` before launch
+to the absolute folder containing `arduino-cli` and `ready`. Unset it to restore the default.
+
+### Offline simulator setup (Linux x86-64)
+
+1. Choose **Tools → Simulator setup → Local files** and **Copy download list**.
+   The [full list](../tools/uno-offline.txt) includes exact filenames, URLs and SHA-256 hashes.
+   Simulator updates need only the first archive.
+2. On a connected computer, download the listed archives directly from Arduino and GitHub.
+   Save them together using the exact filenames, including `simavr-1.7.tar.gz`.
+   Leave them compressed. Transfer the folder by USB if needed.
+3. Click **Browse…** to select the folder on the target computer, or type its absolute
+   path if the system chooser is unavailable. Then click the install
+   or update button. Use a real folder and regular files without symbolic links.
+   The installer checks the pinned hashes and stops on missing or invalid files.
+   It does not download replacements in local mode. Reopening setup restores the default mode.
+
+You still need the [Linux prerequisites](../M3.md#uno-tool-setup) on the target computer.
+Manual downloads let you inspect the archives before installation. You still need to trust
+SiFlux and its installer. The hash checks verify that the files match this release.
+
 
 **File → Open…** (Ctrl+O) lists the active sketchbook. Type to filter names
 without matching case. Use ↑ and ↓ to select a sketch and Enter to open it.
@@ -155,15 +186,17 @@ to save the copy in your active sketchbook.
   sketch. Give the file a new name. Cut moves the file on confirmation,
   while Copy duplicates the contents captured when you copied it.
   Save to apply changes on disk. Update any affected `#include` lines manually.
-- **File** creates, opens and saves projects in this book. **+ File** adds
-  headers, C++ sources or project instructions. Ctrl+S saves, Ctrl+Shift+S
-  saves a new copy, Ctrl+F searches, F3 repeats, Ctrl+G navigates to a
+- **File** creates, opens and saves projects in this book. The **+** beside the editor tabs adds
+  headers, C++ sources or project instructions. In **New file**, type the full
+  name and press Enter to create it or Esc to cancel. Filename errors appear
+  below the field. Ctrl+S saves, Ctrl+Shift+S
+  saves a new copy, the magnifier or Ctrl+F opens search, F3 repeats, Ctrl+G navigates to a
   line, Ctrl+Z undoes typing and Ctrl+W closes the active editor.
   After 700 ms without further edits, SiFlux saves a local plaintext recovery draft.
   SiFlux automatically opens an available draft
   as an unsaved copy at startup. With unsaved changes,
   **Save and quit** saves the project (asking for a name when it is new)
-  and **Quit** keeps a draft for next time. Both exit
+  and **Don’t save** keeps a recovery draft without updating the project. Both exit
   SiFlux. **Cancel** returns to the app. The quit dialog shows save
   and recovery errors without repeating unrelated status messages. Closing during active work warns
   that operations will be cancelled. If a save is interrupted, preserve and inspect
@@ -175,7 +208,27 @@ to save the copy in your active sketchbook.
 - **File → New circuit** or Ctrl+Alt+N uses the selected AVR or ESP profile.
   **Project → Add wiring to sketch** keeps existing files and the selected board. **Tools → RGB example** or Ctrl+Shift+N opens the populated demo. The **Tools** menu also lists the bundled GPIO examples for LED output, pull-up and pull-down buttons, switches and two-button control.
   Follow the [circuit editing walkthrough](../M4.md#create-a-custom-circuit).
-  Drag parts from the library, double-click or use Enter to place them.
+- **Right-click the board body → Add pin…** on any AVR or ESP circuit.
+  New boards show the supply and ground terminals. Type a pin name such as
+  `D53`, use ↑ and ↓ and press Enter, or click a result. Pins are placed
+  automatically. Read each family in numeric order down the left column
+  and then down the right. The newest pin is highlighted briefly.
+  Hold Shift while choosing to add another pin without reopening the menu.
+  Starting from a component terminal and then adding a board pin connects
+  the two in one undoable edit. Esc cancels the picker.
+- Right-click a board terminal to **Hide pin**. Only unwired pins can be
+  hidden. Disconnecting leaves a terminal visible. Adding pins or moving
+  connected parts can change the layout. Ten terminals fit before the board grows.
+  Analog and digital aliases share a slot. Hide an unwired alias before
+  choosing its other name. The [Pin inspector](#pin-inspector) retains
+  the full catalog. **Reset view** fits the drawing.
+- [Compact symbols](BOARD_SYMBOLS.md) apply when older version 2 drawings
+  open. Check the new wire paths and clearance around the board. Saved
+  visible pins use an optional `board_slots` field which older editors
+  may reject. Switching to a different pin catalog resets visibility and
+  keeps compatible wires. Switching between matching catalogs preserves
+  visible pins.
+- Drag parts from the library, double-click or use Enter to place them.
   R rotates during placement or movement. Esc cancels. Select with a
   rectangle, Ctrl or Shift. Use Ctrl+C, Ctrl+X and Ctrl+V within the
   circuit, Delete to remove and Ctrl+Z to undo. Middle-drag or hold Space
@@ -215,6 +268,167 @@ to save the copy in your active sketchbook.
   **Pin inspector**, **D13 trace** and **Serial monitor**. Replaying
   captured bytes changes no measurement. GPIO panel levels and LED
   symbols are qualitative. No board port access or uploads.
+- On Linux, **Tools → USB serial ports…** lists kernel-registered `ttyACM`
+  and `ttyUSB` candidates. Choose **Refresh** after plugging or unplugging.
+  A background scan reads sysfs metadata only, with no idle polling, device
+  opens or USB probes. It examines up to 4,096 tty entries and 128 candidates
+  and flags incomplete results. The displayed path is inferred from the tty
+  name. It does not establish access, availability or board identity. Driver
+  and USB serial number may be missing, and serial numbers can be duplicated.
+  **Monitor…** opens a physical serial session after separate local
+  confirmation of the port, baud rate and confirmation that opening can reset
+  the board. The session is read-only unless TX is explicitly enabled in a
+  separate checkbox. A single-use approval expires after 30 seconds.
+  Close other serial tools first. Monitor and upload hold a per-device
+  SiFlux lock and block ordinary new opens with Linux `TIOCEXCL`. They
+  check visible `/proc` descriptors for existing holders before opening
+  and before configuring the port. Linux can hide earlier readers or
+  allow privileged opens. If busy, close the other client and start a
+  fresh review. After a monitor crash, refresh the inventory, verify
+  the board and approve a new session. No port selection persists.
+  Hardware reset behavior and unplug timing remain unqualified.
+  Run the fixture tests
+  from the repository root with
+  `cargo test --locked --offline --all-features desktop::ports` and
+  `cargo test --manifest-path rust-ui/Cargo.toml --locked --offline usb_inventory`.
+- Linux classic AVR builds record a versioned `firmware` object in the
+  run’s `build.json` alongside the source and tool identities. It describes
+  application flash only, with a zero-based, end-exclusive byte range,
+  original HEX and binary SHA-256 digests, and no chip erase. Preparation
+  accepts contiguous checksummed HEX data matching the simulation binary
+  up to the profile application limit, including segment or linear address
+  extensions on Mega profiles at 64 KiB boundaries. A failure records
+  `firmware_error` instead and leaves compilation and simulation available.
+  Only completed runs are candidates. The record grants no device access.
+- Linux ESP32 builds record a versioned `firmware` object with four flash
+  regions: the bootloader at `0x1000` on classic ESP32 and ESP32-S2 or `0` on
+  ESP32-S3, C3 and C6; the partition table at `0x8000`; the pinned
+  `boot_app0.bin` OTA data at `0xe000`; and the application at `0x10000`.
+  Each region carries a half-open byte range and SHA-256 digest, with no chip
+  erase. Preparation rejects mismatched chip IDs, image digests, OTA data,
+  partition layout, region sizes or application bounds. A failure records
+  `firmware_error` and leaves compilation available; simulation still
+  requires valid regions. Only completed non-simulation runs supply upload
+  bytes. The record grants no device access.
+- The Linux engine prepares a single-use, 30-second approval for a
+  reset-capable open and upload. It requires explicit local confirmation of
+  the board, USB location and exact image or four-region ESP32 manifest.
+  Revalidation checks the firmware and pinned USB and tty directories.
+  Incomplete scans, ambiguous bridges, changed connections and lock
+  contention require a new review. A single bridge without a serial number
+  still requires physical identification by the operator. The advisory USB
+  directory lock coordinates cooperating clients only. Close all external
+  monitors first. Linux TIOCEXCL prevents subsequent unprivileged opens but
+  cannot evict an existing reader. SiFlux keeps the original tty descriptor,
+  controls DTR/RTS and relays bytes through a local pseudoterminal. AVRDUDE
+  and esptool never open the physical port.
+- **Upload** in the toolbar or **Project → Upload…** (Ctrl+U) starts a
+  physical upload review for classic serial-bootloader AVR boards or the nine
+  ESP32 profiles. The desktop reuses the last successful compile-only image
+  in memory if the complete project and board still match. Otherwise it
+  builds the current snapshot through the usual trust check. Failed builds
+  and simulation results supply no upload bytes. The desktop never reloads
+  firmware from editable history or a project path.
+- Choose **Review…** beside a USB port. Check the board, processor, USB
+  location, serial number if available, application size and both SHA-256
+  digests on AVR, or all four region offsets, sizes and SHA-256 digests on
+  ESP32. **Change port** discards the selection. Check the confirmation
+  box and click **Reset and upload** to replace the sketch. Stored build trust
+  never skips this step. An incomplete scan blocks selection. Refresh after
+  fixing a connection or driver issue. Escape cancels the current step.
+  During an active upload job, closing the window requests cancellation
+  and keeps the result visible. The operator controls are unavailable to agents.
+  Reproduce headless widget checks with
+  `cargo test --manifest-path rust-ui/Cargo.toml --locked --offline upload`.
+- Linux x86-64 upload preparation targets Arduino AVR 1.8.8 and AVRDUDE
+  8.0.0-arduino1. The adapter expects `bin/avrdude` and `etc/avrdude.conf`
+  under `data/packages/arduino/tools/avrdude/8.0.0-arduino1` in the private
+  tool folder. For a new installation, provision the
+  [pinned Arduino archive](../REVIEW.md#linux-avr-application-uploader-candidate)
+  separately. Verify the archive digest, then copy its `bin`, `etc` and
+  license into the version directory, keeping the binary executable and
+  the tree private. There is no automatic download or system fallback. The engine stages pinned copies and the
+  approved HEX in a private directory. It requests application flash only
+  at 115200 baud with auto-erase disabled and default verification enabled.
+  The Uno uses the Arduino protocol and Mega 2560 uses Wiring.
+  Progress covers preparation, write with verification, and report checking.
+  A successful tool report requires a zero exit and the full verified byte
+  count. It supplies no independent readback or bench evidence. Cancellation,
+  disconnect, timeout (120 seconds), lost output or failure after launch
+  leave the write uncertain. Never retry automatically.
+  Reproduce the fake-process checks from the root with
+  `cargo test --locked --offline --all-features avrdude`. With an approved
+  [pinned installation](../REVIEW.md#linux-avr-application-uploader-candidate)
+  in `M1A_HOME`, the opt-in `cargo test --locked --offline --all-features
+  pinned_mega_on_pseudoterminals -- --ignored` runs actual AVRDUDE against a
+  simulated Mega bootloader without touching physical ports.
+  For ESP32, the engine uses the pinned esptool 5.3.1 already installed by
+  `tools/esp32_setup.py` at
+  `esp32/data/packages/esp32/tools/esptool_py/5.3.1/esptool`, checking its
+  SHA-256 before staging a private executable copy with the approved regions.
+  It writes all four regions with `write-flash -z`, keeping flash mode,
+  frequency and size at 115200 baud. `--before no-reset` and `--after
+  no-reset` leave reset control in the parent’s PTY relay, which uses the
+  classic DTR/RTS EN/IO0 download sequence and a hard reset after
+  verification. Success requires a zero exit and four
+  `Hash of data verified.` report lines after stripping ANSI formatting.
+  A failure once esptool starts — cancellation, disconnect, timeout (360
+  seconds), lost or truncated output or a short report — leaves the write
+  uncertain. Never retry automatically. Wait for cancellation to finish
+  and the port to be released. Reidentify the board and USB connection.
+  For recovery, review the complete known-good image and its hashes again,
+  then explicitly approve a new upload. Check all four verification results
+  and confirm the running sketch separately with a fresh serial session.
+  If the cable was removed, refresh the port list and recheck the device
+  even when Linux reuses the same tty name.
+  After a crash follow [Upload recovery](#upload-recovery).
+  [One CP2102 ESP32 recovered after cancellation, physical removal and forced process termination](../ROADMAP.md#m5a--early-physical-uno-and-esp32).
+  With unprivileged Linux namespaces and trusted `/usr/bin/python3`,
+  test process cleanup without hardware using
+  `cargo test --locked --offline --all-features killed_client_stops_tool_and_descendant -- --ignored`.
+  Exercise this path without hardware from the repository root with
+  `cargo test --locked --offline --all-features --lib esptool_cancel_after_launch`.
+  To simulate replacement during upload at the same tty path, run
+  `cargo test --locked --offline --all-features --lib esptool_rejects_replaced_tty`.
+  Classic auto-reset wiring is assumed;
+  native USB Serial/JTAG and USB CDC ports remain
+  unqualified. Reproduce fake-process
+  checks from the root with
+  `cargo test --locked --offline --all-features esptool` and manifest checks
+  with `cargo test --locked --offline --all-features firmware_manifest`.
+  The [first physical Mega run](../ROADMAP.md#m5a--early-physical-uno-and-esp32)
+  used the shared engine with separate operator consent to check a marker
+  on the same connection. The AVR desktop upload path verifies application
+  flash only. One classic ESP32 with a CP2102 passed four-region verification
+  and a serial marker check using the [UART fixture](../fixtures/esp32-upload.ino).
+  On that board the release GUI also displayed live markers in read-only
+  mode and released the port on Disconnect. During live monitoring the
+  toolbar shows the byte count and hides replay and baud controls. Select
+  the baud before connecting. A separate physical TX session on the same
+  board passed the [M5a echo checks](../ROADMAP.md#m5a--early-physical-uno-and-esp32).
+  To reproduce with authorized hardware, upload the [echo sketch](../fixtures/esp32-echo.ino),
+  then choose **Tools → Connect serial monitor** at 115200 baud. Select
+  **Monitor…**, enable **Allow sending messages (TX)**, verify the board
+  and settings, then connect. Send `ping-6273` with LF. The reply includes
+  a sequence number, `[9]` and the original text. Disconnect after testing.
+  To reproduce the handoff on the same ESP32, prepare the UART fixture
+  in the editor and click **Upload** with the echo monitor connected.
+  SiFlux releases the monitor before the build prompt or port picker.
+  Cancelling leaves the port closed. After verification, reconnect with
+  fresh approval at 115200 baud and TX off. Check for repeated
+  `SiFlux ESP32 serial v1` messages. This passed on the CP2102 board.
+  See [Serial receive bursts](#serial-receive-bursts) for high initial
+  byte counts. Uno checks remain open.
+  To repeat the idle unplug test, use the echo sketch above. Connect
+  read-only and wait for the byte count to stop changing. Unplug USB
+  while monitoring with no upload in progress. Check for **Disconnected**
+  and a released port. Replug into the same socket and verify the monitor
+  stays disconnected. Recheck the device, reconnect with TX enabled,
+  inspect the input before sending with LF and check for a fresh reply.
+  [Recovery passed on the CP2102 board](../ROADMAP.md#m5a--early-physical-uno-and-esp32).
+  When automating input, allow the virtual keyboard to initialize.
+  Immediate typing dropped the first character in the input field.
+  Checking the field before sending confirmed an exact echo.
 - To send text to a simulated AVR, use **File → New circuit** or
   **Project → Add wiring to sketch**. The board can run by itself. For an
   echo test, put `Serial.begin(9600);` in `setup()` and
@@ -225,7 +439,7 @@ to save the copy in your active sketchbook.
   up to 255 UTF-8 bytes including the ending. The monitor shows only
   sketch output. Queuing input does not confirm that the sketch read it.
   Stop discards pending input. Replay, sampling and fixed D13 checks are
-  read-only. Older simulators need **Tools → Setup and folders → Update simulator**
+  read-only. Older simulators need **Tools → Simulator setup → Update simulator**
   to receive input. No physical port is opened.
 - **Tools → Run history** lists desktop attempts by project, newest first.
   Hover a name for its full run ID. Check **Keep** to protect an attempt
@@ -254,7 +468,7 @@ to save the copy in your active sketchbook.
   `${XDG_DATA_HOME:-$HOME/.local/share}/SiFlux/Uno`. An explicit
   `M1A_HOME` takes priority even when invalid. At startup SiFlux checks
   the installed simulator locally. Missing or outdated tools open
-  **Tools → Setup and folders** unless a pending dialog or recovery
+  **Tools → Simulator setup** unless a pending dialog or recovery
   takes priority. AVR interactive runs check compatibility before approval. ESP tool checks run after approval.
   See [Uno setup](../M3.md#uno-tool-setup) for Linux x86-64 prerequisites.
   Choose **Install Uno tools** for a fresh installation (up to 78 MB)
@@ -273,19 +487,20 @@ to save the copy in your active sketchbook.
   Install it with `python3 tools/esp32_qemu.py /absolute/cache --s2` from
   the repository root after caching the pinned inputs listed in M3.
   Older installations need the C6 ROM upgrade described in M3.
-  Select the complete board and processor in the board menu. On Mega, the
+  Choose the board and processor in **Select board**. On Mega, the
   check observes PB7 and captures serial output from UART0 only.
   On Leonardo and Micro, D13 is PC7. Use `Serial1` (UART1) for captured
   output. USB `Serial` has no host, so a sketch waiting in `while (!Serial)`
   may never reach the code under test.
   Older installations offer **Install AVR sketch simulator** in
-  **Tools → Setup and folders**. This can download 3.3 MB of pinned simavr
+  **Tools → Simulator setup**. This can download 3.3 MB of pinned simavr
   source and builds a separate observer. Fresh installations include all five
   processors. All 19 AVR profiles support wiring and interactive pin sampling. Esc clears active inspection before cancelling and F8 navigates
   to a retained diagnostic. **Project → Sample pins and UART** uses
   host-time observations. The trust dialog lists filenames. Review the
   code in the editor and verify the selected board before
-  approving a run. **Run once** approves only this request. **Trust forever**
+  approving a run. **Build once** or **Run once** approves only this request.
+  **Trust and build** or **Trust and run**
   also remembers the current project version and board across restarts for
   manual builds, simulation and sampling. Changing any file, wiring or the board
   invalidates a pending approval. Returning to
@@ -302,10 +517,122 @@ to save the copy in your active sketchbook.
 {"summary":"Add a comment","files":[{"name":"Untitled.ino","text":"// Example\nvoid setup() {}\nvoid loop() {}\n"}],"parts":[],"remove":[],"disconnect":[],"connect":[],"action":"none","contact":0}
 ```
 
+### Serial receive bursts
+
+The Linux physical monitor counts every byte returned by the tty.
+**RX exceeded baud rate** means the session total exceeded the nominal
+8N1 capacity since opening (baud × seconds ÷ 10), plus 5% and 4,096 bytes
+for rate variation and queued input. The warning stays with the capture.
+It can also appear with a buffered or native USB device. Slower bursts
+can go undetected. The monitor keeps repeated records within its usual
+1 MiB history. The omitted count describes history eviction only.
+
+To reproduce on the tested ESP32, upload the
+[sequence sketch](../fixtures/esp32-sequence.ino) with no external wiring.
+Leave the port closed for about 11 seconds, then connect read-only at
+115200 baud and observe for five seconds. Each 24-byte record contains
+`SF`, a hexadecimal sequence number and decimal device milliseconds.
+Look for repeated pairs and sequence gaps before interpreting the count.
+The burst was intermittent. See the [Linux results](../ROADMAP.md#m5a--early-physical-uno-and-esp32).
+Disconnect after the test.
+
+### Request-driven ESP32 capture
+
+For firmware you control, open the monitor before requesting a finite
+batch and let the batch finish before disconnecting. This avoided repeat
+bursts on subsequent opens of the tested CP2102. A boot fragment still
+repeated on the first open after flashing. Preserve the raw capture and
+check record IDs. Flushing the queue can lose valid bytes, and two
+identical lines may both be intentional.
+
+1. On an unwired test ESP32 Dev Module, build and upload the
+   [capture sketch](../fixtures/esp32-capture.ino). This replaces the sketch.
+2. Confirm the same board at 115200 baud, enable TX and select **No ending**.
+   Only with this sketch running, send uppercase `G` once.
+3. Look for nine `SF` lines sharing one eight-digit hexadecimal batch ID.
+   The ten-digit decimal indices should end in `0 1 2 3 3 4 5 6 7`.
+   Each line includes CRLF. Expect 216 bytes for the batch, excluding
+   any earlier boot traffic. Check both copies of index 3.
+4. Disconnect after the last line. Recheck the device and start a new
+   session. Check for a quiet start and request a new batch. The ID
+   increments unless the board resets. If the stream stays noisy or
+   records are missing, stop and treat the capture as unreliable.
+
+See the [Linux bench results](../ROADMAP.md#m5a--early-physical-uno-and-esp32)
+for the limits of this workaround.
+
+### Serial send limits and overflow
+
+The physical monitor allows one pending send. Each send can contain
+1 to 255 **bytes**, including the selected line ending. With LF, use
+up to 254 ASCII characters. A completed write means the host accepted
+the bytes. Check the board's reply separately.
+
+To test recovery with the [ESP32 echo sketch](../fixtures/esp32-echo.ino),
+enable TX at 115200 baud. Send 255 ASCII letters with **No ending**,
+then one more letter with **LF**. This exceeds the sketch's 255-byte
+line buffer across two valid sends. Expect `ERR too long`. Send
+`recover` with LF and check for a numbered reply containing `[7] recover`.
+Disconnect when finished. The [bench results](../ROADMAP.md#m5a--early-physical-uno-and-esp32)
+also cover rapid batches. To check history rotation offline, run
+`cargo test --locked --offline numbered_replies_retain_exact_tail`
+from this directory.
+
+### Serial display load
+
+The monitor lays out the visible rows of the retained output. Search and
+Copy still use the entire filtered output since Clear. Scrolling up lets
+you inspect older rows. Toggle Autoscroll off and back on to resume
+following the tail. Rows can still expire from the 1 MiB physical history.
+
+For the [release benchmark](PERFORMANCE.md#serial-monitor), run
+`cargo test --release --offline --locked serial_render_benchmark -- --ignored --nocapture`
+here. This uses synthetic data without a port. For a physical test,
+upload the [stream sketch](../fixtures/esp32-stream.ino) to an unwired
+ESP32 Dev Module. Open a fresh 115200 baud monitor with TX enabled.
+Check the initial count and any burst warning. With this fixture only,
+send one uppercase `G` with **No ending**. Expect 9,216 numbered records
+over about 96 seconds. Toggle timestamps, scroll back and resume.
+From a quiet start, expect 1,105,920 bytes and a final line starting
+`SF 9215`. Disconnect after the stream ends.
+
+### Upload recovery
+
+On Linux, reopen SiFlux with the same private tool folder after an AVR
+or ESP32 upload crash. A background check uses the upload lock and
+removes recognized temporary files in `.siflux-upload-v1`. A crash
+during preparation alone needs no firmware warning. If writing could
+have started, **Upload interrupted** appears after any existing dialog.
+Treat the board's firmware as uncertain. **Acknowledge** clears the
+warning and frees the staging folder. Closing without acknowledging
+keeps the warning for the next launch. Neither action opens a port,
+retries the upload or restores an approval.
+
+Refresh the USB inventory, identify the physical board again, review
+a known-good build and approve a new transfer. Check verification and
+serial behavior separately. Never flash leftover files.
+
+If recovery is unavailable, let any active job finish and restart.
+If the problem persists, preserve the folder for inspection. Missing
+or invalid markers, unexpected entries, links and unsafe permissions
+can block cleanup. Use a fresh trusted installation if necessary.
+Older unmarked `upload-*` and `esptool-upload-*` folders are untouched.
+This check covers process termination with the tool storage intact.
+It cannot detect every power loss or reconstruct a lost upload report.
+
+Run the hardware-free tests from the repository root with
+`cargo test --locked --offline --all-features restart_cleanup` and
+`cargo test --manifest-path rust-ui/Cargo.toml --locked --offline upload_recovery`.
+
 ## Pin inspector
 
-Open **Tools → RGB example** and select **Pin inspector** (**Pins** on a narrow
-sidebar). In **Design**, rows show the expected Arduino modes derived from
+Open **Tools → RGB example** and select **Pin inspector** in the left icon rail.
+Hover over an icon to see its name. The chip opens **Parts** while editing
+wiring, the monitor with a square pulse opens **Pin inspector**, and the folder opens **Files**.
+Click the active icon to close its panel. The icons stay in place. Click an
+available icon to reopen the panel at its previous width.
+
+In **Design**, rows show the expected Arduino modes derived from
 validated wiring. Search by pin, component, type or mode. Filter to **Outputs**
 and search for `green` to find D12. Expand the row to see the LED and the
 resistor terminal directly wired to D12. **Unwired labels** counts board
@@ -348,15 +675,19 @@ Try **Tools → Replay 2 Hz → Logic analyzer** in the bottom panel. Click
 **Rise** to place A on the next rising edge, then click another edge to
 measure the interval. During a run, expand or right-click a captured pin and
 choose **Show in logic analyzer**. The inspector also has **Open logic analyzer**.
-Replay stays separate from the open circuit.
+Replay stays separate from the open circuit. Its trace summary shows frequency
+and duty cycle. Hover over those values for period, HIGH time and clock rate.
+When the sidebars leave less than 620 points in the middle, the capture
+panel spans the bottom of the window so the toolbar stays accessible.
 
 - **Signals** selects up to eight lanes. Click a lane label to choose the
   digital trigger or measurement channel. Hover across a waveform to read all
   lanes at that time. Blue traces show solver inputs in millivolts on a
   0–5 V scale. Digital outputs with no drive have no level drawn.
-- Wheel over the plot or use **+** and **−** to zoom. Drag horizontally
-  to pan. Click to place alternating **A** and **B** cursors. Shift bypasses
-  snapping to nearby digital edges. **Clear** removes both and disarms the
+- Wheel over the plot to zoom around the pointer. **+** zooms around A
+  when A is visible, so a trigger near either end stays in view. Use **−**
+  to zoom out and drag horizontally to pan. Click to place alternating
+  **A** and **B** cursors. Shift bypasses snapping to nearby digital edges. **Clear** removes both and disarms the
   trigger. **Fit** resets the time range and resumes following.
 - **Hold** freezes the view while recording continues. **Follow** returns
   to the latest capture. **Pause** in the simulation controls pauses the
@@ -373,7 +704,7 @@ Replay stays separate from the open circuit.
 and DDR changes at instruction boundaries in simulator cycles. ADC values
 are the solver stimulus at those boundaries, with a 100 µs solver step.
 Events inside a single instruction may be missed. Older compatible workers
-still run with host sampling. **Tools → Setup and folders → Update simulator**
+still run with host sampling. **Tools → Simulator setup → Update simulator**
 offers the optional side-by-side update for cycle capture and can download
 source after approval. No update is needed for replay.
 
@@ -500,7 +831,7 @@ repository root. See the [independent ngspice checks](../M4.md#independent-spice
 ## Live ADC and buzzer
 
 For older installations, choose
-**Tools → Setup and folders → Update simulator**. The old worker
+**Tools → Simulator setup → Update simulator**. The old worker
 remains available to earlier app versions. No restart or change to
 `M1A_HOME` is required after the update in this version. The terminal
 equivalents from a trusted checkout are `python3 tools/provision.py
@@ -525,7 +856,7 @@ equivalents from a trusted checkout are `python3 tools/provision.py
    independently of the sketch's serial text.
 
 The [pin inspector](#pin-inspector) opens when live samples arrive.
-Use **Side panel** to hide it and **Pins** on the live toolbar to restore it.
+Click the active inspector icon to hide it. Click it again or use **Pins** on the live toolbar to restore it.
 Click a component label to inspect without operating it. Click the switch
 symbol to toggle, hold a pushbutton, or Shift-click to latch or release.
 **Pause** holds the last samples while controls show requested settings.
@@ -612,7 +943,7 @@ with two inputs and two LEDs). They validate offline without a firmware build.
 
 For AVR F5, give each channel a distinct digital pin. Use D0–D19 on
 ATmega328P and ATmega168, D0–D69 on Mega or D0–D23 on Leonardo and
-Micro. Use **Tools → Setup and folders → Update simulator** on older
+Micro. Use **Tools → Simulator setup → Update simulator** on older
 installations. **Project → Sample pins and UART** captures the full
 digital range. See [AVR wiring and GPIO](../M4.md#avr-wiring-and-gpio)
 for pin aliases, UART conflicts and test coverage. [Live ADC](../M4.md#avr-analog-inputs) supports all 19 AVR profiles. The 3.3 V Pro and Fio profiles use 3V3 and 3300 mV in
@@ -719,7 +1050,8 @@ With Turbo off, agent wiring edits open a read-only **Changes** view.
 Translucent green and blue boxes mark added and changed parts. Added wires
 keep their normal color with a slim green outline; removed wires are shown
 at 20% opacity with a red outline, and removed parts at 30% opacity.
-Counts refer to parts. The side panel lists values,
+Counts refer to parts. Use **±** on the rail to toggle the **Changes** panel.
+The side panel lists values,
 moves, rotations, changed connections and a proposed simulation pin plan
 or wiring issue. A rerouted wire with the same endpoints stays neutral.
 
@@ -770,12 +1102,20 @@ engine verification suite.
 
 ## Verification record
 
-On Linux x86-64 the frontend checks above passed with 153 offline frontend
-tests and four opt-in tests skipped. Headless inspector checks cover search,
+On Linux x86-64 the frontend checks above passed with 181 offline frontend
+tests and six opt-in tests skipped by default. Board picker checks cover
+family filters, processor and clock search, scrollbar hover and drag,
+keyboard navigation, empty
+results, cancellation and retrying an incompatible circuit switch. A private
+headless Wayland session at 840 × 550 also exercised toolbar opening and
+search for Nano and Pro Mini variants. Separate runs covered the
+[Uno timing fixture and private display](../M4.md#pin-capture-and-analysis)
+and the [eight-lane benchmark](PERFORMANCE.md#logic-analyzer). Headless inspector checks cover search,
 filters, watch persistence, advisory wiring checks, analyzer edge search,
 cursor timing, export permissions and gaps, direct-net tracing, invalid
 circuits, replay labeling, the fixed kit,
-live contacts, pause, stale results and a 180-pixel sidebar. Sketch picker checks cover filtering, keyboard scrolling, click and
+live contacts, pause, stale results and a 180-point inspector beside the 44-point rail.
+Sketch picker checks cover filtering, keyboard scrolling, click and
 double-click selection, failed reads, unsaved changes and opening copies
 from a second private book. Scripted Codex checks cover progress, cancellation, commentary
 filtering and incomplete, failed or oversized streams. A headless chat
@@ -818,8 +1158,9 @@ clipboard, drag cancellation, atomic undo, invalid edits at save time and
 simulated contact commands. Native
 release checks used a private Wayland compositor and virtual input
 for the [populated schematic comparison](COMPARISON.md#populated-circuit-check).
-The Rust UI has no new live compiler, simulator, provider, physical
-display or bench qualification from these checks.
+The [Uno capture checks](../M4.md#pin-capture-and-analysis) separately exercised
+the compiler and simulator. Live provider, physical display and bench
+qualification remain open.
 
 From the repository root, the following reference checks passed with
 `CARGO_NET_OFFLINE=true`. The ignored tests requiring real tools were left

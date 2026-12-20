@@ -32,7 +32,7 @@ def done(portal, result):
 GLib.io_add_watch(0, GLib.IO_HUP, lambda *_: cancel.cancel())
 GLib.timeout_add_seconds(300, cancel.cancel)
 portal = Xdp.Portal.new()
-portal.open_file(None, "Choose a sketchbook folder", None, None, None,
+portal.open_file(None, sys.argv[1], None, None, None,
                  Xdp.OpenFileFlags.DIRECTORY, cancel, done)
 loop.run()
 sys.exit(status)

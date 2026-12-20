@@ -11,15 +11,26 @@ fn snap(points: &[Point], signal: Signal, tick: u64, tolerance: u64) -> u64 {
         .unwrap_or(tick)
 }
 
+// Points are append-only within one Analyzer. Reuse only the immutable
+// trace geometry. Cursors, hover values and the grid stay interactive.
+pub(super) struct Wave {
+    key: (Signal, Rect, u64, u64, usize),
+    shapes: Vec<Shape>,
+}
+
 impl Analyzer {
     pub(super) fn plot(&mut self, ui: &mut Ui, lo: u64, hi: u64, from: usize, end: usize) {
         let hz = self.data.hz;
         let width = (ui.available_width() - 12.).max(180.);
         let (axis, _) = ui.allocate_exact_size(vec2(width, 19.), Sense::hover());
         let left = axis.left() + 85.;
-        let dx = (axis.right() - left) / (hi - lo) as f32;
-        let x = |t: u64| left + dx * t.saturating_sub(lo) as f32;
-        let tick = |p: f32| lo + (((p - left) / dx).round() as u64).min(hi - lo);
+        // Keep both endpoint strokes inside the clip even when a trigger
+        // lands on the final published tick.
+        let origin = left + 2.;
+        let span = axis.right() - origin - 2.;
+        let dx = span / (hi - lo) as f32;
+        let x = |t: u64| origin + dx * t.saturating_sub(lo) as f32;
+        let tick = |p: f32| lo + (((p - origin) / dx).round() as u64).min(hi - lo);
         text(
             ui.painter(),
             axis.left_center(),
@@ -45,7 +56,14 @@ impl Analyzer {
             } else {
                 Align2::CENTER_CENTER
             };
-            let label = if fine { format!("#{t}") } else { time(t, hz) };
+            let seconds = t as f64 / hz as f64;
+            let label = if fine {
+                format!("#{t}")
+            } else if hi - lo >= hz / 2 {
+                format!("{seconds:.3} s")
+            } else {
+                format!("{:.3} ms", seconds * 1000.)
+            };
             text(ui.painter(), pos2(x(t), axis.center().y), align, &label, 11., MUTED);
         }
         let mut zoom = None;
@@ -61,7 +79,7 @@ impl Analyzer {
         });
         ScrollArea::vertical().id_salt("waves").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.;
-            for &i in &self.lanes {
+            for (lane, &i) in self.lanes.iter().enumerate() {
                 let (pin, s) = &self.data.channels[i];
                 let (r, response) = ui.allocate_exact_size(vec2(width, lane_h), Sense::click_and_drag());
                 if !ui.is_rect_visible(r) {
@@ -95,60 +113,74 @@ impl Analyzer {
                 for k in 0..divisions {
                     p.vline(x(lo + (hi - lo) * k / divisions), plot.y_range(), SEP);
                 }
-                let y = |v: u16| {
-                    plot.bottom()
-                        - 7.
-                        - (plot.height() - 14.) * (v as f32 / if analog { 5000. } else { 1. }).clamp(0., 1.)
-                };
-                // Compress dense transitions into pixel envelopes without losing short pulses.
-                let mut last = None;
-                let mut min = f32::INFINITY;
-                let mut max = f32::NEG_INFINITY;
-                let mut path = Vec::new();
-                for pt in &points[from..end] {
-                    let col = x(pt.tick).round();
-                    let level = value(*s, pt).map(y);
-                    if let Some((px, py)) = last
-                        && (px != col || pt.gap || level.is_none())
-                    {
+                let key = (*s, plot, lo, hi, count);
+                let cache = &mut self.waves[lane];
+                if let Some(wave) = cache.as_ref().filter(|w| w.key == key) {
+                    p.extend(wave.shapes.iter().cloned());
+                } else {
+                    let mut shapes = Vec::new();
+                    let y = |v: u16| {
+                        plot.bottom()
+                            - 7.
+                            - (plot.height() - 14.) * (v as f32 / if analog { 5000. } else { 1. }).clamp(0., 1.)
+                    };
+                    // Compress dense transitions into pixel envelopes without losing short pulses.
+                    let mut last = None;
+                    let mut min = f32::INFINITY;
+                    let mut max = f32::NEG_INFINITY;
+                    let mut path = Vec::new();
+                    for pt in &points[from..end] {
+                        let col = x(pt.tick).round();
+                        let level = value(*s, pt).map(y);
+                        if let Some((px, py)) = last
+                            && (px != col || pt.gap || level.is_none())
+                        {
+                            if min < max {
+                                shapes.push(Shape::vline(px, min..=max, Stroke::new(1_f32, color)));
+                            }
+                            min = f32::INFINITY;
+                            max = f32::NEG_INFINITY;
+                            if !pt.gap {
+                                path.push(pos2(col, py));
+                            }
+                        }
+                        if pt.gap || level.is_none() {
+                            if path.len() > 1 {
+                                shapes.push(Shape::line(std::mem::take(&mut path), Stroke::new(1.5_f32, color)));
+                            }
+                            path.clear();
+                            if pt.gap {
+                                shapes.push(Shape::vline(col, plot.y_range(), Stroke::new(1_f32, AMBER)));
+                            }
+                            last = None;
+                        }
+                        if let Some(v) = level {
+                            min = min.min(v);
+                            max = max.max(v);
+                            if last.is_some_and(|(px, _)| px == col) {
+                                path.pop();
+                            }
+                            path.push(pos2(col, v));
+                            last = Some((col, v));
+                        }
+                    }
+                    if let Some((px, py)) = last {
                         if min < max {
-                            p.vline(px, min..=max, Stroke::new(1_f32, color));
+                            shapes.push(Shape::vline(px, min..=max, Stroke::new(1_f32, color)));
                         }
-                        min = f32::INFINITY;
-                        max = f32::NEG_INFINITY;
-                        if !pt.gap {
-                            path.push(pos2(col, py));
+                        if !points.get(end).is_some_and(|p| p.gap) {
+                            path.push(pos2(x(hi), py));
                         }
-                    }
-                    if pt.gap || level.is_none() {
                         if path.len() > 1 {
-                            p.add(Shape::line(std::mem::take(&mut path), Stroke::new(1.5_f32, color)));
+                            shapes.push(Shape::line(path, Stroke::new(1.5_f32, color)));
                         }
-                        path.clear();
-                        if pt.gap {
-                            p.vline(col, plot.y_range(), Stroke::new(1_f32, AMBER));
-                        }
-                        last = None;
                     }
-                    if let Some(v) = level {
-                        min = min.min(v);
-                        max = max.max(v);
-                        if last.is_some_and(|(px, _)| px == col) {
-                            path.pop();
-                        }
-                        path.push(pos2(col, v));
-                        last = Some((col, v));
-                    }
-                }
-                if let Some((px, py)) = last {
-                    if min < max {
-                        p.vline(px, min..=max, Stroke::new(1_f32, color));
-                    }
-                    if !points.get(end).is_some_and(|p| p.gap) {
-                        path.push(pos2(plot.right(), py));
-                    }
-                    if path.len() > 1 {
-                        p.add(Shape::line(path, Stroke::new(1.5_f32, color)));
+                    if end - from > 4096 && shapes.len() <= 8192 {
+                        p.extend(shapes.iter().cloned());
+                        *cache = Some(Wave { key, shapes });
+                    } else {
+                        *cache = None;
+                        p.extend(shapes);
                     }
                 }
                 for (n, t) in self.cursors.iter().enumerate() {
@@ -157,10 +189,11 @@ impl Analyzer {
                     {
                         let tint = if n == 0 { AMBER } else { BLUE };
                         p.vline(x(*t), plot.y_range(), Stroke::new(1_f32, tint));
+                        let right = x(*t) > plot.right() - 16.;
                         text(
                             &p,
-                            pos2(x(*t) + 3., plot.top()),
-                            Align2::LEFT_TOP,
+                            pos2(x(*t) + if right { -3. } else { 3. }, plot.top()),
+                            if right { Align2::RIGHT_TOP } else { Align2::LEFT_TOP },
                             if n == 0 { "A" } else { "B" },
                             11.,
                             tint,
@@ -185,7 +218,7 @@ impl Analyzer {
                     }
                 }
                 if response.dragged() {
-                    pan = -response.drag_delta().x / plot.width();
+                    pan = -response.drag_delta().x / span;
                 }
                 if let Some(pos) = crosshair {
                     p.vline(pos.x, plot.y_range(), Stroke::new(1_f32, MUTED));
@@ -196,8 +229,10 @@ impl Analyzer {
                         inp.raw_scroll_delta.y
                     });
                     if wheel != 0. {
-                        zoom =
-                            Some((if wheel > 0. { 0.65 } else { 1.55 }, ((pos.x - left) / plot.width()) as f64));
+                        zoom = Some((
+                            if wheel > 0. { 0.65 } else { 1.55 },
+                            ((pos.x - origin) / span).clamp(0., 1.) as f64,
+                        ));
                     }
                     response.on_hover_text(format!("{pin}  {label}\n{} · tick {at}", time(at, hz)));
                 }
@@ -210,4 +245,40 @@ impl Analyzer {
             self.pan(f64::from(pan));
         }
     }
+}
+
+#[test]
+fn dense_geometry_tracks_window_lane_and_published_count() {
+    let mut a = Analyzer::default();
+    let point = |tick: u64| Point {
+        tick,
+        gap: false,
+        sample: Sample { ready: true, outputs: 4, levels: (tick & 1) as u128 * 4, adc_mv: Some([1000; 16]) },
+    };
+    a.append(Capture {
+        channels: vec![("D2".into(), Signal::Output(2)), ("A0".into(), Signal::Analog(0))],
+        hz: 16_000_000,
+        points: (0..10000).map(point).collect(),
+        ..Default::default()
+    });
+    let ctx = Context::default();
+    let render = |a: &mut Analyzer| {
+        let _ = ctx.run(RawInput::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| a.show(ui, false));
+        });
+        a.waves[0].as_ref().unwrap().key
+    };
+    let first = render(&mut a);
+    assert_eq!(render(&mut a), first);
+    a.zoom(0.5, 0.);
+    let zoomed = render(&mut a);
+    assert!(zoomed.3 < first.3);
+    a.pan(1.);
+    assert!(render(&mut a).2 > zoomed.2);
+    a.lanes.swap(0, 1);
+    assert_eq!(render(&mut a).0, Signal::Analog(0));
+    a.append(Capture { points: vec![point(10000)], ..Default::default() });
+    assert_eq!(render(&mut a).4, 10000);
+    a.resume();
+    assert_eq!(render(&mut a).4, 10001);
 }

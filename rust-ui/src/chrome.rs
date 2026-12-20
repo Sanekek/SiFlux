@@ -3,6 +3,134 @@ use crate::{App, Dialog, FileClipboard, Project, theme::*};
 use eframe::egui::*;
 use serde::{Deserialize, Serialize};
 
+const RAIL: f32 = 44.;
+const SECTIONS: [&str; 3] = ["Parts", "Pin inspector", "Files"];
+
+// Paint over egui's instantaneous separator using the same resize response.
+// The panel keeps ownership of hit testing, cursor changes and dragging.
+fn fade_divider(ctx: &Context, panel: &str, edge: Rect) {
+    let id = Id::new(panel);
+    let Some(handle) = ctx.read_response(id.with("__resize")) else { return };
+    let hot = handle.hovered() || handle.dragged();
+    let t = ctx.animate_bool_with_time(id.with("divider-fade"), hot, 0.14);
+    let color = BORDER.lerp_to_gamma(rgb(0x85888e), t);
+    ctx.layer_painter(handle.layer_id).rect_filled(edge, 0., color);
+}
+
+// egui rounds rectangle radii to whole points. Sample each half-point corner
+// at its two tangents and midpoint so the folder and rectangles match.
+fn rail_outline(corners: &[Pos2], stroke: Stroke) -> Shape {
+    const RADIUS: f32 = 0.5;
+    let n = corners.len();
+    let mut path = Vec::with_capacity(3 * n);
+    for (i, &corner) in corners.iter().enumerate() {
+        let a = (corners[(i + n - 1) % n] - corner).normalized();
+        let b = (corners[(i + 1) % n] - corner).normalized();
+        // The folder tab has two 45-degree turns. All other turns are 90 degrees.
+        let trim = if a.dot(b) < -0.5 { RADIUS * (std::f32::consts::SQRT_2 - 1.) } else { RADIUS };
+        let center = (a + b).normalized() * trim.hypot(RADIUS);
+        path.push(corner + a * trim);
+        path.push(corner + center - center.normalized() * RADIUS);
+        path.push(corner + b * trim);
+    }
+    Shape::closed_line(path, stroke)
+}
+
+fn sidebar_rail(ui: &mut Ui, panes: &mut Panes, parts: bool, reviewing: bool) {
+    let rail = ui.max_rect();
+    let p = ui.painter();
+    p.vline(rail.right() - 0.5, rail.y_range(), SEP);
+    if !parts && panes.section == 0 && !reviewing {
+        panes.section = 2;
+    }
+    let buttons = std::array::from_fn::<_, { SECTIONS.len() }, _>(|index| {
+        let slot = Rect::from_min_size(rail.min + vec2(0., 3. + index as f32 * RAIL), Vec2::splat(RAIL));
+        let enabled = !reviewing && (index != 0 || parts);
+        let sense = if enabled { Sense::click() } else { Sense::hover() };
+        let res = ui.interact(slot, Id::new(("sidebar", SECTIONS[index])), sense);
+        if enabled && res.clicked() {
+            panes.layout.left = !panes.layout.left || panes.section != index;
+            panes.section = index;
+        }
+        (res, enabled)
+    });
+    for (index, (res, enabled)) in buttons.into_iter().enumerate() {
+        let slot = res.rect;
+        let name = SECTIONS[index];
+        let selected = enabled && panes.layout.left && panes.section == index;
+        res.widget_info(|| {
+            WidgetInfo::selected(WidgetType::SelectableLabel, enabled && ui.is_enabled(), selected, name)
+        });
+        let hot = enabled && (res.hovered() || res.has_focus());
+        if selected || hot {
+            p.rect(
+                slot.shrink(5.),
+                2.,
+                if hot { BORDER } else { rgb(0x292a2d) },
+                BUTTON_BORDER,
+                StrokeKind::Inside,
+            );
+        }
+        if selected {
+            p.rect_filled(Rect::from_center_size(slot.left_center() + vec2(1., 0.), vec2(2., 24.)), 1., INK);
+        }
+        let stroke = Stroke::new(
+            1.6_f32,
+            if !enabled {
+                rgb(0x66696e)
+            } else if selected || hot {
+                Color32::WHITE
+            } else {
+                MUTED
+            },
+        );
+        let at = |x, y| slot.center() + vec2(x, y);
+        match index {
+            0 => {
+                p.add(rail_outline(&[at(-6.5, -6.5), at(6.5, -6.5), at(6.5, 6.5), at(-6.5, 6.5)], stroke));
+                p.circle_filled(at(-3., -3.), 1.3, stroke.color);
+                for d in [-4., 0., 4.] {
+                    for sign in [-1., 1.] {
+                        p.line_segment([at(d, sign * 6.), at(d, sign * 10.)], stroke);
+                        p.line_segment([at(sign * 6., d), at(sign * 10., d)], stroke);
+                    }
+                }
+            }
+            1 => {
+                p.add(rail_outline(&[at(-10., -9.), at(10., -9.), at(10., 4.), at(-10., 4.)], stroke));
+                p.line_segment([at(0., 4.), at(0., 8.5)], stroke);
+                p.line_segment([at(-5., 8.5), at(5., 8.5)], stroke);
+                p.add(Shape::line(
+                    vec![at(-7., 0.), at(-3., 0.), at(-3., -5.), at(3., -5.), at(3., 0.), at(7., 0.)],
+                    stroke,
+                ));
+            }
+            _ => {
+                p.add(rail_outline(
+                    &[at(-10., -8.), at(-3., -8.), at(0., -5.), at(10., -5.), at(10., 8.), at(-10., 8.)],
+                    stroke,
+                ));
+                p.line_segment([at(-10., -1.), at(10., -1.)], stroke);
+            }
+        }
+        if enabled {
+            res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name);
+        } else {
+            res.on_hover_text(if reviewing {
+                "Finish reviewing changes first"
+            } else {
+                "Parts · Available while editing wiring"
+            });
+        }
+    }
+    if reviewing {
+        let slot = Rect::from_min_size(rail.min + vec2(0., 3. + 3. * RAIL), Vec2::splat(RAIL));
+        if flat(ui, slot.shrink(5.), "±", panes.layout.left).on_hover_text("Changes").clicked() {
+            panes.layout.left = !panes.layout.left;
+        }
+    }
+}
+
 type MenuItem<'a> = &'a dyn Fn(&mut Ui, &str, &str, bool) -> bool;
 fn menu(ui: &mut Ui, name: &str, width: f32, column: f32, content: impl FnOnce(&mut Ui, MenuItem<'_>)) {
     let res = ui.button(name);
@@ -28,7 +156,7 @@ fn menu(ui: &mut Ui, name: &str, width: f32, column: f32, content: impl FnOnce(&
 }
 pub(crate) fn item(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool, column: f32) -> bool {
     let (r, res) = ui.allocate_exact_size(
-        vec2(ui.available_width(), 31.),
+        vec2(ui.available_width(), ((ui.ctx().content_rect().height() - 64.) / 18.).clamp(25., 31.)),
         if enabled { Sense::click() } else { Sense::hover() },
     );
     let selected = enabled && (res.hovered() || res.has_focus());
@@ -185,6 +313,42 @@ impl Panes {
         self.section = 2;
     }
 }
+fn file_tab(ui: &mut Ui, rect: Rect, name: &str, selected: bool) -> (bool, bool) {
+    let id = Id::new(("file-tab", name));
+    let mut label = rect;
+    label.max.x -= 28.;
+    let button = Rect::from_min_max(label.right_top(), rect.max);
+    let open = ui.interact(label, id, Sense::click());
+    let close = ui.interact(button, id.with("close"), Sense::click()).on_hover_text("Close tab");
+    let hot = open.hovered() || open.has_focus() || close.hovered() || close.has_focus();
+    let p = ui.painter();
+    if selected || hot {
+        p.rect_filled(rect, 0., if selected { rgb(0x292a2d) } else { rgb(0x212225) });
+    }
+    if selected {
+        p.hline(rect.left() + 12. ..=rect.right() - 10., rect.bottom() - 1., Stroke::new(2_f32, rgb(0xd6d8db)));
+    }
+    text(
+        p,
+        label.left_center() + vec2(12., 0.),
+        Align2::LEFT_CENTER,
+        name,
+        13.,
+        if selected || hot { Color32::WHITE } else { MUTED },
+    );
+    if selected || hot {
+        let c = button.center() - vec2(4., 0.);
+        let highlight = close.hovered() || close.has_focus();
+        if highlight {
+            p.rect(Rect::from_center_size(c, Vec2::splat(20.)), 2., BORDER, BUTTON_BORDER, StrokeKind::Inside);
+        }
+        for d in [vec2(4., 4.), vec2(4., -4.)] {
+            p.line_segment([c - d, c + d], Stroke::new(1.4_f32, if highlight { INK } else { MUTED }));
+        }
+    }
+    (open.clicked(), close.clicked())
+}
+
 impl App {
     pub fn quit(&mut self, ctx: &Context) {
         if self.dirty() || self.monitor.busy() {
@@ -221,8 +385,16 @@ impl App {
             let mut next = graph.clone();
             next["parts"]["uno"] =
                 embedded_lab::desktop::wiring_kind(&id).ok_or("Wiring requires a supported board.")?.into();
+            // Validate connected terminals independently of any unused pins the user exposed.
+            let saved = next.as_object_mut().and_then(|map| map.remove("board_slots"));
             let mut canvas = crate::Canvas::load(&next)
                 .map_err(|e| format!("Cannot switch boards. Check the connected pins. {e}"))?;
+            if let Some(slots) = saved
+                && self.canvas.same_pin_catalog(&canvas)
+            {
+                next["board_slots"] = slots;
+                canvas = crate::Canvas::load(&next)?;
+            }
             canvas.standalone_only = self.project.standalone_only();
             self.canvas = canvas;
             self.project.graph = Some(next);
@@ -426,6 +598,10 @@ impl App {
             if item(ui, "Build", "Ctrl+B", idle) {
                 self.ask_build(ui.ctx(), false, None)
             }
+            #[cfg(target_os = "linux")]
+            if item(ui, "Upload…", "Ctrl+U", idle && self.agent.ready()) {
+                self.ask_upload(ui.ctx())
+            }
             if item(ui, "Run & Check", "F5", idle && embedded_lab::desktop::supports_run_check(&self.board)) {
                 self.ask_build(ui.ctx(), true, None)
             }
@@ -433,12 +609,23 @@ impl App {
                 self.dialog = Some(Dialog::Delete(self.active.clone()))
             }
         });
-        menu(ui, "Tools", 280., 170., |ui, item| {
-            if item(ui, "Setup and folders…", "", true) {
+        menu(ui, "Tools", 294., 203., |ui, item| {
+            if item(ui, "Simulator setup…", "", true) {
                 self.dialog = Some(Dialog::Setup(Box::new(crate::setup::Status::new(&self.book))));
             }
             if item(ui, "Run history…", "", idle) {
                 self.dialog = Some(Dialog::History(crate::history::History::load(ui.ctx(), None)));
+            }
+            #[cfg(target_os = "linux")]
+            if item(ui, "USB serial ports…", "", true) {
+                self.dialog = Some(Dialog::Ports(crate::ports::Ports::load(ui.ctx())));
+            }
+            #[cfg(target_os = "linux")]
+            if item(ui, "Connect serial monitor…", "", true) {
+                self.dialog = Some(Dialog::SerialConnect(Box::new(crate::serial_port::Flow::new(
+                    ui.ctx(),
+                    self.monitor.baud,
+                ))));
             }
             if item(ui, "Serial monitor", "", true) {
                 self.monitor.tab = 2;
@@ -446,6 +633,15 @@ impl App {
             }
             if item(ui, "Go to first diagnostic", "F8", true) {
                 self.diagnostic()
+            }
+            separator(ui);
+            for (label, slow) in [("Replay 1 Hz", true), ("Replay 2 Hz", false)] {
+                if item(ui, label, "", idle) {
+                    let r = self.monitor.replay(slow);
+                    self.report(r);
+                    self.panes.section = 1;
+                    self.panes.layout.left = true;
+                }
             }
             separator(ui);
             let examples = [
@@ -463,29 +659,21 @@ impl App {
                     self.new_project(kind)
                 }
             }
-            for (label, slow) in [("Replay 1 Hz", true), ("Replay 2 Hz", false)] {
-                if item(ui, label, "", idle) {
-                    let r = self.monitor.replay(slow);
-                    self.report(r);
-                    self.panes.section = 1;
-                    self.panes.layout.left = true;
-                }
-            }
         });
         menu(ui, "Help", 195., 0., |ui, item| {
             if item(ui, "Keyboard shortcuts", "", true) {
                 self.dialog = Some(Dialog::Info(
                     "Keyboard shortcuts",
-                    "Ctrl+N   New sketch\nCtrl+Alt+N   New circuit\nCtrl+O   Open sketch\nCtrl+S   Save all\nCtrl+Shift+E   Show files\nCtrl+Tab   Next tab\nCtrl+F   Find\nCtrl+G   Go to line\nCtrl+B   Build\nF5   Run & Check\nEsc   Cancel build, drag or wire\nR   Rotate selection or placement\nSpace + drag   Pan\nF8   First diagnostic",
+                    "Ctrl+N   New sketch\nCtrl+Alt+N   New circuit\nCtrl+O   Open sketch\nCtrl+S   Save all\nCtrl+Shift+E   Show files\nCtrl+Tab   Next tab\nCtrl+F   Find\nCtrl+G   Go to line\nCtrl+B   Build\nCtrl+U   Upload review\nF5   Run & Check\nEsc   Cancel build, drag or wire\nR   Rotate selection or placement\nSpace + drag   Pan\nF8   First diagnostic",
                 ));
             }
             if item(ui, "About SiFlux", "", true) {
                 self.dialog = Some(Dialog::Info(
                     "About SiFlux",
                     if self.ai_disabled {
-                        "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP sketch simulation.\nReview all sources before approving a build. Physical devices are disabled."
+                        "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP sketch simulation.\nReview all sources before approving a build. Uno and Mega 2560 uploads require separate approval."
                     } else {
-                        "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP sketch simulation.\nReview all sources before approving a build. Physical devices are disabled. Send shares the indicated context with the official Codex CLI."
+                        "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP sketch simulation.\nReview all sources before approving a build. Uno and Mega 2560 uploads require separate approval. Send shares the indicated context with the official Codex CLI."
                     },
                 ));
             }
@@ -514,15 +702,17 @@ impl App {
         let p = ui.painter().clone();
         gradient(&p, r, rgb(0x292a2c), rgb(0x202123));
         p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1_f32, rgb(0x424346)));
-        let run_width = if self.project.graph.is_some() { 97. } else { 159. };
+        let compact_run = self.project.graph.is_some() || r.width() < 900.;
+        let run_width = if compact_run { 97. } else { 159. };
         let run = Rect::from_min_size(r.right_top() - vec2(run_width + 10., -6.), vec2(run_width, 32.));
-        let build = Rect::from_min_size(run.min - vec2(78., 0.), vec2(61., 32.));
-        let board_width = (r.width() - 670.).clamp(120., 216.);
+        let upload = Rect::from_min_size(run.min - vec2(92., 0.), vec2(76., 32.));
+        let build = Rect::from_min_size(upload.min - vec2(69., 0.), vec2(61., 32.));
+        let board_width = (r.width() - 753.).clamp(120., 216.);
         let board = Rect::from_min_size(build.min - vec2(board_width + 18., 1.), vec2(board_width, 34.));
         let end = if self.dev {
             (board.left() - 4.).min(r.left() + 420.)
         } else {
-            (board.left() - 86.).min(r.left() + 368.)
+            (board.left() - 4.).min(r.left() + 368.)
         };
         let menu = Rect::from_min_max(r.min + vec2(12., 6.), pos2(end, r.bottom() - 6.));
         let mut bar = pane(ui, menu, "menu");
@@ -544,29 +734,34 @@ impl App {
         }
         let mut chooser = pane(ui, board, "boards");
         chooser.visuals_mut().widgets.inactive.weak_bg_fill = FIELD;
-        chooser.spacing_mut().interact_size.y = 34.;
-        let mut selected = None;
-        chooser.add_enabled_ui(
-            !self.monitor.busy() && self.project.graph.as_ref().is_none_or(|g| g["version"] == 2),
-            |ui| {
-                ComboBox::from_id_salt("board").width(board.width()).selected_text(self.board_name()).show_ui(
-                    ui,
-                    |ui| {
-                        for (id, name) in &self.profiles {
-                            if self.project.graph.is_some() && embedded_lab::desktop::wiring_kind(id).is_none() {
-                                continue;
-                            }
-                            if ui.selectable_label(self.board == *id, name).clicked() && self.board != *id {
-                                selected = Some(id.clone());
-                            }
-                        }
-                    },
-                );
-            },
-        );
-        if let Some(id) = selected {
-            let result = self.select_board(id);
-            self.report(result);
+        if self.monitor.busy() || self.project.graph.as_ref().is_some_and(|g| g["version"] != 2) {
+            chooser.disable();
+        }
+        // Keep the distinguishing part of AVR variants visible even in a narrow toolbar.
+        let name = self.board_name();
+        let button_label = if name.contains("ATmega") {
+            name.trim_start_matches("Arduino ")
+                .replace("ATmega", "")
+                .replace(" (Old Bootloader)", " old")
+                .replace("Pro / Pro Mini", "Pro Mini")
+        } else {
+            name.to_owned()
+        };
+        let button = Button::new(button_label).truncate().right_text("›").corner_radius(2);
+        if chooser.add_sized(board.size(), button).on_hover_text(format!("Select board · {name}")).clicked() {
+            self.dialog = Some(Dialog::Board(crate::board_picker::Picker::new(self)));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let mut actions = pane(ui, upload, "upload");
+            let enabled = !self.monitor.busy() && self.agent.ready();
+            if actions
+                .add_enabled(enabled, Button::new("Upload").min_size(upload.size()))
+                .on_hover_text("Build and review a USB upload · Ctrl+U. Confirmation required.")
+                .clicked()
+            {
+                self.ask_upload(ui.ctx());
+            }
         }
         if self.monitor.busy() {
             if self.monitor.sample.ready {
@@ -599,7 +794,7 @@ impl App {
             &p,
             at + vec2(15., 0.),
             Align2::LEFT_CENTER,
-            if self.project.graph.is_some() { "Run  F5" } else { "Run & Check  F5" },
+            if compact_run { "Run  F5" } else { "Run & Check  F5" },
             13.,
             color,
         );
@@ -625,7 +820,7 @@ impl App {
             _ => {}
         }
     }
-    fn board_name(&self) -> &str {
+    pub(super) fn board_name(&self) -> &str {
         self.profiles.iter().find(|(id, _)| id == &self.board).map_or("No board", |(_, n)| n)
     }
     pub fn close_tab(&mut self) {
@@ -771,7 +966,7 @@ impl App {
                     if source {
                         separator(ui);
                         if item(ui, "Rename…", "", true, 0.) {
-                            self.dialog = Some(Dialog::FileName(Some(key.into()), key.into()));
+                            self.dialog = Some(Dialog::rename_file(key));
                         }
                         if item(ui, "Delete…", "", true, 0.) {
                             self.dialog = Some(Dialog::Delete(key.into()));
@@ -801,7 +996,7 @@ impl App {
                 }
             }
         }
-        if flat(ui, Rect::from_min_max(list.left_bottom(), r.max), "+ New file", false).clicked() {
+        if flat(ui, Rect::from_min_max(list.left_bottom(), r.max).shrink(3.), "+ New file", false).clicked() {
             self.dialog = Some(Dialog::new_file())
         }
     }
@@ -815,22 +1010,17 @@ impl App {
             pending.review.list(&mut body);
             return;
         }
-        let mut x = 0.;
-        let tabs = if r.width() < 285. {
-            [("Parts", 59.), ("Pins", 56.), ("Files", 60.)]
-        } else {
-            [("Parts", 74.), ("Pin inspector", 137.), ("Files", 74.)]
-        };
-        for (i, (name, w)) in tabs.into_iter().enumerate() {
-            if i == 0 && (!self.wiring || self.monitor.sample.ready) {
-                continue;
-            }
-            if tab(ui, x, name, w, self.panes.section == i).clicked() {
-                self.panes.section = i
-            }
-            x += w;
-        }
-        let area = Rect::from_min_max(r.min + vec2(0., 39.), r.max);
+        let heading = Rect::from_min_size(r.min, vec2(r.width(), 39.));
+        text(
+            ui.painter(),
+            heading.left_center() + vec2(14., 0.),
+            Align2::LEFT_CENTER,
+            SECTIONS[self.panes.section],
+            13.,
+            INK,
+        );
+        ui.painter().hline(heading.x_range(), heading.bottom() - 0.5, SEP);
+        let area = Rect::from_min_max(heading.left_bottom(), r.max);
         let mut body = pane(ui, area, "side");
         if self.panes.section == 0
             && self.wiring
@@ -883,7 +1073,9 @@ impl App {
                 if self.monitor.source.is_none() {
                     inspector.strong("Replay");
                 }
-                self.monitor.inspector(&mut inspector, stale);
+                ScrollArea::vertical()
+                    .id_salt("trace-inspector")
+                    .show(&mut inspector, |ui| self.monitor.inspector(ui, stale));
             } else if self.monitor.analyzer.available() {
                 if stale {
                     inspector.colored_label(Color32::YELLOW, "Previous snapshot");
@@ -926,7 +1118,8 @@ impl App {
         }
         let r = ui.max_rect();
         if self.active.is_empty() {
-            if flat(ui, r, "Open a project file    Ctrl+Shift+E", false).clicked() {
+            let button = Rect::from_center_size(r.center(), r.size().min(vec2(300., 32.)));
+            if flat(ui, button, "Open a project file    Ctrl+Shift+E", false).clicked() {
                 self.panes.files();
             }
             return;
@@ -935,46 +1128,49 @@ impl App {
         if !self.panes.tabs.contains(&self.active) {
             self.panes.tabs.push(self.active.clone())
         }
-        let search_width = (r.width() - 240.).clamp(70., 208.);
-        let find = Rect::from_min_size(r.right_top() + vec2(-search_width - 12., 6.), vec2(search_width, 29.));
-        let add = Rect::from_min_size(find.min - vec2(72., 0.), vec2(66., 29.));
-        let mut tabs = pane(ui, Rect::from_min_max(r.min, add.left_bottom() + vec2(0., 7.)), "tabs");
+        let bar = Rect::from_min_size(r.min, vec2(r.width(), 37.));
+        ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, SEP);
+        let Some(code) = self.project.files.get(&self.active) else { return };
+        let find = self.editor.search(ui, bar, code);
+        let strip = Rect::from_min_max(bar.min + vec2(3., 0.), pos2(find.left() - 33., bar.bottom()));
+        let mut tabs = pane(ui, strip, "tabs");
         let mut x = 0.;
         let mut close = false;
         ScrollArea::horizontal().scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden).show(
             &mut tabs,
             |ui| {
                 for name in &self.panes.tabs {
-                    let w = (name.len() as f32 * 7.8 + 65.).round();
-                    let selected = name == &self.active;
-                    if tab(ui, x, name, w - 27., selected).clicked() {
+                    let w = ui.painter().layout_no_wrap(name.clone(), FontId::monospace(13.), INK).size().x.ceil()
+                        + 52.;
+                    let rect = Rect::from_min_size(ui.max_rect().min + vec2(x, 0.), vec2(w, bar.height()));
+                    let (open, dismiss) = file_tab(ui, rect, name, name == &self.active);
+                    if open || dismiss {
                         self.active = name.clone();
+                        close = dismiss;
                     }
-                    let button = Rect::from_min_size(ui.max_rect().min + vec2(x + w - 27., 0.), vec2(27., 39.));
-                    if selected {
-                        ui.painter().rect_filled(button, 0., PAPER);
-                        ui.painter().hline(button.x_range(), button.top() + 1., Stroke::new(2_f32, INK));
-                    }
-                    if ui.interact(button, ui.id().with(("close", name)), Sense::click()).clicked() {
-                        self.active = name.clone();
-                        close = true
-                    }
-                    text(ui.painter(), button.center(), Align2::CENTER_CENTER, "×", 16., INK);
-                    x += w;
+                    x += w + 3.;
                 }
-                ui.set_min_size(vec2(x, 39.));
+                ui.set_min_size(vec2(x, bar.height()));
             },
         );
         if close {
             self.close_tab();
             return;
         }
-        if flat(ui, add, "+ File", false).clicked() {
+        let center = pos2((strip.left() + x).min(strip.right()) + 15., bar.center().y);
+        let add = Rect::from_center_size(center, Vec2::splat(30.));
+        let new = ui.interact(add, Id::new("new-file-tab"), Sense::click()).on_hover_text("New file");
+        if new.hovered() || new.has_focus() {
+            ui.painter().rect(add, 2., rgb(0x292a2d), BUTTON_BORDER, StrokeKind::Inside);
+        }
+        for d in [vec2(6., 0.), vec2(0., 6.)] {
+            ui.painter().line_segment([center - d, center + d], Stroke::new(1.4_f32, MUTED));
+        }
+        if new.clicked() {
             self.dialog = Some(Dialog::new_file())
         }
         if let Some(code) = self.project.files.get_mut(&self.active) {
-            self.editor.search(ui, find, code);
-            let paper = Rect::from_min_max(r.min + vec2(0., 42.), r.max);
+            let paper = Rect::from_min_max(bar.left_bottom(), r.max);
             ui.painter().rect_filled(paper, 0., PAPER);
             let mut source = pane(ui, paper, "source");
             if self.editor.show(&mut source, &self.active, code) {
@@ -1123,7 +1319,9 @@ impl App {
                 refreshed = self.agent.limits.show(ui);
             });
         });
-        let compose = Rect::from_min_max(r.left_bottom() - vec2(0., 125.), r.max);
+        // Leave space for two rows of history when the capture dock spans the window.
+        let compose_height = (r.height() - 170.).clamp(80., 125.);
+        let compose = Rect::from_min_max(r.left_bottom() - vec2(0., compose_height), r.max);
         let mut settings =
             pane(ui, Rect::from_min_max(compose.min - vec2(0., 62.), compose.right_top()), "chat-settings");
         settings.horizontal(|ui| {
@@ -1268,16 +1466,14 @@ impl App {
     fn status(&mut self, ui: &mut Ui) {
         let r = ui.max_rect();
         let left = r.min + vec2(8., 2.);
-        let side = Rect::from_min_size(left, vec2(116., 30.));
         let chat = Rect::from_min_size(r.right_top() - vec2(85., -2.), vec2(77., 30.));
         let output =
             Rect::from_min_size(chat.min - vec2(if self.ai_disabled { 7. } else { 89. }, 0.), vec2(84., 30.));
-        for (rect, label, on, index) in [
-            (side, "Side panel", &mut self.panes.layout.left, 0),
-            (output, "Output", &mut self.monitor.show, 1),
-            (chat, "Codex", &mut self.panes.layout.right, 2),
+        for (rect, label, on, is_chat) in [
+            (output, "Output", &mut self.monitor.show, false),
+            (chat, "Codex", &mut self.panes.layout.right, true),
         ] {
-            if index == 2 && self.ai_disabled {
+            if is_chat && self.ai_disabled {
                 continue;
             }
             if flat(ui, rect, &format!("  {label}"), *on).clicked() {
@@ -1286,15 +1482,15 @@ impl App {
             let icon = Rect::from_center_size(rect.left_center() + vec2(16., 0.), vec2(12., 12.));
             let pen = Stroke::new(1.3_f32, INK);
             ui.painter().rect_stroke(icon, 0., pen, StrokeKind::Inside);
-            if index == 1 {
+            if !is_chat {
                 ui.painter().hline(icon.x_range(), icon.bottom() - 4., pen);
             } else {
-                ui.painter().vline(icon.left() + 4. + index as f32 * 2., icon.y_range(), pen);
+                ui.painter().vline(icon.right() - 4., icon.y_range(), pen);
             }
         }
-        let mut x = side.right() + 24.;
+        let mut x = left.x + 6.;
         if self.project.graph.is_some() && self.agent.pending.is_none() {
-            let toggle = Rect::from_min_size(side.right_top() + vec2(12., 0.), vec2(108., 30.));
+            let toggle = Rect::from_min_size(left, vec2(108., 30.));
             let label = if self.wiring { "Show code" } else { "Show wiring" };
             if flat(ui, toggle, label, true).clicked() {
                 self.wiring = !self.wiring;
@@ -1315,14 +1511,31 @@ impl App {
             status.max.x = volume.left() - 14.;
         }
         let p = ui.painter().with_clip_rect(status);
-        if status.width() > 330. {
+        let line = if self.editor.notice.is_empty() { &self.notice } else { &self.editor.notice };
+        let notice = p.layout_no_wrap(line.clone(), FontId::monospace(12.), MUTED);
+        if status.width() > notice.size().x + 300. {
             let (line, col) = (self.editor.line + 1, self.editor.column + 1);
             let info = format!("Local   ·   Ln {line}, Col {col}   ·   UTF-8");
             text(&p, status.right_center(), Align2::RIGHT_CENTER, &info, 12., MUTED);
         }
-        let line = if self.editor.notice.is_empty() { &self.notice } else { &self.editor.notice };
-        text(&p, status.left_center(), Align2::LEFT_CENTER, line, 12., MUTED);
+        p.galley(status.left_center() - vec2(0., notice.size().y / 2.), notice, MUTED);
         ui.interact(status, ui.id().with("status"), Sense::hover()).on_hover_text(line);
+    }
+    fn output_panel(&mut self, ctx: &Context, frame: Frame, size: Vec2, reviewing: bool, wide_capture: bool) {
+        if self.monitor.show {
+            let stale = self.stale();
+            let panel = TopBottomPanel::bottom("output")
+                .resizable(true)
+                .default_height(self.panes.layout.output_height.unwrap_or(197.))
+                .min_height(if self.monitor.tab == 3 { (size.y * 0.32).min(280.) } else { 20. })
+                .max_height((size.y - if reviewing || wide_capture { 360. } else { 230. }).max(20.))
+                .frame(frame)
+                .show(ctx, |ui| self.monitor.output(ui, stale, self.wiring));
+            fade_divider(ctx, "output", panel.response.rect.with_max_y(panel.response.rect.top() + 2.));
+            if !reviewing {
+                self.panes.layout.output_height = Some(panel.response.rect.height());
+            }
+        }
     }
     pub fn layout(&mut self, ctx: &Context) {
         let title = format!("{}{}  —  SiFlux", self.project.name, if self.dirty() { " *" } else { "" });
@@ -1374,13 +1587,37 @@ impl App {
             self.header(ui)
         });
         TopBottomPanel::bottom("status").exact_height(34.).frame(frame).show(ctx, |ui| self.status(ui));
+        // Reserve enough horizontal space for both cursors and export controls.
+        // Keep the same dock across tabs so switching views doesn't move the tabs.
+        let layout = &self.panes.layout;
+        let parts = self.wiring && !self.monitor.sample.ready && self.project.graph.is_some();
+        let min_left = 180. + RAIL;
+        let left_width = if layout.left { layout.left_width.unwrap_or(side + 2.).max(min_left) } else { RAIL };
+        let right_width =
+            if layout.right && !self.ai_disabled { layout.right_width.unwrap_or(right + 2.) } else { 0. };
+        let wide_capture = self.monitor.analyzer.available() && width - left_width - right_width < 620.;
+        if wide_capture {
+            self.output_panel(ctx, frame, size, reviewing, wide_capture);
+        }
+        SidePanel::left("sidebar-rail")
+            .resizable(false)
+            .exact_width(RAIL)
+            .show_separator_line(false)
+            .frame(Frame::NONE.fill(PAPER))
+            .show(ctx, |ui| {
+                if !enabled {
+                    ui.disable();
+                }
+                sidebar_rail(ui, &mut self.panes, parts, reviewing);
+            });
+        // Saved widths include the rail, so existing layouts keep their divider position.
         for left in [true, false] {
             let layout = &self.panes.layout;
             let available = ctx.available_rect().width();
             let panel = if left && layout.left {
                 SidePanel::left("side")
-                    .default_width(layout.left_width.unwrap_or(side + 2.))
-                    .width_range(180. ..=side.max(width * 0.36))
+                    .default_width(layout.left_width.unwrap_or(side + 2.) - RAIL)
+                    .width_range(180. ..=(side.max(width * 0.36) - RAIL).max(180.))
             } else if !left && !self.ai_disabled && layout.right && (!reviewing || available >= 604.) {
                 let max = right.max(width * 0.38);
                 SidePanel::right("chat")
@@ -1393,34 +1630,21 @@ impl App {
                 if !enabled {
                     ui.disable();
                 }
-                if left {
-                    self.sidebar(ui)
-                } else {
-                    self.chat(ui)
-                }
-                let rect = ui.max_rect();
-                let start = if left { rect.right_top() - vec2(2., 0.) } else { rect.min };
-                ui.painter().rect_filled(Rect::from_min_size(start, vec2(2., rect.height())), 0., BORDER);
+                if left { self.sidebar(ui) } else { self.chat(ui) }
             });
-            let width = Some(panel.response.rect.width());
+            let rect = panel.response.rect;
             if left {
-                self.panes.layout.left_width = width;
-            } else if !reviewing {
-                self.panes.layout.right_width = width;
+                fade_divider(ctx, "side", rect.with_min_x(rect.right() - 2.));
+                self.panes.layout.left_width = Some(rect.width() + RAIL);
+            } else {
+                fade_divider(ctx, "chat", rect.with_max_x(rect.left() + 2.));
+                if !reviewing {
+                    self.panes.layout.right_width = Some(rect.width());
+                }
             }
         }
-        if self.monitor.show {
-            let stale = self.stale();
-            let panel = TopBottomPanel::bottom("output")
-                .resizable(true)
-                .default_height(self.panes.layout.output_height.unwrap_or(197.))
-                .min_height(if self.monitor.tab == 3 { (size.y * 0.32).min(280.) } else { 20. })
-                .max_height((size.y - if reviewing { 360. } else { 230. }).max(20.))
-                .frame(frame)
-                .show(ctx, |ui| self.monitor.output(ui, stale, self.wiring));
-            if !reviewing {
-                self.panes.layout.output_height = Some(panel.response.rect.height());
-            }
+        if !wide_capture {
+            self.output_panel(ctx, frame, size, reviewing, wide_capture);
         }
         if let Some(format) = self.monitor.analyzer.export.take()
             && self.export.is_none()
@@ -1437,7 +1661,7 @@ impl App {
             && let Some(job) = self.export.take()
         {
             self.notice = job.join().unwrap_or_else(|_| "Trace export interrupted".into());
-            self.monitor.analyzer.message = self.notice.clone();
+            self.monitor.analyzer.message.clear();
             ctx.request_repaint();
         } else if self.export.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));

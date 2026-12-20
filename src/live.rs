@@ -30,7 +30,9 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use crate::boards::{Board, Pins, UNO};
 
 #[cfg(feature = "desktop")]
-mod esp32;
+pub(crate) mod esp32;
+#[cfg(all(feature = "desktop", target_os = "linux"))]
+pub(crate) mod firmware;
 #[cfg(all(feature = "desktop", target_os = "linux"))]
 pub(crate) mod history;
 
@@ -130,7 +132,7 @@ fn tool(root: &Path, name: &str) -> PathBuf {
     root.join(format!("{name}{}", env::consts::EXE_SUFFIX))
 }
 
-fn check_path(path: &Path) -> Result<()> {
+pub(crate) fn check_path(path: &Path) -> Result<()> {
     #[cfg(unix)]
     if path.canonicalize()? != path {
         return Err("linked tool path".into());
@@ -195,7 +197,7 @@ fn observer_path(root: &Path, record: &mut Observer, target: Target) -> Result<P
         revision = older;
     }
     let dir = validate_root(root.join(format!("observe-{revision}")))
-        .map_err(|_| "Choose Tools → Setup and folders → Install AVR sketch simulator.")?;
+        .map_err(|_| "Choose Tools → Simulator setup → Install AVR sketch simulator.")?;
     let path = dir.join("observe");
     check_path(&path)?;
     let digest = String::from_utf8(read(&dir.join("sha256"), 64)?)?;
@@ -648,13 +650,31 @@ impl Tools {
         let dir = self.begin(&run, "desktop", source)?;
         let hashes = save_tabs(&dir, source, &sketch.tabs)?;
         if let Pins::Esp32(chip) = sketch.board.pins {
-            return esp32::build(control, &self.root, &dir, sketch, chip, &run, hashes);
+            let esp = esp32::build(control, &self.root, &dir, sketch, chip, &run, hashes)?;
+            #[cfg(target_os = "linux")]
+            if !sketch.simulate
+                && sketch.panel.is_none()
+                && let Some(firmware) = esp.firmware
+                && esp.result["firmware"].is_object()
+            {
+                let mut slot = control.firmware.lock().map_err(|_| "Firmware handoff unavailable")?;
+                control.check(Instant::now() + Duration::from_secs(1))?;
+                *slot = Some(firmware);
+            }
+            return Ok(esp.result);
         }
         let build = compile(control, &self.root, &dir, source, &sketch.tabs, sketch.board)?;
         let mut result = json!({"schema":1,"run":run,"board":sketch.board.fqbn,"source_sha256":hashes,
             "cli_sha256":build.observer.arduino_cli,"core":"arduino:avr@1.8.8","build_args":sketch.board.args(),
             "compile_ms":build.build_ms,"compile_logs":build.logs,"flash_bytes":build.flash.len(),
             "flash_sha256":sha(&build.flash),"hex_sha256":sha(&build.hex),"simulation_requested":sketch.simulate});
+        #[cfg(target_os = "linux")]
+        if firmware::upload_spec(sketch.board.id).is_some() {
+            match firmware::prepare(sketch.board, &build.hex, &build.flash) {
+                Ok(manifest) => result["firmware"] = manifest,
+                Err(error) => result["firmware_error"] = json!(error.to_string()),
+            }
+        }
         if let Some(plan) = &sketch.panel {
             #[cfg(target_os = "linux")]
             {
@@ -847,6 +867,14 @@ impl Tools {
             );
         } else {
             fs::remove_dir_all(dir.join("work"))?;
+            #[cfg(target_os = "linux")]
+            if result["firmware"].is_object() {
+                let mut slot = control.firmware.lock().map_err(|_| "Firmware handoff unavailable")?;
+                control.check(Instant::now() + Duration::from_secs(1))?;
+                fs::remove_file(dir.join("incomplete"))?;
+                *slot = Some(crate::desktop::ports::upload::Firmware::avr(build.board, build.hex, build.flash));
+                return Ok(result);
+            }
         }
         fs::remove_file(dir.join("incomplete"))?;
         Ok(result)

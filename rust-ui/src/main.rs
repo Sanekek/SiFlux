@@ -1,4 +1,5 @@
 mod agent;
+mod board_picker;
 mod canvas;
 mod chrome;
 mod codex;
@@ -7,15 +8,21 @@ mod folder;
 mod history;
 mod limits;
 mod picker;
+#[cfg(target_os = "linux")]
+mod ports;
 mod preferences;
 mod preview;
 mod project;
 mod route;
 mod run;
+#[cfg(target_os = "linux")]
+mod serial_port;
 mod setup;
 mod store;
 mod symbol;
 mod theme;
+#[cfg(target_os = "linux")]
+mod upload;
 use canvas::{Canvas, TEAL};
 use editor::Editor;
 use eframe::egui::*;
@@ -71,12 +78,16 @@ fn main() -> eframe::Result {
         opts,
         Box::new(move |cc| {
             theme::setup(&cc.egui_ctx);
+            #[cfg(target_os = "linux")]
+            if let Ok(root) = setup::tools() {
+                app.check_upload_recovery(root, cc.egui_ctx.clone());
+            }
             let status = setup::Status::new(&app.book);
             if !status.ready(embedded_lab::desktop::Requirement::Analog) {
                 if !app.dirty() && app.dialog.is_none() {
                     app.dialog = Some(Dialog::Setup(Box::new(status)));
                 } else {
-                    app.notice = "Check AVR simulator compatibility in Tools → Setup and folders".into();
+                    app.notice = "Check AVR simulator compatibility in Tools → Simulator setup".into();
                 }
             }
             Ok(Box::new(app))
@@ -92,7 +103,7 @@ enum FileClipboard {
 impl FileClipboard {
     fn paste(&self) -> Dialog {
         match self {
-            Self::Cut(name) => Dialog::FileName(Some(name.clone()), name.clone()),
+            Self::Cut(name) => Dialog::rename_file(name),
             Self::Copy(name, text) => Dialog::PasteCopy(name.clone(), text.clone()),
         }
     }
@@ -102,25 +113,45 @@ enum Dialog {
     PasteCopy(String, String),
     Sample,
     Info(&'static str, &'static str),
-    FileName(Option<String>, String),
+    FileName {
+        original: Option<String>,
+        name: String,
+        error: String,
+        focus: bool,
+    },
     Save(String, bool),
     Open(Box<picker::Picker>),
+    Board(board_picker::Picker),
     Setup(Box<setup::Status>),
     History(history::History),
+    #[cfg(target_os = "linux")]
+    Ports(ports::Ports),
+    #[cfg(target_os = "linux")]
+    SerialConnect(Box<serial_port::Flow>),
+    #[cfg(target_os = "linux")]
+    Upload(Box<upload::Flow>),
+    #[cfg(target_os = "linux")]
+    InterruptedUpload(embedded_lab::desktop::ports::upload::Interrupted),
     Replace(Project, bool),
     Close(Option<String>),
-    Build(Snapshot),
+    Build(Snapshot, Option<String>),
     Proposal(String),
     CircuitDiff,
     Review(Project, Project, String),
     Delete(String),
-    Preferences { dev: bool, ai_disabled: bool },
+    Preferences {
+        dev: bool,
+        ai_disabled: bool,
+    },
     Preview(Box<preview::Preview>),
 }
 
 impl Dialog {
     fn new_file() -> Self {
-        Self::FileName(None, String::new())
+        Self::FileName { original: None, name: String::new(), error: String::new(), focus: true }
+    }
+    fn rename_file(name: &str) -> Self {
+        Self::FileName { original: Some(name.into()), name: name.into(), error: String::new(), focus: true }
     }
 }
 
@@ -144,6 +175,8 @@ struct App {
     monitor: Monitor,
     export: Option<std::thread::JoinHandle<String>>,
     dialog: Option<Dialog>,
+    #[cfg(target_os = "linux")]
+    recovery: Option<upload::Recovery>,
     notice: String,
     draft_due: Option<Instant>,
     closing: bool,
@@ -178,6 +211,8 @@ impl App {
             monitor: Monitor::initial(false),
             export: None,
             dialog: None,
+            #[cfg(target_os = "linux")]
+            recovery: None,
             notice: "Ready".into(),
             draft_due: None,
             closing: false,
@@ -400,17 +435,26 @@ impl App {
                         return;
                     }
                 }
-                if self.book.trusted(&self.project, &self.board) {
-                    self.start_build(ctx, b)
-                } else {
-                    self.dialog = Some(Dialog::Build(b))
-                }
+                self.approve_build(ctx, b)
             }
             Err(e) => self.notice = e.to_string(),
         }
     }
+    fn approve_build(&mut self, ctx: &Context, snapshot: Snapshot) {
+        if self.book.trusted(&self.project, &self.board) {
+            self.start_build(ctx, snapshot)
+        } else {
+            self.dialog = Some(Dialog::Build(snapshot, None))
+        }
+    }
     fn start_build(&mut self, ctx: &Context, snapshot: Snapshot) {
+        #[cfg(target_os = "linux")]
+        let for_upload = snapshot.for_upload;
         let result = self.monitor.start(snapshot, ctx.clone());
+        #[cfg(target_os = "linux")]
+        if for_upload && result.is_ok() {
+            self.dialog = Some(Dialog::Upload(Box::new(upload::Flow::Building)));
+        }
         self.report(result);
     }
     fn matches_snapshot(&self, snapshot: &Snapshot) -> bool {
@@ -421,6 +465,11 @@ impl App {
         let ctrl = |key, extra| ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | extra, key));
         let plain = |key| ctrl(key, Modifiers::NONE);
         let shift = |key| ctrl(key, Modifiers::SHIFT);
+        #[cfg(target_os = "linux")]
+        if idle && plain(Key::U) {
+            self.ask_upload(ctx);
+            return;
+        }
         if idle && plain(Key::O) {
             self.open_menu()
         } else if plain(Key::Q) {
@@ -471,13 +520,25 @@ impl App {
         let mut modal = Modal::new(Id::new("confirm"));
         match &dialog {
             Dialog::Close(_) => {
-                modal = modal.frame(Frame::popup(&ctx.style()).inner_margin(14));
+                modal = modal.frame(
+                    Frame::popup(&ctx.style())
+                        .inner_margin(Margin::symmetric(16, 16))
+                        .corner_radius(4)
+                        .fill(theme::PANEL)
+                        .stroke(theme::SEP),
+                );
+            }
+            Dialog::FileName { .. } | Dialog::Build(..) | Dialog::Setup(_) | Dialog::Board(_) => {
+                modal = modal.frame(
+                    Frame::popup(&ctx.style())
+                        .inner_margin(0)
+                        .corner_radius(4)
+                        .fill(theme::PANEL)
+                        .stroke(theme::SEP),
+                );
             }
             Dialog::Open(_) => {
                 modal = modal.frame(Frame::popup(&ctx.style()).inner_margin(20).corner_radius(3));
-            }
-            Dialog::Build(_) | Dialog::Setup(_) => {
-                modal = modal.frame(Frame::popup(&ctx.style()).inner_margin(22));
             }
             _ => {}
         }
@@ -485,33 +546,77 @@ impl App {
             self.dialog = Some(dialog)
         }
     }
+    fn dialog_button(ui: &mut Ui, label: &str, width: f32, primary: bool, color: Color32) -> Response {
+        let widgets = &mut ui.visuals_mut().widgets;
+        widgets.inactive.weak_bg_fill = if primary { theme::BORDER } else { theme::rgb(0x222326) };
+        widgets.hovered.weak_bg_fill = theme::rgb(if primary { 0x46484c } else { 0x292a2d });
+        widgets.hovered.expansion = 0.;
+        let button = Button::new(RichText::new(label).color(color)).corner_radius(2);
+        ui.add_sized([width, 30.], button)
+    }
     fn close_dialog(&mut self, ui: &mut Ui, ctx: &Context, error: &mut Option<String>) -> bool {
         let dirty = self.dirty();
         let busy = self.monitor.busy() || self.agent.busy();
-        ui.set_width(if dirty { 400. } else { 290. });
-        ui.heading("Close SiFlux?");
-        if dirty {
-            ui.add(
-                Label::new(
-                    RichText::new(format!("Unsaved changes in {}", self.project.main())).color(theme::MUTED),
-                )
-                .wrap(),
-            );
+        use theme::{INK, MUTED, rgb};
+        let offer_save = dirty || !self.saved;
+        ui.set_width(if offer_save || busy || error.is_some() { 402. } else { 260. });
+        ui.spacing_mut().item_spacing = vec2(8., 8.);
+        ui.horizontal(|ui| {
+            let (icon, _) = ui.allocate_exact_size(vec2(19., 18.), Sense::hover());
+            let at = |x, y| icon.min + vec2(x, y);
+            let p = ui.painter();
+            let stroke = Stroke::new(1.4_f32, MUTED);
+            if offer_save {
+                p.add(Shape::closed_line(
+                    vec![at(2., 2.), at(13., 2.), at(16., 5.), at(16., 16.), at(2., 16.)],
+                    stroke,
+                ));
+                p.add(Shape::line(vec![at(6., 2.), at(6., 7.), at(12., 7.), at(12., 2.)], stroke));
+                p.add(Shape::line(vec![at(5., 16.), at(5., 10.), at(13., 10.), at(13., 16.)], stroke));
+            } else {
+                p.add(Shape::line(vec![at(9., 2.), at(2., 2.), at(2., 16.), at(9., 16.)], stroke));
+                p.line_segment([at(6., 9.), at(16., 9.)], stroke);
+                p.add(Shape::line(vec![at(12., 5.), at(16., 9.), at(12., 13.)], stroke));
+            }
+            let title = if offer_save { "Save changes before quitting?" } else { "Quit SiFlux?" };
+            ui.label(RichText::new(title).size(14.).color(INK));
+        });
+        if offer_save || busy || error.is_some() {
+            Frame::NONE.inner_margin(Margin { left: 27, ..Default::default() }).show(ui, |ui| {
+                if offer_save {
+                    let status = if dirty { "has unsaved changes." } else { "hasn't been saved yet." };
+                    ui.add(
+                        Label::new(RichText::new(format!("{} {status}", self.project.main())).color(MUTED)).wrap(),
+                    );
+                }
+                if busy {
+                    ui.colored_label(Color32::LIGHT_RED, "Active operations will be cancelled.");
+                }
+                if let Some(message) = error.as_deref() {
+                    ui.add(Label::new(RichText::new(message).size(12.5).color(Color32::LIGHT_RED)).wrap());
+                }
+            });
         }
-        if busy {
-            ui.colored_label(Color32::LIGHT_RED, "Active operations will be cancelled.");
-        }
-        if let Some(message) = error.as_deref() {
-            ui.add_space(8.);
-            ui.add(Label::new(RichText::new(message).size(12.5).color(Color32::LIGHT_RED)).wrap());
-        }
-        ui.add_space(6.);
+        ui.add_space(11.);
         let (save, quit, cancel) = ui
-            .with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let save = (dirty || !self.saved) && ui.button("Save and quit").clicked();
-                let quit = ui.button("Quit").on_hover_text("Quit SiFlux").clicked();
-                let cancel = ui.button("Cancel").on_hover_text("Return to SiFlux (Esc)").clicked();
-                (save, quit, cancel)
+            .horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let save = offer_save && Self::dialog_button(ui, "Save and quit", 125., true, INK).clicked();
+                    let quit =
+                        if offer_save {
+                            Self::dialog_button(ui, "Don’t save", 102., false, rgb(0xd8b3ae)).on_hover_text(
+                                if dirty { "Quit and keep a recovery draft" } else { "Quit without saving" },
+                            )
+                        } else {
+                            Self::dialog_button(ui, "Quit", 73., true, INK)
+                        }
+                        .clicked();
+                    let cancel = Self::dialog_button(ui, "Cancel", 73., false, MUTED)
+                        .on_hover_text("Return to SiFlux (Esc)")
+                        .clicked();
+                    (save, quit, cancel)
+                })
+                .inner
             })
             .inner;
         let result = if cancel {
@@ -541,10 +646,287 @@ impl App {
         ctx.send_viewport_cmd(ViewportCommand::Close);
         false
     }
+    fn file_name_dialog(
+        &mut self,
+        ui: &mut Ui,
+        original: Option<&str>,
+        name: &mut String,
+        error: &mut String,
+        focus: &mut bool,
+    ) -> bool {
+        use theme::{INK, MUTED, SEP, rgb, text};
+        let rename = original.is_some();
+        ui.set_width(408.);
+        ui.spacing_mut().item_spacing = vec2(8., 0.);
+        let (header, _) = ui.allocate_exact_size(vec2(ui.available_width(), 39.), Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(header, CornerRadius { nw: 3, ne: 3, ..Default::default() }, rgb(0x1e1f22));
+        p.hline(header.x_range(), header.bottom() - 0.5, SEP);
+        let at = |x: f32, y| header.left_center() + vec2(14. + x, y);
+        let stroke = Stroke::new(1.35_f32, MUTED);
+        p.add(Shape::closed_line(
+            vec![at(2., -7.5), at(9., -7.5), at(14., -2.5), at(14., 7.5), at(2., 7.5)],
+            stroke,
+        ));
+        p.add(Shape::line(vec![at(9., -7.5), at(9., -2.5), at(14., -2.5)], stroke));
+        p.line_segment([at(5., 2.), at(11., 2.)], stroke);
+        if rename {
+            p.line_segment([at(5., 5.), at(11., 5.)], stroke);
+        } else {
+            p.line_segment([at(8., -1.), at(8., 5.)], stroke);
+        }
+        text(p, at(26., 0.), Align2::LEFT_CENTER, if rename { "Rename file" } else { "New file" }, 13., INK);
+
+        Frame::NONE
+            .inner_margin(14)
+            .show(ui, |ui| {
+                ui.set_width(380.);
+                let background = ui.painter().add(Shape::Noop);
+                let field = ui.add(
+                    TextEdit::singleline(name)
+                        .frame(false)
+                        .hint_text("File name")
+                        .desired_width(f32::INFINITY)
+                        .margin(Margin::symmetric(10, 10))
+                        .char_limit(256),
+                );
+                if std::mem::take(focus) {
+                    field.request_focus();
+                }
+                if field.changed() {
+                    error.clear();
+                }
+                let border = if !error.is_empty() {
+                    rgb(0xcf7976)
+                } else if field.has_focus() {
+                    rgb(0x86898f)
+                } else {
+                    rgb(0x67696e)
+                };
+                ui.painter().set(
+                    background,
+                    epaint::RectShape::new(
+                        field.rect,
+                        2.,
+                        theme::FIELD,
+                        Stroke::new(1_f32, border),
+                        StrokeKind::Inside,
+                    ),
+                );
+                if !error.is_empty() {
+                    ui.add_space(7.);
+                    ui.add(Label::new(RichText::new(error.as_str()).size(12.).color(rgb(0xff9794))).wrap());
+                }
+                ui.add_space(12.);
+                let (submit, cancel) = ui
+                    .horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let action = if rename { "Rename" } else { "Create" };
+                            let submit = Self::dialog_button(ui, action, 73., true, INK).clicked();
+                            let cancel = Self::dialog_button(ui, "Cancel", 73., false, MUTED).clicked();
+                            (submit, cancel)
+                        })
+                        .inner
+                    })
+                    .inner;
+                if cancel || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    return false;
+                }
+                if !(submit || field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) {
+                    return true;
+                }
+                let result = if name.is_empty() {
+                    Err("Enter a file name.".into())
+                } else {
+                    self.project.with_file_name(original, name)
+                };
+                match result {
+                    Err(e) => {
+                        *error = e.to_string();
+                        field.request_focus();
+                        true
+                    }
+                    Ok(new) => {
+                        self.panes.clear_selection();
+                        self.project = new;
+                        self.edited();
+                        if let Some(old) = original {
+                            self.clear_cut(old);
+                            for tab in &mut self.panes.tabs {
+                                if tab == old {
+                                    tab.clone_from(name);
+                                }
+                            }
+                            if self.active == old {
+                                self.active.clone_from(name);
+                            }
+                        } else {
+                            self.active.clone_from(name);
+                            self.wiring = false;
+                        }
+                        self.editor.session += 1;
+                        false
+                    }
+                }
+            })
+            .inner
+    }
+    fn build_dialog(&mut self, ui: &mut Ui, snapshot: &Snapshot, error: &mut Option<String>) -> bool {
+        use theme::{INK, MUTED, SEP, rgb, text};
+        if !self.matches_snapshot(snapshot) {
+            self.notice = "Snapshot changed. Review the new request.".into();
+            return false;
+        }
+        let operation = if snapshot.project.standalone_only() {
+            "Build only · standalone project"
+        } else if snapshot.requirement == embedded_lab::desktop::Requirement::Esp && snapshot.simulate {
+            if snapshot.board == "esp32s2" {
+                "Simulate GPIO registers · S2 prototype with S3 CPU model"
+            } else {
+                "Simulate GPIO registers in QEMU (experimental)"
+            }
+        } else if snapshot.probing {
+            "Build and sample GPIO / UART"
+        } else if snapshot.simulate && snapshot.board == "esp32s2" {
+            "Check GPIO13 in the experimental S2 prototype (S3 CPU model, limited peripherals)"
+        } else if snapshot.simulate && embedded_lab::desktop::check_pin(&snapshot.board) == Some("GPIO13") {
+            "Build and check GPIO13 registers in QEMU (experimental)"
+        } else if snapshot.simulate {
+            "Build and simulate"
+        } else {
+            "Build only"
+        };
+        #[cfg(target_os = "linux")]
+        let operation = if snapshot.for_upload { "Build for upload review" } else { operation };
+        ui.set_width(496.);
+        ui.spacing_mut().item_spacing = vec2(8., 0.);
+        let (header, _) = ui.allocate_exact_size(vec2(496., 41.), Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(header, CornerRadius { nw: 3, ne: 3, ..Default::default() }, rgb(0x1e1f22));
+        p.hline(header.x_range(), header.bottom() - 0.5, SEP);
+        let at = |x, y| header.min + vec2(x, y);
+        let stroke = Stroke::new(1.35_f32, MUTED);
+        p.add(Shape::closed_line(
+            vec![
+                at(25., 13.),
+                at(32., 15.5),
+                at(32., 20.),
+                at(31., 23.5),
+                at(28., 26.5),
+                at(25., 28.),
+                at(22., 26.5),
+                at(19., 23.5),
+                at(18., 20.),
+                at(18., 15.5),
+            ],
+            stroke,
+        ));
+        p.add(Shape::line(vec![at(22., 20.), at(24., 22.), at(28., 18.)], stroke));
+        text(p, at(43., 20.5), Align2::LEFT_CENTER, "Trust this project?", 14., INK);
+        let (cancel, remember, once) = Frame::NONE
+            .inner_margin(Margin::symmetric(16, 15))
+            .show(ui, |ui| {
+                ui.set_width(464.);
+                let main = snapshot.project.main();
+                let board = format!("Board · {}", snapshot.board);
+                let width =
+                    |s: &str, size| ui.painter().layout_no_wrap(s.into(), FontId::monospace(size), INK).size().x;
+                let inline =
+                    width(&main, 13.) + width(&board, 12.) + width(operation, 13.) + 24. <= ui.available_width();
+                ui.horizontal(|ui| {
+                    ui.colored_label(TEAL, &main);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if inline {
+                            ui.colored_label(INK, operation);
+                        }
+                        ui.label(RichText::new(board).size(12.).color(MUTED));
+                    });
+                });
+                if !inline {
+                    ui.add_space(5.);
+                    ui.add(Label::new(RichText::new(operation).color(INK)).wrap());
+                }
+                let graph = snapshot.project.graph.as_ref().filter(|_| snapshot.simulate);
+                let mut files = snapshot.project.firmware().filter(|(name, _)| **name != main).peekable();
+                if files.peek().is_some() || graph.is_some() {
+                    ui.add_space(6.);
+                    ScrollArea::both().max_height(220.).auto_shrink([false, true]).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 4.;
+                        for (name, _) in files {
+                            ui.colored_label(TEAL, name);
+                        }
+                        if let Some(graph) = graph {
+                            ui.monospace(format!("{graph:#}"));
+                        }
+                    });
+                }
+                if snapshot.project.standalone_only() {
+                    ui.add_space(6.);
+                    ui.add(Label::new(crate::project::ESP_ADC_SIMULATION_LIMIT).wrap());
+                }
+                ui.add_space(12.);
+                ui.horizontal(|ui| {
+                    let amber = rgb(0xdfbf93);
+                    let (icon, _) = ui.allocate_exact_size(Vec2::splat(18.), Sense::hover());
+                    let at = |x, y| icon.min + vec2(x, y);
+                    let stroke = Stroke::new(1.35_f32, amber);
+                    ui.painter().add(Shape::closed_line(vec![at(9., 2.), at(17., 16.), at(1., 16.)], stroke));
+                    ui.painter().line_segment([at(9., 6.), at(9., 11.)], stroke);
+                    ui.painter().circle_filled(at(9., 13.5), 0.85, amber);
+                    ui.label(RichText::new("Build tools run locally without a sandbox.").size(12.).color(amber));
+                });
+                ui.add_space(15.);
+                ui.label(
+                    RichText::new("Saved trust applies only to this version and board.").size(12.).color(MUTED),
+                );
+                if let Some(message) = error.as_deref() {
+                    ui.add_space(7.);
+                    ui.add(Label::new(RichText::new(message).color(Color32::LIGHT_RED)).wrap());
+                }
+                ui.add_space(16.);
+                let (remember, once) = if snapshot.simulate || snapshot.probing {
+                    ("Trust and run", "Run once")
+                } else {
+                    ("Trust and build", "Build once")
+                };
+                ui.horizontal(|ui| {
+                    let cancel = Self::dialog_button(ui, "Cancel", 73., false, MUTED).clicked();
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let once = Self::dialog_button(ui, once, 102., true, INK).clicked();
+                        let remember = Self::dialog_button(ui, remember, 141., false, MUTED).clicked();
+                        (cancel, remember, once)
+                    })
+                    .inner
+                })
+                .inner
+            })
+            .inner;
+        if cancel || ui.input(|i| i.key_pressed(Key::Escape)) {
+            return false;
+        }
+        if !remember && !once {
+            return true;
+        }
+        if remember && let Err(e) = self.book.trust(&snapshot.project, &snapshot.board) {
+            *error = Some(format!("Could not save trust. {e}"));
+            ui.ctx().request_repaint();
+            return true;
+        }
+        self.start_build(ui.ctx(), snapshot.clone());
+        false
+    }
     fn dialog_body(&mut self, ui: &mut Ui, dialog: &mut Dialog) -> bool {
         let ctx = ui.ctx().clone();
         let mut keep = true;
-        if !matches!(dialog, Dialog::Close(_) | Dialog::Open(_)) {
+        if !matches!(
+            dialog,
+            Dialog::Close(_)
+                | Dialog::Open(_)
+                | Dialog::FileName { .. }
+                | Dialog::Build(..)
+                | Dialog::Setup(_)
+                | Dialog::Board(_)
+        ) {
             ui.set_width(510.);
         }
         match dialog {
@@ -596,44 +978,32 @@ impl App {
                     }
                 }
             }
-            Dialog::FileName(original, name) => {
-                let rename = original.is_some();
-                ui.heading(if rename { "Rename file" } else { "Add file" });
-                ui.label(if rename || self.ai_disabled {
-                    "File name (.h or .cpp)"
-                } else {
-                    "File name (.h, .cpp or AGENTS.md)"
-                });
-                ui.text_edit_singleline(name);
-                if ui.button(if rename { "Rename" } else { "Add" }).clicked() {
-                    match self.project.with_file_name(original.as_deref(), name) {
-                        Err(e) => self.notice = e.to_string(),
-                        Ok(new) => {
-                            self.panes.clear_selection();
-                            self.project = new;
-                            self.edited();
-                            if let Some(old) = original {
-                                self.clear_cut(old);
-                                for tab in &mut self.panes.tabs {
-                                    if tab == old {
-                                        tab.clone_from(name);
-                                    }
-                                }
-                                if self.active == *old {
-                                    self.active.clone_from(name);
-                                }
-                            } else {
-                                self.active.clone_from(name);
-                                self.wiring = false;
-                            }
-                            self.editor.session += 1;
-                            keep = false;
-                        }
-                    }
-                }
+            Dialog::FileName { original, name, error, focus } => {
+                return self.file_name_dialog(ui, original.as_deref(), name, error, focus);
             }
             Dialog::History(history) => return history.show(ui),
+            #[cfg(target_os = "linux")]
+            Dialog::Ports(ports) => return ports.show(ui),
+            #[cfg(target_os = "linux")]
+            Dialog::SerialConnect(flow) => return flow.show(ui, self),
+            #[cfg(target_os = "linux")]
+            Dialog::Upload(flow) => return flow.show(ui, self),
+            #[cfg(target_os = "linux")]
+            Dialog::InterruptedUpload(attempt) => {
+                ui.heading("Upload interrupted");
+                ui.label("Firmware state is uncertain. SiFlux removed the temporary upload files. No upload was retried.");
+                ui.label("Refresh USB ports and identify the board again. Review a known-good build and all flash regions before approving a new upload.");
+                if ui.button("Acknowledge").clicked() {
+                    if attempt.acknowledge().is_err() {
+                        self.notice =
+                            "Could not clear the upload warning. Close other SiFlux jobs and restart.".into();
+                    }
+                    return false;
+                }
+                return true;
+            }
             Dialog::Setup(status) => return status.show(ui),
+            Dialog::Board(picker) => return picker.show(ui, self),
             Dialog::Open(picker) => return picker.show(ui, self),
             Dialog::Save(name, close_after) => {
                 ui.heading(if *close_after { "Save project" } else { "Save a new sketch" });
@@ -701,68 +1071,7 @@ impl App {
                     keep = false;
                 }
             }
-            Dialog::Build(snapshot) => {
-                if !self.matches_snapshot(snapshot) {
-                    self.notice = "Snapshot changed. Review the new request.".into();
-                    return false;
-                }
-                ui.spacing_mut().item_spacing = vec2(12., 9.);
-                ui.heading("Do you trust this project?");
-                ui.label("Build tools run locally without a sandbox.");
-                ui.add_space(6.);
-                ui.label(format!("Board: {}", self.board));
-                ui.strong(if snapshot.project.standalone_only() {
-                    "Build only · standalone project"
-                } else if snapshot.requirement == embedded_lab::desktop::Requirement::Esp && snapshot.simulate {
-                    if snapshot.board == "esp32s2" {
-                        "Simulate GPIO registers · S2 prototype with S3 CPU model"
-                    } else {
-                        "Simulate GPIO registers in QEMU (experimental)"
-                    }
-                } else if snapshot.probing {
-                    "Build and sample GPIO / UART"
-                } else if snapshot.simulate && snapshot.board == "esp32s2" {
-                    "Check GPIO13 in the experimental S2 prototype (S3 CPU model, limited peripherals)"
-                } else if snapshot.simulate && embedded_lab::desktop::check_pin(&snapshot.board) == Some("GPIO13")
-                {
-                    "Build and check GPIO13 registers in QEMU (experimental)"
-                } else if snapshot.simulate {
-                    "Build and simulate"
-                } else {
-                    "Build only"
-                });
-                if snapshot.project.standalone_only() {
-                    ui.add(Label::new(crate::project::ESP_ADC_SIMULATION_LIMIT).wrap());
-                }
-                ScrollArea::both().max_height(305.).show(ui, |ui| {
-                    for (name, _) in snapshot.project.firmware() {
-                        ui.colored_label(TEAL, name);
-                    }
-                    if snapshot.simulate
-                        && let Some(graph) = &snapshot.project.graph
-                    {
-                        ui.monospace(format!("{graph:#}"));
-                    }
-                });
-                ui.add_space(8.);
-                ui.label("Saved trust applies to this project version and board.");
-                ui.add_space(3.);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().button_padding = vec2(18., 9.);
-                    let forever = ui.button("Trust forever").clicked();
-                    let once = ui.button("Run once").clicked();
-                    if ui.button("Cancel").clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
-                        keep = false;
-                    } else if forever || once {
-                        if forever && let Err(e) = self.book.trust(&self.project, &self.board) {
-                            self.notice = format!("Could not save trust. {e}");
-                            return;
-                        }
-                        self.start_build(&ctx, snapshot.clone());
-                        keep = false;
-                    }
-                });
-            }
+            Dialog::Build(snapshot, error) => return self.build_dialog(ui, snapshot, error),
             Dialog::Proposal(reply) => {
                 ui.heading("Local project proposal");
                 ui.label("Paste a project reply as JSON. Only existing firmware and wiring may change.");
@@ -820,9 +1129,7 @@ impl App {
         if self.notice != "Ready" && self.notice != "Saved" {
             ui.colored_label(Color32::LIGHT_RED, &self.notice);
         }
-        if !matches!(dialog, Dialog::Build(_))
-            && (ui.button("Cancel").clicked() || ctx.input(|i| i.key_pressed(Key::Escape)))
-        {
+        if ui.button("Cancel").clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
             keep = false;
         }
         keep
@@ -831,6 +1138,8 @@ impl App {
 
 impl eframe::App for App {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        #[cfg(target_os = "linux")]
+        self.monitor.disconnect_physical();
         if let Some(job) = self.export.take() {
             let _ = job.join();
         }
@@ -843,6 +1152,10 @@ impl eframe::App for App {
         let running = self.monitor.busy();
         let first = !self.monitor.analyzer.available();
         self.monitor.poll(ctx);
+        #[cfg(target_os = "linux")]
+        if std::mem::take(&mut self.monitor.connect_requested) && self.dialog.is_none() {
+            self.dialog = Some(Dialog::SerialConnect(Box::new(serial_port::Flow::new(ctx, self.monitor.baud))));
+        }
         if first && self.monitor.analyzer.available() {
             self.monitor.analyzer.prioritize(&self.board, &self.panes.layout.pins.watch);
         }
@@ -857,13 +1170,23 @@ impl eframe::App for App {
         if running && !self.monitor.busy() && self.monitor.result["measurement"].is_object() {
             self.panes.section = 1;
         }
-        if !self.closing && ctx.input(|i| i.viewport().close_requested()) && (self.dirty() || self.monitor.busy())
+        let mut close = !self.closing && ctx.input(|i| i.viewport().close_requested());
+        #[cfg(target_os = "linux")]
+        if close
+            && let Some(Dialog::Upload(flow)) = &mut self.dialog
+            && flow.stop_active()
         {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            close = false;
+        }
+        if close && (self.dirty() || self.monitor.busy()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.dialog = Some(Dialog::Close(None));
         }
+        #[cfg(target_os = "linux")]
+        self.poll_upload_recovery();
         self.poll_agent(ctx);
-        if self.dialog.is_none() && self.agent.pending.is_none() {
+        if self.dialog.is_none() && self.agent.pending.is_none() && !self.canvas.choosing_pin() {
             self.shortcuts(ctx);
         }
         self.layout(ctx);

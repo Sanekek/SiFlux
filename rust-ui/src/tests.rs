@@ -21,7 +21,7 @@ thread_local! {
         const { RefCell::new((0, None)) };
 }
 
-struct Fixture(PathBuf);
+pub(super) struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
         BOOK_GUARD.with(|state| {
@@ -164,7 +164,7 @@ fn dirty_switch_and_build_stay_pending() {
     assert!(app.project.graph.is_none());
     app.dialog = None;
     app.ask_build(&Context::default(), true, None);
-    assert!(matches!(app.dialog, Some(Dialog::Build(_))));
+    assert!(matches!(app.dialog, Some(Dialog::Build(..))));
     assert!(!app.monitor.busy());
 }
 #[test]
@@ -337,9 +337,50 @@ fn f5_requests_approval_for_the_selected_supported_profile() {
         app.board = board.into();
         let input = RawInput { events: vec![key(Key::F5, Modifiers::NONE)], ..Default::default() };
         let _ = ctx.run(input, |ctx| app.shortcuts(ctx));
-        assert!(matches!(app.dialog, Some(Dialog::Build(ref b)) if b.board == board && b.simulate));
+        assert!(matches!(app.dialog, Some(Dialog::Build(ref b, _)) if b.board == board && b.simulate));
         assert!(!app.monitor.busy());
     }
+}
+
+#[test]
+fn build_prompt_shows_local_errors_and_blocks_execution_if_trust_fails() {
+    let (fixture, mut app, ctx) = desktop();
+    app.project.files.insert("motor.h".into(), String::new());
+    app.notice = "Unrelated board error".into();
+    let snapshot = app.project.snapshot("uno", false, None).unwrap();
+    app.dialog = Some(Dialog::Build(snapshot, None));
+    let labels = dialog_labels(&mut app, &ctx);
+    assert_eq!(labels.matches("Unrelated board error").count(), 1);
+    for expected in [
+        "Trust this project?",
+        "Board · uno",
+        "Build only",
+        "motor.h",
+        "Build tools run locally without a sandbox.",
+        "Build once",
+        "Trust and build",
+    ] {
+        assert!(labels.contains(expected), "{expected} missing from {labels}");
+    }
+    fs::create_dir(fixture.root().join(".rust-trust-Untitled")).unwrap();
+    dialog_click(&mut app, &ctx, "Trust and build");
+    assert!(dialog_labels(&mut app, &ctx).contains("Could not save trust"));
+    assert!(!app.monitor.busy() && !app.book.trusted(&app.project, &app.board));
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(app.dialog.is_none());
+}
+
+#[test]
+fn simulation_prompt_identifies_the_run_and_cancels_without_trust() {
+    let (_fixture, mut app, ctx) = desktop();
+    let snapshot = app.project.snapshot("uno", true, None).unwrap();
+    app.dialog = Some(Dialog::Build(snapshot, None));
+    let labels = dialog_labels(&mut app, &ctx);
+    for expected in ["Build and simulate", "Trust and run", "Run once"] {
+        assert!(labels.contains(expected), "{expected} missing from {labels}");
+    }
+    dialog_click(&mut app, &ctx, "Cancel");
+    assert!(app.dialog.is_none() && !app.monitor.busy() && !app.book.trusted(&app.project, &app.board));
 }
 
 #[test]
@@ -356,13 +397,13 @@ fn approval_bound_to_exact_board_and_inputs() {
     app.board = "uno".into();
     app.project.files.get_mut(&app.active).unwrap().push(' ');
     assert!(!app.matches_snapshot(&snapshot));
-    app.dialog = Some(Dialog::Build(snapshot));
+    app.dialog = Some(Dialog::Build(snapshot, None));
     frame(&mut app, &context(), vec![]);
     assert!(app.dialog.is_none() && app.notice.contains("Snapshot changed"));
     assert!(!app.monitor.busy());
 }
 
-fn desktop() -> (Fixture, App, Context) {
+pub(super) fn desktop() -> (Fixture, App, Context) {
     let fixture = Fixture::new();
     let app = fixture.app();
     (fixture, app, context())
@@ -423,6 +464,126 @@ fn labels(output: FullOutput) -> String {
 fn dialog_labels(app: &mut App, ctx: &Context) -> String {
     frame(app, ctx, vec![]);
     labels(frame(app, ctx, vec![]))
+}
+
+fn sidebar_click(app: &mut App, ctx: &Context, label: &str) {
+    frame(app, ctx, vec![]);
+    let rect = ctx.read_response(Id::new(("sidebar", label))).unwrap().rect;
+    click(app, ctx, rect.center());
+}
+
+#[test]
+fn editor_tabs_switch_close_and_create_files() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("RGB");
+    app.wiring = false;
+    let original = app.active.clone();
+    app.project.files.insert("extra.h".into(), String::new());
+    app.panes.tabs = vec![original.clone(), "extra.h".into()];
+    frame(&mut app, &ctx, vec![]);
+    let center = |id| ctx.read_response(id).unwrap().rect.center();
+    let extra = Id::new(("file-tab", "extra.h"));
+    click(&mut app, &ctx, center(extra));
+    assert_eq!(app.active, "extra.h");
+    click(&mut app, &ctx, center(extra.with("close")));
+    assert_eq!(app.active, original);
+    assert!(app.project.files.contains_key("extra.h"));
+    frame(&mut app, &ctx, vec![]);
+    click(&mut app, &ctx, center(Id::new("new-file-tab")));
+    assert!(matches!(app.dialog, Some(Dialog::FileName { original: None, .. })));
+}
+
+#[test]
+fn new_file_focus_validation_and_keyboard_actions() {
+    let (_fixture, mut app, ctx) = desktop();
+    ctx.style_mut(|s| s.animation_time = 0.);
+    app.notice = "Unrelated setup notice".into();
+    app.dialog = Some(Dialog::new_file());
+    let title = dialog_labels(&mut app, &ctx);
+    assert!(title.contains("New file") && !title.contains(".cpp or AGENTS.md"));
+    let output = frame(&mut app, &ctx, vec![]);
+    for label in ["Cancel", "Create"] {
+        let center = text_shapes(output.clone()).find(|(s, ..)| s == label).unwrap().1.center();
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+            Shape::Rect(r) if r.rect.contains(center) && r.rect.width() < 100. && r.stroke == theme::BUTTON_BORDER
+        )), "Missing button outline for {label}");
+    }
+    assert!(title.matches("Unrelated setup notice").count() <= 1, "{title}");
+    frame(&mut app, &ctx, vec![Event::Text("motor".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(dialog_labels(&mut app, &ctx).contains("Expected .h"));
+    assert!(!app.project.files.contains_key("motor"));
+    frame(&mut app, &ctx, vec![Event::Text(".h".into())]);
+    assert!(!dialog_labels(&mut app, &ctx).contains("Expected .h"));
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.active, "motor.h");
+    assert!(app.project.files.contains_key("motor.h"));
+    app.dialog = Some(Dialog::new_file());
+    dialog_labels(&mut app, &ctx);
+    frame(&mut app, &ctx, vec![Event::Text("motor.h".into())]);
+    dialog_click(&mut app, &ctx, "Create");
+    assert!(dialog_labels(&mut app, &ctx).contains("File exists"));
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(app.dialog.is_none());
+}
+
+#[test]
+fn compact_search_repeats_after_collapsing() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("RGB");
+    app.wiring = false;
+    app.project.files.insert(
+        app.active.clone(),
+        "first
+needle
+needle"
+            .into(),
+    );
+    frame(&mut app, &ctx, vec![]);
+    let find = Id::new("find-in-tab");
+    click(&mut app, &ctx, ctx.read_response(find).unwrap().rect.center());
+    frame(&mut app, &ctx, vec![]);
+    assert!(ctx.memory(|m| m.has_focus(Id::new("editor-find"))));
+    frame(&mut app, &ctx, vec![Event::Text("needle".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.editor.line, 1);
+    assert!(ctx.read_response(find).is_some());
+    frame(&mut app, &ctx, vec![key(Key::F3, Modifiers::NONE)]);
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.editor.line, 2);
+    frame(&mut app, &ctx, vec![key(Key::F, Modifiers::CTRL)]);
+    assert!(ctx.memory(|m| m.has_focus(Id::new("editor-find"))));
+}
+
+#[test]
+fn sidebar_icons_toggle_and_keep_their_positions_in_source_view() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("RGB");
+    sidebar_click(&mut app, &ctx, "Files");
+    assert!(dialog_labels(&mut app, &ctx).contains("+ New file"));
+    let width = app.panes.layout.left_width;
+    let files = || ctx.read_response(Id::new(("sidebar", "Files"))).unwrap().rect;
+    let position = files();
+    sidebar_click(&mut app, &ctx, "Files");
+    let closed = dialog_labels(&mut app, &ctx);
+    assert!(!app.panes.layout.left && !closed.contains("+ New file") && !closed.contains("Side panel"));
+    assert_eq!(files(), position);
+    sidebar_click(&mut app, &ctx, "Files");
+    assert!(dialog_labels(&mut app, &ctx).contains("+ New file"));
+    assert_eq!(app.panes.layout.left_width, width);
+    sidebar_click(&mut app, &ctx, "Parts");
+    assert!(dialog_labels(&mut app, &ctx).lines().any(|s| s == "Parts"));
+    app.wiring = false;
+    assert!(dialog_labels(&mut app, &ctx).contains("+ New file"));
+    assert_eq!(files(), position);
+    sidebar_click(&mut app, &ctx, "Parts");
+    assert!(dialog_labels(&mut app, &ctx).contains("+ New file"));
+    sidebar_click(&mut app, &ctx, "Files");
+    assert!(!app.panes.layout.left);
+    sidebar_click(&mut app, &ctx, "Pin inspector");
+    assert!(dialog_labels(&mut app, &ctx).contains("Pin inspector"));
 }
 
 fn dialog_click(app: &mut App, ctx: &Context, label: &str) {
@@ -545,12 +706,36 @@ fn close_dialog_offers_save_recovery_and_cancel() {
     app.dialog = Some(Dialog::Close(None));
     let labels = dialog_labels(&mut app, &ctx);
     assert_eq!(labels.matches("Unrelated status").count(), 1);
-    for expected in ["Close SiFlux?", "Unsaved changes in Untitled.ino", "Save and quit", "Quit", "Cancel"] {
+    for expected in [
+        "Save changes before quitting?",
+        "Untitled.ino has unsaved changes.",
+        "Save and quit",
+        "Don’t save",
+        "Cancel",
+    ] {
         assert!(labels.contains(expected), "{expected} missing from {labels}");
     }
+    let mut shapes = text_shapes(frame(&mut app, &ctx, vec![]));
+    let title = shapes.find(|(s, ..)| s == "Save changes before quitting?").unwrap().1;
+    let action = shapes.find(|(s, ..)| s == "Save and quit").unwrap().1;
+    assert!((50. ..90.).contains(&(action.center().y - title.center().y)), "{title:?} {action:?}");
     dialog_click(&mut app, &ctx, "Cancel");
     assert!(app.dialog.is_none());
     assert!(!app.closing);
+}
+
+#[test]
+fn close_dialog_saved_project_has_compact_quit_and_cancel_actions() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.save(Some("Blink")).unwrap();
+    app.dialog = Some(Dialog::Close(None));
+    let labels = dialog_labels(&mut app, &ctx);
+    assert!(labels.contains("Quit SiFlux?") && !labels.contains("Save and quit"));
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(app.dialog.is_none() && !app.closing);
+    app.dialog = Some(Dialog::Close(None));
+    dialog_click(&mut app, &ctx, "Quit");
+    assert!(app.closing);
 }
 
 #[test]
@@ -558,7 +743,7 @@ fn close_dialog_quit_keeps_recovery_copy() {
     let (fixture, mut app, ctx) = desktop();
     edit_draft(&mut app);
     app.dialog = Some(Dialog::Close(None));
-    dialog_click(&mut app, &ctx, "Quit");
+    dialog_click(&mut app, &ctx, "Don’t save");
     assert!(app.closing);
     assert!(app.dialog.is_none());
     assert_eq!(app.book.draft().unwrap(), Some(app.project.clone()));
@@ -613,7 +798,7 @@ fn close_dialog_save_failure_stays_open_and_keeps_recovery_option() {
     assert!(app.notice.contains("Files changed on disk"));
     app.notice = "Ready".into();
     assert!(dialog_labels(&mut app, &ctx).contains("Files changed on disk"));
-    dialog_click(&mut app, &ctx, "Quit");
+    dialog_click(&mut app, &ctx, "Don’t save");
     assert!(app.closing);
     assert!(app.dialog.is_none());
     assert_eq!(app.book.draft().unwrap(), Some(app.project.clone()));
@@ -639,7 +824,7 @@ fn desktop_controls_change_views_and_require_approval() {
     click(&mut app, &ctx, pos2(530., 613.));
     assert_eq!(app.monitor.tab, 2);
     click(&mut app, &ctx, pos2(1270., 22.));
-    assert!(matches!(app.dialog, Some(Dialog::Build(_))));
+    assert!(matches!(app.dialog, Some(Dialog::Build(..))));
     assert!(!app.monitor.busy());
 }
 #[test]
@@ -655,7 +840,9 @@ fn rejected_text_does_not_change_the_file_or_schedule_recovery() {
 #[test]
 fn canvas_pointer_wires_and_undo() {
     let (_fixture, mut app, ctx) = desktop();
-    app.replace(Project::new("Circuit"), false).unwrap();
+    let mut project = Project::new("Circuit");
+    project.graph.as_mut().unwrap()["board_slots"] = json!({"5V":-1,"D2":1});
+    app.replace(project, false).unwrap();
     frame(&mut app, &ctx, vec![]);
     frame(&mut app, &ctx, vec![]);
     let [a, b] = ["uno.5V", "uno.D2"].map(|pin| app.canvas.test_pins[pin]);
@@ -673,6 +860,76 @@ fn canvas_pointer_wires_and_undo() {
     frame(&mut app, &ctx, vec![]);
     assert!(app.book.draft().unwrap().is_none());
     assert_eq!(app.project.graph.as_ref().unwrap()["wires"], json!([]));
+}
+
+#[test]
+fn selecting_a_pin_highlights_connected_pins_without_rings() {
+    let (_fixture, mut app, ctx) = desktop();
+    let mut project = Project::new("Circuit");
+    project.graph.as_mut().unwrap()["board_slots"] = json!({"D2": 1, "D3": 2, "D4": 3, "D5": 4});
+    app.replace(project, false).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    frame(&mut app, &ctx, vec![]);
+    let pin = |app: &App, name: &str| app.canvas.test_pins[name];
+    let a = pin(&app, "uno.D2");
+    let b = pin(&app, "uno.D3");
+    click(&mut app, &ctx, a);
+    click(&mut app, &ctx, b);
+    frame(&mut app, &ctx, vec![]);
+    let b = pin(&app, "uno.D3");
+    let c = pin(&app, "uno.D4");
+    click(&mut app, &ctx, b);
+    click(&mut app, &ctx, c);
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.project.graph.as_ref().unwrap()["wires"], json!([["uno.D2", "uno.D3"], ["uno.D3", "uno.D4"]]));
+    let a = pin(&app, "uno.D2");
+    click(&mut app, &ctx, a);
+    let output = frame(&mut app, &ctx, vec![]);
+    let b = pin(&app, "uno.D3");
+    let c = pin(&app, "uno.D4");
+    let d = pin(&app, "uno.D5");
+    let tint = Color32::from_rgb(0xaf, 0xbd, 0xe2);
+    let halo = tint.gamma_multiply(0.28);
+    let circles = |at: Pos2| {
+        fn walk(shape: &Shape, at: Pos2, out: &mut Vec<(f32, Color32, Stroke)>) {
+            match shape {
+                Shape::Circle(circle) if circle.center.distance(at) < 1.5 => {
+                    out.push((circle.radius, circle.fill, circle.stroke))
+                }
+                Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, at, out)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for shape in &output.shapes {
+            walk(&shape.shape, at, &mut found);
+        }
+        found
+    };
+    let selected = circles(a);
+    let core = *selected.iter().find(|(_, fill, _)| *fill == tint).unwrap();
+    let glow = *selected.iter().find(|(_, fill, _)| *fill == halo).unwrap();
+    let ring = *selected.iter().find(|(_, _, stroke)| stroke.color == tint && stroke.width > 0.).unwrap();
+    let z = ring.2.width / 1.3;
+    assert!((core.0 - 4.6 * z).abs() < 0.01, "{core:?}");
+    assert!((glow.0 - 6.3 * z).abs() < 0.01, "{glow:?}");
+    assert!((ring.0 - 6.7 * z).abs() < 0.01, "{ring:?}");
+    for at in [b, c] {
+        let connected = circles(at);
+        let connected_core = *connected.iter().find(|(_, fill, _)| *fill == tint).unwrap();
+        let connected_glow = *connected.iter().find(|(_, fill, _)| *fill == halo).unwrap();
+        assert!((connected_core.0 - core.0).abs() < 0.01, "{connected_core:?} {core:?}");
+        assert!((connected_glow.0 - glow.0).abs() < 0.01, "{connected_glow:?} {glow:?}");
+        assert!(connected.iter().all(|(_, _, stroke)| stroke.width == 0.), "{connected:?}");
+    }
+    let standard = circles(d);
+    let hole = *standard
+        .iter()
+        .find(|(_, _, stroke)| stroke.color == Color32::from_rgb(0xd3, 0xd6, 0xda) && stroke.width > 0.)
+        .unwrap();
+    let outer = hole.0 + hole.2.width / 2.;
+    assert!((outer - 3.6 * z).abs() < 0.01, "{hole:?}");
+    assert!(outer < core.0, "{hole:?} {core:?}");
 }
 
 #[test]
@@ -973,6 +1230,42 @@ fn import_preserves_original_and_never_creates_missing_source() {
 }
 
 #[test]
+fn panel_dividers_fade_on_hover_and_leave() {
+    let (_fixture, mut app, ctx) = desktop();
+    frame(&mut app, &ctx, vec![]);
+    for name in ["side", "chat", "output"] {
+        let at = ctx.read_response(Id::new(name).with("__resize")).unwrap().rect.center();
+        let color = |output: FullOutput| {
+            output
+                .shapes
+                .iter()
+                .rev()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Rect(r) if r.rect.distance_to_pos(at) < 1. && r.rect.size().min_elem() == 2. => {
+                        Some(r.fill.r())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let first = color(frame(&mut app, &ctx, vec![Event::PointerMoved(at)]));
+        for _ in 0..10 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let bright = color(frame(&mut app, &ctx, vec![]));
+        let leaving = color(frame(&mut app, &ctx, vec![Event::PointerMoved(pos2(600., 200.))]));
+        for _ in 0..10 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let idle = color(frame(&mut app, &ctx, vec![]));
+        assert!(
+            bright < theme::MUTED.r() && idle < first && first < bright && idle < leaving && leaving < bright,
+            "{name}: {idle} {first} {bright} {leaving}"
+        );
+    }
+}
+
+#[test]
 fn preferences_restore_hidden_resized_panels_and_agent_on_exit() {
     let (fixture, mut app, ctx) = desktop();
     frame(&mut app, &ctx, vec![]);
@@ -1117,6 +1410,11 @@ fn dev_menu_is_in_the_top_bar_only_in_dev_mode() {
     app.dev = true;
     let labels = labels(&mut app, &ctx);
     let menu = |name: &str| labels.iter().find(|(text, ..)| text == name).map(|(_, rect, clip)| (*rect, *clip));
+    #[cfg(target_os = "linux")]
+    for name in ["Upload", "Build", "Run  F5"] {
+        let (rect, clip) = menu(name).unwrap();
+        assert!(clip.contains_rect(rect), "{name} clipped at minimum width");
+    }
     let (dev, clip) = menu("Dev").unwrap();
     let (help, _) = menu("Help").unwrap();
     assert!(
@@ -1261,6 +1559,10 @@ fn offline_wiring_review_works_with_both_sidebars_hidden() {
     app.review_wiring(next.clone(), diff, None).unwrap();
     let ctx = Context::default();
     frame(&mut app, &ctx, vec![]);
+    dialog_click(&mut app, &ctx, "±");
+    assert!(app.panes.layout.left);
+    dialog_click(&mut app, &ctx, "±");
+    assert!(!app.panes.layout.left);
     click(&mut app, &ctx, pos2(1317., 568.));
     assert_eq!(app.project, next);
     assert!(app.agent.messages.is_empty() && app.agent.build.is_none());
@@ -1520,7 +1822,9 @@ fn files_menu_targets_the_clicked_row_and_confirms_removal() {
     let menu = file_menu(&mut app, &ctx, 188.);
     assert!(menu.contains("Rename…") && menu.contains("Delete…"), "{menu}");
     dialog_click(&mut app, &ctx, "Rename…");
-    let Some(Dialog::FileName(Some(old), name)) = &mut app.dialog else { panic!("missing rename") };
+    let Some(Dialog::FileName { original: Some(old), name, .. }) = &mut app.dialog else {
+        panic!("missing rename")
+    };
     assert_eq!(old, "extra.h");
     *name = "new.h".into();
     dialog_click(&mut app, &ctx, "Rename");
@@ -1553,7 +1857,7 @@ fn files_menu_protects_special_files_and_opens_without_selecting_on_right_click(
     assert!(app.panes.layout.collapsed);
     file_menu(&mut app, &ctx, 250.);
     dialog_click(&mut app, &ctx, "New file…");
-    assert!(matches!(app.dialog, Some(Dialog::FileName(None, _))));
+    assert!(matches!(app.dialog, Some(Dialog::FileName { original: None, .. })));
 }
 
 #[test]
@@ -1646,7 +1950,7 @@ fn files_cut_waits_for_confirmed_destination() {
     file_menu(&mut app, &ctx, 98.);
     dialog_click(&mut app, &ctx, "Paste As…");
     assert_eq!(app.project.files["extra.h"], "original");
-    let Some(Dialog::FileName(Some(old), name)) = &mut app.dialog else { panic!("missing move") };
+    let Some(Dialog::FileName { original: Some(old), name, .. }) = &mut app.dialog else { panic!("missing move") };
     assert_eq!(old, "extra.h");
     *name = "moved.h".into();
     dialog_click(&mut app, &ctx, "Rename");
@@ -1809,6 +2113,26 @@ fn serial_baud_presets_custom_input_and_restore() {
         click(app, &ctx, pos);
     };
     press(&mut app, "9600 baud");
+    let position = |app: &mut App, name: &str| {
+        text_shapes(frame(app, &ctx, vec![])).find_map(|(s, rect, _)| (s == name).then(|| rect.center())).unwrap()
+    };
+    let custom = position(&mut app, "Custom baud");
+    let apply = position(&mut app, "Apply");
+    let preset = position(&mut app, "74880");
+    frame(
+        &mut app,
+        &ctx,
+        vec![
+            Event::PointerMoved(preset),
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0., -100.), modifiers: Modifiers::NONE },
+        ],
+    );
+    for _ in 0..10 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    assert!(position(&mut app, "74880").y < preset.y);
+    assert_eq!(position(&mut app, "Custom baud"), custom);
+    assert_eq!(position(&mut app, "Apply"), apply);
     press(&mut app, "74880");
     assert_eq!(app.monitor.baud, 74880);
     press(&mut app, "74880 baud");
@@ -1861,8 +2185,29 @@ fn simulator_setup_prompts_preserve_projects_and_match_protocol() {
     let original = app.project.clone();
     let status = setup::Status::inspect(Ok(root.clone()));
     app.dialog = Some(Dialog::Setup(Box::new(status)));
-    assert!(dialog_labels(&mut app, &ctx).contains("Install Uno tools"));
-    dialog_click(&mut app, &ctx, "Done");
+    let initial = dialog_labels(&mut app, &ctx);
+    assert!(initial.contains("Simulator setup") && initial.contains("Install Uno tools"));
+    assert!(!initial.contains("Replay 1 Hz") && !initial.contains("M1A_HOME"));
+    dialog_click(&mut app, &ctx, "Local files");
+    let local = dialog_labels(&mut app, &ctx);
+    assert!(local.contains("Browse…") && local.contains("Copy download list") && !local.contains("May download"));
+    dialog_click(&mut app, &ctx, "Install Uno tools");
+    assert!(!dialog_labels(&mut app, &ctx).contains("Enter an absolute folder path"));
+    dialog_click(&mut app, &ctx, "Copy download list");
+    assert!(dialog_labels(&mut app, &ctx).contains("List copied"));
+    dialog_click(&mut app, &ctx, "Setup details");
+    assert!(dialog_labels(&mut app, &ctx).contains("Simulator tools"));
+    dialog_click(&mut app, &ctx, "Setup details");
+    dialog_click(&mut app, &ctx, "Select a folder or paste its path");
+    frame(&mut app, &ctx, vec![Event::Text("relative".into())]);
+    dialog_click(&mut app, &ctx, "Install Uno tools");
+    assert!(dialog_labels(&mut app, &ctx).contains("Enter an absolute folder path"));
+    dialog_click(&mut app, &ctx, "Online");
+    let online = dialog_labels(&mut app, &ctx);
+    assert!(online.contains("Install Uno tools") && !online.contains("Browse…"));
+    dialog_click(&mut app, &ctx, "Local files");
+    assert!(dialog_labels(&mut app, &ctx).contains("relative"));
+    dialog_click(&mut app, &ctx, "Close");
     assert!(!root.exists());
     fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
     fs::create_dir(root.join("data")).unwrap();
@@ -1874,7 +2219,17 @@ fn simulator_setup_prompts_preserve_projects_and_match_protocol() {
     assert!(!status.ready(Requirement::Analog));
     app.dialog = Some(Dialog::Setup(Box::new(status)));
     assert!(dialog_labels(&mut app, &ctx).contains("Update simulator"));
-    dialog_click(&mut app, &ctx, "Done");
+    let buttons: Vec<_> = text_shapes(frame(&mut app, &ctx, vec![]))
+        .filter(|(s, _, _)| matches!(s.as_str(), "Update simulator" | "Install AVR sketch simulator" | "Close"))
+        .collect();
+    assert_eq!(buttons.len(), 3, "{buttons:?}");
+    for (_, rect, clip) in &buttons {
+        assert!(
+            clip.contains_rect(*rect) && (rect.center().y - buttons[0].1.center().y).abs() < 2.,
+            "{buttons:?}"
+        );
+    }
+    dialog_click(&mut app, &ctx, "Close");
     assert!(app.dialog.is_none() && !app.monitor.busy());
     assert!(app.project == original);
     for (kind, expected) in [("RGB", Requirement::Digital), ("Analog", Requirement::Analog)] {
@@ -1926,6 +2281,130 @@ fn live_circuit_master_volume_follows_output_pause_and_stop() {
     app.monitor.contacts.stop = true;
     frame(&mut app, &ctx, vec![]);
     assert_eq!(app.sound.requested_gain(), 0);
+}
+
+fn confirm_board(app: &mut App, ctx: &Context) {
+    let pos =
+        text_shapes(frame(app, ctx, vec![])).filter(|(s, ..)| s == "Select board").last().unwrap().1.center();
+    click(app, ctx, pos);
+}
+
+#[test]
+fn board_picker_scrollbar_stays_visible_on_hover_and_drag() {
+    let (_fixture, mut app, ctx) = desktop();
+    ctx.style_mut(|s| s.animation_time = 0.);
+    dialog_click(&mut app, &ctx, "Arduino Uno");
+    dialog_labels(&mut app, &ctx);
+    let handle = |output: FullOutput, color| {
+        output
+            .shapes
+            .into_iter()
+            .find_map(|shape| match shape.shape {
+                Shape::Rect(r) if r.fill == theme::rgb(color) && r.rect.width() == 5. => Some(r.rect),
+                _ => None,
+            })
+            .expect("visible board scrollbar")
+    };
+    let idle = handle(frame(&mut app, &ctx, vec![]), 0x48494c);
+    let at = idle.center();
+    assert_eq!(handle(frame(&mut app, &ctx, vec![Event::PointerMoved(at)]), 0x696b70), idle);
+    frame(&mut app, &ctx, vec![pointer(at, true)]);
+    let drag = handle(frame(&mut app, &ctx, vec![Event::PointerMoved(at + vec2(0., 30.))]), 0x85888e);
+    assert!(drag.top() > idle.top());
+}
+
+#[test]
+fn board_picker_stages_variants_and_searches_from_the_toolbar() {
+    let (_fixture, mut app, ctx) = desktop();
+    dialog_click(&mut app, &ctx, "Arduino Uno");
+    let initial = dialog_labels(&mut app, &ctx);
+    assert!(initial.contains("19 boards") && initial.contains("Search boards or processors"));
+    assert_eq!(initial.lines().filter(|&s| s == "Arduino Nano").count(), 1);
+    dialog_click(&mut app, &ctx, "Arduino Nano");
+    dialog_click(&mut app, &ctx, "ATmega328P · Old Bootloader");
+    assert_eq!(app.board, "uno");
+    dialog_click(&mut app, &ctx, "Cancel");
+    assert!(app.dialog.is_none());
+    assert_eq!(app.board, "uno");
+
+    dialog_click(&mut app, &ctx, "Arduino Uno");
+    dialog_labels(&mut app, &ctx);
+    frame(&mut app, &ctx, vec![Event::Text("nAno old".into())]);
+    let found = dialog_labels(&mut app, &ctx);
+    assert!(found.contains("ATmega328P · Old Bootloader") && !found.contains("Arduino Mega"), "{found}");
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.board, "nano-old");
+    assert_eq!(app.sketch_board, app.board);
+    dialog_click(&mut app, &ctx, "Nano 328P old");
+    assert!(dialog_labels(&mut app, &ctx).contains("Done"));
+    dialog_click(&mut app, &ctx, "ATmega168");
+    confirm_board(&mut app, &ctx);
+    assert_eq!(app.board, "nano168");
+    assert!(app.dialog.is_none());
+}
+
+#[test]
+fn board_picker_filters_navigates_and_handles_empty_results() {
+    let (_fixture, mut app, ctx) = desktop();
+    dialog_click(&mut app, &ctx, "Arduino Uno");
+    dialog_click(&mut app, &ctx, "ESP32");
+    let esp = dialog_labels(&mut app, &ctx);
+    assert!(esp.contains("9 boards") && esp.contains("NodeMCU-32S") && !esp.contains("Arduino Mega"), "{esp}");
+    frame(&mut app, &ctx, vec![key(Key::ArrowDown, Modifiers::NONE)]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(app.board, "esp32s3");
+    dialog_click(&mut app, &ctx, "ESP32-S3 Dev Module");
+    dialog_labels(&mut app, &ctx);
+    frame(&mut app, &ctx, vec![Event::Text("unsupported".into())]);
+    assert!(dialog_labels(&mut app, &ctx).contains("No matching boards"));
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    confirm_board(&mut app, &ctx);
+    assert!(matches!(app.dialog, Some(Dialog::Board(_))));
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.board, "esp32s3");
+}
+
+#[test]
+fn board_picker_finds_clock_variants_and_reveals_the_current_board() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.select_board("lolin32".into()).unwrap();
+    dialog_click(&mut app, &ctx, "WEMOS LOLIN32");
+    dialog_labels(&mut app, &ctx);
+    let rows = text_shapes(frame(&mut app, &ctx, vec![]))
+        .filter(|(name, rect, clip)| name == "WEMOS LOLIN32" && clip.contains_rect(*rect))
+        .count();
+    // Toolbar, list, detail pane and footer.
+    assert_eq!(rows, 4);
+    frame(&mut app, &ctx, vec![Event::Text("pro mini 168 3.3V".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(app.board, "pro168-8");
+    app.dialog = Some(Dialog::Board(board_picker::Picker::new(&app)));
+    dialog_labels(&mut app, &ctx);
+    frame(&mut app, &ctx, vec![Event::Text("Mega".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(app.board, "mega2560");
+}
+
+#[test]
+fn board_picker_keeps_incompatible_wiring_and_allows_retry() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("GPIO LED");
+    let project = app.project.clone();
+    dialog_click(&mut app, &ctx, "Arduino Uno");
+    dialog_click(&mut app, &ctx, "ESP32");
+    confirm_board(&mut app, &ctx);
+    assert!(dialog_labels(&mut app, &ctx).contains("Cannot switch boards"));
+    assert_eq!(app.project, project);
+    assert_eq!(app.board, "uno");
+    dialog_click(&mut app, &ctx, "Arduino AVR");
+    dialog_click(&mut app, &ctx, "Arduino Mega");
+    dialog_click(&mut app, &ctx, "ATmega1280");
+    confirm_board(&mut app, &ctx);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.board, "mega1280");
+    assert_eq!(app.project.graph.as_ref().unwrap()["parts"]["uno"], "AVR mega1280");
 }
 
 #[test]
@@ -2113,7 +2592,7 @@ fn analog_window_reports_esp_adc_mapping_units_and_limits() {
     app.new_project("ESP32 Potentiometer");
     assert_eq!(app.board, "esp32s3");
     assert!(!dialog_labels(&mut app, &ctx).contains("F5 to simulate ·"));
-    dialog_click(&mut app, &ctx, "Pin inspector");
+    sidebar_click(&mut app, &ctx, "Pin inspector");
     dialog_click(&mut app, &ctx, "GPIO1");
     let pins = dialog_labels(&mut app, &ctx);
     assert!(pins.contains("Analog input · analogRead") && pins.contains("ADC1 · Channel 0"), "{pins}");
@@ -2381,7 +2860,7 @@ fn standalone_esp_analog_rejects_every_live_ui_path_and_keeps_build_analog() {
     assert!(app.dialog.is_none() && !app.monitor.busy());
 
     menu_click(&mut app, &ctx, "Project", "Build");
-    assert!(matches!(app.dialog, Some(Dialog::Build(ref b)) if !b.simulate));
+    assert!(matches!(app.dialog, Some(Dialog::Build(ref b, _)) if !b.simulate));
     let build = dialog_labels(&mut app, &ctx);
     assert!(build.contains("Build only · standalone project"), "{build}");
     assert!(build.contains(limit), "{build}");
@@ -2457,6 +2936,7 @@ fn gpio_hover_tooltips_report_esp_direction_and_adc_capability() {
         "version":2,
         "parts":{"uno":"ESP esp32","b":"Pushbutton"},
         "layout":{"uno":[0,0],"b":[220,0]},
+        "board_slots":{"GPIO36":-1,"GPIO23":-2},
         "wires":[["b.A","uno.GPIO4"],["b.B","uno.GND"]]
     });
     let mut project = Project::legacy_divider("esp32");
@@ -2526,6 +3006,7 @@ fn gpio_hover_tooltips_report_esp_direction_and_adc_capability() {
         "version":2,
         "parts":{"uno":"ESP esp32"},
         "layout":{"uno":[0,0]},
+        "board_slots":{"GPIO36":-1,"GPIO4":1},
         "wires":[]
     }));
     app.replace(empty, false).unwrap();
@@ -2567,7 +3048,7 @@ fn inspector_filters_the_design_and_marks_replay_separately() {
     let (_fixture, mut app, ctx) = desktop();
     app.new_project("RGB");
     let original = app.project.clone();
-    dialog_click(&mut app, &ctx, "Pin inspector");
+    sidebar_click(&mut app, &ctx, "Pin inspector");
     let pins = |app: &mut App| {
         text_shapes(frame(app, &ctx, vec![]))
             .filter(|(_, r, clip)| r.left() < 350. && clip.intersects(*r))
@@ -2640,20 +3121,23 @@ fn narrow_pin_panel_keeps_values_and_live_controls_in_bounds() {
     app.panes.layout.left_width = Some(180.);
     app.monitor.sample =
         embedded_lab::desktop::Sample { ready: true, adc_mv: Some([2500; 16]), levels: 0, outputs: 0 };
-    let mut render = || {
-        ctx.run(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840., 550.))),
-                ..Default::default()
-            },
-            |ctx| app.layout(ctx),
-        )
-    };
-    render();
-    let shapes: Vec<_> = text_shapes(render()).collect();
-    for title in ["Pins", "2.500 V", "50.0%", "Wiper", "Pause", "Restart", "Reset view", "≈ 511/1023"] {
-        let (_, r, clip) = shapes.iter().find(|(s, ..)| s == title).unwrap_or_else(|| panic!("Missing {title}"));
-        assert!(clip.expand(1.).contains_rect(*r), "{title} {r:?} clipped at {clip:?}");
+    for (width, reset) in [(840., "Fit"), (920., "Reset view")] {
+        let mut render = || {
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 550.))),
+                    ..Default::default()
+                },
+                |ctx| app.layout(ctx),
+            )
+        };
+        render();
+        let shapes: Vec<_> = text_shapes(render()).collect();
+        for title in ["Pin inspector", "2.500 V", "50.0%", "Wiper", "Pause", "Restart", reset, "≈ 511/1023"] {
+            let (_, r, clip) =
+                shapes.iter().find(|(s, ..)| s == title).unwrap_or_else(|| panic!("Missing {title}"));
+            assert!(clip.expand(1.).contains_rect(*r), "{title} {r:?} clipped at {clip:?}");
+        }
     }
 }
 
@@ -2666,8 +3150,11 @@ fn analyzer_tab_finds_a_replay_edge_and_measures_between_cursors() {
     assert!(labels.contains("REPLAY") && labels.contains("2.000 Hz") && labels.contains("HIGH"), "{labels}");
     dialog_click(&mut app, &ctx, "Rise");
     assert!(dialog_labels(&mut app, &ctx).contains("Triggered"));
-    let lane =
-        text_shapes(frame(&mut app, &ctx, vec![])).find(|(s, r, _)| s == "D13" && r.top() > 500.).unwrap().1;
+    let lane = text_shapes(frame(&mut app, &ctx, vec![]))
+        .filter(|(s, _, _)| s == "D13")
+        .max_by_key(|(_, r, _)| r.top() as i32)
+        .unwrap()
+        .1;
     click(&mut app, &ctx, lane.center() + vec2(180., 0.));
     assert!(dialog_labels(&mut app, &ctx).contains("Δ "));
     dialog_click(&mut app, &ctx, "Clear");
@@ -2704,7 +3191,7 @@ fn signal_exports_are_private_exclusive_and_reject_links() {
 fn inspector_watch_is_board_scoped_and_persistent() {
     let (_fixture, mut app, ctx) = desktop();
     app.new_project("RGB");
-    dialog_click(&mut app, &ctx, "Pin inspector");
+    sidebar_click(&mut app, &ctx, "Pin inspector");
     let pin = text_shapes(frame(&mut app, &ctx, vec![])).find(|(s, r, _)| s == "D2" && r.left() < 350.).unwrap().1;
     let star = pos2(app.panes.layout.left_width.unwrap() - 26., pin.center().y);
     click(&mut app, &ctx, star);
@@ -2735,7 +3222,7 @@ fn inspector_opens_matching_captures_and_suppresses_stale_pin_links() {
         hz: 1_000_000,
         ..Default::default()
     });
-    dialog_click(&mut app, &ctx, "Pin inspector");
+    sidebar_click(&mut app, &ctx, "Pin inspector");
     dialog_click(&mut app, &ctx, "D2");
     dialog_click(&mut app, &ctx, "Show in logic analyzer");
     assert!(app.monitor.show && app.monitor.tab == 3);
@@ -2743,4 +3230,311 @@ fn inspector_opens_matching_captures_and_suppresses_stale_pin_links() {
     app.monitor.source = Some((app.project.clone(), "different".into()));
     let labels = dialog_labels(&mut app, &ctx);
     assert!(labels.contains("Previous snapshot") && !labels.contains("Show in logic analyzer"));
+}
+
+#[test]
+#[ignore = "release benchmark with full synthetic analyzer buffer"]
+fn analyzer_full_buffer_benchmark() {
+    use embedded_lab::desktop::{
+        Sample,
+        capture::{Capture, LIMIT, Point, Signal},
+    };
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("RGB");
+    app.panes.section = 1;
+    app.panes.layout.output_height = Some(452.);
+    app.monitor.show = true;
+    app.monitor.tab = 3;
+    let mut channels: Vec<_> = (2..8).map(|n| (format!("D{n}"), Signal::Output(n))).collect();
+    channels.extend([("A0".into(), Signal::Analog(0)), ("A1".into(), Signal::Analog(1))]);
+    let mut data = Capture {
+        channels,
+        backend: "Synthetic benchmark".into(),
+        hz: 16_000_000,
+        points: (0..LIMIT)
+            .map(|i| {
+                let mut adc = [0; 16];
+                adc[0] = (i % 5001) as u16;
+                adc[1] = 5000 - adc[0];
+                Point {
+                    tick: i as u64 * 100,
+                    gap: false,
+                    sample: Sample {
+                        ready: true,
+                        outputs: 0xfc,
+                        levels: (i as u128 & 63) << 2,
+                        adc_mv: Some(adc),
+                    },
+                }
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let mut tail = data.points.split_off(LIMIT - 112).into_iter();
+    app.monitor.analyzer.append(data);
+    for mode in ["Growing", "Full"] {
+        let mut timings = vec![];
+        for i in 0..112 {
+            if let Some(point) = tail.next() {
+                app.monitor.analyzer.append(Capture { points: vec![point], ..Default::default() });
+            }
+            let start = Instant::now();
+            let out = frame(&mut app, &ctx, vec![Event::PointerMoved(pos2(520. + (i * 3) as f32, 600.))]);
+            if i == 10 {
+                let labels = labels(out);
+                assert!(labels.contains("A1") && labels.contains("Signals  8"), "{labels}");
+                continue;
+            }
+            std::hint::black_box(ctx.tessellate(out.shapes, out.pixels_per_point));
+            if i >= 12 {
+                timings.push(start.elapsed().as_micros());
+            }
+        }
+        timings.sort_unstable();
+        eprintln!("{mode} analyzer · 100 frames · median {} µs · p95 {} µs", timings[49], timings[94]);
+    }
+}
+
+#[test]
+fn narrow_analyzer_keeps_controls_and_scale_visible_with_both_sidebars() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.monitor.replay(false).unwrap();
+    app.monitor.tab = 3;
+    app.panes.section = 1;
+    app.panes.layout.left_width = Some(302.);
+    app.panes.layout.right_width = Some(319.);
+    app.panes.layout.output_height = Some(272.);
+    let mut render = || {
+        ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840., 550.))),
+                ..Default::default()
+            },
+            |ctx| app.layout(ctx),
+        )
+    };
+    render();
+    let shapes: Vec<_> = text_shapes(render()).collect();
+    for name in ["Logic analyzer", "Signals  1", "Rise", "Fall", "CSV", "VCD", "REPLAY", "0.000 s", "4.000 s"] {
+        let (_, r, clip) = shapes.iter().find(|(s, _, _)| s == name).unwrap_or_else(|| panic!("missing {name}"));
+        assert!(clip.expand(1.).contains_rect(*r), "{name} {r:?} outside {clip:?}");
+    }
+    assert!(!shapes.iter().any(|(s, ..)| s.contains("null") || s.contains("within_bounds")));
+}
+
+#[test]
+fn wiring_view_keeps_analyzer_button_text_visible() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("RGB");
+    assert!(app.wiring);
+    app.monitor.replay(false).unwrap();
+    app.monitor.tab = 3;
+    frame(&mut app, &ctx, vec![]);
+    let frame = frame(&mut app, &ctx, vec![]);
+    let csv = frame
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == "CSV" => Some(t.override_text_color.unwrap_or(t.fallback_color)),
+            _ => None,
+        })
+        .unwrap();
+    assert!(csv.r() > 120 && csv.g() > 120 && csv.b() > 120, "CSV text {csv:?}");
+}
+
+#[test]
+fn compact_board_pin_menu_and_undo() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.replace(Project::new("Circuit"), false).unwrap();
+    app.select_board("mega2560".into()).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    let original = app.project.clone();
+    let rail = app.canvas.test_pins["uno.5V"];
+    assert_eq!(app.canvas.test_pins.len(), 3);
+    let open = |app: &mut App| {
+        let menu = right_click(app, &ctx, rail + vec2(170., 12.));
+        assert!(menu.contains("Add pin…"), "{menu}");
+        dialog_click(app, &ctx, "Add pin…");
+        let picker = dialog_labels(app, &ctx);
+        assert!(picker.contains("Add pin · Mega 2560"));
+        assert!(!picker.lines().any(|s| matches!(s, "Left" | "Right" | "Top" | "Bottom")));
+    };
+    open(&mut app);
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert_eq!(app.project, original);
+    open(&mut app);
+    frame(&mut app, &ctx, vec![Event::Text("d53".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    frame(&mut app, &ctx, vec![]);
+    let d53 = app.canvas.test_pins["uno.D53"];
+    assert_eq!(rail, app.canvas.test_pins["uno.5V"]);
+    let saved = app.project.clone();
+    assert_ne!(saved, original);
+    assert_eq!(
+        saved.check().unwrap().unwrap()["connectivity_sha256"],
+        original.check().unwrap().unwrap()["connectivity_sha256"]
+    );
+    app.book.save(&saved, None).unwrap();
+    let reopened = app.book.open(&saved.name).unwrap();
+    assert_eq!(reopened, saved);
+    app.replace(reopened, true).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.canvas.test_pins["uno.D53"], d53);
+    let menu = right_click(&mut app, &ctx, d53);
+    assert!(!menu.contains("Move to other side"));
+    dialog_click(&mut app, &ctx, "Hide pin");
+    frame(&mut app, &ctx, vec![]);
+    assert!(!app.canvas.test_pins.contains_key("uno.D53"));
+    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
+    assert_eq!(app.project, saved);
+    click(&mut app, &ctx, rail);
+    open(&mut app);
+    frame(&mut app, &ctx, vec![Event::Text("a15".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(app.project.graph.as_ref().unwrap()["wires"], json!([["uno.5V", "uno.A15"]]));
+    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
+    assert_eq!(app.project, saved);
+}
+
+#[test]
+fn pin_picker_adds_a_batch_and_keeps_compatible_layouts() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.replace(Project::new("Circuit"), false).unwrap();
+    app.select_board("mega2560".into()).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    let at = app.canvas.test_pins["uno.5V"] + vec2(150., 10.);
+    right_click(&mut app, &ctx, at);
+    dialog_click(&mut app, &ctx, "Add pin…");
+    frame(&mut app, &ctx, vec![]);
+    frame(&mut app, &ctx, vec![Event::Text("D5".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::SHIFT)]);
+    frame(&mut app, &ctx, vec![]);
+    assert!(app.canvas.choosing_pin());
+    frame(&mut app, &ctx, vec![Event::Text("D5".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(app.canvas.choosing_pin());
+    assert!(!app.canvas.test_pins.contains_key("uno.D50"));
+    frame(&mut app, &ctx, vec![Event::Text("3".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(!app.canvas.choosing_pin());
+    app.select_board("mega1280".into()).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    assert!(app.canvas.test_pins.contains_key("uno.D53"));
+    assert!(app.canvas.test_pins.contains_key("uno.D5"));
+    app.select_board("uno".into()).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.canvas.test_pins.len(), 3);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn usb_inventory_shows_partial_results_and_handles_worker_loss() {
+    use embedded_lab::desktop::ports::{Inventory, Port};
+    use ports::Ports;
+    let (_fixture, mut app, ctx) = desktop();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    app.dialog = Some(Dialog::Ports(Ports::Loading(rx)));
+    assert!(dialog_labels(&mut app, &ctx).contains("Reading Linux"));
+    let port = Port {
+        tty: "ttyACM0".into(),
+        vendor: 0x2341,
+        product: 0x43,
+        driver: Some("cdc_acm".into()),
+        serial: None,
+    };
+    assert!(tx.send(Ok(Inventory { ports: vec![port], skipped: 1, truncated: true })).is_ok());
+    let labels = dialog_labels(&mut app, &ctx);
+    for text in ["Skipped 1", "incomplete", "/dev/ttyACM0", "2341:0043", "cdc_acm", "Unavailable"] {
+        assert!(labels.contains(text), "{labels}");
+    }
+    app.dialog = Some(Dialog::Ports(Ports::Ready(Ok(Inventory::default()))));
+    assert!(dialog_labels(&mut app, &ctx).contains("No ttyACM"));
+    let (_, rx) = std::sync::mpsc::sync_channel(1);
+    app.dialog = Some(Dialog::Ports(Ports::Loading(rx)));
+    assert!(dialog_labels(&mut app, &ctx).contains("Scan interrupted"));
+    dialog_click(&mut app, &ctx, "Close");
+    assert!(app.dialog.is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn upload_uses_separate_build_trust_and_blocks_unsupported_profiles() {
+    let (_fixture, mut app, ctx) = desktop();
+    for board in [
+        "uno",
+        "nano",
+        "nano-old",
+        "nano168",
+        "mega2560",
+        "mega1280",
+        "esp32",
+        "esp32s2",
+        "esp32s3",
+        "esp32c3",
+        "esp32c6",
+        "esp32cam",
+        "nodemcu-32s",
+        "esp32doit-devkit-v1",
+        "lolin32",
+    ] {
+        app.select_board(board.into()).unwrap();
+        dialog_click(&mut app, &ctx, "Upload");
+        let text = dialog_labels(&mut app, &ctx);
+        assert!(text.contains("Build for upload review") && text.contains("Build once"), "{text}");
+        assert!(matches!(&app.dialog, Some(Dialog::Build(snapshot, _))
+            if snapshot.for_upload && !snapshot.simulate && snapshot.board == board));
+        dialog_click(&mut app, &ctx, "Cancel");
+        assert!(!app.monitor.busy() && app.dialog.is_none());
+    }
+    app.select_board("leonardo".into()).unwrap();
+    app.ask_upload(&ctx);
+    assert!(dialog_labels(&mut app, &ctx).contains("Upload unavailable"));
+    dialog_click(&mut app, &ctx, "OK");
+    assert!(!app.monitor.busy());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn upload_rejects_stale_and_failed_builds_without_scanning() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.monitor.source = Some((app.project.clone(), "mega2560".into()));
+    app.dialog = Some(Dialog::Upload(Box::new(upload::Flow::Building)));
+    frame(&mut app, &ctx, vec![]);
+    assert!(app.dialog.is_none() && app.notice.contains("changed"));
+    app.monitor.source = Some((app.project.clone(), app.board.clone()));
+    app.monitor.result = json!({"firmware_error":"Invalid HEX checksum"});
+    app.dialog = Some(Dialog::Upload(Box::new(upload::Flow::Building)));
+    let text = dialog_labels(&mut app, &ctx);
+    assert!(text.contains("Upload did not start") && text.contains("Invalid HEX checksum"), "{text}");
+    assert!(text.contains("Close other serial tools"));
+    dialog_click(&mut app, &ctx, "Close");
+    assert!(app.dialog.is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn upload_recovery_waits_for_dialog_and_acknowledgement() {
+    use std::os::unix::fs::MetadataExt;
+    let (fixture, mut app, ctx) = desktop();
+    let dir = fixture.0.join(".siflux-upload-v1");
+    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let inode = dir.metadata().unwrap().ino();
+    fs::write(dir.join(".writing"), format!("SiFlux upload v1 {inode}\n")).unwrap();
+    fs::write(dir.join("application.hex"), b"fixture").unwrap();
+    app.dialog = Some(Dialog::Info("Existing dialog", "Keep this"));
+    app.check_upload_recovery(fixture.0.clone(), ctx.clone());
+    app.poll_upload_recovery();
+    assert!(matches!(app.dialog, Some(Dialog::Info("Existing dialog", _))));
+    app.dialog = None;
+    let end = Instant::now() + Duration::from_secs(3);
+    while app.recovery.is_some() {
+        assert!(Instant::now() < end);
+        app.poll_upload_recovery();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let text = dialog_labels(&mut app, &ctx);
+    assert!(text.contains("Upload interrupted") && text.contains("Firmware state is uncertain"), "{text}");
+    assert!(!dir.join("application.hex").exists() && dir.join(".writing").exists());
+    dialog_click(&mut app, &ctx, "Acknowledge");
+    assert!(app.dialog.is_none() && !dir.exists() && !app.monitor.busy());
 }

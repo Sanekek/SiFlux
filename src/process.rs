@@ -32,6 +32,8 @@ pub fn install_handlers() -> io::Result<()> {
 /// and never relay tool output to their client, even on failure.
 #[derive(Default)]
 pub struct Control {
+    #[cfg(all(feature = "desktop", target_os = "linux"))]
+    pub(crate) firmware: std::sync::Mutex<Option<crate::desktop::ports::upload::Firmware>>,
     #[cfg(feature = "desktop")]
     pub(crate) capture: std::sync::Mutex<crate::desktop::capture::Capture>,
     #[cfg(feature = "desktop")]
@@ -275,6 +277,73 @@ mod tests {
 mod tree_tests {
     use super::*;
     use std::{env, fs, path::PathBuf};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires unprivileged Linux namespaces and trusted /usr/bin/python3"]
+    fn killed_client_stops_tool_and_descendant() -> io::Result<()> {
+        use std::os::unix::{fs::DirBuilderExt, process::ExitStatusExt};
+        if env::var_os("SIFLUX_CRASH_TOOL_CHILD").is_some() {
+            let work = env::current_dir()?;
+            // Both processes hold the same lock. The descendant starts a
+            // separate session so process-group teardown alone cannot pass.
+            let script = r#"
+import fcntl, os, pathlib, time
+lock = open('held', 'xb')
+fcntl.flock(lock, fcntl.LOCK_EX)
+if os.fork() == 0:
+    os.setsid()
+    pathlib.Path('ready').touch()
+time.sleep(15)
+"#;
+            run(
+                &Control::default(),
+                &work,
+                &work,
+                Path::new("/usr/bin/python3"),
+                &["-I", "-S", "-c", script],
+                Instant::now() + Duration::from_secs(20),
+            )?;
+            return Err(io::Error::other("Expected client termination"));
+        }
+        let work = env::temp_dir().join(format!("siflux-crash-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&work)?;
+        let mut client = Command::new(env::current_exe()?)
+            .args(["--ignored", "--exact", thread::current().name().unwrap()])
+            .env("SIFLUX_CRASH_TOOL_CHILD", "1")
+            .current_dir(&work)
+            .spawn()?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !work.join("ready").exists() {
+            if let Some(status) = client.try_wait()? {
+                return Err(io::Error::other(format!("Client exited before readiness: {status}")));
+            }
+            if Instant::now() >= deadline {
+                client.kill()?;
+                client.wait()?;
+                return Err(io::Error::other("Tool never reached readiness"));
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let lock = fs::File::open(work.join("held"))?;
+        let before = lock.try_lock();
+        client.kill()?;
+        assert_eq!(client.wait()?.signal(), Some(libc::SIGKILL));
+        assert!(matches!(before, Err(fs::TryLockError::WouldBlock)));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(5))
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        fs::remove_file(work.join("held"))?;
+        fs::remove_file(work.join("ready"))?;
+        fs::remove_dir(work)
+    }
 
     #[test]
     #[ignore = "explicit supervisor exercise with trusted Python and native launcher"]

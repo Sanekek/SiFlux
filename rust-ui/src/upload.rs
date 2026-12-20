@@ -4,8 +4,9 @@ use eframe::egui::*;
 use embedded_lab::desktop::ports::{
     Port,
     upload::{
-        Decision, Firmware, Review,
+        Decision, Firmware, Interrupted, Review,
         avrdude::{Outcome, Progress, Upload},
+        recover_upload,
     },
 };
 use std::{
@@ -17,7 +18,36 @@ use std::{
     time::Duration,
 };
 
+pub(super) type Recovery = Receiver<std::result::Result<Option<Interrupted>, String>>;
+
 impl App {
+    pub(super) fn check_upload_recovery(&mut self, root: std::path::PathBuf, ctx: Context) {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.recovery = Some(rx);
+        let _ = thread::Builder::new().name("upload-recovery".into()).spawn(move || {
+            let result = recover_upload(&root).map_err(|e| e.to_string());
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+    }
+
+    pub(super) fn poll_upload_recovery(&mut self) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let Some(rx) = &self.recovery else { return };
+        self.dialog = match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return,
+            Ok(Ok(None)) => None,
+            Ok(Ok(Some(attempt))) => Some(Dialog::InterruptedUpload(attempt)),
+            _ => Some(Dialog::Info(
+                "Upload recovery unavailable",
+                "The tool folder is busy or could not be checked safely. Let any active upload finish, then restart SiFlux. If an upload was interrupted, treat firmware as uncertain.",
+            )),
+        };
+        self.recovery = None;
+    }
+
     pub(super) fn ask_upload(&mut self, ctx: &Context) {
         if self.monitor.busy() || !self.agent.ready() || !self.finish_fields() {
             return;

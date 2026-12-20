@@ -16,6 +16,8 @@ use std::{
 
 pub mod avrdude;
 pub mod esptool;
+mod stage;
+pub use stage::{Interrupted, recover_upload};
 pub(super) mod serial;
 
 pub(super) const SYS: &str = "/sys";

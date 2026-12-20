@@ -10,7 +10,7 @@ use std::{
         unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
     },
     path::Path,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 fn check(rc: libc::c_int) -> io::Result<()> {
@@ -55,6 +55,67 @@ fn tty(path: &Path) -> io::Result<File> {
     tty_mode(path, true)
 }
 
+// TIOCEXCL blocks later unprivileged opens, but doesn't evict an existing
+// reader. Check visible descriptors without reading their contents or names.
+// Procfs may hide processes. This supplements the USB lease and tty locks.
+fn check_holders(rdev: u64, own: Option<&File>) -> Result<()> {
+    let own = own.map(|f| {
+        Path::new("/proc").join(std::process::id().to_string()).join("fd").join(f.as_raw_fd().to_string())
+    });
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut remaining = 131_072usize;
+    let mut budget = || -> Result<()> {
+        if remaining == 0 || Instant::now() >= deadline {
+            return Err("Serial port ownership check exceeded its limit. Close other applications.".into());
+        }
+        remaining -= 1;
+        Ok(())
+    };
+    let hidden_or_gone = |e: &io::Error| {
+        matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound)
+            || e.raw_os_error() == Some(libc::ESRCH)
+    };
+    for process in std::fs::read_dir("/proc")? {
+        budget()?;
+        let process = process?;
+        if !process.file_name().as_encoded_bytes().iter().all(u8::is_ascii_digit) {
+            continue;
+        }
+        let entries = match std::fs::read_dir(process.path().join("fd")) {
+            Ok(entries) => entries,
+            Err(e) if hidden_or_gone(&e) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        for entry in entries {
+            budget()?;
+            let path = entry?.path();
+            if own.as_ref() == Some(&path) {
+                continue;
+            }
+            match path.metadata() {
+                Ok(m) if m.file_type().is_char_device() && m.rdev() == rdev => {
+                    return Err("Serial port in use. Close other monitors.".into());
+                }
+                Ok(_) => (),
+                Err(e) if hidden_or_gone(&e) => (),
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn claim_tty(file: &File, rdev: u64, authorize: impl Fn() -> Result<()>) -> Result<()> {
+    exclusive(file)?;
+    if let Err(e) = check_holders(rdev, Some(file)).and_then(|()| authorize()) {
+        // A racing opener may keep the tty alive after our close.
+        // SAFETY: TIOCNXCL takes no argument and the descriptor is live.
+        check(unsafe { libc::ioctl(file.as_raw_fd(), libc::TIOCNXCL) })?;
+        return Err(e);
+    }
+    Ok(())
+}
+
 pub(in crate::desktop::ports) fn open_device_tty(
     sys: &Path,
     device: &Device,
@@ -70,14 +131,17 @@ pub(in crate::desktop::ports) fn open_device_tty(
     {
         return Err("Serial node does not match the selected USB connection".into());
     }
+    check_holders(meta.rdev(), None)?;
     authorize()?;
     let physical = tty_mode(&node, write)?;
-    exclusive(&physical)?;
     let current = physical.metadata()?;
     if (meta.dev(), meta.ino(), meta.rdev()) != (current.dev(), current.ino(), current.rdev()) {
         return Err("Serial node changed on open".into());
     }
-    device.check(sys)?;
+    claim_tty(&physical, meta.rdev(), || {
+        device.check(sys)?;
+        authorize()
+    })?;
     raw_at(&physical, speed)?;
     Ok(physical)
 }
@@ -236,6 +300,24 @@ impl Relay {
     }
 }
 
+// Forks in parallel tests can briefly inherit USB locks and PTY descriptors until exec,
+// masking hangups or appearing as competing readers. Give these tests a
+// process with no other test threads.
+#[cfg(test)]
+pub(in crate::desktop::ports) fn isolated_test_parent() -> Result<bool> {
+    let thread = std::thread::current();
+    let name = thread.name().ok_or("Missing test name")?;
+    if std::env::var("SIFLUX_PORT_TEST").as_deref() == Ok(name) {
+        return Ok(false);
+    }
+    let child = std::process::Command::new(std::env::current_exe()?)
+        .env("SIFLUX_PORT_TEST", name)
+        .args(["--exact", name])
+        .output()?;
+    assert!(child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"), "{child:?}");
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,7 +344,31 @@ mod tests {
     }
 
     #[test]
+    fn unlocked_holder_and_racing_open_are_rejected() -> Result<()> {
+        if isolated_test_parent()? {
+            return Ok(());
+        }
+        let (_master, holder, node) = pseudo()?;
+        let rdev = holder.metadata()?.rdev();
+        assert!(check_holders(rdev, None).unwrap_err().to_string().contains("in use"));
+        let racing = tty(Path::new(&node))?;
+        let err = claim_tty(&racing, rdev, || panic!("holder missed")).unwrap_err();
+        assert!(err.to_string().contains("in use"));
+        drop(racing);
+        // Refusal must not leave the original holder under TIOCEXCL.
+        drop(tty(Path::new(&node))?);
+        drop(holder);
+        let fresh = tty(Path::new(&node))?;
+        claim_tty(&fresh, rdev, || Ok(()))?;
+        assert_eq!(tty(Path::new(&node)).unwrap_err().raw_os_error(), Some(libc::EBUSY));
+        Ok(())
+    }
+
+    #[test]
     fn exclusive_and_bidirectional_without_reopening() -> Result<()> {
+        if isolated_test_parent()? {
+            return Ok(());
+        }
         let (mut board, physical, node) = pseudo()?;
         exclusive(&physical)?;
         assert_eq!(tty(Path::new(&node)).unwrap_err().raw_os_error(), Some(libc::EBUSY));

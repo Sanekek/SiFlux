@@ -3510,3 +3510,31 @@ fn upload_rejects_stale_and_failed_builds_without_scanning() {
     dialog_click(&mut app, &ctx, "Close");
     assert!(app.dialog.is_none());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn upload_recovery_waits_for_dialog_and_acknowledgement() {
+    use std::os::unix::fs::MetadataExt;
+    let (fixture, mut app, ctx) = desktop();
+    let dir = fixture.0.join(".siflux-upload-v1");
+    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let inode = dir.metadata().unwrap().ino();
+    fs::write(dir.join(".writing"), format!("SiFlux upload v1 {inode}\n")).unwrap();
+    fs::write(dir.join("application.hex"), b"fixture").unwrap();
+    app.dialog = Some(Dialog::Info("Existing dialog", "Keep this"));
+    app.check_upload_recovery(fixture.0.clone(), ctx.clone());
+    app.poll_upload_recovery();
+    assert!(matches!(app.dialog, Some(Dialog::Info("Existing dialog", _))));
+    app.dialog = None;
+    let end = Instant::now() + Duration::from_secs(3);
+    while app.recovery.is_some() {
+        assert!(Instant::now() < end);
+        app.poll_upload_recovery();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let text = dialog_labels(&mut app, &ctx);
+    assert!(text.contains("Upload interrupted") && text.contains("Firmware state is uncertain"), "{text}");
+    assert!(!dir.join("application.hex").exists() && dir.join(".writing").exists());
+    dialog_click(&mut app, &ctx, "Acknowledge");
+    assert!(app.dialog.is_none() && !dir.exists() && !app.monitor.busy());
+}

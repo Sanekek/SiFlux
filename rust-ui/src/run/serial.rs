@@ -190,6 +190,7 @@ impl Default for Options {
 pub(super) struct SerialView {
     pub(super) options: Options,
     query: String,
+    away_from_tail: bool,
     baud_draft: String,
     message: String,
     // Absolute stream position so cleared bytes stay hidden as the UART tail rotates.
@@ -482,30 +483,35 @@ impl Monitor {
         if wiring {
             scroll_style(&mut lines);
         }
-        ScrollArea::both()
+        let row_height = lines.text_style_height(&TextStyle::Monospace);
+        lines.spacing_mut().item_spacing.y = 0.;
+        let rows = output.split_terminator('\n').count().max(1);
+        let mut scroll = ScrollArea::both()
             .min_scrolled_height(0.)
             .id_salt("serial-lines")
             .auto_shrink([false, false])
-            .stick_to_bottom(view.options.follow)
-            .show(&mut lines, |ui| {
-                if output.is_empty() {
-                    ui.weak(if !view.query.is_empty() {
-                        "No matching lines"
-                    } else if view.cleared > omitted {
-                        "Output cleared"
-                    } else {
-                        "No serial output"
-                    });
+            .stick_to_bottom(view.options.follow);
+        // egui normally adjusts the offset after layout. When short lines
+        // rotate out faster than a viewport per frame that paints a blank pane.
+        if resume || (view.options.follow && !view.away_from_tail) {
+            scroll = scroll.vertical_scroll_offset((rows as f32 * row_height - lines.available_height()).max(0.));
+        }
+        let shown = scroll.show_rows(&mut lines, row_height, rows, |ui, visible| {
+            if output.is_empty() {
+                ui.weak(if !view.query.is_empty() {
+                    "No matching lines"
+                } else if view.cleared > omitted {
+                    "Output cleared"
                 } else {
-                    ui.add(
-                        Label::new(RichText::new(output.strip_suffix('\n').unwrap_or(&output)).monospace())
-                            .extend(),
-                    );
+                    "No serial output"
+                });
+            } else {
+                for line in output.split_terminator('\n').skip(visible.start).take(visible.len()) {
+                    ui.add(Label::new(RichText::new(line).monospace()).extend());
                 }
-                if resume {
-                    ui.scroll_to_cursor(Some(Align::BOTTOM));
-                }
-            });
+            }
+        });
+        view.away_from_tail = shown.state.offset.y + shown.inner_rect.height() + 1. < shown.content_size.y;
     }
 }
 
@@ -631,15 +637,13 @@ fn autoscroll_pauses_and_resumes() {
             CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| monitor.output(ui, false, false));
         });
         let toggle = ctx.read_response(Id::new(("serial", true, "Autoscroll"))).unwrap().rect.center();
-        let mut top = 0.;
-        for s in output.shapes {
-            if let Shape::Text(t) = s.shape
-                && t.galley.text().starts_with("first")
-            {
-                top = t.pos.y;
-            }
-        }
-        (toggle, top)
+        let visible = |label: &str| {
+            output.shapes.iter().any(|s| {
+                matches!(&s.shape, Shape::Text(t)
+                if t.galley.text() == label && s.clip_rect.intersects(t.galley.rect.translate(t.pos.to_vec2())))
+            })
+        };
+        (toggle, (visible("first"), visible("last")))
     };
     let (toggle, _) = frame(&mut monitor, vec![]);
     for event in crate::tests::click_events(toggle) {
@@ -647,9 +651,10 @@ fn autoscroll_pauses_and_resumes() {
     }
     assert!(!monitor.serial.options.follow);
     monitor.uart.1.extend_from_slice(&b"extra\n".repeat(50));
+    monitor.uart.1.extend_from_slice(b"last\n");
     monitor.uart.0 = monitor.uart.1.len() as u64;
     frame(&mut monitor, vec![]);
-    assert!(frame(&mut monitor, vec![]).1 > 0.);
+    assert_eq!(frame(&mut monitor, vec![]).1, (true, false));
     for event in crate::tests::click_events(toggle) {
         frame(&mut monitor, vec![event]);
     }
@@ -657,5 +662,66 @@ fn autoscroll_pauses_and_resumes() {
     for _ in 0..30 {
         frame(&mut monitor, vec![]);
     }
-    assert!(frame(&mut monitor, vec![]).1 < -500.);
+    assert_eq!(frame(&mut monitor, vec![]).1, (false, true));
+}
+
+#[test]
+#[ignore = "release serial layout and tessellation benchmark"]
+fn serial_render_benchmark() {
+    let ctx = Context::default();
+    crate::theme::setup(&ctx);
+    let mut monitor = Monitor::preview_serial(String::new());
+    monitor.playback = None;
+    let data = (0..9216).map(|i| format!("SF {i:04} {i:0110}\r\n")).collect::<String>();
+    for size in [65536, 524288, 1048576] {
+        let mut samples = vec![];
+        for i in 0..24 {
+            let end = size + i * 240;
+            monitor.uart = (end as u64, data.as_bytes()[end - size..end].to_vec());
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(780., 400.))),
+                events: vec![Event::PointerMoved(pos2(120. + i as f32, 180.))],
+                ..Default::default()
+            };
+            let start = Instant::now();
+            let out = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| monitor.serial(ui, false));
+            });
+            std::hint::black_box(ctx.tessellate(out.shapes, out.pixels_per_point));
+            if i >= 4 {
+                samples.push(start.elapsed().as_micros());
+            }
+        }
+        samples.sort_unstable();
+        eprintln!("{size} bytes median {} µs p95 {} µs", samples[9], samples[18]);
+    }
+}
+
+#[test]
+fn following_tail_stays_visible_when_short_records_roll_out() {
+    let ctx = Context::default();
+    crate::theme::setup(&ctx);
+    let mut monitor = Monitor::preview_serial(String::new());
+    monitor.playback = None;
+    for count in [1000, 1000, 1000, 500, 300, 200] {
+        let data = format!("{}latest-{count}\r\n", "old\r\n".repeat(count));
+        monitor.uart = (10000, data.into_bytes());
+        let out = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(780., 400.))),
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().show(ctx, |ui| monitor.serial(ui, false));
+            },
+        );
+        if count < 1000 {
+            assert!(
+                out.shapes.iter().any(|s| matches!(&s.shape, epaint::Shape::Text(t)
+                if t.galley.text().contains(&format!("latest-{count}")) &&
+                s.clip_rect.intersects(t.galley.rect.translate(t.pos.to_vec2())))),
+                "tail missing at {count}"
+            );
+        }
+    }
 }

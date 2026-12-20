@@ -78,6 +78,10 @@ fn main() -> eframe::Result {
         opts,
         Box::new(move |cc| {
             theme::setup(&cc.egui_ctx);
+            #[cfg(target_os = "linux")]
+            if let Ok(root) = setup::tools() {
+                app.check_upload_recovery(root, cc.egui_ctx.clone());
+            }
             let status = setup::Status::new(&app.book);
             if !status.ready(embedded_lab::desktop::Requirement::Analog) {
                 if !app.dirty() && app.dialog.is_none() {
@@ -126,6 +130,8 @@ enum Dialog {
     SerialConnect(Box<serial_port::Flow>),
     #[cfg(target_os = "linux")]
     Upload(Box<upload::Flow>),
+    #[cfg(target_os = "linux")]
+    InterruptedUpload(embedded_lab::desktop::ports::upload::Interrupted),
     Replace(Project, bool),
     Close(Option<String>),
     Build(Snapshot, Option<String>),
@@ -169,6 +175,8 @@ struct App {
     monitor: Monitor,
     export: Option<std::thread::JoinHandle<String>>,
     dialog: Option<Dialog>,
+    #[cfg(target_os = "linux")]
+    recovery: Option<upload::Recovery>,
     notice: String,
     draft_due: Option<Instant>,
     closing: bool,
@@ -203,6 +211,8 @@ impl App {
             monitor: Monitor::initial(false),
             export: None,
             dialog: None,
+            #[cfg(target_os = "linux")]
+            recovery: None,
             notice: "Ready".into(),
             draft_due: None,
             closing: false,
@@ -978,6 +988,20 @@ impl App {
             Dialog::SerialConnect(flow) => return flow.show(ui, self),
             #[cfg(target_os = "linux")]
             Dialog::Upload(flow) => return flow.show(ui, self),
+            #[cfg(target_os = "linux")]
+            Dialog::InterruptedUpload(attempt) => {
+                ui.heading("Upload interrupted");
+                ui.label("Firmware state is uncertain. SiFlux removed the temporary upload files. No upload was retried.");
+                ui.label("Refresh USB ports and identify the board again. Review a known-good build and all flash regions before approving a new upload.");
+                if ui.button("Acknowledge").clicked() {
+                    if attempt.acknowledge().is_err() {
+                        self.notice =
+                            "Could not clear the upload warning. Close other SiFlux jobs and restart.".into();
+                    }
+                    return false;
+                }
+                return true;
+            }
             Dialog::Setup(status) => return status.show(ui),
             Dialog::Board(picker) => return picker.show(ui, self),
             Dialog::Open(picker) => return picker.show(ui, self),
@@ -1159,6 +1183,8 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.dialog = Some(Dialog::Close(None));
         }
+        #[cfg(target_os = "linux")]
+        self.poll_upload_recovery();
         self.poll_agent(ctx);
         if self.dialog.is_none() && self.agent.pending.is_none() && !self.canvas.choosing_pin() {
             self.shortcuts(ctx);

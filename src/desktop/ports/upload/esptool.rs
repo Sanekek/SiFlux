@@ -1,5 +1,6 @@
 //! One supervised esptool 5.3.1 attempt for ESP32 multi-region uploads.
 //! The physical tty stays in the parent under TIOCEXCL; esptool only sees a PTY.
+use super::stage::Stage;
 use super::{
     Lease, Payload, SYS,
     avrdude::{Outcome, Progress},
@@ -14,10 +15,8 @@ use crate::{
     process,
 };
 use std::{
-    fs::{self, DirBuilder, File},
-    io::{self, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
-    path::{Path, PathBuf},
+    io,
+    path::Path,
     time::{Duration, Instant},
 };
 
@@ -52,26 +51,6 @@ fn verified_regions(logs: &[process::Log]) -> usize {
                 .count()
         })
         .sum()
-}
-
-struct Stage(PathBuf);
-impl Drop for Stage {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-impl Stage {
-    fn create(root: &Path) -> Result<Self> {
-        let path = root.join(live::new_id("esptool-upload")?);
-        DirBuilder::new().mode(0o700).create(&path)?;
-        Ok(Self(path))
-    }
-
-    fn write(&self, name: &str, bytes: &[u8], mode: u32) -> Result<()> {
-        File::options().create_new(true).write(true).mode(mode).open(self.0.join(name))?.write_all(bytes)?;
-        Ok(())
-    }
 }
 
 fn pinned(path: &Path, limit: u64, digest: &str) -> Result<Vec<u8>> {
@@ -190,6 +169,8 @@ fn attempt(
         progress(Progress::WritingAndVerifying);
         authorize()?;
         let mut next = Instant::now();
+        stage.writing()?;
+        authorize()?;
         started = true;
         let logs =
             process::run_with_tick(control, root, &stage.0, &stage.0.join("esptool"), &args, deadline, || {
@@ -235,6 +216,11 @@ mod tests {
         },
     };
     use ring::digest;
+    use std::{
+        fs::{self, DirBuilder},
+        os::unix::fs::DirBuilderExt,
+        path::PathBuf,
+    };
 
     fn esp_image(chip: u16, fill: u8, len: usize) -> Vec<u8> {
         let mut bytes = vec![fill; len];
@@ -272,6 +258,9 @@ mod tests {
 
     #[test]
     fn esptool_runner_checks_arguments_and_four_ansi_verified_regions() -> Result<()> {
+        if super::super::serial::isolated_test_parent()? {
+            return Ok(());
+        }
         let sys = Fake::new()?;
         let board = *BOARDS.iter().find(|b| b.id == "esp32").unwrap();
         let payload = esp_payload(0);
@@ -409,7 +398,82 @@ exit 1
     }
 
     #[test]
+    fn esptool_cancel_after_launch_releases_lease_for_fresh_recovery() -> Result<()> {
+        interrupted_upload(false)
+    }
+
+    #[test]
+    fn esptool_rejects_replaced_tty_during_write_and_allows_fresh_recovery() -> Result<()> {
+        interrupted_upload(true)
+    }
+
+    fn interrupted_upload(replace_tty: bool) -> Result<()> {
+        if super::super::serial::isolated_test_parent()? {
+            return Ok(());
+        }
+        use std::{sync::atomic::Ordering, thread};
+
+        let sys = Fake::new()?;
+        let root = fixture_root(&sys)?;
+        let board = *BOARDS.iter().find(|b| b.id == "esp32").unwrap();
+        let approve = || -> Result<Lease> {
+            let lease = fixture_lease(&sys, board, esp_payload(0))?;
+            lease.grant.review.device.lock_usb()?;
+            Ok(lease)
+        };
+        let first = approve()?;
+        assert!(approve().is_err());
+        let control = process::Control::default();
+        let marker = root.join("started");
+        let out = thread::scope(|scope| {
+            scope.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while !marker.exists() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                if replace_tty {
+                    // Same path and metadata, but the original tty object is gone.
+                    let target = fs::canonicalize(sys.0.join("class/tty/ttyUSB0")).unwrap();
+                    fs::rename(&target, target.with_file_name("old-tty")).unwrap();
+                    fs::create_dir(target).unwrap();
+                } else {
+                    control.cancelled.store(true, Ordering::Relaxed);
+                }
+            });
+            attempt(
+                &control,
+                &root,
+                &sys.0,
+                first,
+                Backend::Fixture(b"#!/bin/sh\necho start >> ../started\nexec sleep 10\n"),
+                Duration::from_secs(5),
+                |_| {},
+            )
+        });
+        let reason = if replace_tty { "USB connection lost or changed" } else { "cancelled" };
+        assert!(matches!(&out, Outcome::Uncertain(msg) if msg.contains(reason)), "{out:?}");
+        assert_eq!(fs::read_to_string(&marker)?, "start\n");
+        fs::remove_file(marker)?;
+        assert_eq!(fs::read_dir(&root)?.count(), 0);
+
+        let recovered = attempt(
+            &process::Control::default(),
+            &root,
+            &sys.0,
+            approve()?,
+            Backend::Fixture(b"#!/bin/sh\nprintf 'Hash of data verified.\\n%.0s' 1 2 3 4\n"),
+            Duration::from_secs(5),
+            |_| {},
+        );
+        assert!(matches!(recovered, Outcome::ToolVerified { .. }), "{recovered:?}");
+        Ok(())
+    }
+
+    #[test]
     fn esptool_cancel_and_timeout_are_safe() -> Result<()> {
+        if super::super::serial::isolated_test_parent()? {
+            return Ok(());
+        }
         const BLOCK: &[u8] = b"#!/bin/sh\ntouch ../started\nsleep 20 &\nwait\n";
         let sys = Fake::new()?;
         let board = *BOARDS.iter().find(|b| b.id == "esp32").unwrap();

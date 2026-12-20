@@ -78,3 +78,60 @@ for run in 1 2 3 4 5; do
   taskset -c 2 cargo test --release --locked --offline analyzer_full_buffer_benchmark -- --ignored --nocapture
 done
 ```
+
+## Serial monitor
+
+Linux x86-64, 20 December 2026, rustc 1.99.1. The release benchmark
+renders a 780 × 400 egui panel with a moving pointer. Each frame advances
+the retained window by 240 bytes over synthetic 120-byte CRLF records.
+The test discards four frames and measures 20 per size. Times include
+layout and tessellation, exclude buffer preparation, GPU presentation
+and serial I/O, and use the lower median and nearest-rank p95.
+
+| History | Previous median / p95 | Visible rows median / p95 |
+|---|---:|---:|
+| 64 KiB | 1.522 / 1.695 ms | 0.120 / 0.131 ms |
+| 512 KiB | 12.872 / 13.852 ms | 0.536 / 0.566 ms |
+| 1 MiB | 25.613 / 27.921 ms | 1.026 / 1.267 ms |
+
+The baseline used the serial view from commit `43852a3` with the same
+benchmark added in a private copy. The working tree ran second. These
+are single runs with uncontrolled host load. Visible rows limit text
+layout. Filtering and formatting still scan the retained history.
+A single very long line can still be expensive. Reproduce the current
+measurement from `rust-ui/` with
+
+```sh
+cargo test --release --offline --locked serial_render_benchmark -- --ignored --nocapture
+```
+
+### Live input observations
+
+The [ESP32 stream fixture](../fixtures/esp32-stream.ino) drove the release
+GUI at 115200 baud in private headless Sway 1.12, 1280 × 800, Pixman
+and software GL. A virtual pointer toggled the timestamps button ten
+times per group. Elapsed time ran from button release to the first
+compositor screenshot showing the expected icon color. This includes
+capture overhead and excludes physical display and input hardware.
+
+| Bytes displayed after group | Median | Maximum |
+|---|---:|---:|
+| 53,894 | 23 ms | 24 ms |
+| 540,836 | 23 ms | 27 ms |
+| 1,097,517 | 23 ms | 34 ms |
+
+All 30 toggles were observed. The compositor exited after the last
+group, before the final record. Another session with a taller panel
+had one 217 ms sample during a concurrent test build. The cause was
+not isolated. These small samples do not establish a latency bound.
+
+A follow-up session ended during the stream. In a separate, timed
+compositor session, the reidentified CP2102 repeated a fragment from the
+previous stream and the receive warning appeared. The GUI remained
+usable as the new records replaced that history. Filtering for `SF 047`
+initially showed indices 0470 through 0479. At completion only 0478 and
+0479 matched, as expected when the first 57,344 bytes of 120-byte records
+have rotated out. Clearing search showed `SF 9215`. The total of 4,304,736
+bytes includes the initial burst. These checks establish the visible
+cutoff and tail only. Clipboard retrieval failed in the private session,
+so the full contents were not compared. Manual disconnect freed the tty.

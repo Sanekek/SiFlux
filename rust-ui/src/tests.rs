@@ -3712,3 +3712,33 @@ fn destination_picker_switches_primary_action_and_serial_controls() {
     press(&mut app, key(Key::U, Modifiers::CTRL));
     assert!(app.on_board);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn destination_menu_keeps_port_details_in_hover_text() {
+    use embedded_lab::desktop::ports::{Inventory, Port};
+    let ctx = context();
+    let ready = Port {
+        tty: "ttyUSB0".into(),
+        vendor: 0x10c4,
+        product: 0xea60,
+        driver: Some("cp210x".into()),
+        serial: Some("0001".into()),
+    };
+    let missing = Port { tty: "ttyUSB1".into(), vendor: 0x1a86, product: 0x7523, driver: None, serial: None };
+    let render = |ports: Vec<Port>| {
+        let mut menu = crate::ports::Ports::Ready(Ok(Inventory { ports, skipped: 0, truncated: false }));
+        let out = ctx.run(RawInput::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| menu.popover(ui, true, true, None));
+        });
+        text_shapes(out).map(|(text, ..)| text).collect::<Vec<_>>().join("|")
+    };
+    let menu = render(vec![ready, missing]);
+    for text in ["✓", "Simulator", "CP210x USB-UART", "ttyUSB0", "CH340 USB-Serial", "No driver", "Refresh"] {
+        assert!(menu.contains(text), "{text} in {menu}");
+    }
+    for clutter in ["10c4:ea60", "cp210x", "0001", "/dev/", "Offline", "Ports stay closed", "Selected"] {
+        assert!(!menu.contains(clutter), "{clutter} in {menu}");
+    }
+    assert!(render(vec![]).contains("No USB boards"));
+}

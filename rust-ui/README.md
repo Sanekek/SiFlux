@@ -628,11 +628,12 @@ Run the hardware-free tests from the repository root with
 
 Add Arduino libraries to one project without changing any other project.
 
-- **Browse the catalog.** Click **+** beside **Libraries** in **Files** and
-  choose **Browse library catalog…** to search Arduino's library list. See
+- **Libraries panel.** Click the bookshelf in the left icon rail, press
+  **Ctrl+Shift+I** or click **+** beside **Libraries** in **Files**. It lists
+  this project's libraries and Arduino's catalog. See
   [Library catalog](#library-catalog).
-- **Add your own.** Click **+**, right-click the **Libraries** row or open the
-  **Project** menu, then choose **Add library from folder…** or **Add library
+- **Add your own.** Click **+** at the top of the Libraries panel, right-click
+  the **Libraries** row in **Files** or open the **Project** menu, then choose **Add library from folder…** or **Add library
   from .zip…** and pick it in the system
   chooser. Picking the library's own `src` folder adds the whole library. A
   folder or archive that wraps the library in one more folder, as GitHub
@@ -696,7 +697,7 @@ or `ldflags` in `library.properties`, are refused because SiFlux does not
 support them yet. Two paths differing only by letter case are refused. Links,
 special files and unlisted folders under `libraries/` are rejected on import
 and open. A missing original leaves an unedited library marked **Missing**;
-right-click it and choose **Show in catalog**, or add it
+right-click it and choose **Show in Libraries**, or add it
 again from its folder or `.zip`, to restore it. An edited copy without its original still
 builds but cannot be compared or reverted.
 
@@ -724,18 +725,29 @@ memory.
 
 ### Library catalog
 
-The catalog opens as a tab. Search by name, header (`Servo.h`), author or
-topic; use the arrow keys to move through results. Libraries that many others
-depend on come first, and ones not made for the selected board are marked.
-Choose a version, then **Add to project**. Libraries it needs are listed and
-added with it unless you choose **Only this one**; ones the project already
-has stay as they are. For a library already in the project the button updates
-or changes its version, or restores a missing original. An edited copy is
-never replaced: revert or remove it first.
+The Libraries panel lists the project's libraries first, then the catalog,
+most used first. Search by name, header (`Servo.h`), author or topic, or
+narrow the list with the topic filter. Libraries not made for the selected
+board are marked. Click a row to open it in place; click it again to close it.
+While typing, the arrow keys open the next result and **Enter** opens the
+first one, then adds the open one.
+
+An open library shows its description, versions, board support, the libraries
+it needs, how many others use it, and its license and website where known.
+**Add** also brings in the libraries it needs unless you clear the checkbox;
+ones the project already has stay as they are. Hover over a row and click
+**+** to add its newest version directly. For a library already in the project
+the button updates or changes its version, or restores a missing original. An
+edited copy is never replaced: revert or remove it first.
+
+Once a library is in the project its row also offers its files, editing,
+comparing, reverting and removing. **Insert** beside a header adds its
+`#include` to the main sketch, after the last include outside `#if` blocks.
+Examples open read-only in the editor. The website opens in your browser.
 
 - **Network.** SiFlux goes online only when you choose **Download catalog**,
   **Refresh** or add a library, and only to `downloads.arduino.cc` over
-  HTTPS. Opening the tab, searching and builds stay offline. Requests carry
+  HTTPS. Opening the panel, searching and builds stay offline. Requests carry
   the file name and the user agent `siflux`, nothing about your project.
 - **Checks.** The list must carry Arduino's signature, checked against a key
   built into SiFlux, each time it is downloaded or opened. An older list never
@@ -761,7 +773,8 @@ build, three-way merge on update and opening library examples as projects.
 
 Open **Tools → RGB example** and select **Pin inspector** in the left icon rail.
 Hover over an icon to see its name. The chip opens **Parts** while editing
-wiring, the monitor with a square pulse opens **Pin inspector**, and the folder opens **Files**.
+wiring, the monitor with a square pulse opens **Pin inspector**, the folder
+opens **Files** and the bookshelf opens **Libraries**.
 Click the active icon to close its panel. The icons stay in place. Click an
 available icon to reopen the panel at its previous width.
 

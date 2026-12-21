@@ -255,7 +255,7 @@ pub(crate) mod tests {
         println!("{} libraries, {} KB", c.entries.len(), bytes.len() / 1024);
         assert_eq!(saved(&bytes).unwrap().signed, c.signed);
         let mut failed = 0;
-        for i in c.search("", "avr").into_iter().take(30) {
+        for i in c.search("", "", "avr").into_iter().take(30) {
             let entry = &c.entries[i];
             let result = libraries(HOST, &[Pick::new(entry, entry.newest())], &transfer);
             match result {

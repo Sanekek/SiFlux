@@ -314,11 +314,16 @@ fn zip_archives_ask_once_and_add_anyway() {
     settle(&mut app);
     assert!(app.notice.contains("damaged or not a .zip file"), "{}", app.notice);
 
-    // The + button offers both sources.
+    // + in the Files tree opens the Libraries panel, whose own + offers both sources.
     let shapes: Vec<_> = text_shapes(frame(&mut app, &ctx, vec![])).collect();
     let row = shapes.iter().find(|(s, ..)| s == "Libraries").unwrap().1.center().y;
     let count = shapes.iter().find(|(s, r, _)| s == "1" && (r.center().y - row).abs() < 4.).unwrap().1;
     click(&mut app, &ctx, pos2(count.right() + 20., row));
+    assert_eq!(app.panes.section, crate::chrome::LIBRARIES);
+    let shapes: Vec<_> = text_shapes(frame(&mut app, &ctx, vec![])).collect();
+    let row = shapes.iter().find(|(s, ..)| s == "Libraries").unwrap().1.center().y;
+    let side = ctx.read_response(Id::new("side").with("__resize")).unwrap().rect.center().x;
+    click(&mut app, &ctx, pos2(side - 22., row));
     let view = dialog_labels(&mut app, &ctx);
     assert!(view.contains("Add library from folder…") && view.contains("Add library from .zip…"), "{view}");
 }
@@ -372,44 +377,148 @@ fn catalog_downloads_join_together_or_not_at_all() {
 }
 
 #[test]
-fn catalog_tab_searches_and_shows_what_adding_does() {
+fn libraries_panel_searches_and_shows_what_adding_does() {
     let (_fixture, mut app, ctx) = desktop();
     ctx.style_mut(|s| s.animation_time = 0.);
-    app.open_catalog(None);
+    app.panes.layout.left = false;
+    sidebar_click(&mut app, &ctx, "Libraries");
     let view = dialog_labels(&mut app, &ctx);
-    assert!(view.contains("Library catalog") && view.contains("Download catalog"), "{view}");
-    assert!(view.contains("goes online only when you"), "nothing is downloaded by opening the tab: {view}");
+    assert!(app.panes.layout.left && view.contains("Download catalog"), "{view}");
+    assert!(view.contains("goes online only when you"), "nothing is downloaded by opening the panel: {view}");
 
     app.catalog.load(crate::catalog::tests::catalog());
     let view = dialog_labels(&mut app, &ctx);
-    assert!(view.contains("14 libraries") || view.contains("14 Nov 2023"), "{view}");
-    ctx.memory_mut(|m| m.request_focus(Id::new("catalog-search")));
+    assert!(view.contains("Most used") && view.contains("14 Nov 2023"), "{view}");
+    assert!(!view.contains("Add to project"), "everything starts closed: {view}");
+    // Enter opens the first result.
     frame(&mut app, &ctx, vec![Event::Text("display".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
     let view = dialog_labels(&mut app, &ctx);
-    assert!(view.contains("Add to project with 2 more"), "{view}");
-    assert!(view.contains("Also needs Adafruit GFX Library 1.12.0, Adafruit BusIO 1.9.0"), "{view}");
+    assert!(view.contains("Add 3 libraries") && view.contains("Also add the 2 libraries it needs"), "{view}");
+    assert!(view.contains("Adafruit GFX Library") && view.contains("Adafruit BusIO"), "{view}");
     assert!(view.contains("Wire is not in the catalog") && !view.contains("ServoEasing"), "{view}");
 
-    // A project library opens at its own entry, with its state.
+    // A project library opens at its own row, with its state.
     app.install_libraries(vec![small("Servo", "1.3.0")], true).unwrap();
-    app.open_catalog(Some("Servo"));
+    app.open_libraries(Some("Servo"));
     let view = dialog_labels(&mut app, &ctx);
-    assert!(view.contains("Update from 1.3.0") && view.contains("1.3.0 → 1.10.0"), "{view}");
+    assert!(view.contains("In this project · 1") && view.contains("1 update"), "{view}");
+    assert!(view.contains("Update · ") && view.contains("1.3.0 → 1.10.0"), "{view}");
     app.make_editable("Servo");
     let view = dialog_labels(&mut app, &ctx);
     assert!(view.contains("Edited in this project") && view.contains("so no edits are lost"), "{view}");
 
+    // The heading already says these are in the project, so rows describe the library instead.
     app.project.libraries.clear();
-    app.install_libraries(vec![small("Servo", "1.10")], true).unwrap();
+    app.install_libraries(vec![small("Servo", "1.10"), small("Local", "1.0")], true).unwrap();
+    app.catalog.load(crate::catalog::tests::catalog());
     let view = dialog_labels(&mut app, &ctx);
-    assert!(view.contains("In this project"), "1.10 is the catalog's 1.10.0: {view}");
+    assert!(view.contains("✓ In this project"), "1.10 is the catalog's 1.10.0: {view}");
+    assert!(!view.lines().any(|l| l == "In this project"), "{view}");
 
-    // Arrow keys move through results while typing.
-    app.open_catalog(None);
-    dialog_labels(&mut app, &ctx);
-    frame(&mut app, &ctx, vec![key(Key::ArrowDown, Modifiers::NONE)]);
+    // Among search results there is no such heading.
+    app.open_libraries(None);
+    frame(&mut app, &ctx, vec![]);
+    frame(&mut app, &ctx, vec![Event::Text("servo".into())]);
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("results") && view.lines().any(|l| l == "In this project"), "{view}");
+    // Arrow keys open results while typing.
+    for _ in 0..2 {
+        frame(&mut app, &ctx, vec![key(Key::ArrowDown, Modifiers::NONE)]);
+    }
     let view = dialog_labels(&mut app, &ctx);
     assert!(view.contains("Smooth movement."), "{view}");
+}
+
+#[test]
+fn a_clicked_library_opens_in_place_and_offers_its_header() {
+    let (_fixture, mut app, ctx) = desktop();
+    ctx.style_mut(|s| s.animation_time = 0.);
+    app.install_libraries(vec![small("Alpha", "1.0"), small("Beta", "1.0"), small("Gamma", "1.0")], true).unwrap();
+    app.catalog.load(crate::catalog::tests::catalog());
+    app.open_libraries(None);
+    let find = |app: &mut App, name: &str| {
+        frame(app, &ctx, vec![]);
+        let hit = text_shapes(frame(app, &ctx, vec![])).find(|(s, r, _)| s == name && r.left() < 400.);
+        hit.unwrap_or_else(|| panic!("{name} is not shown")).1
+    };
+    let at = find(&mut app, "Alpha");
+    click(&mut app, &ctx, at.center());
+    assert_eq!(find(&mut app, "Alpha").top(), at.top());
+    let gamma = find(&mut app, "Gamma");
+    assert!(gamma.top() > at.top() + 150., "details push later rows down");
+    // Closing Alpha above must not move Gamma from under the pointer further than the list allows.
+    click(&mut app, &ctx, gamma.center());
+    assert!(find(&mut app, "Gamma").top() <= gamma.top());
+
+    let insert = find(&mut app, "Insert");
+    click(&mut app, &ctx, insert.center());
+    let main = app.project.main();
+    assert!(app.project.files[&main].contains("#include <a.h>\n"), "{}", app.project.files[&main]);
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("✓ in sketch") && view.contains("Not in Arduino’s catalog"), "{view}");
+    let at_top = |app: &mut App| {
+        frame(app, &ctx, vec![]);
+        text_shapes(frame(app, &ctx, vec![]))
+            .any(|(s, r, clip)| s.starts_with("In this project ·") && clip.contains(r.center()))
+    };
+    // A new search starts at its first result, wherever the list was.
+    let many = (0..40).map(|i| small(&format!("Filler{i:02}"), "1.0")).collect();
+    app.install_libraries(many, true).unwrap();
+    let over = Event::PointerMoved(insert.center());
+    let wheel =
+        Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0., -900.), modifiers: Modifiers::NONE };
+    frame(&mut app, &ctx, vec![over]);
+    frame(&mut app, &ctx, vec![wheel]);
+    for _ in 0..60 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    assert!(!at_top(&mut app), "scrolled away");
+    app.open_libraries(None);
+    frame(&mut app, &ctx, vec![]);
+    frame(&mut app, &ctx, vec![Event::Text("l".into())]);
+    assert!(at_top(&mut app), "back at the top");
+    app.open_libraries(Some("Gamma"));
+    dialog_labels(&mut app, &ctx);
+    // Clicking the open row closes it.
+    let row = find(&mut app, "Gamma");
+    click(&mut app, &ctx, row.center());
+    assert!(!dialog_labels(&mut app, &ctx).contains("✓ in sketch"));
+}
+
+#[test]
+fn includes_join_the_unconditional_ones() {
+    use crate::libraries::{includes, with_include};
+    let add = |s: &str| with_include(s, "X.h");
+    assert_eq!(add(""), "#include <X.h>\n");
+    assert_eq!(add("void setup() {}\n"), "#include <X.h>\n\nvoid setup() {}\n");
+    assert_eq!(add("// Hi\n#include <A.h>\nint a;\n"), "// Hi\n#include <A.h>\n#include <X.h>\nint a;\n");
+    assert_eq!(add("#include \"a.h\""), "#include \"a.h\"\n#include <X.h>\n");
+    let guarded = "#include <A.h>\n#ifdef Y\n#include <B.h>\n#endif\n/*\n#include <C.h>\n*/\n";
+    assert_eq!(add(guarded), guarded.replacen("<A.h>\n", "<A.h>\n#include <X.h>\n", 1));
+    assert!(includes("  # include < X.h >\n", "X.h") && includes("#include \"X.h\"", "X.h"));
+    assert!(!includes("// #include <X.h>\n#include <XX.h>", "X.h"));
+}
+
+#[test]
+fn libraries_name_their_headers_and_examples() {
+    let files = [
+        ("library.properties", "name=DHT sensor\nversion=1\n"),
+        ("src/A.h", ""),
+        ("src/DHT_Sensor.h", ""),
+        ("src/inner/B.h", ""),
+        ("examples/Test/Test.ino", ""),
+        ("examples/ESP32/Web/Web.ino", ""),
+        ("examples/Test/util.h", ""),
+    ];
+    let files: BTreeMap<_, _> = files.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+    let library = imported("DHT", files.clone(), 0).unwrap().library;
+    assert_eq!(library.headers(), ["DHT_Sensor.h", "A.h"]);
+    let names: Vec<_> = library.examples().into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, ["ESP32/Web", "Test"]);
+    let mut listed = files;
+    listed.get_mut("library.properties").unwrap().push_str("includes=B.h, A.h\n");
+    assert_eq!(imported("DHT", listed, 0).unwrap().library.headers(), ["B.h", "A.h"]);
 }
 
 #[test]
@@ -420,7 +529,7 @@ fn saved_catalogs_are_verified_before_use() {
     app.book.save_catalog(b"damaged again").unwrap();
     assert_eq!(app.book.catalog().unwrap().unwrap(), b"damaged again");
     assert!(app.book.names().unwrap().is_empty(), "never listed as a project");
-    app.open_catalog(None);
+    app.open_libraries(None);
     for _ in 0..200 {
         frame(&mut app, &ctx, vec![]);
         app.poll_catalog(&ctx);

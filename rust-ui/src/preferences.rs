@@ -30,16 +30,28 @@ pub struct Preferences {
     /// Assistant backend id. Older files used Codex only.
     #[serde(default)]
     provider: String,
+    /// The MCP bridge listens only after the user turned it on.
+    #[serde(default)]
+    bridge: bool,
 }
 
 impl App {
-    pub fn apply_preferences(&mut self, dev: bool, ai_disabled: bool, confirm_hardware: bool) -> Result<()> {
-        let old = (self.dev, self.ai_disabled, self.confirm_hardware);
-        (self.dev, self.ai_disabled, self.confirm_hardware) = (dev, ai_disabled, confirm_hardware);
+    pub fn apply_preferences(
+        &mut self,
+        dev: bool,
+        ai_disabled: bool,
+        confirm_hardware: bool,
+        bridge: bool,
+    ) -> Result<()> {
+        let old = (self.dev, self.ai_disabled, self.confirm_hardware, self.bridge.enabled);
+        (self.dev, self.ai_disabled, self.confirm_hardware, self.bridge.enabled) =
+            (dev, ai_disabled, confirm_hardware, bridge);
         if let Err(error) = self.save_preferences() {
-            (self.dev, self.ai_disabled, self.confirm_hardware) = old;
+            (self.dev, self.ai_disabled, self.confirm_hardware, self.bridge.enabled) = old;
             return Err(error);
         }
+        // Applying again retries a failed start once.
+        self.bridge.error = None;
         if old.1 != ai_disabled {
             if ai_disabled {
                 if self.agent.verifying {
@@ -72,6 +84,7 @@ impl App {
             dev: self.dev,
             ai_disabled: self.ai_disabled,
             confirm_hardware: self.confirm_hardware,
+            bridge: self.bridge.enabled,
             #[cfg(target_os = "linux")]
             on_board: self.on_board,
             #[cfg(not(target_os = "linux"))]
@@ -111,6 +124,7 @@ impl App {
         self.agent.turbo = !self.ai_disabled && prefs.turbo && !prefs.chat_only;
         self.dev = prefs.dev;
         self.confirm_hardware = prefs.confirm_hardware;
+        self.bridge.enabled = prefs.bridge;
         #[cfg(target_os = "linux")]
         {
             self.on_board = prefs.on_board;

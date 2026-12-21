@@ -544,6 +544,7 @@ impl App {
                     dev: self.dev,
                     ai_disabled: self.ai_disabled,
                     confirm_hardware: self.confirm_hardware,
+                    bridge: self.bridge.enabled,
                 });
             }
         });
@@ -1751,7 +1752,8 @@ impl App {
         let notice = p.layout_no_wrap(line.clone(), FontId::monospace(12.), MUTED);
         if status.width() > notice.size().x + 300. {
             let (line, col) = (self.editor.line + 1, self.editor.column + 1);
-            let info = format!("Local   ·   Ln {line}, Col {col}   ·   UTF-8");
+            let place = if self.bridge.listening() { "Local · MCP bridge on" } else { "Local" };
+            let info = format!("{place}   ·   Ln {line}, Col {col}   ·   UTF-8");
             text(&p, status.right_center(), Align2::RIGHT_CENTER, &info, 12., MUTED);
         }
         p.galley(status.left_center() - vec2(0., notice.size().y / 2.), notice, MUTED);

@@ -92,6 +92,51 @@ pub struct Agent {
     pub verifying: bool,
 }
 
+/// The project data every assistant receives, and wiring guidance for it.
+pub(crate) fn context(project: &Project, board: &str) -> Result<(serde_json::Value, &'static str)> {
+    let mut data = json!({});
+    let mut wiring = "";
+    let design = project.check()?;
+    let standalone = project.standalone_only();
+    let mut visible = project.clone();
+    if standalone {
+        visible.files.remove(crate::project::STANDALONE_ANALOG);
+    }
+    data["project"] = json!(visible);
+    data["board"] = json!(board);
+    data["can_run_check"] = json!(embedded_lab::desktop::supports_run_check(board) && !standalone);
+    if standalone {
+        data["simulation_limit"] = json!(crate::project::ESP_ADC_SIMULATION_LIMIT);
+    }
+    if design.is_none() && embedded_lab::desktop::check_pin(board) == Some("GPIO13") {
+        data["check"] = json!(
+            "Experimental QEMU GPIO13 output and enable registers, 2 Hz at 50% duty. No pin routing or hardware access."
+        );
+    }
+    if let Some(mut design) = design {
+        // Keep Uno and legacy pin lists. The catalog already covers standard parts.
+        data["library"] = design["library"].take();
+        let mut pins = design["pins"].take();
+        if let Some(pins) = pins.as_object_mut() {
+            pins.retain(|id, labels| {
+                let kind = design["graph"]["parts"][id].as_str().unwrap_or_default();
+                data["library"][kind] != *labels
+            });
+        }
+        data["pins"] = pins;
+        wiring = if design["graph"]["version"] == 1 {
+            "The button kit allows wire edits only. Use id.pin endpoints."
+        } else {
+            r#"Use wiring deltas with library kinds, id.pin endpoints, integer coordinates and 1–16 ASCII letters or digits per ID. Find pins by kind in library or by ID in pins. Leave room for labels.
+Numeric part values are decimal strings from 1 to 1000000000 without suffixes. New parts of these kinds REQUIRE a nonempty value:
+Potentiometer in ohms (e.g. "10000"), Capacitor in picofarads (e.g. "100000"), Inductor in nanohenries (e.g. "10000").
+Resistor and Photoresistor use ohms, Battery millivolts, Fuse milliamps. LED uses red, green, blue, amber or white.
+Use value "" for parts without editable values, to preserve an existing value, or to use an optional default."#
+        };
+    }
+    Ok((data, wiring))
+}
+
 pub(crate) fn sensitive(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     const SENSITIVE: &[&str] = &[
@@ -247,44 +292,12 @@ impl Agent {
         let scope = if self.chat_only {
             "Chat only. Answer in summary. No edits or actions."
         } else {
-            let design = project.check()?;
+            let (context, guidance) = context(project, board)?;
+            for (key, value) in context.as_object().into_iter().flatten() {
+                data[key] = value.clone();
+            }
+            wiring = guidance;
             let standalone = project.standalone_only();
-            let mut visible = project.clone();
-            if standalone {
-                visible.files.remove(crate::project::STANDALONE_ANALOG);
-            }
-            data["project"] = json!(visible);
-            data["board"] = json!(board);
-            data["can_run_check"] = json!(embedded_lab::desktop::supports_run_check(board) && !standalone);
-            if standalone {
-                data["simulation_limit"] = json!(crate::project::ESP_ADC_SIMULATION_LIMIT);
-            }
-            if design.is_none() && embedded_lab::desktop::check_pin(board) == Some("GPIO13") {
-                data["check"] = json!(
-                    "Experimental QEMU GPIO13 output and enable registers, 2 Hz at 50% duty. No pin routing or hardware access."
-                );
-            }
-            if let Some(mut design) = design {
-                // Keep Uno and legacy pin lists. The catalog already covers standard parts.
-                data["library"] = design["library"].take();
-                let mut pins = design["pins"].take();
-                if let Some(pins) = pins.as_object_mut() {
-                    pins.retain(|id, labels| {
-                        let kind = design["graph"]["parts"][id].as_str().unwrap_or_default();
-                        data["library"][kind] != *labels
-                    });
-                }
-                data["pins"] = pins;
-                wiring = if design["graph"]["version"] == 1 {
-                    "The button kit allows wire edits only. Use id.pin endpoints."
-                } else {
-                    r#"Use wiring deltas with library kinds, id.pin endpoints, integer coordinates and 1–16 ASCII letters or digits per ID. Find pins by kind in library or by ID in pins. Leave room for labels.
-Numeric part values are decimal strings from 1 to 1000000000 without suffixes. New parts of these kinds REQUIRE a nonempty value:
-Potentiometer in ohms (e.g. "10000"), Capacitor in picofarads (e.g. "100000"), Inductor in nanohenries (e.g. "10000").
-Resistor and Photoresistor use ohms, Battery millivolts, Fuse milliamps. LED uses red, green, blue, amber or white.
-Use value "" for parts without editable values, to preserve an existing value, or to use an optional default."#
-                };
-            }
             if standalone {
                 "For requested changes return full replacements of changed existing firmware files only. AGENTS.md is read-only guidance. Only edit wiring when a graph is present. Request build for firmware changes. This saved example is standalone only. Do not request check."
             } else {
@@ -303,6 +316,13 @@ Use value "" for parts without editable values, to preserve an existing value, o
             );
         }
         Ok(prompt)
+    }
+}
+
+impl Pending {
+    /// The review shows exactly this proposal.
+    pub fn proposes(&self, next: &Project) -> bool {
+        self.next == *next
     }
 }
 

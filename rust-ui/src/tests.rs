@@ -1153,6 +1153,93 @@ fn local_providers_detect_models_and_reply_through_the_same_review() {
 }
 
 #[test]
+fn mcp_clients_need_access_and_every_change_is_reviewed() {
+    use crate::bridge::{Call, Event as Bridged};
+    let (_fixture, mut app, ctx) = desktop();
+    let find = |out: FullOutput, label: &str| {
+        text_shapes(out).find(|(text, ..)| text == label).unwrap_or_else(|| panic!("missing {label}")).1
+    };
+    let call = |app: &mut App, connection, tool: &str, arguments: Value| {
+        let (call, answer) = Call::new(connection, "Test Client 1".into(), tool.into(), arguments);
+        app.bridge_call(call);
+        answer
+    };
+    let answer = |reply: std::sync::mpsc::Receiver<Value>| reply.try_recv().expect("answered");
+    // The first read waits for the user.
+    let reply = call(&mut app, 1, "get_project", json!({}));
+    assert!(reply.try_recv().is_err());
+    app.poll_bridge(&ctx);
+    assert!(matches!(app.dialog, Some(Dialog::BridgeAccess { connection: 1, .. })));
+    frame(&mut app, &ctx, vec![]);
+    let shown = labels(frame(&mut app, &ctx, vec![]));
+    assert!(shown.contains("Test Client 1") && shown.contains("cannot build, run or upload"), "{shown}");
+    let allow = find(frame(&mut app, &ctx, vec![]), "Allow");
+    click(&mut app, &ctx, allow.center());
+    let project = answer(reply)["ok"].clone();
+    let revision = project["revision"].as_str().unwrap().to_owned();
+    assert!(project["project"]["files"].is_object() && project["rules"].as_str().unwrap().contains("action none"));
+    let main = app.project.main();
+    let proposal = |revision: &str, text: &str| {
+        json!({"revision":revision,"summary":"Faster","files":[{"name":main,"text":text}],"action":"none",
+            "contact":0,"parts":[],"remove":[],"disconnect":[],"connect":[]})
+    };
+    // Stale revisions, builds and unknown tools are refused before review.
+    let stale = answer(call(&mut app, 1, "propose_changes", proposal("old", "void setup(){}\nvoid loop(){}\n")));
+    assert!(stale["error"].as_str().unwrap().contains("changed since get_project"));
+    let mut build = proposal(&revision, "void setup(){}\nvoid loop(){}\n");
+    build["action"] = json!("build");
+    assert!(
+        answer(call(&mut app, 1, "propose_changes", build))["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("Proposal refused")
+    );
+    assert!(answer(call(&mut app, 1, "run_shell", json!({})))["error"].is_string());
+    // A firmware change opens the review dialog and is applied only on acceptance.
+    let before = app.project.clone();
+    let sent =
+        answer(call(&mut app, 1, "propose_changes", proposal(&revision, "void setup(){}\nvoid loop(){}\n")));
+    assert_eq!(sent["ok"], json!({"proposal":1,"state":"pending_review"}));
+    assert_eq!(app.project, before);
+    let status =
+        |app: &mut App, id| answer(call(app, 1, "review_status", json!({"proposal":id})))["ok"]["state"].clone();
+    assert_eq!(status(&mut app, 1), "pending_review");
+    let busy = answer(call(&mut app, 1, "propose_changes", proposal(&revision, "void setup(){}\n")));
+    assert!(busy["error"].as_str().unwrap().contains("busy"));
+    frame(&mut app, &ctx, vec![]);
+    let shown = labels(frame(&mut app, &ctx, vec![]));
+    assert!(shown.contains("Proposal 1 from Test Client 1"), "{shown}");
+    let apply = find(frame(&mut app, &ctx, vec![]), "Apply to editor");
+    click(&mut app, &ctx, apply.center());
+    assert!(app.dialog.is_none() && app.project.files[&main].starts_with("void setup(){}"));
+    assert_eq!(status(&mut app, 1), "accepted");
+    // A rejected proposal leaves the project unchanged.
+    let revision =
+        answer(call(&mut app, 1, "get_project", json!({})))["ok"]["revision"].as_str().unwrap().to_owned();
+    call(&mut app, 1, "propose_changes", proposal(&revision, "void setup(){}\nvoid loop(){ }\n"));
+    frame(&mut app, &ctx, vec![]);
+    let cancel = find(frame(&mut app, &ctx, vec![]), "Cancel");
+    click(&mut app, &ctx, cancel.center());
+    assert_eq!(status(&mut app, 2), "rejected");
+    assert!(answer(call(&mut app, 1, "review_status", json!({"proposal":1})))["error"].is_string());
+    // Another client is asked separately; a denial sticks until it reconnects.
+    let reply = call(&mut app, 2, "get_project", json!({}));
+    app.poll_bridge(&ctx);
+    frame(&mut app, &ctx, vec![]);
+    let deny = find(frame(&mut app, &ctx, vec![]), "Deny");
+    click(&mut app, &ctx, deny.center());
+    assert!(answer(reply)["error"].as_str().unwrap().contains("declined"));
+    assert!(answer(call(&mut app, 2, "get_project", json!({})))["error"].as_str().unwrap().contains("declined"));
+    // Disconnecting forgets the approval, and other projects need new approval.
+    app.bridge.closed(1);
+    assert!(call(&mut app, 1, "get_project", json!({})).try_recv().is_err());
+    app.bridge.closed(1);
+    app.bridge.decide(3, true, "Other project");
+    assert!(!app.bridge.allowed(3, &app.project.name));
+    let _ = Bridged::Closed(0);
+}
+
+#[test]
 fn command_line_agents_are_offered_only_when_installed() {
     use crate::provider::Provider;
     let (fixture, mut app, ctx) = desktop();
@@ -1849,7 +1936,8 @@ fn disabling_ai_cancels_chat_and_survives_restart() {
     app.agent.scripted = Some(answer().to_string());
     app.send_agent("hello", ctx.clone()).unwrap();
     app.agent.turbo = true;
-    app.dialog = Some(Dialog::Preferences { dev: false, ai_disabled: false, confirm_hardware: false });
+    app.dialog =
+        Some(Dialog::Preferences { dev: false, ai_disabled: false, confirm_hardware: false, bridge: false });
     dialog_click(&mut app, &ctx, "Disable AI features");
     dialog_click(&mut app, &ctx, "Apply");
     assert_eq!(app.notice, "Ready");
@@ -1870,7 +1958,7 @@ fn disabling_ai_cancels_chat_and_survives_restart() {
     assert!(app.agent.limits.scripted.is_some());
     app.new_project("Circuit");
     assert!(app.wiring && !app.project.files.contains_key("AGENTS.md"));
-    app.apply_preferences(false, false, true).unwrap();
+    app.apply_preferences(false, false, true, false).unwrap();
     assert!(app.confirm_hardware);
     assert!(dialog_labels(&mut app, &ctx).contains("Codex"));
     assert!(app.agent.limits.scripted.is_none());
@@ -1882,9 +1970,9 @@ fn disabling_ai_cancels_chat_and_survives_restart() {
 #[test]
 fn failed_preference_save_does_not_enable_ai() {
     let (fixture, mut app, ctx) = desktop();
-    app.apply_preferences(false, true, false).unwrap();
+    app.apply_preferences(false, true, false, false).unwrap();
     fs::create_dir(fixture.root().join(".rust-preferences.tmp")).unwrap();
-    assert!(app.apply_preferences(true, false, true).is_err());
+    assert!(app.apply_preferences(true, false, true, false).is_err());
     assert!(app.ai_disabled && !app.dev && !app.confirm_hardware);
     assert!(app.send_agent("hello", ctx).is_err());
 }

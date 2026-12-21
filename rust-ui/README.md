@@ -14,7 +14,7 @@ See [offline checks](#scope-and-checks) and the [refactor benchmark](PERFORMANCE
 |---|---|
 | Editor, shortcuts and recovery | [App state and dialogs](src/main.rs), [panes and menus](src/chrome.rs), [text editing](src/editor.rs) |
 | Files and build approval | [Snapshots and replies](src/project.rs), [sketch picker](src/picker.rs), [private sketchbook](src/store.rs), [workers and replay](src/run.rs) |
-| Agent changes | [Prompts and review](src/agent.rs), [provider selection](src/provider.rs), [Codex transport](src/codex.rs), [Claude Code and OpenCode](src/cli.rs) through a [restricted launcher](src/client.rs), [HTTP model APIs](src/llm.rs) over [loopback and TLS HTTP](src/http.rs), [API keys](src/keys.rs), [shared proposal checks](../src/design/proposal.rs) |
+| Agent changes | [Prompts and review](src/agent.rs), [provider selection](src/provider.rs), [Codex transport](src/codex.rs), [Claude Code and OpenCode](src/cli.rs) through a [restricted launcher](src/client.rs), an [MCP bridge](src/bridge.rs) with its [stdio server](src/mcp.rs), [HTTP model APIs](src/llm.rs) over [loopback and TLS HTTP](src/http.rs), [API keys](src/keys.rs), [shared proposal checks](../src/design/proposal.rs) |
 | Live simulation | [Pin inspector](src/canvas/live/inspector.rs), [schematic interaction](src/canvas/live.rs), [circuit audio](src/canvas/buzzer.rs) |
 | Wiring | [Canvas edits](src/canvas.rs), [geometry](src/canvas/geometry.rs), [drawing](src/canvas/paint.rs), [shared validation](../src/design.rs) |
 
@@ -1181,6 +1181,59 @@ reads the Claude Code sign-in method, runs the full Claude Code request with
 an empty account directory so it stops at the missing sign-in, lists
 OpenCode models and runs OpenCode with an unknown model. No prompt reaches a
 model.
+
+### MCP bridge
+
+External MCP clients such as Claude Desktop or Cursor can work with the
+project open in SiFlux. The client brings its own model and sign-in; SiFlux
+only answers tool calls and shows proposals for review.
+
+1. Open **Edit → Preferences…**, tick **MCP bridge for external clients**
+   and click **Apply**. The status line shows where the window listens, and
+   the status bar shows **MCP bridge on**.
+2. Click **Copy client setup** and add the copied `mcpServers` entry to the
+   client's MCP configuration. It runs this SiFlux binary as
+   `siflux mcp` over stdio.
+3. Start a chat in the client. Its first tool call opens **Allow MCP
+   client?** in SiFlux, naming the client as it reports itself. **Allow**
+   lets that connection read the open project until it disconnects or
+   another project opens. **Deny**, **Cancel** or Escape refuse it until it
+   reconnects.
+
+| Tool | Effect |
+| --- | --- |
+| `get_project` | Board, firmware files, wiring, part library and pin lists, editing rules and a revision |
+| `propose_changes` | Full replacements of existing firmware files and wiring deltas in the `reply.json` shape, plus the revision. Opens **Review proposed changes** or the on-canvas wiring review |
+| `review_status` | `pending_review`, `accepted`, `rejected` or `closed` for the latest proposal |
+
+- Proposals use the same validation as **Edit → Review edits…**: only
+  existing firmware files and wiring may change, action must be `none`, and
+  a revision from before any edit is refused. Nothing is applied until you
+  accept, Turbo never applies it, and **Edit → Undo reviewed edits** works
+  afterwards. A new proposal is refused while another dialog, review, chat
+  request or run is active.
+- No tool builds, simulates, uploads, opens ports, reads files outside the
+  project or runs commands. Builds stay behind the usual approval.
+- `siflux mcp` writes only MCP messages to stdout and diagnostics to stderr.
+  It holds no project data and forwards each call to the window over a Unix
+  socket at `$XDG_RUNTIME_DIR/siflux/bridge.sock`. The directory must be
+  yours with mode 0700, the socket has mode 0600 and the window checks the
+  connecting process's user with `SO_PEERCRED`. Any program running as you
+  can still connect and ask for access, so approve only clients you started.
+- At most two clients connect at once. Requests are limited to 2 MiB,
+  answers to 4 MiB, and a call waits at most 170 seconds for the window, for
+  example for your approval. A broken connection is reported, never
+  replayed. Messages sent to clients contain no host paths, and projects
+  that look like they contain a credential or local path are not shared.
+- The window answers calls only while it is running and drawing; a hidden
+  or closed window makes calls time out. The client and its provider
+  receive the project data you allow under their own terms.
+- Supported MCP versions are 2025-11-25, 2025-06-18 and 2025-03-26 with
+  `initialize`, and stateless 2026-07-28 requests. Only tools are offered.
+
+Turning the preference off, disabling AI features or quitting closes the
+socket and every connection. Starting a second window with the bridge on
+reports that another window already accepts clients.
 
 ## Review wiring
 

@@ -275,6 +275,24 @@ impl Book {
         self.0.sync_all()?;
         Ok(())
     }
+    /// Remembered API keys by provider id. Never part of preferences or exports.
+    pub fn api_keys(&self) -> Result<std::collections::BTreeMap<String, String>> {
+        Ok(self.read_json(".rust-api-keys.json", 8192)?.unwrap_or_default())
+    }
+    pub fn save_api_keys(&self, keys: &std::collections::BTreeMap<&str, &str>) -> Result<()> {
+        let path = pinned(&self.0).join(".rust-api-keys.json");
+        if keys.is_empty() {
+            match fs::remove_file(&path) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        } else {
+            let bytes = zeroize::Zeroizing::new(serde_json::to_vec(keys)?);
+            self.replace_record(".rust-api-keys.tmp", &path, &bytes)?;
+        }
+        self.0.sync_all()?;
+        Ok(())
+    }
     pub fn draft(&self) -> Result<Option<Project>> {
         let draft: Option<Project> = self.read_json(".rust-draft", 4_000_000)?;
         if let Some(p) = &draft {

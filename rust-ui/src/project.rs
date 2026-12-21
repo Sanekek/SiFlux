@@ -30,6 +30,16 @@ pub struct Reply {
     pub summary: String,
     pub action: String,
     pub edit: Option<(Project, String)>,
+    /// Validated terminal commands for the user to run themselves.
+    pub commands: Vec<Suggestion>,
+}
+
+/// A command the assistant suggests. SiFlux only shows and copies it.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Suggestion {
+    pub command: String,
+    pub purpose: String,
+    pub warnings: Vec<String>,
 }
 
 pub fn is_source_tab(name: &str) -> bool {
@@ -355,6 +365,7 @@ impl Project {
             summary: serde_json::from_value(checked["summary"].take())?,
             action: serde_json::from_value(checked["action"].take())?,
             edit: None,
+            commands: serde_json::from_value(checked["commands"].take())?,
         };
         let changes: BTreeMap<String, String> = serde_json::from_value(checked["files"].take())?;
         let graph = checked["design"].get_mut("graph").map(Value::take);

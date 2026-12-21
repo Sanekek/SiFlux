@@ -544,6 +544,7 @@ impl App {
                     dev: self.dev,
                     ai_disabled: self.ai_disabled,
                     confirm_hardware: self.confirm_hardware,
+                    bridge: self.bridge.enabled,
                 });
             }
         });
@@ -555,7 +556,7 @@ impl App {
                     *visible = !*visible;
                 }
             }
-            if !self.ai_disabled && item(ui, "Codex", if self.panes.layout.right { "✓" } else { "" }, true) {
+            if !self.ai_disabled && item(ui, "Assistant", if self.panes.layout.right { "✓" } else { "" }, true) {
                 self.panes.layout.right = !self.panes.layout.right;
             }
             separator(ui);
@@ -685,7 +686,7 @@ impl App {
                     if self.ai_disabled {
                         "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP sketch simulation.\nReview all sources before approving a build. Classic AVR and ESP32 physical uploads are supported on Linux."
                     } else {
-                        "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP sketch simulation.\nReview all sources before approving a build. Classic AVR and ESP32 physical uploads are supported on Linux. Send shares the indicated context with the official Codex CLI."
+                        "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP sketch simulation.\nReview all sources before approving a build. Classic AVR and ESP32 physical uploads are supported on Linux. Send shares the indicated context with the selected assistant."
                     },
                 ));
             }
@@ -1345,9 +1346,13 @@ impl App {
             let hint = if self.agent.chat_only {
                 "Ask a question without sharing project files."
             } else {
-                "Describe a task. Codex edits the sketch in place. You can undo the last change."
+                "Describe a task. The assistant edits the sketch in place. You can undo the last change."
             };
             ui.add(Label::new(RichText::new(hint).color(MUTED)).wrap());
+            if let Some(setup) = self.agent.setup_hint() {
+                ui.add_space(8.);
+                ui.add(Label::new(RichText::new(setup).color(INK)).wrap());
+            }
             if !self.agent.chat_only {
                 ui.add_space(10.);
                 for prompt in ["Explain this sketch", "Blink the built-in LED at 2 Hz"] {
@@ -1357,8 +1362,11 @@ impl App {
                 }
             }
         }
-        for (role, body) in &self.agent.messages {
+        for (index, (role, body)) in self.agent.messages.iter().enumerate() {
             chat_message(ui, role, body);
+            if let Some(commands) = self.agent.commands.get(&index) {
+                crate::theme::suggested_commands(ui, commands);
+            }
         }
         if let Some(activity) = self.agent.activity() {
             ui.add_space(9.);
@@ -1459,8 +1467,43 @@ impl App {
         let r = ui.max_rect().shrink2(vec2(12., 10.));
         let mut header = pane(ui, Rect::from_min_size(r.min, vec2(r.width(), 32.)), "chat-header");
         let mut refreshed = false;
+        self.agent.ensure_models(ui.ctx());
         header.horizontal(|ui| {
-            ui.heading("Codex");
+            let mut provider = self.agent.provider;
+            // Compact title menu; the usage bars share this row.
+            let mut title = text::LayoutJob::default();
+            let font = |size| TextFormat { font_id: FontId::proportional(size), color: INK, ..Default::default() };
+            title.append(provider.label(), 0., font(15.));
+            title.append("▾", 2., font(11.));
+            let button = ui
+                .scope(|ui| {
+                    ui.spacing_mut().button_padding.x = 0.;
+                    ui.add_enabled(self.agent.ready(), Button::new(title).frame(false))
+                })
+                .inner
+                .on_hover_text("Choose assistant");
+            if button.clicked() {
+                self.agent.detect_clients();
+            }
+            let missing = &self.agent.missing;
+            Popup::menu(&button).show(|ui| {
+                for choice in crate::provider::Provider::ALL {
+                    let found = !missing.contains(choice);
+                    let res = ui.add_enabled(found, Button::selectable(provider == *choice, choice.label()));
+                    let res = match choice.client() {
+                        Some(path) if !found => res.on_disabled_hover_text(format!("Not installed at {path}")),
+                        Some(path) => res.on_hover_text(format!("Installed at {path}")),
+                        None => res,
+                    };
+                    if res.clicked() {
+                        provider = *choice;
+                    }
+                }
+            });
+            if provider != self.agent.provider {
+                self.agent.select(provider);
+                self.panes.draft.clear();
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let label = if r.width() < 300. { "+" } else { "+ New chat" };
                 if ui
@@ -1471,7 +1514,25 @@ impl App {
                     self.agent.reset();
                     self.panes.draft.clear();
                 }
-                refreshed = self.agent.limits.show(ui);
+                if self.agent.provider.has_limits() {
+                    refreshed = self.agent.limits.show(ui);
+                }
+                let provider = self.agent.provider;
+                if provider.needs_key() {
+                    let (label, hint) = match (self.agent.key(), self.agent.keys.remembered(provider)) {
+                        (None, _) => ("API key", "Add an API key"),
+                        (Some(_), true) => ("Key ✓", "Key saved on this computer. Click to change or remove."),
+                        (Some(_), false) => ("Key ✓", "Key kept for this session. Click to change or remove."),
+                    };
+                    if ui.add_enabled(self.agent.ready(), Button::new(label)).on_hover_text(hint).clicked() {
+                        self.dialog = Some(Dialog::ApiKey {
+                            provider,
+                            key: Default::default(),
+                            remember: self.agent.keys.remembered(provider),
+                            error: String::new(),
+                        });
+                    }
+                }
             });
         });
         // Leave space for two rows of history when the capture dock spans the window.
@@ -1523,7 +1584,8 @@ impl App {
                 let names =
                     self.project.listed_files().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
                 ui.label(format!(
-                    "Includes unsaved files and chat history. Check for sensitive data before sending.\n{names}"
+                    "Sent to {}\nIncludes unsaved files and chat history. Check for sensitive data before sending.\n{names}",
+                    self.agent.provider.destination()
                 ));
             });
         }
@@ -1563,7 +1625,7 @@ impl App {
             ui.add(
                 TextEdit::multiline(&mut self.panes.draft)
                     .id(id)
-                    .hint_text("Ask Codex…")
+                    .hint_text(format!("Ask {}…", self.agent.provider.label()))
                     .frame(false)
                     .char_limit(65536)
                     .desired_width(f32::INFINITY)
@@ -1583,7 +1645,15 @@ impl App {
         let mut send = enter;
         controls.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
-            let width = ui.available_width() - 60.;
+            let agent = &mut self.agent;
+            let detects = agent.provider.detects_models();
+            let efforts = agent.provider.efforts();
+            let width = ui.available_width() - 60. - if detects { 28. } else { 0. };
+            let names = if detects {
+                agent.catalog.names.iter().map(String::as_str).collect()
+            } else {
+                agent.provider.models().to_vec()
+            };
             let mut choice = |name: &str, list: &[&str], index: &mut usize, w| {
                 ui.allocate_ui_with_layout(vec2(w, 24.), Layout::top_down(Align::Min), |ui| {
                     ComboBox::from_id_salt(name)
@@ -1593,8 +1663,23 @@ impl App {
                         .on_hover_text(name);
                 });
             };
-            choice("Model", crate::codex::MODELS, &mut self.agent.model, width * 0.61);
-            choice("Reasoning", crate::codex::EFFORTS, &mut self.agent.effort, width * 0.39);
+            if names.is_empty() {
+                let note = if agent.catalog.loading() { "Detecting…" } else { "No models" };
+                ui.add_enabled(false, Button::new(note).min_size(vec2(width, 22.)));
+            } else if efforts.len() > 1 {
+                choice("Model", &names, &mut agent.model, width * 0.61);
+                choice("Reasoning", efforts, &mut agent.effort, width * 0.39);
+            } else {
+                choice("Model", &names, &mut agent.model, width);
+            }
+            if detects
+                && ui
+                    .add_enabled(!agent.catalog.loading() && agent.ready(), Button::new("⟳"))
+                    .on_hover_text("Detect models again")
+                    .clicked()
+            {
+                agent.refresh_models(ui.ctx());
+            }
             if busy {
                 if ui.button("Stop").clicked() {
                     if self.agent.verifying {
@@ -1626,7 +1711,7 @@ impl App {
             Rect::from_min_size(chat.min - vec2(if self.ai_disabled { 7. } else { 89. }, 0.), vec2(84., 30.));
         for (rect, label, on, is_chat) in [
             (output, "Output", &mut self.monitor.show, false),
-            (chat, "Codex", &mut self.panes.layout.right, true),
+            (chat, self.agent.provider.label(), &mut self.panes.layout.right, true),
         ] {
             if is_chat && self.ai_disabled {
                 continue;
@@ -1670,7 +1755,8 @@ impl App {
         let notice = p.layout_no_wrap(line.clone(), FontId::monospace(12.), MUTED);
         if status.width() > notice.size().x + 300. {
             let (line, col) = (self.editor.line + 1, self.editor.column + 1);
-            let info = format!("Local   ·   Ln {line}, Col {col}   ·   UTF-8");
+            let place = if self.bridge.listening() { "Local · MCP bridge on" } else { "Local" };
+            let info = format!("{place}   ·   Ln {line}, Col {col}   ·   UTF-8");
             text(&p, status.right_center(), Align2::RIGHT_CENTER, &info, 12., MUTED);
         }
         p.galley(status.left_center() - vec2(0., notice.size().y / 2.), notice, MUTED);

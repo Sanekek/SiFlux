@@ -1,18 +1,26 @@
 mod agent;
 mod board_picker;
+mod bridge;
 mod canvas;
 mod chrome;
+mod cli;
+mod client;
 mod codex;
 mod editor;
 mod folder;
 mod history;
+mod http;
+mod keys;
 mod limits;
+mod llm;
+mod mcp;
 mod picker;
 #[cfg(target_os = "linux")]
 mod ports;
 mod preferences;
 mod preview;
 mod project;
+mod provider;
 mod route;
 mod run;
 #[cfg(target_os = "linux")]
@@ -59,7 +67,21 @@ fn relaunch() -> std::io::Error {
     std::process::Command::new(path).args(std::env::args_os().skip(1)).exec()
 }
 
-fn main() -> eframe::Result {
+fn main() -> std::process::ExitCode {
+    // The stdio MCP server for external clients. It never opens a window.
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "mcp") {
+        return mcp::main();
+    }
+    match desktop() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("SiFlux failed: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn desktop() -> eframe::Result {
     let mut app = App::new(Book::from_env()).map_err(|e| eframe::Error::AppCreation(e.to_string().into()))?;
     let opts = eframe::NativeOptions {
         // Hidden workspaces can withhold frame callbacks while the UI
@@ -144,8 +166,20 @@ enum Dialog {
         dev: bool,
         ai_disabled: bool,
         confirm_hardware: bool,
+        bridge: bool,
+    },
+    /// An MCP client asks to work with the open project.
+    BridgeAccess {
+        connection: u64,
+        client: String,
     },
     Preview(Box<preview::Preview>),
+    ApiKey {
+        provider: provider::Provider,
+        key: zeroize::Zeroizing<String>,
+        remember: bool,
+        error: String,
+    },
 }
 
 impl Dialog {
@@ -200,6 +234,7 @@ struct App {
 
     undo_review: Option<(Project, Project)>,
     last_wiring: Option<Box<canvas::Review>>,
+    bridge: bridge::Bridge,
 }
 
 impl App {
@@ -247,6 +282,7 @@ impl App {
 
             undo_review: None,
             last_wiring: None,
+            bridge: Default::default(),
         };
         if let Err(e) = app.restore_preferences() {
             app.ai_disabled = true;
@@ -258,6 +294,9 @@ impl App {
             app.clean = app.project.clone();
         } else {
             app.agent.limits.schedule_refresh();
+            if let Err(e) = app.agent.keys.load(&app.book) {
+                app.notice = format!("Saved API keys unavailable. {e}");
+            }
         }
         if let Some(draft) = app.book.draft()? {
             app.install(draft)?;
@@ -608,6 +647,9 @@ impl App {
         }
         if modal.show(ctx, |ui| self.dialog_body(ui, &mut dialog)).inner {
             self.dialog = Some(dialog)
+        } else if matches!(dialog, Dialog::ApiKey { .. }) {
+            // Undo history in the text field state would otherwise keep key copies.
+            ctx.data_mut(|data| data.remove::<eframe::egui::text_edit::TextEditState>(Id::new("api-key")));
         }
     }
     fn dialog_button(ui: &mut Ui, label: &str, width: f32, primary: bool, color: Color32) -> Response {
@@ -944,7 +986,7 @@ impl App {
                 }
                 ui.add_space(12.);
                 ui.horizontal(|ui| {
-                    let amber = rgb(0xdfbf93);
+                    let amber = theme::AMBER;
                     let (icon, _) = ui.allocate_exact_size(Vec2::splat(18.), Sense::hover());
                     let at = |x, y| icon.min + vec2(x, y);
                     let stroke = Stroke::new(1.35_f32, amber);
@@ -1162,10 +1204,57 @@ impl App {
                     keep = false;
                 }
             }
-            Dialog::Preferences { dev, ai_disabled, confirm_hardware } => {
+            Dialog::BridgeAccess { connection, client } => {
+                let connection = *connection;
+                ui.heading("Allow MCP client?");
+                ui.add(
+                    Label::new(format!(
+                        "“{client}” (name reported by the client) asks to read “{}”: its board, firmware files and \
+                         wiring. Its AI provider receives that data. It can propose changes, which open here for \
+                         review. Nothing changes without your approval, and it cannot build, run or upload.",
+                        self.project.name
+                    ))
+                    .wrap(),
+                );
+                ui.label("Access lasts until the client disconnects or another project opens.");
+                ui.horizontal(|ui| {
+                    if ui.button("Allow").clicked() {
+                        self.decide_bridge(connection, true);
+                        keep = false;
+                    }
+                    if ui.button("Deny").clicked() {
+                        self.decide_bridge(connection, false);
+                        keep = false;
+                    }
+                });
+            }
+            Dialog::Preferences { dev, ai_disabled, confirm_hardware, bridge } => {
                 ui.heading("Preferences");
                 ui.checkbox(ai_disabled, "Disable AI features");
-                ui.label("Stops Codex and usage checks, clears chat and unsent messages, and hides AI controls. Existing project files stay unchanged.");
+                ui.label("Stops assistant requests and usage checks, clears chat and unsent messages, and hides AI controls. Existing project files stay unchanged.");
+                ui.add_enabled_ui(!*ai_disabled, |ui| {
+                    ui.checkbox(bridge, "MCP bridge for external clients");
+                    ui.add(
+                        Label::new(
+                            "Lets Claude Desktop, Cursor and other MCP clients run `siflux mcp` to read the open project after you allow each connection, and send changes for review here. Only your user account can connect, through a private socket. No builds, runs or hardware.",
+                        )
+                        .wrap(),
+                    );
+                    let status = match (&self.bridge.error, self.bridge.path()) {
+                        (Some(error), _) => error.clone(),
+                        (None, Some(path)) => format!(
+                            "Listening at {} · {} connected",
+                            path.display(),
+                            self.bridge.connections()
+                        ),
+                        (None, None) => "Off".into(),
+                    };
+                    ui.add(Label::new(RichText::new(status).color(theme::MUTED)).wrap());
+                    if ui.button("Copy client setup").on_hover_text("MCP server entry for this SiFlux binary").clicked() {
+                        ui.ctx().copy_text(bridge::setup());
+                        self.notice = "Client setup copied".into();
+                    }
+                });
                 ui.separator();
                 ui.label("Physical boards");
                 ui.checkbox(confirm_hardware, "Confirm before physical upload & serial");
@@ -1185,7 +1274,7 @@ impl App {
                     .wrap(),
                 );
                 if ui.button("Apply").clicked() {
-                    match self.apply_preferences(*dev, *ai_disabled, *confirm_hardware) {
+                    match self.apply_preferences(*dev, *ai_disabled, *confirm_hardware, *bridge) {
                         Ok(()) => {
                             self.notice = "Ready".into();
                             keep = false;
@@ -1193,6 +1282,75 @@ impl App {
                         Err(e) => self.notice = e.to_string(),
                     }
                 }
+            }
+            Dialog::ApiKey { provider, key, remember, error } => {
+                let provider = *provider;
+                ui.heading(format!("{} API key", provider.label()));
+                ui.add(
+                    Label::new(format!(
+                        "Create a key at {}. SiFlux sends it only to {}",
+                        provider.key_page(),
+                        provider.destination()
+                    ))
+                    .wrap(),
+                );
+                let field = ui.add(
+                    TextEdit::singleline(&mut **key)
+                        .id(Id::new("api-key"))
+                        .password(true)
+                        .hint_text(if self.agent.key().is_some() { "Paste a new key" } else { "Paste key" })
+                        .char_limit(512)
+                        .desired_width(f32::INFINITY),
+                );
+                if field.changed() {
+                    error.clear();
+                }
+                ui.checkbox(remember, "Remember on this computer");
+                ui.add(
+                    Label::new(
+                        "Remembered keys are stored unencrypted in the private sketchbook (mode 0600). Otherwise the key is forgotten when SiFlux exits.",
+                    )
+                    .wrap(),
+                );
+                if !error.is_empty() {
+                    ui.colored_label(theme::rgb(0xf0b4b6), &*error);
+                }
+                ui.horizontal(|ui| {
+                    let existing = self.agent.keys.get(provider).cloned();
+                    if ui.button("Save").clicked() {
+                        let secret = if key.trim().is_empty() {
+                            existing.ok_or_else(|| "Paste a key first.".into())
+                        } else {
+                            keys::Secret::new(key)
+                        };
+                        let saved = secret.and_then(|secret| {
+                            let changed =
+                                self.agent.keys.get(provider).map(keys::Secret::expose) != Some(secret.expose());
+                            self.agent.keys.set(provider, secret, *remember, &self.book)?;
+                            Ok(changed)
+                        });
+                        match saved {
+                            Ok(changed) => {
+                                if changed && self.agent.provider == provider {
+                                    self.agent.catalog.reset();
+                                }
+                                keep = false;
+                            }
+                            Err(e) => *error = e.to_string(),
+                        }
+                    }
+                    if self.agent.keys.get(provider).is_some() && ui.button("Remove key").clicked() {
+                        match self.agent.keys.remove(provider, &self.book) {
+                            Ok(()) => {
+                                if self.agent.provider == provider {
+                                    self.agent.catalog.reset();
+                                }
+                                keep = false;
+                            }
+                            Err(e) => *error = e.to_string(),
+                        }
+                    }
+                });
             }
             Dialog::Replace(p, saved) => {
                 ui.heading("Discard unsaved changes?");
@@ -1322,6 +1480,7 @@ impl eframe::App for App {
         #[cfg(target_os = "linux")]
         self.poll_upload_recovery();
         self.poll_agent(ctx);
+        self.poll_bridge(ctx);
         if self.dialog.is_none() && self.agent.pending.is_none() && !self.canvas.choosing_pin() {
             self.shortcuts(ctx);
         }

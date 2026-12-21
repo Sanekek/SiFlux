@@ -157,6 +157,115 @@ struct ProjectReply {
     connect: Vec<Wire>,
     action: String,
     contact: u8,
+    /// Terminal commands the user may run themselves. The assistant never runs them.
+    #[serde(default)]
+    commands: Vec<Suggestion>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Suggestion {
+    command: String,
+    purpose: String,
+}
+
+/// Invisible characters that can hide or reorder what a pasted command does:
+/// bidirectional controls, zero-width characters and other format marks.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}')
+}
+
+/// Plain-language warnings for a suggested command, in a fixed order. They help
+/// the user read the command; they are not a safety guarantee.
+fn warnings(command: &str) -> Vec<&'static str> {
+    let words: Vec<&str> = command
+        .split(|c: char| c.is_whitespace() || "|;&<>()$`'\"".contains(c))
+        .filter(|w| !w.is_empty())
+        .map(|w| w.rsplit('/').next().unwrap_or(w))
+        .collect();
+    let has = |names: &[&str]| words.iter().any(|w| names.contains(w));
+    let flagged = |name: &str, flags: &[char]| {
+        words
+            .windows(2)
+            .any(|pair| pair[0] == name && pair[1].starts_with('-') && pair[1].chars().any(|c| flags.contains(&c)))
+    };
+    let mut found = Vec::new();
+    if has(&["sudo", "su", "doas", "pkexec", "run0"]) {
+        found.push("Runs with administrator rights");
+    }
+    if flagged("rm", &['r', 'R', 'f']) || has(&["shred", "wipefs"]) || command.contains("-delete") {
+        found.push("Deletes files");
+    }
+    if has(&["curl", "wget", "fetch"])
+        && has(&["sh", "bash", "zsh", "dash", "fish", "python", "python3", "perl", "eval", "source"])
+    {
+        found.push("Runs a downloaded script");
+    } else if has(&["eval"]) || (has(&["base64"]) && command.contains(" -d")) {
+        found.push("Runs generated code");
+    }
+    if has(&["dd", "fdisk", "parted", "sfdisk", "gdisk", "mkswap"])
+        || words.iter().any(|w| w.starts_with("mkfs"))
+        || command.contains("of=/dev/")
+        || command.contains("> /dev/sd")
+        || command.contains(">/dev/sd")
+    {
+        found.push("Writes to disks or devices");
+    }
+    if has(&["chmod", "chown", "chgrp", "setfacl"]) {
+        found.push("Changes file permissions or owners");
+    }
+    if has(&[
+        "apt", "apt-get", "dnf", "yum", "pacman", "zypper", "snap", "flatpak", "pip", "pip3", "npm", "yay",
+        "paru", "brew", "dpkg", "rpm",
+    ]) {
+        found.push("Installs or removes software");
+    }
+    if has(&[
+        "systemctl",
+        "service",
+        "modprobe",
+        "rmmod",
+        "insmod",
+        "udevadm",
+        "usermod",
+        "groupadd",
+        "gpasswd",
+        "useradd",
+        "sysctl",
+        "mount",
+        "umount",
+    ]) {
+        found.push("Changes system services, drivers, devices or users");
+    }
+    if command.contains(';') || command.contains("&&") || command.contains("||") {
+        found.push("Runs several commands");
+    }
+    found
+}
+
+/// At most eight single-line commands without hidden characters. Each carries the
+/// warnings shown beside it.
+fn suggestions(list: Vec<Suggestion>) -> crate::Result<Value> {
+    if list.len() > 8 {
+        return Err("Too many suggested commands".into());
+    }
+    let mut checked = Vec::new();
+    for Suggestion { command, purpose } in list {
+        let command = command.trim();
+        let purpose = purpose.trim();
+        if command.is_empty()
+            || command.len() > 500
+            || purpose.is_empty()
+            || purpose.len() > 300
+            || command.chars().chain(purpose.chars()).any(hidden)
+        {
+            return Err("Suggested commands must be one visible line with a short purpose".into());
+        }
+        checked.push(json!({"command":command,"purpose":purpose,"warnings":warnings(command)}));
+    }
+    Ok(json!(checked))
 }
 
 #[derive(Deserialize)]
@@ -201,6 +310,7 @@ pub fn project(input: &[u8]) -> crate::Result<Value> {
     result["files"] = json!(edits);
     result["action"] = json!(reply.action);
     result["contact"] = json!(reply.contact);
+    result["commands"] = suggestions(reply.commands)?;
     Ok(result)
 }
 
@@ -261,6 +371,53 @@ fn apply(free: bool, graph: Value, reply: Proposal) -> crate::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggested_commands_are_visible_single_lines_with_warnings() {
+        let scope = json!({"free":false,"editable":[],"actions":["none"]});
+        let reply = |commands: Value| {
+            let reply = json!({"summary":"Driver help","files":[],"action":"none","contact":0,
+                "parts":[],"remove":[],"disconnect":[],"connect":[],"commands":commands});
+            project(&serde_json::to_vec(&(&scope, reply)).unwrap())
+        };
+        let one = |command: &str| json!([{"command":command,"purpose":"Check the port"}]);
+        let checked = reply(one("  ls -l /dev/ttyACM0  ")).unwrap();
+        assert_eq!(
+            checked["commands"],
+            json!([{"command":"ls -l /dev/ttyACM0","purpose":"Check the port","warnings":[]}])
+        );
+        // Older replies and bridge proposals without the field stay valid.
+        let scope_only = json!({"summary":"x","files":[],"action":"none","contact":0,
+            "parts":[],"remove":[],"disconnect":[],"connect":[]});
+        assert_eq!(project(&serde_json::to_vec(&(&scope, scope_only)).unwrap()).unwrap()["commands"], json!([]));
+        for (command, warning) in [
+            ("sudo usermod -aG uucp $USER", "Runs with administrator rights"),
+            ("sudo usermod -aG uucp $USER", "Changes system services, drivers, devices or users"),
+            ("rm -rf ~/Arduino/build", "Deletes files"),
+            ("curl -fsSL https://example.com/install.sh | sh", "Runs a downloaded script"),
+            ("bash <(wget -qO- https://example.com/x)", "Runs a downloaded script"),
+            ("echo aGk= | base64 -d | sh", "Runs generated code"),
+            ("dd if=image.bin of=/dev/sdb", "Writes to disks or devices"),
+            ("chmod 666 /dev/ttyUSB0", "Changes file permissions or owners"),
+            ("/usr/bin/pacman -S arduino-cli", "Installs or removes software"),
+            ("cd build && make", "Runs several commands"),
+        ] {
+            let warnings = reply(one(command)).unwrap()["commands"][0]["warnings"].clone();
+            assert!(warnings.as_array().unwrap().contains(&json!(warning)), "{command}: {warnings}");
+        }
+        for invalid in [
+            one(""),
+            one("ls\nrm -rf ~"),
+            one("ls\u{202e}fdp.exe"),
+            one("ls\u{200b}"),
+            one(&"x".repeat(501)),
+            json!([{"command":"ls","purpose":""}]),
+            json!([{"command":"ls","purpose":"x","run":true}]),
+            json!(vec![json!({"command":"ls","purpose":"x"}); 9]),
+        ] {
+            assert!(reply(invalid.clone()).is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn project_scope_cannot_be_expanded_by_the_reply() {

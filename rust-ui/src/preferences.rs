@@ -1,8 +1,4 @@
-use crate::{
-    App, Result,
-    chrome::LayoutPrefs,
-    codex::{EFFORTS, MODELS},
-};
+use crate::{App, Result, chrome::LayoutPrefs, provider::Provider};
 use serde::{Deserialize, Serialize};
 
 // Only user choices belong here. Keep requests, project data and trust separate.
@@ -31,16 +27,31 @@ pub struct Preferences {
     /// not remembered: it is picked again each session so a stale tty is never targeted.
     #[serde(default)]
     on_board: bool,
+    /// Assistant backend id. Older files used Codex only.
+    #[serde(default)]
+    provider: String,
+    /// The MCP bridge listens only after the user turned it on.
+    #[serde(default)]
+    bridge: bool,
 }
 
 impl App {
-    pub fn apply_preferences(&mut self, dev: bool, ai_disabled: bool, confirm_hardware: bool) -> Result<()> {
-        let old = (self.dev, self.ai_disabled, self.confirm_hardware);
-        (self.dev, self.ai_disabled, self.confirm_hardware) = (dev, ai_disabled, confirm_hardware);
+    pub fn apply_preferences(
+        &mut self,
+        dev: bool,
+        ai_disabled: bool,
+        confirm_hardware: bool,
+        bridge: bool,
+    ) -> Result<()> {
+        let old = (self.dev, self.ai_disabled, self.confirm_hardware, self.bridge.enabled);
+        (self.dev, self.ai_disabled, self.confirm_hardware, self.bridge.enabled) =
+            (dev, ai_disabled, confirm_hardware, bridge);
         if let Err(error) = self.save_preferences() {
-            (self.dev, self.ai_disabled, self.confirm_hardware) = old;
+            (self.dev, self.ai_disabled, self.confirm_hardware, self.bridge.enabled) = old;
             return Err(error);
         }
+        // Applying again retries a failed start once.
+        self.bridge.error = None;
         if old.1 != ai_disabled {
             if ai_disabled {
                 if self.agent.verifying {
@@ -65,13 +76,15 @@ impl App {
             baud: self.monitor.baud,
             zoom: self.monitor.zoom,
             board: self.sketch_board.clone(),
-            model: MODELS[self.agent.model].into(),
-            effort: EFFORTS[self.agent.effort].into(),
+            model: self.agent.model_name().unwrap_or(&self.agent.catalog.wanted).into(),
+            effort: self.agent.provider.efforts()[self.agent.effort].into(),
+            provider: self.agent.provider.id().into(),
             chat_only: self.agent.chat_only,
             turbo: !self.ai_disabled && self.agent.turbo,
             dev: self.dev,
             ai_disabled: self.ai_disabled,
             confirm_hardware: self.confirm_hardware,
+            bridge: self.bridge.enabled,
             #[cfg(target_os = "linux")]
             on_board: self.on_board,
             #[cfg(not(target_os = "linux"))]
@@ -99,13 +112,19 @@ impl App {
             self.board.clone_from(&prefs.board);
             self.sketch_board = prefs.board;
         }
-        self.agent.model = MODELS.iter().position(|s| *s == prefs.model).unwrap_or_default();
-        self.agent.effort = EFFORTS.iter().position(|s| *s == prefs.effort).unwrap_or_default();
+        let provider = Provider::from_id(&prefs.provider).unwrap_or_default();
+        self.agent.provider = provider;
+        self.agent.model = provider.models().iter().position(|s| *s == prefs.model).unwrap_or_default();
+        if provider.detects_models() && prefs.model.len() <= 200 {
+            self.agent.catalog.wanted = prefs.model;
+        }
+        self.agent.effort = provider.efforts().iter().position(|s| *s == prefs.effort).unwrap_or_default();
         self.agent.chat_only = prefs.chat_only;
         self.ai_disabled = prefs.ai_disabled;
         self.agent.turbo = !self.ai_disabled && prefs.turbo && !prefs.chat_only;
         self.dev = prefs.dev;
         self.confirm_hardware = prefs.confirm_hardware;
+        self.bridge.enabled = prefs.bridge;
         #[cfg(target_os = "linux")]
         {
             self.on_board = prefs.on_board;

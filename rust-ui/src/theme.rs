@@ -191,6 +191,46 @@ pub fn chat_message(ui: &mut Ui, role: &str, body: &str) {
     }
 }
 
+/// Warnings, such as tools that run without a sandbox.
+pub const AMBER: Color32 = rgb(0xdfbf93);
+
+/// Commands for the user to run in their own terminal. SiFlux shows and copies
+/// them exactly as validated and never runs them.
+pub fn suggested_commands(ui: &mut Ui, commands: &[crate::project::Suggestion]) {
+    ui.add_space(6.);
+    ui.add(
+        Label::new(
+            RichText::new("Run these in your own terminal only if you agree with them. SiFlux never runs them.")
+                .color(MUTED)
+                .size(12.),
+        )
+        .wrap(),
+    );
+    for (index, suggestion) in commands.iter().enumerate() {
+        ui.push_id(("command", index), |ui| {
+            ui.add_space(6.);
+            ui.add(Label::new(&suggestion.purpose).wrap());
+            for warning in &suggestion.warnings {
+                ui.add(Label::new(RichText::new(format!("Warning: {warning}")).color(AMBER).size(12.)).wrap());
+            }
+            Frame::new().inner_margin(Margin::symmetric(8, 6)).corner_radius(4).fill(FIELD).stroke(SEP).show(
+                ui,
+                |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(
+                        Label::new(RichText::new(&suggestion.command).monospace().color(INK))
+                            .wrap()
+                            .selectable(true),
+                    );
+                },
+            );
+            if ui.small_button("Copy").on_hover_text("Copy this command exactly as shown").clicked() {
+                ui.ctx().copy_text(suggestion.command.clone());
+            }
+        });
+    }
+}
+
 pub fn show_diff(ui: &mut Ui, diff: &str) {
     let colors = |line: &str| match line.as_bytes() {
         [b'+', b' ', ..] => (rgb(0xb1e5c2), rgb(0x173327)),

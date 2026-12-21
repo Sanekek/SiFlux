@@ -35,6 +35,10 @@ jobs:
           rustfmt --edition 2024 --check --config "max_width=100,use_small_heuristics=Default" src/lib.rs src/circuit.rs
       - name: Lints
         run: cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings
+      # Upload tests isolate fake tools with unshare, which Ubuntu's AppArmor default blocks.
+      - name: Allow unprivileged user namespaces on this runner
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Software-only tests
         run: cargo test --workspace --all-features --locked --offline
       - name: Replay saved Linux evidence independently

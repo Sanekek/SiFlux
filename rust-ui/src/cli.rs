@@ -8,8 +8,9 @@ use crate::{
 };
 use serde_json::Value;
 use std::{
-    io::{self, BufRead, BufReader, Read},
-    path::Path,
+    fs,
+    io::{self, BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
     process::Command,
     sync::atomic::AtomicBool,
     time::Duration,
@@ -244,16 +245,41 @@ pub mod opencode {
     const MINIMUM: [u64; 3] = [2, 6, 4];
     const NAME: &str = "OpenCode";
     const MODELS: usize = 500;
-    /// A primary agent that may not use any tool, and no language servers.
-    const CONFIG: &str = r#"{"lsp":false,"agent":{"siflux":{"mode":"primary","description":"SiFlux reply without tools","permission":{"*":"deny"}}}}"#;
+    /// A primary agent that may only read, search and list its working directory, and no
+    /// language servers. OpenCode applies the last matching rule, so shell, edits, web access,
+    /// subagents and every other tool stay denied. Free models serve only OpenCode agent use
+    /// and refuse an agent without any tool (opencode.ai/docs/zen, checked 2026-12-21).
+    pub(super) const CONFIG: &str = r#"{"lsp":false,"agent":{"siflux":{"mode":"primary","description":"SiFlux reply from a read-only project copy","permission":{"*":"deny","read":"allow","glob":"allow","grep":"allow","list":"allow","external_directory":"deny"}}}}"#;
+    /// OpenCode's own data, cache and state directories under HOME.
+    const DATA: [&str; 3] = [".local/share/opencode", ".cache/opencode", ".local/state/opencode"];
 
     pub fn installed() -> bool {
         client::trusted(LOCATION)
     }
 
+    /// Runs in `work/project`, the only directory its tools may read. Landlock also limits the
+    /// process itself to system files, its own configuration and data, and `work`.
     fn command(work: &Path) -> Result<Command> {
-        let mut cmd = client::sandboxed(LOCATION, work)?;
-        cmd.env("OPENCODE_DISABLE_AUTOUPDATE", "1")
+        let home = PathBuf::from(std::env::var_os("HOME").ok_or("Missing HOME")?);
+        let (project, tmp) = (work.join("project"), work.join("tmp"));
+        for dir in [&project, &tmp] {
+            match fs::create_dir(dir) {
+                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.into()),
+                _ => {}
+            }
+        }
+        let data = DATA.map(|dir| home.join(dir));
+        for dir in &data {
+            fs::create_dir_all(dir)?;
+        }
+        let mut read: Vec<PathBuf> =
+            ["/usr", "/etc", "/dev/urandom", "/dev/random", "/proc"].map(PathBuf::from).into();
+        read.push(home.join(".config/opencode"));
+        let mut write = vec![project.clone(), tmp.clone(), PathBuf::from("/dev/null")];
+        write.extend(data);
+        let mut cmd = client::confined(LOCATION, &project, &client::Confinement { read, write })?;
+        cmd.env("TMPDIR", &tmp)
+            .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
             .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1")
             .env("OPENCODE_DISABLE_CLAUDE_CODE", "1")
             .env("OPENCODE_CONFIG_CONTENT", CONFIG);
@@ -298,10 +324,32 @@ pub mod opencode {
         })
     }
 
+    /// Copies exactly the files the prompt already shares, so the read-only tools see nothing
+    /// more. Unusual names stay in the prompt only.
+    pub(super) fn mirror(prompt: &str, project: &Path) -> Result<()> {
+        let data: Value =
+            prompt.lines().last().and_then(|line| serde_json::from_str(line).ok()).unwrap_or_default();
+        let plain = |name: &str| {
+            (1..=128).contains(&name.len())
+                && !name.starts_with('.')
+                && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        };
+        for (name, text) in data["project"]["files"].as_object().into_iter().flatten() {
+            if let Some(text) = text.as_str().filter(|_| plain(name)) {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(project.join(name))?
+                    .write_all(text.as_bytes())?;
+            }
+        }
+        Ok(())
+    }
+
     /// The client has no schema option, so the prompt carries the schema.
     pub(super) fn instructions(prompt: &str) -> String {
         format!(
-            "{prompt}\n\nReturn only one JSON object, with no other text, that matches this JSON Schema:\n{}",
+            "{prompt}\n\nAny project files above are also in the current directory, read-only. Return only one JSON object, with no other text, that matches this JSON Schema:\n{}",
             include_str!("reply.json")
         )
     }
@@ -335,13 +383,12 @@ pub mod opencode {
                     report(Progress::Stage("Writing reply"));
                 }
                 Some("step_finish") => finish = part["reason"].as_str().map(str::to_owned),
-                // The gateway serves free models only to OpenCode's own agent use and
-                // refuses requests without tools. SiFlux keeps every tool denied.
+                // Never retried: the free tier's own limit is the provider's decision.
                 Some("error") if event["error"]["type"] == "provider.free-limit" => {
                     return Err(io::Error::other(
-                        "OpenCode's free models refuse SiFlux requests because SiFlux turns off every \
-                         OpenCode tool. Choose a model from a provider connected in OpenCode, such as \
-                         your local Ollama, or an OpenCode Go model.",
+                        "OpenCode's free usage limit was reached. Wait and try again later, or choose a \
+                         model from a provider connected in OpenCode, such as your local Ollama, or an \
+                         OpenCode Go model.",
                     ));
                 }
                 Some("error") => {
@@ -373,6 +420,7 @@ pub mod opencode {
         client::workspace(|work| {
             check_version(&mut command(work)?, NAME, MINIMUM, stop)?;
             let mut cmd = command(work)?;
+            mirror(prompt, &work.join("project"))?;
             cmd.args(["run", "--standalone", "--format", "json", "--archived", "--agent", "siflux", "-m", model]);
             report(Progress::Stage("Starting OpenCode"));
             let input = instructions(prompt);
@@ -468,7 +516,8 @@ mod tests {
         let listed = "opencode/big-pickle\nollama/qwen3.5:9b\nclaude-code/opus\n-x/y\nbad name/x\nnoslash\n\
             openai/text-embedding-3\nopencode/big-pickle\n";
         assert_eq!(opencode::parse_models(listed), ["ollama/qwen3.5:9b", "opencode/big-pickle"]);
-        assert!(opencode::instructions("Do it").starts_with("Do it\n\nReturn only one JSON object"));
+        assert!(opencode::instructions("Do it").starts_with("Do it\n\nAny project files above"));
+        assert!(opencode::instructions("Do it").contains("Return only one JSON object"));
     }
 
     #[test]
@@ -494,7 +543,7 @@ mod tests {
 {"type":"error","error":{"type":"provider.free-limit","message":"Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.","status":429}}
 "#;
         let error = opencode::read_run(limit.as_bytes(), &|_| {}).unwrap_err().to_string();
-        assert!(error.contains("free models refuse SiFlux requests"), "{error}");
+        assert!(error.contains("free usage limit was reached"), "{error}");
         let other = limit.replace("provider.free-limit", "provider.other");
         let error = opencode::read_run(other.as_bytes(), &|_| {}).unwrap_err().to_string();
         assert!(error.starts_with("OpenCode: Free usage limit reached"));
@@ -522,6 +571,44 @@ mod tests {
         };
         eprintln!("stages {seen:?} result {result:?}");
         assert!(serde_json::from_str::<Value>(&result.unwrap()).unwrap()["summary"].is_string());
+    }
+
+    #[test]
+    fn opencode_agent_may_only_read_its_directory() {
+        let config: Value = serde_json::from_str(opencode::CONFIG).unwrap();
+        let rules = config["agent"]["siflux"]["permission"].as_object().unwrap();
+        assert_eq!(rules.len(), 6);
+        // OpenCode applies the last matching rule, so the catch-all deny must come first.
+        let rules_text = &opencode::CONFIG[opencode::CONFIG.find("\"permission\"").unwrap()..];
+        assert!(rules_text.starts_with(r#""permission":{"*":"deny","#), "{rules_text}");
+        for (key, effect) in rules {
+            let expected = if ["read", "glob", "grep", "list"].contains(&key.as_str()) { "allow" } else { "deny" };
+            assert_eq!(effect, expected, "{key}");
+        }
+        assert_eq!(config["lsp"], false);
+    }
+
+    #[test]
+    fn opencode_sees_only_the_files_the_prompt_shares() {
+        let files = serde_json::json!({"project":{"files":{
+            "sketch.ino": "void loop() {}", "timing.h": "#pragma once", "AGENTS.md": "rules",
+            "../escape.h": "x", ".hidden": "x", "dir/nested.h": "x"}}});
+        let prompt = format!("You are SiFlux.\n{files}");
+        client::workspace(|work| {
+            opencode::mirror(&prompt, work)?;
+            let mut names =
+                fs::read_dir(work)?.map(|e| e.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+            names.sort();
+            assert_eq!(names, ["AGENTS.md", "sketch.ino", "timing.h"]);
+            assert_eq!(fs::read_to_string(work.join("timing.h"))?, "#pragma once");
+            // Chat only shares no project, so nothing is copied.
+            let empty = work.join("chat");
+            fs::create_dir(&empty)?;
+            opencode::mirror("Chat only.\n{\"history\":[],\"request\":\"hi\"}", &empty)?;
+            assert_eq!(fs::read_dir(&empty)?.count(), 0);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

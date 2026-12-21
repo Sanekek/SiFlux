@@ -149,8 +149,9 @@ impl Provider {
             None if self == Self::ClaudeCode => {
                 "the installed Claude Code CLI and the account you signed in with there. Anthropic's policies apply.".into()
             }
-            None if self == Self::OpenCode => "the installed OpenCode CLI and the provider behind the chosen \
-                model. OpenCode keeps the session in its own database."
+            None if self == Self::OpenCode => "the installed OpenCode CLI, which may read a private copy of \
+                the shared files, and the provider behind the chosen model. OpenCode keeps the session in its \
+                own database, and free models may use it to improve the model."
                 .into(),
             None => "the official Codex CLI and your default Codex account".into(),
             Some(crate::http::Host::Loopback(port)) => format!(

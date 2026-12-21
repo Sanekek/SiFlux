@@ -703,6 +703,14 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "sends the sample Blink project through OpenCode"]
+    fn live_opencode_answers_a_project_prompt() {
+        let model = std::env::var("SIFLUX_OPENCODE_MODEL").unwrap_or_else(|_| "opencode/big-pickle".into());
+        let stop = std::sync::atomic::AtomicBool::default();
+        live_project_reply(&model, |prompt| crate::cli::opencode::request(prompt, &model, &stop, &|_| {}));
+    }
+
+    #[test]
     fn prompt_hides_standalone_marker_and_disables_esp_adc_check() {
         let project = Project::legacy_divider("esp32c3");
         let prompt = Agent::default().prompt(&project, "esp32c3", "review").unwrap();

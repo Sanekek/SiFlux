@@ -2,6 +2,7 @@
 //! client is a fixed, root-owned package binary. It runs in a private temporary
 //! directory with a cleared environment, its own process group and a Linux
 //! Landlock rule that allows executing only that binary and its ELF loader.
+//! A confined client is further limited to listed read and write paths.
 use crate::Result;
 use std::{
     fs,
@@ -100,8 +101,56 @@ fn executables(binary: &str) -> Result<Vec<std::ffi::CString>> {
     Ok(paths)
 }
 
+// Landlock filesystem rights, ABI v1 to v3.
+const EXECUTE: u64 = 1;
+const WRITE_FILE: u64 = 1 << 1;
+const READ_FILE: u64 = 1 << 2;
+const READ_DIR: u64 = 1 << 3;
+/// Remove and make directories, regular files, sockets, FIFOs and symbolic links.
+const CHANGE_TREE: u64 = (1 << 4) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 12);
+const MAKE_DEVICES: u64 = (1 << 6) | (1 << 11);
+const REFER: u64 = 1 << 13;
+const TRUNCATE: u64 = 1 << 14;
+const READ: u64 = READ_FILE | READ_DIR;
+const WRITE: u64 = READ | WRITE_FILE | CHANGE_TREE | REFER | TRUNCATE;
+/// Rights that apply to a file rather than a directory.
+const FILE_RIGHTS: u64 = EXECUTE | WRITE_FILE | READ_FILE | TRUNCATE;
+const CONFINED: u64 = EXECUTE | WRITE | MAKE_DEVICES;
+
+/// Paths a confined client may use. Everything else on the filesystem is denied.
+pub struct Confinement {
+    pub read: Vec<PathBuf>,
+    pub write: Vec<PathBuf>,
+}
+
+/// The kernel's Landlock ABI version, or an error without Landlock.
+fn landlock_abi() -> io::Result<i64> {
+    // SAFETY: LANDLOCK_CREATE_RULESET_VERSION takes no attribute.
+    let abi = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<u64>(), 0usize, 1u32) };
+    if abi < 0 { Err(io::Error::last_os_error()) } else { Ok(abi) }
+}
+
+/// Rules for existing paths. Missing paths are skipped and stay denied.
+fn rules(paths: &[PathBuf], access: u64, rules: &mut Vec<(std::ffi::CString, u64)>) -> Result<()> {
+    for path in paths {
+        let Ok(meta) = fs::metadata(path) else { continue };
+        let access = if meta.is_dir() { access } else { access & FILE_RIGHTS };
+        rules.push((std::ffi::CString::new(path.as_os_str().as_bytes())?, access));
+    }
+    Ok(())
+}
+
 /// The client process. Callers add arguments and fixed variables.
 pub fn sandboxed(binary: &'static str, work: &Path) -> Result<Command> {
+    launch(binary, work, None)
+}
+
+/// A client that may also read and write only the listed paths.
+pub fn confined(binary: &'static str, work: &Path, files: &Confinement) -> Result<Command> {
+    launch(binary, work, Some(files))
+}
+
+fn launch(binary: &'static str, work: &Path, files: Option<&Confinement>) -> Result<Command> {
     let mut cmd = Command::new(binary);
     cmd.current_dir(work)
         .env_clear()
@@ -113,9 +162,29 @@ pub fn sandboxed(binary: &'static str, work: &Path) -> Result<Command> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let parent = std::process::id() as i32;
-    let allowed = executables(binary)?;
+    let mut allowed = Vec::new();
+    let handled = match files {
+        None => {
+            for path in executables(binary)? {
+                allowed.push((path, EXECUTE));
+            }
+            EXECUTE
+        }
+        Some(files) => {
+            // ABI 3 adds truncation; without it a confined client could still truncate files.
+            if landlock_abi().map_err(|e| format!("Linux Landlock is unavailable ({e})"))? < 3 {
+                return Err("Confining this client needs Linux 6.2 or newer with Landlock.".into());
+            }
+            for path in executables(binary)? {
+                allowed.push((path, EXECUTE | READ_FILE));
+            }
+            rules(&files.read, READ, &mut allowed)?;
+            rules(&files.write, WRITE, &mut allowed)?;
+            CONFINED
+        }
+    };
     // SAFETY: only system calls after fork; `allowed` was built before it.
-    // Linux Landlock ABI v1, execute permission only, packed
+    // Landlock ruleset_attr with the v1 field only and packed
     // path_beneath_attr. Fail closed before exec.
     unsafe {
         cmd.pre_exec(move || {
@@ -124,14 +193,13 @@ pub fn sandboxed(binary: &'static str, work: &Path) -> Result<Command> {
                 access: u64,
                 fd: i32,
             }
-            let execute = 1u64;
-            let rules = libc::syscall(libc::SYS_landlock_create_ruleset, &execute, 8usize, 0);
+            let rules = libc::syscall(libc::SYS_landlock_create_ruleset, &handled, 8usize, 0);
             if rules < 0 {
                 return Err(io::Error::last_os_error());
             }
-            for path in &allowed {
+            for (path, access) in &allowed {
                 let fd = libc::open(path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC);
-                let rule = Rule { access: execute, fd };
+                let rule = Rule { access: *access, fd };
                 if fd < 0 || libc::syscall(libc::SYS_landlock_add_rule, rules, 1, &rule, 0) != 0 {
                     return Err(io::Error::last_os_error());
                 }
@@ -284,6 +352,40 @@ mod tests {
         // Owned by the test user, not root.
         assert!(!trusted(file.to_str().unwrap()));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn confined_clients_reach_only_listed_paths() {
+        if landlock_abi().is_ok_and(|abi| abi < 3) || landlock_abi().is_err() {
+            eprintln!("skipped: Landlock ABI 3 is unavailable");
+            return;
+        }
+        let read = |path: &Path| {
+            workspace(|work| {
+                fs::write(work.join("inside"), "listed")?;
+                let files = Confinement { read: vec!["/usr".into(), "/proc".into()], write: vec![work.into()] };
+                let target = if path.is_relative() { work.join(path) } else { path.into() };
+                let out = confined("/usr/bin/cat", work, &files)?.arg(target).output()?;
+                Ok(out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned()))
+            })
+            .unwrap()
+        };
+        assert_eq!(read(Path::new("inside")).as_deref(), Some("listed"));
+        // A file outside every listed path.
+        workspace(|other| {
+            fs::write(other.join("private"), "secret")?;
+            assert_eq!(read(&other.join("private")), None);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(read(Path::new("/etc/hostname")), None);
+        // Landlock denies ptrace-level access to processes outside the client's own domain,
+        // so a readable /proc still hides this process's environment and memory map.
+        let me = std::process::id();
+        for private in ["environ", "maps", "mem"] {
+            assert_eq!(read(Path::new(&format!("/proc/{me}/{private}"))), None, "{private}");
+        }
+        assert!(read(Path::new("/proc/self/maps")).is_some());
     }
 
     #[test]

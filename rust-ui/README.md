@@ -1029,7 +1029,7 @@ has answered a SiFlux prompt through that path.
 | --- | --- | --- | --- |
 | Codex | Scripted turns, restricted startup | Earlier signed-in dummy request without a project | Signed-in project replies, live quotas |
 | Claude Code | Scripted events, sign-in gate | Restricted startup, sign-in status, full flag set stopping at a missing sign-in, Claude Pro: validated Blink project edit | API-billed reply; larger projects |
-| OpenCode | Scripted events, observed free-tier error | Restricted startup, model list, unknown-model run, free model refusing tool-free requests | Reply from a connected provider or OpenCode Go |
+| OpenCode | Scripted events, free-tier error, read-only agent rules, file copy, Landlock confinement | Restricted startup, model list, unknown-model run, free `opencode/big-pickle`: validated Blink project edit | Connected providers and OpenCode Go; larger projects |
 | Ollama, LM Studio | Scripted HTTP streams | Ollama `qwen3.5:4b` on GPU: validated Blink project edit | LM Studio live reply; larger projects and other models |
 | Anthropic, OpenAI, OpenRouter | Scripted HTTP streams | Verified TLS and unauthenticated model lists | Keyed replies |
 | MCP bridge | Socket, protocol and review flow | `siflux mcp` over stdio without a window | Claude Desktop or Cursor against a running window |
@@ -1203,9 +1203,18 @@ never reads or handles its credentials.
   refused because SiFlux does not forward them. `ANTHROPIC_API_KEY` and an
   absolute `CLAUDE_CONFIG_DIR` are the only variables passed through.
 - **OpenCode** runs `run --standalone --format json --archived` with a
-  private `siflux` agent whose permissions deny every tool, language servers
-  off, and project configuration, automatic updates and Claude Code
-  integration disabled. Its global configuration and provider sign-ins still
+  private read-only `siflux` agent, language servers off, and project
+  configuration, automatic updates and Claude Code integration disabled. The
+  agent may only use OpenCode's `read`, `glob`, `grep` and `list` tools, and
+  `external_directory` is denied, so they reach only a private copy of the
+  files the prompt already shares. Shell, edits, web access, subagents and
+  every other tool are denied; changes still come back only as a proposal
+  for review in SiFlux. Landlock also confines the OpenCode processes: they
+  may read `/usr`, `/etc`, `/proc`, random devices and OpenCode's
+  configuration, and write only the private directory, `/dev/null` and
+  OpenCode's own data, cache and state directories. Within `/proc` the
+  kernel still hides other processes' environment, memory and open files
+  from a Landlock-restricted process. Its global configuration and provider sign-ins still
   load, including any plugins; review them. Models come from
   `opencode models` when OpenCode is selected or on **⟳**; `claude-code/`
   routes and embedding models are hidden. OpenCode has no schema option, so
@@ -1213,16 +1222,25 @@ never reads or handles its credentials.
   OpenCode keeps each session, archived, in its own database. The provider
   behind the chosen model receives the prompt under its own terms. Do not
   connect OpenCode to a Claude subscription.
-- OpenCode's free models (`opencode/…` without a plan) refuse SiFlux
-  requests. On 2026-12-21 the OpenCode gateway answered a deny-all agent
-  with `Free usage limit reached` while the same model answered OpenCode's
-  default agent, so the free tier serves only OpenCode's own tool-using
-  agent. SiFlux keeps every tool denied and shows this as an actionable
-  error. Pick a model from a provider connected in OpenCode, such as local
-  Ollama, or an OpenCode Go model.
+- OpenCode's free models work through this agent. OpenCode's
+  [Zen documentation](https://opencode.ai/docs/zen/), checked on
+  2026-12-21, says "Free-tier chat models require OpenCode"; SiFlux runs the
+  user's own unmodified OpenCode with its own agent loop, user agent and
+  sign-in, and never calls OpenCode's service itself. An agent without any
+  tool was refused with `Free usage limit reached` on 2026-12-21, which is
+  why the read-only tools remain. SiFlux never retries a free-tier refusal.
+  OpenCode's [terms](https://opencode.ai/legal/terms-of-service) limit use
+  to your own account and purposes. During a free period OpenCode says
+  collected data may be used to improve the model, so prefer a connected
+  provider or OpenCode Go for private projects.
 - Both stop after 10 minutes, with a 4 MiB event stream and a 256 KiB
   reply. Client diagnostics are never shown; short client errors are shown
   only when they contain no paths or secrets.
+
+`confined_clients_reach_only_listed_paths` checks the Landlock confinement
+offline: a confined `/usr/bin/cat` reads its own directory and its own
+`/proc/self/maps` but not another directory, `/etc/hostname` or the test
+process's `environ`, `maps` and `mem`.
 
 Run `cargo test --locked --offline installed_clients_start -- --ignored`
 with both packages installed. It starts each client under the restrictions,
@@ -1235,8 +1253,9 @@ Further opt-in tests use the signed-in account.
 `live_opencode_returns_a_schema_reply` (model from `SIFLUX_OPENCODE_MODEL`,
 default `opencode/big-pickle`) and `live_claude_code_returns_a_schema_reply`
 send one small request without project data;
-`live_claude_code_answers_a_project_prompt` sends the sample Blink project
-and checks the reply with the panel's validation.
+`live_claude_code_answers_a_project_prompt` and
+`live_opencode_answers_a_project_prompt` send the sample Blink project and
+check the reply with the panel's validation.
 
 ### MCP bridge
 
@@ -1350,12 +1369,13 @@ engine verification suite.
 ## Verification record
 
 **Assistant backends · 2026-12-21, Linux x86-64.** The checks above passed
-with 242 offline tests and 15 opt-in tests skipped by default. New offline
+with 245 offline tests and 16 opt-in tests skipped by default. New offline
 tests cover provider identifiers and preferences, model detection without
 polling, HTTP framing, stop and timeouts, verified TLS before any key is
 sent, Ollama, OpenAI-compatible and Anthropic streams, refusals and error
 mapping, API key validation, storage and redaction, client trust checks and
-ELF loaders, Claude Code and OpenCode event streams and sign-in gating, the
+ELF loaders, Landlock file confinement, Claude Code and OpenCode event
+streams and sign-in gating, OpenCode's read-only agent and file copy, the
 bridge socket, the MCP protocol and the approve, propose, accept and reject
 flow. Opt-in checks run separately on this host passed:
 `live_tls` (unauthenticated model lists from the three API services),
@@ -1363,9 +1383,10 @@ flow. Opt-in checks run separately on this host passed:
 restrictions, with no prompt reaching a model) and `restricted_client_help`
 (Codex). With a Claude Pro sign-in both Claude Code live tests passed: the
 Blink request returned a valid edit halving `HALF_PERIOD_MS` and requested a
-build in 8 s. `live_opencode_returns_a_schema_reply`
-failed as expected on the free tier (see [command-line
-agents](#command-line-agents)). Both `live_ollama` tests passed with
+build in 8 s. With the read-only, confined agent both OpenCode live tests
+passed on the free `opencode/big-pickle`: the Blink request returned a valid
+edit halving `HALF_PERIOD_MS` and requested a build in 13 s. Before that
+change the deny-all agent was refused by the free tier. Both `live_ollama` tests passed with
 `qwen3.5:4b` on an RTX 4050 Laptop GPU: the Blink request returned a valid
 edit halving `HALF_PERIOD_MS` in 11 s. Without `think: false` the same
 request hit the reply limit after 304 s. See

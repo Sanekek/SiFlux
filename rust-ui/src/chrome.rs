@@ -630,6 +630,9 @@ impl App {
                 let r = self.attach();
                 self.report(r);
             }
+            if item(ui, crate::libraries::FROM_CATALOG, "", idle) {
+                self.open_catalog(None);
+            }
             for (label, zip) in [(crate::libraries::FROM_FOLDER, false), (crate::libraries::FROM_ZIP, true)] {
                 if item(ui, label, "", idle && !self.libraries.busy()) {
                     self.add_library(ui.ctx(), zip);
@@ -1340,7 +1343,7 @@ impl App {
             return;
         }
         let open = |project: &crate::Project, k: &str| {
-            project.has_text(k) || crate::libraries::compare::valid(project, k)
+            project.has_text(k) || crate::libraries::compare::valid(project, k) || k == crate::catalog::TAB
         };
         self.panes.tabs.retain(|k| open(&self.project, k));
         if !open(&self.project, &self.active) {
@@ -1352,7 +1355,7 @@ impl App {
         let bar = Rect::from_min_size(r.min, vec2(r.width(), 37.));
         ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, SEP);
         let comparing = self.active.starts_with(crate::libraries::COMPARE);
-        let find = if comparing {
+        let find = if comparing || self.active == crate::catalog::TAB {
             Rect::from_min_max(pos2(bar.right(), bar.top()), bar.max)
         } else {
             let Some(code) = self.project.text(&self.active) else { return };
@@ -1397,7 +1400,9 @@ impl App {
         if new.clicked() {
             self.dialog = Some(Dialog::new_file())
         }
-        if comparing {
+        if self.active == crate::catalog::TAB {
+            self.catalog_view(ui, Rect::from_min_max(bar.left_bottom(), r.max));
+        } else if comparing {
             self.compare_view(ui, Rect::from_min_max(bar.left_bottom(), r.max));
         } else if crate::libraries::split_key(&self.active).is_some() {
             self.library_editor(ui, Rect::from_min_max(bar.left_bottom(), r.max));

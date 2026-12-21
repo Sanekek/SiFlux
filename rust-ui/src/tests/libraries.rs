@@ -322,3 +322,112 @@ fn zip_archives_ask_once_and_add_anyway() {
     let view = dialog_labels(&mut app, &ctx);
     assert!(view.contains("Add library from folder…") && view.contains("Add library from .zip…"), "{view}");
 }
+
+#[test]
+fn adding_again_restores_a_missing_original() {
+    let fixture = Fixture::new();
+    let book = fixture.book();
+    let mut project = with_servo(&book);
+    project.libraries[0].original = None;
+    project.add_library(servo().library).unwrap();
+    assert_eq!(project.libraries[0].status(), Status::Original);
+    edit(&mut project, "src/Servo.h", "#pragma once\n");
+    project.libraries[0].original = None;
+    project.add_library(servo().library).unwrap();
+    assert_eq!(project.libraries[0].status(), Status::Edited(1), "edits survive");
+}
+
+fn small(name: &str, version: &str) -> crate::libraries::Imported {
+    let files = BTreeMap::from([
+        ("library.properties".to_owned(), format!("name={name}\nversion={version}\n")),
+        ("a.h".to_owned(), "#pragma once\n".to_owned()),
+    ]);
+    imported(name, files, 0).unwrap()
+}
+
+#[test]
+fn catalog_downloads_join_together_or_not_at_all() {
+    let (_fixture, mut app, _ctx) = desktop();
+    app.install_libraries(vec![small("Top", "1.0"), small("Base", "1.0")], true).unwrap();
+    let labels = |app: &App| app.project.libraries.iter().map(|l| l.label()).collect::<Vec<_>>();
+    assert_eq!(labels(&app), ["Base 1.0", "Top 1.0"]);
+    assert!(app.notice.starts_with("Added Top 1.0 and Base 1.0"), "{}", app.notice);
+
+    // The chosen library changes version. A dependency already here stays as it is.
+    app.install_libraries(vec![small("Top", "2.0"), small("Base", "9.0")], true).unwrap();
+    assert_eq!(labels(&app), ["Base 1.0", "Top 2.0"]);
+    // From a folder nothing is replaced, and one failure adds nothing.
+    assert!(app.install_libraries(vec![small("Top", "3.0"), small("New", "1.0")], false).is_err());
+    assert_eq!(labels(&app), ["Base 1.0", "Top 2.0"]);
+
+    // Edits are never replaced, and a missing original is only restored by the same files.
+    app.make_editable("Top");
+    let error = app.install_libraries(vec![small("Top", "3.0")], true).unwrap_err().to_string();
+    assert!(error.contains("edited in this project"), "{error}");
+    app.project.library_mut("Top").unwrap().edited = None;
+    app.project.library_mut("Top").unwrap().original = None;
+    assert!(app.install_libraries(vec![small("Top", "3.0")], true).is_err());
+    app.install_libraries(vec![small("Top", "2.0")], true).unwrap();
+    assert_eq!(app.notice, "Restored the original of Top 2.0");
+}
+
+#[test]
+fn catalog_tab_searches_and_shows_what_adding_does() {
+    let (_fixture, mut app, ctx) = desktop();
+    ctx.style_mut(|s| s.animation_time = 0.);
+    app.open_catalog(None);
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("Library catalog") && view.contains("Download catalog"), "{view}");
+    assert!(view.contains("goes online only when you"), "nothing is downloaded by opening the tab: {view}");
+
+    app.catalog.load(crate::catalog::tests::catalog());
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("14 libraries") || view.contains("14 Nov 2023"), "{view}");
+    ctx.memory_mut(|m| m.request_focus(Id::new("catalog-search")));
+    frame(&mut app, &ctx, vec![Event::Text("display".into())]);
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("Add to project with 2 more"), "{view}");
+    assert!(view.contains("Also needs Adafruit GFX Library 1.12.0, Adafruit BusIO 1.9.0"), "{view}");
+    assert!(view.contains("Wire is not in the catalog") && !view.contains("ServoEasing"), "{view}");
+
+    // A project library opens at its own entry, with its state.
+    app.install_libraries(vec![small("Servo", "1.3.0")], true).unwrap();
+    app.open_catalog(Some("Servo"));
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("Update from 1.3.0") && view.contains("1.3.0 → 1.10.0"), "{view}");
+    app.make_editable("Servo");
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("Edited in this project") && view.contains("so no edits are lost"), "{view}");
+
+    app.project.libraries.clear();
+    app.install_libraries(vec![small("Servo", "1.10")], true).unwrap();
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("In this project"), "1.10 is the catalog's 1.10.0: {view}");
+
+    // Arrow keys move through results while typing.
+    app.open_catalog(None);
+    dialog_labels(&mut app, &ctx);
+    frame(&mut app, &ctx, vec![key(Key::ArrowDown, Modifiers::NONE)]);
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("Smooth movement."), "{view}");
+}
+
+#[test]
+fn saved_catalogs_are_verified_before_use() {
+    let (_fixture, mut app, ctx) = desktop();
+    assert!(app.book.catalog().unwrap().is_none());
+    app.book.save_catalog(b"damaged").unwrap();
+    app.book.save_catalog(b"damaged again").unwrap();
+    assert_eq!(app.book.catalog().unwrap().unwrap(), b"damaged again");
+    assert!(app.book.names().unwrap().is_empty(), "never listed as a project");
+    app.open_catalog(None);
+    for _ in 0..200 {
+        frame(&mut app, &ctx, vec![]);
+        app.poll_catalog(&ctx);
+        if dialog_labels(&mut app, &ctx).contains("is damaged. Download it again.") {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("no error shown");
+}

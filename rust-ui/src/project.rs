@@ -337,9 +337,32 @@ impl Project {
     pub fn has_text(&self, key: &str) -> bool {
         self.text(key).is_some()
     }
-    /// Add a library in folder order. A matching digest is already present.
+    /// Swap an unedited library for another version of it.
+    pub fn replace_library(&mut self, library: Library) -> Result<()> {
+        let Some(at) = self.libraries.iter().position(|l| l.dir == library.dir) else {
+            return self.add_library(library);
+        };
+        if self.libraries[at].edited.is_some() {
+            return Err(format!(
+                "{} is edited in this project. Revert or remove it before changing versions.",
+                self.libraries[at].label()
+            )
+            .into());
+        }
+        let old = std::mem::replace(&mut self.libraries[at], library);
+        if let Err(e) = self.check() {
+            self.libraries[at] = old;
+            return Err(e);
+        }
+        Ok(())
+    }
+    /// Add a library in folder order. If only its original was missing, this restores it.
     pub fn add_library(&mut self, library: Library) -> Result<()> {
-        if let Some(existing) = self.libraries.iter().find(|l| l.dir.eq_ignore_ascii_case(&library.dir)) {
+        if let Some(existing) = self.libraries.iter_mut().find(|l| l.dir.eq_ignore_ascii_case(&library.dir)) {
+            if existing.base == library.base && existing.original.is_none() {
+                existing.original = library.original;
+                return Ok(());
+            }
             return Err(if existing.base == library.base {
                 format!("{} is already in this project", existing.label()).into()
             } else {

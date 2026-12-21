@@ -628,9 +628,12 @@ Run the hardware-free tests from the repository root with
 
 Add Arduino libraries to one project without changing any other project.
 
-- **Add.** Click **+** beside **Libraries** in **Files**, right-click the
-  **Libraries** row or open the **Project** menu, then choose **Add library
-  from folder…** or **Add library from .zip…** and pick it in the system
+- **Browse the catalog.** Click **+** beside **Libraries** in **Files** and
+  choose **Browse library catalog…** to search Arduino's library list. See
+  [Library catalog](#library-catalog).
+- **Add your own.** Click **+**, right-click the **Libraries** row or open the
+  **Project** menu, then choose **Add library from folder…** or **Add library
+  from .zip…** and pick it in the system
   chooser. Picking the library's own `src` folder adds the whole library. A
   folder or archive that wraps the library in one more folder, as GitHub
   downloads do, also works. SiFlux reads the library off the
@@ -693,7 +696,8 @@ or `ldflags` in `library.properties`, are refused because SiFlux does not
 support them yet. Two paths differing only by letter case are refused. Links,
 special files and unlisted folders under `libraries/` are rejected on import
 and open. A missing original leaves an unedited library marked **Missing**;
-add it again from its folder or `.zip`. An edited copy without its original still
+right-click it and choose **Show in catalog**, or add it
+again from its folder or `.zip`, to restore it. An edited copy without its original still
 builds but cannot be compared or reverted.
 
 Library code runs inside the same unsandboxed local build as the sketch. A
@@ -701,7 +705,8 @@ static check flags absolute or `~` include paths, `..` includes that leave
 the library or name a file it lacks, `<...>` includes containing `..`,
 computed `#include` names, `#embed`, `__has_include` with such paths and
 assembler `.incbin` or out-of-library `.include`. Flagged includes are shown
-when the library is added and again in the trust prompt before each new
+when a folder or `.zip` is added, counted in the status bar after a catalog
+download, and listed in the trust prompt before each new
 build; they do not block it, since you decide whether to trust the code. The
 check strips comments and line splices first and is a review aid, not file
 system confinement. Saved projects normalize sketch line endings, but
@@ -717,7 +722,38 @@ supported; unpack those and add the folder. Text over 512 MiB, the limit for
 a whole build, is refused before unpacking so a small archive cannot fill
 memory.
 
-Not yet available: a library catalog and search, adding libraries from an `#include` or build error, per-library
+### Library catalog
+
+The catalog opens as a tab. Search by name, header (`Servo.h`), author or
+topic; use the arrow keys to move through results. Libraries that many others
+depend on come first, and ones not made for the selected board are marked.
+Choose a version, then **Add to project**. Libraries it needs are listed and
+added with it unless you choose **Only this one**; ones the project already
+has stay as they are. For a library already in the project the button updates
+or changes its version, or restores a missing original. An edited copy is
+never replaced: revert or remove it first.
+
+- **Network.** SiFlux goes online only when you choose **Download catalog**,
+  **Refresh** or add a library, and only to `downloads.arduino.cc` over
+  HTTPS. Opening the tab, searching and builds stay offline. Requests carry
+  the file name and the user agent `siflux`, nothing about your project.
+- **Checks.** The list must carry Arduino's signature, checked against a key
+  built into SiFlux, each time it is downloaded or opened. An older list never
+  replaces a newer one. Every library must match the size and SHA-256 in that
+  signed list, then passes the same checks as a local `.zip`. The signature
+  shows the list is Arduino's. It does not mean Arduino reviewed the code.
+- **Storage.** The list is about 6 MB, kept in the sketchbook as
+  `.siflux-catalog`. Delete it to remove the catalog.
+- **Questions.** Very large files and text that is not UTF-8 ask before
+  adding, as for folders. A failed or cancelled download adds nothing.
+
+Dependencies follow the versions a library asks for, including conditions
+such as `>=1.2.0 && <2.0.0`. Names missing from the catalog, often libraries
+that come with a board such as `Wire`, are listed for you to check. Files in
+`extras` are left out, so the few libraries that include them, such as
+LibPrintf, do not build yet.
+
+Not yet available: adding libraries from an `#include` or build error, per-library
 flash and RAM sizes, build-time `#define` options, excluding files from a
 build, three-way merge on update and opening library examples as projects.
 

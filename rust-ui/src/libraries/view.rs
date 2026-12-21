@@ -10,6 +10,7 @@ use eframe::egui::*;
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, thread::JoinHandle};
 
 const ROW: f32 = 30.;
+pub(crate) const FROM_CATALOG: &str = "Browse library catalog…";
 pub(crate) const FROM_FOLDER: &str = "Add library from folder…";
 pub(crate) const FROM_ZIP: &str = "Add library from .zip…";
 /// Files above this open on request, since syntax highlighting and layout get slow.
@@ -90,9 +91,23 @@ fn status_text(status: Status) -> (String, Color32) {
     }
 }
 
+fn question_list(ui: &mut Ui, questions: &[String]) {
+    ScrollArea::vertical().max_height(220.).auto_shrink([false, true]).show(ui, |ui| {
+        for question in questions {
+            ui.horizontal_top(|ui| {
+                ui.label(RichText::new("•").color(AMBER));
+                ui.add(Label::new(RichText::new(question).color(INK)).wrap());
+            });
+        }
+    });
+}
+
 /// Where a library can come from. Shared by the + button and the row's context menu.
 fn add_menu(ui: &mut Ui, enabled: bool) -> Option<Action> {
     let mut action: Option<Action> = None;
+    if item(ui, FROM_CATALOG, "", true, 0.) {
+        action = Some(Box::new(|app, _| app.open_catalog(None)));
+    }
     for (label, zip) in [(FROM_FOLDER, false), (FROM_ZIP, true)] {
         if item(ui, label, "", enabled, 0.) {
             action = Some(Box::new(move |app, ctx| app.add_library(ctx, zip)));
@@ -182,15 +197,48 @@ impl App {
     }
 
     pub(crate) fn install_library(&mut self, imported: Imported) -> crate::Result<()> {
-        let Imported { library, skipped, warnings } = imported;
+        self.install_libraries(vec![imported], false)
+    }
+
+    /// Add libraries together or not at all. `replace` lets the first one change the version of an
+    /// unedited copy; the rest are dependencies, and ones the project already has stay as they are.
+    pub(crate) fn install_libraries(&mut self, all: Vec<Imported>, replace: bool) -> crate::Result<()> {
         let mut next = self.project.clone();
-        let (dir, label) = (library.dir.clone(), library.label());
-        next.add_library(library.clone())?;
-        self.book.store_library(&library)?;
+        let (mut skipped, mut warnings, mut added) = (0, vec![], vec![]);
+        for (i, imported) in all.into_iter().enumerate() {
+            let library = imported.library;
+            let present = next.library(&library.dir);
+            if i > 0 && present.is_some_and(|l| l.original.is_some() || l.base != library.base) {
+                continue;
+            }
+            let restored = present.is_some_and(|l| l.base == library.base && l.original.is_none());
+            // A missing original is only ever restored, never swapped for something else.
+            if i == 0 && replace && present.is_some_and(|l| l.original.is_some() && l.base != library.base) {
+                next.replace_library(library.clone())?;
+            } else {
+                next.add_library(library.clone())?;
+            }
+            self.book.store_library(&library)?;
+            added.push((library.dir.clone(), library.label(), restored));
+            skipped += imported.skipped;
+            warnings.extend(imported.warnings);
+        }
+        let Some((dir, label, restored)) = added.first().cloned() else { return Ok(()) };
         self.project = next;
         self.libraries.collapsed = false;
         self.libraries.expanded.insert(dir);
+        // Open tabs may now show another version's text.
+        self.editor.session += 1;
         self.edited();
+        if restored && added.len() == 1 {
+            self.notice = format!("Restored the original of {label}");
+            return Ok(());
+        }
+        let label = match added.len() - 1 {
+            0 => label,
+            1 => format!("{label} and {}", added[1].1),
+            n => format!("{label} and {n} libraries it needs"),
+        };
         let left = match skipped {
             0 => String::new(),
             1 => " · 1 file left out (not source or license)".into(),
@@ -274,7 +322,7 @@ impl App {
                         let add = ui
                             .interact(plus, ui.id().with("add-library"), Sense::click())
                             .on_hover_text("Add library");
-                        Popup::menu(&add).frame(Frame::menu(ui.style())).width(210.).show(|ui| {
+                        Popup::menu(&add).frame(Frame::menu(ui.style())).width(230.).show(|ui| {
                             action = add_menu(ui, !self.libraries.busy()).or(action.take());
                         });
                         if add.hovered() {
@@ -285,7 +333,7 @@ impl App {
                         }
                         let res = if count == 0 {
                             res.on_hover_text(
-                                "Add a library from a folder or .zip with +. Other projects are unaffected.",
+                                "Add a library from the catalog, a folder or a .zip with +. Other projects are unaffected.",
                             )
                         } else {
                             res
@@ -294,7 +342,7 @@ impl App {
                             self.libraries.collapsed = !self.libraries.collapsed;
                         }
                         res.context_menu(|ui| {
-                            ui.set_width(210.);
+                            ui.set_width(230.);
                             action = add_menu(ui, !self.libraries.busy()).or(action.take());
                         });
                     }
@@ -314,7 +362,7 @@ impl App {
                             Status::EditedUnknown => {
                                 "Editable copy kept in this project. The original is not in this sketchbook."
                             }
-                            Status::Missing => "Not in this sketchbook. Add it again.",
+                            Status::Missing => "Not in this sketchbook. Right-click and choose Show in catalog, or add it again.",
                         });
                         if res.clicked() {
                             if open {
@@ -350,6 +398,10 @@ impl App {
                                     Some(Box::new(move |app, _| app.dialog = Some(Dialog::RevertLibrary(dir))));
                             }
                             separator(ui);
+                            if item(ui, "Show in catalog", "", true, 0.) {
+                                let dir = dir.clone();
+                                action = Some(Box::new(move |app, _| app.open_catalog(Some(&dir))));
+                            }
                             if item(ui, "Copy name and version", "", true, 0.) {
                                 ui.ctx().copy_text(label.clone());
                             }
@@ -562,14 +614,14 @@ impl App {
                     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into());
                 heading(ui, format!("Add {name} anyway?"));
                 body(ui, "This is unusual for a library. Check that it is the one you meant to add.");
-                ScrollArea::vertical().max_height(220.).auto_shrink([false, true]).show(ui, |ui| {
-                    for question in questions.iter() {
-                        ui.horizontal_top(|ui| {
-                            ui.label(RichText::new("•").color(AMBER));
-                            ui.add(Label::new(RichText::new(question).color(INK)).wrap());
-                        });
-                    }
-                });
+                question_list(ui, questions);
+                "Add anyway"
+            }
+            Dialog::ConfirmDownload(fetched) => {
+                let name = fetched.imported.first().map(|i| i.library.label()).unwrap_or_default();
+                heading(ui, format!("Add {name} anyway?"));
+                body(ui, "The download matches Arduino’s catalog, but something in it needs a look.");
+                question_list(ui, &fetched.questions);
                 "Add anyway"
             }
             _ => return false,
@@ -599,6 +651,10 @@ impl App {
             Dialog::RevertLibrary(dir) => {
                 let dir = dir.clone();
                 self.revert_library(&dir);
+            }
+            Dialog::ConfirmDownload(fetched) => {
+                let imported = std::mem::take(&mut fetched.imported);
+                self.install_download(imported);
             }
             Dialog::ConfirmLibrary { path, .. } => self.read_library(&ctx, path.clone(), true),
             _ => {}

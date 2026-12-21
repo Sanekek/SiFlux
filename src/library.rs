@@ -353,7 +353,16 @@ fn scan(files: &BTreeMap<String, String>, path: &str, text: &str) -> std::result
     let code = strip(text);
     for (at, _) in code.match_indices("__has_include").chain(code.match_indices("__has_embed")) {
         let rest = code[at..].trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_').trim_start();
-        let inner = rest.strip_prefix('(').ok_or("unexpected __has_include form")?;
+        let Some(inner) = rest.strip_prefix('(') else {
+            // `#ifdef __has_include` and `defined(__has_include)` ask about the compiler, not a file.
+            let before = code[..at].rsplit('\n').next().unwrap_or_default().trim_end();
+            let before = before.strip_suffix('(').unwrap_or(before).trim_end();
+            let word = before.rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_').next();
+            if matches!(word, Some("defined" | "ifdef" | "ifndef")) {
+                continue;
+            }
+            return Err("unexpected __has_include form".into());
+        };
         match operand(inner) {
             Some((target, quoted)) => check_target(files, path, target, quoted)?,
             None => return Err("computed __has_include names cannot be checked".into()),
@@ -451,6 +460,10 @@ mod tests {
             "auto r = R\"x(\n#include </etc/passwd>\n)x\";\n",
             "int n = 1'000'000;\n#include <Wire.h>\n",
             "#if __has_include(<Wire.h>)\n#endif\n",
+            "#ifdef __has_include\n#endif\n",
+            "#  ifndef __has_include\n#endif\n",
+            "#if defined __has_include && __has_include(<Wire.h>)\n#endif\n",
+            "#if defined( __has_include )\n#endif\n",
         ] {
             run(good).unwrap_or_else(|e| panic!("{good:?}: {e}"));
         }
@@ -468,6 +481,9 @@ mod tests {
             "#include \"C:\\\\x.h\"\n",
             "#include \"~/x.h\"\n",
             "#if __has_include(\"/etc/shadow\")\n#endif\n",
+            "#if defined(__has_include) && __has_include(\"/etc/shadow\")\n#endif\n",
+            "#define probe __has_include\n",
+            "#define undefined __has_include\n",
             "asm(\".incbin \\\"/etc/passwd\\\"\");\n",
             "asm(\".include \\\"/etc/passwd\\\"\");\n",
             "char c = 'x'; /* unterminated literal cannot hide the next line\n*/\n#include \"/x\"\n",

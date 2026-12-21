@@ -19,7 +19,8 @@ use std::{
 
 pub use compare::{COMPARE, tab_label};
 pub use view::Pane;
-pub(crate) use view::{FROM_FOLDER, FROM_ZIP};
+pub(crate) use view::{FROM_CATALOG, FROM_FOLDER, FROM_ZIP};
+pub(crate) use zip::read_archive;
 #[cfg(test)]
 pub(crate) use zip::tests::{archive, item};
 
@@ -224,6 +225,9 @@ pub fn imported(folder_name: &str, files: BTreeMap<String, String>, skipped: usi
     Ok(Imported { library: Library { dir, name, version, base, edited: None, original }, skipped, warnings })
 }
 
+/// Starts every question about an include. The trust prompt shows the same ones before a build.
+pub(crate) const REVIEW: &str = "Review before building: ";
+
 /// Result of reading a folder or archive: a library, or questions the user answers once before it is kept.
 #[derive(Debug)]
 pub enum Reading {
@@ -231,7 +235,7 @@ pub enum Reading {
     Confirm(Vec<String>),
 }
 
-fn size(bytes: usize) -> String {
+pub(crate) fn size(bytes: usize) -> String {
     match bytes {
         b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1 << 20) as f64),
         b => format!("{} KB", b.div_ceil(1024)),
@@ -434,7 +438,7 @@ fn finish(folder_name: &str, w: Walk) -> Result<Reading> {
         ));
     }
     let imported = imported(folder_name, w.files, w.skipped)?;
-    questions.extend(imported.warnings.iter().map(|w| format!("Review before building: {w}")));
+    questions.extend(imported.warnings.iter().map(|w| format!("{REVIEW}{w}")));
     if questions.is_empty() || w.force { Ok(Reading::Ready(imported)) } else { Ok(Reading::Confirm(questions)) }
 }
 

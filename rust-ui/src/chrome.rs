@@ -1707,12 +1707,17 @@ impl App {
                 .show(ctx, |ui| {
                     #[cfg(target_os = "linux")]
                     {
-                        self.monitor.output_with(ui, stale, self.wiring, |ui| {
+                        let suppress_busy = matches!(self.upload, Some(crate::upload::InlineUpload::Building));
+                        let build_progress = self.monitor.build_progress();
+                        let build_elapsed = self.monitor.build_elapsed();
+                        self.monitor.output_with(ui, stale, self.wiring, suppress_busy, |ui| {
                             inline_action = crate::upload::show_inline_banner(
                                 ui,
                                 &mut self.upload,
                                 &sketch,
                                 self.selected_port.as_ref(),
+                                build_progress,
+                                build_elapsed,
                             );
                         });
                     }
@@ -1724,6 +1729,16 @@ impl App {
                 });
             #[cfg(target_os = "linux")]
             self.apply_inline_action(ctx, inline_action);
+            if let Some((file, line)) = self.monitor.jump.take()
+                && let Some(text) = self.project.files.get(&file)
+            {
+                self.wiring = false;
+                self.editor.goto(text, line);
+                self.active = file;
+                if !self.panes.tabs.contains(&self.active) {
+                    self.panes.tabs.push(self.active.clone());
+                }
+            }
             fade_divider(ctx, "output", panel.response.rect.with_max_y(panel.response.rect.top() + 2.));
             if !reviewing {
                 self.panes.layout.output_height = Some(panel.response.rect.height());

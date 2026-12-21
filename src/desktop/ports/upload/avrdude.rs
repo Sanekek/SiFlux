@@ -19,6 +19,8 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 pub enum Progress {
     Preparing,
     WritingAndVerifying,
+    Flashing { percent: u8 },
+    Verifying { percent: u8 },
     CheckingReport,
 }
 
@@ -159,14 +161,29 @@ impl Upload {
             stage.writing()?;
             authorize()?;
             started = true;
-            let logs = process::run_with_tick(
+            let parser = std::sync::Mutex::new((AvrProgress::default(), Vec::new()));
+            let on_stderr = |chunk: &[u8]| {
+                if let Ok(mut g) = parser.lock()
+                    && let Some(update) = g.0.feed(chunk)
+                {
+                    g.1.push(update);
+                }
+            };
+            let logs = process::run_with_stream(
                 &self.control,
                 root,
                 &stage.0,
                 &stage.0.join("avrdude"),
                 &args,
                 deadline,
+                None,
+                Some(&on_stderr),
                 || {
+                    if let Ok(mut g) = parser.lock() {
+                        for update in g.1.drain(..) {
+                            progress(update);
+                        }
+                    }
                     if Instant::now() >= next {
                         device.check(sys).map_err(|_| io::Error::other("USB connection lost or changed"))?;
                         next = Instant::now() + Duration::from_millis(100);
@@ -177,6 +194,11 @@ impl Upload {
                     Ok(())
                 },
             )?;
+            if let Ok(mut g) = parser.lock() {
+                for update in g.1.drain(..) {
+                    progress(update);
+                }
+            }
             device.check(sys)?;
             progress(Progress::CheckingReport);
             self.control.check(deadline)?;
@@ -209,6 +231,61 @@ impl Upload {
             Err(e) if started => Outcome::Uncertain(e.to_string()),
             Err(e) => Outcome::NotStarted(e.to_string()),
         }
+    }
+}
+
+#[derive(Default)]
+struct AvrProgress {
+    verifying: bool,
+    saw_writing: bool,
+    hashes: u8,
+    last_pct: u8,
+    tail: String,
+}
+
+impl AvrProgress {
+    fn feed(&mut self, chunk: &[u8]) -> Option<Progress> {
+        let text = String::from_utf8_lossy(chunk);
+        self.tail.push_str(&text);
+        if let Some((_, after)) = self.tail.split_once("Writing |") {
+            self.saw_writing = true;
+            self.verifying = false;
+            self.hashes = 0;
+            self.tail = after.to_owned();
+        }
+        if self.saw_writing
+            && let Some((_, after)) = self.tail.split_once("Reading |")
+        {
+            self.verifying = true;
+            self.hashes = 0;
+            self.tail = after.to_owned();
+        }
+        let added = text.bytes().filter(|&b| b == b'#').count() as u8;
+        if added > 0 && (self.saw_writing || self.verifying) {
+            self.hashes = self.hashes.saturating_add(added).min(50);
+            let overall = if self.verifying {
+                55 + (u16::from(self.hashes) * 41 / 50) as u8
+            } else {
+                10 + (u16::from(self.hashes) * 45 / 50) as u8
+            };
+            if self.tail.len() > 64 {
+                let keep = self.tail.len() - 32;
+                self.tail.drain(..keep);
+            }
+            if overall > self.last_pct {
+                self.last_pct = overall;
+                return Some(if self.verifying {
+                    Progress::Verifying { percent: overall }
+                } else {
+                    Progress::Flashing { percent: overall }
+                });
+            }
+        }
+        if self.tail.len() > 128 {
+            let keep = self.tail.len() - 64;
+            self.tail.drain(..keep);
+        }
+        None
     }
 }
 
@@ -447,5 +524,23 @@ echo 'avrdude: 2 bytes of flash verified' >&2
             assert!(Instant::now() < deadline);
         }
         Ok(())
+    }
+
+    #[test]
+    fn avr_progress_tracks_writing_and_verifying_hashes() {
+        let mut p = AvrProgress::default();
+        assert_eq!(p.feed(b"Writing | "), None);
+        assert!(
+            matches!(p.feed(b"#########################"), Some(Progress::Flashing { percent }) if (30..=35).contains(&percent))
+        );
+        assert!(matches!(p.feed(b"######################### | 100%\n"), Some(Progress::Flashing { percent: 55 })));
+        assert_eq!(p.feed(b"Reading | "), None);
+        assert!(
+            matches!(p.feed(b"#########################"), Some(Progress::Verifying { percent }) if (70..=80).contains(&percent))
+        );
+        assert!(matches!(
+            p.feed(b"######################### | 100%\n"),
+            Some(Progress::Verifying { percent: 96 })
+        ));
     }
 }

@@ -243,6 +243,9 @@ pub(super) fn build(
         "archives_sha256":sha(include_bytes!("../../tools/esp32-archives.json")),
         "compile_ms":ms,"compile_logs":logs,"flash_bytes":image.len(),"flash_sha256":sha(&image),
         "artifact":"blink.ino.bin","chip_id":chip,"simulation_requested":sketch.simulate});
+    if control.diagnostics.is_some() {
+        result["compiler_output"] = json!(process::redact_compiler_output(&logs, &root.join("esp32"), &work));
+    }
     let boot = load("blink.ino.bootloader.bin", 0x8000)?;
     let partitions = load("blink.ino.partitions.bin", 0xc00)?;
     let ota = load("boot_app0.bin", 8192)?;

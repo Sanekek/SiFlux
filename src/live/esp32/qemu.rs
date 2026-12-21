@@ -398,6 +398,11 @@ pub(super) fn run(
             let mut probe = crate::probe::Probe::default();
             let mut tx_pump = UartTxPump::default();
             let on_stdout = |chunk: &[u8]| push_uart_tail(control, chunk);
+            super::super::set_build_progress(
+                control,
+                100,
+                if live_interactive { "Simulation running" } else { "Checking pin…" },
+            );
             let logs = process::run_with_io(
                 control,
                 root,
@@ -473,6 +478,7 @@ pub(super) fn run(
             return Ok(());
         }
     }
+    super::super::set_build_progress(control, 100, "Running check…");
     let logs = process::run(control, root, &sim, &program, &args, deadline)?;
     let raw = read(&sim.join("gpio13.trace"), 1_500_000)?;
     let trace = parse(&raw)?;

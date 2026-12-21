@@ -1487,7 +1487,7 @@ fn dev_preview_circuit_diff_is_read_only() {
 fn dev_previews_cover_output_chat_and_source() {
     check_preview(
         "Build failure",
-        &["Failed · sample diagnostics", "error: 'D12' was not declared in this scope"],
+        &["Failed · sample diagnostics", "error", "'D12' was not declared in this scope"],
     );
     check_preview("D13 trace", &["D13 trace", "D13  ·", "Measured interval"]);
     check_preview(

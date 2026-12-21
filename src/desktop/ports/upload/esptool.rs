@@ -172,8 +172,29 @@ fn attempt(
         stage.writing()?;
         authorize()?;
         started = true;
-        let logs =
-            process::run_with_tick(control, root, &stage.0, &stage.0.join("esptool"), &args, deadline, || {
+        let region_sizes = [boot.len(), partitions.len(), ota.len(), app.len()];
+        let parser = std::sync::Mutex::new((EspProgress::new(region_sizes), Vec::new()));
+        let on_stdout = |chunk: &[u8]| {
+            if let Ok(mut g) = parser.lock() {
+                let updates = g.0.feed(chunk);
+                g.1.extend(updates);
+            }
+        };
+        let logs = process::run_with_stream(
+            control,
+            root,
+            &stage.0,
+            &stage.0.join("esptool"),
+            &args,
+            deadline,
+            Some(&on_stdout),
+            None,
+            || {
+                if let Ok(mut g) = parser.lock() {
+                    for update in g.1.drain(..) {
+                        progress(update);
+                    }
+                }
                 if Instant::now() >= next {
                     device.check(sys).map_err(|_| io::Error::other("USB connection lost or changed"))?;
                     next = Instant::now() + Duration::from_millis(100);
@@ -182,7 +203,13 @@ fn attempt(
                     relay.pump()?;
                 }
                 Ok(())
-            })?;
+            },
+        )?;
+        if let Ok(mut g) = parser.lock() {
+            for update in g.1.drain(..) {
+                progress(update);
+            }
+        }
         device.check(sys)?;
         progress(Progress::CheckingReport);
         control.check(deadline)?;
@@ -202,6 +229,60 @@ fn attempt(
         Ok(bytes) => Outcome::ToolVerified { bytes, mega_marker: None },
         Err(error) if started => Outcome::Uncertain(error.to_string()),
         Err(error) => Outcome::NotStarted(error.to_string()),
+    }
+}
+
+struct EspProgress {
+    sizes: [usize; REGION_COUNT],
+    total: usize,
+    done: usize,
+    region: usize,
+    last_pct: u8,
+    pending: String,
+}
+
+impl EspProgress {
+    fn new(sizes: [usize; REGION_COUNT]) -> Self {
+        let total = sizes.iter().sum::<usize>().max(1);
+        Self { sizes, total, done: 0, region: 0, last_pct: 0, pending: String::new() }
+    }
+
+    fn feed(&mut self, chunk: &[u8]) -> Vec<Progress> {
+        let mut updates = Vec::new();
+        self.pending.push_str(&String::from_utf8_lossy(chunk));
+        while let Some(pos) = self.pending.find(['\n', '\r']) {
+            let line = strip_ansi(&self.pending[..pos]);
+            self.pending.drain(..=pos);
+            let trimmed = line.trim();
+            if trimmed == VERIFIED_LINE {
+                if self.region < REGION_COUNT {
+                    self.done += self.sizes[self.region];
+                    self.region += 1;
+                }
+                let pct = (5 + self.done.saturating_mul(92) / self.total).min(97) as u8;
+                if pct > self.last_pct {
+                    self.last_pct = pct;
+                    updates.push(if self.region >= REGION_COUNT {
+                        Progress::Verifying { percent: pct }
+                    } else {
+                        Progress::Flashing { percent: pct }
+                    });
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("Writing at 0x")
+                && let Some((_, tail)) = rest.split_once('(')
+                && let Some((num, _)) = tail.split_once('%')
+                && let Ok(reg_pct) = num.trim().parse::<usize>()
+            {
+                let cur = self.sizes.get(self.region).copied().unwrap_or(0);
+                let written = self.done + cur.saturating_mul(reg_pct.min(100)) / 100;
+                let pct = (5 + written.saturating_mul(90) / self.total).min(95) as u8;
+                if pct > self.last_pct {
+                    self.last_pct = pct;
+                    updates.push(Progress::Flashing { percent: pct });
+                }
+            }
+        }
+        updates
     }
 }
 
@@ -508,5 +589,17 @@ exit 1
         assert_eq!(fs::read_dir(&root)?.count(), 0);
         fs::remove_dir_all(&root)?;
         Ok(())
+    }
+
+    #[test]
+    fn esp_progress_tracks_weighted_regions_and_verify() {
+        let mut p = EspProgress::new([10_000, 3_000, 8_000, 279_000]);
+        let u1 = p.feed(b"Writing at 0x00001000... (100 %)\r\nHash of data verified.\r\n");
+        assert!(matches!(u1.last(), Some(Progress::Flashing { percent }) if (6..=12).contains(percent)));
+        let _ = p.feed(b"Hash of data verified.\nHash of data verified.\n");
+        let u2 = p.feed(b"Writing at 0x00020000... (50 %)\r");
+        assert!(matches!(u2.last(), Some(Progress::Flashing { percent }) if (48..=58).contains(percent)));
+        let u3 = p.feed(b"Writing at 0x00050000... (100 %)\r\nHash of data verified.\r\n");
+        assert_eq!(u3.last(), Some(&Progress::Verifying { percent: 97 }));
     }
 }

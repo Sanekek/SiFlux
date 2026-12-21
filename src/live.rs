@@ -344,6 +344,13 @@ struct Build {
     flash: Vec<u8>,
 }
 
+#[cfg(feature = "desktop")]
+pub(crate) fn set_build_progress(control: &process::Control, pct: u8, label: &str) {
+    if let Ok(mut p) = control.build_progress.lock() {
+        *p = (pct, label.into());
+    }
+}
+
 fn run_compiler(
     control: &process::Control,
     root: &Path,
@@ -364,6 +371,58 @@ fn run_compiler(
     let esp_root = root.join("esp32");
     let data_root = if matches!(board.pins, Pins::Esp32(_)) { &esp_root } else { root };
     let build_start = Instant::now();
+    #[cfg(feature = "desktop")]
+    let logs = if control.diagnostics.is_some() {
+        set_build_progress(control, 5, "Preparing build…");
+        let mut args = board.args().to_vec();
+        args.push("--verbose");
+        let pending = std::sync::Mutex::new(String::new());
+        let on_stdout = |chunk: &[u8]| {
+            let Ok(mut buf) = pending.lock() else { return };
+            buf.push_str(&String::from_utf8_lossy(chunk));
+            while let Some(pos) = buf.find('\n') {
+                let line = buf[..pos].trim().to_owned();
+                buf.drain(..=pos);
+                let stage = if line.starts_with("Detecting libraries used") {
+                    Some((15u8, "Detecting libraries…"))
+                } else if line.starts_with("Generating function prototypes") {
+                    Some((30, "Generating prototypes…"))
+                } else if line.starts_with("Compiling sketch") {
+                    Some((45, "Compiling sketch…"))
+                } else if line.starts_with("Compiling libraries") {
+                    Some((60, "Compiling libraries…"))
+                } else if line.starts_with("Compiling core") {
+                    Some((75, "Compiling core…"))
+                } else if line.starts_with("Linking everything together") {
+                    Some((90, "Linking binary…"))
+                } else if line.starts_with("Sketch uses ") {
+                    Some((98, "Finalizing binary…"))
+                } else {
+                    None
+                };
+                if let Some((pct, label)) = stage
+                    && let Ok(mut p) = control.build_progress.lock()
+                    && pct >= p.0
+                {
+                    *p = (pct, label.into());
+                }
+            }
+        };
+        process::run_with_stream(
+            control,
+            data_root,
+            &work,
+            &tool(root, "arduino-cli"),
+            &args,
+            deadline,
+            Some(&on_stdout),
+            None,
+            || Ok(()),
+        )?
+    } else {
+        process::run(control, data_root, &work, &tool(root, "arduino-cli"), &board.args(), deadline)?
+    };
+    #[cfg(not(feature = "desktop"))]
     let logs = process::run(control, data_root, &work, &tool(root, "arduino-cli"), &board.args(), deadline)?;
     let build_ms = build_start.elapsed().as_millis();
     Ok((logs, build_ms))
@@ -664,10 +723,17 @@ impl Tools {
             return Ok(esp.result);
         }
         let build = compile(control, &self.root, &dir, source, &sketch.tabs, sketch.board)?;
+        let compiler_output = control
+            .diagnostics
+            .is_some()
+            .then(|| process::redact_compiler_output(&build.logs, &self.root, &dir.join("work")));
         let mut result = json!({"schema":1,"run":run,"board":sketch.board.fqbn,"source_sha256":hashes,
             "cli_sha256":build.observer.arduino_cli,"core":"arduino:avr@1.8.8","build_args":sketch.board.args(),
             "compile_ms":build.build_ms,"compile_logs":build.logs,"flash_bytes":build.flash.len(),
             "flash_sha256":sha(&build.flash),"hex_sha256":sha(&build.hex),"simulation_requested":sketch.simulate});
+        if let Some(output) = compiler_output {
+            result["compiler_output"] = json!(output);
+        }
         #[cfg(target_os = "linux")]
         if firmware::upload_spec(sketch.board.id).is_some() {
             match firmware::prepare(sketch.board, &build.hex, &build.flash) {
@@ -760,6 +826,11 @@ impl Tools {
                 let mut probe = crate::probe::Probe::default();
                 let timeout = if sketch.probe.is_some() { 30 } else { 300 };
                 let deadline = Instant::now() + Duration::from_secs(timeout);
+                set_build_progress(
+                    control,
+                    100,
+                    if sketch.probe.is_some() { "Checking pin…" } else { "Simulation running" },
+                );
                 process::run_with_tick(control, &self.root, &work, &worker, target.args(), deadline, || {
                     let sample = if wide {
                         let mut bytes = [0; 32];
@@ -859,6 +930,7 @@ impl Tools {
         }
         write_json(&dir, "build.json", &result)?;
         if sketch.simulate {
+            set_build_progress(control, 100, "Running check…");
             let observation = observe(control, &self.root, &dir, "desktop", source, build)?;
             result["measurement"] = crate::desktop::display_measurement(
                 &observation.trace,

@@ -48,6 +48,8 @@ pub struct Control {
     pub cancelled: AtomicBool,
     // Only an interactive desktop build opts into local diagnostics.
     pub diagnostics: Option<std::sync::Mutex<String>>,
+    #[cfg(feature = "desktop")]
+    pub build_progress: std::sync::Mutex<(u8, String)>,
 }
 
 impl Control {
@@ -62,6 +64,75 @@ impl Control {
     }
 }
 
+#[cfg(feature = "desktop")]
+pub(crate) fn redact_compiler_output(logs: &[Log], root: &Path, work: &Path) -> String {
+    let sketch = work.join("blink");
+    let sketch = sketch.to_string_lossy();
+    let work_s = work.to_string_lossy();
+    let root_s = root.to_string_lossy();
+    let redact = |s: &str| {
+        s.replace(sketch.as_ref(), "<sketch>")
+            .replace(work_s.as_ref(), "<work>")
+            .replace(root_s.as_ref(), "<tools>")
+    };
+
+    let mut out = String::new();
+    // From stdout (index 0), keep concise summary/diagnostic lines even when --verbose is enabled.
+    if let Some(stdout) = logs.first() {
+        let text = String::from_utf8_lossy(&stdout.bytes);
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("Sketch uses ")
+                || trimmed.starts_with("Global variables use ")
+                || trimmed.starts_with("Low memory available")
+                || trimmed.contains(": error:")
+                || trimmed.contains(": fatal error:")
+                || trimmed.contains(": warning:")
+            {
+                if out.len() + trimmed.len() + 1 > 8192 {
+                    break;
+                }
+                out.push_str(&redact(trimmed));
+                out.push('\n');
+            }
+        }
+    }
+    // From stderr (index 1), preserve compiler diagnostics up to 8 KiB.
+    if let Some(stderr) = logs.get(1)
+        && !stderr.bytes.is_empty()
+    {
+        let n = stderr.bytes.len().min(8192);
+        let text = redact(&String::from_utf8_lossy(&stderr.bytes[..n]));
+        if !out.is_empty() && !text.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&text);
+        let lost = stderr.bytes.len() - n + stderr.discarded_bytes;
+        if lost > 0 {
+            out.push_str(&format!("\n[{lost} bytes omitted]\n"));
+        }
+    }
+    out
+}
+
+pub(crate) fn redact_logs(logs: &[Log], root: &Path, work: &Path) -> String {
+    let mut message = String::new();
+    for log in logs {
+        let n = log.bytes.len().min(8192);
+        message.push_str(
+            &String::from_utf8_lossy(&log.bytes[..n])
+                .replace(work.join("blink").to_string_lossy().as_ref(), "<sketch>")
+                .replace(work.to_string_lossy().as_ref(), "<work>")
+                .replace(root.to_string_lossy().as_ref(), "<tools>"),
+        );
+        let lost = log.bytes.len() - n + log.discarded_bytes;
+        if lost > 0 {
+            message.push_str(&format!("\n[{lost} bytes omitted]\n"));
+        }
+    }
+    message
+}
+
 #[derive(Serialize)]
 pub struct Log {
     #[serde(skip)]
@@ -71,6 +142,7 @@ pub struct Log {
 
 pub(crate) type ChunkCallback<'a> = &'a (dyn Fn(&[u8]) + Sync);
 
+#[cfg(test)]
 fn drain(pipe: impl Read) -> io::Result<Log> {
     drain_with(pipe, None)
 }
@@ -113,7 +185,23 @@ pub(crate) fn run_with_tick(
     deadline: Instant,
     mut tick: impl FnMut() -> io::Result<()>,
 ) -> io::Result<[Log; 2]> {
-    run_inner(control, root, work, program, args, deadline, false, None, |_| tick())
+    run_inner(control, root, work, program, args, deadline, false, None, None, |_| tick())
+}
+
+#[cfg(feature = "desktop")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_with_stream(
+    control: &Control,
+    root: &Path,
+    work: &Path,
+    program: &Path,
+    args: &[&str],
+    deadline: Instant,
+    on_stdout: Option<ChunkCallback<'_>>,
+    on_stderr: Option<ChunkCallback<'_>>,
+    mut tick: impl FnMut() -> io::Result<()>,
+) -> io::Result<[Log; 2]> {
+    run_inner(control, root, work, program, args, deadline, false, on_stdout, on_stderr, |_| tick())
 }
 
 #[cfg(all(feature = "desktop", target_os = "linux"))]
@@ -129,7 +217,7 @@ pub(crate) fn run_with_io(
     on_stdout: Option<ChunkCallback<'_>>,
     tick: impl FnMut(Option<&mut std::process::ChildStdin>) -> io::Result<()>,
 ) -> io::Result<[Log; 2]> {
-    run_inner(control, root, work, program, args, deadline, pipe_stdin, on_stdout, tick)
+    run_inner(control, root, work, program, args, deadline, pipe_stdin, on_stdout, None, tick)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -142,6 +230,7 @@ fn run_inner(
     deadline: Instant,
     pipe_stdin: bool,
     on_stdout: Option<ChunkCallback<'_>>,
+    on_stderr: Option<ChunkCallback<'_>>,
     mut tick: impl FnMut(Option<&mut std::process::ChildStdin>) -> io::Result<()>,
 ) -> io::Result<[Log; 2]> {
     control.check(deadline)?;
@@ -233,7 +322,7 @@ fn run_inner(
     let mut stdin: Option<std::process::ChildStdin> = None;
     thread::scope(|scope| {
         let stdout = scope.spawn(|| drain_with(out, on_stdout));
-        let stderr = scope.spawn(|| drain(err));
+        let stderr = scope.spawn(|| drain_with(err, on_stderr));
         let result = loop {
             match control.check(deadline).and_then(|_| tick(stdin.as_mut())).and_then(|_| child.try_wait()) {
                 Ok(Some(status)) => {
@@ -261,21 +350,8 @@ fn run_inner(
         let logs = [out?, err?];
         if !result?.success() {
             if let Some(capture) = &control.diagnostics {
-                let mut message = String::new();
-                for log in &logs {
-                    let n = log.bytes.len().min(8192);
-                    message.push_str(
-                        &String::from_utf8_lossy(&log.bytes[..n])
-                            .replace(work.join("blink").to_string_lossy().as_ref(), "<sketch>")
-                            .replace(work.to_string_lossy().as_ref(), "<work>")
-                            .replace(root.to_string_lossy().as_ref(), "<tools>"),
-                    );
-                    let lost = log.bytes.len() - n + log.discarded_bytes;
-                    if lost > 0 {
-                        message.push_str(&format!("\n[{lost} bytes omitted]\n"));
-                    }
-                }
-                *capture.lock().map_err(|_| io::Error::other("diagnostic capture failed"))? = message;
+                *capture.lock().map_err(|_| io::Error::other("diagnostic capture failed"))? =
+                    redact_logs(&logs, root, work);
             } else if control.session_end.is_none() {
                 for log in &logs {
                     eprintln!(

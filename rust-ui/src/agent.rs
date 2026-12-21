@@ -670,6 +670,32 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "sends the sample Blink project to the local Ollama server"]
+    fn live_ollama_answers_a_project_prompt() {
+        use crate::llm::{self, Api};
+        let stop = std::sync::atomic::AtomicBool::default();
+        let model = std::env::var("SIFLUX_OLLAMA_MODEL")
+            .unwrap_or_else(|_| llm::models(Api::Ollama, Api::Ollama.host(), None, &stop).unwrap()[0].clone());
+        let project = Project::new("Blink");
+        let prompt = Agent::default().prompt(&project, "uno", "Make the LED blink twice as fast.").unwrap();
+        let request = llm::Request {
+            api: Api::Ollama,
+            host: Api::Ollama.host(),
+            key: None,
+            model: &model,
+            effort: None,
+            prompt: &prompt,
+        };
+        let started = Instant::now();
+        let reply = llm::chat(&request, &stop, &|_| {}).unwrap();
+        let response = project.response(&reply, false, true).unwrap();
+        eprintln!("{model} {:?} action {} summary {:?}", started.elapsed(), response.action, response.summary);
+        if let Some((_, diff)) = &response.edit {
+            eprintln!("{diff}");
+        }
+    }
+
+    #[test]
     fn prompt_hides_standalone_marker_and_disables_esp_adc_check() {
         let project = Project::legacy_divider("esp32c3");
         let prompt = Agent::default().prompt(&project, "esp32c3", "review").unwrap();

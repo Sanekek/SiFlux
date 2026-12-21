@@ -106,7 +106,7 @@ files and recovered drafts stay intact. Clear the checkbox to restore AI
 with the previous panel visibility. AI is enabled by default, including
 for older preferences that lack this setting.
 
-Codex remembers Agent or Chat only, model, reasoning level and Turbo.
+The assistant panel remembers its backend, Agent or Chat only, model, reasoning level and Turbo. API keys are stored only if you choose to remember them, in a separate file.
 Check Turbo before sending because it skips wiring review. Switching modes,
 opening another project or starting a new chat still clears Turbo.
 The preferences file contains no chat, pending actions or build approvals.
@@ -969,7 +969,72 @@ For a quick editor check, connect a buzzer to D4 and a Ground symbol.
 Look for D4 under **Digital outputs** in **Pin inspector**. Move the return to 5V to see the wiring
 diagnostic. No build or hardware is needed.
 
-## Codex panel
+## Assistant panel
+
+Choose the backend from the menu on the panel title. Switching starts a new
+chat. Every backend gets the same prompt, scope, secret filter and limits,
+and must return one reply matching [`reply.json`](src/reply.json). SiFlux
+validates it and applies nothing until it passes the shared review. No
+client binary is bundled, and SiFlux never handles client sign-in.
+
+| Backend | Connection | Setup |
+| --- | --- | --- |
+| Codex (default) | `/usr/lib/openai-codex/bin/codex` | [Codex](#codex) |
+| Claude Code | `/usr/lib/claude-code/claude`, API billing only | [Command-line agents](#command-line-agents) |
+| OpenCode | `/usr/lib/opencode/opencode` | [Command-line agents](#command-line-agents) |
+| Ollama, LM Studio | `127.0.0.1` | [Local model servers](#local-model-servers) |
+| Anthropic, OpenAI, OpenRouter | HTTPS with your API key | [API key services](#api-key-services) |
+| External MCP clients | Private Unix socket, opt-in | [MCP bridge](#mcp-bridge) |
+
+- **Agent** sends the board, all current files including unsaved text and
+  read-only project instructions, wiring if present and completed chat turns
+  to the selected backend. The prompt lists standard pins once per part
+  type and keeps separate pin lists for the board and legacy names. Hover over
+  the scope line to see filenames and the destination.
+  Inspect files before sending. The local filter catches only some secrets
+  and host paths. **Chat only** excludes project data and disallows changes
+  and runs. Switching modes or backends, changing projects or **New chat**
+  resets the conversation and Turbo. History is in memory only.
+- Enter or **Send** submits a message. Shift+Enter adds a line. Try
+  “Make the built-in LED blink at 2 Hz.” **Stop** cancels the active request.
+  Firmware edits apply to existing tabs in memory. Expand **Changes** to
+  inspect them without jumping to the bottom of the chat. Green `+` lines
+  show additions and red `-` lines show removals. Firmware replacements
+  show the complete old and new file. **Undo changes** restores the previous snapshot while
+  the project still matches. Save explicitly. Wiring proposals open the
+  [circuit comparison](#review-wiring), including any accompanying source edits.
+- **Turbo** skips wiring review. For an approved run with a recognized
+  compiler error it sends one repair request with the same project, chat
+  and first recognized filename and line number. Compiler logs stay local.
+  Each build or simulation requires explicit trust in the displayed snapshot,
+  tools and dependencies. Review all generated code. There is no sandbox
+  for untrusted builds. Agents cannot delete files, install libraries,
+  invoke a shell or access physical boards.
+- During a request the panel shows the submitted scope, elapsed seconds
+  and the latest stage. Longer requests ask for short updates; the panel
+  shows up to three recent messages explicitly marked as commentary, which
+  only Codex currently sends. Updates disappear when the request ends and
+  stay out of chat history. Reasoning text and raw events are hidden.
+- One chat request at a time, 32 messages, 1 MiB prompt and 256 KiB reply.
+  Start a new chat on overflow. Each backend section lists its own time and
+  stream limits.
+
+### Verification status
+
+Checked on Linux x86-64 on 2026-12-21. “Scripted” means recorded or
+synthetic responses in offline tests; no live reply means no real model
+has answered a SiFlux prompt through that path.
+
+| Backend | Offline tests | Live checks | Open |
+| --- | --- | --- | --- |
+| Codex | Scripted turns, restricted startup | Earlier signed-in dummy request without a project | Signed-in project replies, live quotas |
+| Claude Code | Scripted events, sign-in gate | Restricted startup, sign-in status, full flag set stopping at a missing sign-in, Claude Pro sign-in refused before any prompt | API-billed reply; Console sign-in reported as `api_key` |
+| OpenCode | Scripted events, observed free-tier error | Restricted startup, model list, unknown-model run, free model refusing tool-free requests | Reply from a connected provider or OpenCode Go |
+| Ollama, LM Studio | Scripted HTTP streams | Ollama `qwen3.5:4b` on GPU: validated Blink project edit | LM Studio live reply; larger projects and other models |
+| Anthropic, OpenAI, OpenRouter | Scripted HTTP streams | Verified TLS and unauthenticated model lists | Keyed replies |
+| MCP bridge | Socket, protocol and review flow | `siflux mcp` over stdio without a window | Claude Desktop or Cursor against a running window |
+
+### Codex
 
 On Linux x86-64 install the official Codex CLI separately using the
 `openai-codex` package. Sign in outside SiFlux with `/usr/bin/codex login`.
@@ -990,7 +1055,7 @@ on Linux without sending a project.
   soon as the Codex panel is visible and the window has focus. Under the
   same conditions, the bars refresh after turns, at reported resets and
   every five minutes. A failed read shows **!** and pauses
-  scheduled retries until another click or turn.
+  scheduled retries until another click or turn. Other backends show no bars.
 - Use trusted local Codex settings. A separate official
   [app server](https://developers.openai.com/codex/app-server/) reads
   `account/rateLimits/read` over stdio with a 15-second deadline after
@@ -1000,45 +1065,14 @@ on Linux without sending a project.
 - Choose a model and reasoning level below the composer. The fixed choices
   come from the installed 0.177.4 catalog. Availability depends on your
   account. Leave both at default to use the installed client's defaults.
-- **Agent** sends the board, all current files including unsaved text and
-  read-only project instructions, wiring if present and completed chat turns
-  to the default Codex account. The prompt lists standard pins once per part
-  type and keeps separate pin lists for the board and legacy names. Hover over
-  the scope line to see filenames.
-  Inspect files before sending. The local filter catches only some secrets
-  and host paths. **Chat only** excludes project data and disallows changes
-  and runs. Switching modes, changing projects or **New chat** resets the
-  conversation and Turbo. History is in memory only.
-- Enter or **Send** submits a message. Shift+Enter adds a line. Try
-  “Make the built-in LED blink at 2 Hz.” **Stop** cancels the active request.
-  Firmware edits apply to existing tabs in memory. Expand **Changes** to
-  inspect them without jumping to the bottom of the chat. Green `+` lines
-  show additions and red `-` lines show removals. Firmware replacements
-  show the complete old and new file. **Undo changes** restores the previous snapshot while
-  the project still matches. Save explicitly. Wiring proposals open the
-  [circuit comparison](#review-wiring), including any accompanying source edits.
-- **Turbo** skips wiring review. For an approved run with a recognized
-  compiler error it sends one repair request with the same project, chat
-  and first recognized filename and line number. Compiler logs stay local.
-  Each build or simulation requires explicit trust in the displayed snapshot,
-  tools and dependencies. Review all generated code. There is no sandbox
-  for untrusted builds. Agents cannot delete files, install libraries,
-  invoke a shell or access physical boards.
-- During a request the panel shows the submitted scope, elapsed seconds
-  and the latest stage from the CLI event stream. Longer requests ask
-  Codex for short updates. The panel shows up to three recent messages
-  explicitly marked as commentary. Some clients or models send none.
-  Updates disappear when the request ends and stay out of chat history.
-  Reasoning text and raw events are hidden. Only a completed turn can
-  supply a reply for validation. The JSON event stream is limited to 1 MiB.
-- One chat request at a time, 32 messages, 1 MiB prompt, 256 KiB reply, 5 seconds
-  for the version and 120 seconds for the reply. Start a new chat on overflow.
-  CLI requests use private temporary directories, restricted execution and
-  ephemeral sessions. Landlock limits executable launches only. Use a trusted
-  client and host. Provider retention policies still apply.
+- The JSON event stream is limited to 1 MiB. Requests allow 5 seconds for
+  the version and 120 seconds for the reply. Requests use private temporary
+  directories, restricted execution and ephemeral sessions. Landlock limits
+  executable launches only. Use a trusted client and host. Provider
+  retention policies still apply.
 
-The [CLI review](../M3.md#codex-sidebar) covers provenance, licensing and
-runtime dependencies. No client binary is bundled. Rechecked the official
+The [CLI review](../M3.md#assistant-panel) covers provenance, licensing and
+runtime dependencies. Rechecked the official
 [non-interactive interface](https://developers.openai.com/codex/noninteractive/),
 [authentication](https://developers.openai.com/codex/auth/) and
 [provider policies](../M2.md#provider-policy) on 2026-12-15. Use an eligible
@@ -1046,8 +1080,8 @@ account and follow workspace policies. SiFlux never handles sign-in tokens.
 
 ### Local model servers
 
-Choose **Ollama** or **LM Studio** from the menu on the panel title. Switching
-starts a new chat. Both connect only to this machine:
+Choose **Ollama** or **LM Studio** from the menu on the panel title. Both
+connect only to this machine:
 
 | Backend | Address | Setup |
 | --- | --- | --- |
@@ -1062,11 +1096,13 @@ starts a new chat. Both connect only to this machine:
   The server's own settings still decide where a model runs. Treat a
   local server like any other provider.
 - Requests use the same prompt, scope, secret filter, limits and review as
-  Codex. The reply schema is enforced through Ollama `format` and LM Studio
+  every backend. The reply schema is enforced through Ollama `format` and LM Studio
   `response_format`. Small models often fail it, and SiFlux then rejects the
   reply. Reasoning text is never shown or kept.
 - Ollama receives a context window sized to the prompt, from 8K to 128K
-  tokens. LM Studio uses the context length chosen when the model was loaded.
+  tokens, and `think: false` so reasoning models such as Qwen 3.5 answer
+  directly instead of spending the reply budget on reasoning. LM Studio uses
+  the context length chosen when the model was loaded.
 - Requests stop after 5 minutes without data or 15 minutes in total. The
   stream is limited to 16 MiB and the reply to 256 KiB. **Stop** cancels
   within a quarter second.
@@ -1074,8 +1110,10 @@ starts a new chat. Both connect only to this machine:
   Use a trusted host.
 
 Run `cargo test --locked --offline live_ollama -- --ignored` with Ollama
-running to send one small prompt without project data. `SIFLUX_OLLAMA_MODEL`
-selects the model.
+running. `live_ollama_returns_a_schema_reply` sends one small prompt without
+project data; `live_ollama_answers_a_project_prompt` sends the sample Blink
+project with “Make the LED blink twice as fast.” and checks the reply with
+the panel's validation. `SIFLUX_OLLAMA_MODEL` selects the model.
 
 ### API key services
 
@@ -1168,9 +1206,15 @@ never reads or handles its credentials.
   routes and embedding models are hidden. OpenCode has no schema option, so
   the prompt carries `reply.json` and SiFlux validates the text reply.
   OpenCode keeps each session, archived, in its own database. The provider
-  behind the chosen model, including OpenCode's free tier, receives the
-  prompt under its own terms. Do not connect OpenCode to a Claude
-  subscription.
+  behind the chosen model receives the prompt under its own terms. Do not
+  connect OpenCode to a Claude subscription.
+- OpenCode's free models (`opencode/…` without a plan) refuse SiFlux
+  requests. On 2026-12-21 the OpenCode gateway answered a deny-all agent
+  with `Free usage limit reached` while the same model answered OpenCode's
+  default agent, so the free tier serves only OpenCode's own tool-using
+  agent. SiFlux keeps every tool denied and shows this as an actionable
+  error. Pick a model from a provider connected in OpenCode, such as local
+  Ollama, or an OpenCode Go model.
 - Both stop after 10 minutes, with a 4 MiB event stream and a 256 KiB
   reply. Client diagnostics are never shown; short client errors are shown
   only when they contain no paths or secrets.
@@ -1181,6 +1225,13 @@ reads the Claude Code sign-in method, runs the full Claude Code request with
 an empty account directory so it stops at the missing sign-in, lists
 OpenCode models and runs OpenCode with an unknown model. No prompt reaches a
 model.
+
+Two further opt-in tests send one small sample request and use the signed-in
+account: `live_opencode_returns_a_schema_reply` (model from
+`SIFLUX_OPENCODE_MODEL`, default `opencode/big-pickle`) and
+`live_claude_code_replies_only_with_api_billing`, which passes either with a
+schema reply under API billing or with the subscription refusal before any
+prompt is sent.
 
 ### MCP bridge
 
@@ -1292,6 +1343,27 @@ display. See [M3 checks](../M3.md#checks) for the desktop and shared
 engine verification suite.
 
 ## Verification record
+
+**Assistant backends · 2026-12-21, Linux x86-64.** The checks above passed
+with 242 offline tests and 14 opt-in tests skipped by default. New offline
+tests cover provider identifiers and preferences, model detection without
+polling, HTTP framing, stop and timeouts, verified TLS before any key is
+sent, Ollama, OpenAI-compatible and Anthropic streams, refusals and error
+mapping, API key validation, storage and redaction, client trust checks and
+ELF loaders, Claude Code and OpenCode event streams and sign-in gating, the
+bridge socket, the MCP protocol and the approve, propose, accept and reject
+flow. Opt-in checks run separately on this host passed:
+`live_tls` (unauthenticated model lists from the three API services),
+`installed_clients_start` (Claude Code 2.1.353 and OpenCode 2.6.4 under the
+restrictions, with no prompt reaching a model) and `restricted_client_help`
+(Codex). With a Claude Pro sign-in `live_claude_code_replies_only_with_api_billing`
+passed by refusing before the prompt. `live_opencode_returns_a_schema_reply`
+failed as expected on the free tier (see [command-line
+agents](#command-line-agents)). Both `live_ollama` tests passed with
+`qwen3.5:4b` on an RTX 4050 Laptop GPU: the Blink request returned a valid
+edit halving `HALF_PERIOD_MS` in 11 s. Without `think: false` the same
+request hit the reply limit after 304 s. See
+[verification status](#verification-status) for what remains open.
 
 On Linux x86-64 the frontend checks above passed with 181 offline frontend
 tests and six opt-in tests skipped by default. Board picker checks cover

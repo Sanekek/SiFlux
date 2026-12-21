@@ -259,7 +259,9 @@ pub fn body(api: Api, model: &str, effort: Option<&str>, prompt: &str) -> Value 
             // Ollama truncates prompts beyond its default context window.
             let tokens = prompt.len() / 3 + 8192;
             let context = tokens.div_ceil(4096).saturating_mul(4096).clamp(8192, 131072);
-            json!({"model": model, "messages": messages, "stream": true, "format": schema(),
+            // Reasoning models otherwise spend the reply budget before the JSON.
+            // Models without reasoning accept false; only true is rejected.
+            json!({"model": model, "messages": messages, "stream": true, "format": schema(), "think": false,
                    "options": {"temperature": 0, "num_ctx": context}})
         }
         Api::LmStudio => json!({"model": model, "messages": messages, "stream": true, "temperature": 0,
@@ -624,6 +626,7 @@ mod tests {
         let ollama = body(Api::Ollama, "smollm:135m", None, &"x".repeat(300_000));
         assert_eq!((&ollama["model"], &ollama["stream"]), (&json!("smollm:135m"), &json!(true)));
         assert_eq!(ollama["format"], schema);
+        assert_eq!(ollama["think"], false);
         assert_eq!(ollama["options"]["num_ctx"], 110592);
         assert_eq!(body(Api::Ollama, "m", None, "hi")["options"]["num_ctx"], 8192);
         let lmstudio = body(Api::LmStudio, "qwen", None, "hi");

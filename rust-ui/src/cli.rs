@@ -331,6 +331,15 @@ pub mod opencode {
                     report(Progress::Stage("Writing reply"));
                 }
                 Some("step_finish") => finish = part["reason"].as_str().map(str::to_owned),
+                // The gateway serves free models only to OpenCode's own agent use and
+                // refuses requests without tools. SiFlux keeps every tool denied.
+                Some("error") if event["error"]["type"] == "provider.free-limit" => {
+                    return Err(io::Error::other(
+                        "OpenCode's free models refuse SiFlux requests because SiFlux turns off every \
+                         OpenCode tool. Choose a model from a provider connected in OpenCode, such as \
+                         your local Ollama, or an OpenCode Go model.",
+                    ));
+                }
                 Some("error") => {
                     let detail = event["error"]["message"].as_str().and_then(shown);
                     return Err(io::Error::other(match detail {
@@ -481,6 +490,9 @@ mod tests {
 {"type":"error","error":{"type":"provider.free-limit","message":"Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.","status":429}}
 "#;
         let error = opencode::read_run(limit.as_bytes(), &|_| {}).unwrap_err().to_string();
+        assert!(error.contains("free models refuse SiFlux requests"), "{error}");
+        let other = limit.replace("provider.free-limit", "provider.other");
+        let error = opencode::read_run(other.as_bytes(), &|_| {}).unwrap_err().to_string();
         assert!(error.starts_with("OpenCode: Free usage limit reached"));
         let private = r#"{"type":"error","error":{"message":"cannot read /home/me/.config"}}"#;
         let error = opencode::read_run(private.as_bytes(), &|_| {}).unwrap_err().to_string();
@@ -490,6 +502,44 @@ mod tests {
             "a".repeat(REPLY + 1)
         );
         assert!(opencode::read_run(huge.as_bytes(), &|_| {}).unwrap_err().to_string().contains("256 KiB"));
+    }
+
+    #[test]
+    #[ignore = "uses the installed Claude Code; sends a small prompt only with API billing"]
+    fn live_claude_code_replies_only_with_api_billing() {
+        let stop = AtomicBool::default();
+        let (seen, result) = {
+            let seen = Mutex::new(Vec::new());
+            let result = claude::request("Say hello in summary. Make no edits.", 0, 0, &stop, &|event| {
+                let (Progress::Stage(text) | Progress::Commentary(text)) = event;
+                seen.lock().unwrap().push(text.to_owned());
+            });
+            (seen.into_inner().unwrap(), result.map_err(|e| e.to_string()))
+        };
+        eprintln!("stages {seen:?} result {result:?}");
+        match result {
+            Ok(reply) => assert!(serde_json::from_str::<Value>(&reply).unwrap()["summary"].is_string()),
+            // A subscription sign-in stops before the request starts.
+            Err(error) => {
+                assert!(error.contains("Claude subscription"), "{error}");
+                assert!(!seen.iter().any(|s| s == "Starting Claude Code"));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "sends one small prompt without project data through OpenCode"]
+    fn live_opencode_returns_a_schema_reply() {
+        let model = std::env::var("SIFLUX_OPENCODE_MODEL").unwrap_or_else(|_| "opencode/big-pickle".into());
+        let stop = AtomicBool::default();
+        let (reply, seen) = stages(|report| {
+            opencode::request("Say hello in summary. Make no edits.", &model, &stop, report)
+                .map(String::into_bytes)
+                .map_err(|e| io::Error::other(e.to_string()))
+        });
+        eprintln!("stages {seen:?}");
+        let reply: Value = serde_json::from_str(&reply.unwrap()).unwrap();
+        assert!(reply["summary"].is_string(), "{reply}");
     }
 
     #[test]

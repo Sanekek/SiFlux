@@ -34,6 +34,9 @@ pub fn target(key: &str) -> Option<(&str, Option<&str>)> {
 
 /// Text shown on an editor tab for any key.
 pub fn tab_label(key: &str) -> String {
+    if key == crate::catalog::TAB {
+        return "Library catalog".into();
+    }
     match target(key) {
         Some((_, Some(path))) => format!("{} · diff", path.rsplit('/').next().unwrap_or(path)),
         Some((dir, None)) => format!("{dir} · diff"),

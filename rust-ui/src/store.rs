@@ -59,6 +59,7 @@ fn write_new(path: &Path, data: &[u8]) -> Result<()> {
 const LOCK: &str = "siflux.lock";
 const LIBRARY_DIR: &str = "libraries";
 const STORE: &str = ".siflux-libraries";
+const CATALOG: &str = ".siflux-catalog";
 /// Sketch files are read whole. A file this large could never build anyway.
 const MAX_FILE: usize = embedded_lab::desktop::MAX_SNAPSHOT;
 
@@ -547,6 +548,24 @@ impl Book {
         }
         write_new(&temp, bytes)?;
         fs::rename(temp, path)?;
+        Ok(())
+    }
+    /// The saved library catalog, unverified. Reading it checks the signature again.
+    pub fn catalog(&self) -> Result<Option<Vec<u8>>> {
+        let path = pinned(&self.0).join(CATALOG);
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+            Ok(_) => {
+                let mut bytes = Vec::new();
+                open(&path, false)?.read_to_end(&mut bytes)?;
+                Ok(Some(bytes))
+            }
+        }
+    }
+    pub fn save_catalog(&self, bytes: &[u8]) -> Result<()> {
+        self.replace_record(".siflux-catalog.tmp", &pinned(&self.0).join(CATALOG), bytes)?;
+        self.0.sync_all()?;
         Ok(())
     }
     pub fn preferences(&self) -> Result<Option<Preferences>> {

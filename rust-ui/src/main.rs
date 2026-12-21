@@ -2,6 +2,7 @@ mod agent;
 mod board_picker;
 mod bridge;
 mod canvas;
+mod catalog;
 mod chrome;
 mod cli;
 mod client;
@@ -177,6 +178,8 @@ enum Dialog {
         path: std::path::PathBuf,
         questions: Vec<String>,
     },
+    /// Verified catalog downloads that need a look before they are added.
+    ConfirmDownload(catalog::Fetched),
     Preferences {
         dev: bool,
         ai_disabled: bool,
@@ -251,6 +254,7 @@ struct App {
     last_wiring: Option<Box<canvas::Review>>,
     bridge: bridge::Bridge,
     libraries: libraries::Pane,
+    catalog: catalog::Pane,
 }
 
 impl App {
@@ -300,6 +304,7 @@ impl App {
             last_wiring: None,
             bridge: Default::default(),
             libraries: Default::default(),
+            catalog: Default::default(),
         };
         if let Err(e) = app.restore_preferences() {
             app.ai_disabled = true;
@@ -416,6 +421,8 @@ impl App {
     }
     fn replace(&mut self, p: Project, saved: bool) -> Result<()> {
         self.install(p)?;
+        // A download belongs to the project it was started in.
+        self.catalog.cancel();
         self.last_wiring = None;
         self.saved = saved;
         self.clean = self.project.clone();
@@ -1101,6 +1108,7 @@ impl App {
             Dialog::EditLibrary { .. }
             | Dialog::RemoveLibrary(_)
             | Dialog::RevertLibrary(_)
+            | Dialog::ConfirmDownload(_)
             | Dialog::ConfirmLibrary { .. } => return self.library_dialog(ui, dialog),
             Dialog::Info(title, body) => {
                 ui.heading(*title);
@@ -1521,6 +1529,7 @@ impl eframe::App for App {
         self.poll_agent(ctx);
         self.poll_bridge(ctx);
         self.poll_libraries(ctx);
+        self.poll_catalog(ctx);
         if self.dialog.is_none() && self.agent.pending.is_none() && !self.canvas.choosing_pin() {
             self.shortcuts(ctx);
         }

@@ -264,12 +264,6 @@ impl App {
                 self.upload = None;
                 self.dialog = Some(Dialog::Upload(Box::new(Flow::Pick(Ports::load(ctx)))));
             }
-            InlineAction::OpenSerial => {
-                self.upload = None;
-                self.monitor.tab = 2;
-                self.monitor.show = true;
-                self.monitor.connect_requested = true;
-            }
         }
     }
 }
@@ -279,7 +273,6 @@ pub(super) enum InlineAction {
     CancelBuild,
     Dismiss,
     PickPort,
-    OpenSerial,
 }
 
 pub(super) fn show_inline_banner(
@@ -352,33 +345,50 @@ pub(super) fn show_inline_banner(
         }
         _ => {}
     }
+    if let InlineUpload::Verified { tty, bytes } = state {
+        let size = if *bytes >= 1024 * 1024 {
+            format!("{:.2} MB", *bytes as f64 / (1024. * 1024.))
+        } else if *bytes >= 1024 {
+            format!("{:.1} KB", *bytes as f64 / 1024.)
+        } else {
+            format!("{bytes} B")
+        };
+        ui.horizontal(|ui| {
+            Frame::NONE
+                .fill(rgb(0x18211f))
+                .stroke(Stroke::new(1_f32, rgb(0x2a453f)))
+                .corner_radius(2)
+                .inner_margin(Margin::symmetric(10, 5))
+                .show(ui, |ui| {
+                    ui.set_height(20.);
+                    ui.horizontal_centered(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.;
+                        ui.label(RichText::new(format!("✓ Uploaded {size} · /dev/{tty}")).color(crate::TEAL))
+                            .on_hover_text(format!("Verified {bytes} bytes on /dev/{tty}"));
+                        let (x_rect, x_res) = ui.allocate_exact_size(vec2(18., 18.), Sense::click());
+                        let x_res = x_res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Dismiss");
+                        let c = x_rect.center();
+                        let stroke = Stroke::new(1.4_f32, if x_res.hovered() { INK } else { MUTED });
+                        let d = 4.5;
+                        ui.painter().line_segment([c + vec2(-d, -d), c + vec2(d, d)], stroke);
+                        ui.painter().line_segment([c + vec2(d, -d), c + vec2(-d, d)], stroke);
+                        if x_res.clicked() {
+                            action = InlineAction::Dismiss;
+                        }
+                    });
+                });
+        });
+        ui.add_space(6.);
+        return action;
+    }
     let (fill, stroke) = match state {
-        InlineUpload::Verified { .. } => (rgb(0x172522), Stroke::new(1_f32, rgb(0x2f5c52))),
         InlineUpload::Failed(_) => (rgb(0x2a1b1d), Stroke::new(1_f32, rgb(0x69373c))),
         _ => (rgb(0x1c1f24), Stroke::new(1_f32, rgb(0x35414f))),
     };
-    Frame::NONE.fill(fill).stroke(stroke).corner_radius(3).inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| match state {
-            InlineUpload::Verified { tty, bytes } => {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("×").on_hover_text("Dismiss").clicked() {
-                        action = InlineAction::Dismiss;
-                    }
-                    if ui.button("Serial monitor").clicked() {
-                        action = InlineAction::OpenSerial;
-                    }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add(
-                            Label::new(
-                                RichText::new(format!("Verified {bytes} B on /dev/{tty}")).color(crate::TEAL),
-                            )
-                            .truncate(),
-                        );
-                    });
-                });
-            }
-            InlineUpload::Failed(reason) => {
+    Frame::NONE.fill(fill).stroke(stroke).corner_radius(2).inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
+        ui.set_width(ui.available_width().min(560.));
+        ui.horizontal(|ui| {
+            if let InlineUpload::Failed(reason) = state {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("×").on_hover_text("Dismiss").clicked() {
                         action = InlineAction::Dismiss;
@@ -392,7 +402,6 @@ pub(super) fn show_inline_banner(
                     });
                 });
             }
-            _ => {}
         });
     });
     ui.add_space(6.);

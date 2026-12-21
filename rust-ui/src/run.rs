@@ -375,8 +375,8 @@ impl Monitor {
         #[cfg(target_os = "linux")]
         let controls_need = if self.tab == 0 {
             245.
-        } else if self.physical_active() {
-            260.
+        } else if self.physical.is_some() {
+            460.
         } else {
             410.
         };

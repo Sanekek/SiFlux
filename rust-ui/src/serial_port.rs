@@ -17,7 +17,7 @@ use embedded_lab::desktop::{
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{self, SyncSender, TryRecvError},
     },
     thread::{self, JoinHandle},
@@ -36,16 +36,27 @@ pub(super) enum Status {
 
 struct Shared {
     total: u64,
+    budget_base: u64,
     rx_burst: bool,
     bytes: Vec<u8>,
     status: Status,
+    baud: u32,
     tx_pending: bool,
     tx_error: Option<String>,
 }
 
 impl Shared {
-    fn new(status: Status) -> Self {
-        Self { total: 0, rx_burst: false, bytes: Vec::new(), status, tx_pending: false, tx_error: None }
+    fn new(status: Status, baud: u32) -> Self {
+        Self {
+            total: 0,
+            budget_base: 0,
+            rx_burst: false,
+            bytes: Vec::new(),
+            status,
+            baud,
+            tx_pending: false,
+            tx_error: None,
+        }
     }
 
     // Keep the shared lock across enqueue and publication so a fast worker
@@ -64,7 +75,8 @@ impl Shared {
         // 8N1 uses ten bits per byte. Allow one read of queued data and
         // 5% rate variation. Preserve the warning even after RX slows down.
         let nominal = elapsed.as_nanos() * u128::from(baud) / 10_000_000_000;
-        self.rx_burst |= u128::from(self.total) > nominal + nominal / 20 + READ_SIZE as u128;
+        let received = self.total.saturating_sub(self.budget_base);
+        self.rx_burst |= u128::from(received) > nominal + nominal / 20 + READ_SIZE as u128;
     }
 
     fn push(&mut self, chunk: &[u8]) {
@@ -88,6 +100,7 @@ pub(super) struct Physical {
     pub(super) baud: u32,
     pub(super) allow_tx: bool,
     stop: Arc<AtomicBool>,
+    desired_baud: Arc<AtomicU32>,
     tx: Option<SyncSender<Vec<u8>>>,
     shared: Arc<Mutex<Shared>>,
     handle: Option<JoinHandle<()>>,
@@ -117,11 +130,14 @@ impl Physical {
         let grant = review.decide(decision)?;
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = stop.clone();
+        let desired_baud = Arc::new(AtomicU32::new(baud));
+        let wanted_baud = desired_baud.clone();
         let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(1);
-        let shared = Arc::new(Mutex::new(Shared::new(Status::Opening)));
+        let shared = Arc::new(Mutex::new(Shared::new(Status::Opening, baud)));
         let buf_ref = shared.clone();
         let handle = thread::Builder::new().name("siflux-serial-monitor".into()).spawn(move || {
-            let started = Instant::now();
+            let mut budget_started = Instant::now();
+            let mut active_baud = baud;
             let mut session = match grant.open() {
                 Ok(session) => session,
                 Err(error) => {
@@ -141,6 +157,28 @@ impl Physical {
             let mut last_check = Instant::now();
             let mut reason = "Disconnected by user".to_owned();
             while !stop_flag.load(Ordering::Relaxed) {
+                let target_baud = wanted_baud.load(Ordering::Relaxed);
+                if target_baud != active_baud {
+                    match session.set_baud(target_baud) {
+                        Ok(()) => {
+                            active_baud = target_baud;
+                            budget_started = Instant::now();
+                            if let Ok(mut guard) = buf_ref.lock() {
+                                guard.baud = target_baud;
+                                guard.budget_base = guard.total;
+                            }
+                            ctx.request_repaint();
+                        }
+                        Err(error) => {
+                            wanted_baud.store(active_baud, Ordering::Relaxed);
+                            if let Ok(mut guard) = buf_ref.lock() {
+                                guard.baud = active_baud;
+                                guard.tx_error = Some(error.to_string());
+                            }
+                            ctx.request_repaint();
+                        }
+                    }
+                }
                 match rx.try_recv() {
                     Ok(payload) => match session.write(&payload) {
                         Ok(_) => {
@@ -179,7 +217,7 @@ impl Physical {
                 match session.read(&mut chunk) {
                     ReadStatus::Bytes(n) => {
                         if let Ok(mut guard) = buf_ref.lock() {
-                            guard.receive(&chunk[..n], baud, started.elapsed());
+                            guard.receive(&chunk[..n], active_baud, budget_started.elapsed());
                         }
                         ctx.request_repaint();
                     }
@@ -212,6 +250,7 @@ impl Physical {
             baud,
             allow_tx,
             stop,
+            desired_baud,
             tx: allow_tx.then_some(tx),
             shared,
             handle: Some(handle),
@@ -242,6 +281,15 @@ impl Physical {
         true
     }
 
+    pub(super) fn set_baud(&mut self, baud: u32) -> bool {
+        if !self.is_active() || !monitor::is_supported_baud(baud) {
+            return false;
+        }
+        self.baud = baud;
+        self.desired_baud.store(baud, Ordering::Relaxed);
+        true
+    }
+
     pub(super) fn is_active(&self) -> bool {
         self.handle.is_some() && !matches!(self.status, Status::Disconnected(_))
     }
@@ -249,6 +297,7 @@ impl Physical {
     fn sync_from_shared(&mut self) {
         if let Ok(guard) = self.shared.lock() {
             self.status = guard.status.clone();
+            self.baud = guard.baud;
             self.rx_burst = guard.rx_burst;
             self.tx_pending = guard.tx_pending;
             self.tx_error.clone_from(&guard.tx_error);
@@ -289,7 +338,7 @@ impl Physical {
             Status::Opening => (theme::rgb(0xdfbf93), format!("Opening /dev/{}…", self.tty)),
             Status::Connected => {
                 let mode = if self.allow_tx { "Read/write" } else { "Read-only" };
-                (crate::TEAL, format!("/dev/{} · {} baud · {mode}", self.tty, self.baud))
+                (crate::TEAL, format!("/dev/{} · {mode}", self.tty))
             }
             Status::Disconnected(reason) => {
                 (theme::rgb(0xdfbf93), format!("Disconnected · /dev/{} · {reason}", self.tty))
@@ -621,7 +670,7 @@ mod tests {
     #[test]
     fn pending_send_blocks_another_even_after_worker_takes_payload() {
         let (tx, rx) = mpsc::sync_channel(1);
-        let mut shared = Shared::new(Status::Opening);
+        let mut shared = Shared::new(Status::Opening, 115200);
         assert!(!shared.queue(&tx, b"early"));
         shared.status = Status::Connected;
         assert!(shared.queue(&tx, b"one"));
@@ -639,7 +688,7 @@ mod tests {
 
     #[test]
     fn rx_burst_is_session_local_and_never_filters_repeated_records() {
-        let mut shared = Shared::new(Status::Connected);
+        let mut shared = Shared::new(Status::Connected, 115200);
         let record = b"SF 00000017 0000011528\r\n";
         for _ in 0..10 {
             shared.receive(&record.repeat(170), 115200, Duration::from_millis(150));
@@ -649,18 +698,18 @@ mod tests {
         assert!(shared.rx_burst);
         assert_eq!(shared.bytes, record.repeat(1701));
         assert_eq!(shared.total, 1701 * 24);
-        assert!(!Shared::new(Status::Opening).rx_burst);
+        assert!(!Shared::new(Status::Opening, 115200).rx_burst);
     }
 
     #[test]
     fn rx_budget_allows_queue_and_rate_margin_at_selected_baud() {
-        let mut shared = Shared::new(Status::Connected);
+        let mut shared = Shared::new(Status::Connected, 115200);
         shared.receive(&[0; 4096], 9600, Duration::ZERO);
         shared.receive(&[0; 1008], 9600, Duration::from_secs(1));
         assert!(!shared.rx_burst);
         shared.receive(b"x", 9600, Duration::from_secs(1));
         assert!(shared.rx_burst);
-        let mut fast = Shared::new(Status::Connected);
+        let mut fast = Shared::new(Status::Connected, 115200);
         fast.receive(&[0; 8192], 115200, Duration::from_secs(1));
         assert!(!fast.rx_burst);
     }
@@ -672,7 +721,7 @@ mod tests {
         for i in 0..4000 {
             replies.extend_from_slice(format!("ESP32 #{} [254] s{i:04}{payload}\r\n", 2380 + i).as_bytes());
         }
-        let mut shared = Shared::new(Status::Connected);
+        let mut shared = Shared::new(Status::Connected, 115200);
         for (index, chunk) in replies.chunks(173).enumerate() {
             shared.receive(chunk, 115200, Duration::from_millis(16 * index as u64));
         }
@@ -684,7 +733,7 @@ mod tests {
 
     #[test]
     fn shared_ring_bounds_memory_and_tracks_total() {
-        let mut shared = Shared::new(Status::Connected);
+        let mut shared = Shared::new(Status::Connected, 115200);
         let first = vec![b'a'; RING_LIMIT];
         shared.push(&first);
         assert_eq!(shared.total, RING_LIMIT as u64);

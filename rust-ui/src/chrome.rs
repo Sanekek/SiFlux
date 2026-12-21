@@ -767,7 +767,7 @@ impl App {
         }
         // Board | destination pill
         let target_enabled = !self.monitor.busy() && !self.upload_busy();
-        p.rect(target, 4., FIELD, Stroke::new(1_f32, rgb(0x3c3e42)), StrokeKind::Inside);
+        p.rect(target, 2., FIELD, Stroke::new(1_f32, rgb(0x3c3e42)), StrokeKind::Inside);
         let board_enabled = target_enabled && !self.project.graph.as_ref().is_some_and(|g| g["version"] != 2);
         let name = self.board_name();
         let button_label = if name.contains("ATmega") {
@@ -788,7 +788,7 @@ impl App {
             )
             .on_hover_text(format!("Select board · {name}"));
         if board_enabled && board_res.hovered() {
-            p.rect_filled(board.shrink(1.), CornerRadius { nw: 3, sw: 3, ne: 0, se: 0 }, rgb(0x24262a));
+            p.rect_filled(board.shrink(1.), CornerRadius { nw: 1, sw: 1, ne: 0, se: 0 }, rgb(0x24262a));
         }
         let board_text_rect = Rect::from_min_max(board.min + vec2(9., 0.), board.max - vec2(18., 0.));
         text(
@@ -839,7 +839,7 @@ impl App {
                     }
                 }
             };
-            p.rect_filled(port_rect.shrink(1.), CornerRadius { nw: 0, sw: 0, ne: 3, se: 3 }, tint);
+            p.rect_filled(port_rect.shrink(1.), CornerRadius { nw: 0, sw: 0, ne: 1, se: 1 }, tint);
             let mark = port_rect.left_center() + vec2(11., 0.);
             let live = on_board && (self.selected_port.is_some() || self.monitor.physical_active());
             if on_board {
@@ -1923,7 +1923,7 @@ fn toolbar_secondary(
     } else {
         (rgb(0x25272b), rgb(0x3b3d42), rgb(0xd7d9dd), rgb(0x9ea2ab))
     };
-    p.rect(rect, 4., fill, Stroke::new(1_f32, border), StrokeKind::Inside);
+    p.rect(rect, 2., fill, Stroke::new(1_f32, border), StrokeKind::Inside);
     if show_icon {
         let galley = p.layout_no_wrap(label.to_owned(), FontId::monospace(12.5), fg);
         let icon_w = 11.;
@@ -2026,7 +2026,7 @@ fn toolbar_action(
             ),
         }
     };
-    p.rect(rect, 4., fill, Stroke::new(1_f32, border), StrokeKind::Inside);
+    p.rect(rect, 2., fill, Stroke::new(1_f32, border), StrokeKind::Inside);
 
     let icon_center = pos2(rect.left() + 15., rect.center().y);
     match kind {
@@ -2056,7 +2056,7 @@ fn toolbar_action(
         let kbd_w = (kbd_galley.size().x + 10.).ceil();
         let kbd_rect =
             Rect::from_min_size(pos2(rect.right() - kbd_w - 7., rect.center().y - 9.), vec2(kbd_w, 18.));
-        p.rect(kbd_rect, 3., kbd_fill, Stroke::new(1_f32, kbd_border), StrokeKind::Inside);
+        p.rect(kbd_rect, 2., kbd_fill, Stroke::new(1_f32, kbd_border), StrokeKind::Inside);
         p.galley(kbd_rect.center() - kbd_galley.size() / 2., kbd_galley, kbd_fg);
         let label_rect =
             Rect::from_min_max(pos2(label_left, rect.top()), pos2(kbd_rect.left() - 4., rect.bottom()));

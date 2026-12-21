@@ -221,10 +221,10 @@ pub(crate) fn progress_banner(
     let resp = Frame::NONE
         .fill(rgb(0x1c1e22))
         .stroke(Stroke::new(1_f32, rgb(0x31353e)))
-        .corner_radius(4)
+        .corner_radius(2)
         .inner_margin(Margin { left: 12, right: 10, top: 8, bottom: 10 })
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            ui.set_width(ui.available_width().min(560.));
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 10.;
@@ -235,7 +235,7 @@ pub(crate) fn progress_banner(
                             Button::new(RichText::new(action_label).size(11.5))
                                 .fill(rgb(0x23252a))
                                 .stroke(Stroke::new(1_f32, rgb(0x3b3d44)))
-                                .corner_radius(3),
+                                .corner_radius(2),
                         )
                         .clicked()
                     {
@@ -261,10 +261,10 @@ pub(crate) fn progress_banner(
         pos2(rect.right() - 1., rect.bottom() - 1.),
     );
     let p = ui.painter();
-    p.rect_filled(track, CornerRadius { nw: 0, ne: 0, sw: 3, se: 3 }, rgb(0x252830));
+    p.rect_filled(track, CornerRadius { nw: 0, ne: 0, sw: 1, se: 1 }, rgb(0x252830));
     let fill_w = (track.width() * (pct as f32 / 100.)).max(if pct > 0 { 4. } else { 0. });
     let fill = Rect::from_min_size(track.min, vec2(fill_w.min(track.width()), track.height()));
-    p.rect_filled(fill, CornerRadius { nw: 0, ne: 0, sw: 3, se: if pct >= 100 { 3 } else { 0 } }, accent);
+    p.rect_filled(fill, CornerRadius { nw: 0, ne: 0, sw: 1, se: if pct >= 100 { 1 } else { 0 } }, accent);
     ui.add_space(6.);
     cancelled
 }
@@ -435,7 +435,7 @@ fn memory_row(ui: &mut Ui, label: &str, stat: MemoryStat) {
     let bar_x = rect.left() + 52.;
     let bar_w = (rect.width() - 250.).clamp(80., 180.);
     let track = Rect::from_min_size(pos2(bar_x, y - 2.5), vec2(bar_w, 5.));
-    p.rect_filled(track, 2., rgb(0x24262b));
+    p.rect_filled(track, 1., rgb(0x24262b));
     let fill_color = if stat.pct >= 90 {
         Color32::LIGHT_RED
     } else if stat.pct >= 75 {
@@ -444,7 +444,7 @@ fn memory_row(ui: &mut Ui, label: &str, stat: MemoryStat) {
         TEAL
     };
     let fill_w = (bar_w * (stat.pct.min(100) as f32 / 100.)).max(if stat.used > 0 { 3. } else { 0. });
-    p.rect_filled(Rect::from_min_size(track.min, vec2(fill_w, 5.)), 2., fill_color);
+    p.rect_filled(Rect::from_min_size(track.min, vec2(fill_w, 5.)), 1., fill_color);
 
     let pct_x = bar_x + bar_w + 12.;
     let pct_color = if stat.pct >= 75 { fill_color } else { INK };

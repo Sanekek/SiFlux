@@ -56,7 +56,7 @@ pub fn setup(ctx: &Context) {
         s.visuals.widgets.inactive.fg_stroke.color = INK;
         s.visuals.widgets.noninteractive.bg_stroke = SEP;
         for w in [&mut s.visuals.widgets.inactive, &mut s.visuals.widgets.hovered, &mut s.visuals.widgets.active] {
-            w.corner_radius = 3.into();
+            w.corner_radius = 2.into();
             w.bg_stroke = BUTTON_BORDER;
             w.weak_bg_fill = rgb(0x292a2d);
             w.bg_fill = FIELD;

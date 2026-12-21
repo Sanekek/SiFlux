@@ -472,9 +472,15 @@ fn wiring_issue(nets: &Nets, parts: &BTreeMap<String, String>, kind: &str) -> Op
     None
 }
 
+/// Bound on circuit JSON read from disk or a request, about a million parts.
+/// Real circuits stay far below it; it only stops a corrupt or hostile file.
+pub const MAX_CIRCUIT: usize = 64 << 20;
+/// Part IDs are shown on the canvas and in pin names such as `led1.A`.
+pub const MAX_ID: usize = 64;
+
 pub fn describe(bytes: &[u8]) -> crate::Result<Value> {
-    if bytes.len() > 65536 {
-        return Err("Circuit exceeds 64 KiB".into());
+    if bytes.len() > MAX_CIRCUIT {
+        return Err(format!("Circuit exceeds {} MiB", MAX_CIRCUIT >> 20).into());
     }
     let mut design: Design = serde_json::from_slice(bytes)?;
     let mut response = if design.version == 1 {
@@ -825,9 +831,6 @@ impl Design {
         if self.version != 2 || self.parts.get("uno").and_then(|k| wiring_board(k)).is_none() {
             return Err("Expected a version 2 board design".into());
         }
-        if self.parts.len() > 128 || self.wires.len() > 256 {
-            return Err("Use at most 128 parts including the board and 256 wires".into());
-        }
         if self.layout.keys().ne(self.parts.keys())
             || self.layout.values().flatten().any(|x| !(-4096..=4096).contains(x))
         {
@@ -885,7 +888,7 @@ impl Design {
         let mut pins = BTreeMap::new();
         let mut endpoints = BTreeSet::new();
         for (id, kind) in &self.parts {
-            if id.is_empty() || id.len() > 16 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            if id.is_empty() || id.len() > MAX_ID || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
                 return Err("Invalid part ID".into());
             }
             let labels = if id == "uno" {
@@ -1333,6 +1336,9 @@ mod tests {
             plan["parts"][&id] = json!("Green LED");
             plan["layout"][&id] = json!([0, 0]);
         }
+        assert!(check(&plan).is_ok(), "circuits have no part count limit");
+        plan["parts"]["a".repeat(MAX_ID + 1)] = json!("Green LED");
+        plan["layout"]["a".repeat(MAX_ID + 1)] = json!([0, 0]);
         assert!(check(&plan).is_err());
         assert!(describe(&[b' '; 65537]).is_err());
     }

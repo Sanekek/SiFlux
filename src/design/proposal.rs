@@ -288,7 +288,6 @@ pub fn project(input: &[u8]) -> crate::Result<Value> {
     let mut edits = BTreeMap::new();
     for edit in reply.files {
         if !scope.editable.contains(&edit.name)
-            || edit.text.len() > 65536
             || edit.text.trim().is_empty()
             || edits.insert(edit.name, edit.text).is_some()
         {
@@ -316,12 +315,9 @@ pub fn project(input: &[u8]) -> crate::Result<Value> {
 
 fn apply(free: bool, graph: Value, reply: Proposal) -> crate::Result<Value> {
     let Proposal { summary, sketch, parts, remove, disconnect, connect } = reply;
-    if summary.trim().is_empty()
-        || parts.len() + remove.len() > 127
-        || disconnect.len() > 256
-        || connect.len() > 256
-    {
-        return Err("Missing summary or too many circuit edits".into());
+    // The reply as a whole is bounded where it is received.
+    if summary.trim().is_empty() {
+        return Err("Missing summary".into());
     }
     let mut answer = json!({"summary":summary, "sketch":sketch});
     if parts.is_empty() && remove.is_empty() && disconnect.is_empty() && connect.is_empty() {

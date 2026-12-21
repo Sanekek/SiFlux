@@ -2,6 +2,7 @@ mod boards;
 // Evidence hashes cover both scorers. CI checks their original formatting separately.
 #[rustfmt::skip]
 mod circuit;
+pub mod library;
 mod live;
 mod m2;
 mod process;
@@ -70,6 +71,7 @@ fn execute() -> Result<Value> {
                     &circuit::example(),
                     circuit::SOURCE.as_bytes(),
                     &Default::default(),
+                    &[],
                 )?;
                 return Ok(obs.summary);
             }

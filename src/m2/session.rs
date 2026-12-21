@@ -300,7 +300,7 @@ impl Session {
         let task = thread::Builder::new()
             .spawn(move || {
                 match graph {
-                    Some(graph) => tools.button(&stop, &run, &graph, source.as_bytes(), &Default::default()),
+                    Some(graph) => tools.button(&stop, &run, &graph, source.as_bytes(), &Default::default(), &[]),
                     None => tools.run(&stop, &run, "repair", source.as_bytes()),
                 }
                 .map_err(|e| {

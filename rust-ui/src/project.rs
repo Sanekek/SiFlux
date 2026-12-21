@@ -1,4 +1,5 @@
 use crate::Result;
+use crate::libraries::{self, Library};
 use embedded_lab::desktop;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -10,6 +11,9 @@ pub struct Project {
     pub name: String,
     pub files: BTreeMap<String, String>,
     pub graph: Option<Value>,
+    /// Sorted by folder ID. Omitted when empty so existing trust records still match.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub libraries: Vec<Library>,
 }
 
 /// The exact project and board shown for approval, plus the validated worker input.
@@ -24,6 +28,8 @@ pub struct Snapshot {
     pub for_upload: bool,
     pub requirement: desktop::Requirement,
     pub bytes: Vec<u8>,
+    /// Library includes to review before trusting this build, as `libraries/<dir>/<path>: why`.
+    pub warnings: Vec<String>,
 }
 
 pub struct Reply {
@@ -43,7 +49,7 @@ pub struct Suggestion {
 }
 
 pub fn is_source_tab(name: &str) -> bool {
-    name.ends_with(".h") || name.ends_with(".cpp")
+    !name.contains('/') && (name.ends_with(".h") || name.ends_with(".cpp"))
 }
 
 pub fn check_name(name: &str) -> Result<()> {
@@ -54,7 +60,7 @@ pub fn check_name(name: &str) -> Result<()> {
             && (upper.starts_with("COM") || upper.starts_with("LPT"))
             && upper.as_bytes()[3].is_ascii_digit())
     {
-        return Err("Use 1–32 letters, digits or underscores starting with a letter. Avoid device names.".into());
+        return Err("Use 1–63 letters, digits or underscores starting with a letter. Avoid device names.".into());
     }
     Ok(())
 }
@@ -217,7 +223,7 @@ impl Project {
             .into(),
         );
         files.insert("Untitled.ino".into(), code);
-        Self { name: "Untitled".into(), files, graph }
+        Self { name: "Untitled".into(), files, graph, libraries: vec![] }
     }
     #[cfg(test)]
     pub fn legacy_divider(board: &str) -> Self {
@@ -285,11 +291,8 @@ impl Project {
         }
         let mut seen = BTreeSet::new();
         let main = self.main();
-        if !self.files.contains_key(&main)
-            || self.files.len() - usize::from(marker.is_some())
-                > 8 + usize::from(self.files.contains_key("AGENTS.md"))
-        {
-            return Err("Use one matching .ino file and up to seven .h or .cpp tabs".into());
+        if !self.files.contains_key(&main) {
+            return Err(format!("The sketch needs {main}").into());
         }
         for (name, text) in &self.files {
             if name == STANDALONE_ANALOG {
@@ -301,11 +304,56 @@ impl Project {
                 };
                 check_name(base)?;
             }
-            if !seen.insert(name.to_ascii_lowercase()) || text.len() > 65536 || text.contains('\0') {
-                return Err("Use unique filenames and up to 64 KiB per file without NUL".into());
+            if !seen.insert(name.to_ascii_lowercase()) || text.contains('\0') {
+                return Err("Use unique filenames and files without NUL".into());
             }
         }
+        let mut dirs = BTreeSet::new();
+        for library in &self.libraries {
+            library.check()?;
+            if !dirs.insert(library.dir.to_ascii_lowercase()) {
+                return Err(format!("{} is added twice", library.dir).into());
+            }
+        }
+        if !self.libraries.is_sorted_by(|a, b| a.dir < b.dir) {
+            return Err("Libraries must be sorted by folder name".into());
+        }
         self.graph.as_ref().map(|graph| desktop::describe(&serde_json::to_vec(graph)?)).transpose()
+    }
+
+    pub fn library(&self, dir: &str) -> Option<&Library> {
+        self.libraries.iter().find(|l| l.dir == dir)
+    }
+    pub fn library_mut(&mut self, dir: &str) -> Option<&mut Library> {
+        self.libraries.iter_mut().find(|l| l.dir == dir)
+    }
+    /// Text of a sketch file or a `libraries/<dir>/<path>` tab.
+    pub fn text(&self, key: &str) -> Option<&String> {
+        match libraries::split_key(key) {
+            Some((dir, path)) => self.library(dir)?.files()?.get(path).map(|t| &**t),
+            None => self.files.get(key),
+        }
+    }
+    pub fn has_text(&self, key: &str) -> bool {
+        self.text(key).is_some()
+    }
+    /// Add a library in folder order. A matching digest is already present.
+    pub fn add_library(&mut self, library: Library) -> Result<()> {
+        if let Some(existing) = self.libraries.iter().find(|l| l.dir.eq_ignore_ascii_case(&library.dir)) {
+            return Err(if existing.base == library.base {
+                format!("{} is already in this project", existing.label()).into()
+            } else {
+                format!("{} is already in this project. Remove it first to add another version.", existing.label())
+                    .into()
+            });
+        }
+        let at = self.libraries.partition_point(|l| l.dir < library.dir);
+        self.libraries.insert(at, library);
+        if let Err(e) = self.check() {
+            self.libraries.remove(at);
+            return Err(e);
+        }
+        Ok(())
     }
 
     /// Source files shown in the workspace, excluding the hidden standalone marker.
@@ -328,9 +376,16 @@ impl Project {
         }
         let main = self.main();
         let tabs: BTreeMap<_, _> = self.firmware().filter(|(name, _)| **name != main).collect();
+        let libraries = self.libraries.iter().map(Library::source).collect::<Result<Vec<_>>>()?;
+        let warnings = libraries
+            .iter()
+            .flat_map(|l| {
+                embedded_lab::library::warnings(&l.files).into_iter().map(|w| format!("libraries/{}/{w}", l.dir))
+            })
+            .collect();
         let bytes = serde_json::to_vec(&json!({
             "board":board, "simulate":simulate, "live":live, "probe":probe,
-            "source":self.files[&main], "tabs":tabs,
+            "source":self.files[&main], "tabs":tabs, "libraries":libraries,
             "circuit":if simulate { self.graph.as_ref() } else { None }
         }))?;
         let requirement = desktop::simulator_requirement(&bytes)?;
@@ -344,6 +399,7 @@ impl Project {
             for_upload: false,
             requirement,
             bytes,
+            warnings,
         })
     }
     pub fn review(&self, reply: &str, free: bool) -> Result<(Self, String)> {

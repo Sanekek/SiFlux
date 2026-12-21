@@ -148,6 +148,16 @@ impl Editor {
         r
     }
     pub fn show(&mut self, ui: &mut Ui, name: &str, text: &mut String) -> bool {
+        match self.edit(ui, name, text) {
+            Some(edit) => {
+                *text = edit;
+                true
+            }
+            None => false,
+        }
+    }
+    /// Show `text` and return the edited text when the user changed it.
+    pub fn edit(&mut self, ui: &mut Ui, name: &str, text: &str) -> Option<String> {
         let area = ui.max_rect();
         let gutter = Rect::from_min_max(area.min + vec2(0., 8.), pos2(area.left() + 54., area.bottom() - 4.));
         ui.painter().rect_filled(gutter, 0., PANEL);
@@ -159,7 +169,7 @@ impl Editor {
             .id_salt(id)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let mut buffer = Cow::Borrowed(text.as_str());
+                let mut buffer = Cow::Borrowed(text);
                 let mark = ui.painter().add(Shape::Noop);
                 let mut output = TextEdit::multiline(&mut buffer)
                     .id(id)
@@ -168,16 +178,14 @@ impl Editor {
                     .margin(0.)
                     .desired_width(f32::INFINITY)
                     .desired_rows(24)
-                    .char_limit(65536)
                     .layouter(&mut |ui, s, _| ui.fonts_mut(|f| f.layout_job(highlight(s.as_str()))))
                     .show(ui);
-                let mut changed = false;
+                let mut changed = None;
                 if let Cow::Owned(edit) = buffer {
-                    if edit.len() > 65536 || edit.contains('\0') {
-                        self.notice = "Edit exceeds 64 KiB or contains NUL".into();
-                    } else if edit != *text {
-                        *text = edit;
-                        changed = true;
+                    if edit.contains('\0') {
+                        self.notice = "Files cannot contain NUL characters".into();
+                    } else if edit != text {
+                        changed = Some(edit);
                     }
                 }
                 // With wrapping disabled, layout rows are source lines.
@@ -218,6 +226,7 @@ impl Editor {
                     );
                 }
                 if let Some((a, b)) = self.jump.take() {
+                    let text = changed.as_deref().unwrap_or(text);
                     let cursor = |n| CCursor::new(text.get(..n).unwrap_or_default().chars().count());
                     output.state.cursor.set_char_range(Some(CCursorRange::two(cursor(a), cursor(b))));
                     output.state.store(ui.ctx(), id);

@@ -370,7 +370,7 @@ pub fn analyze(bytes: &[u8], settings: &BTreeMap<String, Setting>, analysis: Ana
         }
         _ => return Err("Use 1–2048 steps over 1 ns to 60 s".into()),
     };
-    if bytes.len() > 65536 || settings.len() > 160 || settings.keys().any(|s| s.len() > 16) {
+    if bytes.len() > super::MAX_CIRCUIT || settings.keys().any(|s| s.len() > super::MAX_ID + 16) {
         return Err("Analog input exceeds limits".into());
     }
     let mut graph: Design = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;

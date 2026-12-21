@@ -311,13 +311,22 @@ fn preflight(root: &Path) -> Result<Observer> {
     Ok(observer)
 }
 
-fn save_tabs(dir: &Path, source: &[u8], tabs: &std::collections::BTreeMap<String, String>) -> Result<Value> {
+fn save_tabs(
+    dir: &Path,
+    source: &[u8],
+    tabs: &std::collections::BTreeMap<String, String>,
+    libraries: &[crate::library::Source],
+) -> Result<Value> {
     let mut hashes = json!({"blink.ino":sha(source)});
     let folder = dir.join("tabs");
     private_dir(&folder)?;
     for (name, text) in tabs {
         fs::write(folder.join(name), text)?;
         hashes[name] = json!(sha(text.as_bytes()));
+    }
+    // Library trees are recorded by digest only. Tab names never contain a slash.
+    for library in libraries {
+        hashes[format!("libraries/{}", library.dir)] = json!(crate::library::tree_sha(&library.files));
     }
     Ok(hashes)
 }
@@ -351,12 +360,14 @@ pub(crate) fn set_build_progress(control: &process::Control, pct: u8, label: &st
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_compiler(
     control: &process::Control,
     root: &Path,
     dir: &Path,
     source: &[u8],
     tabs: &std::collections::BTreeMap<String, String>,
+    libraries: &[crate::library::Source],
     board: Board,
     deadline: Instant,
 ) -> Result<([process::Log; 2], u128)> {
@@ -367,6 +378,9 @@ fn run_compiler(
     for (name, text) in tabs {
         fs::write(work.join("blink").join(name), text)?;
     }
+    let library_args = crate::library::stage(&work, libraries)?;
+    let base_args = board.args();
+    let args: Vec<&str> = base_args.iter().copied().chain(library_args.iter().map(String::as_str)).collect();
     fs::write(work.join("local.yaml"), r#"{"updater":{"enable_notification":false}}"#)?;
     let esp_root = root.join("esp32");
     let data_root = if matches!(board.pins, Pins::Esp32(_)) { &esp_root } else { root };
@@ -374,7 +388,7 @@ fn run_compiler(
     #[cfg(feature = "desktop")]
     let logs = if control.diagnostics.is_some() {
         set_build_progress(control, 5, "Preparing build…");
-        let mut args = board.args().to_vec();
+        let mut args = args.clone();
         args.push("--verbose");
         let pending = std::sync::Mutex::new(String::new());
         let on_stdout = |chunk: &[u8]| {
@@ -420,10 +434,10 @@ fn run_compiler(
             || Ok(()),
         )?
     } else {
-        process::run(control, data_root, &work, &tool(root, "arduino-cli"), &board.args(), deadline)?
+        process::run(control, data_root, &work, &tool(root, "arduino-cli"), &args, deadline)?
     };
     #[cfg(not(feature = "desktop"))]
-    let logs = process::run(control, data_root, &work, &tool(root, "arduino-cli"), &board.args(), deadline)?;
+    let logs = process::run(control, data_root, &work, &tool(root, "arduino-cli"), &args, deadline)?;
     let build_ms = build_start.elapsed().as_millis();
     Ok((logs, build_ms))
 }
@@ -434,6 +448,7 @@ fn compile(
     dir: &Path,
     source: &[u8],
     tabs: &std::collections::BTreeMap<String, String>,
+    libraries: &[crate::library::Source],
     board: Board,
 ) -> Result<Build> {
     let deadline = Instant::now() + Duration::from_secs(120);
@@ -441,7 +456,7 @@ fn compile(
     let observer = preflight(root)?;
     board.pins.check_variant(root)?;
     let work = dir.join("work");
-    let (logs, build_ms) = run_compiler(control, root, dir, source, tabs, board, deadline)?;
+    let (logs, build_ms) = run_compiler(control, root, dir, source, tabs, libraries, board, deadline)?;
     let hex = read(&work.join("build/blink.ino.hex"), 4 * board.flash_limit)?;
     process::run(
         control,
@@ -599,7 +614,7 @@ pub fn new_id(id: &str) -> Result<String> {
 impl Tools {
     pub fn run(&self, control: &process::Control, run: &str, id: &str, source: &[u8]) -> Result<Observation> {
         let dir = self.begin(run, id, source)?;
-        let build = compile(control, &self.root, &dir, source, &Default::default(), UNO)?;
+        let build = compile(control, &self.root, &dir, source, &Default::default(), &[], UNO)?;
         let summary = observe(control, &self.root, &dir, id, source, build)?;
         fs::remove_file(dir.join("incomplete"))?;
         Ok(summary)
@@ -640,6 +655,7 @@ impl Tools {
         graph: &crate::circuit::Graph,
         source: &[u8],
         tabs: &std::collections::BTreeMap<String, String>,
+        libraries: &[crate::library::Source],
     ) -> Result<Observation> {
         if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
             return Err("button simulation requires Linux x86-64".into());
@@ -655,9 +671,9 @@ impl Tools {
             return Err("button worker mismatch".into());
         }
         let dir = self.begin(run, "button", source)?;
-        let hashes = save_tabs(&dir, source, tabs)?;
+        let hashes = save_tabs(&dir, source, tabs, libraries)?;
         write_json(&dir, "circuit.json", &json!(graph))?;
-        let build = compile(control, &self.root, &dir, source, tabs, UNO)?;
+        let build = compile(control, &self.root, &dir, source, tabs, libraries, UNO)?;
         let work = dir.join("work");
         let drive: String = schedule.iter().map(|&(t, v)| format!("{t} {}\n", u8::from(v))).collect();
         fs::write(work.join("drive.txt"), drive)?;
@@ -707,7 +723,7 @@ impl Tools {
         let run = new_id("desktop")?;
         let source = sketch.source.as_bytes();
         let dir = self.begin(&run, "desktop", source)?;
-        let hashes = save_tabs(&dir, source, &sketch.tabs)?;
+        let hashes = save_tabs(&dir, source, &sketch.tabs, &sketch.libraries)?;
         if let Pins::Esp32(chip) = sketch.board.pins {
             let esp = esp32::build(control, &self.root, &dir, sketch, chip, &run, hashes)?;
             #[cfg(target_os = "linux")]
@@ -722,7 +738,7 @@ impl Tools {
             }
             return Ok(esp.result);
         }
-        let build = compile(control, &self.root, &dir, source, &sketch.tabs, sketch.board)?;
+        let build = compile(control, &self.root, &dir, source, &sketch.tabs, &sketch.libraries, sketch.board)?;
         let compiler_output = control
             .diagnostics
             .is_some()
@@ -917,7 +933,8 @@ impl Tools {
                     )?;
                     write_json(&dir, "samples.json", &probe.raw())?;
                     result["samples_sha256"] = json!(sha(&read(&dir.join("samples.json"), 65536)?));
-                    result["circuit_sha256"] = json!(sha(&read(&dir.join("circuit.json"), 3_200_000)?));
+                    result["circuit_sha256"] =
+                        json!(sha(&read(&dir.join("circuit.json"), crate::design::MAX_CIRCUIT as u64)?));
                     write_json(&dir, "probe.json", &result)?;
                 }
                 fs::remove_dir_all(work)?;

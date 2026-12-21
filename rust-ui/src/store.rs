@@ -2,9 +2,12 @@
 //! All file names come from validated single components. Never recurse on cleanup.
 use crate::{
     Result,
+    libraries::{self, Files, Library},
     preferences::Preferences,
     project::{Project, check_name},
 };
+use embedded_lab::library as engine;
+use std::collections::BTreeMap;
 use std::{
     env,
     ffi::CString,
@@ -53,20 +56,203 @@ fn write_new(path: &Path, data: &[u8]) -> Result<()> {
     file.sync_all()?;
     Ok(())
 }
-fn load(dir: &File, name: &str) -> Result<Project> {
-    let mut p = Project { name: name.into(), files: Default::default(), graph: None };
-    for (i, item) in fs::read_dir(pinned(dir))?.enumerate() {
-        // Nine source/guidance files, the standalone marker and circuit.json.
-        if i >= 11 {
-            return Err("Too many project entries".into());
+const LOCK: &str = "siflux.lock";
+const LIBRARY_DIR: &str = "libraries";
+const STORE: &str = ".siflux-libraries";
+/// Sketch files are read whole. A file this large could never build anyway.
+const MAX_FILE: usize = embedded_lab::desktop::MAX_SNAPSHOT;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LockFile {
+    schema: u32,
+    libraries: Vec<LockEntry>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LockEntry {
+    dir: String,
+    name: String,
+    version: String,
+    sha256: String,
+}
+
+/// Deterministic lock file: one entry per library in folder order.
+fn lock_bytes(p: &Project) -> Result<Vec<u8>> {
+    let lock = LockFile {
+        schema: 1,
+        libraries: p
+            .libraries
+            .iter()
+            .map(|l| LockEntry {
+                dir: l.dir.clone(),
+                name: l.name.clone(),
+                version: l.version.clone(),
+                sha256: l.base.clone(),
+            })
+            .collect(),
+    };
+    let mut bytes = serde_json::to_vec_pretty(&lock)?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+struct Tree {
+    files: BTreeMap<String, String>,
+}
+
+/// Read a library tree below a pinned directory. Links and special files fail in `open`.
+fn read_tree(dir: &File, prefix: &str, depth: usize, tree: &mut Tree) -> Result<()> {
+    // Guards the recursion only. Path length limits end real trees much earlier.
+    if depth >= 256 {
+        return Err(format!("{prefix}: folders nest too deeply to read").into());
+    }
+    for item in fs::read_dir(pinned(dir))? {
+        let item = item?;
+        let name = item.file_name().into_string().map_err(|_| "Invalid library filename")?;
+        let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+        engine::check_path(&path)?;
+        let child = pinned(dir).join(&name);
+        if item.file_type()?.is_dir() {
+            read_tree(&open(&child, true)?, &path, depth + 1, tree)?;
+            continue;
         }
+        // Sizes were accepted on import. These are the user's own private files.
+        let text = read(&child, u64::MAX >> 1).map_err(|e| format!("{path}: {e}"))?;
+        tree.files.insert(path, text);
+    }
+    Ok(())
+}
+
+fn tree(dir: &File) -> Result<BTreeMap<String, String>> {
+    let mut tree = Tree { files: BTreeMap::new() };
+    read_tree(dir, "", 0, &mut tree)?;
+    Ok(tree.files)
+}
+
+fn private_child(parent: &Path, name: &str) -> Result<File> {
+    let path = parent.join(name);
+    match DirBuilder::new().mode(0o700).create(&path) {
+        Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e.into()),
+        _ => {}
+    }
+    let dir = open(&path, true)?;
+    if dir.metadata()?.mode() & 0o077 != 0 {
+        return Err(format!("{name} must be private (0700)").into());
+    }
+    Ok(dir)
+}
+
+/// Created files and folders, removed in reverse order if a write fails.
+#[derive(Default)]
+struct Written {
+    files: Vec<PathBuf>,
+    dirs: Vec<PathBuf>,
+}
+
+impl Written {
+    fn tree(&mut self, root: &Path, files: &Files) -> Result<()> {
+        for (path, text) in files {
+            let target = root.join(path);
+            let mut parent = root.to_path_buf();
+            for part in path.split('/').take(path.split('/').count() - 1) {
+                parent.push(part);
+                if !parent.exists() {
+                    DirBuilder::new().mode(0o700).create(&parent)?;
+                    self.dirs.push(parent.clone());
+                }
+            }
+            write_new(&target, text.as_bytes())?;
+            self.files.push(target);
+        }
+        Ok(())
+    }
+    fn undo(self) {
+        for file in self.files {
+            let _ = fs::remove_file(file);
+        }
+        for dir in self.dirs.into_iter().rev() {
+            let _ = fs::remove_dir(dir);
+        }
+    }
+}
+
+/// Remove a known library tree file by file, then its now empty folders.
+fn remove_tree(root: &Path, files: &Files) -> Result<()> {
+    let mut dirs = std::collections::BTreeSet::new();
+    for path in files.keys() {
+        fs::remove_file(root.join(path))?;
+        let mut parts: Vec<_> = path.split('/').collect();
+        parts.pop();
+        while !parts.is_empty() {
+            dirs.insert(parts.join("/"));
+            parts.pop();
+        }
+    }
+    // Longer paths first, so children go before parents.
+    let mut dirs: Vec<_> = dirs.into_iter().collect();
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.len()));
+    for dir in dirs {
+        fs::remove_dir(root.join(dir))?;
+    }
+    fs::remove_dir(root)?;
+    Ok(())
+}
+
+/// Read a project without resolving library originals.
+fn load(dir: &File, name: &str) -> Result<Project> {
+    let mut p = Project { name: name.into(), files: Default::default(), graph: None, libraries: vec![] };
+    let mut copies = None;
+    let mut lock = None;
+    for item in fs::read_dir(pinned(dir))? {
         let item = item?;
         let key = item.file_name().into_string().map_err(|_| "Invalid filename")?;
-        let text = read(&item.path(), 65536)?;
+        if key == LIBRARY_DIR {
+            copies = Some(open(&item.path(), true)?);
+            continue;
+        }
+        let limit = if key == "circuit.json" { embedded_lab::desktop::MAX_CIRCUIT } else { MAX_FILE };
+        let text = read(&item.path(), limit as u64).map_err(|e| format!("{key}: {e}"))?;
         if key == "circuit.json" {
             p.graph = Some(embedded_lab::desktop::describe(text.as_bytes())?["graph"].take());
+        } else if key == LOCK {
+            lock = Some(serde_json::from_str::<LockFile>(&text).map_err(|e| format!("{LOCK}: {e}"))?);
         } else {
             p.files.insert(key, text);
+        }
+    }
+    if let Some(lock) = lock {
+        if lock.schema != 1 {
+            return Err(format!("{LOCK}: unsupported schema {}. Update SiFlux.", lock.schema).into());
+        }
+        p.libraries = lock
+            .libraries
+            .into_iter()
+            .map(|e| Library {
+                dir: e.dir,
+                name: e.name,
+                version: e.version,
+                base: e.sha256,
+                edited: None,
+                original: None,
+            })
+            .collect();
+        for library in &p.libraries {
+            library.check_metadata().map_err(|e| format!("{LOCK}: {e}"))?;
+        }
+    }
+    if let Some(copies) = copies {
+        for item in fs::read_dir(pinned(&copies))? {
+            let item = item?;
+            let dir = item.file_name().into_string().map_err(|_| "Invalid library folder name")?;
+            let library = p
+                .libraries
+                .iter_mut()
+                .find(|l| l.dir == dir)
+                .ok_or_else(|| format!("libraries/{dir} is not listed in {LOCK}. Add it to the lock file or move it out of the project."))?;
+            let files = tree(&open(&item.path(), true)?).map_err(|e| format!("libraries/{dir}: {e}"))?;
+            library.edited = Some(libraries::shared(files));
         }
     }
     p.check()?;
@@ -143,7 +329,7 @@ impl Book {
                 if dir.metadata()?.mode() & 0o077 != 0 {
                     return Err("Signal captures must be private (0700)".into());
                 }
-                for n in 1..=16 {
+                for n in 1..=u32::MAX {
                     let name = format!("trace-{n:02}.{}", format.extension());
                     let path = pinned(&dir).join(&name);
                     let mut f = match File::options().write(true).create_new(true).mode(0o600).open(&path) {
@@ -156,17 +342,14 @@ impl Book {
                     }
                     return Ok(format!("Saved to Signal captures/{name}"));
                 }
-                Err("Move earlier exports out of Signal captures (16 per format)".into())
+                Err("No free export name in Signal captures".into())
             };
             run().unwrap_or_else(|e| format!("Export failed · {e}"))
         })?)
     }
     pub fn names(&self) -> Result<Vec<String>> {
         let mut names = vec![];
-        for (i, item) in fs::read_dir(pinned(&self.0))?.enumerate() {
-            if i >= 256 {
-                return Err("Sketchbook exceeds 256 entries".into());
-            }
+        for item in fs::read_dir(pinned(&self.0))? {
             let item = item?;
             if item.file_type()?.is_dir()
                 && let Ok(name) = item.file_name().into_string()
@@ -179,19 +362,94 @@ impl Book {
         Ok(names)
     }
     pub fn open(&self, name: &str) -> Result<Project> {
+        let mut p = self.load(name)?;
+        self.hydrate(&mut p)?;
+        Ok(p)
+    }
+    fn load(&self, name: &str) -> Result<Project> {
         check_name(name)?;
         load(&open(&pinned(&self.0).join(name), true)?, name)
+    }
+    /// Attach verified originals from the library store. Absent originals stay `None`.
+    pub fn hydrate(&self, p: &mut Project) -> Result<()> {
+        for library in &mut p.libraries {
+            if library.original.is_none() {
+                library.original = self.library_original(&library.base)?;
+            }
+        }
+        Ok(())
+    }
+    fn library_original(&self, base: &str) -> Result<Option<std::sync::Arc<Files>>> {
+        if base.len() != 64 || !base.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err("Invalid library digest".into());
+        }
+        let path = pinned(&self.0).join(STORE).join(base).join("files");
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+            Ok(_) => {}
+        }
+        let store = open(&pinned(&self.0).join(STORE), true)?;
+        let entry = open(&pinned(&store).join(base), true)?;
+        let files = tree(&open(&pinned(&entry).join("files"), true)?)?;
+        if engine::tree_sha(&files) != base {
+            return Err(format!("Library store entry {STORE}/{base} does not match its digest. Move it aside and add the library again.").into());
+        }
+        Ok(Some(std::sync::Arc::new(libraries::shared(files))))
+    }
+    /// Keep the original of `library` in this sketchbook. Existing entries are reused.
+    pub fn store_library(&self, library: &Library) -> Result<()> {
+        let original = library.original.as_ref().ok_or_else(|| library.missing())?;
+        if engine::tree_sha(&libraries::plain(original)) != library.base {
+            return Err(format!("{}: original files do not match the recorded digest", library.dir).into());
+        }
+        let store = private_child(&pinned(&self.0), STORE)?;
+        let root = pinned(&store);
+        if root.join(&library.base).symlink_metadata().is_ok() {
+            return Ok(());
+        }
+        let stage_name = format!(".stage-{}", library.base);
+        let stage = root.join(&stage_name);
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&stage)
+            .map_err(|e| format!("Check {STORE}/{stage_name} for an interrupted library import: {e}"))?;
+        let mut written = Written::default();
+        let result = (|| -> Result<()> {
+            let files = stage.join("files");
+            DirBuilder::new().mode(0o700).create(&files)?;
+            written.dirs.push(files.clone());
+            written.tree(&files, original)?;
+            File::open(&stage)?.sync_all()?;
+            let name = CString::new(library.base.as_str())?;
+            let from = CString::new(stage_name.as_str())?;
+            let fd = store.as_raw_fd();
+            // SAFETY: NUL-terminated single names relative to the pinned, open store descriptor.
+            if unsafe { libc::renameat2(fd, from.as_ptr(), fd, name.as_ptr(), libc::RENAME_NOREPLACE) } != 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            written.undo();
+            let _ = fs::remove_dir(&stage);
+            return Err(e);
+        }
+        store.sync_all()?;
+        Ok(())
     }
     pub fn save(&self, p: &Project, base: Option<&Project>) -> Result<()> {
         p.check()?;
         let root = pinned(&self.0);
         let stage = root.join(".siflux-stage");
-        if let Some(old) = base {
-            if old.name != p.name || &self.open(&p.name)? != old {
-                return Err("Files changed on disk. Save a copy.".into());
-            }
-        } else if self.names()?.len() >= 250 {
-            return Err("Sketchbook full".into());
+        // Keep originals here too, for example after opening a copy from another sketchbook.
+        for library in p.libraries.iter().filter(|l| l.original.is_some()) {
+            self.store_library(library)?;
+        }
+        if let Some(old) = base
+            && (old.name != p.name || &self.load(&p.name)? != old)
+        {
+            return Err("Files changed on disk. Save a copy.".into());
         }
         DirBuilder::new()
             .mode(0o700)
@@ -199,19 +457,35 @@ impl Book {
             .map_err(|e| format!("Check .siflux-stage for an interrupted save: {e}"))?;
         let dir = open(&stage, true)?;
         let dest = pinned(&dir);
-        let mut written = Vec::new();
+        let mut written = Written::default();
         let mut prepare = || -> Result<()> {
             for (name, text) in &p.files {
                 write_new(&dest.join(name), text.as_bytes())?;
-                written.push(name.clone());
+                written.files.push(dest.join(name));
             }
             if let Some(graph) = &p.graph {
                 write_new(&dest.join("circuit.json"), &serde_json::to_vec(graph)?)?;
-                written.push("circuit.json".into());
+                written.files.push(dest.join("circuit.json"));
+            }
+            if !p.libraries.is_empty() {
+                write_new(&dest.join(LOCK), &lock_bytes(p)?)?;
+                written.files.push(dest.join(LOCK));
+            }
+            let copies: Vec<_> = p.libraries.iter().filter_map(|l| Some((&l.dir, l.edited.as_ref()?))).collect();
+            if !copies.is_empty() {
+                let folder = dest.join(LIBRARY_DIR);
+                DirBuilder::new().mode(0o700).create(&folder)?;
+                written.dirs.push(folder.clone());
+                for (dir, files) in copies {
+                    let root = folder.join(dir);
+                    DirBuilder::new().mode(0o700).create(&root)?;
+                    written.dirs.push(root.clone());
+                    written.tree(&root, files)?;
+                }
             }
             dir.sync_all()?;
             if let Some(old) = base
-                && &self.open(&p.name)? != old
+                && &self.load(&p.name)? != old
             {
                 return Err("Project changed while saving".into());
             }
@@ -226,9 +500,7 @@ impl Book {
             Ok(())
         };
         if let Err(e) = prepare() {
-            for name in written {
-                let _ = fs::remove_file(dest.join(name));
-            }
+            written.undo();
             let _ = fs::remove_dir(stage);
             return Err(e);
         }
@@ -243,6 +515,17 @@ impl Book {
             }
             if old.graph.is_some() {
                 fs::remove_file(pinned(&previous).join("circuit.json"))?
+            }
+            if !old.libraries.is_empty() {
+                fs::remove_file(pinned(&previous).join(LOCK))?
+            }
+            let copies: Vec<_> = old.libraries.iter().filter_map(|l| Some((&l.dir, l.edited.as_ref()?))).collect();
+            if !copies.is_empty() {
+                let folder = pinned(&previous).join(LIBRARY_DIR);
+                for (dir, files) in copies {
+                    remove_tree(&folder.join(dir), files)?;
+                }
+                fs::remove_dir(folder)?;
             }
             fs::remove_dir(stage)?;
         }
@@ -294,9 +577,11 @@ impl Book {
         Ok(())
     }
     pub fn draft(&self) -> Result<Option<Project>> {
-        let draft: Option<Project> = self.read_json(".rust-draft", 4_000_000)?;
-        if let Some(p) = &draft {
+        // SiFlux writes drafts itself, and edited library copies have no size limit.
+        let mut draft: Option<Project> = self.read_json(".rust-draft", u64::MAX >> 1)?;
+        if let Some(p) = &mut draft {
             p.check()?;
+            self.hydrate(p)?;
         }
         Ok(draft)
     }

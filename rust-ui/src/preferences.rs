@@ -27,6 +27,10 @@ pub struct Preferences {
     ai_disabled: bool,
     #[serde(default)]
     confirm_hardware: bool,
+    /// Toolbar destination is a USB board rather than the simulator. The port itself is
+    /// not remembered: it is picked again each session so a stale tty is never targeted.
+    #[serde(default)]
+    on_board: bool,
 }
 
 impl App {
@@ -68,6 +72,10 @@ impl App {
             dev: self.dev,
             ai_disabled: self.ai_disabled,
             confirm_hardware: self.confirm_hardware,
+            #[cfg(target_os = "linux")]
+            on_board: self.on_board,
+            #[cfg(not(target_os = "linux"))]
+            on_board: false,
         })
     }
 
@@ -98,6 +106,10 @@ impl App {
         self.agent.turbo = !self.ai_disabled && prefs.turbo && !prefs.chat_only;
         self.dev = prefs.dev;
         self.confirm_hardware = prefs.confirm_hardware;
+        #[cfg(target_os = "linux")]
+        {
+            self.on_board = prefs.on_board;
+        }
         Ok(())
     }
 }

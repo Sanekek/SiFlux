@@ -10,7 +10,14 @@ const BAUD_RATES: &[u32] = &[
     1500000, 2000000, 3000000, 4000000,
 ];
 
-fn baud_picker(ui: &mut Ui, baud: &mut u32, draft: &mut String) {
+fn baud_picker(ui: &mut Ui, baud: &mut u32, draft: &mut String, physical_linux: bool) {
+    #[cfg(target_os = "linux")]
+    let supported = |rate: u32| !physical_linux || embedded_lab::desktop::ports::monitor::is_supported_baud(rate);
+    #[cfg(not(target_os = "linux"))]
+    let supported = |_: u32| {
+        let _ = physical_linux;
+        true
+    };
     ComboBox::from_id_salt("serial-baud")
         .width(114.)
         .height(360.)
@@ -22,7 +29,8 @@ fn baud_picker(ui: &mut Ui, baud: &mut u32, draft: &mut String) {
             ui.horizontal(|ui| {
                 let field = ui
                     .add(TextEdit::singleline(draft).hint_text("Custom baud").desired_width(210.).char_limit(32));
-                let rate = draft.trim().parse::<std::num::NonZeroU32>().ok();
+                let parsed = draft.trim().parse::<std::num::NonZeroU32>().ok();
+                let rate = parsed.filter(|r| supported(r.get()));
                 let apply = ui.add_enabled(rate.is_some(), Button::new("Apply")).clicked();
                 if let Some(rate) = rate {
                     if apply || (field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) {
@@ -31,7 +39,12 @@ fn baud_picker(ui: &mut Ui, baud: &mut u32, draft: &mut String) {
                         ui.close();
                     }
                 } else if !draft.is_empty() {
-                    field.on_hover_text("Enter a whole number from 1 to 4,294,967,295");
+                    let tip = if parsed.is_some() {
+                        "Unsupported Linux baud rate. Choose a standard rate such as 9600 or 115200."
+                    } else {
+                        "Enter a whole number from 1 to 4,294,967,295"
+                    };
+                    field.on_hover_text(tip);
                     ui.colored_label(Color32::LIGHT_RED, "!");
                 }
             });
@@ -43,8 +56,9 @@ fn baud_picker(ui: &mut Ui, baud: &mut u32, draft: &mut String) {
             widgets.inactive.bg_fill = rgb(0x48494c);
             widgets.hovered.bg_fill = rgb(0x696b70);
             widgets.active.bg_fill = rgb(0x85888e);
+            let rates: Vec<u32> = BAUD_RATES.iter().copied().filter(|&r| supported(r)).collect();
             ScrollArea::vertical().id_salt("baud-presets").max_height(262.).show(ui, |ui| {
-                for row in BAUD_RATES.chunks(4) {
+                for row in rates.chunks(4) {
                     ui.horizontal(|ui| {
                         for &rate in row {
                             if ui
@@ -101,14 +115,14 @@ impl Icon {
             if active || response.hovered() || response.has_focus() || response.is_pointer_button_down_on() {
                 p.rect(
                     rect,
-                    4.,
+                    2.,
                     if active { rgb(0x293747) } else { style.weak_bg_fill },
                     BUTTON_BORDER,
                     StrokeKind::Inside,
                 );
             }
             if response.has_focus() {
-                p.rect_stroke(rect, 4., style.fg_stroke, StrokeKind::Inside);
+                p.rect_stroke(rect, 2., style.fg_stroke, StrokeKind::Inside);
             }
             let ink = Stroke::new(1.6_f32, if active { ACCENT } else { INK });
             let c = rect.center();
@@ -212,7 +226,7 @@ impl SerialView {
             let size = vec2((ui.available_width() - 144.).max(60.), 26.);
             let (_, rect) = ui.allocate_space(size);
             let p = ui.painter().clone();
-            p.rect_filled(rect, 6., PAPER);
+            p.rect_filled(rect, 2., PAPER);
             let edit = pane(ui, rect, "serial-message").add_enabled(
                 live,
                 TextEdit::singleline(&mut self.message)
@@ -254,7 +268,7 @@ impl SerialView {
             } else {
                 BORDER
             };
-            p.rect_stroke(rect, 6., Stroke::new(1_f32, color), StrokeKind::Inside);
+            p.rect_stroke(rect, 2., Stroke::new(1_f32, color), StrokeKind::Inside);
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             let clicked = Icon::Send.with_hint(ui, preview, reason.is_none(), reason.unwrap_or_default());
             if (clicked || enter) && live {
@@ -308,9 +322,14 @@ impl Monitor {
         };
         let has_bytes = !stream.1.is_empty();
         let total = omitted + stream.1.len() as u64;
+        #[cfg(target_os = "linux")]
+        let physical_status =
+            self.physical.as_ref().map(|p| (p.status_label(), p.location.clone(), p.rx_burst, p.tx_error.clone()));
         let busy = self.busy();
         let mut disconnect = false;
         let mut connect = false;
+        let prev_baud = self.baud;
+        let on_board = matches!(self.destination, super::Destination::Board(_));
         let view = &mut self.serial;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             #[cfg(target_os = "linux")]
@@ -318,22 +337,67 @@ impl Monitor {
                 if ui.button("Disconnect").on_hover_text("Close the port and release its lock.").clicked() {
                     disconnect = true;
                 }
-            } else if ui
-                .button("Connect…")
-                .on_hover_text("Open a physical USB serial monitor. Sending requires separate approval.")
-                .clicked()
-            {
-                connect = true;
-            }
-            if !physical_active {
-                if ui.add_enabled(!busy && has_bytes, Button::new("Replay 8N1")).clicked() {
-                    view.cleared = 0;
-                    self.playback = Some(Instant::now());
+            } else if on_board {
+                let (label, tip) = match &self.destination {
+                    super::Destination::Board(Some(tty)) => (
+                        "Connect",
+                        format!("Open /dev/{tty} at the selected baud rate. Sending requires approval."),
+                    ),
+                    _ => ("Connect…", "Choose a USB port, then open the serial monitor.".to_owned()),
+                };
+                if ui.button(label).on_hover_text(tip).clicked() {
+                    connect = true;
                 }
-                baud_picker(ui, &mut self.baud, &mut view.baud_draft);
             }
+            if !physical_active && !on_board && ui.add_enabled(!busy && has_bytes, Button::new("Replay 8N1")).clicked() {
+                view.cleared = 0;
+                self.playback = Some(Instant::now());
+            }
+            baud_picker(ui, &mut self.baud, &mut view.baud_draft, physical_active);
             ui.add(Label::new(RichText::new(format!("{total} bytes · {omitted} omitted")).weak()).truncate());
+            #[cfg(target_os = "linux")]
+            if let Some(((color, label), location, rx_burst, tx_error)) = physical_status {
+                let mut content_w = 8. + 6. + ui.painter().layout_no_wrap(label.clone(), FontId::monospace(12.), color).size().x;
+                if rx_burst {
+                    content_w += 6. + ui.painter().layout_no_wrap("RX burst".to_owned(), FontId::monospace(11.), rgb(0xdfbf93)).size().x;
+                }
+                if tx_error.is_some() {
+                    content_w += 6. + ui.painter().layout_no_wrap("TX error".to_owned(), FontId::monospace(11.), Color32::LIGHT_RED).size().x;
+                }
+                let avail_w = ui.available_width();
+                let left_pad = ((avail_w - content_w) * 0.5).max(0.);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.;
+                    if left_pad > 0. {
+                        ui.add_space(left_pad);
+                    }
+                    let (dot, _) = ui.allocate_exact_size(vec2(8., 14.), Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 3.2, color);
+                    ui.add(Label::new(RichText::new(label).color(color).size(12.)).truncate())
+                        .on_hover_text(format!("USB {location}"));
+                    if rx_burst {
+                        ui.colored_label(rgb(0xdfbf93), RichText::new("RX burst").size(11.))
+                            .on_hover_text(
+                                "RX exceeded baud rate · buffered or repeated data possible. Check sequence numbers before relying on message counts or timing.",
+                            );
+                    }
+                    if let Some(error) = tx_error {
+                        ui.colored_label(Color32::LIGHT_RED, RichText::new("TX error").size(11.))
+                            .on_hover_text(format!("TX · {error}"));
+                    }
+                });
+            }
         });
+        #[cfg(target_os = "linux")]
+        if physical_active
+            && self.baud != prev_baud
+            && let Some(physical) = &mut self.physical
+            && !physical.set_baud(self.baud)
+        {
+            self.baud = physical.baud;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = prev_baud;
         #[cfg(target_os = "linux")]
         if disconnect {
             self.disconnect_physical();
@@ -348,41 +412,9 @@ impl Monitor {
 
     pub(super) fn serial(&mut self, ui: &mut Ui, wiring: bool) {
         #[cfg(target_os = "linux")]
-        let physical_info = self.physical.as_ref().map(|p| {
-            (p.status_label(), p.location.clone(), p.is_active(), p.allow_tx, p.tx_pending, p.tx_error.clone())
-        });
+        let physical_info = self.physical.as_ref().map(|p| (p.is_active(), p.allow_tx, p.tx_pending));
         #[cfg(target_os = "linux")]
-        if let Some(((color, label), location, active, _, _, tx_error)) = &physical_info {
-            let rx_burst = self.physical.as_ref().is_some_and(|p| p.rx_burst);
-            Frame::NONE
-                .fill(rgb(0x1c1e21))
-                .stroke(SEP)
-                .corner_radius(3)
-                .inner_margin(Margin::symmetric(8, 3))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        let (dot, _) = ui.allocate_exact_size(vec2(8., 14.), Sense::hover());
-                        ui.painter().circle_filled(dot.center(), 3.2, *color);
-                        ui.add(Label::new(RichText::new(label).color(*color).size(11.5)).truncate())
-                            .on_hover_text(format!("USB {location}"));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if let Some(error) = tx_error {
-                                ui.colored_label(Color32::LIGHT_RED, RichText::new("TX error").size(11.))
-                                    .on_hover_text(format!("TX · {error}"));
-                            }
-                            if rx_burst {
-                                ui.colored_label(rgb(0xdfbf93), RichText::new("RX burst").size(11.))
-                                    .on_hover_text(
-                                        "RX exceeded baud rate · buffered or repeated data possible. Check sequence numbers before relying on message counts or timing.",
-                                    );
-                            }
-                            let _ = active;
-                        });
-                    });
-                });
-            ui.add_space(2.);
-        } else if self.result["measurement"]["uart_port"] == "Serial1" {
+        if physical_info.is_none() && self.result["measurement"]["uart_port"] == "Serial1" {
             ui.label("Serial1 (UART1) output · USB Serial is unavailable.");
         }
         #[cfg(not(target_os = "linux"))]
@@ -508,8 +540,7 @@ impl Monitor {
         let area = ui.available_rect_before_wrap();
         let (lines, composer) = area.split_top_bottom_at_y((area.bottom() - 31.).max(area.top()));
         #[cfg(target_os = "linux")]
-        let physical_mode =
-            physical_info.as_ref().map(|(_, _, active, allow_tx, pending, _)| (*active, *allow_tx, *pending));
+        let physical_mode = physical_info;
         #[cfg(not(target_os = "linux"))]
         let physical_mode: Option<(bool, bool, bool)> = None;
         let op = if physical_mode.is_some() {
@@ -518,6 +549,11 @@ impl Monitor {
             self.worker.as_ref().filter(|w| w.interactive && !w.handle.is_finished()).map(|w| &w.op)
         };
         let esp_mode = self.source.as_ref().and_then(|(_, board)| esp_uart_mode(board));
+        let board_hint = match &self.destination {
+            super::Destination::Board(Some(tty)) => Some(format!("Connect to /dev/{tty} to send")),
+            super::Destination::Board(None) => Some("Choose a USB port in the toolbar to send".to_owned()),
+            super::Destination::Simulator => None,
+        };
         let unavailable = if let Some((active, allow_tx, pending)) = physical_mode {
             if !allow_tx {
                 Some("Read-only session · enable TX when connecting")
@@ -533,8 +569,8 @@ impl Monitor {
                 Some(_) if esp_mode == Some(EspUartMode::TxOnly) => {
                     Some("ESP32-S2 prototype · UART TX only (send unavailable)")
                 }
-                None if wiring => Some("Start a live simulation (F5) to send"),
-                None => Some("Start a live simulation (Shift+F5) to send"),
+                None if board_hint.is_some() => board_hint.as_deref(),
+                None => Some("Start a live simulation (F5) to send"),
                 Some(_) if self.contacts.paused => Some("Resume to send"),
                 Some(_) if self.contacts.stop || self.contacts.restart => Some("Simulation stopping"),
                 Some(op) => match op.uart_status() {
@@ -578,6 +614,7 @@ impl Monitor {
             scroll_style(&mut lines);
         }
         let row_height = lines.text_style_height(&TextStyle::Monospace);
+        let not_connected = physical_mode.is_none() && op.is_none() && board_hint.is_some();
         lines.spacing_mut().item_spacing.y = 0.;
         let rows = output.split_terminator('\n').count().max(1);
         let mut scroll = ScrollArea::both()
@@ -596,6 +633,8 @@ impl Monitor {
                     "No matching lines"
                 } else if view.cleared > omitted {
                     "Output cleared"
+                } else if not_connected {
+                    "Not connected"
                 } else {
                     "No serial output"
                 });

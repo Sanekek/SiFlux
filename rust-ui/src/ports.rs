@@ -2,6 +2,7 @@ use crate::theme::{self, BORDER, FIELD, INK, MUTED, SEP, rgb, text};
 use eframe::egui::*;
 use embedded_lab::desktop::ports::{Inventory, Port, discover};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 type Scan = Result<Inventory, String>;
 
@@ -106,6 +107,277 @@ pub fn target_card(ui: &mut Ui, rows: &[(&str, String, bool)]) {
     });
 }
 
+/// A destination chosen in the toolbar popover.
+pub enum Pick {
+    Simulator,
+    Port(Port),
+}
+
+/// Destination marks: a diamond for the simulator, a square for a USB board.
+#[derive(Clone, Copy)]
+pub enum Mark {
+    Simulator(Color32),
+    Board(Color32),
+}
+
+/// Paints a USB board destination mark.
+pub fn square(p: &Painter, center: Pos2, color: Color32) {
+    p.rect_filled(Rect::from_center_size(center, vec2(6., 6.)), 0., color);
+}
+
+/// Paints the simulator destination mark: a small diamond.
+pub fn diamond(p: &Painter, center: Pos2, r: f32, color: Color32) {
+    let points = vec![center - vec2(0., r), center + vec2(r, 0.), center + vec2(0., r), center - vec2(r, 0.)];
+    p.add(Shape::convex_polygon(points, color, Stroke::NONE));
+}
+
+/// One menu row: name, muted right-hand text and, when checked, the board picker's
+/// filled highlight and trailing check mark. Returns the row response.
+fn menu_row(
+    ui: &mut Ui,
+    id: Id,
+    checked: bool,
+    mark: Mark,
+    name: &str,
+    (right, right_color): (&str, Color32),
+    enabled: bool,
+) -> Response {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 32.), Sense::hover());
+    let res = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
+    let p = ui.painter();
+    let row = rect.shrink2(vec2(4., 1.));
+    if checked || (enabled && res.hovered()) {
+        p.rect_filled(row, 2., if checked { rgb(0x313337) } else { rgb(0x292a2d) });
+    }
+    let mut right_edge = row.right() - 10.;
+    if checked {
+        let v = pos2(row.right() - 15., row.center().y);
+        p.add(Shape::line(
+            vec![v - vec2(5., 0.), v + vec2(-1., 3.), v + vec2(5., -4.)],
+            Stroke::new(1.3_f32, MUTED),
+        ));
+        right_edge -= 22.;
+    }
+    let right_galley = p.layout_no_wrap(right.to_owned(), FontId::monospace(11.5), right_color);
+    let right_x = right_edge - right_galley.size().x;
+    p.galley(pos2(right_x, row.center().y - right_galley.size().y / 2.), right_galley, right_color);
+    let at = pos2(row.left() + 15., row.center().y);
+    match mark {
+        Mark::Simulator(color) => diamond(p, at, 4., color),
+        Mark::Board(color) => square(p, at, color),
+    }
+    let name_rect = Rect::from_min_max(pos2(row.left() + 28., row.top()), pos2(right_x - 10., row.bottom()));
+    let color = if checked {
+        Color32::WHITE
+    } else if enabled {
+        INK
+    } else {
+        MUTED
+    };
+    text(&p.with_clip_rect(name_rect), name_rect.left_center(), Align2::LEFT_CENTER, name, 12.5, color);
+    res
+}
+
+fn menu_separator(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.), Sense::hover());
+    ui.painter().hline(rect.x_range(), rect.center().y, SEP);
+}
+
+/// Hover details for a USB row; kept out of the menu itself to reduce clutter.
+fn port_details(port: &Port) -> String {
+    let mut out = format!(
+        "{}\n/dev/{}\nUSB {:04x}:{:04x} · {}",
+        friendly_bridge(port),
+        port.tty,
+        port.vendor,
+        port.product,
+        port.driver.as_deref().unwrap_or("no driver")
+    );
+    if let Some(serial) = &port.serial {
+        out.push_str(&format!("\nSerial {serial}"));
+    }
+    out
+}
+
+/// Live port list for the toolbar menu. Rescans once a second while the menu is shown,
+/// never runs two scans at once, and keeps the last list on screen during a rescan.
+/// Scans read sysfs only; no tty is opened.
+pub struct Watch {
+    shown: Option<Scan>,
+    scan: Option<Receiver<Scan>>,
+    due: Instant,
+}
+
+const RESCAN: Duration = Duration::from_secs(1);
+
+impl Watch {
+    pub fn new() -> Self {
+        Self { shown: None, scan: None, due: Instant::now() }
+    }
+    /// A fixed list that never rescans, for tests.
+    #[cfg(test)]
+    pub fn fixed(scan: Scan) -> Self {
+        Self { shown: Some(scan), scan: None, due: Instant::now() + Duration::from_secs(3600) }
+    }
+    /// Rescans on the next frame, keeping the current list until the scan finishes.
+    pub fn rescan_now(&mut self) {
+        self.due = Instant::now();
+    }
+    fn tick(&mut self, ctx: &Context) {
+        if let Some(rx) = &self.scan {
+            let done = match rx.try_recv() {
+                Ok(scan) => Some(scan),
+                Err(TryRecvError::Disconnected) => Some(Err("Scan interrupted".into())),
+                Err(TryRecvError::Empty) => None,
+            };
+            if let Some(scan) = done {
+                self.shown = Some(scan);
+                self.scan = None;
+                self.due = Instant::now() + RESCAN;
+            }
+        }
+        let now = Instant::now();
+        if self.scan.is_none() {
+            if now >= self.due {
+                match spawn_scan(ctx) {
+                    Ok(rx) => self.scan = Some(rx),
+                    Err(error) => {
+                        self.shown = Some(Err(error));
+                        self.due = now + RESCAN;
+                    }
+                }
+            } else {
+                // Only scheduled while the menu is drawn, so a closed menu stops polling.
+                ctx.request_repaint_after(self.due - now);
+            }
+        }
+    }
+
+    /// Toolbar destination menu: the simulator, then USB ports. Picking only selects a
+    /// destination; no port is opened. `current` is the selected port while the
+    /// board is the destination. Port details live in each row's hover text.
+    pub fn popover(
+        &mut self,
+        ui: &mut Ui,
+        on_sim: bool,
+        sim_available: bool,
+        current: Option<&Port>,
+    ) -> Option<Pick> {
+        self.tick(ui.ctx());
+        let width = 264.;
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing = vec2(0., 0.);
+        let mut picked = None;
+        Frame::NONE.inner_margin(Margin::symmetric(0, 4)).show(ui, |ui| {
+            ui.set_width(width);
+            let sim = menu_row(
+                ui,
+                ui.id().with("port-pop-sim"),
+                on_sim,
+                Mark::Simulator(if sim_available { theme::SIM } else { MUTED }),
+                "Simulator",
+                (if sim_available { "" } else { "Build only" }, MUTED),
+                true,
+            );
+            if sim
+                .on_hover_text(if sim_available {
+                    "Offline · nothing touches USB"
+                } else {
+                    "No simulator for this board"
+                })
+                .clicked()
+            {
+                picked = Some(Pick::Simulator);
+            }
+            menu_separator(ui);
+            let warn = rgb(0xdfbf93);
+            let note = |ui: &mut Ui, label: &str, color: Color32| {
+                let (rect, _) = ui.allocate_exact_size(vec2(width, 30.), Sense::hover());
+                text(
+                    &ui.painter().with_clip_rect(rect),
+                    rect.left_center() + vec2(14., 0.),
+                    Align2::LEFT_CENTER,
+                    label,
+                    12.,
+                    color,
+                );
+            };
+            match &self.shown {
+                None => note(ui, "Scanning…", MUTED),
+                Some(Err(error)) => {
+                    let (rect, _) = ui.allocate_exact_size(vec2(width, 30.), Sense::hover());
+                    text(
+                        &ui.painter().with_clip_rect(rect),
+                        rect.left_center() + vec2(14., 0.),
+                        Align2::LEFT_CENTER,
+                        "Scan failed · retrying",
+                        12.,
+                        Color32::LIGHT_RED,
+                    );
+                    ui.interact(rect, ui.id().with("port-pop-error"), Sense::hover())
+                        .on_hover_text(error.as_str());
+                }
+                Some(Ok(rows)) => {
+                    let complete = !rows.truncated && rows.skipped == 0;
+                    if rows.truncated {
+                        note(ui, "List incomplete", warn);
+                    } else if rows.skipped > 0 {
+                        note(ui, &format!("{} unreadable", rows.skipped), warn);
+                    } else if rows.ports.is_empty() {
+                        note(ui, "No USB boards", MUTED);
+                    }
+                    ScrollArea::vertical().max_height(208.).show(ui, |ui| {
+                        for port in &rows.ports {
+                            let valid = complete && port.driver.is_some();
+                            let checked = current.is_some_and(|c| c == port);
+                            let (right, color) = if port.driver.is_none() {
+                                ("No driver", warn)
+                            } else {
+                                (port.tty.as_str(), MUTED)
+                            };
+                            let row = menu_row(
+                                ui,
+                                ui.id().with(("port-pop-row", &port.tty)),
+                                checked,
+                                Mark::Board(if valid { crate::TEAL } else { warn }),
+                                friendly_bridge(port),
+                                (right, color),
+                                valid,
+                            );
+                            let details = port_details(port);
+                            let row = if valid {
+                                row.on_hover_text(details)
+                            } else {
+                                row.on_hover_text(format!(
+                                    "{details}\n\nCheck the driver. The list updates every second."
+                                ))
+                            };
+                            if valid && row.clicked() {
+                                picked = Some(Pick::Port(port.clone()));
+                            }
+                        }
+                    });
+                }
+            }
+        });
+        picked
+    }
+}
+
+fn spawn_scan(ctx: &Context) -> Result<Receiver<Scan>, String> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let ctx = ctx.clone();
+    std::thread::Builder::new()
+        .name("usb-inventory".into())
+        .spawn(move || {
+            let _ = tx.send(discover().map_err(|e| e.to_string()));
+            ctx.request_repaint();
+        })
+        .map(|_| rx)
+        .map_err(|e| e.to_string())
+}
+
 pub enum Ports {
     Loading(Receiver<Scan>),
     Ready(Scan),
@@ -113,14 +385,9 @@ pub enum Ports {
 
 impl Ports {
     pub fn load(ctx: &Context) -> Self {
-        let (tx, rx) = mpsc::sync_channel(1);
-        let ctx = ctx.clone();
-        match std::thread::Builder::new().name("usb-inventory".into()).spawn(move || {
-            let _ = tx.send(discover().map_err(|e| e.to_string()));
-            ctx.request_repaint();
-        }) {
-            Ok(_) => Self::Loading(rx),
-            Err(e) => Self::Ready(Err(e.to_string())),
+        match spawn_scan(ctx) {
+            Ok(rx) => Self::Loading(rx),
+            Err(e) => Self::Ready(Err(e)),
         }
     }
 
@@ -163,169 +430,6 @@ impl Ports {
                 .inner
             })
             .inner
-    }
-
-    /// Compact toolbar dropdown popover. Returns `Some(choice)` when user picks or clears a port.
-    pub fn popover(&mut self, ui: &mut Ui, current: Option<&Port>) -> Option<Option<Port>> {
-        self.poll();
-        let width = 336.;
-        ui.set_width(width);
-        ui.spacing_mut().item_spacing = vec2(6., 0.);
-        // Header strip
-        let (head, _) = ui.allocate_exact_size(vec2(width, 34.), Sense::hover());
-        let p = ui.painter();
-        p.rect_filled(head, CornerRadius { nw: 3, ne: 3, ..Default::default() }, rgb(0x1e1f22));
-        p.hline(head.x_range(), head.bottom() - 0.5, SEP);
-        text(p, head.left_center() + vec2(12., 0.), Align2::LEFT_CENTER, "USB serial port", 12.5, INK);
-        let refresh_rect = Rect::from_min_size(head.right_top() + vec2(-76., 5.), vec2(66., 24.));
-        let mut refresh_pane = theme::pane(ui, refresh_rect, "port-pop-refresh");
-        if refresh_pane
-            .add_enabled(
-                matches!(self, Self::Ready(_)),
-                Button::new(RichText::new("Refresh").size(11.5).color(MUTED))
-                    .min_size(refresh_rect.size())
-                    .corner_radius(2),
-            )
-            .clicked()
-        {
-            *self = Self::load(ui.ctx());
-        }
-
-        let mut picked: Option<Option<Port>> = None;
-        Frame::NONE.inner_margin(Margin::symmetric(8, 8)).show(ui, |ui| {
-            ui.set_width(width - 16.);
-            ui.spacing_mut().item_spacing = vec2(6., 6.);
-            match self {
-                Self::Loading(_) => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(RichText::new("Scanning USB ports…").color(MUTED).size(12.));
-                    });
-                }
-                Self::Ready(Err(error)) => {
-                    ui.colored_label(Color32::LIGHT_RED, format!("Could not list ports. {error}"));
-                }
-                Self::Ready(Ok(rows)) => {
-                    if rows.truncated {
-                        ui.colored_label(rgb(0xdfbf93), "Scan limit reached. List is incomplete.");
-                    }
-                    if rows.skipped > 0 {
-                        ui.colored_label(
-                            rgb(0xdfbf93),
-                            format!("Skipped {} unreadable device(s). Refresh to retry.", rows.skipped),
-                        );
-                    } else if rows.ports.is_empty() && !rows.truncated {
-                        ui.label(
-                            RichText::new("No USB serial boards found.\nPlug in a board and click Refresh.")
-                                .color(MUTED)
-                                .size(12.),
-                        );
-                    }
-                    let complete = !rows.truncated && rows.skipped == 0;
-                    ScrollArea::vertical().max_height(220.).show(ui, |ui| {
-                        for port in &rows.ports {
-                            let is_current = current.is_some_and(|c| c == port);
-                            let valid = complete && port.driver.is_some();
-                            let fill = if is_current { rgb(0x20282a) } else { FIELD };
-                            let resp = Frame::NONE
-                                .fill(fill)
-                                .stroke(Stroke::new(1_f32, if is_current { crate::TEAL } else { BORDER }))
-                                .corner_radius(3)
-                                .inner_margin(Margin::symmetric(9, 7))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        let dot_color = if is_current {
-                                            crate::TEAL
-                                        } else if valid {
-                                            MUTED
-                                        } else {
-                                            rgb(0xdfbf93)
-                                        };
-                                        let (dot, _) = ui.allocate_exact_size(vec2(8., 14.), Sense::hover());
-                                        ui.painter().circle_filled(dot.center(), 3.2, dot_color);
-                                        ui.label(
-                                            RichText::new(friendly_bridge(port)).color(INK).size(12.5).strong(),
-                                        );
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            if is_current {
-                                                ui.label(RichText::new("Selected").color(crate::TEAL).size(11.));
-                                            } else {
-                                                ui.monospace(
-                                                    RichText::new(format!("/dev/{}", port.tty))
-                                                        .color(MUTED)
-                                                        .size(11.5),
-                                                );
-                                            }
-                                        });
-                                    });
-                                    let sub = match &port.serial {
-                                        Some(sn) => format!(
-                                            "/dev/{} · {:04x}:{:04x} · SN {}",
-                                            port.tty, port.vendor, port.product, sn
-                                        ),
-                                        None => format!(
-                                            "/dev/{} · {:04x}:{:04x} · {}",
-                                            port.tty,
-                                            port.vendor,
-                                            port.product,
-                                            port.driver.as_deref().unwrap_or("Unknown driver")
-                                        ),
-                                    };
-                                    ui.add(Label::new(RichText::new(sub).color(MUTED).size(11.)).truncate());
-                                })
-                                .response;
-                            let click = ui.interact(
-                                resp.rect,
-                                ui.id().with(("port-pop-row", &port.tty)),
-                                if valid { Sense::click() } else { Sense::hover() },
-                            );
-                            if valid && click.hovered() {
-                                ui.painter().rect_stroke(
-                                    resp.rect,
-                                    3.,
-                                    Stroke::new(1_f32, rgb(0x696b70)),
-                                    StrokeKind::Inside,
-                                );
-                            }
-                            if click.clicked() && valid {
-                                picked = Some(Some(port.clone()));
-                            } else if !valid {
-                                click.on_hover_text("Check the driver and refresh the full port list.");
-                            }
-                        }
-                    });
-                }
-            }
-        });
-        // Footer note
-        let (foot, _) = ui.allocate_exact_size(vec2(width, 28.), Sense::hover());
-        let p = ui.painter();
-        p.rect_filled(foot, CornerRadius { sw: 3, se: 3, ..Default::default() }, rgb(0x17181a));
-        p.hline(foot.x_range(), foot.top() + 0.5, SEP);
-        text(
-            p,
-            foot.left_center() + vec2(10., 0.),
-            Align2::LEFT_CENTER,
-            "Target only · port stays closed",
-            11.,
-            MUTED,
-        );
-        if current.is_some() {
-            let clear_rect = Rect::from_min_size(foot.right_top() + vec2(-58., 3.), vec2(50., 22.));
-            let mut clear_pane = theme::pane(ui, clear_rect, "port-pop-clear");
-            if clear_pane
-                .add(
-                    Button::new(RichText::new("Clear").size(11.).color(MUTED))
-                        .frame(false)
-                        .min_size(clear_rect.size()),
-                )
-                .clicked()
-            {
-                picked = Some(None);
-            }
-        }
-        picked
     }
 
     pub fn refresh(&mut self, ui: &mut Ui) {
@@ -425,4 +529,46 @@ impl Ports {
         }
         selected
     }
+}
+
+#[test]
+fn watch_keeps_the_last_list_until_a_rescan_finishes() {
+    let ctx = Context::default();
+    let list = |tty: &str| {
+        Ok(Inventory {
+            ports: vec![Port { tty: tty.into(), vendor: 1, product: 2, driver: Some("d".into()), serial: None }],
+            skipped: 0,
+            truncated: false,
+        })
+    };
+    let shown = |watch: &Watch| match &watch.shown {
+        Some(Ok(rows)) => rows.ports.first().map(|p| p.tty.clone()),
+        Some(Err(error)) => Some(error.clone()),
+        None => None,
+    };
+    let (tx, rx) = mpsc::sync_channel(1);
+    let far = Instant::now() + Duration::from_secs(3600);
+    let mut watch = Watch { shown: Some(list("ttyUSB0")), scan: Some(rx), due: far };
+    // A scan in flight keeps the old rows and never starts a second scan.
+    watch.tick(&ctx);
+    assert_eq!(shown(&watch).as_deref(), Some("ttyUSB0"));
+    assert!(watch.scan.is_some());
+    assert!(tx.send(list("ttyACM0")).is_ok());
+    watch.tick(&ctx);
+    assert_eq!(shown(&watch).as_deref(), Some("ttyACM0"));
+    assert!(watch.scan.is_none());
+    let wait = watch.due.saturating_duration_since(Instant::now());
+    assert!(wait > Duration::from_millis(900) && wait <= RESCAN, "{wait:?}");
+    // Before the deadline nothing is scanned.
+    watch.tick(&ctx);
+    assert!(watch.scan.is_none());
+    // A finished scanner that never answered is reported, then retried later.
+    let (tx, rx) = mpsc::sync_channel::<Scan>(1);
+    drop(tx);
+    watch.scan = Some(rx);
+    watch.tick(&ctx);
+    assert_eq!(shown(&watch).as_deref(), Some("Scan interrupted"));
+    assert!(watch.scan.is_none() && watch.due > Instant::now());
+    watch.rescan_now();
+    assert!(watch.due <= Instant::now());
 }

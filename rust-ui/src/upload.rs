@@ -264,12 +264,6 @@ impl App {
                 self.upload = None;
                 self.dialog = Some(Dialog::Upload(Box::new(Flow::Pick(Ports::load(ctx)))));
             }
-            InlineAction::OpenSerial => {
-                self.upload = None;
-                self.monitor.tab = 2;
-                self.monitor.show = true;
-                self.monitor.connect_requested = true;
-            }
         }
     }
 }
@@ -279,7 +273,6 @@ pub(super) enum InlineAction {
     CancelBuild,
     Dismiss,
     PickPort,
-    OpenSerial,
 }
 
 pub(super) fn show_inline_banner(
@@ -287,75 +280,115 @@ pub(super) fn show_inline_banner(
     upload: &mut Option<InlineUpload>,
     sketch: &str,
     selected_port: Option<&Port>,
+    build_progress: (u8, String),
+    build_elapsed: Option<Duration>,
 ) -> InlineAction {
     let Some(state) = upload.as_mut() else {
         return InlineAction::None;
     };
     let mut action = InlineAction::None;
+    match state {
+        InlineUpload::Building => {
+            let (pct, stage) = if build_progress.1.is_empty() {
+                (build_progress.0.max(5), format!("Building {sketch}…"))
+            } else {
+                build_progress
+            };
+            let meta =
+                selected_port.map(|p| format!("{sketch} · /dev/{}", p.tty)).unwrap_or_else(|| sketch.to_owned());
+            if crate::run::build_view::progress_banner(
+                ui,
+                pct,
+                crate::theme::SIM,
+                &stage,
+                &meta,
+                build_elapsed,
+                true,
+            ) {
+                action = InlineAction::CancelBuild;
+            }
+            return action;
+        }
+        InlineUpload::Checking { port, .. } => {
+            let stage = format!("Checking /dev/{}…", port.tty);
+            let meta = friendly_bridge(port);
+            if crate::run::build_view::progress_banner(ui, 5, crate::TEAL, &stage, meta, None, true) {
+                action = InlineAction::Dismiss;
+            }
+            return action;
+        }
+        InlineUpload::Running { tty, job } => {
+            let (pct, stage) = if job.stopping {
+                (0, "Cancelling upload…")
+            } else {
+                match job.stage {
+                    Progress::Preparing => (5, "Preparing device and uploader…"),
+                    Progress::WritingAndVerifying => (10, "Writing and verifying flash…"),
+                    Progress::Flashing { percent } => (percent, "Flashing…"),
+                    Progress::Verifying { percent } => (percent, "Verifying flash…"),
+                    Progress::CheckingReport => (98, "Checking verification report…"),
+                }
+            };
+            let meta = format!("/dev/{tty}");
+            if crate::run::build_view::progress_banner(
+                ui,
+                pct,
+                crate::TEAL,
+                stage,
+                &meta,
+                Some(job.started.elapsed()),
+                !job.stopping,
+            ) {
+                job.stop();
+            }
+            return action;
+        }
+        _ => {}
+    }
+    if let InlineUpload::Verified { tty, bytes } = state {
+        let size = if *bytes >= 1024 * 1024 {
+            format!("{:.2} MB", *bytes as f64 / (1024. * 1024.))
+        } else if *bytes >= 1024 {
+            format!("{:.1} KB", *bytes as f64 / 1024.)
+        } else {
+            format!("{bytes} B")
+        };
+        ui.horizontal(|ui| {
+            Frame::NONE
+                .fill(rgb(0x18211f))
+                .stroke(Stroke::new(1_f32, rgb(0x2a453f)))
+                .corner_radius(2)
+                .inner_margin(Margin::symmetric(10, 5))
+                .show(ui, |ui| {
+                    ui.set_height(20.);
+                    ui.horizontal_centered(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.;
+                        ui.label(RichText::new(format!("✓ Uploaded {size} · /dev/{tty}")).color(crate::TEAL))
+                            .on_hover_text(format!("Verified {bytes} bytes on /dev/{tty}"));
+                        let (x_rect, x_res) = ui.allocate_exact_size(vec2(18., 18.), Sense::click());
+                        let x_res = x_res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Dismiss");
+                        let c = x_rect.center();
+                        let stroke = Stroke::new(1.4_f32, if x_res.hovered() { INK } else { MUTED });
+                        let d = 4.5;
+                        ui.painter().line_segment([c + vec2(-d, -d), c + vec2(d, d)], stroke);
+                        ui.painter().line_segment([c + vec2(d, -d), c + vec2(-d, d)], stroke);
+                        if x_res.clicked() {
+                            action = InlineAction::Dismiss;
+                        }
+                    });
+                });
+        });
+        ui.add_space(6.);
+        return action;
+    }
     let (fill, stroke) = match state {
-        InlineUpload::Verified { .. } => (rgb(0x172522), Stroke::new(1_f32, rgb(0x2f5c52))),
         InlineUpload::Failed(_) => (rgb(0x2a1b1d), Stroke::new(1_f32, rgb(0x69373c))),
         _ => (rgb(0x1c1f24), Stroke::new(1_f32, rgb(0x35414f))),
     };
-    Frame::NONE.fill(fill).stroke(stroke).corner_radius(3).inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| match state {
-            InlineUpload::Building => {
-                ui.spinner();
-                let target = selected_port.map(|p| format!(" for /dev/{}", p.tty)).unwrap_or_default();
-                ui.label(format!("Building {sketch}{target}…"));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Cancel").clicked() {
-                        action = InlineAction::CancelBuild;
-                    }
-                });
-            }
-            InlineUpload::Checking { port, .. } => {
-                ui.spinner();
-                ui.label(format!("Checking /dev/{} ({})…", port.tty, friendly_bridge(port)));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Cancel").clicked() {
-                        action = InlineAction::Dismiss;
-                    }
-                });
-            }
-            InlineUpload::Running { tty, job } => {
-                ui.spinner();
-                let stage = if job.stopping {
-                    "Cancelling upload…"
-                } else {
-                    match job.stage {
-                        Progress::Preparing => "Preparing device and uploader…",
-                        Progress::WritingAndVerifying => "Writing and verifying flash…",
-                        Progress::CheckingReport => "Checking verification report…",
-                    }
-                };
-                ui.label(format!("/dev/{tty} · {stage}"));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add_enabled(!job.stopping, Button::new("Cancel")).clicked() {
-                        job.stop();
-                    }
-                });
-            }
-            InlineUpload::Verified { tty, bytes } => {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("×").on_hover_text("Dismiss").clicked() {
-                        action = InlineAction::Dismiss;
-                    }
-                    if ui.button("Serial monitor").clicked() {
-                        action = InlineAction::OpenSerial;
-                    }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add(
-                            Label::new(
-                                RichText::new(format!("Verified {bytes} B on /dev/{tty}")).color(crate::TEAL),
-                            )
-                            .truncate(),
-                        );
-                    });
-                });
-            }
-            InlineUpload::Failed(reason) => {
+    Frame::NONE.fill(fill).stroke(stroke).corner_radius(2).inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
+        ui.set_width(ui.available_width().min(560.));
+        ui.horizontal(|ui| {
+            if let InlineUpload::Failed(reason) = state {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("×").on_hover_text("Dismiss").clicked() {
                         action = InlineAction::Dismiss;
@@ -393,6 +426,7 @@ pub(super) struct Job {
     upload: Arc<Upload>,
     progress: Receiver<Progress>,
     stage: Progress,
+    started: std::time::Instant,
     stopping: bool,
     handle: Option<JoinHandle<Outcome>>,
 }
@@ -411,7 +445,7 @@ impl Job {
         let grant = review.decide(Decision::ConfirmBoardResetAndUpload)?;
         let upload = Arc::new(Upload::default());
         let task = upload.clone();
-        let (tx, progress) = mpsc::sync_channel(3);
+        let (tx, progress) = mpsc::sync_channel(32);
         let handle = thread::Builder::new().name("siflux-upload".into()).spawn(move || {
             let result = crate::setup::tools().and_then(|root| {
                 let lease = firmware.begin(grant)?;
@@ -422,7 +456,14 @@ impl Job {
             });
             result.unwrap_or_else(|err| Outcome::NotStarted(err.to_string()))
         })?;
-        Ok(Self { upload, progress, stage: Progress::Preparing, stopping: false, handle: Some(handle) })
+        Ok(Self {
+            upload,
+            progress,
+            stage: Progress::Preparing,
+            started: std::time::Instant::now(),
+            stopping: false,
+            handle: Some(handle),
+        })
     }
 
     fn stop(&mut self) {
@@ -643,6 +684,7 @@ impl Flow {
                         }
                         if let Some(port) = selected {
                             app.selected_port = Some(port);
+                            app.on_board = true;
                             app.continue_upload_with_port(ui.ctx());
                             return false;
                         }
@@ -799,6 +841,7 @@ mod tests {
                 upload: Arc::new(Upload::default()),
                 progress,
                 stage: Progress::Preparing,
+                started: std::time::Instant::now(),
                 stopping: false,
                 handle: Some(thread::spawn(move || {
                     let _ = wait.recv_timeout(Duration::from_secs(3));
@@ -809,12 +852,12 @@ mod tests {
         tx.send(Progress::WritingAndVerifying).unwrap();
         app.poll_inline_upload(&ctx);
         let labels = frame(&ctx, None, |ui| {
-            let _ = show_inline_banner(ui, &mut app.upload, "Sketch.ino", None);
+            let _ = show_inline_banner(ui, &mut app.upload, "Sketch.ino", None, (0, String::new()), None);
         });
         assert!(labels.iter().any(|(s, _)| s.contains("Writing and verifying")));
         assert!(app.stop_active_upload());
         let labels = frame(&ctx, None, |ui| {
-            let _ = show_inline_banner(ui, &mut app.upload, "Sketch.ino", None);
+            let _ = show_inline_banner(ui, &mut app.upload, "Sketch.ino", None, (0, String::new()), None);
         });
         assert!(labels.iter().any(|(s, _)| s.contains("Cancelling")));
         finish.send(()).unwrap();

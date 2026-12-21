@@ -181,8 +181,11 @@ struct App {
     recovery: Option<upload::Recovery>,
     #[cfg(target_os = "linux")]
     selected_port: Option<embedded_lab::desktop::ports::Port>,
+    /// Toolbar destination: the USB board on `selected_port` instead of the simulator.
     #[cfg(target_os = "linux")]
-    port_popover: Option<ports::Ports>,
+    on_board: bool,
+    #[cfg(target_os = "linux")]
+    port_popover: Option<ports::Watch>,
     #[cfg(target_os = "linux")]
     upload: Option<upload::InlineUpload>,
     #[cfg(target_os = "linux")]
@@ -226,6 +229,8 @@ impl App {
             recovery: None,
             #[cfg(target_os = "linux")]
             selected_port: None,
+            #[cfg(target_os = "linux")]
+            on_board: false,
             #[cfg(target_os = "linux")]
             port_popover: None,
             #[cfg(target_os = "linux")]
@@ -494,6 +499,13 @@ impl App {
         }
         self.report(result);
     }
+    /// Points Run and the Serial monitor at the simulator, releasing any USB serial session.
+    fn use_simulator(&mut self) {
+        #[cfg(target_os = "linux")]
+        if std::mem::take(&mut self.on_board) && self.monitor.release_physical() {
+            self.notice = "Released USB serial port · running in the simulator".into();
+        }
+    }
     fn matches_snapshot(&self, snapshot: &Snapshot) -> bool {
         self.board == snapshot.board && self.project == snapshot.project
     }
@@ -504,6 +516,7 @@ impl App {
         let shift = |key| ctrl(key, Modifiers::SHIFT);
         #[cfg(target_os = "linux")]
         if idle && plain(Key::U) {
+            self.on_board = true;
             self.ask_upload(ctx);
             return;
         }
@@ -532,9 +545,11 @@ impl App {
         } else if ctx.input(|i| i.key_pressed(Key::F8)) {
             self.diagnostic()
         } else if idle && ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F5)) {
-            self.ask_build_live(ctx)
-        } else if idle && ctx.input(|i| i.key_pressed(Key::F5)) {
+            self.use_simulator();
             self.ask_build(ctx, true, None)
+        } else if idle && ctx.input(|i| i.key_pressed(Key::F5)) {
+            self.use_simulator();
+            self.ask_build_live(ctx)
         } else if idle && plain(Key::B) {
             self.ask_build(ctx, false, None)
         } else if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.canvas.clear_inspection() {
@@ -1058,7 +1073,18 @@ impl App {
             }
             Dialog::History(history) => return history.show(ui),
             #[cfg(target_os = "linux")]
-            Dialog::Ports(ports) => return ports.show(ui, &mut self.selected_port),
+            Dialog::Ports(ports) => {
+                let before = self.selected_port.clone();
+                let open = ports.show(ui, &mut self.selected_port);
+                if self.selected_port != before {
+                    if self.selected_port.is_some() {
+                        self.on_board = true;
+                    } else {
+                        self.use_simulator();
+                    }
+                }
+                return open;
+            }
             #[cfg(target_os = "linux")]
             Dialog::SerialConnect(flow) => return flow.show(ui, self),
             #[cfg(target_os = "linux")]

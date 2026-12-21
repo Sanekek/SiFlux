@@ -14,6 +14,7 @@ use std::{
 };
 
 pub(crate) mod analyzer;
+pub(crate) mod build_view;
 mod serial;
 
 struct Worker {
@@ -78,8 +79,18 @@ impl Contacts {
         if self.stop || self.restart { 1 } else { (self.closed << 2) | ((self.paused as u128) << 1) }
     }
 }
+/// Where Run and the Serial monitor point. Mirrors the toolbar destination picker.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Destination {
+    #[default]
+    Simulator,
+    /// A physical board on the selected USB port, if any.
+    Board(Option<String>),
+}
+
 #[derive(Default)]
 pub struct Monitor {
+    pub destination: Destination,
     #[cfg(target_os = "linux")]
     pub firmware: Option<Arc<embedded_lab::desktop::ports::upload::Firmware>>,
     #[cfg(target_os = "linux")]
@@ -97,6 +108,8 @@ pub struct Monitor {
     pub live_plain: bool,
     pub source: Option<(Project, String)>,
     uart: (u64, Vec<u8>),
+    build: build_view::BuildView,
+    pub jump: Option<(String, usize)>,
     serial: serial::SerialView,
     playback: Option<Instant>,
     pub baud: u32,
@@ -106,6 +119,12 @@ pub struct Monitor {
 impl Monitor {
     pub fn busy(&self) -> bool {
         self.worker.is_some()
+    }
+    pub fn build_progress(&self) -> (u8, String) {
+        self.worker.as_ref().map(|w| w.op.build_progress()).unwrap_or_default()
+    }
+    pub fn build_elapsed(&self) -> Option<Duration> {
+        self.build.started.map(|t| t.elapsed())
     }
     pub fn start(&mut self, snapshot: Snapshot, ctx: Context) -> Result<()> {
         if self.busy() {
@@ -134,18 +153,23 @@ impl Monitor {
         }
         self.worker = Some(Worker { op, handle, interactive });
         self.source = Some((snapshot.project, snapshot.board));
+        self.build.started = Some(Instant::now());
         self.show = true;
         self.data = "Running approved snapshot…".into();
         Ok(())
     }
     fn reset_run(&mut self) {
         let (baud, zoom, options) = (self.baud, self.zoom, self.serial.options);
+        let build_history = self.build.preserve_history();
+        let destination = std::mem::take(&mut self.destination);
         #[cfg(target_os = "linux")]
         let physical = self.physical.take().filter(crate::serial_port::Physical::is_active);
         *self = Self::default();
         self.baud = baud;
         self.zoom = zoom;
         self.serial.options = options;
+        self.build.restore_history(build_history);
+        self.destination = destination;
         #[cfg(target_os = "linux")]
         {
             self.physical = physical;
@@ -214,6 +238,8 @@ impl Monitor {
         } else {
             format!("{value:#}")
         };
+        let main_tab = self.source.as_ref().map(|(p, _)| p.main()).unwrap_or_default();
+        self.build.update(&value, &main_tab, &self.data);
         self.result = value;
     }
     pub fn poll(&mut self, ctx: &Context) {
@@ -274,7 +300,7 @@ impl Monitor {
         out.data = if wiring {
             "Drag a part from the library. Click two pins to wire them. Esc cancels.\nShow code edits firmware. Analog plots voltages and currents without firmware. F5 runs supported digital circuits."
         } else {
-            "Ctrl+B      Compile for the selected board.\nF5          Check AVR D13 or supported ESP GPIO13 registers over four virtual seconds.\nShift+F5    Run a live interactive simulation with the Serial monitor."
+            "Ctrl+B      Compile for the selected board.\nF5          Run a live interactive simulation with the Serial monitor.\nShift+F5    Check AVR D13 or supported ESP GPIO13 registers over four virtual seconds."
         }.into();
         out
     }
@@ -295,6 +321,7 @@ impl Monitor {
         out.tab = 0;
         out.data = log;
         out.result = json!({"error": "Build failed"});
+        out.build.update(&out.result, "blink.ino", &out.data);
         out.preview = true;
         out
     }
@@ -305,9 +332,16 @@ impl Monitor {
         trace(ui, &self.result["measurement"], &mut self.zoom);
     }
     pub fn output(&mut self, ui: &mut Ui, stale: bool, wiring: bool) {
-        self.output_with(ui, stale, wiring, |_| {});
+        self.output_with(ui, stale, wiring, false, |_| {});
     }
-    pub fn output_with(&mut self, ui: &mut Ui, stale: bool, wiring: bool, top_banner: impl FnOnce(&mut Ui)) {
+    pub fn output_with(
+        &mut self,
+        ui: &mut Ui,
+        stale: bool,
+        wiring: bool,
+        suppress_busy: bool,
+        top_banner: impl FnOnce(&mut Ui),
+    ) {
         ui.set_min_size(ui.max_rect().size());
         let r = ui.max_rect();
         let (border, area) = r.split_top_bottom_at_y(r.top() + 2.);
@@ -339,11 +373,17 @@ impl Monitor {
             left += width;
         }
         #[cfg(target_os = "linux")]
-        let controls_need = if self.physical_active() { 260. } else { 410. };
+        let controls_need = if self.tab == 0 {
+            295.
+        } else if self.physical.is_some() {
+            460.
+        } else {
+            410.
+        };
         #[cfg(not(target_os = "linux"))]
-        let controls_need = 410.;
-        let second_line = self.tab == 2 && area.width() - left < controls_need;
-        if self.tab == 2 {
+        let controls_need = if self.tab == 0 { 295. } else { 410. };
+        let second_line = (self.tab == 0 || self.tab == 2) && area.width() - left < controls_need;
+        if self.tab == 0 || self.tab == 2 {
             let (ctrl_left, top, h) =
                 if second_line { (8., area.top() + 39., 32.) } else { (left + 6., area.top(), 39.) };
             if second_line {
@@ -353,50 +393,60 @@ impl Monitor {
             }
             let controls =
                 Rect::from_min_max(pos2(area.left() + ctrl_left, top), pos2(area.right() - 12., top + h));
-            self.replay_controls(&mut pane(ui, controls, "serial-replay"));
+            if self.tab == 0 {
+                self.build.controls(&mut pane(ui, controls, "build-controls"));
+            } else {
+                self.replay_controls(&mut pane(ui, controls, "serial-replay"));
+            }
         }
         let rect = Rect::from_min_max(r.min + vec2(0., if second_line { 73. } else { 41. }), r.max);
         ui.painter().rect_filled(rect, 0., rgb(0x161719));
-        let mut body = pane(ui, rect.shrink2(vec2(16., if self.tab >= 2 { 7. } else { 14. })), "output-body");
+        let mut body = pane(ui, rect.shrink2(vec2(16., if self.tab >= 2 { 7. } else { 12. })), "output-body");
         if wiring && self.tab == 0 {
             scroll_style(&mut body);
         }
         let ui = &mut body;
-        if self.tab == 0 {
-            top_banner(ui);
-        }
-        if stale {
-            ui.colored_label(Color32::YELLOW, "Previous snapshot");
-        }
-        if self.result["error"].is_string() {
-            ui.colored_label(
-                Color32::LIGHT_RED,
-                if self.preview {
-                    "Failed · sample diagnostics"
-                } else if self.data.contains("error:") {
-                    "Failed · F8 diagnostic"
-                } else {
-                    "Failed · see Build output"
-                },
-            );
-        }
         match self.tab {
-            1 => trace(ui, &self.result["measurement"], &mut self.zoom),
-            2 => self.serial(ui, wiring),
+            1 => {
+                if stale {
+                    ui.colored_label(Color32::YELLOW, "Previous snapshot");
+                }
+                trace(ui, &self.result["measurement"], &mut self.zoom);
+            }
+            2 => {
+                if stale {
+                    ui.colored_label(Color32::YELLOW, "Previous snapshot");
+                }
+                self.serial(ui, wiring);
+            }
             3 => {
+                if stale {
+                    ui.colored_label(Color32::YELLOW, "Previous snapshot");
+                }
                 let live = self.busy();
                 self.analyzer.show(ui, live)
             }
             _ => {
-                let mut area = ScrollArea::both();
-                if wiring {
-                    area = area.scroll_bar_rect(ui.available_rect_before_wrap().shrink2(vec2(14., 0.)));
-                }
-                let scroll = area.auto_shrink([false, false]).show(ui, |ui| {
-                    ui.add(Label::new(RichText::new(&self.data).color(rgb(0xc3c5c9))).extend());
-                });
-                if wiring {
-                    scroll_ends(ui, scroll, false);
+                let busy = self.busy();
+                let progress = self.build_progress();
+                let preview = self.preview;
+                let sketch_name = self.source.as_ref().map(|(p, _)| p.main()).unwrap_or_default();
+                let mut cancel = false;
+                self.build.show(
+                    ui,
+                    busy,
+                    progress,
+                    suppress_busy,
+                    stale,
+                    wiring,
+                    preview,
+                    &sketch_name,
+                    top_banner,
+                    &mut self.jump,
+                    &mut cancel,
+                );
+                if cancel {
+                    self.cancel();
                 }
             }
         }

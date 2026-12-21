@@ -198,6 +198,18 @@ impl Session {
         self.allow_tx
     }
 
+    pub fn set_baud(&mut self, baud: u32) -> Result<()> {
+        self.set_baud_at(Path::new(SYS), baud)
+    }
+
+    fn set_baud_at(&mut self, sys: &Path, baud: u32) -> Result<()> {
+        let speed = termios_speed(baud)?;
+        self.device.check(sys)?;
+        super::upload::serial::raw_at(&self.file, speed)?;
+        self.baud = baud;
+        Ok(())
+    }
+
     pub fn read(&mut self, buf: &mut [u8]) -> ReadStatus {
         match self.file.read(buf) {
             Ok(0) => ReadStatus::Closed("Serial connection closed".into()),
@@ -432,6 +444,27 @@ mod tests {
             Ok(p2)
         })?;
         assert_eq!(reopened.baud(), 9600);
+        Ok(())
+    }
+
+    #[test]
+    fn live_baud_change_updates_session_and_rejects_unsupported_rate() -> Result<()> {
+        if isolated_test_parent()? {
+            return Ok(());
+        }
+        let sys = Fake::new()?;
+        let (_board, physical, _) = pseudo()?;
+        let mut session = sys.approve(115200)?.open_at(&sys.0, |_, speed, authorize| {
+            authorize()?;
+            exclusive(&physical)?;
+            raw_at(&physical, speed)?;
+            Ok(physical)
+        })?;
+        assert_eq!(session.baud(), 115200);
+        session.set_baud_at(&sys.0, 9600)?;
+        assert_eq!(session.baud(), 9600);
+        assert!(session.set_baud_at(&sys.0, 74880).is_err());
+        assert_eq!(session.baud(), 9600);
         Ok(())
     }
 

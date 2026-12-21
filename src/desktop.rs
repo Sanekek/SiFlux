@@ -390,6 +390,10 @@ impl Operation {
         self.0.cancelled.store(true, Ordering::Relaxed);
     }
 
+    pub fn build_progress(&self) -> (u8, String) {
+        self.0.build_progress.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
     pub fn panel(&self, command: u128) -> Sample {
         let Ok(mut panel) = self.0.panel.lock() else { return Sample::default() };
         panel.0 = command;

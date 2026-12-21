@@ -249,7 +249,10 @@ impl Relay {
         Ok(Self { master, _slave: slave, name, physical, tx: Pending::default(), rx: Pending::default() })
     }
 
-    /// Pulse EN (RTS) to reboot the ESP32 into the newly written application.
+    /// Pulse EN (RTS) to reboot the ESP32 into the newly written application,
+    /// then drain the ROM bootloader burst before the relay closes the tty.
+    /// Closing a CP2102 bridge mid-burst can leave its USB RX FIFO latched so
+    /// the next serial monitor session replays the trailing packet endlessly.
     pub fn esp32_hard_reset(&self) -> io::Result<()> {
         let fd = self.physical.as_raw_fd();
         let rts = libc::TIOCM_RTS;
@@ -259,7 +262,34 @@ impl Relay {
             check(libc::ioctl(fd, libc::TIOCMBIC, &dtr))?;
             check(libc::ioctl(fd, libc::TIOCMBIS, &rts))?;
             std::thread::sleep(Duration::from_millis(100));
-            check(libc::ioctl(fd, libc::TIOCMBIC, &rts))
+            check(libc::ioctl(fd, libc::TIOCMBIC, &rts))?;
+        }
+        self.drain_reset_burst(Duration::from_millis(600), Duration::from_millis(150));
+        Ok(())
+    }
+
+    fn drain_reset_burst(&self, limit: Duration, quiet: Duration) {
+        const MAX_BYTES: usize = 64 * 1024;
+        let mut input = &self.physical;
+        let mut buf = [0u8; 4096];
+        let deadline = Instant::now() + limit;
+        let mut last_rx = None;
+        let mut seen = 0usize;
+        while Instant::now() < deadline && seen < MAX_BYTES {
+            match input.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    seen = seen.saturating_add(n);
+                    last_rx = Some(Instant::now());
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if last_rx.is_some_and(|t| t.elapsed() >= quiet) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
         }
     }
 
@@ -391,6 +421,19 @@ mod tests {
         assert!(relay.mega_marker(|| Ok(()))?);
         drop(board);
         assert!(relay.pump().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn drain_reset_burst_consumes_boot_output_and_stops_when_quiet() -> Result<()> {
+        let (mut board, physical, _) = pseudo()?;
+        let relay = Relay::simulated(physical)?;
+        board.write_all(b"entry 0x400805b4\r\nESP32 ready\r\n")?;
+        let started = Instant::now();
+        relay.drain_reset_burst(Duration::from_millis(500), Duration::from_millis(40));
+        assert!(started.elapsed() < Duration::from_millis(400), "should exit once the burst settles");
+        let mut leftover = [0u8; 64];
+        assert_eq!((&relay.physical).read(&mut leftover).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         Ok(())
     }
 }

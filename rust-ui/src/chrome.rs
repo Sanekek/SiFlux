@@ -276,24 +276,67 @@ impl FileSelection {
     }
 }
 
+const CORE_STARTERS: &[(&str, &str)] = &[
+    ("Explain this sketch", "Explain this sketch and any connected wiring, pin by pin."),
+    (
+        "Find bugs & wiring issues",
+        "Review this sketch and wiring for bugs, pin conflicts, missing pull-ups or resistors, and board mismatches.",
+    ),
+    (
+        "Add Serial debug logging",
+        "Add concise Serial debug logging for key state changes and readings without breaking timing.",
+    ),
+    ("Replace delay() with millis()", "Refactor blocking delay() calls into non-blocking millis() timing."),
+];
+
+const FUN_STARTERS: &[(&str, &str)] = &[
+    (
+        "Make a reaction-time game",
+        "Build a reaction-time game using the built-in LED and Serial monitor: light the LED after a random pause, measure how fast I press Enter in Serial, and print the score in ms plus best time.",
+    ),
+    (
+        "Build a Morse code blinker",
+        "Build a Morse code blinker using Serial monitor and the built-in LED: read a line of text over Serial and blink it out in Morse code with clear dot/dash timing.",
+    ),
+    (
+        "Make a number-guessing game",
+        "Build a Serial number-guessing game: pick a secret number, give warmer/colder hints over Serial monitor, and celebrate a win with a pattern on the built-in LED.",
+    ),
+    (
+        "Create a breathing LED controller",
+        "Build a breathing LED effect on the built-in LED with Serial monitor commands (+, -, p) to adjust speed or pause.",
+    ),
+    (
+        "Make a Simon-says memory game",
+        "Build a Simon-says memory game using the built-in LED and Serial monitor: flash a growing sequence of patterns/codes and check my typed sequence over Serial.",
+    ),
+];
+
 pub struct Panes {
     selection: Option<FileSelection>,
     pub section: usize,
     pub tabs: Vec<String>,
     pub layout: LayoutPrefs,
     draft: String,
+    model_search: String,
+    fun_starter: usize,
     changes_open: bool,
     last_title: String,
     before_live: Option<(bool, usize)>,
 }
 impl Default for Panes {
     fn default() -> Self {
+        let seed =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos()
+                as usize;
         Self {
             selection: None,
             section: 2,
             tabs: vec!["Untitled.ino".into()],
             layout: LayoutPrefs::default(),
             draft: String::new(),
+            model_search: String::new(),
+            fun_starter: seed % FUN_STARTERS.len(),
             changes_open: false,
             last_title: String::new(),
             before_live: None,
@@ -307,6 +350,8 @@ impl Panes {
     }
     pub fn reset_draft(&mut self) {
         self.draft.clear();
+        self.model_search.clear();
+        self.fun_starter = (self.fun_starter + 1) % FUN_STARTERS.len();
     }
     pub fn files(&mut self) {
         self.layout.left = true;
@@ -1337,28 +1382,135 @@ impl App {
             }
         }
     }
+    fn open_api_key_dialog(&mut self, provider: crate::provider::Provider) {
+        self.dialog = Some(Dialog::ApiKey {
+            provider,
+            key: Default::default(),
+            remember: self.agent.keys.remembered(provider),
+            error: String::new(),
+        });
+    }
+    fn provider_status_dot(&self, provider: crate::provider::Provider) -> Color32 {
+        if self.agent.missing.contains(&provider) {
+            rgb(0x6c6e74)
+        } else if (provider.needs_key() && self.agent.keys.get(provider).is_none())
+            || (provider == self.agent.provider
+                && provider.detects_models()
+                && self.agent.catalog.checked()
+                && self.agent.catalog.names.is_empty())
+        {
+            AMBER
+        } else {
+            GREEN
+        }
+    }
+    fn provider_meta(&self, provider: crate::provider::Provider) -> (&'static str, Color32) {
+        if provider.client().is_some() {
+            if self.agent.missing.contains(&provider) {
+                ("Not installed", rgb(0x6c6e74))
+            } else {
+                ("Installed", MUTED)
+            }
+        } else if provider.needs_key() {
+            if self.agent.keys.get(provider).is_some() {
+                if self.agent.keys.remembered(provider) { ("Key saved", GREEN) } else { ("Session key", GREEN) }
+            } else {
+                ("Needs key", AMBER)
+            }
+        } else {
+            ("Local", MUTED)
+        }
+    }
     fn conversation(&mut self, ui: &mut Ui) {
         ui.set_width(ui.available_width());
         if self.agent.messages.is_empty() && self.agent.status.is_empty() {
-            ui.add_space(16.);
+            ui.add_space(14.);
             ui.strong(if self.agent.chat_only { "Ask about Arduino" } else { "What should we change?" });
-            ui.add_space(5.);
+            ui.add_space(4.);
             let hint = if self.agent.chat_only {
                 "Ask a question without sharing project files."
             } else {
-                "Describe a task. The assistant edits the sketch in place. You can undo the last change."
+                "Describe a task. Edits apply to the sketch in place with one-click Undo."
             };
-            ui.add(Label::new(RichText::new(hint).color(MUTED)).wrap());
+            ui.add(Label::new(RichText::new(hint).size(12.).color(MUTED)).wrap());
             if let Some(setup) = self.agent.setup_hint() {
-                ui.add_space(8.);
-                ui.add(Label::new(RichText::new(setup).color(INK)).wrap());
+                ui.add_space(10.);
+                let provider = self.agent.provider;
+                let needs_key = provider.needs_key() && self.agent.key().is_none();
+                Frame::new()
+                    .inner_margin(Margin::symmetric(9, 8))
+                    .corner_radius(3)
+                    .fill(rgb(0x211e1a))
+                    .stroke(Stroke::new(1_f32, rgb(0x66553e)))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(Label::new(RichText::new(setup).size(12.).color(INK)).wrap());
+                        ui.add_space(6.);
+                        ui.horizontal_wrapped(|ui| {
+                            if needs_key {
+                                if chat_button(
+                                    ui,
+                                    "Add API key…",
+                                    ChatBtnStyle::Amber,
+                                    self.agent.ready(),
+                                    28.,
+                                    None,
+                                    false,
+                                    None,
+                                )
+                                .clicked()
+                                {
+                                    self.open_api_key_dialog(provider);
+                                }
+                            } else if provider.detects_models()
+                                && chat_button(
+                                    ui,
+                                    "Detect models",
+                                    ChatBtnStyle::Default,
+                                    !self.agent.catalog.loading() && self.agent.ready(),
+                                    28.,
+                                    Some(ChatIcon::Refresh),
+                                    false,
+                                    None,
+                                )
+                                .clicked()
+                            {
+                                self.agent.refresh_models(ui.ctx());
+                            }
+                        });
+                    });
             }
             if !self.agent.chat_only {
-                ui.add_space(10.);
-                for prompt in ["Explain this sketch", "Blink the built-in LED at 2 Hz"] {
-                    if ui.button(prompt).clicked() {
+                ui.add_space(12.);
+                let fun = FUN_STARTERS[self.panes.fun_starter % FUN_STARTERS.len()];
+                for (label, prompt) in CORE_STARTERS.iter().copied().chain(std::iter::once(fun)) {
+                    let width = ui.available_width();
+                    let (rect, res) = ui.allocate_exact_size(vec2(width, 32.), Sense::click());
+                    let res = res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(prompt);
+                    let hovered = res.hovered() || res.has_focus();
+                    let stroke = if hovered { Stroke::new(1_f32, crate::TEAL) } else { SEP };
+                    let fill = if hovered { rgb(0x222428) } else { PANEL };
+                    let fg = if hovered { Color32::WHITE } else { INK };
+                    let p = ui.painter();
+                    p.rect(rect, 2., fill, stroke, StrokeKind::Inside);
+                    let arrow_fg = if hovered { crate::TEAL } else { rgb(0x6c6e74) };
+                    text(p, pos2(rect.right() - 9., rect.center().y), Align2::RIGHT_CENTER, "↵", 13., arrow_fg);
+                    let text_rect = Rect::from_min_max(
+                        pos2(rect.left() + 9., rect.top()),
+                        pos2(rect.right() - 26., rect.bottom()),
+                    );
+                    let font = FontId::monospace(13.);
+                    let shown = fit_label(p, label, &font, text_rect.width().max(12.));
+                    let galley = p.layout_no_wrap(shown, font, fg);
+                    p.with_clip_rect(text_rect.intersect(ui.clip_rect())).galley(
+                        pos2(text_rect.left(), rect.center().y - galley.size().y * 0.5),
+                        galley,
+                        fg,
+                    );
+                    if res.clicked() {
                         self.panes.draft = prompt.into();
                     }
+                    ui.add_space(4.);
                 }
             }
         }
@@ -1369,63 +1521,147 @@ impl App {
             }
         }
         if let Some(activity) = self.agent.activity() {
-            ui.add_space(9.);
-            ui.add(Label::new(RichText::new(activity.scope).color(MUTED)).wrap());
-            for update in activity.updates {
-                ui.add_space(4.);
-                ui.add(Label::new(update).wrap().selectable(true));
-            }
-            ui.add_space(4.);
-            ui.horizontal_wrapped(|ui| {
-                ui.add(Spinner::new().size(14.).color(crate::TEAL));
-                ui.label(activity.stage);
-                ui.colored_label(MUTED, format!("· {}s", activity.started.elapsed().as_secs()));
-            });
+            ui.add_space(10.);
+            let frame = Frame::new()
+                .inner_margin(Margin { left: 10, right: 8, top: 7, bottom: 7 })
+                .corner_radius(3)
+                .fill(rgb(0x181a1d))
+                .stroke(SEP)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(Label::new(RichText::new(activity.scope).size(11.5).color(MUTED)).wrap());
+                    for update in activity.updates {
+                        ui.add_space(3.);
+                        ui.add(Label::new(RichText::new(update).size(12.).color(INK)).wrap().selectable(true));
+                    }
+                    ui.add_space(4.);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(Spinner::new().size(13.).color(crate::TEAL));
+                        ui.colored_label(crate::TEAL, activity.stage);
+                        ui.colored_label(MUTED, format!("· {}s", activity.started.elapsed().as_secs()));
+                    });
+                });
+            let bar = Rect::from_min_max(
+                frame.response.rect.min,
+                pos2(frame.response.rect.left() + 2., frame.response.rect.bottom()),
+            );
+            ui.painter().rect_filled(bar, 1., crate::TEAL);
         }
         if !self.agent.status.is_empty() {
             ui.add_space(8.);
-            ui.add(Label::new(RichText::new(&self.agent.status).color(INK)).wrap());
-            if self.agent.pending.is_none()
-                && !self.agent.busy()
-                && let Some((role, body)) = self.agent.messages.last()
-                && role == "You"
-                && ui.button("Restore prompt").clicked()
-            {
-                self.panes.draft = body.clone();
-            }
+            let status = self.agent.status.as_str();
+            let quiet = matches!(status, "Undone" | "Stopped" | "waiting")
+                || status.starts_with("Applied")
+                || status.starts_with("Review");
+            let (fill, stroke, text_color) = if quiet {
+                (PANEL, SEP, MUTED)
+            } else {
+                (rgb(0x24191b), Stroke::new(1_f32, rgb(0x6e353d)), rgb(0xf0b4b6))
+            };
+            Frame::new().inner_margin(Margin::symmetric(9, 7)).corner_radius(3).fill(fill).stroke(stroke).show(
+                ui,
+                |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(Label::new(RichText::new(status).size(12.).color(text_color)).wrap());
+                    if self.agent.pending.is_none()
+                        && !self.agent.busy()
+                        && let Some((role, body)) = self.agent.messages.last()
+                        && role == "You"
+                    {
+                        ui.add_space(5.);
+                        if chat_button(ui, "Restore prompt", ChatBtnStyle::Default, true, 26., None, false, None)
+                            .clicked()
+                        {
+                            self.panes.draft = body.clone();
+                        }
+                    }
+                },
+            );
         }
-        if self.agent.pending.is_none()
-            && self.last_wiring.is_some()
+        let has_diff = !self.agent.diff.is_empty();
+        let can_circuit_diff = self.agent.pending.is_none() && self.last_wiring.is_some() && !self.agent.busy();
+        let can_undo = self.agent.pending.is_none()
             && !self.agent.busy()
-            && ui
-                .add_enabled(!self.monitor.busy(), Button::new("Circuit diff"))
-                .on_hover_text("View the last applied wiring changes")
-                .clicked()
-        {
-            self.dialog = Some(Dialog::CircuitDiff);
+            && self.undo_review.as_ref().is_some_and(|(_, after)| after == &self.project);
+        if has_diff || can_circuit_diff || can_undo {
+            let diff_open = self.panes.changes_open;
+            ui.add_space(8.);
+            Frame::new().inner_margin(Margin::ZERO).corner_radius(3).fill(PANEL).stroke(SEP).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                Frame::new().inner_margin(Margin::symmetric(8, 6)).fill(rgb(0x202124)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        if has_diff {
+                            let (adds, dels) = diff_counts(&self.agent.diff);
+                            let arrow = if diff_open { "▾" } else { "▸" };
+                            let arrow_clicked =
+                                chat_button(ui, arrow, ChatBtnStyle::Quiet, true, 26., None, false, None)
+                                    .clicked();
+                            let title_clicked =
+                                chat_button(ui, "Changes", ChatBtnStyle::Quiet, true, 26., None, false, None)
+                                    .clicked();
+                            if arrow_clicked || title_clicked {
+                                self.panes.changes_open = !diff_open;
+                                ui.ctx().request_repaint();
+                            }
+                            if adds > 0 {
+                                ui.colored_label(rgb(0xb1e5c2), format!("+{adds}"));
+                            }
+                            if dels > 0 {
+                                ui.colored_label(rgb(0xf0b4b6), format!("-{dels}"));
+                            }
+                        } else {
+                            ui.strong("Applied changes");
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if can_undo
+                                && chat_button(
+                                    ui,
+                                    "Undo changes",
+                                    ChatBtnStyle::Default,
+                                    !self.monitor.busy(),
+                                    26.,
+                                    None,
+                                    false,
+                                    None,
+                                )
+                                .clicked()
+                                && let Some((old, _)) = self.undo_review.take()
+                            {
+                                let result = self.install(old);
+                                self.report(result);
+                                self.agent.build = None;
+                                self.agent.status = "Undone".into();
+                            }
+                            if can_circuit_diff
+                                && chat_button(
+                                    ui,
+                                    "Circuit diff",
+                                    ChatBtnStyle::Default,
+                                    !self.monitor.busy(),
+                                    26.,
+                                    None,
+                                    false,
+                                    None,
+                                )
+                                .on_hover_text("View the last applied wiring changes")
+                                .clicked()
+                            {
+                                self.dialog = Some(Dialog::CircuitDiff);
+                            }
+                        });
+                    });
+                });
+                if has_diff && diff_open {
+                    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), SEP);
+                    Frame::new().inner_margin(Margin::symmetric(4, 4)).fill(FIELD).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        show_diff(ui, &self.agent.diff);
+                    });
+                }
+            });
         }
-        if !self.agent.diff.is_empty() {
-            // Apply clicks next frame so scrolling and expansion change together,
-            // even when egui animations are disabled.
-            let changes = CollapsingHeader::new("Changes")
-                .open(Some(self.panes.changes_open))
-                .show(ui, |ui| show_diff(ui, &self.agent.diff));
-            if changes.header_response.clicked() {
-                self.panes.changes_open = !self.panes.changes_open;
-                ui.ctx().request_repaint();
-            }
-        }
-        if self.agent.pending.is_none()
-            && !self.agent.busy()
-            && self.undo_review.as_ref().is_some_and(|(_, after)| after == &self.project)
-            && ui.add_enabled(!self.monitor.busy(), Button::new("Undo changes")).clicked()
-            && let Some((old, _)) = self.undo_review.take()
-        {
-            let result = self.install(old);
-            self.report(result);
-            self.agent.build = None;
-            self.agent.status = "Undone".into();
-        }
+        let mut trust_action: Option<bool> = None;
         if self.agent.pending.is_none()
             && let Some((base, board, simulate)) = &self.agent.build
         {
@@ -1434,166 +1670,211 @@ impl App {
                 self.agent.status = "Snapshot changed. Build request expired.".into();
             } else {
                 let label = if *simulate { "Trust & simulate" } else { "Trust & build" };
-                ui.separator();
-                ui.strong(format!("{} · {}", base.name, self.board_name()));
-                ui.add(Label::new("Review all files. Only run trusted code and tools. No sandbox.").wrap());
-                if self.agent.turbo {
-                    ui.add(Label::new("Turbo sends the project and first compiler error location for one repair if compilation fails.").wrap());
-                }
-                ui.collapsing("Snapshot", |ui| {
-                    for (name, source) in base.firmware() {
-                        ui.colored_label(crate::TEAL, name);
-                        ui.add(Label::new(RichText::new(source).monospace()).wrap());
-                    }
-                    if *simulate && let Some(graph) = &base.graph {
-                        ui.add(Label::new(format!("{graph:#}")).wrap());
-                    }
-                });
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(!self.monitor.busy(), Button::new(label)).clicked()
-                        && let Err(e) = self.trust_agent_build(ui.ctx().clone())
-                    {
-                        self.agent.status = e.to_string()
-                    }
-                    if ui.button("Skip").clicked() {
-                        self.agent.build = None;
-                    }
-                });
+                let title = format!("{} · {}", base.name, self.board_name());
+                let turbo = self.agent.turbo;
+                let monitor_busy = self.monitor.busy();
+                ui.add_space(8.);
+                Frame::new()
+                    .inner_margin(Margin::ZERO)
+                    .corner_radius(3)
+                    .fill(PANEL)
+                    .stroke(Stroke::new(1_f32, rgb(0x46577d)))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        Frame::new().inner_margin(Margin::symmetric(8, 6)).fill(rgb(0x1d212b)).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.colored_label(SIM, RichText::new(title).strong());
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(RichText::new("No sandbox").size(11.).color(MUTED));
+                                });
+                            });
+                        });
+                        Frame::new().inner_margin(Margin::symmetric(8, 7)).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(
+                                Label::new(
+                                    RichText::new("Review all files. Only run trusted code and tools.")
+                                        .size(12.)
+                                        .color(MUTED),
+                                )
+                                .wrap(),
+                            );
+                            if turbo {
+                                ui.add_space(3.);
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(
+                                            "Turbo sends the project and first compiler error location for one repair if compilation fails.",
+                                        )
+                                        .size(11.5)
+                                        .color(AMBER),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                            ui.add_space(4.);
+                            ui.collapsing("Snapshot", |ui| {
+                                for (name, source) in base.firmware() {
+                                    ui.colored_label(crate::TEAL, name);
+                                    ui.add(Label::new(RichText::new(source).monospace()).wrap());
+                                }
+                                if *simulate && let Some(graph) = &base.graph {
+                                    ui.add(Label::new(format!("{graph:#}")).wrap());
+                                }
+                            });
+                            ui.add_space(6.);
+                            ui.horizontal(|ui| {
+                                if chat_button(ui, label, ChatBtnStyle::Primary, !monitor_busy, 28., None, false, None)
+                                    .clicked()
+                                {
+                                    trust_action = Some(true);
+                                }
+                                if chat_button(ui, "Skip", ChatBtnStyle::Quiet, true, 28., None, false, None).clicked() {
+                                    trust_action = Some(false);
+                                }
+                            });
+                        });
+                    });
             }
         }
+        match trust_action {
+            Some(true) => {
+                if let Err(e) = self.trust_agent_build(ui.ctx().clone()) {
+                    self.agent.status = e.to_string();
+                }
+            }
+            Some(false) => self.agent.build = None,
+            None => {}
+        }
+        ui.add_space(8.);
     }
     fn chat(&mut self, ui: &mut Ui) {
-        ui.set_min_size(ui.max_rect().size());
-        let r = ui.max_rect().shrink2(vec2(12., 10.));
-        let mut header = pane(ui, Rect::from_min_size(r.min, vec2(r.width(), 32.)), "chat-header");
-        let mut refreshed = false;
+        let panel = ui.max_rect();
+        ui.set_min_size(panel.size());
         self.agent.ensure_models(ui.ctx());
-        header.horizontal(|ui| {
+
+        // Top header bar (single crisp 44px workbench rail matching app scale)
+        let header_rect = Rect::from_min_size(panel.min, vec2(panel.width(), 44.));
+        ui.painter().rect_filled(header_rect, 0., PANEL);
+        ui.painter().hline(panel.x_range(), header_rect.bottom(), SEP);
+        let mut header = pane(ui, header_rect.shrink2(vec2(10., 7.)), "chat-header");
+        let mut refreshed = false;
+        let narrow = panel.width() < 310.;
+        header.horizontal_centered(|ui| {
             let mut provider = self.agent.provider;
-            // Compact title menu; the usage bars share this row.
-            let mut title = text::LayoutJob::default();
-            let font = |size| TextFormat { font_id: FontId::proportional(size), color: INK, ..Default::default() };
-            title.append(provider.label(), 0., font(15.));
-            title.append("▾", 2., font(11.));
-            let button = ui
-                .scope(|ui| {
-                    ui.spacing_mut().button_padding.x = 0.;
-                    ui.add_enabled(self.agent.ready(), Button::new(title).frame(false))
-                })
-                .inner
-                .on_hover_text("Choose assistant");
+            let dot_color = self.provider_status_dot(provider);
+            let title = format!("{}▾", provider.label());
+            let button = chat_button(
+                ui,
+                &title,
+                ChatBtnStyle::Default,
+                self.agent.ready(),
+                28.,
+                Some(ChatIcon::Dot(dot_color)),
+                false,
+                None,
+            )
+            .on_hover_text("Choose assistant backend");
             if button.clicked() {
                 self.agent.detect_clients();
             }
-            let missing = &self.agent.missing;
-            Popup::menu(&button).show(|ui| {
-                for choice in crate::provider::Provider::ALL {
-                    let found = !missing.contains(choice);
-                    let res = ui.add_enabled(found, Button::selectable(provider == *choice, choice.label()));
-                    let res = match choice.client() {
-                        Some(path) if !found => res.on_disabled_hover_text(format!("Not installed at {path}")),
-                        Some(path) => res.on_hover_text(format!("Installed at {path}")),
-                        None => res,
-                    };
-                    if res.clicked() {
-                        provider = *choice;
+            Popup::menu(&button).width(284.).show(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.;
+                for (g_idx, group) in crate::provider::ProviderGroup::ALL.iter().enumerate() {
+                    if g_idx > 0 {
+                        ui.add_space(4.);
+                        ui.separator();
+                    }
+                    ui.label(RichText::new(group.label()).size(12.).color(MUTED));
+                    for &choice in crate::provider::Provider::ALL.iter().filter(|p| p.group() == *group) {
+                        let found = !self.agent.missing.contains(&choice);
+                        let (meta, meta_color) = self.provider_meta(choice);
+                        let dot = self.provider_status_dot(choice);
+                        let selected = provider == choice;
+                        let mut res = chat_menu_row(
+                            ui,
+                            choice.label(),
+                            Some((meta, meta_color)),
+                            Some(dot),
+                            selected,
+                            found,
+                            false,
+                        );
+                        res = match choice.client() {
+                            Some(path) if !found => res.on_disabled_hover_text(format!("Not installed at {path}")),
+                            Some(path) => res.on_hover_text(format!("Installed at {path}")),
+                            None => res,
+                        };
+                        if res.clicked() {
+                            provider = choice;
+                        }
                     }
                 }
             });
             if provider != self.agent.provider {
                 self.agent.select(provider);
-                self.panes.draft.clear();
+                self.panes.reset_draft();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let label = if r.width() < 300. { "+" } else { "+ New chat" };
-                if ui
-                    .add_enabled(self.agent.pending.is_none(), Button::new(label))
-                    .on_hover_text("New chat")
-                    .clicked()
+                let label = if narrow { "+" } else { "+ New" };
+                if chat_button(
+                    ui,
+                    label,
+                    ChatBtnStyle::Default,
+                    self.agent.pending.is_none(),
+                    28.,
+                    None,
+                    false,
+                    None,
+                )
+                .on_hover_text("New chat")
+                .clicked()
                 {
                     self.agent.reset();
-                    self.panes.draft.clear();
+                    self.panes.reset_draft();
                 }
                 if self.agent.provider.has_limits() {
                     refreshed = self.agent.limits.show(ui);
                 }
                 let provider = self.agent.provider;
                 if provider.needs_key() {
-                    let (label, hint) = match (self.agent.key(), self.agent.keys.remembered(provider)) {
-                        (None, _) => ("API key", "Add an API key"),
-                        (Some(_), true) => ("Key ✓", "Key saved on this computer. Click to change or remove."),
-                        (Some(_), false) => ("Key ✓", "Key kept for this session. Click to change or remove."),
+                    let (label, hint, style) = match (self.agent.key(), self.agent.keys.remembered(provider)) {
+                        (None, _) => ("API key", "Add an API key", ChatBtnStyle::Amber),
+                        (Some(_), true) => (
+                            "Key ✓",
+                            "Key saved on this computer. Click to change or remove.",
+                            ChatBtnStyle::Default,
+                        ),
+                        (Some(_), false) => (
+                            "Key ✓",
+                            "Key kept for this session. Click to change or remove.",
+                            ChatBtnStyle::Default,
+                        ),
                     };
-                    if ui.add_enabled(self.agent.ready(), Button::new(label)).on_hover_text(hint).clicked() {
-                        self.dialog = Some(Dialog::ApiKey {
-                            provider,
-                            key: Default::default(),
-                            remember: self.agent.keys.remembered(provider),
-                            error: String::new(),
-                        });
-                    }
-                }
-            });
-        });
-        // Leave space for two rows of history when the capture dock spans the window.
-        let compose_height = (r.height() - 170.).clamp(80., 125.);
-        let compose = Rect::from_min_max(r.left_bottom() - vec2(0., compose_height), r.max);
-        let mut settings =
-            pane(ui, Rect::from_min_max(compose.min - vec2(0., 62.), compose.right_top()), "chat-settings");
-        settings.horizontal(|ui| {
-            let enabled = self.agent.ready();
-            ui.add_enabled_ui(enabled, |ui| {
-                let mut chat = self.agent.chat_only;
-                ComboBox::from_id_salt("mode")
-                    .selected_text(if chat { "Chat only" } else { "Agent" })
-                    .width(104.)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut chat, false, "Agent");
-                        ui.selectable_value(&mut chat, true, "Chat only");
-                    });
-                if chat != self.agent.chat_only {
-                    self.agent.reset();
-                    self.agent.chat_only = chat;
-                }
-                if !chat {
-                    let hint = "Auto-apply wiring and repair failed approved builds. Devices stay off.";
-                    ui.checkbox(&mut self.agent.turbo, "Turbo").on_hover_text(hint);
-                    if ui.available_width() >= 94.
-                        && self.project.files.contains_key("AGENTS.md")
-                        && ui.button("AGENTS.md").clicked()
+                    if chat_button(ui, label, style, self.agent.ready(), 28., None, false, None)
+                        .on_hover_text(hint)
+                        .clicked()
                     {
-                        self.active = "AGENTS.md".into();
-                        self.wiring = false;
-                        self.panes.section = 2;
+                        self.open_api_key_dialog(provider);
                     }
                 }
             });
         });
-        let scope = if self.agent.chat_only {
-            "Sends chat only".into()
-        } else {
-            format!(
-                "Sends all tabs{} · {}",
-                if self.project.graph.is_some() { " + wiring" } else { "" },
-                self.board
-            )
-        };
-        let label = settings.add(Label::new(RichText::new(scope).size(12.).color(MUTED)).truncate());
-        if !self.agent.chat_only {
-            label.on_hover_ui(|ui| {
-                let names =
-                    self.project.listed_files().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
-                ui.label(format!(
-                    "Sent to {}\nIncludes unsaved files and chat history. Check for sensitive data before sending.\n{names}",
-                    self.agent.provider.destination()
-                ));
-            });
-        }
-        let mut history = pane(
-            ui,
-            Rect::from_min_max(r.min + vec2(0., 36.), compose.right_top() - vec2(0., 70.)),
-            "conversation",
+
+        // Unified docked composer at the bottom (native 13pt / 28px controls, zero clipping)
+        let composer_height = (panel.height() - 150.).clamp(150., 172.);
+        let composer_rect = Rect::from_min_max(panel.left_bottom() - vec2(0., composer_height), panel.max);
+        ui.painter().rect_filled(composer_rect, 0., PANEL);
+        ui.painter().hline(panel.x_range(), composer_rect.top(), SEP);
+
+        // Conversation stream occupies the recessed PAPER region between header and composer
+        let stream_rect = Rect::from_min_max(
+            pos2(panel.left(), header_rect.bottom() + 1.),
+            pos2(panel.right(), composer_rect.top()),
         );
+        ui.painter().rect_filled(stream_rect, 0., PAPER);
+        let mut history = pane(ui, stream_rect.shrink2(vec2(10., 2.)), "conversation");
         if self.agent.diff.is_empty() {
             self.panes.changes_open = false;
         }
@@ -1603,11 +1884,130 @@ impl App {
                 self.conversation(ui);
             },
         );
-        ui.painter().rect(compose, 8., rgb(0x202124), Stroke::new(1_f32, rgb(0x606266)), StrokeKind::Inside);
-        let mut input =
-            pane(ui, Rect::from_min_max(compose.min + vec2(10., 9.), compose.max - vec2(10., 39.)), "draft");
+
+        // Composer inner layout: [top strip: Agent|Chat left, Turbo + AGENTS.md right] [input box + controls]
+        let inner = composer_rect.shrink2(vec2(10., 8.));
+        let strip_rect = Rect::from_min_size(inner.min, vec2(inner.width(), 30.));
+        let mut strip = pane(ui, strip_rect, "chat-settings");
+        strip.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.;
+            let enabled = self.agent.ready();
+            let mut chat = self.agent.chat_only;
+            let scope_tip = (!chat).then(|| {
+                let names =
+                    self.project.listed_files().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
+                format!(
+                    "Sent to {}\nIncludes unsaved files and chat history. Check for sensitive data before sending.\n{names}",
+                    self.agent.provider.destination()
+                )
+            });
+            Frame::new().inner_margin(Margin::same(1)).corner_radius(2).fill(FIELD).stroke(SEP).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 1.;
+                for (text_label, is_chat) in [("Agent", false), ("Chat", true)] {
+                    let active = chat == is_chat;
+                    let w = (ui
+                        .painter()
+                        .layout_no_wrap(text_label.to_owned(), FontId::monospace(13.), INK)
+                        .size()
+                        .x
+                        + 14.)
+                        .ceil();
+                    let (rect, mut res) = ui.allocate_exact_size(
+                        vec2(w, 24.),
+                        if enabled { Sense::click() } else { Sense::hover() },
+                    );
+                    if enabled {
+                        res = res.on_hover_cursor(CursorIcon::PointingHand);
+                    }
+                    if !is_chat
+                        && let Some(tip) = &scope_tip
+                    {
+                        res = res.on_hover_text(tip);
+                    } else if is_chat {
+                        res = res.on_hover_text("Chat only without sharing project files");
+                    }
+                    let hovered = enabled && (res.hovered() || res.has_focus());
+                    let fill = if active {
+                        rgb(0x2f3137)
+                    } else if hovered {
+                        rgb(0x232529)
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    let fg = if !enabled {
+                        rgb(0x6c6e74)
+                    } else if active || hovered {
+                        Color32::WHITE
+                    } else {
+                        MUTED
+                    };
+                    if fill != Color32::TRANSPARENT {
+                        ui.painter().rect_filled(rect, 1., fill);
+                    }
+                    text(ui.painter(), rect.center(), Align2::CENTER_CENTER, text_label, 13., fg);
+                    if res.clicked() {
+                        chat = is_chat;
+                    }
+                }
+            });
+            if chat != self.agent.chat_only {
+                self.agent.reset();
+                self.agent.chat_only = chat;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.;
+                if !chat {
+                    if panel.width() >= 290.
+                        && self.project.files.contains_key("AGENTS.md")
+                        && chat_button(ui, "AGENTS.md", ChatBtnStyle::Default, enabled, 28., None, false, None)
+                            .on_hover_text("Open project instructions")
+                            .clicked()
+                    {
+                        self.active = "AGENTS.md".into();
+                        self.wiring = false;
+                        self.panes.section = 2;
+                    }
+                    let hint = "Auto-apply wiring and repair failed approved builds. Devices stay off.";
+                    let (turbo_label, turbo_style) = if self.agent.turbo {
+                        ("Turbo ON", ChatBtnStyle::Amber)
+                    } else {
+                        ("Turbo", ChatBtnStyle::Default)
+                    };
+                    if chat_button(
+                        ui,
+                        turbo_label,
+                        turbo_style,
+                        enabled,
+                        28.,
+                        Some(ChatIcon::Turbo),
+                        false,
+                        None,
+                    )
+                    .on_hover_text(hint)
+                    .clicked()
+                    {
+                        self.agent.turbo = !self.agent.turbo;
+                    }
+                }
+                let turns = self.agent.messages.len();
+                if turns >= 20 {
+                    let color = if turns >= 30 { AMBER } else { MUTED };
+                    ui.label(RichText::new(format!("{turns}/32")).size(12.).color(color))
+                        .on_hover_text("Messages in this chat (limit 32)");
+                }
+            });
+        });
+
+        // Recessed prompt input box + bottom control bar inside one framed unit
+        let box_rect = Rect::from_min_max(pos2(inner.left(), strip_rect.bottom() + 6.), inner.max);
+        let input_rect = Rect::from_min_max(box_rect.min + vec2(8., 6.), box_rect.max - vec2(8., 38.));
+        let mut input = pane(ui, input_rect, "draft");
         let id = input.id().with("prompt");
-        let enter = input.memory(|m| m.has_focus(id))
+        let focused = input.memory(|m| m.has_focus(id));
+        let box_stroke = if focused { Stroke::new(1_f32, crate::TEAL) } else { BUTTON_BORDER };
+        ui.painter().rect(box_rect, 2., FIELD, box_stroke, StrokeKind::Inside);
+
+        let enter = focused
             && input.is_enabled()
             && !Popup::is_any_open(input.ctx())
             && input.input_mut(|i| {
@@ -1629,71 +2029,258 @@ impl App {
                     .frame(false)
                     .char_limit(65536)
                     .desired_width(f32::INFINITY)
-                    .desired_rows(3),
+                    .desired_rows(2),
             );
         });
         if refreshed {
             input.memory_mut(|m| m.request_focus(id));
         }
+
         let mut controls = pane(
             ui,
-            Rect::from_min_max(compose.left_bottom() + vec2(6., -34.), compose.max - vec2(6., 3.)),
+            Rect::from_min_max(box_rect.left_bottom() + vec2(6., -35.), box_rect.max - vec2(6., 4.)),
             "chat-controls",
         );
         let busy = self.agent.busy() || self.agent.verifying;
         let can_send = self.agent.ready() && !self.panes.draft.trim().is_empty();
         let mut send = enter;
         controls.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.;
-            let agent = &mut self.agent;
-            let detects = agent.provider.detects_models();
-            let efforts = agent.provider.efforts();
-            let width = ui.available_width() - 60. - if detects { 28. } else { 0. };
-            let names = if detects {
-                agent.catalog.names.iter().map(String::as_str).collect()
+            ui.spacing_mut().item_spacing.x = 6.;
+            let detects = self.agent.provider.detects_models();
+            let efforts = self.agent.provider.efforts();
+            let has_effort = efforts.len() > 1;
+            let names: Vec<String> = if detects {
+                self.agent.catalog.names.clone()
             } else {
-                agent.provider.models().to_vec()
+                self.agent.provider.models().iter().map(|&s| s.to_owned()).collect()
             };
-            let mut choice = |name: &str, list: &[&str], index: &mut usize, w| {
-                ui.allocate_ui_with_layout(vec2(w, 24.), Layout::top_down(Align::Min), |ui| {
-                    ComboBox::from_id_salt(name)
-                        .width(w)
-                        .truncate()
-                        .show_index(ui, index, list.len(), |i| list[i])
-                        .on_hover_text(name);
-                });
-            };
+            let current_effort_raw = efforts.get(self.agent.effort).copied().unwrap_or("Default");
+            let current_effort_disp = crate::provider::Provider::display_effort(current_effort_raw);
+            let font13 = FontId::monospace(13.);
+            let send_text = if busy { "Stop" } else { "Send" };
+            let send_w =
+                (ui.painter().layout_no_wrap(send_text.to_owned(), font13.clone(), INK).size().x + 36.).ceil();
+            let refresh_w = if detects { 34. } else { 0. };
+            let model_max_w = (ui.available_width() - send_w - refresh_w - 8.).max(80.);
+
             if names.is_empty() {
-                let note = if agent.catalog.loading() { "Detecting…" } else { "No models" };
-                ui.add_enabled(false, Button::new(note).min_size(vec2(width, 22.)));
-            } else if efforts.len() > 1 {
-                choice("Model", &names, &mut agent.model, width * 0.61);
-                choice("Reasoning", efforts, &mut agent.effort, width * 0.39);
+                let note = if self.agent.catalog.loading() {
+                    "Detecting…"
+                } else if self.agent.provider.needs_key() && self.agent.key().is_none() {
+                    "Add API key"
+                } else {
+                    "No models"
+                };
+                chat_button(ui, note, ChatBtnStyle::Default, false, 28., None, false, Some(model_max_w));
             } else {
-                choice("Model", &names, &mut agent.model, width);
-            }
-            if detects
-                && ui
-                    .add_enabled(!agent.catalog.loading() && agent.ready(), Button::new("⟳"))
-                    .on_hover_text("Detect models again")
-                    .clicked()
-            {
-                agent.refresh_models(ui.ctx());
-            }
-            if busy {
-                if ui.button("Stop").clicked() {
-                    if self.agent.verifying {
-                        self.cancel_run();
-                    } else {
-                        self.agent.cancel()
-                    }
+                let current_raw = names.get(self.agent.model).map_or("", String::as_str);
+                let current_display = crate::provider::Provider::display_model(current_raw);
+                let btn_label = if has_effort && self.agent.effort > 0 {
+                    format!("{current_display} · {current_effort_disp}")
+                } else {
+                    current_display.clone()
+                };
+                let tip = if has_effort {
+                    format!("Model: {current_display} ({current_raw})\nThinking Level: {current_effort_disp}")
+                } else if current_display == current_raw {
+                    current_raw.to_owned()
+                } else {
+                    format!("{current_display} ({current_raw})")
+                };
+                let model_btn = chat_button(
+                    ui,
+                    &btn_label,
+                    ChatBtnStyle::Default,
+                    self.agent.ready(),
+                    28.,
+                    None,
+                    true,
+                    Some(model_max_w),
+                )
+                .on_hover_text(tip);
+                let pop_id = Popup::default_response_id(&model_btn);
+                if model_btn.clicked() {
+                    self.panes.model_search.clear();
                 }
-            } else {
-                send |= ui
-                    .add_enabled(can_send, Button::new("Send"))
-                    .on_hover_text("Enter sends · Shift+Enter adds a line")
-                    .clicked();
+                let popup_w = if has_effort { 436. } else { 286. };
+                let left_w = if has_effort { 246. } else { 270. };
+                let right_w = 166.;
+                let show_search = names.len() > 4 || detects;
+                Popup::from_toggle_button_response(&model_btn)
+                    .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                    .width(popup_w)
+                    .show(|ui| {
+                        let query = self.panes.model_search.trim().to_ascii_lowercase();
+                        let matched_count = names
+                            .iter()
+                            .filter(|raw| {
+                                if query.is_empty() {
+                                    return true;
+                                }
+                                let display = crate::provider::Provider::display_model(raw);
+                                raw.to_ascii_lowercase().contains(&query)
+                                    || display.to_ascii_lowercase().contains(&query)
+                            })
+                            .count();
+                        let list_h = (matched_count as f32 * 30.).clamp(30., 260.);
+                        let search_h = if show_search { 37. } else { 0. };
+                        let right_h = if has_effort { 36. + efforts.len() as f32 * 30. } else { 0. };
+                        let col_h = (search_h + list_h).max(right_h);
+
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.;
+                            // Left column: searchable model list filling its full slot.
+                            ui.allocate_ui_with_layout(vec2(left_w, col_h), Layout::top_down(Align::Min), |ui| {
+                                ui.set_width(left_w);
+                                ui.spacing_mut().item_spacing.y = 3.;
+                                if show_search {
+                                    let search_id = ui.id().with("model-filter");
+                                    let (srect, _) = ui.allocate_exact_size(vec2(left_w, 30.), Sense::hover());
+                                    let focused = ui.memory(|m| m.has_focus(search_id));
+                                    paint_search_icon(
+                                        ui.painter(),
+                                        pos2(srect.left() + 10., srect.center().y),
+                                        if focused { crate::TEAL } else { MUTED },
+                                    );
+                                    let field_rect = Rect::from_min_max(
+                                        pos2(srect.left() + 24., srect.top() + 3.),
+                                        pos2(srect.right() - 4., srect.bottom() - 4.),
+                                    );
+                                    let resp = pane(ui, field_rect, "model-search-pane").add(
+                                        TextEdit::singleline(&mut self.panes.model_search)
+                                            .id(search_id)
+                                            .hint_text(RichText::new("Search models…").color(MUTED))
+                                            .frame(false)
+                                            .desired_width(field_rect.width()),
+                                    );
+                                    if model_btn.clicked() {
+                                        resp.request_focus();
+                                    }
+                                    let line_color = if focused { SIM } else { BORDER };
+                                    ui.painter().hline(
+                                        srect.x_range(),
+                                        srect.bottom() - 1.,
+                                        Stroke::new(if focused { 1.5_f32 } else { 1_f32 }, line_color),
+                                    );
+                                    ui.add_space(4.);
+                                }
+                                let mut any = false;
+                                let avail_list_h = (col_h - search_h).max(list_h);
+                                let mut draw_list = |ui: &mut Ui| {
+                                    ui.set_width(left_w);
+                                    ui.spacing_mut().item_spacing.y = 2.;
+                                    for (idx, raw) in names.iter().enumerate() {
+                                        let display = crate::provider::Provider::display_model(raw);
+                                        if !query.is_empty()
+                                            && !raw.to_ascii_lowercase().contains(&query)
+                                            && !display.to_ascii_lowercase().contains(&query)
+                                        {
+                                            continue;
+                                        }
+                                        any = true;
+                                        let selected = idx == self.agent.model;
+                                        let mut row =
+                                            chat_menu_row(ui, &display, None, None, selected, true, true);
+                                        if display != *raw {
+                                            row = row.on_hover_text(raw);
+                                        }
+                                        if row.clicked() {
+                                            self.agent.model = idx;
+                                            self.panes.model_search.clear();
+                                            if !has_effort {
+                                                Popup::close_id(ui.ctx(), pop_id);
+                                            }
+                                        }
+                                    }
+                                    if !any {
+                                        ui.label(RichText::new("No matching models").size(12.).color(MUTED));
+                                    }
+                                };
+                                if matched_count > 8 {
+                                    ScrollArea::vertical()
+                                        .id_salt("model-list")
+                                        .max_height(avail_list_h)
+                                        .auto_shrink([false, false])
+                                        .show(ui, draw_list);
+                                } else {
+                                    draw_list(ui);
+                                }
+                            });
+
+                            // Right column: Thinking Level (when supported by this provider)
+                            if has_effort {
+                                let sep_x = ui.cursor().left() + 1.;
+                                let top = ui.cursor().top();
+                                ui.painter().vline(sep_x, top..=(top + col_h), SEP);
+                                ui.add_space(4.);
+                                ui.allocate_ui_with_layout(
+                                    vec2(right_w, col_h),
+                                    Layout::top_down(Align::Min),
+                                    |ui| {
+                                        ui.set_width(right_w);
+                                        ui.spacing_mut().item_spacing.y = 2.;
+                                        let (hrect, _) =
+                                            ui.allocate_exact_size(vec2(right_w, 30.), Sense::hover());
+                                        text(
+                                            ui.painter(),
+                                            pos2(hrect.left() + 6., hrect.center().y),
+                                            Align2::LEFT_CENTER,
+                                            "Thinking Level",
+                                            12.,
+                                            MUTED,
+                                        );
+                                        ui.painter().hline(hrect.x_range(), hrect.bottom() - 1., SEP);
+                                        ui.add_space(4.);
+                                        for (idx, &effort) in efforts.iter().enumerate() {
+                                            let selected = self.agent.effort == idx;
+                                            let label = crate::provider::Provider::display_effort(effort);
+                                            if chat_menu_row(ui, label, None, None, selected, true, true).clicked()
+                                            {
+                                                self.agent.effort = idx;
+                                            }
+                                        }
+                                    },
+                                );
+                            }
+                        });
+                    });
             }
+
+            if detects
+                && chat_button(
+                    ui,
+                    "",
+                    ChatBtnStyle::Default,
+                    !self.agent.catalog.loading() && self.agent.ready(),
+                    28.,
+                    Some(ChatIcon::Refresh),
+                    false,
+                    None,
+                )
+                .on_hover_text("Detect models again")
+                .clicked()
+            {
+                self.agent.refresh_models(ui.ctx());
+            }
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if busy {
+                    if chat_button(ui, "Stop", ChatBtnStyle::Danger, true, 28., Some(ChatIcon::Stop), false, None)
+                        .clicked()
+                    {
+                        if self.agent.verifying {
+                            self.cancel_run();
+                        } else {
+                            self.agent.cancel();
+                        }
+                    }
+                } else {
+                    let style = if can_send { ChatBtnStyle::Primary } else { ChatBtnStyle::Default };
+                    send |= chat_button(ui, "Send", style, can_send, 28., Some(ChatIcon::Send), false, None)
+                        .on_hover_text("Enter sends · Shift+Enter adds a line")
+                        .clicked();
+                }
+            });
         });
         if send && can_send {
             let text = std::mem::take(&mut self.panes.draft);
@@ -1706,12 +2293,12 @@ impl App {
     fn status(&mut self, ui: &mut Ui) {
         let r = ui.max_rect();
         let left = r.min + vec2(8., 2.);
-        let chat = Rect::from_min_size(r.right_top() - vec2(85., -2.), vec2(77., 30.));
+        let chat = Rect::from_min_size(r.right_top() - vec2(92., -2.), vec2(84., 30.));
         let output =
             Rect::from_min_size(chat.min - vec2(if self.ai_disabled { 7. } else { 89. }, 0.), vec2(84., 30.));
         for (rect, label, on, is_chat) in [
             (output, "Output", &mut self.monitor.show, false),
-            (chat, self.agent.provider.label(), &mut self.panes.layout.right, true),
+            (chat, "Agents", &mut self.panes.layout.right, true),
         ] {
             if is_chat && self.ai_disabled {
                 continue;
@@ -2162,4 +2749,17 @@ fn paint_build_icon(p: &Painter, center: Pos2, color: Color32) {
     p.line_segment([center + vec2(3.8, -0.2), center + vec2(3.8, -2.6)], stroke);
     p.line_segment([center + vec2(0.2, -3.8), center + vec2(1.2, -1.2)], stroke);
     p.line_segment([center + vec2(3.8, -0.2), center + vec2(1.2, -1.2)], stroke);
+}
+
+fn diff_counts(diff: &str) -> (usize, usize) {
+    let mut adds = 0;
+    let mut dels = 0;
+    for line in diff.lines() {
+        match line.as_bytes() {
+            [b'+', b' ', ..] => adds += 1,
+            [b'-', b' ', ..] => dels += 1,
+            _ => {}
+        }
+    }
+    (adds, dels)
 }

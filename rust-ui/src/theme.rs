@@ -173,62 +173,392 @@ pub fn scroll_ends<R>(ui: &mut Ui, mut scroll: scroll_area::ScrollAreaOutput<R>,
     p.rect_stroke(Rect::from_min_size(at, size).shrink(0.5), 0., Stroke::new(1_f32, INK), StrokeKind::Inside);
 }
 
+/// Warnings, such as tools that run without a sandbox.
+pub const AMBER: Color32 = rgb(0xdfbf93);
+/// Healthy/ready indicators.
+pub const GREEN: Color32 = rgb(0x52dc99);
+
+/// Consistent button styles for the chat workbench so every interactive
+/// control shares crisp hover glow, active press, and focus feedback.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ChatBtnStyle {
+    Default,
+    Quiet,
+    Primary,
+    Amber,
+    Danger,
+}
+
+impl ChatBtnStyle {
+    fn colors(self, hovered: bool, active: bool, enabled: bool) -> (Color32, Stroke, Color32) {
+        if !enabled {
+            return match self {
+                Self::Quiet => (Color32::TRANSPARENT, Stroke::NONE, rgb(0x6c6e74)),
+                _ => (rgb(0x1f2023), Stroke::new(1_f32, rgb(0x323438)), rgb(0x6c6e74)),
+            };
+        }
+        match self {
+            Self::Default => {
+                if active {
+                    (rgb(0x323439), Stroke::new(1_f32, rgb(0x5c5f66)), Color32::WHITE)
+                } else if hovered {
+                    (rgb(0x37393e), Stroke::new(1_f32, rgb(0x5a5d64)), Color32::WHITE)
+                } else {
+                    (rgb(0x27282c), BUTTON_BORDER, INK)
+                }
+            }
+            Self::Quiet => {
+                if active {
+                    (rgb(0x323439), Stroke::new(1_f32, rgb(0x52555c)), Color32::WHITE)
+                } else if hovered {
+                    (rgb(0x2b2d31), BUTTON_BORDER, INK)
+                } else {
+                    (Color32::TRANSPARENT, Stroke::NONE, MUTED)
+                }
+            }
+            Self::Primary => {
+                if active {
+                    (rgb(0x224540), Stroke::new(1_f32, crate::TEAL), Color32::WHITE)
+                } else if hovered {
+                    (rgb(0x29524c), Stroke::new(1_f32, crate::TEAL), Color32::WHITE)
+                } else {
+                    (rgb(0x1f3c38), Stroke::new(1_f32, rgb(0x367b70)), crate::TEAL)
+                }
+            }
+            Self::Amber => {
+                if active {
+                    (rgb(0x352c21), Stroke::new(1_f32, AMBER), rgb(0xf4dfc4))
+                } else if hovered {
+                    (rgb(0x3d3326), Stroke::new(1_f32, AMBER), rgb(0xf4dfc4))
+                } else {
+                    (rgb(0x2d261d), Stroke::new(1_f32, rgb(0x786347)), AMBER)
+                }
+            }
+            Self::Danger => {
+                if active {
+                    (rgb(0x452429), Stroke::new(1_f32, rgb(0xe6555d)), Color32::WHITE)
+                } else if hovered {
+                    (rgb(0x4f2a30), Stroke::new(1_f32, rgb(0xe6555d)), Color32::WHITE)
+                } else {
+                    (rgb(0x3a2024), Stroke::new(1_f32, rgb(0x6c353d)), rgb(0xf0b4b6))
+                }
+            }
+        }
+    }
+}
+
+/// Leading icon painted cleanly with vectors so it never depends on host
+/// font glyphs or triggers missing-glyph boxes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ChatIcon {
+    Dot(Color32),
+    Send,
+    Stop,
+    Turbo,
+    Refresh,
+}
+
+fn paint_chat_icon(p: &Painter, center: Pos2, icon: ChatIcon, color: Color32) {
+    match icon {
+        ChatIcon::Dot(dot) => {
+            p.circle_filled(center, 3.0, dot);
+        }
+        ChatIcon::Send => {
+            // Crisp Enter/return arrow symbol (↵).
+            let stroke = Stroke::new(1.5_f32, color);
+            p.add(Shape::line(
+                vec![center + vec2(4.2, -3.5), center + vec2(4.2, 1.5), center + vec2(-4.0, 1.5)],
+                stroke,
+            ));
+            p.line_segment([center + vec2(-4.0, 1.5), center + vec2(-1.4, -1.1)], stroke);
+            p.line_segment([center + vec2(-4.0, 1.5), center + vec2(-1.4, 4.1)], stroke);
+        }
+        ChatIcon::Stop => {
+            p.rect_filled(Rect::from_center_size(center, vec2(8.0, 8.0)), 1.5, color);
+        }
+        ChatIcon::Turbo => {
+            // Classic two-triangle lightning bolt with an overlapping center waist
+            // so anti-aliasing never splits or detaches the tips.
+            p.add(Shape::convex_polygon(
+                vec![center + vec2(1.4, -5.2), center + vec2(-3.8, 0.6), center + vec2(0.8, 0.6)],
+                color,
+                Stroke::NONE,
+            ));
+            p.add(Shape::convex_polygon(
+                vec![center + vec2(-0.8, -0.6), center + vec2(3.8, -0.6), center + vec2(-1.4, 5.2)],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        ChatIcon::Refresh => {
+            // Crisp 270-degree circular arc with arrow head.
+            let r = 4.6_f32;
+            let stroke = Stroke::new(1.4_f32, color);
+            let steps = 10;
+            let start = -0.35_f32;
+            let end = std::f32::consts::TAU * 0.72;
+            let pts: Vec<Pos2> = (0..=steps)
+                .map(|i| {
+                    let a = start + (end - start) * (i as f32 / steps as f32);
+                    center + vec2(a.cos() * r, a.sin() * r)
+                })
+                .collect();
+            p.add(Shape::line(pts, stroke));
+            let tip = center + vec2(start.cos() * r, start.sin() * r);
+            p.line_segment([tip, tip + vec2(-3.2, -0.5)], stroke);
+            p.line_segment([tip, tip + vec2(0.2, -3.4)], stroke);
+        }
+    }
+}
+
+pub fn paint_chevron_down(p: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.4_f32, color);
+    p.line_segment([center + vec2(-3.5, -1.5), center + vec2(0., 2.0)], stroke);
+    p.line_segment([center + vec2(0., 2.0), center + vec2(3.5, -1.5)], stroke);
+}
+
+pub fn paint_checkmark(p: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.6_f32, color);
+    p.line_segment([center + vec2(-3.8, 0.2), center + vec2(-1.0, 3.0)], stroke);
+    p.line_segment([center + vec2(-1.0, 3.0), center + vec2(4.2, -2.8)], stroke);
+}
+
+pub fn paint_search_icon(p: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.4_f32, color);
+    let c = center + vec2(-1.0, -1.0);
+    p.circle_stroke(c, 4.2, stroke);
+    p.line_segment([c + vec2(3.0, 3.0), c + vec2(6.5, 6.5)], stroke);
+}
+
+/// Truncates `text` to fit within `max_width` pixels with an ellipsis so text
+/// never overflows or clips awkwardly inside a button or menu row.
+pub fn fit_label(p: &Painter, text: &str, font: &FontId, max_width: f32) -> String {
+    if p.layout_no_wrap(text.to_owned(), font.clone(), INK).size().x <= max_width {
+        return text.to_owned();
+    }
+    let ellipsis = "...";
+    let mut out = String::new();
+    for ch in text.chars() {
+        let mut candidate = out.clone();
+        candidate.push(ch);
+        candidate.push_str(ellipsis);
+        if p.layout_no_wrap(candidate, font.clone(), INK).size().x > max_width {
+            break;
+        }
+        out.push(ch);
+    }
+    if out.is_empty() {
+        ellipsis.into()
+    } else {
+        out.push_str(ellipsis);
+        out
+    }
+}
+
+/// Renders a crisp, native-scale (13pt) chat button with consistent hover glow,
+/// optional leading vector icon, optional trailing dropdown chevron, and
+/// guaranteed non-clipping text truncation.
+#[allow(clippy::too_many_arguments)]
+pub fn chat_button(
+    ui: &mut Ui,
+    label: &str,
+    style: ChatBtnStyle,
+    enabled: bool,
+    height: f32,
+    icon: Option<ChatIcon>,
+    chevron: bool,
+    width_limit: Option<f32>,
+) -> Response {
+    let font = FontId::monospace(13.);
+    let pad_x = 9.;
+    let icon_w = if icon.is_some() { 14. } else { 0. };
+    let chev_w = if chevron { 14. } else { 0. };
+    let has_text = !label.is_empty();
+    let text_gap = if icon.is_some() && has_text { 4. } else { 0. };
+    let text_w =
+        if has_text { ui.painter().layout_no_wrap(label.to_owned(), font.clone(), INK).size().x } else { 0. };
+    let natural_w =
+        if has_text { (text_w + pad_x * 2. + icon_w + text_gap + chev_w).ceil() } else { height.max(28.) };
+    let width = width_limit.map_or(natural_w, |m| natural_w.min(m).max(28.));
+    let (rect, mut res) =
+        ui.allocate_exact_size(vec2(width, height), if enabled { Sense::click() } else { Sense::hover() });
+    if enabled {
+        res = res.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    let hovered = enabled && (res.hovered() || res.has_focus());
+    let active = enabled && res.is_pointer_button_down_on();
+    let (fill, stroke, fg) = style.colors(hovered, active, enabled);
+    let p = ui.painter();
+    if fill != Color32::TRANSPARENT || stroke != Stroke::NONE {
+        p.rect(rect, 2., fill, stroke, StrokeKind::Inside);
+    }
+    let mut left = rect.left() + pad_x;
+    if let Some(ic) = icon {
+        let center = if has_text { pos2(left + 5.5, rect.center().y) } else { rect.center() };
+        paint_chat_icon(p, center, ic, fg);
+        left += icon_w + text_gap;
+    }
+    let right = rect.right() - pad_x - chev_w;
+    if chevron {
+        let chev_color = if !enabled {
+            rgb(0x6c6e74)
+        } else if hovered {
+            INK
+        } else {
+            MUTED
+        };
+        paint_chevron_down(p, pos2(rect.right() - pad_x - 3.5, rect.center().y), chev_color);
+    }
+    if has_text {
+        let avail = (right - left).max(8.);
+        let shown = fit_label(p, label, &font, avail);
+        let text_rect = Rect::from_min_max(pos2(left, rect.top()), pos2(right.max(left + 8.), rect.bottom()));
+        let clip = text_rect.intersect(ui.clip_rect());
+        let galley = p.layout_no_wrap(shown, font, fg);
+        let pos = pos2(left, rect.center().y - galley.size().y * 0.5);
+        p.with_clip_rect(clip).galley(pos, galley, fg);
+    }
+    res
+}
+
+/// Full-width interactive row for provider, model, and reasoning popups.
+/// Clicking anywhere on the entire row selects it.
+pub fn chat_menu_row(
+    ui: &mut Ui,
+    label: &str,
+    meta: Option<(&str, Color32)>,
+    dot: Option<Color32>,
+    selected: bool,
+    enabled: bool,
+    check_right: bool,
+) -> Response {
+    let width = ui.available_width().max(120.);
+    let (rect, mut res) =
+        ui.allocate_exact_size(vec2(width, 28.), if enabled { Sense::click() } else { Sense::hover() });
+    if enabled {
+        res = res.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    let hovered = enabled && (res.hovered() || res.has_focus());
+    let p = ui.painter();
+    let (fill, stroke) = if selected {
+        (rgb(0x1f3632), Stroke::new(1_f32, rgb(0x367b70)))
+    } else if hovered {
+        (rgb(0x2d2f34), Stroke::new(1_f32, rgb(0x454649)))
+    } else {
+        (Color32::TRANSPARENT, Stroke::NONE)
+    };
+    if fill != Color32::TRANSPARENT || stroke != Stroke::NONE {
+        p.rect(rect, 2., fill, stroke, StrokeKind::Inside);
+    }
+    let mut left = rect.left() + 8.;
+    if let Some(color) = dot {
+        p.circle_filled(pos2(left + 3., rect.center().y), 3.0, color);
+        left += 14.;
+    }
+    let mut right = rect.right() - 8.;
+    if check_right && selected {
+        paint_checkmark(p, pos2(right - 5., rect.center().y), crate::TEAL);
+        right -= 16.;
+    } else if let Some((meta_text, meta_color)) = meta {
+        let meta_galley = p.layout_no_wrap(meta_text.to_owned(), FontId::monospace(12.), meta_color);
+        let mw = meta_galley.size().x;
+        let mpos = pos2(right - mw, rect.center().y - meta_galley.size().y * 0.5);
+        p.galley(mpos, meta_galley, meta_color);
+        right -= mw + 10.;
+    }
+    let fg = if !enabled {
+        rgb(0x6c6e74)
+    } else if selected {
+        crate::TEAL
+    } else if hovered {
+        Color32::WHITE
+    } else {
+        INK
+    };
+    let font = FontId::monospace(13.);
+    let avail = (right - left).max(16.);
+    let shown = fit_label(p, label, &font, avail);
+    let text_rect = Rect::from_min_max(pos2(left, rect.top()), pos2(right.max(left + 16.), rect.bottom()));
+    let clip = text_rect.intersect(ui.clip_rect());
+    let galley = p.layout_no_wrap(shown, font, fg);
+    let pos = pos2(left, rect.center().y - galley.size().y * 0.5);
+    p.with_clip_rect(clip).galley(pos, galley, fg);
+    res
+}
+
 pub fn chat_message(ui: &mut Ui, role: &str, body: &str) {
-    ui.add_space(9.);
+    ui.add_space(8.);
     if role == "You" {
         Frame::new()
-            .outer_margin(Margin { left: 16, ..Default::default() })
-            .inner_margin(Margin::symmetric(10, 7))
-            .corner_radius(6)
-            .fill(rgb(0x27292c))
+            .outer_margin(Margin { left: 18, ..Default::default() })
+            .inner_margin(Margin::symmetric(10, 8))
+            .corner_radius(3)
+            .fill(rgb(0x25272b))
+            .stroke(Stroke::new(1_f32, rgb(0x35373c)))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.add(Label::new(body).wrap().selectable(true));
             });
     } else {
-        ui.colored_label(crate::TEAL, role);
+        ui.horizontal(|ui| {
+            ui.colored_label(crate::TEAL, role);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if chat_button(ui, "Copy reply", ChatBtnStyle::Quiet, true, 24., None, false, None)
+                    .on_hover_text("Copy assistant reply")
+                    .clicked()
+                {
+                    ui.ctx().copy_text(body.to_owned());
+                }
+            });
+        });
+        ui.add_space(2.);
         ui.add(Label::new(body).wrap().selectable(true));
     }
 }
-
-/// Warnings, such as tools that run without a sandbox.
-pub const AMBER: Color32 = rgb(0xdfbf93);
 
 /// Commands for the user to run in their own terminal. SiFlux shows and copies
 /// them exactly as validated and never runs them.
 pub fn suggested_commands(ui: &mut Ui, commands: &[crate::project::Suggestion]) {
     ui.add_space(6.);
-    ui.add(
-        Label::new(
-            RichText::new("Run these in your own terminal only if you agree with them. SiFlux never runs them.")
+    Frame::new().inner_margin(Margin::symmetric(8, 7)).corner_radius(3).fill(PANEL).stroke(SEP).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.add(
+            Label::new(
+                RichText::new(
+                    "Run these in your own terminal only if you agree with them. SiFlux never runs them.",
+                )
                 .color(MUTED)
-                .size(12.),
-        )
-        .wrap(),
-    );
-    for (index, suggestion) in commands.iter().enumerate() {
-        ui.push_id(("command", index), |ui| {
-            ui.add_space(6.);
-            ui.add(Label::new(&suggestion.purpose).wrap());
-            for warning in &suggestion.warnings {
-                ui.add(Label::new(RichText::new(format!("Warning: {warning}")).color(AMBER).size(12.)).wrap());
-            }
-            Frame::new().inner_margin(Margin::symmetric(8, 6)).corner_radius(4).fill(FIELD).stroke(SEP).show(
-                ui,
-                |ui| {
-                    ui.set_width(ui.available_width());
+                .size(11.5),
+            )
+            .wrap(),
+        );
+        for (index, suggestion) in commands.iter().enumerate() {
+            ui.push_id(("command", index), |ui| {
+                ui.add_space(6.);
+                ui.add(Label::new(&suggestion.purpose).wrap());
+                for warning in &suggestion.warnings {
                     ui.add(
-                        Label::new(RichText::new(&suggestion.command).monospace().color(INK))
-                            .wrap()
-                            .selectable(true),
+                        Label::new(RichText::new(format!("Warning: {warning}")).color(AMBER).size(11.5)).wrap(),
                     );
-                },
-            );
-            if ui.small_button("Copy").on_hover_text("Copy this command exactly as shown").clicked() {
-                ui.ctx().copy_text(suggestion.command.clone());
-            }
-        });
-    }
+                }
+                Frame::new().inner_margin(Margin::symmetric(8, 6)).corner_radius(2).fill(FIELD).stroke(SEP).show(
+                    ui,
+                    |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(
+                            Label::new(RichText::new(&suggestion.command).monospace().color(INK))
+                                .wrap()
+                                .selectable(true),
+                        );
+                    },
+                );
+                ui.add_space(2.);
+                if ui.small_button("Copy").on_hover_text("Copy this command exactly as shown").clicked() {
+                    ui.ctx().copy_text(suggestion.command.clone());
+                }
+            });
+        }
+    });
 }
 
 pub fn show_diff(ui: &mut Ui, diff: &str) {

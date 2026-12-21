@@ -1350,6 +1350,71 @@ fn api_key_services_require_a_key_and_keep_it_out_of_preferences() {
 }
 
 #[test]
+fn chat_workbench_rail_groups_providers_filters_models_and_copies_replies() {
+    use crate::provider::Provider;
+    let (_fixture, mut app, ctx) = desktop();
+    let find = |out: FullOutput, label: &str| {
+        text_shapes(out).find(|(text, ..)| text == label).unwrap_or_else(|| panic!("missing {label}")).1
+    };
+    // Provider menu groups backends into CLI Agents, Local Servers, and Cloud API.
+    let title = find(frame(&mut app, &ctx, vec![]), "Codex▾");
+    click(&mut app, &ctx, title.center());
+    let menu = labels(frame(&mut app, &ctx, vec![]));
+    for heading in ["CLI AGENTS", "LOCAL SERVERS", "CLOUD API"] {
+        assert!(menu.contains(heading), "{heading}\n{menu}");
+    }
+    // Selecting OpenRouter by clicking the right side of its row (entire line clickable).
+    let openrouter = find(frame(&mut app, &ctx, vec![]), "OpenRouter");
+    click(&mut app, &ctx, pos2(openrouter.right() + 90., openrouter.center().y));
+    assert_eq!(app.agent.provider, Provider::OpenRouter);
+    let add_key = find(frame(&mut app, &ctx, vec![]), "Add API key…");
+    click(&mut app, &ctx, add_key.center());
+    assert!(matches!(app.dialog, Some(Dialog::ApiKey { provider: Provider::OpenRouter, .. })));
+    app.dialog = None;
+
+    // Populate a large catalog and verify full model names, searchable filtering, and full-row clicks.
+    app.agent.catalog.names = vec![
+        "openai/gpt-6.3-astra".into(),
+        "google/gemini-2.5-pro".into(),
+        "anthropic/claude-opus-5-5".into(),
+        "deepseek/deepseek-r1".into(),
+        "qwen/qwen-2.5-coder-32b-instruct".into(),
+        "meta-llama/llama-3.3-70b-instruct".into(),
+        "mistralai/mistral-large".into(),
+    ];
+    app.agent.model = 0;
+    let model_btn = find(frame(&mut app, &ctx, vec![]), "Astra 6.3");
+    click(&mut app, &ctx, model_btn.center());
+    frame(&mut app, &ctx, vec![Event::Text("opus".into())]);
+    let filtered = labels(frame(&mut app, &ctx, vec![]));
+    assert!(filtered.contains("Opus 5.5"), "{filtered}");
+    assert!(!filtered.contains("mistral-large"), "{filtered}");
+    let opus = find(frame(&mut app, &ctx, vec![]), "Opus 5.5");
+    // Click past the model label on the right half of the row to confirm full-row selection.
+    click(&mut app, &ctx, pos2(opus.right() + 100., opus.center().y));
+    assert_eq!(app.agent.model_name(), Some("anthropic/claude-opus-5-5"));
+
+    // Segmented Agent/Chat toggle on left, Turbo + AGENTS.md on right, and Copy reply on assistant messages.
+    let out = frame(&mut app, &ctx, vec![]);
+    let agent_rect = find(out.clone(), "Agent");
+    let turbo = find(out.clone(), "Turbo");
+    let agents_md = text_shapes(out)
+        .filter(|(text, rect, _)| text == "AGENTS.md" && rect.left() > agent_rect.left())
+        .map(|(_, rect, _)| rect)
+        .next()
+        .expect("missing chat AGENTS.md button");
+    assert!(turbo.left() > agent_rect.right() && agents_md.left() > turbo.right());
+    click(&mut app, &ctx, turbo.center());
+    assert!(app.agent.turbo);
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Turbo ON"));
+    app.agent.messages = vec![("You".into(), "Ping".into()), ("OpenRouter".into(), "Pong from assistant".into())];
+    assert_eq!(clipboard_click(&mut app, &ctx, "Copy reply"), "Pong from assistant");
+    let chat_seg = find(frame(&mut app, &ctx, vec![]), "Chat");
+    click(&mut app, &ctx, chat_seg.center());
+    assert!(app.agent.chat_only && app.agent.messages.is_empty() && !app.agent.turbo);
+}
+
+#[test]
 fn agent_edits_are_undoable_and_build_authority_expires() {
     let (_fixture, mut app, _) = desktop();
     let mut reply = answer();
@@ -1462,19 +1527,33 @@ fn turbo_feedback_only_shares_the_validated_location() {
 #[test]
 fn composer_model_and_effort_menus() {
     let (_fixture, mut app, ctx) = desktop();
+    let find = |out: FullOutput, label: &str| {
+        text_shapes(out).find(|(text, ..)| text == label).unwrap_or_else(|| panic!("missing {label}")).1
+    };
     frame(&mut app, &ctx, vec![]);
-    for x in [1090., 1225.] {
-        click(&mut app, &ctx, pos2(x, 759.));
-        frame(&mut app, &ctx, vec![]);
-        assert!(Popup::is_any_open(&ctx));
-        click(&mut app, &ctx, pos2(x, 680.));
-        assert!(app.agent.model > 0);
-    }
+    let model_btn = find(frame(&mut app, &ctx, vec![]), "Default");
+    click(&mut app, &ctx, model_btn.center());
+    let popup_labels = labels(frame(&mut app, &ctx, vec![]));
+    assert!(Popup::is_any_open(&ctx));
+    assert!(popup_labels.contains("Thinking Level"), "{popup_labels}");
+    let astra = find(frame(&mut app, &ctx, vec![]), "Astra 6.3");
+    click(&mut app, &ctx, pos2(astra.right() + 60., astra.center().y));
+    assert_eq!(app.agent.model_name(), Some("gpt-6.3-astra"));
+    // Popup stays open so the user can choose Thinking Level right beside the model.
+    assert!(Popup::is_any_open(&ctx));
+    let high = find(frame(&mut app, &ctx, vec![]), "High");
+    click(&mut app, &ctx, pos2(high.right() + 40., high.center().y));
     assert!(app.agent.effort > 0);
+    // Popup stays open after selecting Thinking Level too, and omits the model name in the header.
+    assert!(Popup::is_any_open(&ctx));
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Astra 6.3 · High"));
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(!Popup::is_any_open(&ctx));
     click(&mut app, &ctx, pos2(1110., 680.));
     frame(&mut app, &ctx, vec![Event::Text("hello".into())]);
     app.agent.scripted = Some(answer().to_string());
-    click(&mut app, &ctx, pos2(1315., 759.));
+    let send = find(frame(&mut app, &ctx, vec![]), "Send");
+    click(&mut app, &ctx, send.center());
     assert!(app.agent.busy());
     finish_reply(&mut app, &ctx);
     assert_eq!(app.agent.messages.len(), 2);

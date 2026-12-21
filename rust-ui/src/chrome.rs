@@ -630,8 +630,10 @@ impl App {
                 let r = self.attach();
                 self.report(r);
             }
-            if item(ui, "Add library from folder…", "", idle && !self.libraries.busy()) {
-                self.add_library(ui.ctx());
+            for (label, zip) in [(crate::libraries::FROM_FOLDER, false), (crate::libraries::FROM_ZIP, true)] {
+                if item(ui, label, "", idle && !self.libraries.busy()) {
+                    self.add_library(ui.ctx(), zip);
+                }
             }
             separator(ui);
             if item(ui, "Forget project trust", "", idle) {

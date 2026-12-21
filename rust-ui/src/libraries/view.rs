@@ -10,6 +10,8 @@ use eframe::egui::*;
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, thread::JoinHandle};
 
 const ROW: f32 = 30.;
+pub(crate) const FROM_FOLDER: &str = "Add library from folder…";
+pub(crate) const FROM_ZIP: &str = "Add library from .zip…";
 /// Files above this open on request, since syntax highlighting and layout get slow.
 const LARGE_TAB: usize = 2 << 20;
 
@@ -88,6 +90,17 @@ fn status_text(status: Status) -> (String, Color32) {
     }
 }
 
+/// Where a library can come from. Shared by the + button and the row's context menu.
+fn add_menu(ui: &mut Ui, enabled: bool) -> Option<Action> {
+    let mut action: Option<Action> = None;
+    for (label, zip) in [(FROM_FOLDER, false), (FROM_ZIP, true)] {
+        if item(ui, label, "", enabled, 0.) {
+            action = Some(Box::new(move |app, ctx| app.add_library(ctx, zip)));
+        }
+    }
+    action
+}
+
 impl App {
     fn library_rows(&self) -> Vec<Row> {
         let mut rows = vec![Row::Header];
@@ -108,14 +121,20 @@ impl App {
         self.library_rows().len() as f32 * ROW
     }
 
-    pub(crate) fn add_library(&mut self, ctx: &Context) {
+    /// Ask for a library folder, or a `.zip` archive when `zip` is set.
+    pub(crate) fn add_library(&mut self, ctx: &Context, zip: bool) {
         if self.libraries.busy() {
             self.notice = "A library is already being added".into();
             return;
         }
-        match folder::choose(ctx.clone(), "Choose a library folder") {
+        let request = if zip {
+            folder::choose_zip(ctx.clone(), "Choose a library .zip")
+        } else {
+            folder::choose(ctx.clone(), "Choose a library folder")
+        };
+        match request {
             Ok(request) => self.libraries.chooser = Some(request),
-            Err(e) => self.notice = format!("Folder chooser unavailable. {e}"),
+            Err(e) => self.notice = format!("File chooser unavailable. {e}"),
         }
     }
 
@@ -147,7 +166,7 @@ impl App {
         }
     }
 
-    /// Read a library folder off the UI thread. `force` accepts everything the first read asked about.
+    /// Read a library folder or archive off the UI thread. `force` accepts everything the first read asked about.
     pub(crate) fn read_library(&mut self, ctx: &Context, path: PathBuf, force: bool) {
         if self.libraries.job.is_some() {
             return;
@@ -156,7 +175,7 @@ impl App {
         let ctx = ctx.clone();
         self.libraries.job = Some(std::thread::spawn(move || {
             let path = super::library_root(path);
-            let result = super::read_folder(&path, force).map(|r| (path, r)).map_err(|e| e.to_string());
+            let result = super::read(&path, force).map(|r| (path, r)).map_err(|e| e.to_string());
             ctx.request_repaint();
             result
         }));
@@ -254,7 +273,10 @@ impl App {
                         let plus = Rect::from_center_size(rect.right_center() - vec2(16., 0.), Vec2::splat(22.));
                         let add = ui
                             .interact(plus, ui.id().with("add-library"), Sense::click())
-                            .on_hover_text("Add library from folder…");
+                            .on_hover_text("Add library");
+                        Popup::menu(&add).frame(Frame::menu(ui.style())).width(210.).show(|ui| {
+                            action = add_menu(ui, !self.libraries.busy()).or(action.take());
+                        });
                         if add.hovered() {
                             p.rect(plus, 2., rgb(0x292a2d), BUTTON_BORDER, StrokeKind::Inside);
                         }
@@ -263,21 +285,17 @@ impl App {
                         }
                         let res = if count == 0 {
                             res.on_hover_text(
-                                "Add a library from a local folder with +. Other projects are unaffected.",
+                                "Add a library from a folder or .zip with +. Other projects are unaffected.",
                             )
                         } else {
                             res
                         };
-                        if add.clicked() {
-                            action = Some(Box::new(|app, ctx| app.add_library(ctx)));
-                        } else if res.clicked() {
+                        if res.clicked() {
                             self.libraries.collapsed = !self.libraries.collapsed;
                         }
                         res.context_menu(|ui| {
-                            ui.set_width(200.);
-                            if item(ui, "Add library from folder…", "", !self.libraries.busy(), 0.) {
-                                action = Some(Box::new(|app, ctx| app.add_library(ctx)));
-                            }
+                            ui.set_width(210.);
+                            action = add_menu(ui, !self.libraries.busy()).or(action.take());
                         });
                     }
                     Row::Library(dir) => {
@@ -296,7 +314,7 @@ impl App {
                             Status::EditedUnknown => {
                                 "Editable copy kept in this project. The original is not in this sketchbook."
                             }
-                            Status::Missing => "Not in this sketchbook. Add it again from its folder.",
+                            Status::Missing => "Not in this sketchbook. Add it again.",
                         });
                         if res.clicked() {
                             if open {
@@ -543,7 +561,7 @@ impl App {
                 let name =
                     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into());
                 heading(ui, format!("Add {name} anyway?"));
-                body(ui, "This folder is unusual for a library. Check that it is the one you meant to add.");
+                body(ui, "This is unusual for a library. Check that it is the one you meant to add.");
                 ScrollArea::vertical().max_height(220.).auto_shrink([false, true]).show(ui, |ui| {
                     for question in questions.iter() {
                         ui.horizontal_top(|ui| {

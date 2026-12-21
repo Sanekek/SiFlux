@@ -374,14 +374,14 @@ impl Monitor {
         }
         #[cfg(target_os = "linux")]
         let controls_need = if self.tab == 0 {
-            245.
+            295.
         } else if self.physical.is_some() {
             460.
         } else {
             410.
         };
         #[cfg(not(target_os = "linux"))]
-        let controls_need = if self.tab == 0 { 245. } else { 410. };
+        let controls_need = if self.tab == 0 { 295. } else { 410. };
         let second_line = (self.tab == 0 || self.tab == 2) && area.width() - left < controls_need;
         if self.tab == 0 || self.tab == 2 {
             let (ctrl_left, top, h) =

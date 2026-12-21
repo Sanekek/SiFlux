@@ -111,12 +111,12 @@ impl BuildView {
                 BuildTab::Manifest => "Copy build manifest JSON.",
             };
             let copy_btn = ui
-                .add(
-                    Button::new(RichText::new(copy_label).size(11.5).color(if copied { TEAL } else { INK }))
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(Stroke::new(1_f32, if copied { TEAL.gamma_multiply(0.6) } else { rgb(0x383a40) }))
-                        .corner_radius(3),
-                )
+                .add(if copied {
+                    Button::new(RichText::new(copy_label).color(TEAL))
+                        .stroke(Stroke::new(1_f32, TEAL.gamma_multiply(0.6)))
+                } else {
+                    Button::new(copy_label)
+                })
                 .on_hover_text(copy_tip);
             if copy_btn.clicked()
                 && let Some(report) = &self.report
@@ -136,23 +136,18 @@ impl BuildView {
                 self.copied_at = Some(Instant::now());
             }
 
-            let sep = ui.allocate_exact_size(vec2(7., 14.), Sense::hover()).0;
+            let sep = ui.allocate_exact_size(vec2(7., 16.), Sense::hover()).0;
             ui.painter().vline(sep.center().x, sep.y_range(), Stroke::new(1_f32, rgb(0x33353b)));
 
             for (tab, label) in
                 [(BuildTab::Manifest, "Manifest"), (BuildTab::Log, "Log"), (BuildTab::Summary, "Summary")]
             {
                 let active = self.tab == tab;
-                let res = ui.add(
-                    Button::new(RichText::new(label).size(11.5).color(if active {
-                        Color32::WHITE
-                    } else {
-                        MUTED
-                    }))
-                    .fill(if active { rgb(0x282a2f) } else { Color32::TRANSPARENT })
-                    .stroke(Stroke::NONE)
-                    .corner_radius(3),
-                );
+                let mut btn = Button::selectable(active, label);
+                if active {
+                    btn = btn.fill(rgb(0x2c2e33));
+                }
+                let res = ui.add(btn);
                 if res.clicked() {
                     self.tab = tab;
                 }

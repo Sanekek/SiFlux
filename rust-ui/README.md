@@ -1003,6 +1003,19 @@ client binary is bundled, and SiFlux never handles client sign-in.
   show the complete old and new file. **Undo changes** restores the previous snapshot while
   the project still matches. Save explicitly. Wiring proposals open the
   [circuit comparison](#review-wiring), including any accompanying source edits.
+- **Suggested commands.** Assistants cannot run anything. When a request
+  needs your own terminal, such as serial port permissions, drivers or
+  system packages, the reply lists up to eight commands, each with its
+  purpose and a **Copy** button that copies it exactly as shown. SiFlux
+  never runs, pastes or schedules them, in Chat only, Agent or Turbo. The
+  shared engine rejects the whole reply if a command or purpose is empty,
+  too long (500 and 300 bytes), spans several lines or contains control,
+  bidirectional or zero-width characters. Commands that use administrator
+  rights, delete files, run downloaded or generated scripts, write to disks
+  or devices, change permissions, install software, change services,
+  drivers or users, or chain several commands carry a plain warning. The
+  warnings help you read a command; they are not a safety check. MCP
+  clients cannot send commands through the bridge.
 - **Turbo** skips wiring review. For an approved run with a recognized
   compiler error it sends one repair request with the same project, chat
   and first recognized filename and line number. Compiler logs stay local.
@@ -1027,7 +1040,7 @@ has answered a SiFlux prompt through that path.
 
 | Backend | Offline tests | Live checks | Open |
 | --- | --- | --- | --- |
-| Codex | Scripted turns, restricted startup | Earlier signed-in dummy request without a project | Signed-in project replies, live quotas |
+| Codex | Scripted turns, restricted startup, Landlock path lists | ChatGPT sign-in: validated Blink project edit under file confinement | Live quotas; larger projects |
 | Claude Code | Scripted events, sign-in gate | Restricted startup, sign-in status, full flag set stopping at a missing sign-in, Claude Pro: validated Blink project edit | API-billed reply; larger projects |
 | OpenCode | Scripted events, free-tier error, read-only agent rules, file copy, Landlock confinement | Restricted startup, model list, unknown-model run, free `opencode/big-pickle`: validated Blink project edit | Connected providers and OpenCode Go; larger projects |
 | Ollama, LM Studio | Scripted HTTP streams | Ollama `qwen3.5:4b` on GPU: validated Blink project edit | LM Studio live reply; larger projects and other models |
@@ -1068,7 +1081,8 @@ on Linux without sending a project.
 - The JSON event stream is limited to 1 MiB. Requests allow 5 seconds for
   the version and 120 seconds for the reply. Requests use private temporary
   directories, restricted execution and ephemeral sessions. Landlock limits
-  executable launches only. Use a trusted client and host. Provider
+  Codex to system files and its own `~/.codex`, as described under
+  [command-line agents](#command-line-agents). Use a trusted client and host. Provider
   retention policies still apply.
 
 The [CLI review](../M3.md#assistant-panel) covers provenance, licensing and
@@ -1173,11 +1187,24 @@ or others. Missing clients are greyed out and name the expected path:
 
 Each request runs the binary directly, not a wrapper script, in a fresh
 private temporary directory with a cleared environment and its own process
-group. Linux Landlock allows executing only that binary and its root-owned
-ELF loader, so client tools, language servers, updaters and helper
-downloads cannot start programs. Landlock does not restrict file reads,
-writes or network access. Sign in with each client in a terminal; SiFlux
-never reads or handles its credentials.
+group. Linux Landlock (ABI 3, Linux 6.2 or newer) allows executing only
+that binary and its root-owned ELF loader, so client tools, language
+servers, updaters and helper downloads cannot start programs. The same
+ruleset confines files for every client, Codex included:
+
+| Access | Paths |
+| --- | --- |
+| Read | `/usr`, `/etc`, the target of `/etc/resolv.conf`, `/proc`, `/dev/urandom`, `/dev/random` |
+| Read and write | The private directory, its `tmp` (passed as `TMPDIR`), `/dev/null` |
+| Codex | `~/.codex` |
+| Claude Code | `~/.claude`, `~/.claude.json` and an absolute `CLAUDE_CONFIG_DIR` |
+| OpenCode | Read `~/.config/opencode`; write its data, cache and state directories |
+
+Everything else in your home directory, other projects, `/run`, `/tmp`,
+`/var`, devices and `/sys` is denied. Within `/proc` the kernel still hides
+other processes' environment, memory and open files from a
+Landlock-restricted process. Network access is not restricted. Sign in with
+each client in a terminal; SiFlux never reads or handles its credentials.
 
 - **Claude Code** runs `-p` with `--tools ""`, `--strict-mcp-config`,
   `--restricted`, `--safe-mode`, `--disable-slash-commands`,
@@ -1209,12 +1236,7 @@ never reads or handles its credentials.
   `external_directory` is denied, so they reach only a private copy of the
   files the prompt already shares. Shell, edits, web access, subagents and
   every other tool are denied; changes still come back only as a proposal
-  for review in SiFlux. Landlock also confines the OpenCode processes: they
-  may read `/usr`, `/etc`, `/proc`, random devices and OpenCode's
-  configuration, and write only the private directory, `/dev/null` and
-  OpenCode's own data, cache and state directories. Within `/proc` the
-  kernel still hides other processes' environment, memory and open files
-  from a Landlock-restricted process. Its global configuration and provider sign-ins still
+  for review in SiFlux. Its global configuration and provider sign-ins still
   load, including any plugins; review them. Models come from
   `opencode models` when OpenCode is selected or on **⟳**; `claude-code/`
   routes and embedding models are hidden. OpenCode has no schema option, so
@@ -1237,6 +1259,8 @@ never reads or handles its credentials.
   reply. Client diagnostics are never shown; short client errors are shown
   only when they contain no paths or secrets.
 
+`clients_get_only_system_files_and_their_own_state` checks that no client
+is granted your home directory or broad system directories, and
 `confined_clients_reach_only_listed_paths` checks the Landlock confinement
 offline: a confined `/usr/bin/cat` reads its own directory and its own
 `/proc/self/maps` but not another directory, `/etc/hostname` or the test
@@ -1253,6 +1277,7 @@ Further opt-in tests use the signed-in account.
 `live_opencode_returns_a_schema_reply` (model from `SIFLUX_OPENCODE_MODEL`,
 default `opencode/big-pickle`) and `live_claude_code_returns_a_schema_reply`
 send one small request without project data;
+`live_codex_answers_a_project_prompt`,
 `live_claude_code_answers_a_project_prompt` and
 `live_opencode_answers_a_project_prompt` send the sample Blink project and
 check the reply with the panel's validation.
@@ -1369,7 +1394,7 @@ engine verification suite.
 ## Verification record
 
 **Assistant backends · 2026-12-21, Linux x86-64.** The checks above passed
-with 245 offline tests and 16 opt-in tests skipped by default. New offline
+with 247 offline tests and 19 opt-in tests skipped by default. New offline
 tests cover provider identifiers and preferences, model detection without
 polling, HTTP framing, stop and timeouts, verified TLS before any key is
 sent, Ollama, OpenAI-compatible and Anthropic streams, refusals and error
@@ -1386,7 +1411,16 @@ Blink request returned a valid edit halving `HALF_PERIOD_MS` and requested a
 build in 8 s. With the read-only, confined agent both OpenCode live tests
 passed on the free `opencode/big-pickle`: the Blink request returned a valid
 edit halving `HALF_PERIOD_MS` and requested a build in 13 s. Before that
-change the deny-all agent was refused by the free tier. Both `live_ollama` tests passed with
+change the deny-all agent was refused by the free tier. With file
+confinement extended to every client, `installed_clients_start`,
+`restricted_client_help` and the Codex, Claude Code and OpenCode live tests
+passed again; Codex first timed out because `/etc/resolv.conf` links into
+`/run`, fixed by allowing only that target file. For suggested commands,
+`live_claude_code_suggests_commands` and `live_opencode_suggests_commands`
+asked in Chat only, without project data, how to fix permission denied on
+`/dev/ttyACM0`; both returned validated commands, and `sudo usermod -aG …`
+carried the administrator and system-change warnings. The three Blink
+project tests passed again with the extended reply schema. Both `live_ollama` tests passed with
 `qwen3.5:4b` on an RTX 4050 Laptop GPU: the Blink request returned a valid
 edit halving `HALF_PERIOD_MS` in 11 s. Without `think: false` the same
 request hit the reply limit after 304 s. See

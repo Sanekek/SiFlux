@@ -1194,6 +1194,10 @@ fn mcp_clients_need_access_and_every_change_is_reviewed() {
             .unwrap()
             .starts_with("Proposal refused")
     );
+    let mut commands = proposal(&revision, "void setup(){}\nvoid loop(){}\n");
+    commands["commands"] = json!([{"command":"ls","purpose":"List"}]);
+    let refused = answer(call(&mut app, 1, "propose_changes", commands));
+    assert!(refused["error"].as_str().unwrap().contains("project changes only"));
     assert!(answer(call(&mut app, 1, "run_shell", json!({})))["error"].is_string());
     // A firmware change opens the review dialog and is applied only on acceptance.
     let before = app.project.clone();
@@ -1367,6 +1371,39 @@ fn agent_edits_are_undoable_and_build_authority_expires() {
         reply["action"] = json!(denied);
         assert!(app.receive_agent(&reply.to_string()).is_err());
     }
+}
+
+#[test]
+fn suggested_commands_are_shown_and_copied_but_never_run() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.agent.chat_only = true;
+    let mut reply = answer();
+    reply["summary"] = json!("Add yourself to the serial group, then log out and back in.");
+    reply["commands"] =
+        json!([{"command":"sudo usermod -aG uucp $USER","purpose":"Allow your account to open serial ports"}]);
+    app.receive_agent(&reply.to_string()).unwrap();
+    assert_eq!(app.agent.commands[&0][0].warnings[0], "Runs with administrator rights");
+    let shown = labels(frame(&mut app, &ctx, vec![]));
+    for text in [
+        "sudo usermod -aG uucp $USER",
+        "Allow your account to open serial ports",
+        "Warning: Runs with administrator rights",
+        "SiFlux never runs them.",
+    ] {
+        assert!(shown.contains(text), "{text}\n{shown}");
+    }
+    assert_eq!(clipboard_click(&mut app, &ctx, "Copy"), "sudo usermod -aG uucp $USER");
+    assert!(!app.dirty() && !app.monitor.busy() && app.agent.build.is_none());
+    // Hidden characters reject the whole reply, so nothing misleading is shown.
+    app.agent.reset();
+    reply["commands"][0]["command"] = json!("ls \u{202e}txt.hs");
+    assert!(app.receive_agent(&reply.to_string()).is_err());
+    assert!(app.agent.commands.is_empty() && app.agent.messages.is_empty());
+    // A new chat clears earlier suggestions.
+    reply["commands"][0]["command"] = json!("ls /dev/ttyACM*");
+    app.receive_agent(&reply.to_string()).unwrap();
+    app.agent.reset();
+    assert!(app.agent.commands.is_empty());
 }
 
 #[test]

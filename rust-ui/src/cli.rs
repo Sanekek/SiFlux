@@ -104,8 +104,13 @@ pub mod claude {
         client::trusted(LOCATION)
     }
 
+    /// Claude Code may write only its own state: `~/.claude`, `~/.claude.json` and an
+    /// account directory the user chose with CLAUDE_CONFIG_DIR.
     pub(super) fn command(work: &Path) -> Result<Command> {
-        let mut cmd = client::sandboxed(LOCATION, work)?;
+        let config = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| Path::new(d).is_absolute());
+        let mut files = client::Confinement::new(work)?.home(&[".claude", ".claude.json"])?;
+        files.write.extend(config.iter().map(PathBuf::from));
+        let mut cmd = client::confined(LOCATION, work, &files)?;
         // The package wrapper sets the first two. Nothing else leaves the host.
         cmd.env("DISABLE_UPDATES", "1")
             .env("DISABLE_INSTALLATION_CHECKS", "1")
@@ -115,7 +120,7 @@ pub mod claude {
         if let Some(key) = std::env::var_os("ANTHROPIC_API_KEY") {
             cmd.env("ANTHROPIC_API_KEY", key);
         }
-        if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| Path::new(d).is_absolute()) {
+        if let Some(dir) = config {
             cmd.env("CLAUDE_CONFIG_DIR", dir);
         }
         Ok(cmd)
@@ -260,26 +265,19 @@ pub mod opencode {
     /// Runs in `work/project`, the only directory its tools may read. Landlock also limits the
     /// process itself to system files, its own configuration and data, and `work`.
     fn command(work: &Path) -> Result<Command> {
+        let project = work.join("project");
+        match fs::create_dir(&project) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.into()),
+            _ => {}
+        }
         let home = PathBuf::from(std::env::var_os("HOME").ok_or("Missing HOME")?);
-        let (project, tmp) = (work.join("project"), work.join("tmp"));
-        for dir in [&project, &tmp] {
-            match fs::create_dir(dir) {
-                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.into()),
-                _ => {}
-            }
+        for dir in DATA {
+            fs::create_dir_all(home.join(dir))?;
         }
-        let data = DATA.map(|dir| home.join(dir));
-        for dir in &data {
-            fs::create_dir_all(dir)?;
-        }
-        let mut read: Vec<PathBuf> =
-            ["/usr", "/etc", "/dev/urandom", "/dev/random", "/proc"].map(PathBuf::from).into();
-        read.push(home.join(".config/opencode"));
-        let mut write = vec![project.clone(), tmp.clone(), PathBuf::from("/dev/null")];
-        write.extend(data);
-        let mut cmd = client::confined(LOCATION, &project, &client::Confinement { read, write })?;
-        cmd.env("TMPDIR", &tmp)
-            .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
+        let mut files = client::Confinement::new(work)?.home(&DATA)?;
+        files.read.push(home.join(".config/opencode"));
+        let mut cmd = client::confined(LOCATION, &project, &files)?;
+        cmd.env("OPENCODE_DISABLE_AUTOUPDATE", "1")
             .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1")
             .env("OPENCODE_DISABLE_CLAUDE_CODE", "1")
             .env("OPENCODE_CONFIG_CONTENT", CONFIG);

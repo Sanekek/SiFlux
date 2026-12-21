@@ -14,8 +14,9 @@ const CLIENT: &str = "/usr/lib/openai-codex/bin/codex";
 pub const MODELS: &[&str] = &["Codex default", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra"];
 pub const EFFORTS: &[&str] = &["Default", "low", "medium", "high", "xhigh"];
 
+/// Codex may write only its own sign-in and state in `~/.codex`.
 fn command(work: &Path) -> Result<Command> {
-    client::sandboxed(CLIENT, work)
+    client::confined(CLIENT, work, &client::Confinement::new(work)?.home(&[".codex"])?)
 }
 
 fn configure(cmd: &mut Command, model: usize, effort: usize) {

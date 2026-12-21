@@ -1,8 +1,9 @@
 //! Restricted launching of separately installed command-line agents. Each
 //! client is a fixed, root-owned package binary. It runs in a private temporary
 //! directory with a cleared environment, its own process group and a Linux
-//! Landlock rule that allows executing only that binary and its ELF loader.
-//! A confined client is further limited to listed read and write paths.
+//! Landlock ruleset that allows executing only that binary and its ELF loader
+//! and limits files to system paths, the private directory and the client's
+//! own data.
 use crate::Result;
 use std::{
     fs,
@@ -121,6 +122,34 @@ const CONFINED: u64 = EXECUTE | WRITE | MAKE_DEVICES;
 pub struct Confinement {
     pub read: Vec<PathBuf>,
     pub write: Vec<PathBuf>,
+    /// Private temporary directory, passed as TMPDIR.
+    pub tmp: PathBuf,
+}
+
+impl Confinement {
+    /// Read-only system files, `work` and a private temporary directory inside it.
+    /// Within /proc, Landlock still hides other processes' environment, memory and
+    /// open files, because it denies ptrace access outside the client's own domain.
+    pub fn new(work: &Path) -> Result<Self> {
+        let tmp = work.join("tmp");
+        match fs::create_dir(&tmp) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.into()),
+            _ => {}
+        }
+        let mut read: Vec<PathBuf> =
+            ["/usr", "/etc", "/proc", "/dev/urandom", "/dev/random"].map(PathBuf::from).into();
+        // Landlock checks a link's target. systemd-resolved links resolv.conf into /run, and
+        // clients with their own resolver, such as the static Codex, need that one file.
+        read.extend(fs::canonicalize("/etc/resolv.conf"));
+        Ok(Self { read, write: vec![work.into(), "/dev/null".into()], tmp })
+    }
+
+    /// The client's own directories or files under HOME, such as its sign-in and state.
+    pub fn home(mut self, write: &[&str]) -> Result<Self> {
+        let home = PathBuf::from(std::env::var_os("HOME").ok_or("Missing HOME")?);
+        self.write.extend(write.iter().map(|path| home.join(path)));
+        Ok(self)
+    }
 }
 
 /// The kernel's Landlock ABI version, or an error without Landlock.
@@ -140,49 +169,32 @@ fn rules(paths: &[PathBuf], access: u64, rules: &mut Vec<(std::ffi::CString, u64
     Ok(())
 }
 
-/// The client process. Callers add arguments and fixed variables.
-pub fn sandboxed(binary: &'static str, work: &Path) -> Result<Command> {
-    launch(binary, work, None)
-}
-
-/// A client that may also read and write only the listed paths.
-pub fn confined(binary: &'static str, work: &Path, files: &Confinement) -> Result<Command> {
-    launch(binary, work, Some(files))
-}
-
-fn launch(binary: &'static str, work: &Path, files: Option<&Confinement>) -> Result<Command> {
+/// The client process, running in `cwd` and limited to `files`. Callers add
+/// arguments and fixed variables.
+pub fn confined(binary: &'static str, cwd: &Path, files: &Confinement) -> Result<Command> {
     let mut cmd = Command::new(binary);
-    cmd.current_dir(work)
+    cmd.current_dir(cwd)
         .env_clear()
         .env("HOME", std::env::var_os("HOME").ok_or("Missing HOME")?)
         .env("PATH", "/usr/bin")
         .env("LANG", "C.UTF-8")
+        .env("TMPDIR", &files.tmp)
         .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let parent = std::process::id() as i32;
+    // ABI 3 adds truncation; without it a confined client could still truncate files.
+    if landlock_abi().map_err(|e| format!("Linux Landlock is unavailable ({e})"))? < 3 {
+        return Err("Assistant clients need Linux 6.2 or newer with Landlock.".into());
+    }
     let mut allowed = Vec::new();
-    let handled = match files {
-        None => {
-            for path in executables(binary)? {
-                allowed.push((path, EXECUTE));
-            }
-            EXECUTE
-        }
-        Some(files) => {
-            // ABI 3 adds truncation; without it a confined client could still truncate files.
-            if landlock_abi().map_err(|e| format!("Linux Landlock is unavailable ({e})"))? < 3 {
-                return Err("Confining this client needs Linux 6.2 or newer with Landlock.".into());
-            }
-            for path in executables(binary)? {
-                allowed.push((path, EXECUTE | READ_FILE));
-            }
-            rules(&files.read, READ, &mut allowed)?;
-            rules(&files.write, WRITE, &mut allowed)?;
-            CONFINED
-        }
-    };
+    for path in executables(binary)? {
+        allowed.push((path, EXECUTE | READ_FILE));
+    }
+    rules(&files.read, READ, &mut allowed)?;
+    rules(&files.write, WRITE, &mut allowed)?;
+    let handled = CONFINED;
     // SAFETY: only system calls after fork; `allowed` was built before it.
     // Landlock ruleset_attr with the v1 field only and packed
     // path_beneath_attr. Fail closed before exec.
@@ -355,6 +367,30 @@ mod tests {
     }
 
     #[test]
+    fn clients_get_only_system_files_and_their_own_state() {
+        workspace(|work| {
+            let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+            let files = Confinement::new(work)?.home(&[".codex"])?;
+            assert_eq!(files.tmp, work.join("tmp"));
+            assert!(files.tmp.is_dir());
+            for path in files.read.iter().chain(&files.write) {
+                assert!(!path.starts_with(&home) || *path == home.join(".codex"), "{path:?}");
+                for broad in ["/", "/home", "/run", "/tmp", "/var", "/dev", "/sys"] {
+                    assert_ne!(path, Path::new(broad));
+                }
+            }
+            assert!(
+                files
+                    .write
+                    .iter()
+                    .all(|p| p.starts_with(work) || p == &home.join(".codex") || p == Path::new("/dev/null"))
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn confined_clients_reach_only_listed_paths() {
         if landlock_abi().is_ok_and(|abi| abi < 3) || landlock_abi().is_err() {
             eprintln!("skipped: Landlock ABI 3 is unavailable");
@@ -363,7 +399,11 @@ mod tests {
         let read = |path: &Path| {
             workspace(|work| {
                 fs::write(work.join("inside"), "listed")?;
-                let files = Confinement { read: vec!["/usr".into(), "/proc".into()], write: vec![work.into()] };
+                let files = Confinement {
+                    read: vec!["/usr".into(), "/proc".into()],
+                    write: vec![work.into()],
+                    tmp: work.into(),
+                };
                 let target = if path.is_relative() { work.join(path) } else { path.into() };
                 let out = confined("/usr/bin/cat", work, &files)?.arg(target).output()?;
                 Ok(out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned()))

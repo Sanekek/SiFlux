@@ -1362,8 +1362,11 @@ impl App {
                 }
             }
         }
-        for (role, body) in &self.agent.messages {
+        for (index, (role, body)) in self.agent.messages.iter().enumerate() {
             chat_message(ui, role, body);
+            if let Some(commands) = self.agent.commands.get(&index) {
+                crate::theme::suggested_commands(ui, commands);
+            }
         }
         if let Some(activity) = self.agent.activity() {
             ui.add_space(9.);

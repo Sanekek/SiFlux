@@ -986,7 +986,7 @@ impl App {
                 }
                 ui.add_space(12.);
                 ui.horizontal(|ui| {
-                    let amber = rgb(0xdfbf93);
+                    let amber = theme::AMBER;
                     let (icon, _) = ui.allocate_exact_size(Vec2::splat(18.), Sense::hover());
                     let at = |x, y| icon.min + vec2(x, y);
                     let stroke = Stroke::new(1.35_f32, amber);

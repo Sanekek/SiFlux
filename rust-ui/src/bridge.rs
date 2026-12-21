@@ -116,6 +116,9 @@ pub fn write_line(writer: &mut impl Write, value: &Value) -> io::Result<()> {
 /// Tools offered by `siflux mcp`. Every call goes to the open window.
 pub fn tools() -> Value {
     let mut proposal = crate::llm::schema();
+    // MCP clients show terminal commands in their own chat; proposals carry project changes only.
+    proposal["properties"].as_object_mut().expect("reply schema has properties").remove("commands");
+    proposal["required"].as_array_mut().expect("reply schema lists required fields").retain(|f| f != "commands");
     proposal["properties"]["revision"] = json!({"type":"string",
         "description":"The revision returned by get_project. Stale revisions are refused."});
     proposal["properties"]["action"] = json!({"type":"string","enum":["none"]});
@@ -502,6 +505,11 @@ impl crate::App {
             return Err("Finish the circuit edit in SiFlux first.".into());
         }
         let mut reply = arguments.clone();
+        if reply.get("commands").is_some() {
+            return Err(
+                "propose_changes takes project changes only. Show terminal commands in your own client.".into()
+            );
+        }
         let based = reply.as_object_mut().and_then(|fields| fields.remove("revision"));
         if based.as_ref().and_then(Value::as_str) != Some(&revision(&self.project, &self.board)) {
             return Err("The project changed since get_project. Read it again and rebase the proposal.".into());
@@ -602,6 +610,8 @@ mod tests {
         assert_eq!(schema["properties"]["action"]["enum"], json!(["none"]));
         assert!(schema["required"].as_array().unwrap().contains(&json!("revision")));
         assert!(!schema.to_string().contains("$ref"));
+        assert!(schema["properties"].get("commands").is_none());
+        assert!(!schema["required"].as_array().unwrap().contains(&json!("commands")));
     }
 
     #[test]

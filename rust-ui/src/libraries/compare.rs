@@ -268,14 +268,21 @@ impl App {
         at.x +=
             p.text(at, Align2::LEFT_CENTER, format!("−{removed}"), FontId::monospace(12.), rgb(0xf0a0a4)).width()
                 + 10.;
-        let note =
-            fit_label(&p, &format!("{label} original → this project"), &FontId::monospace(12.), x - at.x - 8.);
-        p.text(at, Align2::LEFT_CENTER, note, FontId::monospace(12.), MUTED);
+        // Use the longest description that fits instead of cutting it off.
+        let font = FontId::monospace(12.);
+        let fits = |t: &String| p.layout_no_wrap(t.clone(), font.clone(), MUTED).size().x <= x - at.x - 8.;
+        let notes =
+            [format!("{label} original → this project"), "original → this project".into(), "vs original".into()];
+        if let Some(note) = notes.into_iter().find(fits) {
+            p.text(at, Align2::LEFT_CENTER, note, font.clone(), MUTED);
+        }
 
         // Rows: virtualized, so whole files stay cheap to show.
         let body = Rect::from_min_max(bar.left_bottom(), area.max);
         p.rect_filled(body, 0., PAPER);
         let mut inner = pane(ui, body, "compare-body");
+        // show_rows sizes rows with the spacing of this ui, so it must already be zero.
+        inner.spacing_mut().item_spacing = Vec2::ZERO;
         let glyph = inner.painter().layout_no_wrap("0".into(), FontId::monospace(13.), INK).size().x;
         let text_x = 112.;
         let width = (text_x + widest as f32 * glyph + 24.).max(body.width());

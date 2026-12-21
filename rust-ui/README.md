@@ -630,7 +630,8 @@ Add Arduino libraries to one project without changing any other project.
 
 - **Add.** Click **+** beside **Libraries** in **Files**, right-click the
   **Libraries** row or choose **Project → Add library from folder…**, then
-  pick a library folder in the system chooser. An unpacked archive that wraps
+  pick a library folder in the system chooser. Picking the library's own
+  `src` folder adds the whole library. An unpacked archive that wraps
   the library in one more folder also works. SiFlux reads the folder off the
   UI thread, keeps `library.properties`, `keywords.txt`, license and readme
   files, sources (`.h .hh .hpp .hxx .inc .ipp .tpp .c .cc .cpp .cxx .S .s`)

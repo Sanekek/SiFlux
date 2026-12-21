@@ -328,6 +328,15 @@ fn looks_like_library(dir: &File) -> Result<bool> {
     Ok(false)
 }
 
+/// The library folder for a chosen path: choosing a library's own `src` folder means the library.
+pub fn library_root(path: PathBuf) -> PathBuf {
+    let properties = |dir: &Path| dir.join("library.properties").symlink_metadata().is_ok_and(|m| m.is_file());
+    match path.parent() {
+        Some(parent) if path.ends_with("src") && !properties(&path) && properties(parent) => parent.to_owned(),
+        _ => path,
+    }
+}
+
 /// Read a library from a local folder chosen by the user. Runs off the UI thread.
 /// Without `force`, anything unusual comes back as questions instead of a library.
 pub fn read_folder(path: &Path, force: bool) -> Result<Reading> {
@@ -382,12 +391,13 @@ pub fn read_folder(path: &Path, force: bool) -> Result<Reading> {
         questions.push(format!("The library has {} files.", w.files.len()));
     }
     if let Some(first) = w.converted.first() {
-        let more = match w.converted.len() - 1 {
-            0 => String::new(),
-            n => format!(" and {n} more files"),
+        let (subject, them) = match w.converted.len() - 1 {
+            0 => (format!("{first} is"), "it"),
+            1 => (format!("{first} and 1 more file are"), "them"),
+            n => (format!("{first} and {n} more files are"), "them"),
         };
         questions.push(format!(
-            "{first}{more} are not UTF-8. SiFlux will read them as Latin-1 and save them as UTF-8, which changes non-ASCII bytes in string literals."
+            "{subject} not UTF-8. SiFlux will read {them} as Latin-1 and save {them} as UTF-8, which changes non-ASCII bytes in string literals."
         ));
     }
     let imported = imported(&folder_name, w.files, w.skipped)?;
@@ -507,6 +517,11 @@ mod tests {
         let files: Vec<_> = read.library.files().unwrap().keys().cloned().collect();
         assert_eq!(files, ["library.properties", "src/Servo.h", "src/avr/Servo.cpp"]);
 
+        assert_eq!(library_root(lib.join("src")), lib, "choosing src means the library around it");
+        assert_eq!(library_root(lib.join("src/avr")), lib.join("src/avr"));
+        assert_eq!(library_root(lib.clone()), lib);
+        assert_eq!(library_root(root.join("src")), root.join("src"), "no library around it");
+
         symlink("/etc/hostname", lib.join("src/leak.h")).unwrap();
         assert!(read_folder(&lib, true).unwrap_err().to_string().contains("links"), "links are never followed");
         fs::remove_file(lib.join("src/leak.h")).unwrap();
@@ -516,7 +531,7 @@ mod tests {
 
         // Unusual content asks once, and the answer keeps everything.
         fs::write(lib.join("src/latin1.h"), [b'/', b'/', 0xa9, b'\n']).unwrap();
-        assert!(questions(&lib).contains("src/latin1.h are not UTF-8"));
+        assert!(questions(&lib).contains("src/latin1.h is not UTF-8. SiFlux will read it as Latin-1"));
         assert_eq!(ready(&lib, true).library.files().unwrap()["src/latin1.h"].as_str(), "//©\n");
         fs::remove_file(lib.join("src/latin1.h")).unwrap();
         fs::write(lib.join("src/leak.cpp"), "#include \"/etc/passwd\"\n").unwrap();

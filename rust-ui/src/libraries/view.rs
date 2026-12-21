@@ -155,6 +155,7 @@ impl App {
         self.notice = "Reading library…".into();
         let ctx = ctx.clone();
         self.libraries.job = Some(std::thread::spawn(move || {
+            let path = super::library_root(path);
             let result = super::read_folder(&path, force).map(|r| (path, r)).map_err(|e| e.to_string());
             ctx.request_repaint();
             result

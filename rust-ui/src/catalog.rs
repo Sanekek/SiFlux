@@ -18,8 +18,6 @@ use std::{
 pub use net::Fetched;
 pub use view::Pane;
 
-/// Editor tab key of the catalog.
-pub const TAB: &str = "catalog:";
 /// Every release in the index is served from here. Other locations are dropped.
 const SITE: &str = "https://downloads.arduino.cc/";
 /// The index is 63 MB today. This only stops a runaway response.
@@ -131,6 +129,31 @@ fn line(s: &str) -> String {
     s.split(|c: char| c.is_control() || c == ' ').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
+/// One line without the HTML some descriptions contain. Other text in angle brackets, such as a header, stays.
+pub fn prose(s: &str) -> String {
+    let (mut out, mut rest) = (String::new(), s);
+    while let Some(at) = rest.find('<') {
+        let tag = rest[at + 1..].trim_start_matches('/');
+        let name = tag.split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or_default();
+        let (text, after) = rest.split_at(at);
+        out.push_str(text);
+        let known = ["a", "b", "i", "u", "em", "strong", "code", "sup", "sub", "span"];
+        let breaks = ["br", "p", "li", "ul", "ol", "div", "h1", "h2", "h3", "h4"];
+        let is = |all: &[&str]| all.iter().any(|t| name.eq_ignore_ascii_case(t));
+        match after.find('>').filter(|_| is(&known) || is(&breaks)) {
+            Some(end) => {
+                out.push_str(if is(&breaks) { " " } else { "" });
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push('<');
+                rest = &after[1..];
+            }
+        }
+    }
+    line(&(out + rest))
+}
+
 /// Search text: lower case, with `_` and `-` as spaces.
 fn folded(s: &str) -> String {
     s.to_lowercase().replace(['_', '-'], " ")
@@ -191,7 +214,7 @@ impl Catalog {
                 let includes: Vec<_> = lines(&raw.includes).into_iter().filter(|i| !i.is_empty()).collect();
                 // Addresses in author fields help nobody search or choose.
                 let author = line(raw.author.split('<').next().unwrap_or_default());
-                let (sentence, paragraph) = (line(&raw.sentence), line(&raw.paragraph));
+                let (sentence, paragraph) = (prose(&raw.sentence), prose(&raw.paragraph));
                 Entry {
                     name_key: folded(name),
                     text_key: folded(&format!(
@@ -232,7 +255,8 @@ impl Catalog {
     }
 
     /// Entries matching every word of `query`, best first. An empty query lists the most needed libraries.
-    pub fn search(&self, query: &str, architecture: &str) -> Vec<usize> {
+    /// `topic` keeps one category, or all when empty.
+    pub fn search(&self, query: &str, topic: &str, architecture: &str) -> Vec<usize> {
         let query = folded(query);
         // `Servo.h` finds Servo even when the library does not list its headers.
         let words: Vec<_> = query.split_whitespace().map(|w| w.strip_suffix(".h").unwrap_or(w)).collect();
@@ -241,6 +265,7 @@ impl Catalog {
             .entries
             .iter()
             .enumerate()
+            .filter(|(_, e)| topic.is_empty() || e.category == topic)
             .filter_map(|(i, e)| {
                 let named = words.iter().all(|w| e.name_key.contains(w));
                 if !named && !words.iter().all(|w| e.name_key.contains(w) || e.text_key.contains(w)) {
@@ -461,7 +486,7 @@ pub(crate) mod tests {
     }
 
     fn names(c: &Catalog, query: &str, arch: &str) -> Vec<String> {
-        c.search(query, arch).into_iter().map(|i| c.entries[i].name.clone()).collect()
+        c.search(query, "", arch).into_iter().map(|i| c.entries[i].name.clone()).collect()
     }
 
     #[test]
@@ -498,7 +523,7 @@ pub(crate) mod tests {
         assert_eq!(names(&c, "servoeasing.h", "avr"), ["ServoEasing"], "by name when no header is listed");
         assert_eq!(names(&c, "adafruit", "avr")[0], "Adafruit BusIO", "most needed first");
         assert_eq!(names(&c, "wifi", "esp32"), ["WiFi Kit", "Old WiFi"], "retired last");
-        assert_eq!(c.search("", "avr").len(), c.entries.len());
+        assert_eq!(c.search("", "", "avr").len(), c.entries.len());
         assert!(names(&c, "nothing here", "avr").is_empty());
         let kit = &c.entries[c.find("WiFi Kit").unwrap()];
         assert!(kit.supports("esp32") && !kit.supports("avr"));
@@ -578,5 +603,20 @@ pub(crate) mod tests {
             largest.picks.len(),
             c.entries[largest.picks[0].0].name
         );
+    }
+
+    #[test]
+    fn descriptions_lose_markup_but_keep_headers() {
+        assert_eq!(prose("One.<br />Two <b>bold</b> <A href='x'>link</a>"), "One. Two bold link");
+        assert_eq!(prose("Use <Wire.h> when a < b, <br"), "Use <Wire.h> when a < b, <br");
+    }
+
+    #[test]
+    fn topics_narrow_results() {
+        let c = catalog();
+        let topic = c.entries.iter().find(|e| !e.category.is_empty()).unwrap().category.clone();
+        let hits = c.search("", &topic, "avr");
+        assert!(!hits.is_empty() && hits.iter().all(|&i| c.entries[i].category == topic));
+        assert!(c.search("", "No such topic", "avr").is_empty());
     }
 }

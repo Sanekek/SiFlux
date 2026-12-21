@@ -10,14 +10,14 @@ use eframe::egui::*;
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, thread::JoinHandle};
 
 const ROW: f32 = 30.;
-pub(crate) const FROM_CATALOG: &str = "Browse library catalog…";
+pub(crate) const FROM_CATALOG: &str = "Add library…";
 pub(crate) const FROM_FOLDER: &str = "Add library from folder…";
 pub(crate) const FROM_ZIP: &str = "Add library from .zip…";
 /// Files above this open on request, since syntax highlighting and layout get slow.
 const LARGE_TAB: usize = 2 << 20;
 
 /// A tree action deferred until the rows release their borrows.
-type Action = Box<dyn FnOnce(&mut App, &Context)>;
+pub(crate) type Action = Box<dyn FnOnce(&mut App, &Context)>;
 
 /// Libraries pane state: import progress and expanded rows.
 #[derive(Default)]
@@ -102,11 +102,11 @@ fn question_list(ui: &mut Ui, questions: &[String]) {
     });
 }
 
-/// Where a library can come from. Shared by the + button and the row's context menu.
-fn add_menu(ui: &mut Ui, enabled: bool) -> Option<Action> {
+/// Where a library can come from. The Libraries panel is itself the catalog, so it leaves that out.
+pub(crate) fn add_menu(ui: &mut Ui, enabled: bool, catalog: bool) -> Option<Action> {
     let mut action: Option<Action> = None;
-    if item(ui, FROM_CATALOG, "", true, 0.) {
-        action = Some(Box::new(|app, _| app.open_catalog(None)));
+    if catalog && item(ui, FROM_CATALOG, "", true, 0.) {
+        action = Some(Box::new(|app, _| app.open_libraries(None)));
     }
     for (label, zip) in [(FROM_FOLDER, false), (FROM_ZIP, true)] {
         if item(ui, label, "", enabled, 0.) {
@@ -259,6 +259,14 @@ impl App {
         self.active = key(dir, path);
     }
 
+    /// Show a library's files in the Files tree.
+    pub(crate) fn show_library_files(&mut self, dir: &str) {
+        self.panes.files();
+        self.panes.layout.collapsed = false;
+        self.libraries.collapsed = false;
+        self.libraries.expanded.insert(dir.to_owned());
+    }
+
     pub(crate) fn make_editable(&mut self, dir: &str) {
         let Some(library) = self.project.library_mut(dir) else { return };
         match library.make_editable() {
@@ -322,9 +330,9 @@ impl App {
                         let add = ui
                             .interact(plus, ui.id().with("add-library"), Sense::click())
                             .on_hover_text("Add library");
-                        Popup::menu(&add).frame(Frame::menu(ui.style())).width(230.).show(|ui| {
-                            action = add_menu(ui, !self.libraries.busy()).or(action.take());
-                        });
+                        if add.clicked() {
+                            action = Some(Box::new(|app, _| app.open_libraries(None)));
+                        }
                         if add.hovered() {
                             p.rect(plus, 2., rgb(0x292a2d), BUTTON_BORDER, StrokeKind::Inside);
                         }
@@ -333,7 +341,7 @@ impl App {
                         }
                         let res = if count == 0 {
                             res.on_hover_text(
-                                "Add a library from the catalog, a folder or a .zip with +. Other projects are unaffected.",
+                                "Add libraries to this project with +. Other projects are unaffected.",
                             )
                         } else {
                             res
@@ -343,7 +351,7 @@ impl App {
                         }
                         res.context_menu(|ui| {
                             ui.set_width(230.);
-                            action = add_menu(ui, !self.libraries.busy()).or(action.take());
+                            action = add_menu(ui, !self.libraries.busy(), true).or(action.take());
                         });
                     }
                     Row::Library(dir) => {
@@ -362,7 +370,7 @@ impl App {
                             Status::EditedUnknown => {
                                 "Editable copy kept in this project. The original is not in this sketchbook."
                             }
-                            Status::Missing => "Not in this sketchbook. Right-click and choose Show in catalog, or add it again.",
+                            Status::Missing => "Not in this sketchbook. Right-click and choose Show in Libraries, or add it again.",
                         });
                         if res.clicked() {
                             if open {
@@ -398,9 +406,9 @@ impl App {
                                     Some(Box::new(move |app, _| app.dialog = Some(Dialog::RevertLibrary(dir))));
                             }
                             separator(ui);
-                            if item(ui, "Show in catalog", "", true, 0.) {
+                            if item(ui, "Show in Libraries", "", true, 0.) {
                                 let dir = dir.clone();
-                                action = Some(Box::new(move |app, _| app.open_catalog(Some(&dir))));
+                                action = Some(Box::new(move |app, _| app.open_libraries(Some(&dir))));
                             }
                             if item(ui, "Copy name and version", "", true, 0.) {
                                 ui.ctx().copy_text(label.clone());

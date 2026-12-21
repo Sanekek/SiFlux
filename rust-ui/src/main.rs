@@ -596,6 +596,8 @@ impl App {
             self.close_tab()
         } else if shift(Key::E) {
             self.panes.files()
+        } else if shift(Key::I) {
+            self.open_libraries(None);
         } else if idle && ctrl(Key::N, Modifiers::ALT) {
             self.new_project("Circuit")
         } else if idle && shift(Key::N) {

@@ -190,7 +190,7 @@ pub enum ChatBtnStyle {
 }
 
 impl ChatBtnStyle {
-    fn colors(self, hovered: bool, active: bool, enabled: bool) -> (Color32, Stroke, Color32) {
+    pub fn colors(self, hovered: bool, active: bool, enabled: bool) -> (Color32, Stroke, Color32) {
         if !enabled {
             return match self {
                 Self::Quiet => (Color32::TRANSPARENT, Stroke::NONE, rgb(0x6c6e74)),
@@ -258,7 +258,7 @@ pub enum ChatIcon {
     Refresh,
 }
 
-fn paint_chat_icon(p: &Painter, center: Pos2, icon: ChatIcon, color: Color32) {
+pub fn paint_chat_icon(p: &Painter, center: Pos2, icon: ChatIcon, color: Color32) {
     match icon {
         ChatIcon::Dot(dot) => {
             p.circle_filled(center, 3.0, dot);
@@ -291,22 +291,16 @@ fn paint_chat_icon(p: &Painter, center: Pos2, icon: ChatIcon, color: Color32) {
             ));
         }
         ChatIcon::Refresh => {
-            // Crisp 270-degree circular arc with arrow head.
-            let r = 4.6_f32;
-            let stroke = Stroke::new(1.4_f32, color);
-            let steps = 10;
-            let start = -0.35_f32;
-            let end = std::f32::consts::TAU * 0.72;
-            let pts: Vec<Pos2> = (0..=steps)
-                .map(|i| {
-                    let a = start + (end - start) * (i as f32 / steps as f32);
-                    center + vec2(a.cos() * r, a.sin() * r)
-                })
-                .collect();
-            p.add(Shape::line(pts, stroke));
-            let tip = center + vec2(start.cos() * r, start.sin() * r);
-            p.line_segment([tip, tip + vec2(-3.2, -0.5)], stroke);
-            p.line_segment([tip, tip + vec2(0.2, -3.4)], stroke);
+            // Clockwise arc open at the upper right, ending in a solid arrowhead along its tangent.
+            let r = 5_f32;
+            let (start, end) = (0.25_f32, std::f32::consts::TAU - 0.95);
+            let at = |a: f32| center + Vec2::angled(a) * r;
+            let steps = 28;
+            let arc = (0..=steps).map(|i| at(start + (end - start) * i as f32 / steps as f32)).collect();
+            p.add(Shape::line(arc, Stroke::new(1.4_f32, color)));
+            let (tip, along) = (at(end), Vec2::angled(end + std::f32::consts::FRAC_PI_2));
+            let side = along.rot90() * 3.;
+            p.add(Shape::convex_polygon(vec![tip + along * 4., tip + side, tip - side], color, Stroke::NONE));
         }
     }
 }

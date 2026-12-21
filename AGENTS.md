@@ -14,7 +14,7 @@ For UI work, [DESIGN.md](DESIGN.md) offers optional guidance on SiFlux’s style
 - Keep changes small, failure-tested and free of speculative interfaces, generated bulk and unjustified dependencies. Update setup, support, limitations and milestone status.
 - Use stable Rust, declare MSRV and commit the application lockfile when authorized. Verify pinned APIs against upstream docs, source and installed help. Before adoption record provenance, maintenance, platforms, native dependencies, licenses and redistribution duties. Escalate licensing doubts before linking or shipping.
 - Start with one library/CLI package. Split modules into crates only for concrete consumer, dependency or process boundaries. Isolate logic from GUI, MCP and OS handles. Validate typed requests centrally. Give actionable errors and document production panic invariants.
-- Reserve stdout for machine results or exclusively MCP messages, stderr for diagnostics. Bound requests, concurrency, runtime, storage, histories and pages. Flag gaps and truncation. Avoid UI blocking, eager backends and idle polling.
+- Reserve stdout for machine results or exclusively MCP messages, stderr for diagnostics. Bound untrusted and self-growing data: requests, tool and provider output, concurrency, runtime, rolling histories and pages. Do not cap the user's own content (files, circuits, libraries, projects, chats) at sizes real work can reach; for suspiciously large content ask once and let the user proceed. Keep hard bounds only where tools, protocols or hardware require them or far beyond any real use. Flag gaps and truncation. Avoid UI blocking, eager backends and idle polling.
 
 ## Enforcement
 

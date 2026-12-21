@@ -630,6 +630,9 @@ impl App {
                 let r = self.attach();
                 self.report(r);
             }
+            if item(ui, "Add library from folder…", "", idle && !self.libraries.busy()) {
+                self.add_library(ui.ctx());
+            }
             separator(ui);
             if item(ui, "Forget project trust", "", idle) {
                 match self.book.forget_trust(&self.project.name) {
@@ -1049,7 +1052,13 @@ impl App {
             self.project.listed_files().count() + usize::from(self.project.graph.is_some())
         };
         let mut folder = ui.interact(root, ui.id().with("root"), Sense::click());
-        let blank = Rect::from_min_max(root.left_bottom() + vec2(0., root.height() * rows as f32), list.max);
+        let libraries_top = root.bottom() + root.height() * rows as f32;
+        let libraries_height = if self.panes.layout.collapsed { 0. } else { self.library_height() };
+        let libraries = Rect::from_min_max(
+            pos2(list.left(), libraries_top),
+            pos2(list.right(), (libraries_top + libraries_height).min(list.bottom())),
+        );
+        let blank = Rect::from_min_max(pos2(list.left(), libraries.bottom()), list.max);
         let mut toggle = folder.clicked();
         if blank.is_positive() {
             folder = folder.union(ui.interact(blank, ui.id().with("blank"), Sense::click()));
@@ -1196,6 +1205,9 @@ impl App {
                     }
                 }
             }
+            if libraries.is_positive() {
+                self.library_tree(ui, libraries);
+            }
         }
         if flat(ui, Rect::from_min_max(list.left_bottom(), r.max).shrink(3.), "+ New file", false).clicked() {
             self.dialog = Some(Dialog::new_file())
@@ -1325,14 +1337,25 @@ impl App {
             }
             return;
         }
-        self.panes.tabs.retain(|k| self.project.files.contains_key(k));
+        let open = |project: &crate::Project, k: &str| {
+            project.has_text(k) || crate::libraries::compare::valid(project, k)
+        };
+        self.panes.tabs.retain(|k| open(&self.project, k));
+        if !open(&self.project, &self.active) {
+            self.active = self.project.main();
+        }
         if !self.panes.tabs.contains(&self.active) {
             self.panes.tabs.push(self.active.clone())
         }
         let bar = Rect::from_min_size(r.min, vec2(r.width(), 37.));
         ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, SEP);
-        let Some(code) = self.project.files.get(&self.active) else { return };
-        let find = self.editor.search(ui, bar, code);
+        let comparing = self.active.starts_with(crate::libraries::COMPARE);
+        let find = if comparing {
+            Rect::from_min_max(pos2(bar.right(), bar.top()), bar.max)
+        } else {
+            let Some(code) = self.project.text(&self.active) else { return };
+            self.editor.search(ui, bar, code)
+        };
         let strip = Rect::from_min_max(bar.min + vec2(3., 0.), pos2(find.left() - 33., bar.bottom()));
         let mut tabs = pane(ui, strip, "tabs");
         let mut x = 0.;
@@ -1341,10 +1364,12 @@ impl App {
             &mut tabs,
             |ui| {
                 for name in &self.panes.tabs {
-                    let w = ui.painter().layout_no_wrap(name.clone(), FontId::monospace(13.), INK).size().x.ceil()
+                    let label = crate::libraries::tab_label(name);
+                    let label = label.as_str();
+                    let w = ui.painter().layout_no_wrap(label.into(), FontId::monospace(13.), INK).size().x.ceil()
                         + 52.;
                     let rect = Rect::from_min_size(ui.max_rect().min + vec2(x, 0.), vec2(w, bar.height()));
-                    let (open, dismiss) = file_tab(ui, rect, name, name == &self.active);
+                    let (open, dismiss) = file_tab(ui, rect, label, name == &self.active);
                     if open || dismiss {
                         self.active = name.clone();
                         close = dismiss;
@@ -1370,7 +1395,11 @@ impl App {
         if new.clicked() {
             self.dialog = Some(Dialog::new_file())
         }
-        if let Some(code) = self.project.files.get_mut(&self.active) {
+        if comparing {
+            self.compare_view(ui, Rect::from_min_max(bar.left_bottom(), r.max));
+        } else if crate::libraries::split_key(&self.active).is_some() {
+            self.library_editor(ui, Rect::from_min_max(bar.left_bottom(), r.max));
+        } else if let Some(code) = self.project.files.get_mut(&self.active) {
             let paper = Rect::from_min_max(bar.left_bottom(), r.max);
             ui.painter().rect_filled(paper, 0., PAPER);
             let mut source = pane(ui, paper, "source");
@@ -2027,7 +2056,6 @@ impl App {
                     .id(id)
                     .hint_text(format!("Ask {}…", self.agent.provider.label()))
                     .frame(false)
-                    .char_limit(65536)
                     .desired_width(f32::INFINITY)
                     .desired_rows(2),
             );

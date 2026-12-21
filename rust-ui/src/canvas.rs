@@ -490,12 +490,15 @@ impl Canvas {
             return;
         }
         if name.is_empty()
-            || name.len() > 16
+            || name.len() > embedded_lab::desktop::MAX_PART_ID
             || !name.bytes().all(|b| b.is_ascii_alphanumeric())
             || g["parts"].get(name).is_some()
             || id == "uno"
         {
-            self.error = "Use a unique name with 1–16 ASCII letters or digits.".into();
+            self.error = format!(
+                "Use a unique name with 1–{} ASCII letters or digits.",
+                embedded_lab::desktop::MAX_PART_ID
+            );
             return;
         }
         self.edit(g, |_, next| {

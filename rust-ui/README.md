@@ -624,6 +624,93 @@ Run the hardware-free tests from the repository root with
 `cargo test --locked --offline --all-features restart_cleanup` and
 `cargo test --manifest-path rust-ui/Cargo.toml --locked --offline upload_recovery`.
 
+## Project libraries
+
+Add Arduino libraries to one project without changing any other project.
+
+- **Add.** Click **+** beside **Libraries** in **Files**, right-click the
+  **Libraries** row or choose **Project → Add library from folder…**, then
+  pick a library folder in the system chooser. Picking the library's own
+  `src` folder adds the whole library. An unpacked archive that wraps
+  the library in one more folder also works. SiFlux reads the folder off the
+  UI thread, keeps `library.properties`, `keywords.txt`, license and readme
+  files, sources (`.h .hh .hpp .hxx .inc .ipp .tpp .c .cc .cpp .cxx .S .s`)
+  and examples, and reports how many other files it left out. `extras`,
+  `docs`, `doc`, `test`, `tests`, `images`, `img` and hidden entries are
+  skipped. Save to keep the library in the project.
+- **Originals are read-only and shared.** The original goes into the
+  sketchbook library store, `.siflux-libraries/<sha256>/files`, keyed by a
+  digest of its sorted paths and contents. Opening a project verifies the
+  digest. Library files open as tabs such as `Servo/src/Servo.h` with a lock
+  in the tree and an **Original · read-only** banner.
+- **Edit for this project.** Use the banner button or the library's context
+  menu, or simply type in an original file and confirm **Make editable**.
+  The project then keeps its own copy in `libraries/<folder>/`; other
+  projects keep the original. **Don’t ask again until SiFlux restarts**
+  skips the question. Changed files show an amber dot and the library shows
+  **Edited · n**.
+- **Compare and revert.** **Compare with original** opens a comparison tab,
+  `Servo.h · diff` for one file or `Servo · diff` for the whole library. It
+  shows original and project line numbers, removed and added lines, the
+  changed characters within a replaced line, `+`/`−` totals and three lines of
+  context. Click **⋯ n unchanged lines** or **Whole file** to see everything.
+  In a library comparison, click a file header to open that file's
+  comparison. **Copy patch** copies a unified diff for `git apply` or
+  `patch -p1`, for example to send upstream. **Revert file** restores one
+  file. **Revert all to original…** removes the project copy after
+  confirmation. **Remove from project…** drops the library and its tabs; the
+  store keeps the original for other projects. The tab updates as you edit.
+- **Project files.** `siflux.lock` lists each library's folder, name,
+  version and SHA-256 in folder order with stable formatting, so it diffs
+  cleanly in git. Unedited originals are not copied into the project.
+- **Builds.** Each build snapshot carries the current library text. The
+  worker stages it under `work/libraries` and passes one
+  `--library libraries/<folder>` per library to `arduino-cli`, whose user
+  library folder stays empty. Libraries in `~/Arduino/libraries` are never
+  used, so the same project builds the same way. Run records store each
+  library's tree digest under `source_sha256` as `libraries/<folder>`.
+  The trust prompt lists every library with its version and whether it is
+  an edited copy, and repeats any include warnings below. Adding, editing or removing a library changes the trusted
+  fingerprint. Projects without libraries keep their earlier fingerprints.
+- **Assistants.** Assistants and MCP clients receive library names,
+  versions and whether a copy is edited, never library sources, and cannot
+  propose library edits.
+
+SiFlux sets no size or count limits for libraries. It stops to ask before
+adding a folder that looks unusual: a file over 4 MiB, more than 64 MiB of
+text, more than 10,000 files, more than 50,000 entries while reading (often
+a parent folder chosen by mistake), files that are not UTF-8, or includes
+to review. **Add anyway** adds it as is; **Cancel** adds nothing. Non-UTF-8
+files are read as Latin-1 and saved as UTF-8, which changes non-ASCII bytes
+in string literals. Library files over 2 MiB open in the editor only after
+**Open anyway**. A whole build snapshot is bounded at 512 MiB.
+
+Paths may use any characters except control characters and
+`\ : * ? " < > |`; a name cannot start with a dot or space or end with a dot
+or space. Folders with `.a`, `.so`, `.o` or similar files, or `precompiled`
+or `ldflags` in `library.properties`, are refused because SiFlux does not
+support them yet. Two paths differing only by letter case are refused. Links,
+special files and unlisted folders under `libraries/` are rejected on import
+and open. A missing original leaves an unedited library marked **Missing**;
+add it again from its folder. An edited copy without its original still
+builds but cannot be compared or reverted.
+
+Library code runs inside the same unsandboxed local build as the sketch. A
+static check flags absolute or `~` include paths, `..` includes that leave
+the library or name a file it lacks, `<...>` includes containing `..`,
+computed `#include` names, `#embed`, `__has_include` with such paths and
+assembler `.incbin` or out-of-library `.include`. Flagged includes are shown
+when the library is added and again in the trust prompt before each new
+build; they do not block it, since you decide whether to trust the code. The
+check strips comments and line splices first and is a review aid, not file
+system confinement. Saved projects normalize sketch line endings, but
+library files keep their bytes so digests match the original.
+
+Not yet available: a library catalog and search, installing from `.zip`
+archives, adding libraries from an `#include` or build error, per-library
+flash and RAM sizes, build-time `#define` options, excluding files from a
+build, three-way merge on update and opening library examples as projects.
+
 ## Pin inspector
 
 Open **Tools → RGB example** and select **Pin inspector** in the left icon rail.
@@ -1028,9 +1115,10 @@ client binary is bundled, and SiFlux never handles client sign-in.
   shows up to three recent messages explicitly marked as commentary, which
   only Codex currently sends. Updates disappear when the request ends and
   stay out of chat history. Reasoning text and raw events are hidden.
-- One chat request at a time, 32 messages, 1 MiB prompt and 256 KiB reply.
-  Start a new chat on overflow. Each backend section lists its own time and
-  stream limits.
+- One chat request at a time, 1 MiB prompt and 256 KiB reply. Chats have
+  no length limit: when the history no longer fits the prompt, the oldest
+  exchanges are left out and the prompt says how many. Each backend section
+  lists its own time and stream limits.
 
 ### Verification status
 

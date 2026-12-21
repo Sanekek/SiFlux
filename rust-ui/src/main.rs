@@ -6,11 +6,13 @@ mod chrome;
 mod cli;
 mod client;
 mod codex;
+mod diff;
 mod editor;
 mod folder;
 mod history;
 mod http;
 mod keys;
+mod libraries;
 mod limits;
 mod llm;
 mod mcp;
@@ -162,6 +164,19 @@ enum Dialog {
     CircuitDiff,
     Review(Project, Project, String),
     Delete(String),
+    /// Typing into an original library file: make it editable first.
+    EditLibrary {
+        key: String,
+        text: String,
+        quiet: bool,
+    },
+    RemoveLibrary(String),
+    RevertLibrary(String),
+    /// A library folder that needs a look before it is added.
+    ConfirmLibrary {
+        path: std::path::PathBuf,
+        questions: Vec<String>,
+    },
     Preferences {
         dev: bool,
         ai_disabled: bool,
@@ -235,6 +250,7 @@ struct App {
     undo_review: Option<(Project, Project)>,
     last_wiring: Option<Box<canvas::Review>>,
     bridge: bridge::Bridge,
+    libraries: libraries::Pane,
 }
 
 impl App {
@@ -283,6 +299,7 @@ impl App {
             undo_review: None,
             last_wiring: None,
             bridge: Default::default(),
+            libraries: Default::default(),
         };
         if let Err(e) = app.restore_preferences() {
             app.ai_disabled = true;
@@ -329,6 +346,7 @@ impl App {
         self.monitor = monitor;
     }
     fn edited(&mut self) {
+        self.libraries.revision += 1;
         self.draft_due = Some(Instant::now() + Duration::from_millis(700));
     }
     fn update_draft(&mut self, ctx: &Context) {
@@ -968,15 +986,32 @@ impl App {
                 }
                 let graph = snapshot.project.graph.as_ref().filter(|_| snapshot.simulate);
                 let mut files = snapshot.project.firmware().filter(|(name, _)| **name != main).peekable();
-                if files.peek().is_some() || graph.is_some() {
+                let libraries = &snapshot.project.libraries;
+                if files.peek().is_some() || graph.is_some() || !libraries.is_empty() {
                     ui.add_space(6.);
                     ScrollArea::both().max_height(220.).auto_shrink([false, true]).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 4.;
                         for (name, _) in files {
                             ui.colored_label(TEAL, name);
                         }
+                        for library in libraries {
+                            let state = if library.edited.is_some() { "edited copy" } else { "original" };
+                            ui.horizontal(|ui| {
+                                ui.colored_label(TEAL, format!("libraries/{}", library.dir));
+                                ui.label(RichText::new(format!("{} · {state}", library.label())).color(MUTED));
+                            });
+                        }
                         if let Some(graph) = graph {
                             ui.monospace(format!("{graph:#}"));
+                        }
+                    });
+                }
+                if !snapshot.warnings.is_empty() {
+                    ui.add_space(6.);
+                    ui.colored_label(theme::AMBER, "Review library includes before trusting:");
+                    ScrollArea::vertical().id_salt("library-warnings").max_height(120.).show(ui, |ui| {
+                        for warning in &snapshot.warnings {
+                            ui.add(Label::new(RichText::new(warning).size(12.).color(INK)).wrap());
                         }
                     });
                 }
@@ -1063,6 +1098,10 @@ impl App {
         }
         match dialog {
             Dialog::Close(error) => return self.close_dialog(ui, &ctx, error),
+            Dialog::EditLibrary { .. }
+            | Dialog::RemoveLibrary(_)
+            | Dialog::RevertLibrary(_)
+            | Dialog::ConfirmLibrary { .. } => return self.library_dialog(ui, dialog),
             Dialog::Info(title, body) => {
                 ui.heading(*title);
                 ui.label(*body);
@@ -1481,6 +1520,7 @@ impl eframe::App for App {
         self.poll_upload_recovery();
         self.poll_agent(ctx);
         self.poll_bridge(ctx);
+        self.poll_libraries(ctx);
         if self.dialog.is_none() && self.agent.pending.is_none() && !self.canvas.choosing_pin() {
             self.shortcuts(ctx);
         }

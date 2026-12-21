@@ -228,7 +228,16 @@ pub(super) fn build(
     } else {
         None
     };
-    let (logs, ms) = run_compiler(control, root, dir, sketch.source.as_bytes(), &sketch.tabs, board, deadline)?;
+    let (logs, ms) = run_compiler(
+        control,
+        root,
+        dir,
+        sketch.source.as_bytes(),
+        &sketch.tabs,
+        &sketch.libraries,
+        board,
+        deadline,
+    )?;
     let work = dir.join("work");
     let load = |name: &str, limit| {
         let path = work.join("build").join(name);

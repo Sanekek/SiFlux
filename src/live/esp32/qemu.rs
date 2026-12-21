@@ -357,7 +357,8 @@ pub(super) fn run(
             file.write_all_at(&high.to_le_bytes(), 48)?;
             file.write_all_at(&inputs.to_le_bytes(), 0)?;
             write_json(dir, "circuit.json", &json!(sketch.circuit))?;
-            result["circuit_sha256"] = json!(sha(&read(&dir.join("circuit.json"), 3_200_000)?));
+            result["circuit_sha256"] =
+                json!(sha(&read(&dir.join("circuit.json"), crate::design::MAX_CIRCUIT as u64)?));
             let uart_mode_label = match mode {
                 EspUartMode::Bidirectional => "bidirectional",
                 EspUartMode::BidirectionalFifoFull => "bidirectional_fifo_full",

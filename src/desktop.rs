@@ -49,6 +49,8 @@ pub(crate) struct Sketch {
     pub board: crate::boards::Board,
     pub source: String,
     pub tabs: BTreeMap<String, String>,
+    #[serde(default)]
+    pub libraries: Vec<crate::library::Source>,
     pub simulate: bool,
     #[serde(default)]
     pub live: bool,
@@ -116,9 +118,6 @@ impl Sketch {
         {
             return Err("pin sampling requires a plain sketch or custom simulation".into());
         }
-        if sketch.tabs.len() > 7 {
-            return Err("use at most seven additional files".into());
-        }
         for name in sketch.tabs.keys() {
             // The ESP32 platform consumes this file as a compiler response file.
             if matches!(sketch.board.pins, crate::boards::Pins::Esp32(_))
@@ -134,16 +133,17 @@ impl Sketch {
             }
         }
         for file in sketch.tabs.values().chain([&sketch.source]) {
-            if file.len() > 65536 || file.contains('\0') {
-                return Err("use UTF-8 files up to 64 KiB without NUL".into());
+            if file.contains('\0') {
+                return Err("use UTF-8 files without NUL".into());
             }
         }
+        crate::library::check_all(&sketch.libraries)?;
         Ok(sketch)
     }
 }
 
 pub fn valid_base(base: &str) -> bool {
-    base.len() <= 32
+    base.len() <= 63
         && base.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
         && base.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
@@ -215,8 +215,14 @@ fn request_with_tools(
     }
     let (sketch, kit) = prepared(input)?;
     if let Some(graph) = kit {
-        let obs =
-            lock()?.button(control, &live::new_id("button")?, &graph, sketch.source.as_bytes(), &sketch.tabs)?;
+        let obs = lock()?.button(
+            control,
+            &live::new_id("button")?,
+            &graph,
+            sketch.source.as_bytes(),
+            &sketch.tabs,
+            &sketch.libraries,
+        )?;
         let mut result = obs.summary.clone();
         result["flash_sha256"] = obs.digests["flash"].clone();
         let mut data = obs.summary;
@@ -292,10 +298,22 @@ pub enum Requirement {
     Analog,
 }
 
+/// Bound on a frozen build snapshot. Project libraries make real snapshots
+/// tens of megabytes; past this size the project is almost certainly wrong.
+pub const MAX_SNAPSHOT: usize = 512 << 20;
+/// Longest part ID the circuit validator accepts.
+pub const MAX_PART_ID: usize = crate::design::MAX_ID;
+/// Bound on circuit JSON read from disk.
+pub const MAX_CIRCUIT: usize = crate::design::MAX_CIRCUIT;
+
 /// Validate once and report which interactive protocol the snapshot needs.
 pub fn simulator_requirement(input: &[u8]) -> Result<Requirement> {
-    if input.len() > 3_200_000 {
-        return Err("request too large".into());
+    if input.len() > MAX_SNAPSHOT {
+        return Err(format!(
+            "This build is over {} MiB. Remove large files from the sketch or its libraries.",
+            MAX_SNAPSHOT >> 20
+        )
+        .into());
     }
     let sketch = prepared(input)?.0;
     Ok(match sketch.panel {
@@ -370,7 +388,7 @@ impl Operation {
     pub fn run_with_tools(&self, snapshot: &[u8], tools: Option<&std::path::Path>) -> Value {
         #[cfg(target_os = "linux")]
         let _ = self.take_firmware();
-        if snapshot.len() > 3_200_000 || snapshot.first() != Some(&b'{') {
+        if snapshot.len() > MAX_SNAPSHOT || snapshot.first() != Some(&b'{') {
             return json!({"error":"Expected a bounded sketch snapshot"});
         }
         let result = request_with_tools(&self.0, snapshot, tools, self.1.as_deref());
@@ -401,8 +419,7 @@ impl Operation {
     }
 
     pub fn adc_controls(&self, values: &BTreeMap<String, u16>) {
-        if values.len() <= 12
-            && values.keys().all(|id| id.len() <= 16)
+        if values.keys().all(|id| id.len() <= crate::design::MAX_ID)
             && let Ok(mut controls) = self.0.adc.try_lock()
         {
             controls.clone_from(values);
@@ -695,6 +712,48 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "three approved offline Arduino builds in a provisioned private tool root"]
+    fn compile_with_project_library() {
+        let source = "#include <Blinker.h>\nvoid setup() { blinker_begin(); }\nvoid loop() {}\n";
+        let library = |body: &str| {
+            json!([{"dir":"Blinker","files":{
+                "library.properties":"name=Blinker\nversion=0.1.0\narchitectures=*\n",
+                "src/Blinker.h":"#pragma once\nvoid blinker_begin();\n",
+                "src/Blinker.cpp":format!("#include <Arduino.h>\n#include \"Blinker.h\"\nvoid blinker_begin() {{ {body} }}\n"),
+                "examples/Basic/Basic.ino":"#error examples are never compiled\n"
+            }}])
+        };
+        let build = |libraries: Value| {
+            let data = json!({"board":"uno","source":source,"tabs":{},"libraries":libraries,"simulate":false});
+            request(&Control::default(), &serde_json::to_vec(&data).unwrap())
+        };
+        let plain = build(library("pinMode(LED_BUILTIN, OUTPUT);")).unwrap();
+        assert!(plain["flash_bytes"].as_u64().unwrap() > 0);
+        assert!(plain["source_sha256"]["libraries/Blinker"].is_string());
+        let edited = build(library("pinMode(LED_BUILTIN, OUTPUT); digitalWrite(LED_BUILTIN, HIGH);")).unwrap();
+        assert_ne!(plain["flash_sha256"], edited["flash_sha256"], "library edits reach the firmware");
+        assert_ne!(plain["source_sha256"]["libraries/Blinker"], edited["source_sha256"]["libraries/Blinker"]);
+        assert!(build(json!([])).is_err(), "without the project library the header is not found");
+    }
+
+    #[test]
+    fn library_snapshots_are_validated_before_tool_access() {
+        for libraries in [
+            json!([{"dir":"../x","files":{"x.h":""}}]),
+            json!([{"dir":"L","files":{"src/a:b.h":""}}]),
+            json!([{"dir":"L","files":{"library.properties":"precompiled=true\n","src/a.h":""}}]),
+            json!([{"dir":"L","files":{"src/a.png":""}}]),
+            json!([{"dir":"L","files":{"x.h":""},"extra":1}]),
+        ] {
+            let data = json!({"board":"uno","source":"","tabs":{},"libraries":libraries,"simulate":false});
+            assert!(Sketch::parse(&serde_json::to_vec(&data).unwrap()).is_err(), "{libraries}");
+        }
+        let ok = json!([{"dir":"L","files":{"src/a.h":"#pragma once\n"}}]);
+        let data = json!({"board":"uno","source":"","tabs":{},"libraries":ok,"simulate":false});
+        assert_eq!(Sketch::parse(&serde_json::to_vec(&data).unwrap()).unwrap().libraries.len(), 1);
+    }
+
+    #[test]
     #[ignore = "15 approved offline Arduino compiler attempts required"]
     fn compile_avr_variants() {
         let mut failures = Vec::new();
@@ -780,7 +839,12 @@ mod tests {
             assert!(Sketch::parse(data.to_string().as_bytes()).is_err());
         }
         assert!(Sketch::parse(br#"{"source":"","tabs":{},"simulate":true,"args":[]}"#).is_err());
-        let data = json!({"source":"a".repeat(65537),"tabs":{},"simulate":false});
+        let data = json!({"source":"a".repeat(300_000),"tabs":{},"simulate":false});
+        assert!(Sketch::parse(data.to_string().as_bytes()).is_ok(), "large sketches are accepted");
+        let tabs: BTreeMap<_, _> = (0..20).map(|n| (format!("tab{n}.h"), String::new())).collect();
+        let data = json!({"source":"","tabs":tabs,"simulate":false});
+        assert!(Sketch::parse(data.to_string().as_bytes()).is_ok(), "any number of tabs");
+        let data = json!({"source":"a\0","tabs":{},"simulate":false});
         assert!(Sketch::parse(data.to_string().as_bytes()).is_err());
     }
 

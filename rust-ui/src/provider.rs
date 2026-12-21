@@ -23,6 +23,25 @@ pub enum Progress<'a> {
 
 pub type Report<'a> = &'a (dyn Fn(Progress<'_>) + Sync);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderGroup {
+    Cli,
+    Local,
+    Api,
+}
+
+impl ProviderGroup {
+    pub const ALL: &[Self] = &[Self::Cli, Self::Local, Self::Api];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cli => "CLI AGENTS",
+            Self::Local => "LOCAL SERVERS",
+            Self::Api => "CLOUD API",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Provider {
     #[default]
@@ -80,6 +99,48 @@ impl Provider {
             Self::Anthropic => "Anthropic",
             Self::OpenAi => "OpenAI",
             Self::OpenRouter => "OpenRouter",
+        }
+    }
+
+    pub fn group(self) -> ProviderGroup {
+        match self {
+            Self::Codex | Self::ClaudeCode | Self::OpenCode => ProviderGroup::Cli,
+            Self::Ollama | Self::LmStudio => ProviderGroup::Local,
+            Self::Anthropic | Self::OpenAi | Self::OpenRouter => ProviderGroup::Api,
+        }
+    }
+
+    /// Human-readable full model name for UI display without repeating the
+    /// provider name (`Codex default` → `Default`, `gpt-6.3-astra` → `Astra 6.3`,
+    /// `opus` → `Opus 5.5`, `anthropic/claude-sonnet-4.5` → `claude-sonnet-4.5`).
+    pub fn display_model(raw: &str) -> String {
+        let bare = raw.rsplit_once('/').map_or(raw, |(_, tail)| tail);
+        let mapped = match bare {
+            "Codex default" | "Claude Code default" => Some("Default"),
+            "gpt-6.3-astra" => Some("Astra 6.3"),
+            "gpt-6.2-sol" => Some("Sol 6.2"),
+            "gpt-6.1-terra" => Some("Terra 6.1"),
+            "opus" | "claude-opus-5-5" => Some("Opus 5.5"),
+            "claude-opus-5" => Some("Opus 5"),
+            "sonnet" | "claude-sonnet-5-5" => Some("Sonnet 5.5"),
+            "haiku" | "claude-haiku-5-5" => Some("Haiku 5.5"),
+            "fable" | "claude-fable-5-2" => Some("Fable 5.2"),
+            "claude-fable-5-1" => Some("Fable 5.1"),
+            _ => None,
+        };
+        mapped.unwrap_or(bare).to_owned()
+    }
+
+    /// Human-readable label for a reasoning effort level.
+    pub fn display_effort(raw: &str) -> &'static str {
+        match raw {
+            "Default" => "Default",
+            "low" => "Low",
+            "medium" => "Medium",
+            "high" => "High",
+            "xhigh" => "Extra",
+            "max" => "Max",
+            _ => "Default",
         }
     }
 
@@ -356,6 +417,22 @@ mod tests {
         let clients = Provider::ALL.iter().filter(|p| p.client().is_some()).map(|p| p.id()).collect::<Vec<_>>();
         assert_eq!(clients, ["codex", "claude-code", "opencode"]);
         assert!(Provider::ALL.iter().filter(|p| p.client().is_none()).all(|p| p.installed()));
+        assert_eq!(Provider::Codex.group(), ProviderGroup::Cli);
+        assert_eq!(Provider::Ollama.group(), ProviderGroup::Local);
+        assert_eq!(Provider::OpenRouter.group(), ProviderGroup::Api);
+        assert_eq!(Provider::display_model("Codex default"), "Default");
+        assert_eq!(Provider::display_model("Claude Code default"), "Default");
+        assert_eq!(Provider::display_model("gpt-6.3-astra"), "Astra 6.3");
+        assert_eq!(Provider::display_model("openai/gpt-6.3-astra"), "Astra 6.3");
+        assert_eq!(Provider::display_model("opus"), "Opus 5.5");
+        assert_eq!(Provider::display_model("claude-opus-5-5"), "Opus 5.5");
+        assert_eq!(Provider::display_model("sonnet"), "Sonnet 5.5");
+        assert_eq!(Provider::display_model("haiku"), "Haiku 5.5");
+        assert_eq!(Provider::display_model("fable"), "Fable 5.2");
+        assert_eq!(Provider::display_model("anthropic/claude-sonnet-4.5"), "claude-sonnet-4.5");
+        assert_eq!(Provider::display_model("qwen2.5-coder:14b"), "qwen2.5-coder:14b");
+        assert_eq!(Provider::display_effort("xhigh"), "Extra");
+        assert_eq!(Provider::display_effort("high"), "High");
     }
 
     #[test]

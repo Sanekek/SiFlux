@@ -373,7 +373,8 @@ mod tests {
 
     #[test]
     fn selected_model_and_effort_are_fixed_arguments() {
-        let mut cmd = command(Path::new("/tmp")).unwrap();
+        // Arguments only: launching needs the installed client, which CI lacks.
+        let mut cmd = Command::new(CLIENT);
         configure(&mut cmd, 2, 3);
         let args = cmd.get_args().map(|s| s.to_str().unwrap()).collect::<Vec<_>>();
         assert!(args.windows(2).any(|w| w == ["--model", "gpt-6.2-sol"]));

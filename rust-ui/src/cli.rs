@@ -95,10 +95,9 @@ pub mod claude {
     const NAME: &str = "Claude Code";
     const SYSTEM: &str = "You answer inside the SiFlux embedded development app. Follow the user message \
         exactly and return your answer only through the structured output.";
-    const SUBSCRIPTION: &str = "Claude Code is signed in with a Claude subscription. Anthropic does not allow \
-        third-party apps to route requests through subscription plans, so SiFlux uses Claude Code only with \
-        API billing. Run `claude auth login --console` in a terminal, set ANTHROPIC_API_KEY before starting \
-        SiFlux, or choose Anthropic with an API key.";
+    const TOKEN: &str = "Claude Code is using a sign-in token from its environment. SiFlux does not pass \
+        tokens on. Run `claude auth login` in a terminal to sign in through Anthropic, or set \
+        ANTHROPIC_API_KEY before starting SiFlux.";
 
     pub fn installed() -> bool {
         client::trusted(LOCATION)
@@ -110,7 +109,8 @@ pub mod claude {
         cmd.env("DISABLE_UPDATES", "1")
             .env("DISABLE_INSTALLATION_CHECKS", "1")
             .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
-        // API billing the user configured for Claude Code, and its account directory.
+        // API billing the user configured for Claude Code, and its account directory with the
+        // user's own sign-in. SiFlux never reads either.
         if let Some(key) = std::env::var_os("ANTHROPIC_API_KEY") {
             cmd.env("ANTHROPIC_API_KEY", key);
         }
@@ -120,18 +120,22 @@ pub mod claude {
         Ok(cmd)
     }
 
-    /// Only API billing qualifies. Subscription sign-ins are refused.
+    /// Anthropic lets each user sign in to the unmodified Claude Code binary with their own
+    /// subscription or API key; apps may not offer Claude login, handle its credentials or route
+    /// one account for others (code.claude.com/docs/en/legal-and-compliance, checked
+    /// 2026-12-21). SiFlux only launches the user's installed binary, so both own sign-ins
+    /// qualify. Environment tokens are refused because SiFlux never forwards them.
     pub(super) fn sign_in(status: &[u8]) -> Result<()> {
         let status: Value =
             serde_json::from_slice(status).map_err(|_| "Cannot read the Claude Code sign-in status.")?;
         match (status["loggedIn"].as_bool(), status["authMethod"].as_str()) {
-            (Some(true), Some("api_key")) => Ok(()),
-            (Some(true), Some("claude.ai" | "oauth_token")) => Err(SUBSCRIPTION.into()),
-            (Some(false), _) | (_, Some("none")) => Err("Claude Code is signed out. Run `claude auth login \
-                --console` in a terminal or set ANTHROPIC_API_KEY before starting SiFlux."
+            (Some(true), Some("api_key" | "claude.ai")) => Ok(()),
+            (Some(true), Some("oauth_token")) => Err(TOKEN.into()),
+            (Some(false), _) | (_, Some("none")) => Err("Claude Code is signed out. Run `claude auth login` \
+                in a terminal or set ANTHROPIC_API_KEY before starting SiFlux."
                 .into()),
             (_, method) => Err(format!(
-                "Unsupported Claude Code sign-in ({}). SiFlux accepts API billing only.",
+                "Unsupported Claude Code sign-in ({}). Sign in with `claude auth login` or an API key.",
                 method.and_then(shown).unwrap_or("unknown")
             )
             .into()),
@@ -394,11 +398,11 @@ mod tests {
     }
 
     #[test]
-    fn claude_code_requires_api_billing() {
+    fn claude_code_accepts_only_the_users_own_sign_in() {
         assert!(claude::sign_in(br#"{"loggedIn":true,"authMethod":"api_key"}"#).is_ok());
+        assert!(claude::sign_in(br#"{"loggedIn":true,"authMethod":"claude.ai","email":"private"}"#).is_ok());
         for (status, expected) in [
-            (r#"{"loggedIn":true,"authMethod":"claude.ai","email":"private"}"#, "subscription"),
-            (r#"{"loggedIn":true,"authMethod":"oauth_token"}"#, "subscription"),
+            (r#"{"loggedIn":true,"authMethod":"oauth_token","email":"private"}"#, "token"),
             (r#"{"loggedIn":false,"authMethod":"none"}"#, "signed out"),
             (r#"{"loggedIn":true,"authMethod":"future"}"#, "Unsupported Claude Code sign-in (future)"),
             (r#"{"loggedIn":true}"#, "(unknown)"),
@@ -505,8 +509,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "uses the installed Claude Code; sends a small prompt only with API billing"]
-    fn live_claude_code_replies_only_with_api_billing() {
+    #[ignore = "sends one small prompt without project data through the signed-in Claude Code"]
+    fn live_claude_code_returns_a_schema_reply() {
         let stop = AtomicBool::default();
         let (seen, result) = {
             let seen = Mutex::new(Vec::new());
@@ -517,14 +521,7 @@ mod tests {
             (seen.into_inner().unwrap(), result.map_err(|e| e.to_string()))
         };
         eprintln!("stages {seen:?} result {result:?}");
-        match result {
-            Ok(reply) => assert!(serde_json::from_str::<Value>(&reply).unwrap()["summary"].is_string()),
-            // A subscription sign-in stops before the request starts.
-            Err(error) => {
-                assert!(error.contains("Claude subscription"), "{error}");
-                assert!(!seen.iter().any(|s| s == "Starting Claude Code"));
-            }
-        }
+        assert!(serde_json::from_str::<Value>(&result.unwrap()).unwrap()["summary"].is_string());
     }
 
     #[test]

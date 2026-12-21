@@ -147,7 +147,7 @@ impl Provider {
     pub fn destination(self) -> String {
         match self.api().map(Api::host) {
             None if self == Self::ClaudeCode => {
-                "the installed Claude Code CLI, with API billing only. Anthropic's policies apply.".into()
+                "the installed Claude Code CLI and the account you signed in with there. Anthropic's policies apply.".into()
             }
             None if self == Self::OpenCode => "the installed OpenCode CLI and the provider behind the chosen \
                 model. OpenCode keeps the session in its own database."

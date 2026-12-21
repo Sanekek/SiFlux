@@ -669,6 +669,18 @@ mod tests {
         assert!(agent.prompt(&project, "uno", "hello").is_err());
     }
 
+    /// Sends the sample Blink project and checks the reply as the panel does.
+    fn live_project_reply(name: &str, send: impl FnOnce(&str) -> Result<String>) {
+        let project = Project::new("Blink");
+        let prompt = Agent::default().prompt(&project, "uno", "Make the LED blink twice as fast.").unwrap();
+        let started = Instant::now();
+        let reply = send(&prompt).unwrap();
+        let response = project.response(&reply, false, true).unwrap();
+        eprintln!("{name} {:?} action {} summary {:?}", started.elapsed(), response.action, response.summary);
+        let (_, diff) = response.edit.expect("an edit for the requested change");
+        eprintln!("{diff}");
+    }
+
     #[test]
     #[ignore = "sends the sample Blink project to the local Ollama server"]
     fn live_ollama_answers_a_project_prompt() {
@@ -676,23 +688,18 @@ mod tests {
         let stop = std::sync::atomic::AtomicBool::default();
         let model = std::env::var("SIFLUX_OLLAMA_MODEL")
             .unwrap_or_else(|_| llm::models(Api::Ollama, Api::Ollama.host(), None, &stop).unwrap()[0].clone());
-        let project = Project::new("Blink");
-        let prompt = Agent::default().prompt(&project, "uno", "Make the LED blink twice as fast.").unwrap();
-        let request = llm::Request {
-            api: Api::Ollama,
-            host: Api::Ollama.host(),
-            key: None,
-            model: &model,
-            effort: None,
-            prompt: &prompt,
-        };
-        let started = Instant::now();
-        let reply = llm::chat(&request, &stop, &|_| {}).unwrap();
-        let response = project.response(&reply, false, true).unwrap();
-        eprintln!("{model} {:?} action {} summary {:?}", started.elapsed(), response.action, response.summary);
-        if let Some((_, diff)) = &response.edit {
-            eprintln!("{diff}");
-        }
+        live_project_reply(&model, |prompt| {
+            let host = Api::Ollama.host();
+            let request = llm::Request { api: Api::Ollama, host, key: None, model: &model, effort: None, prompt };
+            llm::chat(&request, &stop, &|_| {})
+        });
+    }
+
+    #[test]
+    #[ignore = "sends the sample Blink project through the signed-in Claude Code"]
+    fn live_claude_code_answers_a_project_prompt() {
+        let stop = std::sync::atomic::AtomicBool::default();
+        live_project_reply("Claude Code", |prompt| crate::cli::claude::request(prompt, 0, 0, &stop, &|_| {}));
     }
 
     #[test]

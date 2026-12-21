@@ -980,7 +980,7 @@ client binary is bundled, and SiFlux never handles client sign-in.
 | Backend | Connection | Setup |
 | --- | --- | --- |
 | Codex (default) | `/usr/lib/openai-codex/bin/codex` | [Codex](#codex) |
-| Claude Code | `/usr/lib/claude-code/claude`, API billing only | [Command-line agents](#command-line-agents) |
+| Claude Code | `/usr/lib/claude-code/claude`, your own sign-in | [Command-line agents](#command-line-agents) |
 | OpenCode | `/usr/lib/opencode/opencode` | [Command-line agents](#command-line-agents) |
 | Ollama, LM Studio | `127.0.0.1` | [Local model servers](#local-model-servers) |
 | Anthropic, OpenAI, OpenRouter | HTTPS with your API key | [API key services](#api-key-services) |
@@ -1028,7 +1028,7 @@ has answered a SiFlux prompt through that path.
 | Backend | Offline tests | Live checks | Open |
 | --- | --- | --- | --- |
 | Codex | Scripted turns, restricted startup | Earlier signed-in dummy request without a project | Signed-in project replies, live quotas |
-| Claude Code | Scripted events, sign-in gate | Restricted startup, sign-in status, full flag set stopping at a missing sign-in, Claude Pro sign-in refused before any prompt | API-billed reply; Console sign-in reported as `api_key` |
+| Claude Code | Scripted events, sign-in gate | Restricted startup, sign-in status, full flag set stopping at a missing sign-in, Claude Pro: validated Blink project edit | API-billed reply; larger projects |
 | OpenCode | Scripted events, observed free-tier error | Restricted startup, model list, unknown-model run, free model refusing tool-free requests | Reply from a connected provider or OpenCode Go |
 | Ollama, LM Studio | Scripted HTTP streams | Ollama `qwen3.5:4b` on GPU: validated Blink project edit | LM Studio live reply; larger projects and other models |
 | Anthropic, OpenAI, OpenRouter | Scripted HTTP streams | Verified TLS and unauthenticated model lists | Keyed replies |
@@ -1188,15 +1188,20 @@ never reads or handles its credentials.
   `opus`, `sonnet`, `haiku` and `fable`; effort is passed as `--effort`.
   Nonessential traffic is disabled.
 - Before each Claude Code request SiFlux reads `claude auth status --json`
-  and continues only for API billing (`authMethod` `api_key`). Anthropic's
+  and continues for the user's own sign-in: a Claude plan (`claude.ai`) or
+  API billing (`api_key`). Anthropic's
   [legal and compliance terms](https://code.claude.com/docs/en/legal-and-compliance),
-  checked on 2026-12-21, do not permit third-party developers to route
-  requests through Free, Pro, Max or Ultra plan credentials, so subscription
-  sign-ins (`claude.ai`, `oauth_token`) are refused with guidance. Use
-  `claude auth login --console`, or set `ANTHROPIC_API_KEY` before starting
-  SiFlux; it and an absolute `CLAUDE_CONFIG_DIR` are the only variables
-  passed through. A Console sign-in is accepted only if Claude Code reports
-  it as `api_key`, which is untested.
+  checked on 2026-12-21, allow "an end user … signing in to the unmodified
+  Claude Code binary with their own Claude subscription", while developers
+  may not offer Claude login in their own apps, "collect, store, or
+  intermediate" its credentials, or route requests through plan credentials
+  on behalf of their users. SiFlux therefore only launches your installed,
+  unmodified binary. Sign in with `claude auth login` in a terminal; SiFlux
+  never sees the sign-in, never offers one and never shares an account
+  between users. Plan usage counts against your own limits, which Anthropic
+  sizes for ordinary individual use. Environment tokens (`oauth_token`) are
+  refused because SiFlux does not forward them. `ANTHROPIC_API_KEY` and an
+  absolute `CLAUDE_CONFIG_DIR` are the only variables passed through.
 - **OpenCode** runs `run --standalone --format json --archived` with a
   private `siflux` agent whose permissions deny every tool, language servers
   off, and project configuration, automatic updates and Claude Code
@@ -1226,12 +1231,12 @@ an empty account directory so it stops at the missing sign-in, lists
 OpenCode models and runs OpenCode with an unknown model. No prompt reaches a
 model.
 
-Two further opt-in tests send one small sample request and use the signed-in
-account: `live_opencode_returns_a_schema_reply` (model from
-`SIFLUX_OPENCODE_MODEL`, default `opencode/big-pickle`) and
-`live_claude_code_replies_only_with_api_billing`, which passes either with a
-schema reply under API billing or with the subscription refusal before any
-prompt is sent.
+Further opt-in tests use the signed-in account.
+`live_opencode_returns_a_schema_reply` (model from `SIFLUX_OPENCODE_MODEL`,
+default `opencode/big-pickle`) and `live_claude_code_returns_a_schema_reply`
+send one small request without project data;
+`live_claude_code_answers_a_project_prompt` sends the sample Blink project
+and checks the reply with the panel's validation.
 
 ### MCP bridge
 
@@ -1345,7 +1350,7 @@ engine verification suite.
 ## Verification record
 
 **Assistant backends · 2026-12-21, Linux x86-64.** The checks above passed
-with 242 offline tests and 14 opt-in tests skipped by default. New offline
+with 242 offline tests and 15 opt-in tests skipped by default. New offline
 tests cover provider identifiers and preferences, model detection without
 polling, HTTP framing, stop and timeouts, verified TLS before any key is
 sent, Ollama, OpenAI-compatible and Anthropic streams, refusals and error
@@ -1356,8 +1361,9 @@ flow. Opt-in checks run separately on this host passed:
 `live_tls` (unauthenticated model lists from the three API services),
 `installed_clients_start` (Claude Code 2.1.353 and OpenCode 2.6.4 under the
 restrictions, with no prompt reaching a model) and `restricted_client_help`
-(Codex). With a Claude Pro sign-in `live_claude_code_replies_only_with_api_billing`
-passed by refusing before the prompt. `live_opencode_returns_a_schema_reply`
+(Codex). With a Claude Pro sign-in both Claude Code live tests passed: the
+Blink request returned a valid edit halving `HALF_PERIOD_MS` and requested a
+build in 8 s. `live_opencode_returns_a_schema_reply`
 failed as expected on the free tier (see [command-line
 agents](#command-line-agents)). Both `live_ollama` tests passed with
 `qwen3.5:4b` on an RTX 4050 Laptop GPU: the Blink request returned a valid

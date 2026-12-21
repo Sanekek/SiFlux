@@ -1,4 +1,7 @@
-use crate::{App, Project, Result, codex};
+use crate::{
+    App, Project, Result,
+    provider::{Progress, Provider},
+};
 use eframe::egui::Context;
 use serde_json::json;
 use std::{
@@ -19,10 +22,10 @@ pub struct Activity {
 }
 
 impl Activity {
-    fn record(&mut self, event: codex::Progress<'_>) {
+    fn record(&mut self, event: Progress<'_>) {
         match event {
-            codex::Progress::Stage(stage) => self.stage = stage,
-            codex::Progress::Commentary(text) => {
+            Progress::Stage(stage) => self.stage = stage,
+            Progress::Commentary(text) => {
                 self.stage = "Preparing reply";
                 let text = text.trim();
                 if text.is_empty()
@@ -72,6 +75,7 @@ pub struct Agent {
     job: Option<Job>,
     #[cfg(test)]
     pub scripted: Option<String>,
+    pub provider: Provider,
     pub model: usize,
     pub effort: usize,
     pub chat_only: bool,
@@ -159,7 +163,7 @@ impl Agent {
         }
         // A stopped or failed task must never become a new instruction on the next send.
         let history =
-            self.messages.windows(2).filter(|pair| pair[0].0 == "You" && pair[1].0 == "Codex").collect::<Vec<_>>();
+            self.messages.windows(2).filter(|pair| pair[0].0 == "You" && pair[1].0 != "You").collect::<Vec<_>>();
         let mut data = json!({"history":history,"request":text});
         let mut wiring = "";
         let scope = if self.chat_only {
@@ -250,21 +254,21 @@ impl App {
         let activity = Arc::new(Mutex::new(Activity {
             started: Instant::now(),
             scope,
-            stage: "Checking Codex CLI",
+            stage: "Starting",
             updates: Vec::new(),
         }));
         let progress = activity.clone();
-        let (model, effort) = (agent.model, agent.effort);
+        let (provider, model, effort) = (agent.provider, agent.model, agent.effort);
         #[cfg(test)]
         let scripted = agent.scripted.take();
-        let handle = thread::Builder::new().name("siflux-codex".into()).spawn(move || {
-            let report = |event: codex::Progress<'_>| {
+        let handle = thread::Builder::new().name("siflux-agent".into()).spawn(move || {
+            let report = |event: Progress<'_>| {
                 if let Ok(mut activity) = progress.lock() {
                     activity.record(event);
                 }
                 ctx.request_repaint();
             };
-            let request = || codex::request(&prompt, model, effort, &flag, &report).map_err(|e| e.to_string());
+            let request = || provider.request(&prompt, model, effort, &flag, &report).map_err(|e| e.to_string());
             #[cfg(test)]
             let answer = {
                 let _ = request;
@@ -353,7 +357,9 @@ impl App {
         if self.ai_disabled {
             return;
         }
-        self.agent.limits.schedule_refresh();
+        if self.agent.provider.has_limits() {
+            self.agent.limits.schedule_refresh();
+        }
         if job.stop.load(Ordering::Relaxed) {
             if !self.agent.messages.is_empty() {
                 self.agent.status = "Stopped".into()
@@ -361,7 +367,7 @@ impl App {
             return;
         }
         let result = (|| -> Result<()> {
-            let reply = answer.map_err(|_| "Codex worker failed")??;
+            let reply = answer.map_err(|_| "Assistant worker failed")??;
             if job.base.is_none() != self.agent.chat_only
                 || job.base.is_some_and(|(project, board, free)| {
                     !self.finish_fields()
@@ -383,14 +389,13 @@ impl App {
         if self.ai_disabled {
             return Err("AI features are disabled".into());
         }
-        let response = self
-            .project
-            .response(reply, self.canvas.free, !self.agent.chat_only)
-            .map_err(|error| format!("Codex returned an invalid change. Nothing applied. {error}"))?;
+        let response = self.project.response(reply, self.canvas.free, !self.agent.chat_only).map_err(|error| {
+            format!("{} returned an invalid change. Nothing applied. {error}", self.agent.provider.label())
+        })?;
         if self.agent.chat_only && response.edit.is_some() {
             return Err("Edits disabled in Chat only.".into());
         }
-        self.agent.messages.push(("Codex".into(), response.summary));
+        self.agent.messages.push((self.agent.provider.label().into(), response.summary));
         if let Some((next, diff)) = response.edit {
             if self.dialog.is_some() || self.monitor.busy() {
                 return Err("Editor busy. Changes discarded. Send again.".into());
@@ -492,7 +497,7 @@ mod tests {
             Activity { started: Instant::now(), scope: String::new(), stage: "", updates: Vec::new() };
         for text in ["one", "two", "three", "four", "four", "/home/user", "{}", "token: secret", &"x".repeat(1025)]
         {
-            activity.record(codex::Progress::Commentary(text));
+            activity.record(Progress::Commentary(text));
         }
         assert_eq!(activity.updates, ["two", "three", "four"]);
     }

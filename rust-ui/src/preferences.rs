@@ -1,8 +1,4 @@
-use crate::{
-    App, Result,
-    chrome::LayoutPrefs,
-    codex::{EFFORTS, MODELS},
-};
+use crate::{App, Result, chrome::LayoutPrefs, provider::Provider};
 use serde::{Deserialize, Serialize};
 
 // Only user choices belong here. Keep requests, project data and trust separate.
@@ -31,6 +27,9 @@ pub struct Preferences {
     /// not remembered: it is picked again each session so a stale tty is never targeted.
     #[serde(default)]
     on_board: bool,
+    /// Assistant backend id. Older files used Codex only.
+    #[serde(default)]
+    provider: String,
 }
 
 impl App {
@@ -65,8 +64,9 @@ impl App {
             baud: self.monitor.baud,
             zoom: self.monitor.zoom,
             board: self.sketch_board.clone(),
-            model: MODELS[self.agent.model].into(),
-            effort: EFFORTS[self.agent.effort].into(),
+            model: self.agent.provider.models()[self.agent.model].into(),
+            effort: self.agent.provider.efforts()[self.agent.effort].into(),
+            provider: self.agent.provider.id().into(),
             chat_only: self.agent.chat_only,
             turbo: !self.ai_disabled && self.agent.turbo,
             dev: self.dev,
@@ -99,8 +99,10 @@ impl App {
             self.board.clone_from(&prefs.board);
             self.sketch_board = prefs.board;
         }
-        self.agent.model = MODELS.iter().position(|s| *s == prefs.model).unwrap_or_default();
-        self.agent.effort = EFFORTS.iter().position(|s| *s == prefs.effort).unwrap_or_default();
+        let provider = Provider::from_id(&prefs.provider).unwrap_or_default();
+        self.agent.provider = provider;
+        self.agent.model = provider.models().iter().position(|s| *s == prefs.model).unwrap_or_default();
+        self.agent.effort = provider.efforts().iter().position(|s| *s == prefs.effort).unwrap_or_default();
         self.agent.chat_only = prefs.chat_only;
         self.ai_disabled = prefs.ai_disabled;
         self.agent.turbo = !self.ai_disabled && prefs.turbo && !prefs.chat_only;

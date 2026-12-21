@@ -1334,13 +1334,21 @@ fn preferences_restore_hidden_resized_panels_and_agent_on_exit() {
     assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     let saved = fs::read_to_string(&path).unwrap();
     assert!(!saved.contains("private text") && !saved.contains("ttyUSB0"), "{saved}");
-    let mut app = fixture.app();
+    let app = fixture.app();
     check_sizes(&app.panes.layout);
     assert!(!app.panes.layout.left && !app.panes.layout.right && !app.monitor.show);
     assert!(app.panes.layout.collapsed && app.monitor.zoom);
     assert_eq!((app.panes.section, app.monitor.tab, app.monitor.baud), (1, 2, 115200));
     assert_eq!((app.agent.model, app.agent.effort), (2, 3));
     assert!(app.agent.turbo && app.agent.messages.is_empty());
+    drop(app);
+    // Files written before provider selection keep loading with Codex.
+    let mut old: Value = serde_json::from_str(&saved).unwrap();
+    old.as_object_mut().unwrap().remove("provider");
+    fs::write(&path, old.to_string()).unwrap();
+    let mut app = fixture.app();
+    assert_eq!(app.agent.provider, crate::provider::Provider::Codex);
+    assert_eq!((app.agent.model, app.agent.effort), (2, 3));
     // The board destination is remembered; the port is picked again each session.
     #[cfg(target_os = "linux")]
     assert!(app.on_board && app.selected_port.is_none());
@@ -1376,8 +1384,11 @@ fn preferences_reject_links_corruption_and_unknown_choices() {
     data["board"] = json!("unknown");
     data["chat_only"] = json!(true);
     data["turbo"] = json!(true);
+    assert_eq!(data["provider"], "codex");
+    data["provider"] = json!("unknown");
     fs::write(&path, data.to_string()).unwrap();
     let app = fixture.app();
+    assert_eq!(app.agent.provider, crate::provider::Provider::Codex);
     assert_eq!(app.panes.layout.window, [840., 8192.]);
     assert_eq!((app.agent.model, app.agent.effort), (0, 0));
     assert_eq!(app.board, "uno");

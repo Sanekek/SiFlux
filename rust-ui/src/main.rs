@@ -13,6 +13,7 @@ mod ports;
 mod preferences;
 mod preview;
 mod project;
+mod provider;
 mod route;
 mod run;
 #[cfg(target_os = "linux")]
@@ -1165,7 +1166,7 @@ impl App {
             Dialog::Preferences { dev, ai_disabled, confirm_hardware } => {
                 ui.heading("Preferences");
                 ui.checkbox(ai_disabled, "Disable AI features");
-                ui.label("Stops Codex and usage checks, clears chat and unsent messages, and hides AI controls. Existing project files stay unchanged.");
+                ui.label("Stops assistant requests and usage checks, clears chat and unsent messages, and hides AI controls. Existing project files stay unchanged.");
                 ui.separator();
                 ui.label("Physical boards");
                 ui.checkbox(confirm_hardware, "Confirm before physical upload & serial");

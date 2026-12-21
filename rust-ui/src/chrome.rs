@@ -555,7 +555,7 @@ impl App {
                     *visible = !*visible;
                 }
             }
-            if !self.ai_disabled && item(ui, "Codex", if self.panes.layout.right { "✓" } else { "" }, true) {
+            if !self.ai_disabled && item(ui, "Assistant", if self.panes.layout.right { "✓" } else { "" }, true) {
                 self.panes.layout.right = !self.panes.layout.right;
             }
             separator(ui);
@@ -685,7 +685,7 @@ impl App {
                     if self.ai_disabled {
                         "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP sketch simulation.\nReview all sources before approving a build. Classic AVR and ESP32 physical uploads are supported on Linux."
                     } else {
-                        "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP sketch simulation.\nReview all sources before approving a build. Classic AVR and ESP32 physical uploads are supported on Linux. Send shares the indicated context with the official Codex CLI."
+                        "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP sketch simulation.\nReview all sources before approving a build. Classic AVR and ESP32 physical uploads are supported on Linux. Send shares the indicated context with the selected assistant."
                     },
                 ));
             }
@@ -1345,7 +1345,7 @@ impl App {
             let hint = if self.agent.chat_only {
                 "Ask a question without sharing project files."
             } else {
-                "Describe a task. Codex edits the sketch in place. You can undo the last change."
+                "Describe a task. The assistant edits the sketch in place. You can undo the last change."
             };
             ui.add(Label::new(RichText::new(hint).color(MUTED)).wrap());
             if !self.agent.chat_only {
@@ -1460,7 +1460,7 @@ impl App {
         let mut header = pane(ui, Rect::from_min_size(r.min, vec2(r.width(), 32.)), "chat-header");
         let mut refreshed = false;
         header.horizontal(|ui| {
-            ui.heading("Codex");
+            ui.heading(self.agent.provider.label());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let label = if r.width() < 300. { "+" } else { "+ New chat" };
                 if ui
@@ -1471,7 +1471,9 @@ impl App {
                     self.agent.reset();
                     self.panes.draft.clear();
                 }
-                refreshed = self.agent.limits.show(ui);
+                if self.agent.provider.has_limits() {
+                    refreshed = self.agent.limits.show(ui);
+                }
             });
         });
         // Leave space for two rows of history when the capture dock spans the window.
@@ -1563,7 +1565,7 @@ impl App {
             ui.add(
                 TextEdit::multiline(&mut self.panes.draft)
                     .id(id)
-                    .hint_text("Ask Codex…")
+                    .hint_text(format!("Ask {}…", self.agent.provider.label()))
                     .frame(false)
                     .char_limit(65536)
                     .desired_width(f32::INFINITY)
@@ -1593,8 +1595,8 @@ impl App {
                         .on_hover_text(name);
                 });
             };
-            choice("Model", crate::codex::MODELS, &mut self.agent.model, width * 0.61);
-            choice("Reasoning", crate::codex::EFFORTS, &mut self.agent.effort, width * 0.39);
+            choice("Model", self.agent.provider.models(), &mut self.agent.model, width * 0.61);
+            choice("Reasoning", self.agent.provider.efforts(), &mut self.agent.effort, width * 0.39);
             if busy {
                 if ui.button("Stop").clicked() {
                     if self.agent.verifying {
@@ -1626,7 +1628,7 @@ impl App {
             Rect::from_min_size(chat.min - vec2(if self.ai_disabled { 7. } else { 89. }, 0.), vec2(84., 30.));
         for (rect, label, on, is_chat) in [
             (output, "Output", &mut self.monitor.show, false),
-            (chat, "Codex", &mut self.panes.layout.right, true),
+            (chat, self.agent.provider.label(), &mut self.panes.layout.right, true),
         ] {
             if is_chat && self.ai_disabled {
                 continue;

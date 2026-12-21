@@ -1,5 +1,6 @@
 //! Linux transport for the separately installed official client.
 use crate::Result;
+pub use crate::provider::{Progress, Report};
 use std::{
     fs,
     io::{self, BufRead, BufReader, Read, Write},
@@ -147,13 +148,6 @@ fn read_limits(mut input: impl Write, output: impl Read) -> io::Result<Vec<u8>> 
     }
     Err(io::ErrorKind::UnexpectedEof.into())
 }
-
-pub enum Progress<'a> {
-    Stage(&'static str),
-    Commentary(&'a str),
-}
-
-type Report<'a> = &'a (dyn Fn(Progress<'_>) + Sync);
 
 // Only a completed turn may supply the structured reply. Never forward raw
 // events, reasoning, diagnostics or partial edits to the conversation.

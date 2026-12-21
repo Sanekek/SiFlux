@@ -14,7 +14,7 @@ See [offline checks](#scope-and-checks) and the [refactor benchmark](PERFORMANCE
 |---|---|
 | Editor, shortcuts and recovery | [App state and dialogs](src/main.rs), [panes and menus](src/chrome.rs), [text editing](src/editor.rs) |
 | Files and build approval | [Snapshots and replies](src/project.rs), [sketch picker](src/picker.rs), [private sketchbook](src/store.rs), [workers and replay](src/run.rs) |
-| Agent changes | [Prompts and review](src/agent.rs), [client transport](src/codex.rs), [shared proposal checks](../src/design/proposal.rs) |
+| Agent changes | [Prompts and review](src/agent.rs), [provider selection](src/provider.rs), [Codex transport](src/codex.rs), [shared proposal checks](../src/design/proposal.rs) |
 | Live simulation | [Pin inspector](src/canvas/live/inspector.rs), [schematic interaction](src/canvas/live.rs), [circuit audio](src/canvas/buzzer.rs) |
 | Wiring | [Canvas edits](src/canvas.rs), [geometry](src/canvas/geometry.rs), [drawing](src/canvas/paint.rs), [shared validation](../src/design.rs) |
 

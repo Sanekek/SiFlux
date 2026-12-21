@@ -607,14 +607,14 @@ impl App {
                 self.on_board = true;
                 self.ask_upload(ui.ctx())
             }
-            if item(ui, "Run & Check", "F5", idle && embedded_lab::desktop::supports_run_check(&self.board)) {
-                self.use_simulator();
-                self.ask_build(ui.ctx(), true, None)
-            }
-            if item(ui, "Run live", "Shift+F5", idle && embedded_lab::desktop::wiring_kind(&self.board).is_some())
-            {
+            if item(ui, "Run", "F5", idle && embedded_lab::desktop::wiring_kind(&self.board).is_some()) {
                 self.use_simulator();
                 self.ask_build_live(ui.ctx())
+            }
+            if item(ui, "Run & Check", "Shift+F5", idle && embedded_lab::desktop::supports_run_check(&self.board))
+            {
+                self.use_simulator();
+                self.ask_build(ui.ctx(), true, None)
             }
             if is_source_tab(&self.active) && item(ui, "Delete active file", "", source) {
                 self.dialog = Some(Dialog::Delete(self.active.clone()))
@@ -676,7 +676,7 @@ impl App {
             if item(ui, "Keyboard shortcuts", "", true) {
                 self.dialog = Some(Dialog::Info(
                     "Keyboard shortcuts",
-                    "Ctrl+N   New sketch\nCtrl+Alt+N   New circuit\nCtrl+O   Open sketch\nCtrl+S   Save all\nCtrl+Shift+E   Show files\nCtrl+Tab   Next tab\nCtrl+F   Find\nCtrl+G   Go to line\nCtrl+B   Build\nCtrl+U   Upload to board\nF5   Run & Check\nShift+F5   Run live simulation\nEsc   Cancel build, drag or wire\nR   Rotate selection or placement\nSpace + drag   Pan\nF8   First diagnostic",
+                    "Ctrl+N   New sketch\nCtrl+Alt+N   New circuit\nCtrl+O   Open sketch\nCtrl+S   Save all\nCtrl+Shift+E   Show files\nCtrl+Tab   Next tab\nCtrl+F   Find\nCtrl+G   Go to line\nCtrl+B   Build\nCtrl+U   Upload to board\nF5   Run live simulation\nShift+F5   Run & Check\nEsc   Cancel build, drag or wire\nR   Rotate selection or placement\nSpace + drag   Pan\nF8   First diagnostic",
                 ));
             }
             if item(ui, "About SiFlux", "", true) {
@@ -712,28 +712,41 @@ impl App {
     fn header(&mut self, ui: &mut Ui) {
         let r = ui.max_rect();
         let p = ui.painter().clone();
-        gradient(&p, r, rgb(0x292a2c), rgb(0x202123));
-        p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1_f32, rgb(0x424346)));
+        p.rect_filled(r, 0., rgb(0x1f2023));
+        p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1_f32, BORDER));
         let compact_run = self.project.graph.is_some() || r.width() < 1020.;
         let narrow = r.width() < 920.;
         #[cfg(target_os = "linux")]
         let on_board = self.on_board;
-        let run_width = if compact_run { if narrow { 92. } else { 97. } } else { 159. };
-        let run = Rect::from_min_size(r.right_top() - vec2(run_width + 10., -6.), vec2(run_width, 32.));
-        let build_width = 68.;
-        let build = Rect::from_min_size(run.min - vec2(build_width + 16., 0.), vec2(build_width, 32.));
+        let ctrl_h = 30.;
+        let ctrl_y = r.center().y - ctrl_h / 2.;
+        #[cfg(target_os = "linux")]
+        let wide_primary = on_board && !compact_run;
+        #[cfg(not(target_os = "linux"))]
+        let wide_primary = false;
+        let run_width = if wide_primary {
+            154.
+        } else if narrow {
+            92.
+        } else {
+            100.
+        };
+        let run = Rect::from_min_size(pos2(r.right() - run_width - 10., ctrl_y), vec2(run_width, ctrl_h));
+        let build_width = if narrow { 72. } else { 78. };
+        let build = Rect::from_min_size(pos2(run.left() - build_width - 6., ctrl_y), vec2(build_width, ctrl_h));
         #[cfg(target_os = "linux")]
         let port_width = if narrow { 96. } else { 128. };
         #[cfg(not(target_os = "linux"))]
         let port_width = 0.;
         let min_board = if self.dev && narrow { 70. } else { 96. };
         let board_width =
-            (r.width() - (if compact_run { 690. } else { 752. }) - port_width).clamp(min_board, 186.);
+            (r.width() - (if wide_primary { 752. } else { 696. }) - port_width).clamp(min_board, 186.);
         let target_width = board_width + port_width;
-        let target = Rect::from_min_size(build.min - vec2(target_width + 18., 1.), vec2(target_width, 34.));
-        let board = Rect::from_min_size(target.min, vec2(board_width, 34.));
+        let target =
+            Rect::from_min_size(pos2(build.left() - target_width - 17., ctrl_y), vec2(target_width, ctrl_h));
+        let board = Rect::from_min_size(target.min, vec2(board_width, ctrl_h));
         #[cfg(target_os = "linux")]
-        let port_rect = Rect::from_min_size(pos2(board.right(), target.top()), vec2(port_width, 34.));
+        let port_rect = Rect::from_min_size(pos2(board.right(), target.top()), vec2(port_width, ctrl_h));
         let end = if self.dev {
             (target.left() - 4.).min(r.left() + 420.)
         } else {
@@ -742,8 +755,8 @@ impl App {
         let menu = Rect::from_min_max(r.min + vec2(12., 6.), pos2(end, r.bottom() - 6.));
         let mut bar = pane(ui, menu, "menu");
         MenuBar::new().ui(&mut bar, |ui| self.menus(ui));
-        for x in [end, target.left() - 9., build.left() - 9., run.left() - 9.] {
-            p.vline(x + 0.5, r.center().y - 10. ..=r.center().y + 10., Stroke::new(1_f32, rgb(0x484a4e)));
+        for x in [end, target.left() - 9., build.left() - 9.] {
+            p.vline(x + 0.5, r.center().y - 9. ..=r.center().y + 9., Stroke::new(1_f32, rgb(0x3d3f44)));
         }
         let title_rect = Rect::from_min_max(pos2(end + 3., r.top()), target.left_bottom() - vec2(12., 0.));
         let title = format!("{}{}", self.project.main(), if self.dirty() { " *" } else { "" });
@@ -754,7 +767,7 @@ impl App {
         }
         // Board | destination pill
         let target_enabled = !self.monitor.busy() && !self.upload_busy();
-        p.rect(target, 3., FIELD, BUTTON_BORDER, StrokeKind::Inside);
+        p.rect(target, 4., FIELD, Stroke::new(1_f32, rgb(0x3c3e42)), StrokeKind::Inside);
         let board_enabled = target_enabled && !self.project.graph.as_ref().is_some_and(|g| g["version"] != 2);
         let name = self.board_name();
         let button_label = if name.contains("ATmega") {
@@ -775,7 +788,7 @@ impl App {
             )
             .on_hover_text(format!("Select board · {name}"));
         if board_enabled && board_res.hovered() {
-            p.rect_filled(board.shrink(1.), CornerRadius { nw: 2, sw: 2, ne: 0, se: 0 }, rgb(0x24262a));
+            p.rect_filled(board.shrink(1.), CornerRadius { nw: 3, sw: 3, ne: 0, se: 0 }, rgb(0x24262a));
         }
         let board_text_rect = Rect::from_min_max(board.min + vec2(9., 0.), board.max - vec2(18., 0.));
         text(
@@ -826,7 +839,7 @@ impl App {
                     }
                 }
             };
-            p.rect_filled(port_rect.shrink(1.), CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, tint);
+            p.rect_filled(port_rect.shrink(1.), CornerRadius { nw: 0, sw: 0, ne: 3, se: 3 }, tint);
             let mark = port_rect.left_center() + vec2(11., 0.);
             let live = on_board && (self.selected_port.is_some() || self.monitor.physical_active());
             if on_board {
@@ -886,68 +899,53 @@ impl App {
         }
         if self.monitor.busy() {
             if self.monitor.sample.ready {
-                if ui.place(run, Button::new("Stop").min_size(run.size())).clicked() {
+                let stop = toolbar_action(
+                    ui,
+                    &p,
+                    run,
+                    "stop",
+                    ToolbarKind::Stop,
+                    "Stop",
+                    (!compact_run).then_some("Esc"),
+                    ui.is_enabled(),
+                );
+                if stop.on_hover_text("Stop simulation · Esc").clicked() {
                     self.monitor.contacts.stop = true;
                 }
                 return;
             }
-            if ui
-                .place(build, Button::new("Cancel").wrap_mode(TextWrapMode::Extend).min_size(build.size()))
-                .clicked()
-            {
+            let cancel = toolbar_secondary(ui, &p, build, "cancel", "Cancel", false, ui.is_enabled());
+            if cancel.on_hover_text("Cancel build · Esc").clicked() {
                 self.cancel_run()
             }
-        } else if ui.place(build, Button::new("Build").min_size(build.size())).clicked() {
-            self.ask_build(ui.ctx(), false, None)
+        } else {
+            let build_enabled = ui.is_enabled() && !self.upload_busy();
+            let build_res = toolbar_secondary(ui, &p, build, "build", "Build", !narrow, build_enabled);
+            if build_res.on_hover_text("Build project · Ctrl+B").clicked() && build_enabled {
+                self.ask_build(ui.ctx(), false, None)
+            }
         }
         #[cfg(target_os = "linux")]
         if on_board {
             self.upload_primary(ui, &p, run, compact_run);
             return;
         }
-        let enabled =
-            ui.is_enabled() && !self.monitor.busy() && embedded_lab::desktop::supports_run_check(&self.board);
-        let res = ui.interact(run, ui.id().with("run"), if enabled { Sense::click() } else { Sense::hover() });
-        if enabled {
-            gradient(&p, run, rgb(0xfafafa), rgb(0xc7c9cc));
-            p.rect_stroke(run, 3., Stroke::new(1_f32, Color32::WHITE), StrokeKind::Inside);
-        }
-        let color = if enabled { FIELD } else { MUTED };
-        let at = run.left_center() + vec2(14., 0.);
-        p.add(Shape::convex_polygon(
-            vec![at - vec2(0., 7.), at + vec2(12., 0.), at + vec2(0., 7.)],
-            color,
-            Stroke::NONE,
-        ));
-        text(
-            &p,
-            at + vec2(15., 0.),
-            Align2::LEFT_CENTER,
-            if compact_run { "Run  F5" } else { "Run & Check  F5" },
-            13.,
-            color,
-        );
+        let sim_kind = embedded_lab::desktop::wiring_kind(&self.board);
+        let enabled = ui.is_enabled() && !self.monitor.busy() && sim_kind.is_some();
+        let res = toolbar_action(ui, &p, run, "run", ToolbarKind::Simulator, "Run", Some("F5"), enabled);
         if res.clicked() && enabled {
-            self.ask_build(ui.ctx(), true, None)
+            self.ask_build_live(ui.ctx())
         }
-        match embedded_lab::desktop::check_pin(&self.board) {
-            _ if self.project.standalone_only() => {
-                res.on_hover_text(crate::project::ESP_ADC_SIMULATION_LIMIT);
-            }
-            Some("GPIO13") if self.project.graph.is_some() => {
-                res.on_hover_text("Interactive ESP GPIO and UART0 simulation in QEMU. Active-low: contact to GND with INPUT_PULLUP, or INPUT with an external pull-up to 3V3. Active-high: contact to 3V3 with INPUT_PULLDOWN, or INPUT with an external pull-down to GND. Classic ESP32 GPIO34–39 require external pulls. These pins and S2 GPIO46 are input-only. UART0 is bidirectional on ESP32, S3, C3 and C6 (FIFO-full RX); S2 is TX-only. Pin routing is unavailable.");
-            }
-            Some("GPIO13") => {
-                res.on_hover_text("Experimental QEMU check for 2 Hz on GPIO13 output and enable registers. Use Project → Run live (Shift+F5) for interactive live simulation with Serial Monitor RX/TX.");
-            }
-            Some(_) if self.project.graph.is_some() => {
-                res.on_hover_text("Interactive AVR GPIO simulation. Active-low: contact to GND with INPUT_PULLUP, or INPUT with an external pull-up to the logic supply. Active-high: contact to the logic supply with INPUT and an external pull-down to GND. AVR has no internal pull-down, so INPUT_PULLDOWN is unavailable. Pin routing is unavailable.");
-            }
-            None => {
-                res.on_hover_text("Build only. No verified simulator for this board.");
-            }
-            _ => {}
-        }
+        let tip = if self.project.standalone_only() {
+            crate::project::ESP_ADC_SIMULATION_LIMIT
+        } else if sim_kind.as_deref().is_some_and(|kind| kind.starts_with("ESP ")) {
+            "Run in QEMU simulator · F5"
+        } else if sim_kind.is_some() {
+            "Run in simavr simulator · F5"
+        } else {
+            "No simulator for this board · Build only"
+        };
+        res.on_hover_text(tip);
     }
     /// The Upload primary that replaces Run while a USB board is the destination.
     #[cfg(target_os = "linux")]
@@ -955,24 +953,16 @@ impl App {
         let supported = embedded_lab::desktop::supports_upload(&self.board);
         let enabled =
             ui.is_enabled() && supported && !self.monitor.busy() && !self.upload_busy() && self.agent.ready();
-        let res = ui.interact(rect, ui.id().with("upload"), if enabled { Sense::click() } else { Sense::hover() });
-        if enabled {
-            gradient(p, rect, rgb(0x66dcc7), rgb(0x3fae98));
-            p.rect_stroke(rect, 3., Stroke::new(1_f32, rgb(0x8ff0de)), StrokeKind::Inside);
-        }
-        let color = if enabled { FIELD } else { MUTED };
-        let at = rect.left_center() + vec2(18., 0.);
-        p.add(Shape::convex_polygon(
-            vec![at + vec2(-6., -1.), at + vec2(0., -7.), at + vec2(6., -1.)],
-            color,
-            Stroke::NONE,
-        ));
-        p.rect_filled(Rect::from_min_max(at + vec2(-2., -2.), at + vec2(2., 7.)), 0., color);
-        text(p, at + vec2(12., 0.), Align2::LEFT_CENTER, "Upload", 13., color);
-        if !compact {
-            let shortcut = if enabled { rgb(0x23463f) } else { MUTED };
-            text(p, rect.right_center() - vec2(12., 0.), Align2::RIGHT_CENTER, "Ctrl+U", 12., shortcut);
-        }
+        let res = toolbar_action(
+            ui,
+            p,
+            rect,
+            "upload",
+            ToolbarKind::Upload,
+            "Upload",
+            (!compact).then_some("Ctrl+U"),
+            enabled,
+        );
         let tip = match (&self.selected_port, supported) {
             (_, false) => "Upload unavailable for this board. Pick a classic AVR or ESP32 board.".into(),
             (Some(port), _) if self.confirm_hardware => {
@@ -1883,4 +1873,192 @@ impl App {
             && self.canvas.buzzer_active(self.monitor.sample, self.wiring && !reviewing && !self.monitor.busy());
         self.sound.sync(ctx, active);
     }
+}
+
+#[derive(Clone, Copy)]
+enum ToolbarKind {
+    Simulator,
+    #[cfg(target_os = "linux")]
+    Upload,
+    Stop,
+}
+
+fn toolbar_secondary(
+    ui: &mut Ui,
+    p: &Painter,
+    rect: Rect,
+    id: &str,
+    label: &str,
+    show_icon: bool,
+    enabled: bool,
+) -> Response {
+    let mut res = ui.interact(rect, ui.id().with(id), if enabled { Sense::click() } else { Sense::hover() });
+    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
+    if enabled {
+        res = res.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    let hot = enabled && (res.hovered() || res.has_focus());
+    let down = enabled && res.is_pointer_button_down_on();
+    let (fill, border, fg, icon_fg) = if !enabled {
+        (rgb(0x1d1e21), rgb(0x2f3136), rgb(0x676a72), rgb(0x565960))
+    } else if down {
+        (rgb(0x2a2c31), rgb(0x5a5e66), Color32::WHITE, INK)
+    } else if hot {
+        (rgb(0x2f3237), rgb(0x4f5259), Color32::WHITE, INK)
+    } else {
+        (rgb(0x25272b), rgb(0x3b3d42), rgb(0xd7d9dd), rgb(0x9ea2ab))
+    };
+    p.rect(rect, 4., fill, Stroke::new(1_f32, border), StrokeKind::Inside);
+    if show_icon {
+        let galley = p.layout_no_wrap(label.to_owned(), FontId::monospace(12.5), fg);
+        let icon_w = 11.;
+        let gap = 6.;
+        let total = icon_w + gap + galley.size().x;
+        let left = rect.center().x - total / 2.;
+        paint_build_icon(p, pos2(left + icon_w / 2., rect.center().y), icon_fg);
+        p.galley(pos2(left + icon_w + gap, rect.center().y - galley.size().y / 2.), galley, fg);
+    } else {
+        text(p, rect.center(), Align2::CENTER_CENTER, label, 12.5, fg);
+    }
+    res
+}
+
+#[allow(clippy::too_many_arguments)]
+fn toolbar_action(
+    ui: &mut Ui,
+    p: &Painter,
+    rect: Rect,
+    id: &str,
+    kind: ToolbarKind,
+    label: &str,
+    shortcut: Option<&str>,
+    enabled: bool,
+) -> Response {
+    let mut res = ui.interact(rect, ui.id().with(id), if enabled { Sense::click() } else { Sense::hover() });
+    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
+    if enabled {
+        res = res.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    let hot = enabled && (res.hovered() || res.has_focus());
+    let down = enabled && res.is_pointer_button_down_on();
+    let (fill, border, fg, icon_fg, kbd_fill, kbd_border, kbd_fg) = if !enabled {
+        (rgb(0x1d1e21), rgb(0x2f3136), rgb(0x676a72), rgb(0x565960), rgb(0x232529), rgb(0x303237), rgb(0x60636b))
+    } else {
+        match kind {
+            ToolbarKind::Simulator => (
+                if down {
+                    Color32::from_rgba_unmultiplied(143, 168, 255, 51)
+                } else if hot {
+                    Color32::from_rgba_unmultiplied(143, 168, 255, 61)
+                } else {
+                    Color32::from_rgba_unmultiplied(143, 168, 255, 41)
+                },
+                if down {
+                    SIM
+                } else if hot {
+                    Color32::from_rgba_unmultiplied(164, 184, 255, 199)
+                } else {
+                    Color32::from_rgba_unmultiplied(143, 168, 255, 133)
+                },
+                if hot { Color32::WHITE } else { rgb(0xeef2ff) },
+                rgb(0x9ab2ff),
+                Color32::from_rgba_unmultiplied(143, 168, 255, 41),
+                Color32::from_rgba_unmultiplied(143, 168, 255, 71),
+                rgb(0xc5d4ff),
+            ),
+            #[cfg(target_os = "linux")]
+            ToolbarKind::Upload => (
+                if down {
+                    Color32::from_rgba_unmultiplied(72, 212, 190, 48)
+                } else if hot {
+                    Color32::from_rgba_unmultiplied(72, 212, 190, 59)
+                } else {
+                    Color32::from_rgba_unmultiplied(72, 212, 190, 38)
+                },
+                if down {
+                    crate::TEAL
+                } else if hot {
+                    Color32::from_rgba_unmultiplied(96, 228, 206, 199)
+                } else {
+                    Color32::from_rgba_unmultiplied(72, 212, 190, 133)
+                },
+                if hot { Color32::WHITE } else { rgb(0xe8fbf7) },
+                rgb(0x5be0ca),
+                Color32::from_rgba_unmultiplied(72, 212, 190, 38),
+                Color32::from_rgba_unmultiplied(72, 212, 190, 71),
+                rgb(0x9dece0),
+            ),
+            ToolbarKind::Stop => (
+                if down {
+                    Color32::from_rgba_unmultiplied(235, 97, 107, 52)
+                } else if hot {
+                    Color32::from_rgba_unmultiplied(235, 97, 107, 64)
+                } else {
+                    Color32::from_rgba_unmultiplied(235, 97, 107, 41)
+                },
+                if down {
+                    rgb(0xf57882)
+                } else if hot {
+                    Color32::from_rgba_unmultiplied(245, 120, 130, 204)
+                } else {
+                    Color32::from_rgba_unmultiplied(235, 97, 107, 140)
+                },
+                if hot { Color32::WHITE } else { rgb(0xffecef) },
+                rgb(0xff7b85),
+                Color32::from_rgba_unmultiplied(235, 97, 107, 41),
+                Color32::from_rgba_unmultiplied(235, 97, 107, 74),
+                rgb(0xffbcc2),
+            ),
+        }
+    };
+    p.rect(rect, 4., fill, Stroke::new(1_f32, border), StrokeKind::Inside);
+
+    let icon_center = pos2(rect.left() + 15., rect.center().y);
+    match kind {
+        ToolbarKind::Simulator => {
+            p.add(Shape::convex_polygon(
+                vec![icon_center + vec2(-3., -4.5), icon_center + vec2(4.5, 0.), icon_center + vec2(-3., 4.5)],
+                icon_fg,
+                Stroke::NONE,
+            ));
+        }
+        #[cfg(target_os = "linux")]
+        ToolbarKind::Upload => {
+            let stroke = Stroke::new(1.6_f32, icon_fg);
+            p.line_segment([icon_center + vec2(0., 2.5), icon_center + vec2(0., -4.5)], stroke);
+            p.line_segment([icon_center + vec2(-3.5, -1.), icon_center + vec2(0., -4.5)], stroke);
+            p.line_segment([icon_center + vec2(3.5, -1.), icon_center + vec2(0., -4.5)], stroke);
+            p.line_segment([icon_center + vec2(-4.5, 5.), icon_center + vec2(4.5, 5.)], stroke);
+        }
+        ToolbarKind::Stop => {
+            p.rect_filled(Rect::from_center_size(icon_center, vec2(8.5, 8.5)), 1.5, icon_fg);
+        }
+    }
+
+    let label_left = rect.left() + 26.;
+    if let Some(key) = shortcut {
+        let kbd_galley = p.layout_no_wrap(key.to_owned(), FontId::monospace(10.5), kbd_fg);
+        let kbd_w = (kbd_galley.size().x + 10.).ceil();
+        let kbd_rect =
+            Rect::from_min_size(pos2(rect.right() - kbd_w - 7., rect.center().y - 9.), vec2(kbd_w, 18.));
+        p.rect(kbd_rect, 3., kbd_fill, Stroke::new(1_f32, kbd_border), StrokeKind::Inside);
+        p.galley(kbd_rect.center() - kbd_galley.size() / 2., kbd_galley, kbd_fg);
+        let label_rect =
+            Rect::from_min_max(pos2(label_left, rect.top()), pos2(kbd_rect.left() - 4., rect.bottom()));
+        text(&p.with_clip_rect(label_rect), label_rect.left_center(), Align2::LEFT_CENTER, label, 12.5, fg);
+    } else {
+        let label_rect = Rect::from_min_max(pos2(label_left, rect.top()), pos2(rect.right() - 8., rect.bottom()));
+        text(&p.with_clip_rect(label_rect), label_rect.left_center(), Align2::LEFT_CENTER, label, 12.5, fg);
+    }
+    res
+}
+
+fn paint_build_icon(p: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.5_f32, color);
+    // Minimal diagonal wrench: shaft + open jaw at top-right.
+    p.line_segment([center + vec2(-3.8, 3.8), center + vec2(1.2, -1.2)], stroke);
+    p.line_segment([center + vec2(0.2, -3.8), center + vec2(2.6, -3.8)], stroke);
+    p.line_segment([center + vec2(3.8, -0.2), center + vec2(3.8, -2.6)], stroke);
+    p.line_segment([center + vec2(0.2, -3.8), center + vec2(1.2, -1.2)], stroke);
+    p.line_segment([center + vec2(3.8, -0.2), center + vec2(1.2, -1.2)], stroke);
 }

@@ -545,8 +545,7 @@ impl Monitor {
                     Some("ESP32-S2 prototype · UART TX only (send unavailable)")
                 }
                 None if board_hint.is_some() => board_hint.as_deref(),
-                None if wiring => Some("Start a live simulation (F5) to send"),
-                None => Some("Start a live simulation (Shift+F5) to send"),
+                None => Some("Start a live simulation (F5) to send"),
                 Some(_) if self.contacts.paused => Some("Resume to send"),
                 Some(_) if self.contacts.stop || self.contacts.restart => Some("Simulation stopping"),
                 Some(op) => match op.uart_status() {

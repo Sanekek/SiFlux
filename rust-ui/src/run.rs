@@ -286,7 +286,7 @@ impl Monitor {
         out.data = if wiring {
             "Drag a part from the library. Click two pins to wire them. Esc cancels.\nShow code edits firmware. Analog plots voltages and currents without firmware. F5 runs supported digital circuits."
         } else {
-            "Ctrl+B      Compile for the selected board.\nF5          Check AVR D13 or supported ESP GPIO13 registers over four virtual seconds.\nShift+F5    Run a live interactive simulation with the Serial monitor."
+            "Ctrl+B      Compile for the selected board.\nF5          Run a live interactive simulation with the Serial monitor.\nShift+F5    Check AVR D13 or supported ESP GPIO13 registers over four virtual seconds."
         }.into();
         out
     }

@@ -546,10 +546,10 @@ impl App {
             self.diagnostic()
         } else if idle && ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F5)) {
             self.use_simulator();
-            self.ask_build_live(ctx)
+            self.ask_build(ctx, true, None)
         } else if idle && ctx.input(|i| i.key_pressed(Key::F5)) {
             self.use_simulator();
-            self.ask_build(ctx, true, None)
+            self.ask_build_live(ctx)
         } else if idle && plain(Key::B) {
             self.ask_build(ctx, false, None)
         } else if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.canvas.clear_inspection() {

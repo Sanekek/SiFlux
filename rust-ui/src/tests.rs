@@ -1425,7 +1425,7 @@ fn dev_menu_is_in_the_top_bar_only_in_dev_mode() {
     app.dev = true;
     let labels = top_bar(&mut app, &ctx);
     let menu = |name: &str| labels.iter().find(|(text, ..)| text == name).map(|(_, rect, clip)| (*rect, *clip));
-    for name in ["Build", "Run  F5"] {
+    for name in ["Build", "Run", "F5"] {
         let (rect, clip) = menu(name).unwrap();
         assert!(clip.contains_rect(rect), "{name} clipped at minimum width");
     }
@@ -1439,7 +1439,7 @@ fn dev_menu_is_in_the_top_bar_only_in_dev_mode() {
             let (_, rect, clip) = board.iter().find(|(text, ..)| text == name).unwrap();
             assert!(clip.contains_rect(*rect), "{name} clipped at minimum width");
         }
-        assert!(!board.iter().any(|(text, ..)| text == "Run  F5"));
+        assert!(!board.iter().any(|(text, ..)| text == "Run"));
         app.on_board = false;
     }
     let (dev, clip) = menu("Dev").unwrap();
@@ -2843,8 +2843,8 @@ fn standalone_esp_analog_rejects_every_live_ui_path_and_keeps_build_analog() {
     app.notice.clear();
     frame(&mut app, &ctx, vec![]);
     let run = text_shapes(frame(&mut app, &ctx, vec![]))
-        .find_map(|(text, rect, clip)| (text == "Run  F5" && clip.contains_rect(rect)).then(|| rect.center()))
-        .expect("Run F5 toolbar button");
+        .find_map(|(text, rect, clip)| (text == "Run" && clip.contains_rect(rect)).then(|| rect.center()))
+        .expect("Run toolbar button");
     click(&mut app, &ctx, run);
     frame(&mut app, &ctx, vec![]);
     assert_eq!(app.notice, limit);
@@ -3617,23 +3617,23 @@ fn esp32_live_simulation_menu_shortcut_and_trust_labels() {
         let snap = app.project.snapshot_live(board).unwrap();
         assert!(snap.live && snap.simulate && !snap.probing);
         assert_eq!(snap.requirement, embedded_lab::desktop::Requirement::Esp);
-        menu_click(&mut app, &ctx, "Project", "Run live");
+        menu_click(&mut app, &ctx, "Project", "Run");
         let text = dialog_labels(&mut app, &ctx);
         assert!(text.contains(expected), "{board}: {text}");
         dialog_click(&mut app, &ctx, "Cancel");
         assert!(app.dialog.is_none());
     }
-    // Shift+F5 triggers live mode on a plain ESP32 sketch without changing F5 Run & Check.
+    // Plain F5 triggers live mode on a plain ESP32 sketch.
     app.select_board("esp32".into()).unwrap();
-    let _ = ctx.run(RawInput { events: vec![key(Key::F5, Modifiers::SHIFT)], ..Default::default() }, |ctx| {
+    let _ = ctx.run(RawInput { events: vec![key(Key::F5, Modifiers::NONE)], ..Default::default() }, |ctx| {
         app.shortcuts(ctx)
     });
     let live_text = dialog_labels(&mut app, &ctx);
     assert!(live_text.contains("Run live in QEMU · bidirectional UART0"), "{live_text}");
     dialog_click(&mut app, &ctx, "Cancel");
 
-    // Plain F5 still runs the four-second GPIO13 check.
-    let _ = ctx.run(RawInput { events: vec![key(Key::F5, Modifiers::NONE)], ..Default::default() }, |ctx| {
+    // Shift+F5 still runs the four-second GPIO13 check.
+    let _ = ctx.run(RawInput { events: vec![key(Key::F5, Modifiers::SHIFT)], ..Default::default() }, |ctx| {
         app.shortcuts(ctx)
     });
     let check_text = dialog_labels(&mut app, &ctx);
@@ -3646,7 +3646,7 @@ fn serial_monitor_idle_hint_matches_sketch_and_circuit_modes() {
     let ctx = Context::default();
     theme::setup(&ctx);
     for (wiring, expected) in
-        [(false, "Start a live simulation (Shift+F5) to send"), (true, "Start a live simulation (F5) to send")]
+        [(false, "Start a live simulation (F5) to send"), (true, "Start a live simulation (F5) to send")]
     {
         let mut monitor = Monitor::initial(wiring);
         monitor.tab = 2;
@@ -3679,7 +3679,7 @@ fn destination_picker_switches_primary_action_and_serial_controls() {
     app.monitor.tab = 2;
     app.monitor.show = true;
     let sim = dialog_labels(&mut app, &ctx);
-    for text in ["Simulator", "Run & Check  F5", "Replay 8N1"] {
+    for text in ["Simulator", "Run", "F5", "Replay 8N1"] {
         assert!(sim.contains(text), "{text} in {sim}");
     }
     assert!(!sim.contains("Upload") && !sim.contains("Connect"), "{sim}");
@@ -3690,7 +3690,7 @@ fn destination_picker_switches_primary_action_and_serial_controls() {
     for text in ["No port", "Upload", "Connect…", "Not connected", "Choose a USB port in the toolbar to send"] {
         assert!(board.contains(text), "{text} in {board}");
     }
-    assert!(!board.contains("Run & Check") && !board.contains("Replay 8N1"), "{board}");
+    assert!(!board.contains("F5") && !board.contains("Replay 8N1"), "{board}");
     app.selected_port = Some(embedded_lab::desktop::ports::Port {
         tty: "ttyUSB0".into(),
         vendor: 0x1a86,

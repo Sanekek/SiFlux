@@ -335,9 +335,17 @@ fn f5_requests_approval_for_the_selected_supported_profile() {
     ] {
         let (_fixture, mut app, ctx) = desktop();
         app.board = board.into();
+        let req = app.project.snapshot_live(board).unwrap().requirement;
+        let ready =
+            matches!(req, embedded_lab::desktop::Requirement::None | embedded_lab::desktop::Requirement::Esp)
+                || setup::Status::new(&app.book).ready(req);
         let input = RawInput { events: vec![key(Key::F5, Modifiers::NONE)], ..Default::default() };
         let _ = ctx.run(input, |ctx| app.shortcuts(ctx));
-        assert!(matches!(app.dialog, Some(Dialog::Build(ref b, _)) if b.board == board && b.simulate));
+        if ready {
+            assert!(matches!(app.dialog, Some(Dialog::Build(ref b, _)) if b.board == board && b.simulate));
+        } else {
+            assert!(matches!(app.dialog, Some(Dialog::Setup(..))));
+        }
         assert!(!app.monitor.busy());
     }
 }
@@ -824,7 +832,14 @@ fn desktop_controls_change_views_and_require_approval() {
     click(&mut app, &ctx, pos2(530., 613.));
     assert_eq!(app.monitor.tab, 2);
     click(&mut app, &ctx, pos2(1270., 22.));
-    assert!(matches!(app.dialog, Some(Dialog::Build(..))));
+    let req = app.project.snapshot_live(&app.board).unwrap().requirement;
+    if matches!(req, embedded_lab::desktop::Requirement::None | embedded_lab::desktop::Requirement::Esp)
+        || setup::Status::new(&app.book).ready(req)
+    {
+        assert!(matches!(app.dialog, Some(Dialog::Build(..))));
+    } else {
+        assert!(matches!(app.dialog, Some(Dialog::Setup(..))));
+    }
     assert!(!app.monitor.busy());
 }
 #[test]

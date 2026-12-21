@@ -392,7 +392,19 @@ printf '%s[1A%s[2KHash of data verified.\n' "$esc" "$esc"
             |p| phases.push(p),
         );
         assert_eq!(out, Outcome::ToolVerified { bytes: 96 + 0xc00 + 0x2000 + 128, mega_marker: None });
-        assert_eq!(phases, [Progress::Preparing, Progress::WritingAndVerifying, Progress::CheckingReport]);
+        // Each verified region advances the percentage by its share of the image.
+        assert_eq!(
+            phases,
+            [
+                Progress::Preparing,
+                Progress::WritingAndVerifying,
+                Progress::Flashing { percent: 5 },
+                Progress::Flashing { percent: 30 },
+                Progress::Flashing { percent: 95 },
+                Progress::Verifying { percent: 97 },
+                Progress::CheckingReport,
+            ]
+        );
         assert_eq!(fs::read_dir(&root)?.count(), 0);
 
         let soc_script = br#"#!/bin/sh

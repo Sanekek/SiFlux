@@ -1316,7 +1316,9 @@ only answers tool calls and shows proposals for review.
   project or runs commands. Builds stay behind the usual approval.
 - `siflux mcp` writes only MCP messages to stdout and diagnostics to stderr.
   It holds no project data and forwards each call to the window over a Unix
-  socket at `$XDG_RUNTIME_DIR/siflux/bridge.sock`. The directory must be
+  socket at `$XDG_RUNTIME_DIR/siflux/bridge.sock`, or under
+  `/run/user/<uid>` when the variable is missing, as when Claude Desktop
+  starts MCP servers. The directory must be
   yours with mode 0700, the socket has mode 0600 and the window checks the
   connecting process's user with `SO_PEERCRED`. Any program running as you
   can still connect and ask for access, so approve only clients you started.

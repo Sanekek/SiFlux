@@ -59,11 +59,23 @@ fn private(path: &Path) -> bool {
         .is_ok_and(|m| m.is_dir() && m.uid() == uid() && m.permissions().mode() & 0o777 == 0o700)
 }
 
-/// `$XDG_RUNTIME_DIR/siflux`, created when `create` is set.
+/// The runtime directory: an absolute `XDG_RUNTIME_DIR`, otherwise systemd-logind's
+/// `/run/user/<uid>`. MCP clients such as Claude Desktop may start servers without the
+/// variable, so both sides must resolve the same directory.
+fn runtime_dir(runtime: Option<&std::ffi::OsStr>, fallback: &Path) -> Option<PathBuf> {
+    match runtime {
+        Some(dir) => Some(PathBuf::from(dir)).filter(|p| p.is_absolute()),
+        None => fallback.is_dir().then(|| fallback.to_path_buf()),
+    }
+}
+
+/// `<runtime directory>/siflux`, created when `create` is set.
 pub fn directory(runtime: Option<&std::ffi::OsStr>, create: bool) -> Result<PathBuf> {
-    let runtime = runtime
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
+    resolve(runtime, &PathBuf::from(format!("/run/user/{}", uid())), create)
+}
+
+fn resolve(runtime: Option<&std::ffi::OsStr>, fallback: &Path, create: bool) -> Result<PathBuf> {
+    let runtime = runtime_dir(runtime, fallback)
         .ok_or("XDG_RUNTIME_DIR is not set. Start SiFlux and the MCP client from your desktop session.")?;
     if !private(&runtime) {
         return Err("XDG_RUNTIME_DIR must be a private directory owned by you (mode 0700).".into());
@@ -576,9 +588,16 @@ mod tests {
 
     #[test]
     fn runtime_directory_must_be_private() {
-        assert!(directory(None, false).unwrap_err().to_string().contains("XDG_RUNTIME_DIR"));
+        let missing = Path::new("/nonexistent/run/user");
+        assert!(resolve(None, missing, false).unwrap_err().to_string().contains("XDG_RUNTIME_DIR"));
         assert!(directory(Some("relative".as_ref()), false).is_err());
         let dir = runtime();
+        // Without the variable, the per-user runtime directory is used and checked the same way.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(resolve(None, &dir, true).unwrap_err().to_string().contains("0700"));
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(resolve(None, &dir, true).unwrap(), dir.join("siflux"));
+        fs::remove_dir(dir.join("siflux")).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(directory(Some(dir.as_os_str()), true).unwrap_err().to_string().contains("0700"));
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();

@@ -1,4 +1,4 @@
-use crate::theme::{BORDER, FIELD, INK, MUTED, SEP, rgb, text};
+use crate::theme::{self, BORDER, FIELD, INK, MUTED, SEP, rgb, text};
 use eframe::egui::*;
 use embedded_lab::desktop::ports::{Inventory, Port, discover};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -113,6 +113,18 @@ pub enum Pick {
     Port(Port),
 }
 
+/// Destination marks: a diamond for the simulator, a square for a USB board.
+#[derive(Clone, Copy)]
+pub enum Mark {
+    Simulator(Color32),
+    Board(Color32),
+}
+
+/// Paints a USB board destination mark.
+pub fn square(p: &Painter, center: Pos2, color: Color32) {
+    p.rect_filled(Rect::from_center_size(center, vec2(6., 6.)), 0., color);
+}
+
 /// Paints the simulator destination mark: a small diamond.
 pub fn diamond(p: &Painter, center: Pos2, r: f32, color: Color32) {
     let points = vec![center - vec2(0., r), center + vec2(r, 0.), center + vec2(0., r), center - vec2(r, 0.)];
@@ -125,13 +137,13 @@ fn menu_row(
     ui: &mut Ui,
     id: Id,
     checked: bool,
+    mark: Mark,
     name: &str,
-    right: &str,
-    right_color: Color32,
+    (right, right_color): (&str, Color32),
     enabled: bool,
 ) -> Response {
     let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 28.), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 32.), Sense::hover());
     let res = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
     let row = rect.shrink2(vec2(4., 1.));
@@ -150,7 +162,12 @@ fn menu_row(
     let right_galley = p.layout_no_wrap(right.to_owned(), FontId::monospace(11.5), right_color);
     let right_x = right_edge - right_galley.size().x;
     p.galley(pos2(right_x, row.center().y - right_galley.size().y / 2.), right_galley, right_color);
-    let name_rect = Rect::from_min_max(pos2(row.left() + 10., row.top()), pos2(right_x - 10., row.bottom()));
+    let at = pos2(row.left() + 15., row.center().y);
+    match mark {
+        Mark::Simulator(color) => diamond(p, at, 4., color),
+        Mark::Board(color) => square(p, at, color),
+    }
+    let name_rect = Rect::from_min_max(pos2(row.left() + 28., row.top()), pos2(right_x - 10., row.bottom()));
     let color = if checked {
         Color32::WHITE
     } else if enabled {
@@ -258,9 +275,9 @@ impl Watch {
                 ui,
                 ui.id().with("port-pop-sim"),
                 on_sim,
+                Mark::Simulator(if sim_available { theme::SIM } else { MUTED }),
                 "Simulator",
-                if sim_available { "" } else { "Build only" },
-                MUTED,
+                (if sim_available { "" } else { "Build only" }, MUTED),
                 true,
             );
             if sim
@@ -276,7 +293,7 @@ impl Watch {
             menu_separator(ui);
             let warn = rgb(0xdfbf93);
             let note = |ui: &mut Ui, label: &str, color: Color32| {
-                let (rect, _) = ui.allocate_exact_size(vec2(width, 26.), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(vec2(width, 30.), Sense::hover());
                 text(
                     &ui.painter().with_clip_rect(rect),
                     rect.left_center() + vec2(14., 0.),
@@ -289,7 +306,7 @@ impl Watch {
             match &self.shown {
                 None => note(ui, "Scanning…", MUTED),
                 Some(Err(error)) => {
-                    let (rect, _) = ui.allocate_exact_size(vec2(width, 26.), Sense::hover());
+                    let (rect, _) = ui.allocate_exact_size(vec2(width, 30.), Sense::hover());
                     text(
                         &ui.painter().with_clip_rect(rect),
                         rect.left_center() + vec2(14., 0.),
@@ -323,9 +340,9 @@ impl Watch {
                                 ui,
                                 ui.id().with(("port-pop-row", &port.tty)),
                                 checked,
+                                Mark::Board(if valid { crate::TEAL } else { warn }),
                                 friendly_bridge(port),
-                                right,
-                                color,
+                                (right, color),
                                 valid,
                             );
                             let details = port_details(port);

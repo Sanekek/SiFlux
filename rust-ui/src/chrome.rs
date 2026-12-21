@@ -830,7 +830,7 @@ impl App {
             let mark = port_rect.left_center() + vec2(11., 0.);
             let live = on_board && (self.selected_port.is_some() || self.monitor.physical_active());
             if on_board {
-                p.circle_filled(mark, 3.3, if live { crate::TEAL } else { rgb(0x64676e) });
+                crate::ports::square(&p, mark, if live { crate::TEAL } else { rgb(0x64676e) });
             } else {
                 crate::ports::diamond(&p, mark, 4., if sim_ok { SIM } else { MUTED });
             }

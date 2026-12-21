@@ -1,15 +1,13 @@
 //! Linux transport for the separately installed official client.
-use crate::Result;
 pub use crate::provider::{Progress, Report};
+use crate::{Result, client};
 use std::{
     fs,
     io::{self, BufRead, BufReader, Read, Write},
-    os::unix::{ffi::OsStrExt, process::CommandExt},
     path::Path,
-    process::{Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
-    thread,
-    time::{Duration, Instant},
+    process::Command,
+    sync::atomic::AtomicBool,
+    time::Duration,
 };
 
 const CLIENT: &str = "/usr/lib/openai-codex/bin/codex";
@@ -17,49 +15,7 @@ pub const MODELS: &[&str] = &["Codex default", "gpt-6.3-astra", "gpt-6.2-sol", "
 pub const EFFORTS: &[&str] = &["Default", "low", "medium", "high", "xhigh"];
 
 fn command(work: &Path) -> Result<Command> {
-    let mut cmd = Command::new(CLIENT);
-    cmd.current_dir(work)
-        .env_clear()
-        .env("HOME", std::env::var_os("HOME").ok_or("Missing HOME")?)
-        .env("PATH", "/usr/bin")
-        .env("LANG", "C.UTF-8")
-        .process_group(0)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let parent = std::process::id() as i32;
-    let binary = std::ffi::CString::new(CLIENT)?;
-    // SAFETY: only system calls after fork. Linux Landlock ABI v1, execute
-    // permission only, packed path_beneath_attr. Fail closed before exec.
-    unsafe {
-        cmd.pre_exec(move || {
-            #[repr(C, packed)]
-            struct Rule {
-                access: u64,
-                fd: i32,
-            }
-            let execute = 1u64;
-            let rules = libc::syscall(libc::SYS_landlock_create_ruleset, &execute, 8usize, 0);
-            let fd = libc::open(binary.as_ptr(), libc::O_PATH | libc::O_CLOEXEC);
-            let rule = Rule { access: execute, fd };
-            if rules < 0
-                || fd < 0
-                || libc::syscall(libc::SYS_landlock_add_rule, rules, 1, &rule, 0) != 0
-                || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
-                || libc::syscall(libc::SYS_landlock_restrict_self, rules, 0) != 0
-                || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            libc::close(fd);
-            libc::close(rules as i32);
-            if libc::getppid() != parent {
-                return Err(io::ErrorKind::Interrupted.into());
-            }
-            Ok(())
-        });
-    }
-    Ok(cmd)
+    client::sandboxed(CLIENT, work)
 }
 
 fn configure(cmd: &mut Command, model: usize, effort: usize) {
@@ -225,91 +181,29 @@ fn supervise(
     timeout: Duration,
     report: Option<Report<'_>>,
 ) -> Result<String> {
-    if stop.load(Ordering::Relaxed) {
-        return Err("Stopped".into());
+    let done = client::supervise(cmd, "Codex", input, stop, timeout, move |stdout, stdin| {
+        if let Some(pipe) = stdin {
+            return read_limits(pipe, stdout);
+        }
+        if let Some(report) = report {
+            return read_turn(stdout, report);
+        }
+        client::bounded(stdout, 262144)
+    })?;
+    // Only expose a known category. Diagnostics may contain private data.
+    let signed_out = String::from_utf8_lossy(&done.diagnostics).contains("Error: Not logged in");
+    if input.is_some() && !done.success && signed_out {
+        return Err("Codex is signed out. Run /usr/bin/codex login in a terminal, then retry.".into());
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Cannot start packaged Codex. Check installation and Linux Landlock ({e})"))?;
-    // All three streams are explicitly piped by command().
-    let mut stdin = child.stdin.take();
-    let stdout = child.stdout.take().expect("piped output");
-    let mut stderr = child.stderr.take().expect("piped diagnostics");
-    let deadline = Instant::now() + timeout;
-    thread::scope(|s| {
-        let write = input.map(|text| {
-            let mut pipe = stdin.take().expect("piped input");
-            s.spawn(move || pipe.write_all(text.as_bytes()))
-        });
-        let out = s.spawn(move || {
-            if let Some(pipe) = stdin {
-                return read_limits(pipe, stdout);
-            }
-            if let Some(report) = report {
-                return read_turn(stdout, report);
-            }
-            let mut buf = Vec::new();
-            stdout.take(262145).read_to_end(&mut buf).map(|_| buf)
-        });
-        let err = s.spawn(move || -> io::Result<bool> {
-            // Only expose a known category. Diagnostics may contain private data.
-            let mut prefix = Vec::new();
-            stderr.by_ref().take(16384).read_to_end(&mut prefix)?;
-            io::copy(&mut stderr, &mut io::sink())?;
-            Ok(String::from_utf8_lossy(&prefix).contains("Error: Not logged in"))
-        });
-        let pid = child.id() as i32;
-        let result = loop {
-            if stop.load(Ordering::Relaxed) {
-                break Err("Stopped");
-            }
-            if Instant::now() >= deadline {
-                break Err("Codex timed out");
-            }
-            // The app server stays alive after a response. Stop its group
-            // as soon as the bounded exchange finishes, even on protocol error.
-            if input.is_none() && out.is_finished() {
-                break Ok(());
-            }
-            // SAFETY: waitid writes a siginfo_t. Keep the leader unreaped
-            // until its process group is stopped, including on normal exit.
-            unsafe {
-                let mut info: libc::siginfo_t = std::mem::zeroed();
-                if libc::waitid(libc::P_PID, pid as u32, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT)
-                    != 0
-                {
-                    if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-                        break Err("Cannot supervise Codex");
-                    }
-                } else if info.si_pid() != 0 {
-                    break Ok(());
-                }
-            }
-            thread::sleep(Duration::from_millis(20));
-        };
-        // SAFETY: process_group(0) created this group and its leader is unreaped.
-        unsafe {
-            libc::kill(-pid, libc::SIGKILL);
-        }
-        let status = child.wait()?;
-        result?;
-        let signed_out = err.join().map_err(|_| "Codex diagnostics failed")??;
-        if input.is_some() && !status.success() && signed_out {
-            return Err("Codex is signed out. Run /usr/bin/codex login in a terminal, then retry.".into());
-        }
-        let bytes = out.join().map_err(|_| "Codex output failed")??;
-        if bytes.len() > 262144 {
-            return Err("Codex reply exceeded 256 KiB. Ask for a smaller change.".into());
-        }
-        if input.is_some() && !status.success() {
-            return Err("Codex failed. Check /usr/bin/codex login status, CLI compatibility, connectivity and model access. Try the defaults.".into());
-        }
-        if let Some(write) = write {
-            write.join().map_err(|_| "Codex input failed")??;
-        }
-
-        Ok(String::from_utf8(bytes)?)
-    })
+    let bytes = done.output?;
+    if bytes.len() > 262144 {
+        return Err("Codex reply exceeded 256 KiB. Ask for a smaller change.".into());
+    }
+    if input.is_some() && !done.success {
+        return Err("Codex failed. Check /usr/bin/codex login status, CLI compatibility, connectivity and model access. Try the defaults.".into());
+    }
+    done.input?;
+    Ok(String::from_utf8(bytes)?)
 }
 
 fn supported(output: &str) -> bool {
@@ -376,26 +270,29 @@ pub fn limits(stop: &AtomicBool) -> Result<String> {
 }
 
 fn with_client(stop: &AtomicBool, action: impl FnOnce(&Path, Command) -> Result<String>) -> Result<String> {
-    let mut name = *b"/tmp/siflux-chat-XXXXXX\0";
-    // SAFETY: writable NUL-terminated template, mkdtemp creates mode 0700.
-    if unsafe { libc::mkdtemp(name.as_mut_ptr().cast()) }.is_null() {
-        return Err(io::Error::last_os_error().into());
+    if !installed() {
+        return Err(format!("Codex was not found at {CLIENT}. Install the openai-codex package.").into());
     }
-    let work = Path::new(std::ffi::OsStr::from_bytes(&name[..name.len() - 1]));
-    let result = (|| {
+    client::workspace(|work| {
         let version = run(command(work)?.arg("--version"), "", stop, Duration::from_secs(5))?;
         if !supported(&version) {
             return Err("This preview requires packaged Codex CLI 0.177.4 or newer".into());
         }
         action(work, command(work)?)
-    })();
-    fs::remove_dir_all(work)?;
-    result
+    })
 }
+
+/// Detected when the packaged client is present and root-owned.
+pub fn installed() -> bool {
+    client::trusted(CLIENT)
+}
+
+pub const LOCATION: &str = CLIENT;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{os::unix::process::CommandExt, process::Stdio, time::Instant};
 
     #[test]
     fn turn_separates_progress_from_the_structured_reply() {

@@ -1478,9 +1478,20 @@ impl App {
                 })
                 .inner
                 .on_hover_text("Choose assistant");
+            if button.clicked() {
+                self.agent.detect_clients();
+            }
+            let missing = &self.agent.missing;
             Popup::menu(&button).show(|ui| {
                 for choice in crate::provider::Provider::ALL {
-                    if ui.selectable_label(provider == *choice, choice.label()).clicked() {
+                    let found = !missing.contains(choice);
+                    let res = ui.add_enabled(found, Button::selectable(provider == *choice, choice.label()));
+                    let res = match choice.client() {
+                        Some(path) if !found => res.on_disabled_hover_text(format!("Not installed at {path}")),
+                        Some(path) => res.on_hover_text(format!("Installed at {path}")),
+                        None => res,
+                    };
+                    if res.clicked() {
                         provider = *choice;
                     }
                 }

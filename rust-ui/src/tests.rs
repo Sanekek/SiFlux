@@ -1153,6 +1153,50 @@ fn local_providers_detect_models_and_reply_through_the_same_review() {
 }
 
 #[test]
+fn command_line_agents_are_offered_only_when_installed() {
+    use crate::provider::Provider;
+    let (fixture, mut app, ctx) = desktop();
+    let find = |out: FullOutput, label: &str| {
+        text_shapes(out).find(|(text, ..)| text == label).unwrap_or_else(|| panic!("missing {label}")).1
+    };
+    // Opening the menu checks the fixed package paths once.
+    let title = find(frame(&mut app, &ctx, vec![]), "Codex▾");
+    click(&mut app, &ctx, title.center());
+    let expected = Provider::ALL.iter().copied().filter(|p| !p.installed()).collect::<Vec<_>>();
+    assert_eq!(app.agent.missing, expected);
+    // A missing client is shown but cannot be chosen.
+    app.agent.missing = vec![Provider::ClaudeCode];
+    let item = find(frame(&mut app, &ctx, vec![]), "Claude Code");
+    click(&mut app, &ctx, item.center());
+    assert_eq!(app.agent.provider, Provider::Codex);
+    app.agent.select(Provider::ClaudeCode);
+    let shown = labels(frame(&mut app, &ctx, vec![]));
+    assert!(shown.contains("Claude Code was not found at /usr/lib/claude-code/claude"), "{shown}");
+    // Fixed models and effort levels, the same review and remembered choices.
+    app.agent.missing.clear();
+    assert_eq!(app.agent.choices(), ["Claude Code default", "opus", "sonnet", "haiku", "fable"]);
+    (app.agent.model, app.agent.effort) = (2, 5);
+    app.agent.scripted = Some(answer().to_string());
+    app.send_agent("hello", ctx.clone()).unwrap();
+    finish_reply(&mut app, &ctx);
+    assert_eq!(app.agent.messages[1], ("Claude Code".into(), "Hello!".into()));
+    app.save_preferences().unwrap();
+    drop(app);
+    let app = fixture.app();
+    assert_eq!((app.agent.provider, app.agent.model, app.agent.effort), (Provider::ClaudeCode, 2, 5));
+    // OpenCode reports its models through the CLI, like a local server.
+    let mut app = app;
+    app.agent.select(Provider::OpenCode);
+    app.agent.catalog.scripted = Some(Ok(vec![]));
+    app.agent.refresh_models(&ctx);
+    while app.agent.catalog.loading() {
+        app.poll_agent(&ctx);
+    }
+    let shown = labels(frame(&mut app, &ctx, vec![]));
+    assert!(shown.contains("opencode auth login"), "{shown}");
+}
+
+#[test]
 fn api_key_services_require_a_key_and_keep_it_out_of_preferences() {
     use crate::provider::Provider;
     let (fixture, mut app, ctx) = desktop();

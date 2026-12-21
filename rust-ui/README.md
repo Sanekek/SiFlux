@@ -14,7 +14,7 @@ See [offline checks](#scope-and-checks) and the [refactor benchmark](PERFORMANCE
 |---|---|
 | Editor, shortcuts and recovery | [App state and dialogs](src/main.rs), [panes and menus](src/chrome.rs), [text editing](src/editor.rs) |
 | Files and build approval | [Snapshots and replies](src/project.rs), [sketch picker](src/picker.rs), [private sketchbook](src/store.rs), [workers and replay](src/run.rs) |
-| Agent changes | [Prompts and review](src/agent.rs), [provider selection](src/provider.rs), [Codex transport](src/codex.rs), [HTTP model APIs](src/llm.rs) over [loopback and TLS HTTP](src/http.rs), [API keys](src/keys.rs), [shared proposal checks](../src/design/proposal.rs) |
+| Agent changes | [Prompts and review](src/agent.rs), [provider selection](src/provider.rs), [Codex transport](src/codex.rs), [Claude Code and OpenCode](src/cli.rs) through a [restricted launcher](src/client.rs), [HTTP model APIs](src/llm.rs) over [loopback and TLS HTTP](src/http.rs), [API keys](src/keys.rs), [shared proposal checks](../src/design/proposal.rs) |
 | Live simulation | [Pin inspector](src/canvas/live/inspector.rs), [schematic interaction](src/canvas/live.rs), [circuit audio](src/canvas/buzzer.rs) |
 | Wiring | [Canvas edits](src/canvas.rs), [geometry](src/canvas/geometry.rs), [drawing](src/canvas/paint.rs), [shared validation](../src/design.rs) |
 
@@ -1118,6 +1118,69 @@ Run `cargo test --locked --offline live_tls -- --ignored` to request each
 model list once without a key. It checks certificate validation and error
 mapping and sends no project data. No keyed request has been made by the
 test suite.
+
+### Command-line agents
+
+**Codex**, **Claude Code** and **OpenCode** appear in the same menu. Opening
+the menu checks one fixed distribution package path per client; nothing is
+searched on `PATH` and nothing is polled. A client is offered only when the
+file, and every directory above it, is root-owned and not writable by group
+or others. Missing clients are greyed out and name the expected path:
+
+| Client | Package binary | Minimum |
+| --- | --- | --- |
+| Codex | `/usr/lib/openai-codex/bin/codex` | 0.177.4 |
+| Claude Code | `/usr/lib/claude-code/claude` | 2.1.353 |
+| OpenCode | `/usr/lib/opencode/opencode` | 2.6.4 |
+
+Each request runs the binary directly, not a wrapper script, in a fresh
+private temporary directory with a cleared environment and its own process
+group. Linux Landlock allows executing only that binary and its root-owned
+ELF loader, so client tools, language servers, updaters and helper
+downloads cannot start programs. Landlock does not restrict file reads,
+writes or network access. Sign in with each client in a terminal; SiFlux
+never reads or handles its credentials.
+
+- **Claude Code** runs `-p` with `--tools ""`, `--strict-mcp-config`,
+  `--restricted`, `--safe-mode`, `--disable-slash-commands`,
+  `--no-session-persistence`, `--permission-mode dontAsk`,
+  `--permission-prompts none`, four turns at most, a short system prompt and
+  `--json-schema` with `reply.json`. Only the final result's
+  `structured_output` supplies the reply. Models are the CLI aliases
+  `opus`, `sonnet`, `haiku` and `fable`; effort is passed as `--effort`.
+  Nonessential traffic is disabled.
+- Before each Claude Code request SiFlux reads `claude auth status --json`
+  and continues only for API billing (`authMethod` `api_key`). Anthropic's
+  [legal and compliance terms](https://code.claude.com/docs/en/legal-and-compliance),
+  checked on 2026-12-21, do not permit third-party developers to route
+  requests through Free, Pro, Max or Ultra plan credentials, so subscription
+  sign-ins (`claude.ai`, `oauth_token`) are refused with guidance. Use
+  `claude auth login --console`, or set `ANTHROPIC_API_KEY` before starting
+  SiFlux; it and an absolute `CLAUDE_CONFIG_DIR` are the only variables
+  passed through. A Console sign-in is accepted only if Claude Code reports
+  it as `api_key`, which is untested.
+- **OpenCode** runs `run --standalone --format json --archived` with a
+  private `siflux` agent whose permissions deny every tool, language servers
+  off, and project configuration, automatic updates and Claude Code
+  integration disabled. Its global configuration and provider sign-ins still
+  load, including any plugins; review them. Models come from
+  `opencode models` when OpenCode is selected or on **⟳**; `claude-code/`
+  routes and embedding models are hidden. OpenCode has no schema option, so
+  the prompt carries `reply.json` and SiFlux validates the text reply.
+  OpenCode keeps each session, archived, in its own database. The provider
+  behind the chosen model, including OpenCode's free tier, receives the
+  prompt under its own terms. Do not connect OpenCode to a Claude
+  subscription.
+- Both stop after 10 minutes, with a 4 MiB event stream and a 256 KiB
+  reply. Client diagnostics are never shown; short client errors are shown
+  only when they contain no paths or secrets.
+
+Run `cargo test --locked --offline installed_clients_start -- --ignored`
+with both packages installed. It starts each client under the restrictions,
+reads the Claude Code sign-in method, runs the full Claude Code request with
+an empty account directory so it stops at the missing sign-in, lists
+OpenCode models and runs OpenCode with an unknown model. No prompt reaches a
+model.
 
 ## Review wiring
 

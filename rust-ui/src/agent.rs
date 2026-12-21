@@ -78,6 +78,8 @@ pub struct Agent {
     pub provider: Provider,
     pub catalog: Catalog,
     pub keys: crate::keys::Keys,
+    /// Command-line agents not found when the menu was last opened.
+    pub missing: Vec<Provider>,
     pub model: usize,
     pub effort: usize,
     pub chat_only: bool,
@@ -157,6 +159,10 @@ impl Agent {
         self.turbo = false;
     }
     /// Switching backends starts a fresh conversation with its defaults.
+    /// Checks the fixed package locations. Runs only on demand, never polled.
+    pub fn detect_clients(&mut self) {
+        self.missing = Provider::ALL.iter().copied().filter(|p| !p.installed()).collect();
+    }
     pub fn select(&mut self, provider: Provider) {
         if provider != self.provider {
             self.reset();
@@ -192,12 +198,19 @@ impl Agent {
         if self.provider.needs_key() && self.key().is_none() {
             return Some(format!("Add your {} API key with the API key button above.", self.provider.label()));
         }
+        if let Some(path) = self.provider.client().filter(|_| self.missing.contains(&self.provider)) {
+            return Some(format!(
+                "{} was not found at {path}. Install it from your distribution's package, then choose it again.",
+                self.provider.label()
+            ));
+        }
         if !self.provider.detects_models() || !self.catalog.names.is_empty() || !self.catalog.checked() {
             return None;
         }
         let action = match self.provider {
             Provider::Ollama => "Pull a model with `ollama pull <model>`, then press ⟳.",
             Provider::LmStudio => "Download a model in LM Studio and start the local server, then press ⟳.",
+            Provider::OpenCode => "Connect a provider with `opencode auth login` in a terminal, then press ⟳.",
             _ => "Check the API key and connection, then press ⟳.",
         };
         Some(match &self.catalog.error {

@@ -2,6 +2,8 @@ mod agent;
 mod board_picker;
 mod canvas;
 mod chrome;
+mod cli;
+mod client;
 mod codex;
 mod editor;
 mod folder;

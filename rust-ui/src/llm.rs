@@ -428,7 +428,7 @@ impl Turn {
 }
 
 /// Removes wrappers that some models add despite the schema.
-fn unwrap_reply(text: &str) -> &str {
+pub(crate) fn unwrap_reply(text: &str) -> &str {
     let mut text = text.trim();
     if text.starts_with("<think>")
         && let Some((_, rest)) = text.split_once("</think>")

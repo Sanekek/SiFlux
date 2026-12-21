@@ -2,7 +2,7 @@
 //! bounded prompt and must return one reply matching `reply.json`. The shared
 //! review in `agent.rs` validates that reply before anything is applied.
 use crate::{
-    Result, codex,
+    Result, cli, codex,
     keys::Secret,
     llm::{self, Api},
 };
@@ -27,6 +27,8 @@ pub type Report<'a> = &'a (dyn Fn(Progress<'_>) + Sync);
 pub enum Provider {
     #[default]
     Codex,
+    ClaudeCode,
+    OpenCode,
     Ollama,
     LmStudio,
     Anthropic,
@@ -43,13 +45,23 @@ pub struct Choice {
 }
 
 impl Provider {
-    pub const ALL: &[Self] =
-        &[Self::Codex, Self::Ollama, Self::LmStudio, Self::Anthropic, Self::OpenAi, Self::OpenRouter];
+    pub const ALL: &[Self] = &[
+        Self::Codex,
+        Self::ClaudeCode,
+        Self::OpenCode,
+        Self::Ollama,
+        Self::LmStudio,
+        Self::Anthropic,
+        Self::OpenAi,
+        Self::OpenRouter,
+    ];
 
     /// Stable identifier for preferences.
     pub fn id(self) -> &'static str {
         match self {
             Self::Codex => "codex",
+            Self::ClaudeCode => "claude-code",
+            Self::OpenCode => "opencode",
             Self::Ollama => "ollama",
             Self::LmStudio => "lmstudio",
             Self::Anthropic => "anthropic",
@@ -61,6 +73,8 @@ impl Provider {
     pub fn label(self) -> &'static str {
         match self {
             Self::Codex => "Codex",
+            Self::ClaudeCode => "Claude Code",
+            Self::OpenCode => "OpenCode",
             Self::Ollama => "Ollama",
             Self::LmStudio => "LM Studio",
             Self::Anthropic => "Anthropic",
@@ -75,12 +89,33 @@ impl Provider {
 
     fn api(self) -> Option<Api> {
         match self {
-            Self::Codex => None,
+            Self::Codex | Self::ClaudeCode | Self::OpenCode => None,
             Self::Ollama => Some(Api::Ollama),
             Self::LmStudio => Some(Api::LmStudio),
             Self::Anthropic => Some(Api::Anthropic),
             Self::OpenAi => Some(Api::OpenAi),
             Self::OpenRouter => Some(Api::OpenRouter),
+        }
+    }
+
+    /// The fixed package binary of a command-line agent.
+    pub fn client(self) -> Option<&'static str> {
+        match self {
+            Self::Codex => Some(codex::LOCATION),
+            Self::ClaudeCode => Some(cli::claude::LOCATION),
+            Self::OpenCode => Some(cli::opencode::LOCATION),
+            _ => None,
+        }
+    }
+
+    /// Command-line agents count as installed only as root-owned packages.
+    /// HTTP backends are always offered.
+    pub fn installed(self) -> bool {
+        match self {
+            Self::Codex => codex::installed(),
+            Self::ClaudeCode => cli::claude::installed(),
+            Self::OpenCode => cli::opencode::installed(),
+            _ => true,
         }
     }
 
@@ -111,6 +146,12 @@ impl Provider {
     /// Where project data goes, for the scope tooltip.
     pub fn destination(self) -> String {
         match self.api().map(Api::host) {
+            None if self == Self::ClaudeCode => {
+                "the installed Claude Code CLI, with API billing only. Anthropic's policies apply.".into()
+            }
+            None if self == Self::OpenCode => "the installed OpenCode CLI and the provider behind the chosen \
+                model. OpenCode keeps the session in its own database."
+                .into(),
             None => "the official Codex CLI and your default Codex account".into(),
             Some(crate::http::Host::Loopback(port)) => format!(
                 "the {} server at 127.0.0.1:{port}. Its own settings decide where the model runs.",
@@ -124,13 +165,14 @@ impl Provider {
 
     /// The model list comes from the service instead of a fixed list.
     pub fn detects_models(self) -> bool {
-        self.api().is_some()
+        self.api().is_some() || self == Self::OpenCode
     }
 
     /// Fixed choices. Index 0 always selects the backend default.
     pub fn models(self) -> &'static [&'static str] {
         match self {
             Self::Codex => codex::MODELS,
+            Self::ClaudeCode => cli::claude::MODELS,
             _ => &[],
         }
     }
@@ -138,6 +180,7 @@ impl Provider {
     pub fn efforts(self) -> &'static [&'static str] {
         match self {
             Self::Codex => codex::EFFORTS,
+            Self::ClaudeCode => cli::claude::EFFORTS,
             // Sent as output_config.effort; unsupported levels return an API error.
             Self::Anthropic => &["Default", "low", "medium", "high", "xhigh", "max"],
             _ => &["Default"],
@@ -152,7 +195,11 @@ impl Provider {
     /// Blocking. Run on a worker thread and honour `stop`.
     pub fn request(self, prompt: &str, choice: &Choice, stop: &AtomicBool, report: Report<'_>) -> Result<String> {
         let Some(api) = self.api() else {
-            return codex::request(prompt, choice.model, choice.effort, stop, report);
+            return match self {
+                Self::ClaudeCode => cli::claude::request(prompt, choice.model, choice.effort, stop, report),
+                Self::OpenCode => cli::opencode::request(prompt, &choice.name, stop, report),
+                _ => codex::request(prompt, choice.model, choice.effort, stop, report),
+            };
         };
         let request = llm::Request {
             api,
@@ -166,6 +213,9 @@ impl Provider {
     }
 
     fn detect(self, key: Option<&Secret>, stop: &AtomicBool) -> Result<Vec<String>> {
+        if self == Self::OpenCode {
+            return cli::opencode::models(stop);
+        }
         let api = self.api().ok_or("Fixed model list")?;
         llm::models(api, api.host(), key.map(Secret::expose), stop)
     }
@@ -302,6 +352,9 @@ mod tests {
         assert!(Provider::Anthropic.destination().starts_with("api.anthropic.com over TLS"));
         let keyed = Provider::ALL.iter().filter(|p| p.needs_key()).map(|p| p.id()).collect::<Vec<_>>();
         assert_eq!(keyed, ["anthropic", "openai", "openrouter"]);
+        let clients = Provider::ALL.iter().filter(|p| p.client().is_some()).map(|p| p.id()).collect::<Vec<_>>();
+        assert_eq!(clients, ["codex", "claude-code", "opencode"]);
+        assert!(Provider::ALL.iter().filter(|p| p.client().is_none()).all(|p| p.installed()));
     }
 
     #[test]

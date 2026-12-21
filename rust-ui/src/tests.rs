@@ -21,9 +21,9 @@ thread_local! {
         const { RefCell::new((0, None)) };
 }
 
-pub(super) struct Fixture(PathBuf);
+pub(crate) struct Fixture(PathBuf);
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         BOOK_GUARD.with(|state| {
             let mut state = state.borrow_mut();
             if state.0 == 0 {
@@ -40,13 +40,13 @@ impl Fixture {
         fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
         Self(path)
     }
-    fn root(&self) -> PathBuf {
+    pub(crate) fn root(&self) -> PathBuf {
         self.0.join("Book with spaces")
     }
     fn app(&self) -> App {
         App::new(Ok(self.book())).unwrap()
     }
-    fn book(&self) -> Book {
+    pub(crate) fn book(&self) -> Book {
         Book::new(&self.root()).unwrap()
     }
 }
@@ -1092,6 +1092,126 @@ fn composer_sends_plain_language_and_preserves_shift_enter() {
     finish_reply(&mut app, &ctx);
     assert_eq!(app.agent.messages, [("You".into(), "hello\nthere".into()), ("Codex".into(), "Hello!".into())]);
     assert!(!app.dirty());
+}
+
+#[test]
+fn local_providers_detect_models_and_reply_through_the_same_review() {
+    use crate::provider::Provider;
+    let (fixture, mut app, ctx) = desktop();
+    app.agent.messages = vec![("You".into(), "old".into()), ("Codex".into(), "reply".into())];
+    let find = |out: FullOutput, label: &str| {
+        text_shapes(out).find(|(text, ..)| text == label).unwrap_or_else(|| panic!("missing {label}")).1
+    };
+    frame(&mut app, &ctx, vec![]);
+    let title = find(frame(&mut app, &ctx, vec![]), "Codex▾");
+    click(&mut app, &ctx, title.center());
+    let option = find(frame(&mut app, &ctx, vec![]), "Ollama");
+    click(&mut app, &ctx, option.center());
+    assert_eq!(app.agent.provider, Provider::Ollama);
+    assert!(app.agent.messages.is_empty() && app.agent.model_name().is_none());
+    // A server that is down explains how to start it and blocks sending.
+    app.agent.catalog.scripted = Some(Err("Cannot reach Ollama at 127.0.0.1:11434.".into()));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while app.agent.catalog.loading() || app.agent.setup_hint().is_none() {
+        assert!(Instant::now() < deadline);
+        frame(&mut app, &ctx, vec![]);
+        app.poll_agent(&ctx);
+    }
+    let shown = labels(frame(&mut app, &ctx, vec![]));
+    assert!(shown.contains("Ollama") && shown.contains("ollama pull") && shown.contains("No models"), "{shown}");
+    let error = app.send_agent("hello", ctx.clone()).unwrap_err().to_string();
+    assert!(error.contains("No Ollama model"), "{error}");
+    // Refresh keeps the remembered model when it is still installed.
+    app.agent.catalog.wanted = "smollm:135m".into();
+    app.agent.catalog.scripted = Some(Ok(vec!["qwen3.5:latest".into(), "smollm:135m".into()]));
+    app.agent.refresh_models(&ctx);
+    while app.agent.catalog.loading() {
+        app.poll_agent(&ctx);
+    }
+    assert_eq!(app.agent.model_name(), Some("smollm:135m"));
+    assert!(app.agent.setup_hint().is_none());
+    app.agent.scripted = Some(answer().to_string());
+    app.send_agent("hello", ctx.clone()).unwrap();
+    finish_reply(&mut app, &ctx);
+    assert_eq!(app.agent.messages, [("You".into(), "hello".into()), ("Ollama".into(), "Hello!".into())]);
+    // Invalid replies from any backend are rejected by the shared review.
+    app.agent.scripted = Some("{\"summary\":1}".into());
+    app.send_agent("again", ctx.clone()).unwrap();
+    finish_reply(&mut app, &ctx);
+    assert!(app.agent.status.starts_with("Ollama returned an invalid change"), "{}", app.agent.status);
+    app.save_preferences().unwrap();
+    drop(app);
+    let saved: Value =
+        serde_json::from_slice(&fs::read(fixture.root().join(".rust-preferences.json")).unwrap()).unwrap();
+    assert_eq!(
+        (&saved["provider"], &saved["model"], &saved["effort"]),
+        (&json!("ollama"), &json!("smollm:135m"), &json!("Default"))
+    );
+    let app = fixture.app();
+    assert_eq!((app.agent.provider, app.agent.catalog.wanted.as_str()), (Provider::Ollama, "smollm:135m"));
+    assert!(app.agent.model_name().is_none());
+}
+
+#[test]
+fn api_key_services_require_a_key_and_keep_it_out_of_preferences() {
+    use crate::provider::Provider;
+    let (fixture, mut app, ctx) = desktop();
+    let find = |out: FullOutput, label: &str| {
+        text_shapes(out).find(|(text, ..)| text == label).unwrap_or_else(|| panic!("missing {label}")).1
+    };
+    app.agent.select(Provider::Anthropic);
+    let shown = labels(frame(&mut app, &ctx, vec![]));
+    assert!(shown.contains("Add your Anthropic API key"), "{shown}");
+    assert!(!app.agent.catalog.loading(), "no key, no network request");
+    assert!(app.send_agent("hello", ctx.clone()).unwrap_err().to_string().contains("API key"));
+    let button = find(frame(&mut app, &ctx, vec![]), "API key");
+    click(&mut app, &ctx, button.center());
+    let Some(Dialog::ApiKey { key, remember, .. }) = &mut app.dialog else { panic!("key dialog") };
+    key.push_str("bad key");
+    *remember = true;
+    let save = find(frame(&mut app, &ctx, vec![]), "Save");
+    click(&mut app, &ctx, save.center());
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Paste the whole key"));
+    let Some(Dialog::ApiKey { key, .. }) = &mut app.dialog else { panic!("key dialog") };
+    key.clear();
+    key.push_str("sk-ant-test-key-1");
+    app.agent.catalog.scripted = Some(Ok(vec!["claude-haiku-5-5".into(), "claude-opus-5-5".into()]));
+    let save = find(frame(&mut app, &ctx, vec![]), "Save");
+    click(&mut app, &ctx, save.center());
+    assert!(app.dialog.is_none());
+    assert_eq!(app.agent.key().unwrap().expose(), "sk-ant-test-key-1");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while app.agent.model_name().is_none() {
+        assert!(Instant::now() < deadline);
+        frame(&mut app, &ctx, vec![]);
+        app.poll_agent(&ctx);
+    }
+    // The recommended model is preselected when nothing was remembered.
+    assert_eq!(app.agent.model_name(), Some("claude-opus-5-5"));
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Key ✓"));
+    app.agent.effort = 4;
+    app.agent.scripted = Some(answer().to_string());
+    app.send_agent("hello", ctx.clone()).unwrap();
+    finish_reply(&mut app, &ctx);
+    assert_eq!(app.agent.messages[1], ("Anthropic".into(), "Hello!".into()));
+    app.save_preferences().unwrap();
+    let root = fixture.root();
+    let preferences = fs::read_to_string(root.join(".rust-preferences.json")).unwrap();
+    assert!(!preferences.contains("sk-ant") && preferences.contains("\"anthropic\""), "{preferences}");
+    assert!(preferences.contains("\"effort\":\"xhigh\""), "{preferences}");
+    let keys = root.join(".rust-api-keys.json");
+    assert_eq!(fs::metadata(&keys).unwrap().permissions().mode() & 0o777, 0o600);
+    drop(app);
+    let mut app = fixture.app();
+    assert_eq!(app.agent.provider, Provider::Anthropic);
+    assert_eq!(app.agent.key().unwrap().expose(), "sk-ant-test-key-1");
+    assert_eq!((app.agent.catalog.wanted.as_str(), app.agent.effort), ("claude-opus-5-5", 4));
+    frame(&mut app, &ctx, vec![]);
+    let button = find(frame(&mut app, &ctx, vec![]), "Key ✓");
+    click(&mut app, &ctx, button.center());
+    let remove = find(frame(&mut app, &ctx, vec![]), "Remove key");
+    click(&mut app, &ctx, remove.center());
+    assert!(app.dialog.is_none() && app.agent.key().is_none() && !keys.exists());
 }
 
 #[test]

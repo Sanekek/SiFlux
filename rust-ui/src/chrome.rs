@@ -1348,6 +1348,10 @@ impl App {
                 "Describe a task. The assistant edits the sketch in place. You can undo the last change."
             };
             ui.add(Label::new(RichText::new(hint).color(MUTED)).wrap());
+            if let Some(setup) = self.agent.setup_hint() {
+                ui.add_space(8.);
+                ui.add(Label::new(RichText::new(setup).color(INK)).wrap());
+            }
             if !self.agent.chat_only {
                 ui.add_space(10.);
                 for prompt in ["Explain this sketch", "Blink the built-in LED at 2 Hz"] {
@@ -1459,8 +1463,32 @@ impl App {
         let r = ui.max_rect().shrink2(vec2(12., 10.));
         let mut header = pane(ui, Rect::from_min_size(r.min, vec2(r.width(), 32.)), "chat-header");
         let mut refreshed = false;
+        self.agent.ensure_models(ui.ctx());
         header.horizontal(|ui| {
-            ui.heading(self.agent.provider.label());
+            let mut provider = self.agent.provider;
+            // Compact title menu; the usage bars share this row.
+            let mut title = text::LayoutJob::default();
+            let font = |size| TextFormat { font_id: FontId::proportional(size), color: INK, ..Default::default() };
+            title.append(provider.label(), 0., font(15.));
+            title.append("▾", 2., font(11.));
+            let button = ui
+                .scope(|ui| {
+                    ui.spacing_mut().button_padding.x = 0.;
+                    ui.add_enabled(self.agent.ready(), Button::new(title).frame(false))
+                })
+                .inner
+                .on_hover_text("Choose assistant");
+            Popup::menu(&button).show(|ui| {
+                for choice in crate::provider::Provider::ALL {
+                    if ui.selectable_label(provider == *choice, choice.label()).clicked() {
+                        provider = *choice;
+                    }
+                }
+            });
+            if provider != self.agent.provider {
+                self.agent.select(provider);
+                self.panes.draft.clear();
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let label = if r.width() < 300. { "+" } else { "+ New chat" };
                 if ui
@@ -1473,6 +1501,22 @@ impl App {
                 }
                 if self.agent.provider.has_limits() {
                     refreshed = self.agent.limits.show(ui);
+                }
+                let provider = self.agent.provider;
+                if provider.needs_key() {
+                    let (label, hint) = match (self.agent.key(), self.agent.keys.remembered(provider)) {
+                        (None, _) => ("API key", "Add an API key"),
+                        (Some(_), true) => ("Key ✓", "Key saved on this computer. Click to change or remove."),
+                        (Some(_), false) => ("Key ✓", "Key kept for this session. Click to change or remove."),
+                    };
+                    if ui.add_enabled(self.agent.ready(), Button::new(label)).on_hover_text(hint).clicked() {
+                        self.dialog = Some(Dialog::ApiKey {
+                            provider,
+                            key: Default::default(),
+                            remember: self.agent.keys.remembered(provider),
+                            error: String::new(),
+                        });
+                    }
                 }
             });
         });
@@ -1525,7 +1569,8 @@ impl App {
                 let names =
                     self.project.listed_files().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
                 ui.label(format!(
-                    "Includes unsaved files and chat history. Check for sensitive data before sending.\n{names}"
+                    "Sent to {}\nIncludes unsaved files and chat history. Check for sensitive data before sending.\n{names}",
+                    self.agent.provider.destination()
                 ));
             });
         }
@@ -1585,7 +1630,15 @@ impl App {
         let mut send = enter;
         controls.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
-            let width = ui.available_width() - 60.;
+            let agent = &mut self.agent;
+            let detects = agent.provider.detects_models();
+            let efforts = agent.provider.efforts();
+            let width = ui.available_width() - 60. - if detects { 28. } else { 0. };
+            let names = if detects {
+                agent.catalog.names.iter().map(String::as_str).collect()
+            } else {
+                agent.provider.models().to_vec()
+            };
             let mut choice = |name: &str, list: &[&str], index: &mut usize, w| {
                 ui.allocate_ui_with_layout(vec2(w, 24.), Layout::top_down(Align::Min), |ui| {
                     ComboBox::from_id_salt(name)
@@ -1595,8 +1648,23 @@ impl App {
                         .on_hover_text(name);
                 });
             };
-            choice("Model", self.agent.provider.models(), &mut self.agent.model, width * 0.61);
-            choice("Reasoning", self.agent.provider.efforts(), &mut self.agent.effort, width * 0.39);
+            if names.is_empty() {
+                let note = if agent.catalog.loading() { "Detecting…" } else { "No models" };
+                ui.add_enabled(false, Button::new(note).min_size(vec2(width, 22.)));
+            } else if efforts.len() > 1 {
+                choice("Model", &names, &mut agent.model, width * 0.61);
+                choice("Reasoning", efforts, &mut agent.effort, width * 0.39);
+            } else {
+                choice("Model", &names, &mut agent.model, width);
+            }
+            if detects
+                && ui
+                    .add_enabled(!agent.catalog.loading() && agent.ready(), Button::new("⟳"))
+                    .on_hover_text("Detect models again")
+                    .clicked()
+            {
+                agent.refresh_models(ui.ctx());
+            }
             if busy {
                 if ui.button("Stop").clicked() {
                     if self.agent.verifying {

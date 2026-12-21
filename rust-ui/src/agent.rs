@@ -1,6 +1,6 @@
 use crate::{
     App, Project, Result,
-    provider::{Progress, Provider},
+    provider::{Catalog, Choice, Progress, Provider},
 };
 use eframe::egui::Context;
 use serde_json::json;
@@ -76,6 +76,8 @@ pub struct Agent {
     #[cfg(test)]
     pub scripted: Option<String>,
     pub provider: Provider,
+    pub catalog: Catalog,
+    pub keys: crate::keys::Keys,
     pub model: usize,
     pub effort: usize,
     pub chat_only: bool,
@@ -88,7 +90,7 @@ pub struct Agent {
     pub verifying: bool,
 }
 
-fn sensitive(text: &str) -> bool {
+pub(crate) fn sensitive(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     const SENSITIVE: &[&str] = &[
         "/home/",
@@ -153,6 +155,69 @@ impl Agent {
         self.build = None;
         self.verifying = false;
         self.turbo = false;
+    }
+    /// Switching backends starts a fresh conversation with its defaults.
+    pub fn select(&mut self, provider: Provider) {
+        if provider != self.provider {
+            self.reset();
+            (self.provider, self.model, self.effort) = (provider, 0, 0);
+            self.catalog = Catalog::default();
+        }
+    }
+    /// Model names offered for the current backend.
+    pub fn choices(&self) -> Vec<&str> {
+        if self.provider.detects_models() {
+            self.catalog.names.iter().map(String::as_str).collect()
+        } else {
+            self.provider.models().to_vec()
+        }
+    }
+    pub fn model_name(&self) -> Option<&str> {
+        self.choices().get(self.model).copied()
+    }
+    pub fn key(&self) -> Option<&crate::keys::Secret> {
+        self.keys.get(self.provider)
+    }
+    /// Starts model detection when the panel first needs a list.
+    pub fn ensure_models(&mut self, ctx: &Context) {
+        let key = self.keys.get(self.provider);
+        self.catalog.ensure(self.provider, key, ctx);
+    }
+    pub fn refresh_models(&mut self, ctx: &Context) {
+        let key = self.keys.get(self.provider);
+        self.catalog.refresh(self.provider, key, ctx);
+    }
+    /// Guidance while a backend offers no usable model.
+    pub fn setup_hint(&self) -> Option<String> {
+        if self.provider.needs_key() && self.key().is_none() {
+            return Some(format!("Add your {} API key with the API key button above.", self.provider.label()));
+        }
+        if !self.provider.detects_models() || !self.catalog.names.is_empty() || !self.catalog.checked() {
+            return None;
+        }
+        let action = match self.provider {
+            Provider::Ollama => "Pull a model with `ollama pull <model>`, then press ⟳.",
+            Provider::LmStudio => "Download a model in LM Studio and start the local server, then press ⟳.",
+            _ => "Check the API key and connection, then press ⟳.",
+        };
+        Some(match &self.catalog.error {
+            Some(error) => format!("{error} {action}"),
+            None => format!("No chat models found. {action}"),
+        })
+    }
+    /// Keeps the current or remembered model selected when a new list arrives.
+    pub fn poll_models(&mut self, ctx: &Context) {
+        let current = self.model_name().map(str::to_owned);
+        if self.catalog.poll(self.provider, ctx).is_some() {
+            let names = &self.catalog.names;
+            let find = |name: &str| names.iter().position(|n| n == name);
+            self.model = current
+                .as_deref()
+                .and_then(find)
+                .or_else(|| find(&self.catalog.wanted))
+                .or_else(|| self.provider.default_model().and_then(find))
+                .unwrap_or(0);
+        }
     }
     fn prompt(&self, project: &Project, board: &str, text: &str) -> Result<String> {
         if text.trim().is_empty() {
@@ -240,6 +305,19 @@ impl App {
             return Err("Finish the circuit edit first.".into());
         }
         let agent = &mut self.agent;
+        let label = agent.provider.label();
+        let key = agent.key().cloned();
+        if agent.provider.needs_key() && key.is_none() {
+            return Err(format!("Add your {label} API key first.").into());
+        }
+        let name = agent.model_name().ok_or_else(|| {
+            if agent.catalog.loading() {
+                format!("Detecting {label} models. Try again in a moment.")
+            } else {
+                format!("No {label} model available. Install or load a model, then refresh the list.")
+            }
+        })?;
+        let choice = Choice { model: agent.model, effort: agent.effort, name: name.to_owned(), key };
         let prompt = agent.prompt(&self.project, &self.board, text)?;
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
@@ -258,7 +336,7 @@ impl App {
             updates: Vec::new(),
         }));
         let progress = activity.clone();
-        let (provider, model, effort) = (agent.provider, agent.model, agent.effort);
+        let provider = agent.provider;
         #[cfg(test)]
         let scripted = agent.scripted.take();
         let handle = thread::Builder::new().name("siflux-agent".into()).spawn(move || {
@@ -268,7 +346,7 @@ impl App {
                 }
                 ctx.request_repaint();
             };
-            let request = || provider.request(&prompt, model, effort, &flag, &report).map_err(|e| e.to_string());
+            let request = || provider.request(&prompt, &choice, &flag, &report).map_err(|e| e.to_string());
             #[cfg(test)]
             let answer = {
                 let _ = request;
@@ -342,6 +420,9 @@ impl App {
     }
 
     pub fn poll_agent(&mut self, ctx: &Context) {
+        if !self.ai_disabled {
+            self.agent.poll_models(ctx);
+        }
         if self.agent.verifying && !self.monitor.busy() {
             self.finish_verification(ctx)
         }

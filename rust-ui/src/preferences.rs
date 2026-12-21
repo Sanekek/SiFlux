@@ -64,7 +64,7 @@ impl App {
             baud: self.monitor.baud,
             zoom: self.monitor.zoom,
             board: self.sketch_board.clone(),
-            model: self.agent.provider.models()[self.agent.model].into(),
+            model: self.agent.model_name().unwrap_or(&self.agent.catalog.wanted).into(),
             effort: self.agent.provider.efforts()[self.agent.effort].into(),
             provider: self.agent.provider.id().into(),
             chat_only: self.agent.chat_only,
@@ -102,6 +102,9 @@ impl App {
         let provider = Provider::from_id(&prefs.provider).unwrap_or_default();
         self.agent.provider = provider;
         self.agent.model = provider.models().iter().position(|s| *s == prefs.model).unwrap_or_default();
+        if provider.detects_models() && prefs.model.len() <= 200 {
+            self.agent.catalog.wanted = prefs.model;
+        }
         self.agent.effort = provider.efforts().iter().position(|s| *s == prefs.effort).unwrap_or_default();
         self.agent.chat_only = prefs.chat_only;
         self.ai_disabled = prefs.ai_disabled;

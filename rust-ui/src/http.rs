@@ -1,0 +1,520 @@
+//! Minimal HTTP/1.1 client. Plain HTTP only reaches this machine's loopback
+//! interface. Remote hosts are fixed provider names and always use TLS with
+//! the system's root certificates. No proxies, redirects or cookies.
+use rustls::{ClientConfig, ClientConnection, StreamOwned, pki_types::ServerName};
+use std::{
+    io::{self, BufRead, BufReader, Read, Write},
+    net::{Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use zeroize::Zeroize;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Host {
+    Loopback(u16),
+    /// A fixed provider host name and port, verified over TLS.
+    Https(&'static str, u16),
+}
+
+impl Host {
+    fn header(self) -> String {
+        match self {
+            Self::Loopback(port) => format!("127.0.0.1:{port}"),
+            Self::Https(name, 443) => name.to_owned(),
+            Self::Https(name, port) => format!("{name}:{port}"),
+        }
+    }
+}
+
+enum Socket {
+    Plain(TcpStream),
+    Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
+}
+
+impl Socket {
+    fn tcp(&self) -> &TcpStream {
+        match self {
+            Self::Plain(s) => s,
+            Self::Tls(s) => s.get_ref(),
+        }
+    }
+}
+
+impl Read for Socket {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(s) => s.read(buf),
+            Self::Tls(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for Socket {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(s) => s.write(buf),
+            Self::Tls(s) => s.write(buf),
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(s) => s.flush(),
+            Self::Tls(s) => s.flush(),
+        }
+    }
+}
+
+/// TLS 1.2+ with the ring provider and the system trust store, built once.
+fn tls() -> io::Result<Arc<ClientConfig>> {
+    static CONFIG: OnceLock<Result<Arc<ClientConfig>, String>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let mut roots = rustls::RootCertStore::empty();
+            let (added, _) = roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+            if added == 0 {
+                return Err("No system CA certificates found. Install ca-certificates.".into());
+            }
+            // rustls deprecates ring because it lacks post-quantum key exchange.
+            // Classical TLS 1.2/1.3 stays supported; aws-lc-rs would add a CMake C build.
+            #[allow(deprecated)]
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let config = ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .map_err(|e| e.to_string())?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            Ok(Arc::new(config))
+        })
+        .clone()
+        .map_err(io::Error::other)
+}
+
+// Connecting and the handshake block for at most `budget.connect` per step.
+// Name resolution uses the system resolver and cannot be cancelled.
+fn connect(host: Host, budget: Budget) -> io::Result<Socket> {
+    let (name, port) = match host {
+        Host::Loopback(port) => {
+            let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+            return Ok(Socket::Plain(TcpStream::connect_timeout(&address, budget.connect)?));
+        }
+        Host::Https(name, port) => (name, port),
+    };
+    let config = tls()?;
+    let mut last = io::Error::new(io::ErrorKind::NotFound, "no address");
+    for address in (name, port).to_socket_addrs()? {
+        let mut tcp = match TcpStream::connect_timeout(&address, budget.connect) {
+            Ok(tcp) => tcp,
+            Err(e) => {
+                last = e;
+                continue;
+            }
+        };
+        tcp.set_read_timeout(Some(budget.connect))?;
+        tcp.set_write_timeout(Some(budget.connect))?;
+        let server = ServerName::try_from(name).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let mut conn = ClientConnection::new(config, server).map_err(io::Error::other)?;
+        while conn.is_handshaking() {
+            conn.complete_io(&mut tcp)?;
+        }
+        return Ok(Socket::Tls(Box::new(StreamOwned::new(conn, tcp))));
+    }
+    Err(last)
+}
+
+const HEADER_LINE: u64 = 8192;
+const HEADERS: usize = 100;
+const POLL: Duration = Duration::from_millis(250);
+
+#[derive(Clone, Copy)]
+pub struct Budget {
+    pub connect: Duration,
+    /// Longest silence between received bytes.
+    pub idle: Duration,
+    pub total: Duration,
+}
+
+pub fn stopped() -> io::Error {
+    io::Error::other("Stopped")
+}
+
+pub fn timed_out() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "timed out")
+}
+
+// Short socket timeouts let a blocked read notice cancellation and deadlines.
+// Never surface ErrorKind::Interrupted: std read loops silently retry it.
+struct Conn<'a> {
+    stream: Socket,
+    stop: &'a AtomicBool,
+    deadline: Instant,
+    idle: Duration,
+    last: Instant,
+}
+
+impl Read for Conn<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if self.stop.load(Ordering::Relaxed) {
+                return Err(stopped());
+            }
+            match self.stream.read(buf) {
+                Ok(n) => {
+                    self.last = Instant::now();
+                    return Ok(n);
+                }
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                    let now = Instant::now();
+                    if now >= self.deadline || now.duration_since(self.last) >= self.idle {
+                        return Err(timed_out());
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+struct Chunked<R> {
+    inner: R,
+    left: u64,
+    done: bool,
+}
+
+impl<R: BufRead> Chunked<R> {
+    fn line(&mut self) -> io::Result<Vec<u8>> {
+        let mut line = Vec::new();
+        (&mut self.inner).take(HEADER_LINE).read_until(b'\n', &mut line)?;
+        if line.pop() != Some(b'\n') {
+            return Err(invalid());
+        }
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        Ok(line)
+    }
+}
+
+impl<R: BufRead> Read for Chunked<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.done || buf.is_empty() {
+            return Ok(0);
+        }
+        if self.left == 0 {
+            let line = self.line()?;
+            let size = line.split(|&c| c == b';').next().unwrap_or_default();
+            let size = std::str::from_utf8(size).map_err(|_| invalid())?.trim();
+            self.left = u64::from_str_radix(size, 16).map_err(|_| invalid())?;
+            if self.left == 0 {
+                // Discard trailers up to the terminating blank line.
+                for _ in 0..HEADERS {
+                    if self.line()?.is_empty() {
+                        self.done = true;
+                        return Ok(0);
+                    }
+                }
+                return Err(invalid());
+            }
+        }
+        let want = buf.len().min(usize::try_from(self.left).unwrap_or(usize::MAX));
+        let n = self.inner.read(&mut buf[..want])?;
+        if n == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        self.left -= n as u64;
+        if self.left == 0 && !self.line()?.is_empty() {
+            return Err(invalid());
+        }
+        Ok(n)
+    }
+}
+
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid HTTP response")
+}
+
+pub struct Response<'a> {
+    pub status: u16,
+    pub body: Box<dyn BufRead + 'a>,
+}
+
+fn head<R: BufRead>(reader: &mut R) -> io::Result<(u16, bool, Option<u64>)> {
+    let mut line = Vec::new();
+    let mut next = |line: &mut Vec<u8>| -> io::Result<()> {
+        line.clear();
+        reader.take(HEADER_LINE).read_until(b'\n', line)?;
+        if line.pop() != Some(b'\n') {
+            return Err(invalid());
+        }
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        Ok(())
+    };
+    loop {
+        next(&mut line)?;
+        let text = std::str::from_utf8(&line).map_err(|_| invalid())?;
+        let mut parts = text.splitn(3, ' ');
+        let (Some(version), Some(code)) = (parts.next(), parts.next()) else {
+            return Err(invalid());
+        };
+        if !version.starts_with("HTTP/1.") || code.len() != 3 {
+            return Err(invalid());
+        }
+        let status: u16 = code.parse().map_err(|_| invalid())?;
+        let (mut chunked, mut length) = (false, None);
+        let mut count = 0;
+        loop {
+            next(&mut line)?;
+            if line.is_empty() {
+                break;
+            }
+            count += 1;
+            if count > HEADERS {
+                return Err(invalid());
+            }
+            let text = std::str::from_utf8(&line).map_err(|_| invalid())?;
+            let (name, value) = text.split_once(':').ok_or_else(invalid)?;
+            let value = value.trim();
+            if name.eq_ignore_ascii_case("transfer-encoding") {
+                chunked = value.rsplit(',').next().is_some_and(|v| v.trim().eq_ignore_ascii_case("chunked"));
+                if !chunked {
+                    return Err(invalid());
+                }
+            } else if name.eq_ignore_ascii_case("content-length") {
+                let n = value.parse().map_err(|_| invalid())?;
+                if length.is_some_and(|old| old != n) {
+                    return Err(invalid());
+                }
+                length = Some(n);
+            }
+        }
+        // Interim responses carry no body.
+        if (100..200).contains(&status) {
+            continue;
+        }
+        if chunked && length.is_some() {
+            return Err(invalid());
+        }
+        return Ok((status, chunked, length));
+    }
+}
+
+/// Sends one request with `Connection: close` and returns the framed body.
+/// Header values may hold credentials; the request buffer is wiped after use.
+pub fn send<'a>(
+    host: Host,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    stop: &'a AtomicBool,
+    budget: Budget,
+) -> io::Result<Response<'a>> {
+    debug_assert!(path.starts_with('/') && !path.contains(['\r', '\n', ' ']));
+    if headers
+        .iter()
+        .any(|(k, v)| !k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') || v.contains(['\r', '\n']))
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    if stop.load(Ordering::Relaxed) {
+        return Err(stopped());
+    }
+    let mut stream = connect(host, budget)?;
+    stream.tcp().set_write_timeout(Some(budget.connect.max(Duration::from_secs(5))))?;
+    let mut request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: siflux\r\nAccept: */*\r\nConnection: close\r\n",
+        host.header()
+    )
+    .into_bytes();
+    for (name, value) in headers {
+        request.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
+    }
+    if let Some(body) = body {
+        request.extend_from_slice(
+            format!("Content-Type: application/json\r\nContent-Length: {}\r\n", body.len()).as_bytes(),
+        );
+    }
+    request.extend_from_slice(b"\r\n");
+    let written = stream.write_all(&request);
+    request.zeroize();
+    written?;
+    if let Some(body) = body {
+        stream.write_all(body)?;
+    }
+    stream.flush()?;
+    stream.tcp().set_read_timeout(Some(POLL))?;
+    let now = Instant::now();
+    let conn = Conn { stream, stop, deadline: now + budget.total, idle: budget.idle, last: now };
+    let mut reader = BufReader::new(conn);
+    let (status, chunked, length) = head(&mut reader)?;
+    let body: Box<dyn BufRead + 'a> = if chunked {
+        Box::new(BufReader::new(Chunked { inner: reader, left: 0, done: false }))
+    } else if let Some(n) = length {
+        Box::new(reader.take(n))
+    } else {
+        Box::new(reader)
+    };
+    Ok(Response { status, body })
+}
+
+/// Reads at most `limit` bytes of a complete body.
+pub fn read_all(body: &mut dyn BufRead, limit: u64) -> io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    body.take(limit + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > limit {
+        return Err(io::Error::other("response too large"));
+    }
+    Ok(data)
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use std::{net::TcpListener, thread};
+
+    pub const QUICK: Budget = Budget {
+        connect: Duration::from_secs(1),
+        idle: Duration::from_millis(600),
+        total: Duration::from_secs(3),
+    };
+
+    /// Serves one connection with a canned reply and returns the received request.
+    pub fn serve(reply: impl Into<Vec<u8>>) -> (u16, thread::JoinHandle<Vec<u8>>) {
+        let reply = reply.into();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0; 65536];
+            // Read the head, then any announced body.
+            while let Ok(n) = stream.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+                if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                    let length = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length: "))
+                        .map_or(0, |n| n.trim().parse::<usize>().unwrap());
+                    if request.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            for part in reply.split_inclusive(|&c| c == 0xff) {
+                let part = part.strip_suffix(&[0xff]).unwrap_or(part);
+                if stream.write_all(part).is_err() {
+                    break;
+                }
+                // 0xff never occurs in UTF-8 and marks a pause in tests.
+                if part.len() < reply.len() {
+                    thread::sleep(Duration::from_millis(200));
+                }
+            }
+            request
+        });
+        (port, handle)
+    }
+
+    fn body(reply: &str, limit: u64) -> io::Result<(u16, Vec<u8>)> {
+        let (port, server) = serve(reply);
+        let stop = AtomicBool::default();
+        let result = send(Host::Loopback(port), "GET", "/x", &[], None, &stop, QUICK).and_then(|mut r| {
+            let data = read_all(&mut r.body, limit)?;
+            Ok((r.status, data))
+        });
+        let request = String::from_utf8(server.join().unwrap()).unwrap();
+        assert!(request.starts_with("GET /x HTTP/1.1\r\nHost: 127.0.0.1:"));
+        result
+    }
+
+    #[test]
+    fn frames_length_chunked_and_closed_bodies() {
+        let ok = |reply: &str| body(reply, 64).unwrap();
+        assert_eq!(ok("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello world"), (200, b"hello".to_vec()));
+        assert_eq!(
+            ok(
+                "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n5;x=1\r\nhello\r\n6\r\n world\r\n0\r\nT: 1\r\n\r\n"
+            ),
+            (200, b"hello world".to_vec())
+        );
+        assert_eq!(ok("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.0 404 Not Found\r\n\r\nµ"), (404, "µ".into()));
+    }
+
+    #[test]
+    fn rejects_malformed_ambiguous_and_oversized_responses() {
+        for reply in [
+            "garbage\r\n\r\n",
+            "HTTP/1.1 2000 OK\r\n\r\n",
+            "HTTP/2 200 OK\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nno colon\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nabc\r\n0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nab",
+            "HTTP/1.1 200 OK\r\n\r\nthis body is longer than sixty-four bytes, so the bounded read must reject it",
+        ] {
+            assert!(body(reply, 64).is_err(), "{reply}");
+        }
+        let long = format!("HTTP/1.1 200 OK\r\nX: {}\r\n\r\n", "a".repeat(9000));
+        assert!(body(&long, 64).is_err());
+    }
+
+    #[test]
+    fn stops_and_times_out_while_waiting() {
+        let (port, server) = serve(b"HTTP/1.1 200 OK\r\n\xff\xff\xff\xff\xff\r\n".to_vec());
+        let start = Instant::now();
+        let stop = AtomicBool::default();
+        let budget = Budget { idle: Duration::from_millis(100), ..QUICK };
+        let headers = [("x-api-key", "secret")];
+        let error =
+            send(Host::Loopback(port), "POST", "/slow", &headers, Some(b"{}"), &stop, budget).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(1));
+        let request = String::from_utf8(server.join().unwrap()).unwrap();
+        assert!(request.contains("Content-Length: 2\r\n") && request.ends_with("\r\n\r\n{}"));
+        assert!(request.contains("\r\nx-api-key: secret\r\n"));
+        for bad in [[("x-api-key", "a\r\nX: 1")], [("bad header", "1")]] {
+            let error = send(Host::Loopback(port), "GET", "/", &bad, None, &stop, QUICK).err().unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        }
+
+        let stop = AtomicBool::new(true);
+        assert_eq!(
+            send(Host::Loopback(port), "GET", "/", &[], None, &stop, QUICK).err().unwrap().to_string(),
+            "Stopped"
+        );
+        // Nothing listens on a port that was just released.
+        let unused = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
+        let stop = AtomicBool::default();
+        let error = send(Host::Loopback(unused), "GET", "/", &[], None, &stop, QUICK).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
+    }
+
+    #[test]
+    fn remote_hosts_require_a_verified_tls_handshake() {
+        assert!(tls().is_ok(), "system CA certificates are required");
+        assert_eq!(Host::Https("api.example.org", 443).header(), "api.example.org");
+        // A plain HTTP server never satisfies a TLS host, and nothing falls back.
+        let (port, server) = serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        let stop = AtomicBool::default();
+        let error = send(Host::Https("localhost", port), "GET", "/", &[("x-api-key", "k")], None, &stop, QUICK)
+            .err()
+            .unwrap();
+        assert_ne!(error.kind(), io::ErrorKind::ConnectionRefused, "{error}");
+        let request = server.join().unwrap();
+        assert!(!String::from_utf8_lossy(&request).contains("x-api-key"));
+    }
+}

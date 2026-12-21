@@ -6,7 +6,10 @@ mod codex;
 mod editor;
 mod folder;
 mod history;
+mod http;
+mod keys;
 mod limits;
+mod llm;
 mod picker;
 #[cfg(target_os = "linux")]
 mod ports;
@@ -147,6 +150,12 @@ enum Dialog {
         confirm_hardware: bool,
     },
     Preview(Box<preview::Preview>),
+    ApiKey {
+        provider: provider::Provider,
+        key: zeroize::Zeroizing<String>,
+        remember: bool,
+        error: String,
+    },
 }
 
 impl Dialog {
@@ -259,6 +268,9 @@ impl App {
             app.clean = app.project.clone();
         } else {
             app.agent.limits.schedule_refresh();
+            if let Err(e) = app.agent.keys.load(&app.book) {
+                app.notice = format!("Saved API keys unavailable. {e}");
+            }
         }
         if let Some(draft) = app.book.draft()? {
             app.install(draft)?;
@@ -609,6 +621,9 @@ impl App {
         }
         if modal.show(ctx, |ui| self.dialog_body(ui, &mut dialog)).inner {
             self.dialog = Some(dialog)
+        } else if matches!(dialog, Dialog::ApiKey { .. }) {
+            // Undo history in the text field state would otherwise keep key copies.
+            ctx.data_mut(|data| data.remove::<eframe::egui::text_edit::TextEditState>(Id::new("api-key")));
         }
     }
     fn dialog_button(ui: &mut Ui, label: &str, width: f32, primary: bool, color: Color32) -> Response {
@@ -1194,6 +1209,75 @@ impl App {
                         Err(e) => self.notice = e.to_string(),
                     }
                 }
+            }
+            Dialog::ApiKey { provider, key, remember, error } => {
+                let provider = *provider;
+                ui.heading(format!("{} API key", provider.label()));
+                ui.add(
+                    Label::new(format!(
+                        "Create a key at {}. SiFlux sends it only to {}",
+                        provider.key_page(),
+                        provider.destination()
+                    ))
+                    .wrap(),
+                );
+                let field = ui.add(
+                    TextEdit::singleline(&mut **key)
+                        .id(Id::new("api-key"))
+                        .password(true)
+                        .hint_text(if self.agent.key().is_some() { "Paste a new key" } else { "Paste key" })
+                        .char_limit(512)
+                        .desired_width(f32::INFINITY),
+                );
+                if field.changed() {
+                    error.clear();
+                }
+                ui.checkbox(remember, "Remember on this computer");
+                ui.add(
+                    Label::new(
+                        "Remembered keys are stored unencrypted in the private sketchbook (mode 0600). Otherwise the key is forgotten when SiFlux exits.",
+                    )
+                    .wrap(),
+                );
+                if !error.is_empty() {
+                    ui.colored_label(theme::rgb(0xf0b4b6), &*error);
+                }
+                ui.horizontal(|ui| {
+                    let existing = self.agent.keys.get(provider).cloned();
+                    if ui.button("Save").clicked() {
+                        let secret = if key.trim().is_empty() {
+                            existing.ok_or_else(|| "Paste a key first.".into())
+                        } else {
+                            keys::Secret::new(key)
+                        };
+                        let saved = secret.and_then(|secret| {
+                            let changed =
+                                self.agent.keys.get(provider).map(keys::Secret::expose) != Some(secret.expose());
+                            self.agent.keys.set(provider, secret, *remember, &self.book)?;
+                            Ok(changed)
+                        });
+                        match saved {
+                            Ok(changed) => {
+                                if changed && self.agent.provider == provider {
+                                    self.agent.catalog.reset();
+                                }
+                                keep = false;
+                            }
+                            Err(e) => *error = e.to_string(),
+                        }
+                    }
+                    if self.agent.keys.get(provider).is_some() && ui.button("Remove key").clicked() {
+                        match self.agent.keys.remove(provider, &self.book) {
+                            Ok(()) => {
+                                if self.agent.provider == provider {
+                                    self.agent.catalog.reset();
+                                }
+                                keep = false;
+                            }
+                            Err(e) => *error = e.to_string(),
+                        }
+                    }
+                });
             }
             Dialog::Replace(p, saved) => {
                 ui.heading("Discard unsaved changes?");

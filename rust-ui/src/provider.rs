@@ -1,8 +1,20 @@
 //! Assistant backends behind the chat panel. Every backend receives the same
 //! bounded prompt and must return one reply matching `reply.json`. The shared
 //! review in `agent.rs` validates that reply before anything is applied.
-use crate::{Result, codex};
-use std::sync::atomic::AtomicBool;
+use crate::{
+    Result, codex,
+    keys::Secret,
+    llm::{self, Api},
+};
+use eframe::egui::Context;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
 
 pub enum Progress<'a> {
     Stage(&'static str),
@@ -15,21 +27,45 @@ pub type Report<'a> = &'a (dyn Fn(Progress<'_>) + Sync);
 pub enum Provider {
     #[default]
     Codex,
+    Ollama,
+    LmStudio,
+    Anthropic,
+    OpenAi,
+    OpenRouter,
+}
+
+/// What a request uses. Fixed lists are indexed; detected models are named.
+pub struct Choice {
+    pub model: usize,
+    pub effort: usize,
+    pub name: String,
+    pub key: Option<Secret>,
 }
 
 impl Provider {
-    pub const ALL: &[Self] = &[Self::Codex];
+    pub const ALL: &[Self] =
+        &[Self::Codex, Self::Ollama, Self::LmStudio, Self::Anthropic, Self::OpenAi, Self::OpenRouter];
 
     /// Stable identifier for preferences.
     pub fn id(self) -> &'static str {
         match self {
             Self::Codex => "codex",
+            Self::Ollama => "ollama",
+            Self::LmStudio => "lmstudio",
+            Self::Anthropic => "anthropic",
+            Self::OpenAi => "openai",
+            Self::OpenRouter => "openrouter",
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Codex => "Codex",
+            Self::Ollama => "Ollama",
+            Self::LmStudio => "LM Studio",
+            Self::Anthropic => "Anthropic",
+            Self::OpenAi => "OpenAI",
+            Self::OpenRouter => "OpenRouter",
         }
     }
 
@@ -37,16 +73,74 @@ impl Provider {
         Self::ALL.iter().copied().find(|p| p.id() == id)
     }
 
+    fn api(self) -> Option<Api> {
+        match self {
+            Self::Codex => None,
+            Self::Ollama => Some(Api::Ollama),
+            Self::LmStudio => Some(Api::LmStudio),
+            Self::Anthropic => Some(Api::Anthropic),
+            Self::OpenAi => Some(Api::OpenAi),
+            Self::OpenRouter => Some(Api::OpenRouter),
+        }
+    }
+
+    /// Direct API access with a key the user enters in SiFlux.
+    pub fn needs_key(self) -> bool {
+        self.api().is_some_and(Api::remote)
+    }
+
+    /// Where to create a key, shown in the key dialog.
+    pub fn key_page(self) -> &'static str {
+        match self {
+            Self::Anthropic => "platform.claude.com → API keys",
+            Self::OpenAi => "platform.openai.com → API keys",
+            Self::OpenRouter => "openrouter.ai → Keys",
+            _ => "",
+        }
+    }
+
+    /// Selected when nothing is remembered and the list offers it.
+    pub fn default_model(self) -> Option<&'static str> {
+        match self {
+            Self::Anthropic => Some("claude-opus-5-5"),
+            Self::OpenAi => Some("gpt-6.3-astra"),
+            _ => None,
+        }
+    }
+
+    /// Where project data goes, for the scope tooltip.
+    pub fn destination(self) -> String {
+        match self.api().map(Api::host) {
+            None => "the official Codex CLI and your default Codex account".into(),
+            Some(crate::http::Host::Loopback(port)) => format!(
+                "the {} server at 127.0.0.1:{port}. Its own settings decide where the model runs.",
+                self.label()
+            ),
+            Some(crate::http::Host::Https(host, _)) => {
+                format!("{host} over TLS with your API key. {}'s data and retention policies apply.", self.label())
+            }
+        }
+    }
+
+    /// The model list comes from the service instead of a fixed list.
+    pub fn detects_models(self) -> bool {
+        self.api().is_some()
+    }
+
     /// Fixed choices. Index 0 always selects the backend default.
     pub fn models(self) -> &'static [&'static str] {
         match self {
             Self::Codex => codex::MODELS,
+            _ => &[],
         }
     }
 
     pub fn efforts(self) -> &'static [&'static str] {
         match self {
             Self::Codex => codex::EFFORTS,
+            // Sent as output_config.effort; unsupported levels return an API error.
+            Self::Anthropic => &["Default", "low", "medium", "high", "xhigh", "max"],
+            _ => &["Default"],
         }
     }
 
@@ -56,17 +150,137 @@ impl Provider {
     }
 
     /// Blocking. Run on a worker thread and honour `stop`.
-    pub fn request(
-        self,
-        prompt: &str,
-        model: usize,
-        effort: usize,
-        stop: &AtomicBool,
-        report: Report<'_>,
-    ) -> Result<String> {
-        match self {
-            Self::Codex => codex::request(prompt, model, effort, stop, report),
+    pub fn request(self, prompt: &str, choice: &Choice, stop: &AtomicBool, report: Report<'_>) -> Result<String> {
+        let Some(api) = self.api() else {
+            return codex::request(prompt, choice.model, choice.effort, stop, report);
+        };
+        let request = llm::Request {
+            api,
+            host: api.host(),
+            key: choice.key.as_ref().map(Secret::expose),
+            model: &choice.name,
+            effort: (choice.effort != 0).then(|| self.efforts()[choice.effort]),
+            prompt,
+        };
+        llm::chat(&request, stop, report)
+    }
+
+    fn detect(self, key: Option<&Secret>, stop: &AtomicBool) -> Result<Vec<String>> {
+        let api = self.api().ok_or("Fixed model list")?;
+        llm::models(api, api.host(), key.map(Secret::expose), stop)
+    }
+}
+
+type Detection = (Provider, Arc<AtomicBool>, JoinHandle<std::result::Result<Vec<String>, String>>);
+
+/// Models reported by a local server. Detection runs only on selection,
+/// when the panel first needs a list, or on an explicit refresh.
+#[derive(Default)]
+pub struct Catalog {
+    pub names: Vec<String>,
+    pub error: Option<String>,
+    checked: bool,
+    job: Option<Detection>,
+    /// Remembered choice to select once the list arrives.
+    pub wanted: String,
+    #[cfg(test)]
+    pub scripted: Option<std::result::Result<Vec<String>, String>>,
+}
+
+impl Drop for Catalog {
+    fn drop(&mut self) {
+        if let Some((_, stop, job)) = self.job.take() {
+            stop.store(true, Ordering::Relaxed);
+            let _ = job.join();
         }
+    }
+}
+
+impl Catalog {
+    pub fn loading(&self) -> bool {
+        self.job.is_some()
+    }
+
+    /// A detection for the current backend has finished at least once.
+    pub fn checked(&self) -> bool {
+        self.checked
+    }
+
+    /// Starts detection unless one is running or already finished.
+    /// Services that need a key wait until one is entered.
+    pub fn ensure(&mut self, provider: Provider, key: Option<&Secret>, ctx: &Context) {
+        if !self.checked && self.job.is_none() && (key.is_some() || !provider.needs_key()) {
+            self.refresh(provider, key, ctx);
+        }
+    }
+
+    /// Forgets the list, for example after the key changed.
+    pub fn reset(&mut self) {
+        // A detection for the old key finishes on its own and is discarded.
+        if let Some((_, stop, _)) = self.job.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        self.names.clear();
+        self.error = None;
+        self.checked = false;
+    }
+
+    pub fn refresh(&mut self, provider: Provider, key: Option<&Secret>, ctx: &Context) {
+        if self.job.is_some() || !provider.detects_models() || (provider.needs_key() && key.is_none()) {
+            return;
+        }
+        let key = key.cloned();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let ctx = ctx.clone();
+        #[cfg(test)]
+        let scripted = self.scripted.take();
+        let job = thread::Builder::new().name("siflux-models".into()).spawn(move || {
+            let detect = || provider.detect(key.as_ref(), &flag).map_err(|e| e.to_string());
+            #[cfg(test)]
+            let result = {
+                let _ = detect;
+                scripted.unwrap_or_else(|| Err("No scripted models".into()))
+            };
+            #[cfg(not(test))]
+            let result = detect();
+            ctx.request_repaint();
+            result
+        });
+        match job {
+            Ok(job) => self.job = Some((provider, stop, job)),
+            Err(e) => {
+                self.checked = true;
+                self.error = Some(e.to_string());
+            }
+        }
+    }
+
+    /// Collects a finished detection. Returns the new list for `provider` if it changed.
+    pub fn poll(&mut self, provider: Provider, ctx: &Context) -> Option<&[String]> {
+        let (owner, _, job) = self.job.as_ref()?;
+        if !job.is_finished() {
+            ctx.request_repaint_after(Duration::from_millis(150));
+            return None;
+        }
+        let owner = *owner;
+        let (_, _, job) = self.job.take()?;
+        let result = job.join().unwrap_or_else(|_| Err("Model detection failed".into()));
+        if owner != provider {
+            return None;
+        }
+        self.checked = true;
+        match result {
+            Ok(names) => {
+                self.error = None;
+                self.names = names;
+            }
+            Err(error) => {
+                self.error = Some(error);
+                self.names.clear();
+            }
+        }
+        Some(&self.names)
     }
 }
 
@@ -78,9 +292,58 @@ mod tests {
     fn identifiers_round_trip_and_defaults_come_first() {
         for provider in Provider::ALL {
             assert_eq!(Provider::from_id(provider.id()), Some(*provider));
-            assert!(!provider.models().is_empty() && !provider.efforts().is_empty());
+            assert!(!provider.efforts().is_empty());
+            assert_eq!(provider.detects_models(), provider.models().is_empty());
         }
         assert_eq!(Provider::from_id("unknown"), None);
         assert_eq!(Provider::default(), Provider::Codex);
+        assert!(Provider::Ollama.destination().contains("127.0.0.1:11434"));
+        assert!(Provider::LmStudio.destination().contains("127.0.0.1:1234"));
+        assert!(Provider::Anthropic.destination().starts_with("api.anthropic.com over TLS"));
+        let keyed = Provider::ALL.iter().filter(|p| p.needs_key()).map(|p| p.id()).collect::<Vec<_>>();
+        assert_eq!(keyed, ["anthropic", "openai", "openrouter"]);
+    }
+
+    #[test]
+    fn keyed_services_wait_for_a_key_and_reset_discards_old_lists() {
+        let ctx = Context::default();
+        let mut catalog = Catalog::default();
+        catalog.scripted = Some(Ok(vec!["claude-opus-5-5".into()]));
+        catalog.ensure(Provider::Anthropic, None, &ctx);
+        catalog.refresh(Provider::Anthropic, None, &ctx);
+        assert!(!catalog.loading() && !catalog.checked());
+        let key = Secret::new("sk-ant-test-key").unwrap();
+        catalog.ensure(Provider::Anthropic, Some(&key), &ctx);
+        while catalog.poll(Provider::Anthropic, &ctx).is_none() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(catalog.names, ["claude-opus-5-5"]);
+        catalog.reset();
+        assert!(catalog.names.is_empty() && !catalog.checked() && !catalog.loading());
+    }
+
+    #[test]
+    fn detection_runs_once_until_refreshed_and_ignores_stale_providers() {
+        let ctx = Context::default();
+        let mut catalog = Catalog::default();
+        catalog.scripted = Some(Ok(vec!["a".into()]));
+        catalog.ensure(Provider::Codex, None, &ctx);
+        assert!(!catalog.loading());
+        catalog.ensure(Provider::Ollama, None, &ctx);
+        while catalog.poll(Provider::Ollama, &ctx).is_none() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(catalog.names, ["a"]);
+        catalog.ensure(Provider::Ollama, None, &ctx);
+        assert!(!catalog.loading());
+        catalog.scripted = Some(Err("down".into()));
+        catalog.refresh(Provider::Ollama, None, &ctx);
+        while catalog.loading() {
+            assert!(catalog.poll(Provider::LmStudio, &ctx).is_none());
+        }
+        assert_eq!(catalog.names, ["a"]);
+        catalog.refresh(Provider::Ollama, None, &ctx);
+        while catalog.poll(Provider::Ollama, &ctx).is_none() {}
+        assert!(catalog.names.is_empty() && catalog.error.is_some());
     }
 }

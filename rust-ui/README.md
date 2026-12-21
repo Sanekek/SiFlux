@@ -14,7 +14,7 @@ See [offline checks](#scope-and-checks) and the [refactor benchmark](PERFORMANCE
 |---|---|
 | Editor, shortcuts and recovery | [App state and dialogs](src/main.rs), [panes and menus](src/chrome.rs), [text editing](src/editor.rs) |
 | Files and build approval | [Snapshots and replies](src/project.rs), [sketch picker](src/picker.rs), [private sketchbook](src/store.rs), [workers and replay](src/run.rs) |
-| Agent changes | [Prompts and review](src/agent.rs), [provider selection](src/provider.rs), [Codex transport](src/codex.rs), [shared proposal checks](../src/design/proposal.rs) |
+| Agent changes | [Prompts and review](src/agent.rs), [provider selection](src/provider.rs), [Codex transport](src/codex.rs), [HTTP model APIs](src/llm.rs) over [loopback and TLS HTTP](src/http.rs), [API keys](src/keys.rs), [shared proposal checks](../src/design/proposal.rs) |
 | Live simulation | [Pin inspector](src/canvas/live/inspector.rs), [schematic interaction](src/canvas/live.rs), [circuit audio](src/canvas/buzzer.rs) |
 | Wiring | [Canvas edits](src/canvas.rs), [geometry](src/canvas/geometry.rs), [drawing](src/canvas/paint.rs), [shared validation](../src/design.rs) |
 
@@ -1043,6 +1043,81 @@ runtime dependencies. No client binary is bundled. Rechecked the official
 [authentication](https://developers.openai.com/codex/auth/) and
 [provider policies](../M2.md#provider-policy) on 2026-12-15. Use an eligible
 account and follow workspace policies. SiFlux never handles sign-in tokens.
+
+### Local model servers
+
+Choose **Ollama** or **LM Studio** from the menu on the panel title. Switching
+starts a new chat. Both connect only to this machine:
+
+| Backend | Address | Setup |
+| --- | --- | --- |
+| Ollama | `127.0.0.1:11434`, native `/api/tags` and `/api/chat` | `ollama serve`, then `ollama pull <model>` |
+| LM Studio | `127.0.0.1:1234`, OpenAI-compatible `/v1/models` and `/v1/chat/completions` | Download a model and start the local server in the Developer tab without authentication |
+
+- The model list is read when you select the backend or first open the
+  panel, and again with **⟳**. There is no background polling. A stopped server
+  shows how to start it. The remembered model is selected again when it is
+  still installed.
+- Ollama models marked remote or `cloud` and embedding models are hidden.
+  The server's own settings still decide where a model runs. Treat a
+  local server like any other provider.
+- Requests use the same prompt, scope, secret filter, limits and review as
+  Codex. The reply schema is enforced through Ollama `format` and LM Studio
+  `response_format`. Small models often fail it, and SiFlux then rejects the
+  reply. Reasoning text is never shown or kept.
+- Ollama receives a context window sized to the prompt, from 8K to 128K
+  tokens. LM Studio uses the context length chosen when the model was loaded.
+- Requests stop after 5 minutes without data or 15 minutes in total. The
+  stream is limited to 16 MiB and the reply to 256 KiB. **Stop** cancels
+  within a quarter second.
+- Ports are fixed defaults. Another local user could listen on them first.
+  Use a trusted host.
+
+Run `cargo test --locked --offline live_ollama -- --ignored` with Ollama
+running to send one small prompt without project data. `SIFLUX_OLLAMA_MODEL`
+selects the model.
+
+### API key services
+
+Choose **Anthropic**, **OpenAI** or **OpenRouter** from the same menu, then
+click **API key** in the panel header. Create keys only on the provider's own
+console. SiFlux sends the key to that provider's fixed HTTPS address and
+nowhere else:
+
+| Service | Endpoint | Models listed |
+| --- | --- | --- |
+| Anthropic | `api.anthropic.com`, `/v1/messages`, `anthropic-version: 2026-10-21` | Models reporting structured-output support |
+| OpenAI | `api.openai.com`, `/v1/chat/completions` | `gpt-`, `chatgpt-` and `o<digit>` chat models; audio, image, realtime, search, Codex, `-pro` and other non-chat names are hidden |
+| OpenRouter | `openrouter.ai`, `/api/v1/chat/completions` | Models with `structured_outputs`; routing requires providers that honour every parameter |
+
+- Keys stay in memory for the session unless **Remember on this computer** is
+  ticked. Remembered keys are written unencrypted to `.rust-api-keys.json`
+  in the private sketchbook with mode 0600, never to preferences, exports
+  or chat. **Remove key** deletes it from both. A key is 8–512 printable
+  ASCII characters. Request buffers and the key field are wiped after use.
+- The model list is read only after a key exists, when the service is
+  selected or first shown, and on **⟳**. Anthropic offers effort levels;
+  Default sends none. Anthropic Fable 5.1 and 5.2, Opus 5 and 5.5 and
+  Sonnet 5.5 opt into server-side refusal fallbacks, so a declined request may be answered by a fallback model, billed as
+  that model. Other refusals and filters show as declined replies.
+- Replies use JSON-schema structured output, the same prompt, scope, secret
+  filter and review as every other backend. No sampling settings are sent.
+- TLS uses [rustls](https://github.com/rustls/rustls) with the ring backend
+  and the system certificate store through
+  [rustls-native-certs](https://github.com/rustls/rustls-native-certs). The
+  ring backend lacks post-quantum key exchange; aws-lc-rs would need a C and
+  CMake build. Proxies and custom endpoints are unsupported.
+- Requests stop after 2 minutes without data or 10 minutes in total, with the
+  same stream and reply limits as local servers. Error messages name the
+  provider status, such as an invalid key, missing credit or rate limits,
+  and hide anything resembling a secret.
+- Provider billing, retention and terms apply. Using a key sends the selected
+  project context off this machine; **Chat only** sends none.
+
+Run `cargo test --locked --offline live_tls -- --ignored` to request each
+model list once without a key. It checks certificate validation and error
+mapping and sends no project data. No keyed request has been made by the
+test suite.
 
 ## Review wiring
 

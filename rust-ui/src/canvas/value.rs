@@ -10,7 +10,8 @@ pub struct Property {
 }
 pub fn property(kind: &str) -> Option<Property> {
     let (key, label, units, presets): (_, _, &[_], &[_]) = match kind {
-        "Resistor" | "Potentiometer" | "Photoresistor" => (
+        "DC motor" => ("ohms", "Winding", &["Ω", "kΩ"], &["5 Ω", "10 Ω", "30 Ω", "100 Ω"]),
+        "Resistor" | "Potentiometer" | "Photoresistor" | "Thermistor" => (
             "ohms",
             "Resistance",
             &["Ω", "kΩ", "MΩ", "GΩ"],
@@ -26,6 +27,9 @@ pub fn property(kind: &str) -> Option<Property> {
             ("nanohenries", "Inductance", &["nH", "µH", "mH", "H"], &["1 µH", "10 µH", "100 µH", "1 mH", "10 mH"])
         }
         "Battery" => ("millivolts", "Voltage", &["mV", "V"], &["1.5 V", "3.3 V", "5 V", "9 V", "12 V"]),
+        "Zener diode" => {
+            ("millivolts", "Zener voltage", &["mV", "V"], &["3.3 V", "5.1 V", "6.2 V", "9.1 V", "12 V"])
+        }
         "Fuse" => ("milliamps", "Current rating", &["mA", "A"], &["100 mA", "250 mA", "500 mA", "1 A", "2 A"]),
         "LED" => ("color", "Color", &[], &["Red", "Green", "Blue", "Amber", "White"]),
         _ => return None,
@@ -120,7 +124,9 @@ fn exact_si_values_and_noneditable_hints() {
     assert_eq!(r.hint("0.001 MΩ"), " -> 1 kΩ");
     assert_eq!(property("Capacitor").unwrap().hint("2200"), " pF -> 2.2 nF");
     assert_eq!(property("Inductor").unwrap().read("1.23uH").unwrap(), json!({"nanohenries":1230}));
-    for kind in ["LED", "Resistor", "Capacitor", "Inductor", "Battery", "Fuse"] {
+    for kind in
+        ["LED", "Resistor", "Capacitor", "Inductor", "Battery", "Fuse", "Thermistor", "DC motor", "Zener diode"]
+    {
         let p = property(kind).unwrap();
         for s in p.presets {
             assert_eq!(p.display(&json!({"value":p.read(s).unwrap()})), *s);

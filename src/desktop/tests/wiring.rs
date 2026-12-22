@@ -102,3 +102,82 @@ fn live_mega_panel() -> Result<()> {
     }
     Ok(())
 }
+
+/// Parts that start on, seen by a sketch that reads them once in setup().
+fn start_states(prefix: &str, rail: &str, board: &str, pins: [u8; 5], lamp: u8) -> Value {
+    let [switch, slide, motion, obstacle, soil] = pins.map(|pin| format!("uno.{prefix}{pin}"));
+    let mut graph = json!({"version":2,"layout":{},"parts":{
+        "uno":crate::design::wiring_kind(board),"sw":"Switch","up":"Resistor","sl":"Slide switch",
+        "pir":"Motion sensor","ir":"Obstacle sensor","soil":"Moisture sensor","k":"Relay",
+        "m":"DC motor","bat":"Battery","rgb":"RGB LED","r":"Resistor"},
+    "controls":{"sw":{"on":true},"sl":{"on":true},"pir":{"on":true},"ir":{"on":true},
+        "soil":{"level":{"start":80,"min":10,"max":90}}},
+    "wires":[["sw.A",switch],["sw.B","uno.GND"],["up.1","sw.A"],["up.2",rail],
+        ["sl.C",slide],["sl.1","uno.GND"],["sl.2",rail],
+        ["pir.VCC",rail],["pir.OUT",motion],["pir.GND","uno.GND"],
+        ["ir.VCC",rail],["ir.OUT",obstacle],["ir.GND","uno.GND"],
+        ["soil.VCC",rail],["soil.OUT",soil],["soil.GND","uno.GND"],
+        ["k.VCC",rail],["k.IN",format!("uno.{prefix}{lamp}")],["k.GND","uno.GND"],
+        ["bat.+","k.COM"],["k.NO","m.+"],["m.-","bat.-"],
+        ["rgb.G","r.1"],["r.2",format!("uno.{prefix}{}", lamp + 1)],["rgb.K","uno.GND"]]});
+    for id in graph["parts"].clone().as_object().unwrap().keys() {
+        graph["layout"][id] = json!([0, 0]);
+    }
+    graph
+}
+
+/// Both outputs follow the first switch. The text shows what the sketch saw first.
+fn start_sketch(pins: [u8; 5], lamp: u8, baud: u32) -> String {
+    let [switch, slide, motion, obstacle, soil] = pins;
+    let green = lamp + 1;
+    format!(
+        "void setup() {{ Serial.begin({baud}); pinMode({lamp},OUTPUT); pinMode({green},OUTPUT);
+  const int pins[] = {{{switch},{slide},{motion},{obstacle},{soil}}};
+  for (int pin : pins) {{ pinMode(pin,INPUT); }}
+  delay(5);
+  for (int pin : pins) {{ Serial.print(digitalRead(pin)); }}
+  Serial.println(\" start\");
+}}
+void loop() {{ digitalWrite({lamp},!digitalRead({switch})); digitalWrite({green},digitalRead({switch})); delay(1); }}"
+    )
+}
+
+/// `first` is what the sketch reads in setup(), one digit per pin.
+pub(super) fn check_start_states(
+    (prefix, rail, baud): (&str, &str, u32),
+    board: &str,
+    pins: [u8; 5],
+    lamp: u8,
+    first: &str,
+) -> Result<()> {
+    let graph = start_states(prefix, rail, board, pins, lamp);
+    let source = start_sketch(pins, lamp, baud);
+    let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"probe":pins[0],"circuit":graph});
+    let result = Operation::default().run(&serde_json::to_vec(&request)?);
+    assert!(result["error"].is_null(), "{result}");
+    let probe = &result["probe"];
+    let uart: Vec<u8> = serde_json::from_value(probe["uart"].clone())?;
+    let text = String::from_utf8_lossy(&uart);
+    assert!(text.contains(&format!("{first} start")), "{board}: {text}");
+    // The pin test turns the switch off and back on.
+    for (pin, driven, levels) in [
+        (pins[0], false, [false, true, false]),
+        (lamp, true, [true, false, true]),
+        (lamp + 1, true, [false, true, false]),
+    ] {
+        let samples = probe["pins"][format!("{prefix}{pin}")]["samples"].as_array().unwrap();
+        let seen: Vec<_> = samples.iter().filter(|s| s[1] == driven).map(|s| s[2] == true).collect();
+        assert!(seen.ends_with(&levels), "{board} {prefix}{pin}: {samples:?}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "simulator avr: start states and sensors"]
+fn avr_start_states() -> Result<()> {
+    for board in ["uno", "mega2560"] {
+        // Closed to ground, slid to the supply, motion high, obstacle low and wet soil low.
+        check_start_states(("D", "uno.5V", 9600), board, [2, 3, 4, 5, 6], 8, "01100")?;
+    }
+    Ok(())
+}

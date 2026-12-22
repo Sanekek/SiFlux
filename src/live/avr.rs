@@ -164,6 +164,8 @@ struct Bench {
     contacts: u128,
     open: u128,
     active_high: u128,
+    /// Those with a pull-down resistor.
+    pulled_down: u128,
     /// Every pin of the digital circuit.
     wired: u128,
     /// Wired analog inputs, and the Arduino pins they share, which must stay undriven.
@@ -206,6 +208,7 @@ impl Bench {
             contacts: contacts(|_| true),
             open: contacts(|c| !c.pull),
             active_high: contacts(|c| c.active_high),
+            pulled_down: contacts(|c| c.active_high && !c.driven),
             wired: contacts(|_| true) | plan.outputs.values().fold(0, |mask, pin| mask | 1 << pin),
             analog,
             analog_pins: shared.filter_map(|(_, pin)| *pin).fold(0, |mask, pin| mask | 1 << pin),
@@ -286,7 +289,7 @@ impl Bench {
                 ));
             }
         }
-        let opposed = self.active_high & self.pull_ups;
+        let opposed = self.pulled_down & self.pull_ups;
         if opposed != 0 {
             self.fail(|| {
                 format!(
@@ -331,7 +334,7 @@ impl Host for Bench {
         if driven != 0 {
             self.fail(|| {
                 format!(
-                    "Driver conflict on D{}. A button or switch is wired to it, so use INPUT_PULLUP or INPUT instead of OUTPUT.",
+                    "Driver conflict on D{}. A button, switch or sensor is wired to it, so use INPUT_PULLUP or INPUT instead of OUTPUT.",
                     driven.trailing_zeros()
                 )
             });
@@ -480,7 +483,13 @@ impl Session<'_> {
         'run: loop {
             control.check(self.deadline)?;
             let command = match self.probe {
-                Some(contact) => probe.tick(avr.cycle() * 1000 / target.clock.hz(), sample, contact),
+                Some(contact) => {
+                    // The pulse turns the contact to its other side.
+                    match probe.tick(avr.cycle() * 1000 / target.clock.hz(), sample, contact) {
+                        1 => 1,
+                        pulse => pulse ^ self.plan.initial(),
+                    }
+                }
                 None => {
                     let mut panel = lock(&control.panel)?;
                     panel.1 = sample;

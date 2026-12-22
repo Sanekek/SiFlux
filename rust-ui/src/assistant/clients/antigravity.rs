@@ -6,7 +6,7 @@ use super::*;
 use serde_json::{Map, json};
 
 pub const LOCATION: &str = "/usr/bin/agy";
-/// Leaves model and level to Antigravity, which does not say which ones it uses.
+/// Leaves model and level to Antigravity while it has not reported which ones it uses.
 pub const DEFAULT: &str = "Antigravity default";
 /// The release this exchange was checked against.
 const MINIMUM: [u64; 3] = [1, 6, 1];
@@ -40,20 +40,37 @@ fn command(work: &Path) -> Result<Command> {
     sandbox::confined(LOCATION, &project, &files)
 }
 
-pub(super) fn parse_models(text: &str) -> Vec<Model> {
+/// Reads the model list of a new conversation. It has one entry per thinking level:
+/// `gemini-helium-high`, `Gemini Helium (High)`.
+fn parse_models(list: &Value) -> Vec<Model> {
     const LEVELS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
     let mut found: Vec<(&str, &str, Vec<String>)> = Vec::new();
-    for (id, name) in text.lines().filter_map(|line| line.trim().split_once('\t')) {
-        // One line per thinking level: `gemini-helium-high`, `Gemini Helium (High)`.
-        let split = id.rsplit_once('-').filter(|(_, level)| LEVELS.contains(level) && name.ends_with(')'));
-        let (id, level) = split.map_or((id, None), |(id, level)| (id, Some(level.to_owned())));
+    let (mut current, mut usual) = (None, None);
+    for entry in list["availableModels"].as_array().into_iter().flatten() {
+        let (Some(full), Some(name)) = (entry["modelId"].as_str(), entry["name"].as_str()) else { continue };
+        let split = full.rsplit_once('-').filter(|(_, level)| LEVELS.contains(level) && name.ends_with(')'));
+        let (id, level) = split.map_or((full, None), |(id, level)| (id, Some(level)));
         let name = if level.is_some() { name.rsplit_once(" (").map_or(name, |(name, _)| name) } else { name };
+        if list["currentModelId"] == full {
+            (current, usual) = (Some(id), level);
+        }
+        let level = level.map(str::to_owned);
         match found.iter_mut().find(|m| m.0 == id) {
             Some(model) => model.2.extend(level),
             None => found.push((id, name, level.into_iter().collect())),
         }
     }
-    found.into_iter().filter_map(|(id, name, efforts)| Model::reported(id, Some(name), efforts)).collect()
+    let model = |(id, name, efforts)| {
+        // Antigravity keeps its level when the model changes.
+        let mut model = Model::reported(id, Some(name), efforts)?.with_default_effort(usual);
+        model.preferred = current == Some(id);
+        Some(model)
+    };
+    let mut models: Vec<_> = found.into_iter().filter_map(model).collect();
+    if !models.is_empty() && models.iter().all(|m| !m.preferred) {
+        models.insert(0, Model::unnamed_default(DEFAULT));
+    }
+    models
 }
 
 fn output(work: &Path, args: &[&str], seconds: u64, stop: &AtomicBool) -> Result<(bool, String)> {
@@ -71,13 +88,32 @@ pub fn models(stop: &AtomicBool) -> Result<Vec<Model>> {
     }
     sandbox::workspace(|work| {
         check_version(&mut command(work)?, NAME, MINIMUM, stop)?;
-        let mut models = parse_models(&output(work, &["models"], 30, stop)?.1);
+        let mut cmd = command(work)?;
+        let project = work.join("project");
+        let cwd = project.to_str().ok_or("Unsupported temporary directory")?;
+        let done = sandbox::supervise(cmd.arg("acp"), NAME, None, stop, Duration::from_secs(30), |out, input| {
+            Ok(serde_json::to_vec(&survey(out, input.expect("piped input"), cwd)?)?)
+        })?;
+        let new: Value = serde_json::from_slice(&done.output?)?;
+        // Antigravity saves even a conversation without messages. A leftover does no harm.
+        if let Some(id) = new["sessionId"].as_str().filter(|id| conversation(id)) {
+            let _ = output(work, &["conversations", "clean", "--yes", id], 10, stop);
+        }
+        let models = parse_models(&new["models"]);
         if models.is_empty() {
             return Err("Antigravity listed no models. Check `agy models` in a terminal.".into());
         }
-        models.insert(0, Model::unnamed_default(DEFAULT));
         Ok(models)
     })
+}
+
+/// Whether this names exactly one conversation. Cleaning without a name could match others.
+fn conversation(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == b'-',
+            _ => c.is_ascii_hexdigit(),
+        })
 }
 
 /// JSON-RPC over the server's standard streams.
@@ -124,6 +160,17 @@ impl<'a, R: Read, W: Write> Client<'a, R, W> {
                 });
             }
         }
+    }
+
+    fn initialize(&mut self) -> io::Result<()> {
+        let info = json!({"name":"siflux","title":"SiFlux","version":env!("CARGO_PKG_VERSION")});
+        let params = json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":info});
+        self.call("initialize", params)?.map_err(failed)?;
+        Ok(())
+    }
+
+    fn start(&mut self, cwd: &str) -> io::Result<Value> {
+        self.call("session/new", json!({"cwd":cwd,"mcpServers":[]}))?.map_err(failed)
     }
 
     fn receive(&mut self, message: &Value) -> io::Result<()> {
@@ -202,16 +249,19 @@ fn failed(error: Value) -> io::Error {
     })
 }
 
+/// Opens and closes a conversation without a message. Returns what Antigravity says about it.
+fn survey(input: impl Read, output: impl Write, cwd: &str) -> io::Result<Value> {
+    let mut client = Client::new(input, output, &|_| {});
+    client.initialize()?;
+    let new = client.start(cwd)?;
+    let _ = client.call("session/close", json!({"sessionId":new["sessionId"]}));
+    Ok(new)
+}
+
 /// Runs one turn. Returns the conversation ID and the final text.
 fn exchange(input: impl Read, output: impl Write, turn: &Turn<'_>, report: Report<'_>) -> io::Result<Vec<u8>> {
     let mut client = Client::new(input, output, report);
-    client
-        .call(
-            "initialize",
-            json!({"protocolVersion":1,"clientCapabilities":{},
-                "clientInfo":{"name":"siflux","title":"SiFlux","version":env!("CARGO_PKG_VERSION")}}),
-        )?
-        .map_err(failed)?;
+    client.initialize()?;
     let mut session = None;
     if let Some(id) = turn.resume {
         // A conversation the user removed in Antigravity starts again.
@@ -224,7 +274,7 @@ fn exchange(input: impl Read, output: impl Write, turn: &Turn<'_>, report: Repor
         Some(id) => id,
         None => {
             prompt = format!("{}\n\n{}", turn.intro, turn.request);
-            let new = client.call("session/new", json!({"cwd":turn.cwd,"mcpServers":[]}))?.map_err(failed)?;
+            let new = client.start(turn.cwd)?;
             new["sessionId"].as_str().ok_or_else(|| invalid(NAME))?.to_owned()
         }
     };
@@ -427,13 +477,64 @@ mod tests {
     use std::sync::Mutex;
 
     #[test]
-    fn model_lines_group_thinking_levels() {
-        let text = "Fetching available models...\ngemini-helium-high\tGemini Helium (High)\n\
-            gemini-helium-low\tGemini Helium (Low)\nplain-high\tPlain High\n--bad\tBad\n";
-        let models = parse_models(text);
-        assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["gemini-helium", "plain-high"]);
-        assert_eq!(models[0].display(), "Gemini Helium");
-        assert!(models[0].accepts("high") && !models[0].accepts("xhigh") && !models[1].accepts("high"));
+    fn a_new_conversation_names_models_levels_and_defaults() {
+        let entries = [
+            ("gemini-helium-high", "Gemini Helium (High)"),
+            ("gemini-helium-xhigh", "Gemini Helium (XHigh)"),
+            ("gemini-4-carbon-medium", "Gemini Carbon (Medium)"),
+            ("gemini-4-carbon-low", "Gemini Carbon (Low)"),
+            ("orchestrator", "Orchestrator (Carbon)"),
+            ("plain-high", "Plain High"),
+            ("--bad", "Bad"),
+        ];
+        let entries = entries.map(|(id, name)| json!({"modelId":id,"name":name}));
+        let shown = |current: &str| {
+            let models = parse_models(&json!({"availableModels":entries,"currentModelId":current}));
+            models.iter().map(|m| (m.display(), m.preferred, m.default_level())).collect::<Vec<_>>()
+        };
+        let model = |name: &str, preferred, level| (name.to_owned(), preferred, level);
+        // Its level also applies to other models that accept it.
+        assert_eq!(
+            shown("gemini-helium-high"),
+            [
+                model("Gemini Helium", true, Some("high")),
+                model("Gemini Carbon", false, Some("medium")),
+                model("Orchestrator (Carbon)", false, None),
+                model("Plain High", false, None),
+            ]
+        );
+        assert_eq!(shown("gemini-4-carbon-low")[1], model("Gemini Carbon", true, Some("low")));
+        assert_eq!(shown("orchestrator")[2], model("Orchestrator (Carbon)", true, None));
+        assert_eq!(shown("gone")[0], model("Default", true, None));
+        assert!(parse_models(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn listing_models_sends_no_message() {
+        let new = r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-1","models":{"currentModelId":"m"}}}"#;
+        let mut sent = Vec::new();
+        let result = survey([OK[0], new, OK[2]].join("\n").as_bytes(), &mut sent, "/work").unwrap();
+        assert_eq!(result["models"]["currentModelId"], "m");
+        let sent = String::from_utf8(sent).unwrap();
+        let sent = sent.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["method"].clone());
+        assert_eq!(sent.collect::<Vec<_>>(), ["initialize", "session/new", "session/close"]);
+        let denied = r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}"#;
+        let error = survey([OK[0], denied].join("\n").as_bytes(), Vec::new(), "/work").unwrap_err();
+        assert!(error.to_string().contains("agy login"), "{error}");
+    }
+
+    #[test]
+    fn only_one_named_conversation_is_ever_cleaned() {
+        assert!(conversation("1f131457-7f02-4d73-8507-751766d35af0"));
+        for id in [
+            "",
+            "all",
+            "--older-than",
+            "1f131457-7f02-4d73-8507-751766d35af",
+            "--keep-recent=0000000000000000000000",
+        ] {
+            assert!(!conversation(id), "{id}");
+        }
     }
 
     fn turn<'a>(resume: Option<&'a str>) -> Turn<'a> {
@@ -610,7 +711,11 @@ mod tests {
     #[ignore = "account: Antigravity, no prompt"]
     fn live_antigravity_lists_models() {
         let models = models(&AtomicBool::default()).unwrap();
-        eprintln!("{:?}", models.iter().map(Model::display).collect::<Vec<_>>());
-        assert!(models.len() > 1);
+        eprintln!(
+            "{:?}",
+            models.iter().map(|m| (m.display(), m.preferred, m.default_level())).collect::<Vec<_>>()
+        );
+        let current = models.iter().find(|m| m.preferred).unwrap();
+        assert!(models.len() > 1 && current.id != DEFAULT);
     }
 }

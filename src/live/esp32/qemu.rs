@@ -308,6 +308,9 @@ pub(super) fn run(
             let mut inputs = 0u64;
             let mut external = 0u64;
             let mut high = 0u64;
+            // QEMU takes no command in the first second and treats every contact as open. A sensor
+            // that starts on is therefore described by its other side: open and on.
+            let mut inverted = 0u64;
             for c in plan.inputs.values() {
                 if c.pin >= 64 || valid & (1 << c.pin) == 0 {
                     return Err("Invalid GPIO contact".into());
@@ -316,10 +319,13 @@ pub(super) fn run(
                 if c.pull {
                     external |= 1 << c.pin;
                 }
-                if c.active_high {
+                let invert = c.driven && c.closed;
+                inverted |= u64::from(invert) << c.pin;
+                if c.active_high != invert {
                     high |= 1 << c.pin;
                 }
             }
+            let encode = |command: u128| (command as u64 ^ inverted << 2).to_le_bytes();
             let file = fs::File::options().create_new(true).read(true).write(true).open(sim.join("panel"))?;
             // The original 56 GPIO bytes precede a GPIO mask, 16 channel keys,
             // an eight-byte ownership flag and 100 rows of 16 little-endian mV values.
@@ -356,6 +362,11 @@ pub(super) fn run(
             file.write_all_at(&external.to_le_bytes(), 40)?;
             file.write_all_at(&high.to_le_bytes(), 48)?;
             file.write_all_at(&inputs.to_le_bytes(), 0)?;
+            let first = match sketch.probe {
+                Some(_) => plan.initial(),
+                None => control.panel.lock().map_err(|_| "Panel unavailable")?.0,
+            };
+            file.write_all_at(&encode(first), 8)?;
             write_json(dir, "circuit.json", &json!(sketch.circuit))?;
             result["circuit_sha256"] =
                 json!(sha(&read(&dir.join("circuit.json"), crate::design::MAX_CIRCUIT as u64)?));
@@ -425,7 +436,11 @@ pub(super) fn run(
                         outputs: (direction & outputs).into(),
                     };
                     let command = match sketch.probe {
-                        Some(pin) => probe.tick(start.elapsed().as_millis() as u64, sample, pin),
+                        // The pulse turns the contact to its other side.
+                        Some(pin) => match probe.tick(start.elapsed().as_millis() as u64, sample, pin) {
+                            1 => 1,
+                            pulse => pulse ^ plan.initial(),
+                        },
                         None => {
                             let mut state =
                                 control.panel.lock().map_err(|_| std::io::Error::other("Panel unavailable"))?;
@@ -434,7 +449,7 @@ pub(super) fn run(
                         }
                     };
                     recorder.poll(sample, command)?;
-                    file.write_all_at(&(command as u64).to_le_bytes(), 8)?;
+                    file.write_all_at(&encode(command), 8)?;
                     if bidirectional {
                         tx_pump.poll(
                             control,

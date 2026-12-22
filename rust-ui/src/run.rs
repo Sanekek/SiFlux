@@ -83,8 +83,24 @@ pub struct Contacts {
     held: u128,
     held_adc: Option<String>,
     pub stop: bool,
+    placed: bool,
 }
 impl Contacts {
+    /// Put every part where the circuit says a run starts. Later calls change nothing.
+    pub fn place(&mut self, info: &Value) {
+        if std::mem::replace(&mut self.placed, true) {
+            return;
+        }
+        let plan = &info["interactive"];
+        for input in plan["inputs"].as_object().into_iter().flat_map(|inputs| inputs.values()) {
+            if let (Some(pin @ 0..=69), true) = (input["pin"].as_u64(), input["closed"] == true) {
+                self.closed |= 1 << pin;
+            }
+        }
+        for id in plan["adc"]["controls"].as_object().into_iter().flat_map(|controls| controls.keys()) {
+            self.adc.insert(id.clone(), crate::canvas::start_position(&info["components"][id]));
+        }
+    }
     pub fn press(&mut self, input: &Value, shift: bool) {
         if let Some(pin @ 0..=69) = input["pin"].as_u64() {
             let mask = 1 << pin;
@@ -186,6 +202,13 @@ impl Monitor {
         });
         let task = op.clone();
         let identity = analyzer::fingerprint(&snapshot.bytes);
+        let mut contacts = Contacts::default();
+        if let Some(info) = snapshot.project.check()? {
+            contacts.place(&info);
+            // The sketch may read its inputs before this window draws again.
+            op.panel(contacts.command());
+            op.adc_controls(&contacts.adc);
+        }
         let handle = thread::Builder::new().name("siflux-build".into()).spawn(move || {
             let result = match crate::setup::tools() {
                 Ok(path) => task.run_with_tools(&snapshot.bytes, Some(&path)),
@@ -198,6 +221,7 @@ impl Monitor {
         let live_plain = snapshot.live && snapshot.project.graph.is_none();
         let serial_open = (self.tab == 2 && interactive) || live_plain;
         self.reset_run();
+        self.contacts = contacts;
         self.analyzer.identity = identity;
         self.live_plain = live_plain;
         if serial_open {

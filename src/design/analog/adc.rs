@@ -13,14 +13,6 @@ pub(crate) struct Plan {
     nets: Vec<Vec<String>>,
 }
 
-fn owner(pin: &str) -> &str {
-    pin.split_once('.').map_or(pin, |(id, _)| id)
-}
-
-fn rail(pin: &str) -> bool {
-    matches!(pin, "uno.GND" | "uno.5V" | "uno.3V3")
-}
-
 impl Plan {
     pub(in crate::design) fn partition(graph: &mut Design, nets: &mut Nets) -> Result<Option<Self>, String> {
         let gpios: Vec<_> = graph.esp_adc.iter().copied().collect();
@@ -44,7 +36,7 @@ impl Plan {
         loop {
             let before = ids.len();
             for net in nets.iter() {
-                if net.iter().any(|p| rail(p)) {
+                if net.iter().any(|p| is_rail(p)) {
                     continue;
                 }
                 if net.iter().any(|p| p.starts_with("uno.A") || selected.contains(p) || ids.contains(owner(p))) {
@@ -66,34 +58,15 @@ impl Plan {
         for id in &ids {
             let kind = graph.parts.remove(id).ok_or("Missing ADC component")?;
             match component(&kind).0 {
-                "Potentiometer" | "Photoresistor" | "Switch" | "Pushbutton" => {
-                    controls.insert(id.clone(), kind);
+                kind if handle(kind).is_some() => {
+                    controls.insert(id.clone(), kind.to_owned());
                 }
-                "Resistor" | "Capacitor" | "Inductor" | "Diode" | "Junction" | "Battery" | "Fuse" => (),
+                "Resistor" | "Capacitor" | "Inductor" | "Diode" | "Schottky diode" | "Zener diode"
+                | "Junction" | "Battery" | "Fuse" => (),
                 other => return Err(format!("Use standalone Analog for {other} in the ADC network")),
             }
         }
-        let mut inputs = vec![];
-        for net in nets.iter_mut() {
-            let mut pins = vec![];
-            net.retain(|p| {
-                let adc = p.starts_with("uno.A") || selected.contains(p) || ids.contains(owner(p));
-                if adc || rail(p) {
-                    pins.push(p.clone());
-                }
-                !adc
-            });
-            if pins.iter().any(|p| !rail(p)) {
-                inputs.push(pins);
-            }
-        }
-        nets.retain(|net| !net.is_empty());
-        // Uno GND is the voltage reference even for a direct A0-to-5V wire.
-        if let Some(index) = inputs.iter().position(|net| net.iter().any(|p| p == "uno.GND")) {
-            inputs.swap(0, index);
-        } else {
-            inputs.insert(0, vec!["uno.GND".into()]);
-        }
+        let inputs = split_off(nets, |p| p.starts_with("uno.A") || selected.contains(p) || ids.contains(owner(p)));
         if inputs.len() > 24 || controls.len() > 12 {
             return Err("Live ADC supports 24 nets and 12 controls".into());
         }
@@ -130,15 +103,12 @@ impl Feed {
         }
         let mut settings = BTreeMap::new();
         for (id, &n) in positions {
-            if n > 1000 {
-                return Err("ADC control outside 0–1000".into());
-            }
-            let fraction = f64::from(n) / 1000.;
-            let setting = match plan.controls.get(id).map(String::as_str) {
-                Some("Potentiometer") => Setting::Wiper(fraction),
-                Some("Photoresistor") => Setting::Light(fraction),
-                Some("Pushbutton" | "Switch") if n == 0 || n == 1000 => Setting::Closed(n != 0),
-                _ => return Err("Unknown ADC control or invalid contact".into()),
+            let kind = plan.controls.get(id).ok_or("Unknown ADC control")?;
+            let setting = match handle(kind) {
+                // Tenths of a percent or degree above the lowest level.
+                Some(Handle::Level { low, .. }) => Setting::Level(f64::from(low) + f64::from(n) / 10.),
+                Some(Handle::Toggle { .. }) if n == 0 || n == 1000 => Setting::Closed(n != 0),
+                _ => return Err(format!("Invalid ADC control for {id}")),
             };
             settings.insert(id.clone(), setting);
         }

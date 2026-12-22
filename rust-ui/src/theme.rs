@@ -322,6 +322,7 @@ pub enum ChatIcon {
     Refresh,
     History,
     Copy,
+    Plug,
 }
 
 /// Brand icon size in the header button and in the taller menu rows.
@@ -424,6 +425,15 @@ pub fn paint_chat_icon(p: &Painter, center: Pos2, icon: ChatIcon, color: Color32
             p.rect_stroke(front, 1., stroke, StrokeKind::Middle);
             let back = [(-4., 3.5), (-5., 3.5), (-5., -5.5), (2., -5.5), (2., -4.5)];
             p.add(Shape::line(back.map(|(x, y)| center + vec2(x, y)).to_vec(), stroke));
+        }
+        ChatIcon::Plug => {
+            let stroke = Stroke::new(1.4_f32, color);
+            for x in [-2.5, 2.5] {
+                p.line_segment([center + vec2(x, -7.), center + vec2(x, -3.)], stroke);
+            }
+            let outline = [(-5., -3.), (5., -3.), (5., 0.5), (2.5, 3.5), (-2.5, 3.5), (-5., 0.5)];
+            p.add(Shape::closed_line(outline.map(|(x, y)| center + vec2(x, y)).to_vec(), stroke));
+            p.line_segment([center + vec2(0., 3.5), center + vec2(0., 7.)], stroke);
         }
         ChatIcon::Refresh => {
             // Clockwise arc open at the upper right, ending in a solid arrowhead along its tangent.
@@ -560,13 +570,13 @@ pub fn chat_menu_row(
     ui: &mut Ui,
     label: &str,
     meta: Option<(&str, Color32)>,
-    provider: Option<Provider>,
+    icon: Option<ChatIcon>,
     selected: bool,
     enabled: bool,
     check_right: bool,
 ) -> Response {
     let width = ui.available_width().max(120.);
-    let height = if provider.is_some() { 36. } else { 28. };
+    let height = if icon.is_some() { 36. } else { 28. };
     let (rect, mut res) =
         ui.allocate_exact_size(vec2(width, height), if enabled { Sense::click() } else { Sense::hover() });
     if enabled {
@@ -585,8 +595,12 @@ pub fn chat_menu_row(
         p.rect(rect, 2., fill, stroke, StrokeKind::Inside);
     }
     let mut left = rect.left() + 8.;
-    if let Some(provider) = provider {
-        paint_provider_icon(p, pos2(left + MENU_ICON / 2., rect.center().y), MENU_ICON, provider, enabled);
+    if let Some(icon) = icon {
+        let center = pos2(left + MENU_ICON / 2., rect.center().y);
+        match icon {
+            ChatIcon::Provider(provider) => paint_provider_icon(p, center, MENU_ICON, provider, enabled),
+            _ => paint_chat_icon(p, center, icon, MUTED),
+        }
         left += MENU_ICON + 10.;
     }
     let mut right = rect.right() - 8.;

@@ -21,6 +21,9 @@ struct Part {
     y: i32,
     rotation: u16,
     value: String,
+    /// "on", "off" or "start min max", as in [`Start::parse`]. Empty keeps the state.
+    #[serde(default)]
+    start: String,
 }
 
 #[derive(Deserialize)]
@@ -51,10 +54,12 @@ impl Part {
         if !self.value.is_empty() {
             let number = || self.value.parse::<u32>();
             let property = match self.kind.as_str() {
-                "Resistor" | "Potentiometer" | "Photoresistor" => Property::Ohms(number()?),
+                "Resistor" | "Potentiometer" | "Photoresistor" | "Thermistor" | "DC motor" => {
+                    Property::Ohms(number()?)
+                }
                 "Capacitor" => Property::Picofarads(number()?),
                 "Inductor" => Property::Nanohenries(number()?),
-                "Battery" => Property::Millivolts(number()?),
+                "Battery" | "Zener diode" => Property::Millivolts(number()?),
                 "Fuse" => Property::Milliamps(number()?),
                 "LED" => Property::Color(serde_json::from_value(json!(self.value))?),
                 _ => return Err("This part has no editable value".into()),
@@ -72,6 +77,9 @@ impl Part {
                     format!("New {} requires a value in {unit}, for example \"{example}\".", self.kind).into()
                 );
             }
+        }
+        if !self.start.is_empty() {
+            plan.controls.insert(id.clone(), Start::parse(&self.start, &self.kind)?);
         }
         let mut position = [self.x, self.y];
         if !free && plan.layout.get(&id) != Some(&position) {
@@ -106,7 +114,9 @@ fn part_lines(plan: &Design) -> BTreeMap<&str, String> {
         let (_, default) = component(kind);
         let property =
             plan.properties.get(id).or(default.as_ref()).map(|p| format!(" {}", json!(p))).unwrap_or_default();
-        lines.insert(id.as_str(), format!("{id}  {kind}{property}  ({x}, {y})  {angle}°"));
+        let start =
+            plan.controls.get(id).map(|control| format!("  starts {}", control.text(kind))).unwrap_or_default();
+        lines.insert(id.as_str(), format!("{id}  {kind}{property}{start}  ({x}, {y})  {angle}°"));
     }
     lines
 }
@@ -342,6 +352,7 @@ fn apply(free: bool, graph: Value, reply: Proposal) -> crate::Result<Value> {
         next.layout.remove(&id);
         next.rotations.remove(&id);
         next.properties.remove(&id);
+        next.controls.remove(&id);
         let prefix = format!("{id}.");
         next.wires.retain(|pair| !pair.iter().any(|pin| pin.starts_with(&prefix)));
         touched.insert(id);
@@ -502,6 +513,44 @@ mod tests {
         assert!(deleted["design"]["graph"]["rotations"].is_null());
         assert!(deleted["changes"].as_str().unwrap().contains("- lamp.K ↔ uno.GND"));
         assert_eq!(deleted["design"]["ready"], false);
+    }
+
+    #[test]
+    fn start_states_are_proposed_kept_and_removed() {
+        let part = |id: &str, kind: &str, start: &str| json!({"id":id,"kind":kind,"value":"","start":start,"x":300,"y":60,"rotation":0});
+        let reply = |parts: Value, remove: Value| json!({"summary":"Set states","sketch":"","parts":parts,"remove":remove,"connect":[],"disconnect":[]});
+        let parts = json!([part("s", "Switch", "on"), part("t", "Thermistor", "30 -10 60")]);
+        let added = propose(&blank(), &reply(parts, json!([]))).unwrap();
+        let graph = &added["design"]["graph"];
+        assert_eq!(graph["controls"], json!({"s":{"on":true},"t":{"level":{"start":30,"min":-10,"max":60}}}));
+        let changes = added["changes"].as_str().unwrap();
+        assert!(changes.contains("starts on") && changes.contains("starts at 30 °C, -10 to 60 °C"), "{changes}");
+        // An empty start keeps the state. A bare number keeps the full range.
+        let mut moved = part("s", "Switch", "");
+        moved["x"] = json!(500);
+        let parts = json!([moved, part("t", "Thermistor", "40")]);
+        let kept = propose(graph, &reply(parts, json!([]))).unwrap();
+        assert_eq!(
+            kept["design"]["graph"]["controls"],
+            json!({"s":{"on":true},"t":{"level":{"start":40,"min":-40,"max":125}}})
+        );
+        let removed = propose(graph, &reply(json!([]), json!(["s"]))).unwrap();
+        assert!(removed["design"]["graph"]["controls"]["s"].is_null());
+        for (kind, start) in [
+            ("Switch", "30"),
+            ("Switch", "ON"),
+            ("Thermistor", "on"),
+            ("Thermistor", "20 30 40"),
+            ("Thermistor", "20 -50 40"),
+            ("Thermistor", "20 10"),
+            ("Thermistor", "20.5"),
+            ("Resistor", "on"),
+        ] {
+            assert!(
+                propose(&blank(), &reply(json!([part("p", kind, start)]), json!([]))).is_err(),
+                "{kind} {start}"
+            );
+        }
     }
 
     #[test]

@@ -493,16 +493,43 @@ impl App {
             status.max.x = volume.left() - 14.;
         }
         let p = ui.painter().with_clip_rect(status);
+        let small = |line: &str, color| p.layout_no_wrap(line.to_owned(), FontId::monospace(12.), color);
         let line = if self.editor.notice.is_empty() { &self.notice } else { &self.editor.notice };
-        let notice = p.layout_no_wrap(line.clone(), FontId::monospace(12.), MUTED);
-        if status.width() > notice.size().x + 300. {
-            let (line, col) = (self.editor.line + 1, self.editor.column + 1);
-            let place = if self.bridge.listening() { "Local · MCP bridge on" } else { "Local" };
-            let info = format!("{place}   ·   Ln {line}, Col {col}   ·   UTF-8");
-            text(&p, status.right_center(), Align2::RIGHT_CENTER, &info, 12., MUTED);
-        }
+        let notice = small(line, MUTED);
+        let width = notice.size().x;
         p.galley(status.left_center() - vec2(0., notice.size().y / 2.), notice, MUTED);
         ui.interact(status, ui.id().with("status"), Sense::hover()).on_hover_text(line);
+        const GAP: f32 = 50.;
+        let external = self.bridge.listening().then(|| small("External apps on", MUTED));
+        let taken = width + external.as_ref().map_or(0., |label| label.size().x + GAP);
+        if status.width() > taken + 300. {
+            let (line, col) = (self.editor.line + 1, self.editor.column + 1);
+            let info = small(&format!("Local   ·   Ln {line}, Col {col}   ·   UTF-8"), MUTED);
+            let at = status.right_center() - info.size() * vec2(1., 0.5);
+            p.galley(at, info, MUTED);
+            if let Some(label) = external {
+                let rect = Rect::from_min_size(at - vec2(label.size().x + GAP, 0.), label.size());
+                let link = ui
+                    .interact(rect.expand2(vec2(6., 7.)), ui.id().with("external-apps"), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text("See connected apps or turn this off");
+                let hot = link.hovered() || link.has_focus();
+                p.galley_with_override_text_color(rect.min, label, if hot { INK } else { MUTED });
+                if hot {
+                    p.hline(rect.x_range(), rect.bottom(), Stroke::new(1_f32, INK));
+                }
+                p.text(
+                    rect.right_center() + vec2(GAP / 2., 0.),
+                    Align2::CENTER_CENTER,
+                    "·",
+                    FontId::monospace(12.),
+                    MUTED,
+                );
+                if link.clicked() {
+                    self.dialog = Some(Dialog::ExternalApps(Default::default()));
+                }
+            }
+        }
     }
     fn output_panel(&mut self, ctx: &Context, frame: Frame, size: Vec2, reviewing: bool, wide_capture: bool) {
         use crate::run::Destination;

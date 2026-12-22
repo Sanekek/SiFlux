@@ -181,6 +181,79 @@ fn local_providers_detect_models_and_reply_through_the_same_review() {
     assert!(app.agent.model_name().is_none());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn external_apps_are_set_up_from_the_provider_menu_or_preferences() {
+    use crate::assistant::bridge::Call;
+    let (fixture, mut app, ctx) = desktop();
+    let runtime = fixture.0.join("run");
+    embedded_lab::platform::create_dir(&runtime).unwrap();
+    app.bridge.runtime = Some(runtime);
+    let provider = app.agent.provider;
+    let open = |app: &mut App| {
+        dialog_click(app, &ctx, &format!("{}▾", provider.label()));
+        let shown = dialog_labels(app, &ctx);
+        assert!(shown.contains("EXTERNAL APPS"), "{shown}");
+        dialog_click(app, &ctx, "Claude Desktop, Cursor…");
+        assert!(matches!(app.dialog, Some(Dialog::ExternalApps(_))));
+        assert_eq!(app.agent.provider, provider, "the chat keeps its provider");
+    };
+    assert_eq!(app.external_apps_status().0, "Off");
+    open(&mut app);
+    dialog_click(&mut app, &ctx, "Let external apps connect");
+    app.poll_bridge(&ctx);
+    assert!(app.bridge.listening(), "{:?}", app.bridge.error);
+    assert_eq!(app.external_apps_status().0, "On");
+    let shown = dialog_labels(&mut app, &ctx);
+    assert!(shown.contains("Waiting for an app") && shown.contains("External apps on"), "{shown}");
+    dialog_click(&mut app, &ctx, "Copy setup");
+    assert!(dialog_labels(&mut app, &ctx).contains("Copied"));
+    // A client that connects meanwhile is asked about right away.
+    let ask = |app: &mut App, connection, name: &str| {
+        let (call, answer) = Call::new(connection, name.into(), "get_project".into(), json!({}));
+        app.bridge_call(call);
+        app.poll_bridge(&ctx);
+        answer
+    };
+    let reply = ask(&mut app, 1, "Cursor 3");
+    dialog_click(&mut app, &ctx, "Allow");
+    assert!(reply.try_recv().unwrap()["ok"].is_object() && app.dialog.is_none());
+    // The status bar leads back to the window, which names the client.
+    dialog_click(&mut app, &ctx, "External apps on");
+    let shown = dialog_labels(&mut app, &ctx);
+    assert!(shown.contains("Cursor 3") && shown.contains("Allowed"), "{shown}");
+    // A failed save changes nothing.
+    let blocked = fixture.root().join(".rust-preferences.tmp");
+    fs::create_dir(&blocked).unwrap();
+    dialog_click(&mut app, &ctx, "Let external apps connect");
+    assert!(app.bridge.enabled);
+    fs::remove_dir(&blocked).unwrap();
+    dialog_click(&mut app, &ctx, "Close");
+    assert!(app.dialog.is_none());
+    // From Preferences, choices that are not applied yet survive, even when a client asks.
+    app.dialog =
+        Some(Dialog::Preferences { dev: true, ai_disabled: false, save_chats: false, confirm_hardware: false });
+    let draft = |app: &App| {
+        matches!(app.dialog, Some(Dialog::Preferences { dev: true, save_chats: false, .. })) && !app.dev
+    };
+    dialog_click(&mut app, &ctx, "Set up…");
+    dialog_click(&mut app, &ctx, "Back");
+    assert!(draft(&app));
+    dialog_click(&mut app, &ctx, "Set up…");
+    let reply = ask(&mut app, 2, "Claude");
+    dialog_click(&mut app, &ctx, "Deny");
+    assert!(reply.try_recv().unwrap()["error"].is_string() && draft(&app));
+    app.dialog = None;
+    open(&mut app);
+    let shown = dialog_labels(&mut app, &ctx);
+    assert!(shown.contains("Declined"), "{shown}");
+    dialog_click(&mut app, &ctx, "Let external apps connect");
+    app.poll_bridge(&ctx);
+    assert!(!app.bridge.listening() && app.bridge.clients.is_empty());
+    drop(app);
+    assert!(!fixture.app().bridge.enabled, "turning it off is remembered");
+}
+
 #[test]
 fn mcp_clients_need_access_and_every_change_is_reviewed() {
     use crate::assistant::bridge::{Call, Event as Bridged};
@@ -775,13 +848,8 @@ fn disabling_ai_cancels_chat_and_survives_restart() {
     app.agent.scripted = Some(answer().to_string());
     app.send_agent("hello", ctx.clone()).unwrap();
     app.agent.turbo = true;
-    app.dialog = Some(Dialog::Preferences {
-        dev: false,
-        ai_disabled: false,
-        save_chats: true,
-        confirm_hardware: false,
-        bridge: false,
-    });
+    app.dialog =
+        Some(Dialog::Preferences { dev: false, ai_disabled: false, save_chats: true, confirm_hardware: false });
     dialog_click(&mut app, &ctx, "Disable AI features");
     dialog_click(&mut app, &ctx, "Apply");
     assert_eq!(app.notice, "Ready");
@@ -802,7 +870,7 @@ fn disabling_ai_cancels_chat_and_survives_restart() {
     assert!(app.agent.limits.scripted.is_some());
     app.new_project("Circuit");
     assert!(app.wiring && !app.project.files.contains_key("AGENTS.md"));
-    app.apply_preferences(false, false, true, true, false).unwrap();
+    app.apply_preferences(false, false, true, true).unwrap();
     assert!(app.confirm_hardware);
     assert!(dialog_labels(&mut app, &ctx).contains("Codex"));
     assert!(app.agent.limits.scripted.is_none());

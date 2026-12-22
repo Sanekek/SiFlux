@@ -52,17 +52,14 @@ impl App {
         ai_disabled: bool,
         save_chats: bool,
         confirm_hardware: bool,
-        bridge: bool,
     ) -> Result<()> {
-        let old = (self.dev, self.ai_disabled, self.save_chats, self.confirm_hardware, self.bridge.enabled);
-        (self.dev, self.ai_disabled, self.save_chats, self.confirm_hardware, self.bridge.enabled) =
-            (dev, ai_disabled, save_chats, confirm_hardware, bridge);
+        let old = (self.dev, self.ai_disabled, self.save_chats, self.confirm_hardware);
+        (self.dev, self.ai_disabled, self.save_chats, self.confirm_hardware) =
+            (dev, ai_disabled, save_chats, confirm_hardware);
         if let Err(error) = self.save_preferences() {
-            (self.dev, self.ai_disabled, self.save_chats, self.confirm_hardware, self.bridge.enabled) = old;
+            (self.dev, self.ai_disabled, self.save_chats, self.confirm_hardware) = old;
             return Err(error);
         }
-        // Applying again retries a failed start once.
-        self.bridge.error = None;
         if old.1 != ai_disabled {
             if ai_disabled {
                 if self.agent.verifying {

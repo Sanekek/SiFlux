@@ -109,12 +109,15 @@ Local servers and API services are listed the same way; services need a key
 first. Ollama hides remote and embedding models. The Codex **5h** and **7d**
 bars read account limits without sending chat or project data.
 
-Until you pick a model, SiFlux follows the default Codex or Claude Code reports
-and shows its name. Codex also reports a default thinking level. Other models
-with levels start at Medium, or the closest level they accept, and SiFlux sends
-the level it shows. Models without levels show none. **Default** appears when
-the client does not name its default: always for Antigravity, and for the others
-while their list is unavailable.
+Until you pick a model, SiFlux follows the default Codex, Claude Code or
+Antigravity reports and shows its name. Codex and Antigravity also report a
+default thinking level. Other models with levels start at Medium, or the closest
+level they accept, and SiFlux sends the level it shows. Models without levels
+show none. **Default** appears only while the client's list is unavailable or
+does not name its default.
+
+Antigravity reports its models only for an open conversation. SiFlux opens an
+empty one, closes it and deletes exactly that one from Antigravity's history.
 
 ## Chat history
 
@@ -129,14 +132,18 @@ circuit** delete it, except pinned chats. Saving a project first keeps its chats
 
 ## MCP bridge
 
-External clients such as Claude Desktop or Cursor can read the open project and
-propose changes.
+External apps such as Claude Desktop or Cursor can read the open project and
+propose changes. The chat stays in that app.
 
-1. Tick **Edit → Preferences… → MCP bridge for external clients**.
-2. Use **Copy client setup** and add the entry to the client. It runs
-   `siflux mcp` over stdio, so keep the binary at that path.
-3. Approve the client in SiFlux on its first call. Access lasts until it
+1. Open the provider menu above the chat, choose **External apps** and tick
+   **Let external apps connect**. **Edit → Preferences…** leads there too.
+2. Use **Copy setup** and add the entry to the app's MCP settings. It
+   runs `siflux mcp` over stdio, so keep the binary at that path.
+3. Approve the app in SiFlux on its first call. Access lasts until it
    disconnects or another project opens.
+
+The window lists the apps that made a request. While external apps may connect,
+the status bar says so and opens the same window.
 
 | Tool | Effect |
 | --- | --- |

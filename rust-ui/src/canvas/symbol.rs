@@ -10,31 +10,66 @@ pub fn lead(kind: &str) -> f32 {
     match kind {
         "Battery" | "Capacitor" => 24.,
         "Inductor" => 44.,
-        "LED" | "Diode" | "Buzzer" => 32.,
+        "LED" | "Diode" | "Schottky diode" | "Zener diode" | "Buzzer" => 32.,
         "Ground" | "Junction" => 0.,
         _ => 40.,
     }
 }
+/// Parts with a terminal below them.
+pub fn low(kind: &str) -> bool {
+    matches!(kind, "Potentiometer" | "Slide switch") || kind.ends_with(" sensor")
+}
+/// Parts with rows of terminals on their sides.
+pub fn tall(kind: &str) -> bool {
+    row(kind, 0).is_some()
+}
+/// The side and height of a terminal of a tall part.
+pub fn row(kind: &str, terminal: usize) -> Option<(f32, f32)> {
+    const ROWS: [f32; 3] = [-40., 0., 40.];
+    match (kind, terminal) {
+        ("RGB LED" | "Relay", 0..3) => Some((-1., ROWS[terminal])),
+        ("RGB LED", 3) => Some((1., 0.)),
+        ("Relay", 3..6) => Some((1., ROWS[terminal - 3])),
+        _ => None,
+    }
+}
+pub fn rgb_tint(color: &str) -> Color32 {
+    match color {
+        "R" => rgb(0xeb9388),
+        "G" => rgb(0x92c9a6),
+        _ => rgb(0x8dbceb),
+    }
+}
 pub struct State {
+    /// Shines, sounds, turns or detects. A contact is closed.
     pub lit: bool,
     pub tint: Color32,
+    /// From 0 at the lowest level to 1 at the highest.
     pub setting: Option<f32>,
+    /// Which of red, green and blue shine.
+    pub colors: [bool; 3],
 }
 impl Default for State {
     fn default() -> Self {
-        Self { lit: false, tint: rgb(0xeb9388), setting: None }
+        Self { lit: false, tint: rgb(0xeb9388), setting: None, colors: [false; 3] }
     }
 }
 pub fn icon(p: &Painter, mid: Pos2, kind: &str) {
-    paint(p, mid, kind, 0.52, 0, 46., State::default());
+    if tall(kind) {
+        paint(p, mid, kind, 0.29, 0, 46., State::default());
+    } else {
+        paint(p, mid, kind, 0.52, 0, 46., State::default());
+    }
 }
 pub fn draw(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, state: State) {
     paint(p, mid, kind, z, deg, lead(kind), state);
 }
 fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state: State) {
-    let State { lit, tint, setting } = state;
+    let State { lit, tint, setting, colors } = state;
     let point = |x: f32, y: f32| mid + rotate(vec2(x, y), deg) * z;
-    let highlight = lit && matches!(kind, "Buzzer" | "Potentiometer" | "Photoresistor");
+    let highlight = lit
+        && (matches!(kind, "Buzzer" | "Potentiometer" | "Photoresistor" | "Thermistor" | "Relay" | "DC motor")
+            || kind.ends_with(" sensor"));
     let ink = Stroke::new(2.2 * z, if highlight { rgb(0x48d4be) } else { rgb(0xe1e3e6) });
     let line = |x, y, u, v| {
         p.line_segment([point(x, y), point(u, v)], ink);
@@ -64,7 +99,7 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
                 p.add(epaint::TextShape::new(start, galley, ink).with_angle(angle));
             }
         }
-        "LED" | "Diode" => {
+        "LED" | "Diode" | "Schottky diode" | "Zener diode" => {
             leads(12.);
             p.add(Shape::convex_polygon(
                 vec![point(-12., -13.), point(12., 0.), point(-12., 13.)],
@@ -72,6 +107,20 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
                 ink,
             ));
             line(12., -13., 12., 13.);
+            match kind {
+                // Both ends of the cathode bend back, squarely or like a Z.
+                "Schottky diode" => {
+                    for (side, bend) in [(1., -13.), (-1., 13.)] {
+                        line(12., bend, 12. + 6. * side, bend);
+                        line(12. + 6. * side, bend, 12. + 6. * side, bend + 5. * side);
+                    }
+                }
+                "Zener diode" => {
+                    line(12., -13., 18., -17.);
+                    line(12., 13., 6., 17.);
+                }
+                _ => (),
+            }
             if kind == "LED" {
                 for x in [1., 13.] {
                     p.arrow(point(x, -14.), rotate(vec2(12., -12.), deg) * z, Stroke::new(2. * z, tint));
@@ -86,13 +135,131 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
             let h = if kind == "Battery" { 9. } else { 16. };
             line(gap, -h, gap, h);
         }
-        "Pushbutton" | "Switch" => {
+        "RGB LED" => {
+            for (row, (on, color)) in colors.into_iter().zip(["R", "G", "B"]).enumerate() {
+                let y = row as f32 * 40. - 40.;
+                line(-span, y, -12., y);
+                line(10., y, 22., y);
+                p.add(Shape::convex_polygon(
+                    vec![point(-12., y - 11.), point(10., y), point(-12., y + 11.)],
+                    if on { rgb_tint(color) } else { Color32::TRANSPARENT },
+                    Stroke::new(2.2 * z, rgb_tint(color)),
+                ));
+                line(10., y - 11., 10., y + 11.);
+            }
+            line(22., -40., 22., 40.);
+            line(22., 0., span, 0.);
+        }
+        "Relay" => {
+            let coil = Rect::from_two_pos(point(-20., -12.), point(-6., 12.));
+            p.rect_stroke(coil, 0., ink, StrokeKind::Middle);
+            line(-20., 8., -6., -8.);
+            line(-span, 0., -20., 0.);
+            for y in [-1., 1.] {
+                line(-span, y * 40., -13., y * 40.);
+                line(-13., y * 40., -13., y * 12.);
+                line(span, y * 40., 20., y * 40.);
+                line(20., y * 40., 20., y * 16.);
+            }
+            line(span, 0., 6., 0.);
+            p.circle_filled(point(6., 0.), 3. * z, ink.color);
+            line(6., 0., 20., if lit { -16. } else { 16. });
+        }
+        "DC motor" => {
+            leads(17.);
+            p.circle_stroke(mid, 17. * z, ink);
+            p.text(mid, Align2::CENTER_CENTER, "M", FontId::monospace(18. * z), ink.color);
+        }
+        "Slide switch" => {
+            leads(20.);
+            for (x, y) in [(-17., 0.), (17., 0.), (0., 20.)] {
+                p.circle_stroke(point(x, y), 3. * z, ink);
+            }
+            line(0., 32., 0., 23.);
+            line(0., 17., if lit { 15. } else { -15. }, 3.);
+        }
+        "Reed switch" => {
+            // Two blades in a glass tube.
+            leads(26.);
+            p.rect_stroke(
+                Rect::from_two_pos(point(-28., -10.), point(28., 10.)),
+                CornerRadius::same((10. * z) as u8),
+                ink,
+                StrokeKind::Middle,
+            );
+            line(-26., 0., 6., if lit { 0. } else { -5. });
+            line(-6., 3., 26., 3.);
+            line(26., 0., 26., 3.);
+        }
+        "Tilt switch" => {
+            // The ball rolls onto both contacts.
+            leads(24.);
+            rect(24., 11.);
+            let x = if lit { 14. } else { -14. };
+            p.circle_filled(point(x, 3.), 7. * z, ink.color);
+            line(24., 0., 12., 0.);
+        }
+        kind if kind.ends_with(" sensor") => {
+            leads(26.);
+            line(0., 18., 0., 32.);
+            rect(26., 18.);
+            if let Some(level) = setting {
+                let bar = Rect::from_two_pos(point(-23., 15.), point(-23. + level * 46., 10.));
+                p.rect_filled(bar, 1., rgb(0x8dbceb));
+            }
+            let arc = |x: f32, y: f32, r: f32, from: f32, to: f32| {
+                let points = (0..=12)
+                    .map(|n| {
+                        let angle = (from + (to - from) * n as f32 / 12.).to_radians();
+                        point(x + r * angle.cos(), y - r * angle.sin())
+                    })
+                    .collect();
+                p.add(Shape::line(points, ink));
+            };
+            match kind {
+                "Moisture sensor" => {
+                    arc(0., 1., 6., 150., 390.);
+                    line(-5.2, -2., 0., -13.);
+                    line(5.2, -2., 0., -13.);
+                }
+                "Water sensor" => {
+                    for y in [-8., 0.] {
+                        for x in [-10., 10.] {
+                            arc(x - 5., y, 5., 0., 180.);
+                            arc(x + 5., y, 5., 180., 360.);
+                        }
+                    }
+                }
+                "Motion sensor" => {
+                    for r in [6., 11., 16.] {
+                        arc(-10., 0., r, -45., 45.);
+                    }
+                    p.circle_filled(point(-10., 0.), 2.5 * z, ink.color);
+                }
+                "Obstacle sensor" => {
+                    line(-14., -5., 8., -5.);
+                    line(8., 5., -14., 5.);
+                    line(-14., 5., -9., 1.);
+                    line(-14., 5., -9., 9.);
+                    line(12., -11., 12., 11.);
+                }
+                _ => {
+                    p.circle_filled(point(0., -2.), 3.5 * z, ink.color);
+                    arc(0., -2., 9., 0., 360.);
+                }
+            }
+        }
+        "Pushbutton" | "Switch" | "Limit switch" => {
             leads(20.);
             for x in [-17., 17.] {
                 p.circle_stroke(point(x, 0.), 3. * z, ink);
             }
-            if kind == "Switch" {
+            if kind != "Pushbutton" {
                 line(-17., 0., if lit { 17. } else { 12. }, if lit { 0. } else { -15. });
+                if kind == "Limit switch" {
+                    // The roller that something pushes down.
+                    p.circle_stroke(point(2., if lit { -7. } else { -17. }), 5. * z, ink);
+                }
             } else {
                 let y = if lit { -3. } else { -13. };
                 line(-21., y, 21., y);
@@ -148,11 +315,17 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
                 let wiper = (setting.unwrap_or(0.5) - 0.5) * 40.;
                 p.arrow(point(0., 32.), rotate(vec2(wiper, -23.), deg) * z, ink);
             }
+            if matches!(kind, "Photoresistor" | "Thermistor")
+                && let Some(level) = setting
+            {
+                let bar = Rect::from_two_pos(point(-21., -5.), point(-21. + level * 42., 5.));
+                p.rect_filled(bar, 1., rgb(if kind == "Thermistor" { 0xeb9388 } else { 0xf2cc93 }));
+            }
+            if kind == "Thermistor" {
+                line(-26., 16., -16., 16.);
+                line(-16., 16., 18., -16.);
+            }
             if kind == "Photoresistor" {
-                if let Some(light) = setting {
-                    let bar = Rect::from_two_pos(point(-21., -5.), point(-21. + light * 42., 5.));
-                    p.rect_filled(bar, 1., rgb(0xf2cc93));
-                }
                 for x in [-8., 4.] {
                     p.arrow(point(x - 8., -24.), rotate(vec2(8., 10.), deg) * z, ink);
                 }

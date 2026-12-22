@@ -119,6 +119,7 @@ impl Review {
             v["kind"].as_str().unwrap_or_default()
         }
         let value = |v: &Value| property(kind(v)).map(|q| q.display(v)).unwrap_or_default();
+        let start = |v: &Value| control::start(v).map(|start| start.text(kind(v))).unwrap_or_else(|| "—".into());
         let mut details = vec![];
         let mut name = kind(if b.is_null() { a } else { b }).to_owned();
         if let (Some(prev), Some(next)) = (self.before.diagram.parts.get(id), self.after.diagram.parts.get(id)) {
@@ -133,6 +134,10 @@ impl Review {
                     if new.is_empty() { "—" } else { &new }
                 ));
             }
+            let (old, new) = (start(a), start(b));
+            if old != new {
+                details.push(format!("starts {} → {}", old, new));
+            }
             if prev.angle != next.angle {
                 details.push(format!("{}° → {}°", prev.angle, next.angle));
             }
@@ -143,9 +148,13 @@ impl Review {
                 details.push("wiring".into());
             }
         } else {
-            let v = value(if b.is_null() { a } else { b });
+            let (part, side) = if b.is_null() { (a, &self.before) } else { (b, &self.after) };
+            let v = value(part);
             if !v.is_empty() {
                 details.push(v);
+            }
+            if !side.info["graph"]["controls"][id].is_null() {
+                details.push(format!("starts {}", start(part)));
             }
         }
         let mut line = format!("{id}  ·  {name}");

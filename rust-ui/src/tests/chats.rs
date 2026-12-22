@@ -264,13 +264,13 @@ fn builds_are_kept_with_the_reply_they_belong_to() {
 #[test]
 fn saving_can_be_turned_off_and_failures_never_block_the_chat() {
     let (fixture, mut app, ctx) = desktop();
-    app.apply_preferences(false, false, false, false, false).unwrap();
+    app.apply_preferences(false, false, false, false).unwrap();
     talk(&mut app, &ctx, "Private", answer());
     assert!(!fixture.root().join(".siflux-chats").exists() && app.agent.chat.is_none());
     drop(app);
     let mut app = fixture.app();
     assert!(!app.save_chats);
-    app.apply_preferences(false, false, true, false, false).unwrap();
+    app.apply_preferences(false, false, true, false).unwrap();
     fs::write(fixture.root().join(".siflux-chats"), "in the way").unwrap();
     talk(&mut app, &ctx, "Hello", answer());
     assert!(app.notice.starts_with("Chat not saved."), "{}", app.notice);

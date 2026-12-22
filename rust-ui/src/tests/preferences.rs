@@ -153,9 +153,9 @@ fn dev_preference_round_trips_and_old_files_still_load() {
 #[test]
 fn failed_preference_save_does_not_enable_ai() {
     let (fixture, mut app, ctx) = desktop();
-    app.apply_preferences(false, true, true, false, false).unwrap();
+    app.apply_preferences(false, true, true, false).unwrap();
     fs::create_dir(fixture.root().join(".rust-preferences.tmp")).unwrap();
-    assert!(app.apply_preferences(true, false, true, true, false).is_err());
+    assert!(app.apply_preferences(true, false, true, true).is_err());
     assert!(app.ai_disabled && !app.dev && !app.confirm_hardware);
     assert!(app.send_agent("hello", ctx).is_err());
 }

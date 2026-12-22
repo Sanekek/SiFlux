@@ -1,10 +1,16 @@
-use super::*;
+use super::{control::Bound, *};
 use eframe::egui::text::{CCursor, CCursorRange};
 
 fn help(kind: &str) -> &'static str {
     match kind {
-        "LED" | "Diode" => {
+        "LED" | "Diode" | "Schottky diode" => {
             "A is the anode, K the cathode. Analog uses a forward knee and series resistance. F5 requires a series resistor."
+        }
+        "RGB LED" => {
+            "Three LEDs with a common cathode. Connect K to GND and each color you use through its own resistor to a digital pin. HIGH lights the color. F5 shows each color on or off, not PWM brightness."
+        }
+        "Zener diode" => {
+            "Conducts from K to A above its Zener voltage. Use it with a series resistor in Analog, on analog inputs or on the switched side of a relay."
         }
         "Resistor" => "Pins 1 and 2 are interchangeable. Select a resistor to set its value.",
         "Potentiometer" => {
@@ -18,6 +24,34 @@ fn help(kind: &str) -> &'static str {
         }
         "Battery" => "Set the voltage for Analog. For F5 match the board’s pull-up supply.",
         "Fuse" => "Analog opens the fuse above its current rating until the next run. F5 assumes an intact link.",
+        "Slide switch" => {
+            "C connects to 1 or to 2. Wire C to a digital pin and the ends to the logic supply and GND, or use C and one end like a switch."
+        }
+        "Limit switch" => "Closes while something pushes its lever. Wire it like a pushbutton.",
+        "Reed switch" => "Closes while a magnet is near. Wire it like a switch.",
+        "Tilt switch" => "Closes when it is tilted. Wire it like a switch.",
+        "Thermistor" => {
+            "NTC with B = 3950. Set its resistance at 25 °C, then vary the temperature. Use a divider on an analog input. A digital pin sees only cold or hot."
+        }
+        "Moisture sensor" => {
+            "Drives OUT from VCC when dry to GND when wet. Wire VCC to the logic supply. Read it with analogRead, or with INPUT as dry or wet."
+        }
+        "Water sensor" => {
+            "Drives OUT from GND when dry to VCC when wet. Wire VCC to the logic supply. Read it with analogRead, or with INPUT as dry or wet."
+        }
+        "Motion sensor" => {
+            "PIR module. OUT is HIGH while something moves. Wire VCC to the logic supply and use INPUT."
+        }
+        "Obstacle sensor" => {
+            "Infrared module. OUT is LOW while something is in front of it. Wire VCC to the logic supply and use INPUT."
+        }
+        "Touch sensor" => "OUT is HIGH while it is touched. Wire VCC to the logic supply and use INPUT.",
+        "Relay" => {
+            "Module with a driver. HIGH on IN connects COM to NO, otherwise COM touches NC. Wire VCC to the supply. Give the load its own supply through COM, never a digital pin."
+        }
+        "DC motor" => {
+            "Turns above about 1 V. A digital pin cannot power it, so switch it with a relay. Set the winding resistance for its current."
+        }
         "Switch" => {
             "Closing connects A and B. Active-low (open HIGH, closed LOW): return B to GND and use INPUT_PULLUP, or INPUT with a pull-up resistor to the logic supply. Active-high (open LOW, closed HIGH): return B to the logic supply and use INPUT with a pull-down resistor to GND; ESP can use INPUT_PULLDOWN except on classic GPIO34–39, which require external pulls in either direction. AVR has no internal pull-down."
         }
@@ -171,6 +205,11 @@ impl Canvas {
             }
             return self.error.is_empty();
         }
+        if let Some((bound, value)) = self.level.take() {
+            self.error.clear();
+            self.change_start(g, |start| control::moved(start, bound, value));
+            return self.error.is_empty();
+        }
         if let Some(text) = self.field.take()
             && let Some((kind, shown)) = self.common()
             && text != shown
@@ -196,6 +235,74 @@ impl Canvas {
         }
         Some((kind, if same { q.display(first) } else { String::new() }))
     }
+    /// Where the selected parts start, if they are of one kind, and whether they all start alike.
+    fn common_start(&self) -> Option<(&Value, Start, bool)> {
+        let first = &self.info["components"][self.selected.first()?];
+        let start = control::start(first)?;
+        let mut same = true;
+        for id in &self.selected {
+            let component = &self.info["components"][id];
+            if component["kind"] != first["kind"] {
+                return None;
+            }
+            same &= component["control"] == first["control"];
+        }
+        Some((first, start, same))
+    }
+    /// How the selected parts start, and between which levels they move.
+    fn start_rows(&mut self, ui: &mut Ui, g: &mut Value, row: Rect) {
+        let Some((component, start, same)) = self.common_start() else { return };
+        let kind = component["kind"].as_str().unwrap_or_default();
+        let caption = |ui: &Ui, row: Rect, name: &str| {
+            let at = row.left_center();
+            let label = ui.painter().text(at, Align2::LEFT_CENTER, name, FontId::monospace(13.), INK);
+            row.with_min_x(label.right() + 10.)
+        };
+        let Some(level) = Level::of(component) else {
+            let states = control::states(kind);
+            let shown = if same { states[usize::from(start == Start::On(true))] } else { "Mixed" };
+            let rect = caption(ui, row, "Starts");
+            if let Some(on) = combo(ui, rect, "start", shown, [(false, states[0]), (true, states[1])], false) {
+                self.change_start(g, |_| Start::On(on));
+            }
+            return;
+        };
+        let range = row.translate(vec2(0., 44.));
+        let first = caption(ui, row, "Starts at");
+        let second = caption(ui, range, "Range");
+        let (min, max) = second.split_left_right_at_fraction(0.5);
+        text(ui.painter(), second.center(), Align2::CENTER_CENTER, "to", 13., MUTED);
+        let limits = |a, b| if same { a..=b } else { level.low..=level.high };
+        for (bound, rect, value, limits) in [
+            (Bound::Start, first, level.start, limits(level.min, level.max)),
+            (Bound::Min, min.with_max_x(min.right() - 15.), level.min, limits(level.low, level.max - 1)),
+            (Bound::Max, max.with_min_x(max.left() + 15.), level.max, limits(level.min + 1, level.high)),
+        ] {
+            let editing = self.level.filter(|(edited, _)| *edited == bound).map(|(_, value)| value);
+            let mut number = editing.unwrap_or(value);
+            let mut field = DragValue::new(&mut number).range(limits).speed(0.5);
+            field = if same || editing.is_some() {
+                field.suffix(level.suffix())
+            } else {
+                field.custom_formatter(|_, _| "Mixed".into())
+            };
+            let id = ui.id().with(("level", bound as u8));
+            let res = ui.push_id(id, |ui| ui.put(rect, field)).inner.on_hover_text(match bound {
+                Bound::Start => "Where the part stands when a run or an analysis starts",
+                Bound::Min => "The lowest level its slider reaches",
+                Bound::Max => "The highest level its slider reaches",
+            });
+            if res.changed() {
+                self.level = Some((bound, number));
+            }
+            if res.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                self.level = None;
+            } else if self.level.is_some_and(|(edited, _)| edited == bound) && !res.has_focus() && !res.dragged() {
+                self.finish_fields(g);
+                return;
+            }
+        }
+    }
     pub fn tools(&mut self, ui: &mut Ui, g: &mut Value) {
         let bounds = ui.max_rect();
         let hint=ui.add(Label::new(RichText::new("Drag onto the schematic · R to rotate · Enter to place · Double-click a label to edit its value or name").size(12.).color(MUTED)).wrap());
@@ -206,7 +313,13 @@ impl Canvas {
             MUTED,
             bounds.width(),
         );
-        let extra = if self.common().is_some() { 44. } else { 0. };
+        let value_row = if self.common().is_some() { 44. } else { 0. };
+        let extra = value_row
+            + match self.common_start() {
+                Some((_, Start::Level { .. }, _)) => 88.,
+                Some(_) => 44.,
+                None => 0.,
+            };
         let bottom = bounds.bottom() - extra - 84. - tip.size().y;
         let area = Rect::from_min_max(
             pos2(bounds.left(), hint.rect.bottom() + 10.),
@@ -235,7 +348,7 @@ impl Canvas {
                     }
                     symbol::icon(
                         ui.painter(),
-                        r.left_center() + vec2(41., if kind == "Potentiometer" { -7. } else { 4. }),
+                        r.left_center() + vec2(41., if symbol::low(kind) { -7. } else { 4. }),
                         kind,
                     );
                     text(ui.painter(), r.left_center() + vec2(75., -1.), Align2::LEFT_CENTER, kind, 13., INK);
@@ -307,8 +420,8 @@ impl Canvas {
         {
             self.execute(g, Command::Delete)
         }
-        if extra > 0.
-            && let Some((kind, shown)) = self.common()
+        self.start_rows(ui, g, row.translate(vec2(0., 44. + value_row)));
+        if let Some((kind, shown)) = self.common()
             && let Some(q) = property(kind)
         {
             let kind = kind.to_owned();

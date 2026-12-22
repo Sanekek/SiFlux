@@ -9,9 +9,10 @@ const LIMIT: usize = 96;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Setting {
+    /// On, for a contact, a sensor that switches or a relay.
     Closed(bool),
-    Wiper(f64),
-    Light(f64),
+    /// Percent or °C, as in [`Handle::Level`].
+    Level(f64),
     Drive(Drive),
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,8 +57,39 @@ enum Model {
     Fuse(f64),
     Bias(f64, f64),
     Pulse(f64),
+    /// Conducts with this resistance while the relay is energized, or while it is not.
+    Relay {
+        ohms: f64,
+        energized: bool,
+        coil: Coil,
+    },
     Open,
 }
+
+/// The nodes that decide whether a relay is energized.
+#[derive(Clone, Copy)]
+struct Coil {
+    vcc: usize,
+    input: usize,
+    ground: usize,
+}
+
+impl Coil {
+    /// Needs a supply and an input that counts as high for a small transistor stage.
+    fn energized(self, volts: &[f64]) -> bool {
+        volts[self.vcc] - volts[self.ground] > 2.5 && volts[self.input] - volts[self.ground] > 2.
+    }
+}
+
+/// A closed and an open relay contact, in ohms. An open one leaks a little, so no net floats.
+const RELAY_OHMS: [f64; 2] = [0.1, 1e9];
+/// The supply side of a 5 V relay, and the input of its module.
+const COIL_OHMS: f64 = 70.;
+const RELAY_INPUT_OHMS: f64 = 10_000.;
+/// How firmly a sensor module drives its output.
+const SENSOR_OHMS: f64 = 1000.;
+/// End to end resistance of a moisture or water sensor's output stage.
+const PROBE_OHMS: f64 = 10_000.;
 
 struct Branch {
     name: String,
@@ -88,15 +120,25 @@ impl Branch {
             Model::Diode(knee) if self.on => (0.1, -0.1 * knee),
             Model::Diode(_) => (1e-10, 0.),
             Model::Fuse(_) => (100., 0.),
+            Model::Relay { ohms, energized, .. } => {
+                (1. / if self.on == energized { ohms } else { RELAY_OHMS[1] }, 0.)
+            }
         }
     }
 }
 
-struct Circuit {
+/// Too small a resistance would swamp the rest of the network.
+fn resistance(ohms: f64) -> Model {
+    Model::Resistance(ohms.max(0.001))
+}
+
+pub(super) struct Circuit {
     nodes: BTreeMap<String, usize>,
     parts: Vec<Branch>,
     size: usize,
     net_count: usize,
+    /// One node of each circuit that only a relay connects to the board. It counts as 0 V there.
+    islands: Vec<usize>,
 }
 
 impl Circuit {
@@ -113,9 +155,13 @@ impl Circuit {
         Ok(())
     }
 
-    fn build(graph: &Design, nets: &[Vec<String>], settings: &BTreeMap<String, Setting>) -> Result<Self, String> {
+    pub(super) fn build(
+        graph: &Design,
+        nets: &[Vec<String>],
+        settings: &BTreeMap<String, Setting>,
+    ) -> Result<Self, String> {
         let nodes = nets.iter().enumerate().flat_map(|(i, net)| net.iter().map(move |p| (p.clone(), i))).collect();
-        let mut c = Self { nodes, parts: vec![], size: nets.len(), net_count: nets.len() };
+        let mut c = Self { nodes, parts: vec![], size: nets.len(), net_count: nets.len(), islands: vec![] };
         let mut unused = settings.clone();
         for (rail, v) in [("uno.5V", 5.), ("uno.3V3", 3.3)] {
             if let Some(&node) = c.nodes.get(rail) {
@@ -146,18 +192,111 @@ impl Circuit {
             if id == "uno" {
                 continue;
             }
-            let labels = PARTS.iter().find(|p| p.0 == kind).ok_or("Unknown component")?.1;
-            let pin = |label: &str| {
-                let name = format!("{id}.{label}");
-                c.nodes.get(&name).copied().ok_or_else(|| format!("Connect {name} before analysis"))
-            };
+            let labels = terminals(kind).ok_or("Unknown component")?;
+            let node = |label: &str| c.nodes.get(&format!("{id}.{label}")).copied();
+            let pin = |label: &str| node(label).ok_or_else(|| format!("Connect {id}.{label} before analysis"));
+            let value = graph.properties.get(id).or(default.as_ref());
+            let setting = c.setting(graph, id, unused.remove(id))?;
+            // Parts with more than two terminals are several branches. A control never changes their names.
+            let mut branches: Vec<(String, usize, usize, Model)> = vec![];
+            match (kind, setting) {
+                ("Potentiometer", Some(Setting::Level(w))) => {
+                    let Some(Property::Ohms(r)) = value else { return Err(format!("Invalid value for {id}")) };
+                    let (w, r) = (w / 100., f64::from(*r));
+                    branches.push((format!("{id}.1-W"), pin("1")?, pin("W")?, resistance(r * w)));
+                    branches.push((format!("{id}.W-2"), pin("W")?, pin("2")?, resistance(r * (1. - w))));
+                }
+                (kind, Some(setting)) if powered_sensor(kind) => {
+                    // The output sits between supply and ground, closer to the side the sensor chooses.
+                    let (up, down) = match (kind, setting) {
+                        // Wet soil lowers the output. Water on the plate raises it.
+                        ("Moisture sensor", Setting::Level(wet)) => {
+                            (PROBE_OHMS * wet / 100., PROBE_OHMS * (1. - wet / 100.))
+                        }
+                        ("Water sensor", Setting::Level(wet)) => {
+                            (PROBE_OHMS * (1. - wet / 100.), PROBE_OHMS * wet / 100.)
+                        }
+                        // An obstacle sensor is low while it sees something.
+                        (_, Setting::Closed(on)) if on != (kind == "Obstacle sensor") => {
+                            (SENSOR_OHMS, RELAY_OHMS[1])
+                        }
+                        _ => (RELAY_OHMS[1], SENSOR_OHMS),
+                    };
+                    branches.push((format!("{id}.VCC-OUT"), pin("VCC")?, pin("OUT")?, resistance(up)));
+                    branches.push((format!("{id}.OUT-GND"), pin("OUT")?, pin("GND")?, resistance(down)));
+                }
+                ("Slide switch", Some(Setting::Closed(on))) => {
+                    let common = pin("C")?;
+                    for (side, closed) in [("1", !on), ("2", on)] {
+                        if let Some(end) = node(side) {
+                            let model = if closed { Model::Resistance(0.01) } else { Model::Open };
+                            branches.push((format!("{id}.C-{side}"), common, end, model));
+                        }
+                    }
+                }
+                ("RGB LED", None) => {
+                    let common = pin("K")?;
+                    for (color, knee) in [("R", Color::Red), ("G", Color::Green), ("B", Color::Blue)] {
+                        if let Some(anode) = node(color) {
+                            branches.push((format!("{id}.{color}"), anode, common, Model::Diode(knee.volts())));
+                        }
+                    }
+                }
+                ("Relay", setting) => {
+                    // A run already knows from the pin whether the relay is on.
+                    let forced = match setting {
+                        Some(Setting::Closed(on)) => Some(on),
+                        _ => None,
+                    };
+                    let coil = match forced {
+                        Some(_) => Coil { vcc: 0, input: 0, ground: 0 },
+                        None => Coil { vcc: pin("VCC")?, input: pin("IN")?, ground: pin("GND")? },
+                    };
+                    let part = |ohms, energized| match forced {
+                        Some(on) => Model::Resistance(if on == energized { ohms } else { RELAY_OHMS[1] }),
+                        None => Model::Relay { ohms, energized, coil },
+                    };
+                    if forced.is_none() {
+                        branches.push((id.clone(), coil.vcc, coil.ground, part(COIL_OHMS, true)));
+                        let input = Model::Resistance(RELAY_INPUT_OHMS);
+                        branches.push((format!("{id}.IN"), coil.input, coil.ground, input));
+                    }
+                    for (side, energized) in [("NO", true), ("NC", false)] {
+                        if let (Some(common), Some(end)) = (node("COM"), node(side)) {
+                            branches.push((
+                                format!("{id}.COM-{side}"),
+                                common,
+                                end,
+                                part(RELAY_OHMS[0], energized),
+                            ));
+                        }
+                    }
+                }
+                ("Zener diode", None) => {
+                    let Some(Property::Millivolts(mv)) = value else {
+                        return Err(format!("Invalid value for {id}"));
+                    };
+                    let (a, k) = (pin("A")?, pin("K")?);
+                    branches.push((id.clone(), a, k, Model::Diode(0.7)));
+                    branches.push((format!("{id}.zener"), k, a, Model::Diode(f64::from(*mv) / 1000.)));
+                }
+                _ => (),
+            }
+            if !branches.is_empty() {
+                for (name, a, b, model) in branches {
+                    c.add(&name, a, b, model);
+                }
+                continue;
+            }
+            if labels.len() > 2 {
+                // Only a relay without wires on its contacts gets here with nothing to solve.
+                continue;
+            }
             let a = pin(labels[0])?;
             if labels.len() == 1 {
                 continue;
             }
             let b = pin(labels[1])?;
-            let value = graph.properties.get(id).or(default.as_ref());
-            let setting = unused.remove(id);
             let model = match (kind, value, setting) {
                 ("Battery", Some(Property::Millivolts(mv)), None) => {
                     c.source(id, a, b, *mv as f64 / 1000.)?;
@@ -168,35 +307,25 @@ impl Circuit {
                 ("Inductor", Some(Property::Nanohenries(n)), None) => Model::Inductor(*n as f64 * 1e-9),
                 ("Fuse", Some(Property::Milliamps(ma)), None) => Model::Fuse(*ma as f64 / 1000.),
                 ("Diode", _, None) => Model::Diode(0.7),
-                ("LED", Some(Property::Color(color)), None) => Model::Diode(match color {
-                    Color::Red => 1.8,
-                    Color::Amber => 2.,
-                    Color::Green => 2.2,
-                    Color::Blue | Color::White => 3.,
-                }),
+                ("Schottky diode", _, None) => Model::Diode(0.3),
+                ("LED", Some(Property::Color(color)), None) => Model::Diode(color.volts()),
                 ("Buzzer", _, None) => Model::Resistance(250.),
-                ("Switch" | "Pushbutton", _, None | Some(Setting::Closed(false))) => Model::Open,
-                ("Switch" | "Pushbutton", _, Some(Setting::Closed(true))) => Model::Resistance(0.01),
-                ("Photoresistor", Some(Property::Ohms(r)), control) => {
-                    let Some(Setting::Light(light)) = control.or(Some(Setting::Light(0.5))) else {
-                        return Err(format!("Set light for {id}"));
-                    };
-                    if !(0.0..=1.).contains(&light) {
-                        return Err(format!("Invalid light for {id}"));
+                ("DC motor", Some(Property::Ohms(r)), None) => Model::Resistance(*r as f64),
+                (kind, _, Some(Setting::Closed(closed))) if contact(kind) => {
+                    if closed {
+                        Model::Resistance(0.01)
+                    } else {
+                        Model::Open
                     }
-                    Model::Resistance(*r as f64 * 10_f64.powf(2. - 4. * light))
                 }
-                ("Potentiometer", Some(Property::Ohms(r)), control) => {
-                    let Some(Setting::Wiper(w)) = control.or(Some(Setting::Wiper(0.5))) else {
-                        return Err(format!("Set wiper for {id}"));
-                    };
-                    if !(0.0..=1.).contains(&w) {
-                        return Err(format!("Invalid wiper for {id}"));
-                    }
-                    let end = pin("2")?;
-                    c.add(&format!("{id}.1-W"), a, b, Model::Resistance((*r as f64 * w).max(0.001)));
-                    c.add(&format!("{id}.W-2"), b, end, Model::Resistance((*r as f64 * (1. - w)).max(0.001)));
-                    continue;
+                ("Photoresistor", Some(Property::Ohms(r)), Some(Setting::Level(light))) => {
+                    Model::Resistance(*r as f64 * 10_f64.powf(2. - light / 25.))
+                }
+                ("Thermistor", Some(Property::Ohms(r)), Some(Setting::Level(celsius))) => {
+                    // A common 10 kΩ NTC. Its value is the resistance at 25 °C.
+                    const BETA: f64 = 3950.;
+                    let kelvin = |celsius: f64| celsius + 273.15;
+                    Model::Resistance(*r as f64 * (BETA * (1. / kelvin(celsius) - 1. / kelvin(25.))).exp())
                 }
                 _ => return Err(format!("Invalid analog value or control for {id}")),
             };
@@ -208,7 +337,53 @@ impl Circuit {
         if c.size > LIMIT {
             return Err(format!("Use at most {LIMIT} nets and voltage sources combined"));
         }
+        c.find_islands(graph);
         Ok(c)
+    }
+
+    /// The requested setting of a part, or the one saved in the design.
+    fn setting(&self, graph: &Design, id: &str, wanted: Option<Setting>) -> Result<Option<Setting>, String> {
+        let saved = graph.control(id);
+        match (wanted, saved) {
+            (None, None) => Ok(None),
+            (None, Some(Start::On(on))) => Ok(Some(Setting::Closed(on))),
+            (None, Some(Start::Level { start, .. })) => Ok(Some(Setting::Level(start.into()))),
+            (Some(Setting::Closed(_)), Some(Start::On(_))) => Ok(wanted),
+            (Some(Setting::Closed(_)), None) if graph.parts.get(id).is_some_and(|kind| kind == "Relay") => {
+                Ok(wanted)
+            }
+            (Some(Setting::Level(level)), Some(Start::Level { min, max, .. })) => {
+                // Written so that a value that is not a number fails too.
+                if level >= min.into() && level <= max.into() {
+                    Ok(wanted)
+                } else {
+                    Err(format!("Set {id} between {min} and {max}, or change its range in Properties"))
+                }
+            }
+            _ => Err(format!("Invalid control for {id}")),
+        }
+    }
+
+    /// A relay separates its load from the board. Give each such circuit with its own battery a
+    /// reference, since no current can flow through a single connection.
+    fn find_islands(&mut self, graph: &Design) {
+        let mut group: Vec<usize> = (0..self.net_count).collect();
+        for part in &self.parts {
+            let (a, b) = (group[part.a], group[part.b]);
+            group.iter_mut().filter(|g| **g == a).for_each(|g| *g = b);
+        }
+        let board: BTreeSet<_> =
+            self.nodes.iter().filter(|(pin, _)| owner(pin) == "uno").map(|(_, &node)| group[node]).collect();
+        let mut seen = BTreeSet::from([group[0]]);
+        for part in &self.parts {
+            let switched = part.name.split_once('.').is_some_and(|(id, side)| {
+                side.starts_with("COM-") && graph.parts.get(id).is_some_and(|kind| kind == "Relay")
+            });
+            let island = group[part.a];
+            if switched && !board.contains(&island) && seen.insert(island) {
+                self.islands.push(part.a);
+            }
+        }
     }
 
     fn solve(&mut self, dt: Option<f64>, deadline: Instant) -> Result<Sample, String> {
@@ -238,14 +413,19 @@ impl Circuit {
                     m[b][n] += i;
                 }
             }
+            for &node in &self.islands {
+                m[node][node] += 1e-3;
+            }
             let x = eliminate(m)?;
             let mut changed = false;
             for p in &mut self.parts {
-                if let Model::Diode(knee) = p.model {
-                    let on = x[p.a] - x[p.b] > knee;
-                    changed |= p.on != on;
-                    p.on = on;
-                }
+                let on = match p.model {
+                    Model::Diode(knee) => x[p.a] - x[p.b] > knee,
+                    Model::Relay { coil, .. } => coil.energized(&x),
+                    _ => continue,
+                };
+                changed |= p.on != on;
+                p.on = on;
             }
             if changed {
                 continue;
@@ -283,7 +463,7 @@ impl Circuit {
             volts.truncate(self.net_count);
             return Ok(Sample { seconds: 0., volts, amps });
         }
-        Err("Diode states did not converge. Check bias and source connections.".into())
+        Err("Diodes and relays did not settle. Check bias, sources and relays that switch themselves off.".into())
     }
 
     fn step(
@@ -318,6 +498,21 @@ impl Circuit {
             sample.seconds = seconds;
             return Ok(sample);
         }
+    }
+}
+
+impl Circuit {
+    /// Settled currents by branch. Fuses in `tripped` are open already.
+    pub(super) fn steady(
+        &mut self,
+        tripped: &mut BTreeMap<String, f64>,
+        deadline: Instant,
+    ) -> Result<BTreeMap<String, f64>, String> {
+        for part in self.parts.iter_mut().filter(|part| tripped.contains_key(&part.name)) {
+            part.model = Model::Open;
+        }
+        let sample = self.step(None, 0., tripped, deadline)?;
+        Ok(self.parts.iter().map(|part| part.name.clone()).zip(sample.amps).collect())
     }
 }
 
@@ -462,7 +657,7 @@ mod tests {
         close(volts(&t, "uno.A0"), 2.5, 1e-9);
         close(amps(&t, "r"), 0.00025, 1e-12);
         for (light, v) in [(0., 500. / 101.), (1., 5. / 101.)] {
-            close(volts(&run(&g, &[("s", Setting::Light(light))], Dc).unwrap(), "uno.A0"), v, 1e-8);
+            close(volts(&run(&g, &[("s", Setting::Level(light * 100.))], Dc).unwrap(), "uno.A0"), v, 1e-8);
         }
         g["wires"].as_array_mut().unwrap().reverse();
         assert_eq!(run(&g, &[], Dc).unwrap().identity, t.identity);
@@ -471,9 +666,9 @@ mod tests {
             json!([["w.1", "uno.GND"], ["w.W", "uno.A3"], ["w.2", "uno.3V3"]]),
             json!({}),
         );
-        close(volts(&run(&pot, &[("w", Setting::Wiper(0.25))], Dc).unwrap(), "uno.A3"), 0.825, 1e-9);
+        close(volts(&run(&pot, &[("w", Setting::Level(25.))], Dc).unwrap(), "uno.A3"), 0.825, 1e-9);
         for v in [-0.1, 1.1, f64::NAN] {
-            assert!(run(&pot, &[("w", Setting::Wiper(v))], Dc).is_err());
+            assert!(run(&pot, &[("w", Setting::Level(v * 100.))], Dc).is_err());
         }
     }
 
@@ -493,7 +688,7 @@ mod tests {
             );
             pot["parts"]["uno"] = json!(kind);
             for (wiper, expected) in [(0., 0.), (0.5, 1.65), (1., 3.3)] {
-                let t = run(&pot, &[("RV1", Setting::Wiper(wiper))], Dc).unwrap();
+                let t = run(&pot, &[("RV1", Setting::Level(wiper * 100.))], Dc).unwrap();
                 assert_eq!(t.supply_v, 3.3, "{}", board.id);
                 close(volts(&t, &signal), expected, 1e-4);
             }
@@ -505,7 +700,7 @@ mod tests {
             photo["parts"]["uno"] = json!(kind);
             let mut previous = f64::INFINITY;
             for (light, ldr) in [(0., 1_000_000.), (0.5, 10_000.), (1., 100.)] {
-                let t = run(&photo, &[("LDR1", Setting::Light(light))], Dc).unwrap();
+                let t = run(&photo, &[("LDR1", Setting::Level(light * 100.))], Dc).unwrap();
                 let voltage = volts(&t, &signal);
                 close(voltage, 3.3 * ldr / (10000. + ldr), 1e-8);
                 assert!(voltage < previous, "{} brighter light lowered {voltage} below {previous}", board.id);

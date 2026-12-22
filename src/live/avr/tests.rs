@@ -188,6 +188,24 @@ fn a_pin_test_presses_the_button_and_records_exact_cycles() {
 }
 
 #[test]
+fn a_pin_test_starts_from_the_saved_state_and_leaves_sensors_alone() {
+    let sensor = |high: bool, closed: bool| {
+        panel(json!({"outputs":{"led":13},"inputs":{"sw":{"pin":2,"toggle":true,"pull":true,"driven":true,
+            "active_high":high,"closed":closed}}}))
+    };
+    for (high, closed) in [(false, false), (false, true), (true, false), (true, true)] {
+        // A sensor drives the pin, so the internal pull-up cannot fight a pull-down resistor.
+        for pull in [sbi(PORTD, 2), cbi(PORTD, 2)] {
+            let (report, _) = probe(&sensor(high, closed), &flash(&[&[pull], FOLLOW])).unwrap();
+            let samples = report["pins"]["D2"]["samples"].as_array().unwrap();
+            let levels: Vec<_> = samples.iter().map(|s| s[2] == true).collect();
+            let start = high == closed;
+            assert_eq!(levels, [start, !start, start], "{high} {closed}: {report}");
+        }
+    }
+}
+
+#[test]
 fn wiring_mistakes_stop_the_run_with_a_reason() {
     let pulled = button_panel(false, false);
     let serial = panel(json!({"inputs":{},"outputs":{"led":1}}));

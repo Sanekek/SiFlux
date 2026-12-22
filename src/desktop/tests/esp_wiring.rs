@@ -126,6 +126,16 @@ fn esp_wiring(chip: u16) -> Result<()> {
 }
 
 #[test]
+#[ignore = "simulator esp32: start states and sensors"]
+fn esp_start_states() -> Result<()> {
+    for (board, pins, lamp) in [("esp32", [34, 35, 32, 33, 25], 18), ("esp32c3", [4, 5, 6, 7, 10], 0)] {
+        // QEMU closes the switch only after a second. Parts that drive their pin are right at once.
+        super::wiring::check_start_states(("GPIO", "uno.3V3", 115200), board, pins, lamp, "11100")?;
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "simulator esp32: live panel, pause and GPIO0"]
 fn esp_live_panel() -> Result<()> {
     let tools = live::esp_wiring_tools()?;

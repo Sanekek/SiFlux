@@ -166,7 +166,6 @@ impl App {
                     ai_disabled: self.ai_disabled,
                     save_chats: self.save_chats,
                     confirm_hardware: self.confirm_hardware,
-                    bridge: self.bridge.enabled,
                 });
             }
         });

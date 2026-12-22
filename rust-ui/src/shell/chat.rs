@@ -522,7 +522,7 @@ impl App {
                             ui,
                             choice.label(),
                             Some((meta, meta_color)),
-                            Some(choice),
+                            Some(ChatIcon::Provider(choice)),
                             selected,
                             found,
                             false,
@@ -536,6 +536,18 @@ impl App {
                             provider = choice;
                         }
                     }
+                }
+                // Not a provider: the conversation happens in the other app.
+                ui.add_space(4.);
+                ui.separator();
+                ui.label(RichText::new("EXTERNAL APPS").size(12.).color(MUTED));
+                let (status, color) = self.external_apps_status();
+                let (label, meta) = ("Claude Desktop, Cursor…", Some((status.as_str(), color)));
+                if chat_menu_row(ui, label, meta, Some(ChatIcon::Plug), false, true, false)
+                    .on_hover_text("Chat in another app that reads this project and proposes changes")
+                    .clicked()
+                {
+                    self.dialog = Some(Dialog::ExternalApps(Default::default()));
                 }
             });
             if provider != self.agent.provider {

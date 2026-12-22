@@ -173,11 +173,11 @@ impl App {
             for (name, visible) in
                 [("Side panel", &mut self.panes.layout.left), ("Output", &mut self.monitor.show)]
             {
-                if item(ui, name, if *visible { "✓" } else { "" }, true) {
+                if item(ui, name, if *visible { "✔" } else { "" }, true) {
                     *visible = !*visible;
                 }
             }
-            if !self.ai_disabled && item(ui, "Assistant", if self.panes.layout.right { "✓" } else { "" }, true) {
+            if !self.ai_disabled && item(ui, "Assistant", if self.panes.layout.right { "✔" } else { "" }, true) {
                 self.panes.layout.right = !self.panes.layout.right;
             }
             separator(ui);

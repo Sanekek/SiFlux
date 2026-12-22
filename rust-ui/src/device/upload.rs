@@ -363,7 +363,7 @@ pub(crate) fn show_inline_banner(
                     ui.set_height(20.);
                     ui.horizontal_centered(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.;
-                        ui.label(RichText::new(format!("✓ Uploaded {size} · /dev/{tty}")).color(TEAL))
+                        ui.label(RichText::new(format!("✔ Uploaded {size} · /dev/{tty}")).color(TEAL))
                             .on_hover_text(format!("Verified {bytes} bytes on /dev/{tty}"));
                         let (x_rect, x_res) = ui.allocate_exact_size(vec2(18., 18.), Sense::click());
                         let x_res = x_res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Dismiss");

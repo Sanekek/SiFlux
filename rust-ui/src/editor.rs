@@ -246,7 +246,7 @@ mod tests {
     use super::*;
     #[test]
     fn unicode_search_and_highlighting() {
-        let text = "// µ\r\nint café = 7;\n\"✓\"";
+        let text = "// µ\r\nint café = 7;\n\"✔\"";
         assert_eq!(highlight(text).text, text);
         let mut editor = Editor { query: "é".into(), next: 4, ..Default::default() };
         editor.find(text, false);

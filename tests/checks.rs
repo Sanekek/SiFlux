@@ -32,12 +32,7 @@ fn missing_tool_never_installs_or_publishes() {
     embedded_lab::platform::create_dir(&root).unwrap();
     fs::write(root.join("ready"), b"{}").unwrap();
     let invoke = |arg| {
-        Command::new(env!("CARGO_BIN_EXE_embedded-lab"))
-            .env("SIFLUX_TOOLS", &root)
-            .env("SIFLUX_DISCONNECTED", "1")
-            .arg(arg)
-            .output()
-            .unwrap()
+        Command::new(env!("CARGO_BIN_EXE_embedded-lab")).env("SIFLUX_TOOLS", &root).arg(arg).output().unwrap()
     };
     assert_eq!(invoke("../2hz").status.code(), Some(3));
     assert!(!root.join("runs").exists());

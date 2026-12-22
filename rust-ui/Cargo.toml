@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+bzip2 = "0.6"
 embedded-lab = { path = ".." }
 eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 flate2 = "1"
@@ -16,3 +17,14 @@ rustls-native-certs = "0.8"
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = [
+    "Win32_Media_Audio",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+rfd = { version = "0.17", default-features = false }

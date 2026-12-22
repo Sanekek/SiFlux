@@ -112,16 +112,13 @@ pub mod monitor {
 
 pub mod upload {
     use super::Port;
-    use crate::{Result, boards::Board};
+    use crate::Result;
     use serde_json::Value;
     use std::path::Path;
 
     pub enum Firmware {}
 
     impl Firmware {
-        pub(crate) fn avr(_: Board, _: Vec<u8>, _: Vec<u8>) -> Self {
-            unreachable!("builds need Linux")
-        }
         pub fn review(&self, _: &Port) -> Result<Review> {
             match *self {}
         }

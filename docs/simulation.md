@@ -1,7 +1,8 @@
 # Simulation
 
-All simulation is offline. It needs a build, so it is Linux x86-64 only. It checks firmware against
-models. It never proves electrical behavior, real timing or a working board.
+All simulation is offline. AVR boards work on every system, ESP32 on Linux x86-64
+only. A run checks firmware against models. It never proves electrical behavior,
+real timing or a working board.
 
 ## What runs
 

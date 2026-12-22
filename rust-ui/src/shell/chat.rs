@@ -530,12 +530,12 @@ impl App {
                     let (label, hint, style) = match (self.agent.key(), self.agent.keys.remembered(provider)) {
                         (None, _) => ("API key", "Add an API key", ChatBtnStyle::Amber),
                         (Some(_), true) => (
-                            "Key ✓",
+                            "Key ✔",
                             "Key saved on this computer. Click to change or remove.",
                             ChatBtnStyle::Default,
                         ),
                         (Some(_), false) => (
-                            "Key ✓",
+                            "Key ✔",
                             "Key kept for this session. Click to change or remove.",
                             ChatBtnStyle::Default,
                         ),

@@ -90,11 +90,10 @@ pub(super) fn make_room(tools: &Tools) -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn rotates_only_unkept_attempts() -> Result<()> {
-    use std::os::unix::fs::symlink;
-    let root = env::temp_dir().join(new_id("history µ")?);
+    // macOS keeps its temporary folder behind a link, which tool folders refuse.
+    let root = Dir::open(&env::temp_dir())?.location()?.join(new_id("history µ")?);
     create_dir(&root)?;
     let other = root.join("runs");
     create_dir(&other)?;
@@ -103,7 +102,9 @@ fn rotates_only_unkept_attempts() -> Result<()> {
     for i in 0..LIMIT {
         create_dir(&other.join(id(i)))?;
         let dir = tools.begin(&id(i), "desktop", b"test")?;
-        fs::File::open(dir.join("source.ino"))?
+        fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join("source.ino"))?
             .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(i as u64))?;
     }
     assert!(run_history(&root, None).is_err());
@@ -125,9 +126,13 @@ fn rotates_only_unkept_attempts() -> Result<()> {
     tools.begin(&id(65), "desktop", b"released")?;
     assert!(!tools.runs.join(id(0)).exists());
     fs::remove_dir_all(tools.runs.join(id(65)))?;
-    symlink(&other, tools.runs.join(id(65)))?;
-    assert!(tools.begin(&id(66), "desktop", b"linked").is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&other, tools.runs.join(id(65)))?;
+        assert!(tools.begin(&id(66), "desktop", b"linked").is_err());
+    }
     assert_eq!(fs::read_dir(&other)?.count(), LIMIT);
+    drop(tools);
     fs::remove_dir_all(root)?;
     Ok(())
 }

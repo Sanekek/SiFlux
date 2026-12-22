@@ -1,6 +1,8 @@
-// Simulators, USB boards and command-line assistants only work on Linux so far. Elsewhere they
-// say so, which leaves some of their helpers unused.
+// ESP32, USB boards and command-line assistants only work on Linux so far. Elsewhere they say so,
+// which leaves some of their helpers unused.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+// Windows would open a console next to the window.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
 mod assistant;
@@ -32,6 +34,13 @@ fn main() -> std::process::ExitCode {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("SiFlux failed: {e}");
+            // Nobody sees stderr there.
+            #[cfg(not(target_os = "linux"))]
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("SiFlux cannot start")
+                .set_description(e.to_string())
+                .show();
             std::process::ExitCode::FAILURE
         }
     }

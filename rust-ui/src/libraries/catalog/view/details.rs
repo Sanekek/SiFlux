@@ -226,7 +226,7 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 2.;
                 fact(ui, "Needs", |ui| {
                     for name in here {
-                        pair(ui, name, "✓ added", DIM);
+                        pair(ui, name, "✔ added", DIM);
                     }
                     for &(e, r) in &plan.picks[1..] {
                         let e = &catalog.entries[e];
@@ -372,9 +372,9 @@ impl App {
                                 } else if entry.architectures.is_empty()
                                     || entry.architectures.iter().any(|a| a == "*")
                                 {
-                                    "✓ All boards".into()
+                                    "✔ All boards".into()
                                 } else {
-                                    format!("✓ {board}")
+                                    format!("✔ {board}")
                                 };
                                 pair(ui, &text, "", DIM);
                             });

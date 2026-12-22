@@ -1,8 +1,8 @@
-//! Trusted tools only. Linux uses PID namespaces. Other hosts use a pipe to the native supervisor.
+//! Runs trusted tools with a deadline, cancellation and bounded logs.
 use std::{
     io::{self, Read},
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
@@ -10,8 +10,7 @@ use std::{
 
 use serde::Serialize;
 
-#[cfg(target_os = "linux")]
-use crate::platform;
+use crate::platform::Tool;
 
 static CANCELLED: AtomicBool = AtomicBool::new(false);
 
@@ -218,57 +217,26 @@ fn run_inner(
     mut tick: impl FnMut(Option<&mut std::process::ChildStdin>) -> io::Result<()>,
 ) -> io::Result<[Log; 2]> {
     control.check(deadline)?;
-    #[cfg(target_os = "linux")]
-    let mut cmd = {
-        let mut cmd = Command::new("/usr/bin/unshare");
-        cmd.args(["--user", "--map-root-user", "--net", "--pid", "--fork", "--kill-child=KILL"])
-            .stdin(if pipe_stdin { Stdio::piped() } else { Stdio::null() });
-        platform::own_group(&mut cmd);
-        cmd
-    };
-    #[cfg(not(target_os = "linux"))]
-    let mut cmd = {
-        let _ = pipe_stdin;
-        let guard = root.join(format!("guard{}", std::env::consts::EXE_SUFFIX));
-        let mut cmd = Command::new(guard);
-        cmd.stdin(Stdio::piped());
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
+    let mut tool = Tool::start(program, work, |cmd| {
+        cmd.args(args)
+            .env("ARDUINO_DIRECTORIES_DATA", root.join("data"))
+            .env("ARDUINO_DIRECTORIES_USER", work.join("user"))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if pipe_stdin {
+            cmd.stdin(Stdio::piped());
         }
-        cmd
-    };
-    cmd.arg(program)
-        .args(args)
-        .current_dir(work)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", work)
-        .env("TMPDIR", work)
-        .env("ARDUINO_DIRECTORIES_DATA", root.join("data"))
-        .env("ARDUINO_DIRECTORIES_USER", work.join("user"))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        let system = std::env::var_os("SystemRoot").ok_or_else(|| io::Error::other("missing SystemRoot"))?;
-        cmd.env("PATH", Path::new(&system).join("System32"))
-            .env("SystemRoot", system)
-            .env("TEMP", work)
-            .env("TMP", work)
-            .env("USERPROFILE", work)
-            .env("LOCALAPPDATA", work)
-            .env("APPDATA", work);
-    }
-    let mut child =
-        cmd.spawn().map_err(|e| io::Error::new(e.kind(), format!("cannot start tool supervisor: {e}")))?;
+    })
+    .map_err(|e| {
+        let name = program.file_stem().unwrap_or_default().to_string_lossy();
+        io::Error::new(e.kind(), format!("Cannot start {name}. {e}"))
+    })?;
     // Both descriptors were explicitly piped above.
-    let out = child.stdout.take().expect("piped stdout");
-    let err = child.stderr.take().expect("piped stderr");
+    let out = tool.child.stdout.take().expect("piped stdout");
+    let err = tool.child.stderr.take().expect("piped stderr");
     #[cfg(target_os = "linux")]
     let mut stdin = if pipe_stdin {
-        let pipe = child.stdin.take().expect("piped stdin");
+        let pipe = tool.child.stdin.take().expect("piped stdin");
         use std::os::fd::AsRawFd;
         let fd = pipe.as_raw_fd();
         // SAFETY: fd is our owned child stdin pipe descriptor.
@@ -276,8 +244,7 @@ fn run_inner(
         if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
             let error = io::Error::last_os_error();
             drop(pipe);
-            platform::kill_group(&child, libc::SIGKILL);
-            let _ = child.wait();
+            let _ = tool.stop();
             return Err(error);
         }
         Some(pipe)
@@ -290,7 +257,7 @@ fn run_inner(
         let stdout = scope.spawn(|| drain_with(out, on_stdout));
         let stderr = scope.spawn(|| drain_with(err, on_stderr));
         let result = loop {
-            match control.check(deadline).and_then(|_| tick(stdin.as_mut())).and_then(|_| child.try_wait()) {
+            match control.check(deadline).and_then(|_| tick(stdin.as_mut())).and_then(|_| tool.try_wait()) {
                 Ok(Some(status)) => {
                     drop(stdin.take());
                     break Ok(status);
@@ -298,12 +265,7 @@ fn run_inner(
                 Ok(None) => thread::sleep(Duration::from_millis(10)),
                 Err(e) => {
                     drop(stdin.take());
-                    #[cfg(target_os = "linux")]
-                    platform::kill_group(&child, libc::SIGKILL);
-                    // Closing this pipe also requests teardown after client death.
-                    #[cfg(not(target_os = "linux"))]
-                    drop(child.stdin.take());
-                    child.wait()?;
+                    tool.stop()?;
                     break Err(e);
                 }
             }
@@ -371,146 +333,5 @@ mod tests {
         let control = Control { session_end: Some(Instant::now()), ..Default::default() };
         let later = Instant::now() + Duration::from_secs(120);
         assert_eq!(control.check(later).unwrap_err().kind(), io::ErrorKind::TimedOut);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    #[ignore = "host: unprivileged namespaces"]
-    fn deadline_stops_the_child() {
-        let start = Instant::now();
-        let dir = std::env::temp_dir();
-        let result = run(
-            &Control::default(),
-            &dir,
-            &dir,
-            Path::new("/usr/bin/sleep"),
-            &["30"],
-            start + Duration::from_millis(200),
-        );
-        assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::TimedOut));
-        assert!(start.elapsed() < Duration::from_secs(5));
-    }
-}
-
-#[cfg(test)]
-mod tree_tests {
-    use super::*;
-    use std::{env, fs, path::PathBuf};
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    #[ignore = "host: unprivileged namespaces"]
-    fn killed_client_stops_tool_and_descendant() -> io::Result<()> {
-        use std::os::unix::{fs::DirBuilderExt, process::ExitStatusExt};
-        if env::var_os("SIFLUX_CRASH_TOOL_CHILD").is_some() {
-            let work = env::current_dir()?;
-            // Both processes hold the same lock. The descendant starts a
-            // separate session so process-group teardown alone cannot pass.
-            let script = r#"
-import fcntl, os, pathlib, time
-lock = open('held', 'xb')
-fcntl.flock(lock, fcntl.LOCK_EX)
-if os.fork() == 0:
-    os.setsid()
-    pathlib.Path('ready').touch()
-time.sleep(15)
-"#;
-            run(
-                &Control::default(),
-                &work,
-                &work,
-                Path::new("/usr/bin/python3"),
-                &["-I", "-S", "-c", script],
-                Instant::now() + Duration::from_secs(20),
-            )?;
-            return Err(io::Error::other("Expected client termination"));
-        }
-        let work = env::temp_dir().join(format!("siflux-crash-{}", std::process::id()));
-        fs::DirBuilder::new().mode(0o700).create(&work)?;
-        let mut client = Command::new(env::current_exe()?)
-            .args(["--ignored", "--exact", thread::current().name().unwrap()])
-            .env("SIFLUX_CRASH_TOOL_CHILD", "1")
-            .current_dir(&work)
-            .spawn()?;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !work.join("ready").exists() {
-            if let Some(status) = client.try_wait()? {
-                return Err(io::Error::other(format!("Client exited before readiness: {status}")));
-            }
-            if Instant::now() >= deadline {
-                client.kill()?;
-                client.wait()?;
-                return Err(io::Error::other("Tool never reached readiness"));
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
-        let lock = fs::File::open(work.join("held"))?;
-        let before = lock.try_lock();
-        client.kill()?;
-        assert_eq!(client.wait()?.signal(), Some(libc::SIGKILL));
-        assert!(matches!(before, Err(fs::TryLockError::WouldBlock)));
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            match lock.try_lock() {
-                Ok(()) => break,
-                Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                    thread::sleep(Duration::from_millis(5))
-                }
-                Err(e) => return Err(e.into()),
-            }
-        }
-        fs::remove_file(work.join("held"))?;
-        fs::remove_file(work.join("ready"))?;
-        fs::remove_dir(work)
-    }
-
-    #[test]
-    #[ignore = "host: unprivileged namespaces"]
-    fn flood_timeout_and_cancel() {
-        let root = PathBuf::from(env::var_os("SIFLUX_TOOLS").expect("set SIFLUX_TOOLS"));
-        let python = env::var_os("SIFLUX_TEST_PYTHON").unwrap_or_else(|| "/usr/bin/python3".into());
-        let python = Path::new(&python);
-        assert!(python.is_absolute());
-        let work = root.join(format!("test µ {}", std::process::id()));
-        fs::create_dir(&work).unwrap();
-        let invoke = |mode, deadline| {
-            run(
-                &Control::default(),
-                &root,
-                &work,
-                python,
-                &["-I", "-S", "-c", include_str!("../tests/process_tree.py"), mode],
-                deadline,
-            )
-        };
-        let logs = invoke("flood", Instant::now() + Duration::from_secs(10)).unwrap();
-        for log in logs {
-            assert_eq!(log.bytes.len(), 1_048_576);
-            assert_eq!(log.discarded_bytes, 137);
-        }
-        let ready = work.join("child-ready");
-        let start = Instant::now();
-        let result = invoke("tree", start + Duration::from_secs(2));
-        assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::TimedOut));
-        assert!(start.elapsed() < Duration::from_secs(7));
-        fs::remove_file(&ready).expect("descendant did not reach readiness");
-
-        let deadline = Instant::now() + Duration::from_secs(10);
-        thread::scope(|scope| {
-            let task = scope.spawn(|| invoke("tree", deadline));
-            while !ready.exists() {
-                assert!(Instant::now() < deadline, "no live descendant");
-                thread::sleep(Duration::from_millis(5));
-            }
-            let start = Instant::now();
-            CANCELLED.store(true, Ordering::Relaxed);
-            let result = task.join().unwrap();
-            CANCELLED.store(false, Ordering::Relaxed);
-            assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::Interrupted));
-            eprintln!("Cancellation through EOF took {:?}", start.elapsed());
-            assert!(start.elapsed() < Duration::from_secs(5));
-        });
-        fs::remove_file(&ready).unwrap();
-        fs::remove_dir(&work).unwrap();
     }
 }

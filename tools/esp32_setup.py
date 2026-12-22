@@ -61,9 +61,10 @@ def install(root, cache):
             data = stage / "data"
             packages = data / "packages"
             packages.mkdir(parents=True)
-            for target, name, digest in builtin:
+            for pin in builtin:
+                target = pin["to"].removeprefix("data/packages/")
                 if target.startswith("builtin/"):
-                    unpack(cache, packages, target, name, digest)
+                    unpack(cache, packages, target, pin["path"].rsplit("/", 1)[1], pin["sha256"])
             for target, name, digest in json.loads(pins):
                 print(f"Checking and extracting {name}", file=sys.stderr, flush=True)
                 unpack(cache, packages, "esp32/" + target, name, digest)

@@ -2,13 +2,14 @@
 use super::{Dir, linked};
 use std::{
     ffi::CString,
-    fs::{DirBuilder, File, Metadata, OpenOptions},
+    fs::{DirBuilder, File, Metadata, OpenOptions, TryLockError},
     io,
     os::{
         fd::AsRawFd,
         unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 fn check(result: libc::c_int) -> io::Result<()> {
@@ -68,6 +69,11 @@ pub fn create_file(path: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
 }
 
+/// Lets the user run a file. Fails if it is missing.
+pub fn make_program(path: &Path) -> io::Result<()> {
+    open_file(path)?.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+}
+
 pub fn read_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
     FileExt::read_at(file, buf, at)
 }
@@ -87,8 +93,16 @@ pub fn keeps_entries(dir: &File) -> io::Result<bool> {
 }
 
 pub fn try_lock(dir: &Dir) -> io::Result<Option<File>> {
-    dir.file.try_lock()?;
-    Ok(None)
+    // A program that another thread is starting right now shares the lock until it runs, so a
+    // released lock can stay for a moment.
+    let end = Instant::now() + Duration::from_millis(200);
+    loop {
+        match dir.file.try_lock() {
+            Ok(()) => return Ok(None),
+            Err(TryLockError::WouldBlock) if Instant::now() < end => std::thread::sleep(Duration::from_millis(2)),
+            Err(e) => return Err(e.into()),
+        }
+    }
 }
 
 pub fn sync(dir: &File) -> io::Result<()> {
@@ -196,6 +210,27 @@ pub fn local_time(seconds: i64) -> Option<[i32; 4]> {
         t.assume_init()
     };
     Some([t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min])
+}
+
+pub fn understood_by_tools(_: &Path) -> bool {
+    true
+}
+
+#[cfg(target_os = "linux")]
+pub fn check_tool_support() -> Result<(), String> {
+    if Path::new("/usr/bin/unshare").is_file() {
+        return Ok(());
+    }
+    Err("Builds need util-linux. Install it with your package manager, then try again.".into())
+}
+
+/// Arduino only has an Intel version of the AVR compiler for the Mac.
+#[cfg(target_os = "macos")]
+pub fn check_tool_support() -> Result<(), String> {
+    if cfg!(target_arch = "x86_64") || Path::new("/Library/Apple/usr/libexec/oah/libRosettaRuntime").exists() {
+        return Ok(());
+    }
+    Err("Arduino's compiler needs Rosetta on this Mac. Open Terminal, run “softwareupdate --install-rosetta”, then try again.".into())
 }
 
 /// Starts the child in its own process group, which the kernel kills if SiFlux dies.

@@ -4,7 +4,7 @@
 pub mod catalog;
 pub mod compare;
 mod view;
-mod zip;
+pub(crate) mod zip;
 
 use crate::Result;
 use embedded_lab::{

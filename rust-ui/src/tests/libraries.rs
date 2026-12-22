@@ -463,7 +463,7 @@ fn a_clicked_library_opens_in_place_and_offers_its_header() {
     let main = app.project.main();
     assert!(app.project.files[&main].contains("#include <a.h>\n"), "{}", app.project.files[&main]);
     let view = dialog_labels(&mut app, &ctx);
-    assert!(view.contains("✓ in sketch") && view.contains("Not in Arduino’s catalog"), "{view}");
+    assert!(view.contains("✔ in sketch") && view.contains("Not in Arduino’s catalog"), "{view}");
     let at_top = |app: &mut App| {
         frame(app, &ctx, vec![]);
         text_shapes(frame(app, &ctx, vec![]))
@@ -490,7 +490,7 @@ fn a_clicked_library_opens_in_place_and_offers_its_header() {
     // Clicking the open row closes it.
     let row = find(&mut app, "Gamma");
     click(&mut app, &ctx, row.center());
-    assert!(!dialog_labels(&mut app, &ctx).contains("✓ in sketch"));
+    assert!(!dialog_labels(&mut app, &ctx).contains("✔ in sketch"));
 }
 
 #[test]
@@ -571,7 +571,7 @@ fn catalog_headers_show_all_with_copy_and_drawers_expand_on_click() {
     let copy = find(&mut app, "Copy");
     click(&mut app, &ctx, copy.center());
     assert_eq!(app.notice, "Copied #include <Adafruit_GFX.h>");
-    assert!(dialog_labels(&mut app, &ctx).contains("✓ Copied"));
+    assert!(dialog_labels(&mut app, &ctx).contains("✔ Copied"));
 
     // Details start collapsed and expand on click.
     assert!(!dialog_labels(&mut app, &ctx).contains("Used by"));

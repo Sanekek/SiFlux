@@ -9,7 +9,7 @@ libxkbcommon and procfs. On Windows and macOS some features are
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `SIFLUX_HOME` | `SiFlux` in your home folder | Private sketchbook, open only to you |
-| `SIFLUX_TOOLS` | `${XDG_DATA_HOME:-~/.local/share}/SiFlux/Uno` | Simulator and compiler tools |
+| `SIFLUX_TOOLS` | [Depends on the system](setup.md#avr-tools) | Compiler and simulator tools |
 
 Run one window per sketchbook, on a local filesystem. Keep backups: saving
 replaces the whole project directory. Hidden files in the sketchbook hold

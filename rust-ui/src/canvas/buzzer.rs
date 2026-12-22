@@ -1,6 +1,7 @@
 //! One shared tone for all active simulated buzzers. No device enumeration,
 //! project audio files, configurable commands or automatic retries on failure.
-#[cfg_attr(not(target_os = "linux"), path = "buzzer/unavailable.rs")]
+#[cfg_attr(target_os = "linux", path = "buzzer/linux.rs")]
+#[cfg_attr(not(target_os = "linux"), path = "buzzer/native.rs")]
 mod player;
 
 use super::*;
@@ -175,7 +176,7 @@ fn bounded_pcm() {
 }
 
 #[test]
-#[ignore = "host: aplay, null output only"]
+#[ignore = "host: a sound output, silent on Linux"]
 fn silent_playback() {
     let level = AtomicU8::new(25);
     std::thread::scope(|s| {

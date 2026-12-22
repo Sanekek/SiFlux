@@ -1,149 +1,263 @@
-//! Explicit, operator-only setup. Never resolve helpers relative to a sketch,
-//! the launch directory or a checkout that may have changed since the build.
+//! Installs the Arduino compiler from pinned archives, only when asked. Everything happens in a
+//! private folder, which takes its final name once it is complete.
 use super::*;
-use embedded_lab::platform;
+use crate::{
+    http::stopped,
+    libraries::catalog::net::{self, Transfer},
+};
+use embedded_lab::{
+    desktop::{PROGRAMS, tool},
+    platform::{self, Dir},
+};
+use ring::digest;
+use serde::Deserialize;
 use std::{
+    env::consts::{ARCH, OS},
+    fs,
     io::{ErrorKind, Read},
-    os::unix::net::UnixStream,
-    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex, atomic::Ordering},
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
-const BOOT: &str = r#"
-import json, pathlib, runpy, sys, tempfile
-with tempfile.TemporaryDirectory(prefix="siflux-setup-", dir="/tmp") as folder:
-    for name, data in json.loads(sys.argv.pop(1)).items():
-        (pathlib.Path(folder) / name).write_bytes(data.encode())
-    runpy.run_path(folder + "/provision.py", run_name="__main__")
-"#;
+const STAGE: &str = ".siflux-setup";
+/// Virus scanners look at every new file, which blocks renames of the folders above it.
+const SCAN: Duration = Duration::from_secs(60);
 
-fn command(root: &Path, offline: Option<&Path>) -> Command {
-    macro_rules! bundle {
-        ($($name:literal),+) => {
-            serde_json::json!({ $($name: include_str!(concat!("../../../tools/", $name))),+ })
+#[derive(Deserialize)]
+struct Archive {
+    /// Where the contents go in the tool folder.
+    to: String,
+    path: String,
+    size: u64,
+    sha256: String,
+}
+
+impl Archive {
+    fn name(&self) -> &str {
+        self.path.rsplit('/').next().unwrap_or_default()
+    }
+}
+
+/// What this computer needs.
+fn archives() -> Result<Vec<Archive>> {
+    if !matches!((OS, ARCH), ("linux" | "windows", "x86_64") | ("macos", "aarch64")) {
+        return Err(format!(
+            "SiFlux cannot install the Arduino compiler on this kind of computer ({OS}, {ARCH}) yet."
+        )
+        .into());
+    }
+    let mut pins: std::collections::BTreeMap<String, Vec<Archive>> =
+        serde_json::from_str(include_str!("../../../tools/archives.json"))?;
+    Ok(["common", OS].into_iter().filter_map(|key| pins.remove(key)).flatten().collect())
+}
+
+/// How many bytes an installation downloads.
+pub(super) fn download_size() -> u64 {
+    archives().map_or(0, |list| list.iter().map(|a| a.size).sum())
+}
+
+/// What to download for a computer without a network.
+pub(super) fn download_list() -> String {
+    let entry =
+        |a: &Archive| format!("{}\nhttps://downloads.arduino.cc{}\nSHA-256: {}\n", a.name(), a.path, a.sha256);
+    archives().map_or_else(|e| e.to_string(), |list| list.iter().map(entry).collect::<Vec<_>>().join("\n"))
+}
+
+#[derive(Default)]
+struct Shared {
+    transfer: Transfer,
+    message: Mutex<String>,
+}
+
+impl Shared {
+    fn say(&self, message: String) {
+        if let Ok(mut slot) = self.message.lock() {
+            *slot = message;
         }
     }
-    let files = bundle!("provision.py", "uno_setup.py", "archives.json");
-    let mut cmd = Command::new("/usr/bin/python3");
-    cmd.env_clear()
-        .current_dir("/")
-        .env("PATH", "/usr/bin:/bin")
-        .env("SIFLUX_TOOLS", root)
-        .args(["-I", "-S", "-c", BOOT])
-        .arg(files.to_string())
-        .arg("--desktop-install")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null());
-    for name in ["HOME", "ARDUINO_ARCHIVES", "ARDUINO_CLI"] {
-        if let Some(path) = env::var_os(name).filter(|p| Path::new(p).is_absolute()) {
-            cmd.env(name, path);
+
+    fn check(&self) -> Result<()> {
+        if self.transfer.stop.load(Ordering::Relaxed) { Err(stopped().into()) } else { Ok(()) }
+    }
+}
+
+/// The folder under construction. Dropping it removes what an unfinished setup left.
+struct Stage<'a>(&'a Dir);
+
+impl<'a> Stage<'a> {
+    fn new(parent: &'a Dir) -> Result<Self> {
+        let stage = Self(parent);
+        stage.clear()?;
+        platform::create_dir(&stage.path())?;
+        Ok(stage)
+    }
+
+    fn path(&self) -> PathBuf {
+        self.0.join(STAGE)
+    }
+
+    fn clear(&self) -> std::io::Result<()> {
+        match fs::remove_dir_all(self.path()) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            result => result,
         }
     }
-    if let Some(folder) = offline {
-        cmd.env("SIFLUX_OFFLINE_DIR", folder);
+}
+
+impl Drop for Stage<'_> {
+    fn drop(&mut self) {
+        let _ = self.clear();
     }
-    platform::own_group(&mut cmd);
-    cmd
+}
+
+/// An archive from the folder that the user filled.
+fn local(folder: &Dir, archive: &Archive) -> Result<Vec<u8>> {
+    let name = archive.name();
+    let file = platform::open_file(&folder.join(name)).map_err(|e| match e.kind() {
+        ErrorKind::NotFound => format!("{name} is not in the folder. Copy the download list for all the files."),
+        _ => format!("Cannot open {name}. {e}"),
+    })?;
+    let mut bytes = vec![];
+    file.take(archive.size + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn install(
+    root: &Path,
+    archives: &[Archive],
+    shared: &Shared,
+    mut get: impl FnMut(&Archive) -> Result<Vec<u8>>,
+) -> Result<()> {
+    platform::check_tool_path(root)?;
+    let (Some(parent), Some(name)) = (root.parent(), root.file_name().and_then(|n| n.to_str())) else {
+        return Err("Choose a new folder for the compiler. Check SIFLUX_TOOLS.".into());
+    };
+    if !parent.try_exists()? {
+        if let Some(above) = parent.parent() {
+            fs::create_dir_all(above)?;
+        }
+        platform::create_dir(parent)?;
+    }
+    platform::check_unlinked(parent).map_err(|e| format!("Cannot use {}. {e}", parent.display()))?;
+    let dir = Dir::open(parent)?;
+    if !dir.is_own()? {
+        return Err(format!("Other people can change {}. Use a folder of your own.", parent.display()).into());
+    }
+    let _lock = dir.try_lock().map_err(|e| format!("Another setup is running. Wait for it to finish. ({e})"))?;
+    let exists = || root.symlink_metadata().is_ok();
+    if exists() {
+        return Err(
+            format!("{} already exists. SiFlux never replaces it. Move it away first.", root.display()).into()
+        );
+    }
+    let stage = Stage::new(&dir)?;
+    for archive in archives {
+        shared.check()?;
+        let name = archive.name();
+        let bytes = get(archive)?;
+        let sha: String =
+            digest::digest(&digest::SHA256, &bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        if bytes.len() as u64 != archive.size || sha != archive.sha256 {
+            return Err(format!("{name} is not the file that SiFlux expects. Download it again.").into());
+        }
+        shared.say(format!("Unpacking {name}…"));
+        let to = stage.path().join(&archive.to);
+        fs::create_dir_all(&to)?;
+        unpack::unpack(name, bytes, &to, !archive.to.is_empty(), &shared.transfer.stop).map_err(|e| {
+            if e.to_string() == "Stopped" { e } else { format!("Cannot unpack {name}. {e}").into() }
+        })?;
+    }
+    shared.say("Finishing…".into());
+    for program in PROGRAMS {
+        platform::make_program(&tool(&stage.path(), program))
+            .map_err(|e| format!("The compiler has no working {program}. {e}"))?;
+    }
+    // No packages to choose from, so that nothing else can be installed.
+    fs::write(stage.path().join("data/package_index.json"), r#"{"packages":[]}"#)?;
+    fs::write(stage.path().join("data/library_index.json"), r#"{"libraries":[]}"#)?;
+    fs::write(stage.path().join("ready"), [])?;
+    let end = Instant::now() + SCAN;
+    loop {
+        shared.check()?;
+        match dir.rename_new(STAGE, name) {
+            Err(e) if cfg!(windows) && e.kind() == ErrorKind::PermissionDenied && Instant::now() < end => {
+                shared.say("Waiting for the virus scanner…".into());
+                thread::sleep(Duration::from_millis(500));
+            }
+            result => return Ok(result?),
+        }
+    }
+}
+
+fn run(root: &Path, offline: Option<&Path>, shared: &Shared) -> Result<()> {
+    platform::check_tool_support()?;
+    let archives = archives()?;
+    match offline {
+        Some(folder) => {
+            let folder = Dir::open_unlinked(folder).map_err(|e| format!("Cannot open the folder. {e}"))?;
+            install(root, &archives, shared, |archive| {
+                shared.say(format!("Checking {}…", archive.name()));
+                local(&folder, archive)
+            })
+        }
+        None => install(root, &archives, shared, |archive| {
+            shared.say(format!("Downloading {}…", archive.name()));
+            net::get(net::HOST, &archive.path, archive.size, &shared.transfer)
+        }),
+    }
 }
 
 pub(super) struct Job {
-    child: Child,
-    stream: UnixStream,
-    tail: Vec<u8>,
-    deadline: Instant,
-    stopped: bool,
-    cancelling: bool,
+    shared: Arc<Shared>,
+    task: Option<JoinHandle<std::result::Result<(), String>>>,
 }
 
 impl Job {
     pub(super) fn start(root: &Path, offline: Option<&Path>) -> Result<Self> {
-        let (stream, writer) = UnixStream::pair()?;
-        stream.set_nonblocking(true)?;
-        let child = command(root, offline).stderr(std::os::fd::OwnedFd::from(writer)).spawn()?;
-        Ok(Self {
-            child,
-            stream,
-            tail: vec![],
-            deadline: Instant::now() + Duration::from_secs(605),
-            stopped: false,
-            cancelling: false,
-        })
+        let shared = Arc::new(Shared::default());
+        shared.say("Starting setup…".into());
+        let (root, offline) = (root.to_owned(), offline.map(Path::to_owned));
+        let task = thread::Builder::new().name("siflux-setup".into()).spawn({
+            let shared = shared.clone();
+            move || run(&root, offline.as_deref(), &shared).map_err(|e| e.to_string())
+        })?;
+        Ok(Self { shared, task: Some(task) })
     }
 
-    pub(super) fn cancel(&mut self) {
-        if !self.cancelling && !self.stopped {
-            self.cancelling = true;
-            self.deadline = Instant::now() + Duration::from_secs(2);
-            // Let Python unwind private staging before Drop enforces the deadline.
-            platform::kill_group(&self.child, libc::SIGTERM);
-        }
+    pub(super) fn cancel(&self) {
+        self.shared.transfer.stop.store(true, Ordering::Relaxed);
     }
 
     pub(super) fn message(&self) -> String {
-        String::from_utf8_lossy(&self.tail)
-            .lines()
-            .next_back()
-            .unwrap_or("Starting setup…")
-            .chars()
-            .take(500)
-            .collect()
+        self.shared.message.lock().map(|m| m.clone()).unwrap_or_default()
     }
 
+    /// Bytes downloaded so far.
+    pub(super) fn received(&self) -> u64 {
+        self.shared.transfer.received.load(Ordering::Relaxed)
+    }
+
+    /// Whether the installation is complete.
     pub(super) fn poll(&mut self) -> Result<bool> {
-        let status = self.child.try_wait()?;
-        self.stopped = status.is_some();
-        let mut buf = [0; 8192];
-        for _ in 0..8 {
-            match self.stream.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    self.tail.extend_from_slice(&buf[..n]);
-                    self.tail.drain(..self.tail.len().saturating_sub(8192));
-                }
-                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                Err(e) => return Err(e.into()),
-            }
+        if !self.task.as_ref().is_some_and(JoinHandle::is_finished) {
+            return Ok(false);
         }
-        match status {
-            Some(s) if s.success() => Ok(true),
-            _ if self.cancelling && (status.is_some() || Instant::now() >= self.deadline) => {
-                Err("Setup cancelled.".into())
-            }
-            Some(s) => Err(format!("Setup failed ({s}). {}", self.message()).into()),
-            None if Instant::now() >= self.deadline => Err("Setup timed out.".into()),
-            None => Ok(false),
+        match self.task.take().map(JoinHandle::join) {
+            Some(Ok(Ok(()))) => Ok(true),
+            Some(Ok(Err(e))) if e == "Stopped" => Err("Setup cancelled.".into()),
+            Some(Ok(Err(e))) => Err(e.into()),
+            _ => Err("Setup stopped unexpectedly. Try again.".into()),
         }
     }
 }
 
 impl Drop for Job {
+    /// The thread notices soon and removes its unfinished folder.
     fn drop(&mut self) {
-        if !self.stopped {
-            platform::kill_group(&self.child, libc::SIGKILL);
-            let _ = self.child.wait();
-        }
+        self.cancel();
     }
 }
 
-#[test]
-fn only_explicit_local_setup_passes_an_offline_directory() {
-    let folder = Path::new("/media/USB µ");
-    for source in [None, Some(folder)] {
-        let cmd = command(Path::new("/private/Uno"), source);
-        let local = cmd.get_envs().find(|(key, _)| *key == "SIFLUX_OFFLINE_DIR").and_then(|(_, value)| value);
-        assert_eq!(local, source.map(Path::as_os_str));
-    }
-}
-
-#[test]
-#[ignore = "network: downloads tools into a new SIFLUX_TOOLS"]
-fn provision_selected_folder() -> Result<()> {
-    let root = PathBuf::from(env::var_os("SIFLUX_TOOLS").ok_or("Specify a private SIFLUX_TOOLS")?);
-    let status = Status::inspect(Ok(root.clone()));
-    assert!(status.absent, "{}", status.detail);
-    let mut job = Job::start(&root, None)?;
-    while !job.poll()? {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    inspect(&root)
-}
+#[cfg(test)]
+mod tests;

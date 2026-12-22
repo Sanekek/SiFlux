@@ -233,16 +233,35 @@ pub fn confined(binary: &'static str, cwd: &Path, files: &Confinement) -> Result
     Ok(cmd)
 }
 
-/// Runs `action` in a fresh mode 0700 directory and removes it afterwards.
-pub fn workspace<T>(action: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
-    let mut name = *b"/tmp/siflux-chat-XXXXXX\0";
-    // SAFETY: writable NUL-terminated template, mkdtemp creates mode 0700.
-    if unsafe { libc::mkdtemp(name.as_mut_ptr().cast()) }.is_null() {
-        return Err(io::Error::last_os_error().into());
+/// A fresh mode 0700 directory, removed when dropped.
+pub struct Workspace(PathBuf);
+
+impl Workspace {
+    pub fn new() -> Result<Self> {
+        let mut name = *b"/tmp/siflux-chat-XXXXXX\0";
+        // SAFETY: writable NUL-terminated template, mkdtemp creates mode 0700.
+        if unsafe { libc::mkdtemp(name.as_mut_ptr().cast()) }.is_null() {
+            return Err(io::Error::last_os_error().into());
+        }
+        Ok(Self(std::ffi::OsStr::from_bytes(&name[..name.len() - 1]).into()))
     }
-    let work = Path::new(std::ffi::OsStr::from_bytes(&name[..name.len() - 1]));
-    let result = action(work);
-    fs::remove_dir_all(work)?;
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Runs `action` in a fresh private directory and removes it afterwards.
+pub fn workspace<T>(action: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    let work = Workspace::new()?;
+    let result = action(work.path());
+    fs::remove_dir_all(work.path())?;
     result
 }
 

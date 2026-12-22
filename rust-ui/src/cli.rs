@@ -1,6 +1,6 @@
 //! Separately installed command-line agents besides Codex. SiFlux only runs
-//! the distribution package binary, never signs in for it and disables every
-//! client tool. Replies are validated by the shared review like any other.
+//! the distribution package binary and never signs in for it. Client tools are
+//! disabled, except that Antigravity edits a private copy of the project. Replies are validated by the shared review like any other.
 use crate::{
     Result,
     client::{self, Finished},
@@ -84,6 +84,8 @@ fn reply(done: Finished, name: &str) -> Result<String> {
     }
     Ok(String::from_utf8(bytes)?)
 }
+
+pub mod antigravity;
 
 pub mod claude {
     use super::*;
@@ -397,16 +399,18 @@ pub mod opencode {
         })
     }
 
+    /// Names that are safe to create in the private copy.
+    pub(super) fn plain(name: &str) -> bool {
+        (1..=128).contains(&name.len())
+            && !name.starts_with('.')
+            && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    }
+
     /// Copies exactly the files the prompt already shares, so the read-only tools see nothing
     /// more. Unusual names stay in the prompt only.
     pub(super) fn mirror(prompt: &str, project: &Path) -> Result<()> {
         let data: Value =
             prompt.lines().last().and_then(|line| serde_json::from_str(line).ok()).unwrap_or_default();
-        let plain = |name: &str| {
-            (1..=128).contains(&name.len())
-                && !name.starts_with('.')
-                && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-        };
         for (name, text) in data["project"]["files"].as_object().into_iter().flatten() {
             if let Some(text) = text.as_str().filter(|_| plain(name)) {
                 fs::OpenOptions::new()

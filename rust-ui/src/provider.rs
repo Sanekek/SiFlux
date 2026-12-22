@@ -9,7 +9,7 @@ use crate::{
 use eframe::egui::Context;
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
@@ -47,6 +47,7 @@ pub enum Provider {
     #[default]
     Codex,
     ClaudeCode,
+    Antigravity,
     OpenCode,
     Ollama,
     LmStudio,
@@ -61,6 +62,8 @@ pub struct Choice {
     pub effort: usize,
     pub name: String,
     pub key: Option<Secret>,
+    /// The conversation Antigravity keeps for this chat.
+    pub session: Arc<Mutex<Option<cli::antigravity::Session>>>,
 }
 
 /// One entry of a model list.
@@ -110,6 +113,7 @@ impl Provider {
     pub const ALL: &[Self] = &[
         Self::Codex,
         Self::ClaudeCode,
+        Self::Antigravity,
         Self::OpenCode,
         Self::Ollama,
         Self::LmStudio,
@@ -124,6 +128,7 @@ impl Provider {
         match self {
             Self::Codex => "codex",
             Self::ClaudeCode => "claude-code",
+            Self::Antigravity => "antigravity",
             Self::OpenCode => "opencode",
             Self::Ollama => "ollama",
             Self::LmStudio => "lmstudio",
@@ -138,6 +143,7 @@ impl Provider {
         match self {
             Self::Codex => "Codex",
             Self::ClaudeCode => "Claude Code",
+            Self::Antigravity => "Antigravity",
             Self::OpenCode => "OpenCode",
             Self::Ollama => "Ollama",
             Self::LmStudio => "LM Studio",
@@ -153,6 +159,7 @@ impl Provider {
         match self {
             Self::Codex => include_bytes!("../assets/providers/codex.png"),
             Self::ClaudeCode => include_bytes!("../assets/providers/claude-code.png"),
+            Self::Antigravity => include_bytes!("../assets/providers/antigravity.png"),
             Self::OpenCode => include_bytes!("../assets/providers/opencode.png"),
             Self::Ollama => include_bytes!("../assets/providers/ollama.png"),
             Self::LmStudio => include_bytes!("../assets/providers/lmstudio.png"),
@@ -165,7 +172,7 @@ impl Provider {
 
     pub fn group(self) -> ProviderGroup {
         match self {
-            Self::Codex | Self::ClaudeCode | Self::OpenCode => ProviderGroup::Cli,
+            Self::Codex | Self::ClaudeCode | Self::Antigravity | Self::OpenCode => ProviderGroup::Cli,
             Self::Ollama | Self::LmStudio => ProviderGroup::Local,
             Self::Anthropic | Self::OpenAi | Self::Gemini | Self::OpenRouter => ProviderGroup::Api,
         }
@@ -177,7 +184,7 @@ impl Provider {
     pub fn display_model(raw: &str) -> String {
         let bare = raw.rsplit_once('/').map_or(raw, |(_, tail)| tail);
         let mapped = match bare {
-            "Codex default" | "Claude Code default" => Some("Default"),
+            "Codex default" | "Claude Code default" | cli::antigravity::DEFAULT => Some("Default"),
             "gpt-6.3-astra" => Some("Astra 6.3"),
             "gpt-6.2-sol" => Some("Sol 6.2"),
             "gpt-6.1-terra" => Some("Terra 6.1"),
@@ -254,7 +261,7 @@ impl Provider {
 
     fn api(self) -> Option<Api> {
         match self {
-            Self::Codex | Self::ClaudeCode | Self::OpenCode => None,
+            Self::Codex | Self::ClaudeCode | Self::Antigravity | Self::OpenCode => None,
             Self::Ollama => Some(Api::Ollama),
             Self::LmStudio => Some(Api::LmStudio),
             Self::Anthropic => Some(Api::Anthropic),
@@ -269,6 +276,7 @@ impl Provider {
         match self {
             Self::Codex => Some(codex::LOCATION),
             Self::ClaudeCode => Some(cli::claude::LOCATION),
+            Self::Antigravity => Some(cli::antigravity::LOCATION),
             Self::OpenCode => Some(cli::opencode::LOCATION),
             _ => None,
         }
@@ -280,6 +288,7 @@ impl Provider {
         match self {
             Self::Codex => codex::installed(),
             Self::ClaudeCode => cli::claude::installed(),
+            Self::Antigravity => cli::antigravity::installed(),
             Self::OpenCode => cli::opencode::installed(),
             _ => true,
         }
@@ -318,6 +327,9 @@ impl Provider {
             None if self == Self::ClaudeCode => {
                 "the installed Claude Code CLI and the account you signed in with there. Anthropic's policies apply.".into()
             }
+            None if self == Self::Antigravity => "the installed Antigravity CLI, which edits a private copy \
+                of the shared files, and the Google account you signed in with there. Google's policies apply."
+                .into(),
             None if self == Self::OpenCode => "the installed OpenCode CLI, which may read a private copy of \
                 the shared files, and the provider behind the chosen model. OpenCode keeps the session in its \
                 own database, and free models may use it to improve the model."
@@ -348,6 +360,7 @@ impl Provider {
                     .map(|&id| Model { efforts: Some(efforts.clone()), ..Model::from(id) })
                     .collect()
             }
+            Self::Antigravity => vec![cli::antigravity::default_model()],
             Self::ClaudeCode => cli::claude::MODELS.iter().map(|&id| id.into()).collect(),
             _ => Vec::new(),
         }
@@ -357,6 +370,7 @@ impl Provider {
         match self {
             Self::Codex => codex::EFFORTS,
             Self::ClaudeCode => cli::claude::EFFORTS,
+            Self::Antigravity => cli::antigravity::EFFORTS,
             // Sent as output_config.effort; unsupported levels return an API error.
             Self::Anthropic => &["Default", "low", "medium", "high", "xhigh", "max"],
             Self::Gemini => &["Default", "low", "medium", "high", "xhigh"],
@@ -377,6 +391,9 @@ impl Provider {
                 Some(choice.name.as_str()).filter(|name| self.builtin().first().is_none_or(|m| m.id != *name));
             return match self {
                 Self::ClaudeCode => cli::claude::request(prompt, model, effort, stop, report),
+                Self::Antigravity => {
+                    cli::antigravity::request(prompt, model, effort, &choice.session, stop, report)
+                }
                 Self::OpenCode => cli::opencode::request(prompt, &choice.name, stop, report),
                 _ => codex::request(prompt, model, effort, stop, report),
             };
@@ -396,6 +413,7 @@ impl Provider {
         let names = match self.api() {
             Some(api) => llm::models(api, api.host(), key.map(Secret::expose), stop)?,
             None if self == Self::ClaudeCode => return cli::claude::models(stop),
+            None if self == Self::Antigravity => return cli::antigravity::models(stop),
             None if self == Self::OpenCode => cli::opencode::models(stop)?,
             None => return codex::models(stop),
         };
@@ -540,7 +558,7 @@ mod tests {
         let keyed = Provider::ALL.iter().filter(|p| p.needs_key()).map(|p| p.id()).collect::<Vec<_>>();
         assert_eq!(keyed, ["anthropic", "openai", "gemini", "openrouter"]);
         let clients = Provider::ALL.iter().filter(|p| p.client().is_some()).map(|p| p.id()).collect::<Vec<_>>();
-        assert_eq!(clients, ["codex", "claude-code", "opencode"]);
+        assert_eq!(clients, ["codex", "claude-code", "antigravity", "opencode"]);
         assert!(Provider::ALL.iter().filter(|p| p.client().is_none()).all(|p| p.installed()));
         assert_eq!(Provider::Codex.group(), ProviderGroup::Cli);
         assert_eq!(Provider::Ollama.group(), ProviderGroup::Local);
@@ -607,7 +625,8 @@ mod tests {
         for &provider in Provider::ALL {
             let icon = eframe::icon_data::from_png_bytes(provider.icon()).unwrap();
             assert_eq!((icon.width, icon.height), (64, 64), "{provider:?}");
-            assert!(icon.rgba.chunks(4).any(|p| p[3] == 255), "{provider:?} is blank");
+            // Antigravity's own mark is slightly translucent throughout.
+            assert!(icon.rgba.chunks(4).any(|p| p[3] >= 240), "{provider:?} is blank");
             assert!(!seen.contains(&icon.rgba), "{provider:?} repeats an icon");
             seen.push(icon.rgba);
         }

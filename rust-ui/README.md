@@ -39,7 +39,7 @@ ISC, BSD, MIT and Apache notices. Host fonts are read from fixed system paths
 and are not bundled by this project. No release
 or system library redistribution is approved.
 
-The [assistant icons](assets/providers) are 64 px renders of nine SVGs from
+The [assistant icons](assets/providers) are 64 px renders of ten SVGs from
 [Lobe Icons](https://github.com/lobehub/lobe-icons) 1.107.0, made with
 `rsvg-convert`. Single-color marks are tinted light gray for the dark theme.
 The files are MIT and keep their [license](assets/providers/LICENSE). The
@@ -1140,6 +1140,7 @@ installed are dimmed.
 | --- | --- | --- |
 | Codex (default) | `/usr/lib/openai-codex/bin/codex` | [Codex](#codex) |
 | Claude Code | `/usr/lib/claude-code/claude`, your own sign-in | [Command-line agents](#command-line-agents) |
+| Antigravity | `/usr/bin/agy`, your own Google sign-in | [Command-line agents](#command-line-agents) |
 | OpenCode | `/usr/lib/opencode/opencode` | [Command-line agents](#command-line-agents) |
 | Ollama, LM Studio | `127.0.0.1` | [Local model servers](#local-model-servers) |
 | Anthropic, OpenAI, Gemini, OpenRouter | HTTPS with your API key | [API key services](#api-key-services) |
@@ -1235,6 +1236,7 @@ has answered a SiFlux prompt through that path.
 | Codex | Scripted turns, restricted startup, Landlock path lists | ChatGPT sign-in: validated Blink project edit under file confinement | Live quotas; larger projects |
 | Claude Code | Scripted events, sign-in gate | Restricted startup, sign-in status, full flag set stopping at a missing sign-in, Claude Pro: validated Blink project edit | API-billed reply; larger projects |
 | OpenCode | Scripted events, free-tier error, read-only agent rules, file copy, Landlock confinement | Restricted startup, model list, unknown-model run, free `opencode/big-pickle`: validated Blink project edit | Connected providers and OpenCode Go; larger projects |
+| Antigravity | Scripted protocol turns, copy and comparison, declined permissions | Model list, Google sign-in: validated Blink project edit, follow-up in the same conversation and a wiring change (2026-12-22) | Larger projects; other models |
 | Ollama, LM Studio | Scripted HTTP streams | Ollama `qwen3.5:4b` on GPU: validated Blink project edit | LM Studio live reply; larger projects and other models |
 | Anthropic, OpenAI, OpenRouter | Scripted HTTP streams | Verified TLS and unauthenticated model lists | Keyed replies |
 | Gemini | Scripted HTTP streams | Verified TLS and the missing-key and wrong-key errors; keyed reply confirmed by the user (2026-12-22) | Larger projects and other models |
@@ -1287,7 +1289,7 @@ account and follow workspace policies. SiFlux never handles sign-in tokens.
 
 ### Model lists
 
-Codex and Claude Code list their own models, so new ones appear without a
+Codex, Claude Code and Antigravity list their own models, so new ones appear without a
 SiFlux update.
 
 - SiFlux asks when you select the backend or first open the panel, and again
@@ -1403,7 +1405,7 @@ test suite.
 
 ### Command-line agents
 
-**Codex**, **Claude Code** and **OpenCode** appear in the same menu. Opening
+**Codex**, **Claude Code**, **Antigravity** and **OpenCode** appear in the same menu. Opening
 the menu checks one fixed distribution package path per client; nothing is
 searched on `PATH` and nothing is polled. A client is offered only when the
 file, and every directory above it, is root-owned and not writable by group
@@ -1413,6 +1415,7 @@ or others. Missing clients are greyed out and name the expected path:
 | --- | --- | --- |
 | Codex | `/usr/lib/openai-codex/bin/codex` | 0.177.4 |
 | Claude Code | `/usr/lib/claude-code/claude` | 2.1.353 |
+| Antigravity | `/usr/bin/agy` | 1.6.1 |
 | OpenCode | `/usr/lib/opencode/opencode` | 2.6.4 |
 
 Each request runs the binary directly, not a wrapper script, in a fresh
@@ -1428,6 +1431,7 @@ ruleset confines files for every client, Codex included:
 | Read and write | The private directory, its `tmp` (passed as `TMPDIR`), `/dev/null` |
 | Codex | `~/.codex` |
 | Claude Code | `~/.claude`, `~/.claude.json` and an absolute `CLAUDE_CONFIG_DIR` |
+| Antigravity | `~/.gemini` |
 | OpenCode | Read `~/.config/opencode`; write its data, cache and state directories |
 
 Everything else in your home directory, other projects, `/run`, `/tmp`,
@@ -1459,6 +1463,29 @@ each client in a terminal; SiFlux never reads or handles its credentials.
   sizes for ordinary individual use. Environment tokens (`oauth_token`) are
   refused because SiFlux does not forward them. `ANTHROPIC_API_KEY` and an
   absolute `CLAUDE_CONFIG_DIR` are the only variables passed through.
+- **Antigravity** runs `agy acp`, the
+  [Agent Client Protocol server](https://antigravity.google/docs/ide/extensions/acp/)
+  Google documents for other editors, with no extra flags. SiFlux is the
+  client and `agy` owns the sign-in, conversation and agent loop. It edits a
+  private copy of the shared files with its own tools; SiFlux compares the
+  copy afterwards and passes the difference to the usual review. Wiring
+  changes, suggested commands and build or simulation requests come back in
+  `siflux-changes.json`. New files and changes to `AGENTS.md` are not applied
+  and are named in the reply. SiFlux selects `agy`'s accept-edits mode for
+  the copy and declines every other permission request.
+- Later messages resume the same Antigravity conversation, so history is sent
+  only after a restart, a stopped or failed turn or when reopening a saved
+  chat. Antigravity keeps its conversations under `~/.gemini`. Your own
+  Antigravity settings apply. Sign in with `agy login` in a terminal; SiFlux
+  checks only whether `agy login --status` succeeds, never reads tokens and
+  never calls Google itself. Models come from `agy models`.
+- Google's [terms](https://antigravity.google/terms), section 6, checked on
+  2026-12-22, permit "running the unmodified Antigravity harness through its
+  supported interfaces", including "wrapping it with a third-party user
+  interface (e.g., via agent client protocol)". They prohibit using its
+  sign-in tokens elsewhere, sharing accounts and using it as "a raw model
+  proxy for an external agent loop". Some users of other ACP clients have
+  reported suspensions of Antigravity access that Google has not explained.
 - **OpenCode** runs `run --standalone --format json --archived` with a
   private read-only `siflux` agent, language servers off, and project
   configuration, automatic updates and Claude Code integration disabled. The
@@ -1485,8 +1512,8 @@ each client in a terminal; SiFlux never reads or handles its credentials.
   to your own account and purposes. During a free period OpenCode says
   collected data may be used to improve the model, so prefer a connected
   provider or OpenCode Go for private projects.
-- Both stop after 10 minutes, with a 4 MiB event stream and a 256 KiB
-  reply. Client diagnostics are never shown; short client errors are shown
+- Each stops after 10 minutes, with a 4 MiB event stream (Antigravity 32 MiB)
+  and a 256 KiB reply. Client diagnostics are never shown; short client errors are shown
   only when they contain no paths or secrets.
 
 `clients_get_only_system_files_and_their_own_state` checks that no client

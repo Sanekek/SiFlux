@@ -57,10 +57,52 @@ pub enum Provider {
 
 /// What a request uses. Fixed lists are indexed; detected models are named.
 pub struct Choice {
-    pub model: usize,
     pub effort: usize,
     pub name: String,
     pub key: Option<Secret>,
+}
+
+/// One entry of a model list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Model {
+    pub id: String,
+    /// Name reported by the client. Otherwise it is derived from the ID.
+    label: Option<String>,
+    /// Effort levels this model accepts, when the client reports them.
+    efforts: Option<Vec<String>>,
+}
+
+impl<T: Into<String>> From<T> for Model {
+    fn from(id: T) -> Self {
+        Self { id: id.into(), label: None, efforts: None }
+    }
+}
+
+impl Model {
+    /// An entry reported by a command-line client. The ID becomes a command argument,
+    /// so unusual ones are dropped rather than quoted.
+    pub fn reported(id: &str, label: Option<&str>, efforts: Vec<String>) -> Option<Self> {
+        let safe = (1..=128).contains(&id.len())
+            && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && id.bytes().all(|c| c.is_ascii_alphanumeric() || b"/._:@+-[]".contains(&c));
+        let label = label
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && l.chars().count() <= 60 && !l.chars().any(char::is_control));
+        safe.then(|| Self { id: id.into(), label: label.map(str::to_owned), efforts: Some(efforts) })
+    }
+
+    /// The same model as the client's own default choice.
+    pub fn as_default(&self, id: &str) -> Self {
+        Self { id: id.into(), label: None, efforts: self.efforts.clone() }
+    }
+
+    pub fn display(&self) -> String {
+        self.label.clone().unwrap_or_else(|| Provider::display_model(&self.id))
+    }
+
+    pub fn accepts(&self, effort: &str) -> bool {
+        effort == "Default" || self.efforts.as_ref().is_none_or(|known| known.iter().any(|e| e == effort))
+    }
 }
 
 impl Provider {
@@ -126,7 +168,7 @@ impl Provider {
 
     /// Human-readable full model name for UI display without repeating the
     /// provider name (`Codex default` → `Default`, `gpt-6.3-astra` → `Astra 6.3`,
-    /// `opus` → `Opus 5.5`, `anthropic/claude-sonnet-4.5` → `claude-sonnet-4.5`).
+    /// `opus` → `Opus 5.6`, `anthropic/claude-sonnet-4.5` → `claude-sonnet-4.5`).
     pub fn display_model(raw: &str) -> String {
         let bare = raw.rsplit_once('/').map_or(raw, |(_, tail)| tail);
         let mapped = match bare {
@@ -134,15 +176,27 @@ impl Provider {
             "gpt-6.3-astra" => Some("Astra 6.3"),
             "gpt-6.2-sol" => Some("Sol 6.2"),
             "gpt-6.1-terra" => Some("Terra 6.1"),
-            "opus" | "claude-opus-5-5" => Some("Opus 5.5"),
-            "claude-opus-5" => Some("Opus 5"),
-            "sonnet" | "claude-sonnet-5-5" => Some("Sonnet 5.5"),
-            "haiku" | "claude-haiku-5-5" => Some("Haiku 5.5"),
-            "fable" | "claude-fable-5-2" => Some("Fable 5.2"),
-            "claude-fable-5-1" => Some("Fable 5.1"),
+            // Aliases as of Claude Code 2.1.354. The installed client reports its own.
+            "opus" => Some("Opus 5.6"),
+            "sonnet" => Some("Sonnet 5.6"),
+            "haiku" => Some("Haiku 5.5"),
+            "fable" => Some("Fable 5.2"),
             _ => None,
         };
-        mapped.unwrap_or(bare).to_owned()
+        mapped.map(str::to_owned).or_else(|| Self::claude_name(bare)).unwrap_or_else(|| bare.to_owned())
+    }
+
+    /// `claude-opus-5-6` → `Opus 5.6`, for current and future versions, with or without a date.
+    pub fn claude_name(id: &str) -> Option<String> {
+        let mut parts = id.strip_prefix("claude-")?.split('-');
+        let family = parts.next().filter(|f| f.len() > 1 && f.bytes().all(|c| c.is_ascii_lowercase()))?;
+        let mut version: Vec<_> = parts.collect();
+        if version.len() > 1 && version.last().is_some_and(|v| v.len() == 8) {
+            version.pop();
+        }
+        let number = |v: &&str| (1..=2).contains(&v.len()) && v.bytes().all(|c| c.is_ascii_digit());
+        ((1..=2).contains(&version.len()) && version.iter().all(number))
+            .then(|| format!("{}{} {}", family[..1].to_ascii_uppercase(), &family[1..], version.join(".")))
     }
 
     /// Human-readable label for a reasoning effort level.
@@ -212,7 +266,7 @@ impl Provider {
     /// Selected when nothing is remembered and the list offers it.
     pub fn default_model(self) -> Option<&'static str> {
         match self {
-            Self::Anthropic => Some("claude-opus-5-5"),
+            Self::Anthropic => Some("claude-opus-5-6"),
             Self::OpenAi => Some("gpt-6.3-astra"),
             _ => None,
         }
@@ -239,17 +293,19 @@ impl Provider {
         }
     }
 
-    /// The model list comes from the service instead of a fixed list.
-    pub fn detects_models(self) -> bool {
-        self.api().is_some() || self == Self::OpenCode
-    }
-
-    /// Fixed choices. Index 0 always selects the backend default.
-    pub fn models(self) -> &'static [&'static str] {
+    /// Choices until a command-line client has reported its own, or when it cannot.
+    /// The first one always leaves the model to the client.
+    pub fn builtin(self) -> Vec<Model> {
         match self {
-            Self::Codex => codex::MODELS,
-            Self::ClaudeCode => cli::claude::MODELS,
-            _ => &[],
+            Self::Codex => {
+                let efforts = ["low", "medium", "high", "xhigh"].map(str::to_owned).to_vec();
+                codex::MODELS
+                    .iter()
+                    .map(|&id| Model { efforts: Some(efforts.clone()), ..Model::from(id) })
+                    .collect()
+            }
+            Self::ClaudeCode => cli::claude::MODELS.iter().map(|&id| id.into()).collect(),
+            _ => Vec::new(),
         }
     }
 
@@ -270,11 +326,14 @@ impl Provider {
 
     /// Blocking. Run on a worker thread and honour `stop`.
     pub fn request(self, prompt: &str, choice: &Choice, stop: &AtomicBool, report: Report<'_>) -> Result<String> {
+        let effort = (choice.effort != 0).then(|| self.efforts()[choice.effort]);
         let Some(api) = self.api() else {
+            let model =
+                Some(choice.name.as_str()).filter(|name| self.builtin().first().is_none_or(|m| m.id != *name));
             return match self {
-                Self::ClaudeCode => cli::claude::request(prompt, choice.model, choice.effort, stop, report),
+                Self::ClaudeCode => cli::claude::request(prompt, model, effort, stop, report),
                 Self::OpenCode => cli::opencode::request(prompt, &choice.name, stop, report),
-                _ => codex::request(prompt, choice.model, choice.effort, stop, report),
+                _ => codex::request(prompt, model, effort, stop, report),
             };
         };
         let request = llm::Request {
@@ -282,35 +341,37 @@ impl Provider {
             host: api.host(),
             key: choice.key.as_ref().map(Secret::expose),
             model: &choice.name,
-            effort: (choice.effort != 0).then(|| self.efforts()[choice.effort]),
+            effort,
             prompt,
         };
         llm::chat(&request, stop, report)
     }
 
-    fn detect(self, key: Option<&Secret>, stop: &AtomicBool) -> Result<Vec<String>> {
-        if self == Self::OpenCode {
-            return cli::opencode::models(stop);
-        }
-        let api = self.api().ok_or("Fixed model list")?;
-        llm::models(api, api.host(), key.map(Secret::expose), stop)
+    fn detect(self, key: Option<&Secret>, stop: &AtomicBool) -> Result<Vec<Model>> {
+        let names = match self.api() {
+            Some(api) => llm::models(api, api.host(), key.map(Secret::expose), stop)?,
+            None if self == Self::ClaudeCode => return cli::claude::models(stop),
+            None if self == Self::OpenCode => cli::opencode::models(stop)?,
+            None => return codex::models(stop),
+        };
+        Ok(names.into_iter().map(Model::from).collect())
     }
 }
 
-type Detection = (Provider, Arc<AtomicBool>, JoinHandle<std::result::Result<Vec<String>, String>>);
+type Detection = (Provider, Arc<AtomicBool>, JoinHandle<std::result::Result<Vec<Model>, String>>);
 
-/// Models reported by a local server. Detection runs only on selection,
+/// Models reported by a client, server or service. Detection runs only on selection,
 /// when the panel first needs a list, or on an explicit refresh.
 #[derive(Default)]
 pub struct Catalog {
-    pub names: Vec<String>,
+    pub models: Vec<Model>,
     pub error: Option<String>,
     checked: bool,
     job: Option<Detection>,
     /// Remembered choice to select once the list arrives.
     pub wanted: String,
     #[cfg(test)]
-    pub scripted: Option<std::result::Result<Vec<String>, String>>,
+    pub scripted: Option<std::result::Result<Vec<Model>, String>>,
 }
 
 impl Drop for Catalog {
@@ -346,13 +407,13 @@ impl Catalog {
         if let Some((_, stop, _)) = self.job.take() {
             stop.store(true, Ordering::Relaxed);
         }
-        self.names.clear();
+        self.models.clear();
         self.error = None;
         self.checked = false;
     }
 
     pub fn refresh(&mut self, provider: Provider, key: Option<&Secret>, ctx: &Context) {
-        if self.job.is_some() || !provider.detects_models() || (provider.needs_key() && key.is_none()) {
+        if self.job.is_some() || (provider.needs_key() && key.is_none()) {
             return;
         }
         let key = key.cloned();
@@ -383,7 +444,7 @@ impl Catalog {
     }
 
     /// Collects a finished detection. Returns the new list for `provider` if it changed.
-    pub fn poll(&mut self, provider: Provider, ctx: &Context) -> Option<&[String]> {
+    pub fn poll(&mut self, provider: Provider, ctx: &Context) -> Option<&[Model]> {
         let (owner, _, job) = self.job.as_ref()?;
         if !job.is_finished() {
             ctx.request_repaint_after(Duration::from_millis(150));
@@ -397,16 +458,16 @@ impl Catalog {
         }
         self.checked = true;
         match result {
-            Ok(names) => {
+            Ok(models) => {
                 self.error = None;
-                self.names = names;
+                self.models = models;
             }
             Err(error) => {
                 self.error = Some(error);
-                self.names.clear();
+                self.models.clear();
             }
         }
-        Some(&self.names)
+        Some(&self.models)
     }
 }
 
@@ -419,7 +480,6 @@ mod tests {
         for provider in Provider::ALL {
             assert_eq!(Provider::from_id(provider.id()), Some(*provider));
             assert!(!provider.efforts().is_empty());
-            assert_eq!(provider.detects_models(), provider.models().is_empty());
         }
         assert_eq!(Provider::from_id("unknown"), None);
         assert_eq!(Provider::default(), Provider::Codex);
@@ -438,10 +498,16 @@ mod tests {
         assert_eq!(Provider::display_model("Claude Code default"), "Default");
         assert_eq!(Provider::display_model("gpt-6.3-astra"), "Astra 6.3");
         assert_eq!(Provider::display_model("openai/gpt-6.3-astra"), "Astra 6.3");
-        assert_eq!(Provider::display_model("opus"), "Opus 5.5");
+        assert_eq!(Provider::display_model("opus"), "Opus 5.6");
         assert_eq!(Provider::display_model("claude-opus-5-5"), "Opus 5.5");
-        assert_eq!(Provider::display_model("sonnet"), "Sonnet 5.5");
+        assert_eq!(Provider::display_model("sonnet"), "Sonnet 5.6");
+        assert_eq!(Provider::display_model("claude-sonnet-5-5"), "Sonnet 5.5");
         assert_eq!(Provider::display_model("haiku"), "Haiku 5.5");
+        assert_eq!(Provider::display_model("claude-fable-6"), "Fable 6");
+        assert_eq!(Provider::display_model("claude-haiku-4-5-20251001"), "Haiku 4.5");
+        for other in ["claude-3-5-sonnet", "claude-opus", "claude-opus-5-fast", "claude-opus-5-6-1"] {
+            assert_eq!(Provider::display_model(other), other);
+        }
         assert_eq!(Provider::display_model("fable"), "Fable 5.2");
         assert_eq!(Provider::display_model("anthropic/claude-sonnet-4.5"), "claude-sonnet-4.5");
         assert_eq!(Provider::display_model("qwen2.5-coder:14b"), "qwen2.5-coder:14b");
@@ -462,9 +528,9 @@ mod tests {
         while catalog.poll(Provider::Anthropic, &ctx).is_none() {
             thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(catalog.names, ["claude-opus-5-5"]);
+        assert_eq!(catalog.models, ["claude-opus-5-5".into()]);
         catalog.reset();
-        assert!(catalog.names.is_empty() && !catalog.checked() && !catalog.loading());
+        assert!(catalog.models.is_empty() && !catalog.checked() && !catalog.loading());
     }
 
     #[test]
@@ -484,13 +550,11 @@ mod tests {
         let ctx = Context::default();
         let mut catalog = Catalog::default();
         catalog.scripted = Some(Ok(vec!["a".into()]));
-        catalog.ensure(Provider::Codex, None, &ctx);
-        assert!(!catalog.loading());
         catalog.ensure(Provider::Ollama, None, &ctx);
         while catalog.poll(Provider::Ollama, &ctx).is_none() {
             thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(catalog.names, ["a"]);
+        assert_eq!(catalog.models, ["a".into()]);
         catalog.ensure(Provider::Ollama, None, &ctx);
         assert!(!catalog.loading());
         catalog.scripted = Some(Err("down".into()));
@@ -498,9 +562,9 @@ mod tests {
         while catalog.loading() {
             assert!(catalog.poll(Provider::LmStudio, &ctx).is_none());
         }
-        assert_eq!(catalog.names, ["a"]);
+        assert_eq!(catalog.models, ["a".into()]);
         catalog.refresh(Provider::Ollama, None, &ctx);
         while catalog.poll(Provider::Ollama, &ctx).is_none() {}
-        assert!(catalog.names.is_empty() && catalog.error.is_some());
+        assert!(catalog.models.is_empty() && catalog.error.is_some());
     }
 }

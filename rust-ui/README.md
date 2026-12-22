@@ -1267,9 +1267,9 @@ on Linux without sending a project.
   version detection. SiFlux sends no chat or project content for this read.
   Only the default bucket is shown, using the returned window lengths.
   Credits and model-specific buckets are excluded.
-- Choose a model and reasoning level below the composer. The fixed choices
-  come from the installed 0.177.4 catalog. Availability depends on your
-  account. Leave both at default to use the installed client's defaults.
+- Choose a model and reasoning level below the composer. The installed
+  client lists the models [your account offers](#model-lists). Leave both at
+  default to use the client's defaults.
 - The JSON event stream is limited to 1 MiB. Requests allow 5 seconds for
   the version and 120 seconds for the reply. Requests use private temporary
   directories, restricted execution and ephemeral sessions. Landlock limits
@@ -1283,6 +1283,25 @@ runtime dependencies. Rechecked the official
 [authentication](https://developers.openai.com/codex/auth/) and
 [provider policies](../M2.md#provider-policy) on 2026-12-15. Use an eligible
 account and follow workspace policies. SiFlux never handles sign-in tokens.
+
+### Model lists
+
+Codex and Claude Code list their own models, so new ones appear without a
+SiFlux update.
+
+- SiFlux asks when you select the backend or first open the panel, and again
+  with **⟳**. It sends no prompt and no project data. Codex answers
+  `model/list` from its app server; Claude Code answers the `initialize`
+  request of its stream mode. Either client may contact its provider. SiFlux
+  keeps only model names, defaults and thinking levels.
+- The menu offers only the thinking levels a model supports. A level the new
+  model lacks returns to **Default**.
+- If the check fails, a short built-in list stays in use and the **⟳**
+  tooltip says why. A selected model that is no longer listed returns to
+  **Default**.
+- SiFlux keeps Claude Code's telemetry and other nonessential traffic off.
+  In that mode it lists only the current Opus, Sonnet, Haiku and Fable.
+  SiFlux adds Opus 5.5 and Sonnet 5.5, whose availability it cannot check.
 
 ### Local model servers
 
@@ -1341,9 +1360,11 @@ nowhere else:
   ASCII characters. Request buffers and the key field are wiped after use.
 - The model list is read only after a key exists, when the service is
   selected or first shown, and on **⟳**. Anthropic offers effort levels;
-  Default sends none. Anthropic Fable 5.1 and 5.2, Opus 5 and 5.5 and
-  Sonnet 5.5 opt into server-side refusal fallbacks, so a declined request may be answered by a fallback model, billed as
-  that model. Other refusals and filters show as declined replies.
+  Default sends none. Opus 5.6 is preselected when nothing is remembered;
+  it needs an API organization with 30-day data retention. Anthropic Fable
+  5.1 and 5.2, Opus 5, 5.5 and 5.6 and Sonnet 5.5 and 5.6 opt into
+  server-side refusal fallbacks, so a declined request may be answered by a
+  fallback model, billed as that model. Other refusals and filters show as declined replies.
 - Replies use JSON-schema structured output, the same prompt, scope, secret
   filter and review as every other backend. No sampling settings are sent.
 - TLS uses [rustls](https://github.com/rustls/rustls) with the ring backend
@@ -1403,8 +1424,8 @@ each client in a terminal; SiFlux never reads or handles its credentials.
   `--no-session-persistence`, `--permission-mode dontAsk`,
   `--permission-prompts none`, four turns at most, a short system prompt and
   `--json-schema` with `reply.json`. Only the final result's
-  `structured_output` supplies the reply. Models are the CLI aliases
-  `opus`, `sonnet`, `haiku` and `fable`; effort is passed as `--effort`.
+  `structured_output` supplies the reply. Models come from the client's own
+  [list](#model-lists); effort is passed as `--effort`.
   Nonessential traffic is disabled.
 - Before each Claude Code request SiFlux reads `claude auth status --json`
   and continues for the user's own sign-in: a Claude plan (`claude.ai`) or

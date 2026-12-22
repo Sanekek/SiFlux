@@ -1,6 +1,6 @@
 //! Linux transport for the separately installed official client.
 pub use crate::provider::{Progress, Report};
-use crate::{Result, client};
+use crate::{Result, client, provider::Model};
 use std::{
     fs,
     io::{self, BufRead, BufReader, Read, Write},
@@ -11,15 +11,16 @@ use std::{
 };
 
 const CLIENT: &str = "/usr/lib/openai-codex/bin/codex";
+/// Used until the installed client has listed what the account offers.
 pub const MODELS: &[&str] = &["Codex default", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra"];
-pub const EFFORTS: &[&str] = &["Default", "low", "medium", "high", "xhigh"];
+pub const EFFORTS: &[&str] = &["Default", "low", "medium", "high", "xhigh", "max"];
 
 /// Codex may write only its own sign-in and state in `~/.codex`.
 fn command(work: &Path) -> Result<Command> {
     client::confined(CLIENT, work, &client::Confinement::new(work)?.home(&[".codex"])?)
 }
 
-fn configure(cmd: &mut Command, model: usize, effort: usize) {
+fn configure(cmd: &mut Command, model: Option<&str>, effort: Option<&str>) {
     cmd.args([
         "exec",
         "--json",
@@ -41,12 +42,12 @@ fn configure(cmd: &mut Command, model: usize, effort: usize) {
         "skip_host_skill_discovery",
     ]);
     disable_tools(cmd);
-    // Indices come exclusively from the two fixed choice lists.
-    if model != 0 {
-        cmd.args(["--model", MODELS[model]]);
+    // Models come from the fixed list or `Model::reported`, efforts from the fixed list.
+    if let Some(model) = model {
+        cmd.args(["--model", model]);
     }
-    if effort != 0 {
-        cmd.arg("-c").arg(format!("model_reasoning_effort=\"{}\"", EFFORTS[effort]));
+    if let Some(effort) = effort {
+        cmd.arg("-c").arg(format!("model_reasoning_effort=\"{effort}\""));
     }
     cmd.args(["--output-schema", "reply.json", "-"]);
 }
@@ -69,18 +70,17 @@ fn disable_tools(cmd: &mut Command) {
     }
 }
 
-fn read_limits(mut input: impl Write, output: impl Read) -> io::Result<Vec<u8>> {
+fn read_limits(input: impl Write, output: impl Read) -> io::Result<Vec<u8>> {
+    let request = r#"{"id":2,"method":"account/rateLimits/read","params":{"excludeResetCreditDetails":true}}"#;
+    serde_json::to_vec(&ask(input, output, request)?["rateLimits"]).map_err(Into::into)
+}
+
+/// One read-only request to the app server after its handshake. It must use ID 2.
+fn ask(mut input: impl Write, output: impl Read, request: &str) -> io::Result<serde_json::Value> {
     let mut frames = BufReader::new(output.take(262144));
     for (id, request) in [
         (1, r#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"siflux","version":"0.1.0"}}}"#),
-        (
-            2,
-            concat!(
-                r#"{"method":"initialized"}"#,
-                "\n",
-                r#"{"id":2,"method":"account/rateLimits/read","params":{"excludeResetCreditDetails":true}}"#
-            ),
-        ),
+        (2, &format!("{{\"method\":\"initialized\"}}\n{request}")),
     ] {
         writeln!(input, "{request}")?;
         input.flush()?;
@@ -90,7 +90,7 @@ fn read_limits(mut input: impl Write, output: impl Read) -> io::Result<Vec<u8>> 
             if line.last() != Some(&b'\n') {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
-            let frame: serde_json::Value = serde_json::from_slice(&line)?;
+            let mut frame: serde_json::Value = serde_json::from_slice(&line)?;
             if frame.get("id").is_none() && frame["method"].is_string() {
                 continue;
             }
@@ -98,7 +98,7 @@ fn read_limits(mut input: impl Write, output: impl Read) -> io::Result<Vec<u8>> 
                 return Err(io::ErrorKind::InvalidData.into());
             }
             if id == 2 {
-                return serde_json::to_vec(&frame["result"]["rateLimits"]).map_err(Into::into);
+                return Ok(frame["result"].take());
             }
             break;
         }
@@ -236,8 +236,8 @@ fn supported(output: &str) -> bool {
 
 pub fn request(
     prompt: &str,
-    model: usize,
-    effort: usize,
+    model: Option<&str>,
+    effort: Option<&str>,
     stop: &AtomicBool,
     report: Report<'_>,
 ) -> Result<String> {
@@ -251,23 +251,71 @@ pub fn request(
 
 pub fn limits(stop: &AtomicBool) -> Result<String> {
     with_client(stop, |_, mut cmd| {
-        cmd.args([
-            "app-server",
-            "--stdio",
-            "-c",
-            r#"model_provider="openai""#,
-            "-c",
-            "analytics.enabled=false",
-            "-c",
-            r#"sandbox_mode="read-only""#,
-            "-c",
-            r#"approval_policy="never""#,
-            "--enable",
-            "skip_host_skill_discovery",
-        ]);
-        disable_tools(&mut cmd);
+        serve(&mut cmd);
         supervise(&mut cmd, None, stop, Duration::from_secs(15), None)
     })
+}
+
+/// Models the signed-in account can choose. Sends no prompt.
+pub fn models(stop: &AtomicBool) -> Result<Vec<Model>> {
+    let list = with_client(stop, |_, mut cmd| {
+        serve(&mut cmd);
+        let done = client::supervise(&mut cmd, "Codex", None, stop, Duration::from_secs(15), |output, input| {
+            let input = input.ok_or(io::ErrorKind::BrokenPipe)?;
+            let request = r#"{"id":2,"method":"model/list","params":{"limit":100}}"#;
+            serde_json::to_vec(&ask(input, output, request)?["data"]).map_err(Into::into)
+        })?;
+        let bytes = done.output.map_err(|_| "Codex could not list models. Check /usr/bin/codex login status.")?;
+        Ok(String::from_utf8(bytes)?)
+    })?;
+    parse_models(&serde_json::from_str(&list)?)
+}
+
+fn parse_models(list: &serde_json::Value) -> Result<Vec<Model>> {
+    let mut models = Vec::new();
+    let mut default = Model::from(MODELS[0]);
+    for entry in list.as_array().into_iter().flatten().filter(|m| m["hidden"] != true) {
+        let efforts = entry["supportedReasoningEfforts"].as_array().into_iter().flatten();
+        let efforts = efforts.filter_map(|e| Some(e["reasoningEffort"].as_str()?.to_owned())).collect();
+        let id = entry["model"].as_str().or(entry["id"].as_str()).unwrap_or_default();
+        let label = entry["displayName"].as_str().map(short_name);
+        let Some(model) = Model::reported(id, label.as_deref(), efforts) else { continue };
+        if entry["isDefault"] == true {
+            default = model.as_default(MODELS[0]);
+        }
+        models.push(model);
+    }
+    if models.is_empty() {
+        return Err("Codex reported no models.".into());
+    }
+    models.insert(0, default);
+    Ok(models)
+}
+
+/// `GPT-6.3-Astra` → `Astra 6.3`, like the built-in names. Others stay as reported.
+fn short_name(name: &str) -> String {
+    match name.split(['-', ' ']).collect::<Vec<_>>()[..] {
+        ["GPT", version, word] if version.starts_with(|c: char| c.is_ascii_digit()) => format!("{word} {version}"),
+        _ => name.to_owned(),
+    }
+}
+
+fn serve(cmd: &mut Command) {
+    cmd.args([
+        "app-server",
+        "--stdio",
+        "-c",
+        r#"model_provider="openai""#,
+        "-c",
+        "analytics.enabled=false",
+        "-c",
+        r#"sandbox_mode="read-only""#,
+        "-c",
+        r#"approval_policy="never""#,
+        "--enable",
+        "skip_host_skill_discovery",
+    ]);
+    disable_tools(cmd);
 }
 
 fn with_client(stop: &AtomicBool, action: impl FnOnce(&Path, Command) -> Result<String>) -> Result<String> {
@@ -375,7 +423,7 @@ mod tests {
     fn selected_model_and_effort_are_fixed_arguments() {
         // Arguments only: launching needs the installed client, which CI lacks.
         let mut cmd = Command::new(CLIENT);
-        configure(&mut cmd, 2, 3);
+        configure(&mut cmd, Some("gpt-6.2-sol"), Some("high"));
         let args = cmd.get_args().map(|s| s.to_str().unwrap()).collect::<Vec<_>>();
         assert!(args.windows(2).any(|w| w == ["--model", "gpt-6.2-sol"]));
         assert!(args.contains(&"model_reasoning_effort=\"high\""));
@@ -386,6 +434,42 @@ mod tests {
     }
 
     #[test]
+    fn listed_models_keep_names_efforts_and_the_default() {
+        let list = serde_json::json!([
+            {"id":"gpt-6-luna","model":"gpt-6-luna","displayName":"GPT-6-Luna","isDefault":true,"hidden":false,
+             "supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"max"}]},
+            {"id":"gpt-7-nova","displayName":"Nova preview"},
+            {"id":"gpt-secret","hidden":true},
+            {"id":"--dangerous"}, {"id":"a b"}, {"id":""}, {"nothing":1}
+        ]);
+        let models = parse_models(&list).unwrap();
+        let shown = models.iter().map(|m| (m.id.as_str(), m.display())).collect::<Vec<_>>();
+        assert_eq!(
+            shown,
+            [
+                ("Codex default", "Default".into()),
+                ("gpt-6-luna", "Luna 6".into()),
+                ("gpt-7-nova", "Nova preview".into())
+            ]
+        );
+        for model in &models[..2] {
+            assert!(model.accepts("Default") && model.accepts("max") && !model.accepts("high"));
+        }
+        assert!(!models[2].accepts("low"), "a model without levels offers none");
+        for empty in [serde_json::json!([]), serde_json::json!(null), serde_json::json!([{"id":"-x"}])] {
+            assert!(parse_models(&empty).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "asks the signed-in Codex for its model list, no prompt"]
+    fn live_model_list() {
+        let models = models(&AtomicBool::default()).unwrap();
+        eprintln!("{models:#?}");
+        assert!(models.len() > 1);
+    }
+
+    #[test]
     #[ignore = "requires the separately installed Linux package and Landlock, no account"]
     fn restricted_client_help() {
         let stop = AtomicBool::default();
@@ -393,7 +477,7 @@ mod tests {
         let version = run(command(work).unwrap().arg("--version"), "", &stop, Duration::from_secs(5)).unwrap();
         assert!(supported(&version));
         let mut cmd = command(work).unwrap();
-        configure(&mut cmd, 1, 2);
+        configure(&mut cmd, Some(MODELS[1]), Some("medium"));
         let help = run(cmd.arg("--help"), "", &stop, Duration::from_secs(5)).unwrap();
         assert!(help.contains("--output-schema"));
         assert!(help.contains("--json"));

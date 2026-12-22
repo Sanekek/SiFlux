@@ -1,6 +1,6 @@
 use crate::{
     App, Project, Result,
-    provider::{Catalog, Choice, Progress, Provider},
+    provider::{Catalog, Choice, Model, Progress, Provider},
 };
 use eframe::egui::Context;
 use serde_json::{Value, json};
@@ -238,16 +238,38 @@ impl Agent {
             self.catalog = Catalog::default();
         }
     }
-    /// Model names offered for the current backend.
-    pub fn choices(&self) -> Vec<&str> {
-        if self.provider.detects_models() {
-            self.catalog.names.iter().map(String::as_str).collect()
-        } else {
-            self.provider.models().to_vec()
+    /// Models offered for the current backend: reported ones, or built-in ones until then.
+    pub fn choices(&self) -> Vec<Model> {
+        if !self.catalog.models.is_empty() {
+            return self.catalog.models.clone();
         }
+        let builtin = self.provider.builtin();
+        // Wait for a remembered model only the client knows, instead of sending to another one.
+        let wanted = &self.catalog.wanted;
+        if !self.catalog.checked() && !wanted.is_empty() && builtin.iter().all(|m| m.id != *wanted) {
+            return Vec::new();
+        }
+        builtin
     }
-    pub fn model_name(&self) -> Option<&str> {
-        self.choices().get(self.model).copied()
+    pub fn model_name(&self) -> Option<String> {
+        self.choices().into_iter().nth(self.model).map(|m| m.id)
+    }
+    /// The choice to remember. A failed detection does not forget the wanted model.
+    pub fn remembered_model(&self) -> String {
+        let wanted = &self.catalog.wanted;
+        if wanted.is_empty() { self.model_name().unwrap_or_default() } else { wanted.clone() }
+    }
+    pub fn choose_model(&mut self, index: usize) {
+        self.model = index;
+        self.catalog.wanted.clear();
+        self.fit_effort();
+    }
+    /// Falls back to the default level when the model does not accept the chosen one.
+    fn fit_effort(&mut self) {
+        let effort = self.provider.efforts()[self.effort];
+        if self.choices().get(self.model).is_some_and(|m| !m.accepts(effort)) {
+            self.effort = 0;
+        }
     }
     pub fn key(&self) -> Option<&crate::keys::Secret> {
         self.keys.get(self.provider)
@@ -272,7 +294,7 @@ impl Agent {
                 self.provider.label()
             ));
         }
-        if !self.provider.detects_models() || !self.catalog.names.is_empty() || !self.catalog.checked() {
+        if !self.choices().is_empty() || !self.catalog.checked() {
             return None;
         }
         let action = match self.provider {
@@ -288,16 +310,19 @@ impl Agent {
     }
     /// Keeps the current or remembered model selected when a new list arrives.
     pub fn poll_models(&mut self, ctx: &Context) {
-        let current = self.model_name().map(str::to_owned);
+        let current = self.model_name();
         if self.catalog.poll(self.provider, ctx).is_some() {
-            let names = &self.catalog.names;
-            let find = |name: &str| names.iter().position(|n| n == name);
-            self.model = current
-                .as_deref()
-                .and_then(find)
-                .or_else(|| find(&self.catalog.wanted))
+            let choices = self.choices();
+            let find = |name: &str| choices.iter().position(|m| m.id == name);
+            let wanted = find(&self.catalog.wanted);
+            self.model = wanted
+                .or_else(|| current.as_deref().and_then(find))
                 .or_else(|| self.provider.default_model().and_then(find))
                 .unwrap_or(0);
+            if wanted.is_some() || self.catalog.error.is_none() {
+                self.catalog.wanted.clear();
+            }
+            self.fit_effort();
         }
     }
     fn prompt(&self, project: &Project, board: &str, text: &str) -> Result<String> {
@@ -385,7 +410,7 @@ impl App {
                 format!("No {label} model available. Install or load a model, then refresh the list.")
             }
         })?;
-        let choice = Choice { model: agent.model, effort: agent.effort, name: name.to_owned(), key };
+        let choice = Choice { effort: agent.effort, name, key };
         let prompt = agent.prompt(&self.project, &self.board, text)?;
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
@@ -761,7 +786,9 @@ mod tests {
     #[ignore = "asks the signed-in Claude Code a terminal question without project data"]
     fn live_claude_code_suggests_commands() {
         let stop = std::sync::atomic::AtomicBool::default();
-        live_command_reply("Claude Code", |prompt| crate::cli::claude::request(prompt, 0, 0, &stop, &|_| {}));
+        live_command_reply("Claude Code", |prompt| {
+            crate::cli::claude::request(prompt, None, None, &stop, &|_| {})
+        });
     }
 
     #[test]
@@ -790,14 +817,16 @@ mod tests {
     #[ignore = "sends the sample Blink project through the signed-in Claude Code"]
     fn live_claude_code_answers_a_project_prompt() {
         let stop = std::sync::atomic::AtomicBool::default();
-        live_project_reply("Claude Code", |prompt| crate::cli::claude::request(prompt, 0, 0, &stop, &|_| {}));
+        live_project_reply("Claude Code", |prompt| {
+            crate::cli::claude::request(prompt, None, None, &stop, &|_| {})
+        });
     }
 
     #[test]
     #[ignore = "sends the sample Blink project through the signed-in Codex"]
     fn live_codex_answers_a_project_prompt() {
         let stop = std::sync::atomic::AtomicBool::default();
-        live_project_reply("Codex", |prompt| crate::codex::request(prompt, 0, 0, &stop, &|_| {}));
+        live_project_reply("Codex", |prompt| crate::codex::request(prompt, None, None, &stop, &|_| {}));
     }
 
     #[test]

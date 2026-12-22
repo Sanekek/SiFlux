@@ -19,8 +19,15 @@ const STREAM: u64 = 16 * 1024 * 1024;
 const MODELS: usize = 500;
 const ANTHROPIC_VERSION: &str = "2026-10-21";
 /// Models documented with server-side refusal fallbacks (`fallbacks: "default"`).
-const FALLBACKS: &[&str] =
-    &["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"];
+const FALLBACKS: &[&str] = &[
+    "claude-fable-5-2",
+    "claude-fable-5-1",
+    "claude-opus-5-6",
+    "claude-opus-5-5",
+    "claude-opus-5",
+    "claude-sonnet-5-6",
+    "claude-sonnet-5-5",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Api {
@@ -333,6 +340,10 @@ impl Turn {
             "refusal" | "content_filter" => {
                 Err(format!("{} declined this request. Nothing applied.", self.name).into())
             }
+            // Opus 5.6 and Sonnet 5.6 can end this way. A new request can succeed.
+            "schema_enforcement_failed" => {
+                Err(format!("{} could not finish a valid reply. Nothing applied. Send again.", self.name).into())
+            }
             _ => Err(format!(
                 "{} stopped unexpectedly ({}).",
                 self.name,
@@ -636,7 +647,7 @@ mod tests {
         assert_eq!(openai["response_format"]["json_schema"]["strict"], true);
         assert!(openai.get("temperature").is_none() && openai.get("provider").is_none());
         assert_eq!(body(Api::OpenRouter, "a/b", None, "hi")["provider"]["require_parameters"], true);
-        let claude = body(Api::Anthropic, "claude-opus-5-5", Some("high"), "hi");
+        let claude = body(Api::Anthropic, "claude-opus-5-6", Some("high"), "hi");
         assert_eq!(
             claude["output_config"],
             json!({"format": {"type": "json_schema", "schema": schema}, "effort": "high"})
@@ -751,6 +762,7 @@ mod tests {
         for line in [
             r#"data: {"type":"message_delta","delta":{"stop_reason":"refusal"}}"#,
             r#"data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}"#,
+            r#"data: {"type":"message_delta","delta":{"stop_reason":"schema_enforcement_failed"}}"#,
             r#"data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
         ] {
             assert!(Turn::new(Api::Anthropic).anthropic(line.as_bytes(), &|_| {}).is_err(), "{line}");

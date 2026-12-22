@@ -19,7 +19,8 @@ use std::{
 
 pub use compare::{COMPARE, tab_label};
 pub use view::Pane;
-pub(crate) use view::{FROM_FOLDER, FROM_ZIP};
+pub(crate) use view::{Action, FROM_CATALOG, FROM_FOLDER, FROM_ZIP, add_menu};
+pub(crate) use zip::read_archive;
 #[cfg(test)]
 pub(crate) use zip::tests::{archive, item};
 
@@ -185,10 +186,81 @@ impl Library {
         let files = self.files().ok_or_else(|| self.missing())?;
         Ok(engine::Source { dir: self.dir.clone(), files: plain(files) })
     }
+    /// Headers a sketch includes to use this library, the one named after it first.
+    /// The author's own list wins over the headers next to the sources.
+    pub fn headers(&self) -> Vec<String> {
+        let Some(files) = self.files() else { return vec![] };
+        let props = files.get("library.properties").map(|t| engine::properties(t)).unwrap_or_default();
+        let named = |s: &str| s.split(',').map(|h| h.trim().to_owned()).filter(|h| !h.is_empty()).collect();
+        let mut out: Vec<String> = props.get("includes").map(|s| named(s)).unwrap_or_default();
+        if out.is_empty() {
+            let root = if files.keys().any(|p| p.starts_with("src/")) { "src/" } else { "" };
+            let top = files.keys().filter_map(|p| p.strip_prefix(root)).filter(|p| !p.contains('/'));
+            out = top.filter(|p| p.ends_with(".h") || p.ends_with(".hpp")).map(Into::into).collect();
+        }
+        let plain = |s: &str| s.to_lowercase().replace([' ', '_', '-'], "");
+        let own = plain(&self.name);
+        out.sort_by_cached_key(|h| plain(h.rsplit_once('.').map_or(h, |(stem, _)| stem)) != own);
+        out
+    }
+    /// Example sketches as a short name and the file to open.
+    pub fn examples(&self) -> Vec<(String, String)> {
+        let sketches = self.files().into_iter().flat_map(|f| f.keys());
+        sketches
+            .filter(|p| engine::kind(p) == Some(Kind::Example) && (p.ends_with(".ino") || p.ends_with(".pde")))
+            .map(|p| {
+                let folder = p.rsplit_once('/').map_or("", |(folder, _)| folder);
+                (folder.split_once('/').map_or(p.as_str(), |(_, name)| name).to_owned(), p.clone())
+            })
+            .collect()
+    }
     /// Files listed in the tree: sources and metadata, without examples.
     pub fn listed(&self) -> impl Iterator<Item = &String> {
         self.files().into_iter().flat_map(|f| f.keys()).filter(|p| engine::kind(p) != Some(Kind::Example))
     }
+}
+
+/// Whether a source file includes `header`, in either form.
+pub fn includes(source: &str, header: &str) -> bool {
+    source.lines().filter_map(include).any(|name| name == header)
+}
+
+/// The header named by an `#include` line.
+fn include(line: &str) -> Option<&str> {
+    let rest = line.trim_start().strip_prefix('#')?.trim_start().strip_prefix("include")?.trim_start();
+    let close = match rest.chars().next()? {
+        '<' => '>',
+        '"' => '"',
+        _ => return None,
+    };
+    rest[1..].split_once(close).map(|(name, _)| name.trim())
+}
+
+/// `source` with `#include <header>` after its last unconditional include, or at the top.
+pub fn with_include(source: &str, header: &str) -> String {
+    let (mut at, mut end, mut depth, mut comment) = (None, 0, 0_usize, false);
+    for line in source.split_inclusive('\n') {
+        end += line.len();
+        let word = line.trim_start();
+        if !comment {
+            if word.starts_with("#if") {
+                depth += 1;
+            } else if word.starts_with("#endif") {
+                depth = depth.saturating_sub(1);
+            } else if depth == 0 && include(line).is_some() {
+                at = Some(end);
+            }
+        }
+        comment = match (line.rfind("/*"), line.rfind("*/")) {
+            (Some(open), close) => close.is_none_or(|close| close < open),
+            (None, Some(_)) => false,
+            (None, None) => comment,
+        };
+    }
+    let (before, after) = source.split_at(at.unwrap_or(0));
+    let start = if before.is_empty() || before.ends_with('\n') { "" } else { "\n" };
+    let gap = if at.is_none() && !after.is_empty() && !after.starts_with('\n') { "\n" } else { "" };
+    format!("{before}{start}#include <{header}>\n{gap}{after}")
 }
 
 /// Display text from library.properties: one line without control characters.
@@ -224,6 +296,9 @@ pub fn imported(folder_name: &str, files: BTreeMap<String, String>, skipped: usi
     Ok(Imported { library: Library { dir, name, version, base, edited: None, original }, skipped, warnings })
 }
 
+/// Starts every question about an include. The trust prompt shows the same ones before a build.
+pub(crate) const REVIEW: &str = "Review before building: ";
+
 /// Result of reading a folder or archive: a library, or questions the user answers once before it is kept.
 #[derive(Debug)]
 pub enum Reading {
@@ -231,7 +306,7 @@ pub enum Reading {
     Confirm(Vec<String>),
 }
 
-fn size(bytes: usize) -> String {
+pub(crate) fn size(bytes: usize) -> String {
     match bytes {
         b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1 << 20) as f64),
         b => format!("{} KB", b.div_ceil(1024)),
@@ -434,7 +509,7 @@ fn finish(folder_name: &str, w: Walk) -> Result<Reading> {
         ));
     }
     let imported = imported(folder_name, w.files, w.skipped)?;
-    questions.extend(imported.warnings.iter().map(|w| format!("Review before building: {w}")));
+    questions.extend(imported.warnings.iter().map(|w| format!("{REVIEW}{w}")));
     if questions.is_empty() || w.force { Ok(Reading::Ready(imported)) } else { Ok(Reading::Confirm(questions)) }
 }
 

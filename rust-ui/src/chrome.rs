@@ -4,7 +4,8 @@ use eframe::egui::*;
 use serde::{Deserialize, Serialize};
 
 const RAIL: f32 = 44.;
-const SECTIONS: [&str; 3] = ["Parts", "Pin inspector", "Files"];
+const SECTIONS: [&str; 4] = ["Parts", "Pin inspector", "Files", "Libraries"];
+pub(crate) const LIBRARIES: usize = 3;
 
 // Paint over egui's instantaneous separator using the same resize response.
 // The panel keeps ownership of hit testing, cursor changes and dragging.
@@ -105,6 +106,14 @@ fn sidebar_rail(ui: &mut Ui, panes: &mut Panes, parts: bool, reviewing: bool) {
                     stroke,
                 ));
             }
+            LIBRARIES => {
+                // Two books on a shelf and one leaning against them.
+                for x in [-9.5, -3.5] {
+                    p.add(rail_outline(&[at(x, -9.), at(x + 5., -9.), at(x + 5., 9.), at(x, 9.)], stroke));
+                    p.line_segment([at(x, -4.5), at(x + 5., -4.5)], stroke);
+                }
+                p.add(rail_outline(&[at(3., -6.8), at(7.4, -8.2), at(11.6, 7.6), at(7.2, 9.)], stroke));
+            }
             _ => {
                 p.add(rail_outline(
                     &[at(-10., -8.), at(-3., -8.), at(0., -5.), at(10., -5.), at(10., 8.), at(-10., 8.)],
@@ -124,7 +133,7 @@ fn sidebar_rail(ui: &mut Ui, panes: &mut Panes, parts: bool, reviewing: bool) {
         }
     }
     if reviewing {
-        let slot = Rect::from_min_size(rail.min + vec2(0., 3. + 3. * RAIL), Vec2::splat(RAIL));
+        let slot = Rect::from_min_size(rail.min + vec2(0., 3. + SECTIONS.len() as f32 * RAIL), Vec2::splat(RAIL));
         if flat(ui, slot.shrink(5.), "±", panes.layout.left).on_hover_text("Changes").clicked() {
             panes.layout.left = !panes.layout.left;
         }
@@ -608,6 +617,9 @@ impl App {
             if item(ui, "Files", "Ctrl+Shift+E", true) {
                 self.panes.files()
             }
+            if item(ui, "Libraries", "Ctrl+Shift+I", true) {
+                self.open_libraries(None);
+            }
             for (name, key, back) in [("Next tab", "Ctrl+Tab", false), ("Previous tab", "Ctrl+Shift+Tab", true)] {
                 if item(ui, name, key, !self.panes.tabs.is_empty()) {
                     self.cycle(back)
@@ -629,6 +641,9 @@ impl App {
             if item(ui, "Add wiring to sketch", "", idle) {
                 let r = self.attach();
                 self.report(r);
+            }
+            if item(ui, crate::libraries::FROM_CATALOG, "", idle) {
+                self.open_libraries(None);
             }
             for (label, zip) in [(crate::libraries::FROM_FOLDER, false), (crate::libraries::FROM_ZIP, true)] {
                 if item(ui, label, "", idle && !self.libraries.busy()) {
@@ -1236,6 +1251,11 @@ impl App {
         );
         ui.painter().hline(heading.x_range(), heading.bottom() - 0.5, SEP);
         let area = Rect::from_min_max(heading.left_bottom(), r.max);
+        if self.panes.section == LIBRARIES {
+            self.library_heading(ui, heading);
+            self.library_panel(ui, area);
+            return;
+        }
         let mut body = pane(ui, area, "side");
         if self.panes.section == 0
             && self.wiring
@@ -2519,7 +2539,12 @@ impl App {
                 if !enabled {
                     ui.disable();
                 }
+                let shown = |panes: &Panes| panes.layout.left && panes.section == LIBRARIES;
+                let before = shown(&self.panes);
                 sidebar_rail(ui, &mut self.panes, parts, reviewing);
+                if !before && shown(&self.panes) {
+                    self.open_libraries(None);
+                }
             });
         // Saved widths include the rail, so existing layouts keep their divider position.
         for left in [true, false] {

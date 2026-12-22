@@ -314,11 +314,288 @@ fn zip_archives_ask_once_and_add_anyway() {
     settle(&mut app);
     assert!(app.notice.contains("damaged or not a .zip file"), "{}", app.notice);
 
-    // The + button offers both sources.
+    // + in the Files tree opens the Libraries panel, whose own + offers both sources.
     let shapes: Vec<_> = text_shapes(frame(&mut app, &ctx, vec![])).collect();
     let row = shapes.iter().find(|(s, ..)| s == "Libraries").unwrap().1.center().y;
     let count = shapes.iter().find(|(s, r, _)| s == "1" && (r.center().y - row).abs() < 4.).unwrap().1;
     click(&mut app, &ctx, pos2(count.right() + 20., row));
+    assert_eq!(app.panes.section, crate::chrome::LIBRARIES);
+    let shapes: Vec<_> = text_shapes(frame(&mut app, &ctx, vec![])).collect();
+    let row = shapes.iter().find(|(s, ..)| s == "Libraries").unwrap().1.center().y;
+    let side = ctx.read_response(Id::new("side").with("__resize")).unwrap().rect.center().x;
+    click(&mut app, &ctx, pos2(side - 22., row));
     let view = dialog_labels(&mut app, &ctx);
     assert!(view.contains("Add library from folder…") && view.contains("Add library from .zip…"), "{view}");
+}
+
+#[test]
+fn adding_again_restores_a_missing_original() {
+    let fixture = Fixture::new();
+    let book = fixture.book();
+    let mut project = with_servo(&book);
+    project.libraries[0].original = None;
+    project.add_library(servo().library).unwrap();
+    assert_eq!(project.libraries[0].status(), Status::Original);
+    edit(&mut project, "src/Servo.h", "#pragma once\n");
+    project.libraries[0].original = None;
+    project.add_library(servo().library).unwrap();
+    assert_eq!(project.libraries[0].status(), Status::Edited(1), "edits survive");
+}
+
+fn small(name: &str, version: &str) -> crate::libraries::Imported {
+    let files = BTreeMap::from([
+        ("library.properties".to_owned(), format!("name={name}\nversion={version}\n")),
+        ("a.h".to_owned(), "#pragma once\n".to_owned()),
+    ]);
+    imported(name, files, 0).unwrap()
+}
+
+#[test]
+fn catalog_downloads_join_together_or_not_at_all() {
+    let (_fixture, mut app, _ctx) = desktop();
+    app.install_libraries(vec![small("Top", "1.0"), small("Base", "1.0")], true).unwrap();
+    let labels = |app: &App| app.project.libraries.iter().map(|l| l.label()).collect::<Vec<_>>();
+    assert_eq!(labels(&app), ["Base 1.0", "Top 1.0"]);
+    assert!(app.notice.starts_with("Added Top 1.0 and Base 1.0"), "{}", app.notice);
+
+    // The chosen library changes version. A dependency already here stays as it is.
+    app.install_libraries(vec![small("Top", "2.0"), small("Base", "9.0")], true).unwrap();
+    assert_eq!(labels(&app), ["Base 1.0", "Top 2.0"]);
+    // From a folder nothing is replaced, and one failure adds nothing.
+    assert!(app.install_libraries(vec![small("Top", "3.0"), small("New", "1.0")], false).is_err());
+    assert_eq!(labels(&app), ["Base 1.0", "Top 2.0"]);
+
+    // Edits are never replaced, and a missing original is only restored by the same files.
+    app.make_editable("Top");
+    let error = app.install_libraries(vec![small("Top", "3.0")], true).unwrap_err().to_string();
+    assert!(error.contains("edited in this project"), "{error}");
+    app.project.library_mut("Top").unwrap().edited = None;
+    app.project.library_mut("Top").unwrap().original = None;
+    assert!(app.install_libraries(vec![small("Top", "3.0")], true).is_err());
+    app.install_libraries(vec![small("Top", "2.0")], true).unwrap();
+    assert_eq!(app.notice, "Restored the original of Top 2.0");
+}
+
+#[test]
+fn libraries_panel_searches_and_shows_what_adding_does() {
+    let (_fixture, mut app, ctx) = desktop();
+    ctx.style_mut(|s| s.animation_time = 0.);
+    app.panes.layout.left = false;
+    sidebar_click(&mut app, &ctx, "Libraries");
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(app.panes.layout.left && view.contains("Download catalog"), "{view}");
+    assert!(view.contains("goes online only when you"), "nothing is downloaded by opening the panel: {view}");
+
+    app.catalog.load(crate::catalog::tests::catalog());
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("Most used") && view.contains("14 Nov 2023"), "{view}");
+    assert!(!view.contains("Add to project"), "everything starts closed: {view}");
+    // Enter opens the first result.
+    frame(&mut app, &ctx, vec![Event::Text("display".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("Add 3 libraries") && view.contains("Also add the 2 libraries it needs"), "{view}");
+    assert!(view.contains("Adafruit GFX Library") && view.contains("Adafruit BusIO"), "{view}");
+    assert!(view.contains("Wire is not in the catalog") && !view.contains("ServoEasing"), "{view}");
+
+    // A project library opens at its own row, with its state.
+    app.install_libraries(vec![small("Servo", "1.3.0")], true).unwrap();
+    app.open_libraries(Some("Servo"));
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("In this project · 1") && view.contains("1 update"), "{view}");
+    assert!(view.contains("Update · ") && view.contains("1.3.0 → 1.10.0"), "{view}");
+    app.make_editable("Servo");
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("Edited in this project") && view.contains("so no edits are lost"), "{view}");
+
+    // The heading already says these are in the project, so rows describe the library instead.
+    app.project.libraries.clear();
+    app.install_libraries(vec![small("Servo", "1.10"), small("Local", "1.0")], true).unwrap();
+    app.catalog.load(crate::catalog::tests::catalog());
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(
+        view.contains("Files")
+            && view.contains("Edit")
+            && !view.contains("Update · ")
+            && !view.contains("Change version"),
+        "1.10 is the catalog's 1.10.0: {view}"
+    );
+    assert!(!view.lines().any(|l| l == "In this project"), "{view}");
+
+    // Among search results there is no such heading.
+    app.open_libraries(None);
+    frame(&mut app, &ctx, vec![]);
+    frame(&mut app, &ctx, vec![Event::Text("servo".into())]);
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("results") && view.lines().any(|l| l == "In this project"), "{view}");
+    // Arrow keys open results while typing.
+    for _ in 0..2 {
+        frame(&mut app, &ctx, vec![key(Key::ArrowDown, Modifiers::NONE)]);
+    }
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("Smooth movement."), "{view}");
+}
+
+#[test]
+fn a_clicked_library_opens_in_place_and_offers_its_header() {
+    let (_fixture, mut app, ctx) = desktop();
+    ctx.style_mut(|s| s.animation_time = 0.);
+    app.install_libraries(vec![small("Alpha", "1.0"), small("Beta", "1.0"), small("Gamma", "1.0")], true).unwrap();
+    app.catalog.load(crate::catalog::tests::catalog());
+    app.open_libraries(None);
+    let find = |app: &mut App, name: &str| {
+        frame(app, &ctx, vec![]);
+        let hit = text_shapes(frame(app, &ctx, vec![])).find(|(s, r, _)| s == name && r.left() < 400.);
+        hit.unwrap_or_else(|| panic!("{name} is not shown")).1
+    };
+    let at = find(&mut app, "Alpha");
+    click(&mut app, &ctx, at.center());
+    assert_eq!(find(&mut app, "Alpha").top(), at.top());
+    let gamma = find(&mut app, "Gamma");
+    assert!(gamma.top() > at.top() + 150., "details push later rows down");
+    // Closing Alpha above must not move Gamma from under the pointer further than the list allows.
+    click(&mut app, &ctx, gamma.center());
+    assert!(find(&mut app, "Gamma").top() <= gamma.top());
+
+    let insert = find(&mut app, "Insert");
+    click(&mut app, &ctx, insert.center());
+    let main = app.project.main();
+    assert!(app.project.files[&main].contains("#include <a.h>\n"), "{}", app.project.files[&main]);
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("✓ in sketch") && view.contains("Not in Arduino’s catalog"), "{view}");
+    let at_top = |app: &mut App| {
+        frame(app, &ctx, vec![]);
+        text_shapes(frame(app, &ctx, vec![]))
+            .any(|(s, r, clip)| s.starts_with("In this project ·") && clip.contains(r.center()))
+    };
+    // A new search starts at its first result, wherever the list was.
+    let many = (0..40).map(|i| small(&format!("Filler{i:02}"), "1.0")).collect();
+    app.install_libraries(many, true).unwrap();
+    let over = Event::PointerMoved(insert.center());
+    let wheel =
+        Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0., -900.), modifiers: Modifiers::NONE };
+    frame(&mut app, &ctx, vec![over]);
+    frame(&mut app, &ctx, vec![wheel]);
+    for _ in 0..60 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    assert!(!at_top(&mut app), "scrolled away");
+    app.open_libraries(None);
+    frame(&mut app, &ctx, vec![]);
+    frame(&mut app, &ctx, vec![Event::Text("l".into())]);
+    assert!(at_top(&mut app), "back at the top");
+    app.open_libraries(Some("Gamma"));
+    dialog_labels(&mut app, &ctx);
+    // Clicking the open row closes it.
+    let row = find(&mut app, "Gamma");
+    click(&mut app, &ctx, row.center());
+    assert!(!dialog_labels(&mut app, &ctx).contains("✓ in sketch"));
+}
+
+#[test]
+fn includes_join_the_unconditional_ones() {
+    use crate::libraries::{includes, with_include};
+    let add = |s: &str| with_include(s, "X.h");
+    assert_eq!(add(""), "#include <X.h>\n");
+    assert_eq!(add("void setup() {}\n"), "#include <X.h>\n\nvoid setup() {}\n");
+    assert_eq!(add("// Hi\n#include <A.h>\nint a;\n"), "// Hi\n#include <A.h>\n#include <X.h>\nint a;\n");
+    assert_eq!(add("#include \"a.h\""), "#include \"a.h\"\n#include <X.h>\n");
+    let guarded = "#include <A.h>\n#ifdef Y\n#include <B.h>\n#endif\n/*\n#include <C.h>\n*/\n";
+    assert_eq!(add(guarded), guarded.replacen("<A.h>\n", "<A.h>\n#include <X.h>\n", 1));
+    assert!(includes("  # include < X.h >\n", "X.h") && includes("#include \"X.h\"", "X.h"));
+    assert!(!includes("// #include <X.h>\n#include <XX.h>", "X.h"));
+}
+
+#[test]
+fn libraries_name_their_headers_and_examples() {
+    let files = [
+        ("library.properties", "name=DHT sensor\nversion=1\n"),
+        ("src/A.h", ""),
+        ("src/DHT_Sensor.h", ""),
+        ("src/inner/B.h", ""),
+        ("examples/Test/Test.ino", ""),
+        ("examples/ESP32/Web/Web.ino", ""),
+        ("examples/Test/util.h", ""),
+    ];
+    let files: BTreeMap<_, _> = files.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+    let library = imported("DHT", files.clone(), 0).unwrap().library;
+    assert_eq!(library.headers(), ["DHT_Sensor.h", "A.h"]);
+    let names: Vec<_> = library.examples().into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, ["ESP32/Web", "Test"]);
+    let mut listed = files;
+    listed.get_mut("library.properties").unwrap().push_str("includes=B.h, A.h\n");
+    assert_eq!(imported("DHT", listed, 0).unwrap().library.headers(), ["B.h", "A.h"]);
+}
+
+#[test]
+fn catalog_headers_show_all_with_copy_and_drawers_expand_on_click() {
+    let (_fixture, mut app, ctx) = desktop();
+    ctx.style_mut(|s| s.animation_time = 0.);
+    let files = BTreeMap::from([
+        (
+            "library.properties".to_owned(),
+            "name=MultiHdr\nversion=1.0.0\nincludes=One.h, Two.h, Three.h, Four.h, Five.h, Six.h\n".to_owned(),
+        ),
+        ("src/One.h".to_owned(), "#pragma once\n".to_owned()),
+        ("examples/esp32/Client/Client.ino".to_owned(), "void setup() {}\nvoid loop() {}\n".to_owned()),
+    ]);
+    app.install_library(imported("MultiHdr", files, 0).unwrap()).unwrap();
+    app.catalog.load(crate::catalog::tests::catalog());
+    app.open_libraries(Some("MultiHdr"));
+
+    let view = dialog_labels(&mut app, &ctx);
+    for header in ["<One.h>", "<Two.h>", "<Three.h>", "<Four.h>", "<Five.h>", "<Six.h>"] {
+        assert!(view.contains(header), "{header} should be shown without expanding: {view}");
+    }
+    assert!(view.contains("Examples") && view.contains("1 sketch"), "{view}");
+    assert!(!view.contains("Client"), "examples start collapsed: {view}");
+
+    let find = |app: &mut App, label: &str| {
+        frame(app, &ctx, vec![]);
+        text_shapes(frame(app, &ctx, vec![]))
+            .find(|(s, r, _)| s == label && r.left() < 400.)
+            .unwrap_or_else(|| panic!("{label} is not shown"))
+            .1
+    };
+    let ex = find(&mut app, "Examples");
+    click(&mut app, &ctx, ex.center());
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("Client") && view.contains("esp32"), "examples expand with board tag: {view}");
+
+    // Opening a catalog-only library shows a clickable Copy button beside its header.
+    let gfx = find(&mut app, "Adafruit GFX Library");
+    click(&mut app, &ctx, gfx.center());
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("<Adafruit_GFX.h>") && view.contains("Copy"), "{view}");
+    let copy = find(&mut app, "Copy");
+    click(&mut app, &ctx, copy.center());
+    assert_eq!(app.notice, "Copied #include <Adafruit_GFX.h>");
+    assert!(dialog_labels(&mut app, &ctx).contains("✓ Copied"));
+
+    // Details start collapsed and expand on click.
+    assert!(!dialog_labels(&mut app, &ctx).contains("Used by"));
+    let details = find(&mut app, "Details");
+    click(&mut app, &ctx, details.center());
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("Board") && view.contains("Used by"), "{view}");
+}
+
+#[test]
+fn saved_catalogs_are_verified_before_use() {
+    let (_fixture, mut app, ctx) = desktop();
+    assert!(app.book.catalog().unwrap().is_none());
+    app.book.save_catalog(b"damaged").unwrap();
+    app.book.save_catalog(b"damaged again").unwrap();
+    assert_eq!(app.book.catalog().unwrap().unwrap(), b"damaged again");
+    assert!(app.book.names().unwrap().is_empty(), "never listed as a project");
+    app.open_libraries(None);
+    for _ in 0..200 {
+        frame(&mut app, &ctx, vec![]);
+        app.poll_catalog(&ctx);
+        if dialog_labels(&mut app, &ctx).contains("is damaged. Download it again.") {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("no error shown");
 }

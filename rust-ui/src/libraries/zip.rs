@@ -11,7 +11,7 @@ use flate2::{Crc, bufread::DeflateDecoder};
 use std::{
     collections::BTreeSet,
     fs::{File, OpenOptions},
-    io::{BufReader, Read},
+    io::{BufReader, Read, Write},
     os::unix::fs::{FileExt, OpenOptionsExt},
     path::Path,
 };
@@ -43,13 +43,42 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
 }
 
-/// Archive bytes from `at`, read without moving the file's own position.
-struct Section<'a> {
-    file: &'a File,
+/// Archive bytes by position: an open file, or a download held in memory.
+pub trait Archive {
+    fn size(&self) -> std::io::Result<u64>;
+    fn read_at(&self, buf: &mut [u8], at: u64) -> std::io::Result<usize>;
+}
+
+impl Archive for File {
+    fn size(&self) -> std::io::Result<u64> {
+        Ok(self.metadata()?.len())
+    }
+    fn read_at(&self, buf: &mut [u8], at: u64) -> std::io::Result<usize> {
+        FileExt::read_at(self, buf, at)
+    }
+}
+
+impl Archive for Vec<u8> {
+    fn size(&self) -> std::io::Result<u64> {
+        Ok(self.len() as u64)
+    }
+    fn read_at(&self, mut buf: &mut [u8], at: u64) -> std::io::Result<usize> {
+        let from = usize::try_from(at).unwrap_or(usize::MAX).min(self.len());
+        buf.write(&self[from..])
+    }
+}
+
+/// Archive bytes from `at` on, as a stream.
+struct Section<'a, A> {
+    file: &'a A,
     at: u64,
 }
 
-impl Read for Section<'_> {
+fn exact(file: &impl Archive, buf: &mut [u8], at: u64) -> std::io::Result<()> {
+    Section { file, at }.read_exact(buf)
+}
+
+impl<A: Archive> Read for Section<'_, A> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = self.file.read_at(buf, self.at)?;
         self.at += n as u64;
@@ -58,12 +87,12 @@ impl Read for Section<'_> {
 }
 
 /// The central directory: every entry's name, sizes and position, in archive order.
-fn entries(file: &File) -> Result<Vec<Entry>> {
-    let len = file.metadata()?.len();
+fn entries(file: &impl Archive) -> Result<Vec<Entry>> {
+    let len = file.size()?;
     // The end record is last, followed only by a comment of up to 64 KiB.
     let mut tail = vec![0; len.min((END + usize::from(u16::MAX)) as u64) as usize];
     let from = len - tail.len() as u64;
-    file.read_exact_at(&mut tail, from)?;
+    exact(file, &mut tail, from)?;
     let end = (0..(tail.len() + 1).saturating_sub(END))
         .rev()
         .find(|&i| {
@@ -83,7 +112,7 @@ fn entries(file: &File) -> Result<Vec<Entry>> {
     }
     // Bounded by the file's own length.
     let mut directory = vec![0; bytes as usize];
-    file.read_exact_at(&mut directory, start.into())?;
+    exact(file, &mut directory, start.into())?;
     let mut rest = directory.as_slice();
     let mut out = Vec::new();
     for _ in 0..count {
@@ -118,14 +147,14 @@ fn entries(file: &File) -> Result<Vec<Entry>> {
     Ok(out)
 }
 
-fn read_entry(file: &File, entry: &Entry) -> Result<Vec<u8>> {
+fn read_entry(file: &impl Archive, entry: &Entry) -> Result<Vec<u8>> {
     let fail = |why: &str| -> Box<dyn std::error::Error> { format!("{}: {why}", entry.name).into() };
     let damaged = || fail("damaged in the archive");
     if entry.encrypted {
         return Err(fail(&format!("password-protected archives are not supported. {UNPACK}")));
     }
     let mut local = vec![0; LOCAL + entry.raw.len()];
-    file.read_exact_at(&mut local, entry.at).map_err(|_| damaged())?;
+    exact(file, &mut local, entry.at).map_err(|_| damaged())?;
     if !local.starts_with(b"PK\x03\x04")
         || usize::from(u16_at(&local, 26)) != entry.raw.len()
         || local[LOCAL..] != entry.raw
@@ -173,7 +202,12 @@ pub fn read_zip(path: &Path, force: bool) -> Result<Reading> {
     if !file.metadata()?.is_file() {
         return Err("Cannot open the archive. It is not a regular file.".into());
     }
-    let entries = entries(&file)?;
+    read_archive(&file, path.file_stem().and_then(|n| n.to_str()).unwrap_or("Library"), force)
+}
+
+/// Read a library from an open archive. `name` is used when the archive itself names none.
+pub fn read_archive(file: &impl Archive, name: &str, force: bool) -> Result<Reading> {
+    let entries = entries(file)?;
     let mut seen = BTreeSet::new();
     for entry in &entries {
         let name = entry.name.strip_suffix('/').unwrap_or(&entry.name);
@@ -184,7 +218,7 @@ pub fn read_zip(path: &Path, force: bool) -> Result<Reading> {
             return Err(format!("{}: listed twice in the archive", entry.name).into());
         }
     }
-    let mut folder_name = path.file_stem().and_then(|n| n.to_str()).unwrap_or("Library").to_owned();
+    let mut folder_name = name.to_owned();
     let mut prefix = String::new();
     // GitHub and most release archives wrap the library in one folder.
     if !looks_like_library(&entries, "") {
@@ -235,7 +269,7 @@ pub fn read_zip(path: &Path, force: bool) -> Result<Reading> {
         .into());
     }
     for (path, entry) in wanted {
-        w.add(path.to_owned(), read_entry(&file, entry)?);
+        w.add(path.to_owned(), read_entry(file, entry)?);
     }
     finish(&folder_name, w)
 }
@@ -245,7 +279,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::libraries::{Imported, read_folder};
     use flate2::{Compression, write::DeflateEncoder};
-    use std::{fs, io::Write, path::PathBuf};
+    use std::{fs, path::PathBuf};
 
     /// One archive entry. Tests change fields to build unusual or hostile archives.
     pub(crate) struct Item {

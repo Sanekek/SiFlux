@@ -1,0 +1,409 @@
+{
+ "libraries": [
+  {
+   "name": "Servo",
+   "version": "1.3.0",
+   "author": "Arduino",
+   "maintainer": "",
+   "sentence": "Moves\n servos.",
+   "website": "https://example.org/",
+   "category": "Device Control",
+   "architectures": [
+    "*"
+   ],
+   "types": [
+    "Arduino"
+   ],
+   "repository": "",
+   "url": "https://downloads.arduino.cc/libraries/github.com/arduino-libraries/Servo-1.3.0.zip",
+   "archiveFileName": "x.zip",
+   "size": 1000,
+   "checksum": "SHA-256:abababababababababababababababababababababababababababababababab",
+   "providesIncludes": [
+    "Servo.h"
+   ]
+  },
+  {
+   "name": "Servo",
+   "version": "2.0.0-beta.1",
+   "author": "Arduino",
+   "maintainer": "",
+   "sentence": "Moves\n servos.",
+   "website": "https://example.org/",
+   "category": "Device Control",
+   "architectures": [
+    "*"
+   ],
+   "types": [
+    "Arduino"
+   ],
+   "repository": "",
+   "url": "https://downloads.arduino.cc/libraries/github.com/arduino-libraries/Servo-2.0.0-beta.1.zip",
+   "archiveFileName": "x.zip",
+   "size": 1000,
+   "checksum": "SHA-256:abababababababababababababababababababababababababababababababab",
+   "providesIncludes": [
+    "Servo.h"
+   ]
+  },
+  {
+   "name": "Servo",
+   "version": "1.10.0",
+   "author": "Arduino",
+   "maintainer": "",
+   "sentence": "Moves\n servos.",
+   "website": "https://example.org/",
+   "category": "Device Control",
+   "architectures": [
+    "*"
+   ],
+   "types": [
+    "Arduino"
+   ],
+   "repository": "",
+   "url": "https://downloads.arduino.cc/libraries/github.com/arduino-libraries/Servo-1.10.0.zip",
+   "archiveFileName": "x.zip",
+   "size": 1000,
+   "checksum": "SHA-256:abababababababababababababababababababababababababababababababab",
+   "providesIncludes": [
+    "Servo.h"
+   ]
+  },
+  {
+   "name": "ServoEasing",
+   "version": "3.0.0",
+   "author": "Acme <mail@example.org>",
+   "maintainer": "",
+   "sentence": "Smooth movement.",
+   "website": "https://example.org/",
+   "category": "Other",
+   "architectures": [
+    "*"
+   ],
+   "types": [
+    "Contributed"
+   ],
+   "repository": "",
+   "url": "https://downloads.arduino.cc/libraries/github.com/acme/ServoEasing-3.0.0.zip",
+   "archiveFileName": "x.zip",
+   "size": 1000,
+   "checksum": "SHA-256:abababababababababababababababababababababababababababababababab"
+  },
+  {
+   "name": "Robot Arm",
+   "version": "0.1.0",
+   "author": "Acme <mail@example.org>",
+   "maintainer": "",
+   "sentence": "Uses four servos.",
+   "website": "https://example.org/",
+   "category": "Other",
+   "architectures": [
+    "*"
+   ],
+   "types": [
+    "Contributed"
+   ],
+   "repository": "",
+   "url": "https://downloads.arduino.cc/libraries/github.com/acme/Robot_Arm-0.1.0.zip",
+   "archiveFileName": "x.zip",
+   "size": 1000,
+   "checksum": "SHA-256:abababababababababababababababababababababababababababababababab"
+  },
+  {
+   "name": "Adafruit BusIO",
+   "version": "1.9.0",
+   "author": "Acme <mail@example.org>",
+   "maintainer": "",
+   "sentence": "Bus helpers.",
+   "website": "https://example.org/",
+   "category": "Other",
+   "architectures": [
+    "*"
+   ],
+   "types": [
+    "Contributed"
+   ],
+   "repository": "",
+   "url": "https://downloads.arduino.cc/libraries/github.com/acme/Adafruit_BusIO-1.9.0.zip",
+   "archiveFileName": "x.zip",
+   "size": 1000,
+   "checksum": "SHA-256:abababababababababababababababababababababababababababababababab"
+  },
+  {
+   "name": "Adafruit BusIO",
+   "version": "2.0.0",
+   "author": "Acme <mail@example.org>",
+   "maintainer": "",
+   "sentence": "Bus helpers.",
+   "website": "https://example.org/",
+   "category": "Other",
+   "architectures": [
+    "*"
+   ],
+   "types": [
+    "Contributed"
+   ],
+   "repository": "",
+   "url": "https://downloads.arduino.cc/libraries/github.com/acme/Adafruit_BusIO-2.0.0.zip",
+   "archiveFileName": "x.zip",
+   "size": 1000,
+   "checksum": "SHA-256:abababababababababababababababababababababababababababababababab"
+  },
+  {
+   "name": "Adafruit GFX Library",
+   "version": "1.0.0",
+   "author": "Acme <mail@example.org>",
+   "maintainer": "",
+   "sentence": "Graphics core.",
+   "website": "https://example.org/",
+   "category": "Other",
+   "architectures": [
+    "*"
+   ],
+   "types": [
+    "Contributed"
+   ],
+   "repository": "",
+   "url": "https://downloads.arduino.cc/libraries/github.com/acme/Adafruit_GFX_Library-1.0.0.zip",
+   "archiveFileName": "x.zip",
+   "size": 1000,
+   "checksum": "SHA-256:abababababababababababababababababababababababababababababababab",
+   "dependencies": [
+    {
+     "name": "Adafruit BusIO"
+    }
+   ]
+  },
+  {
+   "name": "Adafruit GFX Library",
+   "version": "1.12.0",
+   "author": "Acme <mail@example.org>",
+   "maintainer": "",
+   "sentence": "Graphics core.",
+   "website": "https://example.org/",
+   "category": "Other",
+   "architectures": [
+    "*"
+   ],
+   "types": [
+    "Contributed"
+   ],
+   "repository": "",
+   "url": "https://downloads.arduino.cc/libraries/github.com/acme/Adafruit_GFX_Library-1.12.0.zip",
+   "archiveFileName": "x.zip",
+   "size": 1000,
+   "checksum": "SHA-256:abababababababababababababababababababababababababababababababab",
+   "dependencies": [
+    {
+     "name": "Adafruit BusIO",
+     "version": "<2.0.0"
+    }
+   ],
+   "providesIncludes": [
+    "Adafruit_GFX.h"
+   ]
+  },
+  {
+   "name": "Display",
+   "version": "1.0.0",
+   "author": "Acme <mail@example.org>",
+   "maintainer": "",
+   "sentence": "Shows text.",
+   "website": "https://example.org/",
+   "category": "Other",
+   "architectures": [
+    "*"
+   ],
+   "types": [
+    "Contributed"
+   ],
+   "repository": "",
+   "url": "https://downloads.arduino.cc/libraries/github.com/acme/Display-1.0.0.zip",
+   "archiveFileName": "x.zip",
+   "size": 1000,
+   "checksum": "SHA-256:abababababababababababababababababababababababababababababababab",
+   "dependencies": [
+    {
+     "name": "Adafruit GFX Library",
+     "version": ">=1.11.0"
+    },
+    {
+     "name": "Wire"
+    },
+    {
+     "name": "Adafruit BusIO"
+    }
+   ]
+  },
+  {
+   "name": "Loop A",
+   "version": "1.0.0",
+   "author": "Acme <mail@example.org>",
+   "maintainer": "",
+   "sentence": "",
+   "website": "https://example.org/",
+   "category": "Other",
+   "architectures": [
+    "*"
+   ],
+   "types": [
+    "Contributed"
+   ],
+   "repository": "",
+   "url": "https://downloads.arduino.cc/libraries/github.com/acme/Loop_A-1.0.0.zip",
+   "archiveFileName": "x.zip",
+   "size": 1000,
+   "checksum": "SHA-256:abababababababababababababababababababababababababababababababab",
+   "dependencies": [
+    {
+     "name": "Loop B"
+    }
+   ]
+  },
+  {
+   "name": "Loop B",
+   "version": "1.0.0",
+   "author": "Acme <mail@example.org>",
+   "maintainer": "",
+   "sentence": "",
+   "website": "https://example.org/",
+   "category": "Other",
+   "architectures": [
+    "*"
+   ],
+   "types": [
+    "Contributed"
+   ],
+   "repository": "",
+   "url": "https://downloads.arduino.cc/libraries/github.com/acme/Loop_B-1.0.0.zip",
+   "archiveFileName": "x.zip",
+   "size": 1000,
+   "checksum": "SHA-256:abababababababababababababababababababababababababababababababab",
+   "dependencies": [
+    {
+     "name": "Loop A"
+    }
+   ]
+  },
+  {
+   "name": "WiFi Kit",
+   "version": "1.0.0",
+   "author": "Acme <mail@example.org>",
+   "maintainer": "",
+   "sentence": "Networks.",
+   "website": "https://example.org/",
+   "category": "Other",
+   "architectures": [
+    "esp32"
+   ],
+   "types": [
+    "Contributed"
+   ],
+   "repository": "",
+   "url": "https://downloads.arduino.cc/libraries/github.com/acme/WiFi_Kit-1.0.0.zip",
+   "archiveFileName": "x.zip",
+   "size": 1000,
+   "checksum": "SHA-256:abababababababababababababababababababababababababababababababab"
+  },
+  {
+   "name": "Old WiFi",
+   "version": "1.0.0",
+   "author": "Acme <mail@example.org>",
+   "maintainer": "",
+   "sentence": "Networks.",
+   "website": "https://example.org/",
+   "category": "Other",
+   "architectures": [
+    "*"
+   ],
+   "types": [
+    "Retired"
+   ],
+   "repository": "",
+   "url": "https://downloads.arduino.cc/libraries/github.com/acme/Old_WiFi-1.0.0.zip",
+   "archiveFileName": "x.zip",
+   "size": 1000,
+   "checksum": "SHA-256:abababababababababababababababababababababababababababababababab"
+  },
+  {
+   "name": "Elsewhere",
+   "version": "1.0.0",
+   "author": "Acme <mail@example.org>",
+   "maintainer": "",
+   "sentence": "",
+   "website": "https://example.org/",
+   "category": "Other",
+   "architectures": [
+    "*"
+   ],
+   "types": [
+    "Contributed"
+   ],
+   "repository": "",
+   "url": "https://example.org/x.zip",
+   "archiveFileName": "x.zip",
+   "size": 1000,
+   "checksum": "SHA-256:abababababababababababababababababababababababababababababababab"
+  },
+  {
+   "name": "Insecure",
+   "version": "1.0.0",
+   "author": "Acme <mail@example.org>",
+   "maintainer": "",
+   "sentence": "",
+   "website": "https://example.org/",
+   "category": "Other",
+   "architectures": [
+    "*"
+   ],
+   "types": [
+    "Contributed"
+   ],
+   "repository": "",
+   "url": "http://downloads.arduino.cc/x.zip",
+   "archiveFileName": "x.zip",
+   "size": 1000,
+   "checksum": "SHA-256:abababababababababababababababababababababababababababababababab"
+  },
+  {
+   "name": "Weak Checksum",
+   "version": "1.0.0",
+   "author": "Acme <mail@example.org>",
+   "maintainer": "",
+   "sentence": "",
+   "website": "https://example.org/",
+   "category": "Other",
+   "architectures": [
+    "*"
+   ],
+   "types": [
+    "Contributed"
+   ],
+   "repository": "",
+   "url": "https://downloads.arduino.cc/libraries/github.com/acme/Weak_Checksum-1.0.0.zip",
+   "archiveFileName": "x.zip",
+   "size": 1000,
+   "checksum": "MD5:00"
+  },
+  {
+   "name": "Query",
+   "version": "1.0.0",
+   "author": "Acme <mail@example.org>",
+   "maintainer": "",
+   "sentence": "",
+   "website": "https://example.org/",
+   "category": "Other",
+   "architectures": [
+    "*"
+   ],
+   "types": [
+    "Contributed"
+   ],
+   "repository": "",
+   "url": "https://downloads.arduino.cc/x.zip?a b",
+   "archiveFileName": "x.zip",
+   "size": 1000,
+   "checksum": "SHA-256:abababababababababababababababababababababababababababababababab"
+  }
+ ]
+}

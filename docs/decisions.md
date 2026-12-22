@@ -13,6 +13,9 @@ here.
 | AVR simulation | Our own simulator in `avr/`, inside the app without `unsafe` code | Works on every system without a C compiler, can pause and step, and has no GPL code |
 | ESP32 simulation | Espressif QEMU in its own process | Several chips, two CPU families and closed radio code are too much to rebuild. Contains crashes, keeps GPL code unlinked |
 | Tools | Pinned, user-installed, never bundled | Reproducible and no redistribution duties yet |
+| Compiler setup | Written in Rust inside the app, from one list of pins per system | New users need no Python, and every system shares the code |
+| Build processes | A namespace on Linux, a job on Windows, a guard process on macOS | Each ends the compiler and all it started, even when SiFlux crashes. Only Linux also cuts the network |
+| File dialogs | rfd on Windows and macOS, the desktop portal on Linux | Native dialogs without unsafe code of our own |
 | Untrusted projects | Not built. No sandbox exists | A build runs code |
 | Providers | Official clients or the user's API key | Provider terms. See [assistant](assistant.md#provider-terms) |
 | HTTP | In-house blocking client over rustls with ring | Vendor SDKs need async and a newer Rust |
@@ -40,7 +43,8 @@ interface, browser shells, bundled SDKs and full SPICE co-simulation.
 | AVRDUDE, esptool | GPL-2.0-or-later |
 | Arduino AVR core, Arduino-ESP32 | LGPL-2.1-or-later |
 | AVR, Xtensa and RISC-V GCC | GPL with runtime exceptions |
-| eframe, egui, serde, rustls, flate2 | MIT, Apache-2.0 or ISC |
+| eframe, egui, serde, rustls, flate2, bzip2, rfd | MIT, Apache-2.0 or ISC |
+| libbz2-rs-sys | bzip2-1.0.6 |
 | ring | Apache-2.0 and ISC |
 | Bundled egui fonts | OFL-1.1 and Ubuntu Font License |
 | [Assistant icons](../rust-ui/assets/providers/LICENSE) | MIT. The logos remain trademarks |

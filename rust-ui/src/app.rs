@@ -390,7 +390,11 @@ impl App {
         match snapshot {
             Ok(b) => {
                 // Say what is missing before asking anyone to trust a project.
-                if setup::tools().is_err() || b.requirement == embedded_lab::desktop::Requirement::Avr {
+                if let Err(e) = embedded_lab::desktop::check_build(&b.board) {
+                    self.notice = e.to_string();
+                    return;
+                }
+                if b.requirement == embedded_lab::desktop::Requirement::Avr {
                     let status = setup::Status::new(&self.book);
                     if !status.ready() {
                         self.dialog = Some(Dialog::Setup(Box::new(status)));

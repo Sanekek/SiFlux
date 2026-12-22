@@ -12,42 +12,46 @@ Rust 1.89 or newer (tested with 1.99.1).
 cargo run --release        # builds and starts target/release/siflux
 ```
 
+On Windows use the MSVC toolchain that `rustup` offers. It needs the Visual Studio
+build tools with "Desktop development with C++".
+
 ## AVR tools
 
-The AVR simulator is part of SiFlux. Only the Arduino compiler needs setup.
+The AVR simulator is part of SiFlux. Only the Arduino compiler needs setup. Open
+**Tools → Compiler setup** and choose **Install compiler**. This downloads up to
+91 MB from Arduino and needs about 350 MB of space.
 
-Requirements: Linux x86-64, `/usr/bin/python3` 3.12+ and util-linux with
-unprivileged namespaces. Check the last one with
-`unshare -Urnpf --kill-child=KILL /usr/bin/true`.
+For a computer without internet choose **Local files**. **Copy download list**
+gives you the addresses and checksums. Put the files in one folder and select it.
 
-**In the app:** open **Tools → Compiler setup** and choose **Install compiler**
-(up to 75 MB). For an offline computer choose **Local files**, use **Copy download list**
-([list](../tools/uno-offline.txt)), and select the folder with those archives.
+| System | Needs |
+| --- | --- |
+| Linux x86-64 | util-linux and unprivileged namespaces. `unshare -Urnpf --kill-child=KILL /usr/bin/true` must succeed |
+| Windows x86-64 | A tool folder with only letters of the Windows language. Set `SIFLUX_TOOLS` if your user name has others |
+| macOS on Apple silicon | Rosetta: `softwareupdate --install-rosetta` |
 
-**From a terminal,** with local inputs:
+The compiler goes to a private folder of its own, never into an Arduino IDE:
 
-```sh
-export SIFLUX_TOOLS="$HOME/.local/share/SiFlux/Uno"   # must not exist yet
-python3 tools/provision.py
-```
+| System | Default without `SIFLUX_TOOLS` |
+| --- | --- |
+| Linux | `${XDG_DATA_HOME:-~/.local/share}/SiFlux/Uno` |
+| Windows | `%LOCALAPPDATA%\SiFlux\Uno` |
+| macOS | `~/Library/Application Support/SiFlux/Uno` |
 
-| Variable | Default | Input |
-| --- | --- | --- |
-| `ARDUINO_CLI` | Arduino IDE's bundled copy | Arduino CLI 1.6.0, commit `50a0e80da` |
-| `ARDUINO_ARCHIVES` | `~/.arduino15/staging/packages` | Archives in [archives.json](../tools/archives.json) |
-
-`--desktop-install` does what the app button does and may download missing
-inputs. An interrupted or damaged install is left alone; choose a new location.
-The tool folder and its parents must be private and trusted.
+A cancelled or failed setup leaves nothing behind, and an existing folder is never
+replaced. To install again, delete the folder first.
 
 ## ESP32 tools
 
-These build on the AVR tools and need about 5 GB. The tool path may contain only
-ASCII letters, digits, `/`, `_`, `.`, `+` and `-`.
+Linux x86-64 only. These build on the AVR tools and need about 5 GB and Python
+3.12 or newer. The tool path may contain only ASCII letters, digits, `/`, `_`,
+`.`, `+` and `-`.
 
-1. Put the archives from [esp32-archives.json](../tools/esp32-archives.json) in
-   `ARDUINO_ARCHIVES` and run `python3 tools/esp32_setup.py`. This enables builds
-   (Arduino-ESP32 3.3.12, esptool 5.3.1).
+1. Put the archives from [esp32-archives.json](../tools/esp32-archives.json) and
+   the `builtin` ones for Linux from [archives.json](../tools/archives.json) in one
+   folder. Run `ARDUINO_ARCHIVES=/absolute/folder python3 tools/esp32_setup.py`.
+   The default folder is Arduino's `~/.arduino15/staging/packages`. This enables
+   builds (Arduino-ESP32 3.3.12, esptool 5.3.1).
 2. For simulation, put these files in one folder:
 
 | File name | Source |
@@ -71,7 +75,8 @@ pip, and the glib, libgcrypt, pixman and zlib development files.
 
 ## AVR uploads
 
-Uploads need AVRDUDE 8.0.0-arduino1, which setup does not install. Unpack
+Linux x86-64 only. Uploads need AVRDUDE 8.0.0-arduino1, which setup does not
+install. Unpack
 [Arduino's archive](https://downloads.arduino.cc/tools/avrdude_8.0-arduino.1_Linux_64bit.tar.gz)
 (SHA-256 `1d2edadb07e070fcd016e8c802e961e30bfa606c2db63625c930526e7044aaa6`) and
 copy its `bin`, `etc` and license into

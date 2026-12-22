@@ -1,0 +1,268 @@
+//! Tools that SiFlux starts: compilers and simulators. A tool ends together with everything it
+//! started when it is done, when SiFlux stops it, and when SiFlux itself dies.
+use std::{
+    io,
+    path::Path,
+    process::{Child, Command, ExitStatus, Stdio},
+};
+
+pub struct Tool {
+    pub child: Child,
+    #[cfg(windows)]
+    job: windows::Job,
+}
+
+impl Tool {
+    /// `prepare` adds arguments and pipes. The tool sees no settings of the user, and `home` is
+    /// its home and temporary folder.
+    pub fn start(program: &Path, home: &Path, prepare: impl FnOnce(&mut Command)) -> io::Result<Self> {
+        let mut cmd = system::command(program);
+        cmd.current_dir(home).env_clear();
+        system::environment(&mut cmd, home)?;
+        prepare(&mut cmd);
+        system::start(cmd)
+    }
+
+    /// The result, once the tool and everything it started have ended.
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        let status = self.child.try_wait()?;
+        #[cfg(windows)]
+        if status.is_some() {
+            self.job.end()?;
+        }
+        Ok(status)
+    }
+
+    /// End the tool and everything it started.
+    pub fn stop(&mut self) -> io::Result<()> {
+        system::stop(self)?;
+        self.child.wait().map(|_| ())
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn unix_environment(cmd: &mut Command, home: &Path) -> io::Result<()> {
+    cmd.env("PATH", "/usr/bin:/bin").env("HOME", home).env("TMPDIR", home);
+    Ok(())
+}
+
+/// Tools run in their own process namespace, which ends with them, and without a network.
+#[cfg(target_os = "linux")]
+mod system {
+    use super::*;
+    use crate::platform::{kill_group, own_group};
+
+    pub(super) use super::unix_environment as environment;
+
+    pub fn command(program: &Path) -> Command {
+        let mut cmd = Command::new("/usr/bin/unshare");
+        cmd.args(["--user", "--map-root-user", "--net", "--pid", "--fork", "--kill-child=KILL"])
+            .arg(program)
+            .stdin(Stdio::null());
+        own_group(&mut cmd);
+        cmd
+    }
+
+    pub fn start(mut cmd: Command) -> io::Result<Tool> {
+        Ok(Tool { child: cmd.spawn()? })
+    }
+
+    pub fn stop(tool: &mut Tool) -> io::Result<()> {
+        kill_group(&tool.child, libc::SIGKILL);
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod system {
+    pub use super::guard::{command, start, stop};
+    pub(super) use super::unix_environment as environment;
+}
+
+/// macOS cannot tie a process group to another process. So SiFlux starts a guard, a copy of itself
+/// that runs nothing but the loop below. The guard starts the tool and ends it once SiFlux closes
+/// a pipe, which also happens when SiFlux dies. Tests run it on Linux as well.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod guard {
+    use super::*;
+    use std::os::unix::process::CommandExt;
+
+    pub fn command(program: &Path) -> Command {
+        let mut cmd = Command::new(program);
+        cmd.stdin(Stdio::piped()).process_group(0);
+        // SAFETY: `fork_tool` makes only async-signal-safe system calls and allocates nothing.
+        unsafe { cmd.pre_exec(|| fork_tool()) };
+        cmd
+    }
+
+    pub fn start(mut cmd: Command) -> io::Result<Tool> {
+        Ok(Tool { child: cmd.spawn()? })
+    }
+
+    pub fn stop(tool: &mut Tool) -> io::Result<()> {
+        drop(tool.child.stdin.take());
+        Ok(())
+    }
+
+    /// Returns only in the tool, which then starts its program.
+    ///
+    /// # Safety
+    /// Call it between fork and exec, with the pipe from SiFlux as standard input.
+    unsafe fn fork_tool() -> io::Result<()> {
+        // SAFETY: plain system calls on descriptors and processes that this process owns.
+        unsafe {
+            let tool = libc::fork();
+            if tool < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if tool == 0 {
+                let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY);
+                if libc::setpgid(0, 0) < 0 || null < 0 || libc::dup2(null, 0) < 0 || libc::close(null) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                return Ok(());
+            }
+            // The tool sets its group too. Whoever is first does it in time.
+            libc::setpgid(tool, tool);
+            // SiFlux waits for the end of these pipes, which only the tool may hold.
+            for fd in 1..libc::getdtablesize().min(65536) {
+                libc::close(fd);
+            }
+            let mut pipe = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+            loop {
+                let mut ended: libc::siginfo_t = std::mem::zeroed();
+                let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+                let result = libc::waitid(libc::P_PID, tool as libc::id_t, &mut ended, options);
+                if result != 0 || ended.si_pid() != 0 || libc::poll(&mut pipe, 1, 10) > 0 {
+                    break;
+                }
+            }
+            // The tool is not reaped yet, so its number cannot belong to someone else.
+            libc::kill(-tool, libc::SIGKILL);
+            libc::kill(tool, libc::SIGKILL);
+            let mut status = 0;
+            let reaped = libc::waitpid(tool, &mut status, 0) == tool;
+            libc::_exit(i32::from(!(reaped && libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0)))
+        }
+    }
+}
+
+/// A job holds the tool and everything it starts. Windows ends all of it when the last handle to
+/// the job closes, so also when SiFlux dies.
+#[cfg(windows)]
+use windows as system;
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use std::os::windows::{
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        process::CommandExt,
+    };
+    use windows_sys::Win32::{
+        Foundation::INVALID_HANDLE_VALUE,
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+            },
+            JobObjects::*,
+            Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
+        },
+    };
+
+    pub struct Job(OwnedHandle);
+
+    fn owned(handle: *mut core::ffi::c_void) -> io::Result<OwnedHandle> {
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a valid new handle that nothing else closes.
+        Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+    }
+
+    fn check(result: i32) -> io::Result<()> {
+        if result == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    }
+
+    impl Job {
+        fn new() -> io::Result<Self> {
+            // SAFETY: no name and default access rules. The handle is not inherited.
+            let job = owned(unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) })?;
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: the structure matches the information class and its exact size.
+            check(unsafe {
+                SetInformationJobObject(
+                    job.as_raw_handle(),
+                    JobObjectExtendedLimitInformation,
+                    (&raw const limits).cast(),
+                    size_of_val(&limits) as u32,
+                )
+            })?;
+            Ok(Self(job))
+        }
+
+        pub fn end(&self) -> io::Result<()> {
+            // SAFETY: the job is open.
+            check(unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) })
+        }
+    }
+
+    pub fn command(program: &Path) -> Command {
+        let mut cmd = Command::new(program);
+        // The tool waits until it is in the job, so nothing it starts can be outside.
+        cmd.stdin(Stdio::null()).creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
+        cmd
+    }
+
+    pub fn environment(cmd: &mut Command, home: &Path) -> io::Result<()> {
+        let system = std::env::var_os("SystemRoot").ok_or_else(|| io::Error::other("SystemRoot is not set"))?;
+        cmd.env("PATH", Path::new(&system).join("System32")).env("SystemRoot", system);
+        for name in ["TEMP", "TMP", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"] {
+            cmd.env(name, home);
+        }
+        Ok(())
+    }
+
+    pub fn start(mut cmd: Command) -> io::Result<Tool> {
+        let job = Job::new()?;
+        let mut child = cmd.spawn()?;
+        // SAFETY: both handles are open.
+        let joined = check(unsafe { AssignProcessToJobObject(job.0.as_raw_handle(), child.as_raw_handle()) });
+        if let Err(e) = joined.and_then(|()| resume(child.id())) {
+            child.kill()?;
+            child.wait()?;
+            return Err(e);
+        }
+        Ok(Tool { child, job })
+    }
+
+    /// Lets the first thread of a new process run. Rust does not keep its handle.
+    fn resume(process: u32) -> io::Result<()> {
+        // SAFETY: takes no pointers.
+        let threads = owned(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) })?;
+        let mut entry = THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..Default::default() };
+        // SAFETY: the snapshot is open, and the entry states its size.
+        let mut found = unsafe { Thread32First(threads.as_raw_handle(), &mut entry) };
+        while found != 0 {
+            if entry.th32OwnerProcessID == process {
+                // SAFETY: takes no pointers.
+                let thread = owned(unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) })?;
+                // SAFETY: the thread is open.
+                if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+                    return Err(io::Error::last_os_error());
+                }
+                return Ok(());
+            }
+            // SAFETY: as above.
+            found = unsafe { Thread32Next(threads.as_raw_handle(), &mut entry) };
+        }
+        Err(io::ErrorKind::NotFound.into())
+    }
+
+    pub fn stop(tool: &mut Tool) -> io::Result<()> {
+        tool.job.end()
+    }
+}
+
+#[cfg(test)]
+mod tests;

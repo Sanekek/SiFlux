@@ -108,7 +108,6 @@ fn serial_icons_explain_actions_on_hover_even_when_disabled() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn simulator_setup_prompts_preserve_projects_and_match_protocol() {
     use embedded_lab::desktop::Requirement;
@@ -122,7 +121,9 @@ fn simulator_setup_prompts_preserve_projects_and_match_protocol() {
     assert!(!initial.contains("Replay 1 Hz") && !initial.contains("SIFLUX_TOOLS"));
     dialog_click(&mut app, &ctx, "Local files");
     let local = dialog_labels(&mut app, &ctx);
-    assert!(local.contains("Browse…") && local.contains("Copy download list") && !local.contains("May download"));
+    assert!(
+        local.contains("Browse…") && local.contains("Copy download list") && !local.contains("SiFlux downloads")
+    );
     dialog_click(&mut app, &ctx, "Install compiler");
     assert!(!dialog_labels(&mut app, &ctx).contains("Enter an absolute folder path"));
     dialog_click(&mut app, &ctx, "Copy download list");
@@ -143,10 +144,8 @@ fn simulator_setup_prompts_preserve_projects_and_match_protocol() {
     assert!(!root.exists());
     create_dir(&root).unwrap();
     fs::create_dir(root.join("data")).unwrap();
-    for name in ["arduino-cli", "ready", "data/package_index.json"] {
-        fs::write(root.join(name), []).unwrap();
-    }
-    fs::remove_file(root.join("ready")).unwrap();
+    fs::write(embedded_lab::desktop::tool(&root, "arduino-cli"), []).unwrap();
+    fs::write(root.join("data/package_index.json"), []).unwrap();
     let status = setup::Status::inspect(Ok(root.clone()));
     assert!(!status.ready());
     app.dialog = Some(Dialog::Setup(Box::new(status)));

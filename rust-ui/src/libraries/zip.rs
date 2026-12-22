@@ -22,8 +22,8 @@ const LOCAL: usize = 30;
 const DAMAGED: &str = "The archive is damaged or not a .zip file.";
 const UNPACK: &str = "Unpack it and add the folder instead.";
 
-struct Entry {
-    name: String,
+pub struct Entry {
+    pub name: String,
     raw: Vec<u8>,
     encrypted: bool,
     /// A link, device or other entry that is not a plain file.
@@ -87,7 +87,7 @@ impl<A: Archive> Read for Section<'_, A> {
 }
 
 /// The central directory: every entry's name, sizes and position, in archive order.
-fn entries(file: &impl Archive) -> Result<Vec<Entry>> {
+pub fn entries(file: &impl Archive) -> Result<Vec<Entry>> {
     let len = file.size()?;
     // The end record is last, followed only by a comment of up to 64 KiB.
     let mut tail = vec![0; len.min((END + usize::from(u16::MAX)) as u64) as usize];
@@ -147,7 +147,7 @@ fn entries(file: &impl Archive) -> Result<Vec<Entry>> {
     Ok(out)
 }
 
-fn read_entry(file: &impl Archive, entry: &Entry) -> Result<Vec<u8>> {
+pub fn read_entry(file: &impl Archive, entry: &Entry) -> Result<Vec<u8>> {
     let fail = |why: &str| -> Box<dyn std::error::Error> { format!("{}: {why}", entry.name).into() };
     let damaged = || fail("damaged in the archive");
     if entry.encrypted {

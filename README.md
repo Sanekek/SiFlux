@@ -19,8 +19,9 @@ verified. No license has been chosen yet, so do not redistribute it.
 
 ## Start
 
-Linux x86-64 runs everything. Windows and macOS can only edit, wire and manage
-libraries so far. Their [tests pass](docs/roadmap.md#systems), but nobody has used the app there yet.
+Linux x86-64 runs everything. Windows and macOS run everything for AVR boards
+except uploads and the serial monitor. Their
+[tests pass](docs/roadmap.md#systems), but nobody has used the app there yet.
 With Rust 1.89 or newer:
 
 ```sh

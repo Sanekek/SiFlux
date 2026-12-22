@@ -10,7 +10,7 @@ use std::{
         io::AsRawHandle,
     },
     path::{Component, Path, PathBuf, Prefix},
-    ptr::null_mut,
+    ptr::{null, null_mut},
     thread,
     time::Duration,
 };
@@ -18,6 +18,7 @@ use windows_sys::Win32::{
     Foundation::{
         CloseHandle, ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, GENERIC_ALL, GENERIC_READ, LocalFree,
     },
+    Globalization::{CP_ACP, CP_UTF8, GetACP, WC_NO_BEST_FIT_CHARS, WideCharToMultiByte},
     Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, Authorization::*, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
         GetTokenInformation, INHERIT_ONLY_ACE, IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSID,
@@ -328,6 +329,11 @@ pub fn create_file(path: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).create_new(true).open(path)
 }
 
+/// The name decides what is a program. Fails if the file is missing.
+pub fn make_program(path: &Path) -> io::Result<()> {
+    open_file(path).map(|_| ())
+}
+
 pub fn read_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
     file.seek_read(buf, at)
 }
@@ -407,6 +413,32 @@ pub fn repair_swap(dir: &Dir, new: &str) -> io::Result<()> {
     Ok(())
 }
 
+pub fn understood_by_tools(path: &Path) -> bool {
+    let path: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let mut replaced = 0;
+    // UTF-8 as the system's language has every letter, and does not accept the last argument.
+    // SAFETY: takes no pointers.
+    let replaced_at = if unsafe { GetACP() } == CP_UTF8 { null_mut() } else { &raw mut replaced };
+    // SAFETY: the length of the path is exact, and an empty output only asks for the size.
+    let size = unsafe {
+        WideCharToMultiByte(
+            CP_ACP,
+            if replaced_at.is_null() { 0 } else { WC_NO_BEST_FIT_CHARS },
+            path.as_ptr(),
+            path.len() as i32,
+            null_mut(),
+            0,
+            null(),
+            replaced_at,
+        )
+    };
+    size > 0 && replaced == 0
+}
+
+pub fn check_tool_support() -> Result<(), String> {
+    Ok(())
+}
+
 /// Month, day, hour and minute in the user's time zone.
 pub fn local_time(seconds: i64) -> Option<[i32; 4]> {
     // SAFETY: localtime_s initializes the caller-owned value on success.
@@ -424,6 +456,15 @@ pub fn local_time(seconds: i64) -> Option<[i32; 4]> {
 mod tests {
     use super::*;
     use windows_sys::Win32::Security::{GetSecurityDescriptorDacl, GetSecurityDescriptorOwner};
+
+    #[test]
+    fn compilers_only_open_names_in_the_systems_letters() {
+        assert!(understood_by_tools(Path::new(r"C:\Users\A b\SiFlux")));
+        // No code page of Windows except UTF-8 has both of these.
+        // SAFETY: takes no pointers.
+        let utf8 = unsafe { GetACP() } == CP_UTF8;
+        assert_eq!(understood_by_tools(Path::new(r"C:\Users\Б日ü")), utf8);
+    }
 
     #[test]
     fn only_rules_for_other_people_matter() {

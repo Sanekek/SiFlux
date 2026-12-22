@@ -48,8 +48,8 @@ thread_local! {
         const { RefCell::new((0, None)) };
 }
 
-/// Whether SiFlux can build on this system. Where it cannot, it says so instead of asking for trust.
-const BUILDS: bool = cfg!(target_os = "linux");
+/// Whether SiFlux can build for ESP32 here. Where it cannot, it says so instead of asking for trust.
+const BUILDS_ESP32: bool = cfg!(target_os = "linux");
 
 pub(crate) struct Fixture(PathBuf);
 
@@ -69,6 +69,9 @@ impl Fixture {
         let path = base.join(format!("SiFlux µ {} {}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         create_dir(&path).unwrap();
         Self(path)
+    }
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
     }
     pub(crate) fn root(&self) -> PathBuf {
         self.0.join("Book with spaces")

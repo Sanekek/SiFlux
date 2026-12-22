@@ -4,19 +4,38 @@
 #[cfg_attr(windows, path = "platform/windows.rs")]
 #[cfg_attr(unix, path = "platform/unix.rs")]
 mod system;
+mod tool;
 
 use std::{
     fs::File,
     io,
     path::{Path, PathBuf},
 };
-pub use system::{create_dir, create_file, local_time, open_file, open_own_file, read_at};
+pub use system::{create_dir, create_file, local_time, make_program, open_file, open_own_file, read_at};
 #[cfg(target_os = "linux")]
 pub use system::{kill_group, own_group};
+pub use tool::Tool;
 
 /// Refuses a feature that has no Windows or macOS version yet.
 pub fn linux_only(what: &str) -> Result<(), String> {
     if cfg!(target_os = "linux") { Ok(()) } else { Err(format!("{what} needs Linux for now.")) }
+}
+
+/// Fails if compilers cannot work in a folder with this name. The AVR compiler for Windows only
+/// understands the letters of the system's language.
+pub fn check_tool_path(path: &Path) -> Result<(), String> {
+    if system::understood_by_tools(path) {
+        return Ok(());
+    }
+    Err(format!(
+        "The Arduino compiler cannot open {}, because its name has letters from another language than Windows uses. Set SIFLUX_TOOLS to a folder with plain letters, such as C:\\SiFlux\\Tools, and start SiFlux again.",
+        path.display()
+    ))
+}
+
+/// Fails if the computer lacks something that the compilers need, with what to do about it.
+pub fn check_tool_support() -> Result<(), String> {
+    system::check_tool_support()
 }
 
 /// An open folder. Use [`Dir::path`] for its contents: while the folder is open that path cannot

@@ -1,8 +1,6 @@
 #[cfg(target_os = "linux")]
 mod esp_wiring;
-#[cfg(target_os = "linux")]
 mod inputs;
-#[cfg(target_os = "linux")]
 mod wiring;
 
 use super::*;

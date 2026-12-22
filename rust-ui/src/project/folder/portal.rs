@@ -14,12 +14,12 @@ use std::{
 
 const UNAVAILABLE: &str = "File chooser unavailable. Check the desktop portal, PyGObject and libportal 0.10+.";
 
-pub fn open(ctx: Context, title: &'static str, kind: &'static str) -> std::io::Result<Request> {
+pub fn open(ctx: Context, title: &'static str, zip: bool) -> std::io::Result<Request> {
     let mut cmd = Command::new("/usr/bin/python3");
     cmd.env_clear()
         .current_dir("/")
         .env("PATH", "/usr/bin:/bin")
-        .args(["-I", "-c", include_str!("portal.py"), title, kind])
+        .args(["-I", "-c", include_str!("portal.py"), title, if zip { "zip" } else { "folder" }])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -45,5 +45,5 @@ pub fn open(ctx: Context, title: &'static str, kind: &'static str) -> std::io::R
             ctx.request_repaint();
         }
     });
-    Ok(Request { _cancel: Some(cancel), result })
+    Ok(Request { _cancel: cancel, result })
 }

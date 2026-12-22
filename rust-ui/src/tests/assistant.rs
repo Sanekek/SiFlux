@@ -363,7 +363,7 @@ fn api_key_services_require_a_key_and_keep_it_out_of_preferences() {
     }
     // The recommended model is preselected when nothing was remembered.
     assert_eq!(app.agent.model_name().as_deref(), Some("claude-opus-5-6"));
-    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Key ✓"));
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Key ✔"));
     app.agent.effort = 4;
     app.agent.scripted = Some(answer().to_string());
     app.send_agent("hello", ctx.clone()).unwrap();
@@ -382,7 +382,7 @@ fn api_key_services_require_a_key_and_keep_it_out_of_preferences() {
     assert_eq!(app.agent.key().unwrap().expose(), "sk-ant-test-key-1");
     assert_eq!((app.agent.catalog.wanted.as_str(), app.agent.effort), ("claude-opus-5-6", 4));
     frame(&mut app, &ctx, vec![]);
-    let button = find(frame(&mut app, &ctx, vec![]), "Key ✓");
+    let button = find(frame(&mut app, &ctx, vec![]), "Key ✔");
     click(&mut app, &ctx, button.center());
     let remove = find(frame(&mut app, &ctx, vec![]), "Remove key");
     click(&mut app, &ctx, remove.center());
@@ -501,7 +501,7 @@ fn agent_edits_are_undoable_and_build_authority_expires() {
     assert_eq!(app.project.files[&app.active], "// edited\r\n");
     assert_eq!(app.undo_review.as_ref().unwrap().0, app.clean);
     assert!(app.draft_due.is_some());
-    assert_eq!(app.agent.build.is_some(), BUILDS);
+    assert!(app.agent.build.is_some());
     assert!(app.dialog.is_none() && !app.monitor.busy());
     app.board = "other".into();
     assert!(app.trust_agent_build(Context::default()).is_err());

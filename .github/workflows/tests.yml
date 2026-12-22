@@ -1,0 +1,58 @@
+name: Tests
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    name: ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Fetch locked crates
+        run: |
+          rustc -Vv
+          cargo fetch --locked
+      - name: Formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --all -- --check
+      - name: Lints
+        run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+      # Builds isolate their tools with unshare, which Ubuntu's AppArmor default blocks.
+      - name: Allow unprivileged user namespaces on this runner
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Tests without a display, tools or hardware
+        run: cargo test --workspace --locked --offline
+      - name: Protocol, installer and documentation tests
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --release -p embedded-lab --locked --offline
+          python3 tools/check_docs.py
+          python3 tests/repair.py
+          python3 tests/wiring.py
+          python3 tests/esp32_installer.py
+      # Arduino's compiler for macOS is made for Intel processors.
+      - name: Install Rosetta
+        if: runner.os == 'macOS'
+        run: softwareupdate --install-rosetta --agree-to-license
+      - name: Install the Arduino compiler like the app does
+        run: |
+          case $RUNNER_OS in
+            Windows) data=$LOCALAPPDATA ;;
+            macOS) data="$HOME/Library/Application Support" ;;
+            *) data="$HOME/.local/share" ;;
+          esac
+          echo "SIFLUX_TOOLS=$data/SiFlux/Uno" >> "$GITHUB_ENV"
+          SIFLUX_TOOLS="$data/SiFlux/Uno" cargo test -p siflux --locked --offline installs_from_arduino -- --ignored --nocapture
+      - name: Builds and simulation of real sketches
+        run: python3 tests/simulator.py avr

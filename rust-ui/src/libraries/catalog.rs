@@ -1,6 +1,6 @@
 //! Arduino's library catalog: the signed index, search, versions and
 //! dependencies. Nothing here touches the network; see `net`.
-mod net;
+pub(crate) mod net;
 mod signature;
 mod view;
 

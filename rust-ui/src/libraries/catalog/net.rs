@@ -1,4 +1,4 @@
-//! Downloads from Arduino's one library host, on request only. The index must
+//! Downloads from Arduino's one host, on request only. The index must
 //! match its signature and every archive the size and SHA-256 in that index.
 use super::{Catalog, Entry, Release, signature};
 use crate::{
@@ -28,7 +28,7 @@ pub struct Transfer {
     pub received: AtomicU64,
 }
 
-fn get(host: Host, path: &str, limit: u64, transfer: &Transfer) -> Result<Vec<u8>> {
+pub fn get(host: Host, path: &str, limit: u64, transfer: &Transfer) -> Result<Vec<u8>> {
     let unreachable = |e: std::io::Error| match e.to_string() {
         e if e == "Stopped" => e,
         e => format!("Cannot download from downloads.arduino.cc. {e}"),
@@ -46,7 +46,7 @@ fn get(host: Host, path: &str, limit: u64, transfer: &Transfer) -> Result<Vec<u8
         }
         data.extend_from_slice(&buf[..n]);
         if data.len() as u64 > limit {
-            return Err("The download is larger than Arduino’s catalog says.".into());
+            return Err("The download is larger than it should be.".into());
         }
         transfer.received.fetch_add(n as u64, Ordering::Relaxed);
     }

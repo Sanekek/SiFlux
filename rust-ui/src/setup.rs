@@ -1,5 +1,6 @@
-#[cfg_attr(not(target_os = "linux"), path = "setup/installer/unavailable.rs")]
+//! The window that shows and installs the Arduino compiler.
 mod installer;
+mod unpack;
 use installer::Job;
 
 use crate::{
@@ -12,31 +13,30 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn data_path(xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
-    xdg.filter(|p| !p.as_os_str().is_empty())
-        .or_else(|| home.map(|p| p.join(".local/share")))
-        .map(|p| p.join("SiFlux"))
+/// Where programs keep data that is not a document, on each system.
+fn data_dir(var: impl Fn(&str) -> Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    if cfg!(windows) {
+        var("LOCALAPPDATA")
+    } else if cfg!(target_os = "macos") {
+        home.map(|p| p.join("Library/Application Support"))
+    } else {
+        var("XDG_DATA_HOME").or_else(|| home.map(|p| p.join(".local/share")))
+    }
 }
 
-pub fn data_dir() -> Option<PathBuf> {
-    data_path(env::var_os("XDG_DATA_HOME").map(Into::into), env::var_os("HOME").map(Into::into))
-}
-
-fn resolve(custom: Option<PathBuf>, data: Option<PathBuf>) -> Result<PathBuf> {
-    let path = custom
-        .or_else(|| data.map(|p| p.join("Uno")))
-        .ok_or("Set HOME or SIFLUX_TOOLS. See Tools → Compiler setup.")?;
+fn resolve(var: impl Fn(&str) -> Option<PathBuf>, home: Option<PathBuf>) -> Result<PathBuf> {
+    let path = var("SIFLUX_TOOLS")
+        .or_else(|| data_dir(&var, home).map(|p| p.join("SiFlux").join("Uno")))
+        .ok_or("SiFlux found no folder for its data. Set SIFLUX_TOOLS to a new folder.")?;
     if !path.is_absolute() || path.components().any(|c| c == std::path::Component::ParentDir) {
-        return Err("Use an absolute tool folder without traversal. Check SIFLUX_TOOLS and XDG_DATA_HOME.".into());
+        return Err("Use a full path without .. for the tool folder. Check SIFLUX_TOOLS.".into());
     }
     Ok(path)
 }
 
 /// The folder with compilers and simulators. Everything that builds or simulates asks for it first.
 pub fn tools() -> Result<PathBuf> {
-    embedded_lab::platform::linux_only("Building and simulating")
-        .map_err(|e| format!("{e} Editing, wiring and libraries work here."))?;
-    resolve(env::var_os("SIFLUX_TOOLS").map(Into::into), data_dir())
+    resolve(|name| env::var_os(name).filter(|p| !p.is_empty()).map(Into::into), env::home_dir())
 }
 
 /// Say what is missing for a build. The engine checks the tools themselves.
@@ -44,8 +44,10 @@ fn inspect(path: &Path) -> Result<()> {
     if !path.try_exists()? {
         return Err("SiFlux needs the Arduino compiler to build sketches and run them in the simulator.".into());
     }
-    for name in ["ready", "arduino-cli", "data/package_index.json"] {
+    let program = Path::new("arduino-cli").with_extension(env::consts::EXE_EXTENSION);
+    for name in [Path::new("ready"), &program, Path::new("data/package_index.json")] {
         if !path.join(name).is_file() {
+            let name = name.display();
             return Err(format!(
                 "The compiler installation is incomplete: {name} is missing. Move {} away, then install again.",
                 path.display()
@@ -204,7 +206,16 @@ impl Status {
         if let Some(job) = &mut self.job {
             match job.poll() {
                 Ok(false) => {
-                    ui.spinner();
+                    let (received, size) = (job.received(), installer::download_size().max(1));
+                    if received > 0 {
+                        ui.add(ProgressBar::new(received as f32 / size as f32).corner_radius(2).text(format!(
+                            "{} of {} MB",
+                            received / 1_000_000,
+                            size / 1_000_000
+                        )));
+                    } else {
+                        ui.spinner();
+                    }
                     ui.label(job.message());
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                     if ui.button("Cancel setup").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -219,8 +230,6 @@ impl Status {
             "Set up the Arduino compiler"
         } else if self.ready {
             "The Arduino compiler is ready."
-        } else if cfg!(not(target_os = "linux")) {
-            "Builds are not available here yet"
         } else {
             "Compiler setup needs attention"
         };
@@ -234,9 +243,9 @@ impl Status {
                 if self.folder_row(ui) {
                     return true;
                 }
-                "Choose the folder with the downloaded archives. No downloads."
+                "Choose the folder with the downloaded archives. No downloads.".into()
             } else {
-                "SiFlux may download 75 MB from Arduino."
+                format!("SiFlux downloads {} MB from Arduino.", installer::download_size() / 1_000_000)
             };
             ui.label(RichText::new(hint).size(12.).color(MUTED));
         }
@@ -264,7 +273,7 @@ impl Status {
                         )
                         .clicked()
                     {
-                        ui.ctx().copy_text(include_str!("../../tools/uno-offline.txt").to_owned());
+                        ui.ctx().copy_text(installer::download_list());
                         self.copied = true;
                     }
                 });
@@ -278,7 +287,6 @@ impl Status {
                 if self.offline {
                     ui.label("Keep the archives compressed. SiFlux checks their SHA-256 hashes before use.");
                 }
-                ui.label("Requires Python 3.12+ and util-linux with user namespaces.");
             }
             ui.label("Your projects");
             ui.add(Label::new(&self.book).wrap().selectable(true));
@@ -394,20 +402,32 @@ mod tests {
         assert!(status.job.is_none());
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn installer_paths_and_overrides() {
-        let home = Some(PathBuf::from("/home/demo"));
+    fn tool_folder_follows_the_system_and_overrides() {
+        let base = env::temp_dir();
+        let vars = |set: &'static [&str]| {
+            let base = base.clone();
+            move |name: &str| set.contains(&name).then(|| base.join(name).join("µ"))
+        };
+        let home = Some(base.join("home"));
+        let at = |path: &str| base.join(path).join("SiFlux").join("Uno");
+        let all = ["LOCALAPPDATA", "XDG_DATA_HOME"].as_slice();
         assert_eq!(
-            resolve(None, data_path(None, home.clone())).unwrap(),
-            Path::new("/home/demo/.local/share/SiFlux/Uno")
+            resolve(vars(all), home.clone()).unwrap(),
+            at(if cfg!(windows) {
+                "LOCALAPPDATA/µ"
+            } else if cfg!(target_os = "macos") {
+                "home/Library/Application Support"
+            } else {
+                "XDG_DATA_HOME/µ"
+            })
         );
-        let data = data_path(Some("/data µ".into()), home);
-        assert_eq!(resolve(None, data.clone()).unwrap(), Path::new("/data µ/SiFlux/Uno"));
-        assert_eq!(resolve(Some("/custom".into()), data.clone()).unwrap(), Path::new("/custom"));
-        for invalid in ["", "relative", "/tmp/../tools"] {
-            assert!(resolve(Some(invalid.into()), data.clone()).is_err());
+        #[cfg(target_os = "linux")]
+        assert_eq!(resolve(vars(&[]), home.clone()).unwrap(), at("home/.local/share"));
+        assert_eq!(resolve(vars(&["SIFLUX_TOOLS"]), home).unwrap(), base.join("SIFLUX_TOOLS").join("µ"));
+        assert!(resolve(vars(&[]), None).is_err());
+        for invalid in ["relative".into(), base.join("..").join("tools")] {
+            assert!(resolve(|_| Some(invalid.clone()), None).is_err());
         }
-        assert!(resolve(None, None).is_err());
     }
 }

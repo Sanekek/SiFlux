@@ -18,7 +18,6 @@ use ring::{
     digest,
     rand::{SecureRandom, SystemRandom},
 };
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -66,7 +65,7 @@ impl Board {
             "local.yaml",
             "--clean",
             "--jobs",
-            "2",
+            "4",
             "--fqbn",
             self.fqbn,
             "--build-path",
@@ -76,14 +75,39 @@ impl Board {
     }
 }
 const CORE: &str = "data/packages/arduino/hardware/avr/1.8.8";
-const GCC: &str = "data/packages/arduino/tools/avr-gcc/7.3.0-atmel3.6.1-arduino7/bin";
+const OBJCOPY: &str = "data/packages/arduino/tools/avr-gcc/7.3.0-atmel3.6.1-arduino7/bin/avr-objcopy";
 
-/// Written by `tools/provision.py` when an installation is complete.
-#[derive(Deserialize)]
-struct Ready {
-    arduino_cli: Option<String>,
-    guard_source: Option<String>,
-    guard_binary: Option<String>,
+/// Arduino CLI 1.6.0 for this system.
+const CLI_SHA256: &str = if cfg!(windows) {
+    "dcdb8823469d2590fbc9690d704efeebb458077ee249dbaae10556140be1f4c2"
+} else if cfg!(target_os = "macos") {
+    "ba89f3c2bae9a2210f5c35ad67baaa9a8f027adc037f82788f641182c5787413"
+} else {
+    "5897b56f5eac106e60c902d6444f2923e918885aaeb119fc4b44ff9db5003ba8"
+};
+
+/// The programs that a build starts, without the `.exe` of Windows.
+pub const PROGRAMS: [&str; 9] = [
+    "arduino-cli",
+    "data/packages/builtin/tools/dfu-discovery/0.1.2/dfu-discovery",
+    "data/packages/builtin/tools/serial-discovery/1.5.2/serial-discovery",
+    "data/packages/builtin/tools/mdns-discovery/1.1.0/mdns-discovery",
+    "data/packages/builtin/tools/serial-monitor/0.15.0/serial-monitor",
+    "data/packages/builtin/tools/ctags/5.8-arduino11/ctags",
+    "data/packages/arduino/tools/avr-gcc/7.3.0-atmel3.6.1-arduino7/bin/avr-g++",
+    "data/packages/arduino/tools/avr-gcc/7.3.0-atmel3.6.1-arduino7/bin/avr-gcc",
+    OBJCOPY,
+];
+
+/// Says why this computer cannot build for a board.
+pub(crate) fn check_host(board: Board) -> Result<()> {
+    if matches!(board.pins, Pins::Esp32(_)) {
+        platform::linux_only("Building for ESP32 boards")?;
+    }
+    if cfg!(all(target_os = "linux", not(target_arch = "x86_64"))) {
+        return Err("Building on Linux needs an x86-64 processor for now.".into());
+    }
+    Ok(())
 }
 
 pub(crate) fn sha(bytes: &[u8]) -> String {
@@ -104,13 +128,13 @@ pub(crate) fn read(path: &Path, max: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn tool(root: &Path, name: &str) -> PathBuf {
+pub fn tool(root: &Path, name: &str) -> PathBuf {
     root.join(format!("{name}{}", env::consts::EXE_SUFFIX))
 }
 
 fn private_root() -> Result<PathBuf> {
     validate_root(PathBuf::from(
-        env::var_os("SIFLUX_TOOLS").ok_or("set SIFLUX_TOOLS after running tools/provision.py")?,
+        env::var_os("SIFLUX_TOOLS").ok_or("Set SIFLUX_TOOLS to the folder that Tools → Compiler setup created")?,
     ))
 }
 
@@ -122,26 +146,12 @@ fn validate_root(root: PathBuf) -> Result<PathBuf> {
     if !Dir::open(&root)?.is_private()? {
         return Err("use an absolute private, owned tool directory without links".into());
     }
-    if !cfg!(target_os = "linux") && env::var("SIFLUX_DISCONNECTED").as_deref() != Ok("1") {
-        return Err("disconnect this trusted test host and set SIFLUX_DISCONNECTED=1".into());
-    }
     Ok(root)
 }
 
-fn preflight(root: &Path) -> Result<Ready> {
-    let mut ready: Ready = serde_json::from_slice(&read(&root.join("ready"), 2048)?)
-        .map_err(|_| "This tool folder is damaged. Set up a new one with tools/provision.py.")?;
-    for name in [
-        "arduino-cli",
-        "data/packages/builtin/tools/dfu-discovery/0.1.2/dfu-discovery",
-        "data/packages/builtin/tools/serial-discovery/1.5.2/serial-discovery",
-        "data/packages/builtin/tools/mdns-discovery/1.1.0/mdns-discovery",
-        "data/packages/builtin/tools/serial-monitor/0.15.0/serial-monitor",
-        "data/packages/builtin/tools/ctags/5.8-arduino11/ctags",
-        &format!("{GCC}/avr-g++"),
-        &format!("{GCC}/avr-gcc"),
-        &format!("{GCC}/avr-objcopy"),
-    ] {
+fn preflight(root: &Path) -> Result<()> {
+    platform::check_tool_path(root)?;
+    for name in PROGRAMS {
         let path = tool(root, name);
         if !path.is_file() {
             return Err(format!("missing tool: {name}").into());
@@ -159,15 +169,6 @@ fn preflight(root: &Path) -> Result<Ready> {
         check_unlinked(&path)?;
         if !path.is_file() {
             return Err(format!("missing or linked tool input: {tool}").into());
-        }
-    }
-    if !cfg!(target_os = "linux") {
-        let guard = tool(root, "guard");
-        check_unlinked(&guard)?;
-        if ready.guard_source != Some(sha(include_bytes!("../tools/guard.c")))
-            || ready.guard_binary != Some(sha(&read(&guard, 8 * 1024 * 1024)?))
-        {
-            return Err("native process guard mismatch".into());
         }
     }
     for (file, expected) in [
@@ -197,16 +198,10 @@ fn preflight(root: &Path) -> Result<Ready> {
         }
         hash.update(&buf[..n]);
     }
-    let expected = if cfg!(target_os = "linux") {
-        "5897b56f5eac106e60c902d6444f2923e918885aaeb119fc4b44ff9db5003ba8"
-    } else {
-        ready.arduino_cli.as_deref().ok_or("missing Arduino CLI digest")?
-    };
-    if hex_digest(hash.finish()) != expected {
+    if hex_digest(hash.finish()) != CLI_SHA256 {
         return Err("unexpected Arduino CLI".into());
     }
-    ready.arduino_cli = Some(expected.to_owned());
-    Ok(ready)
+    Ok(())
 }
 
 fn save_tabs(
@@ -244,7 +239,6 @@ pub struct Observation {
 
 struct Build {
     board: Board,
-    tools: Ready,
     logs: [process::Log; 2],
     build_ms: u128,
     hex: Vec<u8>,
@@ -345,9 +339,9 @@ fn compile(
     libraries: &[crate::library::Source],
     board: Board,
 ) -> Result<Build> {
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = Instant::now() + Duration::from_secs(300);
     control.check(deadline)?;
-    let tools = preflight(root)?;
+    preflight(root)?;
     board.pins.check_variant(root)?;
     let work = dir.join("work");
     let (logs, build_ms) = run_compiler(control, root, dir, source, tabs, libraries, board, deadline)?;
@@ -356,7 +350,7 @@ fn compile(
         control,
         root,
         &work,
-        &tool(&root.join(GCC), "avr-objcopy"),
+        &tool(root, OBJCOPY),
         &["-I", "ihex", "-O", "binary", "build/blink.ino.hex", "flash.bin"],
         deadline,
     )?;
@@ -368,7 +362,7 @@ fn compile(
     fs::write(dir.join("blink.ino.hex"), &hex)?;
     fs::write(dir.join("flash.bin"), &flash)?;
     control.check(deadline)?;
-    Ok(Build { board, tools, logs, build_ms, hex, flash })
+    Ok(Build { board, logs, build_ms, hex, flash })
 }
 
 fn observe(
@@ -379,7 +373,7 @@ fn observe(
     source: &[u8],
     build: Build,
 ) -> Result<Observation> {
-    let Build { board, tools, logs, build_ms, hex, flash } = build;
+    let Build { board, logs, build_ms, hex, flash } = build;
     let target = Target::for_profile(board.id).ok_or("Unsupported D13 observer profile")?;
     fs::remove_dir_all(dir.join("work"))?;
     let start = Instant::now();
@@ -415,7 +409,7 @@ fn observe(
         "flags":{"mcu":mcu,"F_CPU":format!("{hz}L"),"optimization":"-Os -flto","cpp":"-std=gnu++11","link":"-Wl,--gc-sections"},
         "host":{"os":env::consts::OS,"arch":env::consts::ARCH},
         "sha256":{"source":sha(source),"check":sha(crate::SCORER),
-            "arduino_cli":tools.arduino_cli,"guard":tools.guard_binary,"hex":sha(&hex),"flash":sha(&flash),
+            "arduino_cli":CLI_SHA256,"hex":sha(&hex),"flash":sha(&flash),
             "trace":sha(&read(&dir.join("trace.json"),16_000_000)?),"uart":sha(&uart)},
         "flash_bytes_half_open":[0,flash.len()],"compile_logs":logs,
         "wall_ms":{"compile":build_ms,"simulation":sim_ms}
@@ -528,7 +522,7 @@ impl Tools {
         write_json(&dir, "trace.json", &json!(trace))?;
         let digests = json!({"source":hashes,"check":sha(include_bytes!("circuit.rs")),
              "circuit":sha(&read(&dir.join("circuit.json"),65536)?),
-             "arduino_cli":build.tools.arduino_cli,"flash":sha(&build.flash),"hex":sha(&build.hex),
+             "arduino_cli":CLI_SHA256,"flash":sha(&build.flash),"hex":sha(&build.hex),
              "samples":sha(&raw),"trace":sha(&read(&dir.join("trace.json"),16_000_000)?)});
         write_json(
             &dir,
@@ -570,7 +564,7 @@ impl Tools {
             .is_some()
             .then(|| process::redact_compiler_output(&build.logs, &self.root, &dir.join("work")));
         let mut result = json!({"schema":1,"run":run,"board":sketch.board.fqbn,"source_sha256":hashes,
-            "cli_sha256":build.tools.arduino_cli,"core":"arduino:avr@1.8.8","build_args":sketch.board.args(),
+            "cli_sha256":CLI_SHA256,"core":"arduino:avr@1.8.8","build_args":sketch.board.args(),
             "compile_ms":build.build_ms,"compile_logs":build.logs,"flash_bytes":build.flash.len(),
             "flash_sha256":sha(&build.flash),"hex_sha256":sha(&build.hex),"simulation_requested":sketch.simulate});
         if let Some(output) = compiler_output {
@@ -664,14 +658,14 @@ impl Tools {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 pub(crate) fn wiring_test_tools() -> Result<Tools> {
     let mut tools = lock_root()?;
     tools.runs = tools.root.join("avr-wiring");
     Ok(tools)
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 pub(crate) fn esp_wiring_tools() -> Result<Tools> {
     let mut tools = lock_root()?;
     tools.runs = tools.root.join("esp-wiring");

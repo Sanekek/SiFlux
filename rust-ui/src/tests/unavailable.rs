@@ -1,4 +1,4 @@
-//! Windows and macOS, where simulators, boards and command-line assistants do not work yet.
+//! Windows and macOS, where ESP32, boards and command-line assistants do not work yet.
 //! Every way in must say so and leave the project alone.
 use super::*;
 
@@ -16,16 +16,14 @@ fn settle(app: &mut App, ctx: &Context) -> String {
 }
 
 #[test]
-fn builds_and_simulators_explain_what_is_missing() {
+fn esp32_builds_explain_what_is_missing() {
     let (_fixture, mut app, ctx) = desktop();
     app.new_project("Blink");
+    app.select_board("esp32".into()).unwrap();
     let project = app.project.clone();
     app.ask_build(&ctx, true, None);
-    let text = settle(&mut app, &ctx);
-    assert!(text.contains(WHY) && text.contains("Editing, wiring and libraries work here."), "{text}");
-    assert!(!text.contains("Install compiler"), "{text}");
-    dialog_click(&mut app, &ctx, "Close");
-    assert!(app.dialog.is_none() && app.project == project && !app.monitor.busy());
+    assert!(app.notice.contains(WHY) && app.dialog.is_none(), "{}", app.notice);
+    assert!(app.project == project && !app.monitor.busy());
     // An assistant's edit still applies, but it cannot lead to a request to trust a build.
     let mut reply = answer();
     reply["files"] = json!([{"name":app.active,"text":"// edited\n"}]);
@@ -34,7 +32,7 @@ fn builds_and_simulators_explain_what_is_missing() {
     assert!(app.project.files[&app.active] == "// edited\n" && app.agent.build.is_none());
     assert!(app.agent.status.contains(WHY), "{}", app.agent.status);
     // The engine refuses too, whatever the window does.
-    let snapshot = app.project.snapshot("uno", false, None).unwrap();
+    let snapshot = app.project.snapshot("esp32", false, None).unwrap();
     let result = embedded_lab::desktop::Operation::default().run(&snapshot.bytes);
     assert!(result["error"].as_str().unwrap().contains(WHY), "{result}");
 }
@@ -52,10 +50,8 @@ fn boards_and_uploads_explain_what_is_missing() {
 }
 
 #[test]
-fn choosers_and_the_bridge_explain_what_is_missing() {
+fn the_bridge_explains_what_is_missing() {
     let (_fixture, mut app, ctx) = desktop();
-    let error = crate::project::folder::choose(ctx.clone(), "Choose").err().unwrap();
-    assert!(error.to_string().contains(WHY), "{error}");
     app.apply_preferences(false, false, true, true, true).unwrap();
     app.poll_bridge(&ctx);
     assert!(app.bridge.error.as_deref().unwrap().contains(WHY) && !app.bridge.listening());

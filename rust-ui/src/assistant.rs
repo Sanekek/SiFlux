@@ -621,7 +621,7 @@ impl App {
 
     fn offer_build(&mut self, action: &str) {
         if action != "none" {
-            if let Err(e) = crate::setup::tools() {
+            if let Err(e) = embedded_lab::desktop::check_build(&self.board) {
                 self.agent.status = e.to_string();
                 return;
             }

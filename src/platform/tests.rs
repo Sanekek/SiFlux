@@ -88,8 +88,17 @@ fn one_lock_at_a_time() {
     let lock = first.try_lock().unwrap();
     let second = Dir::open(&temp.0).unwrap();
     assert!(second.try_lock().is_err());
+    #[cfg(windows)]
     drop((lock, first));
+    // On Unix a program that is just starting can hold on to a released lock for a moment.
+    #[cfg(unix)]
+    let late = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        drop((lock, first));
+    });
     second.try_lock().unwrap();
+    #[cfg(unix)]
+    late.join().unwrap();
 }
 
 /// On Windows this needs developer mode or an administrator.

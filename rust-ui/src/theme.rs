@@ -20,8 +20,11 @@ pub const SEP: Stroke = Stroke { width: 1., color: BORDER };
 
 pub fn setup(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
+    // It has the arrows that the other text font lacks.
+    fonts.families.entry(FontFamily::Proportional).or_default().push("Hack".into());
     // Use only fixed system font locations, never fonts selected by a project.
-    let installed: &[&str] = if cfg!(target_os = "linux") {
+    // Tests use the bundled fonts, because other systems have nothing else.
+    let installed: &[&str] = if cfg!(all(target_os = "linux", not(test))) {
         &[
             "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
@@ -797,4 +800,33 @@ pub fn search_field(
     p.circle_stroke(center, 4.5, stroke);
     p.line_segment([center + vec2(3., 3.), center + vec2(7., 7.)], stroke);
     edit
+}
+
+#[test]
+fn fonts_have_every_symbol_of_the_interface() {
+    let ctx = Context::default();
+    setup(&ctx);
+    let _ = ctx.run(RawInput::default(), |_| {});
+    let mut folders = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let mut missing = std::collections::BTreeSet::new();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let code = std::fs::read_to_string(&path).unwrap();
+                ctx.fonts_mut(|fonts| {
+                    for family in [FontId::monospace(13.), FontId::proportional(13.)] {
+                        missing.extend(
+                            code.chars()
+                                .filter(|c| !c.is_ascii() && *c != '\u{fffd}' && !fonts.has_glyph(&family, *c))
+                                .map(|c| (family.family.to_string(), c)),
+                        );
+                    }
+                });
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{missing:#?}");
 }

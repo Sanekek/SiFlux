@@ -7,6 +7,7 @@ import concurrent.futures
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -46,7 +47,13 @@ def tests(names):
 
 
 def installation():
-    default = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share") / "SiFlux/Uno"
+    if sys.platform == "win32":
+        data = os.environ["LOCALAPPDATA"]
+    elif sys.platform == "darwin":
+        data = Path.home() / "Library/Application Support"
+    else:
+        data = os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share"
+    default = Path(data) / "SiFlux/Uno"
     source = Path(os.environ.get("SIFLUX_TOOLS", default)).resolve()
     if not (source / "ready").is_file():
         raise SystemExit(f"No complete installation at {source}. See docs/setup.md.")
@@ -54,10 +61,17 @@ def installation():
 
 
 def clone(source, target, kind):
-    # Copy-on-write where the filesystem has it, so a multi-gigabyte tool folder costs nothing.
     target.mkdir(mode=0o700)
     items = [p for p in source.iterdir() if p.name not in SKIP and (kind == "esp32" or not p.name.startswith("esp"))]
-    subprocess.run(["cp", "-a", "--reflink=auto", *items, target], check=True)
+    if sys.platform == "linux":
+        # Copy-on-write where the filesystem has it, so a multi-gigabyte tool folder costs nothing.
+        subprocess.run(["cp", "-a", "--reflink=auto", *items, target], check=True)
+        return
+    for item in items:
+        if item.is_dir():
+            shutil.copytree(item, target / item.name, symlinks=True)
+        else:
+            shutil.copy2(item, target)
 
 
 def main():

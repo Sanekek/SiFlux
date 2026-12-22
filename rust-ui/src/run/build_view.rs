@@ -311,11 +311,11 @@ fn show_summary(
                 let heading = if preview {
                     "Failed · sample diagnostics".to_owned()
                 } else if report.stopped {
-                    "✗ Simulation stopped".to_owned()
+                    "✖ Simulation stopped".to_owned()
                 } else if let Some(ms) = report.compile_ms {
-                    format!("✗ Failed in {}", fmt_duration(ms))
+                    format!("✖ Failed in {}", fmt_duration(ms))
                 } else {
-                    "✗ Build failed".to_owned()
+                    "✖ Build failed".to_owned()
                 };
                 ui.colored_label(Color32::LIGHT_RED, RichText::new(heading).strong());
                 if !preview
@@ -326,8 +326,8 @@ fn show_summary(
                 }
             } else {
                 let heading = match report.compile_ms {
-                    Some(ms) => format!("✓ Built in {}", fmt_duration(ms)),
-                    None => "✓ Build succeeded".to_owned(),
+                    Some(ms) => format!("✔ Built in {}", fmt_duration(ms)),
+                    None => "✔ Build succeeded".to_owned(),
                 };
                 ui.colored_label(TEAL, RichText::new(heading).strong());
             }

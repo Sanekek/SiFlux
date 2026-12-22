@@ -15,7 +15,12 @@ pub fn supports_upload(board: &str) -> bool {
     crate::live::firmware::upload_spec(board).is_some()
         || crate::boards::BOARDS.iter().any(|b| b.id == board && matches!(b.pins, crate::boards::Pins::Esp32(_)))
 }
-use crate::{Result, Trace, live, platform, process::Control, score, summary};
+/// Says why this computer cannot build for a board.
+pub fn check_build(board: &str) -> Result<()> {
+    crate::boards::BOARDS.iter().find(|b| b.id == board).map_or(Ok(()), |b| live::check_host(*b))
+}
+pub use crate::live::{PROGRAMS, tool};
+use crate::{Result, Trace, live, process::Control, score, summary};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::atomic::Ordering};
@@ -199,11 +204,9 @@ fn request_with_tools(
     if let Some(bytes) = input.strip_prefix(b"proposal:") {
         return crate::design::propose(bytes);
     }
-    platform::linux_only("Building and simulating")?;
-    if !cfg!(target_arch = "x86_64") {
-        return Err("Building and simulating needs an x86-64 processor for now.".into());
-    }
     let (sketch, kit) = prepared(input)?;
+    live::check_host(sketch.board)?;
+    crate::platform::check_tool_support()?;
     if let Some(graph) = kit {
         let obs = lock()?.button(
             control,

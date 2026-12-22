@@ -122,7 +122,7 @@ pub(super) fn include_snippet(
     let small = FontId::monospace(11.);
     let mut out = IncludeAction::None;
     let right_limit = if installed && in_sketch {
-        let label = "✓ in sketch";
+        let label = "✔ in sketch";
         let g = p.layout_no_wrap(label.into(), small, DIM);
         let x = rect.right() - 8. - g.size().x;
         p.galley(pos2(x, rect.center().y - g.size().y * 0.5), g, DIM);
@@ -131,7 +131,7 @@ pub(super) fn include_snippet(
         let (label, primary, hint) = if installed {
             ("Insert", true, format!("Add {full} to sketch"))
         } else if copied {
-            ("✓ Copied", false, format!("Copy {full} again"))
+            ("✔ Copied", false, format!("Copy {full} again"))
         } else {
             ("Copy", false, format!("Copy {full}"))
         };

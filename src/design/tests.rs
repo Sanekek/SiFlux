@@ -943,6 +943,41 @@ fn esp_adc_capabilities_separate_physical_mapping_from_driver_availability() {
 }
 
 #[test]
+fn pins_of_a_sketch_have_the_names_of_the_wiring_editor() {
+    for (board, written, name) in [
+        ("uno", "13", Some("D13")),
+        ("uno", "LED_BUILTIN", Some("D13")),
+        ("uno", "A0", Some("A0")),
+        ("uno", "14", Some("D14")),
+        ("uno", "A6", None),
+        ("uno", "20", None),
+        ("mega2560", "A15", Some("A15")),
+        ("mega2560", "69", Some("D69")),
+        ("esp32", "4", Some("GPIO4")),
+        ("esp32", "GPIO_NUM_23", Some("GPIO23")),
+        ("esp32", "24", None),
+        // The core decides about these, and not every board has them.
+        ("esp32", "A0", None),
+        ("esp32", "LED_BUILTIN", None),
+        ("uno", "", None),
+        ("uno", "999", None),
+        ("uno", "+1", None),
+        ("no such board", "1", None),
+    ] {
+        assert_eq!(board_pin(board, written).as_deref(), name, "{board} {written}");
+    }
+    for board in crate::boards::BOARDS {
+        let kind = wiring_kind(board.id).unwrap();
+        let labels = super::pins::labels(&kind);
+        for written in (0..90).map(|n| n.to_string()).chain((0..20).map(|n| format!("A{n}"))) {
+            if let Some(name) = board_pin(board.id, &written) {
+                assert!(labels.contains(&name), "{} {name}", board.id);
+            }
+        }
+    }
+}
+
+#[test]
 fn esp_gpio_direction_reports_input_only_and_bidirectional_pins() {
     assert_eq!(esp_gpio_direction("esp32", 36), Some(EspGpioDirection::InputOnly));
     assert_eq!(esp_gpio_direction("esp32", 34), Some(EspGpioDirection::InputOnly));

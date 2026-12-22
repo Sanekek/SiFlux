@@ -634,7 +634,7 @@ impl App {
             let mut chat = self.agent.chat_only;
             let scope_tip = (!chat).then(|| {
                 let names =
-                    self.project.listed_files().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
+                    self.project.shared_files().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
                 format!(
                     "Sent to {}\nIncludes unsaved files and chat history. Check for sensitive data before sending.\n{names}",
                     self.agent.provider.destination()

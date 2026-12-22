@@ -21,7 +21,7 @@ pub struct Project {
     pub name: String,
     pub files: BTreeMap<String, String>,
     pub graph: Option<Value>,
-    /// Sorted by folder ID. Omitted when empty so existing trust records still match.
+    /// Sorted by folder ID. Omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub libraries: Vec<Library>,
 }
@@ -67,23 +67,43 @@ pub struct Suggestion {
     pub warnings: Vec<String>,
 }
 
-pub fn is_source_tab(name: &str) -> bool {
-    !name.contains('/') && (name.ends_with(".h") || name.ends_with(".cpp"))
+/// Text beside a sketch that SiFlux opens and saves, but that no build uses.
+const DOCUMENTS: &[&str] = &[
+    "md", "txt", "json", "csv", "html", "css", "js", "xml", "yaml", "yml", "toml", "ini", "cfg", "py", "sh",
+    "inc", "cc", "cxx", "hxx",
+];
+/// Files of a project folder that hold something else than text the user edits.
+pub const CIRCUIT: &str = "circuit.json";
+pub const LOCK: &str = "siflux.lock";
+
+pub fn is_document(name: &str) -> bool {
+    let kind = name.rsplit_once('.').map(|(_, kind)| kind.to_ascii_lowercase());
+    let known = match &kind {
+        Some(kind) => DOCUMENTS.contains(&kind.as_str()),
+        None => matches!(name, "README" | "LICENSE" | "Makefile"),
+    };
+    known && !name.contains('/') && !name.starts_with('.') && name != CIRCUIT
+}
+
+/// Windows gives these names to devices, whatever follows a dot.
+fn is_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || stem
+            .strip_prefix("COM")
+            .or(stem.strip_prefix("LPT"))
+            .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
 }
 
 pub fn check_name(name: &str) -> Result<()> {
-    let upper = name.to_ascii_uppercase();
-    if !desktop::valid_base(name)
-        || matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (upper.len() == 4
-            && (upper.starts_with("COM") || upper.starts_with("LPT"))
-            && upper.as_bytes()[3].is_ascii_digit())
-    {
-        return Err("Use 1–63 letters, digits or underscores starting with a letter. Avoid device names.".into());
+    if !desktop::valid_name(name) || is_device(name) {
+        return Err("Use 1–63 letters, digits, dashes, dots or underscores, starting with a letter or digit. Avoid device names.".into());
     }
     Ok(())
 }
 
+/// Instructions for assistants.
+pub const AGENTS: &str = "AGENTS.md";
 /// Preserve the simulation restriction on previously saved standalone examples.
 pub const STANDALONE_ANALOG: &str = ".siflux-standalone-analog";
 const STANDALONE_ANALOG_MARKER: &str =
@@ -125,11 +145,15 @@ impl Project {
         self.files.insert(self.main(), code);
         Ok(())
     }
+    /// Files that the user can rename and delete. A sketch cannot do without its main file.
+    pub fn is_free(&self, name: &str) -> bool {
+        self.files.contains_key(name) && name != self.main() && !matches!(name, AGENTS | STANDALONE_ANALOG)
+    }
     pub fn with_file_name(&self, original: Option<&str>, name: &str) -> Result<Self> {
         let mut next = self.clone();
         let text = if let Some(old) = original {
-            if !is_source_tab(old) || !is_source_tab(name) {
-                return Err("Only .h and .cpp files can be renamed".into());
+            if !self.is_free(old) {
+                return Err(format!("{old} needs its name").into());
             }
             next.files.remove(old).ok_or("File no longer exists")?
         } else {
@@ -139,9 +163,6 @@ impl Project {
     }
 
     pub fn with_copy(&self, name: &str, text: &str) -> Result<Self> {
-        if !is_source_tab(name) {
-            return Err("Paste into a .h or .cpp file".into());
-        }
         self.clone().insert_file(name, text.into())
     }
 
@@ -178,11 +199,17 @@ impl Project {
             if name == STANDALONE_ANALOG {
                 continue;
             }
-            if name != &main && name != "AGENTS.md" {
-                let Some((base, "h" | "cpp")) = name.split_once('.') else {
-                    return Err("Expected .h, .cpp or AGENTS.md".into());
-                };
-                check_name(base)?;
+            if name != &main && name != AGENTS {
+                if !desktop::is_source(name) && !is_document(name) {
+                    return Err(format!(
+                        "Expected .h, .cpp or another file that Arduino builds, or text such as .md and .txt, not {name}. Folders go below src/."
+                    )
+                    .into());
+                }
+                embedded_lab::library::check_path(name)?;
+                if name.split('/').any(is_device) {
+                    return Err(format!("{name}: Windows keeps this name for a device").into());
+                }
             }
             if !seen.insert(name.to_ascii_lowercase()) || text.contains('\0') {
                 return Err("Use unique filenames and files without NUL".into());
@@ -259,12 +286,24 @@ impl Project {
         Ok(())
     }
 
-    /// Source files shown in the workspace, excluding the hidden standalone marker.
+    /// Files shown in the workspace, excluding the hidden standalone marker.
     pub fn listed_files(&self) -> impl Iterator<Item = (&String, &String)> {
         self.files.iter().filter(|(name, _)| *name != STANDALONE_ANALOG)
     }
+    /// Files that a build uses.
     pub fn firmware(&self) -> impl Iterator<Item = (&String, &String)> {
-        self.listed_files().filter(|(name, _)| *name != "AGENTS.md")
+        self.files.iter().filter(|(name, _)| desktop::is_source(name))
+    }
+    /// Whether both versions build the same firmware on the same wiring.
+    pub fn builds_like(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.graph == other.graph
+            && self.libraries == other.libraries
+            && self.firmware().eq(other.firmware())
+    }
+    /// Files that an assistant receives. Other documents stay here.
+    pub fn shared_files(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.files.iter().filter(|(name, _)| *name == AGENTS || desktop::is_source(name))
     }
     pub fn snapshot(&self, board: &str, simulate: bool, probe: Option<u8>) -> Result<Snapshot> {
         self.snapshot_with(board, simulate, false, probe, None)

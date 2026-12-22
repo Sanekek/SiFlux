@@ -1,13 +1,14 @@
-//! The window that shows and installs the Arduino compiler.
+//! The window that shows and installs the Arduino compiler and the code helper.
 mod installer;
 mod unpack;
-use installer::Job;
+use installer::{Job, Part};
 
 use crate::{
     Book, Result,
     theme::{HEADER, INK, MUTED, SEP, dialog_button, dialog_header, rgb, text},
 };
 use eframe::egui::*;
+use embedded_lab::desktop::language;
 use std::{
     env,
     path::{Path, PathBuf},
@@ -63,8 +64,8 @@ pub struct Status {
     book: String,
     root: Option<PathBuf>,
     detail: String,
-    /// Nothing is there yet, so an installation can start.
-    absent: bool,
+    /// What can be installed now: the compiler if nothing is there yet, then the code helper.
+    offer: Option<Part>,
     job: Option<Job>,
     feedback: String,
     details_open: bool,
@@ -87,6 +88,12 @@ impl Status {
             .as_ref()
             .is_ok_and(|p| p.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
         let ready = check.is_ok();
+        let has_helper = root.as_deref().is_ok_and(language::is_installed);
+        let offer = match (absent, ready && !has_helper) {
+            (true, _) => Some(Part::Compiler),
+            (false, true) => Some(Part::Helper),
+            _ => None,
+        };
         let detail = check.err().unwrap_or_else(|| {
             "You can build sketches for Arduino AVR boards and run them. SiFlux checks the tools on every build."
                 .into()
@@ -96,7 +103,7 @@ impl Status {
             book: String::new(),
             root: root.ok(),
             detail,
-            absent,
+            offer,
             job: None,
             feedback: String::new(),
             details_open: false,
@@ -110,6 +117,10 @@ impl Status {
     pub fn ready(&self) -> bool {
         self.ready
     }
+    /// The tool folder, if it has the code helper.
+    pub fn helper(&self) -> Option<&Path> {
+        self.root.as_deref().filter(|_| self.ready && self.offer.is_none())
+    }
 
     fn refresh(&mut self, result: Result<()>) {
         let mut next = Self::inspect(tools());
@@ -118,7 +129,8 @@ impl Status {
         next.details_open = self.details_open;
         next.folder = std::mem::take(&mut self.folder);
         next.feedback = match result {
-            Ok(()) if next.ready => "Setup complete. Close this window and press F5 to run.".into(),
+            Ok(()) if next.offer.is_none() => "Setup complete.".into(),
+            Ok(()) if next.ready => "The compiler is installed. Press F5 in a sketch to run it.".into(),
             Ok(()) => "Setup finished, but the tools are incomplete.".into(),
             Err(e) => e.to_string(),
         };
@@ -206,7 +218,7 @@ impl Status {
         if let Some(job) = &mut self.job {
             match job.poll() {
                 Ok(false) => {
-                    let (received, size) = (job.received(), installer::download_size().max(1));
+                    let (received, size) = (job.received(), job.part.download_size().max(1));
                     if received > 0 {
                         ui.add(ProgressBar::new(received as f32 / size as f32).corner_radius(2).text(format!(
                             "{} of {} MB",
@@ -226,7 +238,7 @@ impl Status {
                 result => self.refresh(result.map(|_| ())),
             }
         }
-        let title = if self.absent {
+        let title = if self.offer == Some(Part::Compiler) {
             "Set up the Arduino compiler"
         } else if self.ready {
             "The Arduino compiler is ready."
@@ -235,7 +247,21 @@ impl Status {
         };
         ui.label(RichText::new(title).size(14.).color(INK));
         ui.add(Label::new(RichText::new(&self.detail).color(MUTED)).wrap());
-        if self.absent {
+        if self.ready {
+            ui.add_space(8.);
+            let (title, about) = if self.offer.is_none() {
+                ("The code helper is ready.", "It finds errors while you type and knows every name in your code.")
+            } else {
+                (
+                    "Add the code helper (optional)",
+                    "It finds errors while you type, completes names, and finds and renames them everywhere. \
+                     This is clangd, a free program that only reads your code.",
+                )
+            };
+            ui.label(RichText::new(title).size(14.).color(INK));
+            ui.add(Label::new(RichText::new(about).color(MUTED)).wrap());
+        }
+        if let Some(part) = self.offer {
             ui.add_space(5.);
             self.source_switch(ui);
             ui.add_space(4.);
@@ -245,7 +271,8 @@ impl Status {
                 }
                 "Choose the folder with the downloaded archives. No downloads.".into()
             } else {
-                format!("SiFlux downloads {} MB from Arduino.", installer::download_size() / 1_000_000)
+                let from = if part == Part::Compiler { "Arduino" } else { "GitHub" };
+                format!("SiFlux downloads {} MB from {from}.", part.download_size() / 1_000_000)
             };
             ui.label(RichText::new(hint).size(12.).color(MUTED));
         }
@@ -260,7 +287,7 @@ impl Status {
             if ui.add(toggle).clicked() {
                 self.details_open = !self.details_open;
             }
-            if self.absent && self.offline {
+            if let Some(part) = self.offer.filter(|_| self.offline) {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
                         .add(
@@ -273,17 +300,22 @@ impl Status {
                         )
                         .clicked()
                     {
-                        ui.ctx().copy_text(installer::download_list());
+                        ui.ctx().copy_text(part.download_list());
                         self.copied = true;
                     }
                 });
             }
         });
         if self.details_open {
-            if self.absent {
-                ui.label(
-                    "SiFlux installs Arduino CLI, the AVR compiler and the Arduino core in a private folder.",
-                );
+            if let Some(part) = self.offer {
+                ui.label(match part {
+                    Part::Compiler => {
+                        "SiFlux installs Arduino CLI, the AVR compiler and the Arduino core in a private folder."
+                    }
+                    Part::Helper => {
+                        "SiFlux puts clangd 23.1.0 into the tool folder. Delete its folder to remove it."
+                    }
+                });
                 if self.offline {
                     ui.label("Keep the archives compressed. SiFlux checks their SHA-256 hashes before use.");
                 }
@@ -363,17 +395,17 @@ impl Status {
     fn footer(&mut self, ui: &mut Ui) -> bool {
         let offline = self.offline.then(|| Path::new(&self.folder));
         let enabled = !self.offline || !self.folder.trim().is_empty();
-        if self.absent {
-            let clicked = ui
-                .add_enabled_ui(enabled, |ui| dialog_button(ui, "Install compiler", 145., true, INK).clicked())
-                .inner;
+        if let Some(part) = self.offer {
+            let label = if part == Part::Compiler { "Install compiler" } else { "Add code helper" };
+            let clicked =
+                ui.add_enabled_ui(enabled, |ui| dialog_button(ui, label, 145., true, INK).clicked()).inner;
             if clicked && let Some(root) = &self.root {
                 if offline.is_some_and(|p| {
                     !p.is_absolute() || p.components().any(|c| c == std::path::Component::ParentDir)
                 }) {
                     self.feedback = "Enter an absolute folder path without ..".into();
                 } else {
-                    match Job::start(root, offline) {
+                    match Job::start(part, root, offline) {
                         Ok(job) => self.job = Some(job),
                         Err(e) => self.feedback = format!("Cannot start setup. {e}"),
                     }

@@ -6,6 +6,8 @@ use std::{cmp::Reverse, collections::BinaryHeap, time::Duration};
 #[derive(PartialEq, Clone)]
 enum Target {
     Pins(Vec<String>),
+    /// Named in the code. The parts light up too.
+    Called(Vec<String>),
     Wire(usize),
 }
 
@@ -52,6 +54,11 @@ pub(super) struct Span {
 }
 
 impl Trace {
+    /// Whether the code points at something that this part is wired to.
+    pub fn calls(&self, part: &str) -> bool {
+        let Some(Target::Called(pins)) = &self.target else { return false };
+        part != "uno" && pins.iter().any(|pin| pin.split_once('.').is_some_and(|(id, _)| id == part))
+    }
     pub fn update(&mut self, ctx: &Context, canvas: &Canvas, pointer: Option<Pos2>, z: f32) {
         let now = ctx.input(|i| i.time);
         let next = match &canvas.menu {
@@ -67,7 +74,11 @@ impl Trace {
             Some(CanvasMenu::Edit(_)) => None,
             None => pointer
                 .and_then(|pt| hit(&canvas.diagram, &canvas.routes, pt, z))
-                .or_else(|| canvas.inspection_seed().map(|p| Target::Pins(vec![p.to_owned()]))),
+                .or_else(|| canvas.inspection_seed().map(|p| Target::Pins(vec![p.to_owned()])))
+                .or_else(|| {
+                    let pins = canvas.called_signal();
+                    (!pins.is_empty()).then(|| Target::Called(pins.into_iter().collect()))
+                }),
         };
         let delay = if matches!(next, Some(Target::Wire(_))) { 0.15 } else { 0. };
         if next != self.target {
@@ -103,7 +114,7 @@ impl Trace {
         let r = &c.routes;
         let mut trace = Self { target: Some(target.clone()), since, ..Default::default() };
         let seeds = match target {
-            Target::Pins(pins) => pins.as_slice(),
+            Target::Pins(pins) | Target::Called(pins) => pins.as_slice(),
             Target::Wire(_) => &[],
         };
         let source = if let Target::Wire(i) = *target {

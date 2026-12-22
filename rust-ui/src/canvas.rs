@@ -102,6 +102,10 @@ pub struct Canvas {
     library: usize,
     placement: Option<(String, u64)>,
     copy: Option<Clipboard>,
+    /// Board pins that the code points at, by their names in the wiring.
+    pub called: Vec<String>,
+    /// Where the pointer was over the wiring in the last frame.
+    over: Option<(Pos2, f32)>,
     reveal: bool,
     reveal_pin: Option<(String, Rect)>,
     pin_accent: Option<(String, f64)>,
@@ -874,6 +878,73 @@ impl Canvas {
         }
         paint::View { bounds, z, zero: bounds.center() + self.pan - center.to_vec2() * z }
     }
+    /// The pins that one signal reaches from some others. It passes resistors and fuses, but no supply.
+    fn signal(&self, from: Vec<String>) -> BTreeSet<String> {
+        let nets: Vec<Vec<&str>> = self.info["nets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|net| net.as_array().into_iter().flatten().filter_map(Value::as_str).collect())
+            .collect();
+        let supply = |pin: &str| matches!(pin, "uno.GND" | "uno.5V" | "uno.3V3");
+        let mut found = BTreeSet::new();
+        let mut left = from;
+        while let Some(pin) = left.pop() {
+            let net = nets.iter().find(|net| net.contains(&pin.as_str()));
+            if found.contains(&pin) || net.is_some_and(|net| net.iter().any(|pin| supply(pin))) {
+                continue;
+            }
+            let Some(net) = net else {
+                found.insert(pin);
+                continue;
+            };
+            for pin in net {
+                found.insert((*pin).to_owned());
+                let Some((id, end)) = pin.split_once('.') else { continue };
+                if matches!(self.info["components"][id]["kind"].as_str(), Some("Resistor" | "Fuse")) {
+                    left.push(format!("{id}.{}", if end == "1" { "2" } else { "1" }));
+                }
+            }
+        }
+        found
+    }
+
+    /// What the code points at, and everything it is wired to.
+    fn called_signal(&self) -> BTreeSet<String> {
+        if self.called.is_empty() {
+            return BTreeSet::new();
+        }
+        let names = self.called.iter().map(|name| format!("uno.{name}"));
+        self.signal(names.filter(|pin| self.diagram.pins.contains_key(pin)).collect())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lit_parts(&self) -> Vec<&str> {
+        self.diagram.parts.keys().map(String::as_str).filter(|id| self.trace.calls(id)).collect()
+    }
+
+    /// A board pin can have two names, such as A0 and D14.
+    pub fn other_name(&self, pin: &str) -> Option<&str> {
+        self.info["pin_aliases"][pin].as_str()
+    }
+
+    /// The board pins behind what is pointed at in the wiring, or else behind the selected parts.
+    pub fn pointed(&self, selected: bool) -> BTreeSet<String> {
+        let part =
+            |id: &String| self.diagram.parts[id].pins.iter().map(|(pin, _)| pin.clone()).collect::<Vec<_>>();
+        let over = self.over.map(|(at, zoom)| {
+            let pin = self.diagram.hit(at).map(|pin| vec![pin]);
+            let body = || self.diagram.body(at).map(|id| if id == "uno" { Vec::new() } else { part(&id) });
+            let wire = || trace::wire_at(self, at, zoom).map(|pin| vec![pin.to_owned()]);
+            pin.or_else(body).or_else(wire).unwrap_or_default()
+        });
+        let mut from = over.unwrap_or_default();
+        if from.is_empty() && selected {
+            from = self.selected.iter().filter(|id| *id != "uno").flat_map(part).collect();
+        }
+        self.signal(from).iter().filter_map(|pin| pin.strip_prefix("uno.").map(str::to_owned)).collect()
+    }
+
     pub(crate) fn cancel(&mut self) {
         self.gesture = None;
         self.preview = None;
@@ -1230,6 +1301,7 @@ impl Canvas {
             trace.update(ui.ctx(), self, response.hover_pos().map(|pt| view.local(pt)), view.z);
             self.trace = trace;
         }
+        self.over = response.hover_pos().map(|pt| (view.local(pt), view.z));
         let hovered = self.render(
             &p,
             view,

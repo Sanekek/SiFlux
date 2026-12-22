@@ -1,4 +1,5 @@
-//! Find in code: one list of matches through every file of the sketch, and "go to line".
+//! Find and replace in code: one list of matches through every file of the sketch, and "go to line".
+use super::text::{Lines, Splice, is_word};
 use crate::{
     App, Project,
     libraries::{self, Files},
@@ -15,13 +16,10 @@ use std::{collections::BTreeMap, ops::Range};
 const LIMIT: usize = 2000;
 const ROW: f32 = 24.;
 const FIELD_ID: &str = "editor-find";
+const REPLACE_ID: &str = "editor-replace";
 /// Behind every match in the code, and behind the one that is shown.
 const FOUND: Color32 = rgb(0x2e3753);
 const CURRENT: Color32 = rgb(0x4a5c96);
-
-fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
 
 /// The length of `query` at the start of `text`, in any case.
 fn starts_with(text: &str, query: &str) -> Option<usize> {
@@ -67,6 +65,16 @@ impl Query {
             from = found.start + hit.chars().next().map_or(1, char::len_utf8);
         }
     }
+    /// Every match in a text, also those that are too many for the list.
+    fn all(&self, text: &str) -> Vec<Range<usize>> {
+        let mut from = 0;
+        let next = || {
+            let found = self.next(text, from).filter(|_| !self.text.is_empty())?;
+            from = found.end;
+            Some(found)
+        };
+        std::iter::from_fn(next).collect()
+    }
 }
 
 struct Match {
@@ -74,8 +82,6 @@ struct Match {
     file: usize,
     /// From 0.
     line: usize,
-    /// Characters in the line.
-    columns: Range<usize>,
     /// Bytes in the file.
     bytes: Range<usize>,
     line_start: usize,
@@ -96,6 +102,8 @@ struct Found {
     names: Vec<String>,
     matches: Vec<Match>,
     rows: Vec<Row>,
+    /// The places come from the code helper, which knows more about a name than its letters.
+    uses: bool,
 }
 
 impl Found {
@@ -104,7 +112,7 @@ impl Found {
         let same_scope = self.active == active || libraries::split_key(active).is_none() && !self.in_library();
         let mut found = self.libraries.iter();
         self.query == *query
-            && same_scope
+            && (same_scope || self.uses)
             && self.files == project.files
             && project
                 .libraries
@@ -148,19 +156,21 @@ impl Found {
                 let before = &text[from..bytes.start];
                 line += before.matches('\n').count();
                 line_start = before.rfind('\n').map_or(line_start, |i| from + i + 1);
-                let column = text[line_start..bytes.start].chars().count();
-                let columns = column..column + text[bytes.clone()].chars().count();
                 from = bytes.end;
-                found.matches.push(Match { file: found.names.len(), line, columns, bytes, line_start });
+                found.matches.push(Match { file: found.names.len(), line, bytes, line_start });
             }
-            let count = found.matches.len() - first;
-            if count > 0 {
-                found.rows.push(Row::File(found.names.len(), count));
-                found.rows.extend((first..first + count).map(Row::Match));
-                found.names.push(name);
-            }
+            found.close(name, first);
         }
         found
+    }
+    /// The matches from `first` on are all of a file.
+    fn close(&mut self, name: String, first: usize) {
+        let count = self.matches.len() - first;
+        if count > 0 {
+            self.rows.push(Row::File(self.names.len(), count));
+            self.rows.extend((first..first + count).map(Row::Match));
+            self.names.push(name);
+        }
     }
 }
 
@@ -171,11 +181,16 @@ enum Action {
     /// Show the current match, and leave the search for the code if true.
     Show(bool),
     Missing,
+    /// Replace the current match, or all of them if true.
+    Replace(bool),
 }
 
 #[derive(Default)]
 pub struct Search {
     query: Query,
+    /// What takes the place of the matches, if the panel offers that.
+    with: String,
+    replacing: bool,
     line: String,
     /// The field asks for a line.
     go: bool,
@@ -194,14 +209,6 @@ pub struct Search {
     found: Found,
 }
 
-/// The selected bytes of a text field.
-fn selection(ctx: &Context, id: Id, text: &str) -> Range<usize> {
-    let range = TextEditState::load(ctx, id).and_then(|state| state.cursor.char_range());
-    let chars = range.map_or(0..0, |range| range.as_sorted_char_range());
-    let byte = |n| text.char_indices().nth(n).map_or(text.len(), |(i, _)| i);
-    byte(chars.start)..byte(chars.end)
-}
-
 impl Search {
     pub fn start(&mut self, go: bool) {
         self.go = go;
@@ -210,6 +217,35 @@ impl Search {
             self.open = false;
         }
     }
+    pub fn start_replacing(&mut self) {
+        self.start(false);
+        self.replacing = true;
+    }
+    /// List the places where a name is used.
+    pub fn show_uses(&mut self, project: &Project, active: &str, name: &str, uses: &[(String, Range<usize>)]) {
+        self.query = Query { text: name.into(), case: true, word: true, libraries: true };
+        let empty = Query::default();
+        self.found = Found { query: self.query.clone(), uses: true, ..Found::new(&empty, project, active) };
+        let mut from = 0;
+        while from < uses.len() {
+            let tab = &uses[from].0;
+            let count = uses[from..].iter().take_while(|(other, _)| other == tab).count();
+            let first = self.found.matches.len();
+            if let Some(text) = project.text(tab) {
+                let lines = Lines::new(text);
+                for (_, bytes) in &uses[from..from + count] {
+                    let line = lines.of(bytes.start);
+                    let line_start = lines.start(line);
+                    let file = self.found.names.len();
+                    self.found.matches.push(Match { file, line, bytes: bytes.clone(), line_start });
+                }
+            }
+            self.found.close(tab.clone(), first);
+            from += count;
+        }
+        (self.open, self.go, self.replacing, self.at) = (true, false, false, None);
+        self.focus = Some(false);
+    }
     pub fn close(&mut self) {
         (self.open, self.go, self.focus, self.visiting) = (false, false, None, None);
     }
@@ -217,7 +253,7 @@ impl Search {
     pub fn takes_escape(&self) -> bool {
         self.open || self.go
     }
-    /// The matches to show in a file: line, characters and whether it is the current one.
+    /// The matches to show in a file: line, bytes and color.
     pub fn marks(&self, name: &str) -> impl Iterator<Item = (usize, Range<usize>, Color32)> {
         let file = self.found.names.iter().position(|n| self.open && n == name);
         self.found
@@ -225,7 +261,7 @@ impl Search {
             .iter()
             .enumerate()
             .filter(move |(_, m)| Some(m.file) == file)
-            .map(|(i, m)| (m.line, m.columns.clone(), if self.at == Some(i) { CURRENT } else { FOUND }))
+            .map(|(i, m)| (m.line, m.bytes.clone(), if self.at == Some(i) { CURRENT } else { FOUND }))
     }
     fn refresh(&mut self, project: &Project, active: &str) -> bool {
         if self.found.is_current(&self.query, project, active) {
@@ -271,7 +307,7 @@ impl Search {
         bar: Rect,
         project: &Project,
         active: &str,
-        source: Id,
+        selected: Range<usize>,
     ) -> (Rect, Option<Action>) {
         let id = Id::new(FIELD_ID);
         let press = |modifiers, key| ui.input_mut(|i| i.consume_key(modifiers, key));
@@ -281,14 +317,16 @@ impl Search {
         if press(Modifiers::CTRL, Key::F) {
             self.start(false);
         }
+        if press(Modifiers::CTRL, Key::H) {
+            self.start_replacing();
+        }
         let mut action = None;
         let text = project.text(active).map_or("", |text| text);
         let focused = ui.memory(|m| m.has_focus(id));
         if !self.go && !self.open && (focused || self.focus.is_some()) {
             self.open = true;
-            let selected = selection(ui.ctx(), source, text);
             self.from = selected.start;
-            let words = &text[selected];
+            let words = text.get(selected.clone()).unwrap_or_default();
             if self.focus.is_some() && !words.is_empty() && !words.contains('\n') && words.len() <= 256 {
                 self.query.text = words.into();
             }
@@ -350,7 +388,10 @@ impl Search {
             }
         }
         if self.open {
-            if self.refresh(project, active) && self.at.is_some() {
+            if self.refresh(project, active)
+                && self.at.is_some()
+                && !ui.memory(|m| m.has_focus(Id::new(REPLACE_ID)))
+            {
                 action = Some(Action::Show(false));
             }
             if again.is_some_and(|back| self.step(active, back)) {
@@ -358,7 +399,6 @@ impl Search {
             }
             action = self.panel(ui, r, bar, project, active).or(action);
         } else if let Some(back) = again {
-            let selected = selection(ui.ctx(), source, text);
             self.from = if back { selected.start } else { selected.end };
             self.refresh(project, active);
             self.at = None;
@@ -373,7 +413,7 @@ impl Search {
     /// The options and the list of matches below the field.
     fn panel(&mut self, ui: &Ui, field: Rect, bar: Rect, project: &Project, active: &str) -> Option<Action> {
         let mut action = None;
-        let width = (bar.width() * 0.5).clamp(250., 460.);
+        let width = (bar.width() * 0.6).clamp(280.0_f32.min(bar.width()), 460.);
         let height = (ui.max_rect().bottom() - bar.bottom() - 70.).clamp(ROW * 3., ROW * 14.);
         let place = pos2(field.right() - width, bar.bottom() + 4.);
         let frame = Frame::menu(ui.style()).inner_margin(6);
@@ -386,6 +426,9 @@ impl Search {
                     ui.set_width(width - 14.);
                     ui.spacing_mut().item_spacing.y = 0.;
                     action = self.options(ui, project, active);
+                    if self.replacing {
+                        action = self.replacement(ui).or(action.take());
+                    }
                     ui.add_space(5.);
                     ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), SEP);
                     ui.add_space(5.);
@@ -429,6 +472,7 @@ impl Search {
             ("Aa", 34., "Match case", &mut query.case, true),
             ("Word", 48., "Whole words only", &mut query.word, true),
             ("Libraries", 84., "Search libraries too", &mut query.libraries, !project.libraries.is_empty()),
+            ("→", 30., "Replace · Ctrl+H", &mut self.replacing, true),
         ];
         for (label, width, hover, on, shown) in choices {
             if !shown {
@@ -465,6 +509,36 @@ impl Search {
             let label = fit_label(ui.painter(), &total, &FontId::monospace(12.), right - 6. - x);
             text(ui.painter(), pos2(right - 4., row.center().y), Align2::RIGHT_CENTER, &label, 12., MUTED);
         }
+        action
+    }
+    /// The text to put in place of the matches.
+    fn replacement(&mut self, ui: &mut Ui) -> Option<Action> {
+        ui.add_space(4.);
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
+        let mut action = None;
+        let mut right = row.right();
+        let id = Id::new(REPLACE_ID);
+        let enter = ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+        for (label, width, tip, all) in
+            [("All", 40., "Replace every match", true), ("Replace", 70., "Replace this match · Enter", false)]
+        {
+            let r = Rect::from_min_max(pos2(right - width, row.top() + 1.), pos2(right, row.bottom() - 1.));
+            let enabled = if all { !self.found.matches.is_empty() } else { self.at.is_some() };
+            let id = ui.id().with(("replace", all));
+            let button = ui.add_enabled_ui(enabled, |ui| {
+                ui.push_id(id, |ui| flat(ui, r, label, false)).inner.on_hover_text(tip)
+            });
+            if button.inner.clicked() || enter && !all && enabled {
+                action = Some(Action::Replace(all));
+            }
+            right = r.left() - 4.;
+        }
+        let field = Rect::from_min_max(row.min, pos2(right - 2., row.bottom()));
+        ui.painter().rect(field, 2., FIELD, BUTTON_BORDER, StrokeKind::Inside);
+        let edit = TextEdit::singleline(&mut self.with).id(id).char_limit(256).frame(false);
+        let hint = RichText::new("Replace with…").color(MUTED);
+        let edit = edit.hint_text(hint).desired_width(field.width() - 16.).vertical_align(Align::Center);
+        pane(ui, field.shrink2(vec2(8., 4.)), "replace-field").add(edit);
         action
     }
     /// Draws the matches by file and returns the one that was clicked.
@@ -545,31 +619,70 @@ fn excerpt<'a>(code: &'a str, found: &Match) -> (String, &'a str, &'a str) {
 }
 
 impl App {
-    fn source_id(&self) -> Id {
-        Id::new(("source", self.editor.session, &self.active))
-    }
     /// Draws the search at the end of the bar and returns its place.
     pub(crate) fn code_search(&mut self, ui: &mut Ui, bar: Rect) -> Rect {
-        let source = self.source_id();
-        let (r, action) = self.editor.search.show(ui, bar, &self.project, &self.active, source);
+        let selected = self.editor.selection(&self.active);
+        let (r, action) = self.editor.search.show(ui, bar, &self.project, &self.active, selected);
         match action {
-            Some(Action::Line(line)) => {
-                if let Some(text) = self.project.text(&self.active) {
-                    self.editor.goto(text, line);
-                }
-            }
-            Some(Action::Code) => ui.memory_mut(|m| m.request_focus(source)),
+            Some(Action::Line(line)) => self.editor.goto(line),
+            Some(Action::Code) => self.editor.focus(),
             Some(Action::Show(leave)) => self.show_match(ui.ctx(), leave),
             Some(Action::Missing) => self.notice = "No match in this sketch".into(),
+            Some(Action::Replace(all)) => self.replace_matches(all),
             None => {}
         }
         r
+    }
+    fn replace_matches(&mut self, all: bool) {
+        let search = &mut self.editor.search;
+        let mut places: BTreeMap<String, Vec<Range<usize>>> = BTreeMap::new();
+        for (i, found) in search.found.matches.iter().enumerate() {
+            if all || search.at == Some(i) {
+                places.entry(search.found.names[found.file].clone()).or_default().push(found.bytes.clone());
+                if !all {
+                    // Go on behind the new text.
+                    search.from = found.bytes.start + search.with.len();
+                }
+            }
+        }
+        if all && search.found.matches.len() == LIMIT {
+            let names = self.project.files.keys().cloned().collect::<Vec<_>>();
+            let names = names.into_iter().chain(std::mem::take(&mut places).into_keys()).collect::<Vec<_>>();
+            for name in names {
+                if let Some(text) = self.project.text(&name) {
+                    places.insert(name, search.query.all(text));
+                }
+            }
+            places.retain(|_, ranges| !ranges.is_empty());
+        }
+        let with = search.with.clone();
+        let (mut count, mut files, mut kept) = (0, 0, 0);
+        for (name, ranges) in places {
+            let editable = libraries::split_key(&name)
+                .is_none_or(|(dir, _)| self.project.library(dir).is_some_and(|l| l.edited.is_some()));
+            let Some(text) = self.project.text(&name).filter(|_| editable) else {
+                kept += ranges.len();
+                continue;
+            };
+            (count, files) = (count + ranges.len(), files + 1);
+            let splices = ranges.into_iter().map(|range| Splice::new(range, with.clone())).collect();
+            let typed = self.editor.change(&name, text, splices);
+            self.typed(&name, typed);
+        }
+        let plural =
+            |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
+        self.notice =
+            format!("Replaced {} in {}", plural(count, "match", "matches"), plural(files, "file", "files"));
+        if kept > 0 {
+            self.notice
+                .push_str(&format!(" · {} in original libraries left alone", plural(kept, "match", "matches")));
+        }
     }
     fn show_match(&mut self, ctx: &Context, leave: bool) {
         let search = &mut self.editor.search;
         let Some(found) = search.at.and_then(|at| search.found.matches.get(at)) else { return };
         let name = &search.found.names[found.file];
-        self.editor.jump = Some((found.bytes.clone(), leave));
+        let bytes = found.bytes.clone();
         search.from = found.bytes.start;
         if *name != self.active {
             // Going through many files must not leave a tab for each.
@@ -583,6 +696,7 @@ impl App {
         if leave {
             search.close();
         }
+        self.editor.select(bytes, leave);
         ctx.request_repaint();
     }
 }
@@ -597,14 +711,15 @@ mod tests {
         let query = Query { text: query.into(), case, word, libraries: false };
         let found = Found::new(&query, &project, &project.main());
         for m in &found.matches {
-            let line = text.split('\n').nth(m.line).unwrap();
-            let shown: String = line.chars().skip(m.columns.start).take(m.columns.len()).collect();
-            assert_eq!(shown, text[m.bytes.clone()], "characters and bytes name the same text");
             let (_, hit, after) = excerpt(text, m);
-            assert_eq!(hit, shown);
+            assert_eq!(hit, &text[m.bytes.clone()]);
             assert!(!after.contains(['\r', '\n']));
         }
-        found.matches.into_iter().map(|m| (m.line, m.columns)).collect()
+        let ranges = found.matches.iter().map(|m| m.bytes.clone()).collect::<Vec<_>>();
+        assert!(ranges.len() == LIMIT || ranges == query.all(text));
+        let column = |m: &Match, at: usize| text[m.line_start..at].chars().count();
+        let place = |m: &Match| (m.line, column(m, m.bytes.start)..column(m, m.bytes.end));
+        found.matches.iter().map(place).collect()
     }
 
     #[test]

@@ -6,9 +6,10 @@ mod file_name;
 
 use crate::{
     App, Project,
-    app::preview,
+    app::{preview, session},
     assistant::{keys, provider::Provider},
     device::{board_picker, ports, serial, upload},
+    editor::{Editor, FONT_SIZES, TAB_WIDTHS},
     libraries::catalog,
     project::{Snapshot, picker, store},
     run::history,
@@ -44,6 +45,8 @@ pub enum Dialog {
         blank: bool,
     },
     Close(Option<String>),
+    /// Another program changed what the user changed too.
+    Clash(Box<session::Clash>),
     Build(Snapshot, Option<String>),
     Proposal(String),
     CircuitDiff,
@@ -179,7 +182,7 @@ impl App {
             }
             Dialog::PasteCopy(name, text) => {
                 ui.heading("Paste file as");
-                ui.label("New file name (.h or .cpp)");
+                ui.label("New file name");
                 ui.text_edit_singleline(name);
                 if ui.button("Paste").clicked() {
                     match self.project.with_copy(name, text) {
@@ -189,8 +192,7 @@ impl App {
                             self.panes.clear_selection();
                             self.active.clone_from(name);
                             self.wiring = false;
-                            self.editor.session += 1;
-                            self.edited();
+                            self.edited_here();
                             keep = false;
                         }
                     }
@@ -248,7 +250,15 @@ impl App {
                     })
                     .inner;
             }
-            Dialog::Setup(status) => return status.show(ui),
+            Dialog::Setup(status) => {
+                let keep = status.show(ui);
+                if self.language.tools.as_deref() != status.helper() || !keep {
+                    // What it missed may be there now.
+                    self.language.stop();
+                    self.language.tools = status.helper().map(Into::into);
+                }
+                return keep;
+            }
             Dialog::Board(picker) => return picker.show(ui, self),
             Dialog::Open(picker) => return picker.show(ui, self),
             Dialog::Save(name, close_after) => {
@@ -256,9 +266,18 @@ impl App {
                 if *close_after {
                     ui.label("Choose a name, save the project and quit SiFlux.");
                 }
-                ui.text_edit_singleline(name);
+                let field = ui.text_edit_singleline(name);
+                let entered = field.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter));
+                if !entered && ctx.memory(|m| m.focused().is_none()) {
+                    // The whole name is selected, so typing replaces it.
+                    let mut state = text_edit::TextEditState::load(&ctx, field.id).unwrap_or_default();
+                    let end = text::CCursor::new(name.chars().count());
+                    state.cursor.set_char_range(Some(text::CCursorRange::two(text::CCursor::new(0), end)));
+                    state.store(&ctx, field.id);
+                    field.request_focus();
+                }
                 let label = if *close_after { "Save and quit" } else { "Save copy" };
-                if ui.button(label).clicked() {
+                if ui.button(label).clicked() || entered {
                     match self.save(Some(name)) {
                         Ok(()) => {
                             if *close_after {
@@ -279,7 +298,7 @@ impl App {
                     self.clear_cut(name);
                     self.project.files.remove(name);
                     self.panes.tabs.retain(|tab| tab != name);
-                    self.edited();
+                    self.edited_here();
                     if self.active == *name {
                         self.active = self.project.main();
                     }
@@ -313,6 +332,23 @@ impl App {
             }
             Dialog::Preferences { dev, ai_disabled, save_chats, confirm_hardware } => {
                 ui.heading("Preferences");
+                ui.horizontal(|ui| {
+                    let Editor { font_size, tab_width, .. } = &mut self.editor;
+                    ui.label("Code text size");
+                    ui.add(DragValue::new(font_size).range(FONT_SIZES).speed(0.1).fixed_decimals(0));
+                    ui.add_space(16.);
+                    ui.label("Tab width");
+                    ui.add(DragValue::new(tab_width).range(TAB_WIDTHS).speed(0.05))
+                        .on_hover_text("Files that are indented with tabs keep them");
+                });
+                ui.checkbox(
+                    &mut self.language.enabled,
+                    "Code helper: find errors and complete names while typing",
+                );
+                if self.language.tools.is_none() {
+                    ui.label(RichText::new("Add it in Tools → Compiler setup.").color(theme::MUTED));
+                }
+                ui.separator();
                 ui.checkbox(ai_disabled, "Disable AI features");
                 ui.label("Stops assistant requests and usage checks, clears the open chat and unsent messages, and hides AI controls. Saved chats and project files stay unchanged.");
                 ui.add_enabled_ui(!*ai_disabled, |ui| {
@@ -446,6 +482,28 @@ impl App {
                     keep = false;
                 }
             }
+            Dialog::Clash(clash) => {
+                ui.heading("Files changed outside SiFlux");
+                ui.add(
+                    Label::new(format!("Changed both here and on disk: {}.", session::list(&clash.names))).wrap(),
+                );
+                ui.label("Other changes from disk are taken over either way.");
+                let mut choice = None;
+                ui.horizontal(|ui| {
+                    if ui.button("Keep mine").on_hover_text("Saving then replaces what is on disk").clicked() {
+                        choice = Some(false);
+                    }
+                    let theirs = ui.button("Use the version on disk");
+                    if theirs.on_hover_text("Your changes to these files are undone").clicked() {
+                        choice = Some(true);
+                    }
+                });
+                if let Some(take_disk) = choice {
+                    let result = self.settle(clash, take_disk);
+                    self.report(result);
+                    return false;
+                }
+            }
             Dialog::Build(snapshot, error) => return self.build_dialog(ui, snapshot, error),
             Dialog::Proposal(reply) => {
                 ui.heading("Local project proposal");
@@ -493,6 +551,7 @@ impl App {
                 if ui.button("Apply to editor").clicked() {
                     match self.install(next.clone()) {
                         Ok(()) => {
+                            self.review_edits(base);
                             self.undo_review = Some((base.clone(), next.clone()));
                             keep = false;
                         }

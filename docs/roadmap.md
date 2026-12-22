@@ -2,6 +2,7 @@
 
 | Area | Works | Missing |
 | --- | --- | --- |
+| Code editor | Yes, with the [code helper](desktop.md#code-helper) for AVR and ESP32 | Compare its errors with those of real builds on more libraries |
 | Editing, libraries, wiring | Yes | Drag latency on a crowded plan is unmeasured (goal: p95 at most 16.7 ms with 100 parts and 200 wires) |
 | AVR simulation | All 19 boards | |
 | ESP32 simulation | All 9 profiles. S2 is a prototype | |
@@ -19,6 +20,7 @@
 | Assistant through an API key or a local server | Yes | Yes | Yes |
 | Folder choosers, buzzer sound | Yes | Yes | Yes |
 | AVR builds and simulation | Yes | Yes | Yes, with Rosetta |
+| Code helper | Yes | Yes | Yes |
 | ESP32 builds and simulation | Yes | | |
 | Uploads, serial monitor | Yes | | |
 | Repair sessions | Yes | | |

@@ -130,7 +130,7 @@ fn live_adc_fixture_channels_and_gpio() {
 fn a_real_sketch_stops_at_lines_of_every_file() {
     use debug::{Command, Position, Reason, Stop};
     let source = "#include <Chime.h>
-#include \"step.h\"
+#include \"step.hpp\"
 int counter = 6;
 void setup() {
   pinMode(13, OUTPUT);
@@ -141,14 +141,16 @@ void loop() {
   counter = next(counter);
   delay(half);
   digitalWrite(13, LOW);
-  counter += tune(half);
+  counter += tune(half) + second(half);
 }
 ";
-    let step = "#include \"step.h\"\r\n// µ\r\nint next(int n) {\r\n  return n + 2;\r\n}\r\n";
+    let step = "#include \"../../step.hpp\"\r\n// µ\r\nint next(int n) {\r\n  return n + two();\r\n}\r\n";
+    let header = "#pragma once\nint next(int n);\ninline int two() {\n  volatile int n = 2;\n  return n;\n}\n";
+    let second = "int second(int n) {\n  return n / 4;\n}\n";
     let library = json!({"dir":"Chime","files":{
         "Chime.h":"#pragma once\nint tune(int n);\n","Chime.cpp":"#include \"Chime.h\"\nint tune(int n) {\n  return n % 2;\n}\n"}});
     for board in ["uno", "mega2560", "leonardo"] {
-        let args = json!({"board":board,"source":source,"tabs":{"step.h":"#pragma once\nint next(int n);\n","step.cpp":step},
+        let args = json!({"board":board,"source":source,"tabs":{"step.hpp":header,"src/deep/step.cpp":step,"second part.ino":second},
             "libraries":[library],"simulate":true,"live":true,"debug":true});
         let op = Operation::default();
         let file = |name: &str, line: u32| -> Position { (name.into(), line) };
@@ -182,7 +184,13 @@ void loop() {
             };
             let at = |stop: &Stop| stop.frames.iter().find_map(|f| f.position.clone());
             assert_eq!(at(&stop()), Some(file("blink.ino", 5)));
-            let next = [file("blink.ino", 8), file("step.cpp", 4), file("libraries/Chime/Chime.cpp", 3)];
+            let next = [
+                file("blink.ino", 8),
+                file("src/deep/step.cpp", 4),
+                file("step.hpp", 5),
+                file("libraries/Chime/Chime.cpp", 3),
+                file("second part.ino", 2),
+            ];
             op.set_breakpoints(next.iter().cloned().collect());
             for position in &next {
                 op.debug(Command::Continue);
@@ -486,9 +494,14 @@ fn compile_esp32() {
         _ => panic!("choose an ESP32 profile ID"),
     };
     let source = format!(
-        "#include <Arduino.h>\n#if !defined(ARDUINO_{family}) || !defined(CONFIG_IDF_TARGET_{chip}) || !defined(ARDUINO_ARCH_ESP32)\n#error Wrong target\n#endif\nvoid setup() {{}}\nvoid loop() {{ delay(100); }}\n"
+        "#include <Arduino.h>\n#include \"src/deep/twice.h\"\n#if !defined(ARDUINO_{family}) || !defined(CONFIG_IDF_TARGET_{chip}) || !defined(ARDUINO_ARCH_ESP32)\n#error Wrong target\n#endif\nvoid setup() {{}}\nvoid loop() {{ delay(twice(pause())); }}\n"
     );
-    let data = json!({"board":board,"source":source,"tabs":{},"simulate":false});
+    let tabs = json!({
+        "src/deep/twice.h":"#pragma once\n#ifdef __cplusplus\nextern \"C\"\n#endif\nint twice(int n);\n",
+        "src/deep/twice.c":"#include \"twice.h\"\nint twice(int n) { return 2 * n; }\n",
+        "second part.ino":"int pause() { return 50; }\n",
+    });
+    let data = json!({"board":board,"source":source,"tabs":tabs,"simulate":false});
     let result = request(&Control::default(), &serde_json::to_vec(&data).unwrap()).unwrap();
     assert_eq!(result["board"], format!("esp32:esp32:{board}"));
     assert_eq!(result["board"], result["build_args"][7]);
@@ -514,10 +527,32 @@ fn reject_non_source_inputs_before_tool_access() {
     if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         assert!(request(&Control::default(), unwired).unwrap_err().to_string().contains("wired"));
     }
-    for name in ["../x.h", "bad\\path.cpp", "/etc/.h", "a.ino", "sketch.yaml", "x.a.h", ".cpp"] {
+    let bad = [
+        "../x.h",
+        "bad\\path.cpp",
+        "/etc/.h",
+        "sketch.yaml",
+        "platform.txt",
+        ".cpp",
+        "x.cc",
+        "folder/x.h",
+        "source/x.h",
+        "src/../../x.h",
+        "src/.git/x.h",
+        "src/other.ino",
+        "blink.ino",
+        "Blink.INO",
+        "x.h ",
+    ];
+    for name in bad {
         let data = json!({"source":"","tabs":{name:""},"simulate":true});
-        assert!(Sketch::parse(data.to_string().as_bytes()).is_err());
+        assert!(Sketch::parse(data.to_string().as_bytes()).is_err(), "{name}");
     }
+    let good = ["a.ino", "x.a.h", "x.hpp", "x.hh", "x.tpp", "x.ipp", "x.c", "x.S", "größe 2.h", "src/a/b.cpp"];
+    let data = json!({"source":"","tabs":good.map(|name| (name, "")).into_iter().collect::<BTreeMap<_, _>>(),"simulate":true});
+    assert_eq!(Sketch::parse(data.to_string().as_bytes()).unwrap().tabs.len(), good.len());
+    let data = json!({"source":"","tabs":{"src/a.h":"", "src/A.h":""},"simulate":true});
+    assert!(Sketch::parse(data.to_string().as_bytes()).is_err(), "one file on some systems");
     assert!(Sketch::parse(br#"{"source":"","tabs":{},"simulate":true,"args":[]}"#).is_err());
     let data = json!({"source":"a".repeat(300_000),"tabs":{},"simulate":false});
     assert!(Sketch::parse(data.to_string().as_bytes()).is_ok(), "large sketches are accepted");

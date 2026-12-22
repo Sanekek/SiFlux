@@ -45,10 +45,10 @@ fn entries(tools: &Tools) -> Result<Vec<HistoryEntry>> {
         };
         rows.push(HistoryEntry {
             id,
-            project: read(&dir.join("project-name"), 32)
+            project: read(&dir.join("project-name"), 64)
                 .ok()
                 .and_then(|b| String::from_utf8(b).ok())
-                .filter(|n| crate::desktop::valid_base(n)),
+                .filter(|n| crate::desktop::valid_name(n)),
             started,
             kept: marker(&dir.join("keep"))?,
             incomplete: marker(&dir.join("incomplete"))?,

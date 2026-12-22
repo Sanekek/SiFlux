@@ -6,8 +6,8 @@ pub mod capture;
 pub mod ports;
 pub use crate::design::{
     ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, Handle, Start,
-    analog, analog_only, describe, esp_adc, esp_adc_capability, esp_adc_pin, esp_gpio_direction, handle, load,
-    low_voltage, part_active, part_offset, project, unit, wiring_board, wiring_kind,
+    analog, analog_only, board_pin, describe, esp_adc, esp_adc_capability, esp_adc_pin, esp_gpio_direction,
+    handle, load, low_voltage, part_active, part_offset, project, unit, wiring_board, wiring_kind,
 };
 pub use crate::live::debug;
 pub use crate::live::esp32::qemu::{EspUartMode, board_uart_mode as esp_uart_mode};
@@ -99,6 +99,7 @@ pub struct Sample {
     pub adc_mv: Option<[u16; 16]>,
 }
 
+pub use crate::language;
 pub use crate::live::{check_pin, supports_run_check};
 
 impl Sketch {
@@ -147,6 +148,7 @@ impl Sketch {
         {
             return Err("pin sampling requires a plain sketch or custom simulation".into());
         }
+        let mut names = BTreeSet::from(["blink.ino".to_owned()]);
         for name in sketch.tabs.keys() {
             // The ESP32 platform consumes this file as a compiler response file.
             if matches!(sketch.board.pins, crate::boards::Pins::Esp32(_))
@@ -154,11 +156,13 @@ impl Sketch {
             {
                 return Err("ESP32 reserves build_opt.h for compiler flags. Rename this header.".into());
             }
-            let Some((base, "h" | "cpp")) = name.split_once('.') else {
-                return Err("only .h and .cpp tabs are supported".into());
-            };
-            if !valid_base(base) {
-                return Err("invalid tab name".into());
+            if !is_source(name) {
+                return Err(format!("{name} is not a file that Arduino builds").into());
+            }
+            crate::library::check_path(name)?;
+            // Some file systems do not tell them apart. The main sketch has a name of its own here.
+            if !names.insert(name.to_ascii_lowercase()) {
+                return Err(format!("Rename {name}. Another file of the build has this name.").into());
             }
         }
         for file in sketch.tabs.values().chain([&sketch.source]) {
@@ -171,10 +175,21 @@ impl Sketch {
     }
 }
 
-pub fn valid_base(base: &str) -> bool {
-    base.len() <= 63
-        && base.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-        && base.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+/// Names that Arduino allows for a sketch and its folder.
+pub fn valid_name(name: &str) -> bool {
+    name.len() <= 63 && crate::library::valid_dir(name)
+}
+
+/// Files that the Arduino builder compiles or includes: beside the sketch and below its `src` folder.
+pub fn is_source(path: &str) -> bool {
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let Some((stem, kind)) = name.rsplit_once('.') else { return false };
+    let code = matches!(kind, "c" | "cpp" | "S" | "h" | "hh" | "hpp" | "tpp" | "ipp");
+    !stem.is_empty()
+        && match folder {
+            "" => code || kind == "ino",
+            _ => code && (folder == "src" || folder.starts_with("src/")),
+        }
 }
 
 pub fn measurement(trace: &Trace, uart: &[u8], backend: &str) -> Value {
@@ -221,7 +236,7 @@ fn request_with_tools(
     let lock = || match tools {
         Some(path) => live::desktop_tools(path)
             .map(|mut t| {
-                t.history_name = name.filter(|n| valid_base(n)).map(str::to_owned);
+                t.history_name = name.filter(|n| valid_name(n)).map(str::to_owned);
                 t
             })
             .map_err(|e| format!("Check Tools → Compiler setup. {e}")),

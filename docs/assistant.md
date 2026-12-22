@@ -19,6 +19,10 @@ passes the shared validation and your review.
   leaves out earlier Agent messages, because they can quote the project.
 - **Turbo** skips wiring review and may send one repair request after a
   recognized compiler error. Builds and simulations still need your trust.
+- Edits to code go into the editor unsaved. New lines are green, and the old ones
+  stand above them in red. **Keep** or **Undo** each change there, or all of them
+  in the bar above the code. **Next** leads through all files. What you type in
+  between is yours and stays.
 - Suggested terminal commands are only shown and copied, never run. Risky ones
   carry a warning.
 - Replies show common Markdown. Links appear with their address and are never

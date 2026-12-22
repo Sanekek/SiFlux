@@ -6,12 +6,16 @@ mod chats;
 mod debugger;
 mod device;
 mod dialogs;
+mod editor;
 mod files;
 mod inspector;
+mod language;
 mod libraries;
+mod palette;
 mod preferences;
 mod project;
 mod run;
+mod session;
 mod shell;
 #[cfg(not(target_os = "linux"))]
 mod unavailable;

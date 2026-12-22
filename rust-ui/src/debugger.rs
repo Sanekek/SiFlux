@@ -39,7 +39,7 @@ pub struct Debugger {
 /// The file in the simulator behind a tab, if the sketch can stop in it.
 pub fn file(project: &Project, tab: &str) -> Option<String> {
     let (_, kind) = tab.rsplit_once('.')?;
-    let code = ["ino", "h", "hh", "hpp", "cpp", "cc", "cxx", "tpp", "ipp"];
+    let code = ["ino", "h", "hh", "hpp", "c", "cpp", "tpp", "ipp"];
     if !code.contains(&kind.to_ascii_lowercase().as_str()) || !project.has_text(tab) {
         return None;
     }

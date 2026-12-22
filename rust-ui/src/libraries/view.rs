@@ -227,8 +227,6 @@ impl App {
         self.project = next;
         self.libraries.collapsed = false;
         self.libraries.expanded.insert(dir);
-        // Open tabs may now show another version's text.
-        self.editor.session += 1;
         self.edited();
         if restored && added.len() == 1 {
             self.notice = format!("Restored the original of {label}");
@@ -287,7 +285,6 @@ impl App {
         match library.revert_file(path) {
             Ok(()) => {
                 self.notice = format!("Reverted {path} to the original");
-                self.editor.session += 1;
                 self.edited();
             }
             Err(e) => self.notice = e.to_string(),
@@ -523,27 +520,13 @@ impl App {
             }
             return;
         }
-        let file = crate::debugger::file(&self.project, &active);
-        let marks = crate::editor::Marks { debugger: &self.debugger, file: file.clone() };
-        let next = self.editor.edit(&mut source, &active, &text_now, &marks);
-        self.click_breakpoint(file.as_deref());
-        let Some(next) = next else { return };
+        let Some(typed) = self.code(&mut source, &active, !editable) else { return };
         if editable {
-            if let Some(file) = &file {
-                self.debugger.edited(file, &text_now, &next);
-            }
-            if let Some(text) =
-                self.project.library_mut(dir).and_then(|l| l.edited.as_mut()).and_then(|files| files.get_mut(path))
-            {
-                *Arc::make_mut(text) = next;
-                self.edited();
-            }
+            self.typed(&active, typed);
+        } else if self.libraries.quiet_edits {
+            self.apply_library_edit(&active, typed.text);
         } else {
-            if self.libraries.quiet_edits {
-                self.apply_library_edit(&active, next);
-            } else {
-                self.dialog = Some(Dialog::EditLibrary { key: active.clone(), text: next, quiet: false });
-            }
+            self.dialog = Some(Dialog::EditLibrary { key: active.clone(), text: typed.text, quiet: false });
         }
     }
 
@@ -577,7 +560,6 @@ impl App {
         match library.revert_all() {
             Ok(()) => {
                 self.notice = format!("{} restored to the original", library.label());
-                self.editor.session += 1;
                 self.edited();
             }
             Err(e) => self.notice = e.to_string(),

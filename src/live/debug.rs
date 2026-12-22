@@ -146,8 +146,21 @@ impl Link {
 fn project_file(path: &str) -> Option<String> {
     [("/work/blink/", ""), ("/work/build/sketch/", ""), ("/work/libraries/", "libraries/")]
         .into_iter()
-        .find_map(|(folder, prefix)| Some(format!("{prefix}{}", path.rsplit_once(folder)?.1)))
+        .find_map(|(folder, prefix)| Some(format!("{prefix}{}", direct(path.rsplit_once(folder)?.1))))
         .filter(|name| name != "blink.ino.cpp")
+}
+
+/// Compilers name an included file from the folder of the file that includes it: `src/a/../b.h`.
+pub fn direct(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match (part, parts.last()) {
+            ("..", Some(&last)) if last != ".." => drop(parts.pop()),
+            (".", _) => {}
+            _ => parts.push(part),
+        }
+    }
+    parts.join("/")
 }
 
 /// Where a step ends.

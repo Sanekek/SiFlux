@@ -1,0 +1,313 @@
+//! What goes on around typing: changes that other programs make to a saved project, the project that was
+//! open last, and trust that lasts while only the user edits.
+use super::dialogs::Dialog;
+use crate::{
+    App, Result,
+    editor::text::{Caret, Carets},
+    project::{Project, store},
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// The project that was open last, and where the user was in it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Session {
+    project: String,
+    /// Mark of the saved files. A draft only continues a project that is still the same.
+    saved: String,
+    /// Open files with the start and the end of what is selected.
+    tabs: Vec<(String, usize, usize)>,
+    active: String,
+    wiring: bool,
+}
+
+/// A project as it was before the user's own edits, up to a revision of `App::libraries`.
+pub struct Vouch {
+    base: Project,
+    revision: u64,
+}
+
+impl Vouch {
+    pub fn new(base: Project, revision: u64) -> Self {
+        Self { base, revision }
+    }
+}
+
+/// Both sides changed the same parts since the project was opened or saved.
+pub struct Clash {
+    pub disk: Project,
+    pub names: Vec<String>,
+    /// Save once the user decided.
+    pub save: bool,
+    stamp: u64,
+}
+
+/// What two sides made of a project since `base`. Where both changed the same part differently, the
+/// result has the one from `disk` or `mine`, and its name is returned.
+fn merge(base: &Project, mine: &Project, disk: &Project, take_disk: bool) -> (Project, Vec<String>) {
+    let mut names = Vec::new();
+    let mut choose = |name: &str, unchanged: bool, same: bool, theirs: bool| {
+        if unchanged || same {
+            return false;
+        }
+        if !theirs {
+            names.push(name.to_owned());
+        }
+        theirs || take_disk
+    };
+    let mut next = mine.clone();
+    let files: BTreeSet<_> = [base, mine, disk].iter().flat_map(|p| p.files.keys()).collect();
+    for name in files {
+        let [old, here, there] = [base, mine, disk].map(|p| p.files.get(name));
+        if choose(name, old == there, here == there, old == here) {
+            match there {
+                Some(text) => next.files.insert(name.clone(), text.clone()),
+                None => next.files.remove(name),
+            };
+        }
+    }
+    if choose("Wiring", base.graph == disk.graph, mine.graph == disk.graph, base.graph == mine.graph) {
+        next.graph.clone_from(&disk.graph);
+    }
+    let libraries: BTreeSet<_> = [base, mine, disk].iter().flat_map(|p| &p.libraries).map(|l| &l.dir).collect();
+    for dir in libraries {
+        let [old, here, there] = [base, mine, disk].map(|p| p.library(dir));
+        if choose(&format!("libraries/{dir}"), old == there, here == there, old == here) {
+            next.libraries.retain(|l| l.dir != *dir);
+            next.libraries.extend(there.cloned());
+        }
+    }
+    next.libraries.sort_by(|a, b| a.dir.cmp(&b.dir));
+    (next, names)
+}
+
+/// Names of what differs between two versions of a project.
+fn changed(old: &Project, new: &Project) -> Vec<String> {
+    let names: BTreeSet<_> = old.files.keys().chain(new.files.keys()).collect();
+    let mut out: Vec<_> = names.into_iter().filter(|n| old.files.get(*n) != new.files.get(*n)).cloned().collect();
+    if old.graph != new.graph {
+        out.push("the wiring".into());
+    }
+    if old.libraries != new.libraries {
+        out.push("libraries".into());
+    }
+    out
+}
+
+/// A list for a sentence that stays short.
+pub fn list(names: &[String]) -> String {
+    match names {
+        [all @ .., last] if (1..=3).contains(&all.len()) => format!("{} and {last}", all.join(", ")),
+        [first, second, third, rest @ ..] if !rest.is_empty() => {
+            format!("{first}, {second}, {third} and {} more", rest.len())
+        }
+        names => names.join(", "),
+    }
+}
+
+impl App {
+    /// An edit that the user made here. The trust they gave the project before it stays.
+    pub(crate) fn edited_here(&mut self) {
+        let unbroken = self.vouch.revision == self.libraries.revision;
+        self.edited();
+        if unbroken {
+            self.vouch.revision = self.libraries.revision;
+        }
+    }
+    /// From here on, only edits from elsewhere need another look.
+    pub(crate) fn vouch(&mut self) {
+        self.vouch = Vouch::new(self.project.clone(), self.libraries.revision);
+    }
+    /// Whether the user trusts this project on this board, as it is or as it was before their own edits.
+    pub(crate) fn trusts(&self) -> bool {
+        self.book.trusted(&self.project, &self.board)
+            || self.vouch.revision == self.libraries.revision && self.book.trusted(&self.vouch.base, &self.board)
+    }
+    /// Remember trust for the project as it is now, if the user gave it.
+    pub(crate) fn keep_trust(&mut self) {
+        if self.trusts() {
+            let result = self.book.trust(&self.project, &self.board);
+            self.report(result);
+            self.vouch();
+        }
+    }
+
+    /// Take over what other programs changed in the folder of a saved project. Returns what the user has to
+    /// decide first, if anything.
+    pub(crate) fn follow_disk(&mut self) -> Result<Option<Clash>> {
+        if !self.saved {
+            return Ok(None);
+        }
+        let read = |e| format!("{} cannot be read any more. Save a copy. {e}", self.project.name);
+        let stamp = self.book.stamp(&self.project.name).map_err(read)?;
+        if self.disk == Some(stamp) {
+            return Ok(None);
+        }
+        let disk = self.book.open(&self.project.name).map_err(read)?;
+        let (next, names) = merge(&self.clean, &self.project, &disk, false);
+        if !names.is_empty() {
+            return Ok(Some(Clash { disk, names, save: false, stamp }));
+        }
+        self.take_disk(disk, next, stamp)?;
+        Ok(None)
+    }
+    fn take_disk(&mut self, disk: Project, next: Project, stamp: u64) -> Result<()> {
+        next.check()?;
+        let names = changed(&self.project, &next);
+        if next.graph != self.project.graph {
+            let (tabs, active, wiring) = (self.panes.tabs.clone(), self.active.clone(), self.wiring);
+            self.install(next)?;
+            (self.panes.tabs, self.active) = (tabs, active);
+            self.wiring = wiring && self.project.graph.is_some();
+        } else if next != self.project {
+            self.debugger.project_changed(&self.project, &next);
+            self.project = next;
+            self.undo_review = None;
+            self.edited();
+        }
+        self.panes.clear_selection();
+        self.panes.tabs.retain(|tab| self.project.has_text(tab));
+        if !self.active.is_empty() && !self.project.has_text(&self.active) {
+            self.active = self.project.main();
+        }
+        self.clean = disk;
+        self.disk = Some(stamp);
+        if !names.is_empty() {
+            self.notice = format!("Reloaded {}, changed outside SiFlux", list(&names));
+        }
+        Ok(())
+    }
+    /// Look for changes from other programs. Says whether the project can be saved now.
+    pub(crate) fn look_at_disk(&mut self, save: bool) -> bool {
+        match self.follow_disk() {
+            Ok(None) => return true,
+            Ok(Some(clash)) => {
+                self.notice = "Ready".into();
+                self.dialog = Some(Dialog::Clash(Box::new(Clash { save, ..clash })));
+            }
+            Err(e) => self.notice = e.to_string(),
+        }
+        false
+    }
+    pub(crate) fn settle(&mut self, clash: &Clash, take_disk: bool) -> Result<()> {
+        let (next, _) = merge(&self.clean, &self.project, &clash.disk, take_disk);
+        self.take_disk(clash.disk.clone(), next, clash.stamp)?;
+        if clash.save && self.dirty() { self.save(None) } else { Ok(()) }
+    }
+
+    /// Remember where the user is. A project without a folder leaves nothing to open again.
+    pub(crate) fn save_session(&mut self) -> Result<()> {
+        if !self.saved {
+            return self.book.save_session(None);
+        }
+        let tabs = self.panes.tabs.iter().map(|tab| {
+            let selected = self.editor.selection(tab);
+            (tab.clone(), selected.start, selected.end)
+        });
+        self.book.save_session(Some(&Session {
+            project: self.project.name.clone(),
+            saved: store::mark(&self.clean)?,
+            tabs: tabs.collect(),
+            active: self.active.clone(),
+            wiring: self.wiring,
+        }))
+    }
+    /// Open the last project again, with what the user had not saved.
+    pub(super) fn resume(&mut self, session: Option<Session>, draft: Option<Project>) -> Result<()> {
+        let Some(draft) = draft else {
+            let Some(session) = session else { return Ok(()) };
+            let project = self.book.open(&session.project);
+            let project = project.map_err(|e| format!("Could not open {} again. {e}", session.project))?;
+            self.replace(project, true)?;
+            self.go_back(session);
+            return self.save_session();
+        };
+        let session = session.filter(|session| session.project == draft.name);
+        let saved = session.and_then(|session| {
+            let disk = self.book.open(&session.project).ok()?;
+            (store::mark(&disk).ok()? == session.saved).then_some((session, disk))
+        });
+        let chats = match saved {
+            Some((session, disk)) => {
+                self.disk = self.book.stamp(&draft.name).ok();
+                self.install(draft)?;
+                self.clean = disk;
+                self.saved = true;
+                self.go_back(session);
+                self.chats.project_opened(&self.project, true);
+                Ok(())
+            }
+            None => {
+                self.install(draft)?;
+                self.clean.files.clear();
+                self.chats.draft_recovered(&self.book, &self.project)
+            }
+        };
+        self.draft_due = None;
+        chats.map_err(|e| format!("Earlier chats unavailable. {e}").into())
+    }
+    fn go_back(&mut self, session: Session) {
+        let mut tabs = Vec::new();
+        for (tab, start, end) in session.tabs {
+            let Some(text) = self.project.text(&tab) else { continue };
+            let place =
+                |at: usize| (0..=at.min(text.len())).rev().find(|at| text.is_char_boundary(*at)).unwrap_or(0);
+            let range = place(start)..place(end);
+            self.editor.page(&tab, text).select(Carets::one(Caret::new(range.start, range.end)));
+            if tab == session.active {
+                self.editor.select(range, false);
+                self.active.clone_from(&tab);
+            }
+            if !tabs.contains(&tab) {
+                tabs.push(tab);
+            }
+        }
+        if !tabs.is_empty() {
+            self.panes.tabs = tabs;
+        }
+        self.wiring = session.wiring && self.project.graph.is_some();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(files: &[(&str, &str)]) -> Project {
+        let mut project = Project::new("Sketch");
+        project.files.extend(files.iter().map(|(name, text)| ((*name).into(), (*text).into())));
+        project
+    }
+
+    #[test]
+    fn changes_on_both_sides_come_together() {
+        let base = project(&[("a.h", "a"), ("b.h", "b"), ("c.h", "c"), ("d.h", "d")]);
+        let mut mine = project(&[("a.h", "mine"), ("b.h", "b"), ("c.h", "same"), ("new.h", "n")]);
+        let disk = project(&[("a.h", "a"), ("b.h", "disk"), ("c.h", "same"), ("d.h", "d"), ("other.h", "o")]);
+        let (next, names) = merge(&base, &mine, &disk, false);
+        assert_eq!(names, [""; 0]);
+        let expected = [("a.h", "mine"), ("b.h", "disk"), ("c.h", "same"), ("new.h", "n"), ("other.h", "o")];
+        assert_eq!(next, project(&expected));
+        // The same part on both sides, once changed and once removed.
+        mine.files.insert("b.h".into(), "mine".into());
+        let mut disk = disk;
+        disk.files.insert("d.h".into(), "disk".into());
+        disk.graph = Some(serde_json::json!({"version": 2}));
+        for (take_disk, b, d) in [(false, "mine", None), (true, "disk", Some("disk"))] {
+            let (next, names) = merge(&base, &mine, &disk, take_disk);
+            assert_eq!(names, ["b.h", "d.h"]);
+            assert_eq!((next.files["b.h"].as_str(), next.files.get("d.h").map(String::as_str)), (b, d));
+            assert_eq!(next.graph, disk.graph);
+        }
+    }
+
+    #[test]
+    fn long_lists_of_names_stay_short() {
+        let names: Vec<String> = ["a", "b", "c", "d", "e"].map(Into::into).into();
+        let texts = [(0, ""), (1, "a"), (2, "a and b"), (4, "a, b, c and d"), (5, "a, b, c and 2 more")];
+        for (count, text) in texts {
+            assert_eq!(list(&names[..count]), text);
+        }
+    }
+}

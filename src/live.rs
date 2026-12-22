@@ -152,7 +152,7 @@ fn validate_root(root: PathBuf) -> Result<PathBuf> {
     Ok(root)
 }
 
-fn preflight(root: &Path) -> Result<()> {
+pub(crate) fn preflight(root: &Path) -> Result<()> {
     platform::check_tool_path(root)?;
     for name in PROGRAMS {
         let path = tool(root, name);
@@ -207,6 +207,17 @@ fn preflight(root: &Path) -> Result<()> {
     Ok(())
 }
 
+fn write_tabs(folder: &Path, tabs: &std::collections::BTreeMap<String, String>) -> Result<()> {
+    for (name, text) in tabs {
+        let path = folder.join(name);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, text)?;
+    }
+    Ok(())
+}
+
 fn save_tabs(
     dir: &Path,
     source: &[u8],
@@ -216,11 +227,11 @@ fn save_tabs(
     let mut hashes = json!({"blink.ino":sha(source)});
     let folder = dir.join("tabs");
     create_dir(&folder)?;
+    write_tabs(&folder, tabs)?;
     for (name, text) in tabs {
-        fs::write(folder.join(name), text)?;
         hashes[name] = json!(sha(text.as_bytes()));
     }
-    // Library trees are recorded by digest only. Tab names never contain a slash.
+    // Library trees are recorded by digest only. Folders of the sketch are all below `src`.
     for library in libraries {
         hashes[format!("libraries/{}", library.dir)] = json!(crate::library::tree_sha(&library.files));
     }
@@ -274,9 +285,7 @@ fn run_compiler(
     fs::create_dir(&work)?;
     fs::create_dir(work.join("blink"))?;
     fs::write(work.join("blink/blink.ino"), source)?;
-    for (name, text) in tabs {
-        fs::write(work.join("blink").join(name), text)?;
-    }
+    write_tabs(&work.join("blink"), tabs)?;
     let library_args = crate::library::stage(&work, libraries)?;
     let args: Vec<&str> =
         board.args(properties).into_iter().chain(library_args.iter().map(String::as_str)).collect();

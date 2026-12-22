@@ -71,6 +71,7 @@ fn desktop() -> eframe::Result {
                 app.check_upload_recovery(root, cc.egui_ctx.clone());
             }
             let status = setup::Status::new(&app.book);
+            app.language.tools = status.helper().map(Into::into);
             if !status.ready() {
                 if let Err(e) = setup::tools() {
                     app.notice = e.to_string();

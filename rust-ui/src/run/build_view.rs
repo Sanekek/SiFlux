@@ -21,6 +21,7 @@ pub(super) struct Diagnostic {
     pub(super) severity: Severity,
     pub(super) file: Option<String>,
     pub(super) line: Option<usize>,
+    pub(super) column: Option<usize>,
     pub(super) location: String,
     pub(super) message: String,
 }
@@ -682,7 +683,16 @@ impl BuildReport {
 
 fn rewrite_sketch_paths(raw: &str, main_tab: &str) -> String {
     let target = if main_tab.is_empty() { "blink.ino" } else { main_tab };
-    raw.replace("<sketch>/blink.ino", target).replace("<sketch>/", "")
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.split_inclusive('\n') {
+        // Windows separates the folders of a path in its own way.
+        let windows = line.starts_with("<sketch>\\") || line.starts_with("<work>\\");
+        let end = line.find(": ").filter(|_| windows).unwrap_or_default();
+        out.push_str(&line[..end].replace('\\', "/"));
+        out.push_str(&line[end..]);
+    }
+    // The files of a library have the names of their tabs.
+    out.replace("<sketch>/blink.ino", target).replace("<sketch>/", "").replace("<work>/libraries/", "libraries/")
 }
 
 fn parse_first_u64(s: &str) -> Option<u64> {
@@ -730,19 +740,19 @@ fn parse_diagnostics(log: &str, main_tab: &str) -> Vec<Diagnostic> {
             continue;
         }
         let mut parts = prefix.split(':');
-        let raw_file = parts.next().unwrap_or_default().trim();
+        let raw_file = embedded_lab::desktop::debug::direct(parts.next().unwrap_or_default().trim());
         let line_no = parts.next().and_then(|s| s.parse::<usize>().ok());
         let col_no = parts.next().and_then(|s| s.parse::<usize>().ok());
-        let file = (!raw_file.is_empty()).then(|| {
-            if raw_file == "blink.ino" && !main_tab.is_empty() { main_tab.to_owned() } else { raw_file.to_owned() }
-        });
+        let file = (!raw_file.is_empty())
+            .then(|| if raw_file == "blink.ino" && !main_tab.is_empty() { main_tab.to_owned() } else { raw_file });
         let location = match (&file, line_no, col_no) {
             (Some(f), Some(l), Some(c)) => format!("{f}:{l}:{c}"),
             (Some(f), Some(l), None) => format!("{f}:{l}"),
             (Some(f), None, _) => f.clone(),
             _ => String::new(),
         };
-        let diag = Diagnostic { severity, file, line: line_no, location, message: message.to_owned() };
+        let diag =
+            Diagnostic { severity, file, line: line_no, column: col_no, location, message: message.to_owned() };
         if out.last() != Some(&diag) {
             out.push(diag);
         }
@@ -814,6 +824,26 @@ Global variables use 20288 bytes (6%) of dynamic memory, leaving 307392 bytes fo
         assert!(ai.contains("Flash: 269,424 / 1,310,720 bytes (20%"), "{ai}");
         assert!(ai.contains("Untitled.ino:9:3: warning: unused variable 'x'"), "{ai}");
         assert!(!ai.contains("<sketch>"), "{ai}");
+    }
+
+    #[test]
+    fn places_are_tabs_of_the_project() {
+        let log = "<work>/libraries/Servo/src/Servo.cpp:3:1: error: one\n\
+            <work>\\libraries\\Servo\\src\\a.h:4:2: warning: two \\ three\n<sketch>\\blink.ino:5:6: error: four\n\
+            <sketch>/src/deep/../../pins.hpp:7:8: error: five\n<tools>/core/Arduino.h:9:9: note: C:\\x\n";
+        let clean = rewrite_sketch_paths(log, "Lamp.ino");
+        let places: Vec<_> = parse_diagnostics(&clean, "Lamp.ino")
+            .into_iter()
+            .map(|d| (d.file.unwrap(), d.line.unwrap(), d.column.unwrap(), d.message))
+            .collect();
+        let expected = [
+            ("libraries/Servo/src/Servo.cpp", 3, 1, "one"),
+            ("libraries/Servo/src/a.h", 4, 2, "two \\ three"),
+            ("Lamp.ino", 5, 6, "four"),
+            ("pins.hpp", 7, 8, "five"),
+        ];
+        assert_eq!(places, expected.map(|(file, line, column, text)| (file.into(), line, column, text.into())));
+        assert!(clean.ends_with("C:\\x\n"));
     }
 
     #[test]

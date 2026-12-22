@@ -118,9 +118,13 @@ fn rename_rejects_collisions_and_invalid_paths_without_losing_content() {
     let mut project = Project::new("");
     project.files.insert("one.h".into(), "first".into());
     project.files.insert("two.h".into(), "second".into());
-    for name in ["two.h", "TWO.h", "../escape.h", "AGENTS.md", "bad.ino"] {
-        assert!(project.with_file_name(Some("one.h"), name).is_err());
+    for name in ["two.h", "TWO.h", "../escape.h", "AGENTS.md", "bad.exe", "a/b.h", "src/../b.h", "nul.h", ".h"] {
+        assert!(project.with_file_name(Some("one.h"), name).is_err(), "{name}");
     }
+    for name in ["one.hpp", "one.c", "second.ino", "src/deep/one.cpp", "notes.md", "README"] {
+        assert_eq!(project.with_file_name(Some("one.h"), name).unwrap().files[name], "first");
+    }
+    assert!(project.with_file_name(Some("Untitled.ino"), "other.ino").is_err(), "the sketch needs its main file");
     assert_eq!(project.files["one.h"], "first");
     assert_eq!(project.files["two.h"], "second");
 }

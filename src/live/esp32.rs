@@ -10,7 +10,7 @@ fn verify(path: &Path, expected: &str) -> Result<()> {
     Ok(())
 }
 
-fn preflight_esp(root: &Path, board: Board) -> Result<()> {
+pub(crate) fn preflight_esp(root: &Path, board: Board) -> Result<()> {
     // Pinned platform hooks interpolate the staged paths into Bash commands.
     if !root.as_os_str().as_encoded_bytes().iter().all(|b| b.is_ascii_alphanumeric() || b"/._+-".contains(b)) {
         return Err("ESP32 requires a simple tool path without spaces or shell characters".into());

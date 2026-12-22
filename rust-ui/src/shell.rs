@@ -2,17 +2,18 @@
 mod chat;
 mod files;
 mod menus;
+pub(crate) mod palette;
 mod rail;
 mod toolbar;
 pub(crate) mod view_switch;
 
-use crate::project::is_source_tab;
 use crate::{App, Dialog, FileClipboard, Project, theme::*};
 use chat::*;
 use eframe::egui::*;
 use files::*;
 use rail::*;
 use serde::{Deserialize, Serialize};
+use view_switch::View;
 
 const RAIL: f32 = 44.;
 
@@ -99,6 +100,11 @@ pub struct LayoutPrefs {
     pub left: bool,
     pub right: bool,
     pub collapsed: bool,
+    /// Code and wiring side by side.
+    #[serde(default)]
+    pub both: bool,
+    #[serde(default)]
+    pub wiring_width: Option<f32>,
     pub left_width: Option<f32>,
     pub right_width: Option<f32>,
     pub output_height: Option<f32>,
@@ -112,6 +118,8 @@ impl Default for LayoutPrefs {
             left: true,
             right: true,
             collapsed: false,
+            both: false,
+            wiring_width: None,
             left_width: None,
             right_width: None,
             output_height: None,
@@ -125,6 +133,10 @@ pub struct Panes {
     pub section: usize,
     pub tabs: Vec<String>,
     pub layout: LayoutPrefs,
+    /// Width between the side panels.
+    pub middle: f32,
+    /// The left panel made room for code and wiring side by side.
+    made_room: bool,
     draft: String,
     model_search: String,
     fun_starter: usize,
@@ -144,6 +156,8 @@ impl Default for Panes {
             section: 2,
             tabs: vec!["Untitled.ino".into()],
             layout: LayoutPrefs::default(),
+            middle: f32::INFINITY,
+            made_room: false,
             draft: String::new(),
             model_search: String::new(),
             fun_starter: seed % FUN_STARTERS.len(),
@@ -199,7 +213,7 @@ impl App {
         let i = tabs.iter().position(|id| *id == self.active).unwrap_or_default();
         self.active = tabs[(i + if back { tabs.len() - 1 } else { 1 }) % tabs.len()].clone();
         self.wiring = false;
-        if self.panes.section == 0 {
+        if self.panes.section == 0 && !self.wiring_shown() {
             self.panes.files()
         }
     }
@@ -229,7 +243,7 @@ impl App {
             self.project.graph = Some(next);
             self.last_wiring = None;
             self.undo_review = None;
-            self.edited();
+            self.edited_here();
         } else {
             self.sketch_board.clone_from(&id);
         }
@@ -275,7 +289,7 @@ impl App {
         }
         let mut body = pane(ui, area, "side");
         if self.panes.section == 0
-            && self.wiring
+            && self.wiring_shown()
             && let Some(g) = &mut self.project.graph
         {
             let mut lib = pane(
@@ -345,7 +359,8 @@ impl App {
         }
     }
     fn workspace(&mut self, ui: &mut Ui) {
-        if self.wiring || self.dialog.is_some() || self.active.is_empty() {
+        self.panes.middle = ui.max_rect().width();
+        if !self.code_shown() || self.dialog.is_some() || self.active.is_empty() {
             self.editor.search.close();
         }
         if let Some(pending) = &mut self.agent.pending {
@@ -355,24 +370,50 @@ impl App {
             }
             return;
         }
-        let inset = self.view_switch(ui);
-        if self.wiring
-            && let Some(g) = &mut self.project.graph
-        {
-            self.canvas.bar_inset = inset;
-            self.canvas.diff_available = self.last_wiring.is_some() && !self.monitor.busy() && !self.agent.busy();
-            self.canvas.draw(
-                ui,
-                g,
-                self.monitor.sample,
-                self.monitor.busy() || !ui.is_enabled(),
-                &mut self.monitor.contacts,
-            );
-            if std::mem::take(&mut self.canvas.show_diff) {
-                self.dialog = Some(Dialog::CircuitDiff);
-            }
-            return;
+        let shown = self.view();
+        if shown == View::Both {
+            self.wiring_side(ui);
+        } else {
+            self.canvas.called.clear();
         }
+        let mut rest = ui.new_child(UiBuilder::new().max_rect(ui.available_rect_before_wrap()));
+        let ui = &mut rest;
+        let inset = self.view_switch(ui);
+        if shown == View::Wiring { self.wiring_view(ui, inset) } else { self.code_view(ui, inset) }
+    }
+    /// The wiring beside the code. The side that was pressed last gets the keys and the Edit menu.
+    fn wiring_side(&mut self, ui: &mut Ui) {
+        let width = ui.max_rect().width();
+        let side = SidePanel::right("wiring-side")
+            .default_width(self.panes.layout.wiring_width.unwrap_or(width / 2.))
+            .width_range(view_switch::SIDE..=width - view_switch::SIDE)
+            .frame(Frame::NONE)
+            .show_inside(ui, |ui| {
+                ui.set_min_size(ui.max_rect().size());
+                self.wiring_view(ui, 0.)
+            });
+        let rect = side.response.rect;
+        self.panes.layout.wiring_width = Some(rect.width());
+        fade_divider(ui.ctx(), "wiring-side", rect.with_max_x(rect.left() + 2.));
+        let pressed = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten());
+        if let Some(at) = pressed.filter(|at| ui.max_rect().contains(*at))
+            && ui.is_enabled()
+            && ui.ctx().layer_id_at(at) == Some(ui.layer_id())
+        {
+            self.wiring = rect.contains(at);
+        }
+    }
+    fn wiring_view(&mut self, ui: &mut Ui, inset: f32) {
+        let Some(g) = &mut self.project.graph else { return };
+        self.canvas.bar_inset = inset;
+        self.canvas.diff_available = self.last_wiring.is_some() && !self.monitor.busy() && !self.agent.busy();
+        let locked = self.monitor.busy() || !ui.is_enabled();
+        self.canvas.draw(ui, g, self.monitor.sample, locked, &mut self.monitor.contacts);
+        if std::mem::take(&mut self.canvas.show_diff) {
+            self.dialog = Some(Dialog::CircuitDiff);
+        }
+    }
+    fn code_view(&mut self, ui: &mut Ui, inset: f32) {
         let r = ui.max_rect();
         if self.active.is_empty() {
             let button = Rect::from_center_size(r.center(), r.size().min(vec2(300., 32.)));
@@ -443,24 +484,55 @@ impl App {
             self.compare_view(ui, body);
         } else if crate::libraries::split_key(&self.active).is_some() {
             self.library_editor(ui, body);
-        } else if let Some(code) = self.project.files.get(&self.active) {
+        } else {
             ui.painter().rect_filled(body, 0., PAPER);
+            let body = self.changes_bar(ui, body);
             let mut source = pane(ui, body, "source");
-            let file = crate::debugger::file(&self.project, &self.active);
-            let marks = crate::editor::Marks { debugger: &self.debugger, file: file.clone() };
-            let next = self.editor.edit(&mut source, &self.active, code, &marks);
-            self.click_breakpoint(file.as_deref());
-            if let Some(next) = next {
-                if let (Some(file), Some(code)) = (&file, self.project.text(&self.active)) {
-                    self.debugger.edited(file, code, &next);
-                }
-                self.project.files.insert(self.active.clone(), next);
-                self.edited();
+            let tab = self.active.clone();
+            if let Some(typed) = self.code(&mut source, &tab, false) {
+                self.typed(&tab, typed);
             }
             if self.monitor.sample.ready && self.stale() {
                 self.monitor.contacts.stop = true;
             }
         }
+    }
+    /// Says what an assistant changed, above the code. Returns the room that is left.
+    fn changes_bar(&mut self, ui: &mut Ui, area: Rect) -> Rect {
+        let files = self.under_review();
+        let Some((first, count)) = files.first().cloned() else { return area };
+        let (bar, rest) = area.split_top_bottom_at_y(area.top() + 36.);
+        ui.painter().rect_filled(bar, 0., rgb(0x1b2420));
+        ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, SEP);
+        let here = first == self.active;
+        let places = |count: usize| if count == 1 { "1 change".into() } else { format!("{count} changes") };
+        let others = files.len() - usize::from(here);
+        let mut label = if here { format!("{} to review", places(count)) } else { String::new() };
+        if others > 0 {
+            let files = if others == 1 { "1 other file".into() } else { format!("{others} other files") };
+            label = if here { format!("{label} · {files}") } else { format!("Changes to review in {files}") };
+        }
+        let mut right = bar.right() - 10.;
+        let mut button = |ui: &mut Ui, label: &str, tip: &str| {
+            let width = ui.painter().layout_no_wrap(label.into(), FontId::monospace(12.5), INK).size().x + 20.;
+            let rect = Rect::from_min_size(pos2(right - width, bar.top() + 5.), vec2(width, 26.));
+            right = rect.left() - 5.;
+            ui.put(rect, Button::new(RichText::new(label).size(12.5))).on_hover_text(tip).clicked()
+        };
+        let next = button(ui, "Next", "Go to the next change");
+        let undo = here && button(ui, "Undo all", "Bring all old lines of this file back");
+        let keep = here && button(ui, "Keep all", "Accept all changes in this file");
+        let room = Rect::from_min_max(bar.min + vec2(12., 0.), pos2(right, bar.bottom()));
+        text(&ui.painter().with_clip_rect(room), room.left_center(), Align2::LEFT_CENTER, &label, 12.5, INK);
+        if next {
+            self.next_change();
+        }
+        if (keep || undo)
+            && let Some(typed) = self.editor.decide(&first, keep)
+        {
+            self.typed(&first, typed);
+        }
+        rest
     }
     fn status(&mut self, ui: &mut Ui) {
         let r = ui.max_rect();
@@ -504,7 +576,8 @@ impl App {
         let taken = width + external.as_ref().map_or(0., |label| label.size().x + GAP);
         if status.width() > taken + 300. {
             let (line, col) = (self.editor.line + 1, self.editor.column + 1);
-            let info = small(&format!("Local   ·   Ln {line}, Col {col}   ·   UTF-8"), MUTED);
+            let helper = self.language.status().map_or(String::new(), |status| format!("{status}   ·   "));
+            let info = small(&format!("{helper}Local   ·   Ln {line}, Col {col}   ·   UTF-8"), MUTED);
             let at = status.right_center() - info.size() * vec2(1., 0.5);
             p.galley(at, info, MUTED);
             if let Some(label) = external {
@@ -556,7 +629,8 @@ impl App {
                     let suppress_busy = matches!(self.upload, Some(crate::device::upload::InlineUpload::Building));
                     let build_progress = self.monitor.build_progress();
                     let build_elapsed = self.monitor.build_elapsed();
-                    self.monitor.output_with(ui, stale, self.wiring, suppress_busy, |ui| {
+                    let wiring = self.wiring_shown();
+                    self.monitor.output_with(ui, stale, wiring, suppress_busy, |ui| {
                         inline_action = crate::device::upload::show_inline_banner(
                             ui,
                             &mut self.upload,
@@ -569,14 +643,9 @@ impl App {
                 });
             self.apply_inline_action(ctx, inline_action);
             if let Some((file, line)) = self.monitor.jump.take()
-                && let Some(text) = self.project.files.get(&file)
+                && self.project.has_text(&file)
             {
-                self.wiring = false;
-                self.editor.goto(text, line);
-                self.active = file;
-                if !self.panes.tabs.contains(&self.active) {
-                    self.panes.tabs.push(self.active.clone());
-                }
+                self.open_line(file, line);
             }
             fade_divider(ctx, "output", panel.response.rect.with_max_y(panel.response.rect.top() + 2.));
             if !reviewing {
@@ -606,10 +675,10 @@ impl App {
         } else {
             if let Some((open, section)) = self.panes.before_live.take() {
                 self.panes.layout.left = open;
-                self.panes.section = if !self.wiring && section == 0 { 2 } else { section };
+                self.panes.section = if !self.wiring_shown() && section == 0 { 2 } else { section };
             }
         }
-        if self.wiring && std::mem::take(&mut self.canvas.show_library) && self.panes.section != 1 {
+        if self.wiring_shown() && std::mem::take(&mut self.canvas.show_library) && self.panes.section != 1 {
             self.panes.section = 0;
         }
         if std::mem::take(&mut self.canvas.show_inspector) {
@@ -642,7 +711,7 @@ impl App {
         // Reserve enough horizontal space for both cursors and export controls.
         // Keep the same dock across tabs so switching views doesn't move the tabs.
         let layout = &self.panes.layout;
-        let parts = self.wiring && !self.monitor.sample.ready && self.project.graph.is_some();
+        let parts = self.wiring_shown() && !self.monitor.sample.ready && self.project.graph.is_some();
         let min_left = 180. + RAIL;
         let left_width = if layout.left { layout.left_width.unwrap_or(side + 2.).max(min_left) } else { RAIL };
         let right_width =
@@ -734,7 +803,10 @@ impl App {
         let live = self.monitor.sample.ready;
         let active = !self.closing
             && (!live || !(contacts.stop || contacts.restart || contacts.paused))
-            && self.canvas.buzzer_active(self.monitor.sample, self.wiring && !reviewing && !self.monitor.busy());
+            && self
+                .canvas
+                .buzzer_active(self.monitor.sample, self.wiring_shown() && !reviewing && !self.monitor.busy());
         self.sound.sync(ctx, active);
+        self.palette(ctx);
     }
 }

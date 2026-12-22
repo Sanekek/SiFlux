@@ -100,7 +100,7 @@ pub fn dir_for(name: &str) -> String {
 pub fn check_path(path: &str) -> Result<()> {
     if !path.split('/').all(valid_component) {
         return Err(format!(
-            "Unsupported library path “{}”. Names cannot start with a dot, end with a dot or space, or contain \\ : * ? \" < > |",
+            "Unsupported file name “{}”. Names cannot start with a dot, end with a dot or space, or contain \\ : * ? \" < > |",
             path.escape_default()
         )
         .into());

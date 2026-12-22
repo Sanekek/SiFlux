@@ -14,6 +14,10 @@ here.
 | Debugger | Reads the compiler's debug information with gimli, inside the app | GDB is GPL, bigger, and would need a protocol and another process |
 | Debugger builds | A separate, less optimized build only for runs that use the debugger | Normal runs and uploads stay the same program |
 | ESP32 simulation | Espressif QEMU in its own process, until [our own](roadmap.md#our-own-esp32-simulator-later) | Several chips and two CPU families are too much to rebuild for now. Contains crashes, keeps GPL code unlinked |
+| Code editor | Our own view on egui, with our own colors and undo | The text field of egui slows down with long files and has no carets, folds or changes to review |
+| Code helper | clangd 23.1.0 as an optional download, with a small client of our own | It knows C++ better than anything we could write. LSP crates need async or cover far more |
+| Code helper's project | A private copy that joins the sketch like Arduino does | clangd cannot read `.ino` files, and it never sees settings in the user's folder |
+| Trust | Stays while only the user types | Asking after each own edit taught people to click it away |
 | Tools | Pinned, user-installed, never bundled | Reproducible and no redistribution duties yet |
 | Compiler setup | Written in Rust inside the app, from one list of pins per system | New users need no Python, and every system shares the code |
 | Build processes | A namespace on Linux, a job on Windows, a guard process on macOS | Each ends the compiler and all it started, even when SiFlux crashes. Only Linux also cuts the network |
@@ -25,6 +29,7 @@ here.
 | Libraries | Read-only originals keyed by digest, copied on edit | Editing one project never changes another |
 | ZIP and OpenPGP | Small strict readers instead of crates | One fixed format each, less code to audit |
 | Catalog | Explicit downloads from one signed host | Fails closed if Arduino changes its key |
+| clangd download | Only `github.com` and the one host it redirects to | Its size and SHA-256 are pinned, so another file is refused |
 | Chats | 128 per project plus pinned, plain text | Owner's choice, no database |
 | User content | No size caps at realistic sizes, ask once instead | Owner's choice |
 
@@ -45,7 +50,8 @@ interface, browser shells, bundled SDKs and full SPICE co-simulation.
 | AVRDUDE, esptool | GPL-2.0-or-later |
 | Arduino AVR core, Arduino-ESP32 | LGPL-2.1-or-later |
 | AVR, Xtensa and RISC-V GCC | GPL with runtime exceptions |
-| eframe, egui, serde, rustls, flate2, bzip2, rfd, gimli | MIT, Apache-2.0 or ISC |
+| clangd | Apache-2.0 with LLVM exceptions |
+| eframe, egui, serde, rustls, flate2, bzip2, rfd, gimli, unicode-segmentation | MIT, Apache-2.0 or ISC |
 | libbz2-rs-sys | bzip2-1.0.6 |
 | ring | Apache-2.0 and ISC |
 | Bundled egui fonts | OFL-1.1 and Ubuntu Font License |

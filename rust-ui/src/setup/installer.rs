@@ -1,12 +1,12 @@
-//! Installs the Arduino compiler from pinned archives, only when asked. Everything happens in a
-//! private folder, which takes its final name once it is complete.
+//! Installs the Arduino compiler and the code helper from pinned archives, only when asked. Everything
+//! happens in a private folder, which takes its final name once it is complete.
 use super::*;
 use crate::{
-    http::stopped,
+    http::{Host, stopped},
     libraries::catalog::net::{self, Transfer},
 };
 use embedded_lab::{
-    desktop::{PROGRAMS, tool},
+    desktop::{PROGRAMS, language, tool},
     platform::{self, Dir},
 };
 use ring::digest;
@@ -20,6 +20,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// GitHub has the releases of clangd and keeps their files on another host.
+const GITHUB: Host = Host::Https("github.com", 443);
+const RELEASES: Host = Host::Https("release-assets.githubusercontent.com", 443);
 const STAGE: &str = ".siflux-setup";
 /// Virus scanners look at every new file, which blocks renames of the folders above it.
 const SCAN: Duration = Duration::from_secs(60);
@@ -39,29 +42,79 @@ impl Archive {
     }
 }
 
-/// What this computer needs.
-fn archives() -> Result<Vec<Archive>> {
-    if !matches!((OS, ARCH), ("linux" | "windows", "x86_64") | ("macos", "aarch64")) {
-        return Err(format!(
-            "SiFlux cannot install the Arduino compiler on this kind of computer ({OS}, {ARCH}) yet."
-        )
-        .into());
+/// What can be installed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Part {
+    Compiler,
+    /// clangd, which finds errors while the user types.
+    Helper,
+}
+
+impl Part {
+    /// What this computer needs.
+    fn archives(self) -> Result<Vec<Archive>> {
+        if !matches!((OS, ARCH), ("linux" | "windows", "x86_64") | ("macos", "aarch64")) {
+            return Err(format!(
+                "SiFlux cannot install the Arduino compiler on this kind of computer ({OS}, {ARCH}) yet."
+            )
+            .into());
+        }
+        let mut pins: std::collections::BTreeMap<String, Vec<Archive>> = serde_json::from_str(match self {
+            Self::Compiler => include_str!("../../../tools/archives.json"),
+            Self::Helper => include_str!("../../../tools/clangd-archives.json"),
+        })?;
+        Ok(["common", OS].into_iter().filter_map(|key| pins.remove(key)).flatten().collect())
     }
-    let mut pins: std::collections::BTreeMap<String, Vec<Archive>> =
-        serde_json::from_str(include_str!("../../../tools/archives.json"))?;
-    Ok(["common", OS].into_iter().filter_map(|key| pins.remove(key)).flatten().collect())
-}
 
-/// How many bytes an installation downloads.
-pub(super) fn download_size() -> u64 {
-    archives().map_or(0, |list| list.iter().map(|a| a.size).sum())
-}
+    /// How many bytes an installation downloads.
+    pub(super) fn download_size(self) -> u64 {
+        self.archives().map_or(0, |list| list.iter().map(|a| a.size).sum())
+    }
 
-/// What to download for a computer without a network.
-pub(super) fn download_list() -> String {
-    let entry =
-        |a: &Archive| format!("{}\nhttps://downloads.arduino.cc{}\nSHA-256: {}\n", a.name(), a.path, a.sha256);
-    archives().map_or_else(|e| e.to_string(), |list| list.iter().map(entry).collect::<Vec<_>>().join("\n"))
+    /// What to download for a computer without a network.
+    pub(super) fn download_list(self) -> String {
+        let host = match self {
+            Self::Compiler => net::HOST,
+            Self::Helper => GITHUB,
+        }
+        .header();
+        let entry = |a: &Archive| format!("{}\nhttps://{host}{}\nSHA-256: {}\n", a.name(), a.path, a.sha256);
+        self.archives()
+            .map_or_else(|e| e.to_string(), |list| list.iter().map(entry).collect::<Vec<_>>().join("\n"))
+    }
+
+    fn download(self, archive: &Archive, transfer: &Transfer) -> Result<Vec<u8>> {
+        match self {
+            Self::Compiler => net::get(net::HOST, &archive.path, archive.size, transfer),
+            Self::Helper => net::get_redirected(GITHUB, RELEASES, &archive.path, archive.size, transfer),
+        }
+    }
+
+    /// Where it goes. The code helper is a part of the tool folder.
+    fn target(self, root: &Path) -> PathBuf {
+        if self == Self::Helper { root.join(language::FOLDER) } else { root.to_owned() }
+    }
+
+    /// Make the unpacked files ready for use.
+    fn finish(self, folder: &Path) -> Result<()> {
+        let programs = match self {
+            Self::Compiler => PROGRAMS.map(|name| tool(folder, name)).to_vec(),
+            Self::Helper => vec![tool(&folder.join("bin"), "clangd")],
+        };
+        for program in programs {
+            platform::make_program(&program).map_err(|e| {
+                let name = program.file_stem().unwrap_or_default().to_string_lossy();
+                format!("The download has no working {name}. {e}")
+            })?;
+        }
+        if self == Self::Compiler {
+            // No packages to choose from, so that nothing else can be installed.
+            fs::write(folder.join("data/package_index.json"), r#"{"packages":[]}"#)?;
+            fs::write(folder.join("data/library_index.json"), r#"{"libraries":[]}"#)?;
+            fs::write(folder.join("ready"), [])?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -124,16 +177,21 @@ fn local(folder: &Dir, archive: &Archive) -> Result<Vec<u8>> {
 }
 
 fn install(
+    part: Part,
     root: &Path,
     archives: &[Archive],
     shared: &Shared,
     mut get: impl FnMut(&Archive) -> Result<Vec<u8>>,
 ) -> Result<()> {
     platform::check_tool_path(root)?;
-    let (Some(parent), Some(name)) = (root.parent(), root.file_name().and_then(|n| n.to_str())) else {
+    let target = part.target(root);
+    let (Some(parent), Some(name)) = (target.parent(), target.file_name().and_then(|n| n.to_str())) else {
         return Err("Choose a new folder for the compiler. Check SIFLUX_TOOLS.".into());
     };
     if !parent.try_exists()? {
+        if part == Part::Helper {
+            return Err("Install the compiler first.".into());
+        }
         if let Some(above) = parent.parent() {
             fs::create_dir_all(above)?;
         }
@@ -144,11 +202,15 @@ fn install(
     if !dir.is_own()? {
         return Err(format!("Other people can change {}. Use a folder of your own.", parent.display()).into());
     }
-    let _lock = dir.try_lock().map_err(|e| format!("Another setup is running. Wait for it to finish. ({e})"))?;
-    let exists = || root.symlink_metadata().is_ok();
-    if exists() {
+    let busy = match part {
+        Part::Compiler => "Another setup is running. Wait for it to finish.",
+        // Every build and simulation holds the same lock.
+        Part::Helper => "The compiler is in use. Stop the sketch that runs, then try again.",
+    };
+    let _lock = dir.try_lock().map_err(|e| format!("{busy} ({e})"))?;
+    if target.symlink_metadata().is_ok() {
         return Err(
-            format!("{} already exists. SiFlux never replaces it. Move it away first.", root.display()).into()
+            format!("{} already exists. SiFlux never replaces it. Move it away first.", target.display()).into()
         );
     }
     let stage = Stage::new(&dir)?;
@@ -164,19 +226,13 @@ fn install(
         shared.say(format!("Unpacking {name}…"));
         let to = stage.path().join(&archive.to);
         fs::create_dir_all(&to)?;
-        unpack::unpack(name, bytes, &to, !archive.to.is_empty(), &shared.transfer.stop).map_err(|e| {
+        let unwrap = part == Part::Helper || !archive.to.is_empty();
+        unpack::unpack(name, bytes, &to, unwrap, &shared.transfer.stop).map_err(|e| {
             if e.to_string() == "Stopped" { e } else { format!("Cannot unpack {name}. {e}").into() }
         })?;
     }
     shared.say("Finishing…".into());
-    for program in PROGRAMS {
-        platform::make_program(&tool(&stage.path(), program))
-            .map_err(|e| format!("The compiler has no working {program}. {e}"))?;
-    }
-    // No packages to choose from, so that nothing else can be installed.
-    fs::write(stage.path().join("data/package_index.json"), r#"{"packages":[]}"#)?;
-    fs::write(stage.path().join("data/library_index.json"), r#"{"libraries":[]}"#)?;
-    fs::write(stage.path().join("ready"), [])?;
+    part.finish(&stage.path())?;
     let end = Instant::now() + SCAN;
     loop {
         shared.check()?;
@@ -190,39 +246,40 @@ fn install(
     }
 }
 
-fn run(root: &Path, offline: Option<&Path>, shared: &Shared) -> Result<()> {
+fn run(part: Part, root: &Path, offline: Option<&Path>, shared: &Shared) -> Result<()> {
     platform::check_tool_support()?;
-    let archives = archives()?;
+    let archives = part.archives()?;
     match offline {
         Some(folder) => {
             let folder = Dir::open_unlinked(folder).map_err(|e| format!("Cannot open the folder. {e}"))?;
-            install(root, &archives, shared, |archive| {
+            install(part, root, &archives, shared, |archive| {
                 shared.say(format!("Checking {}…", archive.name()));
                 local(&folder, archive)
             })
         }
-        None => install(root, &archives, shared, |archive| {
+        None => install(part, root, &archives, shared, |archive| {
             shared.say(format!("Downloading {}…", archive.name()));
-            net::get(net::HOST, &archive.path, archive.size, &shared.transfer)
+            part.download(archive, &shared.transfer)
         }),
     }
 }
 
 pub(super) struct Job {
+    pub(super) part: Part,
     shared: Arc<Shared>,
     task: Option<JoinHandle<std::result::Result<(), String>>>,
 }
 
 impl Job {
-    pub(super) fn start(root: &Path, offline: Option<&Path>) -> Result<Self> {
+    pub(super) fn start(part: Part, root: &Path, offline: Option<&Path>) -> Result<Self> {
         let shared = Arc::new(Shared::default());
         shared.say("Starting setup…".into());
         let (root, offline) = (root.to_owned(), offline.map(Path::to_owned));
         let task = thread::Builder::new().name("siflux-setup".into()).spawn({
             let shared = shared.clone();
-            move || run(&root, offline.as_deref(), &shared).map_err(|e| e.to_string())
+            move || run(part, &root, offline.as_deref(), &shared).map_err(|e| e.to_string())
         })?;
-        Ok(Self { shared, task: Some(task) })
+        Ok(Self { part, shared, task: Some(task) })
     }
 
     pub(super) fn cancel(&self) {

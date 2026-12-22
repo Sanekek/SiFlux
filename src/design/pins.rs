@@ -253,6 +253,22 @@ pub(crate) fn adc_pins(id: &str) -> &'static [Option<u8>] {
     }
 }
 
+/// The board pin that a sketch means with `13`, `A0`, `LED_BUILTIN` or `GPIO_NUM_4`, by its name in the
+/// wiring editor. None if this board has no such pin or leaves its place open.
+pub fn board_pin(board: &str, written: &str) -> Option<String> {
+    let number = |text: &str| text.bytes().all(|b| b.is_ascii_digit()).then(|| text.parse::<u8>().ok()).flatten();
+    if let Some((valid, _)) = esp_gpio(board) {
+        let n = number(written.strip_prefix("GPIO_NUM_").unwrap_or(written))?;
+        return (n < 64 && valid & (1 << n) != 0).then(|| format!("GPIO{n}"));
+    }
+    let count = gpio_count(board)?;
+    if let Some(n) = written.strip_prefix('A').and_then(number) {
+        return (usize::from(n) < adc_pins(board).len()).then(|| format!("A{n}"));
+    }
+    let n = if written == "LED_BUILTIN" { 13 } else { number(written)? };
+    (n < count).then(|| format!("D{n}"))
+}
+
 pub fn analog_only(kind: &str, endpoint: &str) -> bool {
     let Some(n) = endpoint.strip_prefix("uno.A").and_then(|n| n.parse::<usize>().ok()) else { return false };
     wiring_board(kind).is_some_and(|id| adc_pins(id).get(n) == Some(&None))

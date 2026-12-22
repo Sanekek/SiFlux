@@ -1,6 +1,7 @@
 use crate::{
     App, Result,
     assistant::provider::{LEVELS, Provider},
+    editor::{FONT_SIZES, TAB_WIDTHS},
     shell::LayoutPrefs,
 };
 use serde::{Deserialize, Serialize};
@@ -39,10 +40,28 @@ pub struct Preferences {
     bridge: bool,
     #[serde(default = "enabled")]
     save_chats: bool,
+    #[serde(default)]
+    code: CodePrefs,
 }
 
 fn enabled() -> bool {
     true
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CodePrefs {
+    font_size: f32,
+    tab_width: usize,
+    #[serde(default = "enabled")]
+    helper: bool,
+}
+
+impl Default for CodePrefs {
+    fn default() -> Self {
+        let editor = crate::editor::Editor::default();
+        Self { font_size: editor.font_size, tab_width: editor.tab_width, helper: true }
+    }
 }
 
 impl App {
@@ -95,6 +114,11 @@ impl App {
             bridge: self.bridge.enabled,
             save_chats: self.save_chats,
             on_board: self.on_board,
+            code: CodePrefs {
+                font_size: self.editor.font_size,
+                tab_width: self.editor.tab_width,
+                helper: self.language.enabled,
+            },
         })
     }
 
@@ -130,6 +154,9 @@ impl App {
         self.bridge.enabled = prefs.bridge;
         self.save_chats = prefs.save_chats;
         self.on_board = prefs.on_board;
+        self.language.enabled = prefs.code.helper;
+        self.editor.font_size = prefs.code.font_size.clamp(*FONT_SIZES.start(), *FONT_SIZES.end());
+        self.editor.tab_width = prefs.code.tab_width.clamp(*TAB_WIDTHS.start(), *TAB_WIDTHS.end());
         Ok(())
     }
 }

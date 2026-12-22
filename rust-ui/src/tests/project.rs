@@ -24,6 +24,122 @@ fn project_round_trip_and_conflict() {
     assert!(book.draft().unwrap().is_none());
 }
 
+/// Everything in a folder with its content, `None` for a folder.
+fn listing(root: &Path) -> std::collections::BTreeMap<String, Option<Vec<u8>>> {
+    fn add(dir: &Path, prefix: &str, out: &mut std::collections::BTreeMap<String, Option<Vec<u8>>>) {
+        for item in fs::read_dir(dir).unwrap() {
+            let item = item.unwrap();
+            let name = format!("{prefix}{}", item.file_name().to_string_lossy());
+            if item.file_type().unwrap().is_dir() {
+                out.insert(name.clone(), None);
+                add(&item.path(), &format!("{name}/"), out);
+            } else {
+                out.insert(name, fs::read(item.path()).ok());
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    add(root, "", &mut out);
+    out
+}
+
+#[test]
+fn saving_only_touches_what_changed_and_keeps_the_rest_of_the_folder() {
+    let fixture = Fixture::new();
+    let book = fixture.book();
+    let mut project = Project::new("RGB");
+    project.rename("Lights-2.0").unwrap();
+    book.save(&project, None).unwrap();
+    let dir = fixture.root().join("Lights-2.0");
+    // What people keep beside a sketch, and what SiFlux writes itself but in other words.
+    for (path, data) in [
+        (".git/HEAD", &b"ref: refs/heads/master\n"[..]),
+        (".gitignore", b"build\n"),
+        ("README.md", "# Größe\r\n".as_bytes()),
+        ("data/index.html", b"<html>"),
+        ("data/photo.png", b"\x89PNG\0"),
+        ("old.txt", b"\xff\xfe"),
+        ("notes.txt", b"a\0b"),
+        ("src/motor/motor.cpp", b"int motor;"),
+        ("src/motor/wiring.png", b"\x89PNG\0"),
+        ("helper.hpp", b"#pragma once\r\n"),
+        ("second.ino", b"void second() {}"),
+        ("with space.h", b""),
+    ] {
+        fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+        fs::write(dir.join(path), data).unwrap();
+    }
+    let graph = serde_json::to_string_pretty(&project.graph).unwrap();
+    fs::write(dir.join("circuit.json"), graph).unwrap();
+    // Shared folders are refused, whatever this computer makes by default.
+    let opened = book.open("Lights-2.0");
+    let Ok(opened) = opened else { panic!("{:?}", opened.err().map(|e| e.to_string())) };
+    let names: Vec<_> = opened.files.keys().map(String::as_str).collect();
+    let expected = [
+        "AGENTS.md",
+        "Lights-2.0.ino",
+        "README.md",
+        "helper.hpp",
+        "second.ino",
+        "src/motor/motor.cpp",
+        "with space.h",
+    ];
+    assert_eq!(names, expected);
+    assert_eq!(book.left_alone(&opened).unwrap(), ["data", "notes.txt", "old.txt"]);
+    let mut before = listing(&dir);
+
+    let mut next = opened.clone();
+    next.files.insert("helper.hpp".into(), "#pragma once\r\nint µ;\r\n".into());
+    next.files.insert("src/new/deep.h".into(), "1".into());
+    next.files.remove("second.ino");
+    next.files.remove("src/motor/motor.cpp");
+    book.save(&next, Some(&opened)).unwrap();
+    assert_eq!(book.open("Lights-2.0").unwrap(), next);
+    before.insert("helper.hpp".into(), Some("#pragma once\r\nint µ;\r\n".into()));
+    before.insert("src/new".into(), None);
+    before.insert("src/new/deep.h".into(), Some(b"1".to_vec()));
+    before.remove("second.ino");
+    before.remove("src/motor/motor.cpp");
+    assert_eq!(listing(&dir), before, "a folder stays while something else is in it");
+    // A folder goes with its last file.
+    let mut last = next.clone();
+    last.files.remove("src/new/deep.h");
+    book.save(&last, Some(&next)).unwrap();
+    assert!(!dir.join("src/new").exists() && dir.join("src/motor/wiring.png").exists());
+    assert!(!fixture.root().join(".siflux-stage").exists());
+}
+
+#[test]
+fn a_failed_save_changes_nothing() {
+    let fixture = Fixture::new();
+    let book = fixture.book();
+    let mut project = Project::new("Sketch");
+    project.files.insert("a.h".into(), "a".into());
+    project.files.insert("b.h".into(), "b".into());
+    book.save(&project, None).unwrap();
+    let dir = fixture.root().join("Untitled");
+    fs::write(dir.join("photo.txt"), b"\xff").unwrap();
+    let before = listing(&dir);
+    let mut next = project.clone();
+    next.files.remove("a.h");
+    next.files.insert("b.h".into(), "changed".into());
+    next.files.insert("c.h".into(), "new".into());
+    // SiFlux could not read this file, so it must not replace it either.
+    next.files.insert("photo.txt".into(), "text".into());
+    let error = book.save(&next, Some(&project)).unwrap_err().to_string();
+    assert!(error.contains("photo.txt") && error.contains("already has something else"), "{error}");
+    assert_eq!(listing(&dir), before);
+    assert!(!fixture.root().join(".siflux-stage").exists());
+    next.files.remove("photo.txt");
+    book.save(&next, Some(&project)).unwrap();
+    // Only the letters of a name change, which is the same file on some computers.
+    let mut renamed = next.clone();
+    let text = renamed.files.remove("c.h").unwrap();
+    renamed.files.insert("C.h".into(), text);
+    book.save(&renamed, Some(&next)).unwrap();
+    assert_eq!(book.open("Untitled").unwrap(), renamed);
+}
+
 #[test]
 fn refuses_links_oversize_and_group_write() {
     let fixture = Fixture::new();
@@ -41,6 +157,18 @@ fn refuses_links_oversize_and_group_write() {
         fs::set_permissions(&path, shared).unwrap();
         assert!(book.open("Untitled").is_err());
     }
+    fs::write(&path, &p.files["Untitled.ino"]).unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    // A folder of sources that leads elsewhere is never read or written.
+    let sources = fixture.root().join("Untitled/src");
+    symlink(&fixture.0, &sources).unwrap();
+    assert!(book.open("Untitled").is_err());
+    let mut deep = p.clone();
+    deep.files.insert("src/x.h".into(), "x".into());
+    assert!(book.save(&deep, Some(&p)).is_err());
+    assert!(!fixture.0.join("x.h").exists());
+    remove_link(&sources);
     fs::remove_file(&path).unwrap();
     let outside = fixture.0.join("outside");
     fs::write(&outside, "safe").unwrap();
@@ -49,7 +177,7 @@ fn refuses_links_oversize_and_group_write() {
     assert!(book.save(&p, Some(&p)).is_err());
     assert_eq!(fs::read_to_string(&outside).unwrap(), "safe");
     symlink(&fixture.0, fixture.root().join("Swap")).unwrap();
-    for bad in ["Swap", "../outside", "/tmp", "CON", "x/y"] {
+    for bad in ["Swap", "../outside", "/tmp", "CON", "con.old", "x/y", ".git"] {
         assert!(book.open(bad).is_err());
     }
 }
@@ -203,6 +331,11 @@ fn local_trust_is_private_versioned_and_revocable() {
     edited = project.clone();
     edited.files.get_mut("Untitled.ino").unwrap().push_str("// changed");
     assert!(!book.trusted(&edited, "uno"));
+    // No build uses these.
+    edited = project.clone();
+    edited.files.insert("README.md".into(), "text".into());
+    edited.files.remove("AGENTS.md");
+    assert!(book.trusted(&edited, "uno"));
     book.forget_trust(&project.name).unwrap();
     assert!(!book.trusted(&project, "uno"));
     let record = fixture.root().join(".rust-trust-Untitled");

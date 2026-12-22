@@ -72,7 +72,7 @@ fn breakpoints_follow_the_code_and_the_project() {
     assert_eq!(lines(&app), [8]);
     // F9 is the same for the line of the cursor.
     let cursor = |app: &mut App| {
-        app.editor.goto(CODE, 4);
+        app.editor.goto(4);
         frame(app, &ctx, vec![]);
         frame(app, &ctx, vec![]);
     };

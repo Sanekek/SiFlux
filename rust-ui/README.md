@@ -740,10 +740,13 @@ ones the project already has stay as they are. Hover over a row and click
 the button updates or changes its version, or restores a missing original. An
 edited copy is never replaced: revert or remove it first.
 
-Once a library is in the project its row also offers its files, editing,
-comparing, reverting and removing. **Insert** beside a header adds its
-`#include` to the main sketch, after the last include outside `#if` blocks.
-Examples open read-only in the editor. The website opens in your browser.
+Once a library is in the project its row also offers **Files**, **Edit** (or
+**Compare**), and **⋯** for reverting, copying its name and removing it.
+Every header shows a `#include` snippet with **Insert** (for installed
+libraries, adding it to the main sketch after the last include outside `#if`
+blocks) or **Copy** (for catalog libraries, copying the `#include` line).
+**Examples** and **Details** start collapsed so the open row stays uncluttered;
+examples open read-only in the editor and the website opens in your browser.
 
 - **Network.** SiFlux goes online only when you choose **Download catalog**,
   **Refresh** or add a library, and only to `downloads.arduino.cc` over

@@ -131,7 +131,9 @@ struct Fake(PathBuf);
 
 impl Fake {
     fn new(part: &str) -> Self {
-        let folder = std::env::temp_dir().join(live::new_id("fake µ").unwrap());
+        // macOS keeps its temporary folder behind a link, which tool folders refuse.
+        let base = crate::platform::Dir::open(&std::env::temp_dir()).unwrap().location().unwrap();
+        let folder = base.join(live::new_id("fake µ").unwrap());
         let program = program(&folder);
         std::fs::create_dir_all(program.parent().unwrap()).unwrap();
         std::fs::copy(std::env::current_exe().unwrap(), program).unwrap();

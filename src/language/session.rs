@@ -48,7 +48,8 @@ pub struct Folder {
 impl Folder {
     pub fn new() -> Result<Self> {
         let name = live::new_id("siflux-code")?;
-        let path = env::temp_dir().join(&name);
+        // By its real path: macOS keeps this folder behind a link, and clangd loses names if it is told that one.
+        let path = platform::Dir::open(&env::temp_dir().canonicalize()?)?.location()?.join(&name);
         platform::create_dir(&path)?;
         Ok(Self { path, name })
     }

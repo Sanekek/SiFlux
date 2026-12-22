@@ -41,7 +41,7 @@ pub struct Reply {
 }
 
 /// A command the assistant suggests. SiFlux only shows and copies it.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Suggestion {
     pub command: String,
     pub purpose: String,

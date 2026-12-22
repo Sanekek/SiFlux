@@ -3,6 +3,7 @@ mod board_picker;
 mod bridge;
 mod canvas;
 mod catalog;
+mod chats;
 mod chrome;
 mod cli;
 mod client;
@@ -183,6 +184,7 @@ enum Dialog {
     Preferences {
         dev: bool,
         ai_disabled: bool,
+        save_chats: bool,
         confirm_hardware: bool,
         bridge: bool,
     },
@@ -212,6 +214,7 @@ impl Dialog {
 struct App {
     panes: chrome::Panes,
     agent: agent::Agent,
+    chats: chats::Pane,
     book: Book,
     project: Project,
     // Saved projects use the clean copy for both conflict checks and dirty state.
@@ -247,6 +250,7 @@ struct App {
     closing: bool,
     dev: bool,
     ai_disabled: bool,
+    save_chats: bool,
     confirm_hardware: bool,
     restart: bool,
 
@@ -264,6 +268,7 @@ impl App {
         let mut app = Self {
             panes: Default::default(),
             agent: Default::default(),
+            chats: Default::default(),
             book,
             active: project.main(),
             saved: false,
@@ -297,6 +302,7 @@ impl App {
             closing: false,
             dev: false,
             ai_disabled: false,
+            save_chats: true,
             confirm_hardware: false,
             restart: false,
 
@@ -324,6 +330,9 @@ impl App {
             app.install(draft)?;
             app.clean.files.clear();
             app.draft_due = None;
+            if let Err(e) = app.chats.draft_recovered(&app.book, &app.project) {
+                app.notice = format!("Earlier chats unavailable. {e}");
+            }
         }
         Ok(app)
     }
@@ -429,6 +438,7 @@ impl App {
         self.reset_monitor(self.wiring);
         self.panes.reset_draft();
         self.agent.reset();
+        self.chats.project_opened(&self.project, saved);
         self.draft_due = None;
         self.notice = "Ready".into();
         self.book.recoverable(None)
@@ -492,6 +502,7 @@ impl App {
         self.saved = true;
         self.draft_due = None;
         self.notice = "Saved".into();
+        self.move_chats();
         self.book.recoverable(None)
     }
     fn finish_fields(&mut self) -> bool {
@@ -1277,11 +1288,19 @@ impl App {
                     }
                 });
             }
-            Dialog::Preferences { dev, ai_disabled, confirm_hardware, bridge } => {
+            Dialog::Preferences { dev, ai_disabled, save_chats, confirm_hardware, bridge } => {
                 ui.heading("Preferences");
                 ui.checkbox(ai_disabled, "Disable AI features");
-                ui.label("Stops assistant requests and usage checks, clears chat and unsent messages, and hides AI controls. Existing project files stay unchanged.");
+                ui.label("Stops assistant requests and usage checks, clears the open chat and unsent messages, and hides AI controls. Saved chats and project files stay unchanged.");
                 ui.add_enabled_ui(!*ai_disabled, |ui| {
+                    ui.checkbox(save_chats, "Save chats on this computer");
+                    ui.add(
+                        Label::new(format!(
+                            "Keeps the last {} chats of each project, plus pinned ones, as plain text in your private sketchbook. Never inside the project. Turning this off leaves saved chats in place.",
+                            store::chats::LIMIT
+                        ))
+                        .wrap(),
+                    );
                     ui.checkbox(bridge, "MCP bridge for external clients");
                     ui.add(
                         Label::new(
@@ -1323,7 +1342,7 @@ impl App {
                     .wrap(),
                 );
                 if ui.button("Apply").clicked() {
-                    match self.apply_preferences(*dev, *ai_disabled, *confirm_hardware, *bridge) {
+                    match self.apply_preferences(*dev, *ai_disabled, *save_chats, *confirm_hardware, *bridge) {
                         Ok(()) => {
                             self.notice = "Ready".into();
                             keep = false;

@@ -20,6 +20,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod chats;
+
 pub struct Book(File);
 
 fn pinned(f: &File) -> PathBuf {

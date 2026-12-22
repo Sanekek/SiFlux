@@ -597,6 +597,7 @@ impl App {
                 self.dialog = Some(Dialog::Preferences {
                     dev: self.dev,
                     ai_disabled: self.ai_disabled,
+                    save_chats: self.save_chats,
                     confirm_hardware: self.confirm_hardware,
                     bridge: self.bridge.enabled,
                 });
@@ -1441,20 +1442,6 @@ impl App {
             error: String::new(),
         });
     }
-    fn provider_status_dot(&self, provider: crate::provider::Provider) -> Color32 {
-        if self.agent.missing.contains(&provider) {
-            rgb(0x6c6e74)
-        } else if (provider.needs_key() && self.agent.keys.get(provider).is_none())
-            || (provider == self.agent.provider
-                && provider.detects_models()
-                && self.agent.catalog.checked()
-                && self.agent.catalog.names.is_empty())
-        {
-            AMBER
-        } else {
-            GREEN
-        }
-    }
     fn provider_meta(&self, provider: crate::provider::Provider) -> (&'static str, Color32) {
         if provider.client().is_some() {
             if self.agent.missing.contains(&provider) {
@@ -1468,6 +1455,11 @@ impl App {
             } else {
                 ("Needs key", AMBER)
             }
+        } else if provider == self.agent.provider
+            && self.agent.catalog.checked()
+            && self.agent.choices().is_empty()
+        {
+            ("No models", AMBER)
         } else {
             ("Local", MUTED)
         }
@@ -1513,7 +1505,7 @@ impl App {
                                 {
                                     self.open_api_key_dialog(provider);
                                 }
-                            } else if provider.detects_models()
+                            } else if provider.builtin().is_empty()
                                 && chat_button(
                                     ui,
                                     "Detect models",
@@ -1570,6 +1562,12 @@ impl App {
             if let Some(commands) = self.agent.commands.get(&index) {
                 crate::theme::suggested_commands(ui, commands);
             }
+            // The latest change has its own box below while its diff is available.
+            let latest = index + 1 == self.agent.messages.len() && !self.agent.diff.is_empty();
+            if self.agent.edits.contains(&index) && !latest {
+                ui.add_space(4.);
+                ui.label(RichText::new("Changed the project").size(12.).color(MUTED));
+            }
         }
         if let Some(activity) = self.agent.activity() {
             ui.add_space(10.);
@@ -1601,7 +1599,8 @@ impl App {
         if !self.agent.status.is_empty() {
             ui.add_space(8.);
             let status = self.agent.status.as_str();
-            let quiet = matches!(status, "Undone" | "Stopped" | "waiting")
+            let quiet = matches!(status, "Undone" | "Stopped" | "waiting" | "No reply was saved")
+                || status.starts_with("Started with")
                 || status.starts_with("Applied")
                 || status.starts_with("Review");
             let (fill, stroke, text_color) = if quiet {
@@ -1683,6 +1682,9 @@ impl App {
                                 self.report(result);
                                 self.agent.build = None;
                                 self.agent.status = "Undone".into();
+                                if has_diff && self.agent.edits.remove(&(self.agent.messages.len() - 1)) {
+                                    self.save_chat();
+                                }
                             }
                             if can_circuit_diff
                                 && chat_button(
@@ -1811,10 +1813,10 @@ impl App {
         ui.painter().hline(panel.x_range(), header_rect.bottom(), SEP);
         let mut header = pane(ui, header_rect.shrink2(vec2(10., 7.)), "chat-header");
         let mut refreshed = false;
-        let narrow = panel.width() < 310.;
+        // Codex usage bars need the room of the longer label.
+        let narrow = panel.width() < if self.agent.provider.has_limits() { 390. } else { 310. };
         header.horizontal_centered(|ui| {
             let mut provider = self.agent.provider;
-            let dot_color = self.provider_status_dot(provider);
             let title = format!("{}▾", provider.label());
             let button = chat_button(
                 ui,
@@ -1822,7 +1824,7 @@ impl App {
                 ChatBtnStyle::Default,
                 self.agent.ready(),
                 28.,
-                Some(ChatIcon::Dot(dot_color)),
+                Some(ChatIcon::Provider(provider)),
                 false,
                 None,
             )
@@ -1841,13 +1843,12 @@ impl App {
                     for &choice in crate::provider::Provider::ALL.iter().filter(|p| p.group() == *group) {
                         let found = !self.agent.missing.contains(&choice);
                         let (meta, meta_color) = self.provider_meta(choice);
-                        let dot = self.provider_status_dot(choice);
                         let selected = provider == choice;
                         let mut res = chat_menu_row(
                             ui,
                             choice.label(),
                             Some((meta, meta_color)),
-                            Some(dot),
+                            Some(choice),
                             selected,
                             found,
                             false,
@@ -1885,6 +1886,7 @@ impl App {
                     self.agent.reset();
                     self.panes.reset_draft();
                 }
+                self.chat_history(ui);
                 if self.agent.provider.has_limits() {
                     refreshed = self.agent.limits.show(ui);
                 }
@@ -2040,12 +2042,6 @@ impl App {
                         self.agent.turbo = !self.agent.turbo;
                     }
                 }
-                let turns = self.agent.messages.len();
-                if turns >= 20 {
-                    let color = if turns >= 30 { AMBER } else { MUTED };
-                    ui.label(RichText::new(format!("{turns}/32")).size(12.).color(color))
-                        .on_hover_text("Messages in this chat (limit 32)");
-                }
             });
         });
 
@@ -2096,24 +2092,20 @@ impl App {
         let mut send = enter;
         controls.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 6.;
-            let detects = self.agent.provider.detects_models();
             let efforts = self.agent.provider.efforts();
+            let models = self.agent.choices();
+            // The menu keeps its layout for models without levels; those offer the default only.
             let has_effort = efforts.len() > 1;
-            let names: Vec<String> = if detects {
-                self.agent.catalog.names.clone()
-            } else {
-                self.agent.provider.models().iter().map(|&s| s.to_owned()).collect()
-            };
             let current_effort_raw = efforts.get(self.agent.effort).copied().unwrap_or("Default");
             let current_effort_disp = crate::provider::Provider::display_effort(current_effort_raw);
             let font13 = FontId::monospace(13.);
             let send_text = if busy { "Stop" } else { "Send" };
             let send_w =
                 (ui.painter().layout_no_wrap(send_text.to_owned(), font13.clone(), INK).size().x + 36.).ceil();
-            let refresh_w = if detects { 34. } else { 0. };
+            let refresh_w = 34.;
             let model_max_w = (ui.available_width() - send_w - refresh_w - 8.).max(80.);
 
-            if names.is_empty() {
+            if models.is_empty() {
                 let note = if self.agent.catalog.loading() {
                     "Detecting…"
                 } else if self.agent.provider.needs_key() && self.agent.key().is_none() {
@@ -2123,8 +2115,9 @@ impl App {
                 };
                 chat_button(ui, note, ChatBtnStyle::Default, false, 28., None, false, Some(model_max_w));
             } else {
-                let current_raw = names.get(self.agent.model).map_or("", String::as_str);
-                let current_display = crate::provider::Provider::display_model(current_raw);
+                let current = models.get(self.agent.model);
+                let current_raw = current.map_or("", |m| m.id.as_str());
+                let current_display = current.map(|m| m.display()).unwrap_or_default();
                 let btn_label = if has_effort && self.agent.effort > 0 {
                     format!("{current_display} · {current_effort_disp}")
                 } else {
@@ -2155,21 +2148,18 @@ impl App {
                 let popup_w = if has_effort { 436. } else { 286. };
                 let left_w = if has_effort { 246. } else { 270. };
                 let right_w = 166.;
-                let show_search = names.len() > 4 || detects;
+                let show_search = models.len() > 4 || self.agent.provider.builtin().is_empty();
                 Popup::from_toggle_button_response(&model_btn)
                     .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
                     .width(popup_w)
                     .show(|ui| {
                         let query = self.panes.model_search.trim().to_ascii_lowercase();
-                        let matched_count = names
+                        let matched_count = models
                             .iter()
-                            .filter(|raw| {
-                                if query.is_empty() {
-                                    return true;
-                                }
-                                let display = crate::provider::Provider::display_model(raw);
-                                raw.to_ascii_lowercase().contains(&query)
-                                    || display.to_ascii_lowercase().contains(&query)
+                            .filter(|model| {
+                                query.is_empty()
+                                    || model.id.to_ascii_lowercase().contains(&query)
+                                    || model.display().to_ascii_lowercase().contains(&query)
                             })
                             .count();
                         let list_h = (matched_count as f32 * 30.).clamp(30., 260.);
@@ -2219,8 +2209,8 @@ impl App {
                                 let mut draw_list = |ui: &mut Ui| {
                                     ui.set_width(left_w);
                                     ui.spacing_mut().item_spacing.y = 2.;
-                                    for (idx, raw) in names.iter().enumerate() {
-                                        let display = crate::provider::Provider::display_model(raw);
+                                    for (idx, model) in models.iter().enumerate() {
+                                        let (raw, display) = (&model.id, model.display());
                                         if !query.is_empty()
                                             && !raw.to_ascii_lowercase().contains(&query)
                                             && !display.to_ascii_lowercase().contains(&query)
@@ -2235,7 +2225,7 @@ impl App {
                                             row = row.on_hover_text(raw);
                                         }
                                         if row.clicked() {
-                                            self.agent.model = idx;
+                                            self.agent.choose_model(idx);
                                             self.panes.model_search.clear();
                                             if !has_effort {
                                                 Popup::close_id(ui.ctx(), pop_id);
@@ -2282,6 +2272,9 @@ impl App {
                                         ui.painter().hline(hrect.x_range(), hrect.bottom() - 1., SEP);
                                         ui.add_space(4.);
                                         for (idx, &effort) in efforts.iter().enumerate() {
+                                            if !models.get(self.agent.model).is_none_or(|m| m.accepts(effort)) {
+                                                continue;
+                                            }
                                             let selected = self.agent.effort == idx;
                                             let label = crate::provider::Provider::display_effort(effort);
                                             if chat_menu_row(ui, label, None, None, selected, true, true).clicked()
@@ -2296,19 +2289,24 @@ impl App {
                     });
             }
 
-            if detects
-                && chat_button(
-                    ui,
-                    "",
-                    ChatBtnStyle::Default,
-                    !self.agent.catalog.loading() && self.agent.ready(),
-                    28.,
-                    Some(ChatIcon::Refresh),
-                    false,
-                    None,
-                )
-                .on_hover_text("Detect models again")
-                .clicked()
+            let refresh_tip = match &self.agent.catalog.error {
+                Some(error) if !self.agent.provider.builtin().is_empty() => {
+                    format!("Detect models again. Showing the built-in list. {error}")
+                }
+                _ => "Detect models again".into(),
+            };
+            if chat_button(
+                ui,
+                "",
+                ChatBtnStyle::Default,
+                !self.agent.catalog.loading() && self.agent.ready(),
+                28.,
+                Some(ChatIcon::Refresh),
+                false,
+                None,
+            )
+            .on_hover_text(refresh_tip)
+            .clicked()
             {
                 self.agent.refresh_models(ui.ctx());
             }

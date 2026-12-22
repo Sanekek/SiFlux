@@ -9,7 +9,7 @@ use crate::{
 use eframe::egui::Context;
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
@@ -47,31 +47,79 @@ pub enum Provider {
     #[default]
     Codex,
     ClaudeCode,
+    Antigravity,
     OpenCode,
     Ollama,
     LmStudio,
     Anthropic,
     OpenAi,
+    Gemini,
     OpenRouter,
 }
 
 /// What a request uses. Fixed lists are indexed; detected models are named.
 pub struct Choice {
-    pub model: usize,
     pub effort: usize,
     pub name: String,
     pub key: Option<Secret>,
+    /// The conversation Antigravity keeps for this chat.
+    pub session: Arc<Mutex<Option<cli::antigravity::Session>>>,
+}
+
+/// One entry of a model list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Model {
+    pub id: String,
+    /// Name reported by the client. Otherwise it is derived from the ID.
+    label: Option<String>,
+    /// Effort levels this model accepts, when the client reports them.
+    efforts: Option<Vec<String>>,
+}
+
+impl<T: Into<String>> From<T> for Model {
+    fn from(id: T) -> Self {
+        Self { id: id.into(), label: None, efforts: None }
+    }
+}
+
+impl Model {
+    /// An entry reported by a command-line client. The ID becomes a command argument,
+    /// so unusual ones are dropped rather than quoted.
+    pub fn reported(id: &str, label: Option<&str>, efforts: Vec<String>) -> Option<Self> {
+        let safe = (1..=128).contains(&id.len())
+            && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && id.bytes().all(|c| c.is_ascii_alphanumeric() || b"/._:@+-[]".contains(&c));
+        let label = label
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && l.chars().count() <= 60 && !l.chars().any(char::is_control));
+        safe.then(|| Self { id: id.into(), label: label.map(str::to_owned), efforts: Some(efforts) })
+    }
+
+    /// The same model as the client's own default choice.
+    pub fn as_default(&self, id: &str) -> Self {
+        Self { id: id.into(), label: None, efforts: self.efforts.clone() }
+    }
+
+    pub fn display(&self) -> String {
+        self.label.clone().unwrap_or_else(|| Provider::display_model(&self.id))
+    }
+
+    pub fn accepts(&self, effort: &str) -> bool {
+        effort == "Default" || self.efforts.as_ref().is_none_or(|known| known.iter().any(|e| e == effort))
+    }
 }
 
 impl Provider {
     pub const ALL: &[Self] = &[
         Self::Codex,
         Self::ClaudeCode,
+        Self::Antigravity,
         Self::OpenCode,
         Self::Ollama,
         Self::LmStudio,
         Self::Anthropic,
         Self::OpenAi,
+        Self::Gemini,
         Self::OpenRouter,
     ];
 
@@ -80,11 +128,13 @@ impl Provider {
         match self {
             Self::Codex => "codex",
             Self::ClaudeCode => "claude-code",
+            Self::Antigravity => "antigravity",
             Self::OpenCode => "opencode",
             Self::Ollama => "ollama",
             Self::LmStudio => "lmstudio",
             Self::Anthropic => "anthropic",
             Self::OpenAi => "openai",
+            Self::Gemini => "gemini",
             Self::OpenRouter => "openrouter",
         }
     }
@@ -93,42 +143,103 @@ impl Provider {
         match self {
             Self::Codex => "Codex",
             Self::ClaudeCode => "Claude Code",
+            Self::Antigravity => "Antigravity",
             Self::OpenCode => "OpenCode",
             Self::Ollama => "Ollama",
             Self::LmStudio => "LM Studio",
             Self::Anthropic => "Anthropic",
             Self::OpenAi => "OpenAI",
+            Self::Gemini => "Gemini",
             Self::OpenRouter => "OpenRouter",
+        }
+    }
+
+    /// Embedded 64 px brand icon. See `assets/providers`.
+    pub fn icon(self) -> &'static [u8] {
+        match self {
+            Self::Codex => include_bytes!("../assets/providers/codex.png"),
+            Self::ClaudeCode => include_bytes!("../assets/providers/claude-code.png"),
+            Self::Antigravity => include_bytes!("../assets/providers/antigravity.png"),
+            Self::OpenCode => include_bytes!("../assets/providers/opencode.png"),
+            Self::Ollama => include_bytes!("../assets/providers/ollama.png"),
+            Self::LmStudio => include_bytes!("../assets/providers/lmstudio.png"),
+            Self::Anthropic => include_bytes!("../assets/providers/anthropic.png"),
+            Self::OpenAi => include_bytes!("../assets/providers/openai.png"),
+            Self::Gemini => include_bytes!("../assets/providers/gemini.png"),
+            Self::OpenRouter => include_bytes!("../assets/providers/openrouter.png"),
         }
     }
 
     pub fn group(self) -> ProviderGroup {
         match self {
-            Self::Codex | Self::ClaudeCode | Self::OpenCode => ProviderGroup::Cli,
+            Self::Codex | Self::ClaudeCode | Self::Antigravity | Self::OpenCode => ProviderGroup::Cli,
             Self::Ollama | Self::LmStudio => ProviderGroup::Local,
-            Self::Anthropic | Self::OpenAi | Self::OpenRouter => ProviderGroup::Api,
+            Self::Anthropic | Self::OpenAi | Self::Gemini | Self::OpenRouter => ProviderGroup::Api,
         }
     }
 
     /// Human-readable full model name for UI display without repeating the
     /// provider name (`Codex default` → `Default`, `gpt-6.3-astra` → `Astra 6.3`,
-    /// `opus` → `Opus 5.5`, `anthropic/claude-sonnet-4.5` → `claude-sonnet-4.5`).
+    /// `opus` → `Opus 5.6`, `anthropic/claude-sonnet-4.5` → `claude-sonnet-4.5`).
     pub fn display_model(raw: &str) -> String {
         let bare = raw.rsplit_once('/').map_or(raw, |(_, tail)| tail);
         let mapped = match bare {
-            "Codex default" | "Claude Code default" => Some("Default"),
+            "Codex default" | "Claude Code default" | cli::antigravity::DEFAULT => Some("Default"),
             "gpt-6.3-astra" => Some("Astra 6.3"),
             "gpt-6.2-sol" => Some("Sol 6.2"),
             "gpt-6.1-terra" => Some("Terra 6.1"),
-            "opus" | "claude-opus-5-5" => Some("Opus 5.5"),
-            "claude-opus-5" => Some("Opus 5"),
-            "sonnet" | "claude-sonnet-5-5" => Some("Sonnet 5.5"),
-            "haiku" | "claude-haiku-5-5" => Some("Haiku 5.5"),
-            "fable" | "claude-fable-5-2" => Some("Fable 5.2"),
-            "claude-fable-5-1" => Some("Fable 5.1"),
+            // Aliases as of Claude Code 2.1.354. The installed client reports its own.
+            "opus" => Some("Opus 5.6"),
+            "sonnet" => Some("Sonnet 5.6"),
+            "haiku" => Some("Haiku 5.5"),
+            "fable" => Some("Fable 5.2"),
             _ => None,
         };
-        mapped.unwrap_or(bare).to_owned()
+        mapped
+            .map(str::to_owned)
+            .or_else(|| Self::claude_name(bare))
+            .or_else(|| Self::gemini_name(bare))
+            .unwrap_or_else(|| bare.to_owned())
+    }
+
+    /// `claude-opus-5-6` → `Opus 5.6`, for current and future versions, with or without a date.
+    pub fn claude_name(id: &str) -> Option<String> {
+        let mut parts = id.strip_prefix("claude-")?.split('-');
+        let family = parts.next().filter(|f| f.len() > 1 && f.bytes().all(|c| c.is_ascii_lowercase()))?;
+        let mut version: Vec<_> = parts.collect();
+        if version.len() > 1 && version.last().is_some_and(|v| v.len() == 8) {
+            version.pop();
+        }
+        let number = |v: &&str| (1..=2).contains(&v.len()) && v.bytes().all(|c| c.is_ascii_digit());
+        ((1..=2).contains(&version.len()) && version.iter().all(number))
+            .then(|| format!("{}{} {}", family[..1].to_ascii_uppercase(), &family[1..], version.join(".")))
+    }
+
+    /// `gemini-4-carbon` → `Carbon 4`, `gemini-3.5-flash-lite` → `Flash Lite 3.5`, `gemini-helium` → `Helium`.
+    fn gemini_name(id: &str) -> Option<String> {
+        let mut words = id.strip_prefix("gemini-")?.split('-').peekable();
+        let version = words.next_if(|v| {
+            v.starts_with(|c: char| c.is_ascii_digit()) && v.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+        });
+        let mut name = String::new();
+        for word in words {
+            if word.is_empty() || !word.bytes().all(|c| c.is_ascii_lowercase()) {
+                return None;
+            }
+            name += &format!("{}{} ", word[..1].to_ascii_uppercase(), &word[1..]);
+        }
+        (!name.is_empty()).then(|| format!("{name}{}", version.unwrap_or_default()).trim_end().to_owned())
+    }
+
+    /// Thinking levels Google documents per model. Its model list does not report them,
+    /// and an unsupported level is an error.
+    fn gemini_efforts(id: &str) -> Vec<String> {
+        let levels: &[&str] = match id {
+            "gemini-helium" | "gemini-4-neon" | "gemini-4-hydrogen" => &["low", "medium", "high", "xhigh"],
+            _ if id.starts_with("gemini-2") => &[],
+            _ => &["low", "medium", "high"],
+        };
+        levels.iter().map(|&l| l.to_owned()).collect()
     }
 
     /// Human-readable label for a reasoning effort level.
@@ -150,11 +261,12 @@ impl Provider {
 
     fn api(self) -> Option<Api> {
         match self {
-            Self::Codex | Self::ClaudeCode | Self::OpenCode => None,
+            Self::Codex | Self::ClaudeCode | Self::Antigravity | Self::OpenCode => None,
             Self::Ollama => Some(Api::Ollama),
             Self::LmStudio => Some(Api::LmStudio),
             Self::Anthropic => Some(Api::Anthropic),
             Self::OpenAi => Some(Api::OpenAi),
+            Self::Gemini => Some(Api::Gemini),
             Self::OpenRouter => Some(Api::OpenRouter),
         }
     }
@@ -164,6 +276,7 @@ impl Provider {
         match self {
             Self::Codex => Some(codex::LOCATION),
             Self::ClaudeCode => Some(cli::claude::LOCATION),
+            Self::Antigravity => Some(cli::antigravity::LOCATION),
             Self::OpenCode => Some(cli::opencode::LOCATION),
             _ => None,
         }
@@ -175,6 +288,7 @@ impl Provider {
         match self {
             Self::Codex => codex::installed(),
             Self::ClaudeCode => cli::claude::installed(),
+            Self::Antigravity => cli::antigravity::installed(),
             Self::OpenCode => cli::opencode::installed(),
             _ => true,
         }
@@ -190,6 +304,7 @@ impl Provider {
         match self {
             Self::Anthropic => "platform.claude.com → API keys",
             Self::OpenAi => "platform.openai.com → API keys",
+            Self::Gemini => "aistudio.google.com → API keys",
             Self::OpenRouter => "openrouter.ai → Keys",
             _ => "",
         }
@@ -198,8 +313,10 @@ impl Provider {
     /// Selected when nothing is remembered and the list offers it.
     pub fn default_model(self) -> Option<&'static str> {
         match self {
-            Self::Anthropic => Some("claude-opus-5-5"),
+            Self::Anthropic => Some("claude-opus-5-6"),
             Self::OpenAi => Some("gpt-6.3-astra"),
+            // Has a free tier, unlike Carbon and Neon.
+            Self::Gemini => Some("gemini-helium"),
             _ => None,
         }
     }
@@ -210,6 +327,9 @@ impl Provider {
             None if self == Self::ClaudeCode => {
                 "the installed Claude Code CLI and the account you signed in with there. Anthropic's policies apply.".into()
             }
+            None if self == Self::Antigravity => "the installed Antigravity CLI, which edits a private copy \
+                of the shared files, and the Google account you signed in with there. Google's policies apply."
+                .into(),
             None if self == Self::OpenCode => "the installed OpenCode CLI, which may read a private copy of \
                 the shared files, and the provider behind the chosen model. OpenCode keeps the session in its \
                 own database, and free models may use it to improve the model."
@@ -219,23 +339,30 @@ impl Provider {
                 "the {} server at 127.0.0.1:{port}. Its own settings decide where the model runs.",
                 self.label()
             ),
+            Some(crate::http::Host::Https(host, _)) if self == Self::Gemini => format!(
+                "{host} over TLS with your API key. Google's data and retention policies apply. Without billing \
+                (free tier), Google may use your data to improve its products and people may review it."
+            ),
             Some(crate::http::Host::Https(host, _)) => {
                 format!("{host} over TLS with your API key. {}'s data and retention policies apply.", self.label())
             }
         }
     }
 
-    /// The model list comes from the service instead of a fixed list.
-    pub fn detects_models(self) -> bool {
-        self.api().is_some() || self == Self::OpenCode
-    }
-
-    /// Fixed choices. Index 0 always selects the backend default.
-    pub fn models(self) -> &'static [&'static str] {
+    /// Choices until a command-line client has reported its own, or when it cannot.
+    /// The first one always leaves the model to the client.
+    pub fn builtin(self) -> Vec<Model> {
         match self {
-            Self::Codex => codex::MODELS,
-            Self::ClaudeCode => cli::claude::MODELS,
-            _ => &[],
+            Self::Codex => {
+                let efforts = ["low", "medium", "high", "xhigh"].map(str::to_owned).to_vec();
+                codex::MODELS
+                    .iter()
+                    .map(|&id| Model { efforts: Some(efforts.clone()), ..Model::from(id) })
+                    .collect()
+            }
+            Self::Antigravity => vec![cli::antigravity::default_model()],
+            Self::ClaudeCode => cli::claude::MODELS.iter().map(|&id| id.into()).collect(),
+            _ => Vec::new(),
         }
     }
 
@@ -243,8 +370,10 @@ impl Provider {
         match self {
             Self::Codex => codex::EFFORTS,
             Self::ClaudeCode => cli::claude::EFFORTS,
+            Self::Antigravity => cli::antigravity::EFFORTS,
             // Sent as output_config.effort; unsupported levels return an API error.
             Self::Anthropic => &["Default", "low", "medium", "high", "xhigh", "max"],
+            Self::Gemini => &["Default", "low", "medium", "high", "xhigh"],
             _ => &["Default"],
         }
     }
@@ -256,11 +385,17 @@ impl Provider {
 
     /// Blocking. Run on a worker thread and honour `stop`.
     pub fn request(self, prompt: &str, choice: &Choice, stop: &AtomicBool, report: Report<'_>) -> Result<String> {
+        let effort = (choice.effort != 0).then(|| self.efforts()[choice.effort]);
         let Some(api) = self.api() else {
+            let model =
+                Some(choice.name.as_str()).filter(|name| self.builtin().first().is_none_or(|m| m.id != *name));
             return match self {
-                Self::ClaudeCode => cli::claude::request(prompt, choice.model, choice.effort, stop, report),
+                Self::ClaudeCode => cli::claude::request(prompt, model, effort, stop, report),
+                Self::Antigravity => {
+                    cli::antigravity::request(prompt, model, effort, &choice.session, stop, report)
+                }
                 Self::OpenCode => cli::opencode::request(prompt, &choice.name, stop, report),
-                _ => codex::request(prompt, choice.model, choice.effort, stop, report),
+                _ => codex::request(prompt, model, effort, stop, report),
             };
         };
         let request = llm::Request {
@@ -268,35 +403,44 @@ impl Provider {
             host: api.host(),
             key: choice.key.as_ref().map(Secret::expose),
             model: &choice.name,
-            effort: (choice.effort != 0).then(|| self.efforts()[choice.effort]),
+            effort,
             prompt,
         };
         llm::chat(&request, stop, report)
     }
 
-    fn detect(self, key: Option<&Secret>, stop: &AtomicBool) -> Result<Vec<String>> {
-        if self == Self::OpenCode {
-            return cli::opencode::models(stop);
-        }
-        let api = self.api().ok_or("Fixed model list")?;
-        llm::models(api, api.host(), key.map(Secret::expose), stop)
+    fn detect(self, key: Option<&Secret>, stop: &AtomicBool) -> Result<Vec<Model>> {
+        let names = match self.api() {
+            Some(api) => llm::models(api, api.host(), key.map(Secret::expose), stop)?,
+            None if self == Self::ClaudeCode => return cli::claude::models(stop),
+            None if self == Self::Antigravity => return cli::antigravity::models(stop),
+            None if self == Self::OpenCode => cli::opencode::models(stop)?,
+            None => return codex::models(stop),
+        };
+        Ok(names
+            .into_iter()
+            .map(|id| Model {
+                efforts: (self == Self::Gemini).then(|| Self::gemini_efforts(&id)),
+                ..Model::from(id)
+            })
+            .collect())
     }
 }
 
-type Detection = (Provider, Arc<AtomicBool>, JoinHandle<std::result::Result<Vec<String>, String>>);
+type Detection = (Provider, Arc<AtomicBool>, JoinHandle<std::result::Result<Vec<Model>, String>>);
 
-/// Models reported by a local server. Detection runs only on selection,
+/// Models reported by a client, server or service. Detection runs only on selection,
 /// when the panel first needs a list, or on an explicit refresh.
 #[derive(Default)]
 pub struct Catalog {
-    pub names: Vec<String>,
+    pub models: Vec<Model>,
     pub error: Option<String>,
     checked: bool,
     job: Option<Detection>,
     /// Remembered choice to select once the list arrives.
     pub wanted: String,
     #[cfg(test)]
-    pub scripted: Option<std::result::Result<Vec<String>, String>>,
+    pub scripted: Option<std::result::Result<Vec<Model>, String>>,
 }
 
 impl Drop for Catalog {
@@ -332,13 +476,13 @@ impl Catalog {
         if let Some((_, stop, _)) = self.job.take() {
             stop.store(true, Ordering::Relaxed);
         }
-        self.names.clear();
+        self.models.clear();
         self.error = None;
         self.checked = false;
     }
 
     pub fn refresh(&mut self, provider: Provider, key: Option<&Secret>, ctx: &Context) {
-        if self.job.is_some() || !provider.detects_models() || (provider.needs_key() && key.is_none()) {
+        if self.job.is_some() || (provider.needs_key() && key.is_none()) {
             return;
         }
         let key = key.cloned();
@@ -369,7 +513,7 @@ impl Catalog {
     }
 
     /// Collects a finished detection. Returns the new list for `provider` if it changed.
-    pub fn poll(&mut self, provider: Provider, ctx: &Context) -> Option<&[String]> {
+    pub fn poll(&mut self, provider: Provider, ctx: &Context) -> Option<&[Model]> {
         let (owner, _, job) = self.job.as_ref()?;
         if !job.is_finished() {
             ctx.request_repaint_after(Duration::from_millis(150));
@@ -383,16 +527,16 @@ impl Catalog {
         }
         self.checked = true;
         match result {
-            Ok(names) => {
+            Ok(models) => {
                 self.error = None;
-                self.names = names;
+                self.models = models;
             }
             Err(error) => {
                 self.error = Some(error);
-                self.names.clear();
+                self.models.clear();
             }
         }
-        Some(&self.names)
+        Some(&self.models)
     }
 }
 
@@ -405,7 +549,6 @@ mod tests {
         for provider in Provider::ALL {
             assert_eq!(Provider::from_id(provider.id()), Some(*provider));
             assert!(!provider.efforts().is_empty());
-            assert_eq!(provider.detects_models(), provider.models().is_empty());
         }
         assert_eq!(Provider::from_id("unknown"), None);
         assert_eq!(Provider::default(), Provider::Codex);
@@ -413,9 +556,9 @@ mod tests {
         assert!(Provider::LmStudio.destination().contains("127.0.0.1:1234"));
         assert!(Provider::Anthropic.destination().starts_with("api.anthropic.com over TLS"));
         let keyed = Provider::ALL.iter().filter(|p| p.needs_key()).map(|p| p.id()).collect::<Vec<_>>();
-        assert_eq!(keyed, ["anthropic", "openai", "openrouter"]);
+        assert_eq!(keyed, ["anthropic", "openai", "gemini", "openrouter"]);
         let clients = Provider::ALL.iter().filter(|p| p.client().is_some()).map(|p| p.id()).collect::<Vec<_>>();
-        assert_eq!(clients, ["codex", "claude-code", "opencode"]);
+        assert_eq!(clients, ["codex", "claude-code", "antigravity", "opencode"]);
         assert!(Provider::ALL.iter().filter(|p| p.client().is_none()).all(|p| p.installed()));
         assert_eq!(Provider::Codex.group(), ProviderGroup::Cli);
         assert_eq!(Provider::Ollama.group(), ProviderGroup::Local);
@@ -424,13 +567,36 @@ mod tests {
         assert_eq!(Provider::display_model("Claude Code default"), "Default");
         assert_eq!(Provider::display_model("gpt-6.3-astra"), "Astra 6.3");
         assert_eq!(Provider::display_model("openai/gpt-6.3-astra"), "Astra 6.3");
-        assert_eq!(Provider::display_model("opus"), "Opus 5.5");
+        assert_eq!(Provider::display_model("opus"), "Opus 5.6");
         assert_eq!(Provider::display_model("claude-opus-5-5"), "Opus 5.5");
-        assert_eq!(Provider::display_model("sonnet"), "Sonnet 5.5");
+        assert_eq!(Provider::display_model("sonnet"), "Sonnet 5.6");
+        assert_eq!(Provider::display_model("claude-sonnet-5-5"), "Sonnet 5.5");
         assert_eq!(Provider::display_model("haiku"), "Haiku 5.5");
+        assert_eq!(Provider::display_model("claude-fable-6"), "Fable 6");
+        assert_eq!(Provider::display_model("claude-haiku-4-5-20251001"), "Haiku 4.5");
+        for other in ["claude-3-5-sonnet", "claude-opus", "claude-opus-5-fast", "claude-opus-5-6-1"] {
+            assert_eq!(Provider::display_model(other), other);
+        }
         assert_eq!(Provider::display_model("fable"), "Fable 5.2");
         assert_eq!(Provider::display_model("anthropic/claude-sonnet-4.5"), "claude-sonnet-4.5");
         assert_eq!(Provider::display_model("qwen2.5-coder:14b"), "qwen2.5-coder:14b");
+        for (id, name) in [
+            ("gemini-4-carbon", "Carbon 4"),
+            ("google/gemini-3.8-flash", "Flash 3.8"),
+            ("gemini-3.5-flash-lite", "Flash Lite 3.5"),
+            ("gemini-helium", "Helium"),
+            ("gemini-flash-latest", "Flash Latest"),
+            ("gemini-2.0-flash-001", "gemini-2.0-flash-001"),
+            ("gemini-4", "gemini-4"),
+        ] {
+            assert_eq!(Provider::display_model(id), name);
+        }
+        let levels = |id: &str| Provider::gemini_efforts(id).len();
+        assert_eq!(
+            [levels("gemini-helium"), levels("gemini-4-carbon"), levels("gemini-2.5-flash-lite")],
+            [4, 3, 0]
+        );
+        assert!(Provider::Gemini.destination().contains("free tier"));
         assert_eq!(Provider::display_effort("xhigh"), "Extra");
         assert_eq!(Provider::display_effort("high"), "High");
     }
@@ -448,9 +614,22 @@ mod tests {
         while catalog.poll(Provider::Anthropic, &ctx).is_none() {
             thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(catalog.names, ["claude-opus-5-5"]);
+        assert_eq!(catalog.models, ["claude-opus-5-5".into()]);
         catalog.reset();
-        assert!(catalog.names.is_empty() && !catalog.checked() && !catalog.loading());
+        assert!(catalog.models.is_empty() && !catalog.checked() && !catalog.loading());
+    }
+
+    #[test]
+    fn every_provider_icon_decodes_and_is_distinct() {
+        let mut seen = Vec::new();
+        for &provider in Provider::ALL {
+            let icon = eframe::icon_data::from_png_bytes(provider.icon()).unwrap();
+            assert_eq!((icon.width, icon.height), (64, 64), "{provider:?}");
+            // Antigravity's own mark is slightly translucent throughout.
+            assert!(icon.rgba.chunks(4).any(|p| p[3] >= 240), "{provider:?} is blank");
+            assert!(!seen.contains(&icon.rgba), "{provider:?} repeats an icon");
+            seen.push(icon.rgba);
+        }
     }
 
     #[test]
@@ -458,13 +637,11 @@ mod tests {
         let ctx = Context::default();
         let mut catalog = Catalog::default();
         catalog.scripted = Some(Ok(vec!["a".into()]));
-        catalog.ensure(Provider::Codex, None, &ctx);
-        assert!(!catalog.loading());
         catalog.ensure(Provider::Ollama, None, &ctx);
         while catalog.poll(Provider::Ollama, &ctx).is_none() {
             thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(catalog.names, ["a"]);
+        assert_eq!(catalog.models, ["a".into()]);
         catalog.ensure(Provider::Ollama, None, &ctx);
         assert!(!catalog.loading());
         catalog.scripted = Some(Err("down".into()));
@@ -472,9 +649,9 @@ mod tests {
         while catalog.loading() {
             assert!(catalog.poll(Provider::LmStudio, &ctx).is_none());
         }
-        assert_eq!(catalog.names, ["a"]);
+        assert_eq!(catalog.models, ["a".into()]);
         catalog.refresh(Provider::Ollama, None, &ctx);
         while catalog.poll(Provider::Ollama, &ctx).is_none() {}
-        assert!(catalog.names.is_empty() && catalog.error.is_some());
+        assert!(catalog.models.is_empty() && catalog.error.is_some());
     }
 }

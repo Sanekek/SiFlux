@@ -39,6 +39,14 @@ ISC, BSD, MIT and Apache notices. Host fonts are read from fixed system paths
 and are not bundled by this project. No release
 or system library redistribution is approved.
 
+The [assistant icons](assets/providers) are 64 px renders of ten SVGs from
+[Lobe Icons](https://github.com/lobehub/lobe-icons) 1.107.0, made with
+`rsvg-convert`. Single-color marks are tinted light gray for the dark theme.
+The files are MIT and keep their [license](assets/providers/LICENSE). The
+logos remain trademarks of their owners and only identify each backend.
+Review each owner's brand terms before any redistribution. eframe's existing
+PNG decoder reads them, so no dependency was added.
+
 **Other folder…** uses the Linux desktop FileChooser portal and the configured
 folder chooser. The [embedded helper](src/folder.py) runs only on request
 with the system Python 3 in isolated mode. It uses GNOME's maintained
@@ -1124,15 +1132,18 @@ Choose the backend from the menu on the panel title. Switching starts a new
 chat. Every backend gets the same prompt, scope, secret filter and limits,
 and must return one reply matching [`reply.json`](src/reply.json). SiFlux
 validates it and applies nothing until it passes the shared review. No
-client binary is bundled, and SiFlux never handles client sign-in.
+client binary is bundled, and SiFlux never handles client sign-in. The menu
+shows each backend's icon with its status in words. Backends that are not
+installed are dimmed.
 
 | Backend | Connection | Setup |
 | --- | --- | --- |
 | Codex (default) | `/usr/lib/openai-codex/bin/codex` | [Codex](#codex) |
 | Claude Code | `/usr/lib/claude-code/claude`, your own sign-in | [Command-line agents](#command-line-agents) |
+| Antigravity | `/usr/bin/agy`, your own Google sign-in | [Command-line agents](#command-line-agents) |
 | OpenCode | `/usr/lib/opencode/opencode` | [Command-line agents](#command-line-agents) |
 | Ollama, LM Studio | `127.0.0.1` | [Local model servers](#local-model-servers) |
-| Anthropic, OpenAI, OpenRouter | HTTPS with your API key | [API key services](#api-key-services) |
+| Anthropic, OpenAI, Gemini, OpenRouter | HTTPS with your API key | [API key services](#api-key-services) |
 | External MCP clients | Private Unix socket, opt-in | [MCP bridge](#mcp-bridge) |
 
 - **Agent** sends the board, all current files including unsaved text and
@@ -1143,7 +1154,8 @@ client binary is bundled, and SiFlux never handles client sign-in.
   Inspect files before sending. The local filter catches only some secrets
   and host paths. **Chat only** excludes project data and disallows changes
   and runs. Switching modes or backends, changing projects or **New chat**
-  resets the conversation and Turbo. History is in memory only.
+  starts a new conversation and turns Turbo off. Earlier ones stay in
+  [chat history](#chat-history).
 - Enter or **Send** submits a message. Shift+Enter adds a line. Try
   “Make the built-in LED blink at 2 Hz.” **Stop** cancels the active request.
   Firmware edits apply to existing tabs in memory. Expand **Changes** to
@@ -1182,6 +1194,37 @@ client binary is bundled, and SiFlux never handles client sign-in.
   exchanges are left out and the prompt says how many. Each backend section
   lists its own time and stream limits.
 
+### Chat history
+
+The clock button beside **New chat** lists the chats of the open project.
+Click one to reopen it. Point at a row to pin or delete it.
+
+- Chats are saved when you send a message and when a reply arrives. SiFlux
+  keeps the 128 most recently used chats of each project. **Pinned** chats
+  stay on top, do not count towards the 128 and are never removed
+  automatically.
+- A saved chat holds the messages, the suggested commands and whether a
+  reply changed the project. Diffs, project files and API keys are not
+  stored. Turbo, build approvals and pending wiring do not come back.
+- A reopened chat keeps its **Agent** or **Chat only** mode and continues
+  with the backend you have selected, which then receives the earlier
+  messages. SiFlux says so when the chat started with another backend. The
+  next request uses the current project, not the one from back then.
+- Nothing is added to project folders. Chats are plain text in
+  `.siflux-chats/<project>/` in the sketchbook, one `.jsonl` file each,
+  readable only by your account (folders 0700, files 0600). Avoid pasting
+  secrets. There is no encryption or sync.
+- Chats of a project you have not saved yet are kept together and move
+  along when you first save it. **Save as** gives the copy the open chat
+  and leaves the rest with the original.
+- Folders are matched by project name. If you rename a project folder
+  outside SiFlux, rename its `.siflux-chats` folder too.
+- A damaged file, or one from a newer version, is counted in the list and
+  left alone.
+- Turn saving off with **Preferences → Save chats on this computer**.
+  Existing chats stay until you delete them. **Delete all** covers the open
+  project, including pinned chats.
+
 ### Verification status
 
 Checked on Linux x86-64 on 2026-12-21. “Scripted” means recorded or
@@ -1193,8 +1236,10 @@ has answered a SiFlux prompt through that path.
 | Codex | Scripted turns, restricted startup, Landlock path lists | ChatGPT sign-in: validated Blink project edit under file confinement | Live quotas; larger projects |
 | Claude Code | Scripted events, sign-in gate | Restricted startup, sign-in status, full flag set stopping at a missing sign-in, Claude Pro: validated Blink project edit | API-billed reply; larger projects |
 | OpenCode | Scripted events, free-tier error, read-only agent rules, file copy, Landlock confinement | Restricted startup, model list, unknown-model run, free `opencode/big-pickle`: validated Blink project edit | Connected providers and OpenCode Go; larger projects |
+| Antigravity | Scripted protocol turns, copy and comparison, declined permissions | Model list, Google sign-in: validated Blink project edit, follow-up in the same conversation and a wiring change (2026-12-22) | Larger projects; other models |
 | Ollama, LM Studio | Scripted HTTP streams | Ollama `qwen3.5:4b` on GPU: validated Blink project edit | LM Studio live reply; larger projects and other models |
 | Anthropic, OpenAI, OpenRouter | Scripted HTTP streams | Verified TLS and unauthenticated model lists | Keyed replies |
+| Gemini | Scripted HTTP streams | Verified TLS and the missing-key and wrong-key errors; keyed reply confirmed by the user (2026-12-22) | Larger projects and other models |
 | MCP bridge | Socket, protocol and review flow | `siflux mcp` over stdio without a window | Claude Desktop or Cursor against a running window |
 
 ### Codex
@@ -1225,9 +1270,9 @@ on Linux without sending a project.
   version detection. SiFlux sends no chat or project content for this read.
   Only the default bucket is shown, using the returned window lengths.
   Credits and model-specific buckets are excluded.
-- Choose a model and reasoning level below the composer. The fixed choices
-  come from the installed 0.177.4 catalog. Availability depends on your
-  account. Leave both at default to use the installed client's defaults.
+- Choose a model and reasoning level below the composer. The installed
+  client lists the models [your account offers](#model-lists). Leave both at
+  default to use the client's defaults.
 - The JSON event stream is limited to 1 MiB. Requests allow 5 seconds for
   the version and 120 seconds for the reply. Requests use private temporary
   directories, restricted execution and ephemeral sessions. Landlock limits
@@ -1241,6 +1286,25 @@ runtime dependencies. Rechecked the official
 [authentication](https://developers.openai.com/codex/auth/) and
 [provider policies](../M2.md#provider-policy) on 2026-12-15. Use an eligible
 account and follow workspace policies. SiFlux never handles sign-in tokens.
+
+### Model lists
+
+Codex, Claude Code and Antigravity list their own models, so new ones appear without a
+SiFlux update.
+
+- SiFlux asks when you select the backend or first open the panel, and again
+  with **⟳**. It sends no prompt and no project data. Codex answers
+  `model/list` from its app server; Claude Code answers the `initialize`
+  request of its stream mode. Either client may contact its provider. SiFlux
+  keeps only model names, defaults and thinking levels.
+- The menu offers only the thinking levels a model supports. A level the new
+  model lacks returns to **Default**.
+- If the check fails, a short built-in list stays in use and the **⟳**
+  tooltip says why. A selected model that is no longer listed returns to
+  **Default**.
+- SiFlux keeps Claude Code's telemetry and other nonessential traffic off.
+  In that mode it lists only the current Opus, Sonnet, Haiku and Fable.
+  SiFlux adds Opus 5.5 and Sonnet 5.5, whose availability it cannot check.
 
 ### Local model servers
 
@@ -1281,8 +1345,8 @@ the panel's validation. `SIFLUX_OLLAMA_MODEL` selects the model.
 
 ### API key services
 
-Choose **Anthropic**, **OpenAI** or **OpenRouter** from the same menu, then
-click **API key** in the panel header. Create keys only on the provider's own
+Choose **Anthropic**, **OpenAI**, **Gemini** or **OpenRouter** from the same menu,
+then click **API key** in the panel header. Create keys only on the provider's own
 console. SiFlux sends the key to that provider's fixed HTTPS address and
 nowhere else:
 
@@ -1290,6 +1354,7 @@ nowhere else:
 | --- | --- | --- |
 | Anthropic | `api.anthropic.com`, `/v1/messages`, `anthropic-version: 2026-10-21` | Models reporting structured-output support |
 | OpenAI | `api.openai.com`, `/v1/chat/completions` | `gpt-`, `chatgpt-` and `o<digit>` chat models; audio, image, realtime, search, Codex, `-pro` and other non-chat names are hidden |
+| Gemini | `generativelanguage.googleapis.com`, `/v1/interactions` | `gemini-` text models; image, speech, live, robotics and similar names are hidden |
 | OpenRouter | `openrouter.ai`, `/api/v1/chat/completions` | Models with `structured_outputs`; routing requires providers that honour every parameter |
 
 - Keys stay in memory for the session unless **Remember on this computer** is
@@ -1299,9 +1364,26 @@ nowhere else:
   ASCII characters. Request buffers and the key field are wiped after use.
 - The model list is read only after a key exists, when the service is
   selected or first shown, and on **⟳**. Anthropic offers effort levels;
-  Default sends none. Anthropic Fable 5.1 and 5.2, Opus 5 and 5.5 and
-  Sonnet 5.5 opt into server-side refusal fallbacks, so a declined request may be answered by a fallback model, billed as
-  that model. Other refusals and filters show as declined replies.
+  Default sends none. Opus 5.6 is preselected when nothing is remembered;
+  it needs an API organization with 30-day data retention. Anthropic Fable
+  5.1 and 5.2, Opus 5, 5.5 and 5.6 and Sonnet 5.5 and 5.6 opt into
+  server-side refusal fallbacks, so a declined request may be answered by a
+  fallback model, billed as that model. Other refusals and filters show as declined replies.
+- Gemini uses Google's stable
+  [Interactions API](https://aistudio.google.com/docs/interactions-overview)
+  with `store: false`, so Google does not keep requests for later turns. Create
+  keys in Google AI Studio. Gemini Helium is preselected because it has a free
+  tier; Carbon and Neon need billing. Thinking levels follow Google's
+  [documented list](https://aistudio.google.com/docs/thinking) because its
+  model list does not report them. Unknown models offer Low to High, and 2.x
+  models Default only.
+- Without billing, Google may use Gemini prompts and replies to improve its
+  products and people may review them; the key dialog says so. Google's
+  [API terms](https://aistudio.google.com/docs/terms) require users to be 18 or
+  older, limit use to professional or business purposes, and require the paid
+  tier for apps offered in the EEA, Switzerland or the UK. Review them before
+  any release. This key is unrelated to an Antigravity or Google AI
+  subscription, which SiFlux does not use.
 - Replies use JSON-schema structured output, the same prompt, scope, secret
   filter and review as every other backend. No sampling settings are sent.
 - TLS uses [rustls](https://github.com/rustls/rustls) with the ring backend
@@ -1317,13 +1399,13 @@ nowhere else:
   project context off this machine; **Chat only** sends none.
 
 Run `cargo test --locked --offline live_tls -- --ignored` to request each
-model list once without a key. It checks certificate validation and error
-mapping and sends no project data. No keyed request has been made by the
+model list once without a key, and Gemini also with a made-up one. It checks
+certificate validation and error mapping and sends no project data. No keyed request has been made by the
 test suite.
 
 ### Command-line agents
 
-**Codex**, **Claude Code** and **OpenCode** appear in the same menu. Opening
+**Codex**, **Claude Code**, **Antigravity** and **OpenCode** appear in the same menu. Opening
 the menu checks one fixed distribution package path per client; nothing is
 searched on `PATH` and nothing is polled. A client is offered only when the
 file, and every directory above it, is root-owned and not writable by group
@@ -1333,6 +1415,7 @@ or others. Missing clients are greyed out and name the expected path:
 | --- | --- | --- |
 | Codex | `/usr/lib/openai-codex/bin/codex` | 0.177.4 |
 | Claude Code | `/usr/lib/claude-code/claude` | 2.1.353 |
+| Antigravity | `/usr/bin/agy` | 1.6.1 |
 | OpenCode | `/usr/lib/opencode/opencode` | 2.6.4 |
 
 Each request runs the binary directly, not a wrapper script, in a fresh
@@ -1348,6 +1431,7 @@ ruleset confines files for every client, Codex included:
 | Read and write | The private directory, its `tmp` (passed as `TMPDIR`), `/dev/null` |
 | Codex | `~/.codex` |
 | Claude Code | `~/.claude`, `~/.claude.json` and an absolute `CLAUDE_CONFIG_DIR` |
+| Antigravity | `~/.gemini` |
 | OpenCode | Read `~/.config/opencode`; write its data, cache and state directories |
 
 Everything else in your home directory, other projects, `/run`, `/tmp`,
@@ -1361,8 +1445,8 @@ each client in a terminal; SiFlux never reads or handles its credentials.
   `--no-session-persistence`, `--permission-mode dontAsk`,
   `--permission-prompts none`, four turns at most, a short system prompt and
   `--json-schema` with `reply.json`. Only the final result's
-  `structured_output` supplies the reply. Models are the CLI aliases
-  `opus`, `sonnet`, `haiku` and `fable`; effort is passed as `--effort`.
+  `structured_output` supplies the reply. Models come from the client's own
+  [list](#model-lists); effort is passed as `--effort`.
   Nonessential traffic is disabled.
 - Before each Claude Code request SiFlux reads `claude auth status --json`
   and continues for the user's own sign-in: a Claude plan (`claude.ai`) or
@@ -1379,6 +1463,29 @@ each client in a terminal; SiFlux never reads or handles its credentials.
   sizes for ordinary individual use. Environment tokens (`oauth_token`) are
   refused because SiFlux does not forward them. `ANTHROPIC_API_KEY` and an
   absolute `CLAUDE_CONFIG_DIR` are the only variables passed through.
+- **Antigravity** runs `agy acp`, the
+  [Agent Client Protocol server](https://antigravity.google/docs/ide/extensions/acp/)
+  Google documents for other editors, with no extra flags. SiFlux is the
+  client and `agy` owns the sign-in, conversation and agent loop. It edits a
+  private copy of the shared files with its own tools; SiFlux compares the
+  copy afterwards and passes the difference to the usual review. Wiring
+  changes, suggested commands and build or simulation requests come back in
+  `siflux-changes.json`. New files and changes to `AGENTS.md` are not applied
+  and are named in the reply. SiFlux selects `agy`'s accept-edits mode for
+  the copy and declines every other permission request.
+- Later messages resume the same Antigravity conversation, so history is sent
+  only after a restart, a stopped or failed turn or when reopening a saved
+  chat. Antigravity keeps its conversations under `~/.gemini`. Your own
+  Antigravity settings apply. Sign in with `agy login` in a terminal; SiFlux
+  checks only whether `agy login --status` succeeds, never reads tokens and
+  never calls Google itself. Models come from `agy models`.
+- Google's [terms](https://antigravity.google/terms), section 6, checked on
+  2026-12-22, permit "running the unmodified Antigravity harness through its
+  supported interfaces", including "wrapping it with a third-party user
+  interface (e.g., via agent client protocol)". They prohibit using its
+  sign-in tokens elsewhere, sharing accounts and using it as "a raw model
+  proxy for an external agent loop". Some users of other ACP clients have
+  reported suspensions of Antigravity access that Google has not explained.
 - **OpenCode** runs `run --standalone --format json --archived` with a
   private read-only `siflux` agent, language servers off, and project
   configuration, automatic updates and Claude Code integration disabled. The
@@ -1405,8 +1512,8 @@ each client in a terminal; SiFlux never reads or handles its credentials.
   to your own account and purposes. During a free period OpenCode says
   collected data may be used to improve the model, so prefer a connected
   provider or OpenCode Go for private projects.
-- Both stop after 10 minutes, with a 4 MiB event stream and a 256 KiB
-  reply. Client diagnostics are never shown; short client errors are shown
+- Each stops after 10 minutes, with a 4 MiB event stream (Antigravity 32 MiB)
+  and a 256 KiB reply. Client diagnostics are never shown; short client errors are shown
   only when they contain no paths or secrets.
 
 `clients_get_only_system_files_and_their_own_state` checks that no client

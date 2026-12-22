@@ -1,5 +1,5 @@
 //! HTTP model APIs: Ollama and LM Studio on this machine, and the OpenAI,
-//! OpenRouter and Anthropic APIs over TLS with the user's own API key. Each
+//! OpenRouter, Anthropic and Gemini APIs over TLS with the user's own API key. Each
 //! request streams exactly one structured reply; reasoning is never kept.
 use crate::{
     Result,
@@ -19,8 +19,15 @@ const STREAM: u64 = 16 * 1024 * 1024;
 const MODELS: usize = 500;
 const ANTHROPIC_VERSION: &str = "2026-10-21";
 /// Models documented with server-side refusal fallbacks (`fallbacks: "default"`).
-const FALLBACKS: &[&str] =
-    &["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"];
+const FALLBACKS: &[&str] = &[
+    "claude-fable-5-2",
+    "claude-fable-5-1",
+    "claude-opus-5-6",
+    "claude-opus-5-5",
+    "claude-opus-5",
+    "claude-sonnet-5-6",
+    "claude-sonnet-5-5",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Api {
@@ -29,6 +36,7 @@ pub enum Api {
     OpenAi,
     OpenRouter,
     Anthropic,
+    Gemini,
 }
 
 const DETECT_LOCAL: Budget =
@@ -49,6 +57,7 @@ impl Api {
             Self::OpenAi => "OpenAI",
             Self::OpenRouter => "OpenRouter",
             Self::Anthropic => "Anthropic",
+            Self::Gemini => "Gemini",
         }
     }
 
@@ -60,6 +69,7 @@ impl Api {
             Self::OpenAi => Host::Https("api.openai.com", 443),
             Self::OpenRouter => Host::Https("openrouter.ai", 443),
             Self::Anthropic => Host::Https("api.anthropic.com", 443),
+            Self::Gemini => Host::Https("generativelanguage.googleapis.com", 443),
         }
     }
 
@@ -74,6 +84,7 @@ impl Api {
             Self::OpenAi => "Connecting to OpenAI",
             Self::OpenRouter => "Connecting to OpenRouter",
             Self::Anthropic => "Connecting to Anthropic",
+            Self::Gemini => "Connecting to Gemini",
         }
     }
 
@@ -85,6 +96,7 @@ impl Api {
                 ("/api/v1/models?supported_parameters=structured_outputs", "/api/v1/chat/completions")
             }
             Self::Anthropic => ("/v1/models?limit=1000", "/v1/messages"),
+            Self::Gemini => ("/v1/models?pageSize=1000", "/v1/interactions"),
         }
     }
 
@@ -97,6 +109,7 @@ impl Api {
                 ("x-api-key", Zeroizing::new(key.to_owned())),
                 ("anthropic-version", Zeroizing::new(ANTHROPIC_VERSION.into())),
             ],
+            Self::Gemini => vec![("x-goog-api-key", Zeroizing::new(key.to_owned()))],
             _ => vec![("Authorization", Zeroizing::new(format!("Bearer {key}")))],
         }
     }
@@ -138,6 +151,8 @@ impl Api {
         let hint = match (status, self.remote()) {
             (401, false) | (403, false) => " Turn off authentication for the local server.",
             (401, true) => " Check the API key.",
+            // Google rejects a wrong key as an invalid argument.
+            (400, true) if google_reason(body).is_some_and(|r| r == "API_KEY_INVALID") => " Check the API key.",
             (402, true) => " Add credits to the account.",
             (403, true) => " The key may lack access to this model.",
             (404, _) => " Check that the model is still available.",
@@ -149,10 +164,25 @@ impl Api {
     }
 }
 
+/// The error of a response body. Google wraps some of them in a list.
+fn error_value(body: &[u8]) -> Option<Value> {
+    let mut data: Value = serde_json::from_slice(body).ok()?;
+    if let Some(first) = data.get_mut(0) {
+        data = first.take();
+    }
+    data.get_mut("error").map(Value::take)
+}
+
+/// Google's machine-readable reason for a rejected request.
+fn google_reason(body: &[u8]) -> Option<String> {
+    let error = error_value(body)?;
+    error["details"].as_array()?.iter().find_map(|d| d["reason"].as_str()).map(str::to_owned)
+}
+
 /// A short, display-safe message from an error body, or none.
 fn server_error(body: &[u8]) -> Option<String> {
-    let data: Value = serde_json::from_slice(body).ok()?;
-    let text = data["error"].as_str().or(data["error"]["message"].as_str())?.trim();
+    let error = error_value(body)?;
+    let text = error.as_str().or(error["message"].as_str())?.trim();
     (!text.is_empty()
         && text.len() <= 300
         && !text.chars().any(char::is_control)
@@ -195,10 +225,27 @@ fn openai_chat(id: &str) -> bool {
     family && !OTHER.iter().any(|word| id.contains(word))
 }
 
+/// Google lists every model family. Keep Gemini text models only.
+fn gemini_text(id: &str) -> bool {
+    const OTHER: &[&str] = &[
+        "image",
+        "banana",
+        "tts",
+        "audio",
+        "live",
+        "transcribe",
+        "robotics",
+        "omni",
+        "computer-use",
+        "customtools",
+    ];
+    id.starts_with("gemini-") && !OTHER.iter().any(|word| id.contains(word))
+}
+
 fn parse_models(api: Api, body: &[u8]) -> Option<Vec<String>> {
     let data: Value = serde_json::from_slice(body).ok()?;
     let (list, key) = match api {
-        Api::Ollama => (data["models"].as_array()?, "name"),
+        Api::Ollama | Api::Gemini => (data["models"].as_array()?, "name"),
         _ => (data["data"].as_array()?, "id"),
     };
     let mut names = list
@@ -206,11 +253,23 @@ fn parse_models(api: Api, body: &[u8]) -> Option<Vec<String>> {
         .filter(|m| m.get("remote_model").is_none() && m.get("remote_host").is_none())
         .filter(|m| m["capabilities"]["structured_outputs"]["supported"] != false)
         .filter_map(|m| m[key].as_str())
-        .filter(|name| usable(name) && (api != Api::OpenAi || openai_chat(name)))
+        .map(|name| if api == Api::Gemini { name.strip_prefix("models/").unwrap_or(name) } else { name })
+        .filter(|name| {
+            usable(name)
+                && match api {
+                    Api::OpenAi => openai_chat(name),
+                    Api::Gemini => gemini_text(name),
+                    _ => true,
+                }
+        })
         .map(str::to_owned)
         .collect::<Vec<_>>();
     names.sort();
     names.dedup();
+    if api == Api::Gemini {
+        // Newest versions first.
+        names.reverse();
+    }
     names.truncate(MODELS);
     Some(names)
 }
@@ -282,6 +341,15 @@ pub fn body(api: Api, model: &str, effort: Option<&str>, prompt: &str) -> Value 
             }
             body
         }
+        Api::Gemini => {
+            // Google keeps requests for later turns unless told not to.
+            let mut body = json!({"model": model, "input": prompt, "stream": true, "store": false,
+                "response_format": {"type": "text", "mime_type": "application/json", "schema": schema()}});
+            if let Some(effort) = effort {
+                body["generation_config"] = json!({"thinking_level": effort});
+            }
+            body
+        }
     }
 }
 
@@ -323,15 +391,19 @@ impl Turn {
 
     fn finish(&mut self, reason: &str) -> Result<()> {
         match reason {
-            "stop" | "end_turn" | "stop_sequence" => {
+            "stop" | "end_turn" | "stop_sequence" | "completed" => {
                 self.done = true;
                 Ok(())
             }
-            "length" | "max_tokens" | "model_context_window_exceeded" => {
+            "length" | "max_tokens" | "model_context_window_exceeded" | "incomplete" | "requires_continuation" => {
                 Err("The model hit its output or context limit. Start a new chat or pick a larger context.".into())
             }
             "refusal" | "content_filter" => {
                 Err(format!("{} declined this request. Nothing applied.", self.name).into())
+            }
+            // Opus 5.6 and Sonnet 5.6 can end this way. A new request can succeed.
+            "schema_enforcement_failed" => {
+                Err(format!("{} could not finish a valid reply. Nothing applied. Send again.", self.name).into())
             }
             _ => Err(format!(
                 "{} stopped unexpectedly ({}).",
@@ -427,6 +499,30 @@ impl Turn {
         }
         Ok(())
     }
+
+    /// One line of a Gemini Interactions stream. Unknown events are skipped as documented.
+    fn gemini(&mut self, line: &[u8], report: Report<'_>) -> Result<()> {
+        let Some(data) = self.data(line)?.filter(|data| *data != "[DONE]") else { return Ok(()) };
+        let event: Value = serde_json::from_str(data).map_err(|_| self.invalid())?;
+        match event["event_type"].as_str().ok_or_else(|| self.invalid())? {
+            "error" => match event["error"]["code"].as_str() {
+                Some(
+                    "safety" | "recitation" | "language" | "prohibited_content" | "spii" | "blocklist"
+                    | "content_blocked",
+                ) => return self.finish("refusal"),
+                _ => return self.error(data.as_bytes()),
+            },
+            "step.start" if event["step"]["type"] == "thought" => self.text(None, true, report)?,
+            "step.delta" if event["delta"]["type"] == "text" => {
+                self.text(event["delta"]["text"].as_str(), false, report)?;
+            }
+            "interaction.completed" => {
+                self.finish(event["interaction"]["status"].as_str().unwrap_or("no status"))?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 /// Removes wrappers that some models add despite the schema.
@@ -490,6 +586,7 @@ pub fn chat(request: &Request<'_>, stop: &AtomicBool, report: Report<'_>) -> Res
         match api {
             Api::Ollama => turn.ollama(&line, report)?,
             Api::Anthropic => turn.anthropic(&line, report)?,
+            Api::Gemini => turn.gemini(&line, report)?,
             _ => turn.sse(&line, report)?,
         }
     }
@@ -573,6 +670,26 @@ mod tests {
             parse_models(Api::Anthropic, anthropic.as_bytes()).unwrap(),
             ["claude-haiku-5-5", "claude-opus-5-5"]
         );
+        let names = [
+            "gemini-3.8-flash",
+            "gemini-4-carbon",
+            "gemini-helium",
+            "gemini-4-live",
+            "gemini-3.8-flash-tts",
+            "gemini-3-pro-image",
+            "gemini-nano-banana-3",
+            "gemini-omni-1.2-flash",
+            "gemini-robotics-er-2-preview",
+            "gemini-transcribe-1",
+            "gemini-embedding-001",
+            "gemma-4-31b-it",
+            "lyria-4",
+        ];
+        let gemini = json!({"models": names.map(|n| json!({"name": format!("models/{n}")}))});
+        assert_eq!(
+            parse_models(Api::Gemini, gemini.to_string().as_bytes()).unwrap(),
+            ["gemini-helium", "gemini-4-carbon", "gemini-3.8-flash"]
+        );
         let many = json!({"data": (0..700).map(|i| json!({"id": format!("m{i:03}")})).collect::<Vec<_>>()});
         assert_eq!(parse_models(Api::OpenRouter, many.to_string().as_bytes()).unwrap().len(), MODELS);
     }
@@ -608,6 +725,23 @@ mod tests {
         let error = models(Api::OpenAi, Host::Loopback(port), Some("k"), &stop).unwrap_err().to_string();
         assert!(error.contains("Check the API key") && !error.contains("sk-proj"), "{error}");
         server.join().unwrap();
+        let (port, server) = serve(ok(r#"{"models":[{"name":"models/gemini-helium"}]}"#));
+        assert_eq!(models(Api::Gemini, Host::Loopback(port), Some("k-123"), &stop).unwrap(), ["gemini-helium"]);
+        let request = String::from_utf8(server.join().unwrap()).unwrap();
+        assert!(
+            request.starts_with("GET /v1/models?pageSize=1000 HTTP/1.1")
+                && request.contains("x-goog-api-key: k-123\r\n")
+                && !request.contains("Authorization"),
+            "{request}"
+        );
+        // Recorded from the live service: the wrong key is a 400, and chat errors come in a list.
+        let invalid = r#"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID","domain":"googleapis.com"}]}}"#;
+        for body in [invalid.to_owned(), format!("[{invalid}\n]")] {
+            let error = Api::Gemini.failure(400, body.as_bytes());
+            assert!(error.contains("API key not valid") && error.ends_with("Check the API key."), "{error}");
+        }
+        let error = Api::Gemini.failure(400, br#"{"error":{"code":"invalid_request","message":"Bad level"}}"#);
+        assert_eq!(error, "Gemini returned HTTP 400: Bad level.");
         let (port, server) =
             serve(ok(r#"{"error":"/home/me/.ollama/models missing"}"#).replace("200 OK", "500 Error"));
         let error = models(Api::Ollama, Host::Loopback(port), None, &stop).unwrap_err().to_string();
@@ -636,7 +770,7 @@ mod tests {
         assert_eq!(openai["response_format"]["json_schema"]["strict"], true);
         assert!(openai.get("temperature").is_none() && openai.get("provider").is_none());
         assert_eq!(body(Api::OpenRouter, "a/b", None, "hi")["provider"]["require_parameters"], true);
-        let claude = body(Api::Anthropic, "claude-opus-5-5", Some("high"), "hi");
+        let claude = body(Api::Anthropic, "claude-opus-5-6", Some("high"), "hi");
         assert_eq!(
             claude["output_config"],
             json!({"format": {"type": "json_schema", "schema": schema}, "effort": "high"})
@@ -648,6 +782,14 @@ mod tests {
         assert!(claude.get("temperature").is_none() && claude.get("thinking").is_none());
         let other = body(Api::Anthropic, "claude-haiku-5-5", None, "hi");
         assert!(other.get("fallbacks").is_none() && other["output_config"].get("effort").is_none());
+        let gemini = body(Api::Gemini, "gemini-helium", None, "hi");
+        assert_eq!(
+            gemini,
+            json!({"model": "gemini-helium", "input": "hi", "stream": true, "store": false,
+                "response_format": {"type": "text", "mime_type": "application/json", "schema": schema}})
+        );
+        let gemini = body(Api::Gemini, "gemini-helium", Some("xhigh"), "hi");
+        assert_eq!(gemini["generation_config"], json!({"thinking_level": "xhigh"}));
     }
 
     #[test]
@@ -729,6 +871,63 @@ mod tests {
     }
 
     #[test]
+    fn gemini_stream_keeps_only_the_final_text() {
+        let events = concat!(
+            "event: interaction.created\ndata: {\"interaction\":{\"id\":\"v1_1\",\"status\":\"in_progress\"},\"event_type\":\"interaction.created\"}\n\n",
+            "event: interaction.status_update\ndata: {\"status\":\"in_progress\",\"event_type\":\"interaction.status_update\"}\n\n",
+            "event: step.start\ndata: {\"index\":0,\"step\":{\"type\":\"thought\"},\"event_type\":\"step.start\"}\n\n",
+            "event: step.delta\ndata: {\"index\":0,\"delta\":{\"type\":\"thought_summary\",\"content\":{\"type\":\"text\",\"text\":\"hidden\"}},\"event_type\":\"step.delta\"}\n\n",
+            "event: step.delta\ndata: {\"index\":0,\"delta\":{\"signature\":\"abc\",\"type\":\"thought_signature\"},\"event_type\":\"step.delta\"}\n\n",
+            "event: step.stop\ndata: {\"index\":0,\"event_type\":\"step.stop\"}\n\n",
+            "event: step.start\ndata: {\"index\":1,\"step\":{\"type\":\"model_output\"},\"event_type\":\"step.start\"}\n\n",
+            "event: step.delta\ndata: {\"index\":1,\"delta\":{\"text\":\"{\\\"summary\\\":\",\"type\":\"text\"},\"event_type\":\"step.delta\"}\n\n",
+            "event: step.delta\ndata: {\"index\":1,\"delta\":{\"text\":\"\\\"OK\\\"}\",\"type\":\"text\"},\"event_type\":\"step.delta\"}\n\n",
+            "event: step.stop\ndata: {\"index\":1,\"event_type\":\"step.stop\"}\n\n",
+            "event: interaction.completed\ndata: {\"interaction\":{\"id\":\"v1_1\",\"status\":\"completed\"},\"event_type\":\"interaction.completed\"}\n\n",
+            "event: done\ndata: [DONE]\n\n",
+        );
+        let (result, seen, request) = chat_with(Api::Gemini, sse(events), Some("key-1"), "gemini-helium");
+        assert_eq!(result.unwrap(), r#"{"summary":"OK"}"#);
+        assert_eq!(
+            seen,
+            ["Connecting to Gemini", "Waiting for model", "Thinking", "Generating reply", "Reply received"]
+        );
+        assert!(request.starts_with("POST /v1/interactions HTTP/1.1"), "{request}");
+        assert!(request.contains("x-goog-api-key: key-1\r\n") && request.contains(r#""store":false"#));
+        // [DONE] alone does not complete a reply.
+        let cut = events.replace("interaction.completed", "interaction.other");
+        let (result, ..) = chat_with(Api::Gemini, sse(&cut), Some("key-1"), "gemini-helium");
+        assert!(result.unwrap_err().to_string().contains("early"));
+        for (line, expected) in [
+            (
+                r#"{"interaction":{"status":"incomplete"},"event_type":"interaction.completed"}"#,
+                "output or context limit",
+            ),
+            (
+                r#"{"interaction":{"status":"requires_continuation"},"event_type":"interaction.completed"}"#,
+                "limit",
+            ),
+            (
+                r#"{"interaction":{"status":"failed"},"event_type":"interaction.completed"}"#,
+                "unexpectedly (failed)",
+            ),
+            (r#"{"interaction":{},"event_type":"interaction.completed"}"#, "unexpectedly"),
+            (r#"{"error":{"message":"Blocked","code":"safety"},"event_type":"error"}"#, "declined"),
+            (
+                r#"{"error":{"message":"Deadline expired","code":"gateway_timeout"},"event_type":"error"}"#,
+                "Deadline expired",
+            ),
+            (r#"{"unexpected":1}"#, "invalid stream"),
+        ] {
+            let error = Turn::new(Api::Gemini)
+                .gemini(format!("data: {line}").as_bytes(), &|_| {})
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(expected), "{line}: {error}");
+        }
+    }
+
+    #[test]
     fn refusals_errors_and_truncation_return_nothing() {
         let mut turn = Turn::new(Api::Ollama);
         let error = turn.ollama(br#"{"error":"model requires more memory"}"#, &|_| {}).unwrap_err().to_string();
@@ -751,6 +950,7 @@ mod tests {
         for line in [
             r#"data: {"type":"message_delta","delta":{"stop_reason":"refusal"}}"#,
             r#"data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}"#,
+            r#"data: {"type":"message_delta","delta":{"stop_reason":"schema_enforcement_failed"}}"#,
             r#"data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
         ] {
             assert!(Turn::new(Api::Anthropic).anthropic(line.as_bytes(), &|_| {}).is_err(), "{line}");
@@ -797,6 +997,21 @@ mod tests {
             let error = models(api, api.host(), None, &stop).unwrap_err().to_string();
             assert!(error.contains("HTTP 401"), "{error}");
         }
+        // Google answers 403 without a key, and 400 with a malformed one.
+        let error = models(Api::Gemini, Api::Gemini.host(), None, &stop).unwrap_err().to_string();
+        assert!(error.contains("HTTP 403"), "{error}");
+        let error = models(Api::Gemini, Api::Gemini.host(), Some("not-a-key"), &stop).unwrap_err().to_string();
+        assert!(error.contains("HTTP 400") && error.contains("Check the API key"), "{error}");
+        let wrong = Request {
+            api: Api::Gemini,
+            host: Api::Gemini.host(),
+            key: Some("not-a-key"),
+            model: "gemini-helium",
+            effort: None,
+            prompt: "hello",
+        };
+        let error = chat(&wrong, &stop, &|_| {}).unwrap_err().to_string();
+        assert!(error.contains("HTTP 400") && error.contains("Check the API key"), "{error}");
         // OpenRouter's catalog is public.
         assert!(!models(Api::OpenRouter, Api::OpenRouter.host(), None, &stop).unwrap().is_empty());
     }

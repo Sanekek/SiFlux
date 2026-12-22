@@ -1,0 +1,244 @@
+use super::*;
+
+#[test]
+fn serial_search_copy_and_clear_preserve_measurement() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.monitor.replay(true).unwrap();
+    app.monitor.tab = 2;
+    let result = app.monitor.result.clone();
+    let press = |app: &mut App, label: &str| {
+        let pos = text_shapes(frame(app, &ctx, vec![]))
+            .find_map(|(text, rect, _)| (text == label).then(|| rect.center()))
+            .unwrap_or_else(|| panic!("Missing {label}"));
+        click(app, &ctx, pos);
+    };
+    frame(&mut app, &ctx, vec![]);
+    let icon = |name: &str| ctx.read_response(Id::new(("serial", false, name))).unwrap().rect.center();
+    click(&mut app, &ctx, icon("Autoscroll"));
+    click(&mut app, &ctx, icon("Timestamps"));
+    press(&mut app, "Search output");
+    let output = frame(&mut app, &ctx, vec![Event::Text("pass".into())]);
+    assert!(labels(output).contains("PASS 2 Hz"));
+    assert_eq!(clipboard_at(&mut app, &ctx, icon("Copy output")), "[~0.000 s] PASS 2 Hz\r\n");
+    press(&mut app, "×");
+    // Clearing the filter keeps focus in the field for the next search.
+    let output = frame(&mut app, &ctx, vec![Event::Text("xyz".into())]);
+    assert!(labels(output).contains("No matching lines"));
+    press(&mut app, "×");
+    click(&mut app, &ctx, icon("Clear output"));
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Output cleared"));
+    assert_eq!(app.monitor.result, result);
+}
+
+#[test]
+fn serial_baud_presets_custom_input_and_restore() {
+    let (fixture, mut app, ctx) = desktop();
+    app.monitor.show = true;
+    app.monitor.tab = 2;
+    app.monitor.baud = 9600;
+    let press = |app: &mut App, label: &str| {
+        frame(app, &ctx, vec![]);
+        let pos = text_shapes(frame(app, &ctx, vec![]))
+            .find_map(|(text, rect, clip)| (text == label && clip.contains(rect.center())).then(|| rect.center()))
+            .unwrap_or_else(|| panic!("Missing {label}"));
+        click(app, &ctx, pos);
+    };
+    press(&mut app, "9600 baud");
+    let position = |app: &mut App, name: &str| {
+        text_shapes(frame(app, &ctx, vec![])).find_map(|(s, rect, _)| (s == name).then(|| rect.center())).unwrap()
+    };
+    let custom = position(&mut app, "Custom baud");
+    let apply = position(&mut app, "Apply");
+    let preset = position(&mut app, "74880");
+    frame(
+        &mut app,
+        &ctx,
+        vec![
+            Event::PointerMoved(preset),
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0., -100.), modifiers: Modifiers::NONE },
+        ],
+    );
+    for _ in 0..10 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    assert!(position(&mut app, "74880").y < preset.y);
+    assert_eq!(position(&mut app, "Custom baud"), custom);
+    assert_eq!(position(&mut app, "Apply"), apply);
+    press(&mut app, "74880");
+    assert_eq!(app.monitor.baud, 74880);
+    press(&mut app, "74880 baud");
+    press(&mut app, "Custom baud");
+    frame(&mut app, &ctx, vec![Event::Text("0".into())]);
+    press(&mut app, "Apply");
+    assert_eq!(app.monitor.baud, 74880);
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    press(&mut app, "74880 baud");
+    press(&mut app, "0");
+    frame(&mut app, &ctx, vec![key(Key::A, Modifiers::COMMAND), Event::Text("123456".into())]);
+    press(&mut app, "Apply");
+    assert_eq!(app.monitor.baud, 123456);
+    app.save_preferences().unwrap();
+    drop(app);
+    assert_eq!(fixture.app().monitor.baud, 123456);
+}
+
+#[test]
+fn serial_icons_explain_actions_on_hover_even_when_disabled() {
+    let (_fixture, mut app, ctx) = desktop();
+    ctx.style_mut(|s| {
+        s.interaction.tooltip_delay = 0.;
+        s.interaction.show_tooltips_only_when_still = false;
+    });
+    for populated in [true, false] {
+        app.monitor.replay(populated).unwrap();
+        app.monitor.tab = 2;
+        frame(&mut app, &ctx, vec![Event::PointerGone]);
+        for name in ["Autoscroll", "Timestamps", "Copy output", "Clear output"] {
+            let icon = ctx.read_response(Id::new(("serial", false, name))).unwrap();
+            let disabled = !populated && matches!(name, "Copy output" | "Clear output");
+            assert_eq!(icon.enabled(), !disabled);
+            frame(&mut app, &ctx, vec![Event::PointerMoved(icon.rect.center())]);
+            for _ in 0..10 {
+                frame(&mut app, &ctx, vec![]);
+            }
+            let shown = labels(frame(&mut app, &ctx, vec![]));
+            assert!(shown.contains(name), "Missing {name} in {shown}");
+            assert_eq!(shown.contains("No output available."), disabled);
+        }
+    }
+}
+
+#[test]
+fn simulator_setup_prompts_preserve_projects_and_match_protocol() {
+    use embedded_lab::desktop::Requirement;
+    let (fixture, mut app, ctx) = desktop();
+    let root = fixture.0.join("Uno");
+    let original = app.project.clone();
+    let status = setup::Status::inspect(Ok(root.clone()));
+    app.dialog = Some(Dialog::Setup(Box::new(status)));
+    let initial = dialog_labels(&mut app, &ctx);
+    assert!(initial.contains("Simulator setup") && initial.contains("Install Uno tools"));
+    assert!(!initial.contains("Replay 1 Hz") && !initial.contains("SIFLUX_TOOLS"));
+    dialog_click(&mut app, &ctx, "Local files");
+    let local = dialog_labels(&mut app, &ctx);
+    assert!(local.contains("Browse…") && local.contains("Copy download list") && !local.contains("May download"));
+    dialog_click(&mut app, &ctx, "Install Uno tools");
+    assert!(!dialog_labels(&mut app, &ctx).contains("Enter an absolute folder path"));
+    dialog_click(&mut app, &ctx, "Copy download list");
+    assert!(dialog_labels(&mut app, &ctx).contains("List copied"));
+    dialog_click(&mut app, &ctx, "Setup details");
+    assert!(dialog_labels(&mut app, &ctx).contains("Simulator tools"));
+    dialog_click(&mut app, &ctx, "Setup details");
+    dialog_click(&mut app, &ctx, "Select a folder or paste its path");
+    frame(&mut app, &ctx, vec![Event::Text("relative".into())]);
+    dialog_click(&mut app, &ctx, "Install Uno tools");
+    assert!(dialog_labels(&mut app, &ctx).contains("Enter an absolute folder path"));
+    dialog_click(&mut app, &ctx, "Online");
+    let online = dialog_labels(&mut app, &ctx);
+    assert!(online.contains("Install Uno tools") && !online.contains("Browse…"));
+    dialog_click(&mut app, &ctx, "Local files");
+    assert!(dialog_labels(&mut app, &ctx).contains("relative"));
+    dialog_click(&mut app, &ctx, "Close");
+    assert!(!root.exists());
+    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    fs::create_dir(root.join("data")).unwrap();
+    for name in ["arduino-cli", "ready", "data/package_index.json"] {
+        fs::write(root.join(name), []).unwrap();
+    }
+    let status = setup::Status::inspect(Ok(root));
+    assert!(!status.ready());
+    app.dialog = Some(Dialog::Setup(Box::new(status)));
+    assert!(dialog_labels(&mut app, &ctx).contains("Update simulator"));
+    let buttons: Vec<_> = text_shapes(frame(&mut app, &ctx, vec![]))
+        .filter(|(s, _, _)| matches!(s.as_str(), "Update simulator" | "Close"))
+        .collect();
+    assert_eq!(buttons.len(), 2, "{buttons:?}");
+    for (_, rect, clip) in &buttons {
+        assert!(
+            clip.contains_rect(*rect) && (rect.center().y - buttons[0].1.center().y).abs() < 2.,
+            "{buttons:?}"
+        );
+    }
+    dialog_click(&mut app, &ctx, "Close");
+    assert!(app.dialog.is_none() && !app.monitor.busy());
+    assert!(app.project == original);
+    for kind in ["RGB", "Analog"] {
+        let project = Project::new(kind);
+        assert_eq!(project.snapshot("uno", true, None).unwrap().requirement, Requirement::Avr);
+        assert_eq!(project.snapshot("uno", false, None).unwrap().requirement, Requirement::None);
+    }
+}
+
+#[test]
+fn live_circuit_master_volume_follows_output_pause_and_stop() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("Analog");
+    app.monitor.sample = embedded_lab::desktop::Sample { adc_mv: None, ready: true, levels: 1 << 7, outputs: 0 };
+    let text = dialog_labels(&mut app, &ctx);
+    assert!(!text.contains("Play buzzer") && text.contains("Undriven"), "{text}");
+    assert_eq!(app.sound.requested_gain(), 0);
+    app.monitor.sample.outputs |= 1 << 7;
+    let text = dialog_labels(&mut app, &ctx);
+    for s in ["RV1 · A0", "Potentiometer", "50.0%", "BZ1", "D7", "HIGH"] {
+        assert!(text.contains(s), "{s} missing in {text}");
+    }
+    dialog_click(&mut app, &ctx, "D7");
+    assert!(dialog_labels(&mut app, &ctx).contains("On · HIGH"));
+    assert_eq!(app.sound.requested_gain(), 25);
+    app.monitor.sample.levels &= !(1 << 7);
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.sound.requested_gain(), 0);
+    app.monitor.sample.levels |= 1 << 7;
+    let control = |name| ctx.read_response(Id::new(name)).unwrap().rect.center();
+    click(&mut app, &ctx, control("circuit-mute"));
+    assert_eq!(app.sound.requested_gain(), 0);
+    click(&mut app, &ctx, control("circuit-mute"));
+    assert_eq!(app.sound.requested_gain(), 25);
+    click(&mut app, &ctx, control("circuit-volume"));
+    let output = frame(&mut app, &ctx, vec![]);
+    let pct = text_shapes(output).find(|(label, ..)| label == "25%").unwrap().1;
+    click(&mut app, &ctx, pct.left_center() - vec2(30., 0.));
+    let gain = app.sound.requested_gain();
+    assert!(gain > 50, "{gain}");
+    click(&mut app, &ctx, control("circuit-volume"));
+    dialog_click(&mut app, &ctx, "Pause");
+    assert_eq!(app.sound.requested_gain(), 0);
+    dialog_click(&mut app, &ctx, "Resume");
+    assert_eq!(app.sound.requested_gain(), gain);
+    app.wiring = false;
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.sound.requested_gain(), gain);
+    app.monitor.contacts.stop = true;
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.sound.requested_gain(), 0);
+}
+
+#[test]
+fn serial_monitor_idle_hint_matches_sketch_and_circuit_modes() {
+    let ctx = Context::default();
+    theme::setup(&ctx);
+    for (wiring, expected) in
+        [(false, "Start a live simulation (F5) to send"), (true, "Start a live simulation (F5) to send")]
+    {
+        let mut monitor = Monitor::initial(wiring);
+        monitor.tab = 2;
+        let out = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840., 220.))),
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| monitor.output(ui, false, wiring));
+            },
+        );
+        let texts: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t.contains(expected)), "wiring={wiring}: {texts:?}");
+    }
+}

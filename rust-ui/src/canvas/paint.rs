@@ -229,7 +229,7 @@ impl Canvas {
                 }
                 let points: Vec<_> = path.iter().map(|&pt| view.point(pt)).collect();
                 let mut color = self.colors.pins[&pair[0]].color();
-                p.add(Shape::line(points.clone(), Stroke::new(crate::route::CROSSING_GAP * z, PAPER)));
+                p.add(Shape::line(points.clone(), Stroke::new(crate::canvas::route::CROSSING_GAP * z, PAPER)));
                 if ghosts {
                     p.add(Shape::line(points.clone(), Stroke::new(4.8 * z, review::REMOVED)));
                     p.add(Shape::line(points.clone(), Stroke::new(2. * z, PAPER)));

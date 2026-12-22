@@ -56,7 +56,7 @@ class Installer(unittest.TestCase):
     def test_download_list_matches_installer(self):
         tools = Path(setup.__file__).parent
         pins = json.loads((tools / "archives.json").read_text())
-        source_hash = re.search(r'simavr_sha = "(.*?)"', (tools / "provision.py").read_text())[1]
+        source_hash = re.search(r'SIMAVR_SHA = "(.*?)"', (tools / "provision.py").read_text())[1]
         entries = []
 
         def fetch(host, route, path, expected, limit):
@@ -84,10 +84,10 @@ class Installer(unittest.TestCase):
 
         def build(output, source):
             self.assertEqual(source.read_bytes(), b"sim")
-            output.mkdir(mode=0o700)
+            (output / target.name).mkdir(mode=0o700, parents=True)
 
         def update(path):
-            setup.setup(target, build, self.sim, sha(b"sim"), update=True, offline=path)
+            setup.setup(self.root, build, self.sim, sha(b"sim"), update=True, offline=path)
 
         with self.assertRaises(FileNotFoundError):
             update(folder)
@@ -135,19 +135,20 @@ class Installer(unittest.TestCase):
         old = {"ready": b"original", "interactive": b"gpio", "arduino-cli": b"cli"}
         for name, data in old.items():
             (self.root / name).write_bytes(data)
-        target = self.root / "interactive-revision"
+        names = ("interactive-revision", "observe-revision")
 
         def build(folder, sim):
             self.assertEqual(sim.read_bytes(), b"sim")
-            folder.mkdir(mode=0o700)
-            (folder / "interactive").write_bytes(b"updated")
+            for name in names:
+                (folder / name).mkdir(mode=0o700, parents=True)
+                (folder / name / "worker").write_bytes(b"updated")
 
         def cancel(folder, sim):
             build(folder, sim)
             setup.stop(signal.SIGTERM, None)
 
         def update(builder):
-            setup.setup(target, builder, self.sim, sha(b"sim"), update=True)
+            setup.setup(self.root, builder, self.sim, sha(b"sim"), update=True)
 
         with self.assertRaisesRegex(SystemExit, "cancelled"):
             update(cancel)
@@ -160,8 +161,9 @@ class Installer(unittest.TestCase):
         finally:
             os.close(fd)
         update(build)
-        self.assertEqual((target / "interactive").read_bytes(), b"updated")
-        with self.assertRaisesRegex(ValueError, "already exists"):
+        for name in names:
+            self.assertEqual((self.root / name / "worker").read_bytes(), b"updated")
+        with self.assertRaisesRegex(ValueError, "preserved"):
             update(build)
         for name, data in old.items():
             self.assertEqual((self.root / name).read_bytes(), data)
@@ -170,7 +172,7 @@ class Installer(unittest.TestCase):
         self.root.mkdir(mode=0o700)
         for _ in range(2):
             with self.assertRaisesRegex(ValueError, "private"):
-                setup.setup(self.root / "revision", self.install, self.sim, sha(b"sim"), update=True)
+                setup.setup(self.root, self.install, self.sim, sha(b"sim"), update=True)
             (self.root / "ready").touch()
             self.root.chmod(0o755)
 

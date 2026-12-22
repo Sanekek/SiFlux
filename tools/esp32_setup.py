@@ -81,7 +81,7 @@ if __name__ == "__main__":
     os.umask(0o077)
     default = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share") / "SiFlux/Uno"
     try:
-        install(Path(os.getenv("M1A_HOME", default)),
+        install(Path(os.getenv("SIFLUX_TOOLS", default)),
                 Path(os.getenv("ARDUINO_ARCHIVES", Path.home() / ".arduino15/staging/packages")))
     except (OSError, ValueError, tarfile.TarError, zipfile.BadZipFile) as error:
         sys.exit(str(error))

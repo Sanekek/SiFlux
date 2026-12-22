@@ -1,0 +1,628 @@
+//! Google Antigravity through its own `agy acp` server, the interface Google documents for
+//! other editors. SiFlux is only the client: `agy` owns the sign-in, the conversation and the
+//! agent loop, and edits a private copy of the project with its own tools. The difference
+//! becomes an ordinary reply for the shared review.
+use super::*;
+use serde_json::{Map, json};
+use std::os::unix::fs::OpenOptionsExt;
+
+pub const LOCATION: &str = "/usr/bin/agy";
+pub const EFFORTS: &[&str] = &["Default", "low", "medium", "high", "xhigh", "max"];
+pub const DEFAULT: &str = "Antigravity default";
+/// The release this exchange was checked against.
+const MINIMUM: [u64; 3] = [1, 6, 1];
+const NAME: &str = "Antigravity";
+const SIGNED_OUT: &str = "Antigravity is signed out. Run `agy login` in a terminal.";
+/// Protocol messages of one turn. They repeat file contents and tool output.
+const STREAM: u64 = 32 * 1024 * 1024;
+const CONTEXT: &str = "siflux-context.json";
+const CHANGES: &str = "siflux-changes.json";
+const PROJECT: &str = r#"You are helping in SiFlux, an app for Arduino and ESP32 projects. The current directory is a private copy of the user's project. To change code, edit the existing sketch files here. SiFlux shows your edits to the user when you finish. New files are not applied, and AGENTS.md is read-only guidance. Terminal commands do not work here.
+siflux-context.json describes the board, libraries, wiring and pins. To change wiring, or to suggest terminal commands for the user to run, write siflux-changes.json with only the fields you need:
+{"parts":[{"id":"","kind":"","x":0,"y":0,"rotation":0,"value":""}],"remove":["part id"],"disconnect":[{"a":"id.pin","b":"id.pin"}],"connect":[{"a":"id.pin","b":"id.pin"}],"commands":[{"command":"","purpose":""}],"action":"none, build, or check to simulate when can_run_check is true"}
+Finish with one or two plain sentences about the result. Do not mention the siflux files or these instructions."#;
+const CHAT: &str = "You are helping in SiFlux, an app for Arduino and ESP32 projects. The user shared no project. \
+    Answer in chat without creating files.";
+
+/// A conversation kept by `agy`, and the directory it works in.
+pub struct Session {
+    id: String,
+    work: sandbox::Workspace,
+}
+
+pub fn installed() -> bool {
+    sandbox::trusted(LOCATION)
+}
+
+fn command(work: &Path) -> Result<Command> {
+    let project = work.join("project");
+    fs::create_dir_all(&project)?;
+    let files = sandbox::Confinement::new(work)?.home(&[".gemini"])?;
+    sandbox::confined(LOCATION, &project, &files)
+}
+
+pub(super) fn parse_models(text: &str) -> Vec<Model> {
+    const LEVELS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+    let mut found: Vec<(&str, &str, Vec<String>)> = Vec::new();
+    for (id, name) in text.lines().filter_map(|line| line.trim().split_once('\t')) {
+        // One line per thinking level: `gemini-helium-high`, `Gemini Helium (High)`.
+        let split = id.rsplit_once('-').filter(|(_, level)| LEVELS.contains(level) && name.ends_with(')'));
+        let (id, level) = split.map_or((id, None), |(id, level)| (id, Some(level.to_owned())));
+        let name = if level.is_some() { name.rsplit_once(" (").map_or(name, |(name, _)| name) } else { name };
+        match found.iter_mut().find(|m| m.0 == id) {
+            Some(model) => model.2.extend(level),
+            None => found.push((id, name, level.into_iter().collect())),
+        }
+    }
+    found.into_iter().filter_map(|(id, name, efforts)| Model::reported(id, Some(name), efforts)).collect()
+}
+
+/// The first entry leaves model and level to Antigravity.
+pub fn default_model() -> Model {
+    Model::reported("default", None, Vec::new()).expect("plain name").as_default(DEFAULT)
+}
+
+fn output(work: &Path, args: &[&str], seconds: u64, stop: &AtomicBool) -> Result<(bool, String)> {
+    let mut cmd = command(work)?;
+    let done =
+        sandbox::supervise(cmd.args(args), NAME, Some(""), stop, Duration::from_secs(seconds), |out, _| {
+            sandbox::bounded(out, 262144)
+        })?;
+    Ok((done.success, String::from_utf8_lossy(&done.output?).into_owned()))
+}
+
+pub fn models(stop: &AtomicBool) -> Result<Vec<Model>> {
+    if !installed() {
+        return Err(format!("{NAME} was not found at {LOCATION}.").into());
+    }
+    sandbox::workspace(|work| {
+        check_version(&mut command(work)?, NAME, MINIMUM, stop)?;
+        let mut models = parse_models(&output(work, &["models"], 30, stop)?.1);
+        if models.is_empty() {
+            return Err("Antigravity listed no models. Check `agy models` in a terminal.".into());
+        }
+        models.insert(0, default_model());
+        Ok(models)
+    })
+}
+
+/// JSON-RPC over the server's standard streams.
+struct Client<'a, R: Read, W: Write> {
+    input: BufReader<io::Take<R>>,
+    output: W,
+    calls: u64,
+    /// Text since the last tool call: the final answer once the turn ends.
+    text: String,
+    report: Report<'a>,
+}
+
+impl<'a, R: Read, W: Write> Client<'a, R, W> {
+    fn new(input: R, output: W, report: Report<'a>) -> Self {
+        Self { input: BufReader::new(input.take(STREAM)), output, calls: 0, text: String::new(), report }
+    }
+
+    fn send(&mut self, message: Value) -> io::Result<()> {
+        self.output.write_all(format!("{message}\n").as_bytes())?;
+        self.output.flush()
+    }
+
+    /// Sends one request and handles everything the server sends until its answer.
+    fn call(&mut self, method: &str, params: Value) -> io::Result<std::result::Result<Value, Value>> {
+        self.calls += 1;
+        let id = self.calls;
+        self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            if self.input.read_until(b'\n', &mut line)? == 0 {
+                return Err(invalid(NAME));
+            }
+            if line.iter().all(u8::is_ascii_whitespace) {
+                continue;
+            }
+            let mut message: Value = serde_json::from_slice(&line).map_err(|_| invalid(NAME))?;
+            if message["method"].is_string() {
+                self.receive(&message)?;
+            } else if message["id"] == id {
+                return Ok(match message.get_mut("error") {
+                    Some(error) => Err(error.take()),
+                    None => Ok(message["result"].take()),
+                });
+            }
+        }
+    }
+
+    fn receive(&mut self, message: &Value) -> io::Result<()> {
+        let params = &message["params"];
+        match message["method"].as_str() {
+            Some("session/update") => return self.update(&params["update"]),
+            // Edits to the private copy are already accepted. Anything else is declined.
+            Some("session/request_permission") => {
+                let options = params["options"].as_array().into_iter().flatten();
+                let decline = options.filter(|o| o["kind"].as_str().is_some_and(|k| k.starts_with("reject")));
+                let outcome = match decline.min_by_key(|o| o["kind"] != "reject_once") {
+                    Some(option) => json!({"outcome":"selected","optionId":option["optionId"]}),
+                    None => json!({"outcome":"cancelled"}),
+                };
+                self.send(json!({"jsonrpc":"2.0","id":message["id"],"result":{"outcome":outcome}}))?;
+            }
+            _ if message.get("id").is_some() => {
+                let error = json!({"code":-32601,"message":"Not supported"});
+                self.send(json!({"jsonrpc":"2.0","id":message["id"],"error":error}))?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn update(&mut self, update: &Value) -> io::Result<()> {
+        match update["sessionUpdate"].as_str() {
+            Some("agent_thought_chunk") => (self.report)(Progress::Stage("Thinking")),
+            Some("agent_message_chunk") => {
+                let text = update["content"]["text"].as_str().unwrap_or_default();
+                if self.text.len() + text.len() > REPLY {
+                    return Err(io::Error::other("Antigravity reply exceeded 256 KiB. Ask for a smaller change."));
+                }
+                self.text.push_str(text);
+                (self.report)(Progress::Stage("Writing reply"));
+            }
+            Some("tool_call") => {
+                // Text before a tool call is progress, not the answer.
+                if !self.text.trim().is_empty() {
+                    (self.report)(Progress::Commentary(&self.text));
+                    self.text.clear();
+                }
+                (self.report)(Progress::Stage(match update["kind"].as_str() {
+                    Some("edit" | "delete" | "move") => "Editing files",
+                    Some("read" | "search") => "Reading project",
+                    _ => "Working",
+                }));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+struct Turn<'a> {
+    cwd: &'a str,
+    resume: Option<&'a str>,
+    model: Option<&'a str>,
+    effort: Option<&'a str>,
+    /// Sent once per conversation, before the first message.
+    intro: &'a str,
+    /// What changed outside the conversation since its last turn.
+    note: &'a str,
+    request: &'a str,
+}
+
+fn failed(error: Value) -> io::Error {
+    let text = error["message"].as_str().unwrap_or_default();
+    // ACP reserves this code for a missing sign-in.
+    if error["code"] == -32000 {
+        return io::Error::other(SIGNED_OUT);
+    }
+    io::Error::other(match shown(text) {
+        Some(text) => format!("Antigravity: {text}"),
+        None => "Antigravity reported an error. Check `agy` in a terminal.".to_owned(),
+    })
+}
+
+/// Runs one turn. Returns the conversation ID and the final text.
+fn exchange(input: impl Read, output: impl Write, turn: &Turn<'_>, report: Report<'_>) -> io::Result<Vec<u8>> {
+    let mut client = Client::new(input, output, report);
+    client
+        .call(
+            "initialize",
+            json!({"protocolVersion":1,"clientCapabilities":{},
+                "clientInfo":{"name":"siflux","title":"SiFlux","version":env!("CARGO_PKG_VERSION")}}),
+        )?
+        .map_err(failed)?;
+    let mut session = None;
+    if let Some(id) = turn.resume {
+        // A conversation the user removed in Antigravity starts again.
+        let resumed =
+            client.call("session/resume", json!({"sessionId":id,"cwd":turn.cwd,"mcpServers":[]}))?.is_ok();
+        session = resumed.then(|| id.to_owned());
+    }
+    let mut prompt = format!("{}{}", turn.note, turn.request);
+    let id = match session {
+        Some(id) => id,
+        None => {
+            prompt = format!("{}\n\n{}", turn.intro, turn.request);
+            let new = client.call("session/new", json!({"cwd":turn.cwd,"mcpServers":[]}))?.map_err(failed)?;
+            new["sessionId"].as_str().ok_or_else(|| invalid(NAME))?.to_owned()
+        }
+    };
+    for (option, value) in [("mode", Some("accept-edits")), ("model", turn.model), ("thought_level", turn.effort)]
+    {
+        if let Some(value) = value {
+            client
+                .call("session/set_config_option", json!({"sessionId":id,"configId":option,"value":value}))?
+                .map_err(failed)?;
+        }
+    }
+    report(Progress::Stage("Waiting for Antigravity"));
+    client.text.clear();
+    let done = client
+        .call("session/prompt", json!({"sessionId":id,"prompt":[{"type":"text","text":prompt}]}))?
+        .map_err(failed)?;
+    // Lets the server save the conversation before it is stopped.
+    let _ = client.call("session/close", json!({"sessionId":id}));
+    match done["stopReason"].as_str() {
+        Some("end_turn") => Ok(serde_json::to_vec(&json!({"session":id,"text":client.text.trim()}))?),
+        Some("refusal") => Err(io::Error::other("Antigravity declined the request. Nothing applied.")),
+        Some("max_tokens" | "max_turn_requests") => Err(io::Error::other(
+            "Antigravity hit its limit for one turn. Nothing applied. Ask for a smaller change.",
+        )),
+        _ => Err(io::Error::other("Antigravity stopped before finishing. Nothing applied.")),
+    }
+}
+
+/// Reads a regular file the client left in its directory. Links are never followed.
+fn left(path: &Path) -> Option<String> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()
+        .filter(|f| f.metadata().is_ok_and(|m| m.is_file()))?;
+    let bytes = sandbox::bounded(file, STREAM).ok().filter(|b| b.len() as u64 <= STREAM)?;
+    String::from_utf8(bytes).ok()
+}
+
+/// Refreshes the private copy. Returns the shared files that differ from what the client last saw.
+fn stage(prompt: &str, data: &Value, project: &Path, history: bool) -> Result<Vec<String>> {
+    let shared = || data["project"]["files"].as_object().into_iter().flatten();
+    let changed = shared()
+        .filter(|(name, _)| plain(name))
+        .filter(|(name, text)| left(&project.join(name)).as_deref() != text.as_str())
+        .map(|(name, _)| name.clone())
+        .collect();
+    fs::remove_dir_all(project)?;
+    fs::create_dir(project)?;
+    mirror(prompt, project)?;
+    let mut context = data.clone();
+    if let Some(fields) = context.as_object_mut() {
+        fields.remove("request");
+        if !history {
+            fields.remove("history");
+        }
+        // Files with unusual names are not copied, so they stay readable here.
+        if let Some(files) = fields.get_mut("project").and_then(|p| p["files"].as_object_mut()) {
+            files.retain(|name, _| !plain(name));
+        }
+    }
+    fs::write(project.join(CONTEXT), serde_json::to_vec_pretty(&context)?)?;
+    Ok(changed)
+}
+
+/// Links to the private copy become plain names: `[a.h](file:///tmp/…/a.h#L2)` → `a.h`.
+fn local_names(text: &str, project: &Path) -> String {
+    let root = format!("{}/", project.display());
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("](") {
+        let (before, link) = rest.split_at(at);
+        let target = &link[2..];
+        let local = target.trim_start_matches("file://").starts_with(&root);
+        match (local, before.rfind('['), target.find(')')) {
+            (true, Some(open), Some(close)) => {
+                out += &before[..open];
+                out += &before[open + 1..];
+                rest = &target[close + 1..];
+            }
+            _ => {
+                out += before;
+                out += "](";
+                rest = target;
+            }
+        }
+    }
+    out += rest;
+    out.replace(&format!("file://{root}"), "").replace(&root, "")
+}
+
+/// Turns the edited copy into the reply every assistant returns.
+fn collect(data: &Value, project: &Path, text: &str) -> Result<String> {
+    let mut reply = json!({"summary":text,"files":[],"action":"none","contact":0,"parts":[],"remove":[],
+        "disconnect":[],"connect":[],"commands":[]});
+    let mut skipped = Vec::new();
+    if let Some(files) = data["project"]["files"].as_object() {
+        let mut edits = Vec::new();
+        for (name, before) in files.iter().filter(|(name, _)| plain(name)) {
+            match left(&project.join(name)) {
+                Some(after) if Some(after.as_str()) == before.as_str() => {}
+                Some(after) if name != "AGENTS.md" => edits.push(json!({"name":name,"text":after})),
+                _ => skipped.push(name.clone()),
+            }
+        }
+        for entry in fs::read_dir(project)? {
+            let name = entry?.file_name().to_string_lossy().into_owned();
+            if !files.contains_key(&name) && name != CONTEXT && name != CHANGES && !name.starts_with('.') {
+                skipped.push(name);
+            }
+        }
+        if !edits.is_empty() {
+            reply["action"] = json!("build");
+        }
+        reply["files"] = json!(edits);
+        if let Some(changes) = left(&project.join(CHANGES)) {
+            let changes: Map<String, Value> = serde_json::from_str(&changes)
+                .map_err(|_| "Antigravity wrote an invalid wiring change. Nothing applied. Send again.")?;
+            for field in ["action", "parts", "remove", "disconnect", "connect", "commands"] {
+                if let Some(value) = changes.get(field) {
+                    reply[field] = value.clone();
+                }
+            }
+        }
+    }
+    let mut summary = local_names(text.trim(), project);
+    if summary.is_empty() {
+        if reply["action"] == "none" && reply["parts"] == json!([]) && reply["connect"] == json!([]) {
+            return Err("Antigravity finished without an answer. Send again.".into());
+        }
+        summary = "Updated the project.".into();
+    }
+    if !skipped.is_empty() {
+        skipped.sort();
+        summary += &format!("\n\nNot applied by SiFlux: {}.", skipped.join(", "));
+    }
+    reply["summary"] = json!(summary);
+    Ok(reply.to_string())
+}
+
+pub fn request(
+    prompt: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    slot: &std::sync::Mutex<Option<Session>>,
+    stop: &AtomicBool,
+    report: Report<'_>,
+) -> Result<String> {
+    if !installed() {
+        return Err(format!("{NAME} was not found at {LOCATION}. Install the distribution package.").into());
+    }
+    // A failed or stopped turn drops the conversation; the next one starts from the saved chat.
+    let previous = slot.lock().map_err(|_| "Assistant session failed")?.take();
+    let (id, work) = match previous {
+        Some(session) => (Some(session.id), session.work),
+        None => (None, sandbox::Workspace::new()?),
+    };
+    let path = work.path();
+    if id.is_none() {
+        check_version(&mut command(path)?, NAME, MINIMUM, stop)?;
+    }
+    if !output(path, &["login", "--status"], 30, stop)?.0 {
+        return Err(SIGNED_OUT.into());
+    }
+    let (guidance, line) = prompt.rsplit_once('\n').ok_or("Missing assistant prompt")?;
+    let data: Value = serde_json::from_str(line)?;
+    let mut cmd = command(path)?;
+    let project = path.join("project");
+    let changed = stage(prompt, &data, &project, id.is_none())?;
+    let intro = if data["project"].is_null() { CHAT.to_owned() } else { format!("{PROJECT}\n{guidance}") };
+    let intro = if data["history"].as_array().is_some_and(|h| !h.is_empty()) {
+        format!("{intro}\nEarlier messages of this chat are under history in {CONTEXT}.")
+    } else {
+        intro
+    };
+    let note = if changed.is_empty() {
+        String::new()
+    } else {
+        format!("(Changed in SiFlux since your last turn: {}.)\n", changed.join(", "))
+    };
+    let turn = Turn {
+        cwd: project.to_str().ok_or("Unsupported temporary directory")?,
+        resume: id.as_deref(),
+        model,
+        effort,
+        intro: &intro,
+        note: &note,
+        request: data["request"].as_str().unwrap_or_default(),
+    };
+    report(Progress::Stage("Starting Antigravity"));
+    let done = sandbox::supervise(cmd.arg("acp"), NAME, None, stop, TURN, |out, input| {
+        exchange(out, input.expect("piped input"), &turn, report)
+    })?;
+    let answer: Value = serde_json::from_slice(&done.output?)?;
+    let reply = collect(&data, &project, answer["text"].as_str().unwrap_or_default())?;
+    let id = answer["session"].as_str().unwrap_or_default().to_owned();
+    *slot.lock().map_err(|_| "Assistant session failed")? = Some(Session { id, work });
+    Ok(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[test]
+    fn model_lines_group_thinking_levels() {
+        let text = "Fetching available models...\ngemini-helium-high\tGemini Helium (High)\n\
+            gemini-helium-low\tGemini Helium (Low)\nplain-high\tPlain High\n--bad\tBad\n";
+        let models = parse_models(text);
+        assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["gemini-helium", "plain-high"]);
+        assert_eq!(models[0].display(), "Gemini Helium");
+        assert!(models[0].accepts("high") && !models[0].accepts("xhigh") && !models[1].accepts("high"));
+        assert_eq!(default_model().display(), "Default");
+        assert!(!default_model().accepts("low"));
+    }
+
+    fn turn<'a>(resume: Option<&'a str>) -> Turn<'a> {
+        Turn {
+            cwd: "/work",
+            resume,
+            model: Some("gemini-helium"),
+            effort: Some("low"),
+            intro: "INTRO",
+            note: "NOTE ",
+            request: "Blink faster",
+        }
+    }
+
+    /// Plays recorded server lines and returns the outcome, the stages and what SiFlux sent.
+    fn play(turn: &Turn<'_>, lines: &[&str]) -> (io::Result<Value>, Vec<String>, Vec<Value>) {
+        let (seen, mut sent) = (Mutex::new(Vec::new()), Vec::new());
+        let result = exchange(lines.join("\n").as_bytes(), &mut sent, turn, &|event| {
+            let (Progress::Stage(text) | Progress::Commentary(text)) = event;
+            seen.lock().unwrap().push(text.to_owned());
+        });
+        let sent = String::from_utf8(sent).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        (result.map(|b| serde_json::from_slice(&b).unwrap()), seen.into_inner().unwrap(), sent)
+    }
+
+    const OK: [&str; 7] = [
+        r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-1"}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"result":{}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"result":{}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"result":{}}"#,
+        r#"{"jsonrpc":"2.0","id":6,"result":{"stopReason":"end_turn"}}"#,
+        r#"{"jsonrpc":"2.0","id":7,"result":{}}"#,
+    ];
+
+    #[test]
+    fn a_turn_keeps_the_final_text_and_declines_other_actions() {
+        let mut lines = OK.to_vec();
+        lines.splice(
+            5..5,
+            [
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"hidden"}}}}"#,
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Looking first."}}}}"#,
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"1","kind":"edit"}}}"#,
+                r#"{"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"never","kind":"reject_always"},{"optionId":"no","kind":"reject_once"}]}}"#,
+                r#"{"jsonrpc":"2.0","id":2,"method":"fs/read_text_file","params":{"path":"/etc/passwd"}}"#,
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done "}}}}"#,
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"now.\n"}}}}"#,
+            ],
+        );
+        let (result, seen, sent) = play(&turn(None), &lines);
+        assert_eq!(result.unwrap(), json!({"session":"s-1","text":"Done now."}));
+        assert!(["Thinking", "Looking first.", "Editing files"].iter().all(|s| seen.iter().any(|x| x == s)));
+        assert!(!seen.iter().any(|s| s.contains("hidden")));
+        let methods: Vec<_> = sent.iter().filter_map(|m| m["method"].as_str()).collect();
+        let option = "session/set_config_option";
+        assert_eq!(
+            methods,
+            ["initialize", "session/new", option, option, option, "session/prompt", "session/close"]
+        );
+        assert_eq!(sent[0]["params"]["clientInfo"]["name"], "siflux");
+        assert_eq!(sent[2]["params"]["value"], "accept-edits");
+        assert_eq!(sent[5]["params"]["prompt"][0]["text"], "INTRO\n\nBlink faster");
+        assert_eq!(sent[6]["result"]["outcome"], json!({"outcome":"selected","optionId":"no"}));
+        assert_eq!(sent[7]["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn later_turns_resume_the_conversation_or_start_again() {
+        let (result, _, sent) = play(&turn(Some("s-0")), &OK);
+        assert_eq!(result.unwrap()["session"], "s-0");
+        assert_eq!(sent[1]["method"], "session/resume");
+        assert_eq!(sent[5]["params"]["prompt"][0]["text"], "NOTE Blink faster");
+        let mut lines = vec![OK[0], r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Failed"}}"#];
+        let shifted: Vec<_> =
+            (1..7).map(|i| OK[i].replace(&format!("\"id\":{}", i + 1), &format!("\"id\":{}", i + 2))).collect();
+        lines.extend(shifted.iter().map(String::as_str));
+        let (result, _, sent) = play(&turn(Some("gone")), &lines);
+        assert_eq!(result.unwrap()["session"], "s-1");
+        assert!(sent[6]["params"]["prompt"][0]["text"].as_str().unwrap().starts_with("INTRO"));
+    }
+
+    #[test]
+    fn failures_return_no_reply() {
+        for (line, expected) in [
+            (
+                r#"{"jsonrpc":"2.0","id":6,"error":{"code":-32000,"message":"Authentication required"}}"#,
+                "agy login",
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":6,"error":{"code":-32603,"message":"Quota reached"}}"#,
+                "Antigravity: Quota reached",
+            ),
+            (r#"{"jsonrpc":"2.0","id":6,"error":{"code":-32603,"message":"at /home/me/x"}}"#, "reported an error"),
+            (r#"{"jsonrpc":"2.0","id":6,"result":{"stopReason":"refusal"}}"#, "declined"),
+            (r#"{"jsonrpc":"2.0","id":6,"result":{"stopReason":"max_tokens"}}"#, "limit"),
+            (r#"{"jsonrpc":"2.0","id":6,"result":{"stopReason":"cancelled"}}"#, "before finishing"),
+            ("not json", "invalid Antigravity"),
+            ("", "invalid Antigravity"),
+        ] {
+            let mut lines = OK.to_vec();
+            lines[5] = line;
+            if line.is_empty() {
+                lines.truncate(5);
+            }
+            let error = play(&turn(None), &lines).0.unwrap_err().to_string();
+            assert!(error.contains(expected), "{line}: {error}");
+        }
+    }
+
+    #[test]
+    fn links_into_the_private_copy_become_names() {
+        let project = Path::new("/tmp/siflux-chat-x/project");
+        for (text, expected) in [
+            ("In [timing.h](file:///tmp/siflux-chat-x/project/timing.h#L2) and `a`.", "In timing.h and `a`."),
+            ("[`a.h`](/tmp/siflux-chat-x/project/a.h), [b](https://x.y/b)", "`a.h`, [b](https://x.y/b)"),
+            ("See /tmp/siflux-chat-x/project/a.h and a[0](1)", "See a.h and a[0](1)"),
+            ("broken [a](file:///tmp/siflux-chat-x/project/a", "broken [a](a"),
+        ] {
+            assert_eq!(local_names(text, project), expected);
+        }
+    }
+
+    #[test]
+    fn edited_copies_become_one_reviewed_reply() {
+        let data = json!({"request":"x","history":[["You","hi"]],"board":"uno","project":{"name":"P","files":{
+            "P.ino":"void setup() {}\n","AGENTS.md":"rules\n","odd name.h":"#define A\n"}}});
+        let prompt = format!("guidance\n{data}");
+        sandbox::workspace(|work| {
+            let project = work.join("project");
+            fs::create_dir(&project)?;
+            assert_eq!(stage(&prompt, &data, &project, true)?, ["AGENTS.md", "P.ino"]);
+            let context: Value = serde_json::from_str(&left(&project.join(CONTEXT)).unwrap())?;
+            assert!(context.get("request").is_none() && context["history"].is_array());
+            assert_eq!(context["project"]["files"], json!({"odd name.h":"#define A\n"}));
+            // Nothing changed: an ordinary answer.
+            let reply: Value = serde_json::from_str(&collect(&data, &project, "Hello!")?)?;
+            assert_eq!(
+                (&reply["summary"], &reply["files"], &reply["action"]),
+                (&json!("Hello!"), &json!([]), &json!("none"))
+            );
+            assert!(collect(&data, &project, " ").is_err());
+            fs::write(project.join("P.ino"), "void loop() {}\n")?;
+            fs::write(project.join("AGENTS.md"), "mine\n")?;
+            fs::write(project.join("new.h"), "")?;
+            fs::write(
+                project.join(CHANGES),
+                r#"{"connect":[{"a":"uno.13","b":"led.A"}],"files":[{"name":"evil"}]}"#,
+            )?;
+            let reply: Value = serde_json::from_str(&collect(&data, &project, "Done.")?)?;
+            assert_eq!(reply["files"], json!([{"name":"P.ino","text":"void loop() {}\n"}]));
+            assert_eq!(reply["action"], "build");
+            assert_eq!(reply["connect"], json!([{"a":"uno.13","b":"led.A"}]));
+            assert_eq!(reply["summary"], "Done.\n\nNot applied by SiFlux: AGENTS.md, new.h.");
+            // A link is never followed.
+            fs::remove_file(project.join("P.ino"))?;
+            std::os::unix::fs::symlink("/etc/passwd", project.join("P.ino"))?;
+            let reply = collect(&data, &project, "Done.")?;
+            assert!(!reply.contains("root:") && reply.contains("AGENTS.md, P.ino, new.h"), "{reply}");
+            // The next turn starts from the current project and names what differs.
+            assert_eq!(stage(&prompt, &data, &project, false)?, ["AGENTS.md", "P.ino"]);
+            assert!(stage(&prompt, &data, &project, false)?.is_empty());
+            assert!(!project.join("new.h").exists() && !project.join(CHANGES).exists());
+            assert!(!left(&project.join(CONTEXT)).unwrap().contains("history"));
+            fs::write(project.join(CHANGES), "nope")?;
+            assert!(collect(&data, &project, "Done.").is_err());
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    #[ignore = "account: Antigravity, no prompt"]
+    fn live_antigravity_lists_models() {
+        let models = models(&AtomicBool::default()).unwrap();
+        eprintln!("{:?}", models.iter().map(Model::display).collect::<Vec<_>>());
+        assert!(models.len() > 1);
+    }
+}

@@ -1,6 +1,5 @@
 use crate::{
     Result,
-    canvas::TEAL,
     project::{Project, Snapshot},
     theme::*,
 };
@@ -15,6 +14,7 @@ use std::{
 
 pub(crate) mod analyzer;
 pub(crate) mod build_view;
+pub mod history;
 mod serial;
 
 struct Worker {
@@ -24,7 +24,6 @@ struct Worker {
 }
 impl Drop for Monitor {
     fn drop(&mut self) {
-        #[cfg(target_os = "linux")]
         if let Some(mut physical) = self.physical.take() {
             physical.disconnect();
         }
@@ -91,11 +90,8 @@ pub enum Destination {
 #[derive(Default)]
 pub struct Monitor {
     pub destination: Destination,
-    #[cfg(target_os = "linux")]
     pub firmware: Option<Arc<embedded_lab::desktop::ports::upload::Firmware>>,
-    #[cfg(target_os = "linux")]
-    physical: Option<crate::serial_port::Physical>,
-    #[cfg(target_os = "linux")]
+    physical: Option<crate::device::serial::Physical>,
     pub connect_requested: bool,
     pub(crate) analyzer: analyzer::Analyzer,
     pub contacts: Contacts,
@@ -162,37 +158,29 @@ impl Monitor {
         let (baud, zoom, options) = (self.baud, self.zoom, self.serial.options);
         let build_history = self.build.preserve_history();
         let destination = std::mem::take(&mut self.destination);
-        #[cfg(target_os = "linux")]
-        let physical = self.physical.take().filter(crate::serial_port::Physical::is_active);
+        let physical = self.physical.take().filter(crate::device::serial::Physical::is_active);
         *self = Self::default();
         self.baud = baud;
         self.zoom = zoom;
         self.serial.options = options;
         self.build.restore_history(build_history);
         self.destination = destination;
-        #[cfg(target_os = "linux")]
-        {
-            self.physical = physical;
-        }
+        self.physical = physical;
     }
-    #[cfg(target_os = "linux")]
-    pub(crate) fn set_physical(&mut self, session: crate::serial_port::Physical) {
+    pub(crate) fn set_physical(&mut self, session: crate::device::serial::Physical) {
         self.baud = session.baud;
         self.serial.cleared = 0;
         self.playback = None;
         self.physical = Some(session);
     }
-    #[cfg(target_os = "linux")]
     pub(crate) fn disconnect_physical(&mut self) {
         if let Some(physical) = &mut self.physical {
             physical.disconnect();
         }
     }
-    #[cfg(target_os = "linux")]
     pub(crate) fn physical_active(&self) -> bool {
-        self.physical.as_ref().is_some_and(crate::serial_port::Physical::is_active)
+        self.physical.as_ref().is_some_and(crate::device::serial::Physical::is_active)
     }
-    #[cfg(target_os = "linux")]
     pub(crate) fn release_physical(&mut self) -> bool {
         let was_active = self.physical_active();
         self.disconnect_physical();
@@ -243,7 +231,6 @@ impl Monitor {
         self.result = value;
     }
     pub fn poll(&mut self, ctx: &Context) {
-        #[cfg(target_os = "linux")]
         if let Some(physical) = &mut self.physical
             && physical.poll()
         {
@@ -271,7 +258,6 @@ impl Monitor {
                     if let Some(batch) = done.op.take_capture() {
                         self.analyzer.append(batch);
                     }
-                    #[cfg(target_os = "linux")]
                     if result["firmware"].is_object() && result.get("error").is_none() {
                         self.firmware = done.op.take_firmware().map(Arc::new);
                     }
@@ -372,7 +358,6 @@ impl Monitor {
             }
             left += width;
         }
-        #[cfg(target_os = "linux")]
         let controls_need = if self.tab == 0 {
             295.
         } else if self.physical.is_some() {
@@ -380,8 +365,6 @@ impl Monitor {
         } else {
             410.
         };
-        #[cfg(not(target_os = "linux"))]
-        let controls_need = if self.tab == 0 { 295. } else { 410. };
         let second_line = (self.tab == 0 || self.tab == 2) && area.width() - left < controls_need;
         if self.tab == 0 || self.tab == 2 {
             let (ctrl_left, top, h) =
@@ -587,18 +570,12 @@ fn failures_reveal_build_output() {
     assert!(monitor.data.contains("All runs kept"));
 }
 
-// Older workers report the ADC requirement without identifying the offending pin.
+// The worker reports the ADC requirement without identifying the offending pin.
 // Use the approved snapshot, never the currently edited wiring.
 fn explain_adc_failure(result: &mut Value, snapshot: &[u8]) {
     if result["error"] != "offline tool failed"
         || !result["log"].as_str().is_some_and(|log| {
-            log.lines().any(|l| {
-                matches!(
-                    l,
-                    "Digital simulation failed: analogRead requires a connected A0-A5 channel"
-                        | "Digital simulation failed: analogRead requires a connected ADC channel"
-                )
-            })
+            log.lines().any(|l| l == "Digital simulation failed: analogRead requires a connected ADC channel")
         })
     {
         return;
@@ -615,7 +592,7 @@ fn explain_adc_failure(result: &mut Value, snapshot: &[u8]) {
 
 #[test]
 fn disconnected_adc_explains_wiring_and_preserves_log() {
-    let log = "Digital simulation failed: analogRead requires a connected A0-A5 channel\n";
+    let log = "Digital simulation failed: analogRead requires a connected ADC channel\n";
     let mut failure = json!({"error":"offline tool failed","log":log});
     explain_adc_failure(&mut failure, &Project::new("Analog").snapshot("uno", true, None).unwrap().bytes);
     assert!(failure["error"].as_str().unwrap().contains("Connected inputs: A0."));

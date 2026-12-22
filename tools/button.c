@@ -1,4 +1,4 @@
-// Uno Rev3, simavr 1.7. Keep the original M1 observer independently reproducible.
+// Private simavr 1.7 worker for the Uno button and LED kit.
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -132,7 +132,7 @@ fn host_samples_and_failed_captures_never_show_calculated_timing() {
 // The two PORTD bits change on the same instruction boundary. At 16 MHz
 // the loop is 1600 cycles with a 400-cycle D7 pulse and a one-cycle D5 pulse.
 #[test]
-#[ignore = "requires explicit approval for the Uno timing fixture and current offline simavr worker"]
+#[ignore = "simulator avr: capture timing"]
 fn uno_capture_timing() {
     use std::collections::BTreeMap;
     let mut graph: Value = serde_json::from_str(include_str!("../../../../fixtures/analog.json")).unwrap();

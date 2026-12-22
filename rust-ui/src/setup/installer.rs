@@ -27,7 +27,6 @@ fn command(root: &Path, action: Action, offline: Option<&Path>) -> Command {
         "uno_setup.py",
         "archives.json",
         "observe.c",
-        "observe_clock.c",
         "button.c",
         "interactive.c",
         "disabled.c",
@@ -37,13 +36,12 @@ fn command(root: &Path, action: Action, offline: Option<&Path>) -> Command {
     cmd.env_clear()
         .current_dir("/")
         .env("PATH", "/usr/bin:/bin")
-        .env("M1A_HOME", root)
+        .env("SIFLUX_TOOLS", root)
         .args(["-I", "-S", "-c", BOOT])
         .arg(files.to_string())
         .arg(match action {
             Action::Install => "--desktop-install",
             Action::Update => "--desktop-update",
-            Action::Observer => "--desktop-observer",
         })
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -168,9 +166,9 @@ fn only_explicit_local_setup_passes_an_offline_directory() {
 }
 
 #[test]
-#[ignore = "explicit Linux setup only, pinned archives, isolated network"]
+#[ignore = "network: downloads tools into a new SIFLUX_TOOLS, see SIFLUX_SETUP_TEST"]
 fn provision_selected_folder() -> Result<()> {
-    let root = PathBuf::from(env::var_os("M1A_HOME").ok_or("Specify a private M1A_HOME")?);
+    let root = PathBuf::from(env::var_os("SIFLUX_TOOLS").ok_or("Specify a private SIFLUX_TOOLS")?);
     let status = Status::inspect(Ok(root.clone()));
     let action = match env::var("SIFLUX_SETUP_TEST").as_deref() {
         Ok("install") => Action::Install,
@@ -182,6 +180,6 @@ fn provision_selected_folder() -> Result<()> {
     while !job.poll()? {
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert_eq!(inspect(&root)?, Simulator::Current);
+    assert!(inspect(&root)?);
     Ok(())
 }

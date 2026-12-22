@@ -10,14 +10,8 @@ const BAUD_RATES: &[u32] = &[
     1500000, 2000000, 3000000, 4000000,
 ];
 
-fn baud_picker(ui: &mut Ui, baud: &mut u32, draft: &mut String, physical_linux: bool) {
-    #[cfg(target_os = "linux")]
-    let supported = |rate: u32| !physical_linux || embedded_lab::desktop::ports::monitor::is_supported_baud(rate);
-    #[cfg(not(target_os = "linux"))]
-    let supported = |_: u32| {
-        let _ = physical_linux;
-        true
-    };
+fn baud_picker(ui: &mut Ui, baud: &mut u32, draft: &mut String, physical: bool) {
+    let supported = |rate: u32| !physical || embedded_lab::desktop::ports::monitor::is_supported_baud(rate);
     ComboBox::from_id_salt("serial-baud")
         .width(114.)
         .height(360.)
@@ -306,13 +300,10 @@ impl Monitor {
         if self.baud == 0 {
             self.baud = 9600;
         }
-        #[cfg(target_os = "linux")]
         let (source, physical_active) = match &self.physical {
             Some(p) => (Some(&p.data), p.is_active()),
             None => (None, false),
         };
-        #[cfg(not(target_os = "linux"))]
-        let (source, physical_active): (Option<&(u64, Vec<u8>)>, bool) = (None, false);
         let stream = source.unwrap_or(&self.uart);
         let omitted = stream.0.saturating_sub(stream.1.len() as u64);
         let omitted = if source.is_some() {
@@ -322,7 +313,6 @@ impl Monitor {
         };
         let has_bytes = !stream.1.is_empty();
         let total = omitted + stream.1.len() as u64;
-        #[cfg(target_os = "linux")]
         let physical_status =
             self.physical.as_ref().map(|p| (p.status_label(), p.location.clone(), p.rx_burst, p.tx_error.clone()));
         let busy = self.busy();
@@ -332,7 +322,6 @@ impl Monitor {
         let on_board = matches!(self.destination, super::Destination::Board(_));
         let view = &mut self.serial;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            #[cfg(target_os = "linux")]
             if physical_active {
                 if ui.button("Disconnect").on_hover_text("Close the port and release its lock.").clicked() {
                     disconnect = true;
@@ -355,7 +344,6 @@ impl Monitor {
             }
             baud_picker(ui, &mut self.baud, &mut view.baud_draft, physical_active);
             ui.add(Label::new(RichText::new(format!("{total} bytes · {omitted} omitted")).weak()).truncate());
-            #[cfg(target_os = "linux")]
             if let Some(((color, label), location, rx_burst, tx_error)) = physical_status {
                 let mut content_w = 8. + 6. + ui.painter().layout_no_wrap(label.clone(), FontId::monospace(12.), color).size().x;
                 if rx_burst {
@@ -388,7 +376,6 @@ impl Monitor {
                 });
             }
         });
-        #[cfg(target_os = "linux")]
         if physical_active
             && self.baud != prev_baud
             && let Some(physical) = &mut self.physical
@@ -396,37 +383,21 @@ impl Monitor {
         {
             self.baud = physical.baud;
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = prev_baud;
-        #[cfg(target_os = "linux")]
         if disconnect {
             self.disconnect_physical();
         }
-        #[cfg(target_os = "linux")]
         if connect {
             self.connect_requested = true;
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = (disconnect, connect);
     }
 
     pub(super) fn serial(&mut self, ui: &mut Ui, wiring: bool) {
-        #[cfg(target_os = "linux")]
-        let physical_info = self.physical.as_ref().map(|p| (p.is_active(), p.allow_tx, p.tx_pending));
-        #[cfg(target_os = "linux")]
-        if physical_info.is_none() && self.result["measurement"]["uart_port"] == "Serial1" {
+        let physical = self.physical.as_ref().map(|p| (p.is_active(), p.allow_tx, p.tx_pending));
+        if physical.is_none() && self.result["measurement"]["uart_port"] == "Serial1" {
             ui.label("Serial1 (UART1) output · USB Serial is unavailable.");
         }
-        #[cfg(not(target_os = "linux"))]
-        if self.result["measurement"]["uart_port"] == "Serial1" {
-            ui.label("Serial1 (UART1) output · USB Serial is unavailable.");
-        }
-        #[cfg(target_os = "linux")]
-        let physical_active_banner = physical_info.is_some();
-        #[cfg(not(target_os = "linux"))]
-        let physical_active_banner = false;
-        let live_worker = !physical_active_banner
-            && self.worker.as_ref().is_some_and(|w| w.interactive && !w.handle.is_finished());
+        let live_worker =
+            physical.is_none() && self.worker.as_ref().is_some_and(|w| w.interactive && !w.handle.is_finished());
         if live_worker {
             let board = self.source.as_ref().map(|(_, b)| b.as_str()).unwrap_or_default();
             let mode = esp_uart_mode(board);
@@ -491,10 +462,7 @@ impl Monitor {
                 });
             ui.add_space(2.);
         }
-        #[cfg(target_os = "linux")]
         let stream = self.physical.as_ref().map_or(&self.uart, |p| &p.data);
-        #[cfg(not(target_os = "linux"))]
-        let stream = &self.uart;
         let omitted = stream.0.saturating_sub(stream.1.len() as u64);
         let view = &mut self.serial;
         let mut n = stream.1.len();
@@ -539,11 +507,7 @@ impl Monitor {
         ui.separator();
         let area = ui.available_rect_before_wrap();
         let (lines, composer) = area.split_top_bottom_at_y((area.bottom() - 31.).max(area.top()));
-        #[cfg(target_os = "linux")]
-        let physical_mode = physical_info;
-        #[cfg(not(target_os = "linux"))]
-        let physical_mode: Option<(bool, bool, bool)> = None;
-        let op = if physical_mode.is_some() {
+        let op = if physical.is_some() {
             None
         } else {
             self.worker.as_ref().filter(|w| w.interactive && !w.handle.is_finished()).map(|w| &w.op)
@@ -554,7 +518,7 @@ impl Monitor {
             super::Destination::Board(None) => Some("Choose a USB port in the toolbar to send".to_owned()),
             super::Destination::Simulator => None,
         };
-        let unavailable = if let Some((active, allow_tx, pending)) = physical_mode {
+        let unavailable = if let Some((active, allow_tx, pending)) = physical {
             if !allow_tx {
                 Some("Read-only session · enable TX when connecting")
             } else if !active {
@@ -584,27 +548,19 @@ impl Monitor {
                 },
             }
         };
-        let composer_live = physical_mode
+        let composer_live = physical
             .map_or(op.is_some() && esp_mode != Some(EspUartMode::TxOnly), |(active, allow_tx, _)| {
                 active && allow_tx
             });
-        #[cfg(target_os = "linux")]
-        let physical = self.physical.as_mut();
-        #[cfg(not(target_os = "linux"))]
-        let physical: Option<&mut ()> = None;
+        let port = self.physical.as_mut();
         view.composer(
             &mut pane(ui, composer, "serial-composer"),
             self.preview,
             unavailable,
             composer_live,
-            |bytes| {
-                #[cfg(target_os = "linux")]
-                if let Some(p) = physical {
-                    return p.send(bytes);
-                }
-                #[cfg(not(target_os = "linux"))]
-                let _ = physical;
-                op.is_some_and(|op| op.send_uart(bytes))
+            |bytes| match port {
+                Some(port) => port.send(bytes),
+                None => op.is_some_and(|op| op.send_uart(bytes)),
             },
         );
         // The wiring scrollbar uses the panel color for inactive widgets.
@@ -614,7 +570,7 @@ impl Monitor {
             scroll_style(&mut lines);
         }
         let row_height = lines.text_style_height(&TextStyle::Monospace);
-        let not_connected = physical_mode.is_none() && op.is_none() && board_hint.is_some();
+        let not_connected = physical.is_none() && op.is_none() && board_hint.is_some();
         lines.spacing_mut().item_spacing.y = 0.;
         let rows = output.split_terminator('\n').count().max(1);
         let mut scroll = ScrollArea::both()
@@ -799,7 +755,7 @@ fn autoscroll_pauses_and_resumes() {
 }
 
 #[test]
-#[ignore = "release serial layout and tessellation benchmark"]
+#[ignore = "benchmark: release mode"]
 fn serial_render_benchmark() {
     let ctx = Context::default();
     crate::theme::setup(&ctx);
@@ -831,7 +787,7 @@ fn serial_render_benchmark() {
 }
 
 #[test]
-#[ignore = "60-second 1 MB/s serial replay benchmark"]
+#[ignore = "benchmark: 60 s, release mode"]
 fn serial_replay_1mbps_60s() {
     const RING_LIMIT: usize = 1_048_576;
     const TARGET_BYTES: u64 = 60_000_000;
@@ -898,24 +854,20 @@ fn serial_replay_1mbps_60s() {
         std::hint::black_box(ctx.tessellate(out.shapes, out.pixels_per_point));
         frame_us.push(t0.elapsed().as_micros());
 
-        if frame % (10 * FPS) == 0 || frame == 5 * FPS {
-            #[cfg(target_os = "linux")]
-            if let Ok(text) = std::fs::read_to_string("/proc/self/smaps_rollup") {
-                let mut rss = 0u64;
-                let mut priv_dirty = 0u64;
-                for line in text.lines() {
-                    if let Some(v) = line.strip_prefix("Rss:") {
-                        rss = v.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
-                    } else if let Some(v) = line.strip_prefix("Private_Dirty:") {
-                        priv_dirty = v.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
-                    }
-                }
-                eprintln!(
-                    "t={:2}s total={total} retained={} omitted={omitted} rss={rss} KiB priv={priv_dirty} KiB",
-                    frame / FPS,
-                    ring.len()
-                );
-            }
+        if (frame % (10 * FPS) == 0 || frame == 5 * FPS)
+            && let Ok(text) = std::fs::read_to_string("/proc/self/smaps_rollup")
+        {
+            let kib = |field: &str| {
+                let line = text.lines().find_map(|line| line.strip_prefix(field));
+                line.and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()).unwrap_or(0)
+            };
+            eprintln!(
+                "t={:2}s total={total} retained={} omitted={omitted} rss={} KiB priv={} KiB",
+                frame / FPS,
+                ring.len(),
+                kib("Rss:"),
+                kib("Private_Dirty:")
+            );
         }
 
         let due = Duration::from_nanos(frame * 1_000_000_000 / FPS);

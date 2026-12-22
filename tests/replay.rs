@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 fn replay(bytes: &[u8], exit: i32) -> Value {
     let mut child = Command::new(env!("CARGO_BIN_EXE_embedded-lab"))
         .arg("replay")
-        .env_remove("M1A_HOME")
+        .env_remove("SIFLUX_TOOLS")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -20,17 +20,23 @@ fn replay(bytes: &[u8], exit: i32) -> Value {
     serde_json::from_slice(&result.stdout).unwrap()
 }
 
+/// Real simavr runs. The scorer may change, these verdicts may not.
 #[test]
-fn original_measurements_replay_without_tools() {
-    for (bytes, status, count, violation) in [
-        (&include_bytes!("../evidence/m1a/simavr/2hz/trace.json")[..], 0, 6, None),
-        (&include_bytes!("../evidence/m1a/simavr/1hz/trace.json")[..], 1, 2, Some(32_183_295u64)),
+fn recorded_runs_keep_their_verdicts() {
+    for (name, exit, reason, intervals, violation, period) in [
+        ("2hz", 0, "within_bounds", 6, None, Some(8_000_006)),
+        ("repaired", 0, "within_bounds", 6, None, Some(8_000_006)),
+        ("1hz", 1, "period", 2, Some(32_183_295u64), Some(16_000_006u64)),
+        ("stuck-high", 1, "insufficient_intervals", 0, Some(64_000_000), None),
+        ("pullup", 1, "not_output", 0, Some(8_000_000), None),
     ] {
-        let report = replay(bytes, status);
-        assert_eq!(report["interval_count"], count);
-        assert_eq!(report["first_violation_cycle"], serde_json::json!(violation));
-        assert_eq!(report["backend"], "replay");
-        assert_eq!(report["schema"], 1);
+        let trace = std::fs::read(format!("tests/recorded/{name}.json")).unwrap();
+        let report = replay(&trace, exit);
+        assert_eq!(report["reason"], reason, "{name}");
+        assert_eq!(report["interval_count"], intervals, "{name}");
+        assert_eq!(report["first_violation_cycle"], serde_json::json!(violation), "{name}");
+        assert_eq!(report["measured"]["period_cycles"], serde_json::json!(period), "{name}");
+        assert_eq!((&report["backend"], &report["schema"]), (&"replay".into(), &1.into()));
     }
 }
 
@@ -159,24 +165,4 @@ fn direction_and_level_at_the_scoring_boundary() {
     assert_eq!(score(&t).reason, "insufficient_intervals");
     t.events[1].cycle += 1;
     assert_eq!(score(&t).reason, "not_output");
-}
-
-#[test]
-fn every_exported_firmware_case_replays() {
-    for (id, status) in [("2hz", 0), ("1hz", 1), ("stuck-high", 1), ("pullup", 1)] {
-        let dir = std::path::Path::new("evidence/m1b/linux-x86_64").join(id);
-        let manifest: Value = serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
-        let report = replay(&std::fs::read(dir.join("trace.json")).unwrap(), status);
-        for key in [
-            "verdict",
-            "reason",
-            "expected",
-            "interval_count",
-            "measured",
-            "first_violation_cycle",
-            "observed_output",
-        ] {
-            assert_eq!(report[key], manifest["summary"][key], "{id} {key}");
-        }
-    }
 }

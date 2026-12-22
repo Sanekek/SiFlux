@@ -1,18 +1,21 @@
 //! Fusion palette and logical geometry from the original SiFlux desktop.
-use crate::provider::Provider;
+use crate::assistant::provider::Provider;
 use eframe::egui::*;
 pub const fn rgb(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 pub const PANEL: Color32 = rgb(0x1a1b1d);
+pub const HEADER: Color32 = rgb(0x1e1f22);
 pub const PAPER: Color32 = rgb(0x131416);
 pub const INK: Color32 = rgb(0xe0e1e3);
 pub const MUTED: Color32 = rgb(0xadafb4);
 pub const BORDER: Color32 = rgb(0x38393c);
 pub const FIELD: Color32 = rgb(0x151618);
 pub const BUTTON_BORDER: Stroke = Stroke { width: 1., color: rgb(0x454649) };
-/// Simulator destination accent; USB board destinations use `canvas::TEAL`.
+/// Simulator destination accent; USB board destinations use [`TEAL`].
 pub const SIM: Color32 = rgb(0x8fa8ff);
+/// Accent for USB boards, selection and progress.
+pub const TEAL: Color32 = rgb(0x48d4be);
 pub const SEP: Stroke = Stroke { width: 1., color: BORDER };
 
 pub fn setup(ctx: &Context) {
@@ -109,6 +112,22 @@ pub fn tab(ui: &mut Ui, x: f32, label: &str, width: f32, on: bool) -> Response {
         if on { Color32::WHITE } else { MUTED },
     );
     res
+}
+/// Paints a dialog title bar and returns its area for an icon and title.
+pub fn dialog_header(ui: &mut Ui, width: f32, height: f32) -> Rect {
+    let (header, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(header, CornerRadius { nw: 3, ne: 3, ..Default::default() }, HEADER);
+    p.hline(header.x_range(), header.bottom() - 0.5, SEP);
+    header
+}
+pub fn dialog_button(ui: &mut Ui, label: &str, width: f32, primary: bool, color: Color32) -> Response {
+    let widgets = &mut ui.visuals_mut().widgets;
+    widgets.inactive.weak_bg_fill = if primary { BORDER } else { rgb(0x222326) };
+    widgets.hovered.weak_bg_fill = rgb(if primary { 0x46484c } else { 0x292a2d });
+    widgets.hovered.expansion = 0.;
+    let button = Button::new(RichText::new(label).color(color)).corner_radius(2);
+    ui.add_sized([width, 30.], button)
 }
 pub fn gradient(p: &Painter, r: Rect, from: Color32, to: Color32) {
     let mut mesh = Mesh::default();
@@ -219,11 +238,11 @@ impl ChatBtnStyle {
             }
             Self::Primary => {
                 if active {
-                    (rgb(0x224540), Stroke::new(1_f32, crate::TEAL), Color32::WHITE)
+                    (rgb(0x224540), Stroke::new(1_f32, TEAL), Color32::WHITE)
                 } else if hovered {
-                    (rgb(0x29524c), Stroke::new(1_f32, crate::TEAL), Color32::WHITE)
+                    (rgb(0x29524c), Stroke::new(1_f32, TEAL), Color32::WHITE)
                 } else {
-                    (rgb(0x1f3c38), Stroke::new(1_f32, rgb(0x367b70)), crate::TEAL)
+                    (rgb(0x1f3c38), Stroke::new(1_f32, rgb(0x367b70)), TEAL)
                 }
             }
             Self::Amber => {
@@ -487,7 +506,7 @@ pub fn chat_menu_row(
     }
     let mut right = rect.right() - 8.;
     if check_right && selected {
-        paint_checkmark(p, pos2(right - 5., rect.center().y), crate::TEAL);
+        paint_checkmark(p, pos2(right - 5., rect.center().y), TEAL);
         right -= 16.;
     } else if let Some((meta_text, meta_color)) = meta {
         let meta_galley = p.layout_no_wrap(meta_text.to_owned(), FontId::monospace(12.), meta_color);
@@ -499,7 +518,7 @@ pub fn chat_menu_row(
     let fg = if !enabled {
         rgb(0x6c6e74)
     } else if selected {
-        crate::TEAL
+        TEAL
     } else if hovered {
         Color32::WHITE
     } else {
@@ -573,7 +592,7 @@ pub fn chat_row(
     } else {
         rect.right() - 8.
     };
-    let line = single_line(p, title, 13., if selected { crate::TEAL } else { INK }, right - left);
+    let line = single_line(p, title, 13., if selected { TEAL } else { INK }, right - left);
     let shortened = line.elided;
     p.galley(pos2(left, rect.top() + 6.), line, INK);
     let detail = single_line(p, detail, 11.5, MUTED, right - left);
@@ -583,7 +602,7 @@ pub fn chat_row(
         paint_trash_icon(p, slot(1.).center(), color(&delete));
     }
     if pinned {
-        paint_pin_icon(p, slot(0.).center(), if pin.hovered() { Color32::WHITE } else { crate::TEAL }, true);
+        paint_pin_icon(p, slot(0.).center(), if pin.hovered() { Color32::WHITE } else { TEAL }, true);
     } else if hovered {
         paint_pin_icon(p, slot(0.).center(), color(&pin), false);
     }
@@ -626,7 +645,7 @@ pub fn chat_message(ui: &mut Ui, role: &str, body: &str) {
             });
     } else {
         ui.horizontal(|ui| {
-            ui.colored_label(crate::TEAL, role);
+            ui.colored_label(TEAL, role);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if chat_button(ui, "Copy reply", ChatBtnStyle::Quiet, true, 24., None, false, None)
                     .on_hover_text("Copy assistant reply")

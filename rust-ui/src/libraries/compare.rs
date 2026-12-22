@@ -2,7 +2,7 @@
 use super::{Change, PREFIX};
 use crate::{
     App,
-    diff::{self, Side},
+    project::diff::{self, Side},
     theme::*,
 };
 use eframe::egui::*;

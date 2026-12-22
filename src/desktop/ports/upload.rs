@@ -221,10 +221,6 @@ pub struct Lease {
 
 impl Lease {
     /// A failed check permanently invalidates the session.
-    pub fn revalidate(self) -> Result<Self> {
-        self.check(Path::new(SYS))
-    }
-
     fn check(self, sys: &Path) -> Result<Self> {
         self.validate(sys)?;
         Ok(self)

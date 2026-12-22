@@ -1,11 +1,10 @@
 mod installer;
-use crate::{Book, Result};
-use embedded_lab::desktop::{Requirement, Simulator, simulator};
+use embedded_lab::desktop::simulator_ready;
 use installer::Job;
 
 use crate::{
-    App,
-    theme::{INK, MUTED, SEP, rgb, text},
+    Book, Result,
+    theme::{HEADER, INK, MUTED, SEP, dialog_button, dialog_header, rgb, text},
 };
 use eframe::egui::*;
 use std::{
@@ -17,7 +16,6 @@ use std::{
 enum Action {
     Install,
     Update,
-    Observer,
 }
 
 fn data_path(xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
@@ -33,49 +31,47 @@ pub fn data_dir() -> Option<PathBuf> {
 fn resolve(custom: Option<PathBuf>, data: Option<PathBuf>) -> Result<PathBuf> {
     let path = custom
         .or_else(|| data.map(|p| p.join("Uno")))
-        .ok_or("Set HOME or M1A_HOME. See Tools → Simulator setup.")?;
+        .ok_or("Set HOME or SIFLUX_TOOLS. See Tools → Simulator setup.")?;
     if !path.is_absolute() || path.components().any(|c| c == std::path::Component::ParentDir) {
-        return Err("Use an absolute tool folder without traversal. Check M1A_HOME and XDG_DATA_HOME.".into());
+        return Err("Use an absolute tool folder without traversal. Check SIFLUX_TOOLS and XDG_DATA_HOME.".into());
     }
     Ok(path)
 }
 
 pub fn tools() -> Result<PathBuf> {
-    resolve(env::var_os("M1A_HOME").map(Into::into), data_dir())
+    resolve(env::var_os("SIFLUX_TOOLS").map(Into::into), data_dir())
 }
 
-fn inspect(path: &Path) -> Result<Simulator> {
+/// Whether this installation has the simulator this version needs.
+fn inspect(path: &Path) -> Result<bool> {
     if !path.try_exists()? {
         return Err("Install the tools to build and run Uno sketches.".into());
     }
-    if !path.join("ready").is_file() {
-        return Err("Incomplete Uno installation. Keep this folder intact and select a fresh M1A_HOME.".into());
-    }
-    let support = simulator(path).map_err(|e| {
-        format!("Cannot verify the Uno simulator. {e}. Check folder permissions or choose a fresh M1A_HOME.")
-    })?;
-    for name in ["arduino-cli", "observe", "data/package_index.json"] {
+    for name in ["ready", "arduino-cli", "data/package_index.json"] {
         if !path.join(name).is_file() {
-            return Err(format!("Missing {name}. Select an existing Uno installation or install into a fresh folder. Keep the original folder intact.").into());
+            return Err(format!(
+                "Incomplete Uno installation: {name} is missing. Move {} away, then install again.",
+                path.display()
+            )
+            .into());
         }
     }
-    Ok(support)
+    simulator_ready(path)
 }
 
 pub struct Status {
-    support: Option<Simulator>,
+    ready: bool,
     book: String,
     root: Option<PathBuf>,
     detail: String,
     action: Option<Action>,
-    observer_update: bool,
     job: Option<Job>,
     feedback: String,
     details_open: bool,
     copied: bool,
     offline: bool,
     folder: String,
-    pending: Option<crate::folder::Request>,
+    pending: Option<crate::project::folder::Request>,
 }
 
 impl Status {
@@ -87,28 +83,16 @@ impl Status {
 
     pub(super) fn inspect(root: Result<PathBuf>) -> Self {
         let check = root.as_ref().map_err(|e| e.to_string()).and_then(|p| inspect(p).map_err(|e| e.to_string()));
-        let support = check.as_ref().ok().copied();
+        let ready = check == Ok(true);
         let (detail, action) = match check {
-            Ok(Simulator::Current) => (
+            Ok(true) => (
                 "You can use digital, serial and analog inputs. SiFlux checks the tools when you build.".into(),
                 None,
             ),
-            Ok(Simulator::Wide) => (
-                "AVR ready with host sampling. Update the simulator for cycle-stamped logic analysis.".into(),
+            Ok(false) => (
+                "This version of SiFlux needs an updated simulator to build and run AVR sketches.".into(),
                 Some(Action::Update),
             ),
-            Ok(Simulator::UnoSerial) => {
-                ("Update the simulator for all AVR boards and extended GPIO.".into(), Some(Action::Update))
-            }
-            Ok(Simulator::OutputOnly) => {
-                ("Update the simulator to send messages from the serial monitor.".into(), Some(Action::Update))
-            }
-            Ok(Simulator::DigitalOnly) => {
-                ("Digital circuits work now. Update to use analog and serial inputs.".into(), Some(Action::Update))
-            }
-            Ok(Simulator::Missing) => {
-                ("The interactive simulator is missing, outdated or damaged.".into(), Some(Action::Update))
-            }
             Err(e) => {
                 let absent = root
                     .as_ref()
@@ -116,11 +100,8 @@ impl Status {
                 (e, absent.then_some(Action::Install))
             }
         };
-        let observer_update = support.is_some()
-            && root.as_ref().is_ok_and(|path| embedded_lab::desktop::needs_observer_update(path).unwrap_or(false));
         Self {
-            observer_update,
-            support,
+            ready,
             book: String::new(),
             root: root.ok(),
             detail,
@@ -135,29 +116,8 @@ impl Status {
         }
     }
 
-    pub fn ready(&self, requirement: Requirement) -> bool {
-        match requirement {
-            Requirement::None | Requirement::Esp => true,
-            Requirement::Avr => matches!(self.support, Some(Simulator::Wide | Simulator::Current)),
-            Requirement::Digital => {
-                matches!(
-                    self.support,
-                    Some(
-                        Simulator::DigitalOnly
-                            | Simulator::OutputOnly
-                            | Simulator::UnoSerial
-                            | Simulator::Wide
-                            | Simulator::Current
-                    )
-                )
-            }
-            Requirement::Analog => {
-                matches!(
-                    self.support,
-                    Some(Simulator::OutputOnly | Simulator::UnoSerial | Simulator::Wide | Simulator::Current)
-                )
-            }
-        }
+    pub fn ready(&self) -> bool {
+        self.ready
     }
 
     fn refresh(&mut self, result: Result<()>) {
@@ -167,12 +127,7 @@ impl Status {
         next.details_open = self.details_open;
         next.folder = std::mem::take(&mut self.folder);
         next.feedback = match result {
-            Ok(())
-                if next.support == Some(Simulator::Current)
-                    || (self.observer_update && !next.observer_update && next.support.is_some()) =>
-            {
-                "Setup complete. Close this window and press F5 to run.".into()
-            }
+            Ok(()) if next.ready => "Setup complete. Close this window and press F5 to run.".into(),
             Ok(()) => "Setup finished but the simulator check failed.".into(),
             Err(e) => e.to_string(),
         };
@@ -182,15 +137,13 @@ impl Status {
     pub fn show(&mut self, ui: &mut Ui) -> bool {
         ui.set_width(514.);
         ui.spacing_mut().item_spacing = vec2(8., 0.);
-        let (header, _) = ui.allocate_exact_size(vec2(514., 42.), Sense::hover());
+        let header = dialog_header(ui, 514., 42.);
         let p = ui.painter();
-        p.rect_filled(header, CornerRadius { nw: 3, ne: 3, ..Default::default() }, rgb(0x1e1f22));
-        p.hline(header.x_range(), header.bottom() - 0.5, SEP);
         let stroke = Stroke::new(1.4_f32, MUTED);
         for (x, y) in [(6., -4.), (12., 4.)] {
             let c = header.left_center() + vec2(16., y);
             p.line_segment([c + vec2(1., 0.), c + vec2(17., 0.)], stroke);
-            p.circle(c + vec2(x, 0.), 2.2, rgb(0x1e1f22), stroke);
+            p.circle(c + vec2(x, 0.), 2.2, HEADER, stroke);
         }
         text(p, header.left_center() + vec2(44., 0.), Align2::LEFT_CENTER, "Simulator setup", 14., INK);
         let height = (ui.ctx().content_rect().height() - 150.).max(120.);
@@ -227,7 +180,7 @@ impl Status {
             .inner
     }
 
-    fn selected_folder(&mut self, selection: crate::folder::Selection) {
+    fn selected_folder(&mut self, selection: crate::project::folder::Selection) {
         self.pending = None;
         match selection {
             Ok(Some(path)) => match path.into_os_string().into_string() {
@@ -276,20 +229,13 @@ impl Status {
         let title = match self.action {
             Some(Action::Install) => "Set up your Uno simulator",
             Some(Action::Update) => "Update your simulator",
-            _ if self.observer_update => "Add AVR sketch support",
-            None if self.support.is_some() => "Your simulator is ready.",
+            None if self.ready => "Your simulator is ready.",
             _ => "Simulator setup needs attention",
         };
         ui.label(RichText::new(title).size(14.).color(INK));
         ui.add(Label::new(RichText::new(&self.detail).color(MUTED)).wrap());
-        if self.observer_update {
-            ui.colored_label(
-                MUTED,
-                "Install the AVR sketch simulator for all AVR boards, including Leonardo and Micro.",
-            );
-        }
         let fresh = self.action == Some(Action::Install);
-        let available = self.action.is_some() || self.observer_update;
+        let available = self.action.is_some();
         if available {
             ui.add_space(5.);
             self.source_switch(ui);
@@ -348,7 +294,7 @@ impl Status {
                 ui.label(if fresh {
                     "SiFlux installs Arduino tools and builds the simulator from simavr source."
                 } else {
-                    "SiFlux builds a new simulator alongside the original. Your projects stay in place."
+                    "SiFlux builds the simulator from simavr source. Your projects stay in place."
                 });
                 if self.offline {
                     ui.label("Keep the archives compressed. SiFlux checks their SHA-256 hashes before use.");
@@ -403,7 +349,7 @@ impl Status {
                 {
                     self.feedback.clear();
                 }
-                let button = App::dialog_button(ui, "   Browse…", 104., false, INK);
+                let button = dialog_button(ui, "   Browse…", 104., false, INK);
                 let at = |x, y| button.rect.left_center() + vec2(x, y);
                 let stroke = Stroke::new(1.3_f32, MUTED);
                 ui.painter().add(Shape::closed_line(
@@ -415,7 +361,10 @@ impl Status {
             })
             .inner;
         if browse {
-            match crate::folder::choose(ui.ctx().clone(), "Choose the folder containing simulator archives") {
+            match crate::project::folder::choose(
+                ui.ctx().clone(),
+                "Choose the folder containing simulator archives",
+            ) {
                 Ok(request) => self.pending = Some(request),
                 Err(e) => self.feedback = format!("Cannot open folder chooser. {e}"),
             }
@@ -427,17 +376,13 @@ impl Status {
     fn footer(&mut self, ui: &mut Ui) -> bool {
         let offline = self.offline.then(|| Path::new(&self.folder));
         let enabled = !self.offline || !self.folder.trim().is_empty();
-        let actions = [self.action, self.observer_update.then_some(Action::Observer)];
-        for action in actions.into_iter().flatten() {
+        if let Some(action) = self.action {
             let (label, width) = match action {
                 Action::Install => ("Install Uno tools", 155.),
                 Action::Update => ("Update simulator", 148.),
-                Action::Observer => ("Install AVR sketch simulator", 238.),
             };
-            let primary = self.action == Some(action) || self.action.is_none();
-            let clicked = ui
-                .add_enabled_ui(enabled, |ui| App::dialog_button(ui, label, width, primary, INK).clicked())
-                .inner;
+            let clicked =
+                ui.add_enabled_ui(enabled, |ui| dialog_button(ui, label, width, true, INK).clicked()).inner;
             if clicked && let Some(root) = &self.root {
                 if offline.is_some_and(|p| {
                     !p.is_absolute() || p.components().any(|c| c == std::path::Component::ParentDir)
@@ -453,7 +398,7 @@ impl Status {
                 return true;
             }
         }
-        !App::dialog_button(ui, "Close", 65., false, MUTED).clicked() && !ui.input(|i| i.key_pressed(Key::Escape))
+        !dialog_button(ui, "Close", 65., false, MUTED).clicked() && !ui.input(|i| i.key_pressed(Key::Escape))
     }
 }
 

@@ -1,0 +1,236 @@
+use super::*;
+
+fn file_menu(app: &mut App, ctx: &Context, y: f32) -> String {
+    right_click(app, ctx, pos2(90., y))
+}
+
+#[test]
+fn circuit_context_menus_edit_only_the_clicked_target() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.replace(Project::new("RGB"), false).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    let original = app.project.graph.clone().unwrap();
+    let pin = app.canvas.test_pins["uno.GND"];
+    let menu = right_click(&mut app, &ctx, pin);
+    assert!(menu.contains("Remove wires") && !menu.contains("Ctrl+X"), "{menu}");
+    assert_eq!(app.project.graph.as_ref(), Some(&original));
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert_eq!(app.project.graph.as_ref(), Some(&original));
+    right_click(&mut app, &ctx, pin);
+    dialog_click(&mut app, &ctx, "Remove wires");
+    let mut expected = original.clone();
+    expected["wires"].as_array_mut().unwrap().retain(|w| w[0] != "uno.GND" && w[1] != "uno.GND");
+    assert_ne!(original, expected);
+    assert_eq!(app.project.graph.as_ref(), Some(&expected));
+    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
+    assert_eq!(app.project.graph.as_ref(), Some(&original));
+
+    let part = app.canvas.test_pins["pull.1"].lerp(app.canvas.test_pins["pull.2"], 0.5);
+    let menu = right_click(&mut app, &ctx, part);
+    for label in ["Cut", "Copy", "Paste", "Rotate", "Delete", "Undo", "Select all"] {
+        assert!(menu.lines().any(|s| s == label), "missing {label} in {menu}");
+    }
+    dialog_click(&mut app, &ctx, "Copy");
+    right_click(&mut app, &ctx, part);
+    dialog_click(&mut app, &ctx, "Paste");
+    assert_eq!(
+        app.project.graph.as_ref().unwrap()["parts"].as_object().unwrap().len(),
+        original["parts"].as_object().unwrap().len() + 1
+    );
+}
+
+#[test]
+fn background_menu_follows_the_current_circuit_selection() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.replace(Project::new("RGB"), false).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    let pins = &app.canvas.test_pins;
+    let part = pins["pull.1"].lerp(pins["pull.2"], 0.5);
+    let background = part + vec2(0., 48.);
+    let menu = right_click(&mut app, &ctx, background);
+    assert!(menu.contains("Ctrl+V") && !menu.contains("Ctrl+X"), "{menu}");
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    click(&mut app, &ctx, part);
+    for group in [false, true] {
+        if group {
+            frame(&mut app, &ctx, vec![key(Key::A, Modifiers::CTRL)]);
+        }
+        let menu = right_click(&mut app, &ctx, background);
+        for label in ["Cut", "Copy", "Paste", "Rotate", "Delete", "Undo", "Select all"] {
+            assert!(menu.lines().any(|s| s == label), "missing {label} in {menu}");
+        }
+        dialog_click(&mut app, &ctx, "Rotate");
+        let graph = app.project.graph.as_ref().unwrap();
+        assert_eq!(graph["rotations"]["pull"], if group { 180 } else { 90 });
+        assert_eq!(graph["rotations"]["a"] == 90, group);
+    }
+}
+
+#[test]
+fn files_menu_targets_the_clicked_row_and_confirms_removal() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.project.files.insert("extra.h".into(), "original".into());
+    app.active = "AGENTS.md".into();
+    frame(&mut app, &ctx, vec![]);
+    let menu = file_menu(&mut app, &ctx, 188.);
+    assert!(menu.contains("Rename…") && menu.contains("Delete…"), "{menu}");
+    dialog_click(&mut app, &ctx, "Rename…");
+    let Some(Dialog::FileName { original: Some(old), name, .. }) = &mut app.dialog else {
+        panic!("missing rename")
+    };
+    assert_eq!(old, "extra.h");
+    *name = "new.h".into();
+    dialog_click(&mut app, &ctx, "Rename");
+    assert_eq!(app.project.files["new.h"], "original");
+    assert!(!app.project.files.contains_key("extra.h"));
+    assert_eq!(app.active, "AGENTS.md");
+    file_menu(&mut app, &ctx, 188.);
+    dialog_click(&mut app, &ctx, "Delete…");
+    assert_eq!(app.project.files["new.h"], "original");
+    dialog_click(&mut app, &ctx, "Remove");
+    assert!(!app.project.files.contains_key("new.h"));
+    assert_eq!(app.active, "AGENTS.md");
+    assert!(app.draft_due.is_some());
+}
+
+#[test]
+fn files_menu_protects_special_files_and_opens_without_selecting_on_right_click() {
+    let (_fixture, mut app, ctx) = desktop();
+    frame(&mut app, &ctx, vec![]);
+    for y in [128., 158.] {
+        let menu = file_menu(&mut app, &ctx, y);
+        assert!(menu.contains("Copy Relative Path") && menu.contains("New file…"));
+        assert!(!menu.contains("Rename…") && !menu.contains("Delete…"));
+        assert_eq!(app.active, "Untitled.ino");
+        dialog_click(&mut app, &ctx, "Open");
+    }
+    assert_eq!(app.active, "AGENTS.md");
+    file_menu(&mut app, &ctx, 98.);
+    dialog_click(&mut app, &ctx, "Collapse");
+    assert!(app.panes.layout.collapsed);
+    file_menu(&mut app, &ctx, 250.);
+    dialog_click(&mut app, &ctx, "New file…");
+    assert!(matches!(app.dialog, Some(Dialog::FileName { original: None, .. })));
+}
+
+#[test]
+fn rename_rejects_collisions_and_invalid_paths_without_losing_content() {
+    let mut project = Project::new("");
+    project.files.insert("one.h".into(), "first".into());
+    project.files.insert("two.h".into(), "second".into());
+    for name in ["two.h", "TWO.h", "../escape.h", "AGENTS.md", "bad.ino"] {
+        assert!(project.with_file_name(Some("one.h"), name).is_err());
+    }
+    assert_eq!(project.files["one.h"], "first");
+    assert_eq!(project.files["two.h"], "second");
+}
+
+fn select_file(app: &mut App, ctx: &Context, y: f32, modifiers: Modifiers) {
+    frame(app, ctx, vec![]);
+    let pos = pos2(90., y);
+    for pressed in [true, false] {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1362., 822.))),
+            modifiers,
+            events: vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers },
+            ],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.layout(ctx));
+    }
+}
+
+fn copied_names(app: &mut App, ctx: &Context, y: f32) -> String {
+    let menu = file_menu(app, ctx, y);
+    assert!(!menu.contains("Delete…"), "{menu}");
+    clipboard_click(app, ctx, "Copy Relative Path")
+}
+
+#[test]
+fn files_copy_paths_and_paste_snapshot_without_overwriting() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.project.files.insert("extra.h".into(), "original".into());
+    app.save(Some("Example")).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    file_menu(&mut app, &ctx, 188.);
+    assert_eq!(
+        clipboard_click(&mut app, &ctx, "Copy Path"),
+        app.book.location().unwrap().join("Example/extra.h").to_str().unwrap()
+    );
+    file_menu(&mut app, &ctx, 188.);
+    assert_eq!(clipboard_click(&mut app, &ctx, "Copy"), "original");
+    app.project.files.insert("extra.h".into(), "edited".into());
+    file_menu(&mut app, &ctx, 250.);
+    dialog_click(&mut app, &ctx, "Paste As…");
+    dialog_click(&mut app, &ctx, "Paste");
+    assert_eq!(app.project.files["extra.h"], "edited");
+    let Some(Dialog::PasteCopy(name, _)) = &mut app.dialog else { panic!("missing paste") };
+    *name = "duplicate.h".into();
+    dialog_click(&mut app, &ctx, "Paste");
+    assert_eq!(app.active, "duplicate.h");
+    assert_eq!(app.project.files["duplicate.h"], "original");
+    assert!(app.project.with_copy("../escape.h", "").is_err());
+    assert!(app.project.with_copy("EXTRA.h", "").is_err());
+}
+
+#[test]
+fn files_cut_waits_for_confirmed_destination() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.project.files.insert("extra.h".into(), "original".into());
+    frame(&mut app, &ctx, vec![]);
+    file_menu(&mut app, &ctx, 188.);
+    dialog_click(&mut app, &ctx, "Cut");
+    file_menu(&mut app, &ctx, 98.);
+    dialog_click(&mut app, &ctx, "Paste As…");
+    assert_eq!(app.project.files["extra.h"], "original");
+    let Some(Dialog::FileName { original: Some(old), name, .. }) = &mut app.dialog else { panic!("missing move") };
+    assert_eq!(old, "extra.h");
+    *name = "moved.h".into();
+    dialog_click(&mut app, &ctx, "Rename");
+    assert_eq!(app.project.files["moved.h"], "original");
+    assert!(!app.project.files.contains_key("extra.h"));
+    assert!(app.file_clipboard.is_none());
+}
+
+#[test]
+fn files_ctrl_toggles_and_shift_extends_in_tree_order_without_switching_views() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.project.files.insert("extra.h".into(), String::new());
+    app.attach().unwrap();
+    app.panes.files();
+    frame(&mut app, &ctx, vec![]);
+    click(&mut app, &ctx, pos2(90., 128.));
+    select_file(&mut app, &ctx, 218., Modifiers::CTRL);
+    assert!(!app.wiring);
+    assert_eq!(copied_names(&mut app, &ctx, 128.), "Untitled.ino\ncircuit.json");
+    select_file(&mut app, &ctx, 158., Modifiers::SHIFT);
+    assert_eq!(copied_names(&mut app, &ctx, 188.), "AGENTS.md\nextra.h\ncircuit.json");
+    select_file(&mut app, &ctx, 188., Modifiers::CTRL);
+    assert_eq!(copied_names(&mut app, &ctx, 158.), "AGENTS.md\ncircuit.json");
+    select_file(&mut app, &ctx, 128., Modifiers::CTRL | Modifiers::SHIFT);
+    assert_eq!(copied_names(&mut app, &ctx, 128.), "Untitled.ino\nAGENTS.md\nextra.h\ncircuit.json");
+    assert_eq!(app.active, "Untitled.ino");
+    click(&mut app, &ctx, pos2(90., 218.));
+    assert!(app.wiring);
+    assert_eq!(app.panes.section, 2);
+    assert!(file_menu(&mut app, &ctx, 218.).contains("Copy Relative Path\n"));
+}
+
+#[test]
+fn opening_circuit_from_files_keeps_tree_and_hides_empty_design_prompt() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.attach().unwrap();
+    app.panes.files();
+    app.wiring = false;
+    frame(&mut app, &ctx, vec![]);
+    file_menu(&mut app, &ctx, 188.);
+    dialog_click(&mut app, &ctx, "Open");
+    let text = dialog_labels(&mut app, &ctx);
+    assert!(app.wiring && text.contains("circuit.json") && text.contains("Free placement"));
+    assert!(!text.contains("Add a button, switch or LED"));
+    click(&mut app, &ctx, pos2(90., 158.));
+    assert!(!app.wiring);
+    assert_eq!(app.active, "AGENTS.md");
+}

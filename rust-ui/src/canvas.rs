@@ -1,10 +1,9 @@
-use crate::{Result, run::Contacts, symbol, theme::*};
+use crate::{Result, run::Contacts, theme::*};
 use eframe::egui::*;
 use embedded_lab::desktop::Sample;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-pub const TEAL: Color32 = Color32::from_rgb(72, 212, 190);
 mod analog;
 mod board;
 mod buzzer;
@@ -15,6 +14,8 @@ mod live;
 pub(crate) use live::PinPrefs;
 mod paint;
 mod review;
+pub mod route;
+pub mod symbol;
 mod trace;
 pub use review::Review;
 mod value;
@@ -832,7 +833,7 @@ impl Canvas {
         self.error.clear();
     }
     fn context_menu(&mut self, response: &Response, g: &mut Value) {
-        use crate::chrome::{item, separator};
+        use crate::shell::{item, separator};
         response.context_menu(|ui| {
             ui.set_width(190.);
             if let Some(CanvasMenu::Pin(pin)) = &self.menu {
@@ -1229,283 +1230,6 @@ impl Canvas {
         }
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn input_mode_hint_follows_button_rail() {
-        let mut graph = json!({"version":2,"parts":{"uno":"ESP esp32","b":"Pushbutton"},
-            "layout":{"uno":[0,0],"b":[200,0]},
-            "wires":[["b.A","uno.GPIO5"],["b.B","uno.3V3"]]});
-        let hint = Canvas::load(&graph).unwrap().format_pin_plan(true);
-        assert!(hint.contains("b GPIO5 INPUT_PULLDOWN"));
-        assert!(hint.contains("internal pull-down, active-high"));
-        graph["wires"][1][1] = json!("uno.GND");
-        let hint = Canvas::load(&graph).unwrap().format_pin_plan(true);
-        assert!(hint.contains("b GPIO5 INPUT_PULLUP"));
-        assert!(hint.contains("internal pull-up, active-low"));
-    }
-
-    #[test]
-    fn gpio_hints_explain_pulls_polarity_and_input_only_pins() {
-        let mut graph = json!({
-            "version":2,
-            "parts":{"uno":"ESP esp32","b":"Pushbutton","pull":"Resistor","r":"Resistor","led":"LED"},
-            "layout":{"uno":[0,0],"b":[200,0],"pull":[200,80],"r":[200,160],"led":[200,240]},
-            "properties":{"pull":{"ohms":10000},"r":{"ohms":330},"led":{"color":"red"}},
-            "wires":[
-                ["b.A","uno.GPIO34"],["b.B","uno.GND"],["pull.1","b.A"],["pull.2","uno.3V3"],
-                ["uno.GPIO13","r.1"],["r.2","led.A"],["led.K","uno.GND"]
-            ]
-        });
-        let hint = Canvas::load(&graph).unwrap().format_pin_plan(true);
-        assert!(hint.contains("b GPIO34 INPUT (external pull-up, active-low, input-only pin)"), "{hint}");
-        let s2 = json!({
-            "version":2, "parts":{"uno":"ESP esp32s2","b":"Pushbutton"},
-            "layout":{"uno":[0,0],"b":[200,0]},
-            "wires":[["b.A","uno.GPIO46"],["b.B","uno.3V3"]]
-        });
-        let canvas = Canvas::load(&s2).unwrap();
-        assert!(canvas.pin_plan().contains("b GPIO46 INPUT_PULLDOWN"));
-        assert!(
-            canvas
-                .format_pin_plan(true)
-                .contains("b GPIO46 INPUT_PULLDOWN (internal pull-down, active-high, input-only pin)")
-        );
-
-        graph["parts"]["uno"] = json!("Uno Rev3");
-        graph["wires"] = json!([
-            ["b.A", "uno.D2"],
-            ["b.B", "uno.5V"],
-            ["pull.1", "b.A"],
-            ["pull.2", "uno.GND"],
-            ["uno.D13", "r.1"],
-            ["r.2", "led.A"],
-            ["led.K", "uno.GND"]
-        ]);
-        let hint = Canvas::load(&graph).unwrap().format_pin_plan(true);
-        assert!(hint.contains("b D2 INPUT (external pull-down, active-high)"), "{hint}");
-
-        graph["wires"] = json!([
-            ["b.A", "uno.D2"],
-            ["b.B", "uno.GND"],
-            ["uno.D13", "r.1"],
-            ["r.2", "led.A"],
-            ["led.K", "uno.GND"]
-        ]);
-        graph["layout"].as_object_mut().unwrap().remove("pull");
-        graph["parts"].as_object_mut().unwrap().remove("pull");
-        graph["properties"].as_object_mut().unwrap().remove("pull");
-        let hint = Canvas::load(&graph).unwrap().format_pin_plan(true);
-        assert!(hint.contains("b D2 INPUT_PULLUP (internal pull-up, active-low)"), "{hint}");
-
-        let invalid = json!({
-            "version":2,
-            "parts":{"uno":"ESP esp32","r":"Resistor","led":"LED"},
-            "layout":{"uno":[0,0],"r":[200,0],"led":[200,80]},
-            "properties":{"r":{"ohms":330},"led":{"color":"red"}},
-            "wires":[["uno.GPIO34","r.1"],["r.2","led.A"],["led.K","uno.GND"]]
-        });
-        let hint = Canvas::load(&invalid).unwrap().hint();
-        assert!(hint.contains("ESP32 Dev Module (esp32)") && hint.contains("GPIO34 is input only"), "{hint}");
-        assert!(hint.contains("Fix") && hint.contains("output-capable"), "{hint}");
-    }
-    #[test]
-    fn esp_adc_hints_show_unit_and_channel_only_for_mapped_gpio() {
-        for (board, pin, expected) in [
-            ("esp32", 32, Some("ADC1 ch4")),
-            ("esp32cam", 4, Some("ADC2 ch0")),
-            ("esp32s2", 20, Some("ADC2 ch9")),
-            ("esp32s2", 46, None),
-            ("esp32s3", 10, Some("ADC1 ch9")),
-            ("esp32c3", 5, Some("ADC2 ch0")),
-            ("esp32c3", 6, None),
-            ("esp32c6", 6, Some("ADC1 ch6")),
-            ("esp32", 23, None),
-        ] {
-            let graph = json!({
-                "version":2,
-                "parts":{"uno":format!("ESP {board}"),"b":"Pushbutton","pull":"Resistor"},
-                "layout":{"uno":[0,0],"b":[200,0],"pull":[200,80]},
-                "properties":{"pull":{"ohms":10000}},
-                "wires":[
-                    ["b.A",format!("uno.GPIO{pin}")],["b.B","uno.GND"],
-                    ["pull.1",format!("uno.GPIO{pin}")],["pull.2","uno.3V3"]
-                ]
-            });
-            let canvas = Canvas::load(&graph).unwrap();
-            assert_eq!(canvas.info["ready"], true, "{board} GPIO{pin}: {}", canvas.info["issue"]);
-            let hint = canvas.pin_plan();
-            let hover = canvas.format_pin_plan(true);
-            assert!(hint.contains(&format!("b GPIO{pin} INPUT")), "{board}: {hint}");
-            assert!(
-                hover.contains(&format!("b GPIO{pin} INPUT (external pull-up, active-low")),
-                "{board}: {hover}"
-            );
-            if let Some(adc) = expected {
-                assert!(hint.contains(&format!(" · {adc}")), "{board}: {hint}");
-                assert!(hover.contains(&format!(") · {adc}")), "{board}: {hover}");
-            } else {
-                assert!(!hint.contains("ADC") && !hover.contains("ADC"), "{board}: {hint} / {hover}");
-            }
-        }
-    }
-
-    #[test]
-    fn sensor_and_buzzer_show_digital_states() {
-        let graph = json!({"version":2,"parts":{"uno":"Uno Rev3","s":"Photoresistor","b":"Buzzer","g":"Ground"},
-            "layout":{"uno":[0,0],"s":[200,0],"b":[200,100],"g":[200,200]},
-            "wires":[["s.1","uno.D2"],["s.2","g.GND"],["b.+","uno.D4"],["b.-","g.GND"]]});
-        let canvas = Canvas::load(&graph).unwrap();
-        assert!(canvas.pin_plan().contains("s D2 INPUT_PULLUP"));
-        assert!(canvas.pin_plan().contains("sounds when HIGH"));
-        assert!(!canvas.buzzer_active(Sample { ready: true, levels: 20, ..Default::default() }, false));
-        assert!(
-            canvas.buzzer_active(Sample { ready: true, levels: 16, outputs: 16, ..Default::default() }, false)
-        );
-    }
-
-    #[test]
-    fn wire_toggle_rename_delete_undo_and_invalid_edit() {
-        let mut g = crate::project::Project::new("Circuit").graph.unwrap();
-        let mut c = Canvas::load(&g).unwrap();
-        let mut next = g.clone();
-        c.add(&mut next, "Resistor", vec2(100., 100.), 0);
-        wire(&mut next, "R1.1", "uno.D2");
-        c.apply(&mut g, &next, true).unwrap();
-        let before = g.clone();
-        let mut next = g.clone();
-        remove(&mut next, "R1", Some("R3"));
-        c.apply(&mut g, &next, true).unwrap();
-        assert_eq!(g["wires"][0], json!(["R3.1", "uno.D2"]));
-        let mut invalid = g.clone();
-        wire(&mut invalid, "R3.3", "uno.D2");
-        assert!(c.apply(&mut g, &invalid, true).is_err());
-        let previous = c.undo.pop_back().unwrap();
-        c.apply(&mut g, &previous, false).unwrap();
-        assert_eq!(g, before);
-        wire(&mut g, "uno.D2", "R1.1");
-        assert_eq!(g["wires"], json!([]));
-        remove(&mut g, "R1", None);
-        assert!(g["layout"].get("R1").is_none());
-    }
-    #[test]
-    fn captions_keep_designators_and_values_but_not_part_names() {
-        let mut g = crate::project::Project::new("Circuit").graph.unwrap();
-        let mut c = Canvas::load(&g).unwrap();
-        let mut next = g.clone();
-        for kind in ["Pushbutton", "Switch", "Ground", "LED"] {
-            c.add(&mut next, kind, c.slot(kind), 0);
-        }
-        c.apply(&mut g, &next, false).unwrap();
-        let caption = |id: &str| c.diagram.parts[id].caption.clone();
-        assert_eq!(caption("SW1"), "SW1");
-        assert_eq!(caption("SW2"), "SW2");
-        assert_eq!(caption("GND1"), "GND1");
-        assert_eq!(caption("D1"), "D1  Red");
-    }
-}
 
 #[cfg(test)]
-mod editing {
-    use super::*;
-    fn setup() -> (Canvas, Value) {
-        let graph = crate::project::Project::new("RGB").graph.unwrap();
-        (Canvas::load(&graph).unwrap(), graph)
-    }
-    #[test]
-    fn group_drag_preview_cancel_and_one_step_undo() {
-        let (mut c, mut g) = setup();
-        let original = g.clone();
-        c.gesture = Some(Gesture::Box { start: pos2(450., 55.), base: Selection::new() });
-        c.drag(&mut g, pos2(564., 238.), true);
-        assert_eq!(c.selected, Selection::from(["r1".into(), "r2".into()]));
-        let start = c.diagram.parts["r1"].mid;
-        let end = start + vec2(42., 31.);
-        let gesture = || Gesture::Move { start, anchor: start, turns: 1 };
-        c.gesture = Some(gesture());
-        c.drag(&mut g, end, false);
-        assert_eq!(g, original);
-        let preview = &c.preview.as_ref().unwrap().1;
-        assert_eq!(preview.parts["r1"].mid, pos2(540., 120.));
-        assert_eq!(preview.parts["r2"].mid, pos2(540., 250.));
-        assert_eq!(preview.parts["r1"].angle, 90);
-        c.cancel();
-        assert!(c.preview.is_none() && c.undo.is_empty());
-        c.gesture = Some(gesture());
-        c.drag(&mut g, pos2(5000., 100.), true);
-        assert_eq!(g, original);
-        assert!(!c.error.is_empty());
-        c.gesture = Some(gesture());
-        c.drag(&mut g, end, true);
-        assert_eq!(g["rotations"]["r2"], 90);
-        assert_eq!(g["layout"]["r1"], json!([467, 64]));
-        assert_eq!(c.undo.len(), 1);
-        c.execute(&mut g, Command::Undo);
-        assert_eq!(g, original);
-    }
-    #[test]
-    fn editing_legacy_labels_and_copying_a_connected_group() {
-        let (mut c, mut g) = setup();
-        c.select(Selection::from(["r1".into(), "r2".into()]));
-        c.change_value(&mut g, "Resistor", "4.7k");
-        assert_eq!(g["properties"]["r1"], g["properties"]["r2"]);
-        let saved = g.clone();
-        c.change_value(&mut g, "Resistor", "1.2");
-        assert_eq!(g, saved);
-        c.select(Selection::from(["red".into()]));
-        c.change_value(&mut g, "LED", "Green");
-        assert_eq!(c.diagram.parts["red"].caption, "red  Green");
-        c.select(Selection::from(["r1".into(), "red".into(), "uno".into()]));
-        c.execute(&mut g, Command::Rotate);
-        let before = g.clone();
-        c.execute(&mut g, Command::Copy);
-        let copied = c.copy.as_ref().unwrap();
-        assert_eq!((copied.parts.len(), copied.wires.len()), (2, 1));
-        c.execute(&mut g, Command::Paste);
-        assert_eq!(c.selected, Selection::from(["R1".into(), "D1".into()]));
-        assert_eq!(g["rotations"]["R1"], 90);
-        assert_eq!(g["properties"]["R1"]["ohms"], 4700);
-        assert_eq!(g["properties"]["D1"]["color"], "green");
-        assert_eq!(g["wires"].as_array().unwrap().len(), 18);
-        assert!(c.diagram.wires.contains(&["D1.A".into(), "R1.2".into()]));
-        assert_eq!(origin(&g, "D1") - origin(&g, "R1"), vec2(200., 0.));
-        c.execute(&mut g, Command::Cut);
-        assert_eq!(g, before);
-        c.rename(&mut g, "r1", "uno");
-        assert_eq!(g, before);
-        c.rename(&mut g, "r1", "R1000");
-        assert_eq!(g["rotations"]["R1000"], 90);
-        assert_eq!(g["properties"]["R1000"]["ohms"], 4700);
-        assert!(c.diagram.wires.contains(&["R1000.2".into(), "red.A".into()]));
-        c.execute(&mut g, Command::Undo);
-        assert_eq!(g, before);
-    }
-    #[test]
-    fn all_library_parts_have_slots_and_pin_targets() {
-        let mut g = crate::project::Project::new("Circuit").graph.unwrap();
-        let mut c = Canvas::load(&g).unwrap();
-        for item in c.info["palette"].as_array().unwrap().clone() {
-            let kind = item.as_str().unwrap();
-            let mut next = g.clone();
-            let at = c.slot(kind);
-            c.add(&mut next, kind, at, 90);
-            c.apply(&mut g, &next, true).unwrap();
-            let part = &c.diagram.parts[c.selected.first().unwrap()];
-            assert_eq!(part.mid.to_vec2(), at);
-            assert_eq!(part.angle, if kind == "Junction" { 0 } else { 90 });
-            for (name, (pin, _)) in &part.pins {
-                assert_eq!(c.diagram.hit(*pin).as_ref(), Some(name));
-            }
-        }
-        assert_eq!(c.diagram.parts.len(), 15);
-        let mut fixture: Value = serde_json::from_str(include_str!("../../fixtures/button.json")).unwrap();
-        let mut c = Canvas::load(&fixture).unwrap();
-        assert_eq!(c.diagram.parts["uno"].bounds.height(), 214.);
-        c.select(Selection::from(["uno".into()]));
-        c.execute(&mut fixture, Command::Rotate);
-        assert_eq!(fixture["version"], 2);
-        c.execute(&mut fixture, Command::Undo);
-        assert_eq!(fixture["version"], 1);
-    }
-}
+mod tests;

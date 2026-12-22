@@ -52,6 +52,7 @@ pub enum Provider {
     LmStudio,
     Anthropic,
     OpenAi,
+    Gemini,
     OpenRouter,
 }
 
@@ -114,6 +115,7 @@ impl Provider {
         Self::LmStudio,
         Self::Anthropic,
         Self::OpenAi,
+        Self::Gemini,
         Self::OpenRouter,
     ];
 
@@ -127,6 +129,7 @@ impl Provider {
             Self::LmStudio => "lmstudio",
             Self::Anthropic => "anthropic",
             Self::OpenAi => "openai",
+            Self::Gemini => "gemini",
             Self::OpenRouter => "openrouter",
         }
     }
@@ -140,6 +143,7 @@ impl Provider {
             Self::LmStudio => "LM Studio",
             Self::Anthropic => "Anthropic",
             Self::OpenAi => "OpenAI",
+            Self::Gemini => "Gemini",
             Self::OpenRouter => "OpenRouter",
         }
     }
@@ -154,6 +158,7 @@ impl Provider {
             Self::LmStudio => include_bytes!("../assets/providers/lmstudio.png"),
             Self::Anthropic => include_bytes!("../assets/providers/anthropic.png"),
             Self::OpenAi => include_bytes!("../assets/providers/openai.png"),
+            Self::Gemini => include_bytes!("../assets/providers/gemini.png"),
             Self::OpenRouter => include_bytes!("../assets/providers/openrouter.png"),
         }
     }
@@ -162,7 +167,7 @@ impl Provider {
         match self {
             Self::Codex | Self::ClaudeCode | Self::OpenCode => ProviderGroup::Cli,
             Self::Ollama | Self::LmStudio => ProviderGroup::Local,
-            Self::Anthropic | Self::OpenAi | Self::OpenRouter => ProviderGroup::Api,
+            Self::Anthropic | Self::OpenAi | Self::Gemini | Self::OpenRouter => ProviderGroup::Api,
         }
     }
 
@@ -183,7 +188,11 @@ impl Provider {
             "fable" => Some("Fable 5.2"),
             _ => None,
         };
-        mapped.map(str::to_owned).or_else(|| Self::claude_name(bare)).unwrap_or_else(|| bare.to_owned())
+        mapped
+            .map(str::to_owned)
+            .or_else(|| Self::claude_name(bare))
+            .or_else(|| Self::gemini_name(bare))
+            .unwrap_or_else(|| bare.to_owned())
     }
 
     /// `claude-opus-5-6` → `Opus 5.6`, for current and future versions, with or without a date.
@@ -197,6 +206,33 @@ impl Provider {
         let number = |v: &&str| (1..=2).contains(&v.len()) && v.bytes().all(|c| c.is_ascii_digit());
         ((1..=2).contains(&version.len()) && version.iter().all(number))
             .then(|| format!("{}{} {}", family[..1].to_ascii_uppercase(), &family[1..], version.join(".")))
+    }
+
+    /// `gemini-4-carbon` → `Carbon 4`, `gemini-3.5-flash-lite` → `Flash Lite 3.5`, `gemini-helium` → `Helium`.
+    fn gemini_name(id: &str) -> Option<String> {
+        let mut words = id.strip_prefix("gemini-")?.split('-').peekable();
+        let version = words.next_if(|v| {
+            v.starts_with(|c: char| c.is_ascii_digit()) && v.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+        });
+        let mut name = String::new();
+        for word in words {
+            if word.is_empty() || !word.bytes().all(|c| c.is_ascii_lowercase()) {
+                return None;
+            }
+            name += &format!("{}{} ", word[..1].to_ascii_uppercase(), &word[1..]);
+        }
+        (!name.is_empty()).then(|| format!("{name}{}", version.unwrap_or_default()).trim_end().to_owned())
+    }
+
+    /// Thinking levels Google documents per model. Its model list does not report them,
+    /// and an unsupported level is an error.
+    fn gemini_efforts(id: &str) -> Vec<String> {
+        let levels: &[&str] = match id {
+            "gemini-helium" | "gemini-4-neon" | "gemini-4-hydrogen" => &["low", "medium", "high", "xhigh"],
+            _ if id.starts_with("gemini-2") => &[],
+            _ => &["low", "medium", "high"],
+        };
+        levels.iter().map(|&l| l.to_owned()).collect()
     }
 
     /// Human-readable label for a reasoning effort level.
@@ -223,6 +259,7 @@ impl Provider {
             Self::LmStudio => Some(Api::LmStudio),
             Self::Anthropic => Some(Api::Anthropic),
             Self::OpenAi => Some(Api::OpenAi),
+            Self::Gemini => Some(Api::Gemini),
             Self::OpenRouter => Some(Api::OpenRouter),
         }
     }
@@ -258,6 +295,7 @@ impl Provider {
         match self {
             Self::Anthropic => "platform.claude.com → API keys",
             Self::OpenAi => "platform.openai.com → API keys",
+            Self::Gemini => "aistudio.google.com → API keys",
             Self::OpenRouter => "openrouter.ai → Keys",
             _ => "",
         }
@@ -268,6 +306,8 @@ impl Provider {
         match self {
             Self::Anthropic => Some("claude-opus-5-6"),
             Self::OpenAi => Some("gpt-6.3-astra"),
+            // Has a free tier, unlike Carbon and Neon.
+            Self::Gemini => Some("gemini-helium"),
             _ => None,
         }
     }
@@ -286,6 +326,10 @@ impl Provider {
             Some(crate::http::Host::Loopback(port)) => format!(
                 "the {} server at 127.0.0.1:{port}. Its own settings decide where the model runs.",
                 self.label()
+            ),
+            Some(crate::http::Host::Https(host, _)) if self == Self::Gemini => format!(
+                "{host} over TLS with your API key. Google's data and retention policies apply. Without billing \
+                (free tier), Google may use your data to improve its products and people may review it."
             ),
             Some(crate::http::Host::Https(host, _)) => {
                 format!("{host} over TLS with your API key. {}'s data and retention policies apply.", self.label())
@@ -315,6 +359,7 @@ impl Provider {
             Self::ClaudeCode => cli::claude::EFFORTS,
             // Sent as output_config.effort; unsupported levels return an API error.
             Self::Anthropic => &["Default", "low", "medium", "high", "xhigh", "max"],
+            Self::Gemini => &["Default", "low", "medium", "high", "xhigh"],
             _ => &["Default"],
         }
     }
@@ -354,7 +399,13 @@ impl Provider {
             None if self == Self::OpenCode => cli::opencode::models(stop)?,
             None => return codex::models(stop),
         };
-        Ok(names.into_iter().map(Model::from).collect())
+        Ok(names
+            .into_iter()
+            .map(|id| Model {
+                efforts: (self == Self::Gemini).then(|| Self::gemini_efforts(&id)),
+                ..Model::from(id)
+            })
+            .collect())
     }
 }
 
@@ -487,7 +538,7 @@ mod tests {
         assert!(Provider::LmStudio.destination().contains("127.0.0.1:1234"));
         assert!(Provider::Anthropic.destination().starts_with("api.anthropic.com over TLS"));
         let keyed = Provider::ALL.iter().filter(|p| p.needs_key()).map(|p| p.id()).collect::<Vec<_>>();
-        assert_eq!(keyed, ["anthropic", "openai", "openrouter"]);
+        assert_eq!(keyed, ["anthropic", "openai", "gemini", "openrouter"]);
         let clients = Provider::ALL.iter().filter(|p| p.client().is_some()).map(|p| p.id()).collect::<Vec<_>>();
         assert_eq!(clients, ["codex", "claude-code", "opencode"]);
         assert!(Provider::ALL.iter().filter(|p| p.client().is_none()).all(|p| p.installed()));
@@ -511,6 +562,23 @@ mod tests {
         assert_eq!(Provider::display_model("fable"), "Fable 5.2");
         assert_eq!(Provider::display_model("anthropic/claude-sonnet-4.5"), "claude-sonnet-4.5");
         assert_eq!(Provider::display_model("qwen2.5-coder:14b"), "qwen2.5-coder:14b");
+        for (id, name) in [
+            ("gemini-4-carbon", "Carbon 4"),
+            ("google/gemini-3.8-flash", "Flash 3.8"),
+            ("gemini-3.5-flash-lite", "Flash Lite 3.5"),
+            ("gemini-helium", "Helium"),
+            ("gemini-flash-latest", "Flash Latest"),
+            ("gemini-2.0-flash-001", "gemini-2.0-flash-001"),
+            ("gemini-4", "gemini-4"),
+        ] {
+            assert_eq!(Provider::display_model(id), name);
+        }
+        let levels = |id: &str| Provider::gemini_efforts(id).len();
+        assert_eq!(
+            [levels("gemini-helium"), levels("gemini-4-carbon"), levels("gemini-2.5-flash-lite")],
+            [4, 3, 0]
+        );
+        assert!(Provider::Gemini.destination().contains("free tier"));
         assert_eq!(Provider::display_effort("xhigh"), "Extra");
         assert_eq!(Provider::display_effort("high"), "High");
     }

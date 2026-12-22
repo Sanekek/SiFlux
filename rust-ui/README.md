@@ -39,7 +39,7 @@ ISC, BSD, MIT and Apache notices. Host fonts are read from fixed system paths
 and are not bundled by this project. No release
 or system library redistribution is approved.
 
-The [assistant icons](assets/providers) are 64 px renders of eight SVGs from
+The [assistant icons](assets/providers) are 64 px renders of nine SVGs from
 [Lobe Icons](https://github.com/lobehub/lobe-icons) 1.107.0, made with
 `rsvg-convert`. Single-color marks are tinted light gray for the dark theme.
 The files are MIT and keep their [license](assets/providers/LICENSE). The
@@ -1142,7 +1142,7 @@ installed are dimmed.
 | Claude Code | `/usr/lib/claude-code/claude`, your own sign-in | [Command-line agents](#command-line-agents) |
 | OpenCode | `/usr/lib/opencode/opencode` | [Command-line agents](#command-line-agents) |
 | Ollama, LM Studio | `127.0.0.1` | [Local model servers](#local-model-servers) |
-| Anthropic, OpenAI, OpenRouter | HTTPS with your API key | [API key services](#api-key-services) |
+| Anthropic, OpenAI, Gemini, OpenRouter | HTTPS with your API key | [API key services](#api-key-services) |
 | External MCP clients | Private Unix socket, opt-in | [MCP bridge](#mcp-bridge) |
 
 - **Agent** sends the board, all current files including unsaved text and
@@ -1237,6 +1237,7 @@ has answered a SiFlux prompt through that path.
 | OpenCode | Scripted events, free-tier error, read-only agent rules, file copy, Landlock confinement | Restricted startup, model list, unknown-model run, free `opencode/big-pickle`: validated Blink project edit | Connected providers and OpenCode Go; larger projects |
 | Ollama, LM Studio | Scripted HTTP streams | Ollama `qwen3.5:4b` on GPU: validated Blink project edit | LM Studio live reply; larger projects and other models |
 | Anthropic, OpenAI, OpenRouter | Scripted HTTP streams | Verified TLS and unauthenticated model lists | Keyed replies |
+| Gemini | Scripted HTTP streams | Verified TLS and the missing-key and wrong-key errors; keyed reply confirmed by the user (2026-12-22) | Larger projects and other models |
 | MCP bridge | Socket, protocol and review flow | `siflux mcp` over stdio without a window | Claude Desktop or Cursor against a running window |
 
 ### Codex
@@ -1342,8 +1343,8 @@ the panel's validation. `SIFLUX_OLLAMA_MODEL` selects the model.
 
 ### API key services
 
-Choose **Anthropic**, **OpenAI** or **OpenRouter** from the same menu, then
-click **API key** in the panel header. Create keys only on the provider's own
+Choose **Anthropic**, **OpenAI**, **Gemini** or **OpenRouter** from the same menu,
+then click **API key** in the panel header. Create keys only on the provider's own
 console. SiFlux sends the key to that provider's fixed HTTPS address and
 nowhere else:
 
@@ -1351,6 +1352,7 @@ nowhere else:
 | --- | --- | --- |
 | Anthropic | `api.anthropic.com`, `/v1/messages`, `anthropic-version: 2026-10-21` | Models reporting structured-output support |
 | OpenAI | `api.openai.com`, `/v1/chat/completions` | `gpt-`, `chatgpt-` and `o<digit>` chat models; audio, image, realtime, search, Codex, `-pro` and other non-chat names are hidden |
+| Gemini | `generativelanguage.googleapis.com`, `/v1/interactions` | `gemini-` text models; image, speech, live, robotics and similar names are hidden |
 | OpenRouter | `openrouter.ai`, `/api/v1/chat/completions` | Models with `structured_outputs`; routing requires providers that honour every parameter |
 
 - Keys stay in memory for the session unless **Remember on this computer** is
@@ -1365,6 +1367,21 @@ nowhere else:
   5.1 and 5.2, Opus 5, 5.5 and 5.6 and Sonnet 5.5 and 5.6 opt into
   server-side refusal fallbacks, so a declined request may be answered by a
   fallback model, billed as that model. Other refusals and filters show as declined replies.
+- Gemini uses Google's stable
+  [Interactions API](https://aistudio.google.com/docs/interactions-overview)
+  with `store: false`, so Google does not keep requests for later turns. Create
+  keys in Google AI Studio. Gemini Helium is preselected because it has a free
+  tier; Carbon and Neon need billing. Thinking levels follow Google's
+  [documented list](https://aistudio.google.com/docs/thinking) because its
+  model list does not report them. Unknown models offer Low to High, and 2.x
+  models Default only.
+- Without billing, Google may use Gemini prompts and replies to improve its
+  products and people may review them; the key dialog says so. Google's
+  [API terms](https://aistudio.google.com/docs/terms) require users to be 18 or
+  older, limit use to professional or business purposes, and require the paid
+  tier for apps offered in the EEA, Switzerland or the UK. Review them before
+  any release. This key is unrelated to an Antigravity or Google AI
+  subscription, which SiFlux does not use.
 - Replies use JSON-schema structured output, the same prompt, scope, secret
   filter and review as every other backend. No sampling settings are sent.
 - TLS uses [rustls](https://github.com/rustls/rustls) with the ring backend
@@ -1380,8 +1397,8 @@ nowhere else:
   project context off this machine; **Chat only** sends none.
 
 Run `cargo test --locked --offline live_tls -- --ignored` to request each
-model list once without a key. It checks certificate validation and error
-mapping and sends no project data. No keyed request has been made by the
+model list once without a key, and Gemini also with a made-up one. It checks
+certificate validation and error mapping and sends no project data. No keyed request has been made by the
 test suite.
 
 ### Command-line agents

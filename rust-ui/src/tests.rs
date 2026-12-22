@@ -1414,6 +1414,39 @@ fn api_key_services_require_a_key_and_keep_it_out_of_preferences() {
 }
 
 #[test]
+fn gemini_preselects_a_free_tier_model_and_fits_its_levels() {
+    use crate::provider::Provider;
+    let (_fixture, mut app, ctx) = desktop();
+    app.agent.select(Provider::Gemini);
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Add your Gemini API key"));
+    let add = text_shapes(frame(&mut app, &ctx, vec![])).find(|(text, ..)| text == "Add API key…").unwrap().1;
+    click(&mut app, &ctx, add.center());
+    let shown = labels(frame(&mut app, &ctx, vec![]));
+    assert!(shown.contains("aistudio.google.com") && shown.contains("people may review it"), "{shown}");
+    app.dialog = None;
+    let key = crate::keys::Secret::new("gemini-test-key").unwrap();
+    app.agent.keys.set(Provider::Gemini, key, false, &app.book).unwrap();
+    let model = |id: &str, levels: &[&str]| {
+        crate::provider::Model::reported(id, None, levels.iter().map(|l| l.to_string()).collect()).unwrap()
+    };
+    app.agent.catalog.scripted = Some(Ok(vec![
+        model("gemini-4-carbon", &["low", "medium", "high"]),
+        model("gemini-helium", &["low", "medium", "high", "xhigh"]),
+    ]));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while app.agent.model_name().is_none() {
+        assert!(Instant::now() < deadline);
+        frame(&mut app, &ctx, vec![]);
+        app.poll_agent(&ctx);
+    }
+    assert_eq!(app.agent.model_name().as_deref(), Some("gemini-helium"));
+    app.agent.effort = 4;
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Helium · Extra"));
+    app.agent.choose_model(0);
+    assert_eq!(app.agent.effort, 0, "Carbon has no extra level");
+}
+
+#[test]
 fn chat_workbench_rail_groups_providers_filters_models_and_copies_replies() {
     use crate::provider::Provider;
     let (_fixture, mut app, ctx) = desktop();

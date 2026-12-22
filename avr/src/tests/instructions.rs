@@ -33,12 +33,7 @@ fn counting_loops_take_the_same_time_as_one_round_after_another() {
         // Stopping anywhere inside gives the state of a chip that ran every round.
         let mut stepped = load(Chip::Atmega328p, &program);
         for op in &mut stepped.code {
-            *op = match *op {
-                Op::SpinDec { d } => Op::Dec { d },
-                Op::SpinSbiw { d } => Op::Sbiw { d, k: 1 },
-                Op::SpinSubi { d, .. } => Op::Subi { d, k: 1 },
-                op => op,
-            };
+            *op = op.plain().map_or(*op, |(plain, _)| plain);
         }
         let mut skipping = load(Chip::Atmega328p, &program);
         for until in (0..end + 10).step_by(977) {

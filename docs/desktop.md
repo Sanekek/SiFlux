@@ -33,7 +33,10 @@ folder. If one is interrupted, SiFlux puts the folder back when it next opens.
 | Ctrl+Tab, Ctrl+W | Switch tab, close tab |
 | Ctrl+Shift+E, Ctrl+Shift+I | Files, Libraries |
 | R, Delete, Ctrl+C/X/V/Z | Rotate, remove, copy, cut, paste, undo parts |
-| Esc | Clear inspection, then cancel the run |
+| F5, F6 | Resume or pause a live run |
+| F9 | Set or remove a breakpoint |
+| F10, F11, Shift+F11 | Step over, into, out. Before a run, F10 and F11 start it and stop in `setup()` |
+| Esc | Clear inspection, then end the run |
 
 ## Building
 
@@ -45,6 +48,23 @@ the build, never `AGENTS.md`.
 
 **Tools → Run history** keeps 64 attempts and drops the oldest unless you tick
 **Keep**.
+
+## Debugger
+
+Works with AVR boards in the simulator, on every system.
+
+- Click beside a line number to set a breakpoint, then run. A hollow dot marks a
+  line that the sketch cannot stop at. Breakpoints also work in tabs and in
+  libraries, move with your edits and last until you close SiFlux.
+- While the sketch is stopped, the **Debugger** section lists variables, the
+  functions that led here, output pins and breakpoints. Changed values are amber.
+  Hover a variable in the code to see its value, and click a function to see its
+  variables.
+- **Not available** means that the variable has no value yet or that the compiler
+  no longer keeps it.
+- A crash, such as endless recursion, also stops there and shows the line.
+- Breakpoints and steps use a special, bigger build. Without them, F5 runs exactly
+  the program that a board gets.
 
 ## Circuits
 

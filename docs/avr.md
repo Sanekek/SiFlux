@@ -32,6 +32,28 @@ crystal, external memory, synchronous serial, and SPI or I2C as a target. SPI an
 I2C waveforms do not appear on the pins. A bad instruction, a jump out of the
 program and memory the chip does not have stop the run with an explanation.
 
+## Debugger
+
+`src/live/debug.rs` stops a live run at lines, steps and reads variables. The
+[desktop guide](desktop.md#debugger) says how to use it.
+
+- The library stops the chip before an instruction (`Avr::set_breakpoints`). A step
+  is a set of temporary breakpoints and a check of the stack depth. Time does not
+  pass while the sketch is stopped, so timers, serial and `millis()` go on as if
+  nothing happened.
+- Lines, variables and the call stack come from the debug information of the ELF
+  file (`symbols.rs`, `stack.rs`, `values.rs`).
+- A run with the debugger has its own build: `-Og` without link-time optimization,
+  forward propagation and inlining. Otherwise the compiler moves code to other
+  lines and loses variables. It is bigger and a little slower, never goes to a
+  board, and code that depends on exact instruction timing can behave differently.
+  Every other run and upload uses the normal build.
+- Never show a wrong value. This compiler does not notice every register it reuses,
+  so `values.rs` checks the instructions in between and shows **not available**
+  when in doubt.
+
+`fixtures/debugger/` has the sketch that the tests stop and its build script.
+
 ## How it is checked
 
 - Unit tests compare small programs with values from the datasheets.

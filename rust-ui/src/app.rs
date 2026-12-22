@@ -7,6 +7,7 @@ use crate::{
     Result,
     assistant::{Agent, bridge::Bridge, chats},
     canvas::{self, Canvas},
+    debugger::{Debugger, Launch},
     device::{ports, serial, upload},
     editor::Editor,
     libraries::{self, catalog},
@@ -16,6 +17,7 @@ use crate::{
 };
 use dialogs::Dialog;
 use eframe::egui::*;
+use embedded_lab::desktop::debug::Command as Step;
 use std::time::{Duration, Instant};
 
 // Prefer the path the app was launched from. /proc/self/exe can point at a
@@ -88,6 +90,7 @@ pub struct App {
     pub clean: Project,
     pub file_clipboard: Option<FileClipboard>,
     pub editor: Editor,
+    pub debugger: Debugger,
     pub active: String,
     pub board: String,
     pub sketch_board: String,
@@ -135,6 +138,7 @@ impl App {
             project,
             file_clipboard: None,
             editor: Editor::default(),
+            debugger: Debugger::default(),
             board: "uno".into(),
             sketch_board: "uno".into(),
             profiles: embedded_lab::desktop::board_labels(),
@@ -276,6 +280,7 @@ impl App {
         if self.project.graph != p.graph {
             self.last_wiring = None;
         }
+        self.debugger.project_changed(&self.project, &p);
         self.project = p;
         self.edited();
         self.undo_review = None;
@@ -286,6 +291,7 @@ impl App {
         // A download belongs to the project it was started in.
         self.catalog.cancel();
         self.last_wiring = None;
+        self.debugger.clear();
         self.saved = saved;
         self.clean = self.project.clone();
         self.reset_monitor(self.wiring);
@@ -379,11 +385,11 @@ impl App {
         let snapshot = self.project.snapshot(&self.board, simulate, probe);
         self.begin_snapshot(ctx, snapshot);
     }
-    pub fn ask_build_live(&mut self, ctx: &Context) {
+    pub fn run_live(&mut self, ctx: &Context, debug: Option<Launch>) {
         if !self.finish_fields() {
             return;
         }
-        let snapshot = self.project.snapshot_live(&self.board);
+        let snapshot = self.project.snapshot_live(&self.board, debug);
         self.begin_snapshot(ctx, snapshot);
     }
     pub fn begin_snapshot(&mut self, ctx: &Context, snapshot: Result<Snapshot>) {
@@ -474,10 +480,28 @@ impl App {
         } else if idle && ctx.input(|i| i.key_pressed(Key::F5)) {
             self.use_simulator();
             self.ask_build_live(ctx)
+        } else if self.monitor.sample.ready && ctx.input(|i| i.key_pressed(Key::F5)) {
+            self.monitor.contacts.paused = false;
+        } else if self.monitor.sample.ready && ctx.input(|i| i.key_pressed(Key::F6)) {
+            self.monitor.contacts.paused = true;
+        } else if ctx.input(|i| i.key_pressed(Key::F9)) {
+            self.toggle_breakpoint_here();
+        } else if let Some(step) = ctx.input_mut(|i| {
+            [(Modifiers::SHIFT, Key::F11, Step::Out), (Modifiers::NONE, Key::F11, Step::Into)]
+                .into_iter()
+                .chain([(Modifiers::NONE, Key::F10, Step::Over)])
+                .find_map(|(modifiers, key, step)| i.consume_key(modifiers, key).then_some(step))
+        }) {
+            if self.debugger.is_stopped() {
+                self.step(step);
+            } else if idle && step != Step::Out {
+                self.use_simulator();
+                self.ask_debug(ctx, Some(step));
+            }
         } else if idle && plain(Key::B) {
             self.ask_build(ctx, false, None)
         } else if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.canvas.clear_inspection() {
-            self.cancel_run()
+            self.stop_run()
         }
     }
     pub fn diagnostic(&mut self) {
@@ -507,7 +531,9 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let running = self.monitor.busy();
         let first = !self.monitor.analyzer.available();
+        let debugged = self.monitor.debugging();
         self.monitor.poll(ctx);
+        self.debug_changed(self.monitor.debug_state());
         self.poll_inline_upload(ctx);
         self.poll_quick_serial(ctx);
         if std::mem::take(&mut self.monitor.connect_requested) && self.dialog.is_none() {
@@ -522,7 +548,9 @@ impl eframe::App for App {
             && self.dialog.is_none()
             && !self.stale()
         {
-            if self.monitor.live_plain {
+            if debugged {
+                self.ask_debug(ctx, None);
+            } else if self.monitor.live_plain {
                 self.ask_build_live(ctx);
             } else {
                 self.ask_build(ctx, true, None);
@@ -550,6 +578,7 @@ impl eframe::App for App {
         }
         self.layout(ctx);
         self.dialog(ctx);
+        self.monitor.answer(ctx);
         if self.closing {
             return;
         }

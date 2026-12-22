@@ -84,7 +84,8 @@ fn probe(plan: &Panel, code: &[u8]) -> std::result::Result<(serde_json::Value, C
     let control = Control::default();
     let mut recorder = Recorder::new(&control, plan, "test", "uno", true, Some(HZ)).unwrap();
     let contact = plan.inputs.values().next().map_or(0, |c| c.pin);
-    let probe = session(&control, plan, Some(contact)).run(code, &mut recorder).map_err(|e| e.to_string())?;
+    let probe =
+        session(&control, plan, Some(contact)).run(code, None, &mut recorder).map_err(|e| e.to_string())?;
     let report = probe.report((0..20).map(|n| (n, format!("D{n}"))), contact, 0, &[]).unwrap();
     let capture = control.capture.lock().unwrap().clone();
     Ok((report, capture))
@@ -232,7 +233,7 @@ fn a_live_run_follows_the_panel_in_real_time_and_echoes_serial() {
     thread::scope(|scope| {
         let run = scope.spawn(|| {
             let mut recorder = Recorder::new(&control, &plan, "test", "uno", false, Some(HZ)).unwrap();
-            session(&control, &plan, None).run(&code, &mut recorder).map(|_| ()).map_err(|e| e.to_string())
+            session(&control, &plan, None).run(&code, None, &mut recorder).map(|_| ()).map_err(|e| e.to_string())
         });
         wait("the receiver", || matches!(*control.uart_input.lock().unwrap(), UartInput::Ready));
         for text in [b"hello".as_slice(), b"\r\n"] {
@@ -257,7 +258,7 @@ fn a_live_run_follows_the_panel_in_real_time_and_echoes_serial() {
     thread::scope(|scope| {
         let run = scope.spawn(|| {
             let mut recorder = Recorder::new(&control, &plan, "test", "uno", false, Some(HZ)).unwrap();
-            session(&control, &plan, None).run(&code, &mut recorder).map(|_| ()).map_err(|e| e.to_string())
+            session(&control, &plan, None).run(&code, None, &mut recorder).map(|_| ()).map_err(|e| e.to_string())
         });
         let (d2, led) = (1 << 2, 1 << 13);
         for (command, levels) in [(0, d2), (d2 << 2, led), (0, d2)] {
@@ -274,6 +275,80 @@ fn a_live_run_follows_the_panel_in_real_time_and_echoes_serial() {
     let last = control.capture.lock().unwrap().points.last().unwrap().tick;
     let real = start.elapsed().as_secs_f64();
     assert!(last as f64 / HZ as f64 <= real, "{last} cycles in {real} s");
+}
+
+#[test]
+fn a_debugged_run_stops_steps_and_shows_the_crash() {
+    use crate::live::debug::{
+        Command, Reason,
+        tests::{UNO as ELF, at, flash},
+    };
+    let plan = panel(
+        json!({"inputs":{"sw":{"pin":2,"toggle":true,"pull":true,"active_high":true}},"outputs":{"led":13}}),
+    );
+    let code = flash(ELF);
+    let start = |control: &Control, seconds: f32| {
+        let mut recorder = Recorder::new(control, &plan, "test", "uno", false, Some(HZ)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs_f32(seconds);
+        let session = Session { deadline, ..session(control, &plan, None) };
+        session.run(&code, Some(ELF), &mut recorder).map(|_| ()).map_err(|e| e.to_string())
+    };
+    let line = |control: &Control| {
+        let stop = control.debug.state().stop.clone()?;
+        Some((stop.reason, stop.frames.iter().find_map(|f| f.position.clone())?))
+    };
+
+    /// Ends a stopped run if the test fails.
+    struct End<'a>(&'a Control);
+    impl Drop for End<'_> {
+        fn drop(&mut self) {
+            self.0.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.0.debug.wake();
+        }
+    }
+
+    let control = Control::default();
+    control.debug.set_breakpoints([at("PORTB =")].into());
+    thread::scope(|scope| {
+        let run = scope.spawn(|| start(&control, 1.0));
+        let _end = End(&control);
+        wait("the breakpoint", || line(&control) == Some((Reason::Breakpoint, at("PORTB ="))));
+        assert!(!control.capture.lock().unwrap().points.is_empty(), "the recording leads up to the stop");
+        // The time limit of a run does not count while it is stopped.
+        thread::sleep(Duration::from_millis(1100));
+        control.debug.command(Command::Over);
+        wait("the next line", || line(&control) == Some((Reason::Step, at("if (PIND"))));
+        control.debug.set_breakpoints(Default::default());
+        control.debug.command(Command::Continue);
+        wait("the sketch to run", || line(&control).is_none());
+        control.debug.command(Command::Pause);
+        wait("the pause", || line(&control).is_some_and(|(reason, _)| reason == Reason::Pause));
+        // Stop the run from there.
+        control.panel.lock().unwrap().0 = 1;
+        control.debug.wake();
+        run.join().unwrap().unwrap();
+    });
+
+    // A crash is the result of the run, whether the person resumes or stops it.
+    for resume in [true, false] {
+        let control = Control::default();
+        control.panel.lock().unwrap().0 = 1 << 4;
+        thread::scope(|scope| {
+            let run = scope.spawn(|| start(&control, 60.0));
+            let _end = End(&control);
+            let crashed = |reason: &Reason| matches!(reason, Reason::Crash(_));
+            wait("the crash", || line(&control).is_some_and(|(reason, _)| crashed(&reason)));
+            assert!(!run.is_finished());
+            if resume {
+                control.debug.command(Command::Continue);
+            } else {
+                control.panel.lock().unwrap().0 = 1;
+                control.debug.wake();
+            }
+            let error = run.join().unwrap().unwrap_err();
+            assert!(error.starts_with("The sketch crashed."), "{error}");
+        });
+    }
 }
 
 #[test]
@@ -310,7 +385,7 @@ fn voltages_follow_the_controls() {
             let feed = Some((config, Feed::new(&graph, config).unwrap()));
             let mut recorder = Recorder::new(&control, &plan, "test", "uno", false, Some(HZ)).unwrap();
             let session = Session { feed, ..session(&control, &plan, None) };
-            session.run(&code, &mut recorder).map(|_| ()).map_err(|e| e.to_string())
+            session.run(&code, None, &mut recorder).map(|_| ()).map_err(|e| e.to_string())
         });
         for (wiper, code, mv) in [(500, 128, 2500), (1000, 255, 5000), (0, 0, 0)] {
             control.adc.lock().unwrap().insert("RV1".into(), wiper);

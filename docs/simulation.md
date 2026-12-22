@@ -54,7 +54,8 @@ but can still be edited and built.
 - A run stops when firmware drives a contact pin, leaves a contact floating or
   enables a UART on a wired RX or TX pin.
 - The canvas shows levels every 10 ms. The logic analyzer records every AVR change.
-- Runs stop after five minutes of wall time, pauses included.
+- Runs stop after five minutes of wall time, pauses included. Time stopped in the
+  [debugger](desktop.md#debugger) does not count.
 
 GPIO numbers are chip pins from Arduino-ESP32 3.3.12. Check your module: pins
 may be used by flash, PSRAM, USB or a camera, or missing from the header.

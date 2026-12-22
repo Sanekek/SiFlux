@@ -5,6 +5,7 @@ use crate::{
 };
 mod avr;
 mod clock;
+pub mod debug;
 use clock::Target;
 
 pub fn supports_run_check(board: &str) -> bool {
@@ -58,8 +59,8 @@ impl Pins {
     }
 }
 impl Board {
-    fn args(self) -> [&'static str; 11] {
-        [
+    fn args(self, properties: &[&'static str]) -> Vec<&'static str> {
+        let mut args = vec![
             "compile",
             "--config-file",
             "local.yaml",
@@ -71,7 +72,9 @@ impl Board {
             "--build-path",
             "build",
             "blink",
-        ]
+        ];
+        args.extend(properties.iter().flat_map(|property| ["--build-property", property]));
+        args
     }
 }
 const CORE: &str = "data/packages/arduino/hardware/avr/1.8.8";
@@ -239,10 +242,14 @@ pub struct Observation {
 
 struct Build {
     board: Board,
+    /// What differs from the normal build of a sketch.
+    properties: &'static [&'static str],
     logs: [process::Log; 2],
     build_ms: u128,
     hex: Vec<u8>,
     flash: Vec<u8>,
+    /// The program with its debug information, from a build for the debugger.
+    elf: Option<Vec<u8>>,
 }
 
 pub(crate) fn set_build_progress(control: &process::Control, pct: u8, label: &str) {
@@ -260,6 +267,7 @@ fn run_compiler(
     tabs: &std::collections::BTreeMap<String, String>,
     libraries: &[crate::library::Source],
     board: Board,
+    properties: &[&'static str],
     deadline: Instant,
 ) -> Result<([process::Log; 2], u128)> {
     let work = dir.join("work");
@@ -270,8 +278,8 @@ fn run_compiler(
         fs::write(work.join("blink").join(name), text)?;
     }
     let library_args = crate::library::stage(&work, libraries)?;
-    let base_args = board.args();
-    let args: Vec<&str> = base_args.iter().copied().chain(library_args.iter().map(String::as_str)).collect();
+    let args: Vec<&str> =
+        board.args(properties).into_iter().chain(library_args.iter().map(String::as_str)).collect();
     fs::write(work.join("local.yaml"), r#"{"updater":{"enable_notification":false}}"#)?;
     let esp_root = root.join("esp32");
     let data_root = if matches!(board.pins, Pins::Esp32(_)) { &esp_root } else { root };
@@ -330,6 +338,17 @@ fn run_compiler(
     Ok((logs, build_ms))
 }
 
+/// Bound on a program with its debug information.
+const MAX_ELF: u64 = 64 << 20;
+const TOO_BIG: &str = "The build for the debugger is bigger than the normal one and does not fit this board. Remove the breakpoints to run the normal build, or pick a board with more memory.";
+
+/// Whether the last tool failed with one of these messages.
+fn failed_with(control: &process::Control, messages: &[&str]) -> bool {
+    let log = control.diagnostics.as_ref().and_then(|d| d.lock().ok());
+    log.is_some_and(|log| messages.iter().any(|message| log.contains(message)))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn compile(
     control: &process::Control,
     root: &Path,
@@ -338,13 +357,30 @@ fn compile(
     tabs: &std::collections::BTreeMap<String, String>,
     libraries: &[crate::library::Source],
     board: Board,
+    debug: bool,
 ) -> Result<Build> {
     let deadline = Instant::now() + Duration::from_secs(300);
     control.check(deadline)?;
     preflight(root)?;
     board.pins.check_variant(root)?;
     let work = dir.join("work");
-    let (logs, build_ms) = run_compiler(control, root, dir, source, tabs, libraries, board, deadline)?;
+    let mut properties = if debug { &debug::BUILD_PROPERTIES[..1] } else { &[] };
+    let (logs, build_ms) = loop {
+        match run_compiler(control, root, dir, source, tabs, libraries, board, properties, deadline) {
+            Err(_) if properties.len() == 1 && failed_with(control, &["compile time integer constant"]) => {
+                properties = &debug::BUILD_PROPERTIES;
+                fs::remove_dir_all(&work)?;
+                if let Some(log) = &control.diagnostics {
+                    log.lock().map_err(|_| "The build log is unavailable")?.clear();
+                }
+            }
+            Err(_) if debug && failed_with(control, &["too big", "Not enough memory", "will not fit"]) => {
+                return Err(TOO_BIG.into());
+            }
+            result => break result?,
+        }
+    };
+    let elf = debug.then(|| read(&work.join("build/blink.ino.elf"), MAX_ELF)).transpose()?;
     let hex = read(&work.join("build/blink.ino.hex"), 4 * board.flash_limit)?;
     process::run(
         control,
@@ -362,7 +398,7 @@ fn compile(
     fs::write(dir.join("blink.ino.hex"), &hex)?;
     fs::write(dir.join("flash.bin"), &flash)?;
     control.check(deadline)?;
-    Ok(Build { board, logs, build_ms, hex, flash })
+    Ok(Build { board, properties, logs, build_ms, hex, flash, elf })
 }
 
 fn observe(
@@ -373,7 +409,7 @@ fn observe(
     source: &[u8],
     build: Build,
 ) -> Result<Observation> {
-    let Build { board, logs, build_ms, hex, flash } = build;
+    let Build { board, logs, build_ms, hex, flash, .. } = build;
     let target = Target::for_profile(board.id).ok_or("Unsupported D13 observer profile")?;
     fs::remove_dir_all(dir.join("work"))?;
     let start = Instant::now();
@@ -400,7 +436,7 @@ fn observe(
             "score_from_cycle":hz/2,"end_exclusive":true,"direction":format!("driver of {pin}"),
             "level":format!("level of {pin}"),"uart":format!("UART{uart_index}, bytes when sent"),
             "uart_omitted":sent - uart.len() as u64},
-        "board":board.fqbn,"mcu":mcu,"build_args":board.args(),
+        "board":board.fqbn,"mcu":mcu,"build_args":board.args(&[]),
         "toolchain":{"arduino_cli":"1.6.0 50a0e80da","core":"arduino:avr@1.8.8",
             "avr_gcc":"7.3.0-atmel3.6.1-arduino7","ctags":"5.8-arduino11","binutils":"2.26.20160125","avr_libc":"2.0.0",
             "platform_sha256":sha(&read(&root.join(CORE).join("platform.txt"),65536)?)},
@@ -461,7 +497,7 @@ pub fn new_id(id: &str) -> Result<String> {
 impl Tools {
     pub fn run(&self, control: &process::Control, run: &str, id: &str, source: &[u8]) -> Result<Observation> {
         let dir = self.begin(run, id, source)?;
-        let build = compile(control, &self.root, &dir, source, &Default::default(), &[], UNO)?;
+        let build = compile(control, &self.root, &dir, source, &Default::default(), &[], UNO, false)?;
         let summary = observe(control, &self.root, &dir, id, source, build)?;
         fs::remove_file(dir.join("incomplete"))?;
         Ok(summary)
@@ -502,7 +538,7 @@ impl Tools {
         let dir = self.begin(run, "button", source)?;
         let hashes = save_tabs(&dir, source, tabs, libraries)?;
         write_json(&dir, "circuit.json", &json!(graph))?;
-        let build = compile(control, &self.root, &dir, source, tabs, libraries, UNO)?;
+        let build = compile(control, &self.root, &dir, source, tabs, libraries, UNO, false)?;
         fs::remove_dir_all(dir.join("work"))?;
         let start = Instant::now();
         let deadline = start + Duration::from_secs(30);
@@ -528,7 +564,7 @@ impl Tools {
             &dir,
             "manifest.json",
             &json!({"schema":1,"summary":summary,"sha256":digests,
-            "board":"arduino:avr:uno","core":"arduino:avr@1.8.8","build_args":UNO.args(),
+            "board":"arduino:avr:uno","core":"arduino:avr@1.8.8","build_args":UNO.args(&[]),
             "cli":"1.6.0","avr_gcc":"7.3.0-atmel3.6.1-arduino7","compile_logs":build.logs,
             "origin":"application reset, byte 0, no bootloader","flash_bytes_half_open":[0,build.flash.len()],
             "sample_columns":["cycle","PIND2","DDRD2","PINB5","DDRB5"],"drive_cycles":schedule,
@@ -558,20 +594,22 @@ impl Tools {
             }
             return Ok(esp.result);
         }
-        let build = compile(control, &self.root, &dir, source, &sketch.tabs, &sketch.libraries, sketch.board)?;
+        let (tabs, libraries) = (&sketch.tabs, &sketch.libraries);
+        let build = compile(control, &self.root, &dir, source, tabs, libraries, sketch.board, sketch.debug)?;
         let compiler_output = control
             .diagnostics
             .is_some()
             .then(|| process::redact_compiler_output(&build.logs, &self.root, &dir.join("work")));
         let mut result = json!({"schema":1,"run":run,"board":sketch.board.fqbn,"source_sha256":hashes,
-            "cli_sha256":CLI_SHA256,"core":"arduino:avr@1.8.8","build_args":sketch.board.args(),
+            "cli_sha256":CLI_SHA256,"core":"arduino:avr@1.8.8","build_args":sketch.board.args(build.properties),
             "compile_ms":build.build_ms,"compile_logs":build.logs,"flash_bytes":build.flash.len(),
-            "flash_sha256":sha(&build.flash),"hex_sha256":sha(&build.hex),"simulation_requested":sketch.simulate});
+            "flash_sha256":sha(&build.flash),"hex_sha256":sha(&build.hex),"simulation_requested":sketch.simulate,
+            "debugger":sketch.debug});
         if let Some(output) = compiler_output {
             result["compiler_output"] = json!(output);
         }
         #[cfg(target_os = "linux")]
-        if firmware::upload_spec(sketch.board.id).is_some() {
+        if !sketch.debug && firmware::upload_spec(sketch.board.id).is_some() {
             match firmware::prepare(sketch.board, &build.hex, &build.flash) {
                 Ok(manifest) => result["firmware"] = manifest,
                 Err(error) => result["firmware_error"] = json!(error.to_string()),
@@ -579,7 +617,7 @@ impl Tools {
         }
         if let Some(plan) = &sketch.panel {
             fs::remove_dir_all(dir.join("work"))?;
-            self.interact(control, sketch, plan, &dir, &build.flash, &mut result)?;
+            self.interact(control, sketch, plan, &dir, &build, &mut result)?;
             fs::remove_file(dir.join("incomplete"))?;
             return Ok(result);
         }
@@ -614,7 +652,7 @@ impl Tools {
         sketch: &crate::desktop::Sketch,
         plan: &crate::desktop::Panel,
         dir: &Path,
-        flash: &[u8],
+        build: &Build,
         result: &mut Value,
     ) -> Result<()> {
         use crate::{design::analog, desktop::capture::Recorder};
@@ -639,7 +677,7 @@ impl Tools {
         let mut recorder = Recorder::new(control, plan, &target.backend(), board, testing, Some(hz))?;
         let deadline = Instant::now() + Duration::from_secs(if testing { 30 } else { 300 });
         let session = avr::Session { control, board, target, plan, feed, probe: sketch.probe, deadline };
-        let probe = session.run(flash, &mut recorder)?;
+        let probe = session.run(&build.flash, build.elf.as_deref(), &mut recorder)?;
         let unmodeled = control.unmodeled.lock().map_err(|_| "The simulation panel is unavailable")?.clone();
         if !unmodeled.is_empty() {
             result["not_simulated"] = json!(unmodeled);

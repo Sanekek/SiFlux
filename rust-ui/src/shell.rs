@@ -15,9 +15,10 @@ use serde::{Deserialize, Serialize};
 
 const RAIL: f32 = 44.;
 
-const SECTIONS: [&str; 4] = ["Parts", "Pin inspector", "Files", "Libraries"];
+const SECTIONS: [&str; 5] = ["Parts", "Pin inspector", "Files", "Libraries", "Debugger"];
 
 pub(crate) const LIBRARIES: usize = 3;
+const DEBUGGER: usize = 4;
 
 // Paint over egui's instantaneous separator using the same resize response.
 // The panel keeps ownership of hit testing, cursor changes and dragging.
@@ -164,6 +165,12 @@ impl Panes {
         self.layout.left = true;
         self.section = 2;
     }
+    /// Show the debugger until the run ends.
+    pub fn debugger(&mut self) {
+        self.before_live.get_or_insert((self.layout.left, self.section));
+        self.layout.left = true;
+        self.section = DEBUGGER;
+    }
 }
 
 impl App {
@@ -255,6 +262,10 @@ impl App {
         if self.panes.section == LIBRARIES {
             self.library_heading(ui, heading);
             self.library_panel(ui, area);
+            return;
+        }
+        if self.panes.section == DEBUGGER {
+            self.debug_panel(ui, area);
             return;
         }
         let mut body = pane(ui, area, "side");
@@ -422,11 +433,19 @@ impl App {
             self.compare_view(ui, Rect::from_min_max(bar.left_bottom(), r.max));
         } else if crate::libraries::split_key(&self.active).is_some() {
             self.library_editor(ui, Rect::from_min_max(bar.left_bottom(), r.max));
-        } else if let Some(code) = self.project.files.get_mut(&self.active) {
+        } else if let Some(code) = self.project.files.get(&self.active) {
             let paper = Rect::from_min_max(bar.left_bottom(), r.max);
             ui.painter().rect_filled(paper, 0., PAPER);
             let mut source = pane(ui, paper, "source");
-            if self.editor.show(&mut source, &self.active, code) {
+            let file = crate::debugger::file(&self.project, &self.active);
+            let marks = crate::editor::Marks { debugger: &self.debugger, file: file.clone() };
+            let next = self.editor.edit(&mut source, &self.active, code, &marks);
+            self.click_breakpoint(file.as_deref());
+            if let Some(next) = next {
+                if let (Some(file), Some(code)) = (&file, self.project.text(&self.active)) {
+                    self.debugger.edited(file, code, &next);
+                }
+                self.project.files.insert(self.active.clone(), next);
                 self.edited();
             }
             if self.monitor.sample.ready && self.stale() {
@@ -465,7 +484,9 @@ impl App {
             let label = if self.wiring { "Show code" } else { "Show wiring" };
             if flat(ui, toggle, label, true).clicked() {
                 self.wiring = !self.wiring;
-                self.panes.section = if self.monitor.sample.ready {
+                self.panes.section = if self.monitor.debugging() {
+                    DEBUGGER
+                } else if self.monitor.sample.ready {
                     1
                 } else if self.wiring {
                     0
@@ -552,15 +573,20 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.panes.last_title = title;
         }
-        if self.monitor.sample.ready && self.project.graph.is_some() {
-            if self.panes.before_live.is_none() {
-                self.panes.before_live = Some((self.panes.layout.left, self.panes.section));
-                self.panes.section = 1;
-                self.panes.layout.left = true;
-            }
+        let circuit = self.project.graph.is_some();
+        if self.monitor.sample.ready && circuit {
             self.canvas.begin_live(&mut self.monitor.contacts);
         } else {
             self.canvas.end_live();
+        }
+        if self.monitor.sample.ready && (circuit || self.monitor.debugging()) {
+            if self.panes.before_live.is_none() {
+                self.panes.debugger();
+                if !self.monitor.debugging() {
+                    self.panes.section = 1;
+                }
+            }
+        } else {
             if let Some((open, section)) = self.panes.before_live.take() {
                 self.panes.layout.left = open;
                 self.panes.section = if !self.wiring && section == 0 { 2 } else { section };

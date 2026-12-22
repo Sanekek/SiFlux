@@ -6,6 +6,7 @@ pub mod picker;
 pub mod store;
 
 use crate::Result;
+use crate::debugger::Launch;
 use crate::libraries::{self, Library};
 use embedded_lab::desktop;
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,8 @@ pub struct Snapshot {
     pub live: bool,
     pub probing: bool,
     pub for_upload: bool,
+    /// Build for the debugger and start it like this.
+    pub debug: Option<Launch>,
     pub requirement: desktop::Requirement,
     pub bytes: Vec<u8>,
     /// Library includes to review before trusting this build, as `libraries/<dir>/<path>: why`.
@@ -256,12 +259,19 @@ impl Project {
         self.listed_files().filter(|(name, _)| *name != "AGENTS.md")
     }
     pub fn snapshot(&self, board: &str, simulate: bool, probe: Option<u8>) -> Result<Snapshot> {
-        self.snapshot_with(board, simulate, false, probe)
+        self.snapshot_with(board, simulate, false, probe, None)
     }
-    pub fn snapshot_live(&self, board: &str) -> Result<Snapshot> {
-        self.snapshot_with(board, true, true, None)
+    pub fn snapshot_live(&self, board: &str, debug: Option<Launch>) -> Result<Snapshot> {
+        self.snapshot_with(board, true, true, None, debug)
     }
-    fn snapshot_with(&self, board: &str, simulate: bool, live: bool, probe: Option<u8>) -> Result<Snapshot> {
+    fn snapshot_with(
+        &self,
+        board: &str,
+        simulate: bool,
+        live: bool,
+        probe: Option<u8>,
+        debug: Option<Launch>,
+    ) -> Result<Snapshot> {
         self.check()?;
         if simulate && self.standalone_only() {
             return Err(ESP_ADC_SIMULATION_LIMIT.into());
@@ -276,7 +286,7 @@ impl Project {
             })
             .collect();
         let bytes = serde_json::to_vec(&json!({
-            "board":board, "simulate":simulate, "live":live, "probe":probe,
+            "board":board, "simulate":simulate, "live":live, "probe":probe, "debug":debug.is_some(),
             "source":self.files[&main], "tabs":tabs, "libraries":libraries,
             "circuit":if simulate { self.graph.as_ref() } else { None }
         }))?;
@@ -288,6 +298,7 @@ impl Project {
             live,
             probing: probe.is_some(),
             for_upload: false,
+            debug,
             requirement,
             bytes,
             warnings,

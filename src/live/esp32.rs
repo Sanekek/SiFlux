@@ -236,6 +236,7 @@ pub(super) fn build(
         &sketch.tabs,
         &sketch.libraries,
         board,
+        &[],
         deadline,
     )?;
     let work = dir.join("work");
@@ -248,7 +249,7 @@ pub(super) fn build(
     validate_image(&image, chip)?;
     fs::write(dir.join("blink.ino.bin"), &image)?;
     let mut result = json!({"schema":1,"run":run,"board":board.fqbn,"source_sha256":hashes,
-        "cli_sha256":CLI_SHA256,"core":"esp32:esp32@3.3.12","build_args":board.args(),
+        "cli_sha256":CLI_SHA256,"core":"esp32:esp32@3.3.12","build_args":board.args(&[]),
         "archives_sha256":sha(include_bytes!("../../tools/esp32-archives.json")),
         "compile_ms":ms,"compile_logs":logs,"flash_bytes":image.len(),"flash_sha256":sha(&image),
         "artifact":"blink.ino.bin","chip_id":chip,"simulation_requested":sketch.simulate});

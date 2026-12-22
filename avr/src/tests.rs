@@ -2,6 +2,7 @@
 use super::*;
 
 mod assembler;
+mod breakpoints;
 mod instructions;
 mod oracle;
 mod peripherals;

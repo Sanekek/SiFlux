@@ -34,6 +34,8 @@ pub(super) struct MemoryStat {
     pub(super) delta: Option<i64>,
 }
 
+const DEBUGGER_BUILD: &str = "Built for the debugger. The normal build for a board is smaller.";
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct BuildReport {
     pub(super) failed: bool,
@@ -46,6 +48,8 @@ pub(super) struct BuildReport {
     pub(super) flash: Option<MemoryStat>,
     pub(super) ram: Option<MemoryStat>,
     pub(super) flash_only: Option<u64>,
+    /// Built for the debugger, which takes more memory than the program a board gets.
+    pub(super) debugger: bool,
     pub(super) diagnostics: Vec<Diagnostic>,
     pub(super) clean_log: String,
     pub(super) manifest_json: String,
@@ -84,7 +88,7 @@ impl BuildView {
             self.prev_ram,
             fallback_log,
         );
-        if !report.failed && !report.board.is_empty() {
+        if !report.failed && !report.debugger && !report.board.is_empty() {
             let flash_used = report.flash.map(|m| m.used).or(report.flash_only);
             let ram_used = report.ram.map(|m| m.used);
             if flash_used.is_some() || ram_used.is_some() {
@@ -229,7 +233,7 @@ pub(crate) fn progress_banner(
                     if ui
                         .add_enabled(
                             cancel_enabled,
-                            Button::new(RichText::new(action_label).size(11.5))
+                            Button::new(RichText::new(action_label).size(11.5).color(INK))
                                 .fill(rgb(0x23252a))
                                 .stroke(Stroke::new(1_f32, rgb(0x3b3d44)))
                                 .corner_radius(2),
@@ -366,6 +370,9 @@ fn show_summary(
                 ui.label(RichText::new("Flash").color(MUTED));
                 ui.label(fmt_bytes(bytes));
             });
+        }
+        if report.debugger {
+            ui.label(RichText::new(DEBUGGER_BUILD).size(12.).color(MUTED));
         }
 
         // Clickable diagnostics (only when errors or warnings exist)
@@ -538,7 +545,8 @@ impl BuildReport {
             .unwrap_or(fallback_log);
         let clean_log = rewrite_sketch_paths(raw_log, main_tab);
 
-        let same_board = !board.is_empty() && prev_board == Some(board.as_str());
+        let debugger = value["debugger"] == true;
+        let same_board = !debugger && !board.is_empty() && prev_board == Some(board.as_str());
         let flash = parse_flash_line(&clean_log).map(|mut m| {
             if same_board
                 && let Some(prev) = prev_flash
@@ -575,6 +583,7 @@ impl BuildReport {
             flash,
             ram,
             flash_only,
+            debugger,
             diagnostics,
             clean_log,
             manifest_json,
@@ -620,6 +629,9 @@ impl BuildReport {
                 let _ = write!(out, ", {} bytes free", fmt_exact(free));
             }
             out.push_str(")\n");
+        }
+        if self.debugger {
+            let _ = writeln!(out, "{DEBUGGER_BUILD}");
         }
         if !self.diagnostics.is_empty() {
             out.push_str("Diagnostics:\n");
@@ -775,6 +787,24 @@ Global variables use 20288 bytes (6%) of dynamic memory, leaving 307392 bytes fo
         assert!(ai.contains("Flash: 269,424 / 1,310,720 bytes (20%"), "{ai}");
         assert!(ai.contains("Untitled.ino:9:3: warning: unused variable 'x'"), "{ai}");
         assert!(!ai.contains("<sketch>"), "{ai}");
+    }
+
+    #[test]
+    fn a_debugger_build_is_not_compared_with_normal_ones() {
+        let build = |debugger: bool, used: u64| {
+            json!({"board":"arduino:avr:uno","debugger":debugger,"compiler_output":format!(
+                "Sketch uses {used} bytes (3%) of program storage space. Maximum is 32256 bytes.")})
+        };
+        let mut view = BuildView::default();
+        let mut change = |value: &Value| {
+            view.update(value, "Untitled.ino", "");
+            let report = view.report.as_ref().unwrap();
+            assert_eq!(report.ai_report().contains(DEBUGGER_BUILD), value["debugger"] == true);
+            report.flash.unwrap().delta
+        };
+        assert_eq!(change(&build(false, 1000)), None);
+        assert_eq!(change(&build(true, 1600)), None);
+        assert_eq!(change(&build(false, 1010)), Some(10));
     }
 
     #[test]

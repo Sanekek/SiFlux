@@ -41,7 +41,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     for gap in avr.gaps() {
         eprintln!("Not modeled: {gap}");
     }
-    Ok(result?)
+    result?;
+    Ok(())
 }
 
 fn main() -> ExitCode {

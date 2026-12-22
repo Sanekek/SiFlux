@@ -481,6 +481,15 @@ impl App {
         Ok(())
     }
 
+    /// End a live simulation with its result. Cancel anything else, or one that does not react.
+    pub fn stop_run(&mut self) {
+        if self.monitor.sample.ready && !self.monitor.contacts.stop {
+            self.monitor.contacts.stop = true;
+        } else {
+            self.cancel_run();
+        }
+    }
+
     pub fn cancel_run(&mut self) {
         self.monitor.cancel();
         if self.agent.verifying {

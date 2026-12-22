@@ -97,6 +97,19 @@ pub(super) fn sidebar_rail(ui: &mut Ui, panes: &mut Panes, parts: bool, reviewin
                 }
                 p.add(rail_outline(&[at(3., -6.8), at(7.4, -8.2), at(11.6, 7.6), at(7.2, 9.)], stroke));
             }
+            DEBUGGER => {
+                // A bug, seen from above.
+                let body = Rect::from_center_size(at(0., 2.), vec2(10., 14.));
+                p.rect_stroke(body, 5., stroke, StrokeKind::Middle);
+                p.line_segment([at(-4., -1.5), at(4., -1.5)], stroke);
+                p.line_segment([at(0., -1.5), at(0., 9.)], stroke);
+                for side in [-1., 1.] {
+                    p.line_segment([at(side * 1.5, -5.), at(side * 4., -9.5)], stroke);
+                    p.line_segment([at(side * 5., 3.), at(side * 9.5, 3.)], stroke);
+                    p.line_segment([at(side * 4.8, -0.5), at(side * 9., -4.)], stroke);
+                    p.line_segment([at(side * 4.8, 6.), at(side * 9., 9.)], stroke);
+                }
+            }
             _ => {
                 p.add(rail_outline(
                     &[at(-10., -8.), at(-3., -8.), at(0., -5.), at(10., -5.), at(10., 8.), at(-10., 8.)],

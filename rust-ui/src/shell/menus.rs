@@ -47,6 +47,7 @@ impl App {
     }
     pub(super) fn menus(&mut self, ui: &mut Ui) {
         use crate::canvas::Command;
+        use embedded_lab::desktop::debug::Command as Step;
         let idle = !self.monitor.busy();
         ui.spacing_mut().item_spacing.x = 7.25;
         ui.spacing_mut().button_padding = vec2(8., 7.);
@@ -196,12 +197,16 @@ impl App {
                 self.panes.layout.left = true;
                 self.panes.section = 1;
             }
+            if item(ui, "Debugger", "", true) {
+                self.panes.layout.left = true;
+                self.panes.section = DEBUGGER;
+            }
             if self.project.graph.is_some() && item(ui, "Parts", "", true) {
                 let r = self.attach();
                 self.report(r);
             }
         });
-        menu(ui, "Project", 247., 181., |ui, item| {
+        menu(ui, "Project", 260., 181., |ui, item| {
             if item(ui, "New file…", "", true) {
                 self.dialog = Some(Dialog::new_file())
             }
@@ -248,6 +253,29 @@ impl App {
                 self.use_simulator();
                 self.ask_build(ui.ctx(), true, None)
             }
+            separator(ui);
+            let live = self.monitor.sample.ready;
+            if live && self.monitor.contacts.paused {
+                if item(ui, "Resume", "F5", true) {
+                    self.monitor.contacts.paused = false;
+                }
+            } else if item(ui, "Pause", "F6", live) {
+                self.monitor.contacts.paused = true;
+            }
+            let stopped = self.debugger.is_stopped();
+            for (label, key, step) in [
+                ("Step over", "F10", Step::Over),
+                ("Step into", "F11", Step::Into),
+                ("Step out", "Shift+F11", Step::Out),
+            ] {
+                if item(ui, label, key, stopped || idle && step != Step::Out) {
+                    if stopped { self.step(step) } else { self.ask_debug(ui.ctx(), Some(step)) }
+                }
+            }
+            if item(ui, "Toggle breakpoint", "F9", source) {
+                self.toggle_breakpoint_here();
+            }
+            separator(ui);
             if is_source_tab(&self.active) && item(ui, "Delete active file", "", source) {
                 self.dialog = Some(Dialog::Delete(self.active.clone()))
             }
@@ -306,7 +334,7 @@ impl App {
             if item(ui, "Keyboard shortcuts", "", true) {
                 self.dialog = Some(Dialog::Info(
                     "Keyboard shortcuts",
-                    "Ctrl+N   New sketch\nCtrl+Alt+N   New circuit\nCtrl+O   Open sketch\nCtrl+S   Save all\nCtrl+Shift+E   Show files\nCtrl+Tab   Next tab\nCtrl+F   Find\nCtrl+G   Go to line\nCtrl+B   Build\nCtrl+U   Upload to board\nF5   Run live simulation\nShift+F5   Run & Check\nEsc   Cancel build, drag or wire\nR   Rotate selection or placement\nSpace + drag   Pan\nF8   First diagnostic",
+                    "Ctrl+N   New sketch\nCtrl+Alt+N   New circuit\nCtrl+O   Open sketch\nCtrl+S   Save all\nCtrl+Shift+E   Show files\nCtrl+Tab   Next tab\nCtrl+F   Find\nCtrl+G   Go to line\nCtrl+B   Build\nCtrl+U   Upload to board\nF5   Run live simulation or resume\nF6   Pause\nF9   Toggle breakpoint\nF10   Step over\nF11   Step into\nShift+F11   Step out\nShift+F5   Run & Check\nEsc   Cancel build, drag or wire\nR   Rotate selection or placement\nSpace + drag   Pan\nF8   First diagnostic",
                 ));
             }
             if item(ui, "About SiFlux", "", true) {

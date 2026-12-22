@@ -523,8 +523,15 @@ impl App {
             }
             return;
         }
-        let Some(next) = self.editor.edit(&mut source, &active, &text_now) else { return };
+        let file = crate::debugger::file(&self.project, &active);
+        let marks = crate::editor::Marks { debugger: &self.debugger, file: file.clone() };
+        let next = self.editor.edit(&mut source, &active, &text_now, &marks);
+        self.click_breakpoint(file.as_deref());
+        let Some(next) = next else { return };
         if editable {
+            if let Some(file) = &file {
+                self.debugger.edited(file, &text_now, &next);
+            }
             if let Some(text) =
                 self.project.library_mut(dir).and_then(|l| l.edited.as_mut()).and_then(|files| files.get_mut(path))
             {

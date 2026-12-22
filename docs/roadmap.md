@@ -35,7 +35,25 @@ command-line assistants and ESP32.
 [Our own simulator](avr.md) runs all AVR boards on every system. Next:
 
 1. Compare timing with a real board.
-2. Pause, step, breakpoints and rewind, then virtual SPI and I2C devices.
+2. Go back in time in the [debugger](avr.md#debugger), then virtual SPI and I2C
+   devices.
+
+## Our own ESP32 simulator (later)
+
+Wanted, but postponed on 2026-12-22 until AI models are better at work this
+large. The goal is to replace QEMU with our own simulator like the AVR one, so we
+can add components and improve accuracy freely.
+
+1. Start an Arduino sketch on the ESP32-C3 (one RISC-V core) and blink. Measure
+   the speed, then decide whether to go on. It may need translation to host code.
+2. Match QEMU on the C3: pins, serial, ADC and live circuits.
+3. Add the other chips. QEMU stays until ours passes the same tests.
+4. Go beyond QEMU: measure timing and analog behavior on real boards, and offer a
+   virtual network in place of the Wi-Fi driver instead of copying the radio.
+
+Write it from Espressif's manuals and never from QEMU's source. Compare results
+only. Before shipping, check whether Espressif's ROM and Wi-Fi libraries may run
+outside its chips. Rough size: 10 to 20 times the AVR simulator.
 
 ## Budgets
 

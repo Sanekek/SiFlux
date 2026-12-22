@@ -1,4 +1,7 @@
-use crate::theme::*;
+use crate::{
+    debugger::{Debugger, panel},
+    theme::*,
+};
 use eframe::egui::{
     text::{CCursor, CCursorRange, LayoutJob},
     *,
@@ -15,8 +18,32 @@ pub struct Editor {
     focus_find: bool,
     next: usize,
     jump: Option<(usize, usize)>,
+    /// A line from 1 to scroll to if it is out of sight.
+    reveal: Option<usize>,
+    /// A line from 1 whose breakpoint was clicked.
+    pub toggled: Option<usize>,
     pub session: u64,
     pub notice: String,
+}
+
+/// Where the debugger adds something to the code.
+pub struct Marks<'a> {
+    pub debugger: &'a Debugger,
+    /// The file as the debugger names it, if the sketch can stop in it.
+    pub file: Option<String>,
+}
+
+/// The name at a character of a text, but not of a member or a call.
+fn variable_at(text: &str, at: usize) -> Option<&str> {
+    let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let at = text.char_indices().nth(at)?.0;
+    let start =
+        text[..at].rfind(|c| !is_name(c)).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
+    let end = text[at..].find(|c| !is_name(c)).map_or(text.len(), |i| at + i);
+    let before = text[..start].trim_end();
+    let name = &text[start..end];
+    let member = before.ends_with('.') || before.ends_with("->");
+    (!name.is_empty() && !name.as_bytes()[0].is_ascii_digit() && !member).then_some(name)
 }
 
 fn highlight(mut s: &str) -> LayoutJob {
@@ -58,6 +85,9 @@ impl Editor {
     pub fn goto(&mut self, text: &str, line: usize) {
         let start = text.split_inclusive('\n').take(line.saturating_sub(1)).map(str::len).sum::<usize>();
         self.jump = Some((start, start));
+    }
+    pub fn reveal(&mut self, line: usize) {
+        self.reveal = Some(line);
     }
     pub fn find(&mut self, text: &str, back: bool) {
         self.notice.clear();
@@ -147,30 +177,29 @@ impl Editor {
         }
         r
     }
-    pub fn show(&mut self, ui: &mut Ui, name: &str, text: &mut String) -> bool {
-        match self.edit(ui, name, text) {
-            Some(edit) => {
-                *text = edit;
-                true
-            }
-            None => false,
-        }
-    }
     /// Show `text` and return the edited text when the user changed it.
-    pub fn edit(&mut self, ui: &mut Ui, name: &str, text: &str) -> Option<String> {
+    pub fn edit(&mut self, ui: &mut Ui, name: &str, text: &str, marks: &Marks) -> Option<String> {
         let area = ui.max_rect();
         let gutter = Rect::from_min_max(area.min + vec2(0., 8.), pos2(area.left() + 54., area.bottom() - 4.));
         ui.painter().rect_filled(gutter, 0., PANEL);
+        let margin = marks.file.as_ref().map(|_| {
+            let res = ui.interact(gutter, Id::new("breakpoints"), Sense::click());
+            res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Breakpoints"));
+            res.on_hover_cursor(CursorIcon::PointingHand)
+        });
+        let pointed = margin.as_ref().and_then(|res| Some((res.hover_pos()?.y, res.clicked())));
+        let mut hint = None;
         let mut body = pane(ui, Rect::from_min_max(area.min + vec2(66., 12.), area.max - vec2(6., 4.)), "body");
         let numbers = ui.painter().with_clip_rect(gutter);
         let ui = &mut body;
         let id = Id::new(("source", self.session, name));
-        ScrollArea::both()
+        let edited = ScrollArea::both()
             .id_salt(id)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let mut buffer = Cow::Borrowed(text);
                 let mark = ui.painter().add(Shape::Noop);
+                let place = ui.painter().add(Shape::Noop);
                 let mut output = TextEdit::multiline(&mut buffer)
                     .id(id)
                     .code_editor()
@@ -195,6 +224,21 @@ impl Editor {
                     .unwrap_or_default();
                 self.line = cursor.row;
                 self.column = cursor.column;
+                let current = marks.file.as_deref().and_then(|file| marks.debugger.line(file));
+                if marks.debugger.is_stopped()
+                    && let Some(pos) = output.response.hover_pos()
+                {
+                    let at = output.galley.cursor_from_pos(pos - output.galley_pos).index;
+                    if let Some(value) = variable_at(text, at).and_then(|name| marks.debugger.value(name)) {
+                        output.response.clone().on_hover_text_at_pointer(RichText::new(value).monospace());
+                    }
+                }
+                if let Some(row) = self.reveal.take().and_then(|line| output.galley.rows.get(line - 1)) {
+                    let row = row.rect().translate(output.galley_pos.to_vec2());
+                    if !ui.clip_rect().shrink(row.height()).y_range().contains(row.center().y) {
+                        ui.scroll_to_rect(row.with_max_x(row.left()), Some(Align::Center));
+                    }
+                }
                 for (i, row) in output.galley.rows.iter().enumerate() {
                     let y = output.galley_pos.y + row.rect().center().y;
                     if y > gutter.bottom() + 14. {
@@ -203,18 +247,41 @@ impl Editor {
                     if y < gutter.top() - 14. {
                         continue;
                     }
+                    let band = Rect::from_center_size(
+                        pos2(ui.clip_rect().center().x, y),
+                        vec2(ui.clip_rect().width(), row.size.y),
+                    );
                     if i == self.line {
-                        ui.painter().set(
-                            mark,
-                            Shape::rect_filled(
-                                Rect::from_center_size(
-                                    pos2(ui.clip_rect().center().x, y),
-                                    vec2(ui.clip_rect().width(), row.size.y),
-                                ),
-                                0.,
-                                rgb(0x242629),
-                            ),
-                        );
+                        ui.painter().set(mark, Shape::rect_filled(band, 0., rgb(0x242629)));
+                    }
+                    let here = current.filter(|(line, _)| *line == i + 1).map(|(_, here)| here);
+                    if let Some(here) = here {
+                        let color = if here { rgb(0x453a22) } else { rgb(0x2b3428) };
+                        ui.painter().set(place, Shape::rect_filled(band, 0., color));
+                    }
+                    let left = pos2(gutter.left() + 9., y);
+                    if let Some(reachable) = marks.file.as_ref().and_then(|f| marks.debugger.breakpoint(f, i + 1))
+                    {
+                        panel::dot(&numbers, left, reachable);
+                        if !reachable && pointed.is_some_and(|(at, _)| (at - y).abs() <= row.size.y / 2.) {
+                            hint = Some(panel::NO_CODE);
+                        }
+                    } else if pointed.is_some_and(|(at, _)| (at - y).abs() <= row.size.y / 2.) {
+                        numbers.circle_filled(left, 4.6, rgb(0x6b3a40));
+                        hint = Some("Stop here · F9");
+                    }
+                    if pointed.is_some_and(|(at, clicked)| clicked && (at - y).abs() <= row.size.y / 2.) {
+                        self.toggled = Some(i + 1);
+                    }
+                    if let Some(here) = here {
+                        // Beside a breakpoint, the arrow covers the end of the margin.
+                        let tip = pos2(gutter.right() + 7., y);
+                        let arrow = [tip - vec2(8., 5.), tip, tip - vec2(8., -5.)];
+                        let color = if here { AMBER } else { GREEN };
+                        ui.ctx()
+                            .layer_painter(ui.layer_id())
+                            .with_clip_rect(gutter.with_max_x(tip.x))
+                            .add(Shape::convex_polygon(arrow.to_vec(), color, Stroke::NONE));
                     }
                     crate::theme::text(
                         &numbers,
@@ -238,12 +305,33 @@ impl Editor {
                 }
                 changed
             })
-            .inner
+            .inner;
+        if let (Some(res), Some(hint)) = (margin, hint) {
+            res.on_hover_text_at_pointer(hint);
+        }
+        edited
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_names_of_variables_have_a_value() {
+        let text = "µ = point.x + p->y + count2(3);";
+        let at = |needle: &str| text[..text.find(needle).unwrap()].chars().count();
+        for (needle, name) in [
+            ("point", Some("point")),
+            ("oint", Some("point")),
+            ("x +", None),
+            ("y +", None),
+            ("count2", Some("count2")),
+            ("3)", None),
+            ("= p", None),
+        ] {
+            assert_eq!(variable_at(text, at(needle)), name, "{needle}");
+        }
+        assert_eq!(variable_at(text, 500), None);
+    }
     #[test]
     fn unicode_search_and_highlighting() {
         let text = "// µ\r\nint café = 7;\n\"✔\"";

@@ -1,5 +1,8 @@
 //! Runs AVR firmware in the simulator: fixed checks, pin tests and live circuits.
-use super::clock::Target;
+use super::{
+    clock::Target,
+    debug::{Debugger, Reason},
+};
 use crate::{
     Event, MAX_EVENTS, Result, Trace, circuit,
     design::{
@@ -13,7 +16,7 @@ use crate::{
     probe::Probe,
     process::Control,
 };
-use siflux_avr::{Avr, Host, Pin, Pins, Supply};
+use siflux_avr::{Avr, Host, Pin, Pins, Stop, Supply};
 use std::{
     thread,
     time::{Duration, Instant},
@@ -260,6 +263,15 @@ impl Bench {
         self.add_point(cycle);
     }
 
+    /// Hand over the serial text and the recorded points.
+    fn show(&mut self, control: &Control, recorder: &mut Recorder) -> Result<()> {
+        publish_serial(control, &std::mem::take(&mut self.serial));
+        // What follows can still change the last point.
+        let settled = self.points.len().saturating_sub(1);
+        recorder.append(self.points.drain(..settled))?;
+        Ok(())
+    }
+
     /// Problems that only count when they last.
     fn end(&mut self, avr: &Avr) {
         self.advance_rows(avr.cycle());
@@ -422,10 +434,35 @@ pub(super) struct Session<'a> {
 }
 
 impl Session<'_> {
-    /// Run until the panel or the test says stop. Returns what the test saw.
-    pub fn run(mut self, flash: &[u8], recorder: &mut Recorder) -> Result<Probe> {
+    /// Keep the sketch stopped until the person goes on. Returns false if the run ends instead.
+    fn hold(
+        &self,
+        avr: &mut Avr,
+        debugger: &mut Debugger,
+        sample: Sample,
+        why: (Reason, Option<u32>),
+    ) -> Result<bool> {
+        lock(&self.control.panel)?.1 = sample;
+        let stop = debugger.stop(avr, why.0, why.1);
+        debugger.publish(avr, Some(stop));
+        loop {
+            self.control.check(Instant::now() + Duration::from_secs(1))?;
+            if lock(&self.control.panel)?.0 & 1 != 0 {
+                return Ok(false);
+            }
+            if debugger.follow(avr) {
+                return Ok(true);
+            }
+            self.control.debug.wait();
+        }
+    }
+
+    /// Run until the panel or the test says stop. Returns what the test saw. With the ELF file of
+    /// the same build, the debugger can stop the sketch meanwhile.
+    pub fn run(mut self, flash: &[u8], elf: Option<&[u8]>, recorder: &mut Recorder) -> Result<Probe> {
         let Self { control, target, .. } = self;
         let mut avr = start(target, flash)?;
+        let mut debugger = elf.map(|elf| Debugger::new(elf, &control.debug, &mut avr)).transpose()?;
         if let Some((plan, _)) = &self.feed {
             avr.set_supply(Supply { vcc: plan.reference_mv.into(), aref: None });
         }
@@ -440,7 +477,7 @@ impl Session<'_> {
         let mut sample = Sample::default();
         let mut position = None;
         let mut pace = Pace(Instant::now());
-        loop {
+        'run: loop {
             control.check(self.deadline)?;
             let command = match self.probe {
                 Some(contact) => probe.tick(avr.cycle() * 1000 / target.clock.hz(), sample, contact),
@@ -453,7 +490,7 @@ impl Session<'_> {
             if command & 1 != 0 {
                 break;
             }
-            if command & 2 != 0 {
+            if command & 2 != 0 && debugger.is_none() {
                 thread::sleep(Duration::from_millis(20));
                 pace = Pace(Instant::now());
                 continue;
@@ -478,13 +515,38 @@ impl Session<'_> {
                 receive(&mut avr, target.uart(), control)?;
             }
             bench.begin(avr.cycle(), rows);
-            let result = avr.run(&mut bench, avr.cycle() + block);
+            let end = avr.cycle() + block;
+            let mut pause = debugger.as_mut().is_some_and(|d| d.poll(&mut avr));
+            let result = loop {
+                let result = if pause { Ok(Stop::Breakpoint) } else { avr.run(&mut bench, end) };
+                let Some(debugger) = &mut debugger else { break result };
+                let why = match &result {
+                    Ok(Stop::Time) => break result,
+                    Ok(Stop::Breakpoint) if pause => (Reason::Pause, None),
+                    Ok(Stop::Breakpoint) => match debugger.reached(&mut avr) {
+                        Some(reason) => (reason, None),
+                        None => continue,
+                    },
+                    Err(e) => (Reason::Crash(e.to_string()), Some(e.at())),
+                };
+                pause = false;
+                bench.advance_rows(avr.cycle());
+                bench.add_point(avr.cycle());
+                bench.show(control, recorder)?;
+                let began = Instant::now();
+                let goes_on = self.hold(&mut avr, debugger, bench.sample(), why)?;
+                if result.is_err() {
+                    break result;
+                }
+                if !goes_on {
+                    break 'run;
+                }
+                self.deadline += began.elapsed();
+                pace.0 += began.elapsed();
+            };
             bench.end(&avr);
-            publish_serial(control, &std::mem::take(&mut bench.serial));
             *lock(&control.unmodeled)? = gaps(&avr);
-            // The next block can still change the last point.
-            let settled = bench.points.len().saturating_sub(1);
-            recorder.append(bench.points.drain(..settled))?;
+            bench.show(control, recorder)?;
             if let Some(fault) = bench.fault {
                 return Err(fault.into());
             }

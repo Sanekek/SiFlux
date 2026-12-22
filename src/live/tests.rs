@@ -7,7 +7,7 @@ fn build_profiles() {
     for board in crate::boards::BOARDS {
         assert!(ids.insert(board.id));
         assert!(targets.insert(board.fqbn));
-        assert_eq!(&board.args()[6..8], &["--fqbn", board.fqbn]);
+        assert_eq!(&board.args(&[])[6..8], &["--fqbn", board.fqbn]);
         if let Pins::Esp32(_) = board.pins {
             assert_eq!(board.fqbn, format!("esp32:esp32:{}", board.id));
             assert_eq!(board.flash_limit, if board.id == "esp32cam" { 3145728 } else { 1310720 });

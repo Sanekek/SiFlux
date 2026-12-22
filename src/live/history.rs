@@ -92,7 +92,8 @@ pub(super) fn make_room(tools: &Tools) -> Result<()> {
 
 #[test]
 fn rotates_only_unkept_attempts() -> Result<()> {
-    let root = env::temp_dir().join(new_id("history µ")?);
+    // macOS keeps its temporary folder behind a link, which tool folders refuse.
+    let root = Dir::open(&env::temp_dir())?.location()?.join(new_id("history µ")?);
     create_dir(&root)?;
     let other = root.join("runs");
     create_dir(&other)?;

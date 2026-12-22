@@ -7,13 +7,14 @@ mod view;
 mod zip;
 
 use crate::Result;
-use embedded_lab::library::{self as engine, Kind};
+use embedded_lab::{
+    library::{self as engine, Kind},
+    platform::{Dir, open_file},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    fs::{File, OpenOptions},
     io::Read,
-    os::unix::{fs::OpenOptionsExt, io::AsRawFd},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -355,16 +356,8 @@ impl Walk {
     }
 }
 
-fn pinned(f: &File) -> PathBuf {
-    PathBuf::from(format!("/proc/self/fd/{}", f.as_raw_fd()))
-}
-
-fn open_dir(path: &Path) -> std::io::Result<File> {
-    OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY).open(path)
-}
-
-fn walk(dir: &File, prefix: &str, depth: usize, w: &mut Walk) -> Result<()> {
-    for item in std::fs::read_dir(pinned(dir))? {
+fn walk(dir: &Dir, prefix: &str, depth: usize, w: &mut Walk) -> Result<()> {
+    for item in std::fs::read_dir(dir.path())? {
         w.visited += 1;
         if w.visited > MANY_ENTRIES && !w.force {
             return Ok(());
@@ -386,7 +379,7 @@ fn walk(dir: &File, prefix: &str, depth: usize, w: &mut Walk) -> Result<()> {
             if depth + 1 >= DEPTH {
                 return Err(format!("{path}: folders nest too deeply to read").into());
             }
-            let sub = open_dir(&pinned(dir).join(&name)).map_err(|e| format!("{path}: {e}"))?;
+            let sub = Dir::open(&dir.join(&name)).map_err(|e| format!("{path}: {e}"))?;
             walk(&sub, &path, depth + 1, w)?;
             continue;
         }
@@ -397,14 +390,7 @@ fn walk(dir: &File, prefix: &str, depth: usize, w: &mut Walk) -> Result<()> {
             return Err(format!("{path}: links and special files are not supported in libraries").into());
         }
         engine::check_path(&path)?;
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(pinned(dir).join(&name))
-            .map_err(|e| format!("{path}: {e}"))?;
-        if !file.metadata()?.is_file() {
-            return Err(format!("{path}: not a regular file").into());
-        }
+        let file = open_file(&dir.join(&name)).map_err(|e| format!("{path}: {e}"))?;
         let mut bytes = Vec::new();
         { file }.read_to_end(&mut bytes)?;
         w.add(path, bytes);
@@ -413,8 +399,8 @@ fn walk(dir: &File, prefix: &str, depth: usize, w: &mut Walk) -> Result<()> {
 }
 
 /// A folder holds a library when it has library.properties or source files at its root or in src/.
-fn looks_like_library(dir: &File) -> Result<bool> {
-    for item in std::fs::read_dir(pinned(dir))?.take(4096) {
+fn looks_like_library(dir: &Dir) -> Result<bool> {
+    for item in std::fs::read_dir(dir.path())?.take(4096) {
         let name = item?.file_name().into_string().unwrap_or_default();
         if name == "library.properties" || name == "src" || engine::kind(&name) == Some(Kind::Source) {
             return Ok(true);
@@ -444,12 +430,12 @@ pub fn read(path: &Path, force: bool) -> Result<Reading> {
 /// Read a library from a local folder chosen by the user. Runs off the UI thread.
 /// Without `force`, anything unusual comes back as questions instead of a library.
 pub fn read_folder(path: &Path, force: bool) -> Result<Reading> {
-    let mut dir = open_dir(path).map_err(|e| format!("Cannot open the folder. {e}"))?;
+    let mut dir = Dir::open(path).map_err(|e| format!("Cannot open the folder. {e}"))?;
     let mut folder_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("Library").to_owned();
     // Unpacked archives often wrap the library in one more folder.
     if !looks_like_library(&dir)? {
         let mut children = Vec::new();
-        for item in std::fs::read_dir(pinned(&dir))?.take(64) {
+        for item in std::fs::read_dir(dir.path())?.take(64) {
             let item = item?;
             let name = item.file_name().into_string().unwrap_or_default();
             if item.file_type()?.is_dir() && !name.starts_with('.') {
@@ -457,7 +443,7 @@ pub fn read_folder(path: &Path, force: bool) -> Result<Reading> {
             }
         }
         let inner = match children.as_slice() {
-            [only] => open_dir(&pinned(&dir).join(only)).ok().filter(|d| looks_like_library(d).unwrap_or(false)),
+            [only] => Dir::open(&dir.join(only)).ok().filter(|d| looks_like_library(d).unwrap_or(false)),
             _ => None,
         };
         let Some(inner) = inner else {
@@ -598,7 +584,8 @@ mod tests {
 
     #[test]
     fn reads_folders_safely() {
-        use std::{fs, os::unix::fs::symlink};
+        use crate::tests::symlink;
+        use std::fs;
         let root = std::env::temp_dir().join(format!("siflux-import-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         // An unpacked archive wraps the library in one more folder.
@@ -631,7 +618,8 @@ mod tests {
         assert_eq!(library_root(lib.clone()), lib);
         assert_eq!(library_root(root.join("src")), root.join("src"), "no library around it");
 
-        symlink("/etc/hostname", lib.join("src/leak.h")).unwrap();
+        fs::write(root.join("outside.h"), "secret").unwrap();
+        symlink(root.join("outside.h"), lib.join("src/leak.h")).unwrap();
         assert!(read_folder(&lib, true).unwrap_err().to_string().contains("links"), "links are never followed");
         fs::remove_file(lib.join("src/leak.h")).unwrap();
         fs::write(lib.join("src/libservo.a"), "x").unwrap();

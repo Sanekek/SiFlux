@@ -104,7 +104,6 @@ impl Keys {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn secrets_are_validated_and_redacted() {
@@ -126,7 +125,7 @@ mod tests {
         keys.set(Provider::OpenAi, Secret::new("session-only-key").unwrap(), false, &book).unwrap();
         assert!(!path.exists());
         keys.set(Provider::Anthropic, Secret::new("remembered-key").unwrap(), true, &book).unwrap();
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        crate::tests::assert_private(&path);
         let saved = std::fs::read_to_string(&path).unwrap();
         assert!(saved.contains("remembered-key") && !saved.contains("session-only-key"), "{saved}");
         let mut restored = Keys::default();

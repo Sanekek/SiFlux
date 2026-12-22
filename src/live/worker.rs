@@ -25,7 +25,7 @@ fn find(root: &Path, (name, source): (&str, &[u8])) -> Result<Option<Worker>> {
     let load = || -> Result<Worker> {
         let dir = validate_root(dir)?;
         let path = tool(&dir, name);
-        check_path(&path)?;
+        check_unlinked(&path)?;
         let digest = String::from_utf8(read(&dir.join("sha256"), 64)?)?;
         if sha(&read(&path, 8 * 1024 * 1024)?) != digest {
             return Err("checksum mismatch".into());
@@ -61,7 +61,7 @@ pub fn simulator_ready(root: &Path) -> Result<bool> {
 pub(crate) fn stub_workers(root: &Path) -> Result<()> {
     for (name, source) in [OBSERVE, BUTTON, INTERACTIVE] {
         let dir = root.join(format!("{name}-{}", sha(source)));
-        private_dir(&dir)?;
+        create_dir(&dir)?;
         fs::write(tool(&dir, name), b"worker")?;
         fs::write(dir.join("sha256"), sha(b"worker"))?;
     }
@@ -76,11 +76,11 @@ mod tests {
     #[test]
     fn workers_match_their_source_and_checksum() -> Result<()> {
         let root = env::temp_dir().join(new_id("Uno µ")?);
-        private_dir(&root)?;
+        create_dir(&root)?;
         assert!(!simulator_ready(&root)?);
         assert!(worker(&root, OBSERVE).unwrap_err().to_string().contains("Update simulator"));
         // A worker built from any other source is never used.
-        private_dir(&root.join(format!("observe-{}", sha(b"older"))))?;
+        create_dir(&root.join(format!("observe-{}", sha(b"older"))))?;
         assert!(!simulator_ready(&root)?);
         stub_workers(&root)?;
         assert!(simulator_ready(&root)?);

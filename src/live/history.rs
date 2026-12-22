@@ -14,7 +14,7 @@ pub struct HistoryEntry {
 
 fn marker(path: &Path) -> Result<bool> {
     match path.symlink_metadata() {
-        Ok(m) if m.is_file() && m.len() == 0 && m.nlink() == 1 => Ok(true),
+        Ok(m) if m.is_file() && m.len() == 0 => Ok(true),
         Ok(_) => Err("Unexpected desktop history marker".into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e.into()),
@@ -90,17 +90,18 @@ pub(super) fn make_room(tools: &Tools) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn rotates_only_unkept_attempts() -> Result<()> {
     use std::os::unix::fs::symlink;
     let root = env::temp_dir().join(new_id("history µ")?);
-    private_dir(&root)?;
+    create_dir(&root)?;
     let other = root.join("runs");
-    private_dir(&other)?;
+    create_dir(&other)?;
     let id = |i: usize| format!("desktop-{i:032x}");
     let tools = desktop_tools(&root)?;
     for i in 0..LIMIT {
-        private_dir(&other.join(id(i)))?;
+        create_dir(&other.join(id(i)))?;
         let dir = tools.begin(&id(i), "desktop", b"test")?;
         fs::File::open(dir.join("source.ino"))?
             .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(i as u64))?;

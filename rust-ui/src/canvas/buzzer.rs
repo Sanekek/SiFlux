@@ -1,15 +1,16 @@
 //! One shared tone for all active simulated buzzers. No device enumeration,
 //! project audio files, configurable commands or automatic retries on failure.
+#[cfg_attr(not(target_os = "linux"), path = "buzzer/unavailable.rs")]
+mod player;
+
 use super::*;
-use std::io::{self, Write};
-use std::os::fd::AsRawFd;
-use std::process::{Command, Stdio};
+use std::io;
 use std::sync::{
     Arc,
     atomic::{AtomicU8, Ordering},
 };
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub(crate) struct Buzzer {
     volume: u8,
@@ -42,87 +43,6 @@ fn tone(from: u8, to: u8) -> [u8; 160] {
     pcm
 }
 
-fn play(level: &AtomicU8) -> io::Result<()> {
-    use std::os::unix::process::CommandExt;
-    // Test binaries can never route this path to a physical sink.
-    let pcm = if cfg!(test) { "null" } else { "pipewire" };
-    // SAFETY: geteuid has no preconditions.
-    let uid = unsafe { libc::geteuid() };
-    let mut cmd = Command::new("/usr/bin/aplay");
-    cmd.env_clear()
-        .current_dir("/")
-        .env("HOME", "/nonexistent")
-        .env("XDG_RUNTIME_DIR", format!("/run/user/{uid}"))
-        .env("PATH", "/usr/bin")
-        .args([
-            "-q", "-D", pcm, "-t", "raw", "-f", "S16_LE", "-r", "8000", "-c", "1", "-F", "10000", "-B", "40000",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0);
-    let parent = std::process::id() as libc::pid_t;
-    // SAFETY: only async-signal-safe operations and Linux prctl before exec.
-    unsafe {
-        cmd.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            if libc::getppid() != parent {
-                return Err(std::io::ErrorKind::Interrupted.into());
-            }
-            Ok(())
-        });
-    }
-    let mut child = cmd.spawn()?;
-    let result = (|| {
-        let mut pipe = child.stdin.take().ok_or_else(|| io::Error::other("Missing playback stream"))?;
-        // SAFETY: the worker owns this open pipe. A stalled player must never
-        // block a stop request. Writes are smaller than Linux PIPE_BUF.
-        if unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
-            return Err(io::Error::last_os_error());
-        }
-        let mut gain = 0;
-        let mut tick = Instant::now();
-        let mut progress = tick;
-        let mut last_sound = tick;
-        loop {
-            let next = level.load(Ordering::Relaxed);
-            let now = Instant::now();
-            if next > 0 {
-                last_sound = now;
-            } else if now.duration_since(last_sound) >= Duration::from_millis(200) {
-                return Ok(());
-            }
-            if child.try_wait()?.is_some() {
-                return Err(io::Error::other("Check the PipeWire ALSA output"));
-            }
-            match pipe.write_all(&tone(gain, next)) {
-                Ok(()) => {
-                    gain = next;
-                    progress = now;
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    if now.duration_since(progress) >= Duration::from_secs(2) {
-                        return Err(io::ErrorKind::TimedOut.into());
-                    }
-                }
-                Err(e) => return Err(e),
-            }
-            tick = (tick + Duration::from_millis(10)).max(now);
-            std::thread::sleep(tick.saturating_duration_since(Instant::now()));
-        }
-    })();
-    if child.try_wait()?.is_none() {
-        // SAFETY: this is our unreaped child and its private process group.
-        unsafe {
-            libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
-        }
-        child.wait()?;
-    }
-    result
-}
-
 impl Buzzer {
     fn volume(&self) -> u8 {
         if self.muted { 0 } else { self.volume }
@@ -153,7 +73,7 @@ impl Buzzer {
         let gain = Arc::clone(&self.level);
         let ctx = ctx.clone();
         match std::thread::Builder::new().name("siflux-tone".into()).spawn(move || {
-            let result = play(&gain);
+            let result = player::play(&gain);
             ctx.request_repaint_after(Duration::from_millis(25));
             result
         }) {
@@ -259,7 +179,7 @@ fn bounded_pcm() {
 fn silent_playback() {
     let level = AtomicU8::new(25);
     std::thread::scope(|s| {
-        let task = s.spawn(|| play(&level));
+        let task = s.spawn(|| player::play(&level));
         std::thread::sleep(Duration::from_millis(300));
         assert!(!task.is_finished());
         level.store(0, Ordering::Relaxed);

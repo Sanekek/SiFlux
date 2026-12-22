@@ -1,9 +1,13 @@
-use crate::{Result, Trace, process};
+use crate::{
+    Result, Trace,
+    platform::{self, Dir, check_unlinked, create_dir},
+    process,
+};
 mod clock;
 mod worker;
 use clock::Target;
 pub use worker::simulator_ready;
-use worker::{BUTTON, INTERACTIVE, OBSERVE, Worker, worker};
+use worker::{BUTTON, OBSERVE, worker};
 
 pub fn supports_run_check(board: &str) -> bool {
     check_pin(board).is_some()
@@ -25,15 +29,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-
 use crate::boards::{Board, Pins, UNO};
 
 pub(crate) mod esp32;
-#[cfg(target_os = "linux")]
 pub(crate) mod firmware;
-#[cfg(target_os = "linux")]
 pub(crate) mod history;
 
 #[cfg(target_os = "linux")]
@@ -59,7 +58,7 @@ impl Pins {
             Pins::Leonardo => ("leonardo", "449274743a34fc1a7601b9aa06035bc9f1f5d951b4c4bdc685b8bdfca2c41c1e"),
         };
         let path = root.join(CORE).join("variants").join(variant).join("pins_arduino.h");
-        check_path(&path)?;
+        check_unlinked(&path)?;
         if sha(&read(&path, 512 * 1024)?) != expected {
             return Err(format!("unexpected AVR pin definition: {variant}").into());
         }
@@ -105,15 +104,7 @@ fn hex_digest(hash: digest::Digest) -> String {
 }
 
 pub(crate) fn read(path: &Path, max: u64) -> Result<Vec<u8>> {
-    let mut opts = fs::OpenOptions::new();
-    #[cfg(unix)]
-    opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    #[cfg(windows)]
-    check_path(path)?;
-    let f = opts.read(true).open(path)?;
-    if !f.metadata()?.is_file() {
-        return Err("expected regular file".into());
-    }
+    let f = platform::open_file(path)?;
     let mut bytes = Vec::new();
     f.take(max + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max {
@@ -126,23 +117,6 @@ fn tool(root: &Path, name: &str) -> PathBuf {
     root.join(format!("{name}{}", env::consts::EXE_SUFFIX))
 }
 
-pub(crate) fn check_path(path: &Path) -> Result<()> {
-    #[cfg(unix)]
-    if path.canonicalize()? != path {
-        return Err("linked tool path".into());
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        for component in path.ancestors().take_while(|p| p.parent().is_some()) {
-            if component.symlink_metadata()?.file_attributes() & 0x400 != 0 {
-                return Err("reparse point in tool path".into());
-            }
-        }
-    }
-    Ok(())
-}
-
 fn private_root() -> Result<PathBuf> {
     validate_root(PathBuf::from(
         env::var_os("SIFLUX_TOOLS").ok_or("set SIFLUX_TOOLS after running tools/provision.py")?,
@@ -153,12 +127,8 @@ fn validate_root(root: PathBuf) -> Result<PathBuf> {
     if !root.is_absolute() || root.components().any(|p| p == std::path::Component::ParentDir) {
         return Err("expected an absolute private tool directory".into());
     }
-    check_path(&root)?;
-    #[cfg(unix)]
-    let meta = root.metadata()?;
-    #[cfg(unix)]
-    // SAFETY: geteuid takes no arguments.
-    if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+    check_unlinked(&root)?;
+    if !Dir::open(&root)?.is_private()? {
         return Err("use an absolute private, owned tool directory without links".into());
     }
     if !cfg!(target_os = "linux") && env::var("SIFLUX_DISCONNECTED").as_deref() != Ok("1") {
@@ -185,7 +155,7 @@ fn preflight(root: &Path) -> Result<Ready> {
         if !path.is_file() {
             return Err(format!("missing tool: {name}").into());
         }
-        check_path(&path)?;
+        check_unlinked(&path)?;
     }
     for tool in [
         "data/package_index.json",
@@ -195,7 +165,7 @@ fn preflight(root: &Path) -> Result<Ready> {
         &format!("{CORE}/variants/standard/pins_arduino.h"),
     ] {
         let path = root.join(tool);
-        check_path(&path)?;
+        check_unlinked(&path)?;
         if !path.is_file() {
             return Err(format!("missing or linked tool input: {tool}").into());
         }
@@ -205,7 +175,7 @@ fn preflight(root: &Path) -> Result<Ready> {
     }
     if !cfg!(target_os = "linux") {
         let guard = tool(root, "guard");
-        check_path(&guard)?;
+        check_unlinked(&guard)?;
         if ready.guard_source != Some(sha(include_bytes!("../tools/guard.c")))
             || ready.guard_binary != Some(sha(&read(&guard, 8 * 1024 * 1024)?))
         {
@@ -259,7 +229,7 @@ fn save_tabs(
 ) -> Result<Value> {
     let mut hashes = json!({"blink.ino":sha(source)});
     let folder = dir.join("tabs");
-    private_dir(&folder)?;
+    create_dir(&folder)?;
     for (name, text) in tabs {
         fs::write(folder.join(name), text)?;
         hashes[name] = json!(sha(text.as_bytes()));
@@ -478,17 +448,6 @@ fn observe(
     Ok(Observation { summary, trace, digests: manifest["sha256"].take() })
 }
 
-fn private_dir(path: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        fs::DirBuilder::new().mode(0o700).create(path)
-    }
-    #[cfg(windows)]
-    {
-        fs::create_dir(path)
-    }
-}
-
 pub fn execute(id: &str, source: &[u8]) -> Result<Value> {
     process::install_handlers()?;
     let tools = lock_root()?;
@@ -499,7 +458,7 @@ pub fn execute(id: &str, source: &[u8]) -> Result<Value> {
 
 pub struct Tools {
     pub root: PathBuf,
-    _lock: fs::File,
+    _lock: (Dir, platform::Lock),
     runs: PathBuf,
     pub(crate) history_name: Option<String>,
 }
@@ -510,24 +469,13 @@ pub fn lock_root() -> Result<Tools> {
 
 pub(crate) fn desktop_tools(path: &Path) -> Result<Tools> {
     let tools = lock_validated(validate_root(path.to_owned())?)?;
-    #[cfg(target_os = "linux")]
-    let tools = Tools { runs: tools.root.join("desktop-history"), ..tools };
-    Ok(tools)
+    Ok(Tools { runs: tools.root.join("desktop-history"), ..tools })
 }
 
 fn lock_validated(root: PathBuf) -> Result<Tools> {
-    #[cfg(unix)]
-    let lock = fs::File::open(&root)?;
-    #[cfg(windows)]
-    let lock = {
-        let path = root.join("run.lock");
-        if path.try_exists()? {
-            check_path(&path)?;
-        }
-        fs::File::options().create(true).truncate(false).read(true).write(true).open(path)?
-    };
-    lock.try_lock().map_err(|_| "tool directory busy or locking unavailable")?;
-    Ok(Tools { runs: root.join("runs"), root, _lock: lock, history_name: None })
+    let dir = Dir::open(&root)?;
+    let lock = dir.try_lock().map_err(|_| "tool directory busy or locking unavailable")?;
+    Ok(Tools { runs: root.join("runs"), root, _lock: (dir, lock), history_name: None })
 }
 
 pub fn new_id(id: &str) -> Result<String> {
@@ -552,13 +500,12 @@ impl Tools {
         }
         let runs = self.runs.as_path();
         if !runs.try_exists()? {
-            private_dir(runs)?;
+            create_dir(runs)?;
         }
-        check_path(runs)?;
-        #[cfg(target_os = "linux")]
+        check_unlinked(runs)?;
         history::make_room(self)?;
         let dir = runs.join(run);
-        private_dir(&dir)?;
+        create_dir(&dir)?;
         fs::write(dir.join("incomplete"), [])?;
         fs::write(dir.join("source.ino"), source)?;
         if let Some(name) = &self.history_name {
@@ -628,7 +575,7 @@ impl Tools {
             .panel
             .as_ref()
             .filter(|_| !matches!(sketch.board.pins, Pins::Esp32(_)))
-            .map(|_| worker(&self.root, INTERACTIVE))
+            .map(|_| worker(&self.root, worker::INTERACTIVE))
             .transpose()?;
         let run = new_id("desktop")?;
         let source = sketch.source.as_bytes();
@@ -673,7 +620,7 @@ impl Tools {
                 use crate::desktop::Sample;
                 use std::os::unix::fs::FileExt;
                 let target = Target::for_profile(sketch.board.id).ok_or("Unsupported interactive target")?;
-                let Worker { path: worker, digest, .. } = selected.ok_or("Missing simulator selection")?;
+                let worker::Worker { path: worker, digest, .. } = selected.ok_or("Missing simulator selection")?;
                 // Pin sampling uses host time. Everything else is recorded in CPU cycles.
                 let cycles = sketch.probe.is_none()
                     && !(plan.inputs.is_empty() && plan.outputs.is_empty() && plan.adc.is_none());

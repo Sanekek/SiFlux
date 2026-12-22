@@ -187,7 +187,7 @@ pub(super) fn preflight(root: &Path, machine: &str, panel: bool) -> Result<Value
     if !ready.is_file() {
         return Err("Missing ESP simulator. Run python3 tools/esp32_qemu.py with the pinned source cache.".into());
     }
-    check_path(&ready)?;
+    check_unlinked(&ready)?;
     let pins: Value = serde_json::from_slice(&read(&ready, 4096)?)?;
     if (panel && pins["panel"] != sha(PANEL))
         || pins["patch"] != sha(PATCH)
@@ -272,7 +272,7 @@ pub(super) fn run(
     }
     let work = dir.join("work");
     let sim = work.join("sim");
-    private_dir(&sim)?;
+    create_dir(&sim)?;
     let tool_dir = tool_dir(root, machine, panel);
     let program = tool_dir.join(files(machine)[0]);
     let roms = tool_dir.to_str().ok_or("Invalid ESP tool path")?;

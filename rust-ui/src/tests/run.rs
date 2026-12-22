@@ -108,6 +108,7 @@ fn serial_icons_explain_actions_on_hover_even_when_disabled() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn simulator_setup_prompts_preserve_projects_and_match_protocol() {
     use embedded_lab::desktop::Requirement;
@@ -140,7 +141,7 @@ fn simulator_setup_prompts_preserve_projects_and_match_protocol() {
     assert!(dialog_labels(&mut app, &ctx).contains("relative"));
     dialog_click(&mut app, &ctx, "Close");
     assert!(!root.exists());
-    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    create_dir(&root).unwrap();
     fs::create_dir(root.join("data")).unwrap();
     for name in ["arduino-cli", "ready", "data/package_index.json"] {
         fs::write(root.join(name), []).unwrap();

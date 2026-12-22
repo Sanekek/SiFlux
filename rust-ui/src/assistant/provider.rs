@@ -44,9 +44,8 @@ impl ProviderGroup {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Provider {
-    #[default]
     Codex,
     ClaudeCode,
     Antigravity,
@@ -57,6 +56,16 @@ pub enum Provider {
     OpenAi,
     Gemini,
     OpenRouter,
+}
+
+/// Command-line agents need a confinement, which only exists for Linux so far. Tests script their
+/// replies, so they cover the shared panel with every backend on every system.
+const CLIENTS: bool = cfg!(any(target_os = "linux", test));
+
+impl Default for Provider {
+    fn default() -> Self {
+        Self::first(CLIENTS)
+    }
 }
 
 /// What a request uses. Fixed lists are indexed; detected models are named.
@@ -258,7 +267,7 @@ impl Provider {
     }
 
     pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.iter().copied().find(|p| p.id() == id)
+        Self::ALL.iter().copied().find(|p| p.offered() && p.id() == id)
     }
 
     fn api(self) -> Option<Api> {
@@ -282,6 +291,18 @@ impl Provider {
             Self::OpenCode => Some(clients::opencode::LOCATION),
             _ => None,
         }
+    }
+
+    fn first(clients: bool) -> Self {
+        if clients { Self::Codex } else { Self::Anthropic }
+    }
+
+    pub fn offered(self) -> bool {
+        self.offered_with(CLIENTS)
+    }
+
+    fn offered_with(self, clients: bool) -> bool {
+        clients || self.client().is_none()
     }
 
     /// Command-line agents count as installed only as root-owned packages.
@@ -554,6 +575,9 @@ mod tests {
         }
         assert_eq!(Provider::from_id("unknown"), None);
         assert_eq!(Provider::default(), Provider::Codex);
+        // Without a confinement only backends reached over HTTP are left.
+        assert!(Provider::first(false).offered_with(false));
+        assert!(Provider::ALL.iter().all(|p| p.offered_with(false) == p.client().is_none()));
         assert!(Provider::Ollama.destination().contains("127.0.0.1:11434"));
         assert!(Provider::LmStudio.destination().contains("127.0.0.1:1234"));
         assert!(Provider::Anthropic.destination().starts_with("api.anthropic.com over TLS"));

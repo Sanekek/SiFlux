@@ -465,14 +465,17 @@ impl App {
             }
             Popup::menu(&button).width(284.).show(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.;
-                for (g_idx, group) in crate::assistant::provider::ProviderGroup::ALL.iter().enumerate() {
+                use crate::assistant::provider::{Provider, ProviderGroup};
+                let offered =
+                    |group: ProviderGroup| Provider::ALL.iter().filter(move |p| p.group() == group && p.offered());
+                let groups = ProviderGroup::ALL.iter().filter(|&&group| offered(group).next().is_some());
+                for (g_idx, &group) in groups.enumerate() {
                     if g_idx > 0 {
                         ui.add_space(4.);
                         ui.separator();
                     }
                     ui.label(RichText::new(group.label()).size(12.).color(MUTED));
-                    for &choice in crate::assistant::provider::Provider::ALL.iter().filter(|p| p.group() == *group)
-                    {
+                    for &choice in offered(group) {
                         let found = !self.agent.missing.contains(&choice);
                         let (meta, meta_color) = self.provider_meta(choice);
                         let selected = provider == choice;

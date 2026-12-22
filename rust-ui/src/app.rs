@@ -37,12 +37,30 @@ pub fn launch_path() -> Option<std::path::PathBuf> {
     std::env::current_exe().ok()
 }
 
-fn relaunch() -> std::io::Error {
-    use std::os::unix::process::CommandExt;
+/// Replaces this process. Returns only if that fails.
+fn relaunch(book: &mut Book) -> std::io::Error {
     let Some(path) = launch_path() else {
         return std::io::Error::new(std::io::ErrorKind::NotFound, "Cannot locate the SiFlux executable");
     };
-    std::process::Command::new(path).args(std::env::args_os().skip(1)).exec()
+    let mut next = std::process::Command::new(path);
+    next.args(std::env::args_os().skip(1));
+    #[cfg(unix)]
+    {
+        let _ = book;
+        std::os::unix::process::CommandExt::exec(&mut next)
+    }
+    #[cfg(windows)]
+    {
+        // Windows starts a second process, which needs the sketchbook.
+        book.unlock();
+        match next.spawn() {
+            Ok(_) => std::process::exit(0),
+            Err(e) => {
+                let _ = book.lock();
+                e
+            }
+        }
+    }
 }
 
 pub enum FileClipboard {
@@ -182,7 +200,7 @@ impl App {
             eprintln!("Could not restart SiFlux. {e}");
             return;
         }
-        let e = relaunch();
+        let e = relaunch(&mut self.book);
         self.notice = format!("Could not restart. {e}");
         eprintln!("Could not restart SiFlux. {e}");
     }
@@ -371,7 +389,8 @@ impl App {
     pub fn begin_snapshot(&mut self, ctx: &Context, snapshot: Result<Snapshot>) {
         match snapshot {
             Ok(b) => {
-                if b.requirement == embedded_lab::desktop::Requirement::Avr {
+                // Say what is missing before asking anyone to trust a project.
+                if setup::tools().is_err() || b.requirement == embedded_lab::desktop::Requirement::Avr {
                     let status = setup::Status::new(&self.book);
                     if !status.ready() {
                         self.dialog = Some(Dialog::Setup(Box::new(status)));

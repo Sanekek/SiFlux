@@ -207,8 +207,8 @@ fn circuit_review_matches_switch_fixture_and_keeps_edits_pending() {
     app.project = base.clone();
     app.receive_agent(&reply).unwrap();
     click(&mut app, &ctx, pos2(966., 568.));
-    assert!(app.agent.pending.is_none() && app.agent.build.is_some());
-    assert!(app.dirty() && !app.monitor.busy());
+    assert_eq!(app.agent.build.is_some(), BUILDS);
+    assert!(app.agent.pending.is_none() && app.dirty() && !app.monitor.busy());
     assert_eq!(app.project.files[&base.main()], "// proposed\n");
     assert_eq!(app.project.graph.as_ref().unwrap()["properties"]["r1"]["ohms"], 470);
     assert_eq!(app.undo_review.unwrap().0, base);

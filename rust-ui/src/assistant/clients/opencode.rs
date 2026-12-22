@@ -225,6 +225,7 @@ mod tests {
         assert_eq!(config["lsp"], false);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn opencode_sees_only_the_files_the_prompt_shares() {
         let files = serde_json::json!({"project":{"files":{

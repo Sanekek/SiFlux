@@ -99,7 +99,14 @@ fn connect(host: Host, budget: Budget) -> io::Result<Socket> {
     let (name, port) = match host {
         Host::Loopback(port) => {
             let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-            return Ok(Socket::Plain(TcpStream::connect_timeout(&address, budget.connect)?));
+            return match TcpStream::connect_timeout(&address, budget.connect) {
+                // Windows retries a closed port for about two seconds before it reports a refusal.
+                // A listening port answers at once, so running out of time means the same.
+                Err(e) if cfg!(windows) && e.kind() == io::ErrorKind::TimedOut => {
+                    Err(io::ErrorKind::ConnectionRefused.into())
+                }
+                result => Ok(Socket::Plain(result?)),
+            };
         }
         Host::Https(name, port) => (name, port),
     };

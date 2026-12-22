@@ -32,3 +32,24 @@ jobs:
           python3 tests/setup_linux.py
           python3 tests/capture.py
           python3 tests/guard.py
+  # Everything except builds, simulators, boards and command-line assistants.
+  desktop:
+    name: ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [windows-2025, macos-15]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Fetch locked crates
+        run: |
+          rustc -Vv
+          cargo fetch --locked
+      - name: Lints
+        run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+      - name: Tests without a display, tools or hardware
+        run: cargo test --workspace --locked --offline

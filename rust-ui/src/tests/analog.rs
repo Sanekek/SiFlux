@@ -393,7 +393,7 @@ fn standalone_marker_is_validated_hidden_and_cannot_run_check() {
     let mut build = answer();
     build["action"] = json!("build");
     app.receive_agent(&build.to_string()).unwrap();
-    assert!(matches!(app.agent.build, Some((_, ref board, false)) if board == "esp32"));
+    assert_eq!(matches!(app.agent.build, Some((_, ref board, false)) if board == "esp32"), BUILDS);
     app.agent.build = Some((app.project.clone(), app.board.clone(), true));
     let error = app.trust_agent_build(ctx.clone()).unwrap_err().to_string();
     assert_eq!(error, crate::project::ESP_ADC_SIMULATION_LIMIT);
@@ -466,13 +466,15 @@ fn standalone_esp_analog_rejects_every_live_ui_path_and_keeps_build_analog() {
     assert_eq!(app.notice, limit);
     assert!(app.dialog.is_none() && !app.monitor.busy());
 
-    menu_click(&mut app, &ctx, "Project", "Build");
-    assert!(matches!(app.dialog, Some(Dialog::Build(ref b, _)) if !b.simulate));
-    let build = dialog_labels(&mut app, &ctx);
-    assert!(build.contains("Build only · standalone project"), "{build}");
-    assert!(build.contains(limit), "{build}");
-    dialog_click(&mut app, &ctx, "Cancel");
-    assert!(app.dialog.is_none() && !app.monitor.busy());
+    if BUILDS {
+        menu_click(&mut app, &ctx, "Project", "Build");
+        assert!(matches!(app.dialog, Some(Dialog::Build(ref b, _)) if !b.simulate));
+        let build = dialog_labels(&mut app, &ctx);
+        assert!(build.contains("Build only · standalone project"), "{build}");
+        assert!(build.contains(limit), "{build}");
+        dialog_click(&mut app, &ctx, "Cancel");
+        assert!(app.dialog.is_none() && !app.monitor.busy());
+    }
 
     frame(&mut app, &ctx, vec![]);
     let analog = text_shapes(frame(&mut app, &ctx, vec![]))

@@ -7,6 +7,7 @@ here.
 | --- | --- | --- |
 | Frontend | Rust with eframe 0.33.3 | One language, small binary, fits Rust 1.89 |
 | Packages | One Cargo workspace. Engine and desktop are separate packages | One lockfile and build folder, and the CLI builds without window-system crates |
+| Systems | One `platform` module. Missing features are stand-in files that explain themselves | The compiler proves nothing half-works, and each port replaces one file |
 | Verdicts | Scored only from pin traces | Firmware can claim anything over UART |
 | Scorer tests | Recorded simulator traces must keep their verdicts | The scorer can change, its answers may not |
 | Simulator workers | Built from `tools/*.c` into folders named by source hash | An outdated worker is never used |

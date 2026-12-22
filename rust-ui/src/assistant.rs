@@ -621,6 +621,10 @@ impl App {
 
     fn offer_build(&mut self, action: &str) {
         if action != "none" {
+            if let Err(e) = crate::setup::tools() {
+                self.agent.status = e.to_string();
+                return;
+            }
             let simulate = action == "check";
             if simulate && self.project.standalone_only() {
                 self.agent.status = crate::project::ESP_ADC_SIMULATION_LIMIT.into();

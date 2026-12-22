@@ -10,6 +10,9 @@ use std::{
 
 use serde::Serialize;
 
+#[cfg(target_os = "linux")]
+use crate::platform;
+
 static CANCELLED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(unix)]
@@ -32,7 +35,6 @@ pub fn install_handlers() -> io::Result<()> {
 /// and never relay tool output to their client, even on failure.
 #[derive(Default)]
 pub struct Control {
-    #[cfg(target_os = "linux")]
     pub(crate) firmware: std::sync::Mutex<Option<crate::desktop::ports::upload::Firmware>>,
     pub(crate) capture: std::sync::Mutex<crate::desktop::capture::Capture>,
     pub panel: std::sync::Mutex<(u128, crate::desktop::Sample)>,
@@ -228,25 +230,10 @@ fn run_inner(
     control.check(deadline)?;
     #[cfg(target_os = "linux")]
     let mut cmd = {
-        use std::os::unix::process::CommandExt;
         let mut cmd = Command::new("/usr/bin/unshare");
         cmd.args(["--user", "--map-root-user", "--net", "--pid", "--fork", "--kill-child=KILL"])
-            .stdin(if pipe_stdin { Stdio::piped() } else { Stdio::null() })
-            .process_group(0);
-        // SAFETY: only Linux system calls between fork and exec. Check for a
-        // parent death in the gap before PR_SET_PDEATHSIG was installed.
-        let parent = std::process::id() as libc::pid_t;
-        unsafe {
-            cmd.pre_exec(move || {
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                if libc::getppid() != parent {
-                    return Err(io::ErrorKind::Interrupted.into());
-                }
-                Ok(())
-            });
-        }
+            .stdin(if pipe_stdin { Stdio::piped() } else { Stdio::null() });
+        platform::own_group(&mut cmd);
         cmd
     };
     #[cfg(not(target_os = "linux"))]
@@ -299,10 +286,7 @@ fn run_inner(
         if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
             let error = io::Error::last_os_error();
             drop(pipe);
-            // SAFETY: unreaped group leader created with process_group(0).
-            unsafe {
-                libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
-            }
+            platform::kill_group(&child, libc::SIGKILL);
             let _ = child.wait();
             return Err(error);
         }
@@ -324,11 +308,8 @@ fn run_inner(
                 Ok(None) => thread::sleep(Duration::from_millis(10)),
                 Err(e) => {
                     drop(stdin.take());
-                    // SAFETY: unreaped group leader created with process_group(0).
                     #[cfg(target_os = "linux")]
-                    unsafe {
-                        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL)
-                    };
+                    platform::kill_group(&child, libc::SIGKILL);
                     // Closing this pipe also requests teardown after client death.
                     #[cfg(not(target_os = "linux"))]
                     drop(child.stdin.take());

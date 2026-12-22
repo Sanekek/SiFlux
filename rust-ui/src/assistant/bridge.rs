@@ -3,20 +3,16 @@
 //! `$XDG_RUNTIME_DIR/siflux`. Only processes of the same user may connect. The
 //! user approves each connection before it can read the open project, and
 //! proposals open in the existing review. No tool builds, runs or touches hardware.
+#[cfg_attr(not(target_os = "linux"), path = "bridge/unavailable.rs")]
+pub mod socket;
+
 use crate::Result;
 use eframe::egui::Context;
 use serde_json::{Value, json};
+use socket::{Socket, Stream};
 use std::{
-    fs,
     io::{self, BufRead, BufReader, Read, Write},
-    os::{
-        fd::AsRawFd,
-        unix::{
-            fs::{FileTypeExt, MetadataExt, PermissionsExt},
-            net::{UnixListener, UnixStream},
-        },
-    },
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -26,85 +22,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const SOCKET: &str = "bridge.sock";
 /// A proposal with full firmware replacements and wiring fits comfortably.
 pub const REQUEST: u64 = 2 * 1024 * 1024;
 pub const RESPONSE: u64 = 4 * 1024 * 1024;
 /// How long a call may wait for the user, for example to approve access.
 pub const WAIT: Duration = Duration::from_secs(170);
 const CONNECTIONS: usize = 2;
-
-pub fn uid() -> u32 {
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    unsafe { libc::geteuid() }
-}
-
-/// The user of the process on the other end of a connected socket.
-pub fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
-    let mut cred = libc::ucred { pid: 0, uid: u32::MAX, gid: u32::MAX };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: SO_PEERCRED writes one ucred into the provided buffer.
-    let result = unsafe {
-        libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut cred).cast(), &mut len)
-    };
-    if result != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(cred.uid)
-}
-
-/// A directory owned by this user with mode 0700, never a link.
-fn private(path: &Path) -> bool {
-    fs::symlink_metadata(path)
-        .is_ok_and(|m| m.is_dir() && m.uid() == uid() && m.permissions().mode() & 0o777 == 0o700)
-}
-
-/// The runtime directory: an absolute `XDG_RUNTIME_DIR`, otherwise systemd-logind's
-/// `/run/user/<uid>`. MCP clients such as Claude Desktop may start servers without the
-/// variable, so both sides must resolve the same directory.
-fn runtime_dir(runtime: Option<&std::ffi::OsStr>, fallback: &Path) -> Option<PathBuf> {
-    match runtime {
-        Some(dir) => Some(PathBuf::from(dir)).filter(|p| p.is_absolute()),
-        None => fallback.is_dir().then(|| fallback.to_path_buf()),
-    }
-}
-
-/// `<runtime directory>/siflux`, created when `create` is set.
-pub fn directory(runtime: Option<&std::ffi::OsStr>, create: bool) -> Result<PathBuf> {
-    resolve(runtime, &PathBuf::from(format!("/run/user/{}", uid())), create)
-}
-
-fn resolve(runtime: Option<&std::ffi::OsStr>, fallback: &Path, create: bool) -> Result<PathBuf> {
-    let runtime = runtime_dir(runtime, fallback)
-        .ok_or("XDG_RUNTIME_DIR is not set. Start SiFlux and the MCP client from your desktop session.")?;
-    if !private(&runtime) {
-        return Err("XDG_RUNTIME_DIR must be a private directory owned by you (mode 0700).".into());
-    }
-    let dir = runtime.join("siflux");
-    if fs::symlink_metadata(&dir).is_err() {
-        if !create {
-            return Err("SiFlux is not running or its MCP bridge is off.".into());
-        }
-        fs::DirBuilder::new().mode(0o700).create(&dir)?;
-    }
-    // Messages may reach MCP clients, so they name no host paths.
-    if !private(&dir) {
-        return Err("The SiFlux runtime directory must be private to you (mode 0700).".into());
-    }
-    Ok(dir)
-}
-
-use std::os::unix::fs::DirBuilderExt;
-
-/// The socket of a running window, checked before connecting.
-pub fn socket(runtime: Option<&std::ffi::OsStr>) -> Result<PathBuf> {
-    let path = directory(runtime, false)?.join(SOCKET);
-    let meta = fs::symlink_metadata(&path).map_err(|_| "SiFlux is not running or its MCP bridge is off.")?;
-    if !meta.file_type().is_socket() || meta.uid() != uid() {
-        return Err("The SiFlux bridge socket is not owned by you.".into());
-    }
-    Ok(path)
-}
 
 /// Reads one newline-terminated line of at most `limit` bytes.
 pub fn read_line(reader: &mut impl BufRead, limit: u64) -> io::Result<Option<Vec<u8>>> {
@@ -198,7 +121,7 @@ fn client_name(value: &Value) -> String {
     if name.is_empty() { "An MCP client".into() } else { name }
 }
 
-fn serve(mut stream: UnixStream, connection: u64, events: Sender<Event>, ctx: Context) -> io::Result<()> {
+fn serve(mut stream: Stream, connection: u64, events: Sender<Event>, ctx: Context) -> io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     while let Some(line) = read_line(&mut reader, REQUEST)? {
         let request: Value = match serde_json::from_slice(&line) {
@@ -227,10 +150,9 @@ fn serve(mut stream: UnixStream, connection: u64, events: Sender<Event>, ctx: Co
 }
 
 struct Listener {
-    path: PathBuf,
-    socket: Arc<UnixListener>,
+    socket: Arc<Socket>,
     stop: Arc<AtomicBool>,
-    open: Arc<Mutex<Vec<(u64, UnixStream)>>>,
+    open: Arc<Mutex<Vec<(u64, Stream)>>>,
     accept: JoinHandle<()>,
 }
 
@@ -256,7 +178,7 @@ pub struct Bridge {
     pub proposal: Option<Proposal>,
     pub proposals: u64,
     #[cfg(test)]
-    pub runtime: Option<PathBuf>,
+    pub runtime: Option<std::path::PathBuf>,
 }
 
 impl Drop for Bridge {
@@ -275,7 +197,7 @@ impl Bridge {
     }
 
     pub fn path(&self) -> Option<&Path> {
-        self.listener.as_ref().map(|l| l.path.as_path())
+        self.listener.as_ref().map(|l| l.socket.path())
     }
 
     /// Starts listening once when enabled. A failure is kept until the
@@ -295,37 +217,23 @@ impl Bridge {
 
     fn start(&mut self, ctx: &Context) -> Result<()> {
         #[cfg(test)]
-        let runtime = self.runtime.clone().map(PathBuf::into_os_string);
+        let runtime = self.runtime.clone().map(std::path::PathBuf::into_os_string);
         #[cfg(not(test))]
         let runtime = std::env::var_os("XDG_RUNTIME_DIR");
-        let path = directory(runtime.as_deref(), true)?.join(SOCKET);
-        if let Ok(meta) = fs::symlink_metadata(&path) {
-            if !meta.file_type().is_socket() || meta.uid() != uid() {
-                return Err("The SiFlux bridge path exists and is not a SiFlux socket.".into());
-            }
-            if UnixStream::connect(&path).is_ok() {
-                return Err("Another SiFlux window already accepts MCP clients.".into());
-            }
-            fs::remove_file(&path)?;
-        }
-        let socket = Arc::new(UnixListener::bind(&path)?);
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        let socket = Arc::new(Socket::listen(runtime.as_deref())?);
         let (send, events) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
-        let open: Arc<Mutex<Vec<(u64, UnixStream)>>> = Arc::default();
+        let open: Arc<Mutex<Vec<(u64, Stream)>>> = Arc::default();
         let accept = {
             let (socket, stop, open, ctx) = (socket.clone(), stop.clone(), open.clone(), ctx.clone());
             thread::Builder::new().name("siflux-bridge".into()).spawn(move || {
                 let mut next = 0;
-                for stream in socket.incoming() {
+                loop {
+                    let stream = socket.accept();
                     if stop.load(Ordering::Relaxed) {
                         break;
                     }
                     let Ok(mut stream) = stream else { continue };
-                    // The socket mode already excludes other users; check the peer anyway.
-                    if peer_uid(&stream).ok() != Some(uid()) {
-                        continue;
-                    }
                     let Ok(mut list) = open.lock() else { break };
                     if list.len() >= CONNECTIONS {
                         let _ =
@@ -348,7 +256,7 @@ impl Bridge {
                 }
             })?
         };
-        self.listener = Some(Listener { path, socket, stop, open, accept });
+        self.listener = Some(Listener { socket, stop, open, accept });
         self.events = Some(events);
         Ok(())
     }
@@ -356,18 +264,14 @@ impl Bridge {
     pub fn stop(&mut self) {
         let Some(listener) = self.listener.take() else { return };
         listener.stop.store(true, Ordering::Relaxed);
-        // SAFETY: the descriptor stays open while `socket` is alive. Shutdown
-        // wakes the blocking accept, which then sees the stop flag.
-        unsafe {
-            libc::shutdown(listener.socket.as_raw_fd(), libc::SHUT_RDWR);
-        }
+        // Wakes the waiting accept, which then sees the stop flag.
+        listener.socket.close();
         let _ = listener.accept.join();
         if let Ok(open) = listener.open.lock() {
             for (_, stream) in open.iter() {
                 let _ = stream.shutdown(std::net::Shutdown::Both);
             }
         }
-        let _ = fs::remove_file(&listener.path);
         self.events = None;
         for call in self.parked.drain(..) {
             call.fail("The SiFlux bridge was turned off.");
@@ -575,41 +479,16 @@ mod tests {
         bridge
     }
 
-    fn runtime() -> PathBuf {
+    #[cfg(target_os = "linux")]
+    fn runtime() -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "siflux-bridge-{}-{:?}",
             std::process::id(),
             thread::current().id()
         ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        embedded_lab::platform::create_dir(&dir).unwrap();
         dir
-    }
-
-    #[test]
-    fn runtime_directory_must_be_private() {
-        let missing = Path::new("/nonexistent/run/user");
-        assert!(resolve(None, missing, false).unwrap_err().to_string().contains("XDG_RUNTIME_DIR"));
-        assert!(directory(Some("relative".as_ref()), false).is_err());
-        let dir = runtime();
-        // Without the variable, the per-user runtime directory is used and checked the same way.
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(resolve(None, &dir, true).unwrap_err().to_string().contains("0700"));
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(resolve(None, &dir, true).unwrap(), dir.join("siflux"));
-        fs::remove_dir(dir.join("siflux")).unwrap();
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(directory(Some(dir.as_os_str()), true).unwrap_err().to_string().contains("0700"));
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-        let made = directory(Some(dir.as_os_str()), true).unwrap();
-        assert_eq!(fs::metadata(&made).unwrap().permissions().mode() & 0o777, 0o700);
-        assert!(socket(Some(dir.as_os_str())).unwrap_err().to_string().contains("not running"));
-        let empty = dir.join("empty");
-        fs::DirBuilder::new().mode(0o700).create(&empty).unwrap();
-        assert!(directory(Some(empty.as_os_str()), false).unwrap_err().to_string().contains("not running"));
-        fs::write(made.join(SOCKET), "").unwrap();
-        assert!(socket(Some(dir.as_os_str())).unwrap_err().to_string().contains("not owned"));
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -633,6 +512,7 @@ mod tests {
         assert!(!schema["required"].as_array().unwrap().contains(&json!("commands")));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn socket_serves_one_call_at_a_time_and_stops_cleanly() {
         let ctx = Context::default();
@@ -640,8 +520,9 @@ mod tests {
         let mut bridge = enabled(&dir);
         bridge.ensure(true, &ctx);
         assert!(bridge.listening(), "{:?}", bridge.error);
-        let path = socket(Some(dir.as_os_str())).unwrap();
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        let path = bridge.path().unwrap().to_owned();
+        let mode = std::os::unix::fs::PermissionsExt::mode(&path.metadata().unwrap().permissions());
+        assert_eq!(mode & 0o777, 0o600);
         // A second window refuses to take over the socket.
         let mut other = enabled(&dir);
         other.ensure(true, &ctx);
@@ -649,8 +530,8 @@ mod tests {
         drop(other);
         assert!(path.exists());
 
-        let mut client = UnixStream::connect(&path).unwrap();
-        assert_eq!(peer_uid(&client).unwrap(), uid());
+        let connect = || socket::connect(Some(dir.as_os_str())).unwrap();
+        let mut client = connect();
         write_line(&mut client, &json!({"tool":"get_project","arguments":{},"client":"Test\u{7}Client"})).unwrap();
         let call = loop {
             if let Some(Event::Call(call)) = bridge.next() {
@@ -668,8 +549,8 @@ mod tests {
         let line = read_line(&mut reader, RESPONSE).unwrap().unwrap();
         assert!(String::from_utf8_lossy(&line).contains("Malformed"));
         // Two connections at most.
-        let _second = UnixStream::connect(&path).unwrap();
-        let third = UnixStream::connect(&path).unwrap();
+        let _second = connect();
+        let third = connect();
         let line = read_line(&mut BufReader::new(third), RESPONSE).unwrap().unwrap();
         assert!(String::from_utf8_lossy(&line).contains("already connected"));
         assert_eq!(bridge.connections(), 2);
@@ -677,6 +558,6 @@ mod tests {
         bridge.stop();
         assert!(!path.exists() && !bridge.listening());
         assert!(read_line(&mut reader, RESPONSE).unwrap().is_none(), "open connections are closed");
-        fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

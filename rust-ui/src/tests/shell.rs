@@ -308,3 +308,15 @@ fn restart_target_is_an_existing_executable() {
     let path = app::launch_path().unwrap();
     assert!(path.is_absolute() && path.is_file());
 }
+
+#[test]
+fn a_light_system_theme_does_not_fade_the_text() {
+    let (_fixture, mut app, ctx) = desktop();
+    for system_theme in [Some(Theme::Light), Some(Theme::Dark), None] {
+        let input = RawInput { system_theme, ..Default::default() };
+        let _ = ctx.run(input, |ctx| app.layout(ctx));
+        let visuals = &ctx.style().visuals;
+        assert!(visuals.dark_mode && visuals.panel_fill == theme::PANEL, "{system_theme:?}");
+        assert_eq!(visuals.text_color(), theme::INK, "{system_theme:?}");
+    }
+}

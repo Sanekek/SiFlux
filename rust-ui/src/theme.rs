@@ -21,10 +21,15 @@ pub const SEP: Stroke = Stroke { width: 1., color: BORDER };
 pub fn setup(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
     // Use only fixed system font locations, never fonts selected by a project.
-    for path in [
-        "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-    ] {
+    let installed: &[&str] = if cfg!(target_os = "linux") {
+        &[
+            "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        ]
+    } else {
+        &[]
+    };
+    for path in installed {
         if let Ok(bytes) = std::fs::read(path) {
             fonts.font_data.insert("host".into(), FontData::from_owned(bytes).into());
             fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "host".into());
@@ -32,6 +37,8 @@ pub fn setup(ctx: &Context) {
         }
     }
     ctx.set_fonts(fonts);
+    // SiFlux has one dark theme, whatever the system prefers.
+    ctx.set_theme(Theme::Dark);
     ctx.set_visuals(Visuals::dark());
     ctx.style_mut(|s| {
         for (style, id) in &mut s.text_styles {

@@ -20,7 +20,8 @@ fn dirty_switch_and_build_stay_pending() {
     assert!(app.project.graph.is_none());
     app.dialog = None;
     app.ask_build(&Context::default(), true, None);
-    assert!(matches!(app.dialog, Some(Dialog::Build(..))));
+    assert_eq!(matches!(app.dialog, Some(Dialog::Build(..))), BUILDS);
+    assert_eq!(matches!(app.dialog, Some(Dialog::Setup(..))), !BUILDS);
     assert!(!app.monitor.busy());
 }
 
@@ -74,7 +75,8 @@ fn f5_requests_approval_for_the_selected_supported_profile() {
         let (_fixture, mut app, ctx) = desktop();
         app.board = board.into();
         let req = app.project.snapshot_live(board).unwrap().requirement;
-        let ready = req != embedded_lab::desktop::Requirement::Avr || setup::Status::new(&app.book).ready();
+        let ready =
+            BUILDS && (req != embedded_lab::desktop::Requirement::Avr || setup::Status::new(&app.book).ready());
         let input = RawInput { events: vec![key(Key::F5, Modifiers::NONE)], ..Default::default() };
         let _ = ctx.run(input, |ctx| app.shortcuts(ctx));
         if ready {
@@ -147,6 +149,7 @@ fn approval_bound_to_exact_board_and_inputs() {
     assert!(!app.monitor.busy());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn esp32_live_simulation_menu_shortcut_and_trust_labels() {
     let fixture = Fixture::new();

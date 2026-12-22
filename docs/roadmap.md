@@ -10,7 +10,20 @@
 | Uploads and serial | One Mega 2560, one classic ESP32 | Uno, native USB, other boards. See [hardware](hardware.md) |
 | Measurement | | Compare D13 of the uploaded bytes with an external instrument |
 | Release | | License, notices, support matrix |
-| Windows, macOS | | Not started for the desktop |
+
+## Systems
+
+| | Linux x86-64 | Windows | macOS |
+| --- | --- | --- | --- |
+| Editing, wiring, analog window, libraries, chats | Yes | Yes | Compiles |
+| Assistant through an API key or a local server | Yes | Yes | Compiles |
+| Folder choosers, buzzer sound | Yes | | |
+| Builds, simulation, uploads, serial | Yes | | |
+| Command-line assistants, MCP bridge | Yes | | |
+
+Windows passes its tests under Wine and opens there. No real Windows or Mac has
+run SiFlux yet. Next: AVR simulation on Windows, then uploads, ESP32 and
+command-line assistants, then the same for macOS.
 
 ## Budgets
 

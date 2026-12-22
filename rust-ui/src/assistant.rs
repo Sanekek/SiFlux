@@ -11,6 +11,7 @@ pub mod provider;
 use crate::{
     App, Project, Result,
     assistant::provider::{Catalog, Choice, Model, Progress, Provider},
+    project::{Edit, store::chats::Build},
 };
 use eframe::egui::Context;
 use serde_json::{Value, json};
@@ -79,6 +80,7 @@ pub struct Pending {
     next: Project,
     board: String,
     action: Option<String>,
+    edit: Edit,
     pub review: crate::canvas::Review,
 }
 
@@ -100,14 +102,20 @@ pub struct Agent {
     pub messages: Vec<(String, String)>,
     /// Suggested terminal commands, by the index of the reply they belong to.
     pub commands: std::collections::BTreeMap<usize, Vec<crate::project::Suggestion>>,
-    /// Replies that changed the project, by index.
-    pub edits: std::collections::BTreeSet<usize>,
+    /// Replies that changed the project, by index. Older saved chats do not say what changed.
+    pub edits: std::collections::BTreeMap<usize, Option<Edit>>,
+    /// How the project built after these replies, by index.
+    pub builds: std::collections::BTreeMap<usize, Build>,
+    /// The reply that waits for a build, with the exact project and board it left behind.
+    unbuilt: Option<(usize, Project, String)>,
+    /// The user's messages sent in Chat only, by index. The others and their replies can quote
+    /// the project, so Chat only never sends them.
+    pub chat_questions: std::collections::BTreeSet<usize>,
     /// The saved copy of this chat. A new chat has none until its first message.
     pub chat: Option<crate::project::store::chats::Entry>,
     /// Antigravity's own conversation for this chat, while SiFlux runs.
     session: Arc<Mutex<Option<crate::assistant::clients::antigravity::Session>>>,
     pub status: String,
-    pub diff: String,
     pub pending: Option<Box<Pending>>,
     pub build: Option<(Project, String, bool)>,
     pub verifying: bool,
@@ -217,8 +225,31 @@ impl Agent {
     pub fn ready(&self) -> bool {
         !self.busy() && !self.verifying && self.pending.is_none()
     }
-    fn mark_edited(&mut self) {
-        self.edits.extend(self.messages.len().checked_sub(1));
+    fn mark_edited(&mut self, edit: Edit) {
+        self.edits.extend(self.messages.len().checked_sub(1).map(|last| (last, Some(edit))));
+    }
+    /// What the last message changed, if it is a reply with a known change.
+    pub fn latest_edit(&self) -> Option<&Edit> {
+        self.edits.get(&self.messages.len().checked_sub(1)?)?.as_ref()
+    }
+    /// Forgets the change of the last message after it was undone.
+    pub fn forget_edit(&mut self) -> bool {
+        let Some(last) = self.messages.len().checked_sub(1) else { return false };
+        let known = self.edits.remove(&last).is_some();
+        if known {
+            self.builds.remove(&last);
+            self.unbuilt = None;
+        }
+        known
+    }
+    /// Uses the other mode from the next message on. The conversation stays.
+    pub fn set_chat_only(&mut self, chat_only: bool) {
+        if chat_only != self.chat_only {
+            self.chat_only = chat_only;
+            // Antigravity's own conversation can hold project files.
+            self.session = Arc::default();
+            self.turbo &= !chat_only;
+        }
     }
     pub fn cancel(&self) {
         if let Some(job) = &self.job {
@@ -230,10 +261,12 @@ impl Agent {
         self.messages.clear();
         self.commands.clear();
         self.edits.clear();
+        self.builds.clear();
+        self.unbuilt = None;
+        self.chat_questions.clear();
         self.chat = None;
         self.session = Arc::default();
         self.status.clear();
-        self.diff.clear();
         self.pending = None;
         self.build = None;
         self.verifying = false;
@@ -359,8 +392,13 @@ impl Agent {
             return Err("Type a message first.".into());
         }
         // A stopped or failed task must never become a new instruction on the next send.
-        let history =
-            self.messages.windows(2).filter(|pair| pair[0].0 == "You" && pair[1].0 != "You").collect::<Vec<_>>();
+        let (history, private): (Vec<_>, Vec<_>) = self
+            .messages
+            .windows(2)
+            .enumerate()
+            .filter(|(_, pair)| pair[0].0 == "You" && pair[1].0 != "You")
+            .partition(|(index, _)| !self.chat_only || self.chat_questions.contains(index));
+        let history: Vec<_> = history.into_iter().map(|(_, pair)| pair).collect();
         let mut data = json!({"request":text});
         let mut wiring = "";
         let scope = if self.chat_only {
@@ -391,8 +429,9 @@ impl Agent {
         let mut omitted = 0;
         let prompt = loop {
             data["history"] = json!(history[omitted..]);
-            if omitted > 0 {
-                data["history_omitted"] = json!(format!("{omitted} earlier exchanges are not included"));
+            let missing = omitted + private.len();
+            if missing > 0 {
+                data["history_omitted"] = json!(format!("{missing} earlier exchanges are not included"));
             }
             let prompt = prompt(&data);
             if prompt.len() <= MAX_PROMPT {
@@ -489,10 +528,13 @@ impl App {
             stop,
             handle,
         });
+        if agent.chat_only {
+            agent.chat_questions.insert(agent.messages.len());
+        }
         agent.messages.push(("You".into(), text.into()));
         agent.status.clear();
         agent.build = None;
-        agent.diff.clear();
+        self.panes.close_changes();
         self.save_chat();
         Ok(())
     }
@@ -620,18 +662,17 @@ impl App {
         if !response.commands.is_empty() {
             self.agent.commands.insert(self.agent.messages.len() - 1, response.commands);
         }
-        if let Some((next, diff)) = response.edit {
+        if let Some((next, edit)) = response.edit {
             if self.dialog.is_some() || self.monitor.busy() {
                 return Err("Editor busy. Changes discarded. Send again.".into());
             }
             if next.graph != self.project.graph {
-                return self.review_wiring(next, diff, Some(response.action));
+                return self.review_wiring(next, edit, Some(response.action));
             }
             let old = std::mem::replace(&mut self.project, next);
             self.edited();
             self.editor.session += 1;
-            self.agent.mark_edited();
-            self.agent.diff = diff;
+            self.agent.mark_edited(edit);
             self.agent.status = if self.project.graph.is_some() {
                 "Sketch applied · wiring unchanged · unsaved"
             } else {
@@ -645,6 +686,12 @@ impl App {
     }
 
     fn offer_build(&mut self, action: &str) {
+        if let Some(last) = self.agent.messages.len().checked_sub(1)
+            && (action != "none" || self.agent.edits.contains_key(&last))
+        {
+            self.agent.builds.insert(last, Build::Waiting);
+            self.agent.unbuilt = Some((last, self.project.clone(), self.board.clone()));
+        }
         if action != "none" {
             if let Err(e) = embedded_lab::desktop::check_build(&self.board) {
                 self.agent.status = e.to_string();
@@ -659,12 +706,29 @@ impl App {
         }
     }
 
-    pub fn review_wiring(&mut self, next: Project, diff: String, action: Option<String>) -> Result<()> {
+    /// Keeps the result with the reply when exactly the project it left behind was built,
+    /// no matter where the user started that build.
+    pub fn note_build(&mut self, running: bool) {
+        let Some((index, project, board)) = &self.agent.unbuilt else { return };
+        if !running && !self.monitor.busy() {
+            return;
+        }
+        let Some(build) = self.monitor.build_outcome() else { return };
+        let known = self.agent.builds.get(index) == Some(&build);
+        if known || !self.monitor.source.as_ref().is_some_and(|(p, b)| b == board && p == project) {
+            return;
+        }
+        self.agent.builds.insert(*index, build);
+        self.save_chat();
+    }
+
+    pub fn review_wiring(&mut self, next: Project, edit: Edit, action: Option<String>) -> Result<()> {
         if self.agent.pending.is_some() || self.agent.busy() || self.monitor.busy() {
             return Err("Finish the current request before reviewing wiring.".into());
         }
-        let review = crate::canvas::Review::new(&self.project, &next, diff)?;
-        let pending = Pending { base: self.project.clone(), next, board: self.board.clone(), action, review };
+        let review = crate::canvas::Review::new(&self.project, &next, edit.diff.clone())?;
+        let base = self.project.clone();
+        let pending = Pending { base, next, board: self.board.clone(), action, edit, review };
         if pending.action.is_some() && self.agent.turbo {
             return self.accept_wiring(pending);
         }
@@ -680,9 +744,8 @@ impl App {
         self.install(pending.next)?;
         self.undo_review = Some((pending.base, self.project.clone()));
         if let Some(action) = pending.action {
-            self.agent.mark_edited();
+            self.agent.mark_edited(pending.edit);
             self.offer_build(&action);
-            self.agent.diff.clone_from(&pending.review.diff);
             self.agent.status = "Applied to editor · unsaved".into();
         } else {
             self.notice = "Applied to editor · unsaved".into();
@@ -787,6 +850,7 @@ mod tests {
         let long = "x".repeat(300_000);
         agent.messages =
             (0..6).flat_map(|_| [("You".into(), long.clone()), ("Claude".into(), "ok".into())]).collect();
+        agent.chat_questions = (0..12).step_by(2).collect();
         let prompt = agent.prompt(&project, "uno", "hello").unwrap();
         assert!(
             prompt.len() <= MAX_PROMPT && prompt.contains("3 earlier exchanges are not included"),
@@ -800,6 +864,32 @@ mod tests {
         );
     }
 
+    #[test]
+    fn chat_only_never_sends_what_agent_mode_said() {
+        let project = Project::new("Blink");
+        let mut agent = Agent::default();
+        agent.messages =
+            [("You", "agent ask"), ("Codex", "agent quote"), ("You", "chat ask"), ("Codex", "chat reply")]
+                .map(|(role, text)| (role.into(), text.into()))
+                .into();
+        agent.chat_questions.insert(2);
+        let session = agent.session.clone();
+        agent.turbo = true;
+        agent.set_chat_only(true);
+        assert!(!agent.turbo && agent.messages.len() == 4);
+        assert!(!Arc::ptr_eq(&session, &agent.session), "Antigravity must not go on with the project's session");
+        let prompt = agent.prompt(&project, "uno", "next").unwrap();
+        assert!(
+            prompt.contains("chat reply") && prompt.contains("1 earlier exchanges are not included"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("agent ask") && !prompt.contains("agent quote") && !prompt.contains("timing.h"));
+        agent.set_chat_only(false);
+        let prompt = agent.prompt(&project, "uno", "next").unwrap();
+        assert!(["agent quote", "chat reply", "timing.h"].iter().all(|text| prompt.contains(text)));
+        assert!(!prompt.contains("history_omitted"));
+    }
+
     /// Sends the sample Blink project and checks the reply as the panel does.
     fn live_project_reply(name: &str, send: impl FnOnce(&str) -> Result<String>) {
         let project = Project::new("Blink");
@@ -808,8 +898,8 @@ mod tests {
         let reply = send(&prompt).unwrap();
         let response = project.response(&reply, false, true).unwrap();
         eprintln!("{name} {:?} action {} summary {:?}", started.elapsed(), response.action, response.summary);
-        let (_, diff) = response.edit.expect("an edit for the requested change");
-        eprintln!("{diff}");
+        let (_, edit) = response.edit.expect("an edit for the requested change");
+        eprintln!("{}", edit.diff);
     }
 
     /// Asks a question that needs the user's own terminal, without project data.
@@ -900,8 +990,8 @@ mod tests {
             agent.messages.push(("Antigravity".into(), response.summary.clone()));
             response
         };
-        let (next, diff) = ask(&project, "Make the LED blink twice as fast.").edit.expect("an edit");
-        eprintln!("{diff}");
+        let (next, edit) = ask(&project, "Make the LED blink twice as fast.").edit.expect("an edit");
+        eprintln!("{}", edit.diff);
         let answer = ask(&next, "What did I ask you to change? Do not edit anything.");
         assert!(answer.edit.is_none() && answer.summary.to_lowercase().contains("fast"));
     }

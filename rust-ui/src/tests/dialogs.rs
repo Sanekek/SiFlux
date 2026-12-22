@@ -56,7 +56,9 @@ fn picker_empty_filter_cancel_and_read_failure_preserve_edits() {
     dialog_click(&mut app, &ctx, "Valid");
     assert!(matches!(app.dialog, Some(Dialog::Open(_))));
     dialog_click(&mut app, &ctx, "Open");
-    assert!(matches!(app.dialog, Some(Dialog::Replace(ref p, true)) if p.name == "Valid"));
+    assert!(
+        matches!(app.dialog, Some(Dialog::Replace { ref project, saved: true, blank: false }) if project.name == "Valid")
+    );
     dialog_click(&mut app, &ctx, "Cancel");
     assert!(app.dialog.is_none() && app.project == draft);
 }

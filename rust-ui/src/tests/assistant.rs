@@ -1,11 +1,13 @@
 use super::*;
+use crate::project::Edit;
 
 #[test]
 fn chat_offsets_prompts_and_preserves_position_when_expanding_changes() {
     let (_fixture, mut app, ctx) = desktop();
     ctx.style_mut(|style| style.animation_time = 0.);
     app.agent.messages = vec![("You".into(), "My request".into()), ("Codex".into(), "My reply".into())];
-    app.agent.diff = format!("main.ino\n- old\n+ new\n{}", "+ longer line\n".repeat(100));
+    let diff = format!("main.ino\n- old\n+ new\n{}", "+ longer line\n".repeat(100));
+    app.agent.edits.insert(1, Some(Edit { files: vec![("main.ino".into(), 101, 1)], diff }));
     frame(&mut app, &ctx, vec![]);
     let initial = frame(&mut app, &ctx, vec![]);
     let rect = |out: FullOutput, label: &str| {
@@ -42,7 +44,9 @@ fn replies_show_markdown_and_keep_lists_out_of_the_change_counts() {
     reply["summary"] = json!("Now **faster**:\n- use `D13`\n- keep *INPUT_PULLUP*");
     reply["files"] = json!([{"name":app.active,"text":"// new\n"}]);
     app.receive_agent(&reply.to_string()).unwrap();
-    assert!(app.agent.diff.starts_with("Now faster:\n• use D13\n• keep INPUT_PULLUP\n"), "{}", app.agent.diff);
+    let edit = app.agent.latest_edit().unwrap();
+    assert!(edit.diff.starts_with("Now faster:\n• use D13\n• keep INPUT_PULLUP\n"), "{}", edit.diff);
+    assert_eq!(edit.files, [(app.active.clone(), 1, app.clean.files[&app.active].lines().count())]);
     app.agent.messages.push(("You".into(), "**mine**".into()));
     frame(&mut app, &ctx, vec![]);
     let out = frame(&mut app, &ctx, vec![]);
@@ -544,7 +548,42 @@ fn chat_workbench_rail_groups_providers_filters_models_and_copies_replies() {
     assert!(out.platform_output.commands.contains(&OutputCommand::CopyText("Pong from assistant".into())));
     let chat_seg = find(frame(&mut app, &ctx, vec![]), "Chat");
     click(&mut app, &ctx, chat_seg.center());
-    assert!(app.agent.chat_only && app.agent.messages.is_empty() && !app.agent.turbo);
+    assert!(app.agent.chat_only && app.agent.messages.len() == 2 && !app.agent.turbo, "the conversation stays");
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Chat only from here."));
+    // Back before a message was sent, nothing has changed.
+    let agent_seg = find(frame(&mut app, &ctx, vec![]), "Agent");
+    click(&mut app, &ctx, agent_seg.center());
+    assert!(!app.agent.chat_only && !labels(frame(&mut app, &ctx, vec![])).contains("from here."));
+}
+
+#[test]
+fn earlier_changes_unfold_and_undo_forgets_only_the_latest() {
+    let (_fixture, mut app, ctx) = desktop();
+    ctx.style_mut(|style| style.animation_time = 0.);
+    for text in ["// one\n", "// two\n"] {
+        let mut reply = answer();
+        reply["files"] = json!([{"name":app.active,"text":text}]);
+        app.agent.scripted = Some(reply.to_string());
+        app.send_agent("change", ctx.clone()).unwrap();
+        finish_reply(&mut app, &ctx);
+    }
+    frame(&mut app, &ctx, vec![]);
+    let headers = |out: FullOutput| {
+        text_shapes(out).filter(|(text, ..)| text == "Changes").map(|(_, rect, _)| rect).collect::<Vec<_>>()
+    };
+    let shown = frame(&mut app, &ctx, vec![]);
+    assert!(labels(shown.clone()).contains("+1") && labels(shown.clone()).contains("−1"));
+    let [earlier, latest] = headers(shown)[..] else { panic!("one box for each reply") };
+    click(&mut app, &ctx, earlier.center());
+    let open = labels(frame(&mut app, &ctx, vec![]));
+    assert!(open.contains("+ // one") && !open.contains("+ // two"), "{open}");
+    click(&mut app, &ctx, earlier.center());
+    assert!(!labels(frame(&mut app, &ctx, vec![])).contains("+ // one"));
+    assert!(earlier.top() < latest.top());
+    dialog_click(&mut app, &ctx, "Undo changes");
+    assert_eq!(app.project.files[&app.active], "// one\n");
+    assert_eq!(app.agent.edits.keys().copied().collect::<Vec<_>>(), [1]);
+    assert_eq!(app.agent.builds.keys().copied().collect::<Vec<_>>(), [1]);
 }
 
 #[test]

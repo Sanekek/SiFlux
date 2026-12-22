@@ -182,6 +182,13 @@ impl App {
                 self.panes.layout.right = !self.panes.layout.right;
             }
             separator(ui);
+            for (name, keys, wiring) in
+                [("Code", view_switch::KEYS[0], false), ("Wiring", view_switch::KEYS[1], true)]
+            {
+                if item(ui, name, keys, self.project.graph.is_some()) {
+                    self.open_view(wiring);
+                }
+            }
             if item(ui, "Files", "Ctrl+Shift+E", true) {
                 self.panes.files()
             }
@@ -334,7 +341,7 @@ impl App {
             if item(ui, "Keyboard shortcuts", "", true) {
                 self.dialog = Some(Dialog::Info(
                     "Keyboard shortcuts",
-                    "Ctrl+N   New sketch\nCtrl+Alt+N   New circuit\nCtrl+O   Open sketch\nCtrl+S   Save all\nCtrl+Shift+E   Show files\nCtrl+Tab   Next tab\nCtrl+F   Find\nCtrl+G   Go to line\nCtrl+B   Build\nCtrl+U   Upload to board\nF5   Run live simulation or resume\nF6   Pause\nF9   Toggle breakpoint\nF10   Step over\nF11   Step into\nShift+F11   Step out\nShift+F5   Run & Check\nEsc   Cancel build, drag or wire\nR   Rotate selection or placement\nSpace + drag   Pan\nF8   First diagnostic",
+                    "Ctrl+N   New sketch\nCtrl+Alt+N   New circuit\nCtrl+O   Open sketch\nCtrl+S   Save all\nCtrl+Shift+E   Show files\nAlt+1, Alt+2   Show code, show wiring (Cmd+1, Cmd+2 on macOS)\nCtrl+Tab   Next tab\nCtrl+F   Find\nCtrl+G   Go to line\nCtrl+B   Build\nCtrl+U   Upload to board\nF5   Run live simulation or resume\nF6   Pause\nF9   Toggle breakpoint\nF10   Step over\nF11   Step into\nShift+F11   Step out\nShift+F5   Run & Check\nEsc   Cancel build, drag or wire\nR   Rotate selection or placement\nSpace + drag   Pan\nF8   First diagnostic",
                 ));
             }
             if item(ui, "About SiFlux", "", true) {

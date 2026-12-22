@@ -30,6 +30,7 @@ folder. If one is interrupted, SiFlux puts the folder back when it next opens.
 | Ctrl+B, F5, Shift+F5 | Build, run live, run a fixed check |
 | Ctrl+U | Upload review |
 | Ctrl+F, F3, Ctrl+G, F8 | Find, repeat, go to line, next diagnostic |
+| Alt+1, Alt+2 (Cmd+1, Cmd+2 on macOS) | Show code, show wiring |
 | Ctrl+Tab, Ctrl+W | Switch tab, close tab |
 | Ctrl+Shift+E, Ctrl+Shift+I | Files, Libraries |
 | R, Delete, Ctrl+C/X/V/Z | Rotate, remove, copy, cut, paste, undo parts |

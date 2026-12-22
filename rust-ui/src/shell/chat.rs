@@ -1,5 +1,6 @@
 //! Assistant sidebar: conversation, composer and provider menus.
 use super::*;
+use crate::project::{Edit, store::chats::Build};
 
 pub(super) fn agent_icon(p: &Painter, center: Pos2) {
     let mint = rgb(0x83dfc4);
@@ -51,17 +52,76 @@ pub(super) const FUN_STARTERS: &[(&str, &str)] = &[
     ),
 ];
 
-pub(super) fn diff_counts(diff: &str) -> (usize, usize) {
-    let mut adds = 0;
-    let mut dels = 0;
-    for line in diff.lines() {
-        match line.as_bytes() {
-            [b'+', b' ', ..] => adds += 1,
-            [b'-', b' ', ..] => dels += 1,
-            _ => {}
+/// Says which mode the messages below use, where the user changed it.
+fn mode_line(ui: &mut Ui, chat_only: bool) {
+    let label = if chat_only {
+        "Chat only from here. The project and earlier Agent messages are not sent."
+    } else {
+        "Agent from here. Messages include the project."
+    };
+    ui.add_space(10.);
+    ui.separator();
+    ui.add(Label::new(RichText::new(label).size(12.).color(MUTED)).wrap());
+}
+
+fn build_line(ui: &mut Ui, build: &Build) {
+    let (label, detail, color) = match build {
+        Build::Waiting => ("Not built yet", "", MUTED),
+        Build::Built(detail) => ("✔ Built", detail.as_str(), GREEN),
+        Build::Failed(detail) => ("✖ Build failed", detail.as_str(), rgb(0xf0b4b6)),
+    };
+    let text = if detail.is_empty() { label.to_owned() } else { format!("{label} · {detail}") };
+    ui.add_space(4.);
+    ui.add(Label::new(RichText::new(text).size(12.).color(color)).wrap());
+}
+
+/// The changes of one reply: a header that unfolds the diff, and what changed in each file.
+/// `actions` adds buttons to the header. Returns whether the header was clicked.
+fn changes_box(ui: &mut Ui, edit: Option<&Edit>, open: bool, actions: impl FnOnce(&mut Ui)) -> bool {
+    let mut toggled = false;
+    ui.add_space(8.);
+    Frame::new().inner_margin(Margin::ZERO).corner_radius(3).fill(PANEL).stroke(SEP).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        Frame::new().inner_margin(Margin::symmetric(8, 6)).fill(rgb(0x202124)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                if edit.is_some() {
+                    for label in [if open { "▾" } else { "▸" }, "Changes"] {
+                        toggled |=
+                            chat_button(ui, label, ChatBtnStyle::Quiet, true, 26., None, false, None).clicked();
+                    }
+                } else {
+                    ui.strong("Applied changes");
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), actions);
+            });
+            ui.spacing_mut().interact_size.y = 16.;
+            for (name, added, removed) in edit.iter().flat_map(|edit| &edit.files) {
+                ui.horizontal(|ui| {
+                    ui.add_space(9.);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        for (sign, count, color) in [("−", removed, rgb(0xf0b4b6)), ("+", added, rgb(0xb1e5c2))]
+                        {
+                            if *count > 0 {
+                                ui.label(RichText::new(format!("{sign}{count}")).size(12.).color(color));
+                            }
+                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(Label::new(RichText::new(name).size(12.).color(INK)).truncate());
+                        });
+                    });
+                });
+            }
+        });
+        if let Some(edit) = edit.filter(|_| open) {
+            ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), SEP);
+            Frame::new().inner_margin(Margin::symmetric(4, 4)).fill(FIELD).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                show_diff(ui, &edit.diff);
+            });
         }
-    }
-    (adds, dels)
+    });
+    toggled
 }
 
 impl App {
@@ -188,16 +248,37 @@ impl App {
                 }
             }
         }
+        let last = self.agent.messages.len().saturating_sub(1);
+        let mut toggled = None;
+        let mut mode = None;
         for (index, (role, body)) in self.agent.messages.iter().enumerate() {
+            if role == "You" {
+                let chat_only = self.agent.chat_questions.contains(&index);
+                if mode.replace(chat_only).is_some_and(|before| before != chat_only) {
+                    mode_line(ui, chat_only);
+                }
+            }
             chat_message(ui, role, body);
             if let Some(commands) = self.agent.commands.get(&index) {
                 crate::theme::suggested_commands(ui, commands);
             }
-            // The latest change has its own box below while its diff is available.
-            let latest = index + 1 == self.agent.messages.len() && !self.agent.diff.is_empty();
-            if self.agent.edits.contains(&index) && !latest {
-                ui.add_space(4.);
-                ui.label(RichText::new("Changed the project").size(12.).color(MUTED));
+            match self.agent.edits.get(&index) {
+                // The latest change and its build come last, below the status.
+                Some(Some(edit)) if index != last => {
+                    if changes_box(ui, Some(edit), self.panes.changes_open == Some(index), |_| {}) {
+                        toggled = Some(index);
+                    }
+                }
+                Some(None) => {
+                    ui.add_space(4.);
+                    ui.label(RichText::new("Changed the project").size(12.).color(MUTED));
+                }
+                _ => {}
+            }
+            if index != last
+                && let Some(build) = self.agent.builds.get(&index)
+            {
+                build_line(ui, build);
             }
         }
         if let Some(activity) = self.agent.activity() {
@@ -259,91 +340,43 @@ impl App {
                 },
             );
         }
-        let has_diff = !self.agent.diff.is_empty();
+        let edit = self.agent.latest_edit();
         let can_circuit_diff = self.agent.pending.is_none() && self.last_wiring.is_some() && !self.agent.busy();
         let can_undo = self.agent.pending.is_none()
             && !self.agent.busy()
             && self.undo_review.as_ref().is_some_and(|(_, after)| after == &self.project);
-        if has_diff || can_circuit_diff || can_undo {
-            let diff_open = self.panes.changes_open;
-            ui.add_space(8.);
-            Frame::new().inner_margin(Margin::ZERO).corner_radius(3).fill(PANEL).stroke(SEP).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                Frame::new().inner_margin(Margin::symmetric(8, 6)).fill(rgb(0x202124)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        if has_diff {
-                            let (adds, dels) = diff_counts(&self.agent.diff);
-                            let arrow = if diff_open { "▾" } else { "▸" };
-                            let arrow_clicked =
-                                chat_button(ui, arrow, ChatBtnStyle::Quiet, true, 26., None, false, None)
-                                    .clicked();
-                            let title_clicked =
-                                chat_button(ui, "Changes", ChatBtnStyle::Quiet, true, 26., None, false, None)
-                                    .clicked();
-                            if arrow_clicked || title_clicked {
-                                self.panes.changes_open = !diff_open;
-                                ui.ctx().request_repaint();
-                            }
-                            if adds > 0 {
-                                ui.colored_label(rgb(0xb1e5c2), format!("+{adds}"));
-                            }
-                            if dels > 0 {
-                                ui.colored_label(rgb(0xf0b4b6), format!("-{dels}"));
-                            }
-                        } else {
-                            ui.strong("Applied changes");
-                        }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if can_undo
-                                && chat_button(
-                                    ui,
-                                    "Undo changes",
-                                    ChatBtnStyle::Default,
-                                    !self.monitor.busy(),
-                                    26.,
-                                    None,
-                                    false,
-                                    None,
-                                )
-                                .clicked()
-                                && let Some((old, _)) = self.undo_review.take()
-                            {
-                                let result = self.install(old);
-                                self.report(result);
-                                self.agent.build = None;
-                                self.agent.status = "Undone".into();
-                                if has_diff && self.agent.edits.remove(&(self.agent.messages.len() - 1)) {
-                                    self.save_chat();
-                                }
-                            }
-                            if can_circuit_diff
-                                && chat_button(
-                                    ui,
-                                    "Circuit diff",
-                                    ChatBtnStyle::Default,
-                                    !self.monitor.busy(),
-                                    26.,
-                                    None,
-                                    false,
-                                    None,
-                                )
-                                .on_hover_text("View the last applied wiring changes")
-                                .clicked()
-                            {
-                                self.dialog = Some(Dialog::CircuitDiff);
-                            }
-                        });
-                    });
-                });
-                if has_diff && diff_open {
-                    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), SEP);
-                    Frame::new().inner_margin(Margin::symmetric(4, 4)).fill(FIELD).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        show_diff(ui, &self.agent.diff);
-                    });
+        if edit.is_some() || can_circuit_diff || can_undo {
+            let (mut undo, mut circuit) = (false, false);
+            let idle = !self.monitor.busy();
+            let button =
+                |ui: &mut Ui, label| chat_button(ui, label, ChatBtnStyle::Default, idle, 26., None, false, None);
+            let open = self.panes.changes_open == Some(last);
+            if changes_box(ui, edit, open, |ui| {
+                undo = can_undo && button(ui, "Undo changes").clicked();
+                circuit = can_circuit_diff
+                    && button(ui, "Circuit diff").on_hover_text("View the last applied wiring changes").clicked();
+            }) {
+                toggled = Some(last);
+            }
+            if undo && let Some((old, _)) = self.undo_review.take() {
+                let result = self.install(old);
+                self.report(result);
+                self.agent.build = None;
+                self.agent.status = "Undone".into();
+                if self.agent.forget_edit() {
+                    self.save_chat();
                 }
-            });
+            }
+            if circuit {
+                self.dialog = Some(Dialog::CircuitDiff);
+            }
+        }
+        if let Some(build) = self.agent.builds.get(&last) {
+            build_line(ui, build);
+        }
+        if let Some(index) = toggled {
+            self.panes.changes_open = (self.panes.changes_open != Some(index)).then_some(index);
+            ui.ctx().request_repaint();
         }
         let mut trust_action: Option<bool> = None;
         if self.agent.pending.is_none()
@@ -430,6 +463,9 @@ impl App {
             }
             Some(false) => self.agent.build = None,
             None => {}
+        }
+        if mode.is_some_and(|before| before != self.agent.chat_only) {
+            mode_line(ui, self.agent.chat_only);
         }
         ui.add_space(8.);
     }
@@ -563,15 +599,15 @@ impl App {
         );
         ui.painter().rect_filled(stream_rect, 0., PAPER);
         let mut history = pane(ui, stream_rect.shrink2(vec2(10., 2.)), "conversation");
-        if self.agent.diff.is_empty() {
-            self.panes.changes_open = false;
+        if self.panes.changes_open.is_some_and(|index| !self.agent.edits.contains_key(&index)) {
+            self.panes.close_changes();
         }
-        ScrollArea::vertical().stick_to_bottom(!self.panes.changes_open).auto_shrink([false, false]).show(
-            &mut history,
-            |ui| {
+        ScrollArea::vertical()
+            .stick_to_bottom(self.panes.changes_open.is_none())
+            .auto_shrink([false, false])
+            .show(&mut history, |ui| {
                 self.conversation(ui);
-            },
-        );
+            });
 
         // Composer inner layout: [top strip: Agent|Chat left, Turbo + AGENTS.md right] [input box + controls]
         let inner = composer_rect.shrink2(vec2(10., 8.));
@@ -612,7 +648,7 @@ impl App {
                     {
                         res = res.on_hover_text(tip);
                     } else if is_chat {
-                        res = res.on_hover_text("Chat only without sharing project files");
+                        res = res.on_hover_text("Chat only without sharing project files. The conversation stays.");
                     }
                     let hovered = enabled && (res.hovered() || res.has_focus());
                     let fill = if active {
@@ -638,10 +674,7 @@ impl App {
                     }
                 }
             });
-            if chat != self.agent.chat_only {
-                self.agent.reset();
-                self.agent.chat_only = chat;
-            }
+            self.agent.set_chat_only(chat);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.;
                 if !chat {

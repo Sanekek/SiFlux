@@ -430,18 +430,18 @@ impl crate::App {
         if based.as_ref().and_then(Value::as_str) != Some(&revision(&self.project, &self.board)) {
             return Err("The project changed since get_project. Read it again and rebase the proposal.".into());
         }
-        let (next, diff) = self
+        let (next, mut edit) = self
             .project
             .review(&reply.to_string(), self.canvas.free)
             .map_err(|e| format!("Proposal refused. {e}"))?;
         self.bridge.proposals += 1;
         let id = self.bridge.proposals;
-        let diff = format!("Proposal {id} from {client} (name reported by the client)\n{diff}");
+        edit.diff = format!("Proposal {id} from {client} (name reported by the client)\n{}", edit.diff);
         let base = self.project.clone();
         if next.graph != self.project.graph {
-            self.review_wiring(next.clone(), diff, None)?;
+            self.review_wiring(next.clone(), edit, None)?;
         } else {
-            self.dialog = Some(crate::Dialog::Review(base.clone(), next.clone(), diff));
+            self.dialog = Some(crate::Dialog::Review(base.clone(), next.clone(), edit.diff));
         }
         self.notice = format!("Review proposal {id} from {client}");
         self.bridge.proposal = Some(Proposal { id, base, next });

@@ -131,8 +131,8 @@ fn circuit_diff() -> Result<Box<canvas::Review>> {
             {"a":"r4.2","b":"amber.A"}, {"a":"amber.K","b":"uno.GND"}
         ]
     });
-    let (after, diff) = before.review(&reply.to_string(), true)?;
-    Ok(canvas::Review::new(&before, &after, diff)?.preview())
+    let (after, edit) = before.review(&reply.to_string(), true)?;
+    Ok(canvas::Review::new(&before, &after, edit.diff)?.preview())
 }
 
 fn build_log() -> String {

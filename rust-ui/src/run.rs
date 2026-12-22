@@ -1,6 +1,6 @@
 use crate::{
     Result,
-    project::{Project, Snapshot},
+    project::{Project, Snapshot, store::chats::Build},
     theme::*,
 };
 use eframe::egui::*;
@@ -152,6 +152,8 @@ pub struct Monitor {
     pub baud: u32,
     pub zoom: bool,
     preview: bool,
+    /// The person ended the last run.
+    cancelled: bool,
     /// What the sketch used that the simulator does not model.
     pub unmodeled: Vec<String>,
 }
@@ -161,6 +163,14 @@ impl Monitor {
     }
     pub fn build_progress(&self) -> (u8, String) {
         self.worker.as_ref().map(|w| w.op.build_progress()).unwrap_or_default()
+    }
+    /// How the build of this run went, once that is known.
+    pub fn build_outcome(&self) -> Option<Build> {
+        if self.busy() {
+            // The last stage is the simulation, so the build itself was fine.
+            return (self.build_progress().0 == 100).then(|| Build::Built(String::new()));
+        }
+        self.build.report.as_ref()?.outcome(self.cancelled)
     }
     pub fn build_elapsed(&self) -> Option<Duration> {
         self.build.started.map(|t| t.elapsed())
@@ -236,6 +246,7 @@ impl Monitor {
     pub fn cancel(&mut self) {
         if let Some(worker) = &mut self.worker {
             worker.op.cancel();
+            self.cancelled = true;
             if let Some(debug) = &mut worker.debug {
                 debug.asked = Some(Instant::now());
             }
@@ -247,6 +258,12 @@ impl Monitor {
         let (op, handle) = (Default::default(), thread::spawn(|| Value::Null));
         self.worker = Some(Worker { op, handle, interactive: true, debug: Some(DebugRun::default()) });
         self.sample.ready = true;
+    }
+    /// Look like a finished run with this result.
+    #[cfg(test)]
+    pub fn pretend_result(&mut self, project: &Project, board: &str, result: Value) {
+        self.source = Some((project.clone(), board.into()));
+        self.finish(result);
     }
     fn debug_run(&mut self) -> Option<(&Operation, &mut DebugRun)> {
         let worker = self.worker.as_mut()?;
@@ -389,7 +406,7 @@ impl Monitor {
         out.show = true;
         out.baud = 9600;
         out.data = if wiring {
-            "Drag a part from the library. Click two pins to wire them. Esc cancels.\nShow code edits firmware. Analog plots voltages and currents without firmware. F5 runs supported digital circuits."
+            "Drag a part from the library. Click two pins to wire them. Esc cancels.\nThe switch above opens the code. Analog plots voltages and currents without firmware. F5 runs supported digital circuits."
         } else {
             "Ctrl+B      Compile for the selected board.\nF5          Run a live interactive simulation with the Serial monitor.\nShift+F5    Check AVR D13 or supported ESP GPIO13 registers over four virtual seconds."
         }.into();

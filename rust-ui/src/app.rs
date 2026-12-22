@@ -329,14 +329,24 @@ impl App {
         if self.ai_disabled {
             project.files.remove("AGENTS.md");
         }
-        self.choose(project, false);
+        self.ask_switch(project, false, matches!(kind, "Sketch" | "Circuit"));
     }
     pub fn choose(&mut self, p: Project, saved: bool) {
+        self.ask_switch(p, saved, false);
+    }
+    fn ask_switch(&mut self, project: Project, saved: bool, blank: bool) {
         if self.dirty() {
-            self.dialog = Some(Dialog::Replace(p, saved))
+            self.dialog = Some(Dialog::Replace { project, saved, blank })
         } else {
-            let r = self.replace(p, saved);
-            self.report(r)
+            self.switch(project, saved, blank)
+        }
+    }
+    /// Opens a project. A new, blank one also clears the chats of unsaved projects.
+    fn switch(&mut self, project: Project, saved: bool, blank: bool) {
+        if let Err(e) = self.replace(project, saved) {
+            self.notice = e.to_string();
+        } else if blank && let Err(e) = self.book.clear_unsaved_chats() {
+            self.notice = format!("Some earlier chats could not be deleted. {e}");
         }
     }
     pub fn save(&mut self, as_new: Option<&str>) -> Result<()> {
@@ -443,6 +453,10 @@ impl App {
         let ctrl = |key, extra| ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | extra, key));
         let plain = |key| ctrl(key, Modifiers::NONE);
         let shift = |key| ctrl(key, Modifiers::SHIFT);
+        if let Some(wiring) = shell::view_switch::pressed(ctx) {
+            self.open_view(wiring);
+            return;
+        }
         if idle && plain(Key::U) {
             self.on_board = true;
             self.ask_upload(ctx);
@@ -533,6 +547,7 @@ impl eframe::App for App {
         let first = !self.monitor.analyzer.available();
         let debugged = self.monitor.debugging();
         self.monitor.poll(ctx);
+        self.note_build(running);
         self.debug_changed(self.monitor.debug_state());
         self.poll_inline_upload(ctx);
         self.poll_quick_serial(ctx);

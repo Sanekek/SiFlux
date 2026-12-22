@@ -14,7 +14,9 @@ passes the shared validation and your review.
   read-only `AGENTS.md`, wiring and completed chat turns. Library names and
   versions are shared, never library sources. The secret filter catches only
   some secrets and host paths.
-- **Chat only** shares no project data and allows no changes or runs.
+- **Chat only** shares no project data and allows no changes or runs. Switching
+  modes keeps the conversation and applies from the next message. Chat only
+  leaves out earlier Agent messages, because they can quote the project.
 - **Turbo** skips wiring review and may send one repair request after a
   recognized compiler error. Builds and simulations still need your trust.
 - Suggested terminal commands are only shown and copied, never run. Risky ones
@@ -110,9 +112,13 @@ bars read account limits without sending chat or project data.
 ## Chat history
 
 Chats are plain text in `.siflux-chats/<project>/` in the sketchbook, never in
-the project. SiFlux keeps the last 128 of each project plus pinned ones. Diffs,
-project files, keys, Turbo and approvals are not stored. Turn saving off in
-Preferences.
+the project. SiFlux keeps the last 128 of each project plus pinned ones. Each
+reply also keeps what it changed and whether exactly that version was built,
+with the first error. Assistants never receive this. Complete project files,
+keys, Turbo and approvals are not stored. Turn saving off in Preferences.
+
+Projects that were never saved share one list. **File → New sketch** and **New
+circuit** delete it, except pinned chats. Saving a project first keeps its chats.
 
 ## MCP bridge
 

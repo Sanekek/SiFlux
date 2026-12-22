@@ -72,6 +72,8 @@ pub struct Canvas {
     pub inspector_visible: bool,
     pub diff_available: bool,
     pub show_diff: bool,
+    /// Room for the view switch at the start of the toolbar.
+    pub bar_inset: f32,
     colors: paint::WireColors,
     trace: trace::Trace,
     menu: Option<CanvasMenu>,
@@ -663,8 +665,8 @@ impl Canvas {
         }
         self.end_live();
         let r = ui.max_rect();
-        let mut bar =
-            pane(ui, Rect::from_min_size(r.min + vec2(8., 5.), vec2(r.width() - 16., 34.)), "wiring-actions");
+        let area = Rect::from_min_max(r.min + vec2(8. + self.bar_inset, 5.), r.right_top() + vec2(-8., 39.));
+        let mut bar = pane(ui, area, "wiring-actions");
         bar.spacing_mut().item_spacing.x = 5.;
         bar.spacing_mut().button_padding.x = 6.;
         ScrollArea::horizontal().id_salt("circuit-tools").show(&mut bar, |ui| {

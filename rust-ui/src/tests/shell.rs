@@ -320,3 +320,53 @@ fn a_light_system_theme_does_not_fade_the_text() {
         assert_eq!(visuals.text_color(), theme::INK, "{system_theme:?}");
     }
 }
+
+#[test]
+fn code_and_wiring_switch_from_the_top_row_and_the_keyboard() {
+    let (_fixture, mut app, ctx) = desktop();
+    ctx.style_mut(|style| style.animation_time = 0.);
+    // The system also sends the digit as text. It must not end up in the code.
+    let press = |app: &mut App, digit, text: &str, modifiers| {
+        let events = vec![key(digit, modifiers), Event::Text(text.into())];
+        let mut left = 0;
+        let _ = ctx.run(RawInput { events, ..Default::default() }, |ctx| {
+            app.shortcuts(ctx);
+            left = ctx.input(|i| i.events.len());
+        });
+        left
+    };
+    let modifier = crate::shell::view_switch::MODIFIER;
+    let slot = |name| ctx.read_response(Id::new(("view", name))).map(|res| res.rect);
+    // Without wiring there is nothing to switch, and the keys say how to get some.
+    frame(&mut app, &ctx, vec![]);
+    press(&mut app, Key::Num2, "2", modifier);
+    assert!(slot("Code").is_none() && !app.wiring && app.notice.contains("Add wiring to sketch"));
+    app.new_project("RGB");
+    frame(&mut app, &ctx, vec![]);
+    let (code, wiring) = (slot("Code").unwrap(), slot("Wiring").unwrap());
+    assert!(app.wiring && code.right() <= wiring.left() && code.top() < 60.);
+    click(&mut app, &ctx, code.center());
+    assert!(!app.wiring && app.panes.section == 2);
+    let shown = frame(&mut app, &ctx, vec![]);
+    let tab = text_shapes(shown).filter(|(text, ..)| *text == app.active).map(|(_, rect, _)| rect.left());
+    assert!(tab.fold(f32::MIN, f32::max) > wiring.right(), "file tabs start after the switch");
+    assert_eq!((slot("Code"), slot("Wiring")), (Some(code), Some(wiring)), "it stays under the pointer");
+    click(&mut app, &ctx, code.center());
+    assert!(!app.wiring, "the shown view stays");
+    assert_eq!(press(&mut app, Key::Num2, "2", modifier), 0);
+    assert!(app.wiring && app.panes.section == 0);
+    assert_eq!(press(&mut app, Key::Num1, "1", modifier), 0);
+    assert!(!app.wiring);
+    app.panes.section = 3;
+    press(&mut app, Key::Num1, "1", modifier);
+    assert_eq!(app.panes.section, 3, "asking for the shown view changes nothing");
+    for other in [Modifiers::NONE, Modifiers::ALT | Modifiers::CTRL, modifier | Modifiers::SHIFT] {
+        assert_eq!(press(&mut app, Key::Num2, "2", other), 2, "{other:?} still types");
+        assert!(!app.wiring);
+    }
+    // It is still there when every tab is closed.
+    app.close_tab();
+    frame(&mut app, &ctx, vec![]);
+    click(&mut app, &ctx, slot("Wiring").unwrap().center());
+    assert!(app.wiring);
+}

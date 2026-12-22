@@ -590,6 +590,33 @@ impl BuildReport {
         }
     }
 
+    /// One line for the chat. A build that the person cancelled says nothing about the project.
+    pub(super) fn outcome(&self, cancelled: bool) -> Option<Build> {
+        let count = |severity, name: &str| match self.diagnostics.iter().filter(|d| d.severity == severity).count()
+        {
+            0 => None,
+            1 => Some(format!("1 {name}")),
+            n => Some(format!("{n} {name}s")),
+        };
+        if self.failed && !self.stopped {
+            if cancelled {
+                return None;
+            }
+            let first = self.diagnostics.iter().find(|d| d.severity == Severity::Error);
+            let reason = match first {
+                Some(d) if d.location.is_empty() => d.message.clone(),
+                Some(d) => format!("{} {}", d.location, d.message),
+                None => self.error_title.as_deref()?.lines().next()?.to_owned(),
+            };
+            let reason = reason.chars().take(200).collect();
+            let detail: Vec<_> = count(Severity::Error, "error").into_iter().chain([reason]).collect();
+            return Some(Build::Failed(detail.join(" · ")));
+        }
+        let warnings = count(Severity::Warning, "warning").unwrap_or_else(|| "no warnings".into());
+        let stopped = (self.stopped && !cancelled).then(|| "the simulation ended with an error".to_owned());
+        Some(Build::Built([warnings].into_iter().chain(stopped).collect::<Vec<_>>().join(" · ")))
+    }
+
     pub(super) fn ai_report(&self) -> String {
         let mut out = String::new();
         if !self.board.is_empty() {
@@ -815,5 +842,18 @@ Global variables use 20288 bytes (6%) of dynamic memory, leaving 307392 bytes fo
         };
         assert_eq!(report(true), "Status: Simulation stopped\nError: Floating input on D2.");
         assert_eq!(report(false), "Status: Build failed\nError: Floating input on D2.");
+    }
+
+    #[test]
+    fn a_cancelled_build_says_nothing_but_a_cancelled_simulation_was_built() {
+        let outcome = |value: Value, cancelled| {
+            BuildReport::parse(&value, "Untitled.ino", None, None, None, "").outcome(cancelled)
+        };
+        let stop = |stopped| json!({"error":"cancelled","log":"","stopped":stopped});
+        assert_eq!(outcome(stop(false), true), None);
+        assert_eq!(outcome(stop(true), true), Some(Build::Built("no warnings".into())));
+        assert_eq!(outcome(stop(false), false), Some(Build::Failed("cancelled".into())));
+        let long = outcome(json!({"error":"µ".repeat(5000)}), false);
+        assert!(matches!(long, Some(Build::Failed(text)) if text.chars().count() == 200));
     }
 }

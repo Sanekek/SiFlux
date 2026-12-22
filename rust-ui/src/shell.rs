@@ -4,6 +4,7 @@ mod files;
 mod menus;
 mod rail;
 mod toolbar;
+pub(crate) mod view_switch;
 
 use crate::project::is_source_tab;
 use crate::{App, Dialog, FileClipboard, Project, theme::*};
@@ -127,7 +128,8 @@ pub struct Panes {
     draft: String,
     model_search: String,
     fun_starter: usize,
-    changes_open: bool,
+    /// The reply in the chat whose changes are unfolded.
+    changes_open: Option<usize>,
     last_title: String,
     before_live: Option<(bool, usize)>,
 }
@@ -145,7 +147,7 @@ impl Default for Panes {
             draft: String::new(),
             model_search: String::new(),
             fun_starter: seed % FUN_STARTERS.len(),
-            changes_open: false,
+            changes_open: None,
             last_title: String::new(),
             before_live: None,
         }
@@ -160,6 +162,9 @@ impl Panes {
         self.draft.clear();
         self.model_search.clear();
         self.fun_starter = (self.fun_starter + 1) % FUN_STARTERS.len();
+    }
+    pub fn close_changes(&mut self) {
+        self.changes_open = None;
     }
     pub fn files(&mut self) {
         self.layout.left = true;
@@ -347,9 +352,11 @@ impl App {
             }
             return;
         }
+        let inset = self.view_switch(ui);
         if self.wiring
             && let Some(g) = &mut self.project.graph
         {
+            self.canvas.bar_inset = inset;
             self.canvas.diff_available = self.last_wiring.is_some() && !self.monitor.busy() && !self.agent.busy();
             self.canvas.draw(
                 ui,
@@ -381,8 +388,9 @@ impl App {
         if !self.panes.tabs.contains(&self.active) {
             self.panes.tabs.push(self.active.clone())
         }
-        let bar = Rect::from_min_size(r.min, vec2(r.width(), 37.));
+        let (bar, body) = r.split_top_bottom_at_y(r.top() + 37.);
         ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, SEP);
+        let bar = bar.with_min_x(bar.left() + inset);
         let comparing = self.active.starts_with(crate::libraries::COMPARE);
         let find = if comparing {
             Rect::from_min_max(pos2(bar.right(), bar.top()), bar.max)
@@ -430,13 +438,12 @@ impl App {
             self.dialog = Some(Dialog::new_file())
         }
         if comparing {
-            self.compare_view(ui, Rect::from_min_max(bar.left_bottom(), r.max));
+            self.compare_view(ui, body);
         } else if crate::libraries::split_key(&self.active).is_some() {
-            self.library_editor(ui, Rect::from_min_max(bar.left_bottom(), r.max));
+            self.library_editor(ui, body);
         } else if let Some(code) = self.project.files.get(&self.active) {
-            let paper = Rect::from_min_max(bar.left_bottom(), r.max);
-            ui.painter().rect_filled(paper, 0., PAPER);
-            let mut source = pane(ui, paper, "source");
+            ui.painter().rect_filled(body, 0., PAPER);
+            let mut source = pane(ui, body, "source");
             let file = crate::debugger::file(&self.project, &self.active);
             let marks = crate::editor::Marks { debugger: &self.debugger, file: file.clone() };
             let next = self.editor.edit(&mut source, &self.active, code, &marks);
@@ -455,7 +462,6 @@ impl App {
     }
     fn status(&mut self, ui: &mut Ui) {
         let r = ui.max_rect();
-        let left = r.min + vec2(8., 2.);
         let chat = Rect::from_min_size(r.right_top() - vec2(92., -2.), vec2(84., 30.));
         let output =
             Rect::from_min_size(chat.min - vec2(if self.ai_disabled { 7. } else { 89. }, 0.), vec2(84., 30.));
@@ -478,25 +484,7 @@ impl App {
                 ui.painter().vline(icon.right() - 4., icon.y_range(), pen);
             }
         }
-        let mut x = left.x + 6.;
-        if self.project.graph.is_some() && self.agent.pending.is_none() {
-            let toggle = Rect::from_min_size(left, vec2(108., 30.));
-            let label = if self.wiring { "Show code" } else { "Show wiring" };
-            if flat(ui, toggle, label, true).clicked() {
-                self.wiring = !self.wiring;
-                self.panes.section = if self.monitor.debugging() {
-                    DEBUGGER
-                } else if self.monitor.sample.ready {
-                    1
-                } else if self.wiring {
-                    0
-                } else {
-                    2
-                };
-            }
-            x = toggle.right() + 12.;
-        }
-        let mut status = Rect::from_min_max(pos2(x, r.top()), output.left_bottom() - vec2(12., 0.));
+        let mut status = Rect::from_min_max(pos2(r.left() + 14., r.top()), output.left_bottom() - vec2(12., 0.));
         if self.project.graph.is_some() {
             let volume = Rect::from_min_size(output.min - vec2(66., 0.), vec2(56., 30.));
             self.sound.control(ui, volume);

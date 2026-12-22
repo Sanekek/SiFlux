@@ -34,7 +34,13 @@ pub enum Dialog {
     SerialConnect(Box<serial::Flow>),
     Upload(Box<upload::Flow>),
     InterruptedUpload(embedded_lab::desktop::ports::upload::Interrupted),
-    Replace(Project, bool),
+    /// Open a project instead of one with unsaved changes.
+    Replace {
+        project: Project,
+        saved: bool,
+        /// A new sketch or circuit, which also clears the chats of unsaved projects.
+        blank: bool,
+    },
     Close(Option<String>),
     Build(Snapshot, Option<String>),
     Proposal(String),
@@ -427,11 +433,13 @@ impl App {
                     }
                 });
             }
-            Dialog::Replace(p, saved) => {
+            Dialog::Replace { project, saved, blank } => {
                 ui.heading("Discard unsaved changes?");
+                if *blank && !self.ai_disabled {
+                    ui.label("Chats from unsaved projects are deleted too. Pinned chats stay.");
+                }
                 if ui.button("Discard and continue").clicked() {
-                    let r = self.replace(p.clone(), *saved);
-                    self.report(r);
+                    self.switch(project.clone(), *saved, *blank);
                     keep = false;
                 }
             }
@@ -445,14 +453,14 @@ impl App {
                 });
                 if ui.button("Preview").clicked() && self.finish_fields() {
                     match self.project.review(reply, self.canvas.free) {
-                        Ok((next, diff)) if next.graph != self.project.graph => {
-                            match self.review_wiring(next, diff, None) {
+                        Ok((next, edit)) if next.graph != self.project.graph => {
+                            match self.review_wiring(next, edit, None) {
                                 Ok(()) => keep = false,
                                 Err(e) => self.notice = e.to_string(),
                             }
                         }
-                        Ok((next, diff)) => {
-                            self.dialog = Some(Dialog::Review(self.project.clone(), next, diff));
+                        Ok((next, edit)) => {
+                            self.dialog = Some(Dialog::Review(self.project.clone(), next, edit.diff));
                             keep = false;
                         }
                         Err(e) => self.notice = e.to_string(),

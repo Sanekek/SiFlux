@@ -46,9 +46,17 @@ pub struct Snapshot {
 pub struct Reply {
     pub summary: String,
     pub action: String,
-    pub edit: Option<(Project, String)>,
+    pub edit: Option<(Project, Edit)>,
     /// Validated terminal commands for the user to run themselves.
     pub commands: Vec<Suggestion>,
+}
+
+/// What a proposal changes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Edit {
+    /// Each changed file, or the wiring, with its added and removed lines.
+    pub files: Vec<(String, usize, usize)>,
+    pub diff: String,
 }
 
 /// A command the assistant suggests. SiFlux only shows and copies it.
@@ -304,7 +312,7 @@ impl Project {
             warnings,
         })
     }
-    pub fn review(&self, reply: &str, free: bool) -> Result<(Self, String)> {
+    pub fn review(&self, reply: &str, free: bool) -> Result<(Self, Edit)> {
         self.response(reply, free, false)?.edit.ok_or_else(|| "No changes".into())
     }
     pub fn response(&self, reply: &str, free: bool, agent: bool) -> Result<Reply> {
@@ -332,22 +340,28 @@ impl Project {
         }
         let mut next = self.clone();
         let summary = crate::markdown::plain(&response.summary);
-        let mut diff = format!("{summary}\n{}", checked["changes"].as_str().unwrap_or_default());
+        let wiring = checked["changes"].as_str().unwrap_or_default();
+        let mut diff = format!("{summary}\n{wiring}");
+        let mut files = Vec::new();
         if graph.is_some() {
+            let count = |sign| wiring.lines().filter(|line| line.starts_with(sign)).count();
+            if !wiring.is_empty() {
+                files.push(("Wiring".into(), count('+'), count('-')));
+            }
             next.graph = graph;
         }
         for (name, text) in changes {
-            let old = &self.files[&name];
-            diff.push_str(&format!(
-                "\n{name}\n- {}\n+ {}\n",
-                old.replace('\n', "\n- "),
-                text.replace('\n', "\n+ ")
-            ));
+            let lines = diff::lines(&self.files[&name], &text);
+            let (added, removed) = diff::counts(&lines);
+            if added + removed > 0 {
+                diff.push_str(&format!("\n{name}\n{}", diff::changes(&lines)));
+                files.push((name.clone(), added, removed));
+            }
             next.files.insert(name, text);
         }
         next.check()?;
         if &next != self {
-            response.edit = Some((next, diff));
+            response.edit = Some((next, Edit { files, diff }));
         }
         Ok(response)
     }

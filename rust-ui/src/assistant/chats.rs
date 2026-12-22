@@ -102,7 +102,10 @@ impl App {
                 role: role.clone(),
                 text: text.clone(),
                 commands: agent.commands.get(&index).cloned().unwrap_or_default(),
-                edited: agent.edits.contains(&index),
+                edited: agent.edits.contains_key(&index),
+                edit: agent.edits.get(&index).cloned().flatten(),
+                build: agent.builds.get(&index).cloned(),
+                chat_only: (role == "You").then(|| agent.chat_questions.contains(&index)),
             })
             .collect();
         let folder = &self.chats.folder;
@@ -148,17 +151,24 @@ impl App {
             return Err("Finish the current request first.".into());
         }
         let (header, messages) = self.book.chat(&self.chats.folder, id)?;
+        self.panes.close_changes();
         let agent = &mut self.agent;
         // Approvals, pending wiring and Turbo never come back with a chat.
         agent.reset();
-        // Agent chats can quote the project, and Chat only promises not to send it. Keep the mode.
+        // Continue in the mode that was used last.
         agent.chat_only = header.chat_only;
         for (index, message) in messages.into_iter().enumerate() {
             if !message.commands.is_empty() {
                 agent.commands.insert(index, message.commands);
             }
             if message.edited {
-                agent.edits.insert(index);
+                agent.edits.insert(index, message.edit);
+            }
+            if let Some(build) = message.build {
+                agent.builds.insert(index, build);
+            }
+            if message.role == "You" && message.chat_only.unwrap_or(header.chat_only) {
+                agent.chat_questions.insert(index);
             }
             agent.messages.push((message.role, message.text));
         }

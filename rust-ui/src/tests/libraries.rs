@@ -90,14 +90,15 @@ fn tampered_linked_and_unlisted_library_files_are_rejected() {
     let copy = dir.join("libraries/Servo/src/Servo.h");
 
     fs::remove_file(&copy).unwrap();
-    symlink("/etc/hostname", &copy).unwrap();
+    let outside = fixture.0.join("outside");
+    fs::write(&outside, "secret").unwrap();
+    symlink(&outside, &copy).unwrap();
     assert!(book.open("Arm").is_err(), "links in an edited copy are not followed");
     fs::remove_file(&copy).unwrap();
     fs::write(&copy, "#pragma once\n").unwrap();
-    fs::set_permissions(&copy, fs::Permissions::from_mode(0o600)).unwrap();
     book.open("Arm").unwrap();
 
-    fs::DirBuilder::new().mode(0o700).create(dir.join("libraries/Other")).unwrap();
+    create_dir(&dir.join("libraries/Other")).unwrap();
     assert!(book.open("Arm").unwrap_err().to_string().contains("not listed in siflux.lock"));
     fs::remove_dir(dir.join("libraries/Other")).unwrap();
 

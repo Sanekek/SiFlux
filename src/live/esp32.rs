@@ -3,7 +3,7 @@ use super::*;
 pub(crate) mod qemu;
 
 fn verify(path: &Path, expected: &str) -> Result<()> {
-    check_path(path)?;
+    check_unlinked(path)?;
     if sha(&read(path, 32 * 1024 * 1024)?) != expected {
         return Err("ESP32 tool input mismatch. Check the private ESP32 installation.".into());
     }
@@ -20,7 +20,7 @@ fn preflight_esp(root: &Path, board: Board) -> Result<()> {
     if !pins.is_file() {
         return Err("ESP32 tools missing. Run python3 tools/esp32_setup.py with the cached archives.".into());
     }
-    check_path(&pins)?;
+    check_unlinked(&pins)?;
     if read(&pins, 8192)? != include_bytes!("../../tools/esp32-archives.json") {
         return Err("Unexpected ESP32 tool versions".into());
     }
@@ -241,7 +241,7 @@ pub(super) fn build(
     let work = dir.join("work");
     let load = |name: &str, limit| {
         let path = work.join("build").join(name);
-        check_path(&path)?;
+        check_unlinked(&path)?;
         read(&path, limit)
     };
     let image = load("blink.ino.bin", board.flash_limit)?;

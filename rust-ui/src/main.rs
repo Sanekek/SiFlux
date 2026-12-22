@@ -1,5 +1,6 @@
-#[cfg(not(target_os = "linux"))]
-compile_error!("The SiFlux desktop needs Linux: it relies on Landlock, procfs and Unix peer credentials.");
+// Simulators, USB boards and command-line assistants only work on Linux so far. Elsewhere they
+// say so, which leaves some of their helpers unused.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 mod app;
 mod assistant;
@@ -60,7 +61,9 @@ fn desktop() -> eframe::Result {
             }
             let status = setup::Status::new(&app.book);
             if !status.ready() {
-                if !app.dirty() && app.dialog.is_none() {
+                if let Err(e) = setup::tools() {
+                    app.notice = e.to_string();
+                } else if !app.dirty() && app.dialog.is_none() {
                     app.dialog = Some(Dialog::Setup(Box::new(status)));
                 } else {
                     app.notice = "Check AVR simulator compatibility in Tools → Simulator setup".into();

@@ -6,13 +6,13 @@ use crate::Result;
 use embedded_lab::{
     desktop::MAX_SNAPSHOT,
     library::{self as engine, Kind},
+    platform,
 };
 use flate2::{Crc, bufread::DeflateDecoder};
 use std::{
     collections::BTreeSet,
-    fs::{File, OpenOptions},
+    fs::File,
     io::{BufReader, Read, Write},
-    os::unix::fs::{FileExt, OpenOptionsExt},
     path::Path,
 };
 
@@ -54,7 +54,7 @@ impl Archive for File {
         Ok(self.metadata()?.len())
     }
     fn read_at(&self, buf: &mut [u8], at: u64) -> std::io::Result<usize> {
-        FileExt::read_at(self, buf, at)
+        platform::read_at(self, buf, at)
     }
 }
 
@@ -194,14 +194,7 @@ fn looks_like_library(entries: &[Entry], prefix: &str) -> bool {
 /// Read a library from an archive chosen by the user. Runs off the UI thread.
 /// Without `force`, anything unusual comes back as questions instead of a library.
 pub fn read_zip(path: &Path, force: bool) -> Result<Reading> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|e| format!("Cannot open the archive. {e}"))?;
-    if !file.metadata()?.is_file() {
-        return Err("Cannot open the archive. It is not a regular file.".into());
-    }
+    let file = platform::open_file(path).map_err(|e| format!("Cannot open the archive. {e}"))?;
     read_archive(&file, path.file_stem().and_then(|n| n.to_str()).unwrap_or("Library"), force)
 }
 
@@ -527,9 +520,9 @@ pub(crate) mod tests {
         assert!(temp.read(&split, true).unwrap_err().to_string().contains("split"));
 
         let link = temp.0.join("link.zip");
-        std::os::unix::fs::symlink(temp.0.join("Servo-1.2.2.zip"), &link).unwrap();
+        crate::tests::symlink(temp.0.join("Servo-1.2.2.zip"), &link).unwrap();
         assert!(read_zip(&link, true).is_err(), "links are never followed");
-        assert!(read_zip(&temp.0, true).unwrap_err().to_string().contains("not a regular file"));
+        assert!(read_zip(&temp.0, true).unwrap_err().to_string().contains("Not a regular file"));
         assert!(read_zip(&temp.0.join("missing.zip"), true).is_err());
     }
 }

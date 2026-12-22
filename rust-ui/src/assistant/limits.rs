@@ -49,15 +49,9 @@ fn parse(data: &str) -> Option<Vec<Window>> {
 }
 
 fn local_time(seconds: i64) -> String {
-    // SAFETY: localtime_r initializes the caller-owned tm on success.
-    unsafe {
-        let mut tm = std::mem::MaybeUninit::uninit();
-        if libc::localtime_r(&seconds, tm.as_mut_ptr()).is_null() {
-            return "unknown".into();
-        }
-        let t = tm.assume_init();
-        format!("{:02}-{:02} {:02}:{:02}", t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min)
-    }
+    embedded_lab::platform::local_time(seconds).map_or("unknown".into(), |[month, day, hour, minute]| {
+        format!("{month:02}-{day:02} {hour:02}:{minute:02}")
+    })
 }
 
 fn unix_now() -> i64 {

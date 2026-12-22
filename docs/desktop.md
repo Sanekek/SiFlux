@@ -1,13 +1,14 @@
 # Desktop guide
 
-SiFlux runs on Linux x86-64 with Wayland or X11, a working OpenGL driver,
-libxkbcommon and procfs.
+On Linux x86-64, SiFlux needs Wayland or X11, a working OpenGL driver,
+libxkbcommon and procfs. On Windows and macOS some features are
+[not available yet](roadmap.md#systems) and say so when you open them.
 
 ## Sketchbook and settings
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `SIFLUX_HOME` | `$HOME/SiFlux` | Private sketchbook (mode 0700) |
+| `SIFLUX_HOME` | `SiFlux` in your home folder | Private sketchbook, open only to you |
 | `SIFLUX_TOOLS` | `${XDG_DATA_HOME:-~/.local/share}/SiFlux/Uno` | Simulator and compiler tools |
 
 Run one window per sketchbook, on a local filesystem. Keep backups: saving
@@ -17,7 +18,8 @@ preferences, recovery drafts, trust records, original libraries
 
 A recovery draft is written 700 ms after the last edit and reopens as an
 unsaved copy. If a save is interrupted, inspect `.siflux-stage` and
-`.rust-draft*` before changing anything.
+`.rust-draft*` before changing anything. Windows needs three steps to replace a
+folder. If one is interrupted, SiFlux puts the folder back when it next opens.
 
 ## Shortcuts
 

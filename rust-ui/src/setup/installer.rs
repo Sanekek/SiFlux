@@ -1,9 +1,10 @@
 //! Explicit, operator-only setup. Never resolve helpers relative to a sketch,
 //! the launch directory or a checkout that may have changed since the build.
 use super::*;
+use embedded_lab::platform;
 use std::{
     io::{ErrorKind, Read},
-    os::unix::{net::UnixStream, process::CommandExt},
+    os::unix::net::UnixStream,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
@@ -44,8 +45,7 @@ fn command(root: &Path, action: Action, offline: Option<&Path>) -> Command {
             Action::Update => "--desktop-update",
         })
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .process_group(0);
+        .stdout(Stdio::null());
     for name in ["HOME", "SIMAVR_ARCHIVE", "ARDUINO_ARCHIVES", "ARDUINO_CLI"] {
         if let Some(path) = env::var_os(name).filter(|p| Path::new(p).is_absolute()) {
             cmd.env(name, path);
@@ -54,19 +54,7 @@ fn command(root: &Path, action: Action, offline: Option<&Path>) -> Command {
     if let Some(folder) = offline {
         cmd.env("SIFLUX_OFFLINE_DIR", folder);
     }
-    let parent = std::process::id() as libc::pid_t;
-    // SAFETY: Linux prctl and getppid only, before exec.
-    unsafe {
-        cmd.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            if libc::getppid() != parent {
-                return Err(ErrorKind::Interrupted.into());
-            }
-            Ok(())
-        });
-    }
+    platform::own_group(&mut cmd);
     cmd
 }
 
@@ -98,11 +86,8 @@ impl Job {
         if !self.cancelling && !self.stopped {
             self.cancelling = true;
             self.deadline = Instant::now() + Duration::from_secs(2);
-            // SAFETY: the group belongs to our unreaped child. Let Python
-            // unwind private staging before Drop enforces the deadline.
-            unsafe {
-                libc::kill(-(self.child.id() as libc::pid_t), libc::SIGTERM);
-            }
+            // Let Python unwind private staging before Drop enforces the deadline.
+            platform::kill_group(&self.child, libc::SIGTERM);
         }
     }
 
@@ -146,10 +131,7 @@ impl Job {
 impl Drop for Job {
     fn drop(&mut self) {
         if !self.stopped {
-            // SAFETY: the process group belongs to our unreaped child.
-            unsafe {
-                libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL);
-            }
+            platform::kill_group(&self.child, libc::SIGKILL);
             let _ = self.child.wait();
         }
     }

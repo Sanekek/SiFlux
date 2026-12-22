@@ -28,7 +28,7 @@ reply. Old exchanges are left out when the history no longer fits.
 
 | Backend | Connection | Minimum | Sign-in |
 | --- | --- | --- | --- |
-| Codex (default) | `/usr/lib/openai-codex/bin/codex` | 0.177.4 | `codex login` |
+| Codex (default on Linux) | `/usr/lib/openai-codex/bin/codex` | 0.177.4 | `codex login` |
 | Claude Code | `/usr/lib/claude-code/claude` | 2.1.353 | `claude auth login` or `ANTHROPIC_API_KEY` |
 | Antigravity | `/usr/bin/agy` (`agy acp`) | 1.6.1 | `agy login` |
 | OpenCode | `/usr/lib/opencode/opencode` | 2.6.4 | its own configuration |
@@ -39,11 +39,13 @@ reply. Old exchanges are left out when the history no longer fits.
 | Gemini | `generativelanguage.googleapis.com` | | API key |
 | OpenRouter | `openrouter.ai` | | API key |
 
-Command-line clients are separate packages. SiFlux launches only those fixed,
-root-owned binaries, never bundles one and never reads or handles their
-credentials. API keys stay in memory unless you tick **Remember on this
-computer**, which stores them unencrypted in `.rust-api-keys.json` (mode 0600)
-in the sketchbook. They go only to the listed HTTPS address.
+Windows and macOS offer only the local servers and API services so far,
+starting with Anthropic. Command-line clients are separate packages. SiFlux
+launches only those fixed, root-owned binaries, never bundles one and never
+reads or handles their credentials. API keys stay in memory unless you tick
+**Remember on this computer**, which stores them unencrypted in
+`.rust-api-keys.json` (readable only by you) in the sketchbook. They go only to
+the listed HTTPS address.
 
 | Limit | Codex | Other clients | Local servers | API services |
 | --- | --- | --- | --- | --- |

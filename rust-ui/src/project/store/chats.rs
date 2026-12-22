@@ -1,13 +1,14 @@
 //! Saved assistant chats in a private folder of the sketchbook, never in a project.
 //! One JSON Lines file per chat: a header line for listing, then one line per message.
-use super::{Book, open, pinned, private_child};
+use super::{Book, open, private_child};
 use crate::{
     Result,
     project::{Suggestion, check_name},
 };
+use embedded_lab::platform::{Dir, open_own_file};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, File},
+    fs,
     io::{BufRead, BufReader, ErrorKind, Read},
 };
 
@@ -90,34 +91,34 @@ fn header(reader: &mut impl BufRead) -> Result<Header> {
 }
 
 impl Book {
-    fn chat_folder(&self, folder: &str, create: bool) -> Result<Option<File>> {
+    fn chat_folder(&self, folder: &str, create: bool) -> Result<Option<Dir>> {
         if folder != UNSAVED {
             check_name(folder)?;
         }
         if create {
-            let root = private_child(&pinned(&self.0), ROOT)?;
-            return private_child(&pinned(&root), folder).map(Some);
+            return private_child(&private_child(&self.0, ROOT)?, folder).map(Some);
         }
-        let path = pinned(&self.0).join(ROOT).join(folder);
+        let path = self.0.join(ROOT).join(folder);
         match path.symlink_metadata() {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
             // Pin both levels, so neither can be a link.
             Ok(_) => {
-                let root = open(&pinned(&self.0).join(ROOT), true)?;
-                open(&pinned(&root).join(folder), true).map(Some)
+                let root = open(&self.0.join(ROOT))?;
+                open(&root.join(folder)).map(Some)
             }
         }
     }
     pub fn chats(&self, folder: &str) -> Result<List> {
         let mut list = List::default();
         let Some(dir) = self.chat_folder(folder, false)? else { return Ok(list) };
-        for item in fs::read_dir(pinned(&dir))? {
+        for item in fs::read_dir(dir.path())? {
             let name = item?.file_name();
             let id = name.to_str().and_then(|n| n.strip_suffix(".jsonl")).and_then(|n| n.parse().ok());
             // Only exact names SiFlux writes, so an entry always leads back to its file.
             let Some(id) = id.filter(|id| name.to_str() == Some(&file_name(*id))) else { continue };
-            match open(&pinned(&dir).join(&name), false).and_then(|f| header(&mut BufReader::new(f))) {
+            match open_own_file(&dir.join(&name)).map_err(Into::into).and_then(|f| header(&mut BufReader::new(f)))
+            {
                 Ok(header) => list.entries.push(Entry { id, header }),
                 Err(_) => list.unreadable += 1,
             }
@@ -127,7 +128,7 @@ impl Book {
     }
     pub fn chat(&self, folder: &str, id: u64) -> Result<(Header, Vec<Message>)> {
         let dir = self.chat_folder(folder, false)?.ok_or("This chat no longer exists")?;
-        let mut reader = BufReader::new(open(&pinned(&dir).join(file_name(id)), false)?);
+        let mut reader = BufReader::new(open_own_file(&dir.join(file_name(id)))?);
         let header = header(&mut reader)?;
         let messages =
             reader.lines().map(|line| Ok(serde_json::from_str(&line?)?)).collect::<Result<Vec<Message>>>()?;
@@ -144,7 +145,7 @@ impl Book {
             Some(id) => id,
             None => {
                 let mut id = header.used;
-                while pinned(&dir).join(file_name(id)).symlink_metadata().is_ok() {
+                while dir.join(file_name(id)).symlink_metadata().is_ok() {
                     id += 1;
                 }
                 id
@@ -156,8 +157,8 @@ impl Book {
             serde_json::to_writer(&mut bytes, message)?;
             bytes.push(b'\n');
         }
-        self.replace_record(".siflux-chat.tmp", &pinned(&dir).join(file_name(id)), &bytes)?;
-        dir.sync_all()?;
+        self.replace_record(".siflux-chat.tmp", &dir.join(file_name(id)), &bytes)?;
+        dir.sync()?;
         Ok(id)
     }
     pub fn pin_chat(&self, folder: &str, id: u64, pinned: bool) -> Result<()> {
@@ -168,7 +169,7 @@ impl Book {
     }
     pub fn delete_chat(&self, folder: &str, id: u64) -> Result<()> {
         let Some(dir) = self.chat_folder(folder, false)? else { return Ok(()) };
-        match fs::remove_file(pinned(&dir).join(file_name(id))) {
+        match fs::remove_file(dir.join(file_name(id))) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
         }
@@ -190,7 +191,7 @@ impl Book {
             // Same ID unless the folder already has it, for example from an earlier project.
             let taken = self
                 .chat_folder(folder, false)?
-                .is_some_and(|dir| pinned(&dir).join(file_name(entry.id)).symlink_metadata().is_ok());
+                .is_some_and(|dir| dir.join(file_name(entry.id)).symlink_metadata().is_ok());
             let id = self.save_chat(folder, (!taken).then_some(entry.id), &header, &messages)?;
             self.delete_chat(UNSAVED, entry.id)?;
             if current == Some(entry.id) {

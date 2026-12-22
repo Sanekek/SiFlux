@@ -1,10 +1,13 @@
 //! Shared SiFlux engine: scoring, simulation, wiring checks and board access.
+// Simulators and uploads only work on Linux so far, which leaves their helpers unused elsewhere.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod boards;
 mod circuit;
 mod cli;
 mod exercise;
 pub mod library;
 mod live;
+pub mod platform;
 mod process;
 
 mod design;

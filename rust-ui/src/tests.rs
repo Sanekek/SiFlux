@@ -12,6 +12,8 @@ mod preferences;
 mod project;
 mod run;
 mod shell;
+#[cfg(not(target_os = "linux"))]
+mod unavailable;
 mod wiring;
 
 use crate::{
@@ -24,11 +26,11 @@ use crate::{
 use eframe::egui::*;
 use serde_json::{Value, json};
 
+use embedded_lab::platform::{Dir, create_dir};
 use std::{
     cell::RefCell,
     fs,
-    os::unix::fs::{DirBuilderExt, PermissionsExt, symlink},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         RwLock, RwLockReadGuard,
         atomic::{AtomicUsize, Ordering},
@@ -46,6 +48,9 @@ thread_local! {
         const { RefCell::new((0, None)) };
 }
 
+/// Whether SiFlux can build on this system. Where it cannot, it says so instead of asking for trust.
+const BUILDS: bool = cfg!(target_os = "linux");
+
 pub(crate) struct Fixture(PathBuf);
 
 impl Fixture {
@@ -58,12 +63,11 @@ impl Fixture {
             state.0 += 1;
         });
         static N: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "SiFlux µ {} {}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        // macOS keeps its temporary folder behind a link, which a sketchbook refuses. Windows may
+        // shorten its name.
+        let base = Dir::open(&std::env::temp_dir()).unwrap().location().unwrap();
+        let path = base.join(format!("SiFlux µ {} {}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        create_dir(&path).unwrap();
         Self(path)
     }
     pub(crate) fn root(&self) -> PathBuf {
@@ -88,6 +92,31 @@ impl Drop for Fixture {
             }
         });
     }
+}
+
+/// Links `path` to `target`. On Windows this needs developer mode or an administrator.
+pub(crate) fn symlink(target: impl AsRef<Path>, path: impl AsRef<Path>) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, path);
+    #[cfg(windows)]
+    return if target.as_ref().is_dir() {
+        std::os::windows::fs::symlink_dir(target, path)
+    } else {
+        std::os::windows::fs::symlink_file(target, path)
+    };
+}
+
+/// Removes a link to a folder, which Windows treats as a folder.
+fn remove_link(path: &Path) {
+    if cfg!(windows) { fs::remove_dir(path) } else { fs::remove_file(path) }.unwrap();
+}
+
+/// Nobody else can read this file: through its mode, or on Windows through its folder's rules.
+pub(crate) fn assert_private(file: &Path) {
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&file.metadata().unwrap().permissions()) & 0o777, 0o600);
+    #[cfg(windows)]
+    assert!(embedded_lab::platform::Dir::open(file.parent().unwrap()).unwrap().is_private().unwrap());
 }
 
 fn edit_draft(app: &mut App) {

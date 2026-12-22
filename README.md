@@ -1,7 +1,7 @@
 # SiFlux
 
-A lightweight native IDE for Arduino and ESP32 on Linux. Write sketches, draw
-the circuit, simulate both together and upload to real boards. Everything works
+A lightweight native IDE for Arduino and ESP32. Write sketches, draw the
+circuit, simulate both together and upload to real boards. Everything works
 offline and without an account. An optional assistant can propose code and
 wiring changes for you to review.
 
@@ -19,7 +19,9 @@ verified. No license has been chosen yet, so do not redistribute it.
 
 ## Start
 
-Linux x86-64 with Rust 1.89 or newer:
+Linux x86-64 runs everything. Windows and macOS can only edit, wire and manage
+libraries so far, and are [untested on real computers](docs/roadmap.md#systems).
+With Rust 1.89 or newer:
 
 ```sh
 cargo run --release

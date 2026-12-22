@@ -54,7 +54,7 @@ fn verified_regions(logs: &[process::Log]) -> usize {
 }
 
 fn pinned(path: &Path, limit: u64, digest: &str) -> Result<Vec<u8>> {
-    live::check_path(path)
+    crate::platform::check_unlinked(path)
         .map_err(|_| "Missing or linked esptool installation. Check the private ESP32 tool folder.")?;
     let bytes = live::read(path, limit)?;
     if live::sha(&bytes) != digest {

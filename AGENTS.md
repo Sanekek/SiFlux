@@ -1,13 +1,14 @@
 # SiFlux
 
-Embedded IDE for Linux x86-64: a Rust desktop (`rust-ui/`, binary `siflux`) on a
-Rust engine (repository root, binary `embedded-lab`). One Cargo workspace.
+Embedded IDE: a Rust desktop (`rust-ui/`, binary `siflux`) on a Rust engine
+(repository root, binary `embedded-lab`). One Cargo workspace. Linux x86-64 runs
+everything. Windows and macOS are being added, see [roadmap](docs/roadmap.md).
 
 ## Map
 
 | Path | Contents |
 | --- | --- |
-| `src/` | Engine: `scoring` and `circuit` (verdicts), `design` (wiring), `live` (simulators), `desktop` (API for the UI, `ports` for devices), `exercise` (repair sessions), `library`, `process`, `cli` |
+| `src/` | Engine: `scoring` and `circuit` (verdicts), `design` (wiring), `live` (simulators), `desktop` (API for the UI, `ports` for devices), `exercise` (repair sessions), `library`, `process`, `platform` (files, locks and processes per system), `cli` |
 | `rust-ui/src/` | Desktop: `app`, `shell` (layout), `canvas`, `run`, `project`, `libraries`, `assistant`, `device`, `setup`, `tests` |
 | `tools/` | Tool installers and C simulator workers |
 | `tests/` | Rust and Python tests, `recorded/` simulator traces |
@@ -50,6 +51,9 @@ simulator** once. That is fine, but batch such edits.
 
 ## Code
 
+- File, lock and process code that differs between systems belongs in
+  `src/platform/`. A feature a system lacks gets an `unavailable.rs` beside it
+  that says so through `platform::linux_only`. CI covers all three systems.
 - stdout carries results or MCP messages only. Diagnostics go to stderr.
 - Keep blocking work off the UI thread. No idle polling.
 - Bound untrusted input: requests, provider and tool output, logs, runtime.

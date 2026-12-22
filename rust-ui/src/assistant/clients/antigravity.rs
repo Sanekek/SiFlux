@@ -4,7 +4,6 @@
 //! becomes an ordinary reply for the shared review.
 use super::*;
 use serde_json::{Map, json};
-use std::os::unix::fs::OpenOptionsExt;
 
 pub const LOCATION: &str = "/usr/bin/agy";
 pub const EFFORTS: &[&str] = &["Default", "low", "medium", "high", "xhigh", "max"];
@@ -261,12 +260,7 @@ fn exchange(input: impl Read, output: impl Write, turn: &Turn<'_>, report: Repor
 
 /// Reads a regular file the client left in its directory. Links are never followed.
 fn left(path: &Path) -> Option<String> {
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .ok()
-        .filter(|f| f.metadata().is_ok_and(|m| m.is_file()))?;
+    let file = embedded_lab::platform::open_file(path).ok()?;
     let bytes = sandbox::bounded(file, STREAM).ok().filter(|b| b.len() as u64 <= STREAM)?;
     String::from_utf8(bytes).ok()
 }
@@ -570,6 +564,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn edited_copies_become_one_reviewed_reply() {
         let data = json!({"request":"x","history":[["You","hi"]],"board":"uno","project":{"name":"P","files":{
@@ -603,7 +598,7 @@ mod tests {
             assert_eq!(reply["summary"], "Done.\n\nNot applied by SiFlux: AGENTS.md, new.h.");
             // A link is never followed.
             fs::remove_file(project.join("P.ino"))?;
-            std::os::unix::fs::symlink("/etc/passwd", project.join("P.ino"))?;
+            crate::tests::symlink("/etc/passwd", project.join("P.ino"))?;
             let reply = collect(&data, &project, "Done.")?;
             assert!(!reply.contains("root:") && reply.contains("AGENTS.md, P.ino, new.h"), "{reply}");
             // The next turn starts from the current project and names what differs.

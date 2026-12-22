@@ -29,13 +29,7 @@ fn missing_tool_never_installs_or_publishes() {
     use ring::rand::SecureRandom;
     ring::rand::SystemRandom::new().fill(&mut nonce).unwrap();
     let root = env::temp_dir().canonicalize().unwrap().join(format!("missing µ {nonce:x?}"));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
-    }
-    #[cfg(windows)]
-    fs::create_dir(&root).unwrap();
+    embedded_lab::platform::create_dir(&root).unwrap();
     fs::write(root.join("ready"), br#"{"simavr_archive":""}"#).unwrap();
     let invoke = |arg| {
         Command::new(env!("CARGO_BIN_EXE_embedded-lab"))

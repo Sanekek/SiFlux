@@ -375,7 +375,7 @@ fn api_key_services_require_a_key_and_keep_it_out_of_preferences() {
     assert!(!preferences.contains("sk-ant") && preferences.contains("\"anthropic\""), "{preferences}");
     assert!(preferences.contains("\"effort\":\"xhigh\""), "{preferences}");
     let keys = root.join(".rust-api-keys.json");
-    assert_eq!(fs::metadata(&keys).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_private(&keys);
     drop(app);
     let mut app = fixture.app();
     assert_eq!(app.agent.provider, Provider::Anthropic);
@@ -501,7 +501,8 @@ fn agent_edits_are_undoable_and_build_authority_expires() {
     assert_eq!(app.project.files[&app.active], "// edited\r\n");
     assert_eq!(app.undo_review.as_ref().unwrap().0, app.clean);
     assert!(app.draft_due.is_some());
-    assert!(app.agent.build.is_some() && app.dialog.is_none() && !app.monitor.busy());
+    assert_eq!(app.agent.build.is_some(), BUILDS);
+    assert!(app.dialog.is_none() && !app.monitor.busy());
     app.board = "other".into();
     assert!(app.trust_agent_build(Context::default()).is_err());
     assert!(!app.monitor.busy());

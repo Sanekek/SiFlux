@@ -57,8 +57,7 @@ fn chats_survive_restart_outside_the_project_and_continue() {
     talk(&mut app, &ctx, "More", answer());
     let list = app.book.chats("Lights").unwrap().entries;
     assert_eq!((list.len(), list[0].header.messages), (1, 6));
-    let mode = fs::metadata(fixture.root().join(format!(".siflux-chats/Lights/{}.jsonl", list[0].id)));
-    assert_eq!(mode.unwrap().permissions().mode() & 0o777, 0o600);
+    assert_private(&fixture.root().join(format!(".siflux-chats/Lights/{}.jsonl", list[0].id)));
     // A new chat, another mode or another backend starts a separate one.
     app.agent.reset();
     talk(&mut app, &ctx, "Second", answer());

@@ -2,11 +2,13 @@
 //! or Cursor. It owns no project data. Every tool call is forwarded to the
 //! running SiFlux window over the private bridge socket. Standard output
 //! carries MCP messages only; diagnostics go to standard error.
-use crate::assistant::bridge::{self, REQUEST, RESPONSE};
+use crate::assistant::bridge::{
+    self, REQUEST, RESPONSE,
+    socket::{self, Stream},
+};
 use serde_json::{Value, json};
 use std::{
     io::{self, BufReader, BufWriter},
-    os::unix::net::UnixStream,
     process::ExitCode,
     time::Duration,
 };
@@ -30,21 +32,15 @@ pub trait Link {
 /// The socket of the running window, connected on first use.
 #[derive(Default)]
 pub struct Window {
-    stream: Option<(BufReader<UnixStream>, UnixStream)>,
+    stream: Option<(BufReader<Stream>, Stream)>,
     /// Tests use their own runtime directory instead of `XDG_RUNTIME_DIR`.
     runtime: Option<std::ffi::OsString>,
 }
 
 impl Window {
-    fn connect(&self) -> std::result::Result<(BufReader<UnixStream>, UnixStream), String> {
+    fn connect(&self) -> std::result::Result<(BufReader<Stream>, Stream), String> {
         let runtime = self.runtime.clone().or_else(|| std::env::var_os("XDG_RUNTIME_DIR"));
-        let path = bridge::socket(runtime.as_deref())
-            .map_err(|e| format!("{e} Turn on Preferences → MCP bridge in SiFlux, then retry."))?;
-        let stream = UnixStream::connect(path)
-            .map_err(|_| "SiFlux is not running or its MCP bridge is off. Open SiFlux, then retry.".to_owned())?;
-        if bridge::peer_uid(&stream).ok() != Some(bridge::uid()) {
-            return Err("The SiFlux bridge belongs to another user.".into());
-        }
+        let stream = socket::connect(runtime.as_deref())?;
         // Calls may wait for the user to approve access in the window.
         stream.set_read_timeout(Some(bridge::WAIT + Duration::from_secs(10))).map_err(|e| e.to_string())?;
         stream.set_write_timeout(Some(Duration::from_secs(10))).map_err(|e| e.to_string())?;
@@ -271,12 +267,13 @@ mod tests {
         assert_eq!(server.handle(&request(7, "ping", json!({}))).unwrap()["result"], json!({}));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn calls_reach_the_window_through_the_private_socket() {
         let ctx = eframe::egui::Context::default();
         let dir = std::env::temp_dir().join(format!("siflux-mcp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&dir).unwrap();
+        embedded_lab::platform::create_dir(&dir).unwrap();
         let mut server = Server::new(Window { runtime: Some(dir.clone().into()), ..Default::default() });
         let offline = server.handle(&request(1, "tools/call", json!({"name":"get_project"}))).unwrap();
         assert_eq!(offline["result"]["isError"], true);

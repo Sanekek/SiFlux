@@ -1,4 +1,4 @@
-//! Linux private sketchbook. Pin directories before resolving any child.
+//! The private sketchbook. Open folders before touching anything inside, so none can be swapped.
 //! All file names come from validated single components. Never recurse on cleanup.
 use crate::{
     Result,
@@ -6,54 +6,40 @@ use crate::{
     libraries::{self, Files, Library},
     project::{Project, check_name},
 };
-use embedded_lab::library as engine;
-use std::collections::BTreeMap;
+use embedded_lab::{
+    library as engine,
+    platform::{self, Dir, create_dir, create_file},
+};
 use std::{
-    env,
-    ffi::CString,
-    fs::{self, DirBuilder, File, OpenOptions},
+    collections::BTreeMap,
+    env, fs,
     io::{ErrorKind, Read, Write},
-    os::unix::{
-        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
-        io::AsRawFd,
-    },
     path::{Path, PathBuf},
 };
 
 pub mod chats;
 
-pub struct Book(File);
+/// One window at a time holds a sketchbook.
+pub struct Book(Dir, #[allow(dead_code, reason = "held for its drop")] platform::Lock);
 
-fn pinned(f: &File) -> PathBuf {
-    PathBuf::from(format!("/proc/self/fd/{}", f.as_raw_fd()))
-}
-
-fn open(path: &Path, dir: bool) -> Result<File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_PATH | if dir { libc::O_DIRECTORY } else { 0 })
-        .open(path)?;
-    let meta = file.metadata()?;
-    // SAFETY: geteuid has no arguments or memory preconditions.
-    if meta.uid() != unsafe { libc::geteuid() }
-        || meta.mode() & 0o022 != 0
-        || (!dir && (!meta.is_file() || meta.nlink() != 1))
-    {
+/// A folder that the user owns and nobody else can change.
+fn open(path: &Path) -> Result<Dir> {
+    let dir = Dir::open(path)?;
+    if !dir.is_own()? {
         return Err("Use owned local files without links or shared write access".into());
     }
-    // O_PATH performs no device open. Reopen only the pinned, checked inode.
-    Ok(File::open(pinned(&file))?)
+    Ok(dir)
 }
 fn read(path: &Path, limit: u64) -> Result<String> {
     let mut s = String::new();
-    open(path, false)?.take(limit + 1).read_to_string(&mut s)?;
+    platform::open_own_file(path)?.take(limit + 1).read_to_string(&mut s)?;
     if s.len() as u64 > limit {
         return Err("File too large".into());
     }
     Ok(s)
 }
 fn write_new(path: &Path, data: &[u8]) -> Result<()> {
-    let mut file = File::options().write(true).create_new(true).mode(0o600).open(path)?;
+    let mut file = create_file(path)?;
     file.write_all(data)?;
     file.sync_all()?;
     Ok(())
@@ -62,6 +48,7 @@ const LOCK: &str = "siflux.lock";
 const LIBRARY_DIR: &str = "libraries";
 const STORE: &str = ".siflux-libraries";
 const CATALOG: &str = ".siflux-catalog";
+const STAGE: &str = ".siflux-stage";
 /// Sketch files are read whole. A file this large could never build anyway.
 const MAX_FILE: usize = embedded_lab::desktop::MAX_SNAPSHOT;
 
@@ -106,19 +93,19 @@ struct Tree {
 }
 
 /// Read a library tree below a pinned directory. Links and special files fail in `open`.
-fn read_tree(dir: &File, prefix: &str, depth: usize, tree: &mut Tree) -> Result<()> {
+fn read_tree(dir: &Dir, prefix: &str, depth: usize, tree: &mut Tree) -> Result<()> {
     // Guards the recursion only. Path length limits end real trees much earlier.
     if depth >= 256 {
         return Err(format!("{prefix}: folders nest too deeply to read").into());
     }
-    for item in fs::read_dir(pinned(dir))? {
+    for item in fs::read_dir(dir.path())? {
         let item = item?;
         let name = item.file_name().into_string().map_err(|_| "Invalid library filename")?;
         let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
         engine::check_path(&path)?;
-        let child = pinned(dir).join(&name);
+        let child = dir.join(&name);
         if item.file_type()?.is_dir() {
-            read_tree(&open(&child, true)?, &path, depth + 1, tree)?;
+            read_tree(&open(&child)?, &path, depth + 1, tree)?;
             continue;
         }
         // Sizes were accepted on import. These are the user's own private files.
@@ -128,26 +115,27 @@ fn read_tree(dir: &File, prefix: &str, depth: usize, tree: &mut Tree) -> Result<
     Ok(())
 }
 
-fn tree(dir: &File) -> Result<BTreeMap<String, String>> {
+fn tree(dir: &Dir) -> Result<BTreeMap<String, String>> {
     let mut tree = Tree { files: BTreeMap::new() };
     read_tree(dir, "", 0, &mut tree)?;
     Ok(tree.files)
 }
 
-fn private_child(parent: &Path, name: &str) -> Result<File> {
+/// Opens a folder only the user can read, and creates it the first time.
+fn private_child(parent: &Dir, name: &str) -> Result<Dir> {
     let path = parent.join(name);
-    match DirBuilder::new().mode(0o700).create(&path) {
+    match create_dir(&path) {
         Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e.into()),
         _ => {}
     }
-    let dir = open(&path, true)?;
-    if dir.metadata()?.mode() & 0o077 != 0 {
-        return Err(format!("{name} must be private (0700)").into());
+    let dir = open(&path)?;
+    if !dir.is_private()? {
+        return Err(format!("{name} must be private to you").into());
     }
     Ok(dir)
 }
 
-/// Created files and folders, removed in reverse order if a write fails.
+/// Files and folders created below a staging folder, removed in reverse order if a write fails.
 #[derive(Default)]
 struct Written {
     files: Vec<PathBuf>,
@@ -155,29 +143,40 @@ struct Written {
 }
 
 impl Written {
-    fn tree(&mut self, root: &Path, files: &Files) -> Result<()> {
+    fn dir(&mut self, stage: &Dir, path: &Path) -> Result<()> {
+        create_dir(&stage.join(path))?;
+        self.dirs.push(path.into());
+        Ok(())
+    }
+    fn file(&mut self, stage: &Dir, path: &Path, data: &[u8]) -> Result<()> {
+        write_new(&stage.join(path), data)?;
+        self.files.push(path.into());
+        Ok(())
+    }
+    fn tree(&mut self, stage: &Dir, root: &Path, files: &Files) -> Result<()> {
+        self.dir(stage, root)?;
         for (path, text) in files {
             let target = root.join(path);
             let mut parent = root.to_path_buf();
             for part in path.split('/').take(path.split('/').count() - 1) {
                 parent.push(part);
-                if !parent.exists() {
-                    DirBuilder::new().mode(0o700).create(&parent)?;
-                    self.dirs.push(parent.clone());
+                if !stage.join(&parent).exists() {
+                    self.dir(stage, &parent)?;
                 }
             }
-            write_new(&target, text.as_bytes())?;
-            self.files.push(target);
+            self.file(stage, &target, text.as_bytes())?;
         }
         Ok(())
     }
-    fn undo(self) {
+    /// Removes the staging folder too, unless something else is in it.
+    fn undo(self, stage: &Path) {
         for file in self.files {
-            let _ = fs::remove_file(file);
+            let _ = fs::remove_file(stage.join(file));
         }
         for dir in self.dirs.into_iter().rev() {
-            let _ = fs::remove_dir(dir);
+            let _ = fs::remove_dir(stage.join(dir));
         }
+        let _ = fs::remove_dir(stage);
     }
 }
 
@@ -204,15 +203,15 @@ fn remove_tree(root: &Path, files: &Files) -> Result<()> {
 }
 
 /// Read a project without resolving library originals.
-fn load(dir: &File, name: &str) -> Result<Project> {
+fn load(dir: &Dir, name: &str) -> Result<Project> {
     let mut p = Project { name: name.into(), files: Default::default(), graph: None, libraries: vec![] };
     let mut copies = None;
     let mut lock = None;
-    for item in fs::read_dir(pinned(dir))? {
+    for item in fs::read_dir(dir.path())? {
         let item = item?;
         let key = item.file_name().into_string().map_err(|_| "Invalid filename")?;
         if key == LIBRARY_DIR {
-            copies = Some(open(&item.path(), true)?);
+            copies = Some(open(&item.path())?);
             continue;
         }
         let limit = if key == "circuit.json" { embedded_lab::desktop::MAX_CIRCUIT } else { MAX_FILE };
@@ -246,7 +245,7 @@ fn load(dir: &File, name: &str) -> Result<Project> {
         }
     }
     if let Some(copies) = copies {
-        for item in fs::read_dir(pinned(&copies))? {
+        for item in fs::read_dir(copies.path())? {
             let item = item?;
             let dir = item.file_name().into_string().map_err(|_| "Invalid library folder name")?;
             let library = p
@@ -254,7 +253,7 @@ fn load(dir: &File, name: &str) -> Result<Project> {
                 .iter_mut()
                 .find(|l| l.dir == dir)
                 .ok_or_else(|| format!("libraries/{dir} is not listed in {LOCK}. Add it to the lock file or move it out of the project."))?;
-            let files = tree(&open(&item.path(), true)?).map_err(|e| format!("libraries/{dir}: {e}"))?;
+            let files = tree(&open(&item.path())?).map_err(|e| format!("libraries/{dir}: {e}"))?;
             library.edited = Some(libraries::shared(files));
         }
     }
@@ -266,7 +265,7 @@ impl Book {
     pub fn from_env() -> Result<Self> {
         let path = match env::var_os("SIFLUX_HOME") {
             Some(p) => PathBuf::from(p),
-            None => PathBuf::from(env::var_os("HOME").ok_or("Set SIFLUX_HOME")?).join("SiFlux"),
+            None => env::home_dir().ok_or("Set SIFLUX_HOME")?.join("SiFlux"),
         };
         Self::new(&path)
     }
@@ -277,41 +276,31 @@ impl Book {
         Self::access(path, false)
     }
     pub fn location(&self) -> Result<PathBuf> {
-        Ok(fs::read_link(pinned(&self.0))?)
+        Ok(self.0.location()?)
     }
     fn access(path: &Path, create: bool) -> Result<Self> {
         if !path.is_absolute() || path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
             return Err("Use an absolute private sketchbook path without traversal".into());
         }
-        let parent = path.parent().ok_or("Choose a private folder")?;
-        let mut ancestor = File::open("/")?;
-        for part in parent.components() {
-            if let std::path::Component::Normal(name) = part {
-                ancestor = OpenOptions::new()
-                    .read(true)
-                    .custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_DIRECTORY)
-                    .open(pinned(&ancestor).join(name))?;
-            }
-        }
-        // An existing private sketchbook may live under a sticky temporary directory.
-        let parent = ancestor;
-        let root = pinned(&parent).join(path.file_name().ok_or("Missing folder name")?);
-        let meta = parent.metadata()?;
-        if meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0 {
+        // An existing private sketchbook may live under a shared temporary directory.
+        let parent = Dir::open_unlinked(path.parent().ok_or("Choose a private folder")?)?;
+        let root = parent.join(path.file_name().ok_or("Missing folder name")?);
+        if !parent.keeps_entries()? {
             return Err("Use a trusted sketchbook parent".into());
         }
         if create {
-            match DirBuilder::new().mode(0o700).create(&root) {
+            match create_dir(&root) {
                 Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e.into()),
                 _ => {}
             }
         }
-        let file = open(&root, true)?;
-        if file.metadata()?.mode() & 0o077 != 0 {
-            return Err("Use a private sketchbook (mode 0700)".into());
+        let dir = open(&root)?;
+        if !dir.is_private()? {
+            return Err("Use a sketchbook folder that only you can open".into());
         }
-        file.try_lock().map_err(|_| "Sketchbook is already in use")?;
-        Ok(Self(file))
+        let lock = dir.try_lock().map_err(|_| "Sketchbook is already in use")?;
+        dir.repair_swap(STAGE)?;
+        Ok(Self(dir, lock))
     }
     /// Reserve a fresh file under the pinned book. A failed export never replaces an earlier capture.
     pub fn export_trace(
@@ -323,19 +312,10 @@ impl Book {
         Ok(std::thread::Builder::new().name("siflux-export".into()).spawn(move || {
             let run = || -> Result<String> {
                 let data = job()?;
-                let dir = pinned(&root).join("Signal captures");
-                match DirBuilder::new().mode(0o700).create(&dir) {
-                    Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e.into()),
-                    _ => {}
-                }
-                let dir = open(&dir, true)?;
-                if dir.metadata()?.mode() & 0o077 != 0 {
-                    return Err("Signal captures must be private (0700)".into());
-                }
+                let dir = private_child(&root, "Signal captures")?;
                 for n in 1..=u32::MAX {
                     let name = format!("trace-{n:02}.{}", format.extension());
-                    let path = pinned(&dir).join(&name);
-                    let mut f = match File::options().write(true).create_new(true).mode(0o600).open(&path) {
+                    let mut f = match create_file(&dir.join(&name)) {
                         Ok(f) => f,
                         Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
                         Err(e) => return Err(e.into()),
@@ -350,9 +330,19 @@ impl Book {
             run().unwrap_or_else(|e| format!("Export failed · {e}"))
         })?)
     }
+    /// Lets another process open the sketchbook, before this one exits.
+    #[cfg(windows)]
+    pub fn unlock(&mut self) {
+        self.1 = platform::Lock::default();
+    }
+    #[cfg(windows)]
+    pub fn lock(&mut self) -> Result<()> {
+        self.1 = self.0.try_lock()?;
+        Ok(())
+    }
     pub fn names(&self) -> Result<Vec<String>> {
         let mut names = vec![];
-        for item in fs::read_dir(pinned(&self.0))? {
+        for item in fs::read_dir(self.0.path())? {
             let item = item?;
             if item.file_type()?.is_dir()
                 && let Ok(name) = item.file_name().into_string()
@@ -371,7 +361,7 @@ impl Book {
     }
     fn load(&self, name: &str) -> Result<Project> {
         check_name(name)?;
-        load(&open(&pinned(&self.0).join(name), true)?, name)
+        load(&open(&self.0.join(name))?, name)
     }
     /// Attach verified originals from the library store. Absent originals stay `None`.
     pub fn hydrate(&self, p: &mut Project) -> Result<()> {
@@ -386,15 +376,15 @@ impl Book {
         if base.len() != 64 || !base.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             return Err("Invalid library digest".into());
         }
-        let path = pinned(&self.0).join(STORE).join(base).join("files");
+        let path = self.0.join(STORE).join(base).join("files");
         match path.symlink_metadata() {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
             Ok(_) => {}
         }
-        let store = open(&pinned(&self.0).join(STORE), true)?;
-        let entry = open(&pinned(&store).join(base), true)?;
-        let files = tree(&open(&pinned(&entry).join("files"), true)?)?;
+        let store = open(&self.0.join(STORE))?;
+        let entry = open(&store.join(base))?;
+        let files = tree(&open(&entry.join("files"))?)?;
         if engine::tree_sha(&files) != base {
             return Err(format!("Library store entry {STORE}/{base} does not match its digest. Move it aside and add the library again.").into());
         }
@@ -406,45 +396,33 @@ impl Book {
         if engine::tree_sha(&libraries::plain(original)) != library.base {
             return Err(format!("{}: original files do not match the recorded digest", library.dir).into());
         }
-        let store = private_child(&pinned(&self.0), STORE)?;
-        let root = pinned(&store);
-        if root.join(&library.base).symlink_metadata().is_ok() {
+        let store = private_child(&self.0, STORE)?;
+        if store.join(&library.base).symlink_metadata().is_ok() {
             return Ok(());
         }
-        let stage_name = format!(".stage-{}", library.base);
-        let stage = root.join(&stage_name);
-        DirBuilder::new()
-            .mode(0o700)
-            .create(&stage)
-            .map_err(|e| format!("Check {STORE}/{stage_name} for an interrupted library import: {e}"))?;
+        let name = format!(".stage-{}", library.base);
+        let path = store.join(&name);
+        create_dir(&path).map_err(|e| format!("Check {STORE}/{name} for an interrupted library import: {e}"))?;
         let mut written = Written::default();
         let result = (|| -> Result<()> {
-            let files = stage.join("files");
-            DirBuilder::new().mode(0o700).create(&files)?;
-            written.dirs.push(files.clone());
-            written.tree(&files, original)?;
-            File::open(&stage)?.sync_all()?;
-            let name = CString::new(library.base.as_str())?;
-            let from = CString::new(stage_name.as_str())?;
-            let fd = store.as_raw_fd();
-            // SAFETY: NUL-terminated single names relative to the pinned, open store descriptor.
-            if unsafe { libc::renameat2(fd, from.as_ptr(), fd, name.as_ptr(), libc::RENAME_NOREPLACE) } != 0 {
-                return Err(std::io::Error::last_os_error().into());
+            // Closed before the rename, because Windows cannot rename an open folder.
+            {
+                let stage = open(&path)?;
+                written.tree(&stage, Path::new("files"), original)?;
+                stage.sync()?;
             }
-            Ok(())
+            Ok(store.rename_new(&name, &library.base)?)
         })();
         if let Err(e) = result {
-            written.undo();
-            let _ = fs::remove_dir(&stage);
+            written.undo(&path);
             return Err(e);
         }
-        store.sync_all()?;
+        store.sync()?;
         Ok(())
     }
     pub fn save(&self, p: &Project, base: Option<&Project>) -> Result<()> {
         p.check()?;
-        let root = pinned(&self.0);
-        let stage = root.join(".siflux-stage");
+        let stage = self.0.join(STAGE);
         // Keep originals here too, for example after opening a copy from another sketchbook.
         for library in p.libraries.iter().filter(|l| l.original.is_some()) {
             self.store_library(library)?;
@@ -454,88 +432,78 @@ impl Book {
         {
             return Err("Files changed on disk. Save a copy.".into());
         }
-        DirBuilder::new()
-            .mode(0o700)
-            .create(&stage)
-            .map_err(|e| format!("Check .siflux-stage for an interrupted save: {e}"))?;
-        let dir = open(&stage, true)?;
-        let dest = pinned(&dir);
+        create_dir(&stage).map_err(|e| format!("Check {STAGE} for an interrupted save: {e}"))?;
         let mut written = Written::default();
-        let mut prepare = || -> Result<()> {
-            for (name, text) in &p.files {
-                write_new(&dest.join(name), text.as_bytes())?;
-                written.files.push(dest.join(name));
-            }
-            if let Some(graph) = &p.graph {
-                write_new(&dest.join("circuit.json"), &serde_json::to_vec(graph)?)?;
-                written.files.push(dest.join("circuit.json"));
-            }
-            if !p.libraries.is_empty() {
-                write_new(&dest.join(LOCK), &lock_bytes(p)?)?;
-                written.files.push(dest.join(LOCK));
-            }
-            let copies: Vec<_> = p.libraries.iter().filter_map(|l| Some((&l.dir, l.edited.as_ref()?))).collect();
-            if !copies.is_empty() {
-                let folder = dest.join(LIBRARY_DIR);
-                DirBuilder::new().mode(0o700).create(&folder)?;
-                written.dirs.push(folder.clone());
-                for (dir, files) in copies {
-                    let root = folder.join(dir);
-                    DirBuilder::new().mode(0o700).create(&root)?;
-                    written.dirs.push(root.clone());
-                    written.tree(&root, files)?;
+        let result = (|| -> Result<()> {
+            // Closed before the rename, because Windows cannot rename an open folder.
+            {
+                let dir = open(&stage)?;
+                for (name, text) in &p.files {
+                    written.file(&dir, name.as_ref(), text.as_bytes())?;
                 }
+                if let Some(graph) = &p.graph {
+                    written.file(&dir, "circuit.json".as_ref(), &serde_json::to_vec(graph)?)?;
+                }
+                if !p.libraries.is_empty() {
+                    written.file(&dir, LOCK.as_ref(), &lock_bytes(p)?)?;
+                }
+                if p.libraries.iter().any(|l| l.edited.is_some()) {
+                    written.dir(&dir, LIBRARY_DIR.as_ref())?;
+                }
+                for library in &p.libraries {
+                    if let Some(files) = &library.edited {
+                        written.tree(&dir, &Path::new(LIBRARY_DIR).join(&library.dir), files)?;
+                    }
+                }
+                dir.sync()?;
             }
-            dir.sync_all()?;
             if let Some(old) = base
                 && &self.load(&p.name)? != old
             {
                 return Err("Project changed while saving".into());
             }
-            let fd = self.0.as_raw_fd();
-            let name = CString::new(p.name.as_str())?;
-            let flags = if base.is_some() { libc::RENAME_EXCHANGE } else { libc::RENAME_NOREPLACE };
-            // SAFETY: both NUL-terminated single names and the pinned directory
-            // descriptor stay alive throughout the atomic Linux rename.
-            if unsafe { libc::renameat2(fd, c".siflux-stage".as_ptr(), fd, name.as_ptr(), flags) } != 0 {
-                return Err(std::io::Error::last_os_error().into());
+            match base {
+                Some(_) => self.0.swap(STAGE, &p.name)?,
+                None => self.0.rename_new(STAGE, &p.name)?,
             }
             Ok(())
-        };
-        if let Err(e) = prepare() {
-            written.undo();
-            let _ = fs::remove_dir(stage);
+        })();
+        if let Err(e) = result {
+            written.undo(&stage);
             return Err(e);
         }
-        self.0.sync_all()?;
+        self.0.sync()?;
         if let Some(old) = base {
-            let previous = open(&stage, true)?;
-            if &load(&previous, &p.name)? != old {
-                return Err("Conflict. Previous directory preserved in .siflux-stage".into());
-            }
-            for key in old.files.keys() {
-                fs::remove_file(pinned(&previous).join(key))?
-            }
-            if old.graph.is_some() {
-                fs::remove_file(pinned(&previous).join("circuit.json"))?
-            }
-            if !old.libraries.is_empty() {
-                fs::remove_file(pinned(&previous).join(LOCK))?
-            }
-            let copies: Vec<_> = old.libraries.iter().filter_map(|l| Some((&l.dir, l.edited.as_ref()?))).collect();
-            if !copies.is_empty() {
-                let folder = pinned(&previous).join(LIBRARY_DIR);
-                for (dir, files) in copies {
-                    remove_tree(&folder.join(dir), files)?;
+            {
+                let previous = open(&stage)?;
+                if &load(&previous, &p.name)? != old {
+                    return Err(format!("Conflict. Previous directory preserved in {STAGE}").into());
                 }
-                fs::remove_dir(folder)?;
+                for key in old.files.keys() {
+                    fs::remove_file(previous.join(key))?
+                }
+                if old.graph.is_some() {
+                    fs::remove_file(previous.join("circuit.json"))?
+                }
+                if !old.libraries.is_empty() {
+                    fs::remove_file(previous.join(LOCK))?
+                }
+                let copies: Vec<_> =
+                    old.libraries.iter().filter_map(|l| Some((&l.dir, l.edited.as_ref()?))).collect();
+                if !copies.is_empty() {
+                    let folder = previous.join(LIBRARY_DIR);
+                    for (dir, files) in copies {
+                        remove_tree(&folder.join(dir), files)?;
+                    }
+                    fs::remove_dir(folder)?;
+                }
             }
             fs::remove_dir(stage)?;
         }
         Ok(())
     }
     fn read_json<T: serde::de::DeserializeOwned>(&self, name: &str, limit: u64) -> Result<Option<T>> {
-        let path = pinned(&self.0).join(name);
+        let path = self.0.join(name);
         match path.symlink_metadata() {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
@@ -544,7 +512,7 @@ impl Book {
     }
     // Only preference and trust writes can discard an interrupted staging file under the book lock.
     fn replace_record(&self, tmp: &str, path: &Path, bytes: &[u8]) -> Result<()> {
-        let temp = pinned(&self.0).join(tmp);
+        let temp = self.0.join(tmp);
         if temp.symlink_metadata().is_ok() {
             fs::remove_file(&temp)?;
         }
@@ -554,29 +522,29 @@ impl Book {
     }
     /// The saved library catalog, unverified. Reading it checks the signature again.
     pub fn catalog(&self) -> Result<Option<Vec<u8>>> {
-        let path = pinned(&self.0).join(CATALOG);
+        let path = self.0.join(CATALOG);
         match path.symlink_metadata() {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
             Ok(_) => {
                 let mut bytes = Vec::new();
-                open(&path, false)?.read_to_end(&mut bytes)?;
+                platform::open_own_file(&path)?.read_to_end(&mut bytes)?;
                 Ok(Some(bytes))
             }
         }
     }
     pub fn save_catalog(&self, bytes: &[u8]) -> Result<()> {
-        self.replace_record(".siflux-catalog.tmp", &pinned(&self.0).join(CATALOG), bytes)?;
-        self.0.sync_all()?;
+        self.replace_record(".siflux-catalog.tmp", &self.0.join(CATALOG), bytes)?;
+        self.0.sync()?;
         Ok(())
     }
     pub fn preferences(&self) -> Result<Option<Preferences>> {
         self.read_json(".rust-preferences.json", 4096)
     }
     pub fn save_preferences(&self, preferences: &Preferences) -> Result<()> {
-        let path = pinned(&self.0).join(".rust-preferences.json");
+        let path = self.0.join(".rust-preferences.json");
         self.replace_record(".rust-preferences.tmp", &path, &serde_json::to_vec(preferences)?)?;
-        self.0.sync_all()?;
+        self.0.sync()?;
         Ok(())
     }
     /// Remembered API keys by provider id. Never part of preferences or exports.
@@ -584,7 +552,7 @@ impl Book {
         Ok(self.read_json(".rust-api-keys.json", 8192)?.unwrap_or_default())
     }
     pub fn save_api_keys(&self, keys: &std::collections::BTreeMap<&str, &str>) -> Result<()> {
-        let path = pinned(&self.0).join(".rust-api-keys.json");
+        let path = self.0.join(".rust-api-keys.json");
         if keys.is_empty() {
             match fs::remove_file(&path) {
                 Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
@@ -594,7 +562,7 @@ impl Book {
             let bytes = zeroize::Zeroizing::new(serde_json::to_vec(keys)?);
             self.replace_record(".rust-api-keys.tmp", &path, &bytes)?;
         }
-        self.0.sync_all()?;
+        self.0.sync()?;
         Ok(())
     }
     pub fn draft(&self) -> Result<Option<Project>> {
@@ -607,11 +575,10 @@ impl Book {
         Ok(draft)
     }
     pub fn recoverable(&self, p: Option<&Project>) -> Result<()> {
-        let root = pinned(&self.0);
-        let path = root.join(".rust-draft");
+        let path = self.0.join(".rust-draft");
         if let Some(project) = p {
             project.check()?;
-            let tmp = root.join(".rust-draft-new");
+            let tmp = self.0.join(".rust-draft-new");
             write_new(&tmp, &serde_json::to_vec(project)?)?;
             fs::rename(tmp, path)?;
         } else if path.try_exists()? {
@@ -624,7 +591,7 @@ impl Book {
 impl Book {
     fn trust_path(&self, name: &str) -> Result<PathBuf> {
         check_name(name)?;
-        Ok(pinned(&self.0).join(format!(".rust-trust-{name}")))
+        Ok(self.0.join(format!(".rust-trust-{name}")))
     }
 
     fn fingerprint(project: &Project, board: &str) -> Result<String> {

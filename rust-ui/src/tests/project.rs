@@ -34,8 +34,13 @@ fn refuses_links_oversize_and_group_write() {
     fs::write(&path, vec![b'a'; 300_000]).unwrap();
     assert_eq!(book.open("Untitled").unwrap().files["Untitled.ino"].len(), 300_000, "large sketch files open");
     fs::write(&path, "ok").unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o660)).unwrap();
-    assert!(book.open("Untitled").is_err());
+    // The engine's platform tests cover shared files on Windows.
+    #[cfg(unix)]
+    {
+        let shared = std::os::unix::fs::PermissionsExt::from_mode(0o660);
+        fs::set_permissions(&path, shared).unwrap();
+        assert!(book.open("Untitled").is_err());
+    }
     fs::remove_file(&path).unwrap();
     let outside = fixture.0.join("outside");
     fs::write(&outside, "safe").unwrap();

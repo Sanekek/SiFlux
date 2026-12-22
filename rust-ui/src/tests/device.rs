@@ -100,12 +100,13 @@ fn upload_rejects_stale_and_failed_builds_without_scanning() {
     assert!(text.contains("Upload did not start") && text.contains("Invalid HEX checksum"), "{text}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn upload_recovery_waits_for_dialog_and_acknowledgement() {
     use std::os::unix::fs::MetadataExt;
     let (fixture, mut app, ctx) = desktop();
     let dir = fixture.0.join(".siflux-upload-v1");
-    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    create_dir(&dir).unwrap();
     let inode = dir.metadata().unwrap().ino();
     fs::write(dir.join(".writing"), format!("SiFlux upload v1 {inode}\n")).unwrap();
     fs::write(dir.join("application.hex"), b"fixture").unwrap();

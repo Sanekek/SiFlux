@@ -43,7 +43,7 @@ pub struct Upload {
 }
 
 fn pinned(path: &Path, limit: u64, digest: &str) -> Result<Vec<u8>> {
-    live::check_path(path)
+    crate::platform::check_unlinked(path)
         .map_err(|_| "Missing or linked AVRDUDE installation. Check the private tool folder.")?;
     let bytes = live::read(path, limit)?;
     if live::sha(&bytes) != digest {

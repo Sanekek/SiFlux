@@ -131,10 +131,10 @@ fn signal_exports_are_private_exclusive_and_reject_links() {
     symlink(&fixture.0, &dir).unwrap();
     assert!(save().starts_with("Export failed"));
     assert!(!fixture.0.join("trace-01.csv").exists());
-    fs::remove_file(&dir).unwrap();
+    remove_link(&dir);
     assert!(save().ends_with("trace-01.csv"));
     let first = dir.join("trace-01.csv");
-    assert_eq!(fs::metadata(&first).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_private(&first);
     assert!(fs::read_to_string(&first).unwrap().contains("input SHA256"));
     fs::write(&first, b"original").unwrap();
     assert!(save().ends_with("trace-02.csv"));

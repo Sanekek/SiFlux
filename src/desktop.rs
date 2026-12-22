@@ -1,7 +1,8 @@
 //! Trusted desktop builds only. No new CLI or MCP operations.
 //! The UI freezes the full snapshot before asking the operator to trust it.
 pub mod capture;
-#[cfg(target_os = "linux")]
+/// USB boards. Windows and macOS get the same functions, which report that nothing is there yet.
+#[cfg_attr(not(target_os = "linux"), path = "desktop/ports/unavailable.rs")]
 pub mod ports;
 pub use crate::design::{
     ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, analog, analog_only,
@@ -9,16 +10,13 @@ pub use crate::design::{
     wiring_board, wiring_kind,
 };
 pub use crate::live::esp32::qemu::{EspUartMode, board_uart_mode as esp_uart_mode};
-#[cfg(target_os = "linux")]
 pub use crate::live::history::{HistoryEntry, run_history};
-#[cfg(target_os = "linux")]
 pub fn supports_upload(board: &str) -> bool {
     crate::live::firmware::upload_spec(board).is_some()
         || crate::boards::BOARDS.iter().any(|b| b.id == board && matches!(b.pins, crate::boards::Pins::Esp32(_)))
 }
-#[cfg(target_os = "linux")]
 pub use crate::live::simulator_ready;
-use crate::{Result, Trace, live, process::Control, score, summary};
+use crate::{Result, Trace, live, platform, process::Control, score, summary};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::atomic::Ordering};
@@ -202,8 +200,9 @@ fn request_with_tools(
     if let Some(bytes) = input.strip_prefix(b"proposal:") {
         return crate::design::propose(bytes);
     }
-    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        return Err("desktop builds await host qualification, use replay".into());
+    platform::linux_only("Building and simulating")?;
+    if !cfg!(target_arch = "x86_64") {
+        return Err("Building and simulating needs an x86-64 processor for now.".into());
     }
     let (sketch, kit) = prepared(input)?;
     if let Some(graph) = kit {
@@ -372,7 +371,6 @@ impl Operation {
 
     /// Only the desktop operator configuration may select a tool directory.
     pub fn run_with_tools(&self, snapshot: &[u8], tools: Option<&std::path::Path>) -> Value {
-        #[cfg(target_os = "linux")]
         let _ = self.take_firmware();
         if snapshot.len() > MAX_SNAPSHOT || snapshot.first() != Some(&b'{') {
             return json!({"error":"Expected a bounded sketch snapshot"});

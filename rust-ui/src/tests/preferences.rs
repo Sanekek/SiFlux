@@ -48,7 +48,7 @@ fn preferences_restore_hidden_resized_panels_and_agent_on_exit() {
     eframe::App::on_exit(&mut app, None);
     drop(app);
     let path = fixture.root().join(".rust-preferences.json");
-    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_private(&path);
     let saved = fs::read_to_string(&path).unwrap();
     assert!(!saved.contains("private text") && !saved.contains("ttyUSB0"), "{saved}");
     let app = fixture.app();

@@ -157,7 +157,7 @@ fn files_copy_paths_and_paste_snapshot_without_overwriting() {
     file_menu(&mut app, &ctx, 188.);
     assert_eq!(
         clipboard_click(&mut app, &ctx, "Copy Path"),
-        app.book.location().unwrap().join("Example/extra.h").to_str().unwrap()
+        app.book.location().unwrap().join("Example").join("extra.h").to_str().unwrap()
     );
     file_menu(&mut app, &ctx, 188.);
     assert_eq!(clipboard_click(&mut app, &ctx, "Copy"), "original");

@@ -1,3 +1,4 @@
+#[cfg_attr(not(target_os = "linux"), path = "setup/installer/unavailable.rs")]
 mod installer;
 use embedded_lab::desktop::simulator_ready;
 use installer::Job;
@@ -38,7 +39,10 @@ fn resolve(custom: Option<PathBuf>, data: Option<PathBuf>) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// The folder with compilers and simulators. Everything that builds or simulates asks for it first.
 pub fn tools() -> Result<PathBuf> {
+    embedded_lab::platform::linux_only("Building and simulating")
+        .map_err(|e| format!("{e} Editing, wiring and libraries work here."))?;
     resolve(env::var_os("SIFLUX_TOOLS").map(Into::into), data_dir())
 }
 
@@ -230,6 +234,7 @@ impl Status {
             Some(Action::Install) => "Set up your Uno simulator",
             Some(Action::Update) => "Update your simulator",
             None if self.ready => "Your simulator is ready.",
+            _ if cfg!(not(target_os = "linux")) => "Simulators are not available here yet",
             _ => "Simulator setup needs attention",
         };
         ui.label(RichText::new(title).size(14.).color(INK));
@@ -418,6 +423,7 @@ mod tests {
         assert!(status.job.is_none());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn installer_paths_and_overrides() {
         let home = Some(PathBuf::from("/home/demo"));

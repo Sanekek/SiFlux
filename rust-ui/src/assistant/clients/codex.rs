@@ -341,7 +341,6 @@ pub const LOCATION: &str = CLIENT;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{os::unix::process::CommandExt, process::Stdio, time::Instant};
 
     #[test]
     fn turn_separates_progress_from_the_structured_reply() {
@@ -483,8 +482,10 @@ mod tests {
         assert!(help.contains("--json"));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn transport_bounds_and_group_cleanup() {
+        use std::{os::unix::process::CommandExt, process::Stdio, time::Instant};
         let _books = crate::tests::BOOKS.write().unwrap();
         fn fixture(script: &str) -> Command {
             let mut cmd = Command::new("/usr/bin/python3");

@@ -429,10 +429,11 @@ impl Canvas {
                 if (readable || (live.is_some() || compact) && uno && z >= 0.43)
                     && !matches!(kind, "Ground" | "Junction")
                 {
+                    let label = name.split('.').next_back().unwrap_or_default();
                     let shift = if uno {
                         -*out * if compact { 51. } else { 39. }
                     } else if out.x == 0. {
-                        vec2(14., 0.)
+                        vec2(10. + 4. * label.len() as f32, 0.)
                     } else {
                         vec2(0., -14.)
                     };
@@ -459,7 +460,7 @@ impl Canvas {
                         p,
                         pt + shift * z,
                         Align2::CENTER_CENTER,
-                        name.split('.').next_back().unwrap_or_default(),
+                        label,
                         (size * z).max(if live.is_some() && uno { 9. } else { 0. }),
                         ink.gamma_multiply(0.804),
                     );

@@ -385,6 +385,7 @@ fn analog_relay_follows_its_coil() {
         let trace = solve(&graph, &[("uno.D7", Setting::Drive(drive))]).unwrap();
         assert_eq!(amps(&trace, "m") > 0.1, running, "{drive:?}");
         assert_eq!(amps(&trace, "k") > 0.01, running, "{drive:?}");
+        assert!(volts(&trace, "bat.-").abs() < 1e-6 && (volts(&trace, "bat.+") - 5.).abs() < 1e-6, "{drive:?}");
     }
     // A relay that cuts its own supply never settles.
     let buzz = circuit(&[("k", "Relay")], &["uno.5V - k.COM", "k.NC - k.IN", "uno.5V - k.VCC", "k.GND - uno.GND"]);

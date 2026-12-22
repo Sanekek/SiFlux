@@ -374,16 +374,24 @@ impl Circuit {
         }
         let board: BTreeSet<_> =
             self.nodes.iter().filter(|(pin, _)| owner(pin) == "uno").map(|(_, &node)| group[node]).collect();
-        let mut seen = BTreeSet::from([group[0]]);
-        for part in &self.parts {
-            let switched = part.name.split_once('.').is_some_and(|(id, side)| {
-                side.starts_with("COM-") && graph.parts.get(id).is_some_and(|kind| kind == "Relay")
-            });
-            let island = group[part.a];
-            if switched && !board.contains(&island) && seen.insert(island) {
-                self.islands.push(part.a);
-            }
-        }
+        let kind = |id: &str| graph.parts.get(id).map(|kind| component(kind).0);
+        let switched = self.parts.iter().filter(|part| {
+            part.name
+                .split_once('.')
+                .is_some_and(|(id, side)| side.starts_with("COM-") && kind(id) == Some("Relay"))
+        });
+        let behind: BTreeSet<_> = switched
+            .map(|part| group[part.a])
+            .filter(|island| *island != group[0] && !board.contains(island))
+            .collect();
+        // The minus of a battery is the usual 0 V.
+        let minus = graph.parts.keys().filter(|id| kind(id) == Some("Battery"));
+        let minus = minus.filter_map(|id| self.nodes.get(&format!("{id}.-")).copied());
+        let references: Vec<_> = minus.chain(self.parts.iter().map(|part| part.a)).collect();
+        self.islands = behind
+            .into_iter()
+            .filter_map(|island| references.iter().copied().find(|&node| group[node] == island))
+            .collect();
     }
 
     fn solve(&mut self, dt: Option<f64>, deadline: Instant) -> Result<Sample, String> {

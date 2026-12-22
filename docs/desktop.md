@@ -73,6 +73,8 @@ Works with AVR boards in the simulator, on every system.
 
 Drag parts from the library or press Enter to place them. Click two pins to
 connect them; click again to disconnect. Double-click a value to edit it.
+**Properties** below the library also sets how a switch, sensor or potentiometer
+[starts](simulation.md#start-states) and how far its slider goes.
 Right-click the board for **Add pin…**. Boards show only the pins you use;
 optional `board_slots` in the file record them. Middle-drag or hold Space to
 pan and scroll to zoom. See [simulation](simulation.md) for what runs.

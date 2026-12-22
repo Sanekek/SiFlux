@@ -295,14 +295,8 @@ impl Picker {
                 }
             });
         }
-        let search = search_field(
-            ui,
-            id,
-            &mut self.query,
-            "Search pins or functions",
-            vec2(ui.available_width(), 34.),
-            rgb(0x8da8ba),
-        );
+        let search =
+            search_field(ui, id, &mut self.query, "Search pins or functions…", vec2(ui.available_width(), 34.));
         if self.focus {
             search.request_focus();
             self.focus = ui.is_sizing_pass();

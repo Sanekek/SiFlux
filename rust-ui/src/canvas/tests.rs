@@ -115,7 +115,7 @@ fn sensor_and_buzzer_show_digital_states() {
     let graph = json!({"version":2,"parts":{"uno":"Uno Rev3","s":"Photoresistor","b":"Buzzer","g":"Ground"},
         "layout":{"uno":[0,0],"s":[200,0],"b":[200,100],"g":[200,200]},
         "wires":[["s.1","uno.D2"],["s.2","g.GND"],["b.+","uno.D4"],["b.-","g.GND"]]});
-    let canvas = Canvas::load(&graph).unwrap();
+    let mut canvas = Canvas::load(&graph).unwrap();
     assert!(canvas.pin_plan().contains("s D2 INPUT_PULLUP"));
     assert!(canvas.pin_plan().contains("sounds when HIGH"));
     assert!(!canvas.buzzer_active(Sample { ready: true, levels: 20, ..Default::default() }, false));
@@ -238,7 +238,8 @@ fn editing_legacy_labels_and_copying_a_connected_group() {
 fn all_library_parts_have_slots_and_pin_targets() {
     let mut g = crate::project::Project::new("Circuit").graph.unwrap();
     let mut c = Canvas::load(&g).unwrap();
-    for item in c.info["palette"].as_array().unwrap().clone() {
+    let palette = c.info["palette"].as_array().unwrap().clone();
+    for item in &palette {
         let kind = item.as_str().unwrap();
         let mut next = g.clone();
         let at = c.slot(kind);
@@ -251,7 +252,7 @@ fn all_library_parts_have_slots_and_pin_targets() {
             assert_eq!(c.diagram.hit(*pin).as_ref(), Some(name));
         }
     }
-    assert_eq!(c.diagram.parts.len(), 15);
+    assert_eq!(c.diagram.parts.len(), palette.len() + 1);
     let mut fixture: Value = serde_json::from_str(include_str!("../../../fixtures/button.json")).unwrap();
     let mut c = Canvas::load(&fixture).unwrap();
     assert_eq!(c.diagram.parts["uno"].bounds.height(), 214.);

@@ -60,6 +60,53 @@ but can still be edited and built.
 GPIO numbers are chip pins from Arduino-ESP32 3.3.12. Check your module: pins
 may be used by flash, PSRAM, USB or a camera, or missing from the header.
 
+### Start states
+
+Every part that you can change during a run has a start state in **Properties**:
+open or closed, clear or detecting, or a level with a minimum and a maximum.
+Live runs, pin samples and the Analog window begin there, and **Restart** goes
+back to it. The circuit file keeps only states that differ from the usual open,
+50% or 25 °C.
+
+- Minimum and maximum limit the slider in the Analog window and on analog
+  inputs. A digital input has two states, so it only asks whether the start is
+  past the middle: 50%, or 25 °C for a thermistor.
+- On ESP32 a switch or button reaches its start state one simulated second after
+  power-on, so `setup()` can still read it as open. Sensors, potentiometers and
+  slide switches between supply and GND are right from the beginning.
+
+### Sensors and switches
+
+| Part | On a digital pin | In the solver |
+| --- | --- | --- |
+| Limit, reed, tilt switch | Like a switch | 0.01 Ω or open |
+| Slide switch | C to 1 or 2, across supply and GND or from one side | Same |
+| Thermistor | Hot pulls to its other end | NTC, B = 3950, value at 25 °C |
+| Moisture sensor | LOW when wet | Supply when dry, 0 V when wet |
+| Water sensor | HIGH when wet | 0 V when dry, supply when wet |
+| Motion, touch sensor | HIGH when on | 1 kΩ to supply or GND |
+| Obstacle sensor | LOW when on | Same |
+
+Sensors need VCC and GND and drive their pin, so use `INPUT`. The ESP32
+simulator can stop a run that uses an internal pull on such a pin. Percentages
+are relative, not lux or soil moisture. Warm-up, hold times and noise are not
+modeled.
+
+### Relays, motors and RGB LEDs
+
+- A relay is a module with a driver: HIGH on IN connects COM to NO, otherwise COM
+  touches NC. It switches at once.
+- Everything behind its contacts is a separate load circuit, fed by a battery or
+  a supply pin. GPIO pins, buttons and sensors are rejected there. The solver
+  checks it with the relays off, each one on and all on, and refuses shorts above
+  10 A and LEDs above 100 mA. During a run it shows the steady state, and fuses
+  that open stay open until the next run.
+- A motor is its winding resistance and turns above about 1 V. Speed, stall
+  current and voltage spikes are not modeled. No pin can power one directly.
+- An RGB LED has a common cathode and needs a pin and a resistor for each color in
+  use. Colors light separately. PWM brightness and mixing are not shown.
+- Zener diodes work in the Analog window, on analog inputs and behind relays.
+
 ## Serial
 
 | Board | Simulated UART |
@@ -74,9 +121,9 @@ may be used by flash, PSRAM, USB or a camera, or missing from the header.
 
 The Analog window solves DC and transient circuits up to 96 nets and 2,048
 samples with a three-second budget. It uses ideal supplies, 25 Ω pin drivers, a
-30 kΩ pull-up, 0.7 V diodes and fixed-step backward Euler. Sharp edges can be
-missed. Fuses open at once without a thermal model. LED brightness and sound
-pressure are not modeled.
+30 kΩ pull-up, 0.7 V diodes (Schottky 0.3 V) and fixed-step backward Euler.
+Sharp edges can be missed. Fuses open at once without a thermal model. LED
+brightness and sound pressure are not modeled.
 
 Live ADC feeds the solver into firmware reads. It supports 16 inputs, 24 nets
 and 12 controls at 100 µs steps.

@@ -16,7 +16,7 @@ fn dirty_switch_and_build_stay_pending() {
     let mut app = fixture.app();
     edit_draft(&mut app);
     app.choose(Project::new("RGB"), false);
-    assert!(matches!(app.dialog, Some(Dialog::Replace(..))));
+    assert!(matches!(app.dialog, Some(Dialog::Replace { .. })));
     assert!(app.project.graph.is_none());
     app.dialog = None;
     app.ask_build(&Context::default(), true, None);

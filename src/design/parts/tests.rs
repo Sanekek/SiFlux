@@ -1,0 +1,431 @@
+use super::analog::{Analysis, Setting, Trace, analyze};
+use super::*;
+
+/// An Uno circuit from `(id, kind)` pairs and `"a - b"` wires.
+fn circuit(parts: &[(&str, &str)], wires: &[&str]) -> Value {
+    let mut graph = json!({"version":2,"parts":{"uno":UNO},"layout":{"uno":[0,0]},"wires":[]});
+    for (id, kind) in parts {
+        graph["parts"][id] = json!(kind);
+        graph["layout"][id] = json!([0, 0]);
+    }
+    graph["wires"] = wires.iter().map(|wire| json!(wire.split_once(" - ").unwrap())).collect();
+    graph
+}
+
+fn check(graph: &Value) -> Value {
+    describe(graph.to_string().as_bytes()).unwrap()
+}
+
+fn plan(graph: &Value) -> Value {
+    let report = check(graph);
+    assert_eq!(report["ready"], true, "{}", report["issue"]);
+    report["interactive"].clone()
+}
+
+fn issue(graph: &Value) -> String {
+    let report = check(graph);
+    assert_eq!(report["ready"], false, "{}", report["interactive"]);
+    report["issue"].as_str().unwrap().to_owned()
+}
+
+fn level(start: i16) -> Value {
+    json!({"level":{"start":start,"min":0,"max":100}})
+}
+
+fn solve(graph: &Value, settings: &[(&str, Setting)]) -> Result<Trace, String> {
+    let settings = settings.iter().map(|(id, setting)| (id.to_string(), *setting)).collect();
+    analyze(graph.to_string().as_bytes(), &settings, Analysis::Dc)
+}
+
+fn volts(trace: &Trace, pin: &str) -> f64 {
+    let net = trace.nets.iter().position(|net| net.iter().any(|p| p == pin)).unwrap();
+    trace.samples[0].volts[net]
+}
+
+fn amps(trace: &Trace, branch: &str) -> f64 {
+    trace.samples[0].amps[trace.branches.iter().position(|name| name == branch).unwrap()]
+}
+
+#[test]
+fn every_part_has_terminals_and_a_consistent_control() {
+    for (kind, labels) in PARTS {
+        assert_eq!(terminals(kind), Some(*labels));
+        assert_eq!(handle(kind).is_some(), Start::default_for(kind).is_some());
+        if let Some(start) = Start::default_for(kind) {
+            start.check("p", kind).unwrap();
+        }
+        // Each part can be added without wires.
+        let report = check(&circuit(&[("p", kind)], &[]));
+        assert_eq!(report["pins"]["p"], json!(labels));
+        assert_eq!(report["components"]["p"]["control"], json!(Start::default_for(kind)));
+    }
+}
+
+#[test]
+fn start_states_are_checked_and_defaults_leave_no_trace() {
+    let mut graph = circuit(&[("s", "Switch"), ("t", "Thermistor"), ("r", "Resistor")], &[]);
+    let before = check(&graph);
+    graph["controls"] = json!({"s":{"on":false},"t":{"level":{"start":25,"min":-40,"max":125}}});
+    let same = check(&graph);
+    assert!(same["graph"].get("controls").is_none());
+    assert_eq!(same["connectivity_sha256"], before["connectivity_sha256"]);
+    graph["controls"] = json!({"s":{"on":true},"t":{"level":{"start":-5,"min":-20,"max":40}}});
+    let changed = check(&graph);
+    assert_eq!(changed["graph"]["controls"], graph["controls"]);
+    assert_eq!(changed["components"]["t"]["control"], graph["controls"]["t"]);
+    assert_eq!(changed["nets"], before["nets"]);
+    assert_ne!(changed["connectivity_sha256"], before["connectivity_sha256"]);
+    for bad in [
+        json!({"s":level(10)}),
+        json!({"t":{"on":true}}),
+        json!({"r":{"on":true}}),
+        json!({"uno":{"on":true}}),
+        json!({"gone":{"on":true}}),
+        json!({"t":{"level":{"start":25,"min":25,"max":25}}}),
+        json!({"t":{"level":{"start":25,"min":30,"max":60}}}),
+        json!({"t":{"level":{"start":25,"min":-41,"max":60}}}),
+        json!({"t":{"level":{"start":25,"min":0,"max":126}}}),
+        json!({"t":{"level":{"start":25.5,"min":0,"max":60}}}),
+        json!({"t":{"level":{"start":25,"min":0}}}),
+        json!({"t":{"level":{"start":25,"min":0,"max":60,"step":1}}}),
+    ] {
+        graph["controls"] = bad.clone();
+        assert!(describe(graph.to_string().as_bytes()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn contacts_start_closed_when_they_start_on() {
+    for (kind, toggle) in [
+        ("Pushbutton", false),
+        ("Limit switch", false),
+        ("Switch", true),
+        ("Reed switch", true),
+        ("Tilt switch", true),
+    ] {
+        let mut graph = circuit(&[("s", kind)], &["uno.D2 - s.A", "s.B - uno.GND"]);
+        assert_eq!(plan(&graph)["inputs"]["s"], json!({"pin":2,"pull":false,"toggle":toggle}));
+        graph["controls"] = json!({"s":{"on":true}});
+        assert_eq!(plan(&graph)["inputs"]["s"], json!({"pin":2,"pull":false,"toggle":toggle,"closed":true}));
+    }
+}
+
+#[test]
+fn slide_switch_works_across_the_supply_or_from_one_side() {
+    // Starting off connects C to 1. A closed contact pulls the pin to its common side.
+    for (wires, off, on) in [
+        (
+            &["uno.D2 - s.C", "s.1 - uno.5V", "s.2 - uno.GND"][..],
+            json!({"pin":2,"pull":true,"toggle":true,"driven":true}),
+            json!({"pin":2,"pull":true,"toggle":true,"driven":true,"closed":true}),
+        ),
+        (
+            &["uno.D2 - s.C", "s.1 - uno.GND", "s.2 - uno.5V"],
+            json!({"pin":2,"pull":true,"toggle":true,"driven":true,"closed":true,"reversed":true}),
+            json!({"pin":2,"pull":true,"toggle":true,"driven":true,"reversed":true}),
+        ),
+        (
+            &["uno.D2 - s.C", "s.2 - uno.GND"],
+            json!({"pin":2,"pull":false,"toggle":true}),
+            json!({"pin":2,"pull":false,"toggle":true,"closed":true}),
+        ),
+        (
+            &["uno.D2 - s.C", "s.1 - uno.GND"],
+            json!({"pin":2,"pull":false,"toggle":true,"closed":true,"reversed":true}),
+            json!({"pin":2,"pull":false,"toggle":true,"reversed":true}),
+        ),
+        (
+            &["uno.D2 - s.1", "s.C - uno.GND"],
+            json!({"pin":2,"pull":false,"toggle":true,"closed":true,"reversed":true}),
+            json!({"pin":2,"pull":false,"toggle":true,"reversed":true}),
+        ),
+    ] {
+        let mut graph = circuit(&[("s", "Slide switch")], wires);
+        assert_eq!(plan(&graph)["inputs"]["s"], off, "{wires:?}");
+        graph["controls"] = json!({"s":{"on":true}});
+        assert_eq!(plan(&graph)["inputs"]["s"], on, "{wires:?}");
+    }
+    let open = circuit(&[("s", "Slide switch")], &["uno.D2 - s.C"]);
+    assert!(issue(&open).contains("s.1 or s.2"));
+    // Moving between supply and ground never joins them, but a short on either side is reported.
+    let short = circuit(&[("s", "Slide switch")], &["uno.5V - s.C", "s.1 - uno.D2", "s.2 - uno.GND"]);
+    assert!(issue(&short).contains("switches closed"));
+}
+
+#[test]
+fn level_parts_start_on_past_their_middle() {
+    let pulled = |kind| {
+        circuit(&[("s", kind), ("r", "Resistor")], &["uno.D2 - s.1", "s.2 - uno.GND", "r.1 - s.1", "r.2 - uno.5V"])
+    };
+    for (kind, low, high) in [("Photoresistor", 50, 51), ("Thermistor", 25, 26)] {
+        let mut graph = pulled(kind);
+        for (start, closed) in [(low, Value::Null), (high, json!(true))] {
+            graph["controls"] = json!({"s":level(start)});
+            assert_eq!(plan(&graph)["inputs"]["s"]["closed"], closed, "{kind} {start}");
+        }
+    }
+    // A wiper near the grounded end reads low, whichever end that is.
+    for (one, two, start, closed) in [
+        ("5V", "GND", 80, json!(true)),
+        ("5V", "GND", 20, Value::Null),
+        ("GND", "5V", 80, Value::Null),
+        ("GND", "5V", 20, json!(true)),
+        ("GND", "5V", 50, Value::Null),
+    ] {
+        let mut graph = circuit(
+            &[("p", "Potentiometer")],
+            &["uno.D2 - p.W", &format!("uno.{one} - p.1"), &format!("uno.{two} - p.2")],
+        );
+        graph["controls"] = json!({"p":level(start)});
+        assert_eq!(plan(&graph)["inputs"]["p"]["closed"], closed, "{one} {two} {start}");
+    }
+}
+
+#[test]
+fn sensors_drive_digital_pins_themselves() {
+    let sensor = |kind| circuit(&[("s", kind)], &["uno.5V - s.VCC", "s.OUT - uno.D2", "s.GND - uno.GND"]);
+    for (kind, momentary, high_when_on) in [
+        ("Moisture sensor", false, false),
+        ("Water sensor", false, true),
+        ("Motion sensor", false, true),
+        ("Obstacle sensor", false, false),
+        ("Touch sensor", true, true),
+    ] {
+        let mut graph = sensor(kind);
+        let contact = plan(&graph)["inputs"]["s"].clone();
+        assert_eq!(contact["driven"], true);
+        assert_eq!(contact["pull"], true);
+        assert_eq!(contact["toggle"], !momentary, "{kind}");
+        assert_eq!(contact["active_high"] == true, high_when_on, "{kind}");
+        assert!(contact.get("closed").is_none());
+        graph["controls"] = match handle(kind) {
+            Some(Handle::Level { .. }) => json!({"s":level(90)}),
+            _ => json!({"s":{"on":true}}),
+        };
+        assert_eq!(plan(&graph)["inputs"]["s"]["closed"], true, "{kind}");
+
+        graph = sensor(kind);
+        graph["wires"][0] = json!(["uno.GND", "s.VCC"]);
+        graph["wires"][2] = json!(["uno.5V", "s.GND"]);
+        assert_eq!(check(&graph)["ready"], false, "{kind} with reversed supply");
+        graph = sensor(kind);
+        graph["wires"].as_array_mut().unwrap().pop();
+        assert!(issue(&graph).contains("s.GND"));
+        graph = sensor(kind);
+        graph["parts"]["r"] = json!("Resistor");
+        graph["layout"]["r"] = json!([0, 0]);
+        graph["wires"].as_array_mut().unwrap().extend([json!(["r.1", "s.OUT"]), json!(["r.2", "uno.5V"])]);
+        assert!(issue(&graph).contains("without a pull-up"), "{kind}");
+    }
+}
+
+#[test]
+fn rgb_led_uses_one_pin_and_resistor_per_color() {
+    let mut graph = circuit(
+        &[("led", "RGB LED"), ("r", "Resistor"), ("b", "Resistor")],
+        &["uno.D9 - r.1", "r.2 - led.R", "uno.D11 - b.1", "b.2 - led.B", "led.K - uno.GND"],
+    );
+    assert_eq!(plan(&graph)["outputs"], json!({"led.R":9,"led.B":11}));
+    graph["wires"][2] = json!(["uno.D9", "b.1"]);
+    assert_eq!(check(&graph)["ready"], false, "two colors need two pins");
+    let bare = circuit(&[("led", "RGB LED")], &["uno.D9 - led.R", "led.K - uno.GND"]);
+    assert!(issue(&bare).contains("series resistor"));
+    let dark = circuit(&[("led", "RGB LED")], &["led.K - uno.GND"]);
+    assert!(issue(&dark).contains("led.R, led.G or led.B"));
+}
+
+const RELAY: [&str; 3] = ["uno.5V - k.VCC", "uno.D7 - k.IN", "k.GND - uno.GND"];
+
+fn relay(parts: &[(&str, &str)], wires: &[&str]) -> Value {
+    circuit(&[&[("k", "Relay")], parts].concat(), &[&RELAY, wires].concat())
+}
+
+fn lit(graph: &Value, on: &[&str]) -> Vec<String> {
+    let mut loads = load::Loads::new(&check(graph)).unwrap();
+    loads.switch(&on.iter().map(|id| id.to_string()).collect()).unwrap().into_iter().collect()
+}
+
+#[test]
+fn relay_switches_loads_with_their_own_supply() {
+    let alone = plan(&relay(&[], &[]));
+    assert_eq!(alone, json!({"inputs":{},"outputs":{"k":7}}));
+    let unpowered = circuit(&[("k", "Relay")], &["uno.D7 - k.IN", "k.GND - uno.GND", "k.VCC - uno.D8"]);
+    assert_eq!(check(&unpowered)["ready"], false);
+
+    let motor = relay(
+        &[("m", "DC motor"), ("bat", "Battery"), ("d", "Diode")],
+        &["bat.+ - k.COM", "k.NO - m.+", "m.- - bat.-", "d.K - m.+", "d.A - m.-"],
+    );
+    assert_eq!(plan(&motor)["outputs"], json!({"k":7}), "loads are not pins");
+    assert!(lit(&motor, &[]).is_empty());
+    assert_eq!(lit(&motor, &["k"]), ["m"]);
+
+    let lamps = relay(
+        &[("on", "LED"), ("off", "LED"), ("r", "Resistor")],
+        &["uno.5V - r.1", "r.2 - k.COM", "k.NO - on.A", "k.NC - off.A", "on.K - uno.GND", "off.K - uno.GND"],
+    );
+    assert_eq!(lit(&lamps, &[]), ["off"]);
+    assert_eq!(lit(&lamps, &["k"]), ["on"]);
+}
+
+#[test]
+fn relay_loads_are_checked_in_every_state() {
+    let short = relay(&[], &["uno.5V - k.COM", "k.NO - uno.GND"]);
+    let text = issue(&short);
+    assert!(text.contains("Short circuit when k switches on"), "{text}");
+    let short = relay(&[], &["uno.5V - k.COM", "k.NC - uno.GND"]);
+    assert!(issue(&short).contains("Short circuit with the relays off"));
+    let bare = relay(&[("l", "LED")], &["uno.5V - k.COM", "k.NO - l.A", "l.K - uno.GND"]);
+    assert!(issue(&bare).contains("add a series resistor"));
+    let pin = relay(&[("r", "Resistor")], &["uno.D3 - k.COM", "k.NO - r.1", "r.2 - uno.GND"]);
+    assert!(issue(&pin).contains("Separate uno.D3 from the switched side"));
+    let button = relay(&[("s", "Switch")], &["uno.5V - k.COM", "k.NO - s.A", "s.B - uno.GND"]);
+    assert!(issue(&button).contains("off the switched side"));
+    let direct = circuit(&[("m", "DC motor")], &["uno.D3 - m.+", "m.- - uno.GND"]);
+    assert!(issue(&direct).contains("cannot power a motor"));
+    let mut zener = circuit(&[("z", "Zener diode"), ("r", "Resistor")], &["uno.D3 - r.1", "r.2 - z.K"]);
+    zener["wires"].as_array_mut().unwrap().push(json!(["z.A", "uno.GND"]));
+    assert!(issue(&zener).contains("Zener"));
+}
+
+#[test]
+fn a_fuse_behind_a_relay_stays_open() {
+    let mut graph = relay(
+        &[("f", "Fuse"), ("m", "DC motor")],
+        &["uno.5V - k.COM", "k.NO - f.1", "f.2 - m.+", "m.- - uno.GND"],
+    );
+    graph["properties"] = json!({"f":{"milliamps":100},"m":{"ohms":10}});
+    let mut loads = load::Loads::new(&check(&graph)).unwrap();
+    let on = BTreeSet::from(["k".to_owned()]);
+    let blown = BTreeSet::from(["f".to_owned()]);
+    assert!(loads.switch(&BTreeSet::new()).unwrap().is_empty());
+    assert_eq!(loads.switch(&on).unwrap(), blown);
+    assert_eq!(loads.switch(&BTreeSet::new()).unwrap(), blown);
+    assert_eq!(loads.switch(&on).unwrap(), blown);
+    // Nothing is switched without a wired contact.
+    assert!(load::Loads::new(&check(&relay(&[], &[]))).is_none());
+}
+
+#[test]
+fn analog_levels_follow_their_units_and_limits() {
+    let mut graph = circuit(
+        &[("t", "Thermistor"), ("r", "Resistor")],
+        &["uno.5V - r.1", "r.2 - t.1", "t.2 - uno.GND", "t.1 - uno.A0"],
+    );
+    graph["properties"] = json!({"r":{"ohms":10000}});
+    // A 10 kΩ B3950 thermistor is about 33.6 kΩ at 0 °C and 3.6 kΩ at 50 °C.
+    for (celsius, expected) in [(0., 33_621.), (25., 10_000.), (50., 3_588.)] {
+        let v = volts(&solve(&graph, &[("t", Setting::Level(celsius))]).unwrap(), "uno.A0");
+        let ohms = v / ((5. - v) / 10_000.);
+        assert!((ohms - expected).abs() < expected * 0.005, "{celsius} °C: {ohms}");
+    }
+    graph["controls"] = json!({"t":{"level":{"start":50,"min":10,"max":60}}});
+    let saved = volts(&solve(&graph, &[]).unwrap(), "uno.A0");
+    assert_eq!(saved, volts(&solve(&graph, &[("t", Setting::Level(50.))]).unwrap(), "uno.A0"));
+    for outside in [9.9, 60.1, f64::NAN, f64::INFINITY] {
+        let error = solve(&graph, &[("t", Setting::Level(outside))]).err().unwrap();
+        assert!(error.contains("between 10 and 60"), "{error}");
+    }
+    assert!(solve(&graph, &[("t", Setting::Closed(true))]).is_err());
+}
+
+#[test]
+fn analog_sensors_and_switches_reach_both_rails() {
+    let sensor = |kind| circuit(&[("s", kind)], &["uno.5V - s.VCC", "s.OUT - uno.A0", "s.GND - uno.GND"]);
+    for (kind, setting, expected) in [
+        ("Moisture sensor", Setting::Level(0.), 5.),
+        ("Moisture sensor", Setting::Level(30.), 3.5),
+        ("Moisture sensor", Setting::Level(100.), 0.),
+        ("Water sensor", Setting::Level(0.), 0.),
+        ("Water sensor", Setting::Level(30.), 1.5),
+        ("Motion sensor", Setting::Closed(false), 0.),
+        ("Motion sensor", Setting::Closed(true), 5.),
+        ("Touch sensor", Setting::Closed(true), 5.),
+        ("Obstacle sensor", Setting::Closed(false), 5.),
+        ("Obstacle sensor", Setting::Closed(true), 0.),
+    ] {
+        let v = volts(&solve(&sensor(kind), &[("s", setting)]).unwrap(), "uno.A0");
+        assert!((v - expected).abs() < 1e-3, "{kind} {setting:?}: {v}");
+    }
+    let slide = circuit(&[("s", "Slide switch")], &["uno.5V - s.1", "s.C - uno.A0", "s.2 - uno.GND"]);
+    for (on, expected) in [(false, 5.), (true, 0.)] {
+        let v = volts(&solve(&slide, &[("s", Setting::Closed(on))]).unwrap(), "uno.A0");
+        assert!((v - expected).abs() < 1e-6, "{on}: {v}");
+    }
+}
+
+#[test]
+fn analog_diodes_have_their_own_knees() {
+    let mut graph = circuit(
+        &[("z", "Zener diode"), ("r", "Resistor"), ("bat", "Battery")],
+        &["bat.+ - r.1", "r.2 - z.K", "z.A - uno.GND", "bat.- - uno.GND"],
+    );
+    graph["properties"] = json!({"bat":{"millivolts":9000},"z":{"millivolts":3300},"r":{"ohms":1000}});
+    let trace = solve(&graph, &[]).unwrap();
+    assert!((volts(&trace, "z.K") - 3.35).abs() < 0.05, "{}", volts(&trace, "z.K"));
+    graph["wires"][1] = json!(["r.2", "z.A"]);
+    graph["wires"][2] = json!(["z.K", "uno.GND"]);
+    assert!((volts(&solve(&graph, &[]).unwrap(), "z.A") - 0.78).abs() < 0.05);
+    graph["parts"]["z"] = json!("Schottky diode");
+    graph["properties"].as_object_mut().unwrap().remove("z");
+    assert!((volts(&solve(&graph, &[]).unwrap(), "z.A") - 0.39).abs() < 0.05);
+
+    let rgb =
+        circuit(&[("led", "RGB LED"), ("r", "Resistor")], &["uno.5V - r.1", "r.2 - led.G", "led.K - uno.GND"]);
+    let trace = solve(&rgb, &[]).unwrap();
+    assert_eq!(trace.branches.iter().filter(|name| name.starts_with("led")).count(), 1);
+    assert!(amps(&trace, "led.G") > 1e-4);
+}
+
+#[test]
+fn analog_relay_follows_its_coil() {
+    let graph = relay(&[("m", "DC motor"), ("bat", "Battery")], &["bat.+ - k.COM", "k.NO - m.+", "m.- - bat.-"]);
+    use super::analog::Drive;
+    for (drive, running) in [(Drive::Low, false), (Drive::Floating, false), (Drive::High, true)] {
+        let trace = solve(&graph, &[("uno.D7", Setting::Drive(drive))]).unwrap();
+        assert_eq!(amps(&trace, "m") > 0.1, running, "{drive:?}");
+        assert_eq!(amps(&trace, "k") > 0.01, running, "{drive:?}");
+        assert!(volts(&trace, "bat.-").abs() < 1e-6 && (volts(&trace, "bat.+") - 5.).abs() < 1e-6, "{drive:?}");
+    }
+    // A relay that cuts its own supply never settles.
+    let buzz = circuit(&[("k", "Relay")], &["uno.5V - k.COM", "k.NC - k.IN", "uno.5V - k.VCC", "k.GND - uno.GND"]);
+    assert!(solve(&buzz, &[]).err().unwrap().contains("did not settle"));
+}
+
+#[test]
+fn analog_inputs_accept_the_new_sensors() {
+    let mut graph = circuit(
+        &[("s", "Moisture sensor"), ("t", "Thermistor"), ("r", "Resistor"), ("sw", "Slide switch")],
+        &[
+            "uno.5V - s.VCC",
+            "s.OUT - uno.A0",
+            "s.GND - uno.GND",
+            "uno.5V - r.1",
+            "r.2 - t.1",
+            "t.2 - uno.GND",
+            "t.1 - uno.A1",
+            "uno.5V - sw.1",
+            "sw.C - uno.A2",
+            "sw.2 - uno.GND",
+        ],
+    );
+    graph["properties"] = json!({"r":{"ohms":10000}});
+    graph["controls"] = json!({"s":{"level":{"start":20,"min":10,"max":90}},"sw":{"on":true}});
+    let adc = plan(&graph)["adc"].clone();
+    assert_eq!(adc["controls"], json!({"s":"Moisture sensor","t":"Thermistor","sw":"Slide switch"}));
+    let adc: analog::adc::Plan = serde_json::from_value(adc).unwrap();
+    let mut feed = analog::adc::Feed::new(&graph, &adc).unwrap();
+    let mut read = |positions: &[(&str, u16)]| {
+        let positions = positions.iter().map(|(id, n)| (id.to_string(), *n)).collect();
+        feed.block(&adc, &positions)
+            .map(|bytes| [0, 2, 4].map(|at| u16::from_le_bytes([bytes[at], bytes[at + 1]])))
+    };
+    // The saved start applies until somebody moves the part.
+    assert_eq!(read(&[]).unwrap(), [4000, 2500, 0]);
+    // Tenths above the lowest level: 50 % and 25 °C.
+    assert_eq!(read(&[("s", 500), ("t", 650), ("sw", 0)]).unwrap(), [2500, 2500, 5000]);
+    assert!(read(&[("s", 950)]).unwrap_err().contains("between 10 and 90"));
+    assert!(read(&[("sw", 500)]).is_err());
+    let relay = circuit(&[("k", "Relay")], &["uno.A0 - k.IN", "uno.5V - k.VCC", "k.GND - uno.GND"]);
+    assert!(issue(&relay).contains("standalone Analog"));
+}

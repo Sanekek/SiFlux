@@ -6,9 +6,27 @@ pub(crate) use inspector::{Inspector, PinPrefs};
 
 const FOCUS: Color32 = rgb(0x88bdff);
 
+/// What a symbol shows during a run.
+#[derive(Clone, Copy)]
+pub(super) struct Live<'a> {
+    pub sample: Sample,
+    pub contacts: &'a Contacts,
+    /// Loads of relays that shine, sound or turn, and fuses that opened.
+    pub loads: &'a BTreeSet<String>,
+}
+
+/// The switched side of relays. It only changes when a relay does.
+#[derive(Default)]
+pub(super) struct Loads {
+    circuit: Option<embedded_lab::desktop::load::Loads>,
+    relays: Option<BTreeSet<String>>,
+    pub active: BTreeSet<String>,
+}
+
 #[derive(Default)]
 pub(super) struct State {
     items: Vec<Item>,
+    pub(super) loads: Loads,
     pub(super) editor: Option<(f32, Vec2)>,
     pub(super) auto_fit: bool,
     pub(super) selected: Option<usize>,
@@ -24,10 +42,16 @@ enum Channel {
 }
 
 struct Item {
+    /// The part, or a terminal of a part with several pins.
     id: String,
+    /// The part.
+    part: String,
     kind: String,
     channel: Channel,
     detail: String,
+    level: Option<Level>,
+    /// The part is on while its contact is open.
+    reversed: bool,
 }
 
 impl Item {
@@ -36,7 +60,8 @@ impl Item {
         let mut items = Vec::new();
         for group in [&panel["adc"]["controls"], &panel["inputs"], &panel["outputs"]] {
             for (id, entry) in group.as_object().into_iter().flatten() {
-                let component = &info["components"][id];
+                let part = id.split_once('.').map_or(id.as_str(), |(part, _)| part);
+                let component = &info["components"][part];
                 let kind = component["kind"].as_str().unwrap_or_default();
                 let (channel, pin) = if let Some(pin) = entry.as_u64() {
                     (Channel::Output(pin), format!("{}{pin}", super::digital_prefix(info)))
@@ -59,14 +84,25 @@ impl Item {
                 };
                 let value = property(kind).map(|p| p.display(component)).unwrap_or_default();
                 let detail = if value.is_empty() { pin } else { format!("{pin} · {value}") };
-                items.push(Self { id: id.clone(), kind: kind.into(), channel, detail });
+                let level = Level::of(component);
+                let reversed = entry["reversed"] == true;
+                items.push(Self {
+                    id: id.clone(),
+                    part: part.into(),
+                    kind: kind.into(),
+                    channel,
+                    detail,
+                    level,
+                    reversed,
+                });
             }
         }
         items
     }
 
-    fn slider(&self) -> bool {
-        self.channel == Channel::Analog && matches!(self.kind.as_str(), "Potentiometer" | "Photoresistor")
+    /// Digital inputs see only two states, so only analog ones slide.
+    fn slider(&self) -> Option<Level> {
+        self.level.filter(|_| self.channel == Channel::Analog)
     }
 
     fn on(&self, sample: Sample) -> bool {
@@ -74,7 +110,7 @@ impl Item {
     }
 
     fn status(&self, sample: Sample, contacts: &Contacts) -> String {
-        let closed = match self.channel {
+        let on = match self.channel {
             Channel::Output(pin) => {
                 return if sample.outputs & (1 << pin) == 0 {
                     "Undriven"
@@ -85,31 +121,27 @@ impl Item {
                 }
                 .into();
             }
-            Channel::Input(pin) => contacts.closed(pin),
-            Channel::Analog if self.slider() => {
-                let value = contacts.adc.get(&self.id).copied().unwrap_or(500);
-                return format!("{}%", value as f32 / 10.);
+            Channel::Input(pin) => contacts.closed(pin) != self.reversed,
+            Channel::Analog => {
+                let position = contacts.adc.get(&self.id).copied().unwrap_or_default();
+                if let Some(level) = self.level {
+                    return level.text(level.level(position));
+                }
+                position == 1000
             }
-            Channel::Analog => contacts.adc.get(&self.id) == Some(&1000),
         };
-        match (self.kind.as_str(), closed) {
-            ("Photoresistor", true) => "Light",
-            ("Photoresistor", false) => "Dark",
-            ("Potentiometer", true) => "LOW",
-            ("Potentiometer", false) => "HIGH",
-            (_, true) => "Closed",
-            (_, false) => "Open",
-        }
-        .into()
+        control::states(&self.kind)[usize::from(on)].into()
     }
 
     fn hint(&self) -> &'static str {
         match self.kind.as_str() {
-            "Potentiometer" if self.slider() => "Drag horizontally to move wiper",
-            "Photoresistor" if self.slider() => "Drag to adjust relative light",
-            "Pushbutton" => "Hold to press · Shift-click to latch or release",
+            "Potentiometer" if self.slider().is_some() => "Drag horizontally to move wiper",
+            "Photoresistor" if self.slider().is_some() => "Drag to adjust relative light",
+            _ if self.slider().is_some() => "Drag horizontally to adjust",
+            kind if control::momentary(kind) => "Hold to press · Shift-click to latch or release",
             "Buzzer" => "Sounds on HIGH · volume in the bottom bar",
-            "LED" | "Diode" => "Qualitative indication of digital output",
+            "Relay" => "Switches its contacts on HIGH",
+            "LED" | "RGB LED" | "Diode" | "Schottky diode" => "Qualitative indication of digital output",
             _ => "Click the symbol to toggle",
         }
     }
@@ -117,7 +149,9 @@ impl Item {
     fn press(&self, inputs: &Value, contacts: &mut Contacts, shift: bool) {
         match self.channel {
             Channel::Input(_) => contacts.press(&inputs[&self.id], shift),
-            Channel::Analog if !self.slider() => contacts.press_adc(&self.id, shift || self.kind != "Pushbutton"),
+            Channel::Analog if self.level.is_none() => {
+                contacts.press_adc(&self.id, shift || !control::momentary(&self.kind));
+            }
             _ => (),
         }
     }
@@ -130,17 +164,16 @@ impl Canvas {
             self.live.auto_fit = true;
             self.inspector.begin_live();
             self.live.items = Item::list(&self.info);
-
-            for item in self.live.items.iter().filter(|item| item.slider()) {
-                contacts.adc.entry(item.id.clone()).or_insert(500);
-            }
+            self.live.loads =
+                Loads { circuit: embedded_lab::desktop::load::Loads::new(&self.info), ..Default::default() };
+            contacts.place(&self.info);
         }
     }
     pub(super) fn live_toolbar(&mut self, ui: &mut Ui, contacts: &mut Contacts) -> Rect {
         self.begin_live(contacts);
         let r = ui.max_rect();
-        let mut bar =
-            pane(ui, Rect::from_min_max(r.min + vec2(6., 5.), r.right_top() + vec2(-6., 38.)), "live-bar");
+        let area = Rect::from_min_max(r.min + vec2(6. + self.bar_inset, 5.), r.right_top() + vec2(-6., 38.));
+        let mut bar = pane(ui, area, "live-bar");
         bar.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
             ui.spacing_mut().button_padding.x = 6.;
@@ -153,7 +186,7 @@ impl Canvas {
             if ui.button("Restart").clicked() {
                 contacts.restart = true;
             }
-            if ui.button(if r.width() < 382. { "Fit" } else { "Reset view" }).clicked() {
+            if ui.button(if area.width() < 320. { "Fit" } else { "Reset view" }).clicked() {
                 self.live.auto_fit = true;
             }
         });
@@ -195,12 +228,12 @@ impl Canvas {
                 && (response.hovered() || response.is_pointer_button_down_on())
                 && view.bounds.contains(pt)
                 && let Some(id) = self.diagram.body(local)
-                && let Some(index) = state.items.iter().position(|item| item.id == id)
+                && let Some(index) = state.items.iter().position(|item| item.part == id)
             {
                 state.hovered = Some(index);
                 let item = &state.items[index];
                 let symbol = self.diagram.parts[&id].bounds.contains(local);
-                ui.ctx().set_cursor_icon(if symbol && item.slider() {
+                ui.ctx().set_cursor_icon(if symbol && item.slider().is_some() {
                     CursorIcon::ResizeHorizontal
                 } else {
                     CursorIcon::PointingHand
@@ -211,16 +244,20 @@ impl Canvas {
                     if !symbol {
                         self.show_inspector = true;
                     }
-                    if symbol && item.slider() {
-                        state.drag = Some((index, pt, *contacts.adc.entry(id.clone()).or_insert(500)));
+                    if symbol && item.slider().is_some() {
+                        state.drag = Some((index, pt, contacts.adc.get(&id).copied().unwrap_or_default()));
                     } else if symbol {
                         item.press(&self.info["interactive"]["inputs"], contacts, mods.shift);
                     }
                 }
             }
-            if let Some((index, start, initial)) = state.drag {
-                let value = (initial as f32 + (pt.x - start.x) * 5.).round().clamp(0., 1000.) as u16;
-                contacts.adc.insert(state.items[index].id.clone(), value);
+            if let Some((index, start, initial)) = state.drag
+                && let Some(level) = state.items[index].level
+            {
+                // 200 points cover the whole range of a part.
+                let share = f64::from(pt.x - start.x) / 200.;
+                let value = level.level(initial) + share * f64::from(level.max - level.min);
+                contacts.adc.insert(state.items[index].id.clone(), level.position(value));
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
             }
         }
@@ -231,6 +268,24 @@ impl Canvas {
 }
 
 impl State {
+    /// Solve the loads again if a relay switched since the last frame.
+    pub(super) fn switch_loads(&mut self, info: &Value, sample: Sample) {
+        let Some(circuit) = &mut self.loads.circuit else { return };
+        let outputs = info["interactive"]["outputs"].as_object().into_iter().flatten();
+        let on: BTreeSet<_> = outputs
+            .filter(|(id, pin)| {
+                info["components"][id.as_str()]["kind"] == "Relay"
+                    && pin.as_u64().is_some_and(|pin| driven_high(sample, pin))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        if self.loads.relays.as_ref() != Some(&on) {
+            // The circuit was solved in every such state before it could run.
+            self.loads.active = circuit.switch(&on).unwrap_or_default();
+            self.loads.relays = Some(on);
+        }
+    }
+
     fn focus(&self) -> Option<usize> {
         self.drag.map(|(index, ..)| index).or(self.hovered).or(self.selected)
     }
@@ -243,7 +298,14 @@ struct Action {
 }
 
 impl Item {
-    fn card(&self, ui: &mut Ui, sample: Sample, contacts: &mut Contacts, info: &Value) -> InnerResponse<Action> {
+    fn card(
+        &self,
+        ui: &mut Ui,
+        sample: Sample,
+        contacts: &mut Contacts,
+        loads: &BTreeSet<String>,
+        info: &Value,
+    ) -> InnerResponse<Action> {
         Frame::NONE.fill(rgb(0x23262b)).stroke(SEP).corner_radius(7).inner_margin(8).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 3.;
@@ -256,13 +318,8 @@ impl Item {
             let p = ui.painter();
             let icon = header.left_center() + vec2(17., 0.);
             p.rect_filled(Rect::from_center_size(icon, Vec2::splat(34.)), 5., FIELD);
-            let state = paint::symbol_state(
-                &info["components"][&self.id],
-                &info["interactive"],
-                &self.id,
-                Some((sample, contacts)),
-            );
-            symbol::draw(p, icon, &self.kind, 0.40, 0, state);
+            let state = paint::symbol_state(info, &self.part, Some(Live { sample, contacts, loads }));
+            symbol::draw(p, icon, &self.kind, if symbol::tall(&self.kind) { 0.28 } else { 0.40 }, 0, state);
             let label = p.with_clip_rect(header.intersect(ui.clip_rect()));
             let at = header.left_center() + vec2(42., 0.);
             label.text(
@@ -280,14 +337,19 @@ impl Item {
                 ui.label(RichText::new(detail).size(12.).color(MUTED));
             }
             let mut action = Action { selected: select.clicked(), locate: select.clicked() };
-            if self.slider() {
-                let position = contacts.adc.entry(self.id.clone()).or_insert(500);
-                let mut pct = *position as f64 / 10.;
+            if let Some(level) = self.slider() {
+                let position = contacts.adc.entry(self.id.clone()).or_default();
+                let mut value = level.level(*position);
+                let range = f64::from(level.min)..=f64::from(level.max);
                 ui.horizontal(|ui| {
-                    ui.label(if self.kind == "Potentiometer" { "Wiper" } else { "Light" });
+                    ui.label(level.name);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let field = ui.add(
-                            DragValue::new(&mut pct).speed(0.1).fixed_decimals(1).range(0.0..=100.0).suffix("%"),
+                            DragValue::new(&mut value)
+                                .speed(0.1)
+                                .fixed_decimals(1)
+                                .range(range.clone())
+                                .suffix(level.suffix()),
                         );
                         action.selected |= field.changed() || field.has_focus() || field.dragged();
                     });
@@ -297,26 +359,27 @@ impl Item {
                 ui.spacing_mut().interact_size.y = 16.;
                 ui.visuals_mut().selection.bg_fill = FOCUS;
                 let slider = ui.add(
-                    Slider::new(&mut pct, 0.0..=100.0)
+                    Slider::new(&mut value, range)
                         .step_by(0.1)
                         .show_value(false)
                         .trailing_fill(true)
                         .handle_shape(style::HandleShape::Circle),
                 );
                 action.selected |= slider.changed() || slider.dragged() || slider.clicked();
-                *position = (pct * 10.).round() as u16;
+                *position = level.position(value);
             } else {
                 let status = self.status(sample, contacts);
                 ui.horizontal(|ui| {
-                    let color = if self.on(sample) || status == "Closed" { TEAL } else { INK };
+                    let states = control::states(&self.kind);
+                    let color = if self.on(sample) || status == states[1] { TEAL } else { INK };
                     ui.colored_label(color, &status);
                     if !matches!(self.channel, Channel::Output(_)) {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let toggle = match (self.kind.as_str(), status.as_str()) {
-                                ("Pushbutton", "Closed") => "Release",
-                                ("Pushbutton", _) => "Latch",
-                                ("Switch", "Closed") => "Open",
-                                ("Switch", _) => "Close",
+                            let toggle = match (control::momentary(&self.kind), states[1], status == states[1]) {
+                                (true, _, true) => "Release",
+                                (true, _, false) => "Latch",
+                                (false, "Closed", true) => "Open",
+                                (false, "Closed", false) => "Close",
                                 _ => "Toggle",
                             };
                             if ui.button(toggle).clicked() {
@@ -336,7 +399,7 @@ impl Canvas {
     pub(super) fn live_overlay(&self, p: &Painter, view: paint::View, sample: Sample, contacts: &Contacts) {
         let active = self.live.focus();
         for (index, item) in self.live.items.iter().enumerate() {
-            let Some(part) = self.diagram.parts.get(&item.id) else { continue };
+            let Some(part) = self.diagram.parts.get(&item.part) else { continue };
             let body = view.rect(part.body()).expand(5.);
             if active != Some(index) {
                 if !matches!(item.channel, Channel::Output(_)) {
@@ -348,12 +411,17 @@ impl Canvas {
                 }
                 continue;
             }
-            let value = item.status(sample, contacts);
+            // A part with several pins has an item for each.
+            let states = self.live.items.iter().filter(|other| other.part == item.part).map(|other| {
+                let status = other.status(sample, contacts);
+                other.id.split_once('.').map_or(status.clone(), |(_, pin)| format!("{pin} {status}"))
+            });
+            let value = states.collect::<Vec<_>>().join("  ");
             if !body.intersects(view.bounds) {
                 continue;
             }
             p.rect(body, 5., FOCUS.gamma_multiply(0.08), Stroke::new(2_f32, FOCUS), StrokeKind::Outside);
-            let label = p.layout_no_wrap(format!("{}  {value}", item.id), FontId::monospace(13.), INK);
+            let label = p.layout_no_wrap(format!("{}  {value}", item.part), FontId::monospace(13.), INK);
             let size = label.size() + vec2(18., 10.);
             let gap = size * 0.5 + Vec2::splat(8.);
             let candidates = [

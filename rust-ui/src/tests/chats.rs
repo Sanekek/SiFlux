@@ -1,5 +1,5 @@
 use super::*;
-use crate::project::store::chats::{Header, LIMIT, Message, UNSAVED};
+use crate::project::store::chats::{Build, Header, LIMIT, Message, UNSAVED};
 
 fn talk(app: &mut App, ctx: &Context, text: &str, reply: Value) {
     app.agent.scripted = Some(reply.to_string());
@@ -8,7 +8,15 @@ fn talk(app: &mut App, ctx: &Context, text: &str, reply: Value) {
 }
 
 fn message(role: &str, text: &str) -> Message {
-    Message { role: role.into(), text: text.into(), commands: vec![], edited: false }
+    Message {
+        role: role.into(),
+        text: text.into(),
+        commands: vec![],
+        edited: false,
+        edit: None,
+        build: None,
+        chat_only: None,
+    }
 }
 
 fn store(book: &Book, folder: &str, title: &str, used: u64, pinned: bool) -> u64 {
@@ -42,6 +50,7 @@ fn chats_survive_restart_outside_the_project_and_continue() {
     app.save(None).unwrap();
     assert_eq!(files(&fixture.root().join("Lights")), project, "nothing is added to the project");
     let (messages, commands) = (app.agent.messages.clone(), app.agent.commands.clone());
+    let (edits, builds) = (app.agent.edits.clone(), app.agent.builds.clone());
     drop(app);
 
     let mut app = fixture.app();
@@ -50,15 +59,17 @@ fn chats_survive_restart_outside_the_project_and_continue() {
     assert_eq!((list.len(), list[0].header.title.as_str(), list[0].header.messages), (1, "Blink faster µ", 4));
     app.open_chat(list[0].id).unwrap();
     assert_eq!((&app.agent.messages, &app.agent.commands), (&messages, &commands));
-    assert!(app.agent.edits.iter().eq(&[1]));
+    assert_eq!((&app.agent.edits, &app.agent.builds), (&edits, &builds));
+    assert!(edits[&1].is_some() && builds[&1] == Build::Waiting);
     assert!(!app.agent.turbo && app.agent.build.is_none() && app.agent.pending.is_none());
-    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Changed the project"));
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Not built yet"));
+    assert_eq!(text_shapes(frame(&mut app, &ctx, vec![])).filter(|(text, ..)| text == "Changes").count(), 1);
     // Continuing adds to the same chat, and the next request carries its history.
     talk(&mut app, &ctx, "More", answer());
     let list = app.book.chats("Lights").unwrap().entries;
     assert_eq!((list.len(), list[0].header.messages), (1, 6));
     assert_private(&fixture.root().join(format!(".siflux-chats/Lights/{}.jsonl", list[0].id)));
-    // A new chat, another mode or another backend starts a separate one.
+    // A new chat or another backend starts a separate one.
     app.agent.reset();
     talk(&mut app, &ctx, "Second", answer());
     assert_eq!(titles(&app.book, "Lights"), ["Second", "Blink faster µ"]);
@@ -169,15 +180,97 @@ fn unsaved_projects_take_only_their_own_chats_and_copies_take_the_open_one() {
 }
 
 #[test]
+fn new_sketch_and_circuit_clear_unsaved_chats_only() {
+    let (_fixture, mut app, ctx) = desktop();
+    store(&app.book, "Lights", "saved project", 1, false);
+    for kind in ["Sketch", "Circuit"] {
+        store(&app.book, UNSAVED, "pinned", 2, true);
+        talk(&mut app, &ctx, "About the old one", answer());
+        app.new_project("RGB");
+        assert_eq!(titles(&app.book, UNSAVED), ["pinned", "About the old one"], "examples keep them");
+        // Nothing is lost before the person agrees to discard the project.
+        app.project.files.insert("extra.h".into(), "// draft".into());
+        app.new_project(kind);
+        assert_eq!(titles(&app.book, UNSAVED).len(), 2);
+        assert!(dialog_labels(&mut app, &ctx).contains("Chats from unsaved projects are deleted too."));
+        dialog_click(&mut app, &ctx, "Discard and continue");
+        assert_eq!(titles(&app.book, UNSAVED), ["pinned"]);
+        assert!(app.agent.messages.is_empty() && app.notice == "Ready", "{}", app.notice);
+        app.book.delete_chat(UNSAVED, app.book.chats(UNSAVED).unwrap().entries[0].id).unwrap();
+    }
+    assert_eq!(titles(&app.book, "Lights"), ["saved project"]);
+}
+
+#[test]
+fn mode_changes_keep_one_chat_and_reopen_with_each_message_in_its_mode() {
+    let (_fixture, mut app, ctx) = desktop();
+    talk(&mut app, &ctx, "With project", answer());
+    app.agent.set_chat_only(true);
+    talk(&mut app, &ctx, "Without", answer());
+    let id = app.agent.chat.as_ref().unwrap().id;
+    assert_eq!((app.agent.messages.len(), titles(&app.book, UNSAVED).len()), (4, 1));
+    app.agent.reset();
+    app.agent.chat_only = false;
+    app.open_chat(id).unwrap();
+    assert!(app.agent.chat_only && app.agent.chat_questions.iter().eq(&[2]));
+    // Chats from before messages had a mode count as one mode.
+    for chat_only in [false, true] {
+        let mut header = Header::new("Old");
+        (header.chat_only, header.messages) = (chat_only, 1);
+        let id = app.book.save_chat(UNSAVED, None, &header, &[message("You", "Old")]).unwrap();
+        app.open_chat(id).unwrap();
+        assert_eq!(app.agent.chat_questions.len(), usize::from(chat_only));
+    }
+}
+
+#[test]
+fn builds_are_kept_with_the_reply_they_belong_to() {
+    let (_fixture, mut app, ctx) = desktop();
+    let mut reply = answer();
+    reply["files"] = json!([{"name":app.active,"text":"int x\n"}]);
+    reply["action"] = json!("build");
+    talk(&mut app, &ctx, "Break it", reply);
+    let saved = |app: &App| {
+        let id = app.agent.chat.as_ref().unwrap().id;
+        app.book.chat(UNSAVED, id).unwrap().1[1].build.clone().unwrap()
+    };
+    assert_eq!(saved(&app), Build::Waiting);
+    let failed = json!({"error":"Compile failed","log":"<sketch>/blink.ino:1:6: error: expected initializer"});
+    let built = json!({"board":"uno","compiler_output":"<sketch>/blink.ino:1:1: warning: unused"});
+    let run = |app: &mut App, result: &Value| {
+        app.monitor.pretend_result(&app.project, &app.board, result.clone());
+        app.note_build(true);
+    };
+    // Another project says nothing about this reply.
+    let left = app.project.clone();
+    app.project.files.insert("extra.h".into(), String::new());
+    run(&mut app, &failed);
+    assert_eq!(saved(&app), Build::Waiting);
+    app.project = left;
+    run(&mut app, &failed);
+    assert_eq!(saved(&app), Build::Failed("1 error · Untitled.ino:1:6 expected initializer".into()));
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Build failed · 1 error"));
+    // The last build counts, also after another message.
+    talk(&mut app, &ctx, "Thanks", answer());
+    run(&mut app, &built);
+    assert_eq!(saved(&app), Build::Built("1 warning".into()));
+    run(&mut app, &json!({"error":"Time limit","stopped":true}));
+    assert_eq!(saved(&app), Build::Built("no warnings · the simulation ended with an error".into()));
+    let id = app.agent.chat.as_ref().unwrap().id;
+    app.open_chat(id).unwrap();
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains("✔ Built · no warnings"));
+}
+
+#[test]
 fn saving_can_be_turned_off_and_failures_never_block_the_chat() {
     let (fixture, mut app, ctx) = desktop();
-    app.apply_preferences(false, false, false, false, false).unwrap();
+    app.apply_preferences(false, false, false, false).unwrap();
     talk(&mut app, &ctx, "Private", answer());
     assert!(!fixture.root().join(".siflux-chats").exists() && app.agent.chat.is_none());
     drop(app);
     let mut app = fixture.app();
     assert!(!app.save_chats);
-    app.apply_preferences(false, false, true, false, false).unwrap();
+    app.apply_preferences(false, false, true, false).unwrap();
     fs::write(fixture.root().join(".siflux-chats"), "in the way").unwrap();
     talk(&mut app, &ctx, "Hello", answer());
     assert!(app.notice.starts_with("Chat not saved."), "{}", app.notice);

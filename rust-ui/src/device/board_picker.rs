@@ -128,9 +128,8 @@ impl Picker {
                     ui,
                     id,
                     &mut self.query,
-                    "Search boards or processors",
+                    "Search boards or processors…",
                     vec2(ui.available_width(), 36.),
-                    rgb(0x777b82),
                 )
             })
             .inner;

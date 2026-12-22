@@ -166,6 +166,28 @@ fn duplicate_libraries_are_refused() {
 }
 
 #[test]
+fn code_search_reaches_libraries_when_asked() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.install_library(servo()).unwrap();
+    let main = app.active.clone();
+    frame(&mut app, &ctx, vec![key(Key::F, Modifiers::CTRL)]);
+    frame(&mut app, &ctx, vec![Event::Text("SERVO_attach".into())]);
+    assert!(dialog_labels(&mut app, &ctx).contains("Nothing here. Try Libraries"));
+    // The options are drawn last, after the Libraries of the file tree.
+    let output = frame(&mut app, &ctx, vec![]);
+    let option = text_shapes(output).filter(|(s, ..)| s == "Libraries").last().unwrap().1.center();
+    click(&mut app, &ctx, option);
+    frame(&mut app, &ctx, vec![]);
+    let labels = dialog_labels(&mut app, &ctx);
+    assert!(labels.contains("2 found") && app.active == main, "typing does not leave the file: {labels}");
+    dialog_click(&mut app, &ctx, "void servo_attach(int pin);");
+    frame(&mut app, &ctx, vec![]);
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!((app.active.as_str(), app.editor.line), ("libraries/Servo/src/Servo.h", 1));
+    assert_eq!(app.project.libraries[0].status(), Status::Original);
+}
+
+#[test]
 fn typing_in_an_original_file_asks_then_edits_this_project_only() {
     let (_fixture, mut app, ctx) = desktop();
     ctx.style_mut(|s| s.animation_time = 0.);

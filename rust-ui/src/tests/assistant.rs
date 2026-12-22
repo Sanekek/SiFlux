@@ -1,11 +1,13 @@
 use super::*;
+use crate::project::Edit;
 
 #[test]
 fn chat_offsets_prompts_and_preserves_position_when_expanding_changes() {
     let (_fixture, mut app, ctx) = desktop();
     ctx.style_mut(|style| style.animation_time = 0.);
     app.agent.messages = vec![("You".into(), "My request".into()), ("Codex".into(), "My reply".into())];
-    app.agent.diff = format!("main.ino\n- old\n+ new\n{}", "+ longer line\n".repeat(100));
+    let diff = format!("main.ino\n- old\n+ new\n{}", "+ longer line\n".repeat(100));
+    app.agent.edits.insert(1, Some(Edit { files: vec![("main.ino".into(), 101, 1)], diff }));
     frame(&mut app, &ctx, vec![]);
     let initial = frame(&mut app, &ctx, vec![]);
     let rect = |out: FullOutput, label: &str| {
@@ -42,7 +44,9 @@ fn replies_show_markdown_and_keep_lists_out_of_the_change_counts() {
     reply["summary"] = json!("Now **faster**:\n- use `D13`\n- keep *INPUT_PULLUP*");
     reply["files"] = json!([{"name":app.active,"text":"// new\n"}]);
     app.receive_agent(&reply.to_string()).unwrap();
-    assert!(app.agent.diff.starts_with("Now faster:\n• use D13\n• keep INPUT_PULLUP\n"), "{}", app.agent.diff);
+    let edit = app.agent.latest_edit().unwrap();
+    assert!(edit.diff.starts_with("Now faster:\n• use D13\n• keep INPUT_PULLUP\n"), "{}", edit.diff);
+    assert_eq!(edit.files, [(app.active.clone(), 1, app.clean.files[&app.active].lines().count())]);
     app.agent.messages.push(("You".into(), "**mine**".into()));
     frame(&mut app, &ctx, vec![]);
     let out = frame(&mut app, &ctx, vec![]);
@@ -170,11 +174,84 @@ fn local_providers_detect_models_and_reply_through_the_same_review() {
         serde_json::from_slice(&fs::read(fixture.root().join(".rust-preferences.json")).unwrap()).unwrap();
     assert_eq!(
         (&saved["provider"], &saved["model"], &saved["effort"]),
-        (&json!("ollama"), &json!("smollm:135m"), &json!("Default"))
+        (&json!("ollama"), &json!("smollm:135m"), &json!(""))
     );
     let app = fixture.app();
     assert_eq!((app.agent.provider, app.agent.catalog.wanted.as_str()), (Provider::Ollama, "smollm:135m"));
     assert!(app.agent.model_name().is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn external_apps_are_set_up_from_the_provider_menu_or_preferences() {
+    use crate::assistant::bridge::Call;
+    let (fixture, mut app, ctx) = desktop();
+    let runtime = fixture.0.join("run");
+    embedded_lab::platform::create_dir(&runtime).unwrap();
+    app.bridge.runtime = Some(runtime);
+    let provider = app.agent.provider;
+    let open = |app: &mut App| {
+        dialog_click(app, &ctx, &format!("{}▾", provider.label()));
+        let shown = dialog_labels(app, &ctx);
+        assert!(shown.contains("EXTERNAL APPS"), "{shown}");
+        dialog_click(app, &ctx, "Claude Desktop, Cursor…");
+        assert!(matches!(app.dialog, Some(Dialog::ExternalApps(_))));
+        assert_eq!(app.agent.provider, provider, "the chat keeps its provider");
+    };
+    assert_eq!(app.external_apps_status().0, "Off");
+    open(&mut app);
+    dialog_click(&mut app, &ctx, "Let external apps connect");
+    app.poll_bridge(&ctx);
+    assert!(app.bridge.listening(), "{:?}", app.bridge.error);
+    assert_eq!(app.external_apps_status().0, "On");
+    let shown = dialog_labels(&mut app, &ctx);
+    assert!(shown.contains("Waiting for an app") && shown.contains("External apps on"), "{shown}");
+    dialog_click(&mut app, &ctx, "Copy setup");
+    assert!(dialog_labels(&mut app, &ctx).contains("Copied"));
+    // A client that connects meanwhile is asked about right away.
+    let ask = |app: &mut App, connection, name: &str| {
+        let (call, answer) = Call::new(connection, name.into(), "get_project".into(), json!({}));
+        app.bridge_call(call);
+        app.poll_bridge(&ctx);
+        answer
+    };
+    let reply = ask(&mut app, 1, "Cursor 3");
+    dialog_click(&mut app, &ctx, "Allow");
+    assert!(reply.try_recv().unwrap()["ok"].is_object() && app.dialog.is_none());
+    // The status bar leads back to the window, which names the client.
+    dialog_click(&mut app, &ctx, "External apps on");
+    let shown = dialog_labels(&mut app, &ctx);
+    assert!(shown.contains("Cursor 3") && shown.contains("Allowed"), "{shown}");
+    // A failed save changes nothing.
+    let blocked = fixture.root().join(".rust-preferences.tmp");
+    fs::create_dir(&blocked).unwrap();
+    dialog_click(&mut app, &ctx, "Let external apps connect");
+    assert!(app.bridge.enabled);
+    fs::remove_dir(&blocked).unwrap();
+    dialog_click(&mut app, &ctx, "Close");
+    assert!(app.dialog.is_none());
+    // From Preferences, choices that are not applied yet survive, even when a client asks.
+    app.dialog =
+        Some(Dialog::Preferences { dev: true, ai_disabled: false, save_chats: false, confirm_hardware: false });
+    let draft = |app: &App| {
+        matches!(app.dialog, Some(Dialog::Preferences { dev: true, save_chats: false, .. })) && !app.dev
+    };
+    dialog_click(&mut app, &ctx, "Set up…");
+    dialog_click(&mut app, &ctx, "Back");
+    assert!(draft(&app));
+    dialog_click(&mut app, &ctx, "Set up…");
+    let reply = ask(&mut app, 2, "Claude");
+    dialog_click(&mut app, &ctx, "Deny");
+    assert!(reply.try_recv().unwrap()["error"].is_string() && draft(&app));
+    app.dialog = None;
+    open(&mut app);
+    let shown = dialog_labels(&mut app, &ctx);
+    assert!(shown.contains("Declined"), "{shown}");
+    dialog_click(&mut app, &ctx, "Let external apps connect");
+    app.poll_bridge(&ctx);
+    assert!(!app.bridge.listening() && app.bridge.clients.is_empty());
+    drop(app);
+    assert!(!fixture.app().bridge.enabled, "turning it off is remembered");
 }
 
 #[test]
@@ -294,7 +371,8 @@ fn command_line_agents_are_offered_only_when_installed() {
         app.agent.choices().iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
         ["Claude Code default", "opus", "sonnet", "haiku", "fable", "claude-opus-5-5", "claude-sonnet-5-5"]
     );
-    (app.agent.model, app.agent.effort) = (2, 5);
+    app.agent.choose_model(2);
+    app.agent.effort = Some("max");
     app.agent.scripted = Some(answer().to_string());
     app.send_agent("hello", ctx.clone()).unwrap();
     finish_reply(&mut app, &ctx);
@@ -302,7 +380,7 @@ fn command_line_agents_are_offered_only_when_installed() {
     app.save_preferences().unwrap();
     drop(app);
     let app = fixture.app();
-    assert_eq!((app.agent.provider, app.agent.model, app.agent.effort), (Provider::ClaudeCode, 2, 5));
+    assert_eq!((app.agent.provider, app.agent.model, app.agent.effort), (Provider::ClaudeCode, 2, Some("max")));
     // OpenCode reports its models through the CLI, like a local server.
     let mut app = app;
     app.agent.select(Provider::OpenCode);
@@ -333,27 +411,53 @@ fn installed_clients_supply_their_own_models() {
         }
     };
     let levels = |list: &[&str]| list.iter().map(|&l| l.to_owned()).collect::<Vec<_>>();
+    let nano = {
+        let nano = Model::reported("gpt-7-nano", Some("Nano 7"), levels(&["low", "medium", "high"])).unwrap();
+        let mut nano = nano.with_default_effort(Some("high"));
+        nano.preferred = true;
+        nano
+    };
+    let level = |app: &App| app.agent.level(&app.agent.choices()[app.agent.model]);
     let list = || {
         Ok(vec![
-            "Codex default".into(),
+            nano.clone(),
             Model::reported("gpt-7-nova", Some("Nova 7"), levels(&["low", "max"])).unwrap(),
             Model::reported("gpt-7-mini", None, levels(&[])).unwrap(),
         ])
     };
     // A built-in choice the account no longer offers gives way to the client's default.
     app.agent.choose_model(1);
-    app.agent.effort = 5;
     detect(&mut app, &ctx, list());
-    assert_eq!(app.agent.model_name().as_deref(), Some("Codex default"));
+    assert_eq!((app.agent.model_name().as_deref(), level(&app)), (Some("gpt-7-nano"), Some("high")));
+    let shown = labels(frame(&mut app, &ctx, vec![]));
+    assert!(shown.contains("Nano 7 · High"), "{shown}");
+    // It is followed, not remembered, until the user picks a model.
+    assert_eq!(app.agent.remembered_model(), "");
+    let mut moved = list().unwrap();
+    (moved[0].preferred, moved[1].preferred) = (false, true);
+    detect(&mut app, &ctx, Ok(moved.clone()));
+    assert_eq!(app.agent.model_name().as_deref(), Some("gpt-7-nova"));
+    app.agent.choose_model(0);
+    assert_eq!(app.agent.remembered_model(), "gpt-7-nano");
+    detect(&mut app, &ctx, Ok(moved));
+    assert_eq!(app.agent.model_name().as_deref(), Some("gpt-7-nano"), "a picked model stays");
+    // A failed check keeps a picked model for the next list.
+    detect(&mut app, &ctx, Err("Codex timed out".into()));
+    assert_eq!(app.agent.remembered_model(), "gpt-7-nano");
+    detect(&mut app, &ctx, list());
+    assert_eq!(app.agent.remembered_model(), "gpt-7-nano");
+    app.agent.effort = Some("max");
     app.agent.choose_model(1);
-    assert_eq!(app.agent.provider.efforts()[app.agent.effort], "max");
+    assert_eq!(level(&app), Some("max"));
     let button = find(frame(&mut app, &ctx, vec![]), "Nova 7 · Max");
     click(&mut app, &ctx, button.center());
     let shown = labels(frame(&mut app, &ctx, vec![]));
     assert!(shown.contains("Low") && !shown.contains("Medium") && !shown.contains("Astra"), "{shown}");
     let mini = find(frame(&mut app, &ctx, vec![]), "gpt-7-mini");
     click(&mut app, &ctx, mini.center());
-    assert_eq!(app.agent.effort, 0, "an unsupported level is never sent");
+    assert_eq!(level(&app), None, "an unsupported level is never sent");
+    let shown = labels(frame(&mut app, &ctx, vec![]));
+    assert!(!shown.contains("Thinking Level"), "{shown}");
     app.agent.choose_model(1);
     app.save_preferences().unwrap();
     drop(app);
@@ -410,7 +514,7 @@ fn api_key_services_require_a_key_and_keep_it_out_of_preferences() {
     // The recommended model is preselected when nothing was remembered.
     assert_eq!(app.agent.model_name().as_deref(), Some("claude-opus-5-6"));
     assert!(labels(frame(&mut app, &ctx, vec![])).contains("Key ✔"));
-    app.agent.effort = 4;
+    app.agent.effort = Some("xhigh");
     app.agent.scripted = Some(answer().to_string());
     app.send_agent("hello", ctx.clone()).unwrap();
     finish_reply(&mut app, &ctx);
@@ -426,7 +530,7 @@ fn api_key_services_require_a_key_and_keep_it_out_of_preferences() {
     let mut app = fixture.app();
     assert_eq!(app.agent.provider, Provider::Anthropic);
     assert_eq!(app.agent.key().unwrap().expose(), "sk-ant-test-key-1");
-    assert_eq!((app.agent.catalog.wanted.as_str(), app.agent.effort), ("claude-opus-5-6", 4));
+    assert_eq!((app.agent.catalog.wanted.as_str(), app.agent.effort), ("claude-opus-5-6", Some("xhigh")));
     frame(&mut app, &ctx, vec![]);
     let button = find(frame(&mut app, &ctx, vec![]), "Key ✔");
     click(&mut app, &ctx, button.center());
@@ -463,10 +567,12 @@ fn gemini_preselects_a_free_tier_model_and_fits_its_levels() {
         app.poll_agent(&ctx);
     }
     assert_eq!(app.agent.model_name().as_deref(), Some("gemini-helium"));
-    app.agent.effort = 4;
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Helium · Medium"));
+    app.agent.effort = Some("xhigh");
     assert!(labels(frame(&mut app, &ctx, vec![])).contains("Helium · Extra"));
     app.agent.choose_model(0);
-    assert_eq!(app.agent.effort, 0, "Carbon has no extra level");
+    let carbon = &app.agent.choices()[0];
+    assert_eq!(app.agent.level(carbon), Some("medium"), "Carbon has no extra level");
 }
 
 #[test]
@@ -544,7 +650,42 @@ fn chat_workbench_rail_groups_providers_filters_models_and_copies_replies() {
     assert!(out.platform_output.commands.contains(&OutputCommand::CopyText("Pong from assistant".into())));
     let chat_seg = find(frame(&mut app, &ctx, vec![]), "Chat");
     click(&mut app, &ctx, chat_seg.center());
-    assert!(app.agent.chat_only && app.agent.messages.is_empty() && !app.agent.turbo);
+    assert!(app.agent.chat_only && app.agent.messages.len() == 2 && !app.agent.turbo, "the conversation stays");
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Chat only from here."));
+    // Back before a message was sent, nothing has changed.
+    let agent_seg = find(frame(&mut app, &ctx, vec![]), "Agent");
+    click(&mut app, &ctx, agent_seg.center());
+    assert!(!app.agent.chat_only && !labels(frame(&mut app, &ctx, vec![])).contains("from here."));
+}
+
+#[test]
+fn earlier_changes_unfold_and_undo_forgets_only_the_latest() {
+    let (_fixture, mut app, ctx) = desktop();
+    ctx.style_mut(|style| style.animation_time = 0.);
+    for text in ["// one\n", "// two\n"] {
+        let mut reply = answer();
+        reply["files"] = json!([{"name":app.active,"text":text}]);
+        app.agent.scripted = Some(reply.to_string());
+        app.send_agent("change", ctx.clone()).unwrap();
+        finish_reply(&mut app, &ctx);
+    }
+    frame(&mut app, &ctx, vec![]);
+    let headers = |out: FullOutput| {
+        text_shapes(out).filter(|(text, ..)| text == "Changes").map(|(_, rect, _)| rect).collect::<Vec<_>>()
+    };
+    let shown = frame(&mut app, &ctx, vec![]);
+    assert!(labels(shown.clone()).contains("+1") && labels(shown.clone()).contains("−1"));
+    let [earlier, latest] = headers(shown)[..] else { panic!("one box for each reply") };
+    click(&mut app, &ctx, earlier.center());
+    let open = labels(frame(&mut app, &ctx, vec![]));
+    assert!(open.contains("+ // one") && !open.contains("+ // two"), "{open}");
+    click(&mut app, &ctx, earlier.center());
+    assert!(!labels(frame(&mut app, &ctx, vec![])).contains("+ // one"));
+    assert!(earlier.top() < latest.top());
+    dialog_click(&mut app, &ctx, "Undo changes");
+    assert_eq!(app.project.files[&app.active], "// one\n");
+    assert_eq!(app.agent.edits.keys().copied().collect::<Vec<_>>(), [1]);
+    assert_eq!(app.agent.builds.keys().copied().collect::<Vec<_>>(), [1]);
 }
 
 #[test]
@@ -665,19 +806,26 @@ fn composer_model_and_effort_menus() {
         text_shapes(out).find(|(text, ..)| text == label).unwrap_or_else(|| panic!("missing {label}")).1
     };
     frame(&mut app, &ctx, vec![]);
+    assert!(app.agent.catalog.loading());
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Detecting…"));
+    while app.agent.catalog.loading() {
+        app.poll_agent(&ctx);
+    }
+    // The list failed, so nobody knows the default.
     let model_btn = find(frame(&mut app, &ctx, vec![]), "Default");
     click(&mut app, &ctx, model_btn.center());
     let popup_labels = labels(frame(&mut app, &ctx, vec![]));
     assert!(Popup::is_any_open(&ctx));
-    assert!(popup_labels.contains("Thinking Level"), "{popup_labels}");
+    assert!(!popup_labels.contains("Thinking Level"), "{popup_labels}");
     let astra = find(frame(&mut app, &ctx, vec![]), "Astra 6.3");
     click(&mut app, &ctx, pos2(astra.right() + 60., astra.center().y));
     assert_eq!(app.agent.model_name().as_deref(), Some("gpt-6.3-astra"));
     // Popup stays open so the user can choose Thinking Level right beside the model.
     assert!(Popup::is_any_open(&ctx));
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Astra 6.3 · Medium"));
     let high = find(frame(&mut app, &ctx, vec![]), "High");
     click(&mut app, &ctx, pos2(high.right() + 40., high.center().y));
-    assert!(app.agent.effort > 0);
+    assert_eq!(app.agent.effort, Some("high"));
     // Popup stays open after selecting Thinking Level too, and omits the model name in the header.
     assert!(Popup::is_any_open(&ctx));
     assert!(labels(frame(&mut app, &ctx, vec![])).contains("Astra 6.3 · High"));
@@ -700,13 +848,8 @@ fn disabling_ai_cancels_chat_and_survives_restart() {
     app.agent.scripted = Some(answer().to_string());
     app.send_agent("hello", ctx.clone()).unwrap();
     app.agent.turbo = true;
-    app.dialog = Some(Dialog::Preferences {
-        dev: false,
-        ai_disabled: false,
-        save_chats: true,
-        confirm_hardware: false,
-        bridge: false,
-    });
+    app.dialog =
+        Some(Dialog::Preferences { dev: false, ai_disabled: false, save_chats: true, confirm_hardware: false });
     dialog_click(&mut app, &ctx, "Disable AI features");
     dialog_click(&mut app, &ctx, "Apply");
     assert_eq!(app.notice, "Ready");
@@ -727,7 +870,7 @@ fn disabling_ai_cancels_chat_and_survives_restart() {
     assert!(app.agent.limits.scripted.is_some());
     app.new_project("Circuit");
     assert!(app.wiring && !app.project.files.contains_key("AGENTS.md"));
-    app.apply_preferences(false, false, true, true, false).unwrap();
+    app.apply_preferences(false, false, true, true).unwrap();
     assert!(app.confirm_hardware);
     assert!(dialog_labels(&mut app, &ctx).contains("Codex"));
     assert!(app.agent.limits.scripted.is_none());

@@ -58,6 +58,8 @@ impl Part {
                 (mid, Vec2::ZERO)
             } else if kind == "Ground" {
                 (mid, -Vec2::Y)
+            } else if let Some((side, row)) = symbol::row(kind, i) {
+                (map(span * side, row), vec2(side, 0.))
             } else if labels.len() == 3 && i == 1 {
                 (map(0., 32.), Vec2::Y)
             } else {
@@ -70,10 +72,11 @@ impl Part {
             _ if id == "uno" => Rect::from_two_pos(map(-79., -half), map(79., half)),
             "Junction" => Rect::from_center_size(mid, Vec2::splat(20.)),
             "Ground" => Rect::from_two_pos(map(-18., 0.), map(18., 21.)),
+            _ if symbol::tall(kind) => Rect::from_two_pos(map(-span, -60.), map(span, 54.)),
             _ => {
                 let top = match kind {
                     "Buzzer" => 37.,
-                    "LED" | "Photoresistor" | "Pushbutton" => 28.,
+                    "LED" | "Photoresistor" | "Pushbutton" | "Limit switch" => 28.,
                     _ => 23.,
                 };
                 Rect::from_two_pos(map(-span, -top), map(span, if labels.len() == 3 { 32. } else { 18. }))

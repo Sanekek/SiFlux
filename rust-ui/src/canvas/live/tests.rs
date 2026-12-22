@@ -222,3 +222,67 @@ fn esp_dividers_show_native_codes_and_adjust_the_selected_control() {
         }
     }
 }
+
+#[test]
+fn a_relay_lights_its_loads_and_sounds_its_buzzer() {
+    let graph = json!({"version":2,
+        "parts":{"uno":"Uno Rev3","K1":"Relay","M1":"DC motor","BZ1":"Buzzer","D1":"LED","R1":"Resistor"},
+        "layout":{"uno":[350,30],"K1":[60,50],"M1":[60,250],"BZ1":[60,350],"D1":[600,50],"R1":[600,150]},
+        "wires":[["K1.VCC","uno.5V"],["K1.IN","uno.D7"],["K1.GND","uno.GND"],["K1.COM","uno.5V"],
+            ["K1.NO","M1.+"],["M1.-","uno.GND"],["K1.NO","BZ1.+"],["BZ1.-","uno.GND"],
+            ["K1.NC","R1.1"],["R1.2","D1.A"],["D1.K","uno.GND"]]});
+    let mut b = Board::new(&graph.to_string());
+    let lit = |b: &Board, id: &str| {
+        let live = Live { sample: b.sample, contacts: &b.contacts, loads: &b.canvas.live.loads.active };
+        paint::symbol_state(&b.canvas.info, id, Some(live)).lit
+    };
+    let low = Sample { ready: true, outputs: 1 << 7, ..Default::default() };
+    let high = Sample { levels: 1 << 7, ..low };
+    for (sample, on) in [(low, false), (high, true), (low, false)] {
+        b.sample = sample;
+        b.frame(vec![]);
+        assert_eq!([lit(&b, "K1"), lit(&b, "M1"), lit(&b, "BZ1"), lit(&b, "D1")], [on, on, on, !on]);
+        assert_eq!(b.canvas.buzzer_active(sample, false), on);
+    }
+    // The buzzer is heard while the code covers the circuit.
+    assert!(b.canvas.buzzer_active(high, false));
+}
+
+#[test]
+fn an_rgb_led_lights_each_color_and_names_its_pins() {
+    let graph = json!({"version":2,
+        "parts":{"uno":"Uno Rev3","RGB1":"RGB LED","R1":"Resistor","R2":"Resistor"},
+        "layout":{"uno":[350,30],"RGB1":[600,50],"R1":[60,50],"R2":[60,150]},
+        "wires":[["R1.1","uno.D9"],["R1.2","RGB1.R"],["R2.1","uno.D10"],["R2.2","RGB1.G"],["RGB1.K","uno.GND"]]});
+    let mut b = Board::new(&graph.to_string());
+    b.sample = Sample { ready: true, outputs: 0b11 << 9, levels: 1 << 10, ..Default::default() };
+    b.label("RGB1.R");
+    b.label("RGB1.G");
+    let live = Live { sample: b.sample, contacts: &b.contacts, loads: &b.canvas.live.loads.active };
+    assert_eq!(paint::symbol_state(&b.canvas.info, "RGB1", Some(live)).colors, [false, true, false]);
+    b.click(b.part("RGB1"));
+    assert_eq!(b.canvas.live.items[b.canvas.live.selected.unwrap()].part, "RGB1");
+}
+
+#[test]
+fn sliders_start_at_the_saved_level_and_stop_at_its_limits() {
+    let graph = json!({"version":2,"parts":{"uno":"Uno Rev3","TH1":"Thermistor","R1":"Resistor"},
+        "layout":{"uno":[350,30],"TH1":[60,50],"R1":[60,180]},
+        "controls":{"TH1":{"level":{"start":20,"min":10,"max":60}}},
+        "wires":[["R1.1","uno.5V"],["R1.2","TH1.1"],["TH1.1","uno.A0"],["TH1.2","uno.GND"]]});
+    let mut b = Board::new(&graph.to_string());
+    assert_eq!(b.contacts.adc["TH1"], 600);
+    b.label("20.0 °C");
+    b.label("Temperature");
+    let sensor = b.part("TH1");
+    b.frame(vec![Event::PointerMoved(sensor)]);
+    b.frame(vec![pointer(sensor, true)]);
+    b.frame(vec![Event::PointerMoved(sensor + vec2(100., 0.))]);
+    assert_eq!(b.contacts.adc["TH1"], 850);
+    b.frame(vec![Event::PointerMoved(sensor + vec2(400., 0.))]);
+    assert_eq!(b.contacts.adc["TH1"], 1000);
+    b.frame(vec![Event::PointerMoved(sensor - vec2(400., 0.))]);
+    assert_eq!(b.contacts.adc["TH1"], 500);
+    b.frame(vec![pointer(sensor, false)]);
+    assert_eq!(b.graph, graph);
+}

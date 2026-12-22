@@ -1,7 +1,10 @@
 //! Explicit standalone analyses. The editor never executes a sketch or a
 //! project-supplied netlist, and drops results as soon as the snapshot changes.
 use super::*;
-use embedded_lab::desktop::analog::{self, Analysis, Drive, Setting, Trace};
+use embedded_lab::desktop::{
+    Start,
+    analog::{self, Analysis, Drive, Setting, Trace},
+};
 use std::thread::JoinHandle;
 
 #[derive(Default)]
@@ -30,11 +33,10 @@ impl Panel {
         self.steps = 512;
         self.milliseconds = 10.;
         for (id, c) in info["components"].as_object().into_iter().flatten() {
-            let control = match c["kind"].as_str() {
-                Some("Photoresistor") => Setting::Light(0.5),
-                Some("Potentiometer") => Setting::Wiper(0.5),
-                Some("Pushbutton" | "Switch") => Setting::Closed(false),
-                _ => continue,
+            let control = match control::start(c) {
+                Some(Start::On(on)) => Setting::Closed(on),
+                Some(Start::Level { start, .. }) => Setting::Level(start.into()),
+                None => continue,
             };
             self.controls.insert(id.clone(), control);
         }
@@ -111,7 +113,7 @@ impl Panel {
         }
     }
 
-    fn controls(&mut self, ui: &mut Ui) -> bool {
+    fn controls(&mut self, ui: &mut Ui, info: &Value) -> bool {
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
             changed |= ui.selectable_value(&mut self.transient, false, "DC").changed();
@@ -138,17 +140,27 @@ impl Panel {
             changed |= ui.button("Run").clicked();
         });
         for (id, setting) in &mut self.controls {
+            let component = &info["components"][id];
             ui.push_id(id, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.monospace(id);
                     match setting {
-                        Setting::Wiper(w) => {
-                            changed |= ui.add(Slider::new(w, 0.0..=1.).text("Wiper 1 → 2")).changed()
+                        Setting::Level(value) => {
+                            let Some(level) = Level::of(component) else { return };
+                            let name = match level.name {
+                                "Wiper" => "Wiper 1 → 2",
+                                name => name,
+                            };
+                            let slider = Slider::new(value, level.min.into()..=level.max.into())
+                                .max_decimals(1)
+                                .suffix(level.suffix())
+                                .text(name);
+                            changed |= ui.add(slider).changed()
                         }
-                        Setting::Light(l) => {
-                            changed |= ui.add(Slider::new(l, 0.0..=1.).text("Dark → bright")).changed()
+                        Setting::Closed(on) => {
+                            let kind = component["kind"].as_str().unwrap_or_default();
+                            changed |= ui.checkbox(on, control::states(kind)[1]).changed()
                         }
-                        Setting::Closed(on) => changed |= ui.checkbox(on, "Closed").changed(),
                         Setting::Drive(d) => {
                             for (value, label) in [
                                 (Drive::Floating, "Hi-Z"),
@@ -191,7 +203,7 @@ impl Panel {
             .vscroll(true)
             .show(ui.ctx(), |ui| {
                 ui.colored_label(MUTED, format!("{} · standalone · no firmware", analog::MODEL));
-                if self.controls(ui) {
+                if self.controls(ui, info) {
                     self.pending = true;
                     self.result = None;
                     self.error.clear();
@@ -213,24 +225,28 @@ impl Panel {
         self.open = open;
     }
 
-    pub fn active(&self, id: &str, kind: &str) -> bool {
+    /// How a part looks at the selected time, once the analysis is open.
+    pub fn state(&self, id: &str, component: &Value) -> Option<symbol::State> {
         if !self.open {
-            return false;
+            return None;
         }
-        let Some(t) = &self.result else { return false };
-        if kind == "Fuse" {
-            return t.tripped.get(id).is_some_and(|time| *time <= t.samples[self.cursor].seconds);
+        let mut state = symbol::State::default();
+        match self.controls.get(id) {
+            Some(Setting::Closed(on)) => state.lit = *on,
+            Some(Setting::Level(level)) => {
+                state.setting = Level::of(component).map(|range| range.share(*level));
+            }
+            _ => (),
         }
-        if matches!(self.controls.get(id), Some(Setting::Closed(true))) {
-            return true;
-        }
-        let Some(i) = t.branches.iter().position(|name| name == id) else { return false };
-        let current = t.samples[self.cursor].amps[i];
-        match kind {
-            "Buzzer" => current >= 0.008,
-            "Diode" | "LED" => current > 1e-6,
-            _ => false,
-        }
+        let Some(trace) = &self.result else { return Some(state) };
+        let sample = &trace.samples[self.cursor];
+        let active = |name: &str| {
+            let branch = trace.branches.iter().position(|branch| branch == name);
+            branch.is_some_and(|i| embedded_lab::desktop::part_active(component, sample.amps[i]))
+        };
+        state.lit |= active(id) || trace.tripped.get(id).is_some_and(|time| *time <= sample.seconds);
+        state.colors = ["R", "G", "B"].map(|color| active(&format!("{id}.{color}")));
+        Some(state)
     }
 }
 

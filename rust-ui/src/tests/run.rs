@@ -16,7 +16,7 @@ fn serial_search_copy_and_clear_preserve_measurement() {
     let icon = |name: &str| ctx.read_response(Id::new(("serial", false, name))).unwrap().rect.center();
     click(&mut app, &ctx, icon("Autoscroll"));
     click(&mut app, &ctx, icon("Timestamps"));
-    press(&mut app, "Search output");
+    press(&mut app, "Search output…");
     let output = frame(&mut app, &ctx, vec![Event::Text("pass".into())]);
     assert!(labels(output).contains("PASS 2 Hz"));
     assert_eq!(clipboard_at(&mut app, &ctx, icon("Copy output")), "[~0.000 s] PASS 2 Hz\r\n");

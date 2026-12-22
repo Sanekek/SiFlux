@@ -29,7 +29,10 @@ folder. If one is interrupted, SiFlux puts the folder back when it next opens.
 | Ctrl+O, Ctrl+S, Ctrl+Shift+S | Open, save, save a copy |
 | Ctrl+B, F5, Shift+F5 | Build, run live, run a fixed check |
 | Ctrl+U | Upload review |
-| Ctrl+F, F3, Ctrl+G, F8 | Find, repeat, go to line, next diagnostic |
+| Ctrl+F | Find in every file of the sketch, starting with the selected text |
+| Enter, Shift+Enter; F3, Shift+F3 | Next and previous match, in the search; in the code |
+| Ctrl+G, F8 | Go to line, next diagnostic |
+| Alt+1, Alt+2 (Cmd+1, Cmd+2 on macOS) | Show code, show wiring |
 | Ctrl+Tab, Ctrl+W | Switch tab, close tab |
 | Ctrl+Shift+E, Ctrl+Shift+I | Files, Libraries |
 | R, Delete, Ctrl+C/X/V/Z | Rotate, remove, copy, cut, paste, undo parts |
@@ -70,6 +73,8 @@ Works with AVR boards in the simulator, on every system.
 
 Drag parts from the library or press Enter to place them. Click two pins to
 connect them; click again to disconnect. Double-click a value to edit it.
+**Properties** below the library also sets how a switch, sensor or potentiometer
+[starts](simulation.md#start-states) and how far its slider goes.
 Right-click the board for **Add pin…**. Boards show only the pins you use;
 optional `board_slots` in the file record them. Middle-drag or hold Space to
 pan and scroll to zoom. See [simulation](simulation.md) for what runs.

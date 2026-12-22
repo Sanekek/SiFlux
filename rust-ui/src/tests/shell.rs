@@ -77,32 +77,125 @@ fn new_file_focus_validation_and_keyboard_actions() {
 }
 
 #[test]
-fn compact_search_repeats_after_collapsing() {
+fn code_search_is_an_icon_until_it_is_used() {
     let (_fixture, mut app, ctx) = desktop();
     app.new_project("RGB");
     app.wiring = false;
-    app.project.files.insert(
-        app.active.clone(),
-        "first
-needle
-needle"
-            .into(),
-    );
+    let (icon, field) = (Id::new("find-in-sketch"), Id::new("editor-find"));
+    let place = |id| ctx.read_response(id).map(|res| res.rect);
+    let focused = || ctx.memory(|m| m.has_focus(field));
+    let settle = |app: &mut App| (0..2).for_each(|_| drop(frame(app, &ctx, vec![])));
+    settle(&mut app);
+    assert!(place(field).is_none());
+    let rest = place(icon).unwrap();
+    assert!(rest.width() <= 30.);
+    // It opens to the left at once, and takes the keyboard.
+    click(&mut app, &ctx, rest.center());
     frame(&mut app, &ctx, vec![]);
-    let find = Id::new("find-in-tab");
-    click(&mut app, &ctx, ctx.read_response(find).unwrap().rect.center());
-    frame(&mut app, &ctx, vec![]);
-    assert!(ctx.memory(|m| m.has_focus(Id::new("editor-find"))));
-    frame(&mut app, &ctx, vec![Event::Text("needle".into())]);
-    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
-    frame(&mut app, &ctx, vec![]);
-    assert_eq!(app.editor.line, 1);
-    assert!(ctx.read_response(find).is_some());
-    frame(&mut app, &ctx, vec![key(Key::F3, Modifiers::NONE)]);
-    frame(&mut app, &ctx, vec![]);
-    assert_eq!(app.editor.line, 2);
+    let wide = place(field).unwrap();
+    assert!(focused() && wide.width() > 180. && wide.right() <= rest.right());
+    frame(&mut app, &ctx, vec![Event::Text("no".into())]);
+    assert!(dialog_labels(&mut app, &ctx).contains("no"));
+    assert_eq!(place(field), Some(wide));
+    // Leaving puts the icon back where it was.
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    settle(&mut app);
+    assert_eq!((place(field), place(icon)), (None, Some(rest)));
+    // "Go to line" uses the same place, and the search is back after it.
+    frame(&mut app, &ctx, vec![key(Key::G, Modifiers::CTRL)]);
+    settle(&mut app);
+    assert!(focused() && dialog_labels(&mut app, &ctx).contains("Go to line…"));
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    settle(&mut app);
     frame(&mut app, &ctx, vec![key(Key::F, Modifiers::CTRL)]);
-    assert!(ctx.memory(|m| m.has_focus(Id::new("editor-find"))));
+    settle(&mut app);
+    assert!(focused() && !dialog_labels(&mut app, &ctx).contains("Go to line…"));
+}
+
+#[test]
+fn code_search_walks_the_whole_sketch() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("RGB");
+    app.wiring = false;
+    let main = app.active.clone();
+    app.project.files =
+        [(main.clone(), "first\nneedle\nNeedle".into()), ("extra.h".into(), "a\nb\nint needles;".into())].into();
+    app.project.files.insert("other.h".into(), "needle".into());
+    app.panes.tabs = vec![main.clone()];
+    let code = |app: &App| Id::new(("source", app.editor.session, &app.active));
+    let has = |id| ctx.memory(|m| m.has_focus(id));
+    let field = Id::new("editor-find");
+    let press = |app: &mut App, name, modifiers| {
+        frame(app, &ctx, vec![key(name, modifiers)]);
+        frame(app, &ctx, vec![]);
+        frame(app, &ctx, vec![]);
+    };
+    let place = |app: &App| (app.active.clone(), app.editor.line);
+    frame(&mut app, &ctx, vec![]);
+    press(&mut app, Key::F, Modifiers::CTRL);
+    assert!(dialog_labels(&mut app, &ctx).contains("Searches the whole sketch"));
+    // Typing shows the first match and keeps the keyboard.
+    frame(&mut app, &ctx, vec![Event::Text("needle".into())]);
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(place(&app), (main.clone(), 1));
+    let labels = dialog_labels(&mut app, &ctx);
+    assert!(labels.contains("1 of 4") && labels.contains("int needles;"), "{labels}");
+    // Enter goes through the files. A file that was only passed leaves no tab.
+    press(&mut app, Key::Enter, Modifiers::NONE);
+    assert_eq!(place(&app), (main.clone(), 2));
+    press(&mut app, Key::Enter, Modifiers::NONE);
+    assert_eq!(place(&app), ("extra.h".into(), 2));
+    press(&mut app, Key::Enter, Modifiers::NONE);
+    assert_eq!(app.panes.tabs, [main.clone(), "other.h".into()]);
+    press(&mut app, Key::Enter, Modifiers::NONE);
+    assert_eq!((place(&app), has(field)), ((main.clone(), 1), true), "it starts over");
+    assert_eq!(app.panes.tabs, std::slice::from_ref(&main));
+    press(&mut app, Key::Enter, Modifiers::SHIFT);
+    assert_eq!(app.active, "other.h");
+    // Escape puts the cursor on the match and does not end a run. F3 goes on from there.
+    assert!(app.editor.search.takes_escape());
+    press(&mut app, Key::Escape, Modifiers::NONE);
+    assert!(has(code(&app)) && !app.editor.search.takes_escape());
+    assert!(!dialog_labels(&mut app, &ctx).contains("4 of 4"));
+    press(&mut app, Key::F3, Modifiers::NONE);
+    assert_eq!((place(&app), has(code(&app))), ((main.clone(), 1), true));
+    press(&mut app, Key::F3, Modifiers::NONE);
+    assert_eq!(place(&app), (main.clone(), 2));
+    press(&mut app, Key::F3, Modifiers::SHIFT);
+    assert_eq!(place(&app), (main.clone(), 1));
+    assert_eq!(app.project.files[&main], "first\nneedle\nNeedle", "no key reached the code");
+    // Ctrl+F takes the selected text, here the match itself. Options narrow the list.
+    press(&mut app, Key::F3, Modifiers::NONE);
+    press(&mut app, Key::F, Modifiers::CTRL);
+    assert!(dialog_labels(&mut app, &ctx).contains("2 of 4"));
+    dialog_click(&mut app, &ctx, "Word");
+    frame(&mut app, &ctx, vec![]);
+    let labels = dialog_labels(&mut app, &ctx);
+    assert!(labels.contains("of 3") && !labels.contains("int needles;") && has(field), "{labels}");
+    dialog_click(&mut app, &ctx, "Aa");
+    frame(&mut app, &ctx, vec![]);
+    assert!(dialog_labels(&mut app, &ctx).contains("of 1"), "only Needle was selected");
+    dialog_click(&mut app, &ctx, "Aa");
+    dialog_click(&mut app, &ctx, "Word");
+    frame(&mut app, &ctx, vec![]);
+    // A click on a match opens it and leaves the search.
+    dialog_click(&mut app, &ctx, "int needles;");
+    frame(&mut app, &ctx, vec![]);
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!((place(&app), has(code(&app))), (("extra.h".into(), 2), true));
+    assert!(app.panes.tabs.contains(&app.active) && !app.editor.search.takes_escape());
+    // Nothing found says so, also after the field is closed.
+    press(&mut app, Key::F, Modifiers::CTRL);
+    frame(&mut app, &ctx, vec![Event::Text("missing".into())]);
+    assert!(dialog_labels(&mut app, &ctx).contains("Nothing found"));
+    press(&mut app, Key::Escape, Modifiers::NONE);
+    press(&mut app, Key::F3, Modifiers::NONE);
+    assert!(app.notice.contains("No match"));
+    // The wiring has no code search.
+    press(&mut app, Key::F, Modifiers::CTRL);
+    app.wiring = true;
+    frame(&mut app, &ctx, vec![]);
+    assert!(!app.editor.search.takes_escape());
 }
 
 #[test]
@@ -319,4 +412,54 @@ fn a_light_system_theme_does_not_fade_the_text() {
         assert!(visuals.dark_mode && visuals.panel_fill == theme::PANEL, "{system_theme:?}");
         assert_eq!(visuals.text_color(), theme::INK, "{system_theme:?}");
     }
+}
+
+#[test]
+fn code_and_wiring_switch_from_the_top_row_and_the_keyboard() {
+    let (_fixture, mut app, ctx) = desktop();
+    ctx.style_mut(|style| style.animation_time = 0.);
+    // The system also sends the digit as text. It must not end up in the code.
+    let press = |app: &mut App, digit, text: &str, modifiers| {
+        let events = vec![key(digit, modifiers), Event::Text(text.into())];
+        let mut left = 0;
+        let _ = ctx.run(RawInput { events, ..Default::default() }, |ctx| {
+            app.shortcuts(ctx);
+            left = ctx.input(|i| i.events.len());
+        });
+        left
+    };
+    let modifier = crate::shell::view_switch::MODIFIER;
+    let slot = |name| ctx.read_response(Id::new(("view", name))).map(|res| res.rect);
+    // Without wiring there is nothing to switch, and the keys say how to get some.
+    frame(&mut app, &ctx, vec![]);
+    press(&mut app, Key::Num2, "2", modifier);
+    assert!(slot("Code").is_none() && !app.wiring && app.notice.contains("Add wiring to sketch"));
+    app.new_project("RGB");
+    frame(&mut app, &ctx, vec![]);
+    let (code, wiring) = (slot("Code").unwrap(), slot("Wiring").unwrap());
+    assert!(app.wiring && code.right() <= wiring.left() && code.top() < 60.);
+    click(&mut app, &ctx, code.center());
+    assert!(!app.wiring && app.panes.section == 2);
+    let shown = frame(&mut app, &ctx, vec![]);
+    let tab = text_shapes(shown).filter(|(text, ..)| *text == app.active).map(|(_, rect, _)| rect.left());
+    assert!(tab.fold(f32::MIN, f32::max) > wiring.right(), "file tabs start after the switch");
+    assert_eq!((slot("Code"), slot("Wiring")), (Some(code), Some(wiring)), "it stays under the pointer");
+    click(&mut app, &ctx, code.center());
+    assert!(!app.wiring, "the shown view stays");
+    assert_eq!(press(&mut app, Key::Num2, "2", modifier), 0);
+    assert!(app.wiring && app.panes.section == 0);
+    assert_eq!(press(&mut app, Key::Num1, "1", modifier), 0);
+    assert!(!app.wiring);
+    app.panes.section = 3;
+    press(&mut app, Key::Num1, "1", modifier);
+    assert_eq!(app.panes.section, 3, "asking for the shown view changes nothing");
+    for other in [Modifiers::NONE, Modifiers::ALT | Modifiers::CTRL, modifier | Modifiers::SHIFT] {
+        assert_eq!(press(&mut app, Key::Num2, "2", other), 2, "{other:?} still types");
+        assert!(!app.wiring);
+    }
+    // It is still there when every tab is closed.
+    app.close_tab();
+    frame(&mut app, &ctx, vec![]);
+    click(&mut app, &ctx, slot("Wiring").unwrap().center());
+    assert!(app.wiring);
 }

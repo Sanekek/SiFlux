@@ -175,12 +175,9 @@ fn shift_hue(color: Color32, degrees: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(byte(channel(h + 1. / 3.)), byte(channel(h)), byte(channel(h - 1. / 3.)), a)
 }
 
-pub(super) fn symbol_state(
-    comp: &Value,
-    panel: &Value,
-    id: &str,
-    live: Option<(Sample, &Contacts)>,
-) -> symbol::State {
+/// How a part looks: during a run, or as it starts one.
+pub(super) fn symbol_state(info: &Value, id: &str, live: Option<Live>) -> symbol::State {
+    let comp = &info["components"][id];
     let tint = match comp["value"]["color"].as_str() {
         Some("green") => rgb(0x92c9a6),
         Some("blue") => rgb(0x8dbceb),
@@ -188,12 +185,32 @@ pub(super) fn symbol_state(
         Some("white") => rgb(0xf4f5f7),
         _ => rgb(0xeb9388),
     };
-    let Some((sample, contacts)) = live else { return symbol::State { tint, ..Default::default() } };
-    let setting = contacts.adc.get(id).map(|n| *n as f32 / 1000.);
-    let lit = setting == Some(1.) && matches!(comp["kind"].as_str(), Some("Pushbutton" | "Switch"))
-        || panel["outputs"][id].as_u64().is_some_and(|pin| driven_high(sample, pin))
-        || panel["inputs"][id]["pin"].as_u64().is_some_and(|pin| contacts.closed(pin));
-    symbol::State { lit, tint, setting }
+    let level = Level::of(comp);
+    let Some(Live { sample, contacts, loads }) = live else {
+        // A level at its usual start needs no mark.
+        let saved = !info["graph"]["controls"][id].is_null();
+        return symbol::State {
+            tint,
+            lit: level.is_none() && control::start_position(comp) != 0,
+            setting: level.filter(|_| saved).map(|level| level.share(level.start.into())),
+            ..Default::default()
+        };
+    };
+    let panel = &info["interactive"];
+    let position = contacts.adc.get(id).copied();
+    let shines =
+        |id: &str| loads.contains(id) || panel["outputs"][id].as_u64().is_some_and(|pin| driven_high(sample, pin));
+    let input = &panel["inputs"][id];
+    let lit = level.is_none() && position == Some(1000)
+        || shines(id)
+        || input["pin"].as_u64().is_some_and(|pin| contacts.closed(pin) != (input["reversed"] == true));
+    let colors = if comp["kind"] == "RGB LED" {
+        ["R", "G", "B"].map(|color| shines(&format!("{id}.{color}")))
+    } else {
+        [false; 3]
+    };
+    let setting = level.zip(position).map(|(level, position)| level.share(level.level(position)));
+    symbol::State { lit, tint, setting, colors }
 }
 
 impl Canvas {
@@ -202,7 +219,7 @@ impl Canvas {
         p: &Painter,
         view: View,
         pointer: Option<Pos2>,
-        live: Option<(Sample, &Contacts)>,
+        live: Option<Live>,
         overlay: Option<&review::Overlay>,
     ) -> Option<String> {
         let z = view.z;
@@ -300,7 +317,6 @@ impl Canvas {
             parts.set_opacity(0.30);
         }
         let p = &parts;
-        let panel = &self.info["interactive"];
         let pending_net = self.pending.as_deref().and_then(|pin| self.colors.pins.get(pin).copied());
         let pending_tint = self.pending.as_deref().map(|pin| {
             let base = pending_net.map(Net::color).unwrap_or_else(|| self.colors.preview(pin, None));
@@ -346,8 +362,10 @@ impl Canvas {
                     2. * z,
                 ));
             }
-            let mut state = symbol_state(comp, panel, id, live);
-            state.lit |= self.analog.active(id, kind);
+            let mut state = symbol_state(&self.info, id, live);
+            if let Some(analog) = self.analog.state(id, comp) {
+                state = symbol::State { tint: state.tint, ..analog };
+            }
             let uno = id == "uno";
             let compact = uno && self.info["graph"]["version"] == 2;
             if compact {
@@ -411,10 +429,11 @@ impl Canvas {
                 if (readable || (live.is_some() || compact) && uno && z >= 0.43)
                     && !matches!(kind, "Ground" | "Junction")
                 {
+                    let label = name.split('.').next_back().unwrap_or_default();
                     let shift = if uno {
                         -*out * if compact { 51. } else { 39. }
                     } else if out.x == 0. {
-                        vec2(14., 0.)
+                        vec2(10. + 4. * label.len() as f32, 0.)
                     } else {
                         vec2(0., -14.)
                     };
@@ -441,7 +460,7 @@ impl Canvas {
                         p,
                         pt + shift * z,
                         Align2::CENTER_CENTER,
-                        name.split('.').next_back().unwrap_or_default(),
+                        label,
                         (size * z).max(if live.is_some() && uno { 9. } else { 0. }),
                         ink.gamma_multiply(0.804),
                     );

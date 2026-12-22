@@ -151,6 +151,26 @@ pub fn counts(lines: &[Line]) -> (usize, usize) {
     (added, removed)
 }
 
+/// The changed lines with some lines around them, to read in the app. Gaps show as `…`.
+pub fn changes(lines: &[Line]) -> String {
+    let mut out = String::new();
+    for (n, hunk) in hunks(lines, CONTEXT).into_iter().enumerate() {
+        if n > 0 {
+            out.push_str("…\n");
+        }
+        for line in &lines[hunk] {
+            out.push_str(match line.side {
+                Side::Same => "  ",
+                Side::Removed => "- ",
+                Side::Added => "+ ",
+            });
+            out.push_str(line.text);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// Unified diff of `old` and `new` with `---`/`+++` headers, or empty when they match.
 pub fn unified(old: &str, new: &str, from: &str, to: &str) -> String {
     if old == new {
@@ -234,6 +254,15 @@ mod tests {
             }
         }
         assert_eq!((i, j), (a.len(), b.len()));
+    }
+
+    #[test]
+    fn changes_leave_out_distant_lines() {
+        let old: String = (1..=20).map(|n| format!("{n}\r\n")).collect();
+        let new = old.replace("2\r\n3", "2\r\nµ\r\n3").replace("19\r\n", "");
+        let lines = lines(&old, &new);
+        assert_eq!(counts(&lines), (1, 1));
+        assert_eq!(changes(&lines), "  1\n  2\n+ µ\n  3\n  4\n  5\n…\n  16\n  17\n  18\n- 19\n  20\n");
     }
 
     #[test]

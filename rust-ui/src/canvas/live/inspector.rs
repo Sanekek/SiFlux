@@ -93,7 +93,7 @@ fn describe_part(info: &Value, id: &str) -> String {
     format!("{id} · {}", part_description(info, id))
 }
 fn part_description(info: &Value, id: &str) -> String {
-    let c = &info["components"][id];
+    let c = &info["components"][part(id)];
     let kind = c["kind"].as_str().unwrap_or_default();
     let value = property(kind).map(|p| p.display(c)).unwrap_or_default();
     if value.is_empty() { kind.into() } else { format!("{kind} · {value}") }
@@ -140,7 +140,14 @@ impl Row {
                         group = INPUT;
                         let v = &info["interactive"]["inputs"][&item.id];
                         let (name, wiring) = input_mode(v);
-                        mode = if v["active_high"] == true { "Pull-down" } else { "Pull-up" }.into();
+                        mode = if v["driven"] == true {
+                            "Driven"
+                        } else if v["active_high"] == true {
+                            "Pull-down"
+                        } else {
+                            "Pull-up"
+                        }
+                        .into();
                         detail = format!("{name} · {wiring}");
                     } else {
                         group = OUTPUT;
@@ -188,10 +195,13 @@ impl Row {
         for id in devices.iter().map(String::as_str).chain(adjacent) {
             search.push_str(&describe_part(info, id));
         }
-        let led = devices
-            .first()
-            .filter(|id| info["components"][id.as_str()]["kind"] == "LED")
-            .map(|id| paint::symbol_state(&info["components"][id], &info["interactive"], id, None).tint);
+        let led = devices.first().and_then(|id| {
+            match (info["components"][part(id)]["kind"].as_str()?, id.split_once('.')) {
+                ("LED", _) => Some(paint::symbol_state(info, id, None).tint),
+                ("RGB LED", Some((_, color))) => Some(symbol::rgb_tint(color)),
+                _ => None,
+            }
+        });
         Self {
             group,
             pin: pin.into(),
@@ -258,7 +268,7 @@ impl Row {
                     ui.small("Direct net");
                     for end in &self.ends {
                         let id = part(end);
-                        if id == "uno" || self.devices.iter().any(|d| d == id) {
+                        if id == "uno" || self.devices.iter().any(|d| part(d) == id) {
                             ui.label(end);
                         } else {
                             ui.label(format!("{end} · {}", part_description(info, id)));
@@ -435,7 +445,7 @@ impl Inspector {
         self.reveal(
             self.rows
                 .iter()
-                .position(|r| r.devices.iter().any(|d| d == id))
+                .position(|r| r.devices.iter().any(|d| part(d) == id))
                 .or_else(|| self.rows.iter().position(|r| r.ends.iter().any(|p| part(p) == id))),
         );
     }
@@ -470,7 +480,7 @@ impl Canvas {
                 && let Some(i) = self.inspector.hovered.or(self.inspector.selected)
             {
                 for id in &self.inspector.rows[i].devices {
-                    if let Some(device) = self.diagram.parts.get(id) {
+                    if let Some(device) = self.diagram.parts.get(part(id)) {
                         p.rect_stroke(
                             view.rect(device.body()).expand(4.),
                             4.,
@@ -515,7 +525,7 @@ impl Canvas {
             self.live.selected = self.inspector.selected.and_then(|i| {
                 let row = &self.inspector.rows[i];
                 self.live.items.iter().position(|it| row.devices.contains(&it.id)).or_else(|| {
-                    self.live.selected.filter(|&n| row.ends.iter().any(|p| part(p) == self.live.items[n].id))
+                    self.live.selected.filter(|&n| row.ends.iter().any(|p| part(p) == self.live.items[n].part))
                 })
             });
         }
@@ -567,15 +577,9 @@ impl Canvas {
         let s = &mut self.inspector;
         s.hovered = None;
         self.live.hovered = None;
-        let hint = if ui.available_width() < 220. { "Find pin" } else { "Find pin or component" };
-        let search = search_field(
-            ui,
-            ui.id().with("pin-search"),
-            &mut s.query,
-            hint,
-            vec2(ui.available_width(), 30.),
-            FOCUS,
-        );
+        let hint = if ui.available_width() < 220. { "Find pin…" } else { "Find pin or component…" };
+        let search =
+            search_field(ui, ui.id().with("pin-search"), &mut s.query, hint, vec2(ui.available_width(), 30.));
         if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
             s.query.clear();
         }
@@ -739,7 +743,7 @@ impl Canvas {
                                 self.live.items.iter().enumerate().filter(|(_, it)| row.devices.contains(&it.id))
                             {
                                 let card =
-                                    ui.push_id(&item.id, |ui| item.card(ui, sample, contacts, &self.info)).inner;
+                                    ui.push_id(&item.id, |ui| item.card(ui, sample, contacts, &self.live.loads.active, &self.info)).inner;
                                 if card.response.contains_pointer() {
                                     s.hovered = Some(i);
                                     self.live.hovered = Some(index);
@@ -748,7 +752,7 @@ impl Canvas {
                                     self.live.selected = Some(index);
                                 }
                                 if card.inner.locate {
-                                    s.locate = self.diagram.parts.get(&item.id).map(|p| p.mid);
+                                    s.locate = self.diagram.parts.get(&item.part).map(|p| p.mid);
                                 }
                             }
                         }
@@ -771,7 +775,7 @@ impl Canvas {
                         continue;
                     }
                     visible += 1;
-                    let card = ui.push_id(&item.id, |ui| item.card(ui, sample, contacts, &self.info)).inner;
+                    let card = ui.push_id(&item.id, |ui| item.card(ui, sample, contacts, &self.live.loads.active, &self.info)).inner;
                     if reveal && self.live.selected == Some(index) {
                         card.response.scroll_to_me_animation(None, style::ScrollAnimation::none());
                     }
@@ -782,7 +786,7 @@ impl Canvas {
                         self.live.selected = Some(index);
                     }
                     if card.inner.locate {
-                        s.locate = self.diagram.parts.get(&item.id).map(|p| p.mid);
+                        s.locate = self.diagram.parts.get(&item.part).map(|p| p.mid);
                     }
                 }
             }
@@ -804,7 +808,7 @@ impl Canvas {
             if live {
                 ui.small("Qualitative GPIO · pulses may be missed.");
                 if self.info["interactive"]["adc"].is_object() {
-                    ui.small("ADC solver · 100 µs step. Percentages are requested settings. Light is relative.");
+                    ui.small("ADC solver · 100 µs step. Levels are requested settings. Light, moisture and water are relative.");
                 }
             } else if self.info["interactive"].is_object() && !self.standalone_only {
                 ui.small("F5 to simulate");

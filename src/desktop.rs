@@ -5,9 +5,9 @@ pub mod capture;
 #[cfg_attr(not(target_os = "linux"), path = "desktop/ports/unavailable.rs")]
 pub mod ports;
 pub use crate::design::{
-    ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, analog, analog_only,
-    describe, esp_adc, esp_adc_capability, esp_adc_pin, esp_gpio_direction, low_voltage, part_offset, project,
-    wiring_board, wiring_kind,
+    ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, Handle, Start,
+    analog, analog_only, describe, esp_adc, esp_adc_capability, esp_adc_pin, esp_gpio_direction, handle, load,
+    low_voltage, part_active, part_offset, project, unit, wiring_board, wiring_kind,
 };
 pub use crate::live::debug;
 pub use crate::live::esp32::qemu::{EspUartMode, board_uart_mode as esp_uart_mode};
@@ -48,6 +48,19 @@ pub(crate) struct Contact {
     pub pull: bool,
     #[serde(default)]
     pub active_high: bool,
+    /// A sensor or divider drives the pin, so a pull-up does not matter.
+    #[serde(default)]
+    pub driven: bool,
+    /// The contact is closed when the run starts.
+    #[serde(default)]
+    pub closed: bool,
+}
+
+impl Panel {
+    /// The panel command that leaves every contact as it starts.
+    pub fn initial(&self) -> u128 {
+        self.inputs.values().filter(|c| c.closed).fold(0, |mask, c| mask | 1 << (c.pin + 2))
+    }
 }
 
 #[derive(Deserialize)]

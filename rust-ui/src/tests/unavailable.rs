@@ -52,7 +52,13 @@ fn boards_and_uploads_explain_what_is_missing() {
 #[test]
 fn the_bridge_explains_what_is_missing() {
     let (_fixture, mut app, ctx) = desktop();
-    app.apply_preferences(false, false, true, true, true).unwrap();
+    app.dialog = Some(Dialog::ExternalApps(Default::default()));
+    let text = settle(&mut app, &ctx);
+    assert!(text.contains(WHY), "{text}");
+    dialog_click(&mut app, &ctx, "Let external apps connect");
+    assert!(!app.bridge.enabled);
+    // Preferences copied from a Linux computer.
+    app.enable_external_apps(true).unwrap();
     app.poll_bridge(&ctx);
     assert!(app.bridge.error.as_deref().unwrap().contains(WHY) && !app.bridge.listening());
 }

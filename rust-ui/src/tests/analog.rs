@@ -133,7 +133,7 @@ fn esp_analog_examples_follow_every_profile_and_solve_standalone() {
             let mut settings = std::collections::BTreeMap::new();
             if key == "ESP32 Potentiometer" {
                 for (wiper, expected) in [(0., 0.), (0.5, 1.65), (1., 3.3)] {
-                    settings.insert("RV1".into(), Setting::Wiper(wiper));
+                    settings.insert("RV1".into(), Setting::Level(wiper * 100.));
                     let trace = analyze(&bytes, &settings, Analysis::Dc).unwrap();
                     let net = trace.nets.iter().position(|net| net.contains(&format!("uno.GPIO{pin}"))).unwrap();
                     let v = trace.samples.last().unwrap().volts[net];
@@ -142,7 +142,7 @@ fn esp_analog_examples_follow_every_profile_and_solve_standalone() {
             } else {
                 let mut previous = f64::INFINITY;
                 for (light, ldr) in [(0., 1_000_000.), (0.5, 10_000.), (1., 100.)] {
-                    settings.insert("LDR1".into(), Setting::Light(light));
+                    settings.insert("LDR1".into(), Setting::Level(light * 100.));
                     let trace = analyze(&bytes, &settings, Analysis::Dc).unwrap();
                     let net = trace.nets.iter().position(|net| net.contains(&format!("uno.GPIO{pin}"))).unwrap();
                     let v = trace.samples.last().unwrap().volts[net];

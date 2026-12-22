@@ -1,5 +1,9 @@
 //! Assistant sidebar: conversation, composer and provider menus.
 use super::*;
+use crate::{
+    assistant::provider::{LEVELS, Provider},
+    project::{Edit, store::chats::Build},
+};
 
 pub(super) fn agent_icon(p: &Painter, center: Pos2) {
     let mint = rgb(0x83dfc4);
@@ -51,21 +55,80 @@ pub(super) const FUN_STARTERS: &[(&str, &str)] = &[
     ),
 ];
 
-pub(super) fn diff_counts(diff: &str) -> (usize, usize) {
-    let mut adds = 0;
-    let mut dels = 0;
-    for line in diff.lines() {
-        match line.as_bytes() {
-            [b'+', b' ', ..] => adds += 1,
-            [b'-', b' ', ..] => dels += 1,
-            _ => {}
+/// Says which mode the messages below use, where the user changed it.
+fn mode_line(ui: &mut Ui, chat_only: bool) {
+    let label = if chat_only {
+        "Chat only from here. The project and earlier Agent messages are not sent."
+    } else {
+        "Agent from here. Messages include the project."
+    };
+    ui.add_space(10.);
+    ui.separator();
+    ui.add(Label::new(RichText::new(label).size(12.).color(MUTED)).wrap());
+}
+
+fn build_line(ui: &mut Ui, build: &Build) {
+    let (label, detail, color) = match build {
+        Build::Waiting => ("Not built yet", "", MUTED),
+        Build::Built(detail) => ("✔ Built", detail.as_str(), GREEN),
+        Build::Failed(detail) => ("✖ Build failed", detail.as_str(), rgb(0xf0b4b6)),
+    };
+    let text = if detail.is_empty() { label.to_owned() } else { format!("{label} · {detail}") };
+    ui.add_space(4.);
+    ui.add(Label::new(RichText::new(text).size(12.).color(color)).wrap());
+}
+
+/// The changes of one reply: a header that unfolds the diff, and what changed in each file.
+/// `actions` adds buttons to the header. Returns whether the header was clicked.
+fn changes_box(ui: &mut Ui, edit: Option<&Edit>, open: bool, actions: impl FnOnce(&mut Ui)) -> bool {
+    let mut toggled = false;
+    ui.add_space(8.);
+    Frame::new().inner_margin(Margin::ZERO).corner_radius(3).fill(PANEL).stroke(SEP).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        Frame::new().inner_margin(Margin::symmetric(8, 6)).fill(rgb(0x202124)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                if edit.is_some() {
+                    for label in [if open { "▾" } else { "▸" }, "Changes"] {
+                        toggled |=
+                            chat_button(ui, label, ChatBtnStyle::Quiet, true, 26., None, false, None).clicked();
+                    }
+                } else {
+                    ui.strong("Applied changes");
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), actions);
+            });
+            ui.spacing_mut().interact_size.y = 16.;
+            for (name, added, removed) in edit.iter().flat_map(|edit| &edit.files) {
+                ui.horizontal(|ui| {
+                    ui.add_space(9.);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        for (sign, count, color) in [("−", removed, rgb(0xf0b4b6)), ("+", added, rgb(0xb1e5c2))]
+                        {
+                            if *count > 0 {
+                                ui.label(RichText::new(format!("{sign}{count}")).size(12.).color(color));
+                            }
+                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(Label::new(RichText::new(name).size(12.).color(INK)).truncate());
+                        });
+                    });
+                });
+            }
+        });
+        if let Some(edit) = edit.filter(|_| open) {
+            ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), SEP);
+            Frame::new().inner_margin(Margin::symmetric(4, 4)).fill(FIELD).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                show_diff(ui, &edit.diff);
+            });
         }
-    }
-    (adds, dels)
+    });
+    toggled
 }
 
 impl App {
-    pub(super) fn open_api_key_dialog(&mut self, provider: crate::assistant::provider::Provider) {
+    pub(super) fn open_api_key_dialog(&mut self, provider: Provider) {
         self.dialog = Some(Dialog::ApiKey {
             provider,
             key: Default::default(),
@@ -73,7 +136,7 @@ impl App {
             error: String::new(),
         });
     }
-    pub(super) fn provider_meta(&self, provider: crate::assistant::provider::Provider) -> (&'static str, Color32) {
+    pub(super) fn provider_meta(&self, provider: Provider) -> (&'static str, Color32) {
         if provider.client().is_some() {
             if self.agent.missing.contains(&provider) {
                 ("Not installed", rgb(0x6c6e74))
@@ -188,16 +251,37 @@ impl App {
                 }
             }
         }
+        let last = self.agent.messages.len().saturating_sub(1);
+        let mut toggled = None;
+        let mut mode = None;
         for (index, (role, body)) in self.agent.messages.iter().enumerate() {
+            if role == "You" {
+                let chat_only = self.agent.chat_questions.contains(&index);
+                if mode.replace(chat_only).is_some_and(|before| before != chat_only) {
+                    mode_line(ui, chat_only);
+                }
+            }
             chat_message(ui, role, body);
             if let Some(commands) = self.agent.commands.get(&index) {
                 crate::theme::suggested_commands(ui, commands);
             }
-            // The latest change has its own box below while its diff is available.
-            let latest = index + 1 == self.agent.messages.len() && !self.agent.diff.is_empty();
-            if self.agent.edits.contains(&index) && !latest {
-                ui.add_space(4.);
-                ui.label(RichText::new("Changed the project").size(12.).color(MUTED));
+            match self.agent.edits.get(&index) {
+                // The latest change and its build come last, below the status.
+                Some(Some(edit)) if index != last => {
+                    if changes_box(ui, Some(edit), self.panes.changes_open == Some(index), |_| {}) {
+                        toggled = Some(index);
+                    }
+                }
+                Some(None) => {
+                    ui.add_space(4.);
+                    ui.label(RichText::new("Changed the project").size(12.).color(MUTED));
+                }
+                _ => {}
+            }
+            if index != last
+                && let Some(build) = self.agent.builds.get(&index)
+            {
+                build_line(ui, build);
             }
         }
         if let Some(activity) = self.agent.activity() {
@@ -259,91 +343,43 @@ impl App {
                 },
             );
         }
-        let has_diff = !self.agent.diff.is_empty();
+        let edit = self.agent.latest_edit();
         let can_circuit_diff = self.agent.pending.is_none() && self.last_wiring.is_some() && !self.agent.busy();
         let can_undo = self.agent.pending.is_none()
             && !self.agent.busy()
             && self.undo_review.as_ref().is_some_and(|(_, after)| after == &self.project);
-        if has_diff || can_circuit_diff || can_undo {
-            let diff_open = self.panes.changes_open;
-            ui.add_space(8.);
-            Frame::new().inner_margin(Margin::ZERO).corner_radius(3).fill(PANEL).stroke(SEP).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                Frame::new().inner_margin(Margin::symmetric(8, 6)).fill(rgb(0x202124)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        if has_diff {
-                            let (adds, dels) = diff_counts(&self.agent.diff);
-                            let arrow = if diff_open { "▾" } else { "▸" };
-                            let arrow_clicked =
-                                chat_button(ui, arrow, ChatBtnStyle::Quiet, true, 26., None, false, None)
-                                    .clicked();
-                            let title_clicked =
-                                chat_button(ui, "Changes", ChatBtnStyle::Quiet, true, 26., None, false, None)
-                                    .clicked();
-                            if arrow_clicked || title_clicked {
-                                self.panes.changes_open = !diff_open;
-                                ui.ctx().request_repaint();
-                            }
-                            if adds > 0 {
-                                ui.colored_label(rgb(0xb1e5c2), format!("+{adds}"));
-                            }
-                            if dels > 0 {
-                                ui.colored_label(rgb(0xf0b4b6), format!("-{dels}"));
-                            }
-                        } else {
-                            ui.strong("Applied changes");
-                        }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if can_undo
-                                && chat_button(
-                                    ui,
-                                    "Undo changes",
-                                    ChatBtnStyle::Default,
-                                    !self.monitor.busy(),
-                                    26.,
-                                    None,
-                                    false,
-                                    None,
-                                )
-                                .clicked()
-                                && let Some((old, _)) = self.undo_review.take()
-                            {
-                                let result = self.install(old);
-                                self.report(result);
-                                self.agent.build = None;
-                                self.agent.status = "Undone".into();
-                                if has_diff && self.agent.edits.remove(&(self.agent.messages.len() - 1)) {
-                                    self.save_chat();
-                                }
-                            }
-                            if can_circuit_diff
-                                && chat_button(
-                                    ui,
-                                    "Circuit diff",
-                                    ChatBtnStyle::Default,
-                                    !self.monitor.busy(),
-                                    26.,
-                                    None,
-                                    false,
-                                    None,
-                                )
-                                .on_hover_text("View the last applied wiring changes")
-                                .clicked()
-                            {
-                                self.dialog = Some(Dialog::CircuitDiff);
-                            }
-                        });
-                    });
-                });
-                if has_diff && diff_open {
-                    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), SEP);
-                    Frame::new().inner_margin(Margin::symmetric(4, 4)).fill(FIELD).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        show_diff(ui, &self.agent.diff);
-                    });
+        if edit.is_some() || can_circuit_diff || can_undo {
+            let (mut undo, mut circuit) = (false, false);
+            let idle = !self.monitor.busy();
+            let button =
+                |ui: &mut Ui, label| chat_button(ui, label, ChatBtnStyle::Default, idle, 26., None, false, None);
+            let open = self.panes.changes_open == Some(last);
+            if changes_box(ui, edit, open, |ui| {
+                undo = can_undo && button(ui, "Undo changes").clicked();
+                circuit = can_circuit_diff
+                    && button(ui, "Circuit diff").on_hover_text("View the last applied wiring changes").clicked();
+            }) {
+                toggled = Some(last);
+            }
+            if undo && let Some((old, _)) = self.undo_review.take() {
+                let result = self.install(old);
+                self.report(result);
+                self.agent.build = None;
+                self.agent.status = "Undone".into();
+                if self.agent.forget_edit() {
+                    self.save_chat();
                 }
-            });
+            }
+            if circuit {
+                self.dialog = Some(Dialog::CircuitDiff);
+            }
+        }
+        if let Some(build) = self.agent.builds.get(&last) {
+            build_line(ui, build);
+        }
+        if let Some(index) = toggled {
+            self.panes.changes_open = (self.panes.changes_open != Some(index)).then_some(index);
+            ui.ctx().request_repaint();
         }
         let mut trust_action: Option<bool> = None;
         if self.agent.pending.is_none()
@@ -431,6 +467,9 @@ impl App {
             Some(false) => self.agent.build = None,
             None => {}
         }
+        if mode.is_some_and(|before| before != self.agent.chat_only) {
+            mode_line(ui, self.agent.chat_only);
+        }
         ui.add_space(8.);
     }
     pub(super) fn chat(&mut self, ui: &mut Ui) {
@@ -465,7 +504,7 @@ impl App {
             }
             Popup::menu(&button).width(284.).show(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.;
-                use crate::assistant::provider::{Provider, ProviderGroup};
+                use crate::assistant::provider::ProviderGroup;
                 let offered =
                     |group: ProviderGroup| Provider::ALL.iter().filter(move |p| p.group() == group && p.offered());
                 let groups = ProviderGroup::ALL.iter().filter(|&&group| offered(group).next().is_some());
@@ -483,7 +522,7 @@ impl App {
                             ui,
                             choice.label(),
                             Some((meta, meta_color)),
-                            Some(choice),
+                            Some(ChatIcon::Provider(choice)),
                             selected,
                             found,
                             false,
@@ -497,6 +536,18 @@ impl App {
                             provider = choice;
                         }
                     }
+                }
+                // Not a provider: the conversation happens in the other app.
+                ui.add_space(4.);
+                ui.separator();
+                ui.label(RichText::new("EXTERNAL APPS").size(12.).color(MUTED));
+                let (status, color) = self.external_apps_status();
+                let (label, meta) = ("Claude Desktop, Cursor…", Some((status.as_str(), color)));
+                if chat_menu_row(ui, label, meta, Some(ChatIcon::Plug), false, true, false)
+                    .on_hover_text("Chat in another app that reads this project and proposes changes")
+                    .clicked()
+                {
+                    self.dialog = Some(Dialog::ExternalApps(Default::default()));
                 }
             });
             if provider != self.agent.provider {
@@ -563,15 +614,15 @@ impl App {
         );
         ui.painter().rect_filled(stream_rect, 0., PAPER);
         let mut history = pane(ui, stream_rect.shrink2(vec2(10., 2.)), "conversation");
-        if self.agent.diff.is_empty() {
-            self.panes.changes_open = false;
+        if self.panes.changes_open.is_some_and(|index| !self.agent.edits.contains_key(&index)) {
+            self.panes.close_changes();
         }
-        ScrollArea::vertical().stick_to_bottom(!self.panes.changes_open).auto_shrink([false, false]).show(
-            &mut history,
-            |ui| {
+        ScrollArea::vertical()
+            .stick_to_bottom(self.panes.changes_open.is_none())
+            .auto_shrink([false, false])
+            .show(&mut history, |ui| {
                 self.conversation(ui);
-            },
-        );
+            });
 
         // Composer inner layout: [top strip: Agent|Chat left, Turbo + AGENTS.md right] [input box + controls]
         let inner = composer_rect.shrink2(vec2(10., 8.));
@@ -612,7 +663,7 @@ impl App {
                     {
                         res = res.on_hover_text(tip);
                     } else if is_chat {
-                        res = res.on_hover_text("Chat only without sharing project files");
+                        res = res.on_hover_text("Chat only without sharing project files. The conversation stays.");
                     }
                     let hovered = enabled && (res.hovered() || res.has_focus());
                     let fill = if active {
@@ -638,10 +689,7 @@ impl App {
                     }
                 }
             });
-            if chat != self.agent.chat_only {
-                self.agent.reset();
-                self.agent.chat_only = chat;
-            }
+            self.agent.set_chat_only(chat);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.;
                 if !chat {
@@ -727,12 +775,12 @@ impl App {
         let mut send = enter;
         controls.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 6.;
-            let efforts = self.agent.provider.efforts();
             let models = self.agent.choices();
-            // The menu keeps its layout for models without levels; those offer the default only.
-            let has_effort = efforts.len() > 1;
-            let current_effort_raw = efforts.get(self.agent.effort).copied().unwrap_or("Default");
-            let current_effort_disp = crate::assistant::provider::Provider::display_effort(current_effort_raw);
+            let current = models.get(self.agent.model);
+            let efforts =
+                LEVELS.iter().copied().filter(|l| current.is_some_and(|m| m.accepts(l))).collect::<Vec<_>>();
+            let has_effort = !efforts.is_empty();
+            let level = current.and_then(|m| self.agent.level(m));
             let font13 = FontId::monospace(13.);
             let send_text = if busy { "Stop" } else { "Send" };
             let send_w =
@@ -755,16 +803,19 @@ impl App {
                     self.agent.refresh_models(ui.ctx());
                 }
             } else {
-                let current = models.get(self.agent.model);
                 let current_raw = current.map_or("", |m| m.id.as_str());
                 let current_display = current.map(|m| m.display()).unwrap_or_default();
-                let btn_label = if has_effort && self.agent.effort > 0 {
-                    format!("{current_display} · {current_effort_disp}")
-                } else {
-                    current_display.clone()
+                // The client has not named its default yet.
+                let unnamed = self.agent.provider.builtin().first().is_some_and(|m| m.id == current_raw);
+                let btn_label = match level.map(Provider::display_effort) {
+                    Some(level) => format!("{current_display} · {level}"),
+                    None if unnamed && self.agent.catalog.loading() => "Detecting…".to_owned(),
+                    None => current_display.clone(),
                 };
-                let mut tip = if has_effort {
-                    format!("Model: {current_display} ({current_raw})\nThinking Level: {current_effort_disp}")
+                let mut tip = if let Some(level) = level.map(Provider::display_effort) {
+                    format!("Model: {current_display} ({current_raw})\nThinking Level: {level}")
+                } else if unnamed {
+                    format!("{} chooses the model and thinking level", self.agent.provider.label())
                 } else if current_display == current_raw {
                     current_raw.to_owned()
                 } else {
@@ -822,32 +873,16 @@ impl App {
                                 if show_search {
                                     let search_id = ui.id().with("model-filter");
                                     let (srect, _) = ui.allocate_exact_size(vec2(left_w, 30.), Sense::hover());
-                                    let focused = ui.memory(|m| m.has_focus(search_id));
-                                    paint_search_icon(
-                                        ui.painter(),
-                                        pos2(srect.left() + 10., srect.center().y),
-                                        if focused { TEAL } else { MUTED },
-                                    );
-                                    let field_rect = Rect::from_min_max(
-                                        pos2(srect.left() + 24., srect.top() + 3.),
-                                        pos2(srect.right() - 4., srect.bottom() - 4.),
-                                    );
-                                    let resp = pane(ui, field_rect, "model-search-pane").add(
-                                        TextEdit::singleline(&mut self.panes.model_search)
-                                            .id(search_id)
-                                            .hint_text(RichText::new("Search models…").color(MUTED))
-                                            .frame(false)
-                                            .desired_width(field_rect.width()),
+                                    let resp = search_line(
+                                        ui,
+                                        srect,
+                                        search_id,
+                                        TextEdit::singleline(&mut self.panes.model_search),
+                                        "Search models…",
                                     );
                                     if model_btn.clicked() {
                                         resp.request_focus();
                                     }
-                                    let line_color = if focused { SIM } else { BORDER };
-                                    ui.painter().hline(
-                                        srect.x_range(),
-                                        srect.bottom() - 1.,
-                                        Stroke::new(if focused { 1.5_f32 } else { 1_f32 }, line_color),
-                                    );
                                     ui.add_space(4.);
                                 }
                                 let mut any = false;
@@ -873,7 +908,7 @@ impl App {
                                         if row.clicked() {
                                             self.agent.choose_model(idx);
                                             self.panes.model_search.clear();
-                                            if !has_effort {
+                                            if self.agent.level(model).is_none() {
                                                 Popup::close_id(ui.ctx(), pop_id);
                                             }
                                         }
@@ -893,7 +928,7 @@ impl App {
                                 }
                             });
 
-                            // Right column: Thinking Level (when supported by this provider)
+                            // Right column: Thinking Level (when supported by this model)
                             if has_effort {
                                 let sep_x = ui.cursor().left() + 1.;
                                 let top = ui.cursor().top();
@@ -917,16 +952,12 @@ impl App {
                                         );
                                         ui.painter().hline(hrect.x_range(), hrect.bottom() - 1., SEP);
                                         ui.add_space(4.);
-                                        for (idx, &effort) in efforts.iter().enumerate() {
-                                            if !models.get(self.agent.model).is_none_or(|m| m.accepts(effort)) {
-                                                continue;
-                                            }
-                                            let selected = self.agent.effort == idx;
-                                            let label =
-                                                crate::assistant::provider::Provider::display_effort(effort);
+                                        for &effort in &efforts {
+                                            let selected = level == Some(effort);
+                                            let label = Provider::display_effort(effort);
                                             if chat_menu_row(ui, label, None, None, selected, true, true).clicked()
                                             {
-                                                self.agent.effort = idx;
+                                                self.agent.effort = Some(effort);
                                             }
                                         }
                                     },

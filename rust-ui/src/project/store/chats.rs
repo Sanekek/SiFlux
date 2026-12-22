@@ -3,7 +3,7 @@
 use super::{Book, open, private_child};
 use crate::{
     Result,
-    project::{Suggestion, check_name},
+    project::{Edit, Suggestion, check_name},
 };
 use embedded_lab::platform::{Dir, open_own_file};
 use serde::{Deserialize, Serialize};
@@ -57,9 +57,27 @@ pub struct Message {
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<Suggestion>,
-    /// This reply changed the project. The change itself is not kept.
+    /// This reply changed the project.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub edited: bool,
+    /// What it changed. Missing in chats from before SiFlux kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<Edit>,
+    /// Whether the project built with this reply's changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<Build>,
+    /// Asked in Chat only, on the user's messages. Without it the mode of the whole chat counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_only: Option<bool>,
+}
+
+/// The last build of a reply's changes, with a short detail for the user.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Build {
+    Waiting,
+    Built(String),
+    Failed(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -173,6 +191,13 @@ impl Book {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
         }
+    }
+    /// Deletes the chats of projects that were never saved. Pinned ones stay.
+    pub fn clear_unsaved_chats(&self) -> Result<()> {
+        for old in self.chats(UNSAVED)?.entries.iter().filter(|e| !e.header.pinned) {
+            self.delete_chat(UNSAVED, old.id)?;
+        }
+        Ok(())
     }
     /// Removes the least recently used chats over the limit. Pinned and open chats stay.
     pub fn prune_chats(&self, folder: &str, current: Option<u64>) -> Result<()> {

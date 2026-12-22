@@ -1,16 +1,20 @@
 use crate::{Result, run::Contacts, theme::*};
 use eframe::egui::*;
-use embedded_lab::desktop::Sample;
+use embedded_lab::desktop::{Sample, Start};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 mod analog;
 mod board;
 mod buzzer;
+mod control;
 pub(crate) use buzzer::Buzzer;
+use control::Level;
+pub(crate) use control::start_position;
 mod geometry;
 mod library;
 mod live;
+use live::Live;
 pub(crate) use live::PinPrefs;
 mod paint;
 mod review;
@@ -60,6 +64,7 @@ struct CopiedPart {
     body: Rect,
     label: Value,
     property: Value,
+    control: Value,
     rotation: Value,
 }
 #[derive(Default)]
@@ -72,6 +77,8 @@ pub struct Canvas {
     pub inspector_visible: bool,
     pub diff_available: bool,
     pub show_diff: bool,
+    /// Room for the view switch at the start of the toolbar.
+    pub bar_inset: f32,
     colors: paint::WireColors,
     trace: trace::Trace,
     menu: Option<CanvasMenu>,
@@ -89,6 +96,8 @@ pub struct Canvas {
     gesture: Option<Gesture>,
     inline: Option<Inline>,
     field: Option<String>,
+    /// A level that is still being typed or dragged.
+    level: Option<(control::Bound, i16)>,
     error: String,
     library: usize,
     placement: Option<(String, u64)>,
@@ -137,6 +146,9 @@ fn gpio_details(info: &Value, pin: &str, standalone_only: bool) -> Option<Vec<St
 fn input_mode(v: &Value) -> (&'static str, &'static str) {
     let external = v["pull"] == true;
     let active_high = v["active_high"] == true;
+    if v["driven"] == true {
+        return ("INPUT", "driven by the part");
+    }
     match (external, active_high) {
         (true, true) => ("INPUT", "external pull-down, active-high"),
         (true, false) => ("INPUT", "external pull-up, active-low"),
@@ -168,7 +180,7 @@ fn wire(g: &mut Value, a: &str, b: &str) {
     }
 }
 fn remove(g: &mut Value, id: &str, new: Option<&str>) {
-    for field in ["parts", "layout", "properties", "rotations"] {
+    for field in ["parts", "layout", "properties", "controls", "rotations"] {
         if let Some(map) = g.get_mut(field).and_then(Value::as_object_mut)
             && let Some(old) = map.remove(id)
             && let Some(name) = new
@@ -193,10 +205,19 @@ fn next_id(g: &Value, kind: &str) -> String {
     let prefix = match kind {
         "Resistor" => "R",
         "Potentiometer" => "RV",
-        "LED" | "Diode" => "D",
+        "LED" | "Diode" | "Schottky diode" | "Zener diode" => "D",
+        "RGB LED" => "RGB",
         "Capacitor" => "C",
         "Inductor" => "L",
-        "Pushbutton" | "Switch" => "SW",
+        "Pushbutton" | "Switch" | "Slide switch" | "Limit switch" | "Reed switch" | "Tilt switch" => "SW",
+        "Thermistor" => "TH",
+        "Moisture sensor" => "MS",
+        "Water sensor" => "WS",
+        "Motion sensor" => "PIR",
+        "Obstacle sensor" => "IR",
+        "Touch sensor" => "TS",
+        "Relay" => "K",
+        "DC motor" => "M",
         "Battery" => "BT",
         "Photoresistor" => "PR",
         "Fuse" => "F",
@@ -231,12 +252,16 @@ impl Canvas {
         let colors = paint::WireColors::default().updated(&info);
         Self { inspector: live::Inspector::new(&info), info, colors, diagram, routes, ..Default::default() }
     }
-    pub fn buzzer_active(&self, sample: Sample, analog_visible: bool) -> bool {
+    pub fn buzzer_active(&mut self, sample: Sample, analog_visible: bool) -> bool {
+        let buzzer = |id: &str| self.info["components"][id]["kind"] == "Buzzer";
         if sample.ready {
-            return self.panel()["outputs"].as_object().into_iter().flatten().any(|(id, pin)| {
-                self.info["components"][id]["kind"] == "Buzzer"
-                    && pin.as_u64().is_some_and(|n| driven_high(sample, n))
-            });
+            self.live.switch_loads(&self.info, sample);
+            return self.live.loads.active.iter().any(|id| buzzer(id))
+                || self.panel()["outputs"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .any(|(id, pin)| buzzer(id) && pin.as_u64().is_some_and(|n| driven_high(sample, n)));
         }
         analog_visible
             && self.analog.open
@@ -244,7 +269,7 @@ impl Canvas {
                 .as_object()
                 .into_iter()
                 .flatten()
-                .any(|(id, c)| c["kind"] == "Buzzer" && self.analog.active(id, "Buzzer"))
+                .any(|(id, c)| c["kind"] == "Buzzer" && self.analog.state(id, c).is_some_and(|state| state.lit))
     }
     pub fn panel(&self) -> &Value {
         &self.info["interactive"]
@@ -292,6 +317,7 @@ impl Canvas {
         self.info = info;
         self.selected.retain(|id| g["parts"].get(id).is_some());
         self.field = None;
+        self.level = None;
         self.inline = None;
         self.pending = None;
         self.gesture = None;
@@ -312,6 +338,7 @@ impl Canvas {
         if self.selected != ids {
             self.selected = ids;
             self.field = None;
+            self.level = None;
             self.show_library = !self.selected.is_empty();
         }
         self.error.clear();
@@ -375,7 +402,9 @@ impl Canvas {
         for (id, part) in &copy.parts {
             let name = next_id(g, &part.kind);
             g["parts"][&name] = part.label.clone();
-            for (key, value) in [("properties", &part.property), ("rotations", &part.rotation)] {
+            for (key, value) in
+                [("properties", &part.property), ("controls", &part.control), ("rotations", &part.rotation)]
+            {
                 if !value.is_null() {
                     g[key][&name] = value.clone();
                 }
@@ -435,6 +464,7 @@ impl Canvas {
                         body: part.body(),
                         label: g["parts"][id].clone(),
                         property: g["properties"][id].clone(),
+                        control: g["controls"][id].clone(),
                         rotation: g["rotations"][id].clone(),
                     },
                 );
@@ -483,6 +513,16 @@ impl Canvas {
                 next["version"] = json!(2);
                 next["parts"][id] = json!(kind);
                 next["properties"][id] = v.clone();
+            }
+        });
+    }
+    fn change_start(&mut self, g: &mut Value, change: impl Fn(Start) -> Start) {
+        self.edit(g, |canvas, next| {
+            for id in &canvas.selected {
+                if let Some(start) = control::start(&canvas.info["components"][id]) {
+                    next["version"] = json!(2);
+                    next["controls"][id] = json!(change(start));
+                }
             }
         });
     }
@@ -567,12 +607,22 @@ impl Canvas {
         for (kind, note) in [
             ("Potentiometer", "Click the potentiometer to switch HIGH or LOW."),
             ("Photoresistor", "Click the light sensor to switch between dark and light."),
+            ("Thermistor", "Click the thermistor to switch between cold and hot."),
+            (
+                "Moisture sensor",
+                "Click the moisture sensor to switch between dry and wet. Its pin is LOW when wet.",
+            ),
+            ("Water sensor", "Click the water sensor to switch between dry and wet. Its pin is HIGH when wet."),
+            ("Obstacle sensor", "The obstacle sensor is LOW while it sees something."),
+            ("RGB LED", "RGB LED colors light up separately. PWM brightness is not shown."),
+            ("Relay", "Relays switch at once. Loads show their steady state."),
             ("Capacitor", "Capacitors act as open circuits."),
             ("Inductor", "Inductors act as short circuits."),
             ("Fuse", "Fuses stay intact."),
             ("Battery", "Batteries act as ideal supplies."),
             ("Buzzer", "Buzzer sounds when HIGH."),
             ("Diode", "Diodes indicate drive only."),
+            ("Schottky diode", "Schottky diodes indicate drive only."),
         ] {
             if kinds.contains(kind) {
                 notes.push(note);
@@ -663,8 +713,8 @@ impl Canvas {
         }
         self.end_live();
         let r = ui.max_rect();
-        let mut bar =
-            pane(ui, Rect::from_min_size(r.min + vec2(8., 5.), vec2(r.width() - 16., 34.)), "wiring-actions");
+        let area = Rect::from_min_max(r.min + vec2(8. + self.bar_inset, 5.), r.right_top() + vec2(-8., 39.));
+        let mut bar = pane(ui, area, "wiring-actions");
         bar.spacing_mut().item_spacing.x = 5.;
         bar.spacing_mut().button_padding.x = 6.;
         ScrollArea::horizontal().id_salt("circuit-tools").show(&mut bar, |ui| {
@@ -1021,6 +1071,9 @@ impl Canvas {
     }
     pub fn draw(&mut self, ui: &mut Ui, g: &mut Value, sample: Sample, locked: bool, contacts: &mut Contacts) {
         let running = sample.ready;
+        if running {
+            self.live.switch_loads(&self.info, sample);
+        }
         let locked = locked || running;
         let bounds = self.toolbar(ui, g, locked, sample, contacts);
         if locked {
@@ -1181,7 +1234,7 @@ impl Canvas {
             &p,
             view,
             pointer.filter(|_| !running && (response.contains_pointer() || self.gesture.is_some())),
-            running.then_some((sample, &*contacts)),
+            running.then_some(Live { sample, contacts, loads: &self.live.loads.active }),
             None,
         );
         if let Some(pin) = hovered.filter(|_| {

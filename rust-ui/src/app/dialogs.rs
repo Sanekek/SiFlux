@@ -1,12 +1,13 @@
 //! Modal dialogs. `Dialog` holds what is open; `App::dialog` draws it.
 mod build;
 mod close;
+mod external;
 mod file_name;
 
 use crate::{
     App, Project,
     app::preview,
-    assistant::{bridge, keys, provider::Provider},
+    assistant::{keys, provider::Provider},
     device::{board_picker, ports, serial, upload},
     libraries::catalog,
     project::{Snapshot, picker, store},
@@ -14,6 +15,7 @@ use crate::{
     setup, theme,
 };
 use eframe::egui::*;
+pub use external::External;
 
 pub enum Dialog {
     PasteCopy(String, String),
@@ -34,7 +36,13 @@ pub enum Dialog {
     SerialConnect(Box<serial::Flow>),
     Upload(Box<upload::Flow>),
     InterruptedUpload(embedded_lab::desktop::ports::upload::Interrupted),
-    Replace(Project, bool),
+    /// Open a project instead of one with unsaved changes.
+    Replace {
+        project: Project,
+        saved: bool,
+        /// A new sketch or circuit, which also clears the chats of unsaved projects.
+        blank: bool,
+    },
     Close(Option<String>),
     Build(Snapshot, Option<String>),
     Proposal(String),
@@ -61,12 +69,14 @@ pub enum Dialog {
         ai_disabled: bool,
         save_chats: bool,
         confirm_hardware: bool,
-        bridge: bool,
     },
+    ExternalApps(External),
     /// An MCP client asks to work with the open project.
     BridgeAccess {
         connection: u64,
         client: String,
+        /// Shown again after the decision.
+        back: Option<Box<Dialog>>,
     },
     Preview(Box<preview::Preview>),
     ApiKey {
@@ -89,6 +99,7 @@ impl Dialog {
         matches!(
             self,
             Self::FileName { .. }
+                | Self::ExternalApps(_)
                 | Self::Build(..)
                 | Self::Setup(_)
                 | Self::Board(_)
@@ -119,6 +130,10 @@ impl App {
         } else if matches!(dialog, Dialog::ApiKey { .. }) {
             // Undo history in the text field state would otherwise keep key copies.
             ctx.data_mut(|data| data.remove::<eframe::egui::text_edit::TextEditState>(Id::new("api-key")));
+        } else if self.dialog.is_none()
+            && let Dialog::ExternalApps(External { back, .. }) | Dialog::BridgeAccess { back, .. } = dialog
+        {
+            self.dialog = back.map(|dialog| *dialog);
         }
     }
     fn dialog_body(&mut self, ui: &mut Ui, dialog: &mut Dialog) -> bool {
@@ -271,19 +286,20 @@ impl App {
                     keep = false;
                 }
             }
-            Dialog::BridgeAccess { connection, client } => {
+            Dialog::ExternalApps(state) => return self.external_dialog(ui, state),
+            Dialog::BridgeAccess { connection, client, .. } => {
                 let connection = *connection;
-                ui.heading("Allow MCP client?");
+                ui.heading("Allow external app?");
                 ui.add(
                     Label::new(format!(
-                        "“{client}” (name reported by the client) asks to read “{}”: its board, firmware files and \
+                        "“{client}” (name reported by the app) asks to read “{}”: its board, firmware files and \
                          wiring. Its AI provider receives that data. It can propose changes, which open here for \
                          review. Nothing changes without your approval, and it cannot build, run or upload.",
                         self.project.name
                     ))
                     .wrap(),
                 );
-                ui.label("Access lasts until the client disconnects or another project opens.");
+                ui.label("Access lasts until the app disconnects or another project opens.");
                 ui.horizontal(|ui| {
                     if ui.button("Allow").clicked() {
                         self.decide_bridge(connection, true);
@@ -295,7 +311,7 @@ impl App {
                     }
                 });
             }
-            Dialog::Preferences { dev, ai_disabled, save_chats, confirm_hardware, bridge } => {
+            Dialog::Preferences { dev, ai_disabled, save_chats, confirm_hardware } => {
                 ui.heading("Preferences");
                 ui.checkbox(ai_disabled, "Disable AI features");
                 ui.label("Stops assistant requests and usage checks, clears the open chat and unsent messages, and hides AI controls. Saved chats and project files stay unchanged.");
@@ -308,26 +324,19 @@ impl App {
                         ))
                         .wrap(),
                     );
-                    ui.checkbox(bridge, "MCP bridge for external clients");
-                    ui.add(
-                        Label::new(
-                            "Lets Claude Desktop, Cursor and other MCP clients run `siflux mcp` to read the open project after you allow each connection, and send changes for review here. Only your user account can connect, through a private socket. No builds, runs or hardware.",
-                        )
-                        .wrap(),
-                    );
-                    let status = match (&self.bridge.error, self.bridge.path()) {
-                        (Some(error), _) => error.clone(),
-                        (None, Some(path)) => format!(
-                            "Listening at {} · {} connected",
-                            path.display(),
-                            self.bridge.connections()
-                        ),
-                        (None, None) => "Off".into(),
-                    };
-                    ui.add(Label::new(RichText::new(status).color(theme::MUTED)).wrap());
-                    if ui.button("Copy client setup").on_hover_text("MCP server entry for this SiFlux binary").clicked() {
-                        ui.ctx().copy_text(bridge::setup());
-                        self.notice = "Client setup copied".into();
+                });
+                ui.horizontal(|ui| {
+                    let (status, color) = self.external_apps_status();
+                    ui.label("External apps (MCP):");
+                    ui.label(RichText::new(status).color(color));
+                    let setup = ui.add_enabled(!*ai_disabled && !self.ai_disabled, Button::new("Set up…"));
+                    if setup.on_hover_text("Work on this project from Claude Desktop, Cursor and others").clicked()
+                    {
+                        let (dev, ai_disabled, save_chats, confirm_hardware) =
+                            (*dev, *ai_disabled, *save_chats, *confirm_hardware);
+                        let draft = Dialog::Preferences { dev, ai_disabled, save_chats, confirm_hardware };
+                        self.dialog = Some(Dialog::ExternalApps(External::over(draft)));
+                        keep = false;
                     }
                 });
                 ui.separator();
@@ -349,7 +358,7 @@ impl App {
                     .wrap(),
                 );
                 if ui.button("Apply").clicked() {
-                    match self.apply_preferences(*dev, *ai_disabled, *save_chats, *confirm_hardware, *bridge) {
+                    match self.apply_preferences(*dev, *ai_disabled, *save_chats, *confirm_hardware) {
                         Ok(()) => {
                             self.notice = "Ready".into();
                             keep = false;
@@ -427,11 +436,13 @@ impl App {
                     }
                 });
             }
-            Dialog::Replace(p, saved) => {
+            Dialog::Replace { project, saved, blank } => {
                 ui.heading("Discard unsaved changes?");
+                if *blank && !self.ai_disabled {
+                    ui.label("Chats from unsaved projects are deleted too. Pinned chats stay.");
+                }
                 if ui.button("Discard and continue").clicked() {
-                    let r = self.replace(p.clone(), *saved);
-                    self.report(r);
+                    self.switch(project.clone(), *saved, *blank);
                     keep = false;
                 }
             }
@@ -445,14 +456,14 @@ impl App {
                 });
                 if ui.button("Preview").clicked() && self.finish_fields() {
                     match self.project.review(reply, self.canvas.free) {
-                        Ok((next, diff)) if next.graph != self.project.graph => {
-                            match self.review_wiring(next, diff, None) {
+                        Ok((next, edit)) if next.graph != self.project.graph => {
+                            match self.review_wiring(next, edit, None) {
                                 Ok(()) => keep = false,
                                 Err(e) => self.notice = e.to_string(),
                             }
                         }
-                        Ok((next, diff)) => {
-                            self.dialog = Some(Dialog::Review(self.project.clone(), next, diff));
+                        Ok((next, edit)) => {
+                            self.dialog = Some(Dialog::Review(self.project.clone(), next, edit.diff));
                             keep = false;
                         }
                         Err(e) => self.notice = e.to_string(),

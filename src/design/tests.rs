@@ -36,7 +36,7 @@ fn digital_library_models_share_ground_and_preserve_physical_nets() {
     assert_eq!(
         before["interactive"],
         json!({"inputs":{
-        "pot":{"pin":2,"toggle":true,"pull":true},
+        "pot":{"pin":2,"toggle":true,"pull":true,"driven":true},
         "sensor":{"pin":3,"toggle":true,"pull":true}
     },"outputs":{"buzz":4,"d":5}})
     );

@@ -1,6 +1,6 @@
 use crate::{
     Result,
-    project::{Project, Snapshot},
+    project::{Project, Snapshot, store::chats::Build},
     theme::*,
 };
 use eframe::egui::*;
@@ -83,8 +83,24 @@ pub struct Contacts {
     held: u128,
     held_adc: Option<String>,
     pub stop: bool,
+    placed: bool,
 }
 impl Contacts {
+    /// Put every part where the circuit says a run starts. Later calls change nothing.
+    pub fn place(&mut self, info: &Value) {
+        if std::mem::replace(&mut self.placed, true) {
+            return;
+        }
+        let plan = &info["interactive"];
+        for input in plan["inputs"].as_object().into_iter().flat_map(|inputs| inputs.values()) {
+            if let (Some(pin @ 0..=69), true) = (input["pin"].as_u64(), input["closed"] == true) {
+                self.closed |= 1 << pin;
+            }
+        }
+        for id in plan["adc"]["controls"].as_object().into_iter().flat_map(|controls| controls.keys()) {
+            self.adc.insert(id.clone(), crate::canvas::start_position(&info["components"][id]));
+        }
+    }
     pub fn press(&mut self, input: &Value, shift: bool) {
         if let Some(pin @ 0..=69) = input["pin"].as_u64() {
             let mask = 1 << pin;
@@ -148,10 +164,11 @@ pub struct Monitor {
     build: build_view::BuildView,
     pub jump: Option<(String, usize)>,
     serial: serial::SerialView,
-    playback: Option<Instant>,
     pub baud: u32,
     pub zoom: bool,
     preview: bool,
+    /// The person ended the last run.
+    cancelled: bool,
     /// What the sketch used that the simulator does not model.
     pub unmodeled: Vec<String>,
 }
@@ -161,6 +178,14 @@ impl Monitor {
     }
     pub fn build_progress(&self) -> (u8, String) {
         self.worker.as_ref().map(|w| w.op.build_progress()).unwrap_or_default()
+    }
+    /// How the build of this run went, once that is known.
+    pub fn build_outcome(&self) -> Option<Build> {
+        if self.busy() {
+            // The last stage is the simulation, so the build itself was fine.
+            return (self.build_progress().0 == 100).then(|| Build::Built(String::new()));
+        }
+        self.build.report.as_ref()?.outcome(self.cancelled)
     }
     pub fn build_elapsed(&self) -> Option<Duration> {
         self.build.started.map(|t| t.elapsed())
@@ -177,6 +202,13 @@ impl Monitor {
         });
         let task = op.clone();
         let identity = analyzer::fingerprint(&snapshot.bytes);
+        let mut contacts = Contacts::default();
+        if let Some(info) = snapshot.project.check()? {
+            contacts.place(&info);
+            // The sketch may read its inputs before this window draws again.
+            op.panel(contacts.command());
+            op.adc_controls(&contacts.adc);
+        }
         let handle = thread::Builder::new().name("siflux-build".into()).spawn(move || {
             let result = match crate::setup::tools() {
                 Ok(path) => task.run_with_tools(&snapshot.bytes, Some(&path)),
@@ -189,6 +221,7 @@ impl Monitor {
         let live_plain = snapshot.live && snapshot.project.graph.is_none();
         let serial_open = (self.tab == 2 && interactive) || live_plain;
         self.reset_run();
+        self.contacts = contacts;
         self.analyzer.identity = identity;
         self.live_plain = live_plain;
         if serial_open {
@@ -217,7 +250,6 @@ impl Monitor {
     pub(crate) fn set_physical(&mut self, session: crate::device::serial::Physical) {
         self.baud = session.baud;
         self.serial.cleared = 0;
-        self.playback = None;
         self.physical = Some(session);
     }
     pub(crate) fn disconnect_physical(&mut self) {
@@ -236,6 +268,7 @@ impl Monitor {
     pub fn cancel(&mut self) {
         if let Some(worker) = &mut self.worker {
             worker.op.cancel();
+            self.cancelled = true;
             if let Some(debug) = &mut worker.debug {
                 debug.asked = Some(Instant::now());
             }
@@ -247,6 +280,12 @@ impl Monitor {
         let (op, handle) = (Default::default(), thread::spawn(|| Value::Null));
         self.worker = Some(Worker { op, handle, interactive: true, debug: Some(DebugRun::default()) });
         self.sample.ready = true;
+    }
+    /// Look like a finished run with this result.
+    #[cfg(test)]
+    pub fn pretend_result(&mut self, project: &Project, board: &str, result: Value) {
+        self.source = Some((project.clone(), board.into()));
+        self.finish(result);
     }
     fn debug_run(&mut self) -> Option<(&Operation, &mut DebugRun)> {
         let worker = self.worker.as_mut()?;
@@ -389,7 +428,7 @@ impl Monitor {
         out.show = true;
         out.baud = 9600;
         out.data = if wiring {
-            "Drag a part from the library. Click two pins to wire them. Esc cancels.\nShow code edits firmware. Analog plots voltages and currents without firmware. F5 runs supported digital circuits."
+            "Drag a part from the library. Click two pins to wire them. Esc cancels.\nThe switch above opens the code. Analog plots voltages and currents without firmware. F5 runs supported digital circuits."
         } else {
             "Ctrl+B      Compile for the selected board.\nF5          Run a live interactive simulation with the Serial monitor.\nShift+F5    Check AVR D13 or supported ESP GPIO13 registers over four virtual seconds."
         }.into();
@@ -401,7 +440,6 @@ impl Monitor {
         out.tab = 2;
         out.baud = 115200;
         out.uart = (text.len() as u64, text.into_bytes());
-        out.playback = Some(Instant::now());
         out.data = "Dev preview · sample serial stream".into();
         out.preview = true;
         out
@@ -467,8 +505,10 @@ impl Monitor {
             295.
         } else if self.physical.is_some() {
             460.
-        } else {
+        } else if matches!(self.destination, Destination::Board(_)) {
             410.
+        } else {
+            320.
         };
         let second_line = (self.tab == 0 || self.tab == 2) && area.width() - left < controls_need;
         if self.tab == 0 || self.tab == 2 {
@@ -484,7 +524,7 @@ impl Monitor {
             if self.tab == 0 {
                 self.build.controls(&mut pane(ui, controls, "build-controls"));
             } else {
-                self.replay_controls(&mut pane(ui, controls, "serial-replay"));
+                self.serial_controls(&mut pane(ui, controls, "serial-controls"));
             }
         }
         let rect = Rect::from_min_max(r.min + vec2(0., if second_line { 73. } else { 41. }), r.max);

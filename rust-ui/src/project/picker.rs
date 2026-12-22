@@ -207,7 +207,7 @@ impl Sketches {
                 activate = i.consume_key(Modifiers::NONE, Key::Enter);
             });
         }
-        let search = search_field(ui, id, &mut self.query, "Search sketches", size, MUTED);
+        let search = search_field(ui, id, &mut self.query, "Search sketches…", size);
         let query = self.query.trim().to_ascii_lowercase();
         let names: Vec<_> = self
             .names

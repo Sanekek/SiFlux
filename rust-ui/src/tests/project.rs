@@ -75,8 +75,8 @@ fn snapshots_exclude_instructions_and_validate_board_and_contacts() {
 fn proposal_limits_and_explicit_review() {
     let p = Project::new("Blink");
     let mut reply = json!({"summary":"change","files":[{"name":"timing.h","text":"// new"}],"parts":[],"remove":[],"connect":[],"disconnect":[],"action":"none","contact":0});
-    let (next, diff) = p.review(&reply.to_string(), false).unwrap();
-    assert!(diff.contains("+ // new"));
+    let (next, edit) = p.review(&reply.to_string(), false).unwrap();
+    assert!(edit.diff.contains("+ // new"));
     assert_ne!(next, p);
     reply["action"] = json!("build");
     assert!(p.review(&reply.to_string(), false).is_err());

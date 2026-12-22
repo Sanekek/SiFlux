@@ -164,11 +164,13 @@ pub struct Proposal {
 
 #[derive(Default)]
 pub struct Bridge {
-    /// The user turned the bridge on in Preferences.
+    /// The user turned the bridge on.
     pub enabled: bool,
     pub error: Option<String>,
     listener: Option<Listener>,
     events: Option<Receiver<Event>>,
+    /// Connections that made a request, with the names they reported.
+    pub clients: Vec<(u64, String)>,
     /// Connections the user allowed, with the project they were allowed to read.
     pub approved: Vec<(u64, String)>,
     pub denied: Vec<u64>,
@@ -201,7 +203,7 @@ impl Bridge {
     }
 
     /// Starts listening once when enabled. A failure is kept until the
-    /// preference is applied again, so nothing retries in the background.
+    /// user turns it on again, so nothing retries in the background.
     pub fn ensure(&mut self, allowed: bool, ctx: &Context) {
         if !(self.enabled && allowed) {
             self.stop();
@@ -244,6 +246,7 @@ impl Bridge {
                     let Ok(copy) = stream.try_clone() else { continue };
                     list.push((next, copy));
                     drop(list);
+                    ctx.request_repaint();
                     let (send, open, ctx, id) = (send.clone(), open.clone(), ctx.clone(), next);
                     let _ = thread::Builder::new().name("siflux-bridge-client".into()).spawn(move || {
                         let _ = serve(stream, id, send.clone(), ctx.clone());
@@ -274,8 +277,9 @@ impl Bridge {
         }
         self.events = None;
         for call in self.parked.drain(..) {
-            call.fail("The SiFlux bridge was turned off.");
+            call.fail("External apps were turned off in SiFlux.");
         }
+        self.clients.clear();
         self.approved.clear();
         self.denied.clear();
         self.asking = None;
@@ -304,6 +308,7 @@ impl Bridge {
     }
 
     pub fn closed(&mut self, connection: u64) {
+        self.clients.retain(|(id, _)| *id != connection);
         self.approved.retain(|(id, _)| *id != connection);
         self.denied.retain(|id| *id != connection);
         self.parked.retain(|c| c.connection != connection);
@@ -353,12 +358,17 @@ impl crate::App {
             self.decide_bridge(connection, false);
         }
         if self.bridge.asking.is_none()
-            && self.dialog.is_none()
             && let Some(call) = self.bridge.parked.first()
+            // The user may still be in the window that explains how to connect.
+            && matches!(self.dialog, None | Some(crate::Dialog::ExternalApps(_)))
         {
+            let back = match self.dialog.take() {
+                Some(crate::Dialog::ExternalApps(external)) => external.back,
+                _ => None,
+            };
             self.bridge.asking = Some(call.connection);
-            let client = call.client.clone();
-            self.dialog = Some(crate::Dialog::BridgeAccess { connection: call.connection, client });
+            let (connection, client) = (call.connection, call.client.clone());
+            self.dialog = Some(crate::Dialog::BridgeAccess { connection, client, back });
         }
     }
 
@@ -377,6 +387,8 @@ impl crate::App {
         if self.ai_disabled {
             return call.fail("AI features are disabled in SiFlux.");
         }
+        self.bridge.clients.retain(|(id, _)| *id != call.connection);
+        self.bridge.clients.push((call.connection, call.client.clone()));
         if self.bridge.denied.contains(&call.connection) {
             return call.fail("Access declined in SiFlux. Reconnect the MCP client to ask again.");
         }
@@ -414,6 +426,10 @@ impl crate::App {
     }
 
     fn bridge_propose(&mut self, arguments: &Value, client: &str) -> Result<Value> {
+        // Nothing is lost by closing the setup window.
+        if matches!(&self.dialog, Some(crate::Dialog::ExternalApps(external)) if external.back.is_none()) {
+            self.dialog = None;
+        }
         if self.dialog.is_some() || self.agent.pending.is_some() || self.agent.busy() || self.monitor.busy() {
             return Err("SiFlux is busy with another dialog, review or run. Try again shortly.".into());
         }
@@ -430,18 +446,18 @@ impl crate::App {
         if based.as_ref().and_then(Value::as_str) != Some(&revision(&self.project, &self.board)) {
             return Err("The project changed since get_project. Read it again and rebase the proposal.".into());
         }
-        let (next, diff) = self
+        let (next, mut edit) = self
             .project
             .review(&reply.to_string(), self.canvas.free)
             .map_err(|e| format!("Proposal refused. {e}"))?;
         self.bridge.proposals += 1;
         let id = self.bridge.proposals;
-        let diff = format!("Proposal {id} from {client} (name reported by the client)\n{diff}");
+        edit.diff = format!("Proposal {id} from {client} (name reported by the client)\n{}", edit.diff);
         let base = self.project.clone();
         if next.graph != self.project.graph {
-            self.review_wiring(next.clone(), diff, None)?;
+            self.review_wiring(next.clone(), edit, None)?;
         } else {
-            self.dialog = Some(crate::Dialog::Review(base.clone(), next.clone(), diff));
+            self.dialog = Some(crate::Dialog::Review(base.clone(), next.clone(), edit.diff));
         }
         self.notice = format!("Review proposal {id} from {client}");
         self.bridge.proposal = Some(Proposal { id, base, next });

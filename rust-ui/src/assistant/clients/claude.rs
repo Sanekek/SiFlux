@@ -1,11 +1,11 @@
 //! Claude Code, run without tools, settings or saved sessions.
 use super::*;
+use crate::assistant::provider::LEVELS;
 
 pub const LOCATION: &str = "/usr/lib/claude-code/claude";
 /// Used until the installed client has listed its models.
-pub const MODELS: &[&str] =
-    &["Claude Code default", "opus", "sonnet", "haiku", "fable", "claude-opus-5-5", "claude-sonnet-5-5"];
-pub const EFFORTS: &[&str] = &["Default", "low", "medium", "high", "xhigh", "max"];
+pub const DEFAULT: &str = "Claude Code default";
+pub const MODELS: &[&str] = &["opus", "sonnet", "haiku", "fable", "claude-opus-5-5", "claude-sonnet-5-5"];
 /// Oldest release whose restriction flags were checked against its help.
 const MINIMUM: [u64; 3] = [2, 1, 353];
 const NAME: &str = "Claude Code";
@@ -123,7 +123,9 @@ fn read_models(output: impl Read) -> io::Result<Vec<u8>> {
 
 fn parse_models(list: &Value) -> Result<Vec<Model>> {
     let mut models = Vec::new();
-    let mut default = Model::from(MODELS[0]);
+    let mut default = None;
+    let resolved = |entry: &Value| entry["resolvedModel"].as_str().map(str::to_owned);
+    let usual = list.as_array().into_iter().flatten().find(|e| e["value"] == "default").and_then(resolved);
     for entry in list.as_array().into_iter().flatten() {
         let efforts = entry["supportedEffortLevels"].as_array().into_iter().flatten();
         let efforts = efforts.filter_map(|e| Some(e.as_str()?.to_owned())).collect();
@@ -131,21 +133,28 @@ fn parse_models(list: &Value) -> Result<Vec<Model>> {
         // Aliases may be shown without a version, so prefer the model they stand for.
         let exact = entry["resolvedModel"].as_str().and_then(Provider::claude_name);
         let label = exact.as_deref().or(entry["displayName"].as_str());
-        let Some(model) = Model::reported(id, label, efforts) else { continue };
+        let Some(mut model) = Model::reported(id, label, efforts) else { continue };
         if id == "default" {
-            default = model.as_default(MODELS[0]);
+            default = usual.clone().map(|id| {
+                (model.id, model.preferred) = (id, true);
+                model
+            });
         } else {
+            model.preferred =
+                usual.is_some() && usual == resolved(entry) && models.iter().all(|m: &Model| !m.preferred);
             models.push(model);
         }
     }
     if models.is_empty() {
         return Err("Claude Code reported no models.".into());
     }
-    models.insert(0, default);
+    if models.iter().all(|m| !m.preferred) {
+        models.insert(0, default.unwrap_or_else(|| Model::unnamed_default(DEFAULT)));
+    }
     // With nonessential traffic off the client lists only its aliases, but still accepts full names.
     for id in MODELS.iter().filter(|id| id.starts_with("claude-")) {
         if models.iter().all(|m| m.id != **id) {
-            models.push(Model::from(*id));
+            models.push(Model::from(*id).with_efforts(LEVELS));
         }
     }
     Ok(models)
@@ -306,14 +315,34 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ("Claude Code default", "Default".into()),
+                (DEFAULT, "Default".into()),
                 ("opus", "Opus 9.1".into()),
                 ("claude-old", "claude-old".into()),
                 ("claude-opus-5-5", "Opus 5.5".into()),
                 ("claude-sonnet-5-5", "Sonnet 5.5".into())
             ]
         );
-        assert!(models[0].accepts("max") && !models[1].accepts("max") && !models[2].accepts("low"));
+        assert_eq!(models.iter().filter(|m| m.preferred).count(), 1);
+        assert_eq!(
+            models.iter().map(Model::default_level).collect::<Vec<_>>()[..4],
+            [None, Some("low"), None, Some("medium")]
+        );
+        // The model behind the default is preselected, listed or not.
+        let named = |default: &str| {
+            let list = serde_json::json!([
+                {"value":"default","resolvedModel":default,"supportedEffortLevels":["low","high"]},
+                {"value":"sonnet","resolvedModel":"claude-sonnet-9","supportedEffortLevels":["max"]},
+                {"value":"opus","resolvedModel":"claude-opus-9-1","supportedEffortLevels":["low"]}
+            ]);
+            let models = parse_models(&list).unwrap();
+            assert!(models.iter().all(|m| m.display() != "Default"));
+            let mut preferred = models.into_iter().filter(|m| m.preferred);
+            let model = preferred.next().unwrap();
+            assert!(preferred.next().is_none());
+            (model.id.clone(), model.display(), model.default_level())
+        };
+        assert_eq!(named("claude-opus-9-1"), ("opus".into(), "Opus 9.1".into(), Some("low")));
+        assert_eq!(named("claude-fable-9"), ("claude-fable-9".into(), "Fable 9".into(), Some("high")));
         for bad in ["", "{\"type\":\"system\"}\n", "nope\n"] {
             assert!(read_models(bad.as_bytes()).is_err(), "{bad}");
         }

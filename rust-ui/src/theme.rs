@@ -14,6 +14,8 @@ pub const FIELD: Color32 = rgb(0x151618);
 pub const BUTTON_BORDER: Stroke = Stroke { width: 1., color: rgb(0x454649) };
 /// Simulator destination accent; USB board destinations use [`TEAL`].
 pub const SIM: Color32 = rgb(0x8fa8ff);
+/// The line below a search in use, darker than its [`SIM`] icon.
+const SEARCH_LINE: Color32 = rgb(0x7389d6);
 /// Accent for USB boards, selection and progress.
 pub const TEAL: Color32 = rgb(0x48d4be);
 pub const SEP: Stroke = Stroke { width: 1., color: BORDER };
@@ -320,32 +322,65 @@ pub enum ChatIcon {
     Refresh,
     History,
     Copy,
+    Plug,
 }
 
 /// Brand icon size in the header button and in the taller menu rows.
 const HEADER_ICON: f32 = 18.;
 const MENU_ICON: f32 = 20.;
 
-/// Paints a provider's brand icon, decoded once per context.
+/// Shrinks a square image to `side` pixels, each the average of the area it covers. The
+/// graphics card would blend two smaller copies instead, which blurs marks this small.
+fn shrink(icon: &IconData, side: usize) -> ColorImage {
+    let from = icon.width as usize;
+    let ratio = from as f32 / side as f32;
+    // The source pixels under a target pixel, and how much of each it covers.
+    let covered = |to: usize| {
+        let (start, end) = (to as f32 * ratio, (to + 1) as f32 * ratio);
+        (start as usize..(end.ceil() as usize).min(from))
+            .map(move |at| (at, end.min((at + 1) as f32) - start.max(at as f32)))
+    };
+    let mut pixels = Vec::with_capacity(side * side);
+    for y in 0..side {
+        for x in 0..side {
+            // Premultiplied, so transparent pixels do not change the color of edges.
+            let mut sum = [0.; 4];
+            for (row, height) in covered(y) {
+                for (column, width) in covered(x) {
+                    let at = (row * from + column) * 4;
+                    let [r, g, b, a] = std::array::from_fn(|i| f32::from(icon.rgba[at + i]) / 255.);
+                    for (sum, part) in sum.iter_mut().zip([r * a, g * a, b * a, a]) {
+                        *sum += part * width * height;
+                    }
+                }
+            }
+            let [r, g, b, a] = sum.map(|c| (c / (ratio * ratio) * 255.).round() as u8);
+            pixels.push(Color32::from_rgba_premultiplied(r, g, b, a));
+        }
+    }
+    ColorImage::new([side, side], pixels)
+}
+
+/// Paints a provider's brand icon, drawn once per size for the screen's own pixels.
 fn paint_provider_icon(p: &Painter, center: Pos2, size: f32, provider: Provider, enabled: bool) {
-    let id = Id::new(("provider-icon", provider.id()));
+    let scale = p.pixels_per_point();
+    let side = (size * scale).round().max(1.);
+    let id = Id::new(("provider-icon", provider.id(), side as usize));
     let cached = p.ctx().data(|d| d.get_temp::<TextureHandle>(id));
     let texture = cached.unwrap_or_else(|| {
         // Compiled-in files. A test decodes every one.
         let icon =
             eframe::icon_data::from_png_bytes(provider.icon()).expect("embedded provider icon is a valid PNG");
-        let image = ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
-        let options = TextureOptions::LINEAR.with_mipmap_mode(Some(TextureFilter::Linear));
-        let texture = p.ctx().load_texture(provider.id(), image, options);
+        let image = shrink(&icon, side as usize);
+        let texture = p.ctx().load_texture(provider.id(), image, TextureOptions::NEAREST);
         p.ctx().data_mut(|d| d.insert_temp(id, texture.clone()));
         texture
     });
-    // Snap to whole pixels so small marks stay sharp.
-    let scale = p.pixels_per_point();
-    let min = ((center - Vec2::splat(size / 2.)) * scale).round() / scale;
+    // One texture pixel per screen pixel.
+    let min = (center * scale - Vec2::splat(side / 2.)).round() / scale;
     let tint = if enabled { Color32::WHITE } else { Color32::WHITE.gamma_multiply(0.4) };
     let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
-    p.image(texture.id(), Rect::from_min_size(min, Vec2::splat(size)), uv, tint);
+    p.image(texture.id(), Rect::from_min_size(min, Vec2::splat(side / scale)), uv, tint);
 }
 
 pub fn paint_chat_icon(p: &Painter, center: Pos2, icon: ChatIcon, color: Color32) {
@@ -390,6 +425,15 @@ pub fn paint_chat_icon(p: &Painter, center: Pos2, icon: ChatIcon, color: Color32
             p.rect_stroke(front, 1., stroke, StrokeKind::Middle);
             let back = [(-4., 3.5), (-5., 3.5), (-5., -5.5), (2., -5.5), (2., -4.5)];
             p.add(Shape::line(back.map(|(x, y)| center + vec2(x, y)).to_vec(), stroke));
+        }
+        ChatIcon::Plug => {
+            let stroke = Stroke::new(1.4_f32, color);
+            for x in [-2.5, 2.5] {
+                p.line_segment([center + vec2(x, -7.), center + vec2(x, -3.)], stroke);
+            }
+            let outline = [(-5., -3.), (5., -3.), (5., 0.5), (2.5, 3.5), (-2.5, 3.5), (-5., 0.5)];
+            p.add(Shape::closed_line(outline.map(|(x, y)| center + vec2(x, y)).to_vec(), stroke));
+            p.line_segment([center + vec2(0., 3.5), center + vec2(0., 7.)], stroke);
         }
         ChatIcon::Refresh => {
             // Clockwise arc open at the upper right, ending in a solid arrowhead along its tangent.
@@ -526,13 +570,13 @@ pub fn chat_menu_row(
     ui: &mut Ui,
     label: &str,
     meta: Option<(&str, Color32)>,
-    provider: Option<Provider>,
+    icon: Option<ChatIcon>,
     selected: bool,
     enabled: bool,
     check_right: bool,
 ) -> Response {
     let width = ui.available_width().max(120.);
-    let height = if provider.is_some() { 36. } else { 28. };
+    let height = if icon.is_some() { 36. } else { 28. };
     let (rect, mut res) =
         ui.allocate_exact_size(vec2(width, height), if enabled { Sense::click() } else { Sense::hover() });
     if enabled {
@@ -551,8 +595,12 @@ pub fn chat_menu_row(
         p.rect(rect, 2., fill, stroke, StrokeKind::Inside);
     }
     let mut left = rect.left() + 8.;
-    if let Some(provider) = provider {
-        paint_provider_icon(p, pos2(left + MENU_ICON / 2., rect.center().y), MENU_ICON, provider, enabled);
+    if let Some(icon) = icon {
+        let center = pos2(left + MENU_ICON / 2., rect.center().y);
+        match icon {
+            ChatIcon::Provider(provider) => paint_provider_icon(p, center, MENU_ICON, provider, enabled),
+            _ => paint_chat_icon(p, center, icon, MUTED),
+        }
         left += MENU_ICON + 10.;
     }
     let mut right = rect.right() - 8.;
@@ -785,62 +833,64 @@ pub fn show_diff(ui: &mut Ui, diff: &str) {
     });
 }
 
-pub fn search_field(
-    ui: &mut Ui,
-    id: Id,
-    query: &mut String,
-    hint: &str,
-    size: Vec2,
-    focus_color: Color32,
-) -> Response {
-    let (_, rect) = ui.allocate_space(size);
-    let p = ui.painter().clone();
-    let radius = ui.visuals().widgets.inactive.corner_radius;
-    p.rect_filled(rect, radius, PAPER);
-    let mut field = rect;
-    let mut cleared = false;
-    if !query.is_empty() {
-        let (input, clear) = rect.split_left_right_at_x(rect.right() - 26.);
-        field = input;
-        let button = ui.interact(clear, id.with("clear"), Sense::click());
-        button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), "Clear search"));
-        if button.hovered() || button.has_focus() {
-            p.circle_filled(clear.center(), 9., BORDER);
-        }
-        text(&p, clear.center(), Align2::CENTER_CENTER, "×", 15., INK);
-        if button.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Clear search").clicked() {
-            query.clear();
-            cleared = true;
-        }
-    }
-    let mut edit = pane(ui, field, "search").add(
-        TextEdit::singleline(query)
-            .id(id)
+/// A search on one line without a box: an icon, the text and a line below them.
+pub fn search_line(ui: &mut Ui, rect: Rect, id: Id, edit: TextEdit, hint: &str) -> Response {
+    search_line_in(ui, rect, rect, id, edit, hint)
+}
+
+/// The text only takes `room`, and the line is as wide as `rect`.
+fn search_line_in(ui: &mut Ui, rect: Rect, room: Rect, id: Id, edit: TextEdit, hint: &str) -> Response {
+    let icon = ui.interact(rect.with_max_x(rect.left() + 24.), id.with("icon"), Sense::CLICK);
+    let field = Rect::from_min_max(room.min + vec2(24., 3.), room.max - vec2(4., 4.));
+    let edit = pane(ui, field, "search-line").add(
+        edit.id(id)
             .hint_text(RichText::new(hint).color(MUTED))
-            .char_limit(256)
             .frame(false)
-            .margin(Margin { left: 28, right: 5, top: 0, bottom: 0 })
+            .desired_width(field.width())
             .min_size(field.size())
-            .desired_width(field.width() - 33.)
             .vertical_align(Align::Center),
     );
+    if icon.on_hover_cursor(CursorIcon::Text).clicked() {
+        edit.request_focus();
+    }
+    let focused = edit.has_focus();
+    let p = ui.painter();
+    paint_search_icon(p, pos2(rect.left() + 10., rect.center().y), if focused { SIM } else { MUTED });
+    let line = if focused { Stroke::new(1.5_f32, SEARCH_LINE) } else { Stroke::new(1_f32, BORDER) };
+    p.hline(rect.x_range(), rect.bottom() - 1., line);
+    edit
+}
+
+/// Draws a button that empties a search with text in it. Returns the room before it, and whether it was used.
+fn clear_search(ui: &Ui, rect: Rect, id: Id, query: &mut String) -> (Rect, bool) {
+    if query.is_empty() {
+        return (rect, false);
+    }
+    let p = ui.painter();
+    let (field, clear) = rect.split_left_right_at_x(rect.right() - 26.);
+    let button = ui.interact(clear, id.with("clear"), Sense::click());
+    button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), "Clear search"));
+    if button.hovered() || button.has_focus() {
+        p.circle_filled(clear.center(), 9., BORDER);
+    }
+    text(p, clear.center(), Align2::CENTER_CENTER, "×", 15., INK);
+    let cleared = button.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Clear search").clicked();
+    if cleared {
+        query.clear();
+    }
+    (field, cleared)
+}
+
+/// A [`search_line`] with a button that empties it.
+pub fn search_field(ui: &mut Ui, id: Id, query: &mut String, hint: &str, size: Vec2) -> Response {
+    let (_, rect) = ui.allocate_space(size);
+    let (field, cleared) = clear_search(ui, rect, id, query);
+    let edit = TextEdit::singleline(query).char_limit(256);
+    let mut edit = search_line_in(ui, rect, field, id, edit, hint);
     if cleared {
         edit.mark_changed();
         edit.request_focus();
     }
-    let accent = if edit.has_focus() { focus_color } else { MUTED };
-    let border = if edit.has_focus() {
-        focus_color
-    } else if edit.hovered() {
-        MUTED
-    } else {
-        BORDER
-    };
-    p.rect_stroke(rect, radius, Stroke::new(1_f32, border), StrokeKind::Inside);
-    let center = rect.left_center() + vec2(12., -1.);
-    let stroke = Stroke::new(1.5_f32, accent);
-    p.circle_stroke(center, 4.5, stroke);
-    p.line_segment([center + vec2(3., 3.), center + vec2(7., 7.)], stroke);
     edit
 }
 
@@ -871,4 +921,22 @@ fn fonts_have_every_symbol_of_the_interface() {
         }
     }
     assert!(missing.is_empty(), "{missing:#?}");
+}
+
+#[test]
+fn shrunk_icons_keep_colors_and_sharp_edges() {
+    // The left half is orange, the right half transparent white.
+    let rgba = (0..64 * 64).flat_map(|at| if at % 64 < 32 { [200, 100, 50, 255] } else { [255, 255, 255, 0] });
+    let icon = IconData { rgba: rgba.collect(), width: 64, height: 64 };
+    for side in [20, 24, 25, 48, 64, 80] {
+        let image = shrink(&icon, side);
+        assert_eq!(image.size, [side, side]);
+        for y in [0, side / 2, side - 1] {
+            let row = &image.pixels[y * side..][..side];
+            assert_eq!(row[0], Color32::from_rgb(200, 100, 50), "{side}");
+            assert_eq!(row[side - 1], Color32::TRANSPARENT, "{side}");
+            let soft = row.iter().filter(|c| !matches!(c.a(), 0 | 255)).count();
+            assert!(soft <= 1, "{side}: only the pixel on the edge is blended, not {soft}");
+        }
+    }
 }

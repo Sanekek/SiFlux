@@ -347,9 +347,8 @@ impl App {
             &mut pane(ui, field, "library-field"),
             Id::new("library-search"),
             &mut query,
-            "Search libraries",
+            "Search libraries…",
             field.size(),
-            TEAL,
         );
         self.catalog.query = query;
         if std::mem::take(&mut self.catalog.focus) {

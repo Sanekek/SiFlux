@@ -73,9 +73,10 @@ impl Drop for Socket {
 /// The client's end. Tests use their own runtime directory instead of `XDG_RUNTIME_DIR`.
 pub fn connect(runtime: Option<&std::ffi::OsStr>) -> std::result::Result<Stream, String> {
     let path =
-        socket(runtime).map_err(|e| format!("{e} Turn on Preferences → MCP bridge in SiFlux, then retry."))?;
-    let stream = UnixStream::connect(path)
-        .map_err(|_| "SiFlux is not running or its MCP bridge is off. Open SiFlux, then retry.".to_owned())?;
+        socket(runtime).map_err(|e| format!("{e} Turn on External apps in SiFlux's AI menu, then retry."))?;
+    let stream = UnixStream::connect(path).map_err(|_| {
+        "SiFlux is not running or does not let external apps connect. Open SiFlux, then retry.".to_owned()
+    })?;
     if peer_uid(&stream).ok() != Some(uid()) {
         return Err("The SiFlux bridge belongs to another user.".into());
     }
@@ -131,7 +132,7 @@ fn resolve(runtime: Option<&std::ffi::OsStr>, fallback: &Path, create: bool) -> 
     let dir = runtime.join("siflux");
     if fs::symlink_metadata(&dir).is_err() {
         if !create {
-            return Err("SiFlux is not running or its MCP bridge is off.".into());
+            return Err("SiFlux is not running or does not let external apps connect.".into());
         }
         create_dir(&dir)?;
     }
@@ -145,7 +146,8 @@ fn resolve(runtime: Option<&std::ffi::OsStr>, fallback: &Path, create: bool) -> 
 /// The socket of a running window, checked before connecting.
 fn socket(runtime: Option<&std::ffi::OsStr>) -> Result<PathBuf> {
     let path = directory(runtime, false)?.join(SOCKET);
-    let meta = fs::symlink_metadata(&path).map_err(|_| "SiFlux is not running or its MCP bridge is off.")?;
+    let meta =
+        fs::symlink_metadata(&path).map_err(|_| "SiFlux is not running or does not let external apps connect.")?;
     if !meta.file_type().is_socket() || meta.uid() != uid() {
         return Err("The SiFlux bridge socket is not owned by you.".into());
     }

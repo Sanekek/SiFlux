@@ -135,18 +135,18 @@ fn destination_picker_switches_primary_action_and_serial_controls() {
     app.monitor.tab = 2;
     app.monitor.show = true;
     let sim = dialog_labels(&mut app, &ctx);
-    for text in ["Simulator", "Run", "F5", "Replay 8N1"] {
+    for text in ["Simulator", "Run", "F5", "9600 baud"] {
         assert!(sim.contains(text), "{text} in {sim}");
     }
     assert!(!sim.contains("Upload") && !sim.contains("Connect"), "{sim}");
 
-    // A board destination without a port asks for one and never shows simulator replay.
+    // A board destination without a port asks for one.
     app.on_board = true;
     let board = dialog_labels(&mut app, &ctx);
     for text in ["No port", "Upload", "Connect…", "Not connected", "Choose a USB port in the toolbar to send"] {
         assert!(board.contains(text), "{text} in {board}");
     }
-    assert!(!board.contains("F5") && !board.contains("Replay 8N1"), "{board}");
+    assert!(!board.contains("F5"), "{board}");
     app.selected_port = Some(embedded_lab::desktop::ports::Port {
         tty: "ttyUSB0".into(),
         vendor: 0x1a86,

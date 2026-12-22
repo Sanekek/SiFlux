@@ -25,6 +25,9 @@ id_rsa
 id_ed25519
 .ssh/
 
+# Local agent worktrees
+.claude/worktrees/
+
 # IDE and editor files
 .idea/
 *.swp

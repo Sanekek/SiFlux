@@ -130,7 +130,9 @@ pub(super) fn sidebar_rail(ui: &mut Ui, panes: &mut Panes, parts: bool, reviewin
     }
     if reviewing {
         let slot = Rect::from_min_size(rail.min + vec2(0., 3. + SECTIONS.len() as f32 * RAIL), Vec2::splat(RAIL));
-        if flat(ui, slot.shrink(5.), "±", panes.layout.left).on_hover_text("Changes").clicked() {
+        let changes = flat(ui, slot.shrink(5.), "", panes.layout.left);
+        text(ui.painter(), slot.center(), Align2::CENTER_CENTER, "±", 19., INK);
+        if changes.on_hover_text("Changes").clicked() {
             panes.layout.left = !panes.layout.left;
         }
     }

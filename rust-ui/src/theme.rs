@@ -18,27 +18,55 @@ pub const SIM: Color32 = rgb(0x8fa8ff);
 pub const TEAL: Color32 = rgb(0x48d4be);
 pub const SEP: Stroke = Stroke { width: 1., color: BORDER };
 
+pub fn bold_family() -> FontFamily {
+    FontFamily::Name("bold".into())
+}
+
 pub fn setup(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
     // It has the arrows that the other text font lacks.
     fonts.families.entry(FontFamily::Proportional).or_default().push("Hack".into());
     // Use only fixed system font locations, never fonts selected by a project.
     // Tests use the bundled fonts, because other systems have nothing else.
-    let installed: &[&str] = if cfg!(all(target_os = "linux", not(test))) {
-        &[
-            "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-        ]
-    } else {
+    // Each pair is a regular font, if it replaces the bundled one, and the bold
+    // font that goes with it. The number is the place of a font in its file.
+    let installed: &[(Option<&str>, &str, u32)] = if cfg!(test) {
         &[]
+    } else if cfg!(target_os = "windows") {
+        &[(None, r"C:\Windows\Fonts\consolab.ttf", 0)]
+    } else if cfg!(target_os = "macos") {
+        &[(None, "/System/Library/Fonts/Menlo.ttc", 1)]
+    } else {
+        &[
+            (
+                Some("/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf"),
+                "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Bold.ttf",
+                0,
+            ),
+            (
+                Some("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"),
+                "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+                0,
+            ),
+        ]
     };
-    for path in installed {
-        if let Ok(bytes) = std::fs::read(path) {
+    let mut bold = None;
+    for (regular, path, index) in installed {
+        if let Some(regular) = regular {
+            let Ok(bytes) = std::fs::read(regular) else { continue };
             fonts.font_data.insert("host".into(), FontData::from_owned(bytes).into());
             fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "host".into());
-            break;
         }
+        bold = std::fs::read(path).ok().map(|bytes| FontData { index: *index, ..FontData::from_owned(bytes) });
+        break;
     }
+    // Without a bold font, bold text is only brighter.
+    let mut family = fonts.families[&FontFamily::Monospace].clone();
+    if let Some(bold) = bold {
+        fonts.font_data.insert("bold".into(), bold.into());
+        family.insert(0, "bold".into());
+    }
+    fonts.families.insert(bold_family(), family);
     ctx.set_fonts(fonts);
     // SiFlux has one dark theme, whatever the system prefers.
     ctx.set_theme(Theme::Dark);
@@ -213,6 +241,8 @@ pub const GREEN: Color32 = rgb(0x52dc99);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ChatBtnStyle {
     Default,
+    /// Like `Default`, but fainter until the pointer is over it.
+    Dim,
     Quiet,
     Primary,
     Amber,
@@ -228,11 +258,13 @@ impl ChatBtnStyle {
             };
         }
         match self {
-            Self::Default => {
+            Self::Default | Self::Dim => {
                 if active {
                     (rgb(0x323439), Stroke::new(1_f32, rgb(0x5c5f66)), Color32::WHITE)
                 } else if hovered {
                     (rgb(0x37393e), Stroke::new(1_f32, rgb(0x5a5d64)), Color32::WHITE)
+                } else if self == Self::Dim {
+                    (rgb(0x1c1d20), Stroke::new(1_f32, rgb(0x2f3033)), rgb(0x8b8d93))
                 } else {
                     (rgb(0x27282c), BUTTON_BORDER, INK)
                 }
@@ -287,6 +319,7 @@ pub enum ChatIcon {
     Turbo,
     Refresh,
     History,
+    Copy,
 }
 
 /// Brand icon size in the header button and in the taller menu rows.
@@ -349,6 +382,14 @@ pub fn paint_chat_icon(p: &Painter, center: Pos2, icon: ChatIcon, color: Color32
             let stroke = Stroke::new(1.4_f32, color);
             p.circle_stroke(center, 6., stroke);
             p.add(Shape::line(vec![center + vec2(0., -3.5), center, center + vec2(2.8, 1.6)], stroke));
+        }
+        ChatIcon::Copy => {
+            // A sheet in front of another, of which only the free edges show.
+            let stroke = Stroke::new(1.3_f32, color);
+            let front = Rect::from_min_max(center + vec2(-2., -2.5), center + vec2(5., 6.));
+            p.rect_stroke(front, 1., stroke, StrokeKind::Middle);
+            let back = [(-4., 3.5), (-5., 3.5), (-5., -5.5), (2., -5.5), (2., -4.5)];
+            p.add(Shape::line(back.map(|(x, y)| center + vec2(x, y)).to_vec(), stroke));
         }
         ChatIcon::Refresh => {
             // Clockwise arc open at the upper right, ending in a solid arrowhead along its tangent.
@@ -654,19 +695,20 @@ pub fn chat_message(ui: &mut Ui, role: &str, body: &str) {
                 ui.add(Label::new(body).wrap().selectable(true));
             });
     } else {
+        ui.colored_label(TEAL, role);
+        ui.add_space(2.);
+        crate::markdown::show(ui, body, 13.);
         ui.horizontal(|ui| {
-            ui.colored_label(TEAL, role);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if chat_button(ui, "Copy reply", ChatBtnStyle::Quiet, true, 24., None, false, None)
-                    .on_hover_text("Copy assistant reply")
-                    .clicked()
-                {
+                ui.add_space(4.);
+                let icon = Some(ChatIcon::Copy);
+                let copy = chat_button(ui, "", ChatBtnStyle::Dim, true, 24., icon, false, None);
+                copy.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Copy reply"));
+                if copy.on_hover_text("Copy reply").clicked() {
                     ui.ctx().copy_text(body.to_owned());
                 }
             });
         });
-        ui.add_space(2.);
-        ui.add(Label::new(body).wrap().selectable(true));
     }
 }
 
@@ -689,7 +731,7 @@ pub fn suggested_commands(ui: &mut Ui, commands: &[crate::project::Suggestion]) 
         for (index, suggestion) in commands.iter().enumerate() {
             ui.push_id(("command", index), |ui| {
                 ui.add_space(6.);
-                ui.add(Label::new(&suggestion.purpose).wrap());
+                ui.add(Label::new(crate::markdown::inline(&suggestion.purpose, 13., INK)).wrap());
                 for warning in &suggestion.warnings {
                     ui.add(
                         Label::new(RichText::new(format!("Warning: {warning}")).color(AMBER).size(11.5)).wrap(),

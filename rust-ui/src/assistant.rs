@@ -296,6 +296,15 @@ impl Agent {
         let key = self.keys.get(self.provider);
         self.catalog.refresh(self.provider, key, ctx);
     }
+    /// Checks again where models come and go while SiFlux runs, and after a failed check.
+    /// The list already shown stays usable meanwhile.
+    pub fn model_list_opened(&mut self, ctx: &Context) {
+        if matches!(self.provider, Provider::Ollama | Provider::LmStudio | Provider::OpenCode)
+            || self.catalog.error.is_some()
+        {
+            self.refresh_models(ctx);
+        }
+    }
     /// Guidance while a backend offers no usable model.
     pub fn setup_hint(&self) -> Option<String> {
         if self.provider.needs_key() && self.key().is_none() {
@@ -311,10 +320,14 @@ impl Agent {
             return None;
         }
         let action = match self.provider {
-            Provider::Ollama => "Pull a model with `ollama pull <model>`, then press ⟳.",
-            Provider::LmStudio => "Download a model in LM Studio and start the local server, then press ⟳.",
-            Provider::OpenCode => "Connect a provider with `opencode auth login` in a terminal, then press ⟳.",
-            _ => "Check the API key and connection, then press ⟳.",
+            Provider::Ollama => "Pull a model with `ollama pull <model>`, then press Detect models.",
+            Provider::LmStudio => {
+                "Download a model in LM Studio and start the local server, then press Detect models."
+            }
+            Provider::OpenCode => {
+                "Connect a provider with `opencode auth login` in a terminal, then press Detect models."
+            }
+            _ => "Check the API key and connection, then press Detect models.",
         };
         Some(match &self.catalog.error {
             Some(error) => format!("{error} {action}"),
@@ -334,6 +347,9 @@ impl Agent {
                 .unwrap_or(0);
             if wanted.is_some() || self.catalog.error.is_none() {
                 self.catalog.wanted.clear();
+            } else if self.catalog.wanted.is_empty() && choices.is_empty() {
+                // Select it again when a stopped server is back.
+                self.catalog.wanted = current.unwrap_or_default();
             }
             self.fit_effort();
         }
@@ -424,7 +440,7 @@ impl App {
             if agent.catalog.loading() {
                 format!("Detecting {label} models. Try again in a moment.")
             } else {
-                format!("No {label} model available. Install or load a model, then refresh the list.")
+                format!("No {label} model available. Install or load a model, then click No models below to check again.")
             }
         })?;
         let choice = Choice { effort: agent.effort, name, key, session: agent.session.clone() };

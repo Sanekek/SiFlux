@@ -160,13 +160,17 @@ const CHAT: &[(&str, &str)] = &[
     ("You", "Make a D3 button control a D12 LED, print changes to Serial and test a press."),
     (
         "Codex",
-        "I would make three changes:\n\n\
-                 • configure D3 as INPUT_PULLUP and D12 as OUTPUT\n\
-                 • debounce the button for 20 ms without blocking\n\
-                 • print the stable state to Serial at 9600 baud\n\n\
-                 The loop uses millis() so button presses are not delayed by \
-                 other work. The wiring stays on the existing Uno and does not \
-                 need a new part.",
+        "## Plan\n\
+         I would make **three changes**:\n\n\
+         1. Configure `D3` as `INPUT_PULLUP` and `D12` as `OUTPUT`\n\
+         2. Debounce the button for *20 ms* without blocking, so that a long line wraps below its own text\n   \
+            - even while Serial is busy\n\
+         3. Print the stable state to Serial at ~~115200~~ 9600 baud\n\n\
+         ```cpp\nif (millis() - last >= 20) {\n  last = millis();\n}\n```\n\n\
+         | Pin | Part | Notes |\n|---|---|---|\n| **D3** | Button | To `GND` |\n| **D12** | LED | Through 330 Ω |\n\n\
+         > The wiring stays on the existing Uno and does not need a new part.\n\n\
+         ---\n\
+         See [millis()](https://docs.arduino.cc/language-reference/).",
     ),
     ("You", "Keep the sketch non-blocking and show the diff before applying it."),
     (

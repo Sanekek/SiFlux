@@ -12,6 +12,7 @@ mod device;
 mod editor;
 mod http;
 mod libraries;
+mod markdown;
 mod project;
 mod run;
 mod setup;

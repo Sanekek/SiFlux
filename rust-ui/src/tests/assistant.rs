@@ -36,6 +36,26 @@ fn chat_offsets_prompts_and_preserves_position_when_expanding_changes() {
 }
 
 #[test]
+fn replies_show_markdown_and_keep_lists_out_of_the_change_counts() {
+    let (_fixture, mut app, ctx) = desktop();
+    let mut reply = answer();
+    reply["summary"] = json!("Now **faster**:\n- use `D13`\n- keep *INPUT_PULLUP*");
+    reply["files"] = json!([{"name":app.active,"text":"// new\n"}]);
+    app.receive_agent(&reply.to_string()).unwrap();
+    assert!(app.agent.diff.starts_with("Now faster:\n• use D13\n• keep INPUT_PULLUP\n"), "{}", app.agent.diff);
+    app.agent.messages.push(("You".into(), "**mine**".into()));
+    frame(&mut app, &ctx, vec![]);
+    let out = frame(&mut app, &ctx, vec![]);
+    assert!(out.shapes.iter().any(|shape| matches!(&shape.shape, Shape::Text(text)
+        if text.galley.text() == "Now faster:" && text.galley.job.sections.iter().any(|section|
+            section.format.font_id.family == theme::bold_family()
+                && &text.galley.text()[section.byte_range.clone()] == "faster"))));
+    let shown = labels(out);
+    assert!(shown.contains("use D13") && shown.contains("keep INPUT_PULLUP"), "{shown}");
+    assert!(shown.contains("**mine**"), "the user's own text stays as typed");
+}
+
+#[test]
 fn progress_is_scoped_to_the_active_request() {
     let (_fixture, mut app, ctx) = desktop();
     app.agent.scripted = Some(answer().to_string());
@@ -109,6 +129,32 @@ fn local_providers_detect_models_and_reply_through_the_same_review() {
     }
     assert_eq!(app.agent.model_name().as_deref(), Some("smollm:135m"));
     assert!(app.agent.setup_hint().is_none());
+    // Opening the list checks again, and closing it does not.
+    let settle = |app: &mut App| {
+        assert!(app.agent.catalog.loading());
+        while app.agent.catalog.loading() {
+            app.poll_agent(&ctx);
+        }
+        labels(frame(app, &ctx, vec![]))
+    };
+    frame(&mut app, &ctx, vec![]);
+    let button = find(frame(&mut app, &ctx, vec![]), "smollm:135m").center();
+    app.agent.catalog.scripted = Some(Ok(vec!["new:1b".into(), "smollm:135m".into()]));
+    click(&mut app, &ctx, button);
+    let shown = settle(&mut app);
+    assert!(shown.contains("new:1b") && !shown.contains("qwen3.5"), "{shown}");
+    assert_eq!(app.agent.model_name().as_deref(), Some("smollm:135m"));
+    click(&mut app, &ctx, button);
+    assert!(!app.agent.catalog.loading());
+    // A server that stops and comes back keeps the choice.
+    app.agent.catalog.scripted = Some(Err("Cannot reach Ollama".into()));
+    click(&mut app, &ctx, button);
+    assert!(settle(&mut app).contains("No models") && app.agent.model_name().is_none());
+    let button = find(frame(&mut app, &ctx, vec![]), "No models").center();
+    app.agent.catalog.scripted = Some(Ok(vec!["new:1b".into(), "smollm:135m".into()]));
+    click(&mut app, &ctx, button);
+    settle(&mut app);
+    assert_eq!(app.agent.model_name().as_deref(), Some("smollm:135m"));
     app.agent.scripted = Some(answer().to_string());
     app.send_agent("hello", ctx.clone()).unwrap();
     finish_reply(&mut app, &ctx);
@@ -468,7 +514,7 @@ fn chat_workbench_rail_groups_providers_filters_models_and_copies_replies() {
     click(&mut app, &ctx, pos2(opus.right() + 100., opus.center().y));
     assert_eq!(app.agent.model_name().as_deref(), Some("anthropic/claude-opus-5-5"));
 
-    // Segmented Agent/Chat toggle on left, Turbo + AGENTS.md on right, and Copy reply on assistant messages.
+    // Segmented Agent/Chat toggle on left, Turbo + AGENTS.md on right, and a copy button below assistant messages.
     let out = frame(&mut app, &ctx, vec![]);
     let agent_rect = find(out.clone(), "Agent");
     let turbo = find(out.clone(), "Turbo");
@@ -482,7 +528,20 @@ fn chat_workbench_rail_groups_providers_filters_models_and_copies_replies() {
     assert!(app.agent.turbo);
     assert!(labels(frame(&mut app, &ctx, vec![])).contains("Turbo ON"));
     app.agent.messages = vec![("You".into(), "Ping".into()), ("OpenRouter".into(), "Pong from assistant".into())];
-    assert_eq!(clipboard_click(&mut app, &ctx, "Copy reply"), "Pong from assistant");
+    frame(&mut app, &ctx, vec![]);
+    let out = frame(&mut app, &ctx, vec![]);
+    let reply = find(out.clone(), "Pong from assistant");
+    let copy = out.shapes.iter().find_map(|shape| match &shape.shape {
+        Shape::Rect(r) if r.rect.size() == vec2(28., 24.) && r.rect.top() >= reply.bottom() => Some(r.rect),
+        _ => None,
+    });
+    let copy = copy.expect("missing copy button");
+    assert!(copy.left() > reply.right() && copy.top() < reply.bottom() + 12., "{copy:?} {reply:?}");
+    let [moved, press, release] = click_events(copy.center());
+    frame(&mut app, &ctx, vec![moved]);
+    frame(&mut app, &ctx, vec![press]);
+    let out = frame(&mut app, &ctx, vec![release]);
+    assert!(out.platform_output.commands.contains(&OutputCommand::CopyText("Pong from assistant".into())));
     let chat_seg = find(frame(&mut app, &ctx, vec![]), "Chat");
     click(&mut app, &ctx, chat_seg.center());
     assert!(app.agent.chat_only && app.agent.messages.is_empty() && !app.agent.turbo);

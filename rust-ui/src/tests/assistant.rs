@@ -129,6 +129,32 @@ fn local_providers_detect_models_and_reply_through_the_same_review() {
     }
     assert_eq!(app.agent.model_name().as_deref(), Some("smollm:135m"));
     assert!(app.agent.setup_hint().is_none());
+    // Opening the list checks again, and closing it does not.
+    let settle = |app: &mut App| {
+        assert!(app.agent.catalog.loading());
+        while app.agent.catalog.loading() {
+            app.poll_agent(&ctx);
+        }
+        labels(frame(app, &ctx, vec![]))
+    };
+    frame(&mut app, &ctx, vec![]);
+    let button = find(frame(&mut app, &ctx, vec![]), "smollm:135m").center();
+    app.agent.catalog.scripted = Some(Ok(vec!["new:1b".into(), "smollm:135m".into()]));
+    click(&mut app, &ctx, button);
+    let shown = settle(&mut app);
+    assert!(shown.contains("new:1b") && !shown.contains("qwen3.5"), "{shown}");
+    assert_eq!(app.agent.model_name().as_deref(), Some("smollm:135m"));
+    click(&mut app, &ctx, button);
+    assert!(!app.agent.catalog.loading());
+    // A server that stops and comes back keeps the choice.
+    app.agent.catalog.scripted = Some(Err("Cannot reach Ollama".into()));
+    click(&mut app, &ctx, button);
+    assert!(settle(&mut app).contains("No models") && app.agent.model_name().is_none());
+    let button = find(frame(&mut app, &ctx, vec![]), "No models").center();
+    app.agent.catalog.scripted = Some(Ok(vec!["new:1b".into(), "smollm:135m".into()]));
+    click(&mut app, &ctx, button);
+    settle(&mut app);
+    assert_eq!(app.agent.model_name().as_deref(), Some("smollm:135m"));
     app.agent.scripted = Some(answer().to_string());
     app.send_agent("hello", ctx.clone()).unwrap();
     finish_reply(&mut app, &ctx);

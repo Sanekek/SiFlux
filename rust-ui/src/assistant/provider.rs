@@ -453,7 +453,7 @@ impl Provider {
 type Detection = (Provider, Arc<AtomicBool>, JoinHandle<std::result::Result<Vec<Model>, String>>);
 
 /// Models reported by a client, server or service. Detection runs only on selection,
-/// when the panel first needs a list, or on an explicit refresh.
+/// when the panel first needs a list, or when the user opens or retries it.
 #[derive(Default)]
 pub struct Catalog {
     pub models: Vec<Model>,

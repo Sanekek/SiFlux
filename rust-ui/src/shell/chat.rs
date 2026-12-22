@@ -737,8 +737,7 @@ impl App {
             let send_text = if busy { "Stop" } else { "Send" };
             let send_w =
                 (ui.painter().layout_no_wrap(send_text.to_owned(), font13.clone(), INK).size().x + 36.).ceil();
-            let refresh_w = 34.;
-            let model_max_w = (ui.available_width() - send_w - refresh_w - 8.).max(80.);
+            let model_max_w = (ui.available_width() - send_w - 8.).max(80.);
 
             if models.is_empty() {
                 let note = if self.agent.catalog.loading() {
@@ -748,7 +747,13 @@ impl App {
                 } else {
                     "No models"
                 };
-                chat_button(ui, note, ChatBtnStyle::Default, false, 28., None, false, Some(model_max_w));
+                let retry = note == "No models" && self.agent.ready();
+                if chat_button(ui, note, ChatBtnStyle::Default, retry, 28., None, false, Some(model_max_w))
+                    .on_hover_text("Check for models again")
+                    .clicked()
+                {
+                    self.agent.refresh_models(ui.ctx());
+                }
             } else {
                 let current = models.get(self.agent.model);
                 let current_raw = current.map_or("", |m| m.id.as_str());
@@ -758,13 +763,16 @@ impl App {
                 } else {
                     current_display.clone()
                 };
-                let tip = if has_effort {
+                let mut tip = if has_effort {
                     format!("Model: {current_display} ({current_raw})\nThinking Level: {current_effort_disp}")
                 } else if current_display == current_raw {
                     current_raw.to_owned()
                 } else {
                     format!("{current_display} ({current_raw})")
                 };
+                if let Some(error) = &self.agent.catalog.error {
+                    tip += &format!("\nShowing the built-in list. {error}");
+                }
                 let model_btn = chat_button(
                     ui,
                     &btn_label,
@@ -779,6 +787,9 @@ impl App {
                 let pop_id = Popup::default_response_id(&model_btn);
                 if model_btn.clicked() {
                     self.panes.model_search.clear();
+                    if !Popup::is_id_open(ui.ctx(), pop_id) {
+                        self.agent.model_list_opened(ui.ctx());
+                    }
                 }
                 let popup_w = if has_effort { 436. } else { 286. };
                 let left_w = if has_effort { 246. } else { 270. };
@@ -923,28 +934,6 @@ impl App {
                             }
                         });
                     });
-            }
-
-            let refresh_tip = match &self.agent.catalog.error {
-                Some(error) if !self.agent.provider.builtin().is_empty() => {
-                    format!("Detect models again. Showing the built-in list. {error}")
-                }
-                _ => "Detect models again".into(),
-            };
-            if chat_button(
-                ui,
-                "",
-                ChatBtnStyle::Default,
-                !self.agent.catalog.loading() && self.agent.ready(),
-                28.,
-                Some(ChatIcon::Refresh),
-                false,
-                None,
-            )
-            .on_hover_text(refresh_tip)
-            .clicked()
-            {
-                self.agent.refresh_models(ui.ctx());
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

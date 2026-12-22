@@ -99,8 +99,10 @@ any release or change to an integration.
 
 ### Models
 
-Codex, Claude Code and Antigravity list their own models when selected or on
-**⟳**, without sending a prompt. A short built-in list is used if that fails.
+Codex, Claude Code and Antigravity list their own models when selected,
+without sending a prompt. A short built-in list is used if that fails, and
+opening the model list tries again. For Ollama, LM Studio and OpenCode, opening
+it always checks for new or removed models.
 Local servers and API services are listed the same way; services need a key
 first. Ollama hides remote and embedding models. The Codex **5h** and **7d**
 bars read account limits without sending chat or project data.

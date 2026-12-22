@@ -241,6 +241,8 @@ pub const GREEN: Color32 = rgb(0x52dc99);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ChatBtnStyle {
     Default,
+    /// Like `Default`, but fainter until the pointer is over it.
+    Dim,
     Quiet,
     Primary,
     Amber,
@@ -256,11 +258,13 @@ impl ChatBtnStyle {
             };
         }
         match self {
-            Self::Default => {
+            Self::Default | Self::Dim => {
                 if active {
                     (rgb(0x323439), Stroke::new(1_f32, rgb(0x5c5f66)), Color32::WHITE)
                 } else if hovered {
                     (rgb(0x37393e), Stroke::new(1_f32, rgb(0x5a5d64)), Color32::WHITE)
+                } else if self == Self::Dim {
+                    (rgb(0x1c1d20), Stroke::new(1_f32, rgb(0x2f3033)), rgb(0x8b8d93))
                 } else {
                     (rgb(0x27282c), BUTTON_BORDER, INK)
                 }
@@ -696,8 +700,9 @@ pub fn chat_message(ui: &mut Ui, role: &str, body: &str) {
         crate::markdown::show(ui, body, 13.);
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(4.);
                 let icon = Some(ChatIcon::Copy);
-                let copy = chat_button(ui, "", ChatBtnStyle::Default, true, 24., icon, false, None);
+                let copy = chat_button(ui, "", ChatBtnStyle::Dim, true, 24., icon, false, None);
                 copy.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Copy reply"));
                 if copy.on_hover_text("Copy reply").clicked() {
                     ui.ctx().copy_text(body.to_owned());

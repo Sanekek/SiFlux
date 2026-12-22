@@ -175,11 +175,12 @@ fn settle<T: PartialEq + Copy>(mut state: T, update: impl Fn(T) -> T) -> Result<
     Err("zero-time oscillation")
 }
 
-#[derive(Deserialize)]
+/// Cycle, level and direction of D2, level and direction of D13.
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Capture {
     pub samples: Vec<(u64, u8, u8, u8, u8)>,
-    end_exclusive: u64,
+    pub end_exclusive: u64,
 }
 
 impl Capture {

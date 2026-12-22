@@ -115,6 +115,11 @@ impl Avr {
         self.uarts[uart].control & RECEIVER != 0
     }
 
+    /// Whether the program switched the transmitter on.
+    pub fn is_sending(&self, uart: usize) -> bool {
+        self.uarts[uart].control & TRANSMITTER != 0
+    }
+
     /// Bytes that have not reached the RX pin yet.
     pub fn receive_backlog(&self, uart: usize) -> usize {
         self.uarts[uart].line.len()

@@ -20,13 +20,13 @@ fn replay(bytes: &[u8], exit: i32) -> Value {
     serde_json::from_slice(&result.stdout).unwrap()
 }
 
-/// Real simavr runs. The scorer may change, these verdicts may not.
+/// Real simulator runs. The scorer may change, these verdicts may not.
 #[test]
 fn recorded_runs_keep_their_verdicts() {
     for (name, exit, reason, intervals, violation, period) in [
         ("2hz", 0, "within_bounds", 6, None, Some(8_000_006)),
         ("repaired", 0, "within_bounds", 6, None, Some(8_000_006)),
-        ("1hz", 1, "period", 2, Some(32_183_295u64), Some(16_000_006u64)),
+        ("1hz", 1, "period", 2, Some(32_149_940u64), Some(16_000_006u64)),
         ("stuck-high", 1, "insufficient_intervals", 0, Some(64_000_000), None),
         ("pullup", 1, "not_output", 0, Some(8_000_000), None),
     ] {

@@ -37,6 +37,8 @@ pub(super) struct MemoryStat {
 #[derive(Clone, Debug, Default)]
 pub(super) struct BuildReport {
     pub(super) failed: bool,
+    /// The build worked and the simulation then ended with an error.
+    pub(super) stopped: bool,
     pub(super) error_title: Option<String>,
     pub(super) board: String,
     pub(super) core: String,
@@ -308,6 +310,8 @@ fn show_summary(
             if report.failed {
                 let heading = if preview {
                     "Failed · sample diagnostics".to_owned()
+                } else if report.stopped {
+                    "✗ Simulation stopped".to_owned()
                 } else if let Some(ms) = report.compile_ms {
                     format!("✗ Failed in {}", fmt_duration(ms))
                 } else {
@@ -520,6 +524,7 @@ impl BuildReport {
         fallback_log: &str,
     ) -> Self {
         let failed = value["error"].is_string();
+        let stopped = value["stopped"] == true;
         let error_title = value["error"].as_str().map(str::to_owned);
         let board = value["board"].as_str().unwrap_or_default().to_owned();
         let core = value["core"].as_str().unwrap_or_default().to_owned();
@@ -562,6 +567,7 @@ impl BuildReport {
 
         Self {
             failed,
+            stopped,
             error_title,
             board,
             core,
@@ -584,7 +590,11 @@ impl BuildReport {
             }
             out.push('\n');
         }
-        let status = if self.failed { "Build failed" } else { "Build succeeded" };
+        let status = match (self.failed, self.stopped) {
+            (_, true) => "Simulation stopped",
+            (true, _) => "Build failed",
+            _ => "Build succeeded",
+        };
         match self.compile_ms {
             Some(ms) => {
                 let _ = writeln!(out, "Status: {status} in {}", fmt_duration(ms));
@@ -765,5 +775,15 @@ Global variables use 20288 bytes (6%) of dynamic memory, leaving 307392 bytes fo
         assert!(ai.contains("Flash: 269,424 / 1,310,720 bytes (20%"), "{ai}");
         assert!(ai.contains("Untitled.ino:9:3: warning: unused variable 'x'"), "{ai}");
         assert!(!ai.contains("<sketch>"), "{ai}");
+    }
+
+    #[test]
+    fn a_stopped_simulation_is_not_called_a_failed_build() {
+        let report = |stopped: bool| {
+            let value = json!({"error":"Floating input on D2.","log":"","stopped":stopped});
+            BuildReport::parse(&value, "Untitled.ino", None, None, None, "").ai_report()
+        };
+        assert_eq!(report(true), "Status: Simulation stopped\nError: Floating input on D2.");
+        assert_eq!(report(false), "Status: Build failed\nError: Floating input on D2.");
     }
 }

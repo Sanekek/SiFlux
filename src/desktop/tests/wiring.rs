@@ -23,15 +23,16 @@ fn check_wiring() -> Result<()> {
             let (sketch, _) = prepared(&serde_json::to_vec(
                 &json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"probe":input,"circuit":graph}),
             )?)?;
-            let control = Control { diagnostics: Some(Default::default()), ..Default::default() };
-            let result = tools.desktop(&control, &sketch);
-            let log = control.diagnostics.unwrap().into_inner().unwrap();
-            eprintln!("{} {mode} {log}", board.id);
+            let result = tools.desktop(&Control::default(), &sketch);
             if mode == "OUTPUT" {
-                assert!(result.is_err() && log.contains("Driver conflict"), "{result:?}");
+                assert!(result.is_err_and(|e| e.to_string().contains("Driver conflict")), "{}", board.id);
                 continue;
             }
             let value = result?;
+            // Arduino's code for the 32U4 always starts USB.
+            let missing =
+                if serial == "Serial1" { json!(["USB, which Serial uses on this chip"]) } else { Value::Null };
+            assert_eq!(value["not_simulated"], missing, "{}", board.id);
             let probe = &value["probe"];
             eprintln!(
                 "{} {} {}",
@@ -71,8 +72,7 @@ fn live_mega_panel() -> Result<()> {
         )?)?;
         let op = Operation::default();
         if let Some(reason) = error {
-            assert!(tools.desktop(&op.0, &sketch).is_err());
-            assert!(op.0.diagnostics.as_ref().unwrap().lock().unwrap().contains(reason));
+            assert!(tools.desktop(&op.0, &sketch).unwrap_err().to_string().contains(reason));
             continue;
         }
         std::thread::scope(|scope| {

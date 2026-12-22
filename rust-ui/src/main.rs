@@ -66,7 +66,7 @@ fn desktop() -> eframe::Result {
                 } else if !app.dirty() && app.dialog.is_none() {
                     app.dialog = Some(Dialog::Setup(Box::new(status)));
                 } else {
-                    app.notice = "Check AVR simulator compatibility in Tools → Simulator setup".into();
+                    app.notice = "Builds need the Arduino compiler. See Tools → Compiler setup.".into();
                 }
             }
             Ok(Box::new(app))

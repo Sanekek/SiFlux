@@ -1,6 +1,8 @@
 //! What differs between the supported chips: memory sizes, pins and interrupt numbers. Register
 //! addresses follow the datasheets, where a peripheral with the same number has the same address.
 
+use std::fmt;
+
 /// A supported microcontroller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chip {
@@ -54,12 +56,23 @@ impl Pin {
         Self { port, bit }
     }
 
+    /// Every pin in `names`, such as `B5C0`.
+    pub fn list(names: &str) -> impl Iterator<Item = Self> {
+        names.as_bytes().as_chunks().0.iter().map(|&[port, bit]| Self::new(port.into(), bit - b'0'))
+    }
+
     pub(crate) const fn mask(self) -> u8 {
         1 << self.bit
     }
 
     pub(crate) const fn index(self) -> usize {
         port_index(self.port)
+    }
+}
+
+impl fmt::Display for Pin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}{}", self.port, self.bit)
     }
 }
 
@@ -91,6 +104,8 @@ pub(crate) struct Spec {
     pub extended_flash: bool,
     pub ports: &'static [char],
     pub timers: &'static [TimerSpec],
+    /// Pins with outputs of two timers.
+    pub shared: &'static [Pin],
     pub uarts: &'static [UartSpec],
     /// External interrupt pins, by INT number. The vector is the number plus one.
     pub external: &'static [Option<Pin>],
@@ -107,9 +122,9 @@ pub(crate) struct Spec {
 
 pub(crate) struct TimerSpec {
     pub index: usize,
-    /// Interrupt vector per TIFR bit: overflow, compare A, B, C, unused, capture.
+    /// Interrupt vector per flag: overflow, compare A, B, C, unused, capture.
     pub vectors: [u8; 6],
-    pub outputs: [Option<Pin>; 3],
+    pub outputs: &'static [Option<Pin>],
     pub clock: Option<Pin>,
     pub capture: Option<Pin>,
 }
@@ -142,21 +157,21 @@ const SMALL_TIMERS: &[TimerSpec] = &[
     TimerSpec {
         index: 0,
         vectors: [16, 14, 15, 0, 0, 0],
-        outputs: [pin('D', 6), pin('D', 5), None],
+        outputs: &[pin('D', 6), pin('D', 5)],
         clock: pin('D', 4),
         capture: None,
     },
     TimerSpec {
         index: 1,
         vectors: [13, 11, 12, 0, 0, 10],
-        outputs: [pin('B', 1), pin('B', 2), None],
+        outputs: &[pin('B', 1), pin('B', 2)],
         clock: pin('D', 5),
         capture: pin('B', 0),
     },
     TimerSpec {
         index: 2,
         vectors: [9, 7, 8, 0, 0, 0],
-        outputs: [pin('B', 3), pin('D', 3), None],
+        outputs: &[pin('B', 3), pin('D', 3)],
         clock: None,
         capture: None,
     },
@@ -171,6 +186,7 @@ const MEGA328: Spec = Spec {
     extended_flash: false,
     ports: &['B', 'C', 'D'],
     timers: SMALL_TIMERS,
+    shared: &[],
     uarts: &[UartSpec { index: 0, vector: 18, tx: Pin::new('D', 1) }],
     external: &[pin('D', 2), pin('D', 3)],
     change_vector: 3,
@@ -189,42 +205,42 @@ const BIG_TIMERS: &[TimerSpec] = &[
     TimerSpec {
         index: 0,
         vectors: [23, 21, 22, 0, 0, 0],
-        outputs: [pin('B', 7), pin('G', 5), None],
+        outputs: &[pin('B', 7), pin('G', 5)],
         clock: pin('D', 7),
         capture: None,
     },
     TimerSpec {
         index: 1,
         vectors: [20, 17, 18, 19, 0, 16],
-        outputs: [pin('B', 5), pin('B', 6), pin('B', 7)],
+        outputs: &[pin('B', 5), pin('B', 6), pin('B', 7)],
         clock: pin('D', 6),
         capture: pin('D', 4),
     },
     TimerSpec {
         index: 2,
         vectors: [15, 13, 14, 0, 0, 0],
-        outputs: [pin('B', 4), pin('H', 6), None],
+        outputs: &[pin('B', 4), pin('H', 6)],
         clock: None,
         capture: None,
     },
     TimerSpec {
         index: 3,
         vectors: [35, 32, 33, 34, 0, 31],
-        outputs: [pin('E', 3), pin('E', 4), pin('E', 5)],
+        outputs: &[pin('E', 3), pin('E', 4), pin('E', 5)],
         clock: pin('E', 6),
         capture: pin('E', 7),
     },
     TimerSpec {
         index: 4,
         vectors: [45, 42, 43, 44, 0, 41],
-        outputs: [pin('H', 3), pin('H', 4), pin('H', 5)],
+        outputs: &[pin('H', 3), pin('H', 4), pin('H', 5)],
         clock: pin('H', 7),
         capture: pin('L', 0),
     },
     TimerSpec {
         index: 5,
         vectors: [50, 47, 48, 49, 0, 46],
-        outputs: [pin('L', 3), pin('L', 4), pin('L', 5)],
+        outputs: &[pin('L', 3), pin('L', 4), pin('L', 5)],
         clock: pin('L', 2),
         capture: pin('L', 1),
     },
@@ -239,6 +255,7 @@ const MEGA2560: Spec = Spec {
     extended_flash: true,
     ports: &LETTERS,
     timers: BIG_TIMERS,
+    shared: &[Pin::new('B', 7)],
     uarts: &[
         UartSpec { index: 0, vector: 25, tx: Pin::new('E', 1) },
         UartSpec { index: 1, vector: 36, tx: Pin::new('D', 3) },
@@ -283,25 +300,33 @@ const MEGA32U4: Spec = Spec {
         TimerSpec {
             index: 0,
             vectors: [23, 21, 22, 0, 0, 0],
-            outputs: [pin('B', 7), pin('D', 0), None],
+            outputs: &[pin('B', 7), pin('D', 0)],
             clock: pin('D', 7),
             capture: None,
         },
         TimerSpec {
             index: 1,
             vectors: [20, 17, 18, 19, 0, 16],
-            outputs: [pin('B', 5), pin('B', 6), pin('B', 7)],
+            outputs: &[pin('B', 5), pin('B', 6), pin('B', 7)],
             clock: pin('D', 6),
             capture: pin('D', 4),
         },
         TimerSpec {
             index: 3,
             vectors: [35, 32, 33, 34, 0, 31],
-            outputs: [pin('C', 6), None, None],
+            outputs: &[pin('C', 6)],
             clock: None,
             capture: pin('C', 7),
         },
+        TimerSpec {
+            index: 4,
+            vectors: [41, 38, 39, 40, 0, 0],
+            outputs: &[pin('C', 7), pin('B', 6), pin('D', 7), pin('C', 6), pin('B', 5), pin('D', 6)],
+            clock: None,
+            capture: None,
+        },
     ],
+    shared: &[Pin::new('B', 5), Pin::new('B', 6), Pin::new('B', 7), Pin::new('C', 6)],
     uarts: &[UartSpec { index: 1, vector: 25, tx: Pin::new('D', 3) }],
     external: &[pin('D', 0), pin('D', 1), pin('D', 2), pin('D', 3), None, None, pin('E', 6)],
     change_vector: 9,

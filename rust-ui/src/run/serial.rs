@@ -426,9 +426,7 @@ impl Monitor {
                         format!("Live · {board} · QEMU UART0 TX only"),
                         "Experimental ESP32-S2 prototype streams live UART0 output. UART0 RX input is unavailable.",
                     ),
-                    None => {
-                        (TEAL, format!("Live · {board} · simavr UART"), "Bidirectional UART connected to simavr.")
-                    }
+                    None => (TEAL, format!("Live · {board} · UART"), "Bidirectional UART of the simulated board."),
                 }
             };
             Frame::NONE
@@ -542,7 +540,7 @@ impl Monitor {
                         Some("Waiting for ESP32 to boot…")
                     }
                     UartStatus::Unavailable if esp_mode.is_some() => Some("UART receiver unavailable"),
-                    UartStatus::Unavailable => Some("Waiting for UART · check Serial.begin or update simulator"),
+                    UartStatus::Unavailable => Some("Waiting for UART · check Serial.begin"),
                     UartStatus::Sending => Some("Sending…"),
                     UartStatus::Ready => None,
                 },

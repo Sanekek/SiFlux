@@ -6,7 +6,7 @@ offline and without an account. An optional assistant can propose code and
 wiring changes for you to review.
 
 - **Edit and build** multi-file sketches for 19 AVR and 9 ESP32 boards.
-- **Simulate** buttons, LEDs, serial and analog inputs with simavr and QEMU.
+- **Simulate** buttons, LEDs, serial and analog inputs for AVR and ESP32.
 - **Inspect** pins live, measure signals in a logic analyzer and solve analog
   circuits.
 - **Upload and monitor** over USB, with explicit approval each time.
@@ -28,7 +28,7 @@ cargo run --release
 ```
 
 Editing and wiring work right away. To build and simulate, open **Tools →
-Simulator setup** and choose **Install Uno tools**. ESP32 needs
+Compiler setup** and choose **Install compiler**. ESP32 needs
 [a separate step](docs/setup.md#esp32-tools).
 
 Then try **Tools → RGB example** and press **F5**. Builds run without a sandbox,

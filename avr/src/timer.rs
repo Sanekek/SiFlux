@@ -1,14 +1,15 @@
-//! Timers 0 to 5: counting, compare outputs, input capture and their interrupts.
+//! Timers 0 to 5: counting, compare outputs, input capture and their interrupts. Timer 4 of the
+//! 32U4 counts the same way behind registers of its own, see `high_speed`.
 //!
 //! A timer only acts on a tick, and what a tick does depends on the count before it. Between the
 //! counts where something happens the timer jumps ahead.
-use crate::{Avr, NEVER, Pin, slot};
+use crate::{Avr, NEVER, slot};
 
 const OVERFLOW: u8 = 1;
 const CAPTURE: u8 = 0x20;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     #[default]
     Normal,
     /// Clear on compare match.
@@ -21,25 +22,89 @@ enum Kind {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Top {
+pub(crate) enum Top {
     #[default]
     Max,
     Fixed(u16),
     CompareA,
     Capture,
+    /// Loaded together with the compare values. `capture` holds what the program wrote.
+    Buffered(u16),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-enum Clock {
+pub(crate) enum Clock {
     #[default]
     Stopped,
     /// CPU cycles per tick.
     Divided(u64),
+    /// A clock that does not divide the CPU's: this many ticks in this many cycles.
+    Ratio { ticks: u64, cycles: u64 },
     /// Ticks on an edge of the clock pin.
     Pin { rising: bool },
 }
 
-/// The free-running divider that timers share. Timer 2 has its own.
+impl Clock {
+    /// Ticks in the first `cycles` after the divider was zero.
+    fn ticks(self, cycles: u64) -> Option<u64> {
+        match self {
+            Self::Divided(period) => Some(cycles / period),
+            Self::Ratio { ticks, cycles: period } => {
+                Some((u128::from(cycles) * u128::from(ticks) / u128::from(period)) as u64)
+            }
+            Self::Stopped | Self::Pin { .. } => None,
+        }
+    }
+
+    /// Cycles until the divider gave this many ticks.
+    fn cycles(self, count: u64) -> u64 {
+        match self {
+            Self::Divided(period) => count * period,
+            Self::Ratio { ticks, cycles: period } => {
+                (u128::from(count) * u128::from(period)).div_ceil(u128::from(ticks)) as u64
+            }
+            Self::Stopped | Self::Pin { .. } => NEVER,
+        }
+    }
+}
+
+/// What a channel does to its pin: 0 nothing, 1 toggle, 2 clear or 3 set.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Action {
+    /// The channel controls its pin.
+    pub connected: bool,
+    /// On a match while counting up, and while counting down.
+    pub up: u8,
+    pub down: u8,
+    /// When a period starts.
+    pub start: u8,
+    /// When the program forces a match.
+    pub force: u8,
+}
+
+impl Action {
+    pub fn new(code: u8, pwm: Option<Kind>) -> Self {
+        let opposite = if code > 1 { 5 - code } else { 0 };
+        let action = Self { connected: code != 0, up: code, down: code, start: 0, force: 0 };
+        match pwm {
+            None => Self { force: code, ..action },
+            Some(Kind::Phase { .. }) if code > 1 => Self { down: opposite, ..action },
+            Some(Kind::Fast) => Self { start: opposite, ..action },
+            Some(_) => action,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Size {
+    #[default]
+    Byte,
+    Word,
+    /// The 10-bit timer 4 of the 32U4.
+    HighSpeed,
+}
+
+/// The free-running divider that timers share. Timer 2 and the high-speed timer have their own.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Prescaler {
     /// The cycle at which it was last zero.
@@ -49,22 +114,27 @@ pub(crate) struct Prescaler {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Timer {
-    wide: bool,
+    pub size: Size,
     control: [u8; 2],
-    kind: Kind,
-    top: Top,
-    clock: Clock,
+    pub kind: Kind,
+    pub top: Top,
+    pub clock: Clock,
     pub count: u16,
-    down: bool,
+    pub down: bool,
     /// Writing the count suppresses the compare match of the next tick.
-    blocked: bool,
-    compare: [u16; 3],
-    /// What the program wrote. PWM modes load it at the end of a period.
-    buffer: [u16; 3],
-    capture: u16,
+    pub blocked: bool,
+    pub compare: [u16; 3],
+    /// What the program wrote.
+    pub buffer: [u16; 3],
+    /// The buffer waits for the end of a period, as in PWM modes.
+    pub buffered: bool,
+    /// The program holds the buffer back.
+    pub locked: bool,
+    pub capture: u16,
     /// Holds the other byte during a 16-bit access.
-    temp: u8,
-    outputs: [bool; 3],
+    pub temp: u8,
+    pub actions: [Action; 3],
+    pub outputs: [bool; 3],
     pub flags: u8,
     pub mask: u8,
     /// The cycle this state belongs to.
@@ -72,44 +142,41 @@ pub(crate) struct Timer {
 }
 
 impl Timer {
-    pub fn start(&mut self, wide: bool, at: u64) {
-        (self.wide, self.at) = (wide, at);
+    pub fn start(&mut self, size: Size, at: u64) {
+        (self.size, self.at) = (size, at);
     }
 
     const fn max(&self) -> u16 {
-        if self.wide { u16::MAX } else { 0xff }
+        match self.size {
+            Size::Byte => 0xff,
+            Size::Word => u16::MAX,
+            Size::HighSpeed => 0x3ff,
+        }
+    }
+
+    const fn channels(&self) -> usize {
+        if matches!(self.size, Size::Byte) { 2 } else { 3 }
     }
 
     const fn top(&self) -> u16 {
         match self.top {
             Top::Max => self.max(),
-            Top::Fixed(top) => top,
+            Top::Fixed(top) | Top::Buffered(top) => top,
             Top::CompareA => self.compare[0],
             Top::Capture => self.capture,
         }
     }
 
-    const fn is_pwm(&self) -> bool {
-        matches!(self.kind, Kind::Fast | Kind::Phase { .. })
-    }
-
-    /// What a channel does to its pin: 0 nothing, 1 toggle, 2 clear or 3 set on a match.
-    fn action(&self, channel: usize) -> u8 {
-        let action = self.control[0] >> (6 - 2 * channel) & 3;
-        let toggles = channel == 0 && matches!(self.top, Top::CompareA | Top::Capture);
-        if action == 1 && self.is_pwm() && !toggles { 0 } else { action }
-    }
-
     /// The level a channel puts on its pin while it controls it.
     pub fn output(&self, channel: usize) -> Option<bool> {
-        (self.action(channel) != 0).then_some(self.outputs[channel])
+        self.actions[channel].connected.then_some(self.outputs[channel])
     }
 
     fn configure(&mut self) {
         let [a, b] = self.control;
         let phase = Kind::Phase { at_bottom: false };
         let exact = Kind::Phase { at_bottom: true };
-        (self.kind, self.top) = if self.wide {
+        (self.kind, self.top) = if self.size == Size::Word {
             match a & 3 | b >> 1 & 12 {
                 1 => (phase, Top::Fixed(0xff)),
                 2 => (phase, Top::Fixed(0x1ff)),
@@ -140,12 +207,30 @@ impl Timer {
         if !matches!(self.kind, Kind::Phase { .. }) {
             self.down = false;
         }
-        if !self.is_pwm() {
-            self.compare = self.buffer;
+        self.buffered = matches!(self.kind, Kind::Fast | Kind::Phase { .. });
+        for channel in 0..self.channels() {
+            let code = a >> (6 - 2 * channel) & 3;
+            // Toggling at a fixed top is reserved in PWM modes.
+            let toggles = channel == 0 && matches!(self.top, Top::CompareA | Top::Capture);
+            let code = if code == 1 && self.buffered && !toggles { 0 } else { code };
+            self.actions[channel] = Action::new(code, self.buffered.then_some(self.kind));
+        }
+        if !self.buffered {
+            self.load();
         }
     }
 
-    fn act(&mut self, channel: usize, action: u8) {
+    /// Take over the values the program wrote.
+    pub fn load(&mut self) {
+        if !self.locked {
+            self.compare = self.buffer;
+            if let Top::Buffered(top) = &mut self.top {
+                *top = self.capture;
+            }
+        }
+    }
+
+    pub fn act(&mut self, channel: usize, action: u8) {
         self.outputs[channel] = match action {
             1 => !self.outputs[channel],
             2 => false,
@@ -160,8 +245,7 @@ impl Timer {
             return 0;
         }
         let count = self.count;
-        let channels = if self.wide { 3 } else { 2 };
-        let compare = self.compare[..channels].iter().copied();
+        let compare = self.compare[..self.channels()].iter().copied();
         if self.down {
             count - compare.filter(|&c| c <= count).max().unwrap_or(0)
         } else {
@@ -173,16 +257,12 @@ impl Timer {
     fn tick(&mut self) {
         let (count, top, max) = (self.count, self.top(), self.max());
         if !std::mem::take(&mut self.blocked) {
-            for channel in 0..if self.wide { 3 } else { 2 } {
+            let up = count == 0 || !self.down && count != top;
+            for channel in 0..self.channels() {
                 if self.compare[channel] == count {
                     self.flags |= 2 << channel;
-                    let rising = count == 0 || !self.down && count != top;
-                    let action = match (self.action(channel), self.kind) {
-                        (2, Kind::Phase { .. }) if !rising => 3,
-                        (3, Kind::Phase { .. }) if !rising => 2,
-                        (action, _) => action,
-                    };
-                    self.act(channel, action);
+                    let action = self.actions[channel];
+                    self.act(channel, if up { action.up } else { action.down });
                 }
             }
         }
@@ -200,11 +280,9 @@ impl Timer {
                 if count == top || count == max {
                     self.count = 0;
                     self.flags |= OVERFLOW;
-                    self.compare = self.buffer;
-                    for channel in 0..3 {
-                        // The pin starts a period opposite to what a match does.
-                        let action = self.action(channel);
-                        self.act(channel, if action > 1 { 5 - action } else { 0 });
+                    self.load();
+                    for channel in 0..self.channels() {
+                        self.act(channel, self.actions[channel].start);
                     }
                 } else {
                     self.count = count + 1;
@@ -215,13 +293,13 @@ impl Timer {
                     if self.down {
                         self.flags |= OVERFLOW;
                         if at_bottom {
-                            self.compare = self.buffer;
+                            self.load();
                         }
                     }
                     self.down = false;
                 } else if count >= top {
                     if !at_bottom && !self.down {
-                        self.compare = self.buffer;
+                        self.load();
                     }
                     self.down = true;
                 }
@@ -248,7 +326,7 @@ impl Timer {
     }
 
     pub fn read(&mut self, offset: u8) -> u8 {
-        if !self.wide {
+        if self.size == Size::Byte {
             return match offset {
                 0 | 1 => self.control[usize::from(offset)],
                 2 => self.count as u8,
@@ -276,7 +354,11 @@ impl Timer {
 
 impl Avr {
     fn prescaler(&self, n: usize) -> Prescaler {
-        self.prescalers[usize::from(n == 2)]
+        self.prescalers[match (n, self.timers[n].size) {
+            (2, _) => 1,
+            (_, Size::HighSpeed) => 2,
+            _ => 0,
+        }]
     }
 
     /// Bring a timer up to cycle `at`.
@@ -287,10 +369,10 @@ impl Avr {
             return;
         }
         let from = std::mem::replace(&mut timer.at, at);
-        if let Clock::Divided(cycles) = timer.clock
-            && !held
+        if !held
+            && let (Some(ticks), Some(before)) = (timer.clock.ticks(at - base), timer.clock.ticks(from - base))
         {
-            timer.advance((at - base) / cycles - (from - base) / cycles);
+            timer.advance(ticks - before);
         }
     }
 
@@ -306,11 +388,11 @@ impl Avr {
         let timer = &self.timers[n];
         let pending = timer.flags & timer.mask;
         let watched =
-            timer.mask & !timer.flags != 0 || (0..3).any(|c| timer.action(c) != 0) || self.adc.waits_for(n);
+            timer.mask & !timer.flags != 0 || timer.actions.iter().any(|a| a.connected) || self.adc.waits_for(n);
         let Prescaler { base, held } = self.prescaler(n);
-        let due = match timer.clock {
-            Clock::Divided(cycles) if watched && !held => {
-                base + ((timer.at - base) / cycles + u64::from(timer.quiet_ticks()) + 1) * cycles
+        let due = match timer.clock.ticks(timer.at - base) {
+            Some(ticks) if watched && !held => {
+                base + timer.clock.cycles(ticks + u64::from(timer.quiet_ticks()) + 1)
             }
             _ => NEVER,
         };
@@ -323,25 +405,39 @@ impl Avr {
         self.trigger_adc(n);
     }
 
-    fn timer_pins(&mut self, n: usize, at: u64) {
+    pub(crate) fn timer_pins(&mut self, n: usize, at: u64) {
         let Some(spec) = self.spec.timers.iter().find(|t| t.index == n) else { return };
         for (channel, &pin) in spec.outputs.iter().enumerate() {
             let Some(pin) = pin else { continue };
-            let level =
-                if pin == Pin::new('B', 7) { self.shared_output(pin) } else { self.timers[n].output(channel) };
+            let level = if self.spec.shared.contains(&pin) {
+                self.shared_output(pin)
+            } else {
+                self.timer_output(n, channel)
+            };
             self.take(pin, level, at);
+        }
+    }
+
+    /// The level that output `channel` of a timer gives its pin. Outputs 3 to 5 are the inverted
+    /// ones of the high-speed timer.
+    pub(crate) fn timer_output(&self, n: usize, channel: usize) -> Option<bool> {
+        match self.timers[n].size {
+            Size::HighSpeed => self.high_speed_output(channel),
+            _ if channel < 3 => self.timers[n].output(channel),
+            _ => None,
         }
     }
 
     pub(crate) fn write_timer(&mut self, n: usize, offset: u8, value: u8, at: u64) {
         self.sync_timer(n, at);
         let timer = &mut self.timers[n];
-        match (offset, timer.wide) {
+        let wide = timer.size == Size::Word;
+        match (offset, wide) {
             (0, _) => {
                 timer.control[0] = value;
                 timer.configure();
             }
-            (1, wide) => {
+            (1, _) => {
                 timer.control[1] = value & if wide { 0xdf } else { 0x0f };
                 timer.configure();
                 timer.clock = match (value & 7, n) {
@@ -377,10 +473,8 @@ impl Avr {
     /// FOC bits act on the pin as a match would, without a flag.
     fn force_compare(&mut self, n: usize, value: u8) {
         let timer = &mut self.timers[n];
-        if !timer.is_pwm() {
-            for channel in (0..3).filter(|c| value & 0x80 >> c != 0) {
-                timer.act(channel, timer.action(channel));
-            }
+        for channel in (0..3).filter(|c| value & 0x80 >> c != 0) {
+            timer.act(channel, timer.actions[channel].force);
         }
     }
 
@@ -409,7 +503,7 @@ impl Avr {
             self.sync_timer(n, at);
         }
         let hold = value & 0x80 != 0;
-        for (group, prescaler) in self.prescalers.iter_mut().enumerate() {
+        for (group, prescaler) in self.prescalers[..2].iter_mut().enumerate() {
             if value & 1 << group != 0 || prescaler.held {
                 *prescaler = Prescaler { base: at, held: hold && value & 1 << group != 0 };
             }
@@ -437,10 +531,10 @@ impl Avr {
 }
 
 impl Timer {
-    fn set_compare(&mut self, channel: usize, value: u16) {
+    pub fn set_compare(&mut self, channel: usize, value: u16) {
         self.buffer[channel] = value;
-        if !self.is_pwm() {
-            self.compare[channel] = value;
+        if !self.buffered {
+            self.load();
         }
     }
 }

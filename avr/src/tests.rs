@@ -12,6 +12,7 @@ use assembler::*;
 /// Everything the chip told its host.
 #[derive(Default)]
 struct Log {
+    /// Cycle, port, levels and outputs.
     pins: Vec<(u64, char, u8, u8)>,
     serial: Vec<(u64, u8)>,
     /// Answer on every ADC channel, by number.
@@ -28,8 +29,8 @@ struct Log {
 }
 
 impl Host for Log {
-    fn pins(&mut self, cycle: u64, port: char, levels: u8, outputs: u8) {
-        self.pins.push((cycle, port, levels, outputs));
+    fn pins(&mut self, cycle: u64, port: char, pins: Pins) {
+        self.pins.push((cycle, port, pins.levels, pins.outputs));
     }
     fn serial(&mut self, cycle: u64, _uart: usize, byte: u8) {
         self.serial.push((cycle, byte));

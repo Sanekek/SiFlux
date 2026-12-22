@@ -3,11 +3,9 @@ use crate::{
     platform::{self, Dir, check_unlinked, create_dir},
     process,
 };
+mod avr;
 mod clock;
-mod worker;
 use clock::Target;
-pub use worker::simulator_ready;
-use worker::{BUTTON, OBSERVE, worker};
 
 pub fn supports_run_check(board: &str) -> bool {
     check_pin(board).is_some()
@@ -34,11 +32,6 @@ use crate::boards::{Board, Pins, UNO};
 pub(crate) mod esp32;
 pub(crate) mod firmware;
 pub(crate) mod history;
-
-#[cfg(target_os = "linux")]
-mod uart;
-#[cfg(target_os = "linux")]
-use uart::{poll_input, poll_uart};
 
 impl Pins {
     fn check_variant(self, root: &Path) -> Result<()> {
@@ -84,12 +77,10 @@ impl Board {
 }
 const CORE: &str = "data/packages/arduino/hardware/avr/1.8.8";
 const GCC: &str = "data/packages/arduino/tools/avr-gcc/7.3.0-atmel3.6.1-arduino7/bin";
-const BACKEND: &str = "simavr 1.7 (atmega328p)";
 
 /// Written by `tools/provision.py` when an installation is complete.
 #[derive(Deserialize)]
 struct Ready {
-    simavr_archive: String,
     arduino_cli: Option<String>,
     guard_source: Option<String>,
     guard_binary: Option<String>,
@@ -139,7 +130,7 @@ fn validate_root(root: PathBuf) -> Result<PathBuf> {
 
 fn preflight(root: &Path) -> Result<Ready> {
     let mut ready: Ready = serde_json::from_slice(&read(&root.join("ready"), 2048)?)
-        .map_err(|_| "provision a fresh SIFLUX_TOOLS with simavr using tools/provision.py")?;
+        .map_err(|_| "This tool folder is damaged. Set up a new one with tools/provision.py.")?;
     for name in [
         "arduino-cli",
         "data/packages/builtin/tools/dfu-discovery/0.1.2/dfu-discovery",
@@ -169,9 +160,6 @@ fn preflight(root: &Path) -> Result<Ready> {
         if !path.is_file() {
             return Err(format!("missing or linked tool input: {tool}").into());
         }
-    }
-    if ready.simavr_archive != "e7b3d5f0946e84fbe76a37519d0f146d162bbf88641ee91883b3970b02c77093" {
-        return Err("Unexpected simavr source. Install the tools into a fresh folder.".into());
     }
     if !cfg!(target_os = "linux") {
         let guard = tool(root, "guard");
@@ -393,58 +381,50 @@ fn observe(
 ) -> Result<Observation> {
     let Build { board, tools, logs, build_ms, hex, flash } = build;
     let target = Target::for_profile(board.id).ok_or("Unsupported D13 observer profile")?;
-    let worker = worker(root, OBSERVE)?;
-    let args = target.args();
-    let clock = target.clock();
-    let mcu = target.mcu();
-    let backend = format!("simavr 1.7 ({mcu})");
-    let work = dir.join("work");
-    let sim_start = Instant::now();
-    let sim_deadline = sim_start + Duration::from_secs(30);
-    let sim_logs = process::run(control, root, &work, &worker.path, args, sim_deadline)?;
-    let sim_ms = sim_start.elapsed().as_millis();
-    let trace: Trace = serde_json::from_slice(&read(&work.join("gpio.json"), 6_000_000)?)?;
-    let uart = read(&work.join("uart.bin"), 4096)?;
-    fs::remove_dir_all(&work)?;
-    let (report, mut summary) = clock.evaluate(&trace);
-    let pin = target.d13();
-    let uart_index = target.uart();
+    fs::remove_dir_all(dir.join("work"))?;
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(30);
+    let avr::Observed { trace, uart, sent, unmodeled } = avr::observe(control, target, &flash, deadline)?;
+    let sim_ms = start.elapsed().as_millis();
+    let (report, mut summary) = target.clock.evaluate(&trace);
+    let (hz, mcu, pin, uart_index) = (target.clock.hz(), target.chip.name(), target.d13(), target.uart());
     summary["pin"] = json!(format!("D13/P{pin}"));
-    if target == Target::Mega32U4 {
-        summary["uart_port"] = json!("Serial1");
+    if uart_index != 0 {
+        summary["uart_port"] = json!(format!("Serial{uart_index}"));
     }
-    summary["backend"] = json!(backend);
+    summary["backend"] = json!(target.backend());
+    if !unmodeled.is_empty() {
+        summary["not_simulated"] = json!(unmodeled);
+    }
     summary["fixture"] = json!(id);
     summary["evidence"] = json!({"run":dir.file_name().and_then(|s|s.to_str()),"manifest":"manifest.json","trace":"trace.json","uart":"uart.bin"});
     write_json(dir, "trace.json", &json!(trace))?;
     fs::write(dir.join("uart.bin"), &uart)?;
     let mut manifest = json!({
         "schema":1, "summary":summary, "evaluation":report,
-        "observation":{"origin":"application reset, byte 0, no bootloader","cycles":[0, clock.hz()*4],
-            "score_from_cycle":clock.hz()/2,"end_exclusive":true,"direction":format!("DDR{pin}"),
-            "level":format!("PIN{pin} at instruction boundaries"),"uart":format!("UART{uart_index} output IRQ at UDR write")},
+        "observation":{"origin":"application reset, byte 0, no bootloader","cycles":[0, hz*4],
+            "score_from_cycle":hz/2,"end_exclusive":true,"direction":format!("driver of {pin}"),
+            "level":format!("level of {pin}"),"uart":format!("UART{uart_index}, bytes when sent"),
+            "uart_omitted":sent - uart.len() as u64},
         "board":board.fqbn,"mcu":mcu,"build_args":board.args(),
         "toolchain":{"arduino_cli":"1.6.0 50a0e80da","core":"arduino:avr@1.8.8",
             "avr_gcc":"7.3.0-atmel3.6.1-arduino7","ctags":"5.8-arduino11","binutils":"2.26.20160125","avr_libc":"2.0.0",
             "platform_sha256":sha(&read(&root.join(CORE).join("platform.txt"),65536)?)},
-        "backend":backend, "simulation_logs":sim_logs,
+        "backend":target.backend(),
         "observation_gap":trace.truncated.then_some("trace overflow"),
-        "flags":{"mcu":mcu,"F_CPU":format!("{}L", clock.hz()),"optimization":"-Os -flto","cpp":"-std=gnu++11","link":"-Wl,--gc-sections"},
-        "host":{"os":env::consts::OS,"arch":env::consts::ARCH,"observer_compiler":worker.compiler},
+        "flags":{"mcu":mcu,"F_CPU":format!("{hz}L"),"optimization":"-Os -flto","cpp":"-std=gnu++11","link":"-Wl,--gc-sections"},
+        "host":{"os":env::consts::OS,"arch":env::consts::ARCH},
         "sha256":{"source":sha(source),"check":sha(crate::SCORER),
-            "arduino_cli":tools.arduino_cli,"guard":tools.guard_binary,
-            "disabled_source":sha(include_bytes!("../tools/disabled.c")),
-            "backend":worker.digest,"observer_source":worker.source,
-            "simavr_archive":tools.simavr_archive,"hex":sha(&hex),"flash":sha(&flash),
+            "arduino_cli":tools.arduino_cli,"guard":tools.guard_binary,"hex":sha(&hex),"flash":sha(&flash),
             "trace":sha(&read(&dir.join("trace.json"),16_000_000)?),"uart":sha(&uart)},
-        "flash_bytes_half_open":[0,flash.len()],"compile_logs":logs,"observer_args":args,
+        "flash_bytes_half_open":[0,flash.len()],"compile_logs":logs,
         "wall_ms":{"compile":build_ms,"simulation":sim_ms}
     });
     if id == "desktop" {
         manifest["sha256"]["build_manifest"] = json!(sha(&read(&dir.join("build.json"), 16384)?));
     }
     write_json(dir, "manifest.json", &manifest)?;
-    control.check(sim_deadline)?;
+    control.check(deadline)?;
     Ok(Observation { summary, trace, digests: manifest["sha256"].take() })
 }
 
@@ -523,34 +503,31 @@ impl Tools {
         tabs: &std::collections::BTreeMap<String, String>,
         libraries: &[crate::library::Source],
     ) -> Result<Observation> {
-        if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            return Err("button simulation requires Linux x86-64".into());
-        }
         let schedule = graph.schedule()?;
-        let worker = worker(&self.root, BUTTON)?;
+        let target = Target::for_profile(UNO.id).ok_or("Unsupported button profile")?;
         let dir = self.begin(run, "button", source)?;
         let hashes = save_tabs(&dir, source, tabs, libraries)?;
         write_json(&dir, "circuit.json", &json!(graph))?;
         let build = compile(control, &self.root, &dir, source, tabs, libraries, UNO)?;
-        let work = dir.join("work");
-        let drive: String = schedule.iter().map(|&(t, v)| format!("{t} {}\n", u8::from(v))).collect();
-        fs::write(work.join("drive.txt"), drive)?;
+        fs::remove_dir_all(dir.join("work"))?;
         let start = Instant::now();
         let deadline = start + Duration::from_secs(30);
-        let logs = process::run(control, &self.root, &work, &worker.path, &[], deadline)?;
-        let raw = read(&work.join("button.json"), 4_000_000)?;
-        let capture: crate::circuit::Capture = serde_json::from_slice(&raw)?;
+        let (capture, unmodeled) = avr::button(control, target, &build.flash, &schedule, deadline)?;
+        let simulation_ms = start.elapsed().as_millis();
+        let raw = serde_json::to_vec(&capture)?;
         let (trace, mut summary) = capture.evaluate(&schedule)?;
         summary["run"] = json!(run);
-        summary["backend"] = json!(BACKEND);
+        summary["backend"] = json!(target.backend());
+        if !unmodeled.is_empty() {
+            summary["not_simulated"] = json!(unmodeled);
+        }
         summary["flash_bytes"] = json!(build.flash.len());
         summary["compile_ms"] = json!(build.build_ms);
         summary["connectivity_sha256"] = graph.describe()["connectivity_sha256"].clone();
         fs::write(dir.join("button.json"), &raw)?;
         write_json(&dir, "trace.json", &json!(trace))?;
         let digests = json!({"source":hashes,"check":sha(include_bytes!("circuit.rs")),
-             "circuit":sha(&read(&dir.join("circuit.json"),65536)?),"backend":worker.digest,
-             "observer_source":worker.source,"simavr_archive":build.tools.simavr_archive,
+             "circuit":sha(&read(&dir.join("circuit.json"),65536)?),
              "arduino_cli":build.tools.arduino_cli,"flash":sha(&build.flash),"hex":sha(&build.hex),
              "samples":sha(&raw),"trace":sha(&read(&dir.join("trace.json"),16_000_000)?)});
         write_json(
@@ -558,25 +535,17 @@ impl Tools {
             "manifest.json",
             &json!({"schema":1,"summary":summary,"sha256":digests,
             "board":"arduino:avr:uno","core":"arduino:avr@1.8.8","build_args":UNO.args(),
-            "cli":"1.6.0","avr_gcc":"7.3.0-atmel3.6.1-arduino7","simulation_logs":logs,"compile_logs":build.logs,
+            "cli":"1.6.0","avr_gcc":"7.3.0-atmel3.6.1-arduino7","compile_logs":build.logs,
             "origin":"application reset, byte 0, no bootloader","flash_bytes_half_open":[0,build.flash.len()],
             "sample_columns":["cycle","PIND2","DDRD2","PINB5","DDRB5"],"drive_cycles":schedule,
-            "simulation_ms":start.elapsed().as_millis()}),
+            "simulation_ms":simulation_ms}),
         )?;
-        fs::remove_dir_all(work)?;
         control.check(deadline)?;
         fs::remove_file(dir.join("incomplete"))?;
         Ok(Observation { trace, summary, digests })
     }
 
     pub(crate) fn desktop(&self, control: &process::Control, sketch: &crate::desktop::Sketch) -> Result<Value> {
-        #[cfg(target_os = "linux")]
-        let selected = sketch
-            .panel
-            .as_ref()
-            .filter(|_| !matches!(sketch.board.pins, Pins::Esp32(_)))
-            .map(|_| worker(&self.root, worker::INTERACTIVE))
-            .transpose()?;
         let run = new_id("desktop")?;
         let source = sketch.source.as_bytes();
         let dir = self.begin(&run, "desktop", source)?;
@@ -615,151 +584,10 @@ impl Tools {
             }
         }
         if let Some(plan) = &sketch.panel {
-            #[cfg(target_os = "linux")]
-            {
-                use crate::desktop::Sample;
-                use std::os::unix::fs::FileExt;
-                let target = Target::for_profile(sketch.board.id).ok_or("Unsupported interactive target")?;
-                let worker::Worker { path: worker, digest, .. } = selected.ok_or("Missing simulator selection")?;
-                // Pin sampling uses host time. Everything else is recorded in CPU cycles.
-                let cycles = sketch.probe.is_none()
-                    && !(plan.inputs.is_empty() && plan.outputs.is_empty() && plan.adc.is_none());
-                if sha(&read(&worker, 8 * 1024 * 1024)?) != digest {
-                    return Err("Simulator changed during compilation".into());
-                }
-                write_json(&dir, "circuit.json", &json!(sketch.circuit))?;
-                result["interactive"] = json!({"plan":plan,"backend":format!("simavr 1.7 ({})",target.mcu()),"uart":target.uart(),"worker":digest,"clock_hz":target.clock().hz()});
-                let work = dir.join("work");
-                let file = fs::File::options().create_new(true).read(true).write(true).open(work.join("panel"))?;
-                // Linux x86-64 panel. Bit n corresponds to Dn.
-                let mut inputs = 0u128;
-                let mut pulls = 0u128;
-                let mut high = 0u128;
-                for contact in plan.inputs.values() {
-                    inputs |= 1 << contact.pin;
-                    if contact.active_high {
-                        high |= 1 << contact.pin;
-                    }
-                    if contact.pull {
-                        pulls |= 1 << contact.pin;
-                    }
-                }
-                let mut adc = match (&plan.adc, &sketch.circuit) {
-                    (Some(config), Some(graph)) => {
-                        result["interactive"]["adc_model"] = json!({
-                            "solver":crate::design::analog::MODEL,"step_us":100,"block_steps":100,
-                            "reference_mv":config.reference_mv,"input_unit":"mV","controls_recorded":false
-                        });
-                        Some((config, crate::design::analog::adc::Feed::new(graph, config)?))
-                    }
-                    _ => None,
-                };
-                let outputs = plan.outputs.values().fold(0u128, |mask, pin| mask | (1 << pin));
-                // Offsets match tools/interactive.c. ADC rows follow the GPIO state.
-                file.set_len(if adc.is_some() { 5700 + 3200 } else { 5700 })?;
-                for (value, at) in [(high, 5584), (inputs, 5600), (pulls, 5616), (outputs, 5632)] {
-                    file.write_all_at(&value.to_le_bytes(), at)?;
-                }
-                if let Some((config, _)) = &adc {
-                    file.write_all_at(&config.mask.to_le_bytes(), 5696)?;
-                    file.write_all_at(&config.reference_mv.to_le_bytes(), 5698)?;
-                }
-                use crate::desktop::capture::Recorder;
-                if cycles {
-                    Recorder::enable(&file)?;
-                }
-                let mut recorder = Recorder::new(
-                    control,
-                    plan,
-                    &format!("simavr 1.7 ({})", target.mcu()),
-                    sketch.board.id,
-                    sketch.probe.is_some(),
-                    cycles.then_some(target.clock().hz()),
-                )?;
-                write_json(&dir, "build.json", &result)?;
-                let mut adc_mv = None;
-                let mut probe = crate::probe::Probe::default();
-                let timeout = if sketch.probe.is_some() { 30 } else { 300 };
-                let deadline = Instant::now() + Duration::from_secs(timeout);
-                set_build_progress(
-                    control,
-                    100,
-                    if sketch.probe.is_some() { "Checking pin…" } else { "Simulation running" },
-                );
-                process::run_with_tick(control, &self.root, &work, &worker, target.args(), deadline, || {
-                    let mut bytes = [0; 32];
-                    file.read_exact_at(&mut bytes, 5664)?;
-                    let (lo, hi) = bytes.split_at(16);
-                    let levels = u128::from_le_bytes(lo.try_into().expect("16-byte level mask"));
-                    let sample = Sample {
-                        adc_mv,
-                        ready: levels >> 127 != 0,
-                        levels: levels & !(1 << 127),
-                        outputs: u128::from_le_bytes(hi.try_into().expect("16-byte direction mask")),
-                    };
-                    poll_uart(&file, control)?;
-                    let command = match sketch.probe {
-                        Some(pin) => probe.tick(Instant::now(), sample, pin),
-                        None => {
-                            let mut panel =
-                                control.panel.lock().map_err(|_| std::io::Error::other("Panel unavailable"))?;
-                            panel.1 = sample;
-                            panel.0
-                        }
-                    };
-                    if cycles {
-                        recorder.read(&file)?;
-                    } else {
-                        recorder.poll(sample, command)?;
-                    }
-                    file.write_all_at(&command.to_le_bytes(), 5648)?;
-                    if sketch.probe.is_none() && command & 3 == 0 {
-                        poll_input(&file, control)?;
-                    }
-                    if let Some((config, feed)) = &mut adc
-                        && command & 3 == 0
-                    {
-                        let mut ready = [0];
-                        file.read_exact_at(&mut ready, 4115)?;
-                        if ready[0] == 0 {
-                            let positions =
-                                control.adc.lock().map_err(|_| std::io::Error::other("ADC unavailable"))?.clone();
-                            let block = feed.block(config, &positions).map_err(std::io::Error::other)?;
-                            file.write_all_at(&block, 5700)?;
-                            file.write_all_at(&[1], 4115)?;
-                            let last = &block[block.len() - 32..];
-                            adc_mv =
-                                Some(std::array::from_fn(|i| u16::from_le_bytes([last[2 * i], last[2 * i + 1]])));
-                        }
-                    }
-                    Ok(())
-                })?;
-                if cycles {
-                    recorder.read(&file)?;
-                }
-                // The last worker publication can race the final process tick.
-                poll_uart(&file, control)?;
-                if let Some(pin) = sketch.probe {
-                    let uart = control.uart.lock().map_err(|_| "UART unavailable")?;
-                    result["probe"] = probe.report(
-                        crate::design::gpio_count(sketch.board.id).ok_or("Missing GPIO map")?,
-                        pin,
-                        uart.0,
-                        &uart.1,
-                    )?;
-                    write_json(&dir, "samples.json", &probe.raw())?;
-                    result["samples_sha256"] = json!(sha(&read(&dir.join("samples.json"), 65536)?));
-                    result["circuit_sha256"] =
-                        json!(sha(&read(&dir.join("circuit.json"), crate::design::MAX_CIRCUIT as u64)?));
-                    write_json(&dir, "probe.json", &result)?;
-                }
-                fs::remove_dir_all(work)?;
-                control.check(deadline)?;
-                fs::remove_file(dir.join("incomplete"))?;
-                return Ok(result);
-            }
-            #[cfg(not(target_os = "linux"))]
-            return Err(format!("Interactive simulation with {} inputs requires Linux", plan.inputs.len()).into());
+            fs::remove_dir_all(dir.join("work"))?;
+            self.interact(control, sketch, plan, &dir, &build.flash, &mut result)?;
+            fs::remove_file(dir.join("incomplete"))?;
+            return Ok(result);
         }
         write_json(&dir, "build.json", &result)?;
         if sketch.simulate {
@@ -783,6 +611,56 @@ impl Tools {
         }
         fs::remove_file(dir.join("incomplete"))?;
         Ok(result)
+    }
+
+    /// Run a sketch with its circuit until the panel stops it, or as a pin test.
+    fn interact(
+        &self,
+        control: &process::Control,
+        sketch: &crate::desktop::Sketch,
+        plan: &crate::desktop::Panel,
+        dir: &Path,
+        flash: &[u8],
+        result: &mut Value,
+    ) -> Result<()> {
+        use crate::{design::analog, desktop::capture::Recorder};
+        let board = sketch.board.id;
+        let target = Target::for_profile(board).ok_or("Unsupported interactive target")?;
+        let hz = target.clock.hz();
+        write_json(dir, "circuit.json", &json!(sketch.circuit))?;
+        result["interactive"] = json!({"plan":plan,"backend":target.backend(),"uart":target.uart(),"clock_hz":hz});
+        let feed = match (&plan.adc, &sketch.circuit) {
+            (Some(config), Some(graph)) => {
+                result["interactive"]["adc_model"] = json!({
+                    "solver":analog::MODEL,"step_us":100,"block_steps":100,
+                    "reference_mv":config.reference_mv,"input_unit":"mV","controls_recorded":false
+                });
+                Some((config, analog::adc::Feed::new(graph, config)?))
+            }
+            _ => None,
+        };
+        write_json(dir, "build.json", result)?;
+        let testing = sketch.probe.is_some();
+        set_build_progress(control, 100, if testing { "Checking pin…" } else { "Simulation running" });
+        let mut recorder = Recorder::new(control, plan, &target.backend(), board, testing, Some(hz))?;
+        let deadline = Instant::now() + Duration::from_secs(if testing { 30 } else { 300 });
+        let session = avr::Session { control, board, target, plan, feed, probe: sketch.probe, deadline };
+        let probe = session.run(flash, &mut recorder)?;
+        let unmodeled = control.unmodeled.lock().map_err(|_| "The simulation panel is unavailable")?.clone();
+        if !unmodeled.is_empty() {
+            result["not_simulated"] = json!(unmodeled);
+        }
+        if let Some(pin) = sketch.probe {
+            let uart = control.uart.lock().map_err(|_| "UART unavailable")?;
+            let count = crate::design::gpio_count(board).ok_or("Missing GPIO map")?;
+            result["probe"] = probe.report((0..count).map(|n| (n, format!("D{n}"))), pin, uart.0, &uart.1)?;
+            write_json(dir, "samples.json", &probe.raw())?;
+            result["samples_sha256"] = json!(sha(&read(&dir.join("samples.json"), 65536)?));
+            result["circuit_sha256"] =
+                json!(sha(&read(&dir.join("circuit.json"), crate::design::MAX_CIRCUIT as u64)?));
+            write_json(dir, "probe.json", result)?;
+        }
+        Ok(())
     }
 }
 

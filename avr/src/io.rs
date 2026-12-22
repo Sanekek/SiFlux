@@ -1,5 +1,8 @@
 //! Which peripheral answers at each I/O address.
-use crate::{Avr, Chip, Gap, chip, slot};
+use crate::{
+    Avr, Chip, Gap, chip, high_speed, slot,
+    timer::{Prescaler, Size},
+};
 
 /// Registers below this address may belong to a peripheral.
 pub(crate) const REGISTERS: usize = 0x200;
@@ -35,8 +38,8 @@ pub(crate) enum Reg {
     Sreg,
     Rampz,
     Eind,
-    /// The PLL that feeds USB and timer 4.
-    Pll,
+    /// Timer 4 of the 32U4 and the PLL that can feed it. The address picks the register.
+    HighSpeed,
     /// Works like a plain register but does nothing yet.
     Unmodeled(Gap),
 }
@@ -68,6 +71,10 @@ pub(crate) fn map(chip: Chip) -> Box<[Reg; REGISTERS]> {
     }
     for timer in spec.timers {
         let n = timer.index as u8;
+        if chip == Chip::Atmega32u4 && n == 4 {
+            high_speed::REGISTERS.iter().for_each(|&address| put(address, Reg::HighSpeed));
+            continue;
+        }
         put(0x35 + u16::from(n), Reg::TimerFlags(n));
         put(0x6e + u16::from(n), Reg::TimerMask(n));
         for offset in 0..if matches!(n, 0 | 2) { 5 } else { 14 } {
@@ -121,11 +128,7 @@ pub(crate) fn map(chip: Chip) -> Box<[Reg; REGISTERS]> {
         put(0xb6, Reg::Unmodeled(Gap::AsynchronousTimer));
     }
     if chip == Chip::Atmega32u4 {
-        put(0x49, Reg::Pll);
         put(0xd8, Reg::Unmodeled(Gap::Usb));
-        for address in [0x72, 0xc0, 0xc2] {
-            put(address, Reg::Unmodeled(Gap::HighSpeedTimer));
-        }
     }
     map
 }
@@ -163,8 +166,7 @@ impl Avr {
             Reg::Sreg => self.sreg,
             Reg::Rampz => self.rampz,
             Reg::Eind => self.eind,
-            // The PLL locks at once.
-            Reg::Pll => plain & !1 | plain >> 1 & 1,
+            Reg::HighSpeed => self.read_high_speed(address, at),
             Reg::Unmodeled(Gap::AnalogComparator) => {
                 self.note(Gap::AnalogComparator);
                 plain
@@ -245,11 +247,8 @@ impl Avr {
                     Gap::AnalogComparator => 0x08,
                     Gap::AsynchronousTimer => 0x20,
                     Gap::ExternalMemory => 0x80,
-                    Gap::HighSpeedTimer if address == 0xc0 => 0xf3,
-                    Gap::HighSpeedTimer if address == 0xc2 => 0x0d,
-                    // The 32U4 core starts USB on every sketch. Only a program that waits for it
-                    // depends on it, and that cannot be told apart here.
-                    Gap::Usb => 0,
+                    // Arduino's core starts USB for every sketch, whether it prints to it or not.
+                    Gap::Usb => 0x80,
                     Gap::ClockPrescaler => 0x0f,
                     _ => 0xff,
                 };
@@ -258,20 +257,16 @@ impl Avr {
                 }
                 self.data[usize::from(address)] = value;
             }
-            Reg::Plain | Reg::Pll => self.data[usize::from(address)] = value,
+            Reg::HighSpeed => self.write_high_speed(address, value, at),
+            Reg::Plain => self.data[usize::from(address)] = value,
         }
     }
 
     /// SBI and CBI touch one bit, also in registers where writing a one clears a flag.
     pub(crate) fn write_io_bit(&mut self, address: u16, mask: u8, set: bool, at: u64) {
         let value = match self.map[usize::from(address)] {
-            Reg::Pin(_) | Reg::TimerFlags(_) | Reg::ExternalFlags | Reg::ChangeFlags => {
-                if set {
-                    mask
-                } else {
-                    0
-                }
-            }
+            Reg::Pin(_) | Reg::TimerFlags(_) | Reg::ExternalFlags | Reg::ChangeFlags => mask * u8::from(set),
+            Reg::HighSpeed if address == high_speed::TIFR4 => mask * u8::from(set),
             _ => {
                 let old = self.read_io(address, at - 1);
                 if set { old | mask } else { old & !mask }
@@ -330,9 +325,19 @@ impl Avr {
         self.external = Default::default();
         self.timers = Default::default();
         for (n, timer) in self.timers.iter_mut().enumerate() {
-            timer.start(!matches!(n, 0 | 2), at);
+            timer.start(
+                match n {
+                    0 | 2 => Size::Byte,
+                    4 if self.chip == Chip::Atmega32u4 => Size::HighSpeed,
+                    _ => Size::Word,
+                },
+                at,
+            );
         }
-        self.prescalers = [crate::timer::Prescaler { base: at, held: false }; 2];
+        self.prescalers = [Prescaler { base: at, held: false }; 3];
+        if self.chip == Chip::Atmega32u4 {
+            self.restart_high_speed();
+        }
         self.uarts = Default::default();
         self.adc.restart();
         self.spi = Default::default();

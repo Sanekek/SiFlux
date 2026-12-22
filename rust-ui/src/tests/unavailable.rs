@@ -23,7 +23,7 @@ fn builds_and_simulators_explain_what_is_missing() {
     app.ask_build(&ctx, true, None);
     let text = settle(&mut app, &ctx);
     assert!(text.contains(WHY) && text.contains("Editing, wiring and libraries work here."), "{text}");
-    assert!(!text.contains("Install Uno tools"), "{text}");
+    assert!(!text.contains("Install compiler"), "{text}");
     dialog_click(&mut app, &ctx, "Close");
     assert!(app.dialog.is_none() && app.project == project && !app.monitor.busy());
     // An assistant's edit still applies, but it cannot lead to a request to trust a build.

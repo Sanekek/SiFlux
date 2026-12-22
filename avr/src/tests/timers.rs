@@ -16,6 +16,7 @@ fn wave(chip: Chip, registers: &[(u16, u8)], pin: Pin, cycles: u64) -> (u64, u64
 }
 
 const B: u16 = 0x24;
+const C: u16 = 0x27;
 const D: u16 = 0x2a;
 const UNO: Chip = Chip::Atmega328p;
 
@@ -207,4 +208,89 @@ fn a_held_prescaler_starts_timers_together() {
         })
         .collect();
     assert_eq!(counts, [5, 5, 5]);
+}
+
+const LEONARDO: Chip = Chip::Atmega32u4;
+
+#[test]
+fn the_leonardo_dims_its_led_like_every_other_pin() {
+    // As the Arduino core sets timer 4 up, then analogWrite(13, 100) and analogWrite(6, 30).
+    let registers =
+        [(C, 0xff), (D, 0xff), (0xc1, 7), (0xc3, 1), (0xc0, 0x82), (0xc2, 0x89), (0xcf, 100), (0xd2, 30)];
+    assert_eq!(wave(LEONARDO, &registers, Pin::new('C', 7), 300_000), (510 * 64, 200 * 64));
+    assert_eq!(wave(LEONARDO, &registers, Pin::new('D', 7), 300_000), (510 * 64, 60 * 64));
+}
+
+#[test]
+fn the_pll_drives_timer_4_faster_than_the_cpu() {
+    // 96 MHz divided by 1.5, in fast PWM with a top of 255: 250 kHz.
+    let registers = [(C, 0xff), (0x52, 0x2a), (0x49, 0x12), (0xc0, 0x82), (0xcf, 127), (0xc1, 1)];
+    assert_eq!(wave(LEONARDO, &registers, Pin::new('C', 7), 5000), (64, 32));
+    // Without the PLL there is no clock.
+    let program = [set(&[(0x52, 0x2a), (0xc1, 1)]), vec![HALT]].concat();
+    let mut avr = load(LEONARDO, &program);
+    avr.run(&mut (), 5000).unwrap();
+    avr.sync_timer(4, avr.cycle);
+    assert_eq!(avr.timers[4].count, 0);
+}
+
+#[test]
+fn timer_4_drives_a_pin_and_its_inverted_partner() {
+    let registers = [(C, 0xff), (0xc0, 0x42), (0xcf, 99), (0xc1, 1)];
+    let program = [set(&registers), vec![HALT]].concat();
+    let (mut avr, mut log) = (load(LEONARDO, &program), Log::default());
+    avr.run(&mut log, 3000).unwrap();
+    let late = |pin| log.edges(pin).into_iter().filter(|e| e.0 > 1000).collect::<Vec<_>>();
+    let (plain, inverted) = (late(Pin::new('C', 7)), late(Pin::new('C', 6)));
+    assert!(plain.len() > 10);
+    assert_eq!(plain, inverted.iter().map(|&(at, high)| (at, !high)).collect::<Vec<_>>());
+    // Six-output mode puts channel A on every pin that is switched on.
+    let registers =
+        [(C, 0xff), (D, 0xff), (0xc3, 2), (0xc4, 0x20), (0xc0, 0x42), (0xc2, 0x44), (0xcf, 99), (0xc1, 1)];
+    assert_eq!(wave(LEONARDO, &registers, Pin::new('D', 7), 5000), (256, 100));
+}
+
+#[test]
+fn timer_4_counts_ten_bits_to_its_own_top() {
+    // 1000 ticks of 4 cycles, with the overflow interrupt toggling a pin.
+    let registers = [(B, 1), (0xbf, 3), (0xd1, 0xe7), (0x72, 4), (0xc1, 3)];
+    let main = [set(&registers), vec![SEI, HALT]].concat();
+    let program = with_vectors(&main, &[(41, &[sbi(0x23, 0), RETI])]);
+    let (mut avr, mut log) = (load(LEONARDO, &program), Log::default());
+    avr.run(&mut log, 50_000).unwrap();
+    let edges = log.edges(Pin::new('B', 0));
+    assert_eq!(edges.len(), 12);
+    for pair in edges.windows(2) {
+        assert!((pair[1].0 - pair[0].0).abs_diff(4000) <= 1, "{pair:?}");
+    }
+    // Reading a low byte leaves the high bits in TC4H.
+    assert_eq!((avr.read_high_speed(0xd1, avr.cycle), avr.read_high_speed(0xbf, avr.cycle)), (0xe7, 3));
+}
+
+#[test]
+fn timers_1_and_4_do_not_take_pins_from_each_other() {
+    // analogWrite(9, 100) on timer 1 while timer 4 runs with the setup of the Arduino core.
+    let registers =
+        [(B, 0xff), (0x81, 3), (0x80, 0x81), (0x88, 100), (0xc1, 7), (0xc3, 1), (0xc0, 2), (0xc2, 1), (0xcf, 9)];
+    assert_eq!(wave(LEONARDO, &registers, Pin::new('B', 5), 300_000), (510 * 64, 200 * 64));
+}
+
+#[test]
+fn the_registers_of_timer_4_show_what_the_datasheet_says() {
+    let mut avr = load(LEONARDO, &[HALT]);
+    // The output modes of A and B appear in two registers, and strobe bits read as zero.
+    avr.write_io(0xc0, 0x9f, 1);
+    assert_eq!((avr.read_io(0xc0, 2), avr.read_io(0xc2, 2)), (0x93, 0x90));
+    avr.write_io(0xc2, 0x4f, 3);
+    assert_eq!((avr.read_io(0xc0, 4), avr.read_io(0xc2, 4)), (0x43, 0x4d));
+    // Tops below three become three.
+    assert_eq!(avr.read_io(0xd1, 5), 0xff);
+    avr.write_io(0xd1, 1, 6);
+    assert_eq!(avr.read_io(0xd1, 7), 3);
+    // Interrupt bits keep their places.
+    avr.write_io(0x72, 0xe4, 8);
+    assert_eq!(avr.read_io(0x72, 9), 0xe4);
+    // The PLL locks at once.
+    avr.write_io(0x49, 0x12, 10);
+    assert_eq!((avr.read_io(0x49, 11), avr.read_io(0x52, 11)), (0x13, 4));
 }

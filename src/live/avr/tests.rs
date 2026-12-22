@@ -1,0 +1,334 @@
+//! Small hand-assembled programs, so this needs no compiler and runs on every system.
+use super::*;
+use crate::{
+    Verdict,
+    desktop::capture::{Capture, Signal},
+    live::clock::Clock,
+};
+use serde_json::json;
+use siflux_avr::Chip;
+
+const UNO: Target = Target { chip: Chip::Atmega328p, clock: Clock::Mhz16 };
+const HZ: u64 = 16_000_000;
+
+// I/O addresses of the ATmega328P.
+const DDRB: u16 = 4;
+const PORTB: u16 = 5;
+const DDRC: u16 = 7;
+const PIND: u16 = 9;
+const DDRD: u16 = 10;
+const PORTD: u16 = 11;
+const ADCSRA: u16 = 0x7a;
+const ADMUX: u16 = 0x7c;
+const UCSR0A: u16 = 0xc0;
+const UCSR0B: u16 = 0xc1;
+const UDR0: u16 = 0xc6;
+
+const fn sbi(io: u16, bit: u16) -> u16 {
+    0x9a00 | io << 3 | bit
+}
+const fn cbi(io: u16, bit: u16) -> u16 {
+    0x9800 | io << 3 | bit
+}
+/// Skip the next instruction if the bit is set.
+const fn sbis(io: u16, bit: u16) -> u16 {
+    0x9b00 | io << 3 | bit
+}
+/// Skip the next instruction if the bit is clear.
+const fn sbic(io: u16, bit: u16) -> u16 {
+    0x9900 | io << 3 | bit
+}
+/// Skip the next instruction if a bit of r16 is set.
+const fn sbrs(bit: u16) -> u16 {
+    0xff00 | bit
+}
+const fn rjmp(words: i16) -> u16 {
+    0xc000 | words as u16 & 0xfff
+}
+/// Put a value in r16.
+const fn ldi(value: u16) -> u16 {
+    0xe000 | (value & 0xf0) << 4 | value & 0xf
+}
+/// The first word of a load or store of r16. The address follows.
+const LDS: u16 = 0x9100;
+const STS: u16 = 0x9300;
+const STAY: u16 = rjmp(-1);
+
+fn flash(parts: &[&[u16]]) -> Vec<u8> {
+    parts.concat().iter().flat_map(|w| w.to_le_bytes()).collect()
+}
+
+/// The LED on pin 13 shines while D2 is low.
+const FOLLOW: &[u16] = &[sbi(DDRB, 5), sbis(PIND, 2), sbi(PORTB, 5), sbic(PIND, 2), cbi(PORTB, 5), rjmp(-5)];
+
+fn soon() -> Instant {
+    Instant::now() + Duration::from_secs(60)
+}
+
+fn panel(value: serde_json::Value) -> Panel {
+    serde_json::from_value(value).unwrap()
+}
+
+fn button_panel(active_high: bool, pull: bool) -> Panel {
+    panel(
+        json!({"inputs":{"sw":{"pin":2,"toggle":false,"pull":pull,"active_high":active_high}},"outputs":{"led":13}}),
+    )
+}
+
+fn session<'a>(control: &'a Control, plan: &'a Panel, probe: Option<u8>) -> Session<'a> {
+    Session { control, board: "uno", target: UNO, plan, feed: None, probe, deadline: soon() }
+}
+
+/// A pin test of D2, or what stopped it.
+fn probe(plan: &Panel, code: &[u8]) -> std::result::Result<(serde_json::Value, Capture), String> {
+    let control = Control::default();
+    let mut recorder = Recorder::new(&control, plan, "test", "uno", true, Some(HZ)).unwrap();
+    let contact = plan.inputs.values().next().map_or(0, |c| c.pin);
+    let probe = session(&control, plan, Some(contact)).run(code, &mut recorder).map_err(|e| e.to_string())?;
+    let report = probe.report((0..20).map(|n| (n, format!("D{n}"))), contact, 0, &[]).unwrap();
+    let capture = control.capture.lock().unwrap().clone();
+    Ok((report, capture))
+}
+
+#[test]
+fn pin_maps_match_the_editor() {
+    for board in crate::boards::BOARDS {
+        let Some(target) = Target::for_profile(board.id) else {
+            assert!(crate::design::gpio_count(board.id).is_none());
+            continue;
+        };
+        let pins: Vec<_> = Pin::list(target.pins()).collect();
+        assert_eq!(Some(pins.len() as u8), crate::design::gpio_count(board.id), "{}", board.id);
+        assert_eq!(
+            pins.iter().map(ToString::to_string).collect::<std::collections::BTreeSet<_>>().len(),
+            pins.len()
+        );
+        assert_eq!(pins[13], target.d13(), "{}", board.id);
+        assert!(target.channels().len() >= adc_pins(board.id).len());
+    }
+}
+
+#[test]
+fn a_check_sees_every_edge_and_the_serial_text() {
+    let quiet = flash(&[&[ldi(8), STS, UCSR0B, ldi(b'A' as u16), STS, UDR0, sbi(DDRB, 5), sbi(PORTB, 5), STAY]]);
+    let seen = observe(&Control::default(), UNO, &quiet, soon()).unwrap();
+    let edges: Vec<_> = seen.trace.events.iter().map(|e| (e.cycle, e.output, e.high)).collect();
+    assert_eq!(edges, [(0, Some(false), false), (8, Some(true), false), (10, Some(true), true)]);
+    assert_eq!((seen.trace.end_exclusive, seen.trace.truncated), (4 * HZ, false));
+    assert_eq!((seen.uart.as_slice(), seen.sent), (b"A".as_slice(), 1));
+    assert!(seen.unmodeled.is_empty());
+    assert_eq!(crate::score(&seen.trace).verdict, Verdict::Fail);
+}
+
+#[test]
+fn a_check_with_too_many_edges_is_inconclusive() {
+    let fast = flash(&[&[sbi(DDRB, 5), sbi(PORTB, 5), cbi(PORTB, 5), rjmp(-3)]]);
+    let seen = observe(&Control::default(), UNO, &fast, soon()).unwrap();
+    assert!(seen.trace.truncated && seen.trace.events.len() == MAX_EVENTS);
+    assert!(seen.trace.end_exclusive > seen.trace.events.last().unwrap().cycle && seen.trace.end_exclusive < HZ);
+    assert_eq!(crate::score(&seen.trace).verdict, Verdict::Inconclusive);
+}
+
+#[test]
+fn checks_stop_on_cancel_deadline_and_crash() {
+    let idle = flash(&[&[STAY]]);
+    let control = Control::default();
+    let late = observe(&control, UNO, &idle, Instant::now()).err().unwrap();
+    assert!(late.to_string().contains("deadline"), "{late}");
+    control.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+    let cancelled = observe(&control, UNO, &idle, soon()).err().unwrap();
+    assert!(cancelled.to_string().contains("cancelled"), "{cancelled}");
+    // A sketch that runs into the empty flash behind it.
+    let lost = observe(&Control::default(), UNO, &flash(&[&[ldi(0)]]), soon()).err().unwrap();
+    assert!(lost.to_string().starts_with("The sketch crashed. "), "{lost}");
+    assert!(observe(&Control::default(), UNO, &[], soon()).is_err());
+}
+
+#[test]
+fn the_button_kit_judges_the_answer_of_the_led() {
+    let schedule = circuit::example().schedule().unwrap();
+    let judge = |code: &[u8]| {
+        let (capture, _) = button(&Control::default(), UNO, code, &schedule, soon()).unwrap();
+        capture.evaluate(&schedule).unwrap().1
+    };
+    let pass = judge(&flash(&[FOLLOW]));
+    assert_eq!((&pass["verdict"], &pass["reason"]), (&json!("pass"), &json!("button_followed")), "{pass}");
+    assert!(pass["response_cycles"].as_array().unwrap().iter().all(|c| c.as_u64().unwrap() < 20), "{pass}");
+    assert_eq!(judge(&flash(&[&[sbi(DDRB, 5), STAY]]))["reason"], "D13_response");
+    assert_eq!(judge(&flash(&[&[sbi(DDRD, 2)], FOLLOW]))["reason"], "conflicting_D2_direction");
+}
+
+#[test]
+fn a_pin_test_presses_the_button_and_records_exact_cycles() {
+    for active_high in [false, true] {
+        let pull = if active_high { cbi(PORTD, 2) } else { sbi(PORTD, 2) };
+        let (report, capture) =
+            probe(&button_panel(active_high, active_high), &flash(&[&[pull], FOLLOW])).unwrap();
+        let levels = |pin: &str| -> Vec<bool> {
+            report["pins"][pin]["samples"].as_array().unwrap().iter().map(|s| s[2] == true).collect()
+        };
+        assert_eq!(levels("D2"), [!active_high, active_high, !active_high], "{report}");
+        assert_eq!(levels("D13"), [active_high, !active_high, active_high], "{report}");
+        assert!(!capture.truncated && !capture.host && capture.hz == HZ);
+        assert!(capture.points.windows(2).all(|p| p[0].tick < p[1].tick));
+        assert_eq!(capture.points[0].tick, 0);
+        let edge = |pin: u8, from: usize| {
+            let level = |p: &Point| p.sample.levels >> pin & 1;
+            (from + 1..capture.points.len()).find(|&i| level(&capture.points[i]) != level(&capture.points[i - 1]))
+        };
+        // The first second passes before the press, and the sketch needs a few cycles to answer.
+        let after = capture.points.iter().position(|p| p.tick > HZ / 2).unwrap();
+        let (press, answer) = (edge(2, after).unwrap(), edge(13, after).unwrap());
+        let (press, answer) = (capture.points[press].tick, capture.points[answer].tick);
+        assert!((HZ..HZ + HZ / 20).contains(&press), "{press}");
+        assert!((1..20).contains(&(answer - press)), "{press} {answer}");
+        assert_eq!(capture.channels[0].1, Signal::Input(2));
+    }
+}
+
+#[test]
+fn wiring_mistakes_stop_the_run_with_a_reason() {
+    let pulled = button_panel(false, false);
+    let serial = panel(json!({"inputs":{},"outputs":{"led":1}}));
+    let analog = panel(json!({"inputs":{},"outputs":{},
+        "adc":{"mask":1,"reference_mv":5000,"ids":[],"controls":{},"nets":[]}}));
+    for (plan, code, reason) in [
+        (&pulled, &[sbi(DDRD, 2), STAY][..], "Driver conflict on D2"),
+        (&pulled, &[STAY], "Floating input on D2"),
+        (&button_panel(true, true), &[sbi(PORTD, 2), STAY], "Opposing pulls on D2"),
+        (&serial, &[ldi(8), STS, UCSR0B, STAY], "UART enabled on a wired pin. Serial uses D1"),
+        (&analog, &[sbi(DDRC, 0), STAY], "D14 is wired as an analog input"),
+        (
+            &analog,
+            &[ldi(0x43), STS, ADMUX, ldi(0xc7), STS, ADCSRA, STAY],
+            "A3 has no wire. Wired analog inputs: A0.",
+        ),
+    ] {
+        let error = probe(plan, &flash(&[code])).err().unwrap_or_default();
+        assert!(error.contains(reason), "{reason}: {error}");
+    }
+    // The pull-up may come late, but not for long.
+    let mut late = vec![ldi(0); 100];
+    late.extend([sbi(PORTD, 2), STAY]);
+    probe(&pulled, &flash(&[&late])).unwrap();
+}
+
+/// Do something in the running session until it works.
+fn wait(what: &str, mut done: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < end, "{what}");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_live_run_follows_the_panel_in_real_time_and_echoes_serial() {
+    // Echo: wait for a byte, send it back.
+    let echo: &[u16] = &[ldi(0x18), STS, UCSR0B, LDS, UCSR0A, sbrs(7), rjmp(-4), LDS, UDR0, STS, UDR0, rjmp(-9)];
+    let plan = Panel::default();
+    let control = Control::default();
+    let code = flash(&[echo]);
+    thread::scope(|scope| {
+        let run = scope.spawn(|| {
+            let mut recorder = Recorder::new(&control, &plan, "test", "uno", false, Some(HZ)).unwrap();
+            session(&control, &plan, None).run(&code, &mut recorder).map(|_| ()).map_err(|e| e.to_string())
+        });
+        wait("the receiver", || matches!(*control.uart_input.lock().unwrap(), UartInput::Ready));
+        for text in [b"hello".as_slice(), b"\r\n"] {
+            wait("a free slot", || matches!(*control.uart_input.lock().unwrap(), UartInput::Ready));
+            *control.uart_input.lock().unwrap() = UartInput::Queued(text.to_vec());
+        }
+        wait("the echo", || control.uart.lock().unwrap().1 == b"hello\r\n");
+        control.panel.lock().unwrap().0 = 1;
+        run.join().unwrap().unwrap();
+    });
+    assert_eq!(control.uart.lock().unwrap().0, 7);
+    assert!(control.unmodeled.lock().unwrap().is_empty());
+
+    let plan = button_panel(false, false);
+    let control = Control::default();
+    let code = flash(&[&[sbi(PORTD, 2)], FOLLOW]);
+    let start = Instant::now();
+    let sample = |mask: u128| {
+        let panel = control.panel.lock().unwrap();
+        panel.1.ready.then_some(panel.1.levels & mask)
+    };
+    thread::scope(|scope| {
+        let run = scope.spawn(|| {
+            let mut recorder = Recorder::new(&control, &plan, "test", "uno", false, Some(HZ)).unwrap();
+            session(&control, &plan, None).run(&code, &mut recorder).map(|_| ()).map_err(|e| e.to_string())
+        });
+        let (d2, led) = (1 << 2, 1 << 13);
+        for (command, levels) in [(0, d2), (d2 << 2, led), (0, d2)] {
+            control.panel.lock().unwrap().0 = command;
+            wait("the LED", || sample(d2 | led) == Some(levels));
+        }
+        // Nothing changes while the run is paused.
+        control.panel.lock().unwrap().0 = 2 | d2 << 2;
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(sample(d2 | led), Some(d2));
+        control.panel.lock().unwrap().0 = 1;
+        run.join().unwrap().unwrap();
+    });
+    let last = control.capture.lock().unwrap().points.last().unwrap().tick;
+    let real = start.elapsed().as_secs_f64();
+    assert!(last as f64 / HZ as f64 <= real, "{last} cycles in {real} s");
+}
+
+#[test]
+fn voltages_follow_the_controls() {
+    let graph: serde_json::Value = serde_json::from_str(include_str!("../../../fixtures/analog.json")).unwrap();
+    let checked = crate::design::describe(graph.to_string().as_bytes()).unwrap();
+    let plan = panel(checked["interactive"].clone());
+    let config = plan.adc.as_ref().unwrap();
+    // Send the upper eight bits of every conversion of A0.
+    let code = flash(&[&[
+        ldi(8),
+        STS,
+        UCSR0B,
+        ldi(0x60),
+        STS,
+        ADMUX,
+        ldi(0xc7),
+        STS,
+        ADCSRA,
+        LDS,
+        ADCSRA,
+        sbrs(6),
+        rjmp(1),
+        rjmp(-5),
+        LDS,
+        0x79,
+        STS,
+        UDR0,
+        rjmp(-13),
+    ]]);
+    let control = Control::default();
+    thread::scope(|scope| {
+        let run = scope.spawn(|| {
+            let feed = Some((config, Feed::new(&graph, config).unwrap()));
+            let mut recorder = Recorder::new(&control, &plan, "test", "uno", false, Some(HZ)).unwrap();
+            let session = Session { feed, ..session(&control, &plan, None) };
+            session.run(&code, &mut recorder).map(|_| ()).map_err(|e| e.to_string())
+        });
+        for (wiper, code, mv) in [(500, 128, 2500), (1000, 255, 5000), (0, 0, 0)] {
+            control.adc.lock().unwrap().insert("RV1".into(), wiper);
+            wait("the voltage", || control.uart.lock().unwrap().1.last() == Some(&code));
+            wait("the sample", || control.panel.lock().unwrap().1.adc_mv.is_some_and(|v| v[0] == mv));
+        }
+        control.panel.lock().unwrap().0 = 1;
+        run.join().unwrap().unwrap();
+    });
+    let capture = control.capture.lock().unwrap();
+    assert!(capture.points.windows(2).all(|p| p[0].tick < p[1].tick));
+    assert!(capture.points.iter().any(|p| p.sample.adc_mv.is_some_and(|v| v[0] == 5000)));
+}
+
+#[test]
+fn unmodeled_features_are_named() {
+    // CLKPR slows the clock, which the simulator ignores.
+    let code = flash(&[&[ldi(0x80), STS, 0x61, ldi(1), STS, 0x61, STAY]]);
+    let seen = observe(&Control::default(), UNO, &code, soon()).unwrap();
+    assert_eq!(seen.unmodeled, ["Changing the CPU clock with CLKPR"]);
+}

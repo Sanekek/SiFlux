@@ -1,14 +1,14 @@
 //! Run a flash image and print every pin change and serial byte with its cycle.
 //!
 //!     trace CHIP FILE HZ CYCLES [MILLIVOLTS on every analog input]
-use siflux_avr::{Avr, Chip, Host};
+use siflux_avr::{Avr, Chip, Host, Pins};
 use std::{env, fs, process::ExitCode, time::Instant};
 
 struct Print(f32);
 
 impl Host for Print {
-    fn pins(&mut self, cycle: u64, port: char, levels: u8, outputs: u8) {
-        println!("pins {cycle} {port} {levels} {outputs}");
+    fn pins(&mut self, cycle: u64, port: char, pins: Pins) {
+        println!("pins {cycle} {port} {} {}", pins.levels, pins.outputs);
     }
     fn serial(&mut self, cycle: u64, uart: usize, byte: u8) {
         println!("serial {cycle} {uart} {byte}");

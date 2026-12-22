@@ -565,6 +565,7 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "siflux-avr",
  "windows-sys 0.61.2",
 ]
 

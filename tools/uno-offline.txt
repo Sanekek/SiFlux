@@ -1,7 +1,3 @@
-simavr-1.7.tar.gz
-https://codeload.github.com/buserror/simavr/tar.gz/refs/tags/v1.7
-SHA-256: e7b3d5f0946e84fbe76a37519d0f146d162bbf88641ee91883b3970b02c77093
-
 arduino-cli_1.6.0_Linux_64bit.tar.gz
 https://downloads.arduino.cc/arduino-cli/arduino-cli_1.6.0_Linux_64bit.tar.gz
 SHA-256: 321ee249f44c78053234fec0f36101092bc6021bf24939e15e0cc2449c5ed250

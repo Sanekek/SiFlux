@@ -1,5 +1,5 @@
 //! Analog to digital converter.
-use crate::{Avr, Chip, Event, NEVER, slot};
+use crate::{Avr, Chip, Event, Gap, NEVER, slot};
 
 const ENABLE: u8 = 0x80;
 const START: u8 = 0x40;
@@ -86,12 +86,13 @@ impl Adc {
         if self.control & (ENABLE | AUTO_TRIGGER) != ENABLE | AUTO_TRIGGER {
             return None;
         }
-        match self.trigger & 7 {
+        match self.trigger {
             3 => Some((0, 0x02)),
             4 => Some((0, 0x01)),
             5 => Some((1, 0x04)),
             6 => Some((1, 0x01)),
             7 => Some((1, 0x20)),
+            8..12 => Some((4, 1 << (self.trigger - 8))),
             _ => None,
         }
     }
@@ -198,6 +199,9 @@ impl Avr {
         adc.step = Some(Step::Sample);
         adc.finish_at = first + finish * divider / 2;
         self.schedule(slot::ADC, first + sample * divider / 2);
+        if self.adc.source.1 == 0 && self.adc.supply.aref.is_none() {
+            self.note(Gap::AnalogReference);
+        }
     }
 
     pub(crate) fn adc_due(&mut self, at: u64) {
@@ -219,7 +223,7 @@ impl Avr {
                 self.adc.control = self.adc.control & !START | FLAG;
                 self.adc_request();
                 // Free running.
-                if self.adc.control & AUTO_TRIGGER != 0 && self.adc.trigger & 7 == 0 {
+                if self.adc.control & AUTO_TRIGGER != 0 && self.adc.trigger == 0 {
                     self.start_conversion(at);
                 }
             }
@@ -285,7 +289,7 @@ impl Avr {
                 self.adc_request();
             }
             3 => {
-                self.adc.trigger = value;
+                self.adc.trigger = value & if self.chip == Chip::Atmega32u4 { 15 } else { 7 };
                 self.data[0x7b] = value;
             }
             4 => self.adc.multiplexer = value,
@@ -299,7 +303,7 @@ impl Avr {
 
     pub(crate) fn trigger_adc_external(&mut self, at: u64) {
         let adc = &self.adc;
-        if adc.control & AUTO_TRIGGER != 0 && adc.trigger & 7 == 2 {
+        if adc.control & AUTO_TRIGGER != 0 && adc.trigger == 2 {
             self.quiet_conversion(at);
         }
     }

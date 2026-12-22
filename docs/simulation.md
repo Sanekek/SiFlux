@@ -1,15 +1,15 @@
 # Simulation
 
-All simulation is offline and Linux x86-64 only. It checks firmware against
+All simulation is offline. It needs a build, so it is Linux x86-64 only. It checks firmware against
 models. It never proves electrical behavior, real timing or a working board.
 
 ## What runs
 
 | Action | AVR | ESP32 |
 | --- | --- | --- |
-| Live run (F5) | simavr, controls, LEDs, UART, ADC | QEMU, controls, LEDs, UART0, ADC |
+| Live run (F5) | [Our simulator](avr.md), controls, LEDs, UART, ADC | QEMU, controls, LEDs, UART0, ADC |
 | Fixed check (Shift+F5) | D13 for four virtual seconds | GPIO13 after a 500 ms boot allowance |
-| Sample pins and UART | Host-timed samples, about 3 s | Same |
+| Sample pins and UART | Three virtual seconds | Three seconds, host-timed |
 | Analog window | Built-in solver, no firmware | Same |
 
 The fixed check scores a 2 Hz square wave. Every full period must be within 1%
@@ -52,7 +52,7 @@ but can still be edited and built.
   input-only.
 - A run stops when firmware drives a contact pin, leaves a contact floating or
   enables a UART on a wired RX or TX pin.
-- Levels are sampled every 10 ms of virtual time. Short pulses can be missed.
+- The canvas shows levels every 10 ms. The logic analyzer records every AVR change.
 - Runs stop after five minutes of wall time, pauses included.
 
 GPIO numbers are chip pins from Arduino-ESP32 3.3.12. Check your module: pins
@@ -63,7 +63,7 @@ may be used by flash, PSRAM, USB or a camera, or missing from the header.
 | Board | Simulated UART |
 | --- | --- |
 | Most AVR boards | UART0 (`Serial`), both directions in circuits |
-| Leonardo, Micro | UART1 (`Serial1`). USB `Serial` has no host, so `while (!Serial)` never ends |
+| Leonardo, Micro | UART1 (`Serial1`). USB is not simulated, so `while (!Serial)` never ends |
 | ESP32 except S2 | UART0, both directions |
 | ESP32-C6 | Call `Serial.setRxFIFOFull(1)` to receive single bytes at once |
 | ESP32-S2 | UART0 output only |
@@ -81,13 +81,13 @@ and 12 controls at 100 µs steps.
 
 | | AVR | ESP32 |
 | --- | --- | --- |
-| Range | 0 V to supply, DEFAULT reference | Ideal 0–3.3 V |
+| Range | 0 V to supply. DEFAULT and INTERNAL references | Ideal 0–3.3 V |
 | Bits | 10 | 12, S2 13 |
-| Not modeled | Other references, loading, feedback from outputs | Calibration, attenuation, `analogReadMilliVolts()`, continuous mode |
+| Not modeled | EXTERNAL reference, loading, feedback from outputs | Calibration, attenuation, `analogReadMilliVolts()`, continuous mode |
 
 Wire a pin and choose **Use ADC** to switch an ESP pin to analog. ESP32-C3
 GPIO5 (ADC2) works only in the Analog window because the installed driver blocks
-it. A 2.5 V input reads 511 in simavr and 512 in the ideal Analog window.
+it.
 
 | ESP32 family | ADC1 | ADC2 |
 | --- | --- | --- |
@@ -106,15 +106,15 @@ change whether a run is allowed.
 
 The analyzer shows up to eight signals with cursors, triggers and CSV or VCD
 export. AVR runs record changes in CPU cycles.
-**HOST** captures (ESP and pin sampling) use computer time and
+**HOST** captures (ESP) use computer time and
 may miss changes, so they give no pulse timing. Captures hold 65,536 records and
 are marked incomplete on overflow.
 
 ## Known model limits
 
-- **AVR**: PWM timing, USB, onboard LEDs and most peripherals are unqualified.
-  simavr 1.7 adds a parity bit to UART timing, so serial output runs slower than
-  on hardware.
+- **AVR**: follows the datasheets but has not been compared with a board. No
+  devices are attached to SPI and I2C. **Not simulated** in the run view names
+  other missing features a sketch used.
 - **ESP32**: virtual time does not predict hardware timing. Pin routing, Wi-Fi,
   Bluetooth, PSRAM and cameras are not modeled.
 - **ESP32-S2** is a local prototype that uses an S3 CPU model. Unsupported code

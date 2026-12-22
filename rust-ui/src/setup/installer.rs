@@ -17,22 +17,13 @@ with tempfile.TemporaryDirectory(prefix="siflux-setup-", dir="/tmp") as folder:
     runpy.run_path(folder + "/provision.py", run_name="__main__")
 "#;
 
-fn command(root: &Path, action: Action, offline: Option<&Path>) -> Command {
+fn command(root: &Path, offline: Option<&Path>) -> Command {
     macro_rules! bundle {
         ($($name:literal),+) => {
             serde_json::json!({ $($name: include_str!(concat!("../../../tools/", $name))),+ })
         }
     }
-    let files = bundle!(
-        "provision.py",
-        "uno_setup.py",
-        "archives.json",
-        "observe.c",
-        "button.c",
-        "interactive.c",
-        "disabled.c",
-        "guard.c"
-    );
+    let files = bundle!("provision.py", "uno_setup.py", "archives.json");
     let mut cmd = Command::new("/usr/bin/python3");
     cmd.env_clear()
         .current_dir("/")
@@ -40,13 +31,10 @@ fn command(root: &Path, action: Action, offline: Option<&Path>) -> Command {
         .env("SIFLUX_TOOLS", root)
         .args(["-I", "-S", "-c", BOOT])
         .arg(files.to_string())
-        .arg(match action {
-            Action::Install => "--desktop-install",
-            Action::Update => "--desktop-update",
-        })
+        .arg("--desktop-install")
         .stdin(Stdio::null())
         .stdout(Stdio::null());
-    for name in ["HOME", "SIMAVR_ARCHIVE", "ARDUINO_ARCHIVES", "ARDUINO_CLI"] {
+    for name in ["HOME", "ARDUINO_ARCHIVES", "ARDUINO_CLI"] {
         if let Some(path) = env::var_os(name).filter(|p| Path::new(p).is_absolute()) {
             cmd.env(name, path);
         }
@@ -68,10 +56,10 @@ pub(super) struct Job {
 }
 
 impl Job {
-    pub(super) fn start(root: &Path, action: Action, offline: Option<&Path>) -> Result<Self> {
+    pub(super) fn start(root: &Path, offline: Option<&Path>) -> Result<Self> {
         let (stream, writer) = UnixStream::pair()?;
         stream.set_nonblocking(true)?;
-        let child = command(root, action, offline).stderr(std::os::fd::OwnedFd::from(writer)).spawn()?;
+        let child = command(root, offline).stderr(std::os::fd::OwnedFd::from(writer)).spawn()?;
         Ok(Self {
             child,
             stream,
@@ -141,27 +129,21 @@ impl Drop for Job {
 fn only_explicit_local_setup_passes_an_offline_directory() {
     let folder = Path::new("/media/USB µ");
     for source in [None, Some(folder)] {
-        let cmd = command(Path::new("/private/Uno"), Action::Install, source);
+        let cmd = command(Path::new("/private/Uno"), source);
         let local = cmd.get_envs().find(|(key, _)| *key == "SIFLUX_OFFLINE_DIR").and_then(|(_, value)| value);
         assert_eq!(local, source.map(Path::as_os_str));
     }
 }
 
 #[test]
-#[ignore = "network: downloads tools into a new SIFLUX_TOOLS, see SIFLUX_SETUP_TEST"]
+#[ignore = "network: downloads tools into a new SIFLUX_TOOLS"]
 fn provision_selected_folder() -> Result<()> {
     let root = PathBuf::from(env::var_os("SIFLUX_TOOLS").ok_or("Specify a private SIFLUX_TOOLS")?);
     let status = Status::inspect(Ok(root.clone()));
-    let action = match env::var("SIFLUX_SETUP_TEST").as_deref() {
-        Ok("install") => Action::Install,
-        Ok("update") => Action::Update,
-        _ => return Err("Choose install or update explicitly".into()),
-    };
-    assert!(status.action == Some(action), "{}", status.detail);
-    let mut job = Job::start(&root, action, None)?;
+    assert!(status.absent, "{}", status.detail);
+    let mut job = Job::start(&root, None)?;
     while !job.poll()? {
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(inspect(&root)?);
-    Ok(())
+    inspect(&root)
 }

@@ -7,87 +7,87 @@
       "output": false
     },
     {
-      "cycle": 183281,
+      "cycle": 149926,
       "high": false,
       "output": true
     },
     {
-      "cycle": 183283,
+      "cycle": 149928,
       "high": true,
       "output": true
     },
     {
-      "cycle": 4183285,
+      "cycle": 4149930,
       "high": false,
       "output": true
     },
     {
-      "cycle": 8183289,
+      "cycle": 8149934,
       "high": true,
       "output": true
     },
     {
-      "cycle": 12183291,
+      "cycle": 12149936,
       "high": false,
       "output": true
     },
     {
-      "cycle": 16183295,
+      "cycle": 16149940,
       "high": true,
       "output": true
     },
     {
-      "cycle": 20183297,
+      "cycle": 20149942,
       "high": false,
       "output": true
     },
     {
-      "cycle": 24183301,
+      "cycle": 24149946,
       "high": true,
       "output": true
     },
     {
-      "cycle": 28183303,
+      "cycle": 28149948,
       "high": false,
       "output": true
     },
     {
-      "cycle": 32183307,
+      "cycle": 32149952,
       "high": true,
       "output": true
     },
     {
-      "cycle": 36183309,
+      "cycle": 36149954,
       "high": false,
       "output": true
     },
     {
-      "cycle": 40183313,
+      "cycle": 40149958,
       "high": true,
       "output": true
     },
     {
-      "cycle": 44183315,
+      "cycle": 44149960,
       "high": false,
       "output": true
     },
     {
-      "cycle": 48183319,
+      "cycle": 48149964,
       "high": true,
       "output": true
     },
     {
-      "cycle": 52183321,
+      "cycle": 52149966,
       "high": false,
       "output": true
     },
     {
-      "cycle": 56183325,
+      "cycle": 56149970,
       "high": true,
       "output": true
     },
     {
-      "cycle": 60183327,
+      "cycle": 60149972,
       "high": false,
       "output": true
     }

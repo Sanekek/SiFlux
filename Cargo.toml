@@ -28,6 +28,7 @@ libc.workspace = true
 ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+siflux-avr = { path = "avr" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

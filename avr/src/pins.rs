@@ -1,5 +1,5 @@
 //! Port pins, external interrupts and pin-change interrupts.
-use crate::{Avr, Event, Pin, chip, io};
+use crate::{Avr, Event, Pin, Pins, chip, io};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Port {
@@ -13,8 +13,7 @@ pub(crate) struct Port {
     taken_level: u8,
     /// Pins that a UART made an output, whatever DDRx says.
     forced: u8,
-    levels: u8,
-    outputs: u8,
+    pins: Pins,
     before: u8,
     changed_at: u64,
 }
@@ -22,12 +21,10 @@ pub(crate) struct Port {
 impl Port {
     /// The input latch follows a pin with a delay, so a pin read right after a write is old.
     pub fn read(&self, at: u64) -> u8 {
-        if self.changed_at == at { self.before } else { self.levels }
+        if self.changed_at == at { self.before } else { self.pins.levels }
     }
 
     pub fn restart(&mut self) {
-        *self =
-            Self { driven: self.driven, input: self.input, levels: self.levels, outputs: self.outputs, ..*self };
         (self.ddr, self.port, self.taken, self.forced) = (0, 0, 0, 0);
     }
 }
@@ -52,24 +49,23 @@ impl Avr {
 
     /// The level on a pin. A floating input reads low.
     pub fn level(&self, pin: Pin) -> bool {
-        self.ports[pin.index()].levels & pin.mask() != 0
+        self.ports[pin.index()].pins.levels & pin.mask() != 0
     }
 
     /// Whether the chip drives this pin.
     pub fn is_output(&self, pin: Pin) -> bool {
-        self.ports[pin.index()].outputs & pin.mask() != 0
+        self.ports[pin.index()].pins.outputs & pin.mask() != 0
     }
 
     /// Whether the chip's own pull-up holds this pin.
     pub fn has_pull_up(&self, pin: Pin) -> bool {
-        let port = &self.ports[pin.index()];
-        !port.outputs & port.port & pin.mask() != 0 && self.data[usize::from(io::MCUCR)] & PULL_UP_DISABLE == 0
+        self.ports[pin.index()].pins.pull_ups & pin.mask() != 0
     }
 
     /// Whether something outside pulls this input low.
     pub(crate) fn is_held_low(&self, pin: Pin) -> bool {
         let port = &self.ports[pin.index()];
-        !port.outputs & port.driven & !port.input & pin.mask() != 0
+        !port.pins.outputs & port.driven & !port.input & pin.mask() != 0
     }
 
     /// Let a UART make a pin its output, or give it back.
@@ -99,17 +95,17 @@ impl Avr {
         let pulled = port.port & pull_ups;
         let outputs = port.ddr | port.forced;
         let levels = outputs & latch | !outputs & (port.driven & port.input | !port.driven & pulled);
-        let changed = levels ^ port.levels;
-        if changed == 0 && outputs == port.outputs {
+        let pins = Pins { levels, outputs, pull_ups: pulled & !outputs };
+        if pins == port.pins {
             return;
         }
+        let changed = levels ^ port.pins.levels;
         if port.changed_at != at {
-            port.before = port.levels;
+            port.before = port.pins.levels;
             port.changed_at = at;
         }
-        port.levels = levels;
-        port.outputs = outputs;
-        self.emit(at, Event::Pins { port: index as u8, levels, outputs });
+        port.pins = pins;
+        self.emit(at, Event::Pins { port: index as u8, pins });
         if changed != 0 {
             self.pins_changed(index, changed, levels, at);
         }
@@ -169,12 +165,12 @@ impl Avr {
         }
     }
 
-    /// Timer 0A and 1C share pin B7 on the larger chips. PORTB7 picks AND or OR.
+    /// The level of a pin with outputs of two timers. For timers 0A and 1C on B7 the port bit picks
+    /// AND or OR. The datasheets do not say it of the others.
     pub(crate) fn shared_output(&self, pin: Pin) -> Option<bool> {
         let mut outputs = self.spec.timers.iter().flat_map(|timer| {
-            (0..3)
-                .filter(move |&ch| timer.outputs[ch] == Some(pin))
-                .filter_map(|ch| self.timers[timer.index].output(ch))
+            let channels = timer.outputs.iter().enumerate().filter(move |(_, output)| **output == Some(pin));
+            channels.filter_map(|(channel, _)| self.timer_output(timer.index, channel))
         });
         let first = outputs.next()?;
         Some(outputs.next().map_or(first, |second| {

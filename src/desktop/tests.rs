@@ -40,7 +40,7 @@ fn live_adc_fixture() {
         let deadline = Instant::now() + Duration::from_secs(60);
         let mut previous = 0;
         let mut passed = 0;
-        for (wiper, expected, high) in [(500, "511", false), (1000, "1023", true), (0, "0", false)] {
+        for (wiper, expected, high) in [(500, "512", false), (1000, "1023", true), (0, "0", false)] {
             operation.adc_controls(&BTreeMap::from([("RV1".into(), wiper)]));
             while Instant::now() < deadline && !task.is_finished() {
                 let state = operation.panel(0);
@@ -78,7 +78,6 @@ fn live_adc_fixture_rejects_conflicts() {
         ("pinMode(A0,OUTPUT);", "high-impedance"),
         ("pinMode(A0,INPUT_PULLUP);", "high-impedance"),
         ("analogRead(A5);", "connected ADC"),
-        ("analogReference(INTERNAL); analogRead(A0);", "DEFAULT"),
     ] {
         let source = format!("void setup() {{ {code} }} void loop() {{}}");
         let args = json!({"source":source,"tabs":{},"simulate":true,"circuit":graph});
@@ -94,10 +93,8 @@ fn live_adc_fixture_rejects_conflicts() {
             }
             task.join().unwrap()
         });
-        assert!(
-            result["error"].is_string() && result["log"].as_str().unwrap_or_default().contains(expected),
-            "{result}"
-        );
+        assert!(result["error"].as_str().is_some_and(|error| error.contains(expected)), "{result}");
+        assert_eq!(result["stopped"], true);
     }
 }
 
@@ -115,11 +112,12 @@ fn live_adc_fixture_channels_and_gpio() {
             .unwrap()
             .extend([json!([format!("{id}.+"), format!("uno.A{i}")]), json!([format!("{id}.-"), "uno.GND"])]);
     }
-    let source =
-        "void setup(){Serial.begin(9600);for(int i=0;i<6;i++)Serial.println(analogRead(A0+i));} void loop(){}";
+    let source = "void setup(){Serial.begin(9600);for(int i=0;i<6;i++)Serial.println(analogRead(A0+i));analogReference(INTERNAL);Serial.println(analogRead(A0));} void loop(){}";
     let args = json!({"source":source,"tabs":{},"simulate":true,"probe":0,"circuit":graph});
     let result = Operation::default().run(args.to_string().as_bytes());
-    let expected: String = (0..6).map(|i| format!("{}\r\n", (500 + i * 800) * 1023 / 5000)).collect();
+    let supply = (0..6).map(|i| (500 + i * 800) * 1024 / 5000);
+    // The last conversion compares with the internal 1.1 V instead.
+    let expected: String = supply.chain([500 * 1024 / 1100]).map(|n| format!("{n}\r\n")).collect();
     assert_eq!(result["probe"]["uart"], json!(expected.as_bytes()), "{result}");
     let digital: Value = serde_json::from_slice(include_bytes!("../../fixtures/multi.json")).unwrap();
     let args = json!({"source":include_str!("../../fixtures/multi.ino"),"tabs":{},"simulate":true,"probe":3,"circuit":digital});
@@ -208,17 +206,18 @@ fn check_profiles(cpu: &str, ids: &[&str], hz: u64) {
             .join("manifest.json");
         let manifest: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         let mcu = format!("atmega{}", cpu.to_ascii_lowercase());
-        assert_eq!(manifest["observation"]["direction"], format!("DDR{pin}"));
-        assert_eq!(manifest["observation"]["level"], format!("PIN{pin} at instruction boundaries"));
+        assert_eq!(manifest["observation"]["direction"], format!("driver of {pin}"));
+        assert_eq!(manifest["observation"]["level"], format!("level of {pin}"));
         assert_eq!(result["measurement"]["pin"], format!("D13/P{pin}"));
-        assert_eq!(manifest["observation"]["uart"], format!("UART{uart} output IRQ at UDR write"));
+        assert_eq!(manifest["observation"]["uart"], format!("UART{uart}, bytes when sent"));
         if cpu == "32U4" {
             assert_eq!(result["measurement"]["uart_port"], "Serial1");
             assert_eq!(result["measurement"]["uart"], json!(b"U"));
         }
+        assert!(result["measurement"]["not_simulated"].is_null(), "{result}");
         assert_eq!(manifest["mcu"], mcu);
         assert_eq!(manifest["flags"]["mcu"], mcu);
-        assert_eq!(result["measurement"]["backend"], format!("simavr 1.7 ({mcu})"));
+        assert_eq!(result["measurement"]["backend"], format!("SiFlux AVR {} ({mcu})", siflux_avr::VERSION));
         assert_eq!(result["measurement"]["clock_hz"], hz);
         assert_eq!(result["measurement"]["end_exclusive"], 4 * hz);
         assert_eq!(manifest["flags"]["F_CPU"], format!("{hz}L"));
@@ -387,7 +386,7 @@ fn reject_non_source_inputs_before_tool_access() {
 fn desktop_replay_preserves_first_failure() {
     let pulse = replay(true).unwrap();
     assert_eq!(pulse["verdict"], "fail");
-    assert_eq!(pulse["first_violation_cycle"], 32_183_295);
+    assert_eq!(pulse["first_violation_cycle"], 32_149_940);
     assert_eq!(pulse["measured"]["period_cycles"], 16_000_006);
     assert_eq!(pulse["uart"], json!(b"PASS 2 Hz\r\n"));
     assert_eq!(replay(false).unwrap()["verdict"], "pass");

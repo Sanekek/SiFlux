@@ -25,7 +25,7 @@ impl App {
                 Some(embedded_lab::desktop::EspUartMode::Bidirectional) => {
                     "Run live in QEMU · bidirectional UART0"
                 }
-                None => "Run live in simavr · interactive UART",
+                None => "Run live in the simulator · interactive UART",
             }
         } else if snapshot.requirement == embedded_lab::desktop::Requirement::Esp && snapshot.simulate {
             if snapshot.board == "esp32s2" {

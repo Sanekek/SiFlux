@@ -111,6 +111,8 @@ pub struct Monitor {
     pub baud: u32,
     pub zoom: bool,
     preview: bool,
+    /// What the sketch used that the simulator does not model.
+    pub unmodeled: Vec<String>,
 }
 impl Monitor {
     pub fn busy(&self) -> bool {
@@ -130,11 +132,10 @@ impl Monitor {
         let task = op.clone();
         let identity = analyzer::fingerprint(&snapshot.bytes);
         let handle = thread::Builder::new().name("siflux-build".into()).spawn(move || {
-            let mut result = match crate::setup::tools() {
+            let result = match crate::setup::tools() {
                 Ok(path) => task.run_with_tools(&snapshot.bytes, Some(&path)),
                 Err(e) => json!({"error":e.to_string()}),
             };
-            explain_adc_failure(&mut result, &snapshot.bytes);
             ctx.request_repaint();
             result
         })?;
@@ -252,6 +253,7 @@ impl Monitor {
             if let Some(batch) = w.op.take_capture() {
                 self.analyzer.append(batch);
             }
+            self.unmodeled = w.op.unmodeled();
             if w.handle.is_finished() {
                 if let Some(done) = self.worker.take() {
                     let result = done.handle.join().unwrap_or_else(|_| json!({"error":"Build worker panicked"}));
@@ -267,6 +269,9 @@ impl Monitor {
                 ctx.request_repaint_after(Duration::from_millis(33));
             }
         }
+    }
+    fn limits(&self) -> String {
+        format!("Not simulated: {}. A board may behave differently.", self.unmodeled.join("; "))
     }
     pub fn diagnostic(&self, p: &Project) -> Option<(String, usize)> {
         self.data.lines().filter(|s| s.contains("error:")).find_map(|s| {
@@ -389,6 +394,9 @@ impl Monitor {
             scroll_style(&mut body);
         }
         let ui = &mut body;
+        if !self.unmodeled.is_empty() {
+            ui.add(Label::new(RichText::new(self.limits()).size(11.5).color(AMBER)).wrap());
+        }
         match self.tab {
             1 => {
                 if stale {
@@ -568,35 +576,6 @@ fn failures_reveal_build_output() {
     assert!(monitor.show);
     assert_eq!(monitor.tab, 0);
     assert!(monitor.data.contains("All runs kept"));
-}
-
-// The worker reports the ADC requirement without identifying the offending pin.
-// Use the approved snapshot, never the currently edited wiring.
-fn explain_adc_failure(result: &mut Value, snapshot: &[u8]) {
-    if result["error"] != "offline tool failed"
-        || !result["log"].as_str().is_some_and(|log| {
-            log.lines().any(|l| l == "Digital simulation failed: analogRead requires a connected ADC channel")
-        })
-    {
-        return;
-    }
-    let Ok(input) = serde_json::from_slice::<Value>(snapshot) else { return };
-    let Ok(graph) = serde_json::to_vec(&input["circuit"]) else { return };
-    let Ok(info) = embedded_lab::desktop::describe(&graph) else { return };
-    let Some(mask) = info["interactive"]["adc"]["mask"].as_u64() else { return };
-    let pins = (0..16).filter(|n| mask & (1 << n) != 0).map(|n| format!("A{n}")).collect::<Vec<_>>().join(", ");
-    result["error"] = json!(format!(
-        "Simulation stopped during analogRead(). Connected inputs: {pins}.\nCheck every analogRead(), including calls inside randomSeed(). Use a wired input or connect the missing pin."
-    ));
-}
-
-#[test]
-fn disconnected_adc_explains_wiring_and_preserves_log() {
-    let log = "Digital simulation failed: analogRead requires a connected ADC channel\n";
-    let mut failure = json!({"error":"offline tool failed","log":log});
-    explain_adc_failure(&mut failure, &Project::new("Analog").snapshot("uno", true, None).unwrap().bytes);
-    assert!(failure["error"].as_str().unwrap().contains("Connected inputs: A0."));
-    assert_eq!(failure["log"], log);
 }
 
 #[test]

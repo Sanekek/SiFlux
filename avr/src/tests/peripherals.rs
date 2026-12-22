@@ -318,6 +318,14 @@ fn features_without_a_model_are_reported() {
         [Gap::I2cTarget, Gap::SpiTarget, Gap::SynchronousSerial]
     );
     assert_eq!(gaps(Chip::Atmega2560, &[(0x74, 0x80)]), [Gap::ExternalMemory]);
-    assert_eq!(gaps(Chip::Atmega32u4, &[(0xc0, 0x42)]), [Gap::HighSpeedTimer]);
+    // A conversion against AREF, then one against the supply.
+    assert_eq!(gaps(UNO, &[(0x7c, 0), (0x7a, 0xc0)]), [Gap::AnalogReference]);
+    assert_eq!(gaps(UNO, &[(0x7c, 0x40), (0x7a, 0xc0)]), []);
+    // PWM on both pins of a pair is modeled, a pause between them is not.
+    assert_eq!(gaps(Chip::Atmega32u4, &[(0xc0, 0x42)]), []);
+    assert_eq!(gaps(Chip::Atmega32u4, &[(0xc0, 0x42), (0xd4, 0x11)]), [Gap::HighSpeedTimer]);
     assert_eq!(gaps(UNO, &[(0x61, 0x80), (0x74, 0x80)]), []);
+    // Off with a frozen clock, then on.
+    assert_eq!(gaps(Chip::Atmega32u4, &[(0xd8, 0x20)]), []);
+    assert_eq!(gaps(Chip::Atmega32u4, &[(0xd8, 0xa0)]), [Gap::Usb]);
 }

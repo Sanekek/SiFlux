@@ -118,25 +118,25 @@ fn simulator_setup_prompts_preserve_projects_and_match_protocol() {
     let status = setup::Status::inspect(Ok(root.clone()));
     app.dialog = Some(Dialog::Setup(Box::new(status)));
     let initial = dialog_labels(&mut app, &ctx);
-    assert!(initial.contains("Simulator setup") && initial.contains("Install Uno tools"));
+    assert!(initial.contains("Compiler setup") && initial.contains("Install compiler"));
     assert!(!initial.contains("Replay 1 Hz") && !initial.contains("SIFLUX_TOOLS"));
     dialog_click(&mut app, &ctx, "Local files");
     let local = dialog_labels(&mut app, &ctx);
     assert!(local.contains("Browse…") && local.contains("Copy download list") && !local.contains("May download"));
-    dialog_click(&mut app, &ctx, "Install Uno tools");
+    dialog_click(&mut app, &ctx, "Install compiler");
     assert!(!dialog_labels(&mut app, &ctx).contains("Enter an absolute folder path"));
     dialog_click(&mut app, &ctx, "Copy download list");
     assert!(dialog_labels(&mut app, &ctx).contains("List copied"));
     dialog_click(&mut app, &ctx, "Setup details");
-    assert!(dialog_labels(&mut app, &ctx).contains("Simulator tools"));
+    assert!(dialog_labels(&mut app, &ctx).contains("Tool folder"));
     dialog_click(&mut app, &ctx, "Setup details");
     dialog_click(&mut app, &ctx, "Select a folder or paste its path");
     frame(&mut app, &ctx, vec![Event::Text("relative".into())]);
-    dialog_click(&mut app, &ctx, "Install Uno tools");
+    dialog_click(&mut app, &ctx, "Install compiler");
     assert!(dialog_labels(&mut app, &ctx).contains("Enter an absolute folder path"));
     dialog_click(&mut app, &ctx, "Online");
     let online = dialog_labels(&mut app, &ctx);
-    assert!(online.contains("Install Uno tools") && !online.contains("Browse…"));
+    assert!(online.contains("Install compiler") && !online.contains("Browse…"));
     dialog_click(&mut app, &ctx, "Local files");
     assert!(dialog_labels(&mut app, &ctx).contains("relative"));
     dialog_click(&mut app, &ctx, "Close");
@@ -146,20 +146,19 @@ fn simulator_setup_prompts_preserve_projects_and_match_protocol() {
     for name in ["arduino-cli", "ready", "data/package_index.json"] {
         fs::write(root.join(name), []).unwrap();
     }
-    let status = setup::Status::inspect(Ok(root));
+    fs::remove_file(root.join("ready")).unwrap();
+    let status = setup::Status::inspect(Ok(root.clone()));
     assert!(!status.ready());
     app.dialog = Some(Dialog::Setup(Box::new(status)));
-    assert!(dialog_labels(&mut app, &ctx).contains("Update simulator"));
-    let buttons: Vec<_> = text_shapes(frame(&mut app, &ctx, vec![]))
-        .filter(|(s, _, _)| matches!(s.as_str(), "Update simulator" | "Close"))
-        .collect();
-    assert_eq!(buttons.len(), 2, "{buttons:?}");
-    for (_, rect, clip) in &buttons {
-        assert!(
-            clip.contains_rect(*rect) && (rect.center().y - buttons[0].1.center().y).abs() < 2.,
-            "{buttons:?}"
-        );
-    }
+    let damaged = dialog_labels(&mut app, &ctx);
+    assert!(damaged.contains("ready is missing") && !damaged.contains("Install compiler"), "{damaged}");
+    dialog_click(&mut app, &ctx, "Close");
+    fs::write(root.join("ready"), []).unwrap();
+    let status = setup::Status::inspect(Ok(root));
+    assert!(status.ready());
+    app.dialog = Some(Dialog::Setup(Box::new(status)));
+    let ready = dialog_labels(&mut app, &ctx);
+    assert!(ready.contains("The Arduino compiler is ready.") && !ready.contains("Install compiler"), "{ready}");
     dialog_click(&mut app, &ctx, "Close");
     assert!(app.dialog.is_none() && !app.monitor.busy());
     assert!(app.project == original);
@@ -167,6 +166,20 @@ fn simulator_setup_prompts_preserve_projects_and_match_protocol() {
         let project = Project::new(kind);
         assert_eq!(project.snapshot("uno", true, None).unwrap().requirement, Requirement::Avr);
         assert_eq!(project.snapshot("uno", false, None).unwrap().requirement, Requirement::None);
+    }
+}
+
+#[test]
+fn features_the_simulator_lacks_are_named_in_every_tab() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.monitor.show = true;
+    for tab in [0, 2] {
+        app.monitor.tab = tab;
+        app.monitor.unmodeled.clear();
+        assert!(!dialog_labels(&mut app, &ctx).contains("Not simulated"));
+        app.monitor.unmodeled = vec!["USB".into(), "External memory".into()];
+        let text = dialog_labels(&mut app, &ctx);
+        assert!(text.contains("Not simulated: USB; External memory. A board may behave differently."), "{text}");
     }
 }
 

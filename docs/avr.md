@@ -2,7 +2,8 @@
 
 `avr/` is a Rust library without dependencies that runs AVR programs. It is
 written from the Microchip datasheets and the AVR instruction set manual. The
-desktop does not use it yet, see [roadmap](roadmap.md#avr-simulator).
+desktop and the command line run it through `src/live/avr.rs`, which connects the
+circuit, the panel and serial.
 
 Never copy or translate code from simavr or another GPL simulator into it. Do not
 read their sources while working on it. Comparing results is fine.
@@ -16,25 +17,29 @@ read their sources while working on it. Comparing results is fine.
 | Pins | Direction, pull-ups, outside drive, input delay, INTn and pin-change interrupts |
 | Timers 0–5 | All modes, prescalers, compare outputs, input capture, clock pins |
 | UART | Frame shape on TX, line-speed input, two-byte buffer with overrun |
-| ADC | Conversion time, references, differential inputs, triggers from timers 0 and 1 |
+| Timer 4 of the 32U4 | PLL clock, 10-bit compare, complementary and six-output PWM |
+| ADC | Conversion time, references, differential inputs, triggers from timers |
 | EEPROM, SPI and I2C controllers | Unlock sequence, timing and status codes. The host plays the devices |
 | Watchdog, sleep | Interrupt and reset modes. Sleep stops the clocks that the chip stops |
 
 The program starts at address zero without a boot loader. After a watchdog reset
 the watchdog is off, as Arduino's boot loader leaves it.
 
-`Avr::gaps()` names every feature a program used that is not modeled: timer 4 of
-the 32U4 (PWM on D6, D9, D10 and D13), USB, `CLKPR`, the analog comparator, timer 2
-on a crystal, external memory, synchronous serial, and SPI or I2C as a target.
-SPI and I2C waveforms do not appear on the pins. A bad instruction, a jump out of the
+`Avr::gaps()` names every feature a program used that is not modeled, and the app
+shows it as **Not simulated**: USB, `CLKPR`, the AREF pin, dead time, fault
+protection and enhanced mode of timer 4, the analog comparator, timer 2 on a
+crystal, external memory, synchronous serial, and SPI or I2C as a target. SPI and
+I2C waveforms do not appear on the pins. A bad instruction, a jump out of the
 program and memory the chip does not have stop the run with an explanation.
 
 ## How it is checked
 
 - Unit tests compare small programs with values from the datasheets.
-- `python3 tests/avr.py` compares it with simavr 1.7: 400,000 random instructions
-  on each of three chips must leave the same registers, flags, memory and cycle
-  count, and Arduino sketches must give the same pins and text.
+- `python3 tests/avr.py` compares it with simavr 1.7, which nothing else uses:
+  400,000 random instructions on each of three chips must leave the same
+  registers, flags, memory and cycle count, and Arduino sketches must give the
+  same pins and text. Set `SIMAVR_ARCHIVE` to the
+  [simavr 1.7 source](https://github.com/buserror/simavr/archive/refs/tags/v1.7.tar.gz).
 - Neither proves that it behaves like a chip. That needs a board.
 
 Known differences from simavr, each following the datasheet:
@@ -55,4 +60,5 @@ cargo run --release -p siflux-avr --example trace -- atmega328p flash.bin 160000
 ```
 
 On 2026-12-22 a blink and an arithmetic sketch ran 4.5 and 6 times faster than in
-the simavr worker the desktop uses. Empty delay loops are skipped, with exact time.
+simavr. Empty delay loops are skipped, with exact time. A live Uno run in the app
+uses about 4% of a core.

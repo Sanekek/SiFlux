@@ -22,20 +22,17 @@
 | Command-line assistants, MCP bridge | Yes | | |
 
 CI runs the tests on Windows and macOS. The window has opened under Wine, but
-nobody has used it on a real Windows or Mac computer yet. Next: AVR simulation on
+nobody has used it on a real Windows or Mac computer yet. Next: AVR builds on
 both, then uploads, ESP32 and command-line assistants.
 
 ## AVR simulator
 
-[Our own simulator](avr.md) replaces simavr in these steps:
+[Our own simulator](avr.md) runs all AVR boards. It has no part that is tied to
+one system, but Windows and macOS cannot build a sketch for it yet. Next:
 
-1. Done: CPU, pins, timers, serial, analog, EEPROM, buses, watchdog and sleep for
-   all five chips, checked against simavr.
-2. Timer 4 of the Leonardo and Micro.
-3. Use it in the desktop and the CLI, remove simavr from setup, and turn on AVR
-   simulation for Windows and macOS. Builds there also need the Arduino tools.
-4. Compare timing with a real board.
-5. Pause, step, breakpoints and rewind, then virtual SPI and I2C devices.
+1. Build AVR sketches on Windows and macOS.
+2. Compare timing with a real board.
+3. Pause, step, breakpoints and rewind, then virtual SPI and I2C devices.
 
 ## Budgets
 

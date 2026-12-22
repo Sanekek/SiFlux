@@ -5,13 +5,13 @@
 //! at which it next changes something, and catches up when the program looks at it.
 //!
 //! ```
-//! use siflux_avr::{Avr, Chip, Host, Pin};
+//! use siflux_avr::{Avr, Chip, Host, Pin, Pins};
 //!
 //! struct Led(Vec<(u64, bool)>);
 //! impl Host for Led {
-//!     fn pins(&mut self, cycle: u64, port: char, levels: u8, _outputs: u8) {
+//!     fn pins(&mut self, cycle: u64, port: char, pins: Pins) {
 //!         if port == 'B' {
-//!             self.0.push((cycle, levels & 0x20 != 0));
+//!             self.0.push((cycle, pins.levels & 0x20 != 0));
 //!         }
 //!     }
 //! }
@@ -32,6 +32,7 @@ mod bus;
 mod chip;
 mod cpu;
 mod decode;
+mod high_speed;
 mod io;
 mod pins;
 mod system;
@@ -49,6 +50,9 @@ use decode::{Op, decode};
 use io::Reg;
 use std::fmt;
 
+/// The version of this simulator, for records of what it was used for.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Carry, zero, negative, overflow, sign, half carry, transfer and global interrupt enable.
 pub(crate) mod flag {
     pub const C: u8 = 1;
@@ -63,8 +67,8 @@ pub(crate) mod flag {
 
 /// Everything around the chip. Calls arrive in time order with the exact cycle.
 pub trait Host {
-    /// A pin level or direction changed. Bit n of `levels` and `outputs` is pin n of the port.
-    fn pins(&mut self, _cycle: u64, _port: char, _levels: u8, _outputs: u8) {}
+    /// A pin of this port changed its level, direction or pull-up.
+    fn pins(&mut self, _cycle: u64, _port: char, _pins: Pins) {}
     /// A UART finished sending a byte.
     fn serial(&mut self, _cycle: u64, _uart: usize, _byte: u8) {}
     /// The voltage on an ADC channel in millivolts, asked at the moment of sampling.
@@ -86,6 +90,16 @@ pub trait Host {
 
 /// Nothing connected.
 impl Host for () {}
+
+/// The pins of one port. Bit n is pin n.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pins {
+    pub levels: u8,
+    /// Pins that the chip drives.
+    pub outputs: u8,
+    /// Inputs that the chip's own pull-up holds.
+    pub pull_ups: u8,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum I2c {
@@ -155,6 +169,7 @@ impl std::error::Error for Error {}
 /// Things a program used that this simulator does not model. Results may differ from the chip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Gap {
+    AnalogReference,
     ClockPrescaler,
     AnalogComparator,
     AsynchronousTimer,
@@ -169,15 +184,16 @@ pub enum Gap {
 impl fmt::Display for Gap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::AnalogReference => "The AREF pin, which is not connected",
             Self::ClockPrescaler => "Changing the CPU clock with CLKPR",
             Self::AnalogComparator => "The analog comparator",
             Self::AsynchronousTimer => "Timer 2 on its own crystal",
             Self::ExternalMemory => "External memory",
-            Self::HighSpeedTimer => "Timer 4 (PWM on D6, D9, D10 and D13)",
+            Self::HighSpeedTimer => "Dead time, fault protection and enhanced mode of timer 4",
             Self::I2cTarget => "I2C as a target",
             Self::SpiTarget => "SPI as a target",
             Self::SynchronousSerial => "Synchronous serial",
-            Self::Usb => "USB",
+            Self::Usb => "USB, which Serial uses on this chip",
         })
     }
 }
@@ -185,7 +201,7 @@ impl fmt::Display for Gap {
 /// Work a peripheral hands to the host between two instructions.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Event {
-    Pins { port: u8, levels: u8, outputs: u8 },
+    Pins { port: u8, pins: Pins },
     Serial { uart: u8, byte: u8 },
     Analog { channel: u8 },
     Difference { plus: u8, minus: u8 },
@@ -250,7 +266,7 @@ pub struct Avr {
     ports: [pins::Port; PORTS],
     external: pins::External,
     timers: [timer::Timer; 6],
-    prescalers: [timer::Prescaler; 2],
+    prescalers: [timer::Prescaler; 3],
     uarts: [uart::Uart; 4],
     adc: adc::Adc,
     spi: bus::Spi,
@@ -364,9 +380,7 @@ impl Avr {
         let mut events = std::mem::take(&mut self.events);
         for (cycle, event) in events.drain(..) {
             match event {
-                Event::Pins { port, levels, outputs } => {
-                    host.pins(cycle, chip::port_letter(usize::from(port)), levels, outputs)
-                }
+                Event::Pins { port, pins } => host.pins(cycle, chip::port_letter(usize::from(port)), pins),
                 Event::Serial { uart, byte } => host.serial(cycle, usize::from(uart), byte),
                 Event::Analog { channel } => self.adc.sample = host.analog(cycle, usize::from(channel)),
                 Event::Difference { plus, minus } => {

@@ -407,7 +407,7 @@ impl App {
         } else if sim_kind.as_deref().is_some_and(|kind| kind.starts_with("ESP ")) {
             "Run in QEMU simulator · F5"
         } else if sim_kind.is_some() {
-            "Run in simavr simulator · F5"
+            "Run in the simulator · F5"
         } else {
             "No simulator for this board · Build only"
         };

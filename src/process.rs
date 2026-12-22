@@ -41,6 +41,8 @@ pub struct Control {
     pub adc: std::sync::Mutex<std::collections::BTreeMap<String, u16>>,
     pub uart: std::sync::Mutex<(u64, Vec<u8>)>,
     pub(crate) uart_input: std::sync::Mutex<crate::desktop::UartInput>,
+    /// What the running sketch used that the simulator does not model.
+    pub(crate) unmodeled: std::sync::Mutex<Vec<String>>,
     pub session_end: Option<Instant>,
     pub cancelled: AtomicBool,
     // Only an interactive desktop build opts into local diagnostics.
@@ -168,19 +170,7 @@ pub fn run(
     args: &[&str],
     deadline: Instant,
 ) -> io::Result<[Log; 2]> {
-    run_with_tick(control, root, work, program, args, deadline, || Ok(()))
-}
-
-pub(crate) fn run_with_tick(
-    control: &Control,
-    root: &Path,
-    work: &Path,
-    program: &Path,
-    args: &[&str],
-    deadline: Instant,
-    mut tick: impl FnMut() -> io::Result<()>,
-) -> io::Result<[Log; 2]> {
-    run_inner(control, root, work, program, args, deadline, false, None, None, |_| tick())
+    run_inner(control, root, work, program, args, deadline, false, None, None, |_| Ok(()))
 }
 
 #[allow(clippy::too_many_arguments)]

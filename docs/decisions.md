@@ -10,10 +10,8 @@ here.
 | Systems | One `platform` module. Missing features are stand-in files that explain themselves | The compiler proves nothing half-works, and each port replaces one file |
 | Verdicts | Scored only from pin traces | Firmware can claim anything over UART |
 | Scorer tests | Recorded simulator traces must keep their verdicts | The scorer can change, its answers may not |
-| Simulator workers | Built from `tools/*.c` into folders named by source hash | An outdated worker is never used |
-| Simulators | Separate processes: simavr 1.7, Espressif QEMU | Contains crashes, keeps GPL code unlinked |
-| AVR simulation | Our own simulator in `avr/`, replacing simavr | Works on every system without a C compiler, can pause and step, and has no GPL code |
-| ESP32 simulation | Stays on Espressif QEMU | Several chips, two CPU families and closed radio code are too much to rebuild |
+| AVR simulation | Our own simulator in `avr/`, inside the app without `unsafe` code | Works on every system without a C compiler, can pause and step, and has no GPL code |
+| ESP32 simulation | Espressif QEMU in its own process | Several chips, two CPU families and closed radio code are too much to rebuild. Contains crashes, keeps GPL code unlinked |
 | Tools | Pinned, user-installed, never bundled | Reproducible and no redistribution duties yet |
 | Untrusted projects | Not built. No sandbox exists | A build runs code |
 | Providers | Official clients or the user's API key | Provider terms. See [assistant](assistant.md#provider-terms) |
@@ -37,7 +35,7 @@ interface, browser shells, bundled SDKs and full SPICE co-simulation.
 
 | Component | License |
 | --- | --- |
-| Arduino CLI, simavr | GPL-3.0 (simavr source files: GPL-3.0-or-later) |
+| Arduino CLI | GPL-3.0 |
 | Espressif QEMU and the local patches | GPL-2.0 |
 | AVRDUDE, esptool | GPL-2.0-or-later |
 | Arduino AVR core, Arduino-ESP32 | LGPL-2.1-or-later |

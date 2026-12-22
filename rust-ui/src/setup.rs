@@ -1,6 +1,5 @@
 #[cfg_attr(not(target_os = "linux"), path = "setup/installer/unavailable.rs")]
 mod installer;
-use embedded_lab::desktop::simulator_ready;
 use installer::Job;
 
 use crate::{
@@ -12,12 +11,6 @@ use std::{
     env,
     path::{Path, PathBuf},
 };
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Action {
-    Install,
-    Update,
-}
 
 fn data_path(xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
     xdg.filter(|p| !p.as_os_str().is_empty())
@@ -32,7 +25,7 @@ pub fn data_dir() -> Option<PathBuf> {
 fn resolve(custom: Option<PathBuf>, data: Option<PathBuf>) -> Result<PathBuf> {
     let path = custom
         .or_else(|| data.map(|p| p.join("Uno")))
-        .ok_or("Set HOME or SIFLUX_TOOLS. See Tools → Simulator setup.")?;
+        .ok_or("Set HOME or SIFLUX_TOOLS. See Tools → Compiler setup.")?;
     if !path.is_absolute() || path.components().any(|c| c == std::path::Component::ParentDir) {
         return Err("Use an absolute tool folder without traversal. Check SIFLUX_TOOLS and XDG_DATA_HOME.".into());
     }
@@ -46,21 +39,21 @@ pub fn tools() -> Result<PathBuf> {
     resolve(env::var_os("SIFLUX_TOOLS").map(Into::into), data_dir())
 }
 
-/// Whether this installation has the simulator this version needs.
-fn inspect(path: &Path) -> Result<bool> {
+/// Say what is missing for a build. The engine checks the tools themselves.
+fn inspect(path: &Path) -> Result<()> {
     if !path.try_exists()? {
-        return Err("Install the tools to build and run Uno sketches.".into());
+        return Err("SiFlux needs the Arduino compiler to build sketches and run them in the simulator.".into());
     }
     for name in ["ready", "arduino-cli", "data/package_index.json"] {
         if !path.join(name).is_file() {
             return Err(format!(
-                "Incomplete Uno installation: {name} is missing. Move {} away, then install again.",
+                "The compiler installation is incomplete: {name} is missing. Move {} away, then install again.",
                 path.display()
             )
             .into());
         }
     }
-    simulator_ready(path)
+    Ok(())
 }
 
 pub struct Status {
@@ -68,7 +61,8 @@ pub struct Status {
     book: String,
     root: Option<PathBuf>,
     detail: String,
-    action: Option<Action>,
+    /// Nothing is there yet, so an installation can start.
+    absent: bool,
     job: Option<Job>,
     feedback: String,
     details_open: bool,
@@ -87,29 +81,20 @@ impl Status {
 
     pub(super) fn inspect(root: Result<PathBuf>) -> Self {
         let check = root.as_ref().map_err(|e| e.to_string()).and_then(|p| inspect(p).map_err(|e| e.to_string()));
-        let ready = check == Ok(true);
-        let (detail, action) = match check {
-            Ok(true) => (
-                "You can use digital, serial and analog inputs. SiFlux checks the tools when you build.".into(),
-                None,
-            ),
-            Ok(false) => (
-                "This version of SiFlux needs an updated simulator to build and run AVR sketches.".into(),
-                Some(Action::Update),
-            ),
-            Err(e) => {
-                let absent = root
-                    .as_ref()
-                    .is_ok_and(|p| p.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
-                (e, absent.then_some(Action::Install))
-            }
-        };
+        let absent = root
+            .as_ref()
+            .is_ok_and(|p| p.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
+        let ready = check.is_ok();
+        let detail = check.err().unwrap_or_else(|| {
+            "You can build sketches for Arduino AVR boards and run them. SiFlux checks the tools on every build."
+                .into()
+        });
         Self {
             ready,
             book: String::new(),
             root: root.ok(),
             detail,
-            action,
+            absent,
             job: None,
             feedback: String::new(),
             details_open: false,
@@ -132,7 +117,7 @@ impl Status {
         next.folder = std::mem::take(&mut self.folder);
         next.feedback = match result {
             Ok(()) if next.ready => "Setup complete. Close this window and press F5 to run.".into(),
-            Ok(()) => "Setup finished but the simulator check failed.".into(),
+            Ok(()) => "Setup finished, but the tools are incomplete.".into(),
             Err(e) => e.to_string(),
         };
         *self = next;
@@ -149,7 +134,7 @@ impl Status {
             p.line_segment([c + vec2(1., 0.), c + vec2(17., 0.)], stroke);
             p.circle(c + vec2(x, 0.), 2.2, HEADER, stroke);
         }
-        text(p, header.left_center() + vec2(44., 0.), Align2::LEFT_CENTER, "Simulator setup", 14., INK);
+        text(p, header.left_center() + vec2(44., 0.), Align2::LEFT_CENTER, "Compiler setup", 14., INK);
         let height = (ui.ctx().content_rect().height() - 150.).max(120.);
         let busy = ui
             .scope(|ui| {
@@ -230,18 +215,18 @@ impl Status {
                 result => self.refresh(result.map(|_| ())),
             }
         }
-        let title = match self.action {
-            Some(Action::Install) => "Set up your Uno simulator",
-            Some(Action::Update) => "Update your simulator",
-            None if self.ready => "Your simulator is ready.",
-            _ if cfg!(not(target_os = "linux")) => "Simulators are not available here yet",
-            _ => "Simulator setup needs attention",
+        let title = if self.absent {
+            "Set up the Arduino compiler"
+        } else if self.ready {
+            "The Arduino compiler is ready."
+        } else if cfg!(not(target_os = "linux")) {
+            "Builds are not available here yet"
+        } else {
+            "Compiler setup needs attention"
         };
         ui.label(RichText::new(title).size(14.).color(INK));
         ui.add(Label::new(RichText::new(&self.detail).color(MUTED)).wrap());
-        let fresh = self.action == Some(Action::Install);
-        let available = self.action.is_some();
-        if available {
+        if self.absent {
             ui.add_space(5.);
             self.source_switch(ui);
             ui.add_space(4.);
@@ -249,15 +234,9 @@ impl Status {
                 if self.folder_row(ui) {
                     return true;
                 }
-                if fresh {
-                    "Choose the folder with the downloaded archives. No downloads."
-                } else {
-                    "Choose the folder with simavr-1.7.tar.gz. No downloads."
-                }
-            } else if fresh {
-                "SiFlux may download 78 MB from Arduino and GitHub."
+                "Choose the folder with the downloaded archives. No downloads."
             } else {
-                "SiFlux may download 3.3 MB from GitHub."
+                "SiFlux may download 75 MB from Arduino."
             };
             ui.label(RichText::new(hint).size(12.).color(MUTED));
         }
@@ -272,7 +251,7 @@ impl Status {
             if ui.add(toggle).clicked() {
                 self.details_open = !self.details_open;
             }
-            if available && self.offline {
+            if self.absent && self.offline {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
                         .add(
@@ -285,32 +264,27 @@ impl Status {
                         )
                         .clicked()
                     {
-                        let list = include_str!("../../tools/uno-offline.txt");
-                        ui.ctx().copy_text(
-                            if fresh { list } else { list.split("\n\n").next().unwrap_or_default() }.to_owned(),
-                        );
+                        ui.ctx().copy_text(include_str!("../../tools/uno-offline.txt").to_owned());
                         self.copied = true;
                     }
                 });
             }
         });
         if self.details_open {
-            if available {
-                ui.label(if fresh {
-                    "SiFlux installs Arduino tools and builds the simulator from simavr source."
-                } else {
-                    "SiFlux builds the simulator from simavr source. Your projects stay in place."
-                });
+            if self.absent {
+                ui.label(
+                    "SiFlux installs Arduino CLI, the AVR compiler and the Arduino core in a private folder.",
+                );
                 if self.offline {
                     ui.label("Keep the archives compressed. SiFlux checks their SHA-256 hashes before use.");
                 }
-                ui.label("Requires Python 3.12+, a C compiler and util-linux with user namespaces.");
+                ui.label("Requires Python 3.12+ and util-linux with user namespaces.");
             }
             ui.label("Your projects");
             ui.add(Label::new(&self.book).wrap().selectable(true));
             ui.colored_label(MUTED, "Use File → Open → Other folder… to copy a project from somewhere else.");
             if let Some(root) = &self.root {
-                ui.label("Simulator tools");
+                ui.label("Tool folder");
                 ui.add(Label::new(root.display().to_string()).wrap().selectable(true));
             }
         }
@@ -368,7 +342,7 @@ impl Status {
         if browse {
             match crate::project::folder::choose(
                 ui.ctx().clone(),
-                "Choose the folder containing simulator archives",
+                "Choose the folder with the downloaded archives",
             ) {
                 Ok(request) => self.pending = Some(request),
                 Err(e) => self.feedback = format!("Cannot open folder chooser. {e}"),
@@ -381,20 +355,17 @@ impl Status {
     fn footer(&mut self, ui: &mut Ui) -> bool {
         let offline = self.offline.then(|| Path::new(&self.folder));
         let enabled = !self.offline || !self.folder.trim().is_empty();
-        if let Some(action) = self.action {
-            let (label, width) = match action {
-                Action::Install => ("Install Uno tools", 155.),
-                Action::Update => ("Update simulator", 148.),
-            };
-            let clicked =
-                ui.add_enabled_ui(enabled, |ui| dialog_button(ui, label, width, true, INK).clicked()).inner;
+        if self.absent {
+            let clicked = ui
+                .add_enabled_ui(enabled, |ui| dialog_button(ui, "Install compiler", 145., true, INK).clicked())
+                .inner;
             if clicked && let Some(root) = &self.root {
                 if offline.is_some_and(|p| {
                     !p.is_absolute() || p.components().any(|c| c == std::path::Component::ParentDir)
                 }) {
                     self.feedback = "Enter an absolute folder path without ..".into();
                 } else {
-                    match Job::start(root, action, offline) {
+                    match Job::start(root, offline) {
                         Ok(job) => self.job = Some(job),
                         Err(e) => self.feedback = format!("Cannot start setup. {e}"),
                     }

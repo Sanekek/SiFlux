@@ -1,5 +1,5 @@
 //! Shared SiFlux engine: scoring, simulation, wiring checks and board access.
-// Simulators and uploads only work on Linux so far, which leaves their helpers unused elsewhere.
+// Builds and uploads only work on Linux so far, which leaves their helpers unused elsewhere.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod boards;
 mod circuit;
@@ -12,7 +12,6 @@ mod process;
 
 mod design;
 pub mod desktop;
-#[cfg(target_os = "linux")]
 mod probe;
 mod scoring;
 pub use scoring::*;
@@ -54,25 +53,25 @@ mod button_replay {
         let schedule = circuit::example().schedule().unwrap();
         let (_, pass) = capture().evaluate(&schedule).unwrap();
         assert_eq!((&pass["verdict"], &pass["reason"]), (&json!("pass"), &json!("button_followed")));
-        assert_eq!(pass["response_cycles"], json!([92, 64, 103, 53]));
+        assert_eq!(pass["response_cycles"], json!([74, 68, 78, 68]));
         // The same circuit with firmware that never turns the LED on.
         let stuck: circuit::Capture =
             serde_json::from_str(include_str!("../tests/recorded/button-fail.json")).unwrap();
         let (_, fail) = stuck.evaluate(&schedule).unwrap();
         assert_eq!((&fail["verdict"], &fail["reason"]), (&json!("fail"), &json!("D13_response")));
-        assert_eq!(fail["first_violation_cycle"], 8_016_002);
+        assert_eq!(fail["first_violation_cycle"], 8_016_000);
     }
 
     #[test]
     fn response_deadline_is_inclusive() {
         let schedule = circuit::example().schedule().unwrap();
         let mut data = capture();
-        data.samples[3].0 = 8_016_000;
+        data.samples[3].0 = 8_016_002;
         assert_eq!(data.evaluate(&schedule).unwrap().1["verdict"], "pass");
         data.samples[3].0 += 1;
         let (_, summary) = data.evaluate(&schedule).unwrap();
         assert_eq!(summary["verdict"], "fail");
-        assert_eq!(summary["first_violation_cycle"], 8_016_000);
+        assert_eq!(summary["first_violation_cycle"], 8_016_002);
     }
 
     #[test]

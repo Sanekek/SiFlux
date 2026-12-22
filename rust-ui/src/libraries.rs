@@ -3,6 +3,7 @@
 //! user chooses to edit one, so edits never reach other projects.
 pub mod compare;
 mod view;
+mod zip;
 
 use crate::Result;
 use embedded_lab::library::{self as engine, Kind};
@@ -18,6 +19,9 @@ use std::{
 
 pub use compare::{COMPARE, tab_label};
 pub use view::Pane;
+pub(crate) use view::{FROM_FOLDER, FROM_ZIP};
+#[cfg(test)]
+pub(crate) use zip::tests::{archive, item};
 
 /// Library files by relative path. Arcs keep clones and comparisons cheap.
 pub type Files = BTreeMap<String, Arc<String>>;
@@ -152,7 +156,7 @@ impl Library {
     }
     pub fn missing(&self) -> String {
         format!(
-            "{} is missing from this sketchbook’s library store. Add it again from its folder to restore the original.",
+            "{} is missing from this sketchbook’s library store. Add it again to restore the original.",
             self.label()
         )
     }
@@ -192,7 +196,7 @@ pub fn valid_text(s: &str, max: usize) -> bool {
     s.chars().count() <= max && !s.chars().any(char::is_control)
 }
 
-/// A library read from a folder, before it joins a project.
+/// A library read from a folder or archive, before it joins a project.
 #[derive(Debug)]
 pub struct Imported {
     pub library: Library,
@@ -220,7 +224,7 @@ pub fn imported(folder_name: &str, files: BTreeMap<String, String>, skipped: usi
     Ok(Imported { library: Library { dir, name, version, base, edited: None, original }, skipped, warnings })
 }
 
-/// Result of reading a folder: a library, or questions the user answers once before it is kept.
+/// Result of reading a folder or archive: a library, or questions the user answers once before it is kept.
 #[derive(Debug)]
 pub enum Reading {
     Ready(Imported),
@@ -248,6 +252,31 @@ struct Walk {
     force: bool,
     /// Files that were not UTF-8 and were read as Latin-1.
     converted: Vec<String>,
+}
+
+impl Walk {
+    fn new(force: bool) -> Self {
+        Self { files: BTreeMap::new(), skipped: 0, visited: 0, force, converted: vec![] }
+    }
+    /// Whether SiFlux keeps this file. Counts the ones left out and refuses precompiled code.
+    fn wanted(&mut self, path: &str) -> Result<bool> {
+        let name = path.rsplit_once('/').map_or(path, |(_, name)| name);
+        let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+        if engine::BINARY.contains(&ext.as_str()) {
+            return Err(format!("{path}: precompiled libraries are not supported yet").into());
+        }
+        let keep = engine::kind(path).is_some();
+        self.skipped += usize::from(!keep);
+        Ok(keep)
+    }
+    fn add(&mut self, path: String, bytes: Vec<u8>) {
+        let text = String::from_utf8(bytes).unwrap_or_else(|e| {
+            // Older libraries often use Latin-1 comments. Every byte maps to one character.
+            self.converted.push(path.clone());
+            e.into_bytes().into_iter().map(char::from).collect()
+        });
+        self.files.insert(path, text);
+    }
 }
 
 fn pinned(f: &File) -> PathBuf {
@@ -285,12 +314,7 @@ fn walk(dir: &File, prefix: &str, depth: usize, w: &mut Walk) -> Result<()> {
             walk(&sub, &path, depth + 1, w)?;
             continue;
         }
-        let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-        if engine::BINARY.contains(&ext.as_str()) {
-            return Err(format!("{path}: precompiled libraries are not supported yet").into());
-        }
-        if engine::kind(&path).is_none() {
-            w.skipped += 1;
+        if !w.wanted(&path)? {
             continue;
         }
         if kind.is_symlink() || !kind.is_file() {
@@ -307,12 +331,7 @@ fn walk(dir: &File, prefix: &str, depth: usize, w: &mut Walk) -> Result<()> {
         }
         let mut bytes = Vec::new();
         { file }.read_to_end(&mut bytes)?;
-        let text = String::from_utf8(bytes).unwrap_or_else(|e| {
-            // Older libraries often use Latin-1 comments. Every byte maps to one character.
-            w.converted.push(path.clone());
-            e.into_bytes().into_iter().map(char::from).collect()
-        });
-        w.files.insert(path, text);
+        w.add(path, bytes);
     }
     Ok(())
 }
@@ -334,6 +353,15 @@ pub fn library_root(path: PathBuf) -> PathBuf {
     match path.parent() {
         Some(parent) if path.ends_with("src") && !properties(&path) && properties(parent) => parent.to_owned(),
         _ => path,
+    }
+}
+
+/// Read a library from a folder or `.zip` archive chosen by the user.
+pub fn read(path: &Path, force: bool) -> Result<Reading> {
+    if path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        zip::read_zip(path, force)
+    } else {
+        read_folder(path, force)
     }
 }
 
@@ -362,13 +390,18 @@ pub fn read_folder(path: &Path, force: bool) -> Result<Reading> {
         folder_name = children.remove(0);
         dir = inner;
     }
-    let mut w = Walk { files: BTreeMap::new(), skipped: 0, visited: 0, force, converted: vec![] };
+    let mut w = Walk::new(force);
     walk(&dir, "", 0, &mut w)?;
     if w.visited > MANY_ENTRIES && !force {
         return Ok(Reading::Confirm(vec![format!(
             "This folder has more than {MANY_ENTRIES} entries. Make sure you chose the library itself, not a parent folder."
         )]));
     }
+    finish(&folder_name, w)
+}
+
+/// Validate what was read and collect everything the user should look at first.
+fn finish(folder_name: &str, w: Walk) -> Result<Reading> {
     let mut questions = Vec::new();
     let total: usize = w.files.values().map(String::len).sum();
     let mut large: Vec<_> = w.files.iter().filter(|(_, t)| t.len() > engine::LARGE_FILE).collect();
@@ -400,9 +433,9 @@ pub fn read_folder(path: &Path, force: bool) -> Result<Reading> {
             "{subject} not UTF-8. SiFlux will read {them} as Latin-1 and save {them} as UTF-8, which changes non-ASCII bytes in string literals."
         ));
     }
-    let imported = imported(&folder_name, w.files, w.skipped)?;
+    let imported = imported(folder_name, w.files, w.skipped)?;
     questions.extend(imported.warnings.iter().map(|w| format!("Review before building: {w}")));
-    if questions.is_empty() || force { Ok(Reading::Ready(imported)) } else { Ok(Reading::Confirm(questions)) }
+    if questions.is_empty() || w.force { Ok(Reading::Ready(imported)) } else { Ok(Reading::Confirm(questions)) }
 }
 
 #[cfg(test)]

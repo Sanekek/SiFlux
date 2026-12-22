@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 embedded-lab = { path = "..", features = ["desktop"] }
 eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+flate2 = "1"
 serde_json = "1"
 serde = { version = "1", features = ["derive", "rc"] }
 libc = "0.2"

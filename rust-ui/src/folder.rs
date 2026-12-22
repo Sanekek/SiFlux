@@ -1,4 +1,4 @@
-//! Linux desktop folder chooser. Only the embedded helper runs, never a project command.
+//! Linux desktop folder and file chooser. Only the embedded helper runs, never a project command.
 use eframe::egui::Context;
 use std::{
     env,
@@ -12,7 +12,7 @@ use std::{
 };
 
 pub type Selection = Result<Option<PathBuf>, &'static str>;
-const UNAVAILABLE: &str = "Folder chooser unavailable. Check the desktop portal, PyGObject and libportal 0.10+.";
+const UNAVAILABLE: &str = "File chooser unavailable. Check the desktop portal, PyGObject and libportal 0.10+.";
 
 pub struct Request {
     // Closing the pipe also cancels the portal request if SiFlux exits.
@@ -20,12 +20,22 @@ pub struct Request {
     pub result: Receiver<Selection>,
 }
 
+/// Choose a folder.
 pub fn choose(ctx: Context, title: &'static str) -> std::io::Result<Request> {
+    open(ctx, title, "folder")
+}
+
+/// Choose one `.zip` file.
+pub fn choose_zip(ctx: Context, title: &'static str) -> std::io::Result<Request> {
+    open(ctx, title, "zip")
+}
+
+fn open(ctx: Context, title: &'static str, kind: &'static str) -> std::io::Result<Request> {
     let mut cmd = Command::new("/usr/bin/python3");
     cmd.env_clear()
         .current_dir("/")
         .env("PATH", "/usr/bin:/bin")
-        .args(["-I", "-c", include_str!("folder.py"), title])
+        .args(["-I", "-c", include_str!("folder.py"), title, kind])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

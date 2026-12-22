@@ -277,3 +277,48 @@ fn unusual_folders_ask_once_and_add_anyway() {
     let view = dialog_labels(&mut app, &ctx);
     assert!(view.contains("Opening it may be slow") && view.contains("Open anyway"), "{view}");
 }
+
+#[test]
+fn zip_archives_ask_once_and_add_anyway() {
+    use crate::libraries::{archive, item};
+    let (fixture, mut app, ctx) = desktop();
+    ctx.style_mut(|s| s.animation_time = 0.);
+    let zip = fixture.0.join("Tiny-1.0.zip");
+    let items = [
+        item("Tiny-master/library.properties", "name=Tiny\nversion=1.0\n"),
+        item("Tiny-master/src/Tiny.h", b"// \xa9\n"),
+    ];
+    fs::write(&zip, archive(&items, "")).unwrap();
+    let settle = |app: &mut App| {
+        for _ in 0..500 {
+            app.poll_libraries(&ctx);
+            if !app.libraries.busy() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("library read did not finish");
+    };
+    app.read_library(&ctx, zip.clone(), false);
+    settle(&mut app);
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("Add Tiny-1.0.zip anyway?") && view.contains("not UTF-8"), "{view}");
+    assert!(app.project.libraries.is_empty(), "nothing is added before confirming");
+    dialog_click(&mut app, &ctx, "Add anyway");
+    settle(&mut app);
+    assert_eq!(app.project.libraries[0].label(), "Tiny 1.0");
+    assert!(app.book.store_library(&app.project.libraries[0]).is_ok());
+
+    fs::write(&zip, "not an archive").unwrap();
+    app.read_library(&ctx, zip, false);
+    settle(&mut app);
+    assert!(app.notice.contains("damaged or not a .zip file"), "{}", app.notice);
+
+    // The + button offers both sources.
+    let shapes: Vec<_> = text_shapes(frame(&mut app, &ctx, vec![])).collect();
+    let row = shapes.iter().find(|(s, ..)| s == "Libraries").unwrap().1.center().y;
+    let count = shapes.iter().find(|(s, r, _)| s == "1" && (r.center().y - row).abs() < 4.).unwrap().1;
+    click(&mut app, &ctx, pos2(count.right() + 20., row));
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("Add library from folder…") && view.contains("Add library from .zip…"), "{view}");
+}

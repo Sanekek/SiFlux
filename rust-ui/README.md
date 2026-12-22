@@ -629,10 +629,11 @@ Run the hardware-free tests from the repository root with
 Add Arduino libraries to one project without changing any other project.
 
 - **Add.** Click **+** beside **Libraries** in **Files**, right-click the
-  **Libraries** row or choose **Project → Add library from folder…**, then
-  pick a library folder in the system chooser. Picking the library's own
-  `src` folder adds the whole library. An unpacked archive that wraps
-  the library in one more folder also works. SiFlux reads the folder off the
+  **Libraries** row or open the **Project** menu, then choose **Add library
+  from folder…** or **Add library from .zip…** and pick it in the system
+  chooser. Picking the library's own `src` folder adds the whole library. A
+  folder or archive that wraps the library in one more folder, as GitHub
+  downloads do, also works. SiFlux reads the library off the
   UI thread, keeps `library.properties`, `keywords.txt`, license and readme
   files, sources (`.h .hh .hpp .hxx .inc .ipp .tpp .c .cc .cpp .cxx .S .s`)
   and examples, and reports how many other files it left out. `extras`,
@@ -677,7 +678,7 @@ Add Arduino libraries to one project without changing any other project.
   propose library edits.
 
 SiFlux sets no size or count limits for libraries. It stops to ask before
-adding a folder that looks unusual: a file over 4 MiB, more than 64 MiB of
+adding a library that looks unusual: a file over 4 MiB, more than 64 MiB of
 text, more than 10,000 files, more than 50,000 entries while reading (often
 a parent folder chosen by mistake), files that are not UTF-8, or includes
 to review. **Add anyway** adds it as is; **Cancel** adds nothing. Non-UTF-8
@@ -692,7 +693,7 @@ or `ldflags` in `library.properties`, are refused because SiFlux does not
 support them yet. Two paths differing only by letter case are refused. Links,
 special files and unlisted folders under `libraries/` are rejected on import
 and open. A missing original leaves an unedited library marked **Missing**;
-add it again from its folder. An edited copy without its original still
+add it again from its folder or `.zip`. An edited copy without its original still
 builds but cannot be compared or reverted.
 
 Library code runs inside the same unsandboxed local build as the sketch. A
@@ -706,8 +707,17 @@ check strips comments and line splices first and is a review aid, not file
 system confinement. Saved projects normalize sketch line endings, but
 library files keep their bytes so digests match the original.
 
-Not yet available: a library catalog and search, installing from `.zip`
-archives, adding libraries from an `#include` or build error, per-library
+A `.zip` follows the same rules and gives the same digest as its unpacked
+folder. SiFlux reads it in memory, writes nothing until the library is added
+and never opens entries it leaves out. It refuses the archive if any entry
+has an unsafe path or is listed twice, or if a file it would keep is a link,
+is password-protected, uses a method other than stored or deflate, or does
+not match its stated size and CRC-32. ZIP64 and multi-part archives are not
+supported; unpack those and add the folder. Text over 512 MiB, the limit for
+a whole build, is refused before unpacking so a small archive cannot fill
+memory.
+
+Not yet available: a library catalog and search, adding libraries from an `#include` or build error, per-library
 flash and RAM sizes, build-time `#define` options, excluding files from a
 build, three-way merge on update and opening library examples as projects.
 

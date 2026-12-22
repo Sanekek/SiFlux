@@ -32,7 +32,10 @@ def done(portal, result):
 GLib.io_add_watch(0, GLib.IO_HUP, lambda *_: cancel.cancel())
 GLib.timeout_add_seconds(300, cancel.cancel)
 portal = Xdp.Portal.new()
-portal.open_file(None, sys.argv[1], None, None, None,
-                 Xdp.OpenFileFlags.DIRECTORY, cancel, done)
+flags, filters = Xdp.OpenFileFlags.DIRECTORY, None
+if sys.argv[2] == "zip":
+    flags = Xdp.OpenFileFlags.NONE
+    filters = GLib.Variant("a(sa(us))", [("Zip archives", [(0, "*.[zZ][iI][pP]")])])
+portal.open_file(None, sys.argv[1], filters, None, None, flags, cancel, done)
 loop.run()
 sys.exit(status)

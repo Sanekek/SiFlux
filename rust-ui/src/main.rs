@@ -172,7 +172,7 @@ enum Dialog {
     },
     RemoveLibrary(String),
     RevertLibrary(String),
-    /// A library folder that needs a look before it is added.
+    /// A library folder or archive that needs a look before it is added.
     ConfirmLibrary {
         path: std::path::PathBuf,
         questions: Vec<String>,

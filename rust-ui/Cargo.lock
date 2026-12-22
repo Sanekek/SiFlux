@@ -2045,6 +2045,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "embedded-lab",
+ "flate2",
  "libc",
  "ring",
  "rustls",

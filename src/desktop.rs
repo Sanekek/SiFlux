@@ -9,8 +9,13 @@ pub use crate::design::{
     describe, esp_adc, esp_adc_capability, esp_adc_pin, esp_gpio_direction, low_voltage, part_offset, project,
     wiring_board, wiring_kind,
 };
+pub use crate::live::debug;
 pub use crate::live::esp32::qemu::{EspUartMode, board_uart_mode as esp_uart_mode};
 pub use crate::live::history::{HistoryEntry, run_history};
+/// Whether the simulator of a board can stop at breakpoints.
+pub fn can_debug(board: &str) -> bool {
+    crate::boards::BOARDS.iter().any(|b| b.id == board && !matches!(b.pins, crate::boards::Pins::Esp32(_)))
+}
 pub fn supports_upload(board: &str) -> bool {
     crate::live::firmware::upload_spec(board).is_some()
         || crate::boards::BOARDS.iter().any(|b| b.id == board && matches!(b.pins, crate::boards::Pins::Esp32(_)))
@@ -23,7 +28,10 @@ pub use crate::live::{PROGRAMS, tool};
 use crate::{Result, Trace, live, process::Control, score, summary};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::atomic::Ordering};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::atomic::Ordering,
+};
 
 #[derive(Default, Deserialize, serde::Serialize)]
 pub(crate) struct Panel {
@@ -54,6 +62,9 @@ pub(crate) struct Sketch {
     pub simulate: bool,
     #[serde(default)]
     pub live: bool,
+    /// Build with debug information, so that the live simulation can stop at lines.
+    #[serde(default)]
+    pub debug: bool,
     pub probe: Option<u8>,
     pub circuit: Option<Value>,
     #[serde(skip)]
@@ -97,6 +108,17 @@ impl Sketch {
         }
         if sketch.live && (!sketch.simulate || sketch.probe.is_some()) {
             return Err("live simulation requires simulation without pin sampling".into());
+        }
+        if sketch.debug && !sketch.live {
+            return Err("The debugger needs a live simulation. Use Run.".into());
+        }
+        if sketch.debug && !can_debug(sketch.board.id) {
+            return Err(
+                "The debugger works with AVR boards for now. Remove the breakpoints to run this sketch.".into()
+            );
+        }
+        if sketch.debug && sketch.circuit.as_ref().is_some_and(|c| c["version"] == 1) {
+            return Err("The fixed button kit cannot stop at lines. Remove the breakpoints to run it.".into());
         }
         if sketch.live && sketch.circuit.is_none() && wiring_kind(sketch.board.id).is_none() {
             return Err("Live simulation is unavailable for this board.".into());
@@ -393,6 +415,7 @@ impl Operation {
 
     pub fn cancel(&self) {
         self.0.cancelled.store(true, Ordering::Relaxed);
+        self.0.debug.wake();
     }
 
     pub fn build_progress(&self) -> (u8, String) {
@@ -401,8 +424,28 @@ impl Operation {
 
     pub fn panel(&self, command: u128) -> Sample {
         let Ok(mut panel) = self.0.panel.lock() else { return Sample::default() };
-        panel.0 = command;
-        panel.1
+        let changed = std::mem::replace(&mut panel.0, command) != command;
+        let sample = panel.1;
+        drop(panel);
+        if changed {
+            self.0.debug.wake();
+        }
+        sample
+    }
+
+    /// Stop at these lines from now on. This works before and during the run.
+    pub fn set_breakpoints(&self, breakpoints: BTreeSet<debug::Position>) {
+        self.0.debug.set_breakpoints(breakpoints);
+    }
+
+    /// Control a sketch that was built for the debugger. A step before the run stops it at the
+    /// first line of setup().
+    pub fn debug(&self, command: debug::Command) {
+        self.0.debug.command(command);
+    }
+
+    pub fn debug_state(&self) -> std::sync::Arc<debug::State> {
+        self.0.debug.state()
     }
 
     pub fn adc_controls(&self, values: &BTreeMap<String, u16>) {

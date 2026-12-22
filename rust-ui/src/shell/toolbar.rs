@@ -379,6 +379,14 @@ impl App {
                 if stop.on_hover_text("Stop simulation · Esc").clicked() {
                     self.monitor.contacts.stop = true;
                 }
+                let paused = &mut self.monitor.contacts.paused;
+                let (label, tip) = if *paused { ("Resume", "Resume · F5") } else { ("Pause", "Pause · F6") };
+                if toolbar_secondary(ui, &p, build, "pause", label, false, ui.is_enabled())
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    *paused = !*paused;
+                }
                 return;
             }
             let cancel = toolbar_secondary(ui, &p, build, "cancel", "Cancel", false, ui.is_enabled());

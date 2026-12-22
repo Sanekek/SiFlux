@@ -73,7 +73,7 @@ fn f5_requests_approval_for_the_selected_supported_profile() {
     ] {
         let (_fixture, mut app, ctx) = desktop();
         app.board = board.into();
-        let req = app.project.snapshot_live(board).unwrap().requirement;
+        let req = app.project.snapshot_live(board, None).unwrap().requirement;
         let avr = req == embedded_lab::desktop::Requirement::Avr;
         let ready = if avr { setup::Status::new(&app.book).ready() } else { BUILDS_ESP32 };
         let input = RawInput { events: vec![key(Key::F5, Modifiers::NONE)], ..Default::default() };
@@ -178,7 +178,7 @@ fn esp32_live_simulation_menu_shortcut_and_trust_labels() {
         ("esp32s2", "Run live in QEMU · S2 prototype (UART TX only)"),
     ] {
         app.select_board(board.into()).unwrap();
-        let snap = app.project.snapshot_live(board).unwrap();
+        let snap = app.project.snapshot_live(board, None).unwrap();
         assert!(snap.live && snap.simulate && !snap.probing);
         assert_eq!(snap.requirement, embedded_lab::desktop::Requirement::Esp);
         menu_click(&mut app, &ctx, "Project", "Run");

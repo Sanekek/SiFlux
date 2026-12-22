@@ -7,6 +7,7 @@
 mod app;
 mod assistant;
 mod canvas;
+mod debugger;
 mod device;
 mod editor;
 mod http;

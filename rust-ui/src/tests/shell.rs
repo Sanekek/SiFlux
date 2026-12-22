@@ -154,7 +154,7 @@ fn desktop_controls_change_views_and_require_approval() {
     click(&mut app, &ctx, pos2(530., 613.));
     assert_eq!(app.monitor.tab, 2);
     click(&mut app, &ctx, pos2(1270., 22.));
-    let req = app.project.snapshot_live(&app.board).unwrap().requirement;
+    let req = app.project.snapshot_live(&app.board, None).unwrap().requirement;
     if req != embedded_lab::desktop::Requirement::Avr || setup::Status::new(&app.book).ready() {
         assert!(matches!(app.dialog, Some(Dialog::Build(..))));
     } else {

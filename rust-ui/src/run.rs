@@ -4,9 +4,14 @@ use crate::{
     theme::*,
 };
 use eframe::egui::*;
-use embedded_lab::desktop::{Operation, replay};
+use embedded_lab::desktop::{
+    Operation,
+    debug::{Command, Position, State},
+    replay,
+};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     sync::Arc,
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -20,7 +25,43 @@ mod serial;
 struct Worker {
     op: Arc<Operation>,
     interactive: bool,
+    debug: Option<DebugRun>,
     handle: JoinHandle<Value>,
+}
+
+/// A run that can stop at lines.
+#[derive(Default)]
+struct DebugRun {
+    /// What the desktop shows of it.
+    state: Arc<State>,
+    /// Whether the sketch was stopped or asked to pause, to notice a press of Pause or Resume.
+    paused: bool,
+    /// When the person asked for something that the sketch has not answered.
+    asked: Option<Instant>,
+}
+
+impl DebugRun {
+    fn ask(&mut self, op: &Operation, command: Command) {
+        op.debug(command);
+        self.asked = Some(Instant::now());
+    }
+
+    /// Take over what the sketch says.
+    fn update(&mut self, op: &Operation, paused: &mut bool) {
+        if *paused != self.paused {
+            self.paused = *paused;
+            self.ask(op, if *paused { Command::Pause } else { Command::Continue });
+        }
+        let state = op.debug_state();
+        // Most steps end at once. Keep showing the last stop until then, so that nothing flickers.
+        let stepping = self.state.stop.is_some()
+            && state.stop.is_none()
+            && self.asked.is_some_and(|at| at.elapsed() < Duration::from_millis(150));
+        if state.version != self.state.version && !stepping {
+            *paused = state.stop.is_some();
+            *self = Self { state, paused: *paused, asked: None };
+        }
+    }
 }
 impl Drop for Monitor {
     fn drop(&mut self) {
@@ -129,6 +170,11 @@ impl Monitor {
             return Err("An operation is already active".into());
         }
         let op = Arc::new(Operation::for_project(&snapshot.project.name));
+        let debug = snapshot.debug.map(|launch| {
+            op.set_breakpoints(launch.breakpoints);
+            launch.first.into_iter().for_each(|command| op.debug(command));
+            DebugRun::default()
+        });
         let task = op.clone();
         let identity = analyzer::fingerprint(&snapshot.bytes);
         let handle = thread::Builder::new().name("siflux-build".into()).spawn(move || {
@@ -148,7 +194,7 @@ impl Monitor {
         if serial_open {
             self.tab = 2;
         }
-        self.worker = Some(Worker { op, handle, interactive });
+        self.worker = Some(Worker { op, handle, interactive, debug });
         self.source = Some((snapshot.project, snapshot.board));
         self.build.started = Some(Instant::now());
         self.show = true;
@@ -187,9 +233,41 @@ impl Monitor {
         self.disconnect_physical();
         was_active
     }
-    pub fn cancel(&self) {
-        if let Some(worker) = &self.worker {
-            worker.op.cancel()
+    pub fn cancel(&mut self) {
+        if let Some(worker) = &mut self.worker {
+            worker.op.cancel();
+            if let Some(debug) = &mut worker.debug {
+                debug.asked = Some(Instant::now());
+            }
+        }
+    }
+    /// Look like a run with the debugger, for tests that say themselves what the sketch does.
+    #[cfg(test)]
+    pub fn pretend_to_debug(&mut self) {
+        let (op, handle) = (Default::default(), thread::spawn(|| Value::Null));
+        self.worker = Some(Worker { op, handle, interactive: true, debug: Some(DebugRun::default()) });
+        self.sample.ready = true;
+    }
+    fn debug_run(&mut self) -> Option<(&Operation, &mut DebugRun)> {
+        let worker = self.worker.as_mut()?;
+        Some((&worker.op, worker.debug.as_mut()?))
+    }
+    /// Whether this run can stop at lines.
+    pub fn debugging(&self) -> bool {
+        self.debug_state().is_some()
+    }
+    pub fn debug_state(&self) -> Option<Arc<State>> {
+        Some(self.worker.as_ref()?.debug.as_ref()?.state.clone())
+    }
+    pub fn debug(&mut self, command: Command) {
+        if let Some((op, run)) = self.debug_run() {
+            run.ask(op, command);
+        }
+    }
+    pub fn set_breakpoints(&mut self, breakpoints: BTreeSet<Position>) {
+        if let Some((op, run)) = self.debug_run() {
+            op.set_breakpoints(breakpoints);
+            run.asked = Some(Instant::now());
         }
     }
     pub fn replay(&mut self, slow: bool) -> Result<()> {
@@ -237,7 +315,7 @@ impl Monitor {
         {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
-        if let Some(w) = &self.worker {
+        if let Some(w) = &mut self.worker {
             if ctx.input(|i| !i.pointer.primary_down() || !i.focused) {
                 self.contacts.release();
             }
@@ -246,6 +324,9 @@ impl Monitor {
                     w.op.adc_controls(&self.contacts.adc);
                 }
                 self.sample = w.op.panel(self.contacts.command());
+            }
+            if let Some(run) = &mut w.debug {
+                run.update(&w.op, &mut self.contacts.paused);
             }
             if let Some(data) = w.op.uart(self.uart.0) {
                 self.uart = data
@@ -265,8 +346,27 @@ impl Monitor {
                     }
                     self.finish(result)
                 }
+            } else if let Some(run) = &w.debug
+                && run.state.stop.is_some()
+            {
+                // Nothing happens until the person asks for it.
+                if run.asked.is_some() {
+                    ctx.request_repaint_after(Duration::from_millis(10));
+                }
             } else {
                 ctx.request_repaint_after(Duration::from_millis(33));
+            }
+        }
+    }
+    /// Pass on what the person asked for in this frame, also while a stopped sketch causes no others.
+    pub fn answer(&mut self, ctx: &Context) {
+        let (paused, ends) = (self.contacts.paused, self.contacts.command() & 1 != 0);
+        if let Some((_, run)) = self.debug_run() {
+            if ends {
+                run.asked = Some(Instant::now());
+            }
+            if run.asked.is_some() || run.paused != paused {
+                ctx.request_repaint();
             }
         }
     }

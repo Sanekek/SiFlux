@@ -42,6 +42,7 @@ pub struct Control {
     pub(crate) uart_input: std::sync::Mutex<crate::desktop::UartInput>,
     /// What the running sketch used that the simulator does not model.
     pub(crate) unmodeled: std::sync::Mutex<Vec<String>>,
+    pub(crate) debug: crate::live::debug::Link,
     pub session_end: Option<Instant>,
     pub cancelled: AtomicBool,
     // Only an interactive desktop build opts into local diagnostics.

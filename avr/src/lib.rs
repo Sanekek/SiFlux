@@ -28,6 +28,7 @@
 #![forbid(unsafe_code)]
 
 mod adc;
+mod breakpoints;
 mod bus;
 mod chip;
 mod cpu;
@@ -48,7 +49,7 @@ pub use chip::{Chip, Pin};
 use chip::{PORTS, Spec};
 use decode::{Op, decode};
 use io::Reg;
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 /// The version of this simulator, for records of what it was used for.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -166,6 +167,40 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl Error {
+    /// Byte address of the instruction that failed, or zero for a program that cannot start.
+    pub const fn at(self) -> u32 {
+        match self {
+            Self::Program | Self::Clock => 0,
+            Self::Instruction { at }
+            | Self::Lost { at }
+            | Self::Memory { at, .. }
+            | Self::Stack { at, .. }
+            | Self::SelfProgramming { at } => at,
+        }
+    }
+}
+
+/// What a debugger needs to know about an instruction. Addresses and sizes are bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Instruction {
+    pub word: u16,
+    pub size: u32,
+    /// Registers that it changes itself, one bit each.
+    pub writes: u32,
+    /// Where a jump or a branch leads.
+    pub jump: Option<u32>,
+}
+
+/// Why `run` returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// The requested cycle was reached.
+    Time,
+    /// The next instruction has a breakpoint. Running again passes it.
+    Breakpoint,
+}
+
 /// Things a program used that this simulator does not model. Results may differ from the chip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Gap {
@@ -230,6 +265,12 @@ pub struct Avr {
     spec: &'static Spec,
     clock_hz: u32,
     code: Vec<Op>,
+    /// Instructions that breakpoints replaced in `code`, by word address.
+    replaced: BTreeMap<u32, Op>,
+    /// The instruction loop met a breakpoint.
+    stopped: bool,
+    /// The breakpoint that `run` reported last, until the program is past it.
+    passing: Option<u32>,
     flash: Vec<u8>,
     registers: cpu::Registers,
     /// By address: I/O registers without a model, then RAM.
@@ -276,6 +317,15 @@ pub struct Avr {
     pause: Option<system::Pause>,
 }
 
+/// The instruction at a word address, and the word after it if that belongs to the instruction.
+fn decode_at(flash: &[u8], at: u32) -> Op {
+    let word = |at: u32| {
+        let at = 2 * at as usize % flash.len();
+        u16::from_le_bytes([flash[at], flash[at + 1]])
+    };
+    decode(word(at), word(at + 1), at, flash.len() as u32 / 2 - 1)
+}
+
 impl Avr {
     /// A chip at power-on. `program` starts at address zero, without a boot loader.
     pub fn new(chip: Chip, clock_hz: u32, program: &[u8]) -> Result<Self, Error> {
@@ -288,10 +338,8 @@ impl Avr {
         }
         let mut flash = program.to_vec();
         flash.resize(spec.flash, 0xff);
-        let word = |i: usize| u16::from_le_bytes([flash[2 * i % spec.flash], flash[(2 * i + 1) % spec.flash]]);
-        let mask = spec.flash as u32 / 2 - 1;
-        let mut code: Vec<Op> = (0..program.len() / 2)
-            .map(|i| match decode(word(i), word(i + 1), i as u32, mask) {
+        let mut code: Vec<Op> = (0..program.len() as u32 / 2)
+            .map(|at| match decode_at(&flash, at) {
                 Op::Lpm { far: true, .. } if !spec.extended_flash => Op::Invalid,
                 Op::Ijmp { far: true } | Op::Icall { far: true } if !spec.long_pc => Op::Invalid,
                 op => op,
@@ -303,6 +351,9 @@ impl Avr {
             spec,
             clock_hz,
             code,
+            replaced: BTreeMap::new(),
+            stopped: false,
+            passing: None,
             flash,
             data: vec![0; 0x10000].into_boxed_slice().try_into().expect("64 KiB"),
             registers: Default::default(),
@@ -341,8 +392,9 @@ impl Avr {
         Ok(avr)
     }
 
-    /// Run until the cycle counter reaches `until`. The last instruction may end a little later.
-    pub fn run(&mut self, host: &mut impl Host, until: u64) -> Result<(), Error> {
+    /// Run until the cycle counter reaches `until` or the program reaches a breakpoint. The last
+    /// instruction may end a little later.
+    pub fn run(&mut self, host: &mut impl Host, until: u64) -> Result<Stop, Error> {
         loop {
             self.catch_up(self.cycle);
             self.report(host);
@@ -350,7 +402,7 @@ impl Avr {
                 return Err(fault);
             }
             if self.cycle >= until {
-                return Ok(());
+                return Ok(Stop::Time);
             }
             if self.watchdog.expired {
                 self.restart();
@@ -369,6 +421,9 @@ impl Avr {
                 self.deadline = until.min(self.next_due);
             }
             self.execute();
+            if std::mem::take(&mut self.stopped) && !self.pass_breakpoint() {
+                return Ok(Stop::Breakpoint);
+            }
         }
     }
 
@@ -494,6 +549,37 @@ impl Avr {
 
     pub fn ram(&self) -> &[u8] {
         &self.data[usize::from(self.spec.ram_start)..=usize::from(self.spec.ram_end)]
+    }
+
+    /// A register or a byte of RAM, by data address. Reading an I/O register can change it, so
+    /// those return `None`.
+    pub fn peek(&self, address: u16) -> Option<u8> {
+        match self.registers.0.get(usize::from(address)) {
+            Some(&register) => Some(register),
+            None => self.ram().get(usize::from(address.checked_sub(self.ram_start)?)).copied(),
+        }
+    }
+
+    /// The whole program memory. Unused bytes are 0xff.
+    pub fn flash(&self) -> &[u8] {
+        &self.flash
+    }
+
+    /// The instruction at a byte address of the program memory.
+    pub fn instruction(&self, at: u32) -> Option<Instruction> {
+        let bytes = self.flash.get(at as usize..at as usize + 2)?;
+        let op = decode_at(&self.flash, at / 2);
+        let jump = match op {
+            Op::Branch { to, .. } | Op::Rjmp { to } | Op::Jmp { to } => Some(2 * to),
+            _ => None,
+        };
+        let word = u16::from_le_bytes([bytes[0], bytes[1]]);
+        Some(Instruction { word, size: 2 * op.words(), writes: op.writes(), jump })
+    }
+
+    /// Bytes of a return address on the stack, stored with the highest byte first.
+    pub const fn return_size(&self) -> u16 {
+        2 + self.long_pc as u16
     }
 
     pub fn eeprom(&self) -> &[u8] {

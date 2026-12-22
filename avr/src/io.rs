@@ -314,6 +314,7 @@ impl Avr {
             self.data[usize::from(address)] = 0;
         }
         self.pc = 0;
+        self.passing = None;
         self.sp = self.spec.ram_end;
         self.sreg = 0;
         self.rampz = 0;

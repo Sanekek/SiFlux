@@ -9,9 +9,9 @@ everything. Windows and macOS lack a few features, see
 
 | Path | Contents |
 | --- | --- |
-| `src/` | Engine: `scoring` and `circuit` (verdicts), `design` (wiring), `live` (simulators), `desktop` (API for the UI, `ports` for devices), `exercise` (repair sessions), `library`, `process`, `platform` (files, locks, processes and build tools per system), `cli` |
+| `src/` | Engine: `scoring` and `circuit` (verdicts), `design` (wiring), `live` (simulators, AVR debugger), `desktop` (API for the UI, `ports` for devices), `exercise` (repair sessions), `library`, `process`, `platform` (files, locks, processes and build tools per system), `cli` |
 | `avr/` | AVR simulator, a library without dependencies. See [avr](docs/avr.md) before changing it |
-| `rust-ui/src/` | Desktop: `app`, `shell` (layout), `canvas`, `run`, `project`, `libraries`, `assistant`, `device`, `setup`, `tests` |
+| `rust-ui/src/` | Desktop: `app`, `shell` (layout), `canvas`, `run`, `project`, `libraries`, `debugger`, `assistant`, `device`, `setup`, `tests` |
 | `tools/` | Pinned downloads, ESP32 installers and QEMU additions |
 | `tests/` | Rust and Python tests, `recorded/` simulator traces |
 | `fixtures/` | Sample sketches and circuits |

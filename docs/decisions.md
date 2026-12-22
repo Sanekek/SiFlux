@@ -11,7 +11,9 @@ here.
 | Verdicts | Scored only from pin traces | Firmware can claim anything over UART |
 | Scorer tests | Recorded simulator traces must keep their verdicts | The scorer can change, its answers may not |
 | AVR simulation | Our own simulator in `avr/`, inside the app without `unsafe` code | Works on every system without a C compiler, can pause and step, and has no GPL code |
-| ESP32 simulation | Espressif QEMU in its own process | Several chips, two CPU families and closed radio code are too much to rebuild. Contains crashes, keeps GPL code unlinked |
+| Debugger | Reads the compiler's debug information with gimli, inside the app | GDB is GPL, bigger, and would need a protocol and another process |
+| Debugger builds | A separate, less optimized build only for runs that use the debugger | Normal runs and uploads stay the same program |
+| ESP32 simulation | Espressif QEMU in its own process, until [our own](roadmap.md#our-own-esp32-simulator-later) | Several chips and two CPU families are too much to rebuild for now. Contains crashes, keeps GPL code unlinked |
 | Tools | Pinned, user-installed, never bundled | Reproducible and no redistribution duties yet |
 | Compiler setup | Written in Rust inside the app, from one list of pins per system | New users need no Python, and every system shares the code |
 | Build processes | A namespace on Linux, a job on Windows, a guard process on macOS | Each ends the compiler and all it started, even when SiFlux crashes. Only Linux also cuts the network |
@@ -43,7 +45,7 @@ interface, browser shells, bundled SDKs and full SPICE co-simulation.
 | AVRDUDE, esptool | GPL-2.0-or-later |
 | Arduino AVR core, Arduino-ESP32 | LGPL-2.1-or-later |
 | AVR, Xtensa and RISC-V GCC | GPL with runtime exceptions |
-| eframe, egui, serde, rustls, flate2, bzip2, rfd | MIT, Apache-2.0 or ISC |
+| eframe, egui, serde, rustls, flate2, bzip2, rfd, gimli | MIT, Apache-2.0 or ISC |
 | libbz2-rs-sys | bzip2-1.0.6 |
 | ring | Apache-2.0 and ISC |
 | Bundled egui fonts | OFL-1.1 and Ubuntu Font License |

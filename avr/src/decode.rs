@@ -258,15 +258,77 @@ pub(crate) enum Op {
     Wdr,
     Spm,
     Break,
+    /// Stands in for an instruction with a breakpoint.
+    Stop {
+        long: bool,
+    },
 }
 
 impl Op {
     /// A skipped two-word instruction costs an extra cycle.
     pub const fn words(self) -> u32 {
-        if matches!(self, Self::Lds { .. } | Self::Sts { .. } | Self::Jmp { .. } | Self::Call { .. }) {
-            2
-        } else {
-            1
+        match self {
+            Self::Lds { .. } | Self::Sts { .. } | Self::Jmp { .. } | Self::Call { .. } => 2,
+            Self::Stop { long: true } => 2,
+            _ => 1,
+        }
+    }
+
+    /// The registers that this changes, one bit each. A call counts as harmless: what it returns
+    /// with is up to the function.
+    pub const fn writes(self) -> u32 {
+        const fn pair(p: u8) -> u32 {
+            3 << p
+        }
+        match self {
+            Self::Add { d, .. }
+            | Self::Adc { d, .. }
+            | Self::Sub { d, .. }
+            | Self::Sbc { d, .. }
+            | Self::And { d, .. }
+            | Self::Or { d, .. }
+            | Self::Eor { d, .. }
+            | Self::Mov { d, .. }
+            | Self::Ldi { d, .. }
+            | Self::Subi { d, .. }
+            | Self::Sbci { d, .. }
+            | Self::Andi { d, .. }
+            | Self::Ori { d, .. }
+            | Self::Com { d }
+            | Self::Neg { d }
+            | Self::Swap { d }
+            | Self::Inc { d }
+            | Self::Dec { d }
+            | Self::Asr { d }
+            | Self::Lsr { d }
+            | Self::Ror { d }
+            | Self::Bld { d, .. }
+            | Self::In { d, .. }
+            | Self::Lds { d, .. }
+            | Self::Ld { d, .. }
+            | Self::Pop { d }
+            | Self::Lpm { d, inc: false, .. } => 1 << d,
+            Self::LdInc { d, p } | Self::LdDec { d, p } => 1 << d | pair(p),
+            Self::Lpm { d, inc: true, .. } => 1 << d | pair(30),
+            Self::StInc { p, .. } | Self::StDec { p, .. } => pair(p),
+            Self::Movw { d, .. } | Self::Adiw { d, .. } | Self::Sbiw { d, .. } => pair(d),
+            Self::Mul { .. }
+            | Self::Muls { .. }
+            | Self::Mulsu { .. }
+            | Self::Fmul { .. }
+            | Self::Fmuls { .. }
+            | Self::Fmulsu { .. } => pair(0),
+            _ => 0,
+        }
+    }
+
+    /// The first instruction of a counting loop without its shortcut, and how many follow it.
+    pub const fn plain(self) -> Option<(Self, u32)> {
+        match self {
+            Self::SpinDec { d } => Some((Self::Dec { d }, 1)),
+            Self::SpinSbiw { d } => Some((Self::Sbiw { d, k: 1 }, 1)),
+            Self::SpinSubi { d, .. } => Some((Self::Subi { d, k: 1 }, 3)),
+            _ => None,
         }
     }
 }

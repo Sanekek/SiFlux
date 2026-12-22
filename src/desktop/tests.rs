@@ -123,6 +123,154 @@ fn live_adc_fixture_channels_and_gpio() {
     assert_eq!(result["probe"]["uart"], json!(b"RGB 000\r\nRGB 010\r\nRGB 000\r\n"), "{result}");
 }
 
+/// The debugger tests of the engine use a small program without the Arduino core. This one checks
+/// what a real build adds: tabs, libraries, delay() and the pins of a board.
+#[test]
+#[ignore = "simulator avr: debugger"]
+fn a_real_sketch_stops_at_lines_of_every_file() {
+    use debug::{Command, Position, Reason, Stop};
+    let source = "#include <Chime.h>
+#include \"step.h\"
+int counter = 6;
+void setup() {
+  pinMode(13, OUTPUT);
+}
+void loop() {
+  int half = counter / 2;
+  digitalWrite(13, HIGH);
+  counter = next(counter);
+  delay(half);
+  digitalWrite(13, LOW);
+  counter += tune(half);
+}
+";
+    let step = "#include \"step.h\"\r\n// µ\r\nint next(int n) {\r\n  return n + 2;\r\n}\r\n";
+    let library = json!({"dir":"Chime","files":{
+        "Chime.h":"#pragma once\nint tune(int n);\n","Chime.cpp":"#include \"Chime.h\"\nint tune(int n) {\n  return n % 2;\n}\n"}});
+    for board in ["uno", "mega2560", "leonardo"] {
+        let args = json!({"board":board,"source":source,"tabs":{"step.h":"#pragma once\nint next(int n);\n","step.cpp":step},
+            "libraries":[library],"simulate":true,"live":true,"debug":true});
+        let op = Operation::default();
+        let file = |name: &str, line: u32| -> Position { (name.into(), line) };
+        op.debug(Command::Into);
+        std::thread::scope(|scope| {
+            let run = scope.spawn(|| op.run(args.to_string().as_bytes()));
+            struct End<'a>(&'a Operation);
+            impl Drop for End<'_> {
+                fn drop(&mut self) {
+                    self.0.cancel();
+                }
+            }
+            let _end = End(&op);
+            let mut seen = None;
+            let mut stop = || -> Stop {
+                let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
+                loop {
+                    let state = op.debug_state().stop.clone();
+                    if state != seen
+                        && let Some(stop) = &state
+                    {
+                        seen.clone_from(&state);
+                        return stop.clone();
+                    }
+                    assert!(
+                        !run.is_finished() && std::time::Instant::now() < end,
+                        "{board}: no stop after {seen:?}"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            };
+            let at = |stop: &Stop| stop.frames.iter().find_map(|f| f.position.clone());
+            assert_eq!(at(&stop()), Some(file("blink.ino", 5)));
+            let next = [file("blink.ino", 8), file("step.cpp", 4), file("libraries/Chime/Chime.cpp", 3)];
+            op.set_breakpoints(next.iter().cloned().collect());
+            for position in &next {
+                op.debug(Command::Continue);
+                let stop = stop();
+                assert_eq!((&stop.reason, at(&stop).as_ref()), (&Reason::Breakpoint, Some(position)), "{board}");
+            }
+            op.debug(Command::Continue);
+            stop();
+            for (line, high) in [(9, false), (10, true)] {
+                op.debug(Command::Over);
+                assert_eq!(at(&stop()), Some(file("blink.ino", line)), "{board}");
+                let sample = op.panel(0);
+                assert_eq!((sample.outputs >> 13 & 1, sample.levels >> 13 & 1), (1, high.into()), "{board}");
+            }
+            // delay() is code of Arduino, so a pause there shows the line that calls it.
+            op.set_breakpoints(BTreeSet::from([file("blink.ino", 11)]));
+            op.debug(Command::Continue);
+            let waiting = stop();
+            let half = waiting.frames[0].variables.iter().find(|v| v.name == "half").unwrap();
+            assert_eq!(half.value.as_deref(), Some("4"), "{board}");
+            let counter = op.debug_state().globals.iter().find(|v| v.name == "counter").unwrap().value.clone();
+            assert_eq!(counter.as_deref(), Some("11"), "{board}");
+            op.set_breakpoints(BTreeSet::new());
+            op.debug(Command::Continue);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            op.debug(Command::Pause);
+            let paused = stop();
+            assert_eq!((&paused.reason, at(&paused).is_some()), (&Reason::Pause, true), "{board}");
+            op.panel(1);
+            let result = run.join().unwrap();
+            assert!(result["error"].is_null(), "{board}: {result}");
+            assert_eq!(result["debugger"], true);
+            assert!(result["firmware"].is_null(), "a board never gets the build for the debugger");
+        });
+    }
+}
+
+/// Such a delay only compiles when the function is merged into its caller.
+#[test]
+#[ignore = "simulator avr: debugger build with an inline delay"]
+fn a_debugger_build_can_delay_in_inline_functions() {
+    let source = "#include <util/delay.h>
+inline void pulse(int us) { digitalWrite(13, HIGH); _delay_us(us); }
+void setup() { pinMode(13, OUTPUT); pulse(5); }
+void loop() {}";
+    let args = json!({"source":source,"tabs":{},"simulate":true,"live":true,"debug":true});
+    let op = Operation::default();
+    op.set_breakpoints([("blink.ino".to_owned(), 3)].into());
+    let result = std::thread::scope(|scope| {
+        let run = scope.spawn(|| op.run(args.to_string().as_bytes()));
+        while !run.is_finished() && op.debug_state().stop.is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(op.debug_state().stop.is_some());
+        op.panel(1);
+        run.join().unwrap()
+    });
+    assert!(result["error"].is_null() && result["log"].is_null(), "{result}");
+    assert!(result["build_args"].to_string().contains("-finline"), "{result}");
+}
+
+#[test]
+#[ignore = "simulator avr: debugger build that does not fit"]
+fn a_debugger_build_that_does_not_fit_says_so() {
+    let source = "const char data[32000] PROGMEM = {1};
+void setup() { Serial.begin(9600); for (long i = 0; i < 32000; i++) Serial.print(pgm_read_byte(data + i)); }
+void loop() {}";
+    let args = json!({"source":source,"tabs":{},"simulate":true,"live":true,"debug":true});
+    let result = Operation::default().run(args.to_string().as_bytes());
+    let error = result["error"].as_str().unwrap();
+    assert!(error.contains("does not fit this board. Remove the breakpoints"), "{result}");
+}
+
+#[test]
+fn the_debugger_needs_a_live_simulation_of_an_avr_board() {
+    let check = |board: &str, live: bool| {
+        let args = json!({"board":board,"source":"","tabs":{},"simulate":true,"live":live,"debug":true});
+        validate(args.to_string().as_bytes()).err().map(|e| e.to_string()).unwrap_or_default()
+    };
+    assert_eq!(check("uno", true), "");
+    assert_eq!(check("mega2560", true), "");
+    assert!(check("uno", false).contains("needs a live simulation"));
+    assert!(check("esp32", true).contains("AVR boards"));
+    let mut kit = json!({"source":"","tabs":{},"simulate":true,"live":true,"debug":true});
+    kit["circuit"] = serde_json::from_slice(include_bytes!("../../fixtures/button.json")).unwrap();
+    assert!(validate(kit.to_string().as_bytes()).unwrap_err().to_string().contains("button kit"));
+}
+
 #[test]
 fn desktop_targets_enforce_simulation_capabilities() {
     for profile in &crate::boards::BOARDS[1..] {

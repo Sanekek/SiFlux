@@ -3,6 +3,7 @@ mod assistant;
 mod boards;
 mod build;
 mod chats;
+mod debugger;
 mod device;
 mod dialogs;
 mod files;

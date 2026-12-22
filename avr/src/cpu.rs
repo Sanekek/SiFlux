@@ -565,6 +565,11 @@ impl Avr {
                 Op::Break => {}
                 Op::Spm => outside!(self.fail(Error::SelfProgramming { at: 2 * (pc - 1) })),
                 Op::Invalid => outside!(self.fail(Error::Instruction { at: 2 * (pc - 1) })),
+                Op::Stop { .. } => {
+                    pc -= 1;
+                    self.stopped = true;
+                    break;
+                }
             }
             cycle += cycles;
         }

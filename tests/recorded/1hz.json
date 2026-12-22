@@ -7,47 +7,47 @@
       "output": false
     },
     {
-      "cycle": 183281,
+      "cycle": 149926,
       "high": false,
       "output": true
     },
     {
-      "cycle": 183283,
+      "cycle": 149928,
       "high": true,
       "output": true
     },
     {
-      "cycle": 8183285,
+      "cycle": 8149930,
       "high": false,
       "output": true
     },
     {
-      "cycle": 16183289,
+      "cycle": 16149934,
       "high": true,
       "output": true
     },
     {
-      "cycle": 24183291,
+      "cycle": 24149936,
       "high": false,
       "output": true
     },
     {
-      "cycle": 32183295,
+      "cycle": 32149940,
       "high": true,
       "output": true
     },
     {
-      "cycle": 40183297,
+      "cycle": 40149942,
       "high": false,
       "output": true
     },
     {
-      "cycle": 48183301,
+      "cycle": 48149946,
       "high": true,
       "output": true
     },
     {
-      "cycle": 56183303,
+      "cycle": 56149948,
       "high": false,
       "output": true
     }

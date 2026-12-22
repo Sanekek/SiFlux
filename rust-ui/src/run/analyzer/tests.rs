@@ -128,7 +128,7 @@ fn host_samples_and_failed_captures_never_show_calculated_timing() {
     assert!(text.contains("Incomplete capture") && !text.contains(" Hz"));
 }
 
-// Exercise the production compiler, worker, collector and analyzer in one run.
+// Exercise the production compiler, simulator, recorder and analyzer in one run.
 // The two PORTD bits change on the same instruction boundary. At 16 MHz
 // the loop is 1600 cycles with a 400-cycle D7 pulse and a one-cycle D5 pulse.
 #[test]

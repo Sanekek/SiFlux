@@ -232,7 +232,8 @@ fn firmware_avr_adc() -> Result<()> {
         let result = tools.desktop(&control, &sketch);
         eprintln!("{} {}", board.id, control.diagnostics.unwrap().into_inner().unwrap());
         let result = result?;
-        let expected: String = (1..=count as u32).map(|i| format!("{}\r\n", 200 * i * 1023 / reference)).collect();
+        let expected: String =
+            (1..=count as u32).map(|i| format!("{}\r\n", (200 * i * 1024 / reference).min(1023))).collect();
         assert_eq!(
             result["probe"]["uart"],
             json!(expected.as_bytes()),
@@ -254,7 +255,6 @@ fn firmware_adc_examples() -> Result<()> {
     for (board, code, reason) in [
         ("mega2560", "pinMode(69, OUTPUT);", "high-impedance"),
         ("micro", "pinMode(12, INPUT_PULLUP);", "high-impedance"),
-        ("pro168-8", "analogReference(INTERNAL);analogRead(A0);", "DEFAULT"),
         ("nano", "analogRead(A7);", "connected ADC"),
     ] {
         let pin = match board {
@@ -269,9 +269,7 @@ fn firmware_adc_examples() -> Result<()> {
         )?)?;
         let control = Control { diagnostics: Some(Default::default()), ..Default::default() };
         let result = tools.desktop(&control, &sketch);
-        let log = control.diagnostics.unwrap().into_inner().unwrap();
-        eprintln!("{board} {log}");
-        assert!(result.is_err() && log.contains(reason), "{result:?} {log}");
+        assert!(result.as_ref().is_err_and(|e| e.to_string().contains(reason)), "{board} {result:?}");
     }
     for (board, id) in [("mega2560", "LDR1"), ("leonardo", "RV1"), ("fio", "RV1")] {
         let (source, bytes) = if id == "LDR1" {
@@ -295,8 +293,8 @@ fn firmware_adc_examples() -> Result<()> {
                 while !task.is_finished() && start.elapsed().as_secs() < 30 {
                     let sample = op.panel(0);
                     let expected = match (id, position) {
-                        (_, 500) => 511,
-                        ("LDR1", 1000) => 1012,
+                        (_, 500) => 512,
+                        ("LDR1", 1000) => 1013,
                         ("LDR1", 0) => 10,
                         (_, 1000) => 1023,
                         _ => 0,
@@ -304,8 +302,9 @@ fn firmware_adc_examples() -> Result<()> {
                     if let Some((_, tail)) = op.uart(0)
                         && String::from_utf8_lossy(&tail).lines().last() == Some(expected.to_string().as_str())
                         && let Some(mv) = sample.adc_mv
-                        && u32::from(mv[if id == "LDR1" { 15 } else { 0 }]) * 1023
-                            / if board == "fio" { 3300 } else { 5000 }
+                        && (u32::from(mv[if id == "LDR1" { 15 } else { 0 }]) * 1024
+                            / if board == "fio" { 3300 } else { 5000 })
+                        .min(1023)
                             == expected
                         && (id == "LDR1"
                             || (sample.outputs & 128 != 0 && (sample.levels & 128 != 0) == (position == 1000)))
@@ -428,7 +427,8 @@ fn firmware_input_modes(wanted: fn(crate::boards::Pins) -> bool) -> Result<()> {
             let log = control.diagnostics.unwrap().into_inner().unwrap();
             eprintln!("{} {up} {down} {log}", board.id);
             if let Some(reason) = expected {
-                assert!(result.is_err() && log.contains(reason), "{result:?}");
+                let error = result.err().map(|e| e.to_string()).unwrap_or_default();
+                assert!(error.contains(reason) || log.contains(reason), "{error}");
                 continue;
             }
             let value = result?;

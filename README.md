@@ -6,7 +6,7 @@ offline and without an account. An optional assistant can propose code and
 wiring changes for you to review.
 
 - **Edit and build** multi-file sketches for 19 AVR and 9 ESP32 boards.
-- **Simulate** buttons, LEDs, serial and analog inputs with simavr and QEMU.
+- **Simulate** buttons, LEDs, serial and analog inputs for AVR and ESP32.
 - **Inspect** pins live, measure signals in a logic analyzer and solve analog
   circuits.
 - **Upload and monitor** over USB, with explicit approval each time.
@@ -20,7 +20,7 @@ verified. No license has been chosen yet, so do not redistribute it.
 ## Start
 
 Linux x86-64 runs everything. Windows and macOS can only edit, wire and manage
-libraries so far, and are [untested on real computers](docs/roadmap.md#systems).
+libraries so far. Their [tests pass](docs/roadmap.md#systems), but nobody has used the app there yet.
 With Rust 1.89 or newer:
 
 ```sh
@@ -28,7 +28,7 @@ cargo run --release
 ```
 
 Editing and wiring work right away. To build and simulate, open **Tools →
-Simulator setup** and choose **Install Uno tools**. ESP32 needs
+Compiler setup** and choose **Install compiler**. ESP32 needs
 [a separate step](docs/setup.md#esp32-tools).
 
 Then try **Tools → RGB example** and press **F5**. Builds run without a sandbox,
@@ -44,6 +44,7 @@ so only trust code you have read.
 | [Assistant](docs/assistant.md) | Backends, privacy, MCP bridge |
 | [Physical boards](docs/hardware.md) | Uploads, serial monitor, recovery |
 | [Command line](docs/cli.md) | `embedded-lab`, scoring, repair sessions |
+| [AVR simulator](docs/avr.md) | What it models and how it is checked |
 | [Roadmap](docs/roadmap.md) · [Decisions](docs/decisions.md) | Status, budgets, licenses |
 
 Contributors and coding agents start with [AGENTS.md](AGENTS.md).

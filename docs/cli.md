@@ -1,6 +1,6 @@
 # Command line and repair sessions
 
-`embedded-lab` runs four fixed Uno sketches and scores D13 in simavr. It takes
+`embedded-lab` runs four fixed Uno sketches and scores D13 in the [AVR simulator](avr.md). It takes
 no project files or paths. Set `SIFLUX_TOOLS` to an [installed tool folder](setup.md).
 
 ```sh

@@ -218,7 +218,7 @@ pub(super) fn bit_ranges(mask: u64) -> String {
 
 // Arduino AVR 1.8.8 variants. The two extra channels on eight-input
 // variants have no digital aliases.
-pub(super) fn adc_pins(id: &str) -> &'static [Option<u8>] {
+pub(crate) fn adc_pins(id: &str) -> &'static [Option<u8>] {
     use crate::boards::Pins;
     const STANDARD: [Option<u8>; 8] = [Some(14), Some(15), Some(16), Some(17), Some(18), Some(19), None, None];
     const MEGA: [Option<u8>; 16] = {

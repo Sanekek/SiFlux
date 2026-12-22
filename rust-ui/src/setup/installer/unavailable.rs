@@ -1,12 +1,12 @@
-//! Stands in for the installer where simulators are not supported yet. No job can exist.
+//! Stands in for the installer where builds are not supported yet. No job can exist.
 use super::*;
 
 pub(super) enum Job {}
 
 impl Job {
-    pub(super) fn start(_: &Path, _: Action, _: Option<&Path>) -> Result<Self> {
+    pub(super) fn start(_: &Path, _: Option<&Path>) -> Result<Self> {
         tools()?;
-        Err("Simulators are unavailable".into())
+        Err("Builds are unavailable".into())
     }
     pub(super) fn cancel(&mut self) {
         match *self {}

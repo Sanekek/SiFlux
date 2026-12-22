@@ -23,14 +23,13 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Tests without a display, tools or hardware
         run: cargo test --workspace --locked --offline
-      - name: Protocol, installer and worker tests
+      - name: Protocol, installer and process tests
         run: |
           cargo build --release -p embedded-lab --locked --offline
           python3 tools/check_docs.py
           python3 tests/repair.py
           python3 tests/wiring.py
           python3 tests/setup_linux.py
-          python3 tests/capture.py
           python3 tests/guard.py
   # Everything except builds, simulators, boards and command-line assistants.
   desktop:

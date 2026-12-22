@@ -339,7 +339,7 @@ pub fn tools(circuit: bool) -> Value {
             schema("undo_wire", "Restore the preceding wiring.", base.clone()),
             schema(
                 "check_circuit",
-                "Compile the trusted button firmware and measure its response in simavr.",
+                "Compile the trusted button firmware and measure its response in the simulator.",
                 base,
             ),
         ]);

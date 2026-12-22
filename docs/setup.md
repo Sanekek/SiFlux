@@ -14,13 +14,14 @@ cargo run --release        # builds and starts target/release/siflux
 
 ## AVR tools
 
-Requirements: Linux x86-64, `/usr/bin/python3` 3.12+, a C compiler and
-util-linux with unprivileged namespaces. Check the last one with
+The AVR simulator is part of SiFlux. Only the Arduino compiler needs setup.
+
+Requirements: Linux x86-64, `/usr/bin/python3` 3.12+ and util-linux with
+unprivileged namespaces. Check the last one with
 `unshare -Urnpf --kill-child=KILL /usr/bin/true`.
 
-**In the app:** open **Tools → Simulator setup** and choose **Install Uno
-tools** (up to 78 MB) or **Update simulator** (up to 3.3 MB). For an offline
-computer choose **Local files**, use **Copy download list**
+**In the app:** open **Tools → Compiler setup** and choose **Install compiler**
+(up to 75 MB). For an offline computer choose **Local files**, use **Copy download list**
 ([list](../tools/uno-offline.txt)), and select the folder with those archives.
 
 **From a terminal,** with local inputs:
@@ -34,12 +35,10 @@ python3 tools/provision.py
 | --- | --- | --- |
 | `ARDUINO_CLI` | Arduino IDE's bundled copy | Arduino CLI 1.6.0, commit `50a0e80da` |
 | `ARDUINO_ARCHIVES` | `~/.arduino15/staging/packages` | Archives in [archives.json](../tools/archives.json) |
-| `SIMAVR_ARCHIVE` | `/tmp/simavr-1.7.tar.gz` | [simavr 1.7 source](https://github.com/buserror/simavr/archive/refs/tags/v1.7.tar.gz) |
 
-`--desktop-install` and `--desktop-update` do what the app buttons do and may
-download missing inputs. An interrupted or damaged install is left alone;
-choose a new location. The tool folder and its parents must be private and
-trusted. An update adds new simulator folders and never replaces files.
+`--desktop-install` does what the app button does and may download missing
+inputs. An interrupted or damaged install is left alone; choose a new location.
+The tool folder and its parents must be private and trusted.
 
 ## ESP32 tools
 

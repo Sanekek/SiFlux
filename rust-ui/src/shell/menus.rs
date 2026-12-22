@@ -253,7 +253,7 @@ impl App {
             }
         });
         menu(ui, "Tools", 294., 203., |ui, item| {
-            if item(ui, "Simulator setup…", "", true) {
+            if item(ui, "Compiler setup…", "", true) {
                 self.dialog = Some(Dialog::Setup(Box::new(crate::setup::Status::new(&self.book))));
             }
             if item(ui, "Run history…", "", idle) {

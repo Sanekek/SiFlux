@@ -9,8 +9,9 @@ everything. Windows and macOS are being added, see [roadmap](docs/roadmap.md).
 | Path | Contents |
 | --- | --- |
 | `src/` | Engine: `scoring` and `circuit` (verdicts), `design` (wiring), `live` (simulators), `desktop` (API for the UI, `ports` for devices), `exercise` (repair sessions), `library`, `process`, `platform` (files, locks and processes per system), `cli` |
+| `avr/` | AVR simulator, a library without dependencies. See [avr](docs/avr.md) before changing it |
 | `rust-ui/src/` | Desktop: `app`, `shell` (layout), `canvas`, `run`, `project`, `libraries`, `assistant`, `device`, `setup`, `tests` |
-| `tools/` | Tool installers and C simulator workers |
+| `tools/` | Tool installers, build guard and QEMU additions |
 | `tests/` | Rust and Python tests, `recorded/` simulator traces |
 | `fixtures/` | Sample sketches and circuits |
 | `docs/` | One guide per area. Read only the one you need |
@@ -37,7 +38,8 @@ cargo test --workspace --offline
 
 | After changing | Also run |
 | --- | --- |
-| Builds, simulators, scoring, `tools/*.c` | `python3 tests/simulator.py avr` (2 min), or `esp32` (10 min). Both take a name filter |
+| Builds, simulators, scoring | `python3 tests/simulator.py avr` (2 min), or `esp32` (10 min). Both take a name filter |
+| `avr/` | `python3 tests/avr.py` (30 s, needs the [simavr source](docs/avr.md#how-it-is-checked), takes a name filter) |
 | Repair sessions or the CLI | `cargo build --release --workspace`, then `python3 tests/repair.py` and `tests/wiring.py` |
 | Installers | `python3 tests/setup_linux.py` |
 | Docs | `python3 tools/check_docs.py` |
@@ -45,9 +47,6 @@ cargo test --workspace --offline
 `simulator.py` runs real compilers and simulators on a disposable copy of the
 installed tools, so it is always safe. Other ignored tests name what they need:
 `host` (a local program), `network`, `benchmark` or `account` (ask first).
-
-Editing a `tools/*.c` worker changes its hash, so users have to choose **Update
-simulator** once. That is fine, but batch such edits.
 
 ## Code
 

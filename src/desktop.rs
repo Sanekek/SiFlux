@@ -15,7 +15,6 @@ pub fn supports_upload(board: &str) -> bool {
     crate::live::firmware::upload_spec(board).is_some()
         || crate::boards::BOARDS.iter().any(|b| b.id == board && matches!(b.pins, crate::boards::Pins::Esp32(_)))
 }
-pub use crate::live::simulator_ready;
 use crate::{Result, Trace, live, platform, process::Control, score, summary};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -185,7 +184,7 @@ fn request_with_tools(
                 t.history_name = name.filter(|n| valid_base(n)).map(str::to_owned);
                 t
             })
-            .map_err(|e| format!("Check Tools → Simulator setup. {e}")),
+            .map_err(|e| format!("Check Tools → Compiler setup. {e}")),
         None => live::lock_root().map_err(|e| e.to_string()),
     };
     if input == b"boards" {
@@ -227,14 +226,14 @@ fn request_with_tools(
     lock()?.desktop(control, &sketch)
 }
 
-/// Replay the bundled trace without a worker or any access to tools.
+/// Replay the bundled trace without a simulator or any access to tools.
 pub fn replay(slow: bool) -> Result<Value> {
     let (trace, uart): (&[u8], &[u8]) = if slow {
         (include_bytes!("../tests/recorded/1hz.json"), b"PASS 2 Hz\r\n")
     } else {
         (include_bytes!("../tests/recorded/2hz.json"), b"")
     };
-    Ok(measurement(&serde_json::from_slice(trace)?, uart, "Replay · simavr 1.7"))
+    Ok(measurement(&serde_json::from_slice(trace)?, uart, "Replay · SiFlux AVR"))
 }
 
 /// Every board profile, as JSON.
@@ -350,7 +349,7 @@ pub(crate) enum UartInput {
     Pending,
 }
 
-/// One worker per operator-approved snapshot. Only the worker calls run.
+/// One thread per operator-approved snapshot. Only that thread calls run.
 /// The event loop can cancel and exchange panel state without FFI or blocking.
 pub struct Operation(Control, Option<String>);
 
@@ -383,7 +382,8 @@ impl Operation {
             Ok(value) => value,
             Err(e) => {
                 let log = self.0.diagnostics.as_ref().and_then(|d| d.lock().ok()).map(|d| d.clone());
-                json!({"error":e.to_string(),"log":log})
+                // The last stage of the progress is the simulation, so the build itself was fine.
+                json!({"error":e.to_string(),"log":log,"stopped":self.build_progress().0 == 100})
             }
         }
     }
@@ -438,6 +438,11 @@ impl Operation {
             return true;
         }
         false
+    }
+
+    /// What the sketch used so far that the simulator does not model.
+    pub fn unmodeled(&self) -> Vec<String> {
+        self.0.unmodeled.try_lock().map(|list| list.clone()).unwrap_or_default()
     }
 
     pub fn uart(&self, previous: u64) -> Option<(u64, Vec<u8>)> {

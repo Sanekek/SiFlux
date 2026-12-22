@@ -565,6 +565,7 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "siflux-avr",
  "windows-sys 0.61.2",
 ]
 
@@ -2055,6 +2056,10 @@ dependencies = [
  "serde_json",
  "zeroize",
 ]
+
+[[package]]
+name = "siflux-avr"
+version = "0.1.0"
 
 [[package]]
 name = "simd-adler32"

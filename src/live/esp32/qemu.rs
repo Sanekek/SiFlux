@@ -425,7 +425,7 @@ pub(super) fn run(
                         outputs: (direction & outputs).into(),
                     };
                     let command = match sketch.probe {
-                        Some(pin) => probe.tick(Instant::now(), sample, pin),
+                        Some(pin) => probe.tick(start.elapsed().as_millis() as u64, sample, pin),
                         None => {
                             let mut state =
                                 control.panel.lock().map_err(|_| std::io::Error::other("Panel unavailable"))?;
@@ -468,7 +468,7 @@ pub(super) fn run(
             result["interactive"]["simulation_ms"] = json!(start.elapsed().as_millis());
             if let Some(pin) = sketch.probe {
                 let labels = (0u8..64).filter(|n| valid & (1u64 << n) != 0).map(|n| (n, format!("GPIO{n}")));
-                result["probe"] = probe.report_pins(labels, pin, total, &uart[..uart.len().min(4096)])?;
+                result["probe"] = probe.report(labels, pin, total, &uart[..uart.len().min(4096)])?;
                 write_json(dir, "samples.json", &probe.raw())?;
                 result["samples_sha256"] = json!(sha(&read(&dir.join("samples.json"), 65536)?));
                 write_json(dir, "probe.json", result)?;

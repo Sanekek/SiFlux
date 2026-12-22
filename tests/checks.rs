@@ -10,7 +10,7 @@ fn live_runs_match_the_recorded_traces() {
         let output = Command::new(env!("CARGO_BIN_EXE_embedded-lab")).arg(id).output().unwrap();
         assert_eq!(output.status.code(), Some(exit), "{output:?}");
         let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(summary["backend"], "simavr 1.7 (atmega328p)");
+        assert_eq!(summary["backend"], format!("SiFlux AVR {} (atmega328p)", siflux_avr::VERSION));
         let run = Path::new(&home).join("runs").join(summary["evidence"]["run"].as_str().unwrap());
         assert!(!run.join("incomplete").exists());
         let read = |path: &Path| -> Value { serde_json::from_slice(&fs::read(path).unwrap()).unwrap() };
@@ -30,7 +30,7 @@ fn missing_tool_never_installs_or_publishes() {
     ring::rand::SystemRandom::new().fill(&mut nonce).unwrap();
     let root = env::temp_dir().canonicalize().unwrap().join(format!("missing µ {nonce:x?}"));
     embedded_lab::platform::create_dir(&root).unwrap();
-    fs::write(root.join("ready"), br#"{"simavr_archive":""}"#).unwrap();
+    fs::write(root.join("ready"), b"{}").unwrap();
     let invoke = |arg| {
         Command::new(env!("CARGO_BIN_EXE_embedded-lab"))
             .env("SIFLUX_TOOLS", &root)

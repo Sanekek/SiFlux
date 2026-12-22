@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     App, Dialog, TEAL,
-    chrome::LIBRARIES,
+    chrome::{LIBRARIES, item, separator},
     libraries::{self, Action, Imported, Library, Status, size},
     theme::*,
 };
@@ -19,18 +19,27 @@ use std::{
     time::Duration,
 };
 
-const ROW: f32 = 46.;
+const ROW: f32 = 50.;
 const HEAD: f32 = 28.;
+const SECTION_GAP: f32 = 8.;
 const BAR: f32 = 44.;
 const FOOT: f32 = 30.;
 /// One line of the facts under an open library.
-const LINE: f32 = 19.;
+const LINE: f32 = 20.;
 /// Space for the first download's explanation.
 const WELCOME: f32 = 300.;
-/// Row descriptions step back so names stand out.
+/// Row descriptions and drawer summaries step back so library names stand out.
 const DIM: Color32 = rgb(0x7f828a);
-const VERSION: Color32 = rgb(0xa9c6e8);
+const VERSION: Color32 = rgb(0x8b909a);
 const OPEN: Color32 = rgb(0x1b1c1f);
+const OPEN_ROW: Color32 = rgb(0x282a2f);
+const BODY_INK: Color32 = rgb(0xc9ccd2);
+const HAIR: Color32 = rgb(0x222327);
+const DIVIDER: Color32 = rgb(0x25272b);
+const QUIET_BORDER: Color32 = rgb(0x32343a);
+const SNIPPET_BORDER: Color32 = rgb(0x282a2f);
+const AMBER_BG: Color32 = rgb(0x2a241b);
+const AMBER_BORDER: Color32 = rgb(0x66543d);
 /// Arduino's library categories that say something about a library.
 const TOPICS: [&str; 8] = [
     "Communication",
@@ -129,6 +138,8 @@ pub struct Pane {
     alone: bool,
     /// Parts of the open library shown in full.
     more: BTreeSet<&'static str>,
+    /// Last header copied from the open library, for quiet inline feedback.
+    copied: Option<String>,
     /// Height of the open library's details, or 0 until measured.
     body: f32,
     reveal: Option<Reveal>,
@@ -149,6 +160,7 @@ impl Pane {
         self.release = self.newest(name);
         self.alone = false;
         self.more.clear();
+        self.copied = None;
         self.body = 0.;
         self.reveal = Some(reveal);
     }
@@ -182,40 +194,37 @@ fn architecture(board: &str) -> &'static str {
     }
 }
 
-/// A line of facts: text on the left, a short state or action on the right. True when the action is clicked.
-fn pair(ui: &mut Ui, left: &str, right: &str, color: Color32, action: bool) -> bool {
+/// A line of facts: text on the left, a short state or version on the right.
+fn pair(ui: &mut Ui, left: &str, right: &str, color: Color32) {
     let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), LINE), Sense::hover());
     let p = ui.painter().clone();
-    let font = FontId::monospace(12.);
+    let font = FontId::monospace(11.5);
     let galley = p.layout_no_wrap(right.to_owned(), font.clone(), color);
     let at = Rect::from_min_max(pos2(rect.right() - galley.size().x, rect.top()), rect.max);
-    let shown = fit_label(&p, left, &font, at.left() - rect.left() - 8.);
+    let shown = fit_label(&p, left, &font, (at.left() - rect.left() - 8.).max(16.));
     if shown != left {
         res.on_hover_text(left);
     }
-    text(&p, rect.left_center(), Align2::LEFT_CENTER, &shown, 12., INK);
+    text(&p, rect.left_center(), Align2::LEFT_CENTER, &shown, 11.5, MUTED);
     p.galley(at.min + vec2(0., (LINE - galley.size().y) / 2.), galley, color);
-    if !action {
-        return false;
-    }
-    let res = ui.interact(at, ui.id().with((left, right)), Sense::click());
-    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("{right} {left}")));
-    if res.hovered() || res.has_focus() {
-        p.hline(at.x_range(), rect.bottom() - 2., Stroke::new(1_f32, color));
-    }
-    res.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
-/// Text that acts, cut to one line.
-fn link(ui: &mut Ui, label: &str, hint: &str) -> bool {
-    let font = FontId::monospace(12.);
-    let shown = fit_label(ui.painter(), label, &font, ui.available_width());
-    let galley = ui.painter().layout_no_wrap(shown, font, TEAL);
+/// Calm text link: muted or ink by default, shifting to teal on hover.
+fn quiet_link(ui: &mut Ui, label: &str, hint: &str, external: bool) -> bool {
+    let font = FontId::monospace(11.5);
+    let suffix = if external { " ↗" } else { "" };
+    let shown = fit_label(ui.painter(), &format!("{label}{suffix}"), &font, ui.available_width());
+    let base = if external { INK } else { DIM };
+    let galley = ui.painter().layout_no_wrap(shown.clone(), font.clone(), base);
     let (rect, res) = ui.allocate_exact_size(vec2(galley.size().x, LINE), Sense::click());
     res.widget_info(|| WidgetInfo::labeled(WidgetType::Link, true, label));
-    ui.painter().galley(rect.min + vec2(0., (LINE - galley.size().y) / 2.), galley, TEAL);
-    if res.hovered() || res.has_focus() {
-        ui.painter().hline(rect.x_range(), rect.bottom() - 2., Stroke::new(1_f32, TEAL));
+    let hot = res.hovered() || res.has_focus();
+    let color = if hot { if external { TEAL } else { INK } } else { base };
+    let galley = ui.painter().layout_no_wrap(shown, font, color);
+    ui.painter().galley(rect.min + vec2(0., (LINE - galley.size().y) / 2.), galley, color);
+    if external || hot {
+        let line = if hot { color } else { rgb(0x4e5159) };
+        ui.painter().hline(rect.x_range(), rect.bottom() - 2., Stroke::new(1_f32, line));
     }
     let res = res.on_hover_cursor(CursorIcon::PointingHand);
     if hint.is_empty() { res } else { res.on_hover_text(hint) }.clicked()
@@ -223,14 +232,211 @@ fn link(ui: &mut Ui, label: &str, hint: &str) -> bool {
 
 fn fact(ui: &mut Ui, label: &str, value: impl FnOnce(&mut Ui)) {
     ui.horizontal_top(|ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(68., LINE), Sense::hover());
-        text(ui.painter(), rect.left_center(), Align2::LEFT_CENTER, label, 12., MUTED);
+        let (rect, _) = ui.allocate_exact_size(vec2(64., LINE), Sense::hover());
+        text(ui.painter(), rect.left_center(), Align2::LEFT_CENTER, label, 11.5, DIM);
         ui.vertical(|ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.;
+            ui.spacing_mut().item_spacing.y = 1.;
             value(ui);
         });
     });
+}
+
+/// Quiet outlined text button used for everyday project actions.
+fn quiet_button(ui: &mut Ui, label: &str, hint: &str) -> Response {
+    let font = FontId::monospace(12.);
+    let w = (ui.painter().layout_no_wrap(label.to_owned(), font.clone(), INK).size().x + 18.).ceil();
+    let (rect, mut res) = ui.allocate_exact_size(vec2(w, 26.), Sense::click());
+    res = res.on_hover_cursor(CursorIcon::PointingHand);
+    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+    let hot = res.hovered() || res.has_focus();
+    let active = res.is_pointer_button_down_on();
+    let (fill, stroke, fg) = if active {
+        (rgb(0x2e3036), BUTTON_BORDER, Color32::WHITE)
+    } else if hot {
+        (rgb(0x26282c), BUTTON_BORDER, INK)
+    } else {
+        (Color32::TRANSPARENT, Stroke::new(1_f32, QUIET_BORDER), MUTED)
+    };
+    ui.painter().rect(rect, 2., fill, stroke, StrokeKind::Inside);
+    text(ui.painter(), rect.center(), Align2::CENTER_CENTER, label, 12., fg);
+    if hint.is_empty() { res } else { res.on_hover_text(hint) }
+}
+
+/// Three-dot overflow trigger painted with vectors so it never depends on host glyphs.
+fn overflow_button(ui: &mut Ui, id: &str, hint: &str) -> Response {
+    let (rect, mut res) = ui.allocate_exact_size(Vec2::splat(26.), Sense::click());
+    res = res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(hint);
+    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, hint));
+    let hot = res.hovered() || res.has_focus() || Popup::is_id_open(ui.ctx(), ui.id().with(id));
+    if hot {
+        ui.painter().rect(rect, 2., rgb(0x292a2d), BUTTON_BORDER, StrokeKind::Inside);
+    }
+    let color = if hot { Color32::WHITE } else { MUTED };
+    for dx in [-4.5_f32, 0., 4.5] {
+        ui.painter().circle_filled(rect.center() + vec2(dx, 0.), 1.35, color);
+    }
+    res
+}
+
+/// Pinned amber warning banner so board and retirement notices never hide.
+fn warn_banner(ui: &mut Ui, message: &str) {
+    Frame::new()
+        .fill(AMBER_BG)
+        .stroke(Stroke::new(1_f32, AMBER_BORDER))
+        .corner_radius(2)
+        .inner_margin(Margin::symmetric(9, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(Label::new(RichText::new(message).size(11.5).color(AMBER)).wrap());
+        });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IncludeAction {
+    None,
+    Insert,
+    Copy,
+}
+
+/// Recessed `#include <Header.h>` bar with an Insert action (installed) or Copy action (catalog).
+fn include_snippet(ui: &mut Ui, header: &str, installed: bool, in_sketch: bool, copied: bool) -> IncludeAction {
+    let (rect, row_res) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
+    let p = ui.painter().clone();
+    p.rect(rect, 2., PAPER, Stroke::new(1_f32, SNIPPET_BORDER), StrokeKind::Inside);
+
+    let full = format!("#include <{header}>");
+    let small = FontId::monospace(11.);
+    let mut out = IncludeAction::None;
+    let right_limit = if installed && in_sketch {
+        let label = "✓ in sketch";
+        let g = p.layout_no_wrap(label.into(), small, DIM);
+        let x = rect.right() - 8. - g.size().x;
+        p.galley(pos2(x, rect.center().y - g.size().y * 0.5), g, DIM);
+        x - 8.
+    } else {
+        let (label, primary, hint) = if installed {
+            ("Insert", true, format!("Add {full} to sketch"))
+        } else if copied {
+            ("✓ Copied", false, format!("Copy {full} again"))
+        } else {
+            ("Copy", false, format!("Copy {full}"))
+        };
+        let btn_w = (p.layout_no_wrap(label.into(), small.clone(), INK).size().x + 14.).ceil();
+        let btn = Rect::from_min_size(pos2(rect.right() - 5. - btn_w, rect.center().y - 10.), vec2(btn_w, 20.));
+        let res = ui
+            .interact(btn, ui.id().with(("inc", header, label)), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(hint);
+        res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("{label} {header}")));
+        let hot = res.hovered() || res.has_focus();
+        let active = res.is_pointer_button_down_on();
+        let (fill, stroke, fg) = if primary {
+            ChatBtnStyle::Primary.colors(hot, active, true)
+        } else if active {
+            (rgb(0x2e3036), BUTTON_BORDER, Color32::WHITE)
+        } else if hot {
+            (rgb(0x26282c), BUTTON_BORDER, INK)
+        } else {
+            (Color32::TRANSPARENT, Stroke::new(1_f32, QUIET_BORDER), if copied { TEAL } else { MUTED })
+        };
+        p.rect(btn, 2., fill, stroke, StrokeKind::Inside);
+        text(&p, btn.center(), Align2::CENTER_CENTER, label, 11., fg);
+        if res.clicked() {
+            out = if installed { IncludeAction::Insert } else { IncludeAction::Copy };
+        }
+        btn.left() - 8.
+    };
+
+    let code_font = FontId::monospace(11.5);
+    let left = rect.left() + 9.;
+    let avail = (right_limit - left).max(20.);
+    let kw = "#include ";
+    let kw_w = p.layout_no_wrap(kw.into(), code_font.clone(), DIM).size().x;
+    let angle = format!("<{header}>");
+    if avail > kw_w + 24. {
+        let shown = fit_label(&p, &angle, &code_font, avail - kw_w);
+        if shown != angle {
+            row_res.on_hover_text(&full);
+        }
+        text(&p, pos2(left, rect.center().y), Align2::LEFT_CENTER, kw, 11.5, DIM);
+        text(&p, pos2(left + kw_w, rect.center().y), Align2::LEFT_CENTER, &shown, 11.5, INK);
+    } else {
+        let shown = fit_label(&p, &angle, &code_font, avail);
+        row_res.on_hover_text(&full);
+        text(&p, pos2(left, rect.center().y), Align2::LEFT_CENTER, &shown, 11.5, INK);
+    }
+    out
+}
+
+/// Collapsible section row inside an open library (e.g. Examples, Details).
+fn drawer_header(ui: &mut Ui, label: &str, summary: &str, open: bool) -> bool {
+    let (rect, mut res) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
+    res = res.on_hover_cursor(CursorIcon::PointingHand);
+    res.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, open, label));
+    let p = ui.painter();
+    p.hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1_f32, DIVIDER));
+    let hot = res.hovered() || res.has_focus();
+    let tri = rect.left_center() + vec2(4., 1.);
+    let d = if open { vec2(0., 3.5) } else { vec2(3.5, 0.) };
+    p.add(Shape::convex_polygon(
+        vec![tri + d * 0.5, tri - d * 0.5 + d.rot90(), tri - d * 0.5 - d.rot90()],
+        if hot { INK } else { DIM },
+        Stroke::NONE,
+    ));
+    let label_color = if hot { INK } else { MUTED };
+    let label_w = p
+        .text(rect.left_center() + vec2(15., 1.), Align2::LEFT_CENTER, label, FontId::monospace(11.5), label_color)
+        .width();
+    if !summary.is_empty() {
+        let sum_font = FontId::monospace(11.);
+        let room = (rect.width() - 15. - label_w - 14.).max(0.);
+        if room > 24. {
+            let shown = fit_label(p, summary, &sum_font, room);
+            text(p, rect.right_center() + vec2(0., 1.), Align2::RIGHT_CENTER, &shown, 11., DIM);
+        }
+    }
+    res.clicked()
+}
+
+/// Calm example row: sketch name on the left, board folder tag on the right.
+fn example_row(ui: &mut Ui, name: &str) -> bool {
+    let (rect, mut res) = ui.allocate_exact_size(vec2(ui.available_width(), 24.), Sense::click());
+    res = res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!("Open {name} in the editor"));
+    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));
+    let p = ui.painter();
+    let hot = res.hovered() || res.has_focus();
+    if hot {
+        p.rect_filled(rect, 2., rgb(0x25272c));
+    }
+    let (board, sketch) = match name.rsplit_once('/') {
+        Some((prefix, tail)) => (prefix.split('/').next_back().unwrap_or(prefix), tail),
+        None => ("", name),
+    };
+    let tag = match (board.is_empty(), hot) {
+        (false, true) => format!("{board} →"),
+        (false, false) => board.to_owned(),
+        (true, true) => "→".into(),
+        (true, false) => String::new(),
+    };
+    let tag_font = FontId::monospace(10.5);
+    let tag_w = if tag.is_empty() {
+        0.
+    } else {
+        let color = if hot { TEAL } else { DIM };
+        p.text(rect.right_center() - vec2(6., 0.), Align2::RIGHT_CENTER, &tag, tag_font, color).width() + 10.
+    };
+    let name_font = FontId::monospace(11.5);
+    let shown = fit_label(p, sketch, &name_font, (rect.width() - 12. - tag_w).max(20.));
+    text(
+        p,
+        rect.left_center() + vec2(6., 0.),
+        Align2::LEFT_CENTER,
+        &shown,
+        11.5,
+        if hot { Color32::WHITE } else { INK },
+    );
+    res.clicked()
 }
 
 /// A small square button with a painted icon.
@@ -543,7 +749,8 @@ impl App {
 
         let body = if open.is_some() { self.catalog.body } else { 0. };
         let first = if mine.is_empty() { 0. } else { HEAD };
-        let hits = first + mine.len() as f32 * ROW + HEAD;
+        let gap = if mine.is_empty() || catalog.is_none() { 0. } else { SECTION_GAP };
+        let hits = first + mine.len() as f32 * ROW + gap + HEAD;
         let after = |i: usize| if open.is_some_and(|at| at < i) { body } else { 0. };
         let top = |i: usize| {
             let start = if i < mine.len() { first } else { hits - mine.len() as f32 * ROW };
@@ -551,7 +758,7 @@ impl App {
         };
         let end = match catalog {
             Some(_) => hits + rows.len().max(1) as f32 * ROW + body,
-            None => hits - HEAD + body + WELCOME,
+            None => hits - HEAD - gap + body + WELCOME,
         };
         let mut inner = pane(ui, area, "library-list");
         let mut scroll = ScrollArea::vertical().id_salt("library-panel-rows").auto_shrink([false, false]);
@@ -579,7 +786,7 @@ impl App {
             let place = |y: f32, h: f32| Rect::from_min_size(origin + vec2(0., y), vec2(width, h));
             let heading = |ui: &Ui, y: f32, label: &str, note: &str| {
                 let r = place(y, HEAD);
-                text(ui.painter(), r.left_center() + vec2(14., 0.), Align2::LEFT_CENTER, label, 11., MUTED);
+                text(ui.painter(), r.left_center() + vec2(14., 0.), Align2::LEFT_CENTER, label, 11., DIM);
                 text(ui.painter(), r.right_center() - vec2(12., 0.), Align2::RIGHT_CENTER, note, 11., TEAL);
             };
             if !mine.is_empty() {
@@ -600,6 +807,9 @@ impl App {
                     (false, n) => (format!("{n} results"), topic),
                 };
                 let y = hits - HEAD + after(mine.len());
+                if gap > 0. {
+                    ui.painter().hline(origin.x..=origin.x + width, origin.y + y - 2.5, Stroke::new(1_f32, HAIR));
+                }
                 heading(ui, y, &label, note);
                 if rows.is_empty() {
                     let at = place(y + HEAD, ROW).left_center() + vec2(14., 0.);
@@ -683,9 +893,11 @@ impl App {
         let hot = ui.rect_contains_pointer(rect) || res.has_focus();
         let p = ui.painter().clone();
         if open || hot {
-            p.rect_filled(rect, 0., if open { rgb(0x303236) } else { rgb(0x242629) });
+            p.rect_filled(rect, 0., if open { OPEN_ROW } else { rgb(0x242629) });
         }
-        p.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1_f32, rgb(0x212225)));
+        if !open {
+            p.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1_f32, HAIR));
+        }
         if open {
             p.rect_filled(Rect::from_min_size(rect.min, vec2(2., rect.height())), 0., TEAL);
         }
@@ -702,25 +914,56 @@ impl App {
             (None, _, Some(e)) => (e.releases[e.newest()].version.clone(), VERSION),
             _ => (String::new(), VERSION),
         };
-        let (about, about_color) = match (library.map(Library::status), entry) {
-            (Some(Status::Edited(0)), _) => ("Editable".to_owned(), TEAL),
-            (Some(Status::Edited(1)), _) => ("Edited · 1 file".into(), AMBER),
-            (Some(Status::Edited(n)), _) => (format!("Edited · {n} files"), AMBER),
-            (Some(Status::EditedUnknown), _) => ("Edited".into(), AMBER),
-            (Some(Status::Missing), _) => ("Original missing".into(), AMBER),
-            (Some(Status::Original), _) if update.is_some() => ("Update available".into(), dim),
-            // The heading above already says so.
-            (Some(Status::Original), _) if listed => {
-                let own = || {
-                    let props = engine::properties(library?.files()?.get("library.properties")?);
-                    props.get("sentence").map(|s| super::prose(s))
-                };
-                (entry.map(|e| e.sentence.clone()).or_else(own).unwrap_or_default(), dim)
+        let own_prop = |key: &str| {
+            let props = engine::properties(library?.files()?.get("library.properties")?);
+            props.get(key).map(|s| super::prose(s))
+        };
+        let open_byline = || -> Option<String> {
+            let (author, category) = match entry {
+                Some(e) => (e.author.clone(), e.category.clone()),
+                None => {
+                    let a = own_prop("author")
+                        .unwrap_or_default()
+                        .split('<')
+                        .next()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned();
+                    (a, own_prop("category").unwrap_or_default())
+                }
+            };
+            let edited = matches!(library.map(Library::status), Some(Status::Edited(_) | Status::EditedUnknown));
+            let mut parts = Vec::new();
+            if !author.is_empty() {
+                parts.push(author);
             }
-            (Some(Status::Original), _) => ("In this project".into(), dim),
-            (None, Some(e)) if e.sentence.is_empty() => (e.author.clone(), dim),
-            (None, Some(e)) => (e.sentence.clone(), dim),
-            (None, None) => (String::new(), dim),
+            if !category.is_empty() {
+                parts.push(category);
+            }
+            if edited {
+                parts.push("Editable copy".into());
+            }
+            (!parts.is_empty()).then(|| parts.join(" · "))
+        };
+        let (about, about_color) = if open && let Some(byline) = open_byline() {
+            (byline, dim)
+        } else {
+            match (library.map(Library::status), entry) {
+                (Some(Status::Edited(0)), _) => ("Editable".to_owned(), TEAL),
+                (Some(Status::Edited(1)), _) => ("Edited · 1 file".into(), AMBER),
+                (Some(Status::Edited(n)), _) => (format!("Edited · {n} files"), AMBER),
+                (Some(Status::EditedUnknown), _) => ("Edited".into(), AMBER),
+                (Some(Status::Missing), _) => ("Original missing".into(), AMBER),
+                (Some(Status::Original), _) if update.is_some() => ("Update available".into(), dim),
+                // The heading above already says so.
+                (Some(Status::Original), _) if listed => {
+                    (entry.map(|e| e.sentence.clone()).or_else(|| own_prop("sentence")).unwrap_or_default(), dim)
+                }
+                (Some(Status::Original), _) => ("In this project".into(), dim),
+                (None, Some(e)) if e.sentence.is_empty() => (e.author.clone(), dim),
+                (None, Some(e)) => (e.sentence.clone(), dim),
+                (None, None) => (String::new(), dim),
+            }
         };
         let addable = library.is_none() && entry.is_some() && !open && self.catalog.download.is_none();
         let plus = Rect::from_center_size(rect.right_center() - vec2(23., 0.), Vec2::splat(26.));
@@ -731,20 +974,31 @@ impl App {
             room - 12.
         } else {
             let tag = fit_label(&p, &tag, &small, rect.width() * 0.45);
-            let at = pos2(rect.right() - 12., rect.top() + 16.);
+            let at = pos2(rect.right() - 12., rect.top() + 17.);
             p.text(at, Align2::RIGHT_CENTER, tag, small, tag_color).width()
         };
-        let name = fit_label(&p, &item.name, &FontId::monospace(13.), rect.width() - used - 36.);
+        let name_x = if listed {
+            let dot_color = match library.map(Library::status) {
+                Some(Status::Edited(_) | Status::EditedUnknown | Status::Missing) => AMBER,
+                _ => TEAL,
+            };
+            p.circle_filled(rect.min + vec2(17., 17.), 3., dot_color);
+            26.
+        } else {
+            14.
+        };
+        let name_font = FontId::monospace(14.5);
+        let name = fit_label(&p, &item.name, &name_font, (rect.width() - used - name_x - 22.).max(24.));
         text(
             &p,
-            rect.min + vec2(14., 16.),
+            rect.min + vec2(name_x, 17.),
             Align2::LEFT_CENTER,
             &name,
-            13.,
+            14.5,
             if open { Color32::WHITE } else { INK },
         );
-        let about = fit_label(&p, &about, &FontId::monospace(11.5), rect.width() - 26. - room);
-        text(&p, rect.min + vec2(14., 33.), Align2::LEFT_CENTER, &about, 11.5, about_color);
+        let about = fit_label(&p, &about, &FontId::monospace(11.5), (rect.width() - 26. - room).max(20.));
+        text(&p, rect.min + vec2(14., 36.), Align2::LEFT_CENTER, &about, 11.5, about_color);
         if let (Some(quick), Some(catalog), Some(entry)) = (quick, catalog, item.entry) {
             let release = catalog.entries[entry].newest();
             quick.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("Add {}", item.name)));
@@ -812,85 +1066,101 @@ impl App {
             _ => Default::default(),
         };
         let own = |key: &str| super::prose(props.get(key).map_or("", |s| s.as_str()));
-        let (author, category, sentence, paragraph, url) = match known {
-            Some((.., e)) => {
-                (e.author.clone(), e.category.clone(), e.sentence.clone(), e.paragraph.clone(), e.website.clone())
-            }
-            None => {
-                let author = own("author").split('<').next().unwrap_or_default().trim().to_owned();
-                (author, own("category"), own("sentence"), own("paragraph"), own("url"))
-            }
+        let (sentence, paragraph, url) = match known {
+            Some((.., e)) => (e.sentence.clone(), e.paragraph.clone(), e.website.clone()),
+            None => (own("sentence"), own("paragraph"), own("url")),
         };
         let width = ui.available_width();
         ui.set_width(width);
-        ui.spacing_mut().item_spacing = vec2(6., 6.);
+        ui.spacing_mut().item_spacing = vec2(6., 8.);
 
-        let font = FontId::monospace(12.);
-        let topic = if category.is_empty() || author.is_empty() { category } else { format!(" · {category}") };
-        let room = width - topic.chars().count() as f32 * 7.3;
-        let by = fit_label(ui.painter(), &author, &font, room) + &topic;
-        if !by.is_empty() {
-            ui.label(RichText::new(by).size(12.).color(MUTED));
-        }
         // Many paragraphs repeat the sentence before going on.
         let about = if paragraph.starts_with(&sentence) { paragraph } else { format!("{sentence} {paragraph}") };
         if !about.trim().is_empty() {
             let all = self.catalog.more.contains("about");
-            let mut job = text::LayoutJob::simple(about.trim().to_owned(), font, INK, width);
+            let mut job =
+                text::LayoutJob::simple(about.trim().to_owned(), FontId::monospace(12.), BODY_INK, width);
             job.wrap.max_rows = if all { usize::MAX } else { 4 };
             let galley = ui.fonts_mut(|f| f.layout_job(job));
             let cut = galley.elided;
             ui.label(galley);
-            if (cut || all) && link(ui, if all { "Less" } else { "More" }, "") {
+            if (cut || all) && quiet_link(ui, if all { "Less" } else { "More" }, "", false) {
                 self.show_more("about", !all);
             }
         }
-        ui.add_space(2.);
-        if let Some((catalog, index, entry)) = known {
-            self.library_versions(ui, catalog, index, entry);
+
+        // Board compatibility and retirement warnings stay pinned above controls.
+        let board = architecture(&self.board);
+        if let Some((.., entry)) = known {
+            if entry.retired {
+                warn_banner(ui, "Arduino has retired this library.");
+            }
+            if !entry.supports(board) {
+                let made = entry.architectures.join(", ");
+                warn_banner(ui, &format!("Made for {made}. It may not build for {board}."));
+            }
         }
-        if let Some(l) = &library {
-            ui.horizontal_wrapped(|ui| {
-                let mut button = |label: &str, hint: &str| {
-                    let res = chat_button(ui, label, ChatBtnStyle::Default, true, 26., None, false, None);
-                    res.on_hover_text(hint).clicked()
-                };
-                let dir = l.dir.clone();
-                if button("Show files", "Show its files in the Files tree") {
-                    action = Some(Box::new(move |app, _| app.show_library_files(&dir)));
-                }
-                let dir = l.dir.clone();
-                let status = l.status();
-                if status == Status::Original
-                    && button("Edit", "Keep an editable copy in this project. Other projects are unaffected.")
-                {
-                    action = Some(Box::new(move |app, _| app.make_editable(&dir)));
-                } else if matches!(status, Status::Edited(n) if n > 0)
-                    && button("Compare", "Compare your copy with the original")
-                {
-                    action = Some(Box::new(move |app, _| app.open_compare(&dir, None)));
-                }
-                let dir = l.dir.clone();
-                if matches!(status, Status::Edited(_)) && button("Revert…", "Go back to the original") {
-                    action = Some(Box::new(move |app, _| app.dialog = Some(Dialog::RevertLibrary(dir))));
-                }
-                let dir = l.dir.clone();
-                if button("Remove…", "Remove it from this project") {
-                    action = Some(Box::new(move |app, _| app.dialog = Some(Dialog::RemoveLibrary(dir))));
-                }
+
+        let inline_project_actions = match known {
+            Some((catalog, index, entry)) => {
+                self.library_versions(ui, catalog, index, entry, library.as_ref(), &mut action)
+            }
+            None => false,
+        };
+        if let Some(l) = &library
+            && !inline_project_actions
+        {
+            ui.horizontal(|ui| {
+                self.project_actions(ui, l, &mut action);
             });
         }
-        ui.add_space(4.);
-        ui.spacing_mut().item_spacing.y = 4.;
-        self.library_facts(ui, known, library.as_ref(), &mut action);
-        if let Some(short) = website(&url) {
-            fact(ui, "Website", |ui| {
-                if link(ui, short, &format!("Open {url} in your browser")) {
-                    ui.ctx().open_url(OpenUrl::new_tab(&url));
-                }
-            });
-        }
+
+        self.library_headers(ui, known, library.as_ref(), &mut action);
+        self.library_drawers(ui, known, library.as_ref(), &url, &mut action);
         action
+    }
+
+    fn project_actions(&mut self, ui: &mut Ui, l: &Library, action: &mut Option<Action>) {
+        let status = l.status();
+        let dir = l.dir.clone();
+        if quiet_button(ui, "Files", "Show its files in the Files tree").clicked() {
+            *action = Some(Box::new(move |app, _| app.show_library_files(&dir)));
+        }
+        let dir = l.dir.clone();
+        if status == Status::Original
+            && quiet_button(ui, "Edit", "Keep an editable copy in this project. Other projects are unaffected.")
+                .clicked()
+        {
+            *action = Some(Box::new(move |app, _| app.make_editable(&dir)));
+        } else if matches!(status, Status::Edited(n) if n > 0)
+            && quiet_button(ui, "Compare", "Compare your copy with the original").clicked()
+        {
+            *action = Some(Box::new(move |app, _| app.open_compare(&dir, None)));
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let more = overflow_button(ui, "library-more", "More library actions");
+            Popup::menu(&more).frame(Frame::menu(ui.style())).width(205.).show(|ui| {
+                let dir = l.dir.clone();
+                if matches!(status, Status::Edited(n) if n > 0) && item(ui, "Compare with original", "", true, 0.)
+                {
+                    *action = Some(Box::new(move |app, _| app.open_compare(&dir, None)));
+                }
+                let dir = l.dir.clone();
+                if matches!(status, Status::Edited(_)) && item(ui, "Revert all to original…", "", true, 0.) {
+                    *action = Some(Box::new(move |app, _| app.dialog = Some(Dialog::RevertLibrary(dir))));
+                }
+                if item(ui, "Copy name and version", "", true, 0.) {
+                    let label = l.label();
+                    ui.ctx().copy_text(label.clone());
+                    *action = Some(Box::new(move |app, _| app.notice = format!("Copied {label}")));
+                }
+                separator(ui);
+                let dir = l.dir.clone();
+                if item(ui, "Remove from project…", "", true, 0.) {
+                    *action = Some(Box::new(move |app, _| app.dialog = Some(Dialog::RemoveLibrary(dir))));
+                }
+            });
+        });
     }
 
     fn show_more(&mut self, part: &'static str, more: bool) {
@@ -901,59 +1171,87 @@ impl App {
         }
     }
 
-    /// Version choice, the one button that adds or updates, and whether needed libraries come along.
-    fn library_versions(&mut self, ui: &mut Ui, catalog: &Arc<Catalog>, index: usize, entry: &super::Entry) {
+    /// Version selector, action bar and dependency plan. Returns true when project actions
+    /// were already placed inline beside the version picker.
+    fn library_versions(
+        &mut self,
+        ui: &mut Ui,
+        catalog: &Arc<Catalog>,
+        index: usize,
+        entry: &super::Entry,
+        library: Option<&Library>,
+        action: &mut Option<Action>,
+    ) -> bool {
         let release = self.catalog.release.min(entry.releases.len() - 1);
         self.catalog.release = release;
         let version = &entry.releases[release].version;
         let state = self.library_state(&entry.name, version);
         let picks = self.library_picks(catalog, index, release, self.catalog.alone);
-        let busy = self.catalog.download.as_ref();
+        let busy_any = self.catalog.download.is_some();
+        let busy_this = self.catalog.download.as_ref().is_some_and(|d| d.name == entry.name);
         let bytes = size(total(catalog, &picks));
-        let label = match &state {
-            _ if busy.is_some_and(|d| d.name == entry.name) => "Adding…".into(),
-            State::Absent if picks.len() > 1 => format!("Add {} libraries · {bytes}", picks.len()),
-            State::Absent => format!("Add to project · {bytes}"),
-            State::Present => "✓ In this project".into(),
-            State::Restore => format!("Restore original · {bytes}"),
-            State::Other(old) if Version::parse(old) < Version::parse(version) => format!("Update · {bytes}"),
-            State::Other(_) => format!("Change version · {bytes}"),
-            State::Edited(_) => "Edited in this project".into(),
-        };
-        let enabled = busy.is_none() && !matches!(state, State::Present | State::Edited(_));
+        let inline_present = state == State::Present && !busy_any && library.is_some();
+
         ui.horizontal(|ui| {
             ComboBox::from_id_salt(("library-version", &entry.name))
-                .width(92.)
+                .width(86.)
                 .height(300.)
                 .selected_text(
-                    RichText::new(fit_label(ui.painter(), version, &FontId::monospace(13.), 62.)).color(VERSION),
+                    RichText::new(fit_label(ui.painter(), version, &FontId::monospace(12.), 58.)).color(INK),
                 )
                 .show_ui(ui, |ui| {
                     for (i, r) in entry.releases.iter().enumerate() {
                         ui.selectable_value(&mut self.catalog.release, i, &r.version);
                     }
                 });
-            let sense = if enabled { Sense::click() } else { Sense::hover() };
-            let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 29.), sense);
-            res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, &label));
-            let hot = res.hovered() || res.has_focus();
-            let (fill, stroke, color) =
-                ChatBtnStyle::Primary.colors(hot, res.is_pointer_button_down_on(), enabled);
-            let color = if enabled { color } else { MUTED };
-            ui.painter().rect(rect, 2., fill, stroke, StrokeKind::Inside);
-            let shown = fit_label(ui.painter(), &label, &FontId::monospace(13.), rect.width() - 12.);
-            text(ui.painter(), rect.center(), Align2::CENTER_CENTER, &shown, 13., color);
-            let cursor = if enabled { CursorIcon::PointingHand } else { CursorIcon::Default };
-            if res.on_hover_cursor(cursor).clicked() && enabled {
-                self.start_download(ui.ctx(), catalog, index, release, self.catalog.alone);
+            if inline_present && let Some(l) = library {
+                self.project_actions(ui, l, action);
+            } else {
+                let label = match &state {
+                    _ if busy_this => "Adding…".into(),
+                    State::Absent if picks.len() > 1 => format!("Add {} libraries · {bytes}", picks.len()),
+                    State::Absent => format!("Add to project · {bytes}"),
+                    State::Present => "In this project".into(),
+                    State::Restore => format!("Restore original · {bytes}"),
+                    State::Other(old) if Version::parse(old) < Version::parse(version) => {
+                        format!("Update · {bytes}")
+                    }
+                    State::Other(_) => format!("Change version · {bytes}"),
+                    State::Edited(_) => "Edited in this project".into(),
+                };
+                let enabled = !busy_any && !matches!(state, State::Present | State::Edited(_));
+                let sense = if enabled { Sense::click() } else { Sense::hover() };
+                let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 26.), sense);
+                res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, &label));
+                let hot = res.hovered() || res.has_focus();
+                let (fill, stroke, color) =
+                    ChatBtnStyle::Primary.colors(hot, res.is_pointer_button_down_on(), enabled);
+                let color = if enabled { color } else { MUTED };
+                ui.painter().rect(rect, 2., fill, stroke, StrokeKind::Inside);
+                let shown = fit_label(ui.painter(), &label, &FontId::monospace(12.), rect.width() - 12.);
+                text(ui.painter(), rect.center(), Align2::CENTER_CENTER, &shown, 12., color);
+                let cursor = if enabled { CursorIcon::PointingHand } else { CursorIcon::Default };
+                if res.on_hover_cursor(cursor).clicked() && enabled {
+                    self.start_download(ui.ctx(), catalog, index, release, self.catalog.alone);
+                }
             }
         });
         if let State::Edited(old) = &state {
-            let note = format!(
-                "Your edited copy is {old}. Revert or remove it before changing versions, so no edits are lost."
+            warn_banner(
+                ui,
+                &format!(
+                    "Your edited copy is {old}. Revert or remove it before changing versions, so no edits are lost."
+                ),
             );
-            ui.add(Label::new(RichText::new(note).size(12.).color(AMBER)).wrap());
         }
+        let present: Vec<_> = self.project.libraries.iter().map(|l| (l.name.clone(), l.version.clone())).collect();
+        let plan = catalog.plan(index, release, &present);
+        let here: Vec<_> = entry.releases[release]
+            .dependencies
+            .iter()
+            .filter(|d| self.in_project(&d.name).is_some())
+            .map(|d| d.name.as_str())
+            .collect();
         if matches!(state, State::Absent | State::Other(_)) {
             let needed = self.library_picks(catalog, index, release, false).len() - 1;
             if needed > 0 {
@@ -962,123 +1260,189 @@ impl App {
                     n => format!("Also add the {n} libraries it needs"),
                 };
                 let mut with = !self.catalog.alone;
-                ui.checkbox(&mut with, RichText::new(label).size(12.).color(MUTED));
+                ui.checkbox(&mut with, RichText::new(label).size(11.5).color(MUTED));
                 self.catalog.alone = !with;
             }
         }
+        if plan.picks.len() > 1 || !here.is_empty() || !plan.notes.is_empty() {
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.;
+                fact(ui, "Needs", |ui| {
+                    for name in here {
+                        pair(ui, name, "✓ added", DIM);
+                    }
+                    for &(e, r) in &plan.picks[1..] {
+                        let e = &catalog.entries[e];
+                        pair(ui, &e.name, &e.releases[r].version, VERSION);
+                    }
+                    for note in &plan.notes {
+                        ui.add(Label::new(RichText::new(format!("{note}.")).size(11.5).color(DIM)).wrap());
+                    }
+                });
+            });
+        }
+        inline_present
     }
 
-    /// Board support, dependencies, headers, examples and other facts, one line each.
-    fn library_facts(
+    /// All headers shown as calm `#include` snippet bars with Insert (installed) or Copy (catalog).
+    fn library_headers(
         &mut self,
         ui: &mut Ui,
         known: Option<(&Arc<Catalog>, usize, &super::Entry)>,
         library: Option<&Library>,
         action: &mut Option<Action>,
     ) {
-        let warn = |ui: &mut Ui, s: String| {
-            ui.add(Label::new(RichText::new(s).size(12.).color(AMBER)).wrap());
-        };
-        let line = |ui: &mut Ui, s: &str| {
-            pair(ui, s, "", MUTED, false);
-        };
-        if let Some((catalog, index, entry)) = known {
-            let board = architecture(&self.board);
-            fact(ui, "Board", |ui| {
-                if entry.retired {
-                    warn(ui, "Arduino has retired this library.".into());
-                }
-                if !entry.supports(board) {
-                    let made = entry.architectures.join(", ");
-                    warn(ui, format!("Made for {made}. It may not build for {board}."));
-                } else if entry.architectures.is_empty() || entry.architectures.iter().any(|a| a == "*") {
-                    line(ui, "✓ All boards");
-                } else {
-                    line(ui, &format!("✓ {board}"));
-                }
-            });
-            let release = self.catalog.release.min(entry.releases.len() - 1);
-            let present: Vec<_> =
-                self.project.libraries.iter().map(|l| (l.name.clone(), l.version.clone())).collect();
-            let plan = catalog.plan(index, release, &present);
-            let here = entry.releases[release].dependencies.iter().filter(|d| self.in_project(&d.name).is_some());
-            let here: Vec<_> = here.map(|d| d.name.as_str()).collect();
-            if plan.picks.len() > 1 || !here.is_empty() || !plan.notes.is_empty() {
-                fact(ui, "Needs", |ui| {
-                    for name in here {
-                        pair(ui, name, "✓ added", MUTED, false);
-                    }
-                    for &(e, r) in &plan.picks[1..] {
-                        let e = &catalog.entries[e];
-                        pair(ui, &e.name, &e.releases[r].version, VERSION, false);
-                    }
-                    for note in &plan.notes {
-                        ui.add(Label::new(RichText::new(format!("{note}.")).size(12.).color(MUTED)).wrap());
-                    }
-                });
-            }
-        }
-        const FEW: usize = 4;
         let headers = library.map(Library::headers).or(known.map(|k| k.2.includes.clone())).unwrap_or_default();
-        if !headers.is_empty() {
-            let main = self.project.main();
-            let sketch = self.project.files.get(&main).map_or("", String::as_str);
-            let all = self.catalog.more.contains("headers");
-            let mut toggle = false;
-            fact(ui, "Include", |ui| {
-                for header in headers.iter().take(if all { usize::MAX } else { FEW }) {
-                    if library.is_none() {
-                        line(ui, header);
-                    } else if libraries::includes(sketch, header) {
-                        pair(ui, header, "✓ in sketch", MUTED, false);
-                    } else if pair(ui, header, "Insert", TEAL, true) {
+        if headers.is_empty() {
+            return;
+        }
+        let main = self.project.main();
+        let sketch = self.project.files.get(&main).map_or("", String::as_str);
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.;
+            for header in &headers {
+                let in_sketch = library.is_some() && libraries::includes(sketch, header);
+                let copied = self.catalog.copied.as_deref() == Some(header.as_str());
+                match include_snippet(ui, header, library.is_some(), in_sketch, copied) {
+                    IncludeAction::Insert => {
                         let header = header.clone();
                         *action = Some(Box::new(move |app, _| app.insert_include(&header)));
                     }
+                    IncludeAction::Copy => {
+                        let snippet = format!("#include <{header}>");
+                        ui.ctx().copy_text(snippet.clone());
+                        self.catalog.copied = Some(header.clone());
+                        self.notice = format!("Copied {snippet}");
+                    }
+                    IncludeAction::None => {}
                 }
-                if headers.len() > FEW {
-                    let label = if all { "Fewer".into() } else { format!("{} more", headers.len() - FEW) };
-                    toggle = link(ui, &label, "");
-                }
-            });
-            if toggle {
-                self.show_more("headers", !all);
             }
-        }
-        if let Some(l) = library {
-            let examples = l.examples();
-            let all = self.catalog.more.contains("examples");
-            let mut toggle = false;
-            if !examples.is_empty() {
-                fact(ui, "Examples", |ui| {
-                    for (name, path) in examples.iter().take(if all { usize::MAX } else { FEW }) {
-                        if link(ui, name, "Open this example in the editor") {
-                            let (dir, path) = (l.dir.clone(), path.clone());
-                            *action = Some(Box::new(move |app, _| app.open_library_file(&dir, &path)));
+        });
+    }
+
+    /// Collapsible Examples and Details drawers so secondary metadata stays calm until needed.
+    fn library_drawers(
+        &mut self,
+        ui: &mut Ui,
+        known: Option<(&Arc<Catalog>, usize, &super::Entry)>,
+        library: Option<&Library>,
+        url: &str,
+        action: &mut Option<Action>,
+    ) {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.;
+            if let Some(l) = library {
+                let examples = l.examples();
+                if !examples.is_empty() {
+                    let open = self.catalog.more.contains("examples");
+                    let summary = if examples.len() == 1 {
+                        "1 sketch".into()
+                    } else {
+                        format!("{} sketches", examples.len())
+                    };
+                    if drawer_header(ui, "Examples", &summary, open) {
+                        self.show_more("examples", !open);
+                    }
+                    if open {
+                        const SHOW: usize = 12;
+                        let all = self.catalog.more.contains("examples-all");
+                        let mut toggle = false;
+                        ui.indent("examples-list", |ui| {
+                            ui.spacing_mut().item_spacing.y = 1.;
+                            for (name, path) in examples.iter().take(if all { usize::MAX } else { SHOW }) {
+                                if example_row(ui, name) {
+                                    let (dir, path) = (l.dir.clone(), path.clone());
+                                    *action = Some(Box::new(move |app, _| app.open_library_file(&dir, &path)));
+                                }
+                            }
+                            if examples.len() > SHOW {
+                                let label = if all {
+                                    "Show fewer".into()
+                                } else {
+                                    format!("Show all {} examples", examples.len())
+                                };
+                                toggle = quiet_link(ui, &label, "", false);
+                            }
+                        });
+                        if toggle {
+                            self.show_more("examples-all", !all);
                         }
                     }
-                    if examples.len() > FEW {
-                        let label = if all { "Fewer".into() } else { format!("{} more", examples.len() - FEW) };
-                        toggle = link(ui, &label, "");
-                    }
-                });
+                }
             }
-            if toggle {
-                self.show_more("examples", !all);
+
+            let board = architecture(&self.board);
+            let short_url = website(url);
+            let details_summary = if let Some((.., entry)) = known {
+                let mut parts = Vec::new();
+                if !entry.supports(board) {
+                    parts.push(format!("{} only", entry.architectures.join(", ")));
+                } else if entry.architectures.is_empty() || entry.architectures.iter().any(|a| a == "*") {
+                    parts.push("All boards".into());
+                } else {
+                    parts.push(board.to_owned());
+                }
+                if entry.dependents > 0 {
+                    parts.push(if entry.dependents == 1 {
+                        "1 lib".into()
+                    } else {
+                        format!("{} libs", entry.dependents)
+                    });
+                }
+                if !entry.license.is_empty() {
+                    parts.push(entry.license.clone());
+                }
+                parts.join(" · ")
+            } else if self.catalog.data.is_some() {
+                "Not in Arduino’s catalog".into()
+            } else {
+                String::new()
+            };
+
+            let has_details = known.is_some() || short_url.is_some() || self.catalog.data.is_some();
+            if has_details {
+                let open = self.catalog.more.contains("details");
+                if drawer_header(ui, "Details", &details_summary, open) {
+                    self.show_more("details", !open);
+                }
+                if open {
+                    ui.indent("details-list", |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.;
+                        if let Some((.., entry)) = known {
+                            fact(ui, "Board", |ui| {
+                                let text = if !entry.supports(board) {
+                                    format!("Made for {}", entry.architectures.join(", "))
+                                } else if entry.architectures.is_empty()
+                                    || entry.architectures.iter().any(|a| a == "*")
+                                {
+                                    "✓ All boards".into()
+                                } else {
+                                    format!("✓ {board}")
+                                };
+                                pair(ui, &text, "", DIM);
+                            });
+                            match entry.dependents {
+                                0 => {}
+                                1 => fact(ui, "Used by", |ui| pair(ui, "1 library", "", DIM)),
+                                n => fact(ui, "Used by", |ui| pair(ui, &format!("{n} libraries"), "", DIM)),
+                            }
+                            if !entry.license.is_empty() {
+                                fact(ui, "License", |ui| pair(ui, &entry.license, "", DIM));
+                            }
+                        } else if self.catalog.data.is_some() {
+                            fact(ui, "Source", |ui| pair(ui, "Not in Arduino’s catalog", "", DIM));
+                        }
+                        if let Some(short) = short_url {
+                            fact(ui, "Website", |ui| {
+                                if quiet_link(ui, short, &format!("Open {url} in your browser"), true) {
+                                    ui.ctx().open_url(OpenUrl::new_tab(url));
+                                }
+                            });
+                        }
+                    });
+                }
             }
-        }
-        if let Some((.., entry)) = known {
-            match entry.dependents {
-                0 => {}
-                1 => fact(ui, "Used by", |ui| line(ui, "1 library")),
-                n => fact(ui, "Used by", |ui| line(ui, &format!("{n} libraries"))),
-            }
-            if !entry.license.is_empty() {
-                fact(ui, "License", |ui| line(ui, &entry.license));
-            }
-        } else if self.catalog.data.is_some() {
-            fact(ui, "Source", |ui| line(ui, "Not in Arduino’s catalog"));
-        }
+        });
     }
 
     /// Add an include line to the main sketch.

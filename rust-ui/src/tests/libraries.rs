@@ -413,7 +413,13 @@ fn libraries_panel_searches_and_shows_what_adding_does() {
     app.install_libraries(vec![small("Servo", "1.10"), small("Local", "1.0")], true).unwrap();
     app.catalog.load(crate::catalog::tests::catalog());
     let view = dialog_labels(&mut app, &ctx);
-    assert!(view.contains("✓ In this project"), "1.10 is the catalog's 1.10.0: {view}");
+    assert!(
+        view.contains("Files")
+            && view.contains("Edit")
+            && !view.contains("Update · ")
+            && !view.contains("Change version"),
+        "1.10 is the catalog's 1.10.0: {view}"
+    );
     assert!(!view.lines().any(|l| l == "In this project"), "{view}");
 
     // Among search results there is no such heading.
@@ -519,6 +525,59 @@ fn libraries_name_their_headers_and_examples() {
     let mut listed = files;
     listed.get_mut("library.properties").unwrap().push_str("includes=B.h, A.h\n");
     assert_eq!(imported("DHT", listed, 0).unwrap().library.headers(), ["B.h", "A.h"]);
+}
+
+#[test]
+fn catalog_headers_show_all_with_copy_and_drawers_expand_on_click() {
+    let (_fixture, mut app, ctx) = desktop();
+    ctx.style_mut(|s| s.animation_time = 0.);
+    let files = BTreeMap::from([
+        (
+            "library.properties".to_owned(),
+            "name=MultiHdr\nversion=1.0.0\nincludes=One.h, Two.h, Three.h, Four.h, Five.h, Six.h\n".to_owned(),
+        ),
+        ("src/One.h".to_owned(), "#pragma once\n".to_owned()),
+        ("examples/esp32/Client/Client.ino".to_owned(), "void setup() {}\nvoid loop() {}\n".to_owned()),
+    ]);
+    app.install_library(imported("MultiHdr", files, 0).unwrap()).unwrap();
+    app.catalog.load(crate::catalog::tests::catalog());
+    app.open_libraries(Some("MultiHdr"));
+
+    let view = dialog_labels(&mut app, &ctx);
+    for header in ["<One.h>", "<Two.h>", "<Three.h>", "<Four.h>", "<Five.h>", "<Six.h>"] {
+        assert!(view.contains(header), "{header} should be shown without expanding: {view}");
+    }
+    assert!(view.contains("Examples") && view.contains("1 sketch"), "{view}");
+    assert!(!view.contains("Client"), "examples start collapsed: {view}");
+
+    let find = |app: &mut App, label: &str| {
+        frame(app, &ctx, vec![]);
+        text_shapes(frame(app, &ctx, vec![]))
+            .find(|(s, r, _)| s == label && r.left() < 400.)
+            .unwrap_or_else(|| panic!("{label} is not shown"))
+            .1
+    };
+    let ex = find(&mut app, "Examples");
+    click(&mut app, &ctx, ex.center());
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("Client") && view.contains("esp32"), "examples expand with board tag: {view}");
+
+    // Opening a catalog-only library shows a clickable Copy button beside its header.
+    let gfx = find(&mut app, "Adafruit GFX Library");
+    click(&mut app, &ctx, gfx.center());
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("<Adafruit_GFX.h>") && view.contains("Copy"), "{view}");
+    let copy = find(&mut app, "Copy");
+    click(&mut app, &ctx, copy.center());
+    assert_eq!(app.notice, "Copied #include <Adafruit_GFX.h>");
+    assert!(dialog_labels(&mut app, &ctx).contains("✓ Copied"));
+
+    // Details start collapsed and expand on click.
+    assert!(!dialog_labels(&mut app, &ctx).contains("Used by"));
+    let details = find(&mut app, "Details");
+    click(&mut app, &ctx, details.center());
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("Board") && view.contains("Used by"), "{view}");
 }
 
 #[test]

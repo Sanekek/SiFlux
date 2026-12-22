@@ -1441,20 +1441,6 @@ impl App {
             error: String::new(),
         });
     }
-    fn provider_status_dot(&self, provider: crate::provider::Provider) -> Color32 {
-        if self.agent.missing.contains(&provider) {
-            rgb(0x6c6e74)
-        } else if (provider.needs_key() && self.agent.keys.get(provider).is_none())
-            || (provider == self.agent.provider
-                && provider.detects_models()
-                && self.agent.catalog.checked()
-                && self.agent.catalog.names.is_empty())
-        {
-            AMBER
-        } else {
-            GREEN
-        }
-    }
     fn provider_meta(&self, provider: crate::provider::Provider) -> (&'static str, Color32) {
         if provider.client().is_some() {
             if self.agent.missing.contains(&provider) {
@@ -1468,6 +1454,11 @@ impl App {
             } else {
                 ("Needs key", AMBER)
             }
+        } else if provider == self.agent.provider
+            && self.agent.catalog.checked()
+            && self.agent.catalog.names.is_empty()
+        {
+            ("No models", AMBER)
         } else {
             ("Local", MUTED)
         }
@@ -1814,7 +1805,6 @@ impl App {
         let narrow = panel.width() < 310.;
         header.horizontal_centered(|ui| {
             let mut provider = self.agent.provider;
-            let dot_color = self.provider_status_dot(provider);
             let title = format!("{}▾", provider.label());
             let button = chat_button(
                 ui,
@@ -1822,7 +1812,7 @@ impl App {
                 ChatBtnStyle::Default,
                 self.agent.ready(),
                 28.,
-                Some(ChatIcon::Dot(dot_color)),
+                Some(ChatIcon::Provider(provider)),
                 false,
                 None,
             )
@@ -1841,13 +1831,12 @@ impl App {
                     for &choice in crate::provider::Provider::ALL.iter().filter(|p| p.group() == *group) {
                         let found = !self.agent.missing.contains(&choice);
                         let (meta, meta_color) = self.provider_meta(choice);
-                        let dot = self.provider_status_dot(choice);
                         let selected = provider == choice;
                         let mut res = chat_menu_row(
                             ui,
                             choice.label(),
                             Some((meta, meta_color)),
-                            Some(dot),
+                            Some(choice),
                             selected,
                             found,
                             false,

@@ -102,6 +102,20 @@ impl Provider {
         }
     }
 
+    /// Embedded 64 px brand icon. See `assets/providers`.
+    pub fn icon(self) -> &'static [u8] {
+        match self {
+            Self::Codex => include_bytes!("../assets/providers/codex.png"),
+            Self::ClaudeCode => include_bytes!("../assets/providers/claude-code.png"),
+            Self::OpenCode => include_bytes!("../assets/providers/opencode.png"),
+            Self::Ollama => include_bytes!("../assets/providers/ollama.png"),
+            Self::LmStudio => include_bytes!("../assets/providers/lmstudio.png"),
+            Self::Anthropic => include_bytes!("../assets/providers/anthropic.png"),
+            Self::OpenAi => include_bytes!("../assets/providers/openai.png"),
+            Self::OpenRouter => include_bytes!("../assets/providers/openrouter.png"),
+        }
+    }
+
     pub fn group(self) -> ProviderGroup {
         match self {
             Self::Codex | Self::ClaudeCode | Self::OpenCode => ProviderGroup::Cli,
@@ -451,6 +465,18 @@ mod tests {
         assert_eq!(catalog.names, ["claude-opus-5-5"]);
         catalog.reset();
         assert!(catalog.names.is_empty() && !catalog.checked() && !catalog.loading());
+    }
+
+    #[test]
+    fn every_provider_icon_decodes_and_is_distinct() {
+        let mut seen = Vec::new();
+        for &provider in Provider::ALL {
+            let icon = eframe::icon_data::from_png_bytes(provider.icon()).unwrap();
+            assert_eq!((icon.width, icon.height), (64, 64), "{provider:?}");
+            assert!(icon.rgba.chunks(4).any(|p| p[3] == 255), "{provider:?} is blank");
+            assert!(!seen.contains(&icon.rgba), "{provider:?} repeats an icon");
+            seen.push(icon.rgba);
+        }
     }
 
     #[test]

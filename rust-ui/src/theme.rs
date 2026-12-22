@@ -1,4 +1,5 @@
 //! Fusion palette and logical geometry from the original SiFlux desktop.
+use crate::provider::Provider;
 use eframe::egui::*;
 pub const fn rgb(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
@@ -247,22 +248,46 @@ impl ChatBtnStyle {
     }
 }
 
-/// Leading icon painted cleanly with vectors so it never depends on host
-/// font glyphs or triggers missing-glyph boxes.
+/// Leading icon painted from vectors or embedded images so it never depends on
+/// host font glyphs or triggers missing-glyph boxes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ChatIcon {
-    Dot(Color32),
+    Provider(Provider),
     Send,
     Stop,
     Turbo,
     Refresh,
 }
 
+/// Brand icon size in the header button and in the taller menu rows.
+const HEADER_ICON: f32 = 18.;
+const MENU_ICON: f32 = 20.;
+
+/// Paints a provider's brand icon, decoded once per context.
+fn paint_provider_icon(p: &Painter, center: Pos2, size: f32, provider: Provider, enabled: bool) {
+    let id = Id::new(("provider-icon", provider.id()));
+    let cached = p.ctx().data(|d| d.get_temp::<TextureHandle>(id));
+    let texture = cached.unwrap_or_else(|| {
+        // Compiled-in files. A test decodes every one.
+        let icon =
+            eframe::icon_data::from_png_bytes(provider.icon()).expect("embedded provider icon is a valid PNG");
+        let image = ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
+        let options = TextureOptions::LINEAR.with_mipmap_mode(Some(TextureFilter::Linear));
+        let texture = p.ctx().load_texture(provider.id(), image, options);
+        p.ctx().data_mut(|d| d.insert_temp(id, texture.clone()));
+        texture
+    });
+    // Snap to whole pixels so small marks stay sharp.
+    let scale = p.pixels_per_point();
+    let min = ((center - Vec2::splat(size / 2.)) * scale).round() / scale;
+    let tint = if enabled { Color32::WHITE } else { Color32::WHITE.gamma_multiply(0.4) };
+    let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
+    p.image(texture.id(), Rect::from_min_size(min, Vec2::splat(size)), uv, tint);
+}
+
 pub fn paint_chat_icon(p: &Painter, center: Pos2, icon: ChatIcon, color: Color32) {
     match icon {
-        ChatIcon::Dot(dot) => {
-            p.circle_filled(center, 3.0, dot);
-        }
+        ChatIcon::Provider(provider) => paint_provider_icon(p, center, HEADER_ICON, provider, true),
         ChatIcon::Send => {
             // Crisp Enter/return arrow symbol (↵).
             let stroke = Stroke::new(1.5_f32, color);
@@ -365,7 +390,11 @@ pub fn chat_button(
 ) -> Response {
     let font = FontId::monospace(13.);
     let pad_x = 9.;
-    let icon_w = if icon.is_some() { 14. } else { 0. };
+    let (icon_w, icon_x) = match icon {
+        Some(ChatIcon::Provider(_)) => (HEADER_ICON + 3., HEADER_ICON / 2.),
+        Some(_) => (14., 5.5),
+        None => (0., 0.),
+    };
     let chev_w = if chevron { 14. } else { 0. };
     let has_text = !label.is_empty();
     let text_gap = if icon.is_some() && has_text { 4. } else { 0. };
@@ -388,7 +417,7 @@ pub fn chat_button(
     }
     let mut left = rect.left() + pad_x;
     if let Some(ic) = icon {
-        let center = if has_text { pos2(left + 5.5, rect.center().y) } else { rect.center() };
+        let center = if has_text { pos2(left + icon_x, rect.center().y) } else { rect.center() };
         paint_chat_icon(p, center, ic, fg);
         left += icon_w + text_gap;
     }
@@ -421,14 +450,15 @@ pub fn chat_menu_row(
     ui: &mut Ui,
     label: &str,
     meta: Option<(&str, Color32)>,
-    dot: Option<Color32>,
+    provider: Option<Provider>,
     selected: bool,
     enabled: bool,
     check_right: bool,
 ) -> Response {
     let width = ui.available_width().max(120.);
+    let height = if provider.is_some() { 36. } else { 28. };
     let (rect, mut res) =
-        ui.allocate_exact_size(vec2(width, 28.), if enabled { Sense::click() } else { Sense::hover() });
+        ui.allocate_exact_size(vec2(width, height), if enabled { Sense::click() } else { Sense::hover() });
     if enabled {
         res = res.on_hover_cursor(CursorIcon::PointingHand);
     }
@@ -445,9 +475,9 @@ pub fn chat_menu_row(
         p.rect(rect, 2., fill, stroke, StrokeKind::Inside);
     }
     let mut left = rect.left() + 8.;
-    if let Some(color) = dot {
-        p.circle_filled(pos2(left + 3., rect.center().y), 3.0, color);
-        left += 14.;
+    if let Some(provider) = provider {
+        paint_provider_icon(p, pos2(left + MENU_ICON / 2., rect.center().y), MENU_ICON, provider, enabled);
+        left += MENU_ICON + 10.;
     }
     let mut right = rect.right() - 8.;
     if check_right && selected {

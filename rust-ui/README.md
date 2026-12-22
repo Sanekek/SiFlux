@@ -39,6 +39,14 @@ ISC, BSD, MIT and Apache notices. Host fonts are read from fixed system paths
 and are not bundled by this project. No release
 or system library redistribution is approved.
 
+The [assistant icons](assets/providers) are 64 px renders of eight SVGs from
+[Lobe Icons](https://github.com/lobehub/lobe-icons) 1.107.0, made with
+`rsvg-convert`. Single-color marks are tinted light gray for the dark theme.
+The files are MIT and keep their [license](assets/providers/LICENSE). The
+logos remain trademarks of their owners and only identify each backend.
+Review each owner's brand terms before any redistribution. eframe's existing
+PNG decoder reads them, so no dependency was added.
+
 **Other folder…** uses the Linux desktop FileChooser portal and the configured
 folder chooser. The [embedded helper](src/folder.py) runs only on request
 with the system Python 3 in isolated mode. It uses GNOME's maintained
@@ -1124,7 +1132,9 @@ Choose the backend from the menu on the panel title. Switching starts a new
 chat. Every backend gets the same prompt, scope, secret filter and limits,
 and must return one reply matching [`reply.json`](src/reply.json). SiFlux
 validates it and applies nothing until it passes the shared review. No
-client binary is bundled, and SiFlux never handles client sign-in.
+client binary is bundled, and SiFlux never handles client sign-in. The menu
+shows each backend's icon with its status in words. Backends that are not
+installed are dimmed.
 
 | Backend | Connection | Setup |
 | --- | --- | --- |

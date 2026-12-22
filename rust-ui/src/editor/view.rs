@@ -164,8 +164,8 @@ impl Keys {
         Some(match key {
             Key::ArrowLeft if far => Move::LineStart,
             Key::ArrowRight if far => Move::LineEnd,
-            Key::ArrowUp if far => Move::Start,
-            Key::ArrowDown if far => Move::End,
+            Key::ArrowUp if far && !m.alt => Move::Start,
+            Key::ArrowDown if far && !m.alt => Move::End,
             Key::ArrowLeft if word => Move::WordLeft,
             Key::ArrowRight if word => Move::WordRight,
             Key::ArrowLeft => Move::Left,

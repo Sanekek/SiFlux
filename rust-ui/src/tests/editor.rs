@@ -214,6 +214,29 @@ fn several_carets_type_at_once() {
 }
 
 #[test]
+fn a_mac_has_its_own_keys() {
+    let (_fixture, mut app, ctx) = code("one two\nthree f|our\nfive six");
+    ctx.set_os(eframe::egui::os::OperatingSystem::Mac);
+    let command = Modifiers::COMMAND;
+    for (name, modifiers, expected) in [
+        (Key::ArrowLeft, Modifiers::ALT, "one two\nthree |four\nfive six"),
+        (Key::ArrowRight, Modifiers::ALT, "one two\nthree four|\nfive six"),
+        (Key::ArrowLeft, command, "one two\n|three four\nfive six"),
+        (Key::ArrowDown, command | Modifiers::ALT, "one two\n|three four\n|five six"),
+        (Key::ArrowUp, command | Modifiers::ALT, "|one two\n|three four\n|five six"),
+        (Key::Escape, PLAIN, "|one two\nthree four\nfive six"),
+        (Key::ArrowDown, command, "one two\nthree four\nfive six|"),
+        (Key::ArrowUp, command | Modifiers::SHIFT, "‹one two\nthree four\nfive six›"),
+        (Key::ArrowUp, command, "|one two\nthree four\nfive six"),
+        (Key::ArrowDown, Modifiers::ALT, "three four\n|one two\nfive six"),
+        (Key::Delete, command, "three four\n|\nfive six"),
+    ] {
+        press(&mut app, &ctx, name, modifiers);
+        assert_eq!(marked(&app), expected, "{name:?} {modifiers:?}");
+    }
+}
+
+#[test]
 fn the_pointer_selects_characters_words_and_lines() {
     let (_fixture, mut app, ctx) = code("|int é = foo(1);\n\tbar();\nend");
     let at = place(&mut app, &ctx, 0, 9);

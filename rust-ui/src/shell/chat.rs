@@ -855,32 +855,16 @@ impl App {
                                 if show_search {
                                     let search_id = ui.id().with("model-filter");
                                     let (srect, _) = ui.allocate_exact_size(vec2(left_w, 30.), Sense::hover());
-                                    let focused = ui.memory(|m| m.has_focus(search_id));
-                                    paint_search_icon(
-                                        ui.painter(),
-                                        pos2(srect.left() + 10., srect.center().y),
-                                        if focused { TEAL } else { MUTED },
-                                    );
-                                    let field_rect = Rect::from_min_max(
-                                        pos2(srect.left() + 24., srect.top() + 3.),
-                                        pos2(srect.right() - 4., srect.bottom() - 4.),
-                                    );
-                                    let resp = pane(ui, field_rect, "model-search-pane").add(
-                                        TextEdit::singleline(&mut self.panes.model_search)
-                                            .id(search_id)
-                                            .hint_text(RichText::new("Search models…").color(MUTED))
-                                            .frame(false)
-                                            .desired_width(field_rect.width()),
+                                    let resp = search_line(
+                                        ui,
+                                        srect,
+                                        search_id,
+                                        TextEdit::singleline(&mut self.panes.model_search),
+                                        "Search models…",
                                     );
                                     if model_btn.clicked() {
                                         resp.request_focus();
                                     }
-                                    let line_color = if focused { SIM } else { BORDER };
-                                    ui.painter().hline(
-                                        srect.x_range(),
-                                        srect.bottom() - 1.,
-                                        Stroke::new(if focused { 1.5_f32 } else { 1_f32 }, line_color),
-                                    );
                                     ui.add_space(4.);
                                 }
                                 let mut any = false;

@@ -345,6 +345,9 @@ impl App {
         }
     }
     fn workspace(&mut self, ui: &mut Ui) {
+        if self.wiring || self.dialog.is_some() || self.active.is_empty() {
+            self.editor.search.close();
+        }
         if let Some(pending) = &mut self.agent.pending {
             if let Some(accept) = pending.review.show(ui) {
                 self.decide_wiring(accept);
@@ -395,8 +398,7 @@ impl App {
         let find = if comparing {
             Rect::from_min_max(pos2(bar.right(), bar.top()), bar.max)
         } else {
-            let Some(code) = self.project.text(&self.active) else { return };
-            self.editor.search(ui, bar, code)
+            self.code_search(ui, bar)
         };
         let strip = Rect::from_min_max(bar.min + vec2(3., 0.), pos2(find.left() - 33., bar.bottom()));
         let mut tabs = pane(ui, strip, "tabs");

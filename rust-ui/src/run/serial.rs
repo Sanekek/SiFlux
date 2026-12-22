@@ -91,10 +91,10 @@ impl Icon {
     fn with_hint(self, ui: &mut Ui, preview: bool, enabled: bool, hint: &str) -> bool {
         let (name, tip, selected) = match self {
             Self::Follow(on) => ("Autoscroll", "Follow new output as it arrives.", Some(on)),
-            Self::Time(on) => ("Timestamps", "Show estimated line times at the selected 8N1 baud rate.", Some(on)),
+            Self::Time(on) => ("Timestamps", "Show estimated line times at the selected baud rate.", Some(on)),
             Self::Copy => ("Copy output", "Copy displayed lines with the current filter and timestamps.", None),
             Self::Send => ("Send", "Send message (Enter).", None),
-            Self::Clear => ("Clear output", "Hide output so far. Replay restores retained bytes.", None),
+            Self::Clear => ("Clear output", "Hide output so far.", None),
         };
         let response = ui.add_enabled(enabled, |ui: &mut Ui| {
             let (_, rect) = ui.allocate_space(vec2(28., 26.));
@@ -296,7 +296,7 @@ impl SerialView {
 }
 
 impl Monitor {
-    pub(super) fn replay_controls(&mut self, ui: &mut Ui) {
+    pub(super) fn serial_controls(&mut self, ui: &mut Ui) {
         if self.baud == 0 {
             self.baud = 9600;
         }
@@ -311,11 +311,9 @@ impl Monitor {
         } else {
             omitted + self.result["measurement"]["uart_omitted"].as_u64().unwrap_or(0)
         };
-        let has_bytes = !stream.1.is_empty();
         let total = omitted + stream.1.len() as u64;
         let physical_status =
             self.physical.as_ref().map(|p| (p.status_label(), p.location.clone(), p.rx_burst, p.tx_error.clone()));
-        let busy = self.busy();
         let mut disconnect = false;
         let mut connect = false;
         let prev_baud = self.baud;
@@ -337,10 +335,6 @@ impl Monitor {
                 if ui.button(label).on_hover_text(tip).clicked() {
                     connect = true;
                 }
-            }
-            if !physical_active && !on_board && ui.add_enabled(!busy && has_bytes, Button::new("Replay 8N1")).clicked() {
-                view.cleared = 0;
-                self.playback = Some(Instant::now());
             }
             baud_picker(ui, &mut self.baud, &mut view.baud_draft, physical_active);
             ui.add(Label::new(RichText::new(format!("{total} bytes · {omitted} omitted")).weak()).truncate());
@@ -463,15 +457,6 @@ impl Monitor {
         let stream = self.physical.as_ref().map_or(&self.uart, |p| &p.data);
         let omitted = stream.0.saturating_sub(stream.1.len() as u64);
         let view = &mut self.serial;
-        let mut n = stream.1.len();
-        if let Some(start) = self.playback {
-            n = n.min((start.elapsed().as_secs_f32() * self.baud as f32 / 10.) as usize);
-            if n < stream.1.len() {
-                ui.ctx().request_repaint_after(Duration::from_millis(16));
-            } else {
-                self.playback = None;
-            }
-        }
         let (resume, output) = ui
             .horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
@@ -480,9 +465,8 @@ impl Monitor {
                     ui,
                     ui.make_persistent_id("serial-search"),
                     &mut view.query,
-                    "Search output",
+                    "Search output…",
                     vec2(width, 26.),
-                    ACCENT,
                 );
                 ui.add_space(4.);
                 let toggle = Icon::Follow(view.options.follow).button(ui, self.preview, true);
@@ -490,11 +474,11 @@ impl Monitor {
                 let resume = toggle && view.options.follow;
                 view.options.timestamps ^= Icon::Time(view.options.timestamps).button(ui, self.preview, true);
                 ui.separator();
-                let mut output = view.output(&stream.1[..n], omitted, self.baud);
+                let mut output = view.output(&stream.1, omitted, self.baud);
                 if Icon::Copy.button(ui, self.preview, !output.is_empty()) {
                     ui.ctx().copy_text(output.clone());
                 }
-                let end = omitted + n as u64;
+                let end = omitted + stream.1.len() as u64;
                 if Icon::Clear.button(ui, self.preview, end > view.cleared) {
                     view.cleared = end;
                     output.clear();
@@ -694,7 +678,6 @@ fn toolbar_fits_minimum_window() {
     let mut monitor = Monitor::preview_serial("test".into());
     monitor.result = json!({"measurement": {}});
     monitor.serial.query = "test".into();
-    monitor.playback = None;
     let input =
         RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840., 197.))), ..Default::default() };
     let output = ctx.run(input, |ctx| {
@@ -702,7 +685,8 @@ fn toolbar_fits_minimum_window() {
     });
     for s in output.shapes {
         if let Shape::Text(t) = s.shape {
-            let rect = Rect::from_min_size(t.pos, t.galley.size());
+            // Right-aligned text grows to the left of its position.
+            let rect = t.galley.rect.translate(t.pos.to_vec2());
             assert!(s.clip_rect.contains_rect(rect), "{} {rect:?} {:?}", t.galley.text(), s.clip_rect);
         }
     }
@@ -713,7 +697,6 @@ fn autoscroll_pauses_and_resumes() {
     let ctx = Context::default();
     crate::theme::setup(&ctx);
     let mut monitor = Monitor::preview_serial("first\n".into());
-    monitor.playback = None;
     let frame = |monitor: &mut Monitor, events| {
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840., 197.))),
@@ -758,7 +741,6 @@ fn serial_render_benchmark() {
     let ctx = Context::default();
     crate::theme::setup(&ctx);
     let mut monitor = Monitor::preview_serial(String::new());
-    monitor.playback = None;
     let data = (0..9216).map(|i| format!("SF {i:04} {i:0110}\r\n")).collect::<String>();
     for size in [65536, 524288, 1048576] {
         let mut samples = vec![];
@@ -796,7 +778,6 @@ fn serial_replay_1mbps_60s() {
     let ctx = Context::default();
     crate::theme::setup(&ctx);
     let mut monitor = Monitor::preview_serial(String::new());
-    monitor.playback = None;
 
     let mut ring: Vec<u8> = Vec::with_capacity(RING_LIMIT);
     let mut total: u64 = 0;
@@ -837,7 +818,7 @@ fn serial_replay_1mbps_60s() {
         let t0 = Instant::now();
         let out = ctx.run(input, |ctx| {
             CentralPanel::default().show(ctx, |ui| {
-                monitor.replay_controls(ui);
+                monitor.serial_controls(ui);
                 monitor.serial(ui, false);
             });
         });
@@ -894,7 +875,6 @@ fn following_tail_stays_visible_when_short_records_roll_out() {
     let ctx = Context::default();
     crate::theme::setup(&ctx);
     let mut monitor = Monitor::preview_serial(String::new());
-    monitor.playback = None;
     for count in [1000, 1000, 1000, 500, 300, 200] {
         let data = format!("{}latest-{count}\r\n", "old\r\n".repeat(count));
         monitor.uart = (10000, data.into_bytes());

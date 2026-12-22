@@ -148,7 +148,6 @@ pub struct Monitor {
     build: build_view::BuildView,
     pub jump: Option<(String, usize)>,
     serial: serial::SerialView,
-    playback: Option<Instant>,
     pub baud: u32,
     pub zoom: bool,
     preview: bool,
@@ -227,7 +226,6 @@ impl Monitor {
     pub(crate) fn set_physical(&mut self, session: crate::device::serial::Physical) {
         self.baud = session.baud;
         self.serial.cleared = 0;
-        self.playback = None;
         self.physical = Some(session);
     }
     pub(crate) fn disconnect_physical(&mut self) {
@@ -418,7 +416,6 @@ impl Monitor {
         out.tab = 2;
         out.baud = 115200;
         out.uart = (text.len() as u64, text.into_bytes());
-        out.playback = Some(Instant::now());
         out.data = "Dev preview · sample serial stream".into();
         out.preview = true;
         out
@@ -484,8 +481,10 @@ impl Monitor {
             295.
         } else if self.physical.is_some() {
             460.
-        } else {
+        } else if matches!(self.destination, Destination::Board(_)) {
             410.
+        } else {
+            320.
         };
         let second_line = (self.tab == 0 || self.tab == 2) && area.width() - left < controls_need;
         if self.tab == 0 || self.tab == 2 {
@@ -501,7 +500,7 @@ impl Monitor {
             if self.tab == 0 {
                 self.build.controls(&mut pane(ui, controls, "build-controls"));
             } else {
-                self.replay_controls(&mut pane(ui, controls, "serial-replay"));
+                self.serial_controls(&mut pane(ui, controls, "serial-controls"));
             }
         }
         let rect = Rect::from_min_max(r.min + vec2(0., if second_line { 73. } else { 41. }), r.max);

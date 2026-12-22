@@ -514,7 +514,10 @@ impl App {
             }
         } else if idle && plain(Key::B) {
             self.ask_build(ctx, false, None)
-        } else if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.canvas.clear_inspection() {
+        } else if ctx.input(|i| i.key_pressed(Key::Escape))
+            && !self.editor.search.takes_escape()
+            && !self.canvas.clear_inspection()
+        {
             self.stop_run()
         }
     }

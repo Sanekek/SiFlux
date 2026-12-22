@@ -14,6 +14,8 @@ pub const FIELD: Color32 = rgb(0x151618);
 pub const BUTTON_BORDER: Stroke = Stroke { width: 1., color: rgb(0x454649) };
 /// Simulator destination accent; USB board destinations use [`TEAL`].
 pub const SIM: Color32 = rgb(0x8fa8ff);
+/// The line below a search in use, darker than its [`SIM`] icon.
+const SEARCH_LINE: Color32 = rgb(0x7389d6);
 /// Accent for USB boards, selection and progress.
 pub const TEAL: Color32 = rgb(0x48d4be);
 pub const SEP: Stroke = Stroke { width: 1., color: BORDER };
@@ -785,62 +787,64 @@ pub fn show_diff(ui: &mut Ui, diff: &str) {
     });
 }
 
-pub fn search_field(
-    ui: &mut Ui,
-    id: Id,
-    query: &mut String,
-    hint: &str,
-    size: Vec2,
-    focus_color: Color32,
-) -> Response {
-    let (_, rect) = ui.allocate_space(size);
-    let p = ui.painter().clone();
-    let radius = ui.visuals().widgets.inactive.corner_radius;
-    p.rect_filled(rect, radius, PAPER);
-    let mut field = rect;
-    let mut cleared = false;
-    if !query.is_empty() {
-        let (input, clear) = rect.split_left_right_at_x(rect.right() - 26.);
-        field = input;
-        let button = ui.interact(clear, id.with("clear"), Sense::click());
-        button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), "Clear search"));
-        if button.hovered() || button.has_focus() {
-            p.circle_filled(clear.center(), 9., BORDER);
-        }
-        text(&p, clear.center(), Align2::CENTER_CENTER, "×", 15., INK);
-        if button.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Clear search").clicked() {
-            query.clear();
-            cleared = true;
-        }
-    }
-    let mut edit = pane(ui, field, "search").add(
-        TextEdit::singleline(query)
-            .id(id)
+/// A search on one line without a box: an icon, the text and a line below them.
+pub fn search_line(ui: &mut Ui, rect: Rect, id: Id, edit: TextEdit, hint: &str) -> Response {
+    search_line_in(ui, rect, rect, id, edit, hint)
+}
+
+/// The text only takes `room`, and the line is as wide as `rect`.
+fn search_line_in(ui: &mut Ui, rect: Rect, room: Rect, id: Id, edit: TextEdit, hint: &str) -> Response {
+    let icon = ui.interact(rect.with_max_x(rect.left() + 24.), id.with("icon"), Sense::CLICK);
+    let field = Rect::from_min_max(room.min + vec2(24., 3.), room.max - vec2(4., 4.));
+    let edit = pane(ui, field, "search-line").add(
+        edit.id(id)
             .hint_text(RichText::new(hint).color(MUTED))
-            .char_limit(256)
             .frame(false)
-            .margin(Margin { left: 28, right: 5, top: 0, bottom: 0 })
+            .desired_width(field.width())
             .min_size(field.size())
-            .desired_width(field.width() - 33.)
             .vertical_align(Align::Center),
     );
+    if icon.on_hover_cursor(CursorIcon::Text).clicked() {
+        edit.request_focus();
+    }
+    let focused = edit.has_focus();
+    let p = ui.painter();
+    paint_search_icon(p, pos2(rect.left() + 10., rect.center().y), if focused { SIM } else { MUTED });
+    let line = if focused { Stroke::new(1.5_f32, SEARCH_LINE) } else { Stroke::new(1_f32, BORDER) };
+    p.hline(rect.x_range(), rect.bottom() - 1., line);
+    edit
+}
+
+/// Draws a button that empties a search with text in it. Returns the room before it, and whether it was used.
+fn clear_search(ui: &Ui, rect: Rect, id: Id, query: &mut String) -> (Rect, bool) {
+    if query.is_empty() {
+        return (rect, false);
+    }
+    let p = ui.painter();
+    let (field, clear) = rect.split_left_right_at_x(rect.right() - 26.);
+    let button = ui.interact(clear, id.with("clear"), Sense::click());
+    button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), "Clear search"));
+    if button.hovered() || button.has_focus() {
+        p.circle_filled(clear.center(), 9., BORDER);
+    }
+    text(p, clear.center(), Align2::CENTER_CENTER, "×", 15., INK);
+    let cleared = button.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Clear search").clicked();
+    if cleared {
+        query.clear();
+    }
+    (field, cleared)
+}
+
+/// A [`search_line`] with a button that empties it.
+pub fn search_field(ui: &mut Ui, id: Id, query: &mut String, hint: &str, size: Vec2) -> Response {
+    let (_, rect) = ui.allocate_space(size);
+    let (field, cleared) = clear_search(ui, rect, id, query);
+    let edit = TextEdit::singleline(query).char_limit(256);
+    let mut edit = search_line_in(ui, rect, field, id, edit, hint);
     if cleared {
         edit.mark_changed();
         edit.request_focus();
     }
-    let accent = if edit.has_focus() { focus_color } else { MUTED };
-    let border = if edit.has_focus() {
-        focus_color
-    } else if edit.hovered() {
-        MUTED
-    } else {
-        BORDER
-    };
-    p.rect_stroke(rect, radius, Stroke::new(1_f32, border), StrokeKind::Inside);
-    let center = rect.left_center() + vec2(12., -1.);
-    let stroke = Stroke::new(1.5_f32, accent);
-    p.circle_stroke(center, 4.5, stroke);
-    p.line_segment([center + vec2(3., 3.), center + vec2(7., 7.)], stroke);
     edit
 }
 

@@ -23,7 +23,7 @@ fn inspector_filters_the_design_and_marks_replay_separately() {
     assert_eq!(digital, ["D2", "D3", "D8", "D5", "D12", "D13"]);
     dialog_click(&mut app, &ctx, "Outputs");
     assert!(!pins(&mut app).iter().any(|l| l == "D2"));
-    dialog_click(&mut app, &ctx, "Find pin or component");
+    dialog_click(&mut app, &ctx, "Find pin or component…");
     frame(&mut app, &ctx, vec![Event::Text("GrEeN".into())]);
     let filtered = pins(&mut app);
     assert!(filtered.iter().any(|l| l == "D12") && !filtered.iter().any(|l| l == "D13"), "{filtered:?}");

@@ -567,15 +567,9 @@ impl Canvas {
         let s = &mut self.inspector;
         s.hovered = None;
         self.live.hovered = None;
-        let hint = if ui.available_width() < 220. { "Find pin" } else { "Find pin or component" };
-        let search = search_field(
-            ui,
-            ui.id().with("pin-search"),
-            &mut s.query,
-            hint,
-            vec2(ui.available_width(), 30.),
-            FOCUS,
-        );
+        let hint = if ui.available_width() < 220. { "Find pin…" } else { "Find pin or component…" };
+        let search =
+            search_field(ui, ui.id().with("pin-search"), &mut s.query, hint, vec2(ui.available_width(), 30.));
         if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
             s.query.clear();
         }

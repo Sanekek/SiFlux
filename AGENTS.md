@@ -9,9 +9,9 @@ everything. Windows and macOS lack a few features, see
 
 | Path | Contents |
 | --- | --- |
-| `src/` | Engine: `scoring` and `circuit` (verdicts), `design` (wiring), `live` (simulators, AVR debugger), `desktop` (API for the UI, `ports` for devices), `exercise` (repair sessions), `library`, `process`, `platform` (files, locks, processes and build tools per system), `cli` |
+| `src/` | Engine: `scoring` and `circuit` (verdicts), `design` (wiring), `live` (simulators, AVR debugger), `desktop` (API for the UI, `ports` for devices), `exercise` (repair sessions), `language` (code helper: clangd client), `library`, `process`, `platform` (files, locks, processes and build tools per system), `cli` |
 | `avr/` | AVR simulator, a library without dependencies. See [avr](docs/avr.md) before changing it |
-| `rust-ui/src/` | Desktop: `app`, `shell` (layout), `canvas`, `run`, `project`, `libraries`, `debugger`, `assistant`, `markdown` (assistant replies), `device`, `setup`, `tests` |
+| `rust-ui/src/` | Desktop: `app`, `shell` (layout), `editor`, `canvas`, `run`, `project`, `libraries`, `debugger`, `assistant`, `markdown` (assistant replies), `device`, `setup`, `tests` |
 | `tools/` | Pinned downloads, ESP32 installers and QEMU additions |
 | `tests/` | Rust and Python tests, `recorded/` simulator traces |
 | `fixtures/` | Sample sketches and circuits |
@@ -40,9 +40,10 @@ cargo test --workspace --offline
 | After changing | Also run |
 | --- | --- |
 | Builds, simulators, scoring | `python3 tests/simulator.py avr` (2 min), or `esp32` (10 min). Both take a name filter |
+| Code helper | `python3 tests/simulator.py code` (1 min, needs the ESP32 tools and the code helper) |
 | `avr/` | `python3 tests/avr.py` (30 s, needs the [simavr source](docs/avr.md#how-it-is-checked), takes a name filter) |
 | Repair sessions or the CLI | `cargo build --release --workspace`, then `python3 tests/repair.py` and `tests/wiring.py` |
-| Compiler setup | `SIFLUX_TOOLS=/new/folder cargo test -p siflux installs_from_arduino -- --ignored` (downloads 75 MB) |
+| Compiler setup | `SIFLUX_TOOLS=/new/folder cargo test -p siflux installs_from_arduino -- --ignored` (downloads 75 MB), then the same with `installs_the_code_helper` (118 MB) |
 | ESP32 installers | `python3 tests/esp32_installer.py` |
 | Docs | `python3 tools/check_docs.py` |
 

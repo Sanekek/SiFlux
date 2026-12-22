@@ -1,6 +1,6 @@
 """Run the ignored simulator tests against disposable copies of the installed tools.
 
-    python3 tests/simulator.py [avr|esp32] [NAME_FILTER]
+    python3 tests/simulator.py [avr|esp32|code] [NAME_FILTER]
 
 Real compilers and simulators run offline. The installation itself is only read."""
 import concurrent.futures
@@ -62,7 +62,7 @@ def installation():
 
 def clone(source, target, kind):
     target.mkdir(mode=0o700)
-    items = [p for p in source.iterdir() if p.name not in SKIP and (kind == "esp32" or not p.name.startswith("esp"))]
+    items = [p for p in source.iterdir() if p.name not in SKIP and (kind != "avr" or not p.name.startswith("esp"))]
     if sys.platform == "linux":
         # Copy-on-write where the filesystem has it, so a multi-gigabyte tool folder costs nothing.
         subprocess.run(["cp", "-a", "--reflink=auto", *items, target], check=True)
@@ -76,7 +76,7 @@ def clone(source, target, kind):
 
 def main():
     kind = sys.argv[1] if len(sys.argv) > 1 else "avr"
-    if kind not in ("avr", "esp32"):
+    if kind not in ("avr", "esp32", "code"):
         raise SystemExit(__doc__)
     source = installation()
     queue = list(tests(wanted(kind, sys.argv[2] if len(sys.argv) > 2 else "")))

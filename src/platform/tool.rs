@@ -10,10 +10,13 @@ pub struct Tool {
     pub child: Child,
     #[cfg(windows)]
     job: windows::Job,
+    /// The tool ends when this closes.
+    #[cfg(any(target_os = "macos", all(test, unix)))]
+    guard: Option<io::PipeWriter>,
 }
 
 impl Tool {
-    /// `prepare` adds arguments and pipes. The tool sees no settings of the user, and `home` is
+    /// `prepare` adds arguments and pipes. Without a pipe the tool reads nothing. It sees no settings of the user, and `home` is
     /// its home and temporary folder.
     pub fn start(program: &Path, home: &Path, prepare: impl FnOnce(&mut Command)) -> io::Result<Self> {
         let mut cmd = system::command(program);
@@ -64,7 +67,11 @@ mod system {
     }
 
     pub fn start(mut cmd: Command) -> io::Result<Tool> {
-        Ok(Tool { child: cmd.spawn()? })
+        Ok(Tool {
+            child: cmd.spawn()?,
+            #[cfg(test)]
+            guard: None,
+        })
     }
 
     pub fn stop(tool: &mut Tool) -> io::Result<()> {
@@ -85,30 +92,35 @@ mod system {
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod guard {
     use super::*;
-    use std::os::unix::process::CommandExt;
+    use std::os::{
+        fd::{AsRawFd, RawFd},
+        unix::process::CommandExt,
+    };
 
     pub fn command(program: &Path) -> Command {
         let mut cmd = Command::new(program);
-        cmd.stdin(Stdio::piped()).process_group(0);
-        // SAFETY: `fork_tool` makes only async-signal-safe system calls and allocates nothing.
-        unsafe { cmd.pre_exec(|| fork_tool()) };
+        cmd.stdin(Stdio::null()).process_group(0);
         cmd
     }
 
     pub fn start(mut cmd: Command) -> io::Result<Tool> {
-        Ok(Tool { child: cmd.spawn()? })
+        let (end, guard) = io::pipe()?;
+        let end_fd = end.as_raw_fd();
+        // SAFETY: `fork_tool` makes only async-signal-safe system calls and allocates nothing.
+        unsafe { cmd.pre_exec(move || fork_tool(end_fd)) };
+        Ok(Tool { child: cmd.spawn()?, guard: Some(guard) })
     }
 
     pub fn stop(tool: &mut Tool) -> io::Result<()> {
-        drop(tool.child.stdin.take());
+        drop(tool.guard.take());
         Ok(())
     }
 
     /// Returns only in the tool, which then starts its program.
     ///
     /// # Safety
-    /// Call it between fork and exec, with the pipe from SiFlux as standard input.
-    unsafe fn fork_tool() -> io::Result<()> {
+    /// Call it between fork and exec, with the reading end of the pipe from SiFlux.
+    unsafe fn fork_tool(end: RawFd) -> io::Result<()> {
         // SAFETY: plain system calls on descriptors and processes that this process owns.
         unsafe {
             let tool = libc::fork();
@@ -116,19 +128,15 @@ mod guard {
                 return Err(io::Error::last_os_error());
             }
             if tool == 0 {
-                let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY);
-                if libc::setpgid(0, 0) < 0 || null < 0 || libc::dup2(null, 0) < 0 || libc::close(null) < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                return Ok(());
+                return if libc::setpgid(0, 0) < 0 { Err(io::Error::last_os_error()) } else { Ok(()) };
             }
             // The tool sets its group too. Whoever is first does it in time.
             libc::setpgid(tool, tool);
             // SiFlux waits for the end of these pipes, which only the tool may hold.
-            for fd in 1..libc::getdtablesize().min(65536) {
+            for fd in (0..libc::getdtablesize().min(65536)).filter(|fd| *fd != end) {
                 libc::close(fd);
             }
-            let mut pipe = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+            let mut pipe = libc::pollfd { fd: end, events: libc::POLLIN, revents: 0 };
             loop {
                 let mut ended: libc::siginfo_t = std::mem::zeroed();
                 let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;

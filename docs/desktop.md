@@ -11,15 +11,22 @@ libxkbcommon and procfs. On Windows and macOS some features are
 | `SIFLUX_HOME` | `SiFlux` in your home folder | Private sketchbook, open only to you |
 | `SIFLUX_TOOLS` | [Depends on the system](setup.md#avr-tools) | Compiler and simulator tools |
 
-Run one window per sketchbook, on a local filesystem. Keep backups: saving
-replaces the whole project directory. Hidden files in the sketchbook hold
-preferences, recovery drafts, trust records, original libraries
-(`.siflux-libraries`), the library catalog (`.siflux-catalog`) and chats.
+Run one window per sketchbook, on a local filesystem. Hidden files in the
+sketchbook hold preferences, the last session, recovery drafts, trust records,
+original libraries (`.siflux-libraries`), the library catalog
+(`.siflux-catalog`) and chats.
 
-A recovery draft is written 700 ms after the last edit and reopens as an
-unsaved copy. If a save is interrupted, inspect `.siflux-stage` and
-`.rust-draft*` before changing anything. Windows needs three steps to replace a
-folder. If one is interrupted, SiFlux puts the folder back when it next opens.
+- **Files.** A project shows its text files: `.ino`, `.h`, `.hpp`, `.c`, `.cpp`,
+  `.S`, `.md` and others. Saving writes only what changed. Folders, pictures and
+  whatever else is in the project stay as they are.
+- **Failed saves.** If a file cannot be written, SiFlux puts the others back and
+  says why.
+- **Other programs.** When you come back to the window, SiFlux takes over files
+  that changed on disk. If you changed the same file too, it asks which version
+  to keep.
+- **Next start.** The last project opens again with its tabs and carets. Edits
+  that you had not saved are still there, because a recovery draft is written
+  700 ms after the last one.
 
 ## Shortcuts
 
@@ -29,10 +36,8 @@ folder. If one is interrupted, SiFlux puts the folder back when it next opens.
 | Ctrl+O, Ctrl+S, Ctrl+Shift+S | Open, save, save a copy |
 | Ctrl+B, F5, Shift+F5 | Build, run live, run a fixed check |
 | Ctrl+U | Upload review |
-| Ctrl+F | Find in every file of the sketch, starting with the selected text |
-| Enter, Shift+Enter; F3, Shift+F3 | Next and previous match, in the search; in the code |
-| Ctrl+G, F8 | Go to line, next diagnostic |
-| Alt+1, Alt+2 (Cmd+1, Cmd+2 on macOS) | Show code, show wiring |
+| Ctrl+P, Ctrl+Shift+P | Go to a file, find a command. A few letters are enough: `mdr` finds `motor_driver.cpp` |
+| Alt+1, Alt+2, Alt+3 (Cmd on macOS) | Show code, wiring, both |
 | Ctrl+Tab, Ctrl+W | Switch tab, close tab |
 | Ctrl+Shift+E, Ctrl+Shift+I | Files, Libraries |
 | R, Delete, Ctrl+C/X/V/Z | Rotate, remove, copy, cut, paste, undo parts |
@@ -41,13 +46,60 @@ folder. If one is interrupted, SiFlux puts the folder back when it next opens.
 | F10, F11, Shift+F11 | Step over, into, out. Before a run, F10 and F11 start it and stop in `setup()` |
 | Esc | Clear inspection, then end the run |
 
+In the code, macOS uses Cmd for Ctrl and Option to move by words.
+
+| Keys | Action |
+| --- | --- |
+| Ctrl+F, Ctrl+H | Find or replace in every file of the sketch, starting with the selected text |
+| Enter, Shift+Enter; F3, Shift+F3 | Next and previous match, in the search; in the code |
+| Ctrl+G, F8, Shift+F8 | Go to a line, to the next error, to the one before |
+| Alt+Left, Alt+Right (Ctrl on macOS) | Back to where you jumped from, forward again |
+| Ctrl+Space, Ctrl+Shift+Space | Names that fit, parameters of a call |
+| F12 or Ctrl+click, Shift+F12 | Definition, all uses |
+| F2, Ctrl+., Shift+Alt+F | Rename, fix a problem, format |
+| Tab, Shift+Tab, Ctrl+/ | Indent, outdent, comment |
+| Alt+Up, Alt+Down, with Shift | Move lines, copy them |
+| Ctrl+Shift+K | Delete lines |
+| Ctrl+D, Ctrl+Shift+L | Select the next or every occurrence |
+| Alt+click, Ctrl+Alt+Up or Down | Another caret |
+| Ctrl+Shift+\ | The other bracket |
+| Ctrl+Shift+[ or ], Ctrl+Alt+0, Ctrl+Alt+J | Fold or open a block, all blocks |
+| Ctrl+wheel | Text size. Tab width and size are also in Preferences |
+
+## Code helper
+
+An [optional download](setup.md#code-helper) that reads the sketch while you
+type. It underlines errors, completes names of your code and libraries, shows
+parameters and descriptions, and makes F12, Shift+F12, F2, Ctrl+. and
+Shift+Alt+F work. It is clangd in its own process. Turn it off in Preferences.
+
+- It knows Arduino sketches: functions need no prototypes, and each board has its
+  own pins and libraries.
+- It checks with another compiler than the build, so the two can disagree.
+  **Build** decides.
+- It reads projects before you trust them, but never runs them. It ignores
+  settings that a project brings along, and on Linux it has no network.
+- Its memory comes on top of SiFlux: about 80 MB for an AVR sketch and 650 MB for
+  ESP32. It ends after 10 minutes without typing and gives that back.
+
+Without it, colors, brackets, folding, search and names from the sketch and
+Arduino still work, and errors appear after a build.
+
+## Code and wiring together
+
+**Alt+3** shows both. The side you clicked last gets the keys. Point at a pin in
+the code, such as `LED` or `13`, and the wire and its parts light up. Point at a
+part or a wire, and the code that uses its pin lights up. This follows constants,
+lists and common calls. Pins that a sketch works out while it runs stay dark.
+
 ## Building
 
 Builds and simulations run local tools **without a sandbox**. The trust prompt
 shows the exact snapshot. **Build once** or **Run once** approves one request.
-**Trust and build** or **Trust and run** remembers this version and board; any
-change to files, wiring, libraries or board asks again. Only firmware enters
-the build, never `AGENTS.md`.
+**Trust and build** or **Trust and run** remembers this version and board. What
+you type yourself keeps the trust. Edits from an assistant, other programs or
+libraries, and another board, ask again. Only firmware enters the build, never
+`AGENTS.md`.
 
 **Tools → Run history** keeps 64 attempts and drops the oldest unless you tick
 **Keep**.

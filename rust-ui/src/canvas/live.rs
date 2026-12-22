@@ -186,7 +186,7 @@ impl Canvas {
             if ui.button("Restart").clicked() {
                 contacts.restart = true;
             }
-            if ui.button(if area.width() < 320. { "Fit" } else { "Reset view" }).clicked() {
+            if ui.button(if area.width() < 286. { "Fit" } else { "Reset view" }).clicked() {
                 self.live.auto_fit = true;
             }
         });

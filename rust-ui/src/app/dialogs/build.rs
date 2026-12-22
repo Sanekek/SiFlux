@@ -139,8 +139,13 @@ impl App {
                     ui.label(RichText::new("Build tools run locally without a sandbox.").size(12.).color(amber));
                 });
                 ui.add_space(15.);
-                ui.label(
-                    RichText::new("Saved trust applies only to this version and board.").size(12.).color(MUTED),
+                ui.add(
+                    Label::new(
+                        RichText::new("Trust is for this board and lasts while only you edit. SiFlux asks again after changes from an assistant, a library or another program.")
+                            .size(12.)
+                            .color(MUTED),
+                    )
+                    .wrap(),
                 );
                 if let Some(message) = error.as_deref() {
                     ui.add_space(7.);
@@ -170,10 +175,13 @@ impl App {
         if !remember && !once {
             return true;
         }
-        if remember && let Err(e) = self.book.trust(&snapshot.project, &snapshot.board) {
-            *error = Some(format!("Could not save trust. {e}"));
-            ui.ctx().request_repaint();
-            return true;
+        if remember {
+            if let Err(e) = self.book.trust(&snapshot.project, &snapshot.board) {
+                *error = Some(format!("Could not save trust. {e}"));
+                ui.ctx().request_repaint();
+                return true;
+            }
+            self.vouch();
         }
         self.start_build(ui.ctx(), snapshot.clone());
         false

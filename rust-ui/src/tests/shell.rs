@@ -463,3 +463,141 @@ fn code_and_wiring_switch_from_the_top_row_and_the_keyboard() {
     click(&mut app, &ctx, slot("Wiring").unwrap().center());
     assert!(app.wiring);
 }
+
+#[test]
+fn code_and_wiring_stand_side_by_side() {
+    use crate::shell::view_switch::View;
+    let (_fixture, mut app, ctx) = desktop();
+    app.panes.layout.right = false;
+    ctx.style_mut(|style| style.animation_time = 0.);
+    let slot = |name| ctx.read_response(Id::new(("view", name))).map(|res| res.rect);
+    app.new_project("RGB");
+    for _ in 0..3 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    click(&mut app, &ctx, slot("Code and wiring").unwrap().center());
+    for _ in 0..3 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    assert!(app.view() == View::Both && app.code_shown() && app.wiring_shown());
+    let pin = app.canvas.test_pins["uno.GND"];
+    let code = ctx.read_response(Id::new(("source", app.editor.session, app.active.as_str()))).unwrap().rect;
+    let divider = ctx.read_response(Id::new("wiring-side").with("__resize")).unwrap().rect.center().x;
+    assert!(code.left() < divider && divider < pin.x, "{code} {divider} {pin}");
+    assert!((app.panes.layout.wiring_width.unwrap() - app.panes.middle / 2.).abs() < 1., "half each at first");
+
+    // The side that is pressed gets the keys.
+    let inside = pos2(code.left() + 40., code.top() + 60.);
+    click(&mut app, &ctx, inside);
+    assert!(!app.wiring && ctx.wants_keyboard_input());
+    let text = app.project.text(&app.active).unwrap().clone();
+    frame(&mut app, &ctx, vec![Event::Text("x".into())]);
+    assert_eq!(app.project.text(&app.active).unwrap().len(), text.len() + 1);
+    let empty = pos2(divider + 30., code.top() + 90.);
+    click(&mut app, &ctx, empty);
+    assert!(app.wiring && !ctx.wants_keyboard_input());
+    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
+    assert_eq!(app.project.text(&app.active).unwrap().len(), text.len() + 1, "the wiring got the key");
+
+    // Opening code keeps both. A file, an error or a breakpoint does not hide the wiring.
+    app.open_line(app.active.clone(), 2);
+    frame(&mut app, &ctx, vec![]);
+    assert!(app.view() == View::Both && !app.wiring);
+
+    // A narrow window keeps the side in use, and both come back with the room.
+    let narrow = |app: &mut App, width: f32| {
+        for _ in 0..3 {
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 760.)));
+            let _ = ctx.run(RawInput { screen_rect, ..Default::default() }, |ctx| app.layout(ctx));
+        }
+    };
+    app.panes.layout.left = true;
+    narrow(&mut app, 640.);
+    assert_eq!(app.view(), View::Code);
+    // The side panel makes room when both are asked for, and comes back after them.
+    app.open_view(View::Both);
+    narrow(&mut app, 640.);
+    assert!(app.view() == View::Both && !app.panes.layout.left);
+    app.open_view(View::Code);
+    assert!(app.panes.layout.left);
+    narrow(&mut app, 560.);
+    app.panes.layout.left = false;
+    narrow(&mut app, 560.);
+    app.open_view(View::Both);
+    assert!(app.view() == View::Code && app.notice.contains("wider"), "{}", app.notice);
+    narrow(&mut app, 1240.);
+    assert_eq!(app.view(), View::Both);
+    let saved = serde_json::to_value(&app.panes.layout).unwrap();
+    assert!(saved["both"] == true && saved["wiring_width"].is_number());
+
+    app.open_view(View::Wiring);
+    assert!(app.view() == View::Wiring && app.panes.section == 0);
+    app.open_view(View::Both);
+    app.open_view(View::Code);
+    assert_eq!(app.view(), View::Code);
+}
+
+#[test]
+fn a_pin_lights_up_in_code_and_wiring() {
+    use crate::shell::view_switch::View;
+    let (_fixture, mut app, ctx) = desktop();
+    ctx.style_mut(|style| style.animation_time = 0.);
+    app.panes.layout.right = false;
+    app.new_project("RGB");
+    let main = app.active.clone();
+    let code = "const int LED = 13;\nvoid setup() {\n  pinMode(LED, OUTPUT);\n  pinMode(12, OUTPUT);\n}\n";
+    app.project.files.insert(main.clone(), code.into());
+    app.edited_here();
+    frame(&mut app, &ctx, vec![]);
+    app.open_view(View::Both);
+    app.wiring = false;
+    let settle = |app: &mut App| {
+        for _ in 0..4 {
+            frame(app, &ctx, vec![]);
+        }
+    };
+    settle(&mut app);
+    let lit = |app: &mut App| {
+        let ranges = app.lit_pins(&main);
+        ranges.into_iter().map(|range| app.project.text(&main).unwrap()[range].to_owned()).collect::<Vec<_>>()
+    };
+    let go = |app: &mut App, text: &str| {
+        let at = app.project.text(&main).unwrap().find(text).unwrap();
+        app.open_range(main.clone(), at..at);
+        settle(app);
+    };
+
+    // From the code: the signal goes through the resistor to the lamp, not on to ground.
+    go(&mut app, "LED, OUTPUT");
+    assert_eq!(app.canvas.called, ["D13"]);
+    assert_eq!(app.canvas.lit_parts(), ["r1", "red"]);
+    assert_eq!(lit(&mut app), ["LED", "13", "LED"]);
+    go(&mut app, "12, OUTPUT");
+    assert_eq!(app.canvas.lit_parts(), ["green", "r2"]);
+    assert_eq!(lit(&mut app), ["12"]);
+    go(&mut app, "OUTPUT);\n  pin");
+    assert!(app.canvas.called.is_empty() && app.canvas.lit_parts().is_empty() && lit(&mut app).is_empty());
+
+    // From the wiring: a part, a pin of the board and a supply.
+    let over = |app: &mut App, pin: &str| {
+        let at = app.canvas.test_pins[pin];
+        frame(app, &ctx, vec![Event::PointerMoved(at)]);
+        settle(app);
+    };
+    over(&mut app, "red.A");
+    assert_eq!(lit(&mut app), ["LED", "13", "LED"]);
+    over(&mut app, "uno.D12");
+    assert_eq!(lit(&mut app), ["12"]);
+    over(&mut app, "uno.GND");
+    assert!(lit(&mut app).is_empty());
+
+    // The same with a mistake in the code, another board pin and only one view.
+    frame(&mut app, &ctx, vec![Event::PointerMoved(pos2(2., 2.))]);
+    app.project.files.insert(main.clone(), code.replace("13;", "8;").replace("setup() {", "setup( {"));
+    app.edited_here();
+    go(&mut app, "LED, OUTPUT");
+    assert_eq!(app.canvas.called, ["D8"]);
+    app.open_view(View::Code);
+    settle(&mut app);
+    assert!(app.canvas.called.is_empty() && lit(&mut app).is_empty());
+}

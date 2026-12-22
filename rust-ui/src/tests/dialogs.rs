@@ -205,3 +205,26 @@ fn close_dialog_save_failure_stays_open_and_keeps_recovery_option() {
     assert!(app.dialog.is_none());
     assert_eq!(app.book.draft().unwrap(), Some(app.project.clone()));
 }
+
+#[test]
+fn a_new_sketch_is_named_and_saved_from_the_keyboard() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.ask_save(false);
+    for _ in 0..3 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    frame(&mut app, &ctx, vec![Event::Text("Two-lamps".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(app.dialog.is_none(), "{}", app.notice);
+    assert!(app.saved && app.project.name == "Two-lamps", "{}", app.project.name);
+
+    // A name that cannot be used keeps the dialog and the keyboard.
+    app.ask_save(true);
+    for _ in 0..3 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    frame(&mut app, &ctx, vec![Event::Text("a/b".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    frame(&mut app, &ctx, vec![]);
+    assert!(app.dialog.is_some() && ctx.wants_keyboard_input() && app.notice != "Saved");
+}

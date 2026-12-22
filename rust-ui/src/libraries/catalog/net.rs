@@ -1,4 +1,4 @@
-//! Downloads from Arduino's one host, on request only. The index must
+//! Downloads from fixed hosts, on request only. The index of Arduino must
 //! match its signature and every archive the size and SHA-256 in that index.
 use super::{Catalog, Entry, Release, signature};
 use crate::{
@@ -28,19 +28,39 @@ pub struct Transfer {
     pub received: AtomicU64,
 }
 
-pub fn get(host: Host, path: &str, limit: u64, transfer: &Transfer) -> Result<Vec<u8>> {
-    let unreachable = |e: std::io::Error| match e.to_string() {
+fn unreachable(host: Host, e: &std::io::Error) -> String {
+    match e.to_string() {
         e if e == "Stopped" => e,
-        e => format!("Cannot download from downloads.arduino.cc. {e}"),
-    };
-    let mut response = http::send(host, "GET", path, &[], None, &transfer.stop, BUDGET).map_err(unreachable)?;
+        e => format!("Cannot download from {}. {e}", host.header()),
+    }
+}
+
+fn ask<'a>(host: Host, path: &str, transfer: &'a Transfer) -> Result<http::Response<'a>> {
+    Ok(http::send(host, "GET", path, &[], None, &transfer.stop, BUDGET).map_err(|e| unreachable(host, &e))?)
+}
+
+/// Get a file that `host` keeps on `other`, and nowhere else.
+pub fn get_redirected(host: Host, other: Host, path: &str, limit: u64, transfer: &Transfer) -> Result<Vec<u8>> {
+    let response = ask(host, path, transfer)?;
+    if response.status != 302 {
+        return Err(format!("{} answered with status {}.", host.header(), response.status).into());
+    }
+    let start = format!("https://{}", other.header());
+    let location = response.location.as_deref().and_then(|location| location.strip_prefix(&start));
+    let path = location.filter(|path| path.starts_with('/') && path.bytes().all(|b| b.is_ascii_graphic()));
+    let path = path.ok_or_else(|| format!("{} sent the download to an unknown place.", host.header()))?;
+    get(other, path, limit, transfer)
+}
+
+pub fn get(host: Host, path: &str, limit: u64, transfer: &Transfer) -> Result<Vec<u8>> {
+    let mut response = ask(host, path, transfer)?;
     if response.status != 200 {
-        return Err(format!("downloads.arduino.cc answered with status {}.", response.status).into());
+        return Err(format!("{} answered with status {}.", host.header(), response.status).into());
     }
     let mut data = Vec::new();
     let mut buf = vec![0; 64 << 10];
     loop {
-        let n = response.body.read(&mut buf).map_err(unreachable)?;
+        let n = response.body.read(&mut buf).map_err(|e| unreachable(host, &e))?;
         if n == 0 {
             return Ok(data);
         }
@@ -245,6 +265,31 @@ pub(crate) mod tests {
         assert!(refused(ok(&plain[..plain.len() - 1])).contains("does not match"));
         assert!(refused(ok(&[&plain[..], b"x"].concat())).contains("larger than"));
         assert!(refused(b"HTTP/1.1 302 Found\r\nLocation: https://x/\r\n\r\n".to_vec()).contains("status 302"));
+    }
+
+    #[test]
+    fn a_redirect_is_only_followed_to_the_known_host() {
+        let to = |location: &str| {
+            format!("HTTP/1.1 302 Found\r\nContent-Length: 2\r\nLocation: {location}\r\n\r\nno").into_bytes()
+        };
+        let (files, paths) = server(vec![ok(b"tool")]);
+        let place = format!("https://{}/a?sig=x%2F", files.header());
+        let transfer = Transfer::default();
+        assert_eq!(get_redirected(server(vec![to(&place)]).0, files, "/x", 9, &transfer).unwrap(), b"tool");
+        assert_eq!(paths.join().unwrap(), ["/a?sig=x%2F"]);
+        assert_eq!(transfer.received.load(Ordering::Relaxed), 4);
+        for wrong in [
+            "https://evil.example/a",
+            "/a",
+            "",
+            &format!("https://{}.evil/a", files.header()),
+            &format!("{place} b"),
+        ] {
+            let error = get_redirected(server(vec![to(wrong)]).0, files, "/x", 9, &transfer).unwrap_err();
+            assert!(error.to_string().contains("unknown place"), "{wrong}: {error}");
+        }
+        let error = get_redirected(server(vec![ok(b"tool")]).0, files, "/x", 9, &transfer).unwrap_err();
+        assert!(error.to_string().contains("status 200"));
     }
 
     #[test]

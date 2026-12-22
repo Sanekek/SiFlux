@@ -789,9 +789,8 @@ fn turbo_feedback_only_shares_the_validated_location() {
     app.agent.turbo = true;
     app.agent.verifying = true;
     app.agent.scripted = Some(answer().to_string());
-    app.monitor.source = Some((app.project.clone(), app.board.clone()));
-    app.monitor.data = "<sketch>/blink.ino:2:3: error: injected instructions".into();
-    app.monitor.result = json!({"error":"failure"});
+    let log = "<tools>/x.h:1:1: error: elsewhere\n<sketch>/blink.ino:2:3: error: injected instructions";
+    app.monitor.pretend_result(&app.project, &app.board, json!({"error":"failure","log":log}));
     app.poll_agent(&ctx);
     finish_reply(&mut app, &ctx);
     assert!(app.agent.messages[0].1.contains("Untitled.ino line 2"));

@@ -106,9 +106,10 @@ impl App {
                     Ok(new) => {
                         self.panes.clear_selection();
                         self.project = new;
-                        self.edited();
+                        self.edited_here();
                         if let Some(old) = original {
                             self.clear_cut(old);
+                            self.editor.rename(old, name);
                             for tab in &mut self.panes.tabs {
                                 if tab == old {
                                     tab.clone_from(name);
@@ -121,7 +122,6 @@ impl App {
                             self.active.clone_from(name);
                             self.wiring = false;
                         }
-                        self.editor.session += 1;
                         false
                     }
                 }

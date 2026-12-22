@@ -5,6 +5,7 @@ mod boards;
 mod circuit;
 mod cli;
 mod exercise;
+pub mod language;
 pub mod library;
 mod live;
 pub mod platform;

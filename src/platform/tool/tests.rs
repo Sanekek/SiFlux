@@ -45,6 +45,7 @@ fn helper() {
         "wait" => drop(leaf().wait()),
         "leave" => drop(leaf()),
         "fail" => std::process::exit(7),
+        "echo" => drop(io::copy(&mut io::stdin(), &mut io::stdout())),
         "client" => {
             let _tool = start(Path::new("tool")).unwrap();
             thread::sleep(3 * SOON);
@@ -195,4 +196,29 @@ fn logs_deadlines_and_cancellation() {
         assert_eq!(task.join().unwrap().err().unwrap().kind(), io::ErrorKind::Interrupted);
     });
     assert!(!folder.leaf_runs());
+}
+
+#[test]
+fn a_tool_can_read_what_it_is_given() {
+    use io::{Read, Write};
+    let folder = Folder::new("echo");
+    #[cfg(unix)]
+    let mut tool = {
+        let mut cmd = guard::command(&std::env::current_exe().unwrap());
+        cmd.current_dir(&folder.0).args(HELPER).stdin(Stdio::piped()).stdout(Stdio::piped());
+        guard::start(cmd).unwrap()
+    };
+    #[cfg(windows)]
+    let mut tool = Tool::start(&std::env::current_exe().unwrap(), &folder.0, |cmd| {
+        cmd.args(HELPER).stdin(Stdio::piped()).stdout(Stdio::piped());
+    })
+    .unwrap();
+    let sent = "x".repeat(200_000);
+    let mut input = tool.child.stdin.take().unwrap();
+    let writer = thread::spawn(move || input.write_all(sent.as_bytes()).unwrap());
+    let mut output = String::new();
+    tool.child.stdout.take().unwrap().read_to_string(&mut output).unwrap();
+    writer.join().unwrap();
+    assert!(output.contains(&"x".repeat(200_000)));
+    wait_for("it ends with its input", || tool.try_wait().unwrap().is_some());
 }

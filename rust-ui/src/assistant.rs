@@ -131,9 +131,7 @@ pub(crate) fn context(project: &Project, board: &str) -> Result<(serde_json::Val
     let design = project.check()?;
     let standalone = project.standalone_only();
     let mut visible = project.clone();
-    if standalone {
-        visible.files.remove(crate::project::STANDALONE_ANALOG);
-    }
+    visible.files = project.shared_files().map(|(name, text)| (name.clone(), text.clone())).collect();
     // Library sources stay local. Assistants see names, versions and whether a copy is edited.
     let libraries: Vec<_> = std::mem::take(&mut visible.libraries)
         .iter()
@@ -508,7 +506,7 @@ impl App {
         let scope = if agent.chat_only {
             "Chat only".to_owned()
         } else {
-            let count = self.project.files.len() - usize::from(self.project.standalone_only());
+            let count = self.project.shared_files().count();
             let files = if count == 1 { "1 file".to_owned() } else { format!("{count} files") };
             let wiring = if self.project.graph.is_some() { " · wiring" } else { "" };
             format!("{} · {files}{wiring}", self.board)
@@ -597,9 +595,15 @@ impl App {
         }
         if !self.monitor.result["error"].is_null() {
             self.agent.status = "Run failed or stopped. See Output.".into();
+            let mut errors = self
+                .monitor
+                .found()
+                .filter(|(name, _, _, error, _)| *error && self.project.files.contains_key(*name));
+            let first = errors.next().map(|(name, line, ..)| (name.to_owned(), line));
+            drop(errors);
             if self.agent.turbo
                 && self.dialog.is_none()
-                && let Some((name, line)) = self.monitor.diagnostic(&self.project)
+                && let Some((name, line)) = first
             {
                 let task = format!(
                     "The approved build failed at {name} line {line}. Diagnose and fix the code. No compiler log is attached."
@@ -690,7 +694,7 @@ impl App {
             }
             let old = std::mem::replace(&mut self.project, next);
             self.edited();
-            self.editor.session += 1;
+            self.review_edits(&old);
             self.agent.mark_edited(edit);
             self.agent.status = if self.project.graph.is_some() {
                 "Sketch applied · wiring unchanged · unsaved"
@@ -761,6 +765,7 @@ impl App {
 
     fn accept_wiring(&mut self, pending: Pending) -> Result<()> {
         self.install(pending.next)?;
+        self.review_edits(&pending.base);
         self.undo_review = Some((pending.base, self.project.clone()));
         if let Some(action) = pending.action {
             self.agent.mark_edited(pending.edit);

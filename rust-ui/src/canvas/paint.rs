@@ -351,6 +351,11 @@ impl Canvas {
             let comp = &self.info["components"][id];
             let kind = comp["kind"].as_str().unwrap_or_default();
             let mid = view.point(part.mid);
+            if overlay.is_none() && kind != "Junction" && trace.calls(id) {
+                let r = view.rect(part.body().expand2(vec2(8., 6.)));
+                let edge = Stroke::new(1.6 * z, TEAL.gamma_multiply(0.7 * strength));
+                p.rect(r, 4. * z, TEAL.gamma_multiply(0.1 * strength), edge, StrokeKind::Middle);
+            }
             if live.is_none() && self.selected.contains(id) {
                 let r =
                     view.rect(Rect::from_min_max(part.bounds.min - vec2(7., 5.), part.bounds.max + vec2(7., 6.)));

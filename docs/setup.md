@@ -1,7 +1,7 @@
 # Setup
 
-Editing, wiring and the Analog window need no tools. Building and simulating
-need the pinned toolchains below. Nothing downloads without your click or
+Editing, wiring and the Analog window need no tools. Building, simulating and
+the code helper need the pinned downloads below. Nothing downloads without your click or
 command, and every input is checked against a SHA-256 pin.
 
 ## Build SiFlux
@@ -40,6 +40,14 @@ The compiler goes to a private folder of its own, never into an Arduino IDE:
 
 A cancelled or failed setup leaves nothing behind, and an existing folder is never
 replaced. To install again, delete the folder first.
+
+## Code helper
+
+Optional, for [errors and names while you type](desktop.md#code-helper). Once the
+compiler is there, open **Tools → Compiler setup** and choose **Add code
+helper**. This downloads clangd 23.1.0 from its releases on GitHub: 118 MB on
+Linux, 100 MB on macOS and 30 MB on Windows. **Local files** works here too. It
+goes to `clangd` in the tool folder. Delete that folder to remove it.
 
 ## ESP32 tools
 

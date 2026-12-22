@@ -107,17 +107,6 @@ impl Dir {
     pub fn rename_new(&self, from: &str, to: &str) -> io::Result<()> {
         system::rename_new(self, from, to)
     }
-
-    /// Puts folder `new` in the place of folder `current`, which takes the name `new`.
-    /// One step on Unix. Windows needs three, and [`Dir::repair_swap`] finishes them after a crash.
-    pub fn swap(&self, new: &str, current: &str) -> io::Result<()> {
-        system::swap(self, new, current)
-    }
-
-    /// Finishes or takes back a swap with folder `new` that a crash interrupted.
-    pub fn repair_swap(&self, new: &str) -> io::Result<()> {
-        system::repair_swap(self, new)
-    }
 }
 
 /// Released when dropped.

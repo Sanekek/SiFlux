@@ -39,7 +39,7 @@ fn created_entries_are_private_and_never_replaced() {
 }
 
 #[test]
-fn renames_never_replace_and_swaps_keep_both_folders() {
+fn renames_never_replace() {
     let temp = Temp::new();
     let dir = Dir::open(&temp.0).unwrap();
     let make = |name: &str| {
@@ -50,34 +50,9 @@ fn renames_never_replace_and_swaps_keep_both_folders() {
     make("new");
     make("current");
     assert_eq!(dir.rename_new("new", "current").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
-    dir.swap("new", "current").unwrap();
-    assert_eq!((holds("new").as_deref(), holds("current").as_deref()), (Some("current"), Some("new")));
-    // A failed swap changes nothing.
-    assert!(dir.swap("missing", "current").is_err() && dir.swap("new", "missing").is_err());
-    assert_eq!((holds("new").as_deref(), holds("current").as_deref()), (Some("current"), Some("new")));
     dir.rename_new("new", "other").unwrap();
-    assert_eq!((holds("new"), holds("other").as_deref()), (None, Some("current")));
+    assert_eq!((holds("new"), holds("other").as_deref()), (None, Some("new")));
     dir.sync().unwrap();
-    assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 2);
-}
-
-#[cfg(windows)]
-#[test]
-fn an_interrupted_swap_is_finished_or_taken_back() {
-    let temp = Temp::new();
-    let dir = Dir::open(&temp.0).unwrap();
-    // Stopped after the first rename: the project is still the old one.
-    create_dir(&dir.join(".siflux-swap-Project")).unwrap();
-    create_dir(&dir.join("stage")).unwrap();
-    fs::write(dir.join(".siflux-swap-Project").join("old"), "").unwrap();
-    dir.repair_swap("stage").unwrap();
-    assert!(dir.join("Project").join("old").exists() && dir.join("stage").exists());
-    // Stopped after the second rename: the project is the new one, the old one goes to the stage.
-    fs::remove_dir(dir.join("stage")).unwrap();
-    dir.rename_new("Project", ".siflux-swap-Project").unwrap();
-    create_dir(&dir.join("Project")).unwrap();
-    dir.repair_swap("stage").unwrap();
-    assert!(dir.join("stage").join("old").exists() && !dir.join("Project").join("old").exists());
     assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 2);
 }
 

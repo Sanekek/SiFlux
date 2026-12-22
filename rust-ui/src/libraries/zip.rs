@@ -475,7 +475,7 @@ pub(crate) mod tests {
         }
         assert!(with(&|i| i.name = "src/ok.h".into()).contains("listed twice"));
         assert!(with(&|i| i.name = "src/OK.h".into()).contains("letter case"));
-        assert!(with(&|i| i.name = b"src/a\\b.h".to_vec()).contains("Unsupported library path"));
+        assert!(with(&|i| i.name = b"src/a\\b.h".to_vec()).contains("Unsupported file name"));
         assert!(with(&|i| i.name = "src/lib.a".into()).contains("precompiled"));
         assert!(with(&|i| i.mode = 0o120777).contains("links"));
         assert!(with(&|i| i.flags = 1).contains("password-protected"));

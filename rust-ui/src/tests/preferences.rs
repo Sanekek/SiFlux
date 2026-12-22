@@ -134,18 +134,22 @@ fn dev_preference_round_trips_and_old_files_still_load() {
     let mut app = fixture.app();
     assert!(!app.dev);
     app.dev = true;
+    (app.editor.font_size, app.editor.tab_width) = (18., 4);
     app.save_preferences().unwrap();
     drop(app);
     let app = fixture.app();
     assert!(app.dev);
+    assert_eq!((app.editor.font_size, app.editor.tab_width), (18., 4));
     let path = fixture.root().join(".rust-preferences.json");
     let mut data: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     data.as_object_mut().unwrap().remove("dev");
     data.as_object_mut().unwrap().remove("ai_disabled");
+    data["code"] = json!({"font_size": 900, "tab_width": 0});
     fs::write(&path, data.to_string()).unwrap();
     drop(app);
     let app = fixture.app();
     assert!(!app.dev);
+    assert_eq!((app.editor.font_size, app.editor.tab_width), (28., 1), "odd values are kept in bounds");
     assert!(!app.notice.contains("Preferences unavailable"));
     assert!(!app.ai_disabled);
 }

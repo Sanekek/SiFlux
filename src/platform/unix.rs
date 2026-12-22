@@ -120,17 +120,6 @@ pub fn rename_new(dir: &Dir, from: &str, to: &str) -> io::Result<()> {
     return rename(dir, from, to, libc::RENAME_EXCL);
 }
 
-pub fn swap(dir: &Dir, new: &str, current: &str) -> io::Result<()> {
-    #[cfg(target_os = "linux")]
-    return rename(dir, new, current, libc::RENAME_EXCHANGE);
-    #[cfg(target_os = "macos")]
-    return rename(dir, new, current, libc::RENAME_SWAP);
-}
-
-pub fn repair_swap(_: &Dir, _: &str) -> io::Result<()> {
-    Ok(())
-}
-
 fn rename(dir: &Dir, from: &str, to: &str, flags: libc::c_uint) -> io::Result<()> {
     let (from, to) = (CString::new(from)?, CString::new(to)?);
     let fd = dir.file.as_raw_fd();

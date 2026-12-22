@@ -412,15 +412,13 @@ impl Monitor {
     fn limits(&self) -> String {
         format!("Not simulated: {}. A board may behave differently.", self.unmodeled.join("; "))
     }
-    pub fn diagnostic(&self, p: &Project) -> Option<(String, usize)> {
-        self.data.lines().filter(|s| s.contains("error:")).find_map(|s| {
-            let mut loc = s.split_once("<sketch>/")?.1.split(':');
-            let name = match loc.next()? {
-                "blink.ino" => p.main(),
-                f => f.to_owned(),
-            };
-            let line = loc.next()?.parse().ok()?;
-            p.files.contains_key(&name).then_some((name, line))
+    /// What the last build said about lines of the project: tab, line and column from 1, and whether
+    /// it is an error.
+    pub fn found(&self) -> impl Iterator<Item = (&str, usize, usize, bool, &str)> {
+        let report = self.build.report.iter().filter(|_| !self.preview && !self.busy());
+        report.flat_map(|report| &report.diagnostics).filter_map(|d| {
+            let error = d.severity == build_view::Severity::Error;
+            Some((d.file.as_deref()?, d.line?, d.column.unwrap_or(1), error, d.message.as_str()))
         })
     }
     pub fn initial(wiring: bool) -> Self {

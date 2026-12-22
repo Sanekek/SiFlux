@@ -1,6 +1,6 @@
 //! Minimal HTTP/1.1 client. Plain HTTP only reaches this machine's loopback
 //! interface. Remote hosts are fixed provider names and always use TLS with
-//! the system's root certificates. No proxies, redirects or cookies.
+//! the system's root certificates. No proxies or cookies, and redirects are only reported.
 use rustls::{ClientConfig, ClientConnection, StreamOwned, pki_types::ServerName};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -21,7 +21,7 @@ pub enum Host {
 }
 
 impl Host {
-    fn header(self) -> String {
+    pub fn header(self) -> String {
         match self {
             Self::Loopback(port) => format!("127.0.0.1:{port}"),
             Self::Https(name, 443) => name.to_owned(),
@@ -246,10 +246,19 @@ fn invalid() -> io::Error {
 
 pub struct Response<'a> {
     pub status: u16,
+    /// Where it is instead, as the server says.
+    pub location: Option<String>,
     pub body: Box<dyn BufRead + 'a>,
 }
 
-fn head<R: BufRead>(reader: &mut R) -> io::Result<(u16, bool, Option<u64>)> {
+struct Head {
+    status: u16,
+    chunked: bool,
+    length: Option<u64>,
+    location: Option<String>,
+}
+
+fn head<R: BufRead>(reader: &mut R) -> io::Result<Head> {
     let mut line = Vec::new();
     let mut next = |line: &mut Vec<u8>| -> io::Result<()> {
         line.clear();
@@ -273,7 +282,7 @@ fn head<R: BufRead>(reader: &mut R) -> io::Result<(u16, bool, Option<u64>)> {
             return Err(invalid());
         }
         let status: u16 = code.parse().map_err(|_| invalid())?;
-        let (mut chunked, mut length) = (false, None);
+        let (mut chunked, mut length, mut location) = (false, None, None);
         let mut count = 0;
         loop {
             next(&mut line)?;
@@ -298,6 +307,8 @@ fn head<R: BufRead>(reader: &mut R) -> io::Result<(u16, bool, Option<u64>)> {
                     return Err(invalid());
                 }
                 length = Some(n);
+            } else if name.eq_ignore_ascii_case("location") {
+                location = Some(value.to_owned());
             }
         }
         // Interim responses carry no body.
@@ -307,7 +318,7 @@ fn head<R: BufRead>(reader: &mut R) -> io::Result<(u16, bool, Option<u64>)> {
         if chunked && length.is_some() {
             return Err(invalid());
         }
-        return Ok((status, chunked, length));
+        return Ok(Head { status, chunked, length, location });
     }
 }
 
@@ -359,7 +370,7 @@ pub fn send<'a>(
     let now = Instant::now();
     let conn = Conn { stream, stop, deadline: now + budget.total, idle: budget.idle, last: now };
     let mut reader = BufReader::new(conn);
-    let (status, chunked, length) = head(&mut reader)?;
+    let Head { status, chunked, length, location } = head(&mut reader)?;
     let body: Box<dyn BufRead + 'a> = if chunked {
         Box::new(BufReader::new(Chunked { inner: reader, left: 0, done: false }))
     } else if let Some(n) = length {
@@ -367,7 +378,7 @@ pub fn send<'a>(
     } else {
         Box::new(reader)
     };
-    Ok(Response { status, body })
+    Ok(Response { status, location, body })
 }
 
 /// Reads at most `limit` bytes of a complete body.

@@ -2,7 +2,7 @@
 //! Access lists take the place of owner and mode checks.
 use super::{Dir, linked};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{File, OpenOptions},
     io,
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
@@ -381,36 +381,6 @@ pub fn rename_new(dir: &Dir, from: &str, to: &str) -> io::Result<()> {
     let (from, to) = (wide(&from), wide(&to));
     // SAFETY: NUL-terminated paths. Without flags an existing target is an error.
     patiently(|| check(unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) }))
-}
-
-/// The name of folder `current` while a swap is under way.
-const SWAP: &str = ".siflux-swap-";
-
-pub fn swap(dir: &Dir, new: &str, current: &str) -> io::Result<()> {
-    let aside = format!("{SWAP}{current}");
-    rename_new(dir, current, &aside)?;
-    if let Err(e) = rename_new(dir, new, current) {
-        rename_new(dir, &aside, current)?;
-        return Err(e);
-    }
-    rename_new(dir, &aside, new)
-}
-
-pub fn repair_swap(dir: &Dir, new: &str) -> io::Result<()> {
-    for entry in fs::read_dir(dir.path())? {
-        let name = entry?.file_name();
-        let Some((aside, current)) = name.to_str().and_then(|n| Some((n, n.strip_prefix(SWAP)?))) else {
-            continue;
-        };
-        let exists = |name: &str| dir.join(name).symlink_metadata().is_ok();
-        // Two old folders cannot share a name. Keep both for the user to look at.
-        if exists(current) && exists(new) {
-            continue;
-        }
-        // The new folder arrived, so the old one belongs under its name. Otherwise nothing changed yet.
-        rename_new(dir, aside, if exists(current) { new } else { current })?;
-    }
-    Ok(())
 }
 
 pub fn understood_by_tools(path: &Path) -> bool {

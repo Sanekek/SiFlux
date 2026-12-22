@@ -1,251 +1,232 @@
+//! The code editor: open files, what other parts ask of them, and what they ask of the code helper.
+pub mod assist;
+mod command;
+pub mod page;
+pub mod pins;
 mod search;
+pub mod syntax;
+pub mod text;
+mod view;
 
-use crate::{
-    debugger::{Debugger, panel},
-    theme::*,
-};
-use eframe::egui::{
-    text::{CCursor, CCursorRange, LayoutJob},
-    *,
-};
-use std::{borrow::Cow, ops::Range};
+use assist::{Assist, Fix, Item};
+use command::Change;
+use eframe::egui::{Event, Key, Modifiers};
+use page::{Kind, Page};
+use std::{collections::BTreeMap, ops::Range};
+use text::{Caret, Carets, Splice};
+pub use view::Marks;
 
-#[derive(Default)]
+pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 9. ..=28.;
+pub const TAB_WIDTHS: std::ops::RangeInclusive<usize> = 1..=8;
+
+/// Something about the code that the editor cannot answer. Places are bytes of the shown file.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ask {
+    Complete { at: usize, start: usize },
+    Signature { at: usize },
+    Hover { at: usize },
+    Define { at: usize },
+    Uses { at: usize },
+    Rename { at: usize, name: String },
+    Fix { at: usize },
+    Format,
+}
+
+/// A new text of a file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Typed {
+    pub text: String,
+    /// The user made this change here. Everything else asks for trust again.
+    pub own: bool,
+}
+
 pub struct Editor {
+    /// Where the main caret is, from 0.
     pub line: usize,
     pub column: usize,
     pub search: search::Search,
+    pub assist: Assist,
+    pages: BTreeMap<String, Page>,
     /// Bytes to select and scroll to, and whether the code takes the keyboard.
     jump: Option<(Range<usize>, bool)>,
+    /// A line from 1 to select, once its file is shown.
+    line_jump: Option<usize>,
     /// A line from 1 to scroll to if it is out of sight.
     reveal: Option<usize>,
     /// A line from 1 whose breakpoint was clicked.
     pub toggled: Option<usize>,
     pub session: u64,
+    /// The place in the code that the pointer is on.
+    pub over: Option<usize>,
+    /// The problem that was gone to last.
+    pub at_problem: Option<(bool, String, usize)>,
     pub notice: String,
+    pub asks: Vec<Ask>,
+    /// The fix that the user took from the list.
+    pub chosen: Option<Fix>,
+    pub font_size: f32,
+    pub tab_width: usize,
+    /// Text that is being composed for a language with more signs than keys.
+    composing: String,
+    /// Whole lines that were copied without a selection.
+    copied_lines: Option<String>,
+    /// When a caret last moved, so that it does not blink then.
+    moved_at: f64,
+    clicks: view::Clicks,
+    /// Keys from a menu, for the next frame.
+    queued: Vec<Event>,
+    /// Take the keyboard.
+    grab: bool,
+    /// How far the wheel went towards another text size.
+    wheel: f32,
 }
 
-/// Where the debugger adds something to the code.
-pub struct Marks<'a> {
-    pub debugger: &'a Debugger,
-    /// The file as the debugger names it, if the sketch can stop in it.
-    pub file: Option<String>,
-}
-
-/// The name at a character of a text, but not of a member or a call.
-fn variable_at(text: &str, at: usize) -> Option<&str> {
-    let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let at = text.char_indices().nth(at)?.0;
-    let start =
-        text[..at].rfind(|c| !is_name(c)).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
-    let end = text[at..].find(|c| !is_name(c)).map_or(text.len(), |i| at + i);
-    let before = text[..start].trim_end();
-    let name = &text[start..end];
-    let member = before.ends_with('.') || before.ends_with("->");
-    (!name.is_empty() && !name.as_bytes()[0].is_ascii_digit() && !member).then_some(name)
-}
-
-fn highlight(mut s: &str) -> LayoutJob {
-    let mut job = LayoutJob::default();
-    let normal = INK;
-    while !s.is_empty() {
-        let (n, color) = if s.starts_with("//") || s.starts_with('#') {
-            (s.find('\n').unwrap_or(s.len()), if s.starts_with('#') { rgb(0xb2bfdf) } else { rgb(0x98a2ac) })
-        } else if let Some(rest) = s.strip_prefix('"') {
-            (rest.find(['"', '\n']).map_or(s.len(), |i| i + 2), rgb(0xb7d1aa))
-        } else if s.as_bytes()[0].is_ascii_alphanumeric() || s.starts_with('_') {
-            let n = s.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(s.len());
-            let color = match &s[..n] {
-                "void" | "int" | "bool" | "unsigned" | "long" | "float" | "char" | "const" | "constexpr"
-                | "if" | "else" | "for" | "while" | "return" | "static" | "class" | "struct" => rgb(0xc6afe3),
-                "HIGH" | "LOW" | "OUTPUT" | "INPUT" | "INPUT_PULLUP" | "INPUT_PULLDOWN" | "true" | "false" => {
-                    rgb(0xe0bc91)
-                }
-                _ if s.as_bytes()[0].is_ascii_digit() => rgb(0xe0bc91),
-                _ if s[n..].starts_with('(') => rgb(0xa7cde7),
-                _ => normal,
-            };
-            (n, color)
-        } else {
-            (
-                s.char_indices()
-                    .skip(1)
-                    .find(|(_, c)| c.is_ascii_alphanumeric() || matches!(c, '_' | '/' | '#' | '"'))
-                    .map_or(s.len(), |(i, _)| i),
-                normal,
-            )
-        };
-        job.append(&s[..n], 0., TextFormat { font_id: FontId::monospace(15.), color, ..Default::default() });
-        s = &s[n..];
+impl Default for Editor {
+    fn default() -> Self {
+        Self {
+            line: 0,
+            column: 0,
+            search: Default::default(),
+            assist: Default::default(),
+            pages: BTreeMap::new(),
+            jump: None,
+            line_jump: None,
+            reveal: None,
+            toggled: None,
+            session: 0,
+            over: None,
+            at_problem: None,
+            notice: String::new(),
+            asks: Vec::new(),
+            chosen: None,
+            font_size: 15.,
+            tab_width: 2,
+            composing: String::new(),
+            copied_lines: None,
+            moved_at: 0.,
+            clicks: Default::default(),
+            queued: Vec::new(),
+            grab: false,
+            wheel: 0.,
+        }
     }
-    job
 }
+
 impl Editor {
-    pub fn goto(&mut self, text: &str, line: usize) {
-        let start = text.split_inclusive('\n').take(line.saturating_sub(1)).map(str::len).sum::<usize>();
-        self.jump = Some((start..start, true));
+    /// Forget every file, for another project.
+    pub fn reset(&mut self) {
+        *self = Self {
+            session: self.session + 1,
+            font_size: self.font_size,
+            tab_width: self.tab_width,
+            copied_lines: self.copied_lines.take(),
+            ..Self::default()
+        };
+    }
+    pub fn rename(&mut self, old: &str, new: &str) {
+        if let Some(page) = self.pages.remove(old) {
+            self.pages.insert(new.into(), page);
+        }
+    }
+    /// Do what a key does, for a menu.
+    pub fn press(&mut self, key: Key, modifiers: Modifiers) {
+        self.grab = true;
+        self.queued.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
+    }
+    pub fn focus(&mut self) {
+        self.grab = true;
+    }
+    /// Go to a line from 1.
+    pub fn goto(&mut self, line: usize) {
+        self.jump = None;
+        self.line_jump = Some(line);
+    }
+    pub fn select(&mut self, range: Range<usize>, focus: bool) {
+        self.line_jump = None;
+        self.jump = Some((range, focus));
     }
     pub fn reveal(&mut self, line: usize) {
         self.reveal = Some(line);
     }
-    /// Show `text` and return the edited text when the user changed it.
-    pub fn edit(&mut self, ui: &mut Ui, name: &str, text: &str, marks: &Marks) -> Option<String> {
-        let area = ui.max_rect();
-        let gutter = Rect::from_min_max(area.min + vec2(0., 8.), pos2(area.left() + 54., area.bottom() - 4.));
-        ui.painter().rect_filled(gutter, 0., PANEL);
-        let margin = marks.file.as_ref().map(|_| {
-            let res = ui.interact(gutter, Id::new("breakpoints"), Sense::click());
-            res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Breakpoints"));
-            res.on_hover_cursor(CursorIcon::PointingHand)
-        });
-        let pointed = margin.as_ref().and_then(|res| Some((res.hover_pos()?.y, res.clicked())));
-        let mut hint = None;
-        let mut body = pane(ui, Rect::from_min_max(area.min + vec2(66., 12.), area.max - vec2(6., 4.)), "body");
-        let numbers = ui.painter().with_clip_rect(gutter);
-        let ui = &mut body;
-        let id = Id::new(("source", self.session, name));
-        let edited = ScrollArea::both()
-            .id_salt(id)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let mut buffer = Cow::Borrowed(text);
-                let mark = ui.painter().add(Shape::Noop);
-                let place = ui.painter().add(Shape::Noop);
-                let found = ui.painter().add(Shape::Noop);
-                let mut output = TextEdit::multiline(&mut buffer)
-                    .id(id)
-                    .code_editor()
-                    .frame(false)
-                    .margin(0.)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(24)
-                    .layouter(&mut |ui, s, _| ui.fonts_mut(|f| f.layout_job(highlight(s.as_str()))))
-                    .show(ui);
-                let mut changed = None;
-                if let Cow::Owned(edit) = buffer {
-                    if edit.contains('\0') {
-                        self.notice = "Files cannot contain NUL characters".into();
-                    } else if edit != text {
-                        changed = Some(edit);
-                    }
-                }
-                // With wrapping disabled, layout rows are source lines.
-                let cursor = output
-                    .state
-                    .cursor
-                    .range(&output.galley)
-                    .map(|range| output.galley.layout_from_cursor(range.primary))
-                    .unwrap_or_default();
-                self.line = cursor.row;
-                self.column = cursor.column;
-                let current = marks.file.as_deref().and_then(|file| marks.debugger.line(file));
-                if marks.debugger.is_stopped()
-                    && let Some(pos) = output.response.hover_pos()
-                {
-                    let at = output.galley.cursor_from_pos(pos - output.galley_pos).index;
-                    if let Some(value) = variable_at(text, at).and_then(|name| marks.debugger.value(name)) {
-                        output.response.clone().on_hover_text_at_pointer(RichText::new(value).monospace());
-                    }
-                }
-                if let Some(row) = self.reveal.take().and_then(|line| output.galley.rows.get(line - 1)) {
-                    let row = row.rect().translate(output.galley_pos.to_vec2());
-                    if !ui.clip_rect().shrink(row.height()).y_range().contains(row.center().y) {
-                        ui.scroll_to_rect(row.with_max_x(row.left()), Some(Align::Center));
-                    }
-                }
-                for (i, row) in output.galley.rows.iter().enumerate() {
-                    let y = output.galley_pos.y + row.rect().center().y;
-                    if y > gutter.bottom() + 14. {
-                        break;
-                    }
-                    if y < gutter.top() - 14. {
-                        continue;
-                    }
-                    let band = Rect::from_center_size(
-                        pos2(ui.clip_rect().center().x, y),
-                        vec2(ui.clip_rect().width(), row.size.y),
-                    );
-                    if i == self.line {
-                        ui.painter().set(mark, Shape::rect_filled(band, 0., rgb(0x242629)));
-                    }
-                    let here = current.filter(|(line, _)| *line == i + 1).map(|(_, here)| here);
-                    if let Some(here) = here {
-                        let color = if here { rgb(0x453a22) } else { rgb(0x2b3428) };
-                        ui.painter().set(place, Shape::rect_filled(band, 0., color));
-                    }
-                    let left = pos2(gutter.left() + 9., y);
-                    if let Some(reachable) = marks.file.as_ref().and_then(|f| marks.debugger.breakpoint(f, i + 1))
-                    {
-                        panel::dot(&numbers, left, reachable);
-                        if !reachable && pointed.is_some_and(|(at, _)| (at - y).abs() <= row.size.y / 2.) {
-                            hint = Some(panel::NO_CODE);
-                        }
-                    } else if pointed.is_some_and(|(at, _)| (at - y).abs() <= row.size.y / 2.) {
-                        numbers.circle_filled(left, 4.6, rgb(0x6b3a40));
-                        hint = Some("Stop here · F9");
-                    }
-                    if pointed.is_some_and(|(at, clicked)| clicked && (at - y).abs() <= row.size.y / 2.) {
-                        self.toggled = Some(i + 1);
-                    }
-                    if let Some(here) = here {
-                        // Beside a breakpoint, the arrow covers the end of the margin.
-                        let tip = pos2(gutter.right() + 7., y);
-                        let arrow = [tip - vec2(8., 5.), tip, tip - vec2(8., -5.)];
-                        let color = if here { AMBER } else { GREEN };
-                        ui.ctx()
-                            .layer_painter(ui.layer_id())
-                            .with_clip_rect(gutter.with_max_x(tip.x))
-                            .add(Shape::convex_polygon(arrow.to_vec(), color, Stroke::NONE));
-                    }
-                    crate::theme::text(
-                        &numbers,
-                        pos2(gutter.right() - 8., y),
-                        Align2::RIGHT_CENTER,
-                        &(i + 1).to_string(),
-                        13.,
-                        if i == self.line { Color32::WHITE } else { rgb(0x85898e) },
-                    );
-                }
-                let marks = self.search.marks(name).filter_map(|(line, columns, color)| {
-                    let row = output.galley.rows.get(line)?;
-                    let min = output.galley_pos + row.pos.to_vec2() + vec2(row.x_offset(columns.start), 0.);
-                    let size = vec2(row.x_offset(columns.end) - row.x_offset(columns.start), row.size.y);
-                    let rect = Rect::from_min_size(min, size);
-                    ui.is_rect_visible(rect).then(|| Shape::rect_filled(rect, 2., color))
-                });
-                ui.painter().set(found, Shape::Vec(marks.collect()));
-                if let Some((range, focus)) = self.jump.take() {
-                    let text = changed.as_deref().unwrap_or(text);
-                    let cursor = |n| CCursor::new(text.get(..n).unwrap_or_default().chars().count());
-                    output
-                        .state
-                        .cursor
-                        .set_char_range(Some(CCursorRange::two(cursor(range.start), cursor(range.end))));
-                    output.state.store(ui.ctx(), id);
-                    if focus {
-                        output.response.request_focus();
-                    }
-                    ui.scroll_to_rect(
-                        output.galley.pos_from_cursor(cursor(range.start)).translate(output.galley_pos.to_vec2()),
-                        Some(Align::Center),
-                    );
-                }
-                changed
-            })
-            .inner;
-        if let (Some(res), Some(hint)) = (margin, hint) {
-            res.on_hover_text_at_pointer(hint);
+    /// The selected bytes of a file.
+    pub fn selection(&self, name: &str) -> Range<usize> {
+        self.pages.get(name).map_or(0..0, |page| page.carets.main().range())
+    }
+    /// Escape closes something here before it ends a run.
+    pub fn takes_escape(&self, name: &str) -> bool {
+        self.search.takes_escape()
+            || self.assist.has_list()
+            || self.assist.has_signature()
+            || self.pages.get(name).is_some_and(|page| page.carets.len() > 1)
+    }
+    pub fn page(&mut self, name: &str, text: &str) -> &mut Page {
+        let page = self.pages.entry(name.into()).or_insert_with(|| Page::new(name, text));
+        page.sync(text, self.moved_at);
+        page
+    }
+    #[cfg(test)]
+    pub fn page_of(&self, name: &str) -> Option<&Page> {
+        self.pages.get(name)
+    }
+    /// Names for the word that starts at a place, and whether these are all.
+    pub fn found(&mut self, name: &str, start: usize, items: Vec<Item>, complete: bool) {
+        if let Some(page) = self.pages.get(name) {
+            self.assist.found(page, start, items, complete);
         }
-        edited
+    }
+    pub fn pages(&mut self) -> impl Iterator<Item = (&String, &mut Page)> {
+        self.pages.iter_mut()
+    }
+    /// Change a file for the user, who can undo it like something typed.
+    pub fn change(&mut self, name: &str, text: &str, splices: Vec<Splice>) -> Typed {
+        let time = self.moved_at;
+        let page = self.page(name, text);
+        let carets = page.carets.map(|c| Caret::at(text::moved(c.head, &splices, true)));
+        page.commit(Change { splices, carets }, Kind::Command, true, time);
+        Typed { text: page.text.clone(), own: true }
+    }
+    /// Show what an edit changed in a file until the user keeps or undoes it.
+    pub fn review(&mut self, name: &str, old: &str, new: &str) {
+        let time = self.moved_at;
+        let page = self.page(name, old);
+        page.review();
+        page.sync(new, time);
+    }
+    /// Keep or undo everything that is under review in a file.
+    pub fn decide(&mut self, name: &str, keep: bool) -> Option<Typed> {
+        let time = self.moved_at;
+        let page = self.pages.get_mut(name)?;
+        page.decide(None, keep, time);
+        (!keep).then(|| Typed { text: page.text.clone(), own: false })
     }
 }
+
+/// The columns of a level in a text and whether it uses tabs. `width` is for tabs and for what is not indented.
+pub fn indentation(text: &str, width: usize) -> (usize, bool) {
+    let style = command::Style::of(text, width);
+    (style.width, style.tabs)
+}
+
+fn whole(text: &str) -> Carets {
+    Carets::one(Caret::new(0, text.len()))
+}
+
+/// The name at a byte of a text, but not of a member.
+fn variable_at(text: &str, at: usize) -> Option<&str> {
+    let range = text::word(text, at);
+    let before = text[..range.start].trim_end();
+    let name = &text[range];
+    let member = before.ends_with('.') || before.ends_with("->");
+    (!name.is_empty() && !name.as_bytes()[0].is_ascii_digit() && !member).then_some(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn only_names_of_variables_have_a_value() {
         let text = "µ = point.x + p->y + count2(3);";
-        let at = |needle: &str| text[..text.find(needle).unwrap()].chars().count();
         for (needle, name) in [
             ("point", Some("point")),
             ("oint", Some("point")),
@@ -255,13 +236,8 @@ mod tests {
             ("3)", None),
             ("= p", None),
         ] {
-            assert_eq!(variable_at(text, at(needle)), name, "{needle}");
+            assert_eq!(variable_at(text, text.find(needle).unwrap()), name, "{needle}");
         }
-        assert_eq!(variable_at(text, 500), None);
-    }
-    #[test]
-    fn highlighting_keeps_the_text() {
-        let text = "// µ\r\nint café = 7;\n\"✔\"";
-        assert_eq!(highlight(text).text, text);
+        assert_eq!(variable_at(text, text.len()), None);
     }
 }

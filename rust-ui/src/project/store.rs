@@ -2,9 +2,9 @@
 //! All file names come from validated single components. Never recurse on cleanup.
 use crate::{
     Result,
-    app::preferences::Preferences,
+    app::{preferences::Preferences, session::Session},
     libraries::{self, Files, Library},
-    project::{Project, check_name},
+    project::{AGENTS, CIRCUIT, LOCK, Project, STANDALONE_ANALOG, check_name, is_document},
 };
 use embedded_lab::{
     library as engine,
@@ -13,6 +13,7 @@ use embedded_lab::{
 use std::{
     collections::BTreeMap,
     env, fs,
+    hash::{Hash, Hasher},
     io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
 };
@@ -44,10 +45,13 @@ fn write_new(path: &Path, data: &[u8]) -> Result<()> {
     file.sync_all()?;
     Ok(())
 }
-const LOCK: &str = "siflux.lock";
+const SOURCES: &str = "src";
 const LIBRARY_DIR: &str = "libraries";
+pub const CHANGED: &str = "Files changed on disk. Save again to choose a version, or save a copy.";
 const STORE: &str = ".siflux-libraries";
 const CATALOG: &str = ".siflux-catalog";
+const SESSION: &str = ".rust-session.json";
+/// Holds new files until they are complete.
 const STAGE: &str = ".siflux-stage";
 /// Sketch files are read whole. A file this large could never build anyway.
 const MAX_FILE: usize = embedded_lab::desktop::MAX_SNAPSHOT;
@@ -135,6 +139,65 @@ fn private_child(parent: &Dir, name: &str) -> Result<Dir> {
     Ok(dir)
 }
 
+/// Tells versions of a saved project apart.
+pub fn mark(p: &Project) -> Result<String> {
+    let hash = ring::digest::digest(&ring::digest::SHA256, &serde_json::to_vec(p)?);
+    Ok(hash.as_ref().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Every file of a project folder that SiFlux writes.
+fn contents(p: &Project) -> Result<BTreeMap<String, Vec<u8>>> {
+    let mut out: BTreeMap<_, _> =
+        p.files.iter().map(|(name, text)| (name.clone(), text.clone().into_bytes())).collect();
+    if let Some(graph) = &p.graph {
+        out.insert(CIRCUIT.into(), serde_json::to_vec(graph)?);
+    }
+    if !p.libraries.is_empty() {
+        out.insert(LOCK.into(), lock_bytes(p)?);
+    }
+    for library in &p.libraries {
+        for (path, text) in library.edited.iter().flatten() {
+            out.insert(format!("{LIBRARY_DIR}/{}/{path}", library.dir), text.as_bytes().to_vec());
+        }
+    }
+    Ok(out)
+}
+
+/// Put a file of a project in place, or remove it. Its folders are opened one by one, so that none can be
+/// a link, and come and go with their files. A `fresh` file never replaces one.
+fn put(root: &Dir, path: &str, from: Option<&Path>, fresh: bool) -> Result<()> {
+    let mut parts: Vec<_> = path.split('/').collect();
+    let name = parts.pop().unwrap_or_default();
+    let mut dirs = vec![root.try_clone()?];
+    for part in &parts {
+        let folder = dirs[dirs.len() - 1].join(part);
+        if from.is_some()
+            && let Err(e) = create_dir(&folder)
+            && e.kind() != ErrorKind::AlreadyExists
+        {
+            return Err(e.into());
+        }
+        dirs.push(open(&folder)?);
+    }
+    let target = dirs[dirs.len() - 1].join(name);
+    if let Some(from) = from {
+        if fresh && target.symlink_metadata().is_ok() {
+            return Err("The project folder already has something else with this name.".into());
+        }
+        fs::rename(from, target)?;
+        return Ok(());
+    }
+    fs::remove_file(target)?;
+    while let Some(part) = parts.pop() {
+        dirs.pop();
+        // Something that is not SiFlux's can still be in there.
+        if fs::remove_dir(dirs[dirs.len() - 1].join(part)).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// Files and folders created below a staging folder, removed in reverse order if a write fails.
 #[derive(Default)]
 struct Written {
@@ -153,20 +216,15 @@ impl Written {
         self.files.push(path.into());
         Ok(())
     }
-    fn tree(&mut self, stage: &Dir, root: &Path, files: &Files) -> Result<()> {
-        self.dir(stage, root)?;
-        for (path, text) in files {
-            let target = root.join(path);
-            let mut parent = root.to_path_buf();
-            for part in path.split('/').take(path.split('/').count() - 1) {
-                parent.push(part);
-                if !stage.join(&parent).exists() {
-                    self.dir(stage, &parent)?;
-                }
+    /// Create the folders of a file first.
+    fn file_below(&mut self, stage: &Dir, path: &str, data: &[u8]) -> Result<()> {
+        for (end, _) in path.match_indices('/') {
+            let folder = Path::new(&path[..end]);
+            if !stage.join(folder).exists() {
+                self.dir(stage, folder)?;
             }
-            self.file(stage, &target, text.as_bytes())?;
         }
-        Ok(())
+        self.file(stage, path.as_ref(), data)
     }
     /// Removes the staging folder too, unless something else is in it.
     fn undo(self, stage: &Path) {
@@ -180,47 +238,59 @@ impl Written {
     }
 }
 
-/// Remove a known library tree file by file, then its now empty folders.
-fn remove_tree(root: &Path, files: &Files) -> Result<()> {
-    let mut dirs = std::collections::BTreeSet::new();
-    for path in files.keys() {
-        fs::remove_file(root.join(path))?;
-        let mut parts: Vec<_> = path.split('/').collect();
-        parts.pop();
-        while !parts.is_empty() {
-            dirs.insert(parts.join("/"));
-            parts.pop();
+/// The files below `src` that a build uses. Everything else stays where it is.
+fn read_sources(dir: &Dir, prefix: &str, files: &mut BTreeMap<String, String>) -> Result<()> {
+    if prefix.split('/').count() > 32 {
+        return Err(format!("{prefix}: folders nest too deeply to read").into());
+    }
+    for item in fs::read_dir(dir.path())? {
+        let item = item?;
+        let Ok(name) = item.file_name().into_string() else { continue };
+        let path = format!("{prefix}/{name}");
+        if item.file_type()?.is_dir() {
+            if !name.starts_with('.') {
+                read_sources(&open(&dir.join(&name))?, &path, files)?;
+            }
+        } else if embedded_lab::desktop::is_source(&path) {
+            let text = read(&dir.join(&name), MAX_FILE as u64).map_err(|e| format!("{path}: {e}"))?;
+            files.insert(path, text);
         }
     }
-    // Longer paths first, so children go before parents.
-    let mut dirs: Vec<_> = dirs.into_iter().collect();
-    dirs.sort_by_key(|d| std::cmp::Reverse(d.len()));
-    for dir in dirs {
-        fs::remove_dir(root.join(dir))?;
-    }
-    fs::remove_dir(root)?;
     Ok(())
 }
 
-/// Read a project without resolving library originals.
+/// Read a project without resolving library originals. What SiFlux does not know stays in the folder.
 fn load(dir: &Dir, name: &str) -> Result<Project> {
     let mut p = Project { name: name.into(), files: Default::default(), graph: None, libraries: vec![] };
     let mut copies = None;
     let mut lock = None;
     for item in fs::read_dir(dir.path())? {
         let item = item?;
-        let key = item.file_name().into_string().map_err(|_| "Invalid filename")?;
+        let Ok(key) = item.file_name().into_string() else { continue };
+        let path = item.path();
         if key == LIBRARY_DIR {
-            copies = Some(open(&item.path())?);
+            copies = Some(open(&path)?);
             continue;
         }
-        let limit = if key == "circuit.json" { embedded_lab::desktop::MAX_CIRCUIT } else { MAX_FILE };
-        let text = read(&item.path(), limit as u64).map_err(|e| format!("{key}: {e}"))?;
-        if key == "circuit.json" {
+        if key == SOURCES {
+            read_sources(&open(&path)?, SOURCES, &mut p.files)?;
+            continue;
+        }
+        if key == CIRCUIT {
+            let text =
+                read(&path, embedded_lab::desktop::MAX_CIRCUIT as u64).map_err(|e| format!("{key}: {e}"))?;
             p.graph = Some(embedded_lab::desktop::describe(text.as_bytes())?["graph"].take());
         } else if key == LOCK {
+            let text = read(&path, MAX_FILE as u64).map_err(|e| format!("{key}: {e}"))?;
             lock = Some(serde_json::from_str::<LockFile>(&text).map_err(|e| format!("{LOCK}: {e}"))?);
-        } else {
+        } else if embedded_lab::desktop::is_source(&key) || matches!(key.as_str(), AGENTS | STANDALONE_ANALOG) {
+            p.files.insert(key.clone(), read(&path, MAX_FILE as u64).map_err(|e| format!("{key}: {e}"))?);
+        } else if is_document(&key)
+            && embedded_lab::library::check_path(&key).is_ok()
+            && let Ok(text) = read(&path, MAX_FILE as u64)
+            && !text.contains('\0')
+        {
+            // Links, other encodings and huge files among these are left alone too.
             p.files.insert(key, text);
         }
     }
@@ -299,7 +369,6 @@ impl Book {
             return Err("Use a sketchbook folder that only you can open".into());
         }
         let lock = dir.try_lock().map_err(|_| "Sketchbook is already in use")?;
-        dir.repair_swap(STAGE)?;
         Ok(Self(dir, lock))
     }
     /// Reserve a fresh file under the pinned book. A failed export never replaces an earlier capture.
@@ -408,7 +477,9 @@ impl Book {
             // Closed before the rename, because Windows cannot rename an open folder.
             {
                 let stage = open(&path)?;
-                written.tree(&stage, Path::new("files"), original)?;
+                for (path, text) in original.iter() {
+                    written.file_below(&stage, &format!("files/{path}"), text.as_bytes())?;
+                }
                 stage.sync()?;
             }
             Ok(store.rename_new(&name, &library.base)?)
@@ -420,9 +491,10 @@ impl Book {
         store.sync()?;
         Ok(())
     }
+    /// Save a project. `base` is what the folder held before, and must still hold: only the files that
+    /// differ from it are written, so that everything else in the folder stays.
     pub fn save(&self, p: &Project, base: Option<&Project>) -> Result<()> {
         p.check()?;
-        let stage = self.0.join(STAGE);
         // Keep originals here too, for example after opening a copy from another sketchbook.
         for library in p.libraries.iter().filter(|l| l.original.is_some()) {
             self.store_library(library)?;
@@ -430,77 +502,115 @@ impl Book {
         if let Some(old) = base
             && (old.name != p.name || &self.load(&p.name)? != old)
         {
-            return Err("Files changed on disk. Save a copy.".into());
+            return Err(CHANGED.into());
         }
+        let new = contents(p)?;
+        let before = base.map(contents).transpose()?.unwrap_or_default();
+        // Nothing for a file that goes away.
+        let edits: Vec<_> = before
+            .keys()
+            .filter(|path| !new.contains_key(*path))
+            .map(|path| (path, None))
+            .chain(
+                new.iter().filter(|(path, data)| before.get(*path) != Some(data)).map(|(p, data)| (p, Some(data))),
+            )
+            .collect();
+        let stage = self.0.join(STAGE);
         create_dir(&stage).map_err(|e| format!("Check {STAGE} for an interrupted save: {e}"))?;
         let mut written = Written::default();
-        let result = (|| -> Result<()> {
+        let staged = (|| -> Result<()> {
             // Closed before the rename, because Windows cannot rename an open folder.
-            {
-                let dir = open(&stage)?;
-                for (name, text) in &p.files {
-                    written.file(&dir, name.as_ref(), text.as_bytes())?;
+            let dir = open(&stage)?;
+            for (index, (path, data)) in edits.iter().enumerate() {
+                let Some(data) = data else { continue };
+                match base {
+                    Some(_) => written.file(&dir, index.to_string().as_ref(), data)?,
+                    None => written.file_below(&dir, path, data)?,
                 }
-                if let Some(graph) = &p.graph {
-                    written.file(&dir, "circuit.json".as_ref(), &serde_json::to_vec(graph)?)?;
+            }
+            Ok(dir.sync()?)
+        })();
+        let result = staged.and_then(|()| match base {
+            None => Ok(self.0.rename_new(STAGE, &p.name)?),
+            Some(old) => {
+                let dir = open(&self.0.join(&p.name))?;
+                if &load(&dir, &p.name)? != old {
+                    return Err(CHANGED.into());
                 }
-                if !p.libraries.is_empty() {
-                    written.file(&dir, LOCK.as_ref(), &lock_bytes(p)?)?;
-                }
-                if p.libraries.iter().any(|l| l.edited.is_some()) {
-                    written.dir(&dir, LIBRARY_DIR.as_ref())?;
-                }
-                for library in &p.libraries {
-                    if let Some(files) = &library.edited {
-                        written.tree(&dir, &Path::new(LIBRARY_DIR).join(&library.dir), files)?;
+                let mut done = 0;
+                let result = edits.iter().enumerate().try_for_each(|(index, (path, data))| {
+                    let from = data.map(|_| stage.join(index.to_string()));
+                    put(&dir, path, from.as_deref(), !before.contains_key(*path))
+                        .map_err(|e| format!("Could not save {path}. {e}"))?;
+                    done = index + 1;
+                    Ok(())
+                });
+                if result.is_err() {
+                    // All or nothing: what was already replaced gets its old text back.
+                    let back = stage.join("back");
+                    for (path, _) in edits[..done].iter().rev() {
+                        let data = before.get(*path);
+                        let restored = data.map_or(Ok(()), |data| write_new(&back, data));
+                        let restored =
+                            restored.and_then(|()| put(&dir, path, data.map(|_| back.as_path()), false));
+                        if let Err(e) = restored {
+                            return Err(format!("Only a part of the project was saved. {path}: {e}").into());
+                        }
                     }
                 }
                 dir.sync()?;
+                result
             }
-            if let Some(old) = base
-                && &self.load(&p.name)? != old
-            {
-                return Err("Project changed while saving".into());
+        });
+        if result.is_err() || base.is_some() {
+            written.undo(&stage);
+        }
+        result?;
+        self.0.sync()?;
+        Ok(())
+    }
+    /// Entries of a project folder that SiFlux does not open, without hidden ones.
+    pub fn left_alone(&self, p: &Project) -> Result<Vec<String>> {
+        let dir = open(&self.0.join(&p.name))?;
+        let mut names = Vec::new();
+        for item in fs::read_dir(dir.path())? {
+            let name = item?.file_name().to_string_lossy().into_owned();
+            let known = p.files.contains_key(&name) || matches!(&*name, CIRCUIT | LOCK | LIBRARY_DIR | SOURCES);
+            if !known && !name.starts_with('.') {
+                names.push(name);
             }
-            match base {
-                Some(_) => self.0.swap(STAGE, &p.name)?,
-                None => self.0.rename_new(STAGE, &p.name)?,
+        }
+        names.sort();
+        Ok(names)
+    }
+    /// Changes whenever a file of a saved project does. Only looks at names, sizes and times.
+    pub fn stamp(&self, name: &str) -> Result<u64> {
+        fn add(dir: &Path, depth: usize, hash: &mut impl Hasher) -> Result<()> {
+            let mut rows = Vec::new();
+            for item in fs::read_dir(dir)? {
+                let item = item?;
+                let name = item.file_name();
+                // Tools such as Git write to their hidden folders all the time.
+                if name.to_string_lossy().starts_with('.') {
+                    continue;
+                }
+                let data = item.metadata()?;
+                rows.push((name, data.len(), data.modified().ok(), data.is_dir()));
+            }
+            rows.sort();
+            rows.hash(hash);
+            for (name, .., folder) in rows {
+                let ours = depth > 0 || name == SOURCES || name == LIBRARY_DIR;
+                if folder && ours && depth < 32 {
+                    add(&dir.join(name), depth + 1, hash)?;
+                }
             }
             Ok(())
-        })();
-        if let Err(e) = result {
-            written.undo(&stage);
-            return Err(e);
         }
-        self.0.sync()?;
-        if let Some(old) = base {
-            {
-                let previous = open(&stage)?;
-                if &load(&previous, &p.name)? != old {
-                    return Err(format!("Conflict. Previous directory preserved in {STAGE}").into());
-                }
-                for key in old.files.keys() {
-                    fs::remove_file(previous.join(key))?
-                }
-                if old.graph.is_some() {
-                    fs::remove_file(previous.join("circuit.json"))?
-                }
-                if !old.libraries.is_empty() {
-                    fs::remove_file(previous.join(LOCK))?
-                }
-                let copies: Vec<_> =
-                    old.libraries.iter().filter_map(|l| Some((&l.dir, l.edited.as_ref()?))).collect();
-                if !copies.is_empty() {
-                    let folder = previous.join(LIBRARY_DIR);
-                    for (dir, files) in copies {
-                        remove_tree(&folder.join(dir), files)?;
-                    }
-                    fs::remove_dir(folder)?;
-                }
-            }
-            fs::remove_dir(stage)?;
-        }
-        Ok(())
+        check_name(name)?;
+        let mut hash = std::hash::DefaultHasher::new();
+        add(open(&self.0.join(name))?.path(), 0, &mut hash)?;
+        Ok(hash.finish())
     }
     fn read_json<T: serde::de::DeserializeOwned>(&self, name: &str, limit: u64) -> Result<Option<T>> {
         let path = self.0.join(name);
@@ -565,6 +675,19 @@ impl Book {
         self.0.sync()?;
         Ok(())
     }
+    pub fn session(&self) -> Result<Option<Session>> {
+        self.read_json(SESSION, 1_000_000)
+    }
+    pub fn save_session(&self, session: Option<&Session>) -> Result<()> {
+        let path = self.0.join(SESSION);
+        match session {
+            Some(session) => self.replace_record(".rust-session.tmp", &path, &serde_json::to_vec(session)?),
+            None => match fs::remove_file(&path) {
+                Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
+                _ => Ok(()),
+            },
+        }
+    }
     pub fn draft(&self) -> Result<Option<Project>> {
         // SiFlux writes drafts itself, and edited library copies have no size limit.
         let mut draft: Option<Project> = self.read_json(".rust-draft", u64::MAX >> 1)?;
@@ -594,8 +717,11 @@ impl Book {
         Ok(self.0.join(format!(".rust-trust-{name}")))
     }
 
+    /// Of everything that a build uses.
     fn fingerprint(project: &Project, board: &str) -> Result<String> {
-        let bytes = serde_json::to_vec(&("local-build-v1", board, project))?;
+        let files: Vec<_> = project.firmware().collect();
+        let parts = (&project.name, files, &project.graph, &project.libraries);
+        let bytes = serde_json::to_vec(&("local-build-v2", board, parts))?;
         let hash = ring::digest::digest(&ring::digest::SHA256, &bytes);
         Ok(serde_json::to_string(hash.as_ref())?)
     }

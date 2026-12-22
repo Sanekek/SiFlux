@@ -45,6 +45,14 @@ def tests(names):
                 yield binary, folder, name
 
 
+def installation():
+    default = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share") / "SiFlux/Uno"
+    source = Path(os.environ.get("SIFLUX_TOOLS", default)).resolve()
+    if not (source / "ready").is_file():
+        raise SystemExit(f"No complete installation at {source}. See docs/setup.md.")
+    return source
+
+
 def clone(source, target, kind):
     # Copy-on-write where the filesystem has it, so a multi-gigabyte tool folder costs nothing.
     target.mkdir(mode=0o700)
@@ -56,10 +64,7 @@ def main():
     kind = sys.argv[1] if len(sys.argv) > 1 else "avr"
     if kind not in ("avr", "esp32"):
         raise SystemExit(__doc__)
-    default = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share") / "SiFlux/Uno"
-    source = Path(os.environ.get("SIFLUX_TOOLS", default)).resolve()
-    if not (source / "ready").is_file():
-        raise SystemExit(f"No complete installation at {source}. See docs/setup.md.")
+    source = installation()
     queue = list(tests(wanted(kind, sys.argv[2] if len(sys.argv) > 2 else "")))
     if not queue:
         raise SystemExit("No matching tests")

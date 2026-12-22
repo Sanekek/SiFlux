@@ -20,7 +20,7 @@ verified. No license has been chosen yet, so do not redistribute it.
 ## Start
 
 Linux x86-64 runs everything. Windows and macOS can only edit, wire and manage
-libraries so far, and are [untested on real computers](docs/roadmap.md#systems).
+libraries so far. Their [tests pass](docs/roadmap.md#systems), but nobody has used the app there yet.
 With Rust 1.89 or newer:
 
 ```sh
@@ -44,6 +44,7 @@ so only trust code you have read.
 | [Assistant](docs/assistant.md) | Backends, privacy, MCP bridge |
 | [Physical boards](docs/hardware.md) | Uploads, serial monitor, recovery |
 | [Command line](docs/cli.md) | `embedded-lab`, scoring, repair sessions |
+| [AVR simulator](docs/avr.md) | What it models and how it is checked |
 | [Roadmap](docs/roadmap.md) · [Decisions](docs/decisions.md) | Status, budgets, licenses |
 
 Contributors and coding agents start with [AGENTS.md](AGENTS.md).

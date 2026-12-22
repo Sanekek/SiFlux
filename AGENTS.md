@@ -9,6 +9,7 @@ everything. Windows and macOS are being added, see [roadmap](docs/roadmap.md).
 | Path | Contents |
 | --- | --- |
 | `src/` | Engine: `scoring` and `circuit` (verdicts), `design` (wiring), `live` (simulators), `desktop` (API for the UI, `ports` for devices), `exercise` (repair sessions), `library`, `process`, `platform` (files, locks and processes per system), `cli` |
+| `avr/` | AVR simulator, a library without dependencies. See [avr](docs/avr.md) before changing it |
 | `rust-ui/src/` | Desktop: `app`, `shell` (layout), `canvas`, `run`, `project`, `libraries`, `assistant`, `device`, `setup`, `tests` |
 | `tools/` | Tool installers and C simulator workers |
 | `tests/` | Rust and Python tests, `recorded/` simulator traces |
@@ -38,6 +39,7 @@ cargo test --workspace --offline
 | After changing | Also run |
 | --- | --- |
 | Builds, simulators, scoring, `tools/*.c` | `python3 tests/simulator.py avr` (2 min), or `esp32` (10 min). Both take a name filter |
+| `avr/` | `python3 tests/avr.py` (30 s, needs the simavr source, takes a name filter) |
 | Repair sessions or the CLI | `cargo build --release --workspace`, then `python3 tests/repair.py` and `tests/wiring.py` |
 | Installers | `python3 tests/setup_linux.py` |
 | Docs | `python3 tools/check_docs.py` |

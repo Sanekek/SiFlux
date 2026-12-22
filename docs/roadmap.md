@@ -15,15 +15,27 @@
 
 | | Linux x86-64 | Windows | macOS |
 | --- | --- | --- | --- |
-| Editing, wiring, analog window, libraries, chats | Yes | Yes | Compiles |
-| Assistant through an API key or a local server | Yes | Yes | Compiles |
+| Editing, wiring, analog window, libraries, chats | Yes | Yes | Yes |
+| Assistant through an API key or a local server | Yes | Yes | Yes |
 | Folder choosers, buzzer sound | Yes | | |
 | Builds, simulation, uploads, serial | Yes | | |
 | Command-line assistants, MCP bridge | Yes | | |
 
-Windows passes its tests under Wine and opens there. No real Windows or Mac has
-run SiFlux yet. Next: AVR simulation on Windows, then uploads, ESP32 and
-command-line assistants, then the same for macOS.
+CI runs the tests on Windows and macOS. The window has opened under Wine, but
+nobody has used it on a real Windows or Mac computer yet. Next: AVR simulation on
+both, then uploads, ESP32 and command-line assistants.
+
+## AVR simulator
+
+[Our own simulator](avr.md) replaces simavr in these steps:
+
+1. Done: CPU, pins, timers, serial, analog, EEPROM, buses, watchdog and sleep for
+   all five chips, checked against simavr.
+2. Timer 4 of the Leonardo and Micro.
+3. Use it in the desktop and the CLI, remove simavr from setup, and turn on AVR
+   simulation for Windows and macOS. Builds there also need the Arduino tools.
+4. Compare timing with a real board.
+5. Pause, step, breakpoints and rewind, then virtual SPI and I2C devices.
 
 ## Budgets
 

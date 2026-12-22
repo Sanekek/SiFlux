@@ -3,7 +3,7 @@
 //! request streams exactly one structured reply; reasoning is never kept.
 use crate::{
     Result,
-    assistant::provider::{Progress, Report},
+    assistant::provider::{LEVELS, Model, Progress, Report},
     http::{self, Budget, Host},
 };
 use serde_json::{Value, json};
@@ -242,19 +242,26 @@ fn gemini_text(id: &str) -> bool {
     id.starts_with("gemini-") && !OTHER.iter().any(|word| id.contains(word))
 }
 
-fn parse_models(api: Api, body: &[u8]) -> Option<Vec<String>> {
+/// The thinking levels Anthropic reports for a model. Another level is an error.
+fn anthropic_efforts(model: &Value) -> Vec<&'static str> {
+    let effort = &model["capabilities"]["effort"];
+    let offered = |level: &&str| effort["supported"] == true && effort[*level]["supported"] == true;
+    LEVELS.iter().copied().filter(offered).collect()
+}
+
+fn parse_models(api: Api, body: &[u8]) -> Option<Vec<Model>> {
     let data: Value = serde_json::from_slice(body).ok()?;
     let (list, key) = match api {
         Api::Ollama | Api::Gemini => (data["models"].as_array()?, "name"),
         _ => (data["data"].as_array()?, "id"),
     };
-    let mut names = list
+    let mut models = list
         .iter()
         .filter(|m| m.get("remote_model").is_none() && m.get("remote_host").is_none())
         .filter(|m| m["capabilities"]["structured_outputs"]["supported"] != false)
-        .filter_map(|m| m[key].as_str())
-        .map(|name| if api == Api::Gemini { name.strip_prefix("models/").unwrap_or(name) } else { name })
-        .filter(|name| {
+        .filter_map(|m| Some((m, m[key].as_str()?)))
+        .map(|(m, name)| (m, if api == Api::Gemini { name.strip_prefix("models/").unwrap_or(name) } else { name }))
+        .filter(|(_, name)| {
             usable(name)
                 && match api {
                     Api::OpenAi => openai_chat(name),
@@ -262,19 +269,22 @@ fn parse_models(api: Api, body: &[u8]) -> Option<Vec<String>> {
                     _ => true,
                 }
         })
-        .map(str::to_owned)
+        .map(|(m, name)| match api {
+            Api::Anthropic => Model::from(name).with_efforts(&anthropic_efforts(m)),
+            _ => name.into(),
+        })
         .collect::<Vec<_>>();
-    names.sort();
-    names.dedup();
+    models.sort_by(|a, b| a.id.cmp(&b.id));
+    models.dedup_by(|a, b| a.id == b.id);
     if api == Api::Gemini {
         // Newest versions first.
-        names.reverse();
+        models.reverse();
     }
-    names.truncate(MODELS);
-    Some(names)
+    models.truncate(MODELS);
+    Some(models)
 }
 
-pub fn models(api: Api, host: Host, key: Option<&str>, stop: &AtomicBool) -> Result<Vec<String>> {
+pub fn models(api: Api, host: Host, key: Option<&str>, stop: &AtomicBool) -> Result<Vec<Model>> {
     let headers = api.headers(key);
     let headers = headers.iter().map(|(k, v)| (*k, v.as_str())).collect::<Vec<_>>();
     let (budget, limit) = if api.remote() { (DETECT_REMOTE, 8 << 20) } else { (DETECT_LOCAL, 1 << 20) };
@@ -640,13 +650,16 @@ mod tests {
 
     #[test]
     fn model_lists_keep_chat_models_with_structured_output() {
+        let ids_of = |api, body: &[u8]| {
+            parse_models(api, body).map(|list| list.into_iter().map(|m| m.id).collect::<Vec<_>>())
+        };
         let tags = r#"{"models":[{"name":"qwen3.5:latest"},{"name":"nomic-embed-text:latest"},
             {"name":"gpt-oss:120b-cloud"},{"name":"kimi:cloud"},{"name":"remote","remote_host":"https://x"},
             {"name":"bad\nname"},{"name":"smollm:135m"},{"name":"qwen3.5:latest"}]}"#;
-        assert_eq!(parse_models(Api::Ollama, tags.as_bytes()).unwrap(), ["qwen3.5:latest", "smollm:135m"]);
+        assert_eq!(ids_of(Api::Ollama, tags.as_bytes()).unwrap(), ["qwen3.5:latest", "smollm:135m"]);
         let lmstudio = r#"{"object":"list","data":[{"id":"text-embedding-nomic"},{"id":"qwen/qwen3-8b"}]}"#;
-        assert_eq!(parse_models(Api::LmStudio, lmstudio.as_bytes()).unwrap(), ["qwen/qwen3-8b"]);
-        assert!(parse_models(Api::Ollama, lmstudio.as_bytes()).is_none());
+        assert_eq!(ids_of(Api::LmStudio, lmstudio.as_bytes()).unwrap(), ["qwen/qwen3-8b"]);
+        assert!(ids_of(Api::Ollama, lmstudio.as_bytes()).is_none());
         let ids = [
             "gpt-6.3-astra",
             "o4-mini",
@@ -660,16 +673,14 @@ mod tests {
             "gpt-realtime",
         ];
         let openai = json!({"data": ids.iter().map(|id| json!({"id": id})).collect::<Vec<_>>()});
-        assert_eq!(
-            parse_models(Api::OpenAi, openai.to_string().as_bytes()).unwrap(),
-            ["gpt-6.3-astra", "o4-mini"]
-        );
-        let anthropic = r#"{"data":[{"id":"claude-opus-5-5","capabilities":{"structured_outputs":{"supported":true}}},
+        assert_eq!(ids_of(Api::OpenAi, openai.to_string().as_bytes()).unwrap(), ["gpt-6.3-astra", "o4-mini"]);
+        let anthropic = r#"{"data":[{"id":"claude-opus-5-5","capabilities":{"structured_outputs":{"supported":true},
+            "effort":{"supported":true,"low":{"supported":true},"high":{"supported":true},"max":{"supported":false},"xhigh":null}}},
             {"id":"claude-legacy","capabilities":{"structured_outputs":{"supported":false}}},{"id":"claude-haiku-5-5"}]}"#;
-        assert_eq!(
-            parse_models(Api::Anthropic, anthropic.as_bytes()).unwrap(),
-            ["claude-haiku-5-5", "claude-opus-5-5"]
-        );
+        assert_eq!(ids_of(Api::Anthropic, anthropic.as_bytes()).unwrap(), ["claude-haiku-5-5", "claude-opus-5-5"]);
+        let models = parse_models(Api::Anthropic, anthropic.as_bytes()).unwrap();
+        assert_eq!(models[0].default_level(), None, "no reported levels, none sent");
+        assert!(models[1].accepts("low") && !models[1].accepts("max") && !models[1].accepts("xhigh"));
         let names = [
             "gemini-3.8-flash",
             "gemini-4-carbon",
@@ -687,18 +698,21 @@ mod tests {
         ];
         let gemini = json!({"models": names.map(|n| json!({"name": format!("models/{n}")}))});
         assert_eq!(
-            parse_models(Api::Gemini, gemini.to_string().as_bytes()).unwrap(),
+            ids_of(Api::Gemini, gemini.to_string().as_bytes()).unwrap(),
             ["gemini-helium", "gemini-4-carbon", "gemini-3.8-flash"]
         );
         let many = json!({"data": (0..700).map(|i| json!({"id": format!("m{i:03}")})).collect::<Vec<_>>()});
-        assert_eq!(parse_models(Api::OpenRouter, many.to_string().as_bytes()).unwrap().len(), MODELS);
+        assert_eq!(ids_of(Api::OpenRouter, many.to_string().as_bytes()).unwrap().len(), MODELS);
     }
 
     #[test]
     fn detection_sends_provider_auth_and_reports_errors() {
         let stop = AtomicBool::default();
         let (port, server) = serve(ok(r#"{"models":[{"name":"smollm:135m"}]}"#));
-        assert_eq!(models(Api::Ollama, Host::Loopback(port), Some("unused"), &stop).unwrap(), ["smollm:135m"]);
+        assert_eq!(
+            models(Api::Ollama, Host::Loopback(port), Some("unused"), &stop).unwrap(),
+            ["smollm:135m".into()]
+        );
         let request = String::from_utf8(server.join().unwrap()).unwrap();
         assert!(request.starts_with("GET /api/tags HTTP/1.1") && !request.contains("unused"), "{request}");
         for (api, path, auth) in [
@@ -726,7 +740,10 @@ mod tests {
         assert!(error.contains("Check the API key") && !error.contains("sk-proj"), "{error}");
         server.join().unwrap();
         let (port, server) = serve(ok(r#"{"models":[{"name":"models/gemini-helium"}]}"#));
-        assert_eq!(models(Api::Gemini, Host::Loopback(port), Some("k-123"), &stop).unwrap(), ["gemini-helium"]);
+        assert_eq!(
+            models(Api::Gemini, Host::Loopback(port), Some("k-123"), &stop).unwrap(),
+            ["gemini-helium".into()]
+        );
         let request = String::from_utf8(server.join().unwrap()).unwrap();
         assert!(
             request.starts_with("GET /v1/models?pageSize=1000 HTTP/1.1")
@@ -980,7 +997,7 @@ mod tests {
     fn live_ollama_returns_a_schema_reply() {
         let stop = AtomicBool::default();
         let names = models(Api::Ollama, Api::Ollama.host(), None, &stop).unwrap();
-        let model = std::env::var("SIFLUX_OLLAMA_MODEL").unwrap_or_else(|_| names[0].clone());
+        let model = std::env::var("SIFLUX_OLLAMA_MODEL").unwrap_or_else(|_| names[0].id.clone());
         let prompt = "Reply with summary \"OK\" and no changes.";
         let request =
             Request { api: Api::Ollama, host: Api::Ollama.host(), key: None, model: &model, effort: None, prompt };

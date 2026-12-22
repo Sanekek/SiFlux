@@ -12,8 +12,8 @@ use std::{
 
 const CLIENT: &str = "/usr/lib/openai-codex/bin/codex";
 /// Used until the installed client has listed what the account offers.
-pub const MODELS: &[&str] = &["Codex default", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra"];
-pub const EFFORTS: &[&str] = &["Default", "low", "medium", "high", "xhigh", "max"];
+pub const DEFAULT: &str = "Codex default";
+pub const MODELS: &[&str] = &["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra"];
 
 /// Codex may write only its own sign-in and state in `~/.codex`.
 fn command(work: &Path) -> Result<Command> {
@@ -273,22 +273,22 @@ pub fn models(stop: &AtomicBool) -> Result<Vec<Model>> {
 
 fn parse_models(list: &serde_json::Value) -> Result<Vec<Model>> {
     let mut models = Vec::new();
-    let mut default = Model::from(MODELS[0]);
     for entry in list.as_array().into_iter().flatten().filter(|m| m["hidden"] != true) {
         let efforts = entry["supportedReasoningEfforts"].as_array().into_iter().flatten();
         let efforts = efforts.filter_map(|e| Some(e["reasoningEffort"].as_str()?.to_owned())).collect();
         let id = entry["model"].as_str().or(entry["id"].as_str()).unwrap_or_default();
         let label = entry["displayName"].as_str().map(short_name);
         let Some(model) = Model::reported(id, label.as_deref(), efforts) else { continue };
-        if entry["isDefault"] == true {
-            default = model.as_default(MODELS[0]);
-        }
+        let mut model = model.with_default_effort(entry["defaultReasoningEffort"].as_str());
+        model.preferred = entry["isDefault"] == true;
         models.push(model);
     }
     if models.is_empty() {
         return Err("Codex reported no models.".into());
     }
-    models.insert(0, default);
+    if models.iter().all(|m| !m.preferred) {
+        models.insert(0, Model::unnamed_default(DEFAULT));
+    }
     Ok(models)
 }
 
@@ -436,25 +436,22 @@ mod tests {
     fn listed_models_keep_names_efforts_and_the_default() {
         let list = serde_json::json!([
             {"id":"gpt-6-luna","model":"gpt-6-luna","displayName":"GPT-6-Luna","isDefault":true,"hidden":false,
+             "defaultReasoningEffort":"max",
              "supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"max"}]},
             {"id":"gpt-7-nova","displayName":"Nova preview"},
             {"id":"gpt-secret","hidden":true},
             {"id":"--dangerous"}, {"id":"a b"}, {"id":""}, {"nothing":1}
         ]);
         let models = parse_models(&list).unwrap();
-        let shown = models.iter().map(|m| (m.id.as_str(), m.display())).collect::<Vec<_>>();
-        assert_eq!(
-            shown,
-            [
-                ("Codex default", "Default".into()),
-                ("gpt-6-luna", "Luna 6".into()),
-                ("gpt-7-nova", "Nova preview".into())
-            ]
-        );
-        for model in &models[..2] {
-            assert!(model.accepts("Default") && model.accepts("max") && !model.accepts("high"));
-        }
-        assert!(!models[2].accepts("low"), "a model without levels offers none");
+        let shown = |models: &[Model]| {
+            models.iter().map(|m| (m.id.clone(), m.display(), m.preferred, m.default_level())).collect::<Vec<_>>()
+        };
+        let nova = ("gpt-7-nova".to_owned(), "Nova preview".to_owned(), false, None);
+        assert_eq!(shown(&models), [("gpt-6-luna".into(), "Luna 6".into(), true, Some("max")), nova.clone()]);
+        assert!(models[0].accepts("low") && !models[0].accepts("high"));
+        // Without a named default the choice stays with Codex.
+        let models = parse_models(&serde_json::json!([list[1]])).unwrap();
+        assert_eq!(shown(&models), [(DEFAULT.into(), "Default".into(), true, None), nova]);
         for empty in [serde_json::json!([]), serde_json::json!(null), serde_json::json!([{"id":"-x"}])] {
             assert!(parse_models(&empty).is_err());
         }
@@ -476,7 +473,7 @@ mod tests {
         let version = run(command(work).unwrap().arg("--version"), "", &stop, Duration::from_secs(5)).unwrap();
         assert!(supported(&version));
         let mut cmd = command(work).unwrap();
-        configure(&mut cmd, Some(MODELS[1]), Some("medium"));
+        configure(&mut cmd, Some(MODELS[0]), Some("medium"));
         let help = run(cmd.arg("--help"), "", &stop, Duration::from_secs(5)).unwrap();
         assert!(help.contains("--output-schema"));
         assert!(help.contains("--json"));

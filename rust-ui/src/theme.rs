@@ -328,26 +328,58 @@ pub enum ChatIcon {
 const HEADER_ICON: f32 = 18.;
 const MENU_ICON: f32 = 20.;
 
-/// Paints a provider's brand icon, decoded once per context.
+/// Shrinks a square image to `side` pixels, each the average of the area it covers. The
+/// graphics card would blend two smaller copies instead, which blurs marks this small.
+fn shrink(icon: &IconData, side: usize) -> ColorImage {
+    let from = icon.width as usize;
+    let ratio = from as f32 / side as f32;
+    // The source pixels under a target pixel, and how much of each it covers.
+    let covered = |to: usize| {
+        let (start, end) = (to as f32 * ratio, (to + 1) as f32 * ratio);
+        (start as usize..(end.ceil() as usize).min(from))
+            .map(move |at| (at, end.min((at + 1) as f32) - start.max(at as f32)))
+    };
+    let mut pixels = Vec::with_capacity(side * side);
+    for y in 0..side {
+        for x in 0..side {
+            // Premultiplied, so transparent pixels do not change the color of edges.
+            let mut sum = [0.; 4];
+            for (row, height) in covered(y) {
+                for (column, width) in covered(x) {
+                    let at = (row * from + column) * 4;
+                    let [r, g, b, a] = std::array::from_fn(|i| f32::from(icon.rgba[at + i]) / 255.);
+                    for (sum, part) in sum.iter_mut().zip([r * a, g * a, b * a, a]) {
+                        *sum += part * width * height;
+                    }
+                }
+            }
+            let [r, g, b, a] = sum.map(|c| (c / (ratio * ratio) * 255.).round() as u8);
+            pixels.push(Color32::from_rgba_premultiplied(r, g, b, a));
+        }
+    }
+    ColorImage::new([side, side], pixels)
+}
+
+/// Paints a provider's brand icon, drawn once per size for the screen's own pixels.
 fn paint_provider_icon(p: &Painter, center: Pos2, size: f32, provider: Provider, enabled: bool) {
-    let id = Id::new(("provider-icon", provider.id()));
+    let scale = p.pixels_per_point();
+    let side = (size * scale).round().max(1.);
+    let id = Id::new(("provider-icon", provider.id(), side as usize));
     let cached = p.ctx().data(|d| d.get_temp::<TextureHandle>(id));
     let texture = cached.unwrap_or_else(|| {
         // Compiled-in files. A test decodes every one.
         let icon =
             eframe::icon_data::from_png_bytes(provider.icon()).expect("embedded provider icon is a valid PNG");
-        let image = ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
-        let options = TextureOptions::LINEAR.with_mipmap_mode(Some(TextureFilter::Linear));
-        let texture = p.ctx().load_texture(provider.id(), image, options);
+        let image = shrink(&icon, side as usize);
+        let texture = p.ctx().load_texture(provider.id(), image, TextureOptions::NEAREST);
         p.ctx().data_mut(|d| d.insert_temp(id, texture.clone()));
         texture
     });
-    // Snap to whole pixels so small marks stay sharp.
-    let scale = p.pixels_per_point();
-    let min = ((center - Vec2::splat(size / 2.)) * scale).round() / scale;
+    // One texture pixel per screen pixel.
+    let min = (center * scale - Vec2::splat(side / 2.)).round() / scale;
     let tint = if enabled { Color32::WHITE } else { Color32::WHITE.gamma_multiply(0.4) };
     let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
-    p.image(texture.id(), Rect::from_min_size(min, Vec2::splat(size)), uv, tint);
+    p.image(texture.id(), Rect::from_min_size(min, Vec2::splat(side / scale)), uv, tint);
 }
 
 pub fn paint_chat_icon(p: &Painter, center: Pos2, icon: ChatIcon, color: Color32) {
@@ -875,4 +907,22 @@ fn fonts_have_every_symbol_of_the_interface() {
         }
     }
     assert!(missing.is_empty(), "{missing:#?}");
+}
+
+#[test]
+fn shrunk_icons_keep_colors_and_sharp_edges() {
+    // The left half is orange, the right half transparent white.
+    let rgba = (0..64 * 64).flat_map(|at| if at % 64 < 32 { [200, 100, 50, 255] } else { [255, 255, 255, 0] });
+    let icon = IconData { rgba: rgba.collect(), width: 64, height: 64 };
+    for side in [20, 24, 25, 48, 64, 80] {
+        let image = shrink(&icon, side);
+        assert_eq!(image.size, [side, side]);
+        for y in [0, side / 2, side - 1] {
+            let row = &image.pixels[y * side..][..side];
+            assert_eq!(row[0], Color32::from_rgb(200, 100, 50), "{side}");
+            assert_eq!(row[side - 1], Color32::TRANSPARENT, "{side}");
+            let soft = row.iter().filter(|c| !matches!(c.a(), 0 | 255)).count();
+            assert!(soft <= 1, "{side}: only the pixel on the edge is blended, not {soft}");
+        }
+    }
 }

@@ -30,8 +30,8 @@ fn preferences_restore_hidden_resized_panels_and_agent_on_exit() {
     app.monitor.tab = 2;
     app.monitor.baud = 115200;
     app.monitor.zoom = true;
-    app.agent.model = 2;
-    app.agent.effort = 3;
+    app.agent.choose_model(2);
+    app.agent.effort = Some("high");
     app.agent.turbo = true;
     app.on_board = true;
     app.selected_port = Some(embedded_lab::desktop::ports::Port {
@@ -56,7 +56,7 @@ fn preferences_restore_hidden_resized_panels_and_agent_on_exit() {
     assert!(!app.panes.layout.left && !app.panes.layout.right && !app.monitor.show);
     assert!(app.panes.layout.collapsed && app.monitor.zoom);
     assert_eq!((app.panes.section, app.monitor.tab, app.monitor.baud), (1, 2, 115200));
-    assert_eq!((app.agent.model, app.agent.effort), (2, 3));
+    assert_eq!((app.agent.model, app.agent.effort), (2, Some("high")));
     assert!(app.agent.turbo && app.agent.messages.is_empty());
     drop(app);
     // Files written before provider selection keep loading with Codex.
@@ -65,7 +65,7 @@ fn preferences_restore_hidden_resized_panels_and_agent_on_exit() {
     fs::write(&path, old.to_string()).unwrap();
     let mut app = fixture.app();
     assert_eq!(app.agent.provider, crate::assistant::provider::Provider::Codex);
-    assert_eq!((app.agent.model, app.agent.effort), (2, 3));
+    assert_eq!((app.agent.model, app.agent.effort), (2, Some("high")));
     // The board destination is remembered; the port is picked again each session.
     assert!(app.on_board && app.selected_port.is_none());
     assert_eq!(app.board, board);
@@ -106,7 +106,7 @@ fn preferences_reject_links_corruption_and_unknown_choices() {
     let app = fixture.app();
     assert_eq!(app.agent.provider, crate::assistant::provider::Provider::Codex);
     assert_eq!(app.panes.layout.window, [840., 8192.]);
-    assert_eq!((app.agent.model, app.agent.effort), (0, 0));
+    assert_eq!((app.agent.model, app.agent.effort), (0, None));
     assert_eq!(app.board, "uno");
     assert!(app.agent.chat_only && !app.agent.turbo);
     drop(app);

@@ -6,7 +6,7 @@ use super::*;
 use serde_json::{Map, json};
 
 pub const LOCATION: &str = "/usr/bin/agy";
-pub const EFFORTS: &[&str] = &["Default", "low", "medium", "high", "xhigh", "max"];
+/// Leaves model and level to Antigravity, which does not say which ones it uses.
 pub const DEFAULT: &str = "Antigravity default";
 /// The release this exchange was checked against.
 const MINIMUM: [u64; 3] = [1, 6, 1];
@@ -56,11 +56,6 @@ pub(super) fn parse_models(text: &str) -> Vec<Model> {
     found.into_iter().filter_map(|(id, name, efforts)| Model::reported(id, Some(name), efforts)).collect()
 }
 
-/// The first entry leaves model and level to Antigravity.
-pub fn default_model() -> Model {
-    Model::reported("default", None, Vec::new()).expect("plain name").as_default(DEFAULT)
-}
-
 fn output(work: &Path, args: &[&str], seconds: u64, stop: &AtomicBool) -> Result<(bool, String)> {
     let mut cmd = command(work)?;
     let done =
@@ -80,7 +75,7 @@ pub fn models(stop: &AtomicBool) -> Result<Vec<Model>> {
         if models.is_empty() {
             return Err("Antigravity listed no models. Check `agy models` in a terminal.".into());
         }
-        models.insert(0, default_model());
+        models.insert(0, Model::unnamed_default(DEFAULT));
         Ok(models)
     })
 }
@@ -439,8 +434,6 @@ mod tests {
         assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["gemini-helium", "plain-high"]);
         assert_eq!(models[0].display(), "Gemini Helium");
         assert!(models[0].accepts("high") && !models[0].accepts("xhigh") && !models[1].accepts("high"));
-        assert_eq!(default_model().display(), "Default");
-        assert!(!default_model().accepts("low"));
     }
 
     fn turn<'a>(resume: Option<&'a str>) -> Turn<'a> {

@@ -10,6 +10,7 @@ use crate::{
 };
 use eframe::egui::Context;
 use std::{
+    iter,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -70,7 +71,7 @@ impl Default for Provider {
 
 /// What a request uses. Fixed lists are indexed; detected models are named.
 pub struct Choice {
-    pub effort: usize,
+    pub effort: Option<&'static str>,
     pub name: String,
     pub key: Option<Secret>,
     /// The conversation Antigravity keeps for this chat.
@@ -83,13 +84,20 @@ pub struct Model {
     pub id: String,
     /// Name reported by the client. Otherwise it is derived from the ID.
     label: Option<String>,
-    /// Effort levels this model accepts, when the client reports them.
-    efforts: Option<Vec<String>>,
+    /// Thinking levels this model accepts. Without any, none is shown or sent.
+    efforts: Vec<String>,
+    /// The level the provider uses for this model unless told otherwise, when it says so.
+    default_effort: Option<String>,
+    /// The provider uses this model unless told otherwise.
+    pub preferred: bool,
 }
+
+/// Thinking levels SiFlux can ask for, from least to most.
+pub const LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 impl<T: Into<String>> From<T> for Model {
     fn from(id: T) -> Self {
-        Self { id: id.into(), label: None, efforts: None }
+        Self { id: id.into(), label: None, efforts: Vec::new(), default_effort: None, preferred: false }
     }
 }
 
@@ -103,12 +111,20 @@ impl Model {
         let label = label
             .map(str::trim)
             .filter(|l| !l.is_empty() && l.chars().count() <= 60 && !l.chars().any(char::is_control));
-        safe.then(|| Self { id: id.into(), label: label.map(str::to_owned), efforts: Some(efforts) })
+        safe.then(|| Self { label: label.map(str::to_owned), efforts, ..Self::from(id) })
     }
 
-    /// The same model as the client's own default choice.
-    pub fn as_default(&self, id: &str) -> Self {
-        Self { id: id.into(), label: None, efforts: self.efforts.clone() }
+    /// Stands for the client's own default while the client has not named it.
+    pub fn unnamed_default(id: &str) -> Self {
+        Self { preferred: true, ..Self::from(id) }
+    }
+
+    pub fn with_efforts(self, efforts: &[&str]) -> Self {
+        Self { efforts: efforts.iter().map(|&e| e.to_owned()).collect(), ..self }
+    }
+
+    pub fn with_default_effort(self, effort: Option<&str>) -> Self {
+        Self { default_effort: effort.map(str::to_owned), ..self }
     }
 
     pub fn display(&self) -> String {
@@ -116,7 +132,16 @@ impl Model {
     }
 
     pub fn accepts(&self, effort: &str) -> bool {
-        effort == "Default" || self.efforts.as_ref().is_none_or(|known| known.iter().any(|e| e == effort))
+        self.efforts.iter().any(|e| e == effort)
+    }
+
+    /// The level used until the user picks one: the provider's own, or else medium.
+    pub fn default_level(&self) -> Option<&'static str> {
+        let own = LEVELS.iter().find(|&&level| self.default_effort.as_deref() == Some(level));
+        own.into_iter()
+            .chain(&["medium", "high", "low", "xhigh", "max"])
+            .copied()
+            .find(|level| self.accepts(level))
     }
 }
 
@@ -195,7 +220,7 @@ impl Provider {
     pub fn display_model(raw: &str) -> String {
         let bare = raw.rsplit_once('/').map_or(raw, |(_, tail)| tail);
         let mapped = match bare {
-            "Codex default" | "Claude Code default" | clients::antigravity::DEFAULT => Some("Default"),
+            codex::DEFAULT | clients::claude::DEFAULT | clients::antigravity::DEFAULT => Some("Default"),
             "gpt-6.3-astra" => Some("Astra 6.3"),
             "gpt-6.2-sol" => Some("Sol 6.2"),
             "gpt-6.1-terra" => Some("Terra 6.1"),
@@ -244,25 +269,23 @@ impl Provider {
 
     /// Thinking levels Google documents per model. Its model list does not report them,
     /// and an unsupported level is an error.
-    fn gemini_efforts(id: &str) -> Vec<String> {
-        let levels: &[&str] = match id {
+    fn gemini_efforts(id: &str) -> &'static [&'static str] {
+        match id {
             "gemini-helium" | "gemini-4-neon" | "gemini-4-hydrogen" => &["low", "medium", "high", "xhigh"],
             _ if id.starts_with("gemini-2") => &[],
             _ => &["low", "medium", "high"],
-        };
-        levels.iter().map(|&l| l.to_owned()).collect()
+        }
     }
 
     /// Human-readable label for a reasoning effort level.
-    pub fn display_effort(raw: &str) -> &'static str {
+    pub fn display_effort(raw: &'static str) -> &'static str {
         match raw {
-            "Default" => "Default",
             "low" => "Low",
             "medium" => "Medium",
             "high" => "High",
             "xhigh" => "Extra",
             "max" => "Max",
-            _ => "Default",
+            _ => raw,
         }
     }
 
@@ -377,27 +400,15 @@ impl Provider {
     pub fn builtin(self) -> Vec<Model> {
         match self {
             Self::Codex => {
-                let efforts = ["low", "medium", "high", "xhigh"].map(str::to_owned).to_vec();
-                codex::MODELS
-                    .iter()
-                    .map(|&id| Model { efforts: Some(efforts.clone()), ..Model::from(id) })
-                    .collect()
+                let models = codex::MODELS.iter().map(|&id| Model::from(id).with_efforts(&LEVELS[..4]));
+                iter::once(Model::unnamed_default(codex::DEFAULT)).chain(models).collect()
             }
-            Self::Antigravity => vec![clients::antigravity::default_model()],
-            Self::ClaudeCode => clients::claude::MODELS.iter().map(|&id| id.into()).collect(),
+            Self::Antigravity => vec![Model::unnamed_default(clients::antigravity::DEFAULT)],
+            Self::ClaudeCode => {
+                let models = clients::claude::MODELS.iter().map(|&id| Model::from(id).with_efforts(LEVELS));
+                iter::once(Model::unnamed_default(clients::claude::DEFAULT)).chain(models).collect()
+            }
             _ => Vec::new(),
-        }
-    }
-
-    pub fn efforts(self) -> &'static [&'static str] {
-        match self {
-            Self::Codex => codex::EFFORTS,
-            Self::ClaudeCode => clients::claude::EFFORTS,
-            Self::Antigravity => clients::antigravity::EFFORTS,
-            // Sent as output_config.effort; unsupported levels return an API error.
-            Self::Anthropic => &["Default", "low", "medium", "high", "xhigh", "max"],
-            Self::Gemini => &["Default", "low", "medium", "high", "xhigh"],
-            _ => &["Default"],
         }
     }
 
@@ -408,7 +419,7 @@ impl Provider {
 
     /// Blocking. Run on a worker thread and honour `stop`.
     pub fn request(self, prompt: &str, choice: &Choice, stop: &AtomicBool, report: Report<'_>) -> Result<String> {
-        let effort = (choice.effort != 0).then(|| self.efforts()[choice.effort]);
+        let effort = choice.effort;
         let Some(api) = self.api() else {
             let model =
                 Some(choice.name.as_str()).filter(|name| self.builtin().first().is_none_or(|m| m.id != *name));
@@ -434,19 +445,25 @@ impl Provider {
 
     fn detect(self, key: Option<&Secret>, stop: &AtomicBool) -> Result<Vec<Model>> {
         let names = match self.api() {
-            Some(api) => api::models(api, api.host(), key.map(Secret::expose), stop)?,
+            Some(api) => {
+                let mut models = api::models(api, api.host(), key.map(Secret::expose), stop)?;
+                if self == Self::Gemini {
+                    models = models
+                        .into_iter()
+                        .map(|m| {
+                            let efforts = Self::gemini_efforts(&m.id);
+                            m.with_efforts(efforts)
+                        })
+                        .collect();
+                }
+                return Ok(models);
+            }
             None if self == Self::ClaudeCode => return clients::claude::models(stop),
             None if self == Self::Antigravity => return clients::antigravity::models(stop),
             None if self == Self::OpenCode => clients::opencode::models(stop)?,
             None => return codex::models(stop),
         };
-        Ok(names
-            .into_iter()
-            .map(|id| Model {
-                efforts: (self == Self::Gemini).then(|| Self::gemini_efforts(&id)),
-                ..Model::from(id)
-            })
-            .collect())
+        Ok(names.into_iter().map(Model::from).collect())
     }
 }
 
@@ -571,7 +588,6 @@ mod tests {
     fn identifiers_round_trip_and_defaults_come_first() {
         for provider in Provider::ALL {
             assert_eq!(Provider::from_id(provider.id()), Some(*provider));
-            assert!(!provider.efforts().is_empty());
         }
         assert_eq!(Provider::from_id("unknown"), None);
         assert_eq!(Provider::default(), Provider::Codex);
@@ -625,6 +641,20 @@ mod tests {
         assert!(Provider::Gemini.destination().contains("free tier"));
         assert_eq!(Provider::display_effort("xhigh"), "Extra");
         assert_eq!(Provider::display_effort("high"), "High");
+    }
+
+    #[test]
+    fn default_level_is_the_providers_own_or_else_medium() {
+        let level = |efforts: &[&str], own| {
+            Model::from("m").with_efforts(efforts).with_default_effort(own).default_level()
+        };
+        assert_eq!(level(LEVELS, None), Some("medium"));
+        assert_eq!(level(LEVELS, Some("max")), Some("max"));
+        assert_eq!(level(&["low", "medium"], Some("max")), Some("medium"), "never a level the model rejects");
+        assert_eq!(level(LEVELS, Some("ultra")), Some("medium"));
+        assert_eq!(level(&["low", "high"], None), Some("high"));
+        assert_eq!(level(&["low", "max"], None), Some("low"));
+        assert_eq!(level(&[], Some("high")), None);
     }
 
     #[test]

@@ -174,7 +174,7 @@ fn local_providers_detect_models_and_reply_through_the_same_review() {
         serde_json::from_slice(&fs::read(fixture.root().join(".rust-preferences.json")).unwrap()).unwrap();
     assert_eq!(
         (&saved["provider"], &saved["model"], &saved["effort"]),
-        (&json!("ollama"), &json!("smollm:135m"), &json!("Default"))
+        (&json!("ollama"), &json!("smollm:135m"), &json!(""))
     );
     let app = fixture.app();
     assert_eq!((app.agent.provider, app.agent.catalog.wanted.as_str()), (Provider::Ollama, "smollm:135m"));
@@ -298,7 +298,8 @@ fn command_line_agents_are_offered_only_when_installed() {
         app.agent.choices().iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
         ["Claude Code default", "opus", "sonnet", "haiku", "fable", "claude-opus-5-5", "claude-sonnet-5-5"]
     );
-    (app.agent.model, app.agent.effort) = (2, 5);
+    app.agent.choose_model(2);
+    app.agent.effort = Some("max");
     app.agent.scripted = Some(answer().to_string());
     app.send_agent("hello", ctx.clone()).unwrap();
     finish_reply(&mut app, &ctx);
@@ -306,7 +307,7 @@ fn command_line_agents_are_offered_only_when_installed() {
     app.save_preferences().unwrap();
     drop(app);
     let app = fixture.app();
-    assert_eq!((app.agent.provider, app.agent.model, app.agent.effort), (Provider::ClaudeCode, 2, 5));
+    assert_eq!((app.agent.provider, app.agent.model, app.agent.effort), (Provider::ClaudeCode, 2, Some("max")));
     // OpenCode reports its models through the CLI, like a local server.
     let mut app = app;
     app.agent.select(Provider::OpenCode);
@@ -337,27 +338,53 @@ fn installed_clients_supply_their_own_models() {
         }
     };
     let levels = |list: &[&str]| list.iter().map(|&l| l.to_owned()).collect::<Vec<_>>();
+    let nano = {
+        let nano = Model::reported("gpt-7-nano", Some("Nano 7"), levels(&["low", "medium", "high"])).unwrap();
+        let mut nano = nano.with_default_effort(Some("high"));
+        nano.preferred = true;
+        nano
+    };
+    let level = |app: &App| app.agent.level(&app.agent.choices()[app.agent.model]);
     let list = || {
         Ok(vec![
-            "Codex default".into(),
+            nano.clone(),
             Model::reported("gpt-7-nova", Some("Nova 7"), levels(&["low", "max"])).unwrap(),
             Model::reported("gpt-7-mini", None, levels(&[])).unwrap(),
         ])
     };
     // A built-in choice the account no longer offers gives way to the client's default.
     app.agent.choose_model(1);
-    app.agent.effort = 5;
     detect(&mut app, &ctx, list());
-    assert_eq!(app.agent.model_name().as_deref(), Some("Codex default"));
+    assert_eq!((app.agent.model_name().as_deref(), level(&app)), (Some("gpt-7-nano"), Some("high")));
+    let shown = labels(frame(&mut app, &ctx, vec![]));
+    assert!(shown.contains("Nano 7 · High"), "{shown}");
+    // It is followed, not remembered, until the user picks a model.
+    assert_eq!(app.agent.remembered_model(), "");
+    let mut moved = list().unwrap();
+    (moved[0].preferred, moved[1].preferred) = (false, true);
+    detect(&mut app, &ctx, Ok(moved.clone()));
+    assert_eq!(app.agent.model_name().as_deref(), Some("gpt-7-nova"));
+    app.agent.choose_model(0);
+    assert_eq!(app.agent.remembered_model(), "gpt-7-nano");
+    detect(&mut app, &ctx, Ok(moved));
+    assert_eq!(app.agent.model_name().as_deref(), Some("gpt-7-nano"), "a picked model stays");
+    // A failed check keeps a picked model for the next list.
+    detect(&mut app, &ctx, Err("Codex timed out".into()));
+    assert_eq!(app.agent.remembered_model(), "gpt-7-nano");
+    detect(&mut app, &ctx, list());
+    assert_eq!(app.agent.remembered_model(), "gpt-7-nano");
+    app.agent.effort = Some("max");
     app.agent.choose_model(1);
-    assert_eq!(app.agent.provider.efforts()[app.agent.effort], "max");
+    assert_eq!(level(&app), Some("max"));
     let button = find(frame(&mut app, &ctx, vec![]), "Nova 7 · Max");
     click(&mut app, &ctx, button.center());
     let shown = labels(frame(&mut app, &ctx, vec![]));
     assert!(shown.contains("Low") && !shown.contains("Medium") && !shown.contains("Astra"), "{shown}");
     let mini = find(frame(&mut app, &ctx, vec![]), "gpt-7-mini");
     click(&mut app, &ctx, mini.center());
-    assert_eq!(app.agent.effort, 0, "an unsupported level is never sent");
+    assert_eq!(level(&app), None, "an unsupported level is never sent");
+    let shown = labels(frame(&mut app, &ctx, vec![]));
+    assert!(!shown.contains("Thinking Level"), "{shown}");
     app.agent.choose_model(1);
     app.save_preferences().unwrap();
     drop(app);
@@ -414,7 +441,7 @@ fn api_key_services_require_a_key_and_keep_it_out_of_preferences() {
     // The recommended model is preselected when nothing was remembered.
     assert_eq!(app.agent.model_name().as_deref(), Some("claude-opus-5-6"));
     assert!(labels(frame(&mut app, &ctx, vec![])).contains("Key ✔"));
-    app.agent.effort = 4;
+    app.agent.effort = Some("xhigh");
     app.agent.scripted = Some(answer().to_string());
     app.send_agent("hello", ctx.clone()).unwrap();
     finish_reply(&mut app, &ctx);
@@ -430,7 +457,7 @@ fn api_key_services_require_a_key_and_keep_it_out_of_preferences() {
     let mut app = fixture.app();
     assert_eq!(app.agent.provider, Provider::Anthropic);
     assert_eq!(app.agent.key().unwrap().expose(), "sk-ant-test-key-1");
-    assert_eq!((app.agent.catalog.wanted.as_str(), app.agent.effort), ("claude-opus-5-6", 4));
+    assert_eq!((app.agent.catalog.wanted.as_str(), app.agent.effort), ("claude-opus-5-6", Some("xhigh")));
     frame(&mut app, &ctx, vec![]);
     let button = find(frame(&mut app, &ctx, vec![]), "Key ✔");
     click(&mut app, &ctx, button.center());
@@ -467,10 +494,12 @@ fn gemini_preselects_a_free_tier_model_and_fits_its_levels() {
         app.poll_agent(&ctx);
     }
     assert_eq!(app.agent.model_name().as_deref(), Some("gemini-helium"));
-    app.agent.effort = 4;
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Helium · Medium"));
+    app.agent.effort = Some("xhigh");
     assert!(labels(frame(&mut app, &ctx, vec![])).contains("Helium · Extra"));
     app.agent.choose_model(0);
-    assert_eq!(app.agent.effort, 0, "Carbon has no extra level");
+    let carbon = &app.agent.choices()[0];
+    assert_eq!(app.agent.level(carbon), Some("medium"), "Carbon has no extra level");
 }
 
 #[test]
@@ -704,19 +733,26 @@ fn composer_model_and_effort_menus() {
         text_shapes(out).find(|(text, ..)| text == label).unwrap_or_else(|| panic!("missing {label}")).1
     };
     frame(&mut app, &ctx, vec![]);
+    assert!(app.agent.catalog.loading());
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Detecting…"));
+    while app.agent.catalog.loading() {
+        app.poll_agent(&ctx);
+    }
+    // The list failed, so nobody knows the default.
     let model_btn = find(frame(&mut app, &ctx, vec![]), "Default");
     click(&mut app, &ctx, model_btn.center());
     let popup_labels = labels(frame(&mut app, &ctx, vec![]));
     assert!(Popup::is_any_open(&ctx));
-    assert!(popup_labels.contains("Thinking Level"), "{popup_labels}");
+    assert!(!popup_labels.contains("Thinking Level"), "{popup_labels}");
     let astra = find(frame(&mut app, &ctx, vec![]), "Astra 6.3");
     click(&mut app, &ctx, pos2(astra.right() + 60., astra.center().y));
     assert_eq!(app.agent.model_name().as_deref(), Some("gpt-6.3-astra"));
     // Popup stays open so the user can choose Thinking Level right beside the model.
     assert!(Popup::is_any_open(&ctx));
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Astra 6.3 · Medium"));
     let high = find(frame(&mut app, &ctx, vec![]), "High");
     click(&mut app, &ctx, pos2(high.right() + 40., high.center().y));
-    assert!(app.agent.effort > 0);
+    assert_eq!(app.agent.effort, Some("high"));
     // Popup stays open after selecting Thinking Level too, and omits the model name in the header.
     assert!(Popup::is_any_open(&ctx));
     assert!(labels(frame(&mut app, &ctx, vec![])).contains("Astra 6.3 · High"));

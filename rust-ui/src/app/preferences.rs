@@ -1,4 +1,8 @@
-use crate::{App, Result, assistant::provider::Provider, shell::LayoutPrefs};
+use crate::{
+    App, Result,
+    assistant::provider::{LEVELS, Provider},
+    shell::LayoutPrefs,
+};
 use serde::{Deserialize, Serialize};
 
 // Only user choices belong here. Keep requests, project data and trust separate.
@@ -84,7 +88,7 @@ impl App {
             zoom: self.monitor.zoom,
             board: self.sketch_board.clone(),
             model: self.agent.remembered_model(),
-            effort: self.agent.provider.efforts()[self.agent.effort].into(),
+            effort: self.agent.effort.unwrap_or_default().into(),
             provider: self.agent.provider.id().into(),
             chat_only: self.agent.chat_only,
             turbo: !self.ai_disabled && self.agent.turbo,
@@ -119,12 +123,8 @@ impl App {
         }
         let provider = Provider::from_id(&prefs.provider).unwrap_or_default();
         self.agent.provider = provider;
-        let builtin = provider.builtin().iter().position(|m| m.id == prefs.model);
-        self.agent.model = builtin.unwrap_or_default();
-        if builtin.is_none() && prefs.model.len() <= 200 {
-            self.agent.catalog.wanted = prefs.model;
-        }
-        self.agent.effort = provider.efforts().iter().position(|s| *s == prefs.effort).unwrap_or_default();
+        self.agent.restore_model(prefs.model);
+        self.agent.effort = LEVELS.iter().copied().find(|level| *level == prefs.effort);
         self.agent.chat_only = prefs.chat_only;
         self.ai_disabled = prefs.ai_disabled;
         self.agent.turbo = !self.ai_disabled && prefs.turbo && !prefs.chat_only;

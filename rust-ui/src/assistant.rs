@@ -96,7 +96,10 @@ pub struct Agent {
     /// Command-line agents not found when the menu was last opened.
     pub missing: Vec<Provider>,
     pub model: usize,
-    pub effort: usize,
+    /// The user picked this model. Otherwise the provider's default is followed.
+    picked: bool,
+    /// The thinking level the user picked, kept while a model does not accept it.
+    pub effort: Option<&'static str>,
     pub chat_only: bool,
     pub turbo: bool,
     pub messages: Vec<(String, String)>,
@@ -280,7 +283,7 @@ impl Agent {
     pub fn select(&mut self, provider: Provider) {
         if provider != self.provider {
             self.reset();
-            (self.provider, self.model, self.effort) = (provider, 0, 0);
+            (self.provider, self.model, self.picked, self.effort) = (provider, 0, false, None);
             self.catalog = Catalog::default();
         }
     }
@@ -300,22 +303,30 @@ impl Agent {
     pub fn model_name(&self) -> Option<String> {
         self.choices().into_iter().nth(self.model).map(|m| m.id)
     }
-    /// The choice to remember. A failed detection does not forget the wanted model.
+    /// The thinking level to show and send with `model`, if it has any.
+    pub fn level(&self, model: &Model) -> Option<&'static str> {
+        self.effort.filter(|effort| model.accepts(effort)).or_else(|| model.default_level())
+    }
+    /// The choice to remember, or nothing to follow the provider's default.
+    /// A failed detection does not forget the wanted model.
     pub fn remembered_model(&self) -> String {
-        let wanted = &self.catalog.wanted;
-        if wanted.is_empty() { self.model_name().unwrap_or_default() } else { wanted.clone() }
+        if !self.catalog.wanted.is_empty() {
+            return self.catalog.wanted.clone();
+        }
+        let current = self.choices().into_iter().nth(self.model);
+        current.filter(|m| self.picked || !m.preferred).map(|m| m.id).unwrap_or_default()
+    }
+    pub fn restore_model(&mut self, name: String) {
+        let builtin = self.provider.builtin().iter().position(|m| m.id == name);
+        (self.model, self.picked) = (builtin.unwrap_or_default(), builtin.is_some());
+        if builtin.is_none() && name.len() <= 200 {
+            self.catalog.wanted = name;
+        }
     }
     pub fn choose_model(&mut self, index: usize) {
         self.model = index;
+        self.picked = true;
         self.catalog.wanted.clear();
-        self.fit_effort();
-    }
-    /// Falls back to the default level when the model does not accept the chosen one.
-    fn fit_effort(&mut self) {
-        let effort = self.provider.efforts()[self.effort];
-        if self.choices().get(self.model).is_some_and(|m| !m.accepts(effort)) {
-            self.effort = 0;
-        }
     }
     pub fn key(&self) -> Option<&crate::assistant::keys::Secret> {
         self.keys.get(self.provider)
@@ -367,24 +378,29 @@ impl Agent {
             None => format!("No chat models found. {action}"),
         })
     }
-    /// Keeps the current or remembered model selected when a new list arrives.
+    /// Keeps the picked or remembered model selected when a new list arrives.
+    /// Without one the provider's default is selected.
     pub fn poll_models(&mut self, ctx: &Context) {
         let current = self.model_name();
         if self.catalog.poll(self.provider, ctx).is_some() {
             let choices = self.choices();
             let find = |name: &str| choices.iter().position(|m| m.id == name);
             let wanted = find(&self.catalog.wanted);
-            self.model = wanted
-                .or_else(|| current.as_deref().and_then(find))
+            let kept = current.as_deref().and_then(find);
+            let picked = wanted.or(kept.filter(|_| self.picked));
+            let lost = picked.is_none() && (self.picked || choices.is_empty());
+            self.picked = picked.is_some();
+            self.model = picked
+                .or_else(|| choices.iter().position(|m| m.preferred))
+                .or(kept)
                 .or_else(|| self.provider.default_model().and_then(find))
                 .unwrap_or(0);
             if wanted.is_some() || self.catalog.error.is_none() {
                 self.catalog.wanted.clear();
-            } else if self.catalog.wanted.is_empty() && choices.is_empty() {
-                // Select it again when a stopped server is back.
+            } else if self.catalog.wanted.is_empty() && lost {
+                // Select it again when a stopped server or the client's list is back.
                 self.catalog.wanted = current.unwrap_or_default();
             }
-            self.fit_effort();
         }
     }
     fn prompt(&self, project: &Project, board: &str, text: &str) -> Result<String> {
@@ -475,14 +491,14 @@ impl App {
         if agent.provider.needs_key() && key.is_none() {
             return Err(format!("Add your {label} API key first.").into());
         }
-        let name = agent.model_name().ok_or_else(|| {
+        let model = agent.choices().into_iter().nth(agent.model).ok_or_else(|| {
             if agent.catalog.loading() {
                 format!("Detecting {label} models. Try again in a moment.")
             } else {
                 format!("No {label} model available. Install or load a model, then click No models below to check again.")
             }
         })?;
-        let choice = Choice { effort: agent.effort, name, key, session: agent.session.clone() };
+        let choice = Choice { effort: agent.level(&model), name: model.id, key, session: agent.session.clone() };
         let prompt = agent.prompt(&self.project, &self.board, text)?;
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
@@ -943,7 +959,7 @@ mod tests {
         use crate::assistant::api::{self, Api};
         let stop = std::sync::atomic::AtomicBool::default();
         let model = std::env::var("SIFLUX_OLLAMA_MODEL")
-            .unwrap_or_else(|_| api::models(Api::Ollama, Api::Ollama.host(), None, &stop).unwrap()[0].clone());
+            .unwrap_or_else(|_| api::models(Api::Ollama, Api::Ollama.host(), None, &stop).unwrap()[0].id.clone());
         live_project_reply(&model, |prompt| {
             let host = Api::Ollama.host();
             let request = api::Request { api: Api::Ollama, host, key: None, model: &model, effort: None, prompt };

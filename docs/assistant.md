@@ -109,6 +109,13 @@ Local servers and API services are listed the same way; services need a key
 first. Ollama hides remote and embedding models. The Codex **5h** and **7d**
 bars read account limits without sending chat or project data.
 
+Until you pick a model, SiFlux follows the default Codex or Claude Code reports
+and shows its name. Codex also reports a default thinking level. Other models
+with levels start at Medium, or the closest level they accept, and SiFlux sends
+the level it shows. Models without levels show none. **Default** appears when
+the client does not name its default: always for Antigravity, and for the others
+while their list is unavailable.
+
 ## Chat history
 
 Chats are plain text in `.siflux-chats/<project>/` in the sketchbook, never in

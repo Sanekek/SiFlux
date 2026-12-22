@@ -1,6 +1,9 @@
 //! Assistant sidebar: conversation, composer and provider menus.
 use super::*;
-use crate::project::{Edit, store::chats::Build};
+use crate::{
+    assistant::provider::{LEVELS, Provider},
+    project::{Edit, store::chats::Build},
+};
 
 pub(super) fn agent_icon(p: &Painter, center: Pos2) {
     let mint = rgb(0x83dfc4);
@@ -125,7 +128,7 @@ fn changes_box(ui: &mut Ui, edit: Option<&Edit>, open: bool, actions: impl FnOnc
 }
 
 impl App {
-    pub(super) fn open_api_key_dialog(&mut self, provider: crate::assistant::provider::Provider) {
+    pub(super) fn open_api_key_dialog(&mut self, provider: Provider) {
         self.dialog = Some(Dialog::ApiKey {
             provider,
             key: Default::default(),
@@ -133,7 +136,7 @@ impl App {
             error: String::new(),
         });
     }
-    pub(super) fn provider_meta(&self, provider: crate::assistant::provider::Provider) -> (&'static str, Color32) {
+    pub(super) fn provider_meta(&self, provider: Provider) -> (&'static str, Color32) {
         if provider.client().is_some() {
             if self.agent.missing.contains(&provider) {
                 ("Not installed", rgb(0x6c6e74))
@@ -501,7 +504,7 @@ impl App {
             }
             Popup::menu(&button).width(284.).show(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.;
-                use crate::assistant::provider::{Provider, ProviderGroup};
+                use crate::assistant::provider::ProviderGroup;
                 let offered =
                     |group: ProviderGroup| Provider::ALL.iter().filter(move |p| p.group() == group && p.offered());
                 let groups = ProviderGroup::ALL.iter().filter(|&&group| offered(group).next().is_some());
@@ -760,12 +763,12 @@ impl App {
         let mut send = enter;
         controls.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 6.;
-            let efforts = self.agent.provider.efforts();
             let models = self.agent.choices();
-            // The menu keeps its layout for models without levels; those offer the default only.
-            let has_effort = efforts.len() > 1;
-            let current_effort_raw = efforts.get(self.agent.effort).copied().unwrap_or("Default");
-            let current_effort_disp = crate::assistant::provider::Provider::display_effort(current_effort_raw);
+            let current = models.get(self.agent.model);
+            let efforts =
+                LEVELS.iter().copied().filter(|l| current.is_some_and(|m| m.accepts(l))).collect::<Vec<_>>();
+            let has_effort = !efforts.is_empty();
+            let level = current.and_then(|m| self.agent.level(m));
             let font13 = FontId::monospace(13.);
             let send_text = if busy { "Stop" } else { "Send" };
             let send_w =
@@ -788,16 +791,19 @@ impl App {
                     self.agent.refresh_models(ui.ctx());
                 }
             } else {
-                let current = models.get(self.agent.model);
                 let current_raw = current.map_or("", |m| m.id.as_str());
                 let current_display = current.map(|m| m.display()).unwrap_or_default();
-                let btn_label = if has_effort && self.agent.effort > 0 {
-                    format!("{current_display} · {current_effort_disp}")
-                } else {
-                    current_display.clone()
+                // The client has not named its default yet.
+                let unnamed = self.agent.provider.builtin().first().is_some_and(|m| m.id == current_raw);
+                let btn_label = match level.map(Provider::display_effort) {
+                    Some(level) => format!("{current_display} · {level}"),
+                    None if unnamed && self.agent.catalog.loading() => "Detecting…".to_owned(),
+                    None => current_display.clone(),
                 };
-                let mut tip = if has_effort {
-                    format!("Model: {current_display} ({current_raw})\nThinking Level: {current_effort_disp}")
+                let mut tip = if let Some(level) = level.map(Provider::display_effort) {
+                    format!("Model: {current_display} ({current_raw})\nThinking Level: {level}")
+                } else if unnamed {
+                    format!("{} chooses the model and thinking level", self.agent.provider.label())
                 } else if current_display == current_raw {
                     current_raw.to_owned()
                 } else {
@@ -890,7 +896,7 @@ impl App {
                                         if row.clicked() {
                                             self.agent.choose_model(idx);
                                             self.panes.model_search.clear();
-                                            if !has_effort {
+                                            if self.agent.level(model).is_none() {
                                                 Popup::close_id(ui.ctx(), pop_id);
                                             }
                                         }
@@ -910,7 +916,7 @@ impl App {
                                 }
                             });
 
-                            // Right column: Thinking Level (when supported by this provider)
+                            // Right column: Thinking Level (when supported by this model)
                             if has_effort {
                                 let sep_x = ui.cursor().left() + 1.;
                                 let top = ui.cursor().top();
@@ -934,16 +940,12 @@ impl App {
                                         );
                                         ui.painter().hline(hrect.x_range(), hrect.bottom() - 1., SEP);
                                         ui.add_space(4.);
-                                        for (idx, &effort) in efforts.iter().enumerate() {
-                                            if !models.get(self.agent.model).is_none_or(|m| m.accepts(effort)) {
-                                                continue;
-                                            }
-                                            let selected = self.agent.effort == idx;
-                                            let label =
-                                                crate::assistant::provider::Provider::display_effort(effort);
+                                        for &effort in &efforts {
+                                            let selected = level == Some(effort);
+                                            let label = Provider::display_effort(effort);
                                             if chat_menu_row(ui, label, None, None, selected, true, true).clicked()
                                             {
-                                                self.agent.effort = idx;
+                                                self.agent.effort = Some(effort);
                                             }
                                         }
                                     },

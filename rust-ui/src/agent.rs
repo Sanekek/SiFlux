@@ -90,6 +90,10 @@ pub struct Agent {
     pub messages: Vec<(String, String)>,
     /// Suggested terminal commands, by the index of the reply they belong to.
     pub commands: std::collections::BTreeMap<usize, Vec<crate::project::Suggestion>>,
+    /// Replies that changed the project, by index.
+    pub edits: std::collections::BTreeSet<usize>,
+    /// The saved copy of this chat. A new chat has none until its first message.
+    pub chat: Option<crate::store::chats::Entry>,
     pub status: String,
     pub diff: String,
     pub pending: Option<Box<Pending>>,
@@ -201,6 +205,9 @@ impl Agent {
     pub fn ready(&self) -> bool {
         !self.busy() && !self.verifying && self.pending.is_none()
     }
+    fn mark_edited(&mut self) {
+        self.edits.extend(self.messages.len().checked_sub(1));
+    }
     pub fn cancel(&self) {
         if let Some(job) = &self.job {
             job.stop.store(true, Ordering::Relaxed)
@@ -210,6 +217,8 @@ impl Agent {
         self.cancel();
         self.messages.clear();
         self.commands.clear();
+        self.edits.clear();
+        self.chat = None;
         self.status.clear();
         self.diff.clear();
         self.pending = None;
@@ -426,6 +435,7 @@ impl App {
         agent.status.clear();
         agent.build = None;
         agent.diff.clear();
+        self.save_chat();
         Ok(())
     }
 
@@ -506,6 +516,7 @@ impl App {
             }
             return;
         }
+        let before = self.agent.messages.len();
         let result = (|| -> Result<()> {
             let reply = answer.map_err(|_| "Assistant worker failed")??;
             if job.base.is_none() != self.agent.chat_only
@@ -522,6 +533,9 @@ impl App {
         })();
         if let Err(e) = result {
             self.agent.status = e.to_string()
+        }
+        if self.agent.messages.len() > before {
+            self.save_chat();
         }
     }
 
@@ -549,6 +563,7 @@ impl App {
             let old = std::mem::replace(&mut self.project, next);
             self.edited();
             self.editor.session += 1;
+            self.agent.mark_edited();
             self.agent.diff = diff;
             self.agent.status = if self.project.graph.is_some() {
                 "Sketch applied · wiring unchanged · unsaved"
@@ -594,6 +609,7 @@ impl App {
         self.install(pending.next)?;
         self.undo_review = Some((pending.base, self.project.clone()));
         if let Some(action) = pending.action {
+            self.agent.mark_edited();
             self.offer_build(&action);
             self.agent.diff.clone_from(&pending.review.diff);
             self.agent.status = "Applied to editor · unsaved".into();
@@ -619,7 +635,7 @@ impl App {
             "Project changed or busy. Request a fresh proposal.".into()
         } else {
             match self.accept_wiring(*pending) {
-                Ok(()) => return,
+                Ok(()) => return self.save_chat(),
                 Err(e) => e.to_string(),
             }
         };

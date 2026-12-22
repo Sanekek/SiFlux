@@ -597,6 +597,7 @@ impl App {
                 self.dialog = Some(Dialog::Preferences {
                     dev: self.dev,
                     ai_disabled: self.ai_disabled,
+                    save_chats: self.save_chats,
                     confirm_hardware: self.confirm_hardware,
                     bridge: self.bridge.enabled,
                 });
@@ -1561,6 +1562,12 @@ impl App {
             if let Some(commands) = self.agent.commands.get(&index) {
                 crate::theme::suggested_commands(ui, commands);
             }
+            // The latest change has its own box below while its diff is available.
+            let latest = index + 1 == self.agent.messages.len() && !self.agent.diff.is_empty();
+            if self.agent.edits.contains(&index) && !latest {
+                ui.add_space(4.);
+                ui.label(RichText::new("Changed the project").size(12.).color(MUTED));
+            }
         }
         if let Some(activity) = self.agent.activity() {
             ui.add_space(10.);
@@ -1592,7 +1599,8 @@ impl App {
         if !self.agent.status.is_empty() {
             ui.add_space(8.);
             let status = self.agent.status.as_str();
-            let quiet = matches!(status, "Undone" | "Stopped" | "waiting")
+            let quiet = matches!(status, "Undone" | "Stopped" | "waiting" | "No reply was saved")
+                || status.starts_with("Started with")
                 || status.starts_with("Applied")
                 || status.starts_with("Review");
             let (fill, stroke, text_color) = if quiet {
@@ -1674,6 +1682,9 @@ impl App {
                                 self.report(result);
                                 self.agent.build = None;
                                 self.agent.status = "Undone".into();
+                                if has_diff && self.agent.edits.remove(&(self.agent.messages.len() - 1)) {
+                                    self.save_chat();
+                                }
                             }
                             if can_circuit_diff
                                 && chat_button(
@@ -1802,7 +1813,8 @@ impl App {
         ui.painter().hline(panel.x_range(), header_rect.bottom(), SEP);
         let mut header = pane(ui, header_rect.shrink2(vec2(10., 7.)), "chat-header");
         let mut refreshed = false;
-        let narrow = panel.width() < 310.;
+        // Codex usage bars need the room of the longer label.
+        let narrow = panel.width() < if self.agent.provider.has_limits() { 390. } else { 310. };
         header.horizontal_centered(|ui| {
             let mut provider = self.agent.provider;
             let title = format!("{}▾", provider.label());
@@ -1874,6 +1886,7 @@ impl App {
                     self.agent.reset();
                     self.panes.reset_draft();
                 }
+                self.chat_history(ui);
                 if self.agent.provider.has_limits() {
                     refreshed = self.agent.limits.show(ui);
                 }
@@ -2028,12 +2041,6 @@ impl App {
                     {
                         self.agent.turbo = !self.agent.turbo;
                     }
-                }
-                let turns = self.agent.messages.len();
-                if turns >= 20 {
-                    let color = if turns >= 30 { AMBER } else { MUTED };
-                    ui.label(RichText::new(format!("{turns}/32")).size(12.).color(color))
-                        .on_hover_text("Messages in this chat (limit 32)");
                 }
             });
         });

@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::{Value, json};
+mod chats;
 mod libraries;
 
 use std::{
@@ -2054,8 +2055,13 @@ fn disabling_ai_cancels_chat_and_survives_restart() {
     app.agent.scripted = Some(answer().to_string());
     app.send_agent("hello", ctx.clone()).unwrap();
     app.agent.turbo = true;
-    app.dialog =
-        Some(Dialog::Preferences { dev: false, ai_disabled: false, confirm_hardware: false, bridge: false });
+    app.dialog = Some(Dialog::Preferences {
+        dev: false,
+        ai_disabled: false,
+        save_chats: true,
+        confirm_hardware: false,
+        bridge: false,
+    });
     dialog_click(&mut app, &ctx, "Disable AI features");
     dialog_click(&mut app, &ctx, "Apply");
     assert_eq!(app.notice, "Ready");
@@ -2076,7 +2082,7 @@ fn disabling_ai_cancels_chat_and_survives_restart() {
     assert!(app.agent.limits.scripted.is_some());
     app.new_project("Circuit");
     assert!(app.wiring && !app.project.files.contains_key("AGENTS.md"));
-    app.apply_preferences(false, false, true, false).unwrap();
+    app.apply_preferences(false, false, true, true, false).unwrap();
     assert!(app.confirm_hardware);
     assert!(dialog_labels(&mut app, &ctx).contains("Codex"));
     assert!(app.agent.limits.scripted.is_none());
@@ -2088,9 +2094,9 @@ fn disabling_ai_cancels_chat_and_survives_restart() {
 #[test]
 fn failed_preference_save_does_not_enable_ai() {
     let (fixture, mut app, ctx) = desktop();
-    app.apply_preferences(false, true, false, false).unwrap();
+    app.apply_preferences(false, true, true, false, false).unwrap();
     fs::create_dir(fixture.root().join(".rust-preferences.tmp")).unwrap();
-    assert!(app.apply_preferences(true, false, true, false).is_err());
+    assert!(app.apply_preferences(true, false, true, true, false).is_err());
     assert!(app.ai_disabled && !app.dev && !app.confirm_hardware);
     assert!(app.send_agent("hello", ctx).is_err());
 }

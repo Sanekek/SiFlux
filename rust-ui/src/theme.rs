@@ -257,6 +257,7 @@ pub enum ChatIcon {
     Stop,
     Turbo,
     Refresh,
+    History,
 }
 
 /// Brand icon size in the header button and in the taller menu rows.
@@ -314,6 +315,11 @@ pub fn paint_chat_icon(p: &Painter, center: Pos2, icon: ChatIcon, color: Color32
                 color,
                 Stroke::NONE,
             ));
+        }
+        ChatIcon::History => {
+            let stroke = Stroke::new(1.4_f32, color);
+            p.circle_stroke(center, 6., stroke);
+            p.add(Shape::line(vec![center + vec2(0., -3.5), center, center + vec2(2.8, 1.6)], stroke));
         }
         ChatIcon::Refresh => {
             // Clockwise arc open at the upper right, ending in a solid arrowhead along its tangent.
@@ -508,6 +514,101 @@ pub fn chat_menu_row(
     let pos = pos2(left, rect.center().y - galley.size().y * 0.5);
     p.with_clip_rect(clip).galley(pos, galley, fg);
     res
+}
+
+#[derive(Default)]
+pub struct ChatRow {
+    pub open: bool,
+    pub pin: bool,
+    pub delete: bool,
+}
+
+/// One line that ends with an ellipsis instead of overflowing.
+fn single_line(p: &Painter, text: &str, size: f32, color: Color32, width: f32) -> std::sync::Arc<Galley> {
+    let mut job = text::LayoutJob::simple_singleline(text.into(), FontId::monospace(size), color);
+    job.wrap = text::TextWrapping::truncate_at_width(width);
+    p.layout_job(job)
+}
+
+/// A saved chat: click to open, with pin and delete on the right while the row is in use.
+pub fn chat_row(
+    ui: &mut Ui,
+    title: &str,
+    detail: &str,
+    provider: Option<Provider>,
+    selected: bool,
+    pinned: bool,
+) -> ChatRow {
+    let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return ChatRow::default();
+    }
+    // Later widgets are on top, so these take the click instead of the row.
+    let slot =
+        |n: f32| Rect::from_center_size(pos2(rect.right() - 18. - n * 28., rect.center().y), Vec2::splat(28.));
+    let action = |rect, name: &str, hint| {
+        ui.interact(rect, res.id.with(name), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(hint)
+    };
+    let delete = action(slot(1.), "delete", "Delete chat");
+    let pin = action(slot(0.), "pin", if pinned { "Unpin" } else { "Pin to the top and always keep" });
+    let res = res.on_hover_cursor(CursorIcon::PointingHand);
+    let hovered = ui.rect_contains_pointer(rect) || res.has_focus() || pin.has_focus() || delete.has_focus();
+    let p = ui.painter();
+    if selected {
+        p.rect(rect, 2., rgb(0x1f3632), Stroke::new(1_f32, rgb(0x367b70)), StrokeKind::Inside);
+    } else if hovered {
+        p.rect(rect, 2., rgb(0x2d2f34), Stroke::new(1_f32, rgb(0x454649)), StrokeKind::Inside);
+    }
+    let mut left = rect.left() + 8.;
+    if let Some(provider) = provider {
+        paint_provider_icon(p, pos2(left + MENU_ICON / 2., rect.center().y), MENU_ICON, provider, true);
+    }
+    left += MENU_ICON + 10.;
+    let right = if hovered {
+        slot(1.).left()
+    } else if pinned {
+        slot(0.).left()
+    } else {
+        rect.right() - 8.
+    };
+    let line = single_line(p, title, 13., if selected { crate::TEAL } else { INK }, right - left);
+    let shortened = line.elided;
+    p.galley(pos2(left, rect.top() + 6.), line, INK);
+    let detail = single_line(p, detail, 11.5, MUTED, right - left);
+    p.galley(pos2(left, rect.bottom() - 6. - detail.size().y), detail, MUTED);
+    let color = |res: &Response| if res.hovered() || res.has_focus() { Color32::WHITE } else { MUTED };
+    if hovered {
+        paint_trash_icon(p, slot(1.).center(), color(&delete));
+    }
+    if pinned {
+        paint_pin_icon(p, slot(0.).center(), if pin.hovered() { Color32::WHITE } else { crate::TEAL }, true);
+    } else if hovered {
+        paint_pin_icon(p, slot(0.).center(), color(&pin), false);
+    }
+    let res = if shortened { res.on_hover_text(title) } else { res };
+    ChatRow { open: res.clicked(), pin: pin.clicked(), delete: delete.clicked() }
+}
+
+fn paint_pin_icon(p: &Painter, center: Pos2, color: Color32, filled: bool) {
+    let stroke = Stroke::new(1.3_f32, color);
+    let at = |x, y| center + vec2(x, y);
+    let body = vec![at(-2., -5.), at(2., -5.), at(2.6, 0.5), at(-2.6, 0.5)];
+    p.add(Shape::convex_polygon(body, if filled { color } else { Color32::TRANSPARENT }, stroke));
+    p.line_segment([at(-3.6, -5.5), at(3.6, -5.5)], stroke);
+    p.line_segment([at(-4.6, 1.), at(4.6, 1.)], stroke);
+    p.line_segment([at(0., 1.), at(0., 6.)], stroke);
+}
+
+fn paint_trash_icon(p: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.3_f32, color);
+    let at = |x, y| center + vec2(x, y);
+    p.line_segment([at(-5.2, -3.6), at(5.2, -3.6)], stroke);
+    p.add(Shape::line(vec![at(-1.8, -3.6), at(-1.8, -5.6), at(1.8, -5.6), at(1.8, -3.6)], stroke));
+    p.add(Shape::line(vec![at(-4., -3.6), at(-3.4, 5.6), at(3.4, 5.6), at(4., -3.6)], stroke));
+    p.line_segment([at(-1.3, -1.), at(-1.3, 3.2)], stroke);
+    p.line_segment([at(1.3, -1.), at(1.3, 3.2)], stroke);
 }
 
 pub fn chat_message(ui: &mut Ui, role: &str, body: &str) {

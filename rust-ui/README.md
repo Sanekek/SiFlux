@@ -1153,7 +1153,8 @@ installed are dimmed.
   Inspect files before sending. The local filter catches only some secrets
   and host paths. **Chat only** excludes project data and disallows changes
   and runs. Switching modes or backends, changing projects or **New chat**
-  resets the conversation and Turbo. History is in memory only.
+  starts a new conversation and turns Turbo off. Earlier ones stay in
+  [chat history](#chat-history).
 - Enter or **Send** submits a message. Shift+Enter adds a line. Try
   “Make the built-in LED blink at 2 Hz.” **Stop** cancels the active request.
   Firmware edits apply to existing tabs in memory. Expand **Changes** to
@@ -1191,6 +1192,37 @@ installed are dimmed.
   no length limit: when the history no longer fits the prompt, the oldest
   exchanges are left out and the prompt says how many. Each backend section
   lists its own time and stream limits.
+
+### Chat history
+
+The clock button beside **New chat** lists the chats of the open project.
+Click one to reopen it. Point at a row to pin or delete it.
+
+- Chats are saved when you send a message and when a reply arrives. SiFlux
+  keeps the 128 most recently used chats of each project. **Pinned** chats
+  stay on top, do not count towards the 128 and are never removed
+  automatically.
+- A saved chat holds the messages, the suggested commands and whether a
+  reply changed the project. Diffs, project files and API keys are not
+  stored. Turbo, build approvals and pending wiring do not come back.
+- A reopened chat keeps its **Agent** or **Chat only** mode and continues
+  with the backend you have selected, which then receives the earlier
+  messages. SiFlux says so when the chat started with another backend. The
+  next request uses the current project, not the one from back then.
+- Nothing is added to project folders. Chats are plain text in
+  `.siflux-chats/<project>/` in the sketchbook, one `.jsonl` file each,
+  readable only by your account (folders 0700, files 0600). Avoid pasting
+  secrets. There is no encryption or sync.
+- Chats of a project you have not saved yet are kept together and move
+  along when you first save it. **Save as** gives the copy the open chat
+  and leaves the rest with the original.
+- Folders are matched by project name. If you rename a project folder
+  outside SiFlux, rename its `.siflux-chats` folder too.
+- A damaged file, or one from a newer version, is counted in the list and
+  left alone.
+- Turn saving off with **Preferences → Save chats on this computer**.
+  Existing chats stay until you delete them. **Delete all** covers the open
+  project, including pinned chats.
 
 ### Verification status
 

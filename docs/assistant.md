@@ -19,6 +19,8 @@ passes the shared validation and your review.
   recognized compiler error. Builds and simulations still need your trust.
 - Suggested terminal commands are only shown and copied, never run. Risky ones
   carry a warning.
+- Replies show common Markdown. Links appear with their address and are never
+  opened. The copy button below a reply copies the original text.
 
 Assistants cannot build, run, upload, open ports, delete files, add libraries
 or use a shell. One request runs at a time, with a 1 MiB prompt and a 256 KiB

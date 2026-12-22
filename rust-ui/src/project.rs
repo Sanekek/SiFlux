@@ -331,7 +331,8 @@ impl Project {
             return Ok(response);
         }
         let mut next = self.clone();
-        let mut diff = format!("{}\n{}", response.summary, checked["changes"].as_str().unwrap_or_default());
+        let summary = crate::markdown::plain(&response.summary);
+        let mut diff = format!("{summary}\n{}", checked["changes"].as_str().unwrap_or_default());
         if graph.is_some() {
             next.graph = graph;
         }

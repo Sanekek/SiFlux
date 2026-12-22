@@ -212,7 +212,7 @@ impl App {
                     ui.add(Label::new(RichText::new(activity.scope).size(11.5).color(MUTED)).wrap());
                     for update in activity.updates {
                         ui.add_space(3.);
-                        ui.add(Label::new(RichText::new(update).size(12.).color(INK)).wrap().selectable(true));
+                        crate::markdown::show(ui, &update, 12.);
                     }
                     ui.add_space(4.);
                     ui.horizontal_wrapped(|ui| {

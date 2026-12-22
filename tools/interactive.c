@@ -1,5 +1,4 @@
-// AVR desktop, simavr 1.7. Keep the original M1 observer independently
-// reproducible.
+// Private simavr 1.7 worker for live AVR circuits. It shares the `panel` file with the desktop.
 #include "avr_adc.h"
 #include "avr_ioport.h"
 #include "avr_uart.h"

@@ -32,23 +32,17 @@ pub fn install_handlers() -> io::Result<()> {
 /// and never relay tool output to their client, even on failure.
 #[derive(Default)]
 pub struct Control {
-    #[cfg(all(feature = "desktop", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     pub(crate) firmware: std::sync::Mutex<Option<crate::desktop::ports::upload::Firmware>>,
-    #[cfg(feature = "desktop")]
     pub(crate) capture: std::sync::Mutex<crate::desktop::capture::Capture>,
-    #[cfg(feature = "desktop")]
     pub panel: std::sync::Mutex<(u128, crate::desktop::Sample)>,
-    #[cfg(feature = "desktop")]
     pub adc: std::sync::Mutex<std::collections::BTreeMap<String, u16>>,
-    #[cfg(feature = "desktop")]
     pub uart: std::sync::Mutex<(u64, Vec<u8>)>,
-    #[cfg(feature = "desktop")]
     pub(crate) uart_input: std::sync::Mutex<crate::desktop::UartInput>,
     pub session_end: Option<Instant>,
     pub cancelled: AtomicBool,
     // Only an interactive desktop build opts into local diagnostics.
     pub diagnostics: Option<std::sync::Mutex<String>>,
-    #[cfg(feature = "desktop")]
     pub build_progress: std::sync::Mutex<(u8, String)>,
 }
 
@@ -64,7 +58,6 @@ impl Control {
     }
 }
 
-#[cfg(feature = "desktop")]
 pub(crate) fn redact_compiler_output(logs: &[Log], root: &Path, work: &Path) -> String {
     let sketch = work.join("blink");
     let sketch = sketch.to_string_lossy();
@@ -188,7 +181,6 @@ pub(crate) fn run_with_tick(
     run_inner(control, root, work, program, args, deadline, false, None, None, |_| tick())
 }
 
-#[cfg(feature = "desktop")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_with_stream(
     control: &Control,
@@ -204,7 +196,7 @@ pub(crate) fn run_with_stream(
     run_inner(control, root, work, program, args, deadline, false, on_stdout, on_stderr, |_| tick())
 }
 
-#[cfg(all(feature = "desktop", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_with_io(
     control: &Control,
@@ -357,7 +349,7 @@ fn run_inner(
                     eprintln!(
                         "{}",
                         String::from_utf8_lossy(&log.bytes)
-                            .replace(root.to_string_lossy().as_ref(), "<M1A_HOME>")
+                            .replace(root.to_string_lossy().as_ref(), "<tools>")
                             .escape_debug()
                     );
                     if log.discarded_bytes > 0 {
@@ -412,7 +404,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "requires unprivileged Linux namespaces and /usr/bin/sleep"]
+    #[ignore = "host: unprivileged namespaces"]
     fn deadline_stops_the_child() {
         let start = Instant::now();
         let dir = std::env::temp_dir();
@@ -436,7 +428,7 @@ mod tree_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "requires unprivileged Linux namespaces and trusted /usr/bin/python3"]
+    #[ignore = "host: unprivileged namespaces"]
     fn killed_client_stops_tool_and_descendant() -> io::Result<()> {
         use std::os::unix::{fs::DirBuilderExt, process::ExitStatusExt};
         if env::var_os("SIFLUX_CRASH_TOOL_CHILD").is_some() {
@@ -502,10 +494,10 @@ time.sleep(15)
     }
 
     #[test]
-    #[ignore = "explicit supervisor exercise with trusted Python and native launcher"]
+    #[ignore = "host: unprivileged namespaces"]
     fn flood_timeout_and_cancel() {
-        let root = PathBuf::from(env::var_os("M1A_HOME").expect("set M1A_HOME"));
-        let python = env::var_os("M1B_TEST_PYTHON").unwrap_or_else(|| "/usr/bin/python3".into());
+        let root = PathBuf::from(env::var_os("SIFLUX_TOOLS").expect("set SIFLUX_TOOLS"));
+        let python = env::var_os("SIFLUX_TEST_PYTHON").unwrap_or_else(|| "/usr/bin/python3".into());
         let python = Path::new(&python);
         assert!(python.is_absolute());
         let work = root.join(format!("test µ {}", std::process::id()));

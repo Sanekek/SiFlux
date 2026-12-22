@@ -1,9 +1,9 @@
 //! Libraries in the Files tree, library editor tabs and their dialogs.
 use super::{Imported, Reading, Status, compare, key, split_key};
 use crate::{
-    App, Dialog, TEAL,
-    chrome::{folder_icon, item, separator},
-    folder,
+    App, Dialog,
+    project::folder,
+    shell::{folder_icon, item, separator},
     theme::*,
 };
 use eframe::egui::*;
@@ -637,8 +637,8 @@ impl App {
         ui.add_space(4.);
         let (mut confirm, mut cancel) = (false, false);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            confirm = App::dialog_button(ui, primary, 120., true, INK).clicked();
-            cancel = App::dialog_button(ui, "Cancel", 88., false, INK).clicked();
+            confirm = dialog_button(ui, primary, 120., true, INK).clicked();
+            cancel = dialog_button(ui, "Cancel", 88., false, INK).clicked();
         });
         if cancel || ctx.input(|i| i.key_pressed(Key::Escape)) {
             return false;

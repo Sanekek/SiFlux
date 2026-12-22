@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory(prefix="guard µ ") as directory:
     if sys.platform != "linux":
         subprocess.run(["cargo", "test", "--bin", "embedded-lab", "--offline", "--locked",
                         "process::tree_tests::flood_timeout_and_cancel", "--", "--ignored", "--exact"],
-                       env=dict(os.environ, M1A_HOME=str(root), M1B_TEST_PYTHON=sys.executable),
+                       env=dict(os.environ, SIFLUX_TOOLS=str(root), SIFLUX_TEST_PYTHON=sys.executable),
                        check=True, timeout=90)
     # Simulate the CLI disappearing while the helper and its child hold the pipes.
     with subprocess.Popen([guard, sys.executable, "-I", "-S",

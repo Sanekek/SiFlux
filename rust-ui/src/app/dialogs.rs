@@ -1,0 +1,501 @@
+//! Modal dialogs. `Dialog` holds what is open; `App::dialog` draws it.
+mod build;
+mod close;
+mod file_name;
+
+use crate::{
+    App, Project,
+    app::preview,
+    assistant::{bridge, keys, provider::Provider},
+    device::{board_picker, ports, serial, upload},
+    libraries::catalog,
+    project::{Snapshot, picker, store},
+    run::history,
+    setup, theme,
+};
+use eframe::egui::*;
+
+pub enum Dialog {
+    PasteCopy(String, String),
+    Sample,
+    Info(&'static str, &'static str),
+    FileName {
+        original: Option<String>,
+        name: String,
+        error: String,
+        focus: bool,
+    },
+    Save(String, bool),
+    Open(Box<picker::Picker>),
+    Board(board_picker::Picker),
+    Setup(Box<setup::Status>),
+    History(history::History),
+    Ports(ports::Ports),
+    SerialConnect(Box<serial::Flow>),
+    Upload(Box<upload::Flow>),
+    InterruptedUpload(embedded_lab::desktop::ports::upload::Interrupted),
+    Replace(Project, bool),
+    Close(Option<String>),
+    Build(Snapshot, Option<String>),
+    Proposal(String),
+    CircuitDiff,
+    Review(Project, Project, String),
+    Delete(String),
+    /// Typing into an original library file: make it editable first.
+    EditLibrary {
+        key: String,
+        text: String,
+        quiet: bool,
+    },
+    RemoveLibrary(String),
+    RevertLibrary(String),
+    /// A library folder or archive that needs a look before it is added.
+    ConfirmLibrary {
+        path: std::path::PathBuf,
+        questions: Vec<String>,
+    },
+    /// Verified catalog downloads that need a look before they are added.
+    ConfirmDownload(catalog::Fetched),
+    Preferences {
+        dev: bool,
+        ai_disabled: bool,
+        save_chats: bool,
+        confirm_hardware: bool,
+        bridge: bool,
+    },
+    /// An MCP client asks to work with the open project.
+    BridgeAccess {
+        connection: u64,
+        client: String,
+    },
+    Preview(Box<preview::Preview>),
+    ApiKey {
+        provider: Provider,
+        key: zeroize::Zeroizing<String>,
+        remember: bool,
+        error: String,
+    },
+}
+
+impl Dialog {
+    pub fn new_file() -> Self {
+        Self::FileName { original: None, name: String::new(), error: String::new(), focus: true }
+    }
+    pub fn rename_file(name: &str) -> Self {
+        Self::FileName { original: Some(name.into()), name: name.into(), error: String::new(), focus: true }
+    }
+    /// Dialogs that paint their own title bar and choose their own width.
+    fn draws_header(&self) -> bool {
+        matches!(
+            self,
+            Self::FileName { .. }
+                | Self::Build(..)
+                | Self::Setup(_)
+                | Self::Board(_)
+                | Self::Ports(_)
+                | Self::SerialConnect(_)
+                | Self::Upload(_)
+                | Self::InterruptedUpload(_)
+        )
+    }
+}
+
+impl App {
+    pub fn dialog(&mut self, ctx: &Context) {
+        let Some(mut dialog) = self.dialog.take() else {
+            return;
+        };
+        let popup =
+            || Frame::popup(&ctx.style()).inner_margin(0).corner_radius(4).fill(theme::PANEL).stroke(theme::SEP);
+        let mut modal = Modal::new(Id::new("confirm"));
+        modal = match &dialog {
+            Dialog::Close(_) => modal.frame(popup().inner_margin(16)),
+            Dialog::Open(_) => modal.frame(Frame::popup(&ctx.style()).inner_margin(20).corner_radius(3)),
+            _ if dialog.draws_header() => modal.frame(popup()),
+            _ => modal,
+        };
+        if modal.show(ctx, |ui| self.dialog_body(ui, &mut dialog)).inner {
+            self.dialog = Some(dialog)
+        } else if matches!(dialog, Dialog::ApiKey { .. }) {
+            // Undo history in the text field state would otherwise keep key copies.
+            ctx.data_mut(|data| data.remove::<eframe::egui::text_edit::TextEditState>(Id::new("api-key")));
+        }
+    }
+    fn dialog_body(&mut self, ui: &mut Ui, dialog: &mut Dialog) -> bool {
+        let ctx = ui.ctx().clone();
+        let mut keep = true;
+        if !matches!(dialog, Dialog::Close(_) | Dialog::Open(_)) && !dialog.draws_header() {
+            ui.set_width(510.);
+        }
+        match dialog {
+            Dialog::Close(error) => return self.close_dialog(ui, &ctx, error),
+            Dialog::EditLibrary { .. }
+            | Dialog::RemoveLibrary(_)
+            | Dialog::RevertLibrary(_)
+            | Dialog::ConfirmDownload(_)
+            | Dialog::ConfirmLibrary { .. } => return self.library_dialog(ui, dialog),
+            Dialog::Info(title, body) => {
+                ui.heading(*title);
+                ui.label(*body);
+                return !ui.button("OK").clicked() && !ctx.input(|i| i.key_pressed(Key::Escape));
+            }
+            Dialog::Sample => {
+                let prefix =
+                    if embedded_lab::desktop::check_pin(&self.board) == Some("GPIO13") { "GPIO" } else { "D" };
+                ui.heading("Sample pins and UART");
+                if self.project.standalone_only() {
+                    ui.add(Label::new(crate::project::ESP_ADC_SIMULATION_LIMIT).wrap());
+                }
+                ui.label("Observe all pins or pulse a single wired contact during simulation.");
+                let mut choice = ui.button("Observe only").clicked().then_some(0);
+                ScrollArea::vertical().max_height(300.).show(ui, |ui| {
+                    for (id, input) in self.canvas.panel()["inputs"].as_object().into_iter().flatten() {
+                        if let Some(n) = input["pin"].as_u64()
+                            && ui.button(format!("Pulse {id} · {prefix}{n}")).clicked()
+                        {
+                            choice = Some(if n == 0 { embedded_lab::desktop::PULSE_D0 } else { n as u8 })
+                        }
+                    }
+                });
+                if let Some(pin) = choice {
+                    self.ask_build(&ctx, true, Some(pin));
+                    return false;
+                }
+            }
+            Dialog::PasteCopy(name, text) => {
+                ui.heading("Paste file as");
+                ui.label("New file name (.h or .cpp)");
+                ui.text_edit_singleline(name);
+                if ui.button("Paste").clicked() {
+                    match self.project.with_copy(name, text) {
+                        Err(e) => self.notice = e.to_string(),
+                        Ok(next) => {
+                            self.project = next;
+                            self.panes.clear_selection();
+                            self.active.clone_from(name);
+                            self.wiring = false;
+                            self.editor.session += 1;
+                            self.edited();
+                            keep = false;
+                        }
+                    }
+                }
+            }
+            Dialog::FileName { original, name, error, focus } => {
+                return self.file_name_dialog(ui, original.as_deref(), name, error, focus);
+            }
+            Dialog::History(history) => return history.show(ui),
+            Dialog::Ports(ports) => {
+                let before = self.selected_port.clone();
+                let open = ports.show(ui, &mut self.selected_port);
+                if self.selected_port != before {
+                    if self.selected_port.is_some() {
+                        self.on_board = true;
+                    } else {
+                        self.use_simulator();
+                    }
+                }
+                return open;
+            }
+            Dialog::SerialConnect(flow) => return flow.show(ui, self),
+            Dialog::Upload(flow) => return flow.show(ui, self),
+            Dialog::InterruptedUpload(attempt) => {
+                let width = 508.;
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing = vec2(8., 0.);
+                ports::modal_header(ui, width, "Upload interrupted", None, ports::HeaderIcon::Warning);
+                return Frame::NONE
+                    .inner_margin(Margin::symmetric(16, 14))
+                    .show(ui, |ui| {
+                        ui.set_width(width - 32.);
+                        ui.spacing_mut().item_spacing = vec2(8., 10.);
+                        ui.label("Firmware state is uncertain. SiFlux removed the temporary upload files. No upload was retried.");
+                        ui.label(
+                            RichText::new("Refresh USB ports and identify the board again. Review a known-good build and all flash regions before approving a new upload.")
+                                .color(theme::MUTED),
+                        );
+                        ui.add_space(4.);
+                        ui.horizontal(|ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ports::action_button(ui, "Acknowledge", true, true).clicked() {
+                                    if attempt.acknowledge().is_err() {
+                                        self.notice =
+                                            "Could not clear the upload warning. Close other SiFlux jobs and restart."
+                                                .into();
+                                    }
+                                    return false;
+                                }
+                                true
+                            })
+                            .inner
+                        })
+                        .inner
+                    })
+                    .inner;
+            }
+            Dialog::Setup(status) => return status.show(ui),
+            Dialog::Board(picker) => return picker.show(ui, self),
+            Dialog::Open(picker) => return picker.show(ui, self),
+            Dialog::Save(name, close_after) => {
+                ui.heading(if *close_after { "Save project" } else { "Save a new sketch" });
+                if *close_after {
+                    ui.label("Choose a name, save the project and quit SiFlux.");
+                }
+                ui.text_edit_singleline(name);
+                let label = if *close_after { "Save and quit" } else { "Save copy" };
+                if ui.button(label).clicked() {
+                    match self.save(Some(name)) {
+                        Ok(()) => {
+                            if *close_after {
+                                self.closing = true;
+                                ctx.send_viewport_cmd(ViewportCommand::Close);
+                            }
+                            keep = false;
+                        }
+                        Err(e) => self.notice = e.to_string(),
+                    }
+                }
+            }
+            Dialog::Delete(name) => {
+                ui.heading(format!("Remove {name}?"));
+                ui.label("Saving will remove this file from disk.");
+                if ui.button("Remove").clicked() {
+                    self.panes.clear_selection();
+                    self.clear_cut(name);
+                    self.project.files.remove(name);
+                    self.panes.tabs.retain(|tab| tab != name);
+                    self.edited();
+                    if self.active == *name {
+                        self.active = self.project.main();
+                    }
+                    keep = false;
+                }
+            }
+            Dialog::BridgeAccess { connection, client } => {
+                let connection = *connection;
+                ui.heading("Allow MCP client?");
+                ui.add(
+                    Label::new(format!(
+                        "“{client}” (name reported by the client) asks to read “{}”: its board, firmware files and \
+                         wiring. Its AI provider receives that data. It can propose changes, which open here for \
+                         review. Nothing changes without your approval, and it cannot build, run or upload.",
+                        self.project.name
+                    ))
+                    .wrap(),
+                );
+                ui.label("Access lasts until the client disconnects or another project opens.");
+                ui.horizontal(|ui| {
+                    if ui.button("Allow").clicked() {
+                        self.decide_bridge(connection, true);
+                        keep = false;
+                    }
+                    if ui.button("Deny").clicked() {
+                        self.decide_bridge(connection, false);
+                        keep = false;
+                    }
+                });
+            }
+            Dialog::Preferences { dev, ai_disabled, save_chats, confirm_hardware, bridge } => {
+                ui.heading("Preferences");
+                ui.checkbox(ai_disabled, "Disable AI features");
+                ui.label("Stops assistant requests and usage checks, clears the open chat and unsent messages, and hides AI controls. Saved chats and project files stay unchanged.");
+                ui.add_enabled_ui(!*ai_disabled, |ui| {
+                    ui.checkbox(save_chats, "Save chats on this computer");
+                    ui.add(
+                        Label::new(format!(
+                            "Keeps the last {} chats of each project, plus pinned ones, as plain text in your private sketchbook. Never inside the project. Turning this off leaves saved chats in place.",
+                            store::chats::LIMIT
+                        ))
+                        .wrap(),
+                    );
+                    ui.checkbox(bridge, "MCP bridge for external clients");
+                    ui.add(
+                        Label::new(
+                            "Lets Claude Desktop, Cursor and other MCP clients run `siflux mcp` to read the open project after you allow each connection, and send changes for review here. Only your user account can connect, through a private socket. No builds, runs or hardware.",
+                        )
+                        .wrap(),
+                    );
+                    let status = match (&self.bridge.error, self.bridge.path()) {
+                        (Some(error), _) => error.clone(),
+                        (None, Some(path)) => format!(
+                            "Listening at {} · {} connected",
+                            path.display(),
+                            self.bridge.connections()
+                        ),
+                        (None, None) => "Off".into(),
+                    };
+                    ui.add(Label::new(RichText::new(status).color(theme::MUTED)).wrap());
+                    if ui.button("Copy client setup").on_hover_text("MCP server entry for this SiFlux binary").clicked() {
+                        ui.ctx().copy_text(bridge::setup());
+                        self.notice = "Client setup copied".into();
+                    }
+                });
+                ui.separator();
+                ui.label("Physical boards");
+                ui.checkbox(confirm_hardware, "Confirm before physical upload & serial");
+                ui.add(
+                    Label::new(
+                        "Shows target port, reset warning and firmware SHA-256 hashes before every upload or serial connection. Recommended for critical hardware.",
+                    )
+                    .wrap(),
+                );
+                ui.separator();
+                ui.label("Dev version");
+                ui.checkbox(dev, "Enable dev version");
+                ui.add(
+                    Label::new(
+                        "Adds a Dev menu in the top bar with sample visual previews and Restart app. Rebuild the local binary, then restart to load it.",
+                    )
+                    .wrap(),
+                );
+                if ui.button("Apply").clicked() {
+                    match self.apply_preferences(*dev, *ai_disabled, *save_chats, *confirm_hardware, *bridge) {
+                        Ok(()) => {
+                            self.notice = "Ready".into();
+                            keep = false;
+                        }
+                        Err(e) => self.notice = e.to_string(),
+                    }
+                }
+            }
+            Dialog::ApiKey { provider, key, remember, error } => {
+                let provider = *provider;
+                ui.heading(format!("{} API key", provider.label()));
+                ui.add(
+                    Label::new(format!(
+                        "Create a key at {}. SiFlux sends it only to {}",
+                        provider.key_page(),
+                        provider.destination()
+                    ))
+                    .wrap(),
+                );
+                let field = ui.add(
+                    TextEdit::singleline(&mut **key)
+                        .id(Id::new("api-key"))
+                        .password(true)
+                        .hint_text(if self.agent.key().is_some() { "Paste a new key" } else { "Paste key" })
+                        .char_limit(512)
+                        .desired_width(f32::INFINITY),
+                );
+                if field.changed() {
+                    error.clear();
+                }
+                ui.checkbox(remember, "Remember on this computer");
+                ui.add(
+                    Label::new(
+                        "Remembered keys are stored unencrypted in the private sketchbook (mode 0600). Otherwise the key is forgotten when SiFlux exits.",
+                    )
+                    .wrap(),
+                );
+                if !error.is_empty() {
+                    ui.colored_label(theme::rgb(0xf0b4b6), &*error);
+                }
+                ui.horizontal(|ui| {
+                    let existing = self.agent.keys.get(provider).cloned();
+                    if ui.button("Save").clicked() {
+                        let secret = if key.trim().is_empty() {
+                            existing.ok_or_else(|| "Paste a key first.".into())
+                        } else {
+                            keys::Secret::new(key)
+                        };
+                        let saved = secret.and_then(|secret| {
+                            let changed =
+                                self.agent.keys.get(provider).map(keys::Secret::expose) != Some(secret.expose());
+                            self.agent.keys.set(provider, secret, *remember, &self.book)?;
+                            Ok(changed)
+                        });
+                        match saved {
+                            Ok(changed) => {
+                                if changed && self.agent.provider == provider {
+                                    self.agent.catalog.reset();
+                                }
+                                keep = false;
+                            }
+                            Err(e) => *error = e.to_string(),
+                        }
+                    }
+                    if self.agent.keys.get(provider).is_some() && ui.button("Remove key").clicked() {
+                        match self.agent.keys.remove(provider, &self.book) {
+                            Ok(()) => {
+                                if self.agent.provider == provider {
+                                    self.agent.catalog.reset();
+                                }
+                                keep = false;
+                            }
+                            Err(e) => *error = e.to_string(),
+                        }
+                    }
+                });
+            }
+            Dialog::Replace(p, saved) => {
+                ui.heading("Discard unsaved changes?");
+                if ui.button("Discard and continue").clicked() {
+                    let r = self.replace(p.clone(), *saved);
+                    self.report(r);
+                    keep = false;
+                }
+            }
+            Dialog::Build(snapshot, error) => return self.build_dialog(ui, snapshot, error),
+            Dialog::Proposal(reply) => {
+                ui.heading("Local project proposal");
+                ui.label("Paste a project reply as JSON. Only existing firmware and wiring may change.");
+                ui.label("No data is sent and tools stay off.");
+                ScrollArea::vertical().max_height(280.).show(ui, |ui| {
+                    ui.add(TextEdit::multiline(reply).char_limit(1_000_000).code_editor().desired_rows(9));
+                });
+                if ui.button("Preview").clicked() && self.finish_fields() {
+                    match self.project.review(reply, self.canvas.free) {
+                        Ok((next, diff)) if next.graph != self.project.graph => {
+                            match self.review_wiring(next, diff, None) {
+                                Ok(()) => keep = false,
+                                Err(e) => self.notice = e.to_string(),
+                            }
+                        }
+                        Ok((next, diff)) => {
+                            self.dialog = Some(Dialog::Review(self.project.clone(), next, diff));
+                            keep = false;
+                        }
+                        Err(e) => self.notice = e.to_string(),
+                    }
+                }
+            }
+            Dialog::Preview(_) | Dialog::CircuitDiff => {
+                let size = (ctx.content_rect().size() - vec2(64., 64.)).min(vec2(1500., 960.));
+                ui.set_width(size.x);
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                let open = if let Dialog::Preview(preview) = dialog {
+                    preview.show(&mut theme::pane(ui, rect, "dev-preview"))
+                } else {
+                    self.last_wiring.as_mut().is_some_and(|r| r.show_read_only(ui, rect, "Last circuit diff"))
+                };
+                return open && !ctx.input(|i| i.key_pressed(Key::Escape));
+            }
+            Dialog::Review(base, next, diff) => {
+                if *base != self.project || self.monitor.busy() {
+                    self.notice = "Proposal is stale or a build is active".into();
+                    return false;
+                }
+                ui.heading("Review proposed changes");
+                ScrollArea::both().max_height(330.).show(ui, |ui| {
+                    ui.monospace(diff.as_str());
+                });
+                if ui.button("Apply to editor").clicked() {
+                    match self.install(next.clone()) {
+                        Ok(()) => {
+                            self.undo_review = Some((base.clone(), next.clone()));
+                            keep = false;
+                        }
+                        Err(e) => self.notice = e.to_string(),
+                    }
+                }
+            }
+        }
+        if self.notice != "Ready" && self.notice != "Saved" {
+            ui.colored_label(Color32::LIGHT_RED, &self.notice);
+        }
+        if ui.button("Cancel").clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            keep = false;
+        }
+        keep
+    }
+}

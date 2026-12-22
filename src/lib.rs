@@ -1,202 +1,95 @@
-//! Fixed Uno D13 check. All times are integer cycles since application reset.
-use serde::{Deserialize, Serialize};
+//! Shared SiFlux engine: scoring, simulation, wiring checks and board access.
+mod boards;
+mod circuit;
+mod cli;
+mod exercise;
+pub mod library;
+mod live;
+mod process;
 
-pub const CLOCK: u64 = 16_000_000;
-pub const START: u64 = CLOCK / 2;
-pub const END: u64 = CLOCK * 4;
-pub const MAX_EVENTS: usize = 100_000;
-pub const PERIOD: [u64; 2] = [495 * CLOCK / 1000, 505 * CLOCK / 1000];
-pub const DUTY: [u64; 2] = [49, 51];
-pub const MIN_INTERVALS: usize = 5;
+mod design;
+pub mod desktop;
+#[cfg(target_os = "linux")]
+mod probe;
+mod scoring;
+pub use scoring::*;
+/// Every run manifest records which scorer judged it.
+pub(crate) const SCORER: &[u8] = include_bytes!("scoring.rs");
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Event {
-    pub cycle: u64,
-    pub output: Option<bool>,
-    pub high: bool,
-}
+pub use cli::cli;
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Trace {
-    pub events: Vec<Event>,
-    pub end_exclusive: u64,
-    pub truncated: bool,
-}
+use serde_json::{Value, json};
 
-#[derive(Debug, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Verdict {
-    Pass,
-    Fail,
-    Inconclusive,
-}
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-#[derive(Debug, Serialize)]
-pub struct Interval {
-    pub rise: u64,
-    pub fall: u64,
-    pub next_rise: u64,
-    pub period_cycles: u64,
-    pub high_cycles: u64,
-}
-
-#[derive(Debug, Serialize)]
-pub struct Report {
-    pub verdict: Verdict,
-    pub reason: &'static str,
-    pub first_violation_cycle: Option<u64>,
-    pub intervals: Vec<Interval>,
-}
-
-pub fn score(trace: &Trace) -> Report {
-    let events = &trace.events;
-    let mut report = Report {
-        verdict: Verdict::Inconclusive,
-        reason: "incomplete_trace",
-        first_violation_cycle: None,
-        intervals: vec![],
-    };
-    // Require a reset sample, then one state per transition in [0, END).
-    if trace.truncated
-        || trace.end_exclusive != END
-        || events.len() > MAX_EVENTS
-        || events.first().map(|e| e.cycle) != Some(0)
-        || events.iter().any(|e| e.cycle >= END || e.output.is_none())
-        || events.windows(2).any(|w| {
-            w[0].cycle >= w[1].cycle || (w[0].output == w[1].output && w[0].high == w[1].high)
-        })
-    {
-        return report;
-    }
-
-    let mut failure = None;
-    let mut rise = None;
-    let mut fall = None;
-    for (i, e) in events.iter().enumerate() {
-        let until = events.get(i + 1).map_or(END, |n| n.cycle);
-        if until > START && e.output == Some(false) {
-            failure.get_or_insert(("not_output", e.cycle.max(START)));
-            rise = None;
-            fall = None;
-        }
-        // START > 0 and the initial sample is at zero.
-        if e.cycle < START || e.output != Some(true) {
-            continue;
-        }
-        let prev = events[i - 1];
-        // A pin going from low input to high output exactly at START
-        // contributes a rise. A direction change alone contributes none.
-        if prev.high == e.high {
-            continue;
-        }
-        if !e.high {
-            fall = Some(e.cycle);
-            continue;
-        }
-        if let Some(begin) = rise {
-            // Consecutive rising edges of a binary signal imply one fall.
-            let Some(mid) = fall else { return report };
-            let period = e.cycle - begin;
-            let high = mid - begin;
-            report.intervals.push(Interval {
-                rise: begin,
-                fall: mid,
-                next_rise: e.cycle,
-                period_cycles: period,
-                high_cycles: high,
-            });
-            if !(PERIOD[0]..=PERIOD[1]).contains(&period) {
-                failure.get_or_insert(("period", e.cycle));
-            } else if !(DUTY[0] * period..=DUTY[1] * period).contains(&(100 * high)) {
-                failure.get_or_insert(("duty", e.cycle));
-            }
-        }
-        rise = Some(e.cycle);
-        fall = None;
-    }
-    if report.intervals.len() < MIN_INTERVALS {
-        failure.get_or_insert(("insufficient_intervals", END));
-    }
-    if let Some((reason, cycle)) = failure {
-        report.verdict = Verdict::Fail;
-        report.reason = reason;
-        report.first_violation_cycle = Some(cycle);
-    } else {
-        report.verdict = Verdict::Pass;
-        report.reason = "within_bounds";
-    }
-    report
+fn summary(report: &Report) -> Value {
+    let measured = report
+        .intervals
+        .iter()
+        .find(|i| Some(i.next_rise) == report.first_violation_cycle)
+        .or_else(|| report.intervals.first());
+    json!({
+        "schema":1,"pin":"D13/PB5","clock_hz":CLOCK,
+        "verdict":report.verdict,"reason":report.reason,
+        "expected":{"output":true,"period_cycles":PERIOD,"high_percent":DUTY,"min_intervals":MIN_INTERVALS},
+        "measured":measured,"interval_count":report.intervals.len(),
+        "first_violation_cycle":report.first_violation_cycle,
+        "observed_output":(report.reason == "not_output").then_some(false),
+    })
 }
 
 #[cfg(test)]
-mod tests {
+mod button_replay {
     use super::*;
 
-    fn pulse(period: u64, high: u64) -> Trace {
-        let event = |cycle, high| Event {
-            cycle,
-            output: Some(true),
-            high,
-        };
-        let mut events = vec![event(0, false)];
-        let mut t = START;
-        while t < END {
-            events.push(event(t, true));
-            if t + high < END {
-                events.push(event(t + high, false));
+    fn capture() -> circuit::Capture {
+        serde_json::from_str(include_str!("../tests/recorded/button-pass.json")).unwrap()
+    }
+
+    #[test]
+    fn recorded_runs_keep_their_verdicts() {
+        let schedule = circuit::example().schedule().unwrap();
+        let (_, pass) = capture().evaluate(&schedule).unwrap();
+        assert_eq!((&pass["verdict"], &pass["reason"]), (&json!("pass"), &json!("button_followed")));
+        assert_eq!(pass["response_cycles"], json!([92, 64, 103, 53]));
+        // The same circuit with firmware that never turns the LED on.
+        let stuck: circuit::Capture =
+            serde_json::from_str(include_str!("../tests/recorded/button-fail.json")).unwrap();
+        let (_, fail) = stuck.evaluate(&schedule).unwrap();
+        assert_eq!((&fail["verdict"], &fail["reason"]), (&json!("fail"), &json!("D13_response")));
+        assert_eq!(fail["first_violation_cycle"], 8_016_002);
+    }
+
+    #[test]
+    fn response_deadline_is_inclusive() {
+        let schedule = circuit::example().schedule().unwrap();
+        let mut data = capture();
+        data.samples[3].0 = 8_016_000;
+        assert_eq!(data.evaluate(&schedule).unwrap().1["verdict"], "pass");
+        data.samples[3].0 += 1;
+        let (_, summary) = data.evaluate(&schedule).unwrap();
+        assert_eq!(summary["verdict"], "fail");
+        assert_eq!(summary["first_violation_cycle"], 8_016_000);
+    }
+
+    #[test]
+    fn compromised_stimulus_cannot_pass() {
+        let schedule = circuit::example().schedule().unwrap();
+        for (index, reason) in
+            ["incomplete_trace", "conflicting_D2_direction", "D2_stimulus_mismatch"].iter().enumerate()
+        {
+            let mut data = capture();
+            match index {
+                0 => data.samples.clear(),
+                1 => data.samples[2].2 = 1,
+                _ => data.samples[2].0 += 5,
             }
-            t += period;
+            let (_, summary) = data.evaluate(&schedule).unwrap();
+            assert_eq!(summary["verdict"], "inconclusive");
+            assert_eq!(summary["reason"], *reason);
         }
-        Trace {
-            events,
-            end_exclusive: END,
-            truncated: false,
-        }
-    }
-
-    #[test]
-    fn valid_including_boundary_rise() {
-        let r = score(&pulse(8_000_000, 4_000_000));
-        assert_eq!(r.verdict, Verdict::Pass);
-        assert_eq!(r.intervals.len(), 6);
-        assert_eq!(r.intervals[0].rise, START);
-    }
-
-    #[test]
-    fn slow_beats_insufficient_count() {
-        let r = score(&pulse(CLOCK, CLOCK / 2));
-        assert_eq!(r.verdict, Verdict::Fail);
-        assert_eq!(r.reason, "period");
-        assert_eq!(r.first_violation_cycle, Some(START + CLOCK));
-    }
-
-    #[test]
-    fn missing_direction() {
-        let mut t = pulse(8_000_000, 4_000_000);
-        t.events[0].output = None;
-        assert_eq!(score(&t).verdict, Verdict::Inconclusive);
-    }
-
-    #[test]
-    fn truncated_even_after_enough_cycles() {
-        let mut t = pulse(8_000_000, 4_000_000);
-        t.truncated = true;
-        assert_eq!(score(&t).verdict, Verdict::Inconclusive);
-        t.truncated = false;
-        t.end_exclusive -= 1;
-        assert_eq!(score(&t).verdict, Verdict::Inconclusive);
-    }
-
-    #[test]
-    fn continuous_drive_and_late_duty_error() {
-        let mut t = pulse(8_000_000, 4_000_000);
-        t.events[10].cycle += 80_001;
-        assert_eq!(score(&t).reason, "duty");
-        t.events[2].output = Some(false);
-        assert_eq!(score(&t).reason, "not_output");
-        t.events.truncate(2);
-        assert_eq!(score(&t).reason, "insufficient_intervals");
+        let mut data = capture();
+        data.samples[1].0 = 0;
+        assert!(data.evaluate(&schedule).is_err());
     }
 }

@@ -255,7 +255,7 @@ fn bounded_pcm() {
 }
 
 #[test]
-#[ignore = "requires alsa-utils aplay, compiled only for the null PCM"]
+#[ignore = "host: aplay, null output only"]
 fn silent_playback() {
     let level = AtomicU8::new(25);
     std::thread::scope(|s| {

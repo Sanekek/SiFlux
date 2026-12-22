@@ -319,7 +319,7 @@ fn zip_archives_ask_once_and_add_anyway() {
     let row = shapes.iter().find(|(s, ..)| s == "Libraries").unwrap().1.center().y;
     let count = shapes.iter().find(|(s, r, _)| s == "1" && (r.center().y - row).abs() < 4.).unwrap().1;
     click(&mut app, &ctx, pos2(count.right() + 20., row));
-    assert_eq!(app.panes.section, crate::chrome::LIBRARIES);
+    assert_eq!(app.panes.section, crate::shell::LIBRARIES);
     let shapes: Vec<_> = text_shapes(frame(&mut app, &ctx, vec![])).collect();
     let row = shapes.iter().find(|(s, ..)| s == "Libraries").unwrap().1.center().y;
     let side = ctx.read_response(Id::new("side").with("__resize")).unwrap().rect.center().x;
@@ -386,7 +386,7 @@ fn libraries_panel_searches_and_shows_what_adding_does() {
     assert!(app.panes.layout.left && view.contains("Download catalog"), "{view}");
     assert!(view.contains("goes online only when you"), "nothing is downloaded by opening the panel: {view}");
 
-    app.catalog.load(crate::catalog::tests::catalog());
+    app.catalog.load(crate::libraries::catalog::tests::catalog());
     let view = dialog_labels(&mut app, &ctx);
     assert!(view.contains("Most used") && view.contains("14 Nov 2023"), "{view}");
     assert!(!view.contains("Add to project"), "everything starts closed: {view}");
@@ -411,7 +411,7 @@ fn libraries_panel_searches_and_shows_what_adding_does() {
     // The heading already says these are in the project, so rows describe the library instead.
     app.project.libraries.clear();
     app.install_libraries(vec![small("Servo", "1.10"), small("Local", "1.0")], true).unwrap();
-    app.catalog.load(crate::catalog::tests::catalog());
+    app.catalog.load(crate::libraries::catalog::tests::catalog());
     let view = dialog_labels(&mut app, &ctx);
     assert!(
         view.contains("Files")
@@ -441,7 +441,7 @@ fn a_clicked_library_opens_in_place_and_offers_its_header() {
     let (_fixture, mut app, ctx) = desktop();
     ctx.style_mut(|s| s.animation_time = 0.);
     app.install_libraries(vec![small("Alpha", "1.0"), small("Beta", "1.0"), small("Gamma", "1.0")], true).unwrap();
-    app.catalog.load(crate::catalog::tests::catalog());
+    app.catalog.load(crate::libraries::catalog::tests::catalog());
     app.open_libraries(None);
     let find = |app: &mut App, name: &str| {
         frame(app, &ctx, vec![]);
@@ -540,7 +540,7 @@ fn catalog_headers_show_all_with_copy_and_drawers_expand_on_click() {
         ("examples/esp32/Client/Client.ino".to_owned(), "void setup() {}\nvoid loop() {}\n".to_owned()),
     ]);
     app.install_library(imported("MultiHdr", files, 0).unwrap()).unwrap();
-    app.catalog.load(crate::catalog::tests::catalog());
+    app.catalog.load(crate::libraries::catalog::tests::catalog());
     app.open_libraries(Some("MultiHdr"));
 
     let view = dialog_labels(&mut app, &ctx);

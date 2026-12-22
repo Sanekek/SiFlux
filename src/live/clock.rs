@@ -1,4 +1,4 @@
-//! D13 timing in native cycles. Keep the evidence-pinned Uno scorer unchanged.
+//! D13 timing in native cycles. The scorer works at 16 MHz, so slower clocks are scaled to it.
 use crate::{CLOCK, Event, PERIOD, Report, Trace, score, summary};
 use serde_json::{Value, json};
 

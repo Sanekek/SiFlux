@@ -1,0 +1,376 @@
+use super::*;
+
+#[test]
+fn canvas_pointer_wires_and_undo() {
+    let (_fixture, mut app, ctx) = desktop();
+    let mut project = Project::new("Circuit");
+    project.graph.as_mut().unwrap()["board_slots"] = json!({"5V":-1,"D2":1});
+    app.replace(project, false).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    frame(&mut app, &ctx, vec![]);
+    let [a, b] = ["uno.5V", "uno.D2"].map(|pin| app.canvas.test_pins[pin]);
+    click(&mut app, &ctx, a);
+    assert_eq!(app.canvas.test_pins["uno.D2"], b);
+    click(&mut app, &ctx, b);
+    assert_eq!(app.project.graph.as_ref().unwrap()["wires"], json!([["uno.5V", "uno.D2"]]));
+    assert!(app.draft_due.is_some());
+    app.draft_due = Some(Instant::now());
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.book.draft().unwrap().as_ref(), Some(&app.project));
+    dialog_click(&mut app, &ctx, "Undo");
+    assert!(app.draft_due.is_some());
+    app.draft_due = Some(Instant::now());
+    frame(&mut app, &ctx, vec![]);
+    assert!(app.book.draft().unwrap().is_none());
+    assert_eq!(app.project.graph.as_ref().unwrap()["wires"], json!([]));
+}
+
+#[test]
+fn selecting_a_pin_highlights_connected_pins_without_rings() {
+    let (_fixture, mut app, ctx) = desktop();
+    let mut project = Project::new("Circuit");
+    project.graph.as_mut().unwrap()["board_slots"] = json!({"D2": 1, "D3": 2, "D4": 3, "D5": 4});
+    app.replace(project, false).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    frame(&mut app, &ctx, vec![]);
+    let pin = |app: &App, name: &str| app.canvas.test_pins[name];
+    let a = pin(&app, "uno.D2");
+    let b = pin(&app, "uno.D3");
+    click(&mut app, &ctx, a);
+    click(&mut app, &ctx, b);
+    frame(&mut app, &ctx, vec![]);
+    let b = pin(&app, "uno.D3");
+    let c = pin(&app, "uno.D4");
+    click(&mut app, &ctx, b);
+    click(&mut app, &ctx, c);
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.project.graph.as_ref().unwrap()["wires"], json!([["uno.D2", "uno.D3"], ["uno.D3", "uno.D4"]]));
+    let a = pin(&app, "uno.D2");
+    click(&mut app, &ctx, a);
+    let output = frame(&mut app, &ctx, vec![]);
+    let b = pin(&app, "uno.D3");
+    let c = pin(&app, "uno.D4");
+    let d = pin(&app, "uno.D5");
+    let tint = Color32::from_rgb(0xaf, 0xbd, 0xe2);
+    let halo = tint.gamma_multiply(0.28);
+    let circles = |at: Pos2| {
+        fn walk(shape: &Shape, at: Pos2, out: &mut Vec<(f32, Color32, Stroke)>) {
+            match shape {
+                Shape::Circle(circle) if circle.center.distance(at) < 1.5 => {
+                    out.push((circle.radius, circle.fill, circle.stroke))
+                }
+                Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, at, out)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for shape in &output.shapes {
+            walk(&shape.shape, at, &mut found);
+        }
+        found
+    };
+    let selected = circles(a);
+    let core = *selected.iter().find(|(_, fill, _)| *fill == tint).unwrap();
+    let glow = *selected.iter().find(|(_, fill, _)| *fill == halo).unwrap();
+    let ring = *selected.iter().find(|(_, _, stroke)| stroke.color == tint && stroke.width > 0.).unwrap();
+    let z = ring.2.width / 1.3;
+    assert!((core.0 - 4.6 * z).abs() < 0.01, "{core:?}");
+    assert!((glow.0 - 6.3 * z).abs() < 0.01, "{glow:?}");
+    assert!((ring.0 - 6.7 * z).abs() < 0.01, "{ring:?}");
+    for at in [b, c] {
+        let connected = circles(at);
+        let connected_core = *connected.iter().find(|(_, fill, _)| *fill == tint).unwrap();
+        let connected_glow = *connected.iter().find(|(_, fill, _)| *fill == halo).unwrap();
+        assert!((connected_core.0 - core.0).abs() < 0.01, "{connected_core:?} {core:?}");
+        assert!((connected_glow.0 - glow.0).abs() < 0.01, "{connected_glow:?} {glow:?}");
+        assert!(connected.iter().all(|(_, _, stroke)| stroke.width == 0.), "{connected:?}");
+    }
+    let standard = circles(d);
+    let hole = *standard
+        .iter()
+        .find(|(_, _, stroke)| stroke.color == Color32::from_rgb(0xd3, 0xd6, 0xda) && stroke.width > 0.)
+        .unwrap();
+    let outer = hole.0 + hole.2.width / 2.;
+    assert!((outer - 3.6 * z).abs() < 0.01, "{hole:?}");
+    assert!(outer < core.0, "{hole:?} {core:?}");
+}
+
+#[test]
+fn project_menu_attaches_wiring_without_replacing_firmware() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.replace(Project::new("Blink"), false).unwrap();
+    let files = app.project.files.clone();
+    frame(&mut app, &ctx, vec![]);
+    click(&mut app, &ctx, pos2(214., 22.));
+    frame(&mut app, &ctx, vec![]);
+    click(&mut app, &ctx, pos2(240., 90.));
+    assert!(app.wiring && app.dirty());
+    assert_eq!(app.project.files, files);
+    assert!(app.project.graph.is_some());
+    assert!(!app.monitor.busy());
+}
+
+#[test]
+fn circuit_inline_value_and_keyboard_undo() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.replace(Project::new("RGB"), false).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    let label = text_shapes(frame(&mut app, &ctx, vec![])).find(|(s, _, _)| s.starts_with("r1  ")).unwrap().1;
+    let label = label.left_center() + Vec2::X * label.width() * 0.7;
+    click(&mut app, &ctx, label);
+    click(&mut app, &ctx, label);
+    frame(&mut app, &ctx, vec![Event::Text("4.7k".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(app.project.graph.as_ref().unwrap()["properties"]["r1"]["ohms"], 4700);
+    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
+    assert_eq!(app.project, app.clean);
+}
+
+#[test]
+fn save_commits_in_progress_caption_and_invalid_value_blocks_save() {
+    for input in ["1.23", "2.2k"] {
+        let fixture = Fixture::new();
+        let mut app = fixture.app();
+        app.replace(Project::new("RGB"), false).unwrap();
+        let ctx = context();
+        frame(&mut app, &ctx, vec![]);
+        let label = text_shapes(frame(&mut app, &ctx, vec![])).find(|(s, _, _)| s.starts_with("r1  ")).unwrap().1;
+        let label = label.left_center() + Vec2::X * label.width() * 0.7;
+        click(&mut app, &ctx, label);
+        click(&mut app, &ctx, label);
+        frame(&mut app, &ctx, vec![Event::Text(input.into())]);
+        app.ask_save(false);
+        if input == "1.23" {
+            assert!(app.dialog.is_none());
+            assert_eq!(app.project, app.clean);
+        } else {
+            assert!(matches!(app.dialog, Some(Dialog::Save(..))));
+            assert_eq!(app.project.graph.as_ref().unwrap()["properties"]["r1"]["ohms"], 2200);
+        }
+    }
+}
+
+#[test]
+fn circuit_review_matches_switch_fixture_and_keeps_edits_pending() {
+    let (_fixture, mut app, ctx) = desktop();
+    let mut base = Project::new("Circuit");
+    let mut graph: Value = serde_json::from_str(include_str!("../../../fixtures/button.json")).unwrap();
+    graph["version"] = json!(2);
+    base.graph = Some(graph);
+    app.replace(base.clone(), true).unwrap();
+    let mut reply = answer();
+    reply["parts"] = json!([
+        {"id":"toggle","kind":"Switch","x":520,"y":50,"rotation":0,"value":""},
+        {"id":"r1","kind":"Resistor","x":360,"y":286,"rotation":0,"value":"470"}
+    ]);
+    reply["remove"] = json!(["sw"]);
+    reply["connect"] =
+        json!([{"a":"uno.D2","b":"toggle.A"},{"a":"toggle.B","b":"uno.GND"},{"a":"r2.2","b":"toggle.A"}]);
+    reply["files"] = json!([{"name":base.main(),"text":"// proposed\n"}]);
+    reply["action"] = json!("build");
+    let reply = reply.to_string();
+    app.receive_agent(&reply).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    let labels = |app: &mut App| labels(ctx.run(RawInput::default(), |ctx| app.layout(ctx)));
+    let named = |s: &str, id: &str| s.lines().any(|line| line == id);
+    let changes = labels(&mut app);
+    for s in [
+        "1 added",
+        "3 changed",
+        "1 removed",
+        "330 Ω → 470 Ω",
+        "toggle.A ↔ uno.D2",
+        "sw.B ↔ uno.GND",
+        "toggle D2 INPUT",
+        "Diff + sketch",
+    ] {
+        assert!(changes.contains(s), "{s} missing from {changes}");
+    }
+    click(&mut app, &ctx, pos2(410., 64.));
+    let before = labels(&mut app);
+    assert!(named(&before, "sw") && !named(&before, "toggle"));
+    click(&mut app, &ctx, pos2(555., 64.));
+    let after = labels(&mut app);
+    assert!(!named(&after, "sw") && named(&after, "toggle"));
+    click(&mut app, &ctx, pos2(650., 64.));
+    assert!(labels(&mut app).contains("+ // proposed"));
+    assert_eq!(app.project, base);
+    assert!(app.agent.build.is_none());
+    click(&mut app, &ctx, pos2(890., 568.));
+    assert!(app.agent.pending.is_none() && app.agent.build.is_none());
+    assert_eq!(app.project, base);
+    app.receive_agent(&reply).unwrap();
+    app.project.files.get_mut(&base.main()).unwrap().push(' ');
+    app.decide_wiring(true);
+    assert!(app.agent.status.contains("changed") && app.agent.build.is_none());
+    assert_eq!(app.project.graph, base.graph);
+    app.project = base.clone();
+    app.receive_agent(&reply).unwrap();
+    click(&mut app, &ctx, pos2(966., 568.));
+    assert!(app.agent.pending.is_none() && app.agent.build.is_some());
+    assert!(app.dirty() && !app.monitor.busy());
+    assert_eq!(app.project.files[&base.main()], "// proposed\n");
+    assert_eq!(app.project.graph.as_ref().unwrap()["properties"]["r1"]["ohms"], 470);
+    assert_eq!(app.undo_review.unwrap().0, base);
+}
+
+#[test]
+fn offline_wiring_review_works_with_both_sidebars_hidden() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    app.replace(Project::new("Circuit"), false).unwrap();
+    app.panes.layout.left = false;
+    app.panes.layout.right = false;
+    let (next, diff) = app.project.review(&lamp().to_string(), false).unwrap();
+    app.review_wiring(next.clone(), diff, None).unwrap();
+    let ctx = Context::default();
+    frame(&mut app, &ctx, vec![]);
+    dialog_click(&mut app, &ctx, "±");
+    assert!(app.panes.layout.left);
+    dialog_click(&mut app, &ctx, "±");
+    assert!(!app.panes.layout.left);
+    click(&mut app, &ctx, pos2(1317., 568.));
+    assert_eq!(app.project, next);
+    assert!(app.agent.messages.is_empty() && app.agent.build.is_none());
+}
+
+#[test]
+fn missing_part_values_block_the_whole_reply_until_corrected() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    let base = Project::new("Circuit");
+    app.replace(base.clone(), true).unwrap();
+    for (kind, unit, value) in [
+        ("Potentiometer", "ohms", "10000"),
+        ("Capacitor", "picofarads", "100000"),
+        ("Inductor", "nanohenries", "10000"),
+    ] {
+        let mut reply = answer();
+        reply["files"] = json!([{"name":base.main(),"text":"// proposed"}]);
+        reply["parts"] = json!([{"id":"part1","kind":kind,"value":"","x":400,"y":100,"rotation":0}]);
+        let error = app.receive_agent(&reply.to_string()).unwrap_err().to_string();
+        assert!(error.contains(kind) && error.contains(unit) && error.contains(value));
+        assert_eq!(app.project, base);
+        assert!(app.agent.pending.is_none());
+        reply["parts"][0]["value"] = json!(value);
+        app.receive_agent(&reply.to_string()).unwrap();
+        assert!(app.agent.pending.is_some());
+        assert_eq!(app.project, base);
+        app.decide_wiring(false);
+    }
+}
+
+#[test]
+fn last_circuit_diff_survives_sketch_changes_and_is_read_only() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.replace(Project::new("Circuit"), false).unwrap();
+    let mut wiring = lamp();
+    app.receive_agent(&wiring.to_string()).unwrap();
+    app.decide_wiring(true);
+    let mut sketch = answer();
+    sketch["files"] = json!([{"name":app.active,"text":"// firmware only"}]);
+    app.receive_agent(&sketch.to_string()).unwrap();
+    assert!(app.agent.status.contains("wiring unchanged"));
+    let applied = app.project.clone();
+    frame(&mut app, &ctx, vec![]);
+    dialog_click(&mut app, &ctx, "Circuit diff");
+    assert!(matches!(app.dialog, Some(Dialog::CircuitDiff)));
+    let labels = dialog_labels(&mut app, &ctx);
+    let named = |s| labels.lines().any(|line| line == s);
+    assert!(named("1 added") && named("Close") && !named("Accept"));
+    assert!(app.last_wiring.as_ref().unwrap().diff.contains("Add a lamp"));
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(app.dialog.is_none() && app.agent.build.is_none());
+    assert_eq!(app.project, applied);
+    assert_eq!(app.undo_review.as_ref().unwrap().1, applied);
+    app.replace(applied, false).unwrap();
+    assert!(app.last_wiring.is_none());
+    app.agent.turbo = true;
+    wiring["parts"][0]["id"] = json!("lamp2");
+    app.receive_agent(&wiring.to_string()).unwrap();
+    assert!(app.last_wiring.is_some() && app.agent.pending.is_none());
+}
+
+#[test]
+fn compact_board_pin_menu_and_undo() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.replace(Project::new("Circuit"), false).unwrap();
+    app.select_board("mega2560".into()).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    let original = app.project.clone();
+    let rail = app.canvas.test_pins["uno.5V"];
+    assert_eq!(app.canvas.test_pins.len(), 3);
+    let open = |app: &mut App| {
+        let menu = right_click(app, &ctx, rail + vec2(170., 12.));
+        assert!(menu.contains("Add pin…"), "{menu}");
+        dialog_click(app, &ctx, "Add pin…");
+        let picker = dialog_labels(app, &ctx);
+        assert!(picker.contains("Add pin · Mega 2560"));
+        assert!(!picker.lines().any(|s| matches!(s, "Left" | "Right" | "Top" | "Bottom")));
+    };
+    open(&mut app);
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert_eq!(app.project, original);
+    open(&mut app);
+    frame(&mut app, &ctx, vec![Event::Text("d53".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    frame(&mut app, &ctx, vec![]);
+    let d53 = app.canvas.test_pins["uno.D53"];
+    assert_eq!(rail, app.canvas.test_pins["uno.5V"]);
+    let saved = app.project.clone();
+    assert_ne!(saved, original);
+    assert_eq!(
+        saved.check().unwrap().unwrap()["connectivity_sha256"],
+        original.check().unwrap().unwrap()["connectivity_sha256"]
+    );
+    app.book.save(&saved, None).unwrap();
+    let reopened = app.book.open(&saved.name).unwrap();
+    assert_eq!(reopened, saved);
+    app.replace(reopened, true).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.canvas.test_pins["uno.D53"], d53);
+    let menu = right_click(&mut app, &ctx, d53);
+    assert!(!menu.contains("Move to other side"));
+    dialog_click(&mut app, &ctx, "Hide pin");
+    frame(&mut app, &ctx, vec![]);
+    assert!(!app.canvas.test_pins.contains_key("uno.D53"));
+    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
+    assert_eq!(app.project, saved);
+    click(&mut app, &ctx, rail);
+    open(&mut app);
+    frame(&mut app, &ctx, vec![Event::Text("a15".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(app.project.graph.as_ref().unwrap()["wires"], json!([["uno.5V", "uno.A15"]]));
+    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
+    assert_eq!(app.project, saved);
+}
+
+#[test]
+fn pin_picker_adds_a_batch_and_keeps_compatible_layouts() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.replace(Project::new("Circuit"), false).unwrap();
+    app.select_board("mega2560".into()).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    let at = app.canvas.test_pins["uno.5V"] + vec2(150., 10.);
+    right_click(&mut app, &ctx, at);
+    dialog_click(&mut app, &ctx, "Add pin…");
+    frame(&mut app, &ctx, vec![]);
+    frame(&mut app, &ctx, vec![Event::Text("D5".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::SHIFT)]);
+    frame(&mut app, &ctx, vec![]);
+    assert!(app.canvas.choosing_pin());
+    frame(&mut app, &ctx, vec![Event::Text("D5".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(app.canvas.choosing_pin());
+    assert!(!app.canvas.test_pins.contains_key("uno.D50"));
+    frame(&mut app, &ctx, vec![Event::Text("3".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(!app.canvas.choosing_pin());
+    app.select_board("mega1280".into()).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    assert!(app.canvas.test_pins.contains_key("uno.D53"));
+    assert!(app.canvas.test_pins.contains_key("uno.D5"));
+    app.select_board("uno".into()).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.canvas.test_pins.len(), 3);
+}

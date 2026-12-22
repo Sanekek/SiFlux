@@ -1,0 +1,310 @@
+use super::*;
+
+#[test]
+fn headless_layout_all_views() {
+    let (_fixture, mut app, ctx) = desktop();
+    let examples = ["Sketch", "Circuit", "Blink", "RGB", "Analog", "Light"];
+    for name in examples
+        .into_iter()
+        .chain(crate::project::GPIO_EXAMPLES.iter().map(|&(kind, _)| kind))
+        .chain(crate::project::ESP_ANALOG_EXAMPLES.iter().map(|&(kind, _)| kind))
+    {
+        app.replace(Project::new(name), false).unwrap();
+        for size in [vec2(1024., 640.), vec2(1366., 850.)] {
+            let input =
+                RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
+            let output = ctx.run(input, |ctx| app.layout(ctx));
+            assert!(output.shapes.len() > 40);
+            assert!(!app.monitor.busy());
+        }
+    }
+}
+
+#[test]
+fn editor_tabs_switch_close_and_create_files() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("RGB");
+    app.wiring = false;
+    let original = app.active.clone();
+    app.project.files.insert("extra.h".into(), String::new());
+    app.panes.tabs = vec![original.clone(), "extra.h".into()];
+    frame(&mut app, &ctx, vec![]);
+    let center = |id| ctx.read_response(id).unwrap().rect.center();
+    let extra = Id::new(("file-tab", "extra.h"));
+    click(&mut app, &ctx, center(extra));
+    assert_eq!(app.active, "extra.h");
+    click(&mut app, &ctx, center(extra.with("close")));
+    assert_eq!(app.active, original);
+    assert!(app.project.files.contains_key("extra.h"));
+    frame(&mut app, &ctx, vec![]);
+    click(&mut app, &ctx, center(Id::new("new-file-tab")));
+    assert!(matches!(app.dialog, Some(Dialog::FileName { original: None, .. })));
+}
+
+#[test]
+fn new_file_focus_validation_and_keyboard_actions() {
+    let (_fixture, mut app, ctx) = desktop();
+    ctx.style_mut(|s| s.animation_time = 0.);
+    app.notice = "Unrelated setup notice".into();
+    app.dialog = Some(Dialog::new_file());
+    let title = dialog_labels(&mut app, &ctx);
+    assert!(title.contains("New file") && !title.contains(".cpp or AGENTS.md"));
+    let output = frame(&mut app, &ctx, vec![]);
+    for label in ["Cancel", "Create"] {
+        let center = text_shapes(output.clone()).find(|(s, ..)| s == label).unwrap().1.center();
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+            Shape::Rect(r) if r.rect.contains(center) && r.rect.width() < 100. && r.stroke == theme::BUTTON_BORDER
+        )), "Missing button outline for {label}");
+    }
+    assert!(title.matches("Unrelated setup notice").count() <= 1, "{title}");
+    frame(&mut app, &ctx, vec![Event::Text("motor".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(dialog_labels(&mut app, &ctx).contains("Expected .h"));
+    assert!(!app.project.files.contains_key("motor"));
+    frame(&mut app, &ctx, vec![Event::Text(".h".into())]);
+    assert!(!dialog_labels(&mut app, &ctx).contains("Expected .h"));
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.active, "motor.h");
+    assert!(app.project.files.contains_key("motor.h"));
+    app.dialog = Some(Dialog::new_file());
+    dialog_labels(&mut app, &ctx);
+    frame(&mut app, &ctx, vec![Event::Text("motor.h".into())]);
+    dialog_click(&mut app, &ctx, "Create");
+    assert!(dialog_labels(&mut app, &ctx).contains("File exists"));
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(app.dialog.is_none());
+}
+
+#[test]
+fn compact_search_repeats_after_collapsing() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("RGB");
+    app.wiring = false;
+    app.project.files.insert(
+        app.active.clone(),
+        "first
+needle
+needle"
+            .into(),
+    );
+    frame(&mut app, &ctx, vec![]);
+    let find = Id::new("find-in-tab");
+    click(&mut app, &ctx, ctx.read_response(find).unwrap().rect.center());
+    frame(&mut app, &ctx, vec![]);
+    assert!(ctx.memory(|m| m.has_focus(Id::new("editor-find"))));
+    frame(&mut app, &ctx, vec![Event::Text("needle".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.editor.line, 1);
+    assert!(ctx.read_response(find).is_some());
+    frame(&mut app, &ctx, vec![key(Key::F3, Modifiers::NONE)]);
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.editor.line, 2);
+    frame(&mut app, &ctx, vec![key(Key::F, Modifiers::CTRL)]);
+    assert!(ctx.memory(|m| m.has_focus(Id::new("editor-find"))));
+}
+
+#[test]
+fn sidebar_icons_toggle_and_keep_their_positions_in_source_view() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("RGB");
+    sidebar_click(&mut app, &ctx, "Files");
+    assert!(dialog_labels(&mut app, &ctx).contains("+ New file"));
+    let width = app.panes.layout.left_width;
+    let files = || ctx.read_response(Id::new(("sidebar", "Files"))).unwrap().rect;
+    let position = files();
+    sidebar_click(&mut app, &ctx, "Files");
+    let closed = dialog_labels(&mut app, &ctx);
+    assert!(!app.panes.layout.left && !closed.contains("+ New file") && !closed.contains("Side panel"));
+    assert_eq!(files(), position);
+    sidebar_click(&mut app, &ctx, "Files");
+    assert!(dialog_labels(&mut app, &ctx).contains("+ New file"));
+    assert_eq!(app.panes.layout.left_width, width);
+    sidebar_click(&mut app, &ctx, "Parts");
+    assert!(dialog_labels(&mut app, &ctx).lines().any(|s| s == "Parts"));
+    app.wiring = false;
+    assert!(dialog_labels(&mut app, &ctx).contains("+ New file"));
+    assert_eq!(files(), position);
+    sidebar_click(&mut app, &ctx, "Parts");
+    assert!(dialog_labels(&mut app, &ctx).contains("+ New file"));
+    sidebar_click(&mut app, &ctx, "Files");
+    assert!(!app.panes.layout.left);
+    sidebar_click(&mut app, &ctx, "Pin inspector");
+    assert!(dialog_labels(&mut app, &ctx).contains("Pin inspector"));
+}
+
+#[test]
+fn desktop_controls_change_views_and_require_approval() {
+    let (_fixture, mut app, ctx) = desktop();
+    frame(&mut app, &ctx, vec![]);
+    click(&mut app, &ctx, pos2(90., 158.));
+    assert_eq!(app.active, "AGENTS.md");
+    click(&mut app, &ctx, pos2(90., 128.));
+    assert_eq!(app.active, "Untitled.ino");
+    click(&mut app, &ctx, pos2(520., 108.));
+    frame(&mut app, &ctx, vec![Event::Text("/* test */".into())]);
+    assert!(app.project.files[&app.active].contains("/* test */"));
+    let due = app.draft_due.unwrap();
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.draft_due, Some(due));
+    app.draft_due = Some(Instant::now());
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.book.draft().unwrap().as_ref(), Some(&app.project));
+    click(&mut app, &ctx, pos2(530., 613.));
+    assert_eq!(app.monitor.tab, 2);
+    click(&mut app, &ctx, pos2(1270., 22.));
+    let req = app.project.snapshot_live(&app.board).unwrap().requirement;
+    if req != embedded_lab::desktop::Requirement::Avr || setup::Status::new(&app.book).ready() {
+        assert!(matches!(app.dialog, Some(Dialog::Build(..))));
+    } else {
+        assert!(matches!(app.dialog, Some(Dialog::Setup(..))));
+    }
+    assert!(!app.monitor.busy());
+}
+
+#[test]
+fn rejected_text_does_not_change_the_file_or_schedule_recovery() {
+    let (_fixture, mut app, ctx) = desktop();
+    frame(&mut app, &ctx, vec![]);
+    click(&mut app, &ctx, pos2(520., 108.));
+    frame(&mut app, &ctx, vec![Event::Paste("bad\0text".into())]);
+    assert!(app.editor.notice.contains("NUL"));
+    assert!(!app.dirty() && app.draft_due.is_none());
+}
+
+#[test]
+fn panel_dividers_fade_on_hover_and_leave() {
+    let (_fixture, mut app, ctx) = desktop();
+    frame(&mut app, &ctx, vec![]);
+    for name in ["side", "chat", "output"] {
+        let at = ctx.read_response(Id::new(name).with("__resize")).unwrap().rect.center();
+        let color = |output: FullOutput| {
+            output
+                .shapes
+                .iter()
+                .rev()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Rect(r) if r.rect.distance_to_pos(at) < 1. && r.rect.size().min_elem() == 2. => {
+                        Some(r.fill.r())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let first = color(frame(&mut app, &ctx, vec![Event::PointerMoved(at)]));
+        for _ in 0..10 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let bright = color(frame(&mut app, &ctx, vec![]));
+        let leaving = color(frame(&mut app, &ctx, vec![Event::PointerMoved(pos2(600., 200.))]));
+        for _ in 0..10 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let idle = color(frame(&mut app, &ctx, vec![]));
+        assert!(
+            bright < theme::MUTED.r() && idle < first && first < bright && idle < leaving && leaving < bright,
+            "{name}: {idle} {first} {bright} {leaving}"
+        );
+    }
+}
+
+#[test]
+fn dev_menu_is_in_the_top_bar_only_in_dev_mode() {
+    let (_fixture, mut app, ctx) = desktop();
+    let top_bar = |app: &mut App, ctx: &Context| {
+        let out = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840., 822.))),
+                ..Default::default()
+            },
+            |ctx| app.layout(ctx),
+        );
+        text_shapes(out).collect::<Vec<_>>()
+    };
+    assert!(!top_bar(&mut app, &ctx).iter().any(|(text, ..)| text == "Dev"));
+    app.dev = true;
+    let labels = top_bar(&mut app, &ctx);
+    let menu = |name: &str| labels.iter().find(|(text, ..)| text == name).map(|(_, rect, clip)| (*rect, *clip));
+    for name in ["Build", "Run", "F5"] {
+        let (rect, clip) = menu(name).unwrap();
+        assert!(clip.contains_rect(rect), "{name} clipped at minimum width");
+    }
+    // Run and Upload share the primary slot; the destination picks which one shows.
+    assert!(menu("Sim").is_some() && menu("Upload").is_none());
+    app.on_board = true;
+    let board = top_bar(&mut app, &ctx);
+    for name in ["Upload", "Build", "Port"] {
+        let (_, rect, clip) = board.iter().find(|(text, ..)| text == name).unwrap();
+        assert!(clip.contains_rect(*rect), "{name} clipped at minimum width");
+    }
+    assert!(!board.iter().any(|(text, ..)| text == "Run"));
+    app.on_board = false;
+    let (dev, clip) = menu("Dev").unwrap();
+    let (help, _) = menu("Help").unwrap();
+    assert!(
+        clip.contains_rect(dev) && clip.contains_rect(help),
+        "Dev {dev:?}, Help {help:?}, clip {clip:?}, all {labels:?}"
+    );
+    assert!(help.left() < dev.left());
+    app.request_restart();
+    assert!(app.restart);
+}
+
+fn check_preview(title: &str, expected: &[&str]) {
+    let scenario = *preview::SCENARIOS.iter().find(|s| s.title == title).unwrap();
+    let (_fixture, mut app, ctx) = desktop();
+    app.open_preview(scenario);
+    assert!(matches!(app.dialog, Some(Dialog::Preview(_))));
+    let labels = dialog_labels(&mut app, &ctx);
+    assert!(labels.contains(&format!("Dev preview · {title}")));
+    for text in expected {
+        assert!(labels.contains(text), "{text} missing from {labels}");
+    }
+    assert_eq!(app.project, Project::new("Sketch"));
+    assert!(app.draft_due.is_none() && !app.monitor.busy() && !app.agent.busy());
+}
+
+#[test]
+fn dev_preview_circuit_diff_is_read_only() {
+    check_preview(
+        "Circuit diff",
+        &[
+            "Sample data · nothing is applied, saved, built or sent",
+            "330 Ω → 470 Ω",
+            "−  r2.2 ↔ uno.D12",
+            "+  r2.2 ↔ uno.D11",
+            "2 added",
+            "1 removed",
+            "Preview · sample changes",
+        ],
+    );
+}
+
+#[test]
+fn dev_previews_cover_output_chat_and_source() {
+    check_preview(
+        "Build failure",
+        &["Failed · sample diagnostics", "error", "'D12' was not declared in this scope"],
+    );
+    check_preview("D13 trace", &["D13 trace", "D13  ·", "Measured interval"]);
+    check_preview(
+        "Chat reply",
+        &["Codex conversation", "Make a D3 button", "Codex", "Applied to editor · unsaved"],
+    );
+    check_preview(
+        "Source diff",
+        &["Proposed sketch change", "-   delay(500);", "+   if (millis() - last >= HALF_PERIOD_MS) {"],
+    );
+}
+
+#[test]
+fn dev_preview_serial_burst_streams_quickly() {
+    check_preview("Serial burst", &["Serial monitor", "115200", "bytes ·"]);
+}
+
+#[test]
+fn restart_target_is_an_existing_executable() {
+    let path = app::launch_path().unwrap();
+    assert!(path.is_absolute() && path.is_file());
+}

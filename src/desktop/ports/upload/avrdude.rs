@@ -321,11 +321,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "explicit pinned AVRDUDE only, synthetic Mega on two PTYs"]
+    #[ignore = "host: AVRDUDE in SIFLUX_TOOLS, two PTYs, no device"]
     fn pinned_mega_on_pseudoterminals() -> Result<()> {
         use std::io::Read;
         let sys = Fake::new()?;
-        let root = PathBuf::from(std::env::var_os("M1A_HOME").ok_or("set M1A_HOME")?);
+        let root = PathBuf::from(std::env::var_os("SIFLUX_TOOLS").ok_or("set SIFLUX_TOOLS")?);
         let (mut board, physical, _) = super::super::serial::pseudo()?;
         let lease = sys.approve()?.acquire(&sys.0, Payload::Avr { hex: HEX.to_vec(), flash: IMAGE.to_vec() })?;
         let worker = std::thread::spawn(move || {

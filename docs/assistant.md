@@ -1,0 +1,148 @@
+# Assistant and MCP bridge
+
+The assistant is optional. **Edit → Preferences… → Disable AI features** turns
+it off completely, and every feature works without it.
+
+Choose a backend from the menu on the panel title. Every backend gets the same
+prompt, secret filter and limits, and must return one reply matching
+[`reply.json`](../rust-ui/src/assistant/reply.json). Nothing applies until it
+passes the shared validation and your review.
+
+## Modes
+
+- **Agent** shares the board, all project files including unsaved text, the
+  read-only `AGENTS.md`, wiring and completed chat turns. Library names and
+  versions are shared, never library sources. The secret filter catches only
+  some secrets and host paths.
+- **Chat only** shares no project data and allows no changes or runs.
+- **Turbo** skips wiring review and may send one repair request after a
+  recognized compiler error. Builds and simulations still need your trust.
+- Suggested terminal commands are only shown and copied, never run. Risky ones
+  carry a warning.
+
+Assistants cannot build, run, upload, open ports, delete files, add libraries
+or use a shell. One request runs at a time, with a 1 MiB prompt and a 256 KiB
+reply. Old exchanges are left out when the history no longer fits.
+
+## Backends
+
+| Backend | Connection | Minimum | Sign-in |
+| --- | --- | --- | --- |
+| Codex (default) | `/usr/lib/openai-codex/bin/codex` | 0.177.4 | `codex login` |
+| Claude Code | `/usr/lib/claude-code/claude` | 2.1.353 | `claude auth login` or `ANTHROPIC_API_KEY` |
+| Antigravity | `/usr/bin/agy` (`agy acp`) | 1.6.1 | `agy login` |
+| OpenCode | `/usr/lib/opencode/opencode` | 2.6.4 | its own configuration |
+| Ollama | `127.0.0.1:11434` | | none |
+| LM Studio | `127.0.0.1:1234` | | none |
+| Anthropic | `api.anthropic.com` | | API key |
+| OpenAI | `api.openai.com` | | API key |
+| Gemini | `generativelanguage.googleapis.com` | | API key |
+| OpenRouter | `openrouter.ai` | | API key |
+
+Command-line clients are separate packages. SiFlux launches only those fixed,
+root-owned binaries, never bundles one and never reads or handles their
+credentials. API keys stay in memory unless you tick **Remember on this
+computer**, which stores them unencrypted in `.rust-api-keys.json` (mode 0600)
+in the sketchbook. They go only to the listed HTTPS address.
+
+| Limit | Codex | Other clients | Local servers | API services |
+| --- | --- | --- | --- | --- |
+| Total time | 120 s | 10 min | 15 min | 10 min |
+| Without data | | | 5 min | 2 min |
+| Event stream | 1 MiB | 4 MiB, Antigravity 32 MiB | 16 MiB | 16 MiB |
+
+### Confinement
+
+Each client runs directly in a fresh private directory with a cleared
+environment and its own process group. Landlock (ABI 3, Linux 6.2 or newer)
+lets it execute only its own binary and loader. Network access is not
+restricted. A failed request never retries with weaker restrictions.
+
+| Access | Paths |
+| --- | --- |
+| Read | `/usr`, `/etc`, the target of `/etc/resolv.conf`, `/proc`, `/dev/urandom`, `/dev/random` |
+| Read and write | The private directory and `/dev/null` |
+| Codex | `~/.codex` |
+| Claude Code | `~/.claude`, `~/.claude.json`, an absolute `CLAUDE_CONFIG_DIR` |
+| Antigravity | `~/.gemini` |
+| OpenCode | Read `~/.config/opencode`; write its data, cache and state directories |
+
+- **Claude Code** runs without tools, settings, MCP servers or saved sessions.
+- **OpenCode** may only read a private copy of the shared files. The read-only
+  tools stay because its free tier refuses agents without any.
+- **Antigravity** edits a private copy with its own tools. SiFlux turns the
+  difference into an ordinary proposal and declines other permission requests.
+
+### Provider terms
+
+Checked 2026-12-21 (Anthropic, OpenCode) and 2026-12-22 (Google). Recheck before
+any release or change to an integration.
+
+- **Claude Code**: users may sign in to the unmodified binary with their own
+  plan or key ([terms](https://code.claude.com/docs/en/legal-and-compliance)).
+  An app may not offer Claude login, touch its credentials or route requests
+  for other users. SiFlux refuses environment sign-in tokens.
+- **Antigravity**: the unmodified harness may be wrapped through ACP
+  ([terms](https://antigravity.google/terms), section 6). Using its tokens
+  elsewhere or as a raw model proxy is prohibited.
+- **OpenCode**: free models require OpenCode itself and may use your data
+  ([Zen](https://opencode.ai/docs/zen/)). Never connect it to a Claude plan.
+- **Gemini API**: without billing Google may use and review prompts. The API
+  [terms](https://aistudio.google.com/docs/terms) require age 18+ and the paid
+  tier for apps offered in the EEA, Switzerland or the UK.
+- **Codex**: use an eligible account and follow workspace policy
+  ([authentication](https://developers.openai.com/codex/auth/)).
+
+### Models
+
+Codex, Claude Code and Antigravity list their own models when selected or on
+**⟳**, without sending a prompt. A short built-in list is used if that fails.
+Local servers and API services are listed the same way; services need a key
+first. Ollama hides remote and embedding models. The Codex **5h** and **7d**
+bars read account limits without sending chat or project data.
+
+## Chat history
+
+Chats are plain text in `.siflux-chats/<project>/` in the sketchbook, never in
+the project. SiFlux keeps the last 128 of each project plus pinned ones. Diffs,
+project files, keys, Turbo and approvals are not stored. Turn saving off in
+Preferences.
+
+## MCP bridge
+
+External clients such as Claude Desktop or Cursor can read the open project and
+propose changes.
+
+1. Tick **Edit → Preferences… → MCP bridge for external clients**.
+2. Use **Copy client setup** and add the entry to the client. It runs
+   `siflux mcp` over stdio, so keep the binary at that path.
+3. Approve the client in SiFlux on its first call. Access lasts until it
+   disconnects or another project opens.
+
+| Tool | Effect |
+| --- | --- |
+| `get_project` | Board, firmware files, wiring, part and pin lists, revision |
+| `propose_changes` | Opens a review. Refused for stale revisions or while busy |
+| `review_status` | `pending_review`, `accepted`, `rejected` or `closed` |
+
+No tool builds, simulates, uploads, opens ports or reads other files. The
+window listens on `$XDG_RUNTIME_DIR/siflux/bridge.sock` (mode 0600) and checks
+the peer's user. Any program running as you can still ask for access. Limits:
+two clients, 2 MiB requests, 4 MiB answers, 170 s per call. MCP versions
+2025-03-26, 2025-06-18, 2025-11-25 and 2026-07-28.
+
+## Verified so far
+
+All backends have offline tests with scripted replies. Live, validated project
+edits have run on Codex, Claude Code (plan), OpenCode (`big-pickle`),
+Antigravity and Ollama (`qwen3.5:4b`). A keyed Gemini reply was confirmed by the
+user. Still open: LM Studio, keyed Anthropic, OpenAI and OpenRouter replies, an
+API-billed Claude Code reply, larger projects, and Claude Desktop or Cursor
+against a running window.
+
+Opt-in live tests use your signed-in accounts and are ignored by default:
+
+```sh
+cargo test -p siflux --offline live_ -- --list
+cargo test -p siflux --offline installed_clients_start -- --ignored
+```

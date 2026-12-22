@@ -46,12 +46,12 @@ fn pin_y(row: usize, half: Vec2) -> f32 {
 // Compare orthogonal distances in board coordinates. A lead on the far side
 // must clear the top or bottom before it can come back around the body.
 fn distance(side: f32, y: f32, peer: Vec2, half: Vec2, bottom: f32) -> f32 {
-    let x = half.x + crate::route::PITCH;
+    let x = half.x + crate::canvas::route::PITCH;
     let dx = side * peer.x - x;
     let dy = if dx >= 0. {
         (peer.y - y).abs()
     } else {
-        let top = -half.y - crate::route::PITCH;
+        let top = -half.y - crate::canvas::route::PITCH;
         (y - top + (peer.y - top).abs()).min(bottom - y + (peer.y - bottom).abs())
     };
     dx.abs() + dy
@@ -101,17 +101,17 @@ fn arrange(names: &BTreeSet<String>, g: &Value, diagram: &Diagram, mid: Pos2, an
                         jumpers.push((p, q));
                     }
                 } else if let Some(&(pt, dir)) = diagram.pins.get(other) {
-                    peers[p].push(local(pt + dir * crate::route::PITCH));
+                    peers[p].push(local(pt + dir * crate::canvas::route::PITCH));
                 }
             }
         }
     }
-    let bottom = half.y + (rows - MIN_ROWS) as f32 * PITCH + crate::route::PITCH;
+    let bottom = half.y + (rows - MIN_ROWS) as f32 * PITCH + crate::canvas::route::PITCH;
     let mut blocked = vec![[false; 2]; rows];
     for (row, exits) in blocked.iter_mut().enumerate() {
         for (col, side) in [-1., 1.].into_iter().enumerate() {
             let pt = mid + rotate(vec2(side * half.x, pin_y(row, half)), angle);
-            let end = pt + rotate(vec2(side * crate::route::PITCH, 0.), angle);
+            let end = pt + rotate(vec2(side * crate::canvas::route::PITCH, 0.), angle);
             let lead = Rect::from_two_pos(pt, end).expand(6.);
             exits[col] = diagram.parts.iter().any(|(id, part)| id != "uno" && lead.intersects(part.body()));
         }
@@ -161,7 +161,7 @@ fn arrange(names: &BTreeSet<String>, g: &Value, diagram: &Diagram, mid: Pos2, an
             let (s, t) = (slots[p], slots[q]);
             let y = pin_y(s.unsigned_abs() as usize - 1, half);
             let peer = vec2(
-                f32::from(t.signum()) * (half.x + crate::route::PITCH),
+                f32::from(t.signum()) * (half.x + crate::canvas::route::PITCH),
                 pin_y(t.unsigned_abs() as usize - 1, half),
             );
             cost += distance(f32::from(s.signum()), y, peer, half, bottom);
@@ -180,13 +180,13 @@ pub(super) fn geometry(
     diagram: &Diagram,
     mid: Pos2,
     angle: u64,
-) -> (Rect, Vec<(String, crate::route::Port)>) {
+) -> (Rect, Vec<(String, crate::canvas::route::Port)>) {
     let half = symbol::offset(g["parts"]["uno"].as_str().unwrap_or_default());
     let slots = arrange(&visible(g, info), g, diagram, mid, angle, half);
     layout(slots, mid, angle, half)
 }
 
-fn layout(slots: Slots, mid: Pos2, angle: u64, half: Vec2) -> (Rect, Vec<(String, crate::route::Port)>) {
+fn layout(slots: Slots, mid: Pos2, angle: u64, half: Vec2) -> (Rect, Vec<(String, crate::canvas::route::Port)>) {
     let rows = slots.values().map(|v| v.unsigned_abs() as usize).max().unwrap_or_default().max(MIN_ROWS);
     let at = |x, y| mid + rotate(vec2(x, y), angle);
     let bounds = Rect::from_two_pos(at(-half.x, -half.y), at(half.x, half.y + (rows - MIN_ROWS) as f32 * PITCH));

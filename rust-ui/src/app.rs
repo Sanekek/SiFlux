@@ -1,0 +1,538 @@
+//! The application state and its update loop.
+pub mod dialogs;
+pub mod preferences;
+pub mod preview;
+
+use crate::{
+    Result,
+    assistant::{Agent, bridge::Bridge, chats},
+    canvas::{self, Canvas},
+    device::{ports, serial, upload},
+    editor::Editor,
+    libraries::{self, catalog},
+    project::{Project, Snapshot, store::Book},
+    run::Monitor,
+    setup, shell,
+};
+use dialogs::Dialog;
+use eframe::egui::*;
+use std::time::{Duration, Instant};
+
+// Prefer the path the app was launched from. /proc/self/exe can point at a
+// deleted inode after cargo replaces the binary, but argv[0] resolves the
+// newer build.
+pub fn launch_path() -> Option<std::path::PathBuf> {
+    let argument = std::env::args_os().next()?;
+    let name = std::path::Path::new(&argument);
+    let path = if name.is_absolute() { name.to_owned() } else { std::env::current_dir().ok()?.join(name) };
+    if path.is_file() {
+        return Some(path);
+    }
+    if name.components().count() == 1
+        && let Some(paths) = std::env::var_os("PATH")
+        && let Some(found) = std::env::split_paths(&paths).map(|dir| dir.join(name)).find(|path| path.is_file())
+    {
+        return Some(found);
+    }
+    std::env::current_exe().ok()
+}
+
+fn relaunch() -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    let Some(path) = launch_path() else {
+        return std::io::Error::new(std::io::ErrorKind::NotFound, "Cannot locate the SiFlux executable");
+    };
+    std::process::Command::new(path).args(std::env::args_os().skip(1)).exec()
+}
+
+pub enum FileClipboard {
+    Cut(String),
+    Copy(String, String),
+}
+
+impl FileClipboard {
+    pub fn paste(&self) -> Dialog {
+        match self {
+            Self::Cut(name) => Dialog::rename_file(name),
+            Self::Copy(name, text) => Dialog::PasteCopy(name.clone(), text.clone()),
+        }
+    }
+}
+
+pub struct App {
+    pub panes: shell::Panes,
+    pub agent: Agent,
+    pub chats: chats::Pane,
+    pub book: Book,
+    pub project: Project,
+    // Saved projects use the clean copy for both conflict checks and dirty state.
+    pub saved: bool,
+    pub clean: Project,
+    pub file_clipboard: Option<FileClipboard>,
+    pub editor: Editor,
+    pub active: String,
+    pub board: String,
+    pub sketch_board: String,
+    pub profiles: Vec<(String, String)>,
+    pub wiring: bool,
+    pub canvas: Canvas,
+    pub sound: canvas::Buzzer,
+    pub monitor: Monitor,
+    pub export: Option<std::thread::JoinHandle<String>>,
+    pub dialog: Option<Dialog>,
+    pub recovery: Option<upload::Recovery>,
+    pub selected_port: Option<embedded_lab::desktop::ports::Port>,
+    /// Toolbar destination: the USB board on `selected_port` instead of the simulator.
+    pub on_board: bool,
+    pub port_popover: Option<ports::Watch>,
+    pub upload: Option<upload::InlineUpload>,
+    pub serial_connect: Option<serial::QuickConnect>,
+    pub notice: String,
+    pub draft_due: Option<Instant>,
+    pub closing: bool,
+    pub dev: bool,
+    pub ai_disabled: bool,
+    pub save_chats: bool,
+    pub confirm_hardware: bool,
+    pub restart: bool,
+    pub undo_review: Option<(Project, Project)>,
+    pub last_wiring: Option<Box<canvas::Review>>,
+    pub bridge: Bridge,
+    pub libraries: libraries::Pane,
+    pub catalog: catalog::Pane,
+}
+
+impl App {
+    pub fn new(book: Result<Book>) -> Result<Self> {
+        let book = book?;
+        let project = Project::new("Sketch");
+        let mut app = Self {
+            panes: Default::default(),
+            agent: Default::default(),
+            chats: Default::default(),
+            book,
+            active: project.main(),
+            saved: false,
+            clean: project.clone(),
+            project,
+            file_clipboard: None,
+            editor: Editor::default(),
+            board: "uno".into(),
+            sketch_board: "uno".into(),
+            profiles: embedded_lab::desktop::board_labels(),
+            wiring: false,
+            canvas: Canvas::default(),
+            sound: canvas::Buzzer::default(),
+            monitor: Monitor::initial(false),
+            export: None,
+            dialog: None,
+            recovery: None,
+            selected_port: None,
+            on_board: false,
+            port_popover: None,
+            upload: None,
+            serial_connect: None,
+            notice: "Ready".into(),
+            draft_due: None,
+            closing: false,
+            dev: false,
+            ai_disabled: false,
+            save_chats: true,
+            confirm_hardware: false,
+            restart: false,
+
+            undo_review: None,
+            last_wiring: None,
+            bridge: Default::default(),
+            libraries: Default::default(),
+            catalog: Default::default(),
+        };
+        if let Err(e) = app.restore_preferences() {
+            app.ai_disabled = true;
+            app.notice = format!("Preferences unavailable, AI disabled. {e}");
+            eprintln!("{}", app.notice);
+        }
+        if app.ai_disabled {
+            app.project.files.remove("AGENTS.md");
+            app.clean = app.project.clone();
+        } else {
+            app.agent.limits.schedule_refresh();
+            if let Err(e) = app.agent.keys.load(&app.book) {
+                app.notice = format!("Saved API keys unavailable. {e}");
+            }
+        }
+        if let Some(draft) = app.book.draft()? {
+            app.install(draft)?;
+            app.clean.files.clear();
+            app.draft_due = None;
+            if let Err(e) = app.chats.draft_recovered(&app.book, &app.project) {
+                app.notice = format!("Earlier chats unavailable. {e}");
+            }
+        }
+        Ok(app)
+    }
+    pub fn restart(&mut self) {
+        if !self.finish_fields() {
+            return;
+        }
+        let saved =
+            self.book.recoverable(self.dirty().then_some(&self.project)).and_then(|()| self.save_preferences());
+        if let Err(e) = saved {
+            self.notice = format!("Could not restart. {e}");
+            eprintln!("Could not restart SiFlux. {e}");
+            return;
+        }
+        let e = relaunch();
+        self.notice = format!("Could not restart. {e}");
+        eprintln!("Could not restart SiFlux. {e}");
+    }
+    pub fn reset_monitor(&mut self, wiring: bool) {
+        let mut monitor = Monitor::initial(wiring);
+        monitor.show = self.monitor.show;
+        monitor.tab = if self.monitor.tab == 2 { 2 } else { 0 };
+        monitor.baud = self.monitor.baud;
+        monitor.zoom = self.monitor.zoom;
+        self.monitor = monitor;
+    }
+    pub fn edited(&mut self) {
+        self.libraries.revision += 1;
+        self.draft_due = Some(Instant::now() + Duration::from_millis(700));
+    }
+    pub fn update_draft(&mut self, ctx: &Context) {
+        if std::mem::take(&mut self.canvas.changed) {
+            self.edited();
+        }
+        let Some(due) = self.draft_due else { return };
+        let now = Instant::now();
+        if now < due {
+            ctx.request_repaint_after(due - now);
+            return;
+        }
+        self.draft_due = None;
+        let result = self.book.recoverable(self.dirty().then_some(&self.project));
+        self.report(result);
+    }
+    pub fn clear_cut(&mut self, name: &str) {
+        if matches!(&self.file_clipboard, Some(FileClipboard::Cut(old)) if old == name) {
+            self.file_clipboard = None;
+        }
+    }
+    pub fn dirty(&self) -> bool {
+        self.project != self.clean
+    }
+    pub fn stale(&self) -> bool {
+        self.monitor.source.as_ref().is_some_and(|(p, b)| p != &self.project || b != &self.board)
+    }
+    pub fn report(&mut self, r: Result<()>) {
+        if let Err(e) = r {
+            self.notice = e.to_string();
+        }
+    }
+    pub fn install(&mut self, p: Project) -> Result<()> {
+        let standalone = p.standalone_only();
+        self.canvas = p.check()?.map(Canvas::from_description).unwrap_or_default();
+        self.canvas.standalone_only = standalone;
+        self.file_clipboard = None;
+        self.active = p.main();
+        self.wiring = p.graph.is_some();
+        if self.wiring {
+            self.board = p
+                .graph
+                .as_ref()
+                .and_then(|g| g["parts"]["uno"].as_str())
+                .and_then(embedded_lab::desktop::wiring_board)
+                .unwrap_or("uno")
+                .into();
+            self.panes.section = 0;
+        } else {
+            self.board.clone_from(&self.sketch_board);
+            if self.panes.section == 0 {
+                self.panes.section = 2;
+            }
+        }
+        self.panes.clear_selection();
+        self.panes.tabs = vec![self.active.clone()];
+        let session = self.editor.session + 1;
+        self.editor = Editor::default();
+        self.editor.session = session;
+        if self.project.graph != p.graph {
+            self.last_wiring = None;
+        }
+        self.project = p;
+        self.edited();
+        self.undo_review = None;
+        Ok(())
+    }
+    pub fn replace(&mut self, p: Project, saved: bool) -> Result<()> {
+        self.install(p)?;
+        // A download belongs to the project it was started in.
+        self.catalog.cancel();
+        self.last_wiring = None;
+        self.saved = saved;
+        self.clean = self.project.clone();
+        self.reset_monitor(self.wiring);
+        self.panes.reset_draft();
+        self.agent.reset();
+        self.chats.project_opened(&self.project, saved);
+        self.draft_due = None;
+        self.notice = "Ready".into();
+        self.book.recoverable(None)
+    }
+    pub fn new_project(&mut self, kind: &str) {
+        let mut project = Project::new_for(kind, Some(&self.board));
+        if kind == "Analog"
+            && let Some(board) = embedded_lab::desktop::wiring_kind(&self.board)
+            && board.starts_with("AVR ")
+            && let Some(graph) = &mut project.graph
+        {
+            graph["parts"]["uno"] = board.as_str().into();
+            if embedded_lab::desktop::low_voltage(&board) {
+                for wire in graph["wires"].as_array_mut().into_iter().flatten() {
+                    for pin in wire.as_array_mut().into_iter().flatten() {
+                        if pin == "uno.5V" {
+                            *pin = "uno.3V3".into();
+                        }
+                    }
+                }
+            }
+        }
+        if kind == "Circuit"
+            && let Some(g) = &mut project.graph
+            && let Some(part) = embedded_lab::desktop::wiring_kind(&self.board)
+        {
+            g["parts"]["uno"] = part.into();
+        }
+        if self.ai_disabled {
+            project.files.remove("AGENTS.md");
+        }
+        self.choose(project, false);
+    }
+    pub fn choose(&mut self, p: Project, saved: bool) {
+        if self.dirty() {
+            self.dialog = Some(Dialog::Replace(p, saved))
+        } else {
+            let r = self.replace(p, saved);
+            self.report(r)
+        }
+    }
+    pub fn save(&mut self, as_new: Option<&str>) -> Result<()> {
+        if let Some(name) = as_new {
+            let mut copy = self.project.clone();
+            copy.rename(name.trim_end_matches(".ino"))?;
+            self.book.save(&copy, None)?;
+            if self.active == self.project.main() {
+                self.active = copy.main();
+            }
+            for key in &mut self.panes.tabs {
+                if key.ends_with(".ino") {
+                    *key = copy.main();
+                }
+            }
+            self.panes.clear_selection();
+            self.project = copy;
+        } else {
+            self.book.save(&self.project, self.saved.then_some(&self.clean))?;
+        }
+        self.clean.clone_from(&self.project);
+        self.saved = true;
+        self.draft_due = None;
+        self.notice = "Saved".into();
+        self.move_chats();
+        self.book.recoverable(None)
+    }
+    pub fn finish_fields(&mut self) -> bool {
+        self.project.graph.as_mut().is_none_or(|g| self.canvas.finish_fields(g))
+    }
+    pub fn ask_save(&mut self, copy: bool) {
+        if !self.finish_fields() {
+            return;
+        }
+        if copy || !self.saved {
+            self.dialog = Some(Dialog::Save(self.project.name.clone(), false));
+        } else {
+            let r = self.save(None);
+            self.report(r)
+        }
+    }
+    pub fn ask_build(&mut self, ctx: &Context, simulate: bool, probe: Option<u8>) {
+        if !self.finish_fields() {
+            return;
+        }
+        let snapshot = self.project.snapshot(&self.board, simulate, probe);
+        self.begin_snapshot(ctx, snapshot);
+    }
+    pub fn ask_build_live(&mut self, ctx: &Context) {
+        if !self.finish_fields() {
+            return;
+        }
+        let snapshot = self.project.snapshot_live(&self.board);
+        self.begin_snapshot(ctx, snapshot);
+    }
+    pub fn begin_snapshot(&mut self, ctx: &Context, snapshot: Result<Snapshot>) {
+        match snapshot {
+            Ok(b) => {
+                if b.requirement == embedded_lab::desktop::Requirement::Avr {
+                    let status = setup::Status::new(&self.book);
+                    if !status.ready() {
+                        self.dialog = Some(Dialog::Setup(Box::new(status)));
+                        return;
+                    }
+                }
+                self.approve_build(ctx, b)
+            }
+            Err(e) => self.notice = e.to_string(),
+        }
+    }
+    pub fn approve_build(&mut self, ctx: &Context, snapshot: Snapshot) {
+        if self.book.trusted(&self.project, &self.board) {
+            self.start_build(ctx, snapshot)
+        } else {
+            self.dialog = Some(Dialog::Build(snapshot, None))
+        }
+    }
+    pub fn start_build(&mut self, ctx: &Context, snapshot: Snapshot) {
+        let for_upload = snapshot.for_upload;
+        let result = self.monitor.start(snapshot, ctx.clone());
+        if for_upload && result.is_ok() {
+            self.monitor.show = true;
+            self.monitor.tab = 0;
+            self.upload = Some(upload::InlineUpload::Building);
+        }
+        self.report(result);
+    }
+    /// Points Run and the Serial monitor at the simulator, releasing any USB serial session.
+    pub fn use_simulator(&mut self) {
+        if std::mem::take(&mut self.on_board) && self.monitor.release_physical() {
+            self.notice = "Released USB serial port · running in the simulator".into();
+        }
+    }
+    pub fn matches_snapshot(&self, snapshot: &Snapshot) -> bool {
+        self.board == snapshot.board && self.project == snapshot.project
+    }
+    pub fn shortcuts(&mut self, ctx: &Context) {
+        let idle = !self.monitor.busy();
+        let ctrl = |key, extra| ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | extra, key));
+        let plain = |key| ctrl(key, Modifiers::NONE);
+        let shift = |key| ctrl(key, Modifiers::SHIFT);
+        if idle && plain(Key::U) {
+            self.on_board = true;
+            self.ask_upload(ctx);
+            return;
+        }
+        if idle && plain(Key::O) {
+            self.open_menu()
+        } else if plain(Key::Q) {
+            self.quit(ctx)
+        } else if shift(Key::Tab) {
+            self.cycle(true)
+        } else if plain(Key::Tab) {
+            self.cycle(false)
+        } else if !self.wiring && plain(Key::W) {
+            self.close_tab()
+        } else if shift(Key::E) {
+            self.panes.files()
+        } else if shift(Key::I) {
+            self.open_libraries(None);
+        } else if idle && ctrl(Key::N, Modifiers::ALT) {
+            self.new_project("Circuit")
+        } else if idle && shift(Key::N) {
+            self.new_project("RGB")
+        } else if idle && plain(Key::N) {
+            self.new_project("Sketch")
+        } else if shift(Key::S) {
+            self.ask_save(true)
+        } else if plain(Key::S) {
+            self.ask_save(false)
+        } else if ctx.input(|i| i.key_pressed(Key::F8)) {
+            self.diagnostic()
+        } else if idle && ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F5)) {
+            self.use_simulator();
+            self.ask_build(ctx, true, None)
+        } else if idle && ctx.input(|i| i.key_pressed(Key::F5)) {
+            self.use_simulator();
+            self.ask_build_live(ctx)
+        } else if idle && plain(Key::B) {
+            self.ask_build(ctx, false, None)
+        } else if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.canvas.clear_inspection() {
+            self.cancel_run()
+        }
+    }
+    pub fn diagnostic(&mut self) {
+        if !self.stale()
+            && let Some((name, n)) = self.monitor.diagnostic(&self.project)
+        {
+            self.wiring = false;
+            self.editor.goto(&self.project.files[&name], n);
+            self.active = name;
+        } else {
+            self.notice = "No matching diagnostic for this snapshot".into();
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.monitor.disconnect_physical();
+        if let Some(job) = self.export.take() {
+            let _ = job.join();
+        }
+        if let Err(e) = self.save_preferences() {
+            eprintln!("Could not save SiFlux preferences. {e}");
+        }
+    }
+
+    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        let running = self.monitor.busy();
+        let first = !self.monitor.analyzer.available();
+        self.monitor.poll(ctx);
+        self.poll_inline_upload(ctx);
+        self.poll_quick_serial(ctx);
+        if std::mem::take(&mut self.monitor.connect_requested) && self.dialog.is_none() {
+            self.ask_serial_connect(ctx);
+        }
+        if first && self.monitor.analyzer.available() {
+            self.monitor.analyzer.prioritize(&self.board, &self.panes.layout.pins.watch);
+        }
+        if running
+            && !self.monitor.busy()
+            && std::mem::take(&mut self.monitor.contacts.restart)
+            && self.dialog.is_none()
+            && !self.stale()
+        {
+            if self.monitor.live_plain {
+                self.ask_build_live(ctx);
+            } else {
+                self.ask_build(ctx, true, None);
+            }
+        }
+        if running && !self.monitor.busy() && self.monitor.result["measurement"].is_object() {
+            self.panes.section = 1;
+        }
+        let mut close = !self.closing && ctx.input(|i| i.viewport().close_requested());
+        if close && self.stop_active_upload() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            close = false;
+        }
+        if close && (self.dirty() || self.monitor.busy() || self.upload_busy()) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.dialog = Some(Dialog::Close(None));
+        }
+        self.poll_upload_recovery();
+        self.poll_agent(ctx);
+        self.poll_bridge(ctx);
+        self.poll_libraries(ctx);
+        self.poll_catalog(ctx);
+        if self.dialog.is_none() && self.agent.pending.is_none() && !self.canvas.choosing_pin() {
+            self.shortcuts(ctx);
+        }
+        self.layout(ctx);
+        self.dialog(ctx);
+        if self.closing {
+            return;
+        }
+        if std::mem::take(&mut self.restart) {
+            self.restart();
+        }
+        self.update_draft(ctx);
+    }
+}

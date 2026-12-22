@@ -1,6 +1,6 @@
 //! Layout, hit tests and routing all operate in the same unscaled coordinates.
 use super::{origin, rotate, symbol, value::property};
-use crate::route::{self, Path, Port};
+use crate::canvas::route::{self, Path, Port};
 use eframe::egui::*;
 use serde_json::Value;
 use std::{

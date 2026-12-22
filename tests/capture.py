@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory(prefix="Logic µ ") as d:
                    cwd=root, check=True, timeout=30)
 
     def run(mode="", mega=False):
-        panel = bytearray(5700 if mode == "legacy" else 8912)
+        panel = bytearray(5700 if mode == "sampled" else 8912)
         panel[5632:5648] = (1 << (69 if mega else 13)).to_bytes(16, "little")
         if mode == "adc":
             struct.pack_into("<HH", panel, 5696, 1, 5000)
@@ -74,7 +74,7 @@ with tempfile.TemporaryDirectory(prefix="Logic µ ") as d:
                        cwd=root, timeout=5, check=True)
         return (root / "panel").read_bytes()
 
-    assert len(run("legacy")) == 5700
+    assert len(run("sampled")) == 5700
     data = run()
     assert struct.unpack_from("<Q", data, 8904) == (5,)
     assert [struct.unpack_from("<QQ8xQ", data, 8912 + 72 * i) for i in range(5)] == [
@@ -87,4 +87,4 @@ with tempfile.TemporaryDirectory(prefix="Logic µ ") as d:
     data = run("overflow")
     assert len(data) == 8912 + 65536 * 72
     assert struct.unpack_from("<Q", data, 8904) == ((1 << 63) + 65536,)
-    print("Mock AVR capture: legacy, short pulse, Mega D69, ADC, saturation passed")
+    print("Mock AVR capture: sampled, short pulse, Mega D69, ADC, saturation passed")

@@ -133,11 +133,13 @@ def inputs(folder, cli, cli_sha, simavr, simavr_sha, staging, archives, *, local
 
 
 def setup(destination, install, *sources, update=False, offline=None):
-    parent = destination.parent
+    """Build in a private folder, then publish by rename: a new installation, or new worker
+    folders inside an existing one. Existing files are never replaced."""
+    parent = destination if update else destination.parent
     if not update:
         parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     elif parent.stat().st_mode & 0o077 or not (parent / "ready").is_file() or (parent / "ready").is_symlink():
-        raise ValueError("Update requires a private, provisioned Uno folder.")
+        raise ValueError("Update requires a private, complete Uno folder.")
     info = parent.stat()
     if parent.resolve() != parent or info.st_uid != os.getuid() or info.st_mode & 0o022:
         raise ValueError("Choose an owned tools parent without links or group/other write access.")
@@ -147,21 +149,25 @@ def setup(destination, install, *sources, update=False, offline=None):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("Another setup is running. Wait for it to finish.") from None
-        if os.path.lexists(destination):
-            raise ValueError(f"{destination} already exists. Choose a fresh M1A_HOME or restore the installation.")
+        if not update and os.path.lexists(destination):
+            raise ValueError(f"{destination} already exists. Choose a fresh SIFLUX_TOOLS or restore the installation.")
         with archive_folder(offline) as local, tempfile.TemporaryDirectory(dir=parent, prefix=".uno-") as scratch:
             folder = Path(scratch)
+            built = folder / "Uno"
             if update:
                 simulator = simulator_source(folder, *sources, local=local)
                 report("Building the updated simulator…")
-                install(folder / "Uno", simulator)
+                install(built, simulator)
+                moves = [(path, destination / path.name) for path in sorted(built.iterdir())]
             else:
                 binary, simulator = inputs(folder, *sources, local=local)
                 report("Building the simulator and installing Arduino tools…")
-                install(folder / "Uno", binary, simulator, folder)
-            if os.path.lexists(destination):
-                raise ValueError("Tools directory appeared during setup. Existing files were preserved.")
-            (folder / "Uno").rename(destination)
+                install(built, binary, simulator, folder)
+                moves = [(built, destination)]
+            if any(os.path.lexists(target) for _, target in moves):
+                raise ValueError("Tools appeared during setup. Existing files were preserved.")
+            for path, target in moves:
+                path.rename(target)
     finally:
         os.close(fd)
 

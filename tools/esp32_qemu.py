@@ -173,7 +173,7 @@ if __name__ == "__main__":
         sys.exit("Linux x86-64: python3 tools/esp32_qemu.py /absolute/cache [--add-c6 | --s2 | --panel]")
     os.umask(0o077)
     default = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share") / "SiFlux/Uno"
-    root = Path(os.getenv("M1A_HOME", default))
+    root = Path(os.getenv("SIFLUX_TOOLS", default))
     if (root.resolve() != root or root.stat().st_uid != os.geteuid() or root.stat().st_mode & 0o077
             or not (root / "esp32/archives.json").is_file()):
         sys.exit("Set up private ESP32 tools first")

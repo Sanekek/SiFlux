@@ -430,9 +430,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "one approved offline Arduino build and QEMU GPIO13 check"]
+    #[ignore = "simulator esp32: GPIO13 check"]
     fn check_gpio13() -> Result<()> {
-        let id = env::var("SIFLUX_TEST_ESP32")?;
+        let id = env::var("SIFLUX_TEST_ESP32").unwrap_or_else(|_| "esp32".into());
         let machine = qemu::machine(&id).ok_or("unsupported ESP simulator")?;
         let mut tools = lock_root()?;
         tools.runs = tools.root.join("esp32-checks");

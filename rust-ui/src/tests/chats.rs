@@ -1,5 +1,5 @@
 use super::*;
-use crate::store::chats::{Header, LIMIT, Message, UNSAVED};
+use crate::project::store::chats::{Header, LIMIT, Message, UNSAVED};
 
 fn talk(app: &mut App, ctx: &Context, text: &str, reply: Value) {
     app.agent.scripted = Some(reply.to_string());
@@ -81,7 +81,7 @@ fn interrupted_and_foreign_chats_reopen_with_a_clear_status() {
     assert_eq!(app.agent.status, "No reply was saved");
     assert!(app.agent.chat_only, "a chat keeps its promise not to send the project");
     talk(&mut app, &ctx, "Again", answer());
-    app.agent.select(crate::provider::Provider::Ollama);
+    app.agent.select(crate::assistant::provider::Provider::Ollama);
     app.open_chat(id).unwrap();
     assert_eq!(app.agent.status, "Started with Codex. If you continue, Ollama receives this chat.");
     app.ai_disabled = true;
@@ -195,7 +195,7 @@ fn history_menu_opens_pins_and_deletes() {
     let find = |out: FullOutput, label: &str| {
         text_shapes(out).find(|(text, ..)| text == label).unwrap_or_else(|| panic!("missing {label}")).1
     };
-    app.agent.select(crate::provider::Provider::ClaudeCode);
+    app.agent.select(crate::assistant::provider::Provider::ClaudeCode);
     let new = find(frame(&mut app, &ctx, vec![]), "+ New");
     let button = pos2(new.left() - 30., new.center().y);
     click(&mut app, &ctx, button);

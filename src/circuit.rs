@@ -48,11 +48,7 @@ impl Graph {
         if self.version != 1
             || self.parts != example().parts
             || self.layout.keys().ne(self.parts.keys())
-            || self
-                .layout
-                .values()
-                .flatten()
-                .any(|x| !(-4096..=4096).contains(x))
+            || self.layout.values().flatten().any(|x| !(-4096..=4096).contains(x))
             || self.wires.len() > 32
         {
             return Err("invalid kit, layout, version or wire count");
@@ -65,10 +61,7 @@ impl Graph {
             }
             for pin in wire {
                 let (id, label) = pin.split_once('.').ok_or("missing pin")?;
-                if !catalog[id]
-                    .as_array()
-                    .is_some_and(|items| items.iter().any(|v| v == label))
-                {
+                if !catalog[id].as_array().is_some_and(|items| items.iter().any(|v| v == label)) {
                     return Err("unknown pin");
                 }
             }
@@ -122,21 +115,14 @@ impl Graph {
             if net.contains("uno.5V") && net.contains("uno.3V3") {
                 return Err("Voltage mismatch between uno.5V and uno.3V3".into());
             }
-            if ["uno.GND", "uno.5V", "uno.3V3", "uno.D13"]
-                .iter()
-                .filter(|p| net.contains(**p))
-                .count()
-                > 1
-            {
+            if ["uno.GND", "uno.5V", "uno.3V3", "uno.D13"].iter().filter(|p| net.contains(**p)).count() > 1 {
                 return Err(format!(
                     "Conflicting drivers on {}",
                     net.iter().cloned().collect::<Vec<_>>().join(", ")
                 ));
             }
         }
-        if !nets
-            .iter()
-            .any(|n| n.contains("uno.D2") && n.contains("sw.A") && n.contains("r2.2"))
+        if !nets.iter().any(|n| n.contains("uno.D2") && n.contains("sw.A") && n.contains("r2.2"))
             || !connected(&nets, "uno.5V", "r2.1")
         {
             return Err("D2 needs sw.A and R2.2 with R2.1 at 5V (floating or miswired)".into());
@@ -213,26 +199,14 @@ impl Capture {
             if drive != 0 {
                 bad.get_or_insert(("conflicting_D2_direction", t));
             }
-            if inputs
-                .last()
-                .is_none_or(|&(_, level)| level != (input != 0))
-            {
+            if inputs.last().is_none_or(|&(_, level)| level != (input != 0)) {
                 inputs.push((t, input != 0));
             }
-            if events
-                .last()
-                .is_none_or(|e: &Event| e.high != (high != 0) || e.output != Some(output != 0))
-            {
-                events.push(Event {
-                    cycle: t,
-                    output: Some(output != 0),
-                    high: high != 0,
-                });
+            if events.last().is_none_or(|e: &Event| e.high != (high != 0) || e.output != Some(output != 0)) {
+                events.push(Event { cycle: t, output: Some(output != 0), high: high != 0 });
             }
         }
-        let truncated = self.end_exclusive != END
-            || events.is_empty()
-            || self.samples.len() > crate::MAX_EVENTS;
+        let truncated = self.end_exclusive != END || events.is_empty() || self.samples.len() > crate::MAX_EVENTS;
         let mut latency = vec![];
         let mut verdict = "pass";
         let mut reason = "button_followed";
@@ -285,14 +259,7 @@ impl Capture {
             "verdict":verdict,"reason":reason,"first_violation_cycle":fault,"response_cycles":latency,
             "max_response_cycles":LIMIT,"input_changes":inputs.iter().take(5).collect::<Vec<_>>(),
             "omitted_input_changes":inputs.len().saturating_sub(5),"led":"qualitative"});
-        Ok((
-            Trace {
-                events,
-                end_exclusive: self.end_exclusive,
-                truncated,
-            },
-            summary,
-        ))
+        Ok((Trace { events, end_exclusive: self.end_exclusive, truncated }, summary))
     }
 }
 
@@ -310,17 +277,10 @@ mod tests {
         }
         other.layout.insert("led".into(), [0, 0]);
         other.normalize().unwrap();
-        assert_eq!(
-            other.describe()["connectivity_sha256"],
-            g.describe()["connectivity_sha256"]
-        );
+        assert_eq!(other.describe()["connectivity_sha256"], g.describe()["connectivity_sha256"]);
         assert_eq!(other.schedule().unwrap(), g.schedule().unwrap());
         assert_eq!(
-            g.schedule()
-                .unwrap()
-                .iter()
-                .map(|s| s.1)
-                .collect::<Vec<_>>(),
+            g.schedule().unwrap().iter().map(|s| s.1).collect::<Vec<_>>(),
             [true, false, true, false, true]
         );
     }

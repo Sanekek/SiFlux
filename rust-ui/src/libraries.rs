@@ -1,6 +1,7 @@
 //! Project libraries: originals live read-only in the sketchbook library
 //! store, keyed by tree digest. A project keeps its own copy only after the
 //! user chooses to edit one, so edits never reach other projects.
+pub mod catalog;
 pub mod compare;
 mod view;
 mod zip;

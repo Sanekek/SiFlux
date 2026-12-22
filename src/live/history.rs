@@ -1,5 +1,8 @@
-//! Operator desktop history only. Protocol and evidence runs stay under runs/.
+//! Bounded run storage. Desktop runs live in `desktop-history/`, command-line runs in `runs/`.
+//! Both keep the newest attempts and drop the oldest one that is not marked to keep.
 use super::*;
+
+const LIMIT: usize = 64;
 
 pub struct HistoryEntry {
     pub id: String,
@@ -24,16 +27,14 @@ fn entries(tools: &Tools) -> Result<Vec<HistoryEntry>> {
         return Ok(rows);
     }
     validate_root(tools.runs.clone())?;
-    for entry in fs::read_dir(&tools.runs)?.take(65) {
+    for entry in fs::read_dir(&tools.runs)?.take(LIMIT + 1) {
         let entry = entry?;
         let id = entry.file_name().into_string().map_err(|_| "Invalid history name")?;
-        let valid = id.split_once('-').is_some_and(|(kind, nonce)| {
-            matches!(kind, "desktop" | "button")
-                && nonce.len() == 32
-                && nonce.bytes().all(|b| b.is_ascii_hexdigit())
+        let valid = id.rsplit_once('-').is_some_and(|(kind, nonce)| {
+            !kind.is_empty() && nonce.len() == 32 && nonce.bytes().all(|b| b.is_ascii_hexdigit())
         });
-        if !valid || !entry.file_type()?.is_dir() || rows.len() == 64 {
-            return Err("Unexpected desktop history contents. Check the desktop-history folder.".into());
+        if !valid || !entry.file_type()?.is_dir() || rows.len() == LIMIT {
+            return Err(format!("Unexpected contents in {}. Move other files out.", tools.runs.display()).into());
         }
         let dir = validate_root(entry.path())?;
         let started = match dir.join("source.ino").symlink_metadata() {
@@ -78,7 +79,7 @@ pub fn run_history(root: &Path, change: Option<(&str, bool)>) -> Result<Vec<Hist
 
 pub(super) fn make_room(tools: &Tools) -> Result<()> {
     let rows = entries(tools)?;
-    if rows.len() == 64 {
+    if rows.len() == LIMIT {
         let oldest = rows
             .iter()
             .rev()
@@ -90,16 +91,16 @@ pub(super) fn make_room(tools: &Tools) -> Result<()> {
 }
 
 #[test]
-fn rotates_only_unkept_operator_attempts() -> Result<()> {
+fn rotates_only_unkept_attempts() -> Result<()> {
     use std::os::unix::fs::symlink;
     let root = env::temp_dir().join(new_id("history µ")?);
     private_dir(&root)?;
-    let legacy = root.join("runs");
-    private_dir(&legacy)?;
+    let other = root.join("runs");
+    private_dir(&other)?;
     let id = |i: usize| format!("desktop-{i:032x}");
     let tools = desktop_tools(&root)?;
-    for i in 0..64 {
-        private_dir(&legacy.join(id(i)))?;
+    for i in 0..LIMIT {
+        private_dir(&other.join(id(i)))?;
         let dir = tools.begin(&id(i), "desktop", b"test")?;
         fs::File::open(dir.join("source.ino"))?
             .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(i as u64))?;
@@ -112,7 +113,7 @@ fn rotates_only_unkept_operator_attempts() -> Result<()> {
     tools.begin(&id(64), "desktop", b"next")?;
     assert!(tools.runs.join(id(0)).is_dir());
     assert!(!tools.runs.join(id(1)).exists());
-    assert_eq!(fs::read_dir(&legacy)?.count(), 64);
+    assert_eq!(fs::read_dir(&other)?.count(), LIMIT);
     for row in entries(&tools)? {
         fs::write(tools.runs.join(row.id).join("keep"), [])?;
     }
@@ -123,9 +124,9 @@ fn rotates_only_unkept_operator_attempts() -> Result<()> {
     tools.begin(&id(65), "desktop", b"released")?;
     assert!(!tools.runs.join(id(0)).exists());
     fs::remove_dir_all(tools.runs.join(id(65)))?;
-    symlink(&legacy, tools.runs.join(id(65)))?;
+    symlink(&other, tools.runs.join(id(65)))?;
     assert!(tools.begin(&id(66), "desktop", b"linked").is_err());
-    assert_eq!(fs::read_dir(&legacy)?.count(), 64);
+    assert_eq!(fs::read_dir(&other)?.count(), LIMIT);
     fs::remove_dir_all(root)?;
     Ok(())
 }

@@ -1,18 +1,36 @@
-[package]
-name = "embedded-lab"
+[workspace]
+members = [".", "rust-ui"]
+# A plain `cargo run` or `cargo build` is the desktop. Use --workspace for everything.
+default-members = ["rust-ui"]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 publish = false
 
-[dependencies]
+[workspace.dependencies]
 libc = "0.2"
 ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-[lib]
-path = "src/core.rs"
+[package]
+name = "embedded-lab"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
 
-[features]
-desktop = []
+[dependencies]
+libc.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[profile.release]
+strip = true
+
+[profile.dev]
+debug = 0

@@ -1,5 +1,0 @@
-output HEADLESS-1 mode 2560x1600
-xwayland force
-default_border none
-for_window [all] floating enable
-exec ./check

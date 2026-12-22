@@ -566,7 +566,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "requires explicitly approved ngspice 47-1 and Python 3"]
+    #[ignore = "host: ngspice 47-1"]
     fn ngspice_reference() {
         let output = std::process::Command::new("/usr/bin/unshare")
             .args(["-Urnpf", "--kill-child=KILL", "/usr/bin/python3", "-I", "tests/spice.py"])

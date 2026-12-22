@@ -1,0 +1,205 @@
+use super::*;
+
+#[test]
+fn picker_filters_scrolls_and_opens_from_the_keyboard() {
+    let (_fixture, mut app, ctx) = desktop();
+    save_sketch(&app.book, "Alpha");
+    for n in 0..9 {
+        save_sketch(&app.book, &format!("Lamp_{n}"));
+    }
+    app.open_menu();
+    assert!(dialog_labels(&mut app, &ctx).contains("10 sketches"));
+    let filtered = labels(frame(&mut app, &ctx, vec![Event::Text("aMP".into())]));
+    assert!(filtered.contains("9 of 10") && !filtered.contains("Alpha"), "{filtered}");
+    for _ in 0..10 {
+        frame(&mut app, &ctx, vec![key(Key::ArrowDown, Modifiers::NONE)]);
+    }
+    assert!(
+        text_shapes(frame(&mut app, &ctx, vec![]))
+            .any(|(s, rect, clip)| s == "Lamp_8" && clip.contains_rect(rect))
+    );
+    frame(&mut app, &ctx, vec![key(Key::ArrowUp, Modifiers::NONE)]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(app.dialog.is_none() && app.saved);
+    assert_eq!(app.project.name, "Lamp_7");
+    app.open_menu();
+    dialog_labels(&mut app, &ctx);
+    frame(&mut app, &ctx, vec![Event::Text("lamp_7".into())]);
+    assert!(dialog_labels(&mut app, &ctx).contains("Current"));
+}
+
+#[test]
+fn picker_empty_filter_cancel_and_read_failure_preserve_edits() {
+    let (fixture, mut app, ctx) = desktop();
+    edit_draft(&mut app);
+    let draft = app.project.clone();
+    app.open_menu();
+    assert!(dialog_labels(&mut app, &ctx).contains("No saved sketches"));
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(app.dialog.is_none());
+    save_sketch(&app.book, "Valid");
+    fs::create_dir(fixture.root().join("Broken")).unwrap();
+    app.open_menu();
+    dialog_labels(&mut app, &ctx);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(dialog_labels(&mut app, &ctx).contains("Cannot open Broken"));
+    frame(&mut app, &ctx, vec![Event::Text("absent".into())]);
+    let empty = dialog_labels(&mut app, &ctx);
+    assert!(empty.contains("No matching sketches") && !empty.contains("Cannot open Broken"));
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(matches!(app.dialog, Some(Dialog::Open(_))));
+    let clear = text_shapes(frame(&mut app, &ctx, vec![]))
+        .filter_map(|(s, rect, _)| (s == "×").then(|| rect.center()))
+        .last()
+        .unwrap();
+    click(&mut app, &ctx, clear);
+    dialog_click(&mut app, &ctx, "Valid");
+    assert!(matches!(app.dialog, Some(Dialog::Open(_))));
+    dialog_click(&mut app, &ctx, "Open");
+    assert!(matches!(app.dialog, Some(Dialog::Replace(ref p, true)) if p.name == "Valid"));
+    dialog_click(&mut app, &ctx, "Cancel");
+    assert!(app.dialog.is_none() && app.project == draft);
+}
+
+#[test]
+fn picker_switches_books_and_opens_only_an_unsaved_copy() {
+    let (_fixture, mut app, ctx) = desktop();
+    let other = Fixture::new();
+    save_sketch(&other.book(), "Imported");
+    save_sketch(&app.book, "Local");
+    app.open_menu();
+    dialog_labels(&mut app, &ctx);
+    frame(&mut app, &ctx, vec![Event::Text("loc".into())]);
+    let select = |app: &mut App, result| {
+        let Some(Dialog::Open(picker)) = &mut app.dialog else { panic!("Expected sketch picker") };
+        picker.selected_folder(result);
+    };
+    select(&mut app, Ok(None));
+    assert!(dialog_labels(&mut app, &ctx).contains("1 of 1"));
+    select(&mut app, Ok(Some(other.root().join("missing"))));
+    assert!(dialog_labels(&mut app, &ctx).contains("Cannot read this sketchbook"));
+    for back in [true, false] {
+        select(&mut app, Ok(Some(other.root())));
+        let found = dialog_labels(&mut app, &ctx);
+        assert!(found.contains("Imported"), "{found}");
+        assert!(Book::existing(&other.root()).is_err());
+        if back {
+            dialog_click(&mut app, &ctx, "← Sketchbook");
+            let local = dialog_labels(&mut app, &ctx);
+            assert!(local.contains("1 of 1"), "{local}");
+            assert!(Book::existing(&other.root()).is_ok());
+        }
+    }
+    dialog_click(&mut app, &ctx, "Imported");
+    dialog_click(&mut app, &ctx, "Imported");
+    assert!(app.dialog.is_none() && !app.saved);
+    assert_eq!(app.project.name, "Imported");
+    assert_eq!(app.book.names().unwrap(), ["Local"]);
+    assert!(other.book().open("Imported").unwrap() == app.project);
+}
+
+#[test]
+fn close_dialog_offers_save_recovery_and_cancel() {
+    let (_fixture, mut app, ctx) = desktop();
+    edit_draft(&mut app);
+    app.notice = "Unrelated status".into();
+    app.dialog = Some(Dialog::Close(None));
+    let labels = dialog_labels(&mut app, &ctx);
+    assert_eq!(labels.matches("Unrelated status").count(), 1);
+    for expected in [
+        "Save changes before quitting?",
+        "Untitled.ino has unsaved changes.",
+        "Save and quit",
+        "Don’t save",
+        "Cancel",
+    ] {
+        assert!(labels.contains(expected), "{expected} missing from {labels}");
+    }
+    let mut shapes = text_shapes(frame(&mut app, &ctx, vec![]));
+    let title = shapes.find(|(s, ..)| s == "Save changes before quitting?").unwrap().1;
+    let action = shapes.find(|(s, ..)| s == "Save and quit").unwrap().1;
+    assert!((50. ..90.).contains(&(action.center().y - title.center().y)), "{title:?} {action:?}");
+    dialog_click(&mut app, &ctx, "Cancel");
+    assert!(app.dialog.is_none());
+    assert!(!app.closing);
+}
+
+#[test]
+fn close_dialog_saved_project_has_compact_quit_and_cancel_actions() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.save(Some("Blink")).unwrap();
+    app.dialog = Some(Dialog::Close(None));
+    let labels = dialog_labels(&mut app, &ctx);
+    assert!(labels.contains("Quit SiFlux?") && !labels.contains("Save and quit"));
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(app.dialog.is_none() && !app.closing);
+    app.dialog = Some(Dialog::Close(None));
+    dialog_click(&mut app, &ctx, "Quit");
+    assert!(app.closing);
+}
+
+#[test]
+fn close_dialog_quit_keeps_recovery_copy() {
+    let (fixture, mut app, ctx) = desktop();
+    edit_draft(&mut app);
+    app.dialog = Some(Dialog::Close(None));
+    dialog_click(&mut app, &ctx, "Don’t save");
+    assert!(app.closing);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.book.draft().unwrap(), Some(app.project.clone()));
+
+    let draft = app.project.clone();
+    drop(app);
+    let reopened = fixture.app();
+    assert!(reopened.dialog.is_none());
+    assert!(reopened.dirty());
+    assert!(!reopened.saved);
+    assert_eq!(reopened.project, draft);
+    assert_eq!(reopened.book.draft().unwrap(), Some(draft));
+}
+
+#[test]
+fn close_dialog_save_saves_project_and_quits() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.save(Some("Blink")).unwrap();
+    edit_draft(&mut app);
+    app.dialog = Some(Dialog::Close(None));
+    dialog_click(&mut app, &ctx, "Save and quit");
+    assert!(app.closing);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.book.open("Blink").unwrap(), app.project);
+    assert!(app.book.draft().unwrap().is_none());
+}
+
+#[test]
+fn close_dialog_save_new_project_asks_for_name_then_quits() {
+    let (_fixture, mut app, ctx) = desktop();
+    edit_draft(&mut app);
+    app.dialog = Some(Dialog::Close(None));
+    dialog_click(&mut app, &ctx, "Save and quit");
+    assert!(!app.closing);
+    assert!(matches!(app.dialog, Some(Dialog::Save(_, true))));
+    dialog_click(&mut app, &ctx, "Save and quit");
+    assert!(app.closing);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.book.open("Untitled").unwrap(), app.project);
+    assert!(app.book.draft().unwrap().is_none());
+}
+
+#[test]
+fn close_dialog_save_failure_stays_open_and_keeps_recovery_option() {
+    let (fixture, mut app, ctx) = desktop();
+    app.save(Some("Blink")).unwrap();
+    edit_draft(&mut app);
+    fs::write(fixture.root().join("Blink/Blink.ino"), "// changed on disk").unwrap();
+    app.dialog = Some(Dialog::Close(None));
+    dialog_click(&mut app, &ctx, "Save and quit");
+    assert!(!app.closing);
+    assert!(app.notice.contains("Files changed on disk"));
+    app.notice = "Ready".into();
+    assert!(dialog_labels(&mut app, &ctx).contains("Files changed on disk"));
+    dialog_click(&mut app, &ctx, "Don’t save");
+    assert!(app.closing);
+    assert!(app.dialog.is_none());
+    assert_eq!(app.book.draft().unwrap(), Some(app.project.clone()));
+}

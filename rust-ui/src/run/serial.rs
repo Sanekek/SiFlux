@@ -1,6 +1,6 @@
 use super::*;
-use embedded_lab::desktop::{EspUartMode, UART_MESSAGE_LIMIT, UartStatus, esp_uart_mode};
-use std::fmt::Write;
+use embedded_lab::desktop::{EspUartMode, UartStatus, esp_uart_mode};
+use std::{collections::VecDeque, fmt::Write};
 
 const ACCENT: Color32 = rgb(0xabc7e6);
 
@@ -80,20 +80,14 @@ enum Icon {
     Time(bool),
     Copy,
     Clear,
-    Send,
 }
 
 impl Icon {
     fn button(self, ui: &mut Ui, preview: bool, enabled: bool) -> bool {
-        self.with_hint(ui, preview, enabled, "No output available.")
-    }
-
-    fn with_hint(self, ui: &mut Ui, preview: bool, enabled: bool, hint: &str) -> bool {
         let (name, tip, selected) = match self {
             Self::Follow(on) => ("Autoscroll", "Follow new output as it arrives.", Some(on)),
             Self::Time(on) => ("Timestamps", "Show estimated line times at the selected baud rate.", Some(on)),
             Self::Copy => ("Copy output", "Copy displayed lines with the current filter and timestamps.", None),
-            Self::Send => ("Send", "Send message (Enter).", None),
             Self::Clear => ("Clear output", "Hide output so far.", None),
         };
         let response = ui.add_enabled(enabled, |ui: &mut Ui| {
@@ -151,11 +145,6 @@ impl Icon {
                         outline,
                     ));
                 }
-                Self::Send => {
-                    let stroke = Stroke::new(1.6_f32, ACCENT);
-                    p.add(Shape::closed_line(vec![at(-7., -7.), at(8., 0.), at(-7., 7.), at(-4., 0.)], stroke));
-                    p.line_segment([at(-4., 0.), at(2., 0.)], stroke);
-                }
                 Self::Clear => {
                     line(-7., -5., 7., -5.);
                     line(-2.5, -8., 2.5, -8.);
@@ -175,7 +164,7 @@ impl Icon {
             })
             .on_disabled_hover_ui(|ui| {
                 ui.strong(name);
-                ui.label(hint);
+                ui.label("No output available.");
             })
             .clicked()
     }
@@ -185,12 +174,11 @@ impl Icon {
 pub(super) struct Options {
     follow: bool,
     timestamps: bool,
-    ending: &'static str,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { follow: true, timestamps: false, ending: "\n" }
+        Self { follow: true, timestamps: false }
     }
 }
 
@@ -200,96 +188,75 @@ pub(super) struct SerialView {
     query: String,
     away_from_tail: bool,
     baud_draft: String,
-    message: String,
     // Absolute stream position so cleared bytes stay hidden as the UART tail rotates.
     pub(super) cleared: u64,
+    /// Messages to the sketch, with the stream position where they went out.
+    sent: VecDeque<(u64, String)>,
+}
+
+/// The lines on screen.
+#[derive(Default)]
+struct Output {
+    text: String,
+    /// Which of them are messages to the sketch.
+    sent: BTreeSet<usize>,
 }
 
 impl SerialView {
-    fn composer(
-        &mut self,
-        ui: &mut Ui,
-        preview: bool,
-        unavailable: Option<&str>,
-        live: bool,
-        send: impl FnOnce(&[u8]) -> bool,
-    ) {
-        const ENDINGS: [(&str, &str); 4] = [("No ending", ""), ("LF", "\n"), ("CR", "\r"), ("CRLF", "\r\n")];
-        ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.;
-            let size = vec2((ui.available_width() - 144.).max(60.), 26.);
-            let (_, rect) = ui.allocate_space(size);
-            let p = ui.painter().clone();
-            p.rect_filled(rect, 2., PAPER);
-            let edit = pane(ui, rect, "serial-message").add_enabled(
-                live,
-                TextEdit::singleline(&mut self.message)
-                    .id(Id::new(("serial", preview, "Message")))
-                    .hint_text(RichText::new(unavailable.unwrap_or("Send a message")).color(MUTED))
-                    .char_limit(UART_MESSAGE_LIMIT + 1)
-                    .frame(false)
-                    .margin(Margin::symmetric(9, 0))
-                    .min_size(size)
-                    .desired_width(size.x - 18.)
-                    .vertical_align(Align::Center),
-            );
-            let ending = &mut self.options.ending;
-            let label = ENDINGS.iter().find(|(_, value)| value == ending).map_or("", |item| item.0);
-            ComboBox::from_id_salt("serial-ending")
-                .width(104.)
-                .selected_text(label)
-                .show_ui(ui, |ui| {
-                    for (name, suffix) in ENDINGS {
-                        ui.selectable_value(ending, suffix, name);
-                    }
-                })
-                .response
-                .on_hover_text("Line ending appended to each message");
-            let too_long = self.message.len() + ending.len() > UART_MESSAGE_LIMIT;
-            let reason = unavailable.or({
-                if too_long {
-                    Some("Shorten the message to 255 UTF-8 bytes including the line ending.")
-                } else if self.message.is_empty() && ending.is_empty() {
-                    Some("Enter a message.")
-                } else {
-                    None
-                }
-            });
-            let color = if too_long {
-                Color32::LIGHT_RED
-            } else if edit.has_focus() {
-                ACCENT
-            } else {
-                BORDER
-            };
-            p.rect_stroke(rect, 2., Stroke::new(1_f32, color), StrokeKind::Inside);
-            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            let clicked = Icon::Send.with_hint(ui, preview, reason.is_none(), reason.unwrap_or_default());
-            if (clicked || enter) && live {
-                if reason.is_none() && send(format!("{}{}", self.message, ending).as_bytes()) {
-                    self.message.clear();
-                }
-                edit.request_focus();
-            }
-        });
+    pub(super) fn restart(&mut self) {
+        self.cleared = 0;
+        self.sent.clear();
     }
 
-    fn output(&self, bytes: &[u8], omitted: u64, baud: u32) -> String {
+    fn sent(&mut self, at: u64, message: &[u8]) {
+        let message = String::from_utf8_lossy(message).chars().filter(|c| !c.is_control()).collect();
+        self.sent.push_back((at, message));
+    }
+
+    fn clear(&mut self, end: u64) {
+        self.cleared = end;
+        self.sent.clear();
+    }
+
+    fn output(&self, bytes: &[u8], omitted: u64, baud: u32) -> Output {
         let skip = self.cleared.saturating_sub(omitted).min(bytes.len() as u64) as usize;
         let query = self.query.to_lowercase();
-        let mut out = String::new();
-        let mut offset = omitted + skip as u64;
-        for raw in bytes[skip..].split_inclusive(|b| *b == b'\n') {
-            let line = String::from_utf8_lossy(raw);
-            if query.is_empty() || line.to_lowercase().contains(&query) {
-                if self.options.timestamps {
-                    // 8N1 uses ten bits per byte. No acquisition clock is available.
-                    let ms = u128::from(offset) * 10_000 / u128::from(baud);
-                    let _ = write!(out, "[~{}.{:03} s] ", ms / 1000, ms % 1000);
-                }
-                out.push_str(&line);
+        let mut out = Output::default();
+        let mut rows = 0;
+        let mut add = |offset: u64, line: &str, sent: bool| {
+            if !query.is_empty() && !line.to_lowercase().contains(&query) {
+                return;
             }
+            if sent {
+                // The sketch may still be in the middle of a line.
+                if !out.text.is_empty() && !out.text.ends_with('\n') {
+                    out.text.push('\n');
+                }
+                out.sent.insert(rows);
+            }
+            if self.options.timestamps {
+                // 8N1 uses ten bits per byte. No acquisition clock is available.
+                let ms = u128::from(offset) * 10_000 / u128::from(baud);
+                let _ = write!(out.text, "[~{}.{:03} s] ", ms / 1000, ms % 1000);
+            }
+            if sent {
+                let _ = writeln!(out.text, "› {}", if line.is_empty() { "(empty line)" } else { line });
+            } else {
+                out.text.push_str(line);
+            }
+            rows += 1;
+        };
+        let mut offset = omitted + skip as u64;
+        let mut sent = self.sent.iter().peekable();
+        for raw in bytes[skip..].split_inclusive(|b| *b == b'\n') {
+            while let Some((at, message)) = sent.next_if(|(at, _)| *at <= offset) {
+                add(*at, message, true);
+            }
+            add(offset, &String::from_utf8_lossy(raw), false);
             offset += raw.len() as u64;
+        }
+        for (at, message) in sent {
+            add(*at, message, true);
         }
         out
     }
@@ -385,6 +352,70 @@ impl Monitor {
         }
     }
 
+    /// The message field below the serial output and the plot.
+    pub(super) fn composer(&mut self, ui: &mut Ui) {
+        let physical = self.physical.as_ref().map(|p| (p.is_active(), p.allow_tx, p.tx_pending));
+        let op = if physical.is_some() {
+            None
+        } else {
+            self.worker.as_ref().filter(|w| w.interactive && !w.handle.is_finished()).map(|w| &w.op)
+        };
+        let esp_mode = self.source.as_ref().and_then(|(_, board)| esp_uart_mode(board));
+        let board_hint = match &self.destination {
+            super::Destination::Board(Some(tty)) => Some(format!("Connect to /dev/{tty} to send")),
+            super::Destination::Board(None) => Some("Choose a USB port in the toolbar to send".to_owned()),
+            super::Destination::Simulator => None,
+        };
+        let unavailable = if let Some((active, allow_tx, pending)) = physical {
+            if !allow_tx {
+                Some("Read-only session · enable TX when connecting")
+            } else if !active {
+                Some("Reconnect to send")
+            } else if pending {
+                Some("Sending…")
+            } else {
+                None
+            }
+        } else {
+            match op {
+                Some(_) if esp_mode == Some(EspUartMode::TxOnly) => {
+                    Some("ESP32-S2 prototype · UART TX only (send unavailable)")
+                }
+                None if board_hint.is_some() => board_hint.as_deref(),
+                None => Some("Press F5 to send messages"),
+                Some(_) if self.contacts.paused => Some("Resume to send"),
+                Some(_) if self.contacts.stop || self.contacts.restart => Some("Simulation stopping"),
+                Some(op) => match op.uart_status() {
+                    UartStatus::Unavailable if esp_mode.is_some() && !self.sample.ready => {
+                        Some("Waiting for ESP32 to boot…")
+                    }
+                    UartStatus::Unavailable if esp_mode.is_some() => Some("UART receiver unavailable"),
+                    UartStatus::Unavailable => Some("Waiting for UART · check Serial.begin"),
+                    UartStatus::Sending => Some("Sending…"),
+                    UartStatus::Ready => None,
+                },
+            }
+        };
+        let composer_live = physical
+            .map_or(op.is_some() && esp_mode != Some(EspUartMode::TxOnly), |(active, allow_tx, _)| {
+                active && allow_tx
+            });
+        let at = self.physical.as_ref().map_or(self.uart.0, |p| p.data.0);
+        let port = self.physical.as_mut();
+        let (plotter, serial) = (&mut self.plotter, &mut self.serial);
+        self.composer.show(ui, self.preview, unavailable, composer_live, |bytes| {
+            let sent = match port {
+                Some(port) => port.send(bytes),
+                None => op.is_some_and(|op| op.send_uart(bytes)),
+            };
+            if sent {
+                plotter.sent(bytes);
+                serial.sent(at, bytes);
+            }
+            sent
+        });
+    }
+
     pub(super) fn serial(&mut self, ui: &mut Ui, wiring: bool) {
         let physical = self.physical.as_ref().map(|p| (p.is_active(), p.allow_tx, p.tx_pending));
         if physical.is_none() && self.result["measurement"]["uart_port"] == "Serial1" {
@@ -457,6 +488,10 @@ impl Monitor {
         let stream = self.physical.as_ref().map_or(&self.uart, |p| &p.data);
         let omitted = stream.0.saturating_sub(stream.1.len() as u64);
         let view = &mut self.serial;
+        // They go when the lines around them go.
+        while view.sent.front().is_some_and(|(at, _)| *at < omitted) {
+            view.sent.pop_front();
+        }
         let (resume, output) = ui
             .horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
@@ -475,76 +510,19 @@ impl Monitor {
                 view.options.timestamps ^= Icon::Time(view.options.timestamps).button(ui, self.preview, true);
                 ui.separator();
                 let mut output = view.output(&stream.1, omitted, self.baud);
-                if Icon::Copy.button(ui, self.preview, !output.is_empty()) {
-                    ui.ctx().copy_text(output.clone());
+                if Icon::Copy.button(ui, self.preview, !output.text.is_empty()) {
+                    ui.ctx().copy_text(output.text.clone());
                 }
                 let end = omitted + stream.1.len() as u64;
-                if Icon::Clear.button(ui, self.preview, end > view.cleared) {
-                    view.cleared = end;
-                    output.clear();
+                if Icon::Clear.button(ui, self.preview, end > view.cleared || !view.sent.is_empty()) {
+                    view.clear(end);
+                    output = Output::default();
                 }
                 (resume, output)
             })
             .inner;
         ui.separator();
-        let area = ui.available_rect_before_wrap();
-        let (lines, composer) = area.split_top_bottom_at_y((area.bottom() - 31.).max(area.top()));
-        let op = if physical.is_some() {
-            None
-        } else {
-            self.worker.as_ref().filter(|w| w.interactive && !w.handle.is_finished()).map(|w| &w.op)
-        };
-        let esp_mode = self.source.as_ref().and_then(|(_, board)| esp_uart_mode(board));
-        let board_hint = match &self.destination {
-            super::Destination::Board(Some(tty)) => Some(format!("Connect to /dev/{tty} to send")),
-            super::Destination::Board(None) => Some("Choose a USB port in the toolbar to send".to_owned()),
-            super::Destination::Simulator => None,
-        };
-        let unavailable = if let Some((active, allow_tx, pending)) = physical {
-            if !allow_tx {
-                Some("Read-only session · enable TX when connecting")
-            } else if !active {
-                Some("Reconnect to send")
-            } else if pending {
-                Some("Sending…")
-            } else {
-                None
-            }
-        } else {
-            match op {
-                Some(_) if esp_mode == Some(EspUartMode::TxOnly) => {
-                    Some("ESP32-S2 prototype · UART TX only (send unavailable)")
-                }
-                None if board_hint.is_some() => board_hint.as_deref(),
-                None => Some("Start a live simulation (F5) to send"),
-                Some(_) if self.contacts.paused => Some("Resume to send"),
-                Some(_) if self.contacts.stop || self.contacts.restart => Some("Simulation stopping"),
-                Some(op) => match op.uart_status() {
-                    UartStatus::Unavailable if esp_mode.is_some() && !self.sample.ready => {
-                        Some("Waiting for ESP32 to boot…")
-                    }
-                    UartStatus::Unavailable if esp_mode.is_some() => Some("UART receiver unavailable"),
-                    UartStatus::Unavailable => Some("Waiting for UART · check Serial.begin"),
-                    UartStatus::Sending => Some("Sending…"),
-                    UartStatus::Ready => None,
-                },
-            }
-        };
-        let composer_live = physical
-            .map_or(op.is_some() && esp_mode != Some(EspUartMode::TxOnly), |(active, allow_tx, _)| {
-                active && allow_tx
-            });
-        let port = self.physical.as_mut();
-        view.composer(
-            &mut pane(ui, composer, "serial-composer"),
-            self.preview,
-            unavailable,
-            composer_live,
-            |bytes| match port {
-                Some(port) => port.send(bytes),
-                None => op.is_some_and(|op| op.send_uart(bytes)),
-            },
-        );
+        let lines = ui.available_rect_before_wrap();
         // The wiring scrollbar uses the panel color for inactive widgets.
         // Keep that style local to the output, away from text inputs.
         let mut lines = pane(ui, lines, "serial-output");
@@ -552,9 +530,10 @@ impl Monitor {
             scroll_style(&mut lines);
         }
         let row_height = lines.text_style_height(&TextStyle::Monospace);
-        let not_connected = physical.is_none() && op.is_none() && board_hint.is_some();
+        let on_board = matches!(self.destination, super::Destination::Board(_));
+        let not_connected = physical.is_none() && !live_worker && on_board;
         lines.spacing_mut().item_spacing.y = 0.;
-        let rows = output.split_terminator('\n').count().max(1);
+        let rows = output.text.split_terminator('\n').count().max(1);
         let mut scroll = ScrollArea::both()
             .min_scrolled_height(0.)
             .id_salt("serial-lines")
@@ -566,7 +545,7 @@ impl Monitor {
             scroll = scroll.vertical_scroll_offset((rows as f32 * row_height - lines.available_height()).max(0.));
         }
         let shown = scroll.show_rows(&mut lines, row_height, rows, |ui, visible| {
-            if output.is_empty() {
+            if output.text.is_empty() {
                 ui.weak(if !view.query.is_empty() {
                     "No matching lines"
                 } else if view.cleared > omitted {
@@ -577,8 +556,13 @@ impl Monitor {
                     "No serial output"
                 });
             } else {
-                for line in output.split_terminator('\n').skip(visible.start).take(visible.len()) {
-                    ui.add(Label::new(RichText::new(line).monospace()).extend());
+                let lines = output.text.split_terminator('\n').enumerate();
+                for (n, line) in lines.skip(visible.start).take(visible.len()) {
+                    let mut line = RichText::new(line).monospace();
+                    if output.sent.contains(&n) {
+                        line = line.color(ACCENT);
+                    }
+                    ui.add(Label::new(line).extend());
                 }
             }
         });
@@ -589,62 +573,45 @@ impl Monitor {
 #[test]
 fn clear_tracks_the_stream_across_tail_rotation() {
     let mut view = SerialView { cleared: 6, ..Default::default() };
-    assert_eq!(view.output(b"abc", 0, 9600), "");
-    assert_eq!(view.output(b"cdefnew\r\n", 2, 9600), "new\r\n");
-    assert_eq!(view.output(b"new\xff", 9, 9600), "new�");
+    assert_eq!(view.output(b"abc", 0, 9600).text, "");
+    assert_eq!(view.output(b"cdefnew\r\n", 2, 9600).text, "new\r\n");
+    assert_eq!(view.output(b"new\xff", 9, 9600).text, "new�");
     view.options.timestamps = true;
     view.query = "µs".into();
-    assert_eq!(view.output("abc\r\n10 µS".as_bytes(), 7, 300), "[~0.400 s] 10 µS");
+    assert_eq!(view.output("abc\r\n10 µS".as_bytes(), 7, 300).text, "[~0.400 s] 10 µS");
 }
 
 #[test]
-fn serial_composer_sends_once_and_keeps_rejected_input() {
-    let ctx = Context::default();
-    crate::theme::setup(&ctx);
+fn sent_messages_stand_where_they_went_out() {
     let mut view = SerialView::default();
-    let mut sent = Vec::new();
-    let mut frame = |view: &mut SerialView, events, accept| {
-        let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(620., 31.))),
-            events,
-            ..Default::default()
-        };
-        let _ = ctx.run(input, |ctx| {
-            CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
-                view.composer(ui, false, None, true, |bytes| {
-                    sent.push(bytes.to_vec());
-                    accept
-                });
-            });
-        });
+    view.sent(0, b"start\r\n");
+    view.sent(4, b"\n");
+    view.sent(6, "5 \u{b5}s".as_bytes());
+    let text = |view: &SerialView, bytes: &[u8]| {
+        let out = view.output(bytes, 0, 9600);
+        (out.text, out.sent.into_iter().collect::<Vec<_>>())
     };
-    frame(&mut view, vec![], true);
-    let center = |name: &str| ctx.read_response(Id::new(("serial", false, name))).unwrap().rect.center();
-    for event in crate::tests::click_events(center("Message")) {
-        frame(&mut view, vec![event], true);
-    }
-    frame(&mut view, vec![Event::Text("µ".into())], true);
-    let enter = Event::Key {
-        key: Key::Enter,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: Modifiers::NONE,
-    };
-    frame(&mut view, vec![enter.clone()], true);
-    assert!(view.message.is_empty());
-    view.options.ending = "\r\n";
-    frame(&mut view, vec![Event::Text("next".into())], true);
-    for event in crate::tests::click_events(center("Send")) {
-        frame(&mut view, vec![event], false);
-    }
-    assert_eq!(view.message, "next");
-    frame(&mut view, vec![enter.clone()], true);
-    assert!(view.message.is_empty());
-    view.message = "µ".repeat(127);
-    frame(&mut view, vec![enter], true);
-    assert_eq!(view.message.len(), 254);
-    assert_eq!(sent, ["µ\n".as_bytes(), b"next\r\n", b"next\r\n"]);
+    // A message in the middle of a line comes after it, also while the line is not complete.
+    let start = "› start\na:1\n› (empty line)\n";
+    assert_eq!(text(&view, b"a:1\na:2"), (format!("{start}a:2\n› 5 \u{b5}s\n"), vec![0, 2, 4]));
+    assert_eq!(text(&view, b"a:1\na:22\nok\n"), (format!("{start}a:22\n› 5 \u{b5}s\nok\n"), vec![0, 2, 4]));
+    view.query = "\u{b5}S".into();
+    assert_eq!(text(&view, b"a:1\na:22\nok\n"), ("› 5 \u{b5}s\n".into(), vec![0]));
+    view.query.clear();
+    view.clear(12);
+    view.sent(12, b"again");
+    assert_eq!(text(&view, b"a:1\na:22\nok\n"), ("› again\n".into(), vec![0]));
+}
+
+#[test]
+fn a_new_run_keeps_the_message_but_not_what_was_sent() {
+    let mut monitor = Monitor::initial(false);
+    monitor.composer.message = "speed 5".into();
+    monitor.serial.sent(0, b"speed 4");
+    monitor.replay(true).unwrap();
+    monitor.tab = 2;
+    assert_eq!(monitor.composer.message, "speed 5");
+    assert!(!monitor.serial.output(b"a:1\n", 0, 9600).text.contains("speed"));
 }
 
 #[test]
@@ -653,22 +620,16 @@ fn wiring_monitor_keeps_light_input_colors() {
     crate::theme::setup(&ctx);
     let mut monitor = Monitor::preview_serial(String::new());
     monitor.serial.query = "needle".into();
-    monitor.serial.message = "draft".into();
     let output = ctx.run(RawInput::default(), |ctx| {
         CentralPanel::default().show(ctx, |ui| monitor.output(ui, false, true));
     });
-    for label in ["needle", "draft", "LF"] {
-        let text = output
-            .shapes
-            .iter()
-            .find_map(|s| match &s.shape {
-                Shape::Text(t) if t.galley.text() == label => Some(t),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("missing {label}"));
-        let color = text.override_text_color.unwrap_or(text.fallback_color);
-        assert!(color.to_srgba_unmultiplied()[0] > 150, "{label}: {color:?}");
-    }
+    let text = output.shapes.iter().find_map(|s| match &s.shape {
+        Shape::Text(t) if t.galley.text() == "needle" => Some(t),
+        _ => None,
+    });
+    let text = text.expect("the search");
+    let color = text.override_text_color.unwrap_or(text.fallback_color);
+    assert!(color.to_srgba_unmultiplied()[0] > 150, "{color:?}");
 }
 
 #[test]

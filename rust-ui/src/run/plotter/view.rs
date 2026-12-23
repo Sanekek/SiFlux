@@ -1,6 +1,7 @@
 //! What the person sees and does: the curves with their names at the right end, looking back,
 //! zooming and measuring.
 use super::*;
+use crate::run::controls::*;
 use std::ops::Range;
 
 const SPANS: [f64; 5] = [2., 5., 10., 30., 60.];
@@ -11,13 +12,8 @@ const LEFT: f32 = 46.;
 const RIGHT: f32 = 134.;
 const BOTTOM: f32 = 22.;
 const TOP: f32 = 10.;
-const FAINT: Color32 = rgb(0x7d8087);
 const GRID: Color32 = rgb(0x212327);
-const MARK: Color32 = rgb(0xabc7e6);
 const PILL: Color32 = rgb(0x343639);
-const BUTTON: Color32 = rgb(0x292a2d);
-/// Text of controls and names.
-const TEXT: f32 = 12.5;
 const EXAMPLE: &str = "Serial.print(\"temp:\");\nSerial.println(temperature);";
 
 type Scale = [f64; 2];
@@ -145,45 +141,6 @@ fn shorten(text: &str, letters: usize) -> String {
         return text.into();
     }
     text.chars().take(letters.saturating_sub(1)).chain(['…']).collect()
-}
-
-/// A button that stays quiet until the pointer is over it.
-fn quiet(ui: &mut Ui, name: &str, width: f32, on: bool) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 26.), Sense::click());
-    if on || response.hovered() || response.has_focus() {
-        let border = if response.has_focus() { Stroke::new(1.5_f32, MARK) } else { BUTTON_BORDER };
-        ui.painter().rect(rect, 2., BUTTON, border, StrokeKind::Inside);
-    }
-    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, on, name));
-    response.on_hover_cursor(CursorIcon::PointingHand)
-}
-
-/// A row of a menu.
-fn row(ui: &mut Ui, label: &str, key: &str) -> bool {
-    let response = quiet(ui, label, ui.available_width(), false);
-    let rect = response.rect.shrink2(vec2(9., 0.));
-    text(ui.painter(), rect.left_center(), Align2::LEFT_CENTER, label, TEXT, INK);
-    text(ui.painter(), rect.right_center(), Align2::RIGHT_CENTER, key, TEXT, FAINT);
-    response.clicked()
-}
-
-fn menu(button: &Response, width: f32, content: impl FnOnce(&mut Ui)) {
-    let frame = Frame::NONE.fill(HEADER).stroke(BUTTON_BORDER).corner_radius(3).inner_margin(5).shadow(Shadow {
-        offset: [0, 8],
-        blur: 24,
-        spread: 0,
-        color: Color32::from_black_alpha(0x99),
-    });
-    Popup::menu(button)
-        .align(RectAlign::BOTTOM_END)
-        .frame(frame)
-        .width(width)
-        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            ui.set_width(width - 10.);
-            ui.spacing_mut().item_spacing.y = 0.;
-            content(ui);
-        });
 }
 
 /// A connected part of a curve: times and values.
@@ -354,7 +311,7 @@ impl Plotter {
             ui.spacing_mut().item_spacing.x = 5.;
             let more = quiet(ui, "More", 30., false);
             text(ui.painter(), more.rect.center(), Align2::CENTER_CENTER, "⋯", TEXT, INK);
-            menu(&more, 262., |ui| self.menu(ui));
+            menu(&more, RectAlign::BOTTOM_END, 262., |ui| self.menu(ui));
 
             let lanes = quiet(ui, "Lanes", 57., self.view.lanes).on_hover_text("One scale for each value (L)");
             text(ui.painter(), lanes.rect.center(), Align2::CENTER_CENTER, "Lanes", TEXT, INK);
@@ -371,12 +328,10 @@ impl Plotter {
             };
             let rect = span.rect.shrink2(vec2(9., 0.));
             text(ui.painter(), rect.left_center(), Align2::LEFT_CENTER, &label, TEXT, INK);
-            let tip = rect.right_center() + vec2(-4., 2.);
-            let arrow = vec![tip + vec2(-4., -4.), tip, tip + vec2(4., -4.)];
-            ui.painter().add(Shape::line(arrow, Stroke::new(1.6_f32, INK)));
-            menu(&span, 84., |ui| {
+            arrow(ui.painter(), rect.right_center() - vec2(4., 0.), INK);
+            menu(&span, RectAlign::BOTTOM_END, 84., |ui| {
                 for seconds in SPANS {
-                    if row(ui, &format!("{seconds} s"), "") {
+                    if row(ui, &format!("{seconds} s"), "", INK) {
                         self.view.span = seconds;
                         self.view.refit();
                         ui.close();
@@ -413,15 +368,15 @@ impl Plotter {
             }
             None => "Copy as CSV".into(),
         };
-        if row(ui, &label, "") {
+        if row(ui, &label, "", INK) {
             ui.ctx().copy_text(self.csv());
             self.view.copied = Some((self.samples.len(), time + 1.8));
         }
-        if row(ui, "Fit scale", "F") {
+        if row(ui, "Fit scale", "F", INK) {
             self.view.refit();
             ui.close();
         }
-        if row(ui, "Clear", "") {
+        if row(ui, "Clear", "", INK) {
             self.clear();
             ui.close();
         }
@@ -782,30 +737,41 @@ impl Plotter {
         });
     }
 
-    /// Text between the numbers, as marks on the time axis.
+    /// Text between the numbers, as marks on the time axis. A message to the sketch also gets a line,
+    /// to see what it changed.
     fn notes(&self, p: &Painter, plot: Rect, x: impl Fn(f64) -> f32, time: [f64; 2], cross: Option<f32>) {
         let first = self.notes.partition_point(|note| note.at < time[0]);
         let last = self.notes.partition_point(|note| note.at <= time[1]);
-        let mut before = f32::NEG_INFINITY;
-        let mut near: Option<(f32, f32, &str)> = None;
+        let (mut before, mut line) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+        let mut near: Option<(f32, &Note, String)> = None;
         for note in self.notes.range(first..last.max(first)) {
             let at = x(note.at);
             if let Some(distance) = cross.map(|cross| (cross - at).abs())
                 && distance < 9.
-                && near.is_none_or(|(best, ..)| distance <= best)
+                && near.as_ref().is_none_or(|(best, ..)| distance <= *best)
             {
-                near = Some((distance, at, &note.text));
+                match &mut near {
+                    // A message and its answer.
+                    Some((_, other, text)) if other.at == note.at => *text += &format!(" · {}", note.text),
+                    _ => near = Some((distance, note, note.text.clone())),
+                }
             }
             // Many messages stay a row of marks.
-            if at - before >= 6. {
+            if at - if note.sent { line } else { before } >= 6. {
                 before = at;
+                let mut color = MUTED;
+                if note.sent {
+                    (line, color) = (at, MARK);
+                    p.vline(at, plot.y_range(), Stroke::new(1_f32, MARK.gamma_multiply_u8(0x50)));
+                }
                 let corners =
                     [vec2(-4., 0.), vec2(4., 0.), vec2(0., -6.)].map(|d| pos2(at, plot.bottom()) + d).to_vec();
-                p.add(Shape::convex_polygon(corners, MUTED, Stroke::NONE));
+                p.add(Shape::convex_polygon(corners, color, Stroke::NONE));
             }
         }
-        if let Some((_, at, note)) = near {
-            let note = shorten(note, ((plot.width() - 14.) / 6.7) as usize);
+        if let Some((_, note, text)) = near {
+            let at = x(note.at);
+            let note = shorten(&text, ((plot.width() - 14.) / 6.7) as usize);
             let galley = p.layout_no_wrap(note, FontId::monospace(11.), INK);
             let width = galley.size().x + 14.;
             let left = (at - width / 2.).min(plot.right() - width).max(plot.left());

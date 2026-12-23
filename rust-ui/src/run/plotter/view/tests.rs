@@ -124,6 +124,29 @@ fn the_pointer_reads_drags_measures_and_zooms() {
 }
 
 #[test]
+fn a_sent_message_marks_when_the_sketch_got_it() {
+    let (ctx, mut plotter) = desk();
+    plotter.sent("light=\u{b5}5\r\n".as_bytes());
+    // The next line brings the time.
+    assert!(plotter.notes.iter().all(|note| !note.sent));
+    plotter.line("ok", 20.);
+    plotter.sent(b"\n");
+    plotter.line("wave:1", 21.);
+    let sent: Vec<_> = plotter.notes.iter().filter(|n| n.sent).map(|n| (n.at, n.text.as_str())).collect();
+    assert_eq!(sent, [(20., "Sent light=\u{b5}5"), (21., "Sent an empty line")]);
+    frame(&ctx, &mut plotter, 1., vec![]);
+    // The message and its answer show together.
+    let plot = plotter.view.plot;
+    let at = pos2(plot.left() + plot.width() * 0.9, 150.);
+    let texts = frame(&ctx, &mut plotter, 1.1, vec![Event::PointerMoved(at)]);
+    assert!(shows(&texts, "done · Sent light=\u{b5}5 · ok"), "{texts:?}");
+    plotter.sent(b"late");
+    plotter.restart();
+    plotter.line("wave:1", 0.);
+    assert!(plotter.notes.is_empty());
+}
+
+#[test]
 fn the_scale_only_grows_until_it_is_fitted_or_locked() {
     let (ctx, mut plotter) = desk();
     let scale = |p: &Plotter| p.view.scales[0].unwrap();

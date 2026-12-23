@@ -230,9 +230,7 @@ fn live_circuit_master_volume_follows_output_pause_and_stop() {
 fn serial_monitor_idle_hint_matches_sketch_and_circuit_modes() {
     let ctx = Context::default();
     theme::setup(&ctx);
-    for (wiring, expected) in
-        [(false, "Start a live simulation (F5) to send"), (true, "Start a live simulation (F5) to send")]
-    {
+    for (wiring, expected) in [(false, "Press F5 to send messages"), (true, "Press F5 to send messages")] {
         let mut monitor = Monitor::initial(wiring);
         monitor.tab = 2;
         let out = ctx.run(
@@ -291,4 +289,63 @@ fn escape_removes_a_measurement_before_it_stops_the_run() {
     assert!(!measured(&mut app) && !app.monitor.contacts.stop);
     escape(&mut app);
     assert!(app.monitor.contacts.stop);
+}
+
+#[test]
+fn the_plotter_sends_messages_like_the_serial_monitor() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.monitor = Monitor::preview_plot((0..500).map(|n| (f64::from(n) / 50., format!("number:{n}"))));
+    let place = |name: &str| ctx.read_response(Id::new(("serial", true, name))).unwrap().rect;
+    let idle = labels(frame(&mut app, &ctx, vec![]));
+    assert!(idle.contains("Press F5 to send messages"), "{idle}");
+    app.monitor.pretend_to_debug();
+    frame(&mut app, &ctx, vec![]);
+    // The field stays where it is when the person changes the tab, and so does the draft.
+    click(&mut app, &ctx, place("Message").center());
+    let typed = labels(frame(&mut app, &ctx, vec![Event::Text("speed 5".into())]));
+    assert!(typed.contains("speed 5") && typed.contains("Live"), "{typed}");
+    // The Enter button appears beside it.
+    for _ in 0..2 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    let field = place("Message");
+    // The keys of the plot are letters here.
+    assert!(!labels(frame(&mut app, &ctx, vec![key(Key::Space, Modifiers::NONE)])).contains("Paused"));
+    app.monitor.tab = 2;
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains("speed 5"));
+    assert_eq!(place("Message"), field);
+    // Escape closes the menu and leaves the field first.
+    let ending = text_shapes(frame(&mut app, &ctx, vec![])).find(|(text, ..)| text == "\\n").unwrap().1;
+    click(&mut app, &ctx, ending.center());
+    let menu = |app: &mut App| labels(frame(app, &ctx, vec![])).contains("Carriage return");
+    assert!(menu(&mut app));
+    let events = vec![key(Key::Escape, Modifiers::NONE)];
+    let _ = ctx.run(RawInput { events, ..Default::default() }, |ctx| {
+        app.shortcuts(ctx);
+        app.layout(ctx);
+    });
+    assert!(!menu(&mut app) && !app.monitor.contacts.stop);
+    for (tab, stops) in [(2, false), (crate::run::PLOTTER, false), (crate::run::PLOTTER, true)] {
+        app.monitor.tab = tab;
+        frame(&mut app, &ctx, vec![]);
+        if !stops {
+            click(&mut app, &ctx, field.center());
+        }
+        let events = vec![key(Key::Escape, Modifiers::NONE)];
+        let _ = ctx.run(RawInput { events, ..Default::default() }, |ctx| {
+            app.shortcuts(ctx);
+            app.layout(ctx);
+        });
+        assert_eq!(app.monitor.contacts.stop, stops);
+    }
+}
+
+#[test]
+fn a_new_connection_keeps_the_plotter_open() {
+    let mut monitor = Monitor::initial(false);
+    for (before, after) in [(0, 2), (2, 2), (crate::run::PLOTTER, crate::run::PLOTTER)] {
+        (monitor.show, monitor.tab) = (false, before);
+        monitor.open_serial();
+        assert_eq!((monitor.show, monitor.tab), (true, after));
+    }
 }

@@ -158,8 +158,13 @@ projects.
 ## Serial, uploads and boards
 
 See [hardware](hardware.md). A simulated board uses the same Serial monitor.
-Messages hold up to 255 bytes including the line ending. Timestamps in the
-Serial monitor are estimates from the baud rate.
+Timestamps in the Serial monitor are estimates from the baud rate.
+
+To send a message, type in the line at the bottom of the Serial monitor or the
+Plotter and press Enter. Up and Down bring back earlier messages, also after a
+new run. Esc leaves the line. The menu beside it says what follows each message:
+`\n`, `\r`, both or nothing. A message holds up to 255 bytes with that ending. The
+Serial monitor shows it in blue where it went out, the Plotter as a blue line.
 
 ### Plotter
 
@@ -186,6 +191,9 @@ read it. `nan` interrupts a curve.
 | Give each value its own scale | **Lanes** or L |
 | Hide a curve | Click its name |
 | Use the numbers elsewhere | **⋯ → Copy as CSV** |
+
+The blue line of a message you sent stands at the first output after it, so you
+can see what it changed.
 
 The scale grows when a value needs it but never shrinks by itself, so a height
 keeps its meaning. Simulated AVR boards give each line its exact simulated time.

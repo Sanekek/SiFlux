@@ -299,8 +299,7 @@ impl Plotter {
                 }
             });
 
-            let button = follow(ui, self.view.end.is_none(), live);
-            if button.clicked() {
+            if follow(ui, self.view.end.is_none(), live) {
                 self.toggle_pause();
             }
         });

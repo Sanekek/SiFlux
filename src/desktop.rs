@@ -507,6 +507,11 @@ impl Operation {
         self.0.build_progress.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
+    /// The result of the build, once, as soon as the simulation begins. What `run` returns has it too.
+    pub fn take_built(&self) -> Option<Value> {
+        self.0.built.lock().ok()?.take()
+    }
+
     pub fn panel(&self, command: u128) -> Sample {
         let Ok(mut panel) = self.0.panel.lock() else { return Sample::default() };
         let changed = std::mem::replace(&mut panel.0, command) != command;

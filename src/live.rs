@@ -269,6 +269,12 @@ pub(crate) fn set_build_progress(control: &process::Control, pct: u8, label: &st
     }
 }
 
+fn share_build(control: &process::Control, result: &Value) {
+    if let Ok(mut built) = control.built.lock() {
+        *built = Some(result.clone());
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_compiler(
     control: &process::Control,
@@ -638,6 +644,9 @@ impl Tools {
                 Ok(manifest) => result["firmware"] = manifest,
                 Err(error) => result["firmware_error"] = json!(error.to_string()),
             }
+        }
+        if sketch.simulate {
+            share_build(control, &result);
         }
         if let Some(plan) = &sketch.panel {
             fs::remove_dir_all(dir.join("work"))?;

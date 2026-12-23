@@ -125,25 +125,7 @@ impl Icon {
                     p.circle_stroke(c, 7., ink);
                     p.add(Shape::line(vec![at(0., -4.5), c, at(3.5, 2.)], ink));
                 }
-                Self::Copy => {
-                    let outline = Stroke::new(1.25_f32, ink.color);
-                    p.add(Shape::line(
-                        vec![at(-6.5, 5.), at(-6.5, -7.), at(-6., -8.), at(1., -8.), at(2., -7.)],
-                        outline,
-                    ));
-                    p.add(Shape::closed_line(
-                        vec![
-                            at(-4., -5.5),
-                            at(2.5, -5.5),
-                            at(6.5, -1.5),
-                            at(6.5, 7.),
-                            at(5.5, 8.),
-                            at(-3., 8.),
-                            at(-4., 7.),
-                        ],
-                        outline,
-                    ));
-                }
+                Self::Copy => controls::copy_icon(p, c, ink.color),
                 Self::Clear => {
                     line(-7., -5., 7., -5.);
                     line(-2.5, -8., 2.5, -8.);

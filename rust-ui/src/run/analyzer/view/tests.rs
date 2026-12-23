@@ -418,6 +418,20 @@ fn the_view_pauses_at_the_next_rise_and_fills_with_what_follows() {
 }
 
 #[test]
+fn a_finished_run_is_stopped_wherever_the_view_is() {
+    let mut desk = Desk::new();
+    desk.live = false;
+    let texts = desk.click("Stopped");
+    assert!(shows(&texts, "Stopped") && !shows(&texts, "Live"), "{texts:?}");
+    assert!(desk.a.view.end.is_none(), "there is nothing to pause");
+    let (from, to) = (desk.at(1, 14.), desk.at(1, 17.));
+    desk.drag(from, to, Modifiers::NONE);
+    assert!(desk.a.view.end.is_some() && !shows(&desk.frame(vec![]), "Paused"));
+    desk.click("Stopped");
+    assert!(desk.a.view.end.is_none(), "back at the end");
+}
+
+#[test]
 fn a_paused_view_stays_in_the_recording() {
     let mut desk = Desk::new();
     desk.a.look(16.);

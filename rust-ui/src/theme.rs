@@ -149,6 +149,16 @@ pub fn field_hover(p: &Painter, rect: Rect, field: &Response) {
         p.rect_filled(rect, 2., Color32::from_white_alpha(6));
     }
 }
+/// A plus of whole pixels, so that its lines cross in the middle at every scale.
+pub fn paint_plus(p: &Painter, center: Pos2, size: f32, color: Color32) {
+    let scale = p.pixels_per_point();
+    let line = (1.4 * scale).round().max(1.);
+    let arm = ((size * scale - line) / 2.).round();
+    let middle = Rect::from_min_size((center * scale - Vec2::splat(line / 2.)).round(), Vec2::splat(line));
+    for arms in [vec2(arm, 0.), vec2(0., arm)] {
+        p.rect_filled(middle.expand2(arms) / scale, 0., color);
+    }
+}
 pub fn tab(ui: &mut Ui, x: f32, label: &str, width: f32, on: bool) -> Response {
     let r = Rect::from_min_size(ui.max_rect().min + vec2(x, 0.), vec2(width, 39.));
     let res = ui.interact(r, ui.id().with(label), Sense::click());

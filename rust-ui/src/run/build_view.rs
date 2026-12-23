@@ -1,5 +1,8 @@
 //! Option A tabular Build output view (Summary / Log / Manifest + AI-ready Copy).
-use super::*;
+use super::{
+    controls::{copy_icon, quiet},
+    *,
+};
 use std::fmt::Write;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -79,16 +82,19 @@ impl BuildView {
         self.prev_ram = saved.3;
     }
 
+    /// The build is done and its simulation goes on.
+    pub(super) fn built(&mut self, value: &Value, main_tab: &str) {
+        self.report = Some(self.read(value, main_tab, ""));
+    }
+
+    fn read(&self, value: &Value, main_tab: &str, fallback_log: &str) -> BuildReport {
+        let board = self.prev_board.as_deref();
+        BuildReport::parse(value, main_tab, board, self.prev_flash, self.prev_ram, fallback_log)
+    }
+
     pub(super) fn update(&mut self, value: &Value, main_tab: &str, fallback_log: &str) {
         self.started = None;
-        let report = BuildReport::parse(
-            value,
-            main_tab,
-            self.prev_board.as_deref(),
-            self.prev_flash,
-            self.prev_ram,
-            fallback_log,
-        );
+        let report = self.read(value, main_tab, fallback_log);
         if !report.failed && !report.debugger && !report.board.is_empty() {
             let flash_used = report.flash.map(|m| m.used).or(report.flash_only);
             let ram_used = report.ram.map(|m| m.used);
@@ -111,21 +117,18 @@ impl BuildView {
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.;
-            let copy_label = if copied { "Copied" } else { "Copy" };
-            let copy_tip = match self.tab {
-                BuildTab::Summary => "Copy compact AI-ready build report (no host paths).",
-                BuildTab::Log => "Copy cleaned compiler log.",
-                BuildTab::Manifest => "Copy build manifest JSON.",
+            let (name, tip) = match self.tab {
+                BuildTab::Summary => ("Copy build report", "Copy compact AI-ready build report (no host paths)."),
+                BuildTab::Log => ("Copy compiler log", "Copy cleaned compiler log."),
+                BuildTab::Manifest => ("Copy build manifest", "Copy build manifest JSON."),
             };
-            let copy_btn = ui
-                .add(if copied {
-                    Button::new(RichText::new(copy_label).color(TEAL))
-                        .stroke(Stroke::new(1_f32, TEAL.gamma_multiply(0.6)))
-                } else {
-                    Button::new(copy_label)
-                })
-                .on_hover_text(copy_tip);
-            if copy_btn.clicked()
+            let copy = quiet(ui, name, 28., false).on_hover_text(if copied { "Copied" } else { tip });
+            if copied {
+                text(ui.painter(), copy.rect.center(), Align2::CENTER_CENTER, "✔", 13., TEAL);
+            } else {
+                copy_icon(ui.painter(), copy.rect.center(), INK);
+            }
+            if copy.clicked()
                 && let Some(report) = &self.report
             {
                 let text = match self.tab {
@@ -183,17 +186,20 @@ impl BuildView {
                 }
             }
             ui.ctx().request_repaint_after(Duration::from_millis(80));
-            return;
+            // The simulation leaves room for what is known about the build.
+            if self.report.is_none() {
+                return;
+            }
         }
         let Some(report) = self.report.as_ref() else {
             if stale {
-                ui.colored_label(Color32::YELLOW, "Previous snapshot");
+                ui.colored_label(AMBER, "Previous snapshot");
             }
             show_idle(ui, wiring);
             return;
         };
         match self.tab {
-            BuildTab::Summary => show_summary(ui, report, stale, preview, jump),
+            BuildTab::Summary => show_summary(ui, report, stale, preview, busy, jump),
             BuildTab::Log => show_log(ui, report, stale, wiring),
             BuildTab::Manifest => show_manifest(ui, report, stale, wiring),
         }
@@ -294,10 +300,16 @@ fn show_summary(
     report: &BuildReport,
     stale: bool,
     preview: bool,
+    running: bool,
     jump: &mut Option<(String, usize)>,
 ) {
     ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 8.;
+        if running {
+            // The memory fits below the banner of the simulation.
+            ui.spacing_mut().item_spacing.y = 4.;
+            ui.spacing_mut().interact_size.y = 20.;
+        }
         let errors = report.diagnostics.iter().filter(|d| d.severity == Severity::Error).count();
         let warnings = report.diagnostics.iter().filter(|d| d.severity == Severity::Warning).count();
 
@@ -343,7 +355,7 @@ fn show_summary(
                 ui.colored_label(color, parts.join(", "));
             }
             if stale {
-                ui.colored_label(Color32::YELLOW, "Previous snapshot");
+                ui.colored_label(AMBER, "Previous snapshot");
             }
         });
 
@@ -471,7 +483,7 @@ fn memory_row(ui: &mut Ui, label: &str, stat: MemoryStat) {
 
 fn show_log(ui: &mut Ui, report: &BuildReport, stale: bool, wiring: bool) {
     if stale {
-        ui.colored_label(Color32::YELLOW, "Previous snapshot");
+        ui.colored_label(AMBER, "Previous snapshot");
     }
     let body = if report.clean_log.is_empty() { "No compiler output." } else { report.clean_log.as_str() };
     let mut area = ScrollArea::both();
@@ -500,7 +512,7 @@ fn show_log(ui: &mut Ui, report: &BuildReport, stale: bool, wiring: bool) {
 
 fn show_manifest(ui: &mut Ui, report: &BuildReport, stale: bool, wiring: bool) {
     if stale {
-        ui.colored_label(Color32::YELLOW, "Previous snapshot");
+        ui.colored_label(AMBER, "Previous snapshot");
     }
     let mut area = ScrollArea::both();
     if wiring {
@@ -563,6 +575,7 @@ impl BuildReport {
         let mut manifest_value = value.clone();
         if let Some(obj) = manifest_value.as_object_mut() {
             obj.remove("compiler_output");
+            obj.remove("build_args");
         }
         let manifest_json = format!("{manifest_value:#}");
 
@@ -854,6 +867,42 @@ Global variables use 20288 bytes (6%) of dynamic memory, leaving 307392 bytes fo
         assert_eq!(change(&build(false, 1000)), None);
         assert_eq!(change(&build(true, 1600)), None);
         assert_eq!(change(&build(false, 1010)), Some(10));
+    }
+
+    #[test]
+    fn a_running_simulation_stands_above_the_memory_of_its_build() {
+        let built = json!({"board":"arduino:avr:uno","compile_ms":1700,"compiler_output":
+            "Sketch uses 7096 bytes (21%) of program storage space. Maximum is 32256 bytes.\n\
+             Global variables use 314 bytes (15%) of dynamic memory, leaving 1734 bytes for local variables. \
+             Maximum is 2048 bytes."});
+        let mut view = BuildView { started: Some(Instant::now()), ..BuildView::default() };
+        (view.prev_board, view.prev_flash) = (Some("arduino:avr:uno".into()), Some(7000));
+        let ctx = Context::default();
+        setup(&ctx);
+        let texts = |view: &mut BuildView, percent, stage: &str| {
+            // The room in the panel at its first height.
+            let room = Rect::from_min_size(Pos2::ZERO, vec2(838., 132.));
+            let out = ctx.run(RawInput::default(), |ctx| {
+                CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+                    let ui = &mut pane(ui, room, "output-body");
+                    let progress = (percent, stage.to_owned());
+                    let (jump, cancel) = (&mut None, &mut false);
+                    view.show(ui, true, progress, false, false, false, false, "Lamp.ino", |_| {}, jump, cancel);
+                });
+            });
+            let texts = crate::tests::text_shapes(out).filter(|(_, at, clip)| clip.contains_rect(*at));
+            texts.map(|(text, ..)| text).collect::<Vec<_>>().join("\n")
+        };
+        let text = texts(&mut view, 60, "Compiling libraries…");
+        assert!(text.contains("Compiling libraries…") && !text.contains("Flash"), "{text}");
+        view.built(&built, "Lamp.ino");
+        let text = texts(&mut view, 100, "Simulation running");
+        let expected = ["Simulation running", "Stop", "✔ Built in 1.7s", "Flash", "21%", "RAM", "15%"];
+        assert!(expected.iter().all(|part| text.contains(part)), "{text}");
+        assert!(view.started.is_some(), "the time goes on");
+        // The end of the run still compares with the build before it.
+        view.update(&built, "Lamp.ino", "");
+        assert_eq!(view.report.unwrap().flash.unwrap().delta, Some(96));
     }
 
     #[test]

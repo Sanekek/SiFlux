@@ -378,7 +378,7 @@ impl App {
                     .show(&mut inspector, |ui| self.monitor.inspector(ui, stale));
             } else if self.monitor.analyzer.available() {
                 if stale {
-                    inspector.colored_label(Color32::YELLOW, "Previous snapshot");
+                    inspector.colored_label(AMBER, "Previous snapshot");
                 }
                 inspector.strong("Sampled GPIO");
                 inspector.label(

@@ -167,10 +167,13 @@ void loop(){digitalWrite(42,!digitalRead(0));delay(1);}";
                 std::thread::sleep(Duration::from_millis(15));
             }
         }
+        let built = op.take_built();
         op.panel(1);
         let result = job.join().unwrap();
         assert!(result.is_ok(), "{result:?} {:?}", op.0.diagnostics);
         assert_eq!(passed, 5);
+        let log = built.as_ref().and_then(|built| built["compiler_output"].as_str());
+        assert!(log.is_some_and(|log| log.contains("Global variables use ")), "{built:?}");
     });
     Ok(())
 }

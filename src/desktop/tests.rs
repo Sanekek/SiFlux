@@ -265,6 +265,9 @@ void loop() {}";
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(op.debug_state().stop.is_some());
+        let built = op.take_built().expect("the build is known while the sketch runs");
+        assert!(built["compiler_output"].as_str().is_some_and(|log| log.contains("Global variables use ")));
+        assert!(op.take_built().is_none());
         op.panel(1);
         run.join().unwrap()
     });

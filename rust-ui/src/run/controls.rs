@@ -43,20 +43,37 @@ pub(super) fn span(ui: &mut Ui, label: &str, width: f32) -> Response {
 }
 
 /// Pauses the plot or follows the run again. `live` says whether more can arrive.
-pub(super) fn follow(ui: &mut Ui, follows: bool, live: bool) -> Response {
-    let (name, tip) =
-        if follows { ("Live", "Pause the plot (Space)") } else { ("Paused", "Back to live (Space)") };
+/// Returns whether the person wants the other of the two.
+pub(super) fn follow(ui: &mut Ui, follows: bool, live: bool) -> bool {
+    let (name, tip) = match (live, follows) {
+        (true, true) => ("Live", "Pause the plot (Space)"),
+        (true, false) => ("Paused", "Back to live (Space)"),
+        (false, true) => ("Stopped", "Nothing new arrives"),
+        (false, false) => ("Stopped", "Go to the end (Space)"),
+    };
     let button = quiet(ui, name, 86., false).on_hover_text(tip);
     let left = button.rect.left_center() + vec2(9., 0.);
-    if follows {
-        ui.painter().circle_filled(left + vec2(3.5, 0.), 3.5, if live { TEAL } else { FAINT });
+    if !live {
+        ui.painter().rect_filled(Rect::from_center_size(left + vec2(3.5, 0.), Vec2::splat(7.)), 1., FAINT);
+    } else if follows {
+        ui.painter().circle_filled(left + vec2(3.5, 0.), 3.5, TEAL);
     } else {
         for x in [1., 6.] {
             ui.painter().vline(left.x + x, Rangef::point(left.y).expand(4.5), Stroke::new(2.5_f32, AMBER));
         }
     }
     text(ui.painter(), left + vec2(14., 0.), Align2::LEFT_CENTER, name, TEXT, INK);
-    button
+    button.clicked() && (live || !follows)
+}
+
+/// Copies what is on screen.
+pub(super) fn copy_icon(p: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.25_f32, color);
+    let at = |(x, y)| center + vec2(x, y) * 0.92;
+    let back = [(-6.5, 5.), (-6.5, -7.), (-6., -8.), (1., -8.), (2., -7.)];
+    p.add(Shape::line(back.map(at).to_vec(), stroke));
+    let front = [(-4., -5.5), (2.5, -5.5), (6.5, -1.5), (6.5, 7.), (5.5, 8.), (-3., 8.), (-4., 7.)];
+    p.add(Shape::closed_line(front.map(at).to_vec(), stroke));
 }
 
 /// What the mouse and the keys do, below the rows of a menu.

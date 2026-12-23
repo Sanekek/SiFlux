@@ -292,6 +292,7 @@ pub(super) fn build(
         result["flash_offsets"] =
             json!({"bootloader":bootloader_offset(chip)?,"partitions":32768,"ota":57344,"application":65536});
         write_json(dir, "build.json", &result)?;
+        share_build(control, &result);
         qemu::run(control, root, dir, sketch, pins, &mut result)?;
     } else {
         write_json(dir, "build.json", &result)?;

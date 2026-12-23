@@ -1,70 +1,49 @@
 use super::*;
 use std::time::{Duration, Instant};
-#[test]
-#[ignore = "simulator avr: wiring and conflicts, boards 1, 4, 7 and so on"]
-fn check_wiring_1() -> Result<()> {
-    check_wiring(0)
-}
 
-#[test]
-#[ignore = "simulator avr: wiring and conflicts, boards 2, 5, 8 and so on"]
-fn check_wiring_2() -> Result<()> {
-    check_wiring(1)
-}
-
-#[test]
-#[ignore = "simulator avr: wiring and conflicts, boards 3, 6, 9 and so on"]
-fn check_wiring_3() -> Result<()> {
-    check_wiring(2)
-}
-
-/// Checks every third board. Together the tests check all of them, and they can run at once.
-fn check_wiring(first: usize) -> Result<()> {
+pub(super) fn check_wiring(board: &crate::boards::Board) -> Result<()> {
     let tools = live::wiring_test_tools()?;
-    let boards = crate::boards::BOARDS.iter();
-    let boards = boards.filter_map(|board| Some((board, crate::design::gpio_count(board.id)?)));
-    for (board, count) in boards.skip(first).step_by(3) {
-        let input = count - 1;
-        let output = count - 2;
-        let graph = json!({"version":2,"parts":{"uno":crate::design::wiring_kind(board.id),"sw":"Pushbutton","led":"LED","r":"Resistor"},
+    let count = crate::design::gpio_count(board.id).unwrap();
+    let input = count - 1;
+    let output = count - 2;
+    let graph = json!({"version":2,"parts":{"uno":crate::design::wiring_kind(board.id),"sw":"Pushbutton","led":"LED","r":"Resistor"},
         "layout":{"uno":[0,0],"sw":[200,0],"led":[200,100],"r":[200,200]},
         "wires":[["sw.A",format!("uno.D{input}")],["sw.B","uno.GND"],["r.1",format!("uno.D{output}")],["r.2","led.A"],["led.K","uno.GND"]]});
-        let serial = if matches!(board.pins, crate::boards::Pins::Micro | crate::boards::Pins::Leonardo) {
-            "Serial1"
-        } else {
-            "Serial"
-        };
-        for mode in ["INPUT_PULLUP", "OUTPUT"] {
-            let source = format!(
-                "void setup() {{ pinMode({input},{mode}); pinMode({output},OUTPUT); {serial}.begin(9600); {serial}.write('W'); }}\nvoid loop() {{ digitalWrite({output},!digitalRead({input})); }}"
-            );
-            let (sketch, _) = prepared(&serde_json::to_vec(
-                &json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"probe":input,"circuit":graph}),
-            )?)?;
-            let result = tools.desktop(&Control::default(), &sketch);
-            if mode == "OUTPUT" {
-                assert!(result.is_err_and(|e| e.to_string().contains("Driver conflict")), "{}", board.id);
-                continue;
-            }
-            let value = result?;
-            // Arduino's code for the 32U4 always starts USB.
-            let missing =
-                if serial == "Serial1" { json!(["USB, which Serial uses on this chip"]) } else { Value::Null };
-            assert_eq!(value["not_simulated"], missing, "{}", board.id);
-            let probe = &value["probe"];
-            eprintln!(
-                "{} {} {}",
-                value["run"],
-                probe["pins"][format!("D{input}")],
-                probe["pins"][format!("D{output}")]
-            );
-            assert_eq!(probe["uart"], json!([87]));
-            assert_eq!(probe["pins"].as_object().unwrap().len(), count as usize);
-            for (pin, driven) in [(input, false), (output, true)] {
-                let states = probe["pins"][format!("D{pin}")]["samples"].as_array().unwrap();
-                let levels = states.iter().filter(|v| v[1] == driven).map(|v| v[2] == true).collect::<Vec<_>>();
-                assert!(levels.ends_with(&[!driven, driven, !driven]), "{states:?}");
-            }
+    let serial = if matches!(board.pins, crate::boards::Pins::Micro | crate::boards::Pins::Leonardo) {
+        "Serial1"
+    } else {
+        "Serial"
+    };
+    for mode in ["INPUT_PULLUP", "OUTPUT"] {
+        let source = format!(
+            "void setup() {{ pinMode({input},{mode}); pinMode({output},OUTPUT); {serial}.begin(9600); {serial}.write('W'); }}\nvoid loop() {{ digitalWrite({output},!digitalRead({input})); }}"
+        );
+        let (sketch, _) = prepared(&serde_json::to_vec(
+            &json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"probe":input,"circuit":graph}),
+        )?)?;
+        let result = tools.desktop(&Control::default(), &sketch);
+        if mode == "OUTPUT" {
+            assert!(result.is_err_and(|e| e.to_string().contains("Driver conflict")), "{}", board.id);
+            continue;
+        }
+        let value = result?;
+        // Arduino's code for the 32U4 always starts USB.
+        let missing =
+            if serial == "Serial1" { json!(["USB, which Serial uses on this chip"]) } else { Value::Null };
+        assert_eq!(value["not_simulated"], missing, "{}", board.id);
+        let probe = &value["probe"];
+        eprintln!(
+            "{} {} {}",
+            value["run"],
+            probe["pins"][format!("D{input}")],
+            probe["pins"][format!("D{output}")]
+        );
+        assert_eq!(probe["uart"], json!([87]));
+        assert_eq!(probe["pins"].as_object().unwrap().len(), count as usize);
+        for (pin, driven) in [(input, false), (output, true)] {
+            let states = probe["pins"][format!("D{pin}")]["samples"].as_array().unwrap();
+            let levels = states.iter().filter(|v| v[1] == driven).map(|v| v[2] == true).collect::<Vec<_>>();
+            assert!(levels.ends_with(&[!driven, driven, !driven]), "{states:?}");
         }
     }
     Ok(())

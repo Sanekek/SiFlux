@@ -92,7 +92,7 @@ jobs:
         if: runner.os == 'macOS'
         run: softwareupdate --install-rosetta --agree-to-license
       - name: Build the tests
-        run: cargo test --workspace --locked --offline --no-run
+        run: cargo test -p embedded-lab -p siflux --locked --offline --no-run
       - name: Install the Arduino compiler like the app does
         run: |
           case $RUNNER_OS in

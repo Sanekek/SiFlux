@@ -1,3 +1,4 @@
+mod boards;
 #[cfg(target_os = "linux")]
 mod esp_wiring;
 mod inputs;
@@ -319,106 +320,6 @@ fn desktop_targets_enforce_simulation_capabilities() {
 }
 
 #[test]
-#[ignore = "simulator avr: ATmega328P at 16 MHz"]
-fn check_atmega328p_sketches() {
-    check_profiles("328P", &["nano", "nano-old", "pro", "mini", "diecimila"], 16_000_000);
-}
-
-#[test]
-#[ignore = "simulator avr: ATmega328P at 8 MHz"]
-fn check_atmega328p_8mhz() {
-    check_profiles("328P", &["pro328-8", "lilypad", "fio"], 8_000_000);
-}
-
-#[test]
-#[ignore = "simulator avr: ATmega168"]
-fn check_atmega168() {
-    check_profiles("168", &["nano168", "pro168", "mini168", "diecimila168"], 16_000_000);
-    check_profiles("168", &["pro168-8", "lilypad168"], 8_000_000);
-}
-
-#[test]
-#[ignore = "simulator avr: Mega"]
-fn check_mega_sketches() {
-    check_profiles("2560", &["mega2560"], 16_000_000);
-    check_profiles("1280", &["mega1280"], 16_000_000);
-}
-
-#[test]
-#[ignore = "simulator avr: ATmega32U4"]
-fn check_atmega32u4() {
-    check_profiles("32U4", &["leonardo", "micro"], 16_000_000);
-}
-
-fn check_profiles(cpu: &str, ids: &[&str], hz: u64) {
-    let (pin, uart) = match cpu {
-        "1280" | "2560" => ("B7", 0),
-        "32U4" => ("C7", 1),
-        _ => ("B5", 0),
-    };
-    let mut fixture = include_str!("../../fixtures/2hz.ino").replace("B5", pin);
-    if cpu == "32U4" {
-        fixture = fixture
-            .replace("DDRB", "DDRC")
-            .replace("PORTB", "PORTC")
-            .replace("int main() {", "int main() {\n  Serial1.begin(9600);\n  Serial1.write('U');");
-    }
-    let source = format!(
-        "#include <Arduino.h>\n#if !defined(__AVR_ATmega{cpu}__) || F_CPU != {hz}L || LED_BUILTIN != 13\n#error Wrong target\n#endif\n{}",
-        fixture
-    );
-    for id in ids {
-        let profile = crate::boards::BOARDS.iter().find(|b| b.id == *id).unwrap();
-        let data = json!({"board":profile.id,"source":source,"tabs":{},"simulate":true});
-        let result = request(&Control::default(), &serde_json::to_vec(&data).unwrap()).unwrap();
-        assert_eq!(result["board"], profile.fqbn);
-        assert_eq!(result["measurement"]["verdict"], "pass", "{result}");
-        let path = std::path::PathBuf::from(std::env::var_os("SIFLUX_TOOLS").unwrap())
-            .join("runs")
-            .join(result["run"].as_str().unwrap())
-            .join("manifest.json");
-        let manifest: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        let mcu = format!("atmega{}", cpu.to_ascii_lowercase());
-        assert_eq!(manifest["observation"]["direction"], format!("driver of {pin}"));
-        assert_eq!(manifest["observation"]["level"], format!("level of {pin}"));
-        assert_eq!(result["measurement"]["pin"], format!("D13/P{pin}"));
-        assert_eq!(manifest["observation"]["uart"], format!("UART{uart}, bytes when sent"));
-        if cpu == "32U4" {
-            assert_eq!(result["measurement"]["uart_port"], "Serial1");
-            assert_eq!(result["measurement"]["uart"], json!(b"U"));
-        }
-        assert!(result["measurement"]["not_simulated"].is_null(), "{result}");
-        assert_eq!(manifest["mcu"], mcu);
-        assert_eq!(manifest["flags"]["mcu"], mcu);
-        assert_eq!(result["measurement"]["backend"], format!("SiFlux AVR {} ({mcu})", siflux_avr::VERSION));
-        assert_eq!(result["measurement"]["clock_hz"], hz);
-        assert_eq!(result["measurement"]["end_exclusive"], 4 * hz);
-        assert_eq!(manifest["flags"]["F_CPU"], format!("{hz}L"));
-        assert_eq!(manifest["observation"]["score_from_cycle"], hz / 2);
-        assert_eq!(manifest["summary"]["measured"], result["measurement"]["measured"]);
-        assert_eq!(manifest["board"], profile.fqbn);
-        assert_eq!(manifest["build_args"], result["build_args"]);
-    }
-}
-
-#[test]
-#[ignore = "simulator avr: builds"]
-fn compile_avr_targets() {
-    for (board, macro_name, cpu, analog) in
-        [("nano", "NANO", "328P", 8), ("mega2560", "MEGA2560", "2560", 16), ("leonardo", "LEONARDO", "32U4", 12)]
-    {
-        let source = format!(
-            "#if !defined(ARDUINO_AVR_{macro_name}) || !defined(__AVR_ATmega{cpu}__) || NUM_ANALOG_INPUTS != {analog}\n#error Wrong target\n#endif\nvoid setup() {{ pinMode(LED_BUILTIN, OUTPUT); }}\nvoid loop() {{}}\n"
-        );
-        let data = json!({"board":board,"source":source,"tabs":{},"simulate":false});
-        let result = request(&Control::default(), &serde_json::to_vec(&data).unwrap()).unwrap();
-        assert_eq!(result["board"], result["build_args"][6]);
-        assert!(result["flash_bytes"].as_u64().unwrap() > 0);
-        assert!(result.get("measurement").is_none());
-    }
-}
-
-#[test]
 #[ignore = "simulator avr: builds with a library"]
 fn compile_with_project_library() {
     let source = "#include <Blinker.h>\nvoid setup() { blinker_begin(); }\nvoid loop() {}\n";
@@ -458,62 +359,6 @@ fn library_snapshots_are_validated_before_tool_access() {
     let ok = json!([{"dir":"L","files":{"src/a.h":"#pragma once\n"}}]);
     let data = json!({"board":"uno","source":"","tabs":{},"libraries":ok,"simulate":false});
     assert_eq!(Sketch::parse(&serde_json::to_vec(&data).unwrap()).unwrap().libraries.len(), 1);
-}
-
-#[test]
-#[ignore = "simulator avr: builds variants 1, 4, 7 and so on"]
-fn compile_avr_variants_1() {
-    compile_avr_variants(0);
-}
-
-#[test]
-#[ignore = "simulator avr: builds variants 2, 5, 8 and so on"]
-fn compile_avr_variants_2() {
-    compile_avr_variants(1);
-}
-
-#[test]
-#[ignore = "simulator avr: builds variants 3, 6, 9 and so on"]
-fn compile_avr_variants_3() {
-    compile_avr_variants(2);
-}
-
-/// Builds for every third variant. Together the tests build all of them, and they can run at once.
-fn compile_avr_variants(first: usize) {
-    let mut failures = Vec::new();
-    let variants = [
-        ("nano-old", "NANO", "328P", 16, 8),
-        ("nano168", "NANO", "168", 16, 8),
-        ("mega1280", "MEGA", "1280", 16, 16),
-        ("micro", "MICRO", "32U4", 16, 12),
-        ("pro", "PRO", "328P", 16, 8),
-        ("pro328-8", "PRO", "328P", 8, 8),
-        ("pro168", "PRO", "168", 16, 8),
-        ("pro168-8", "PRO", "168", 8, 8),
-        ("mini", "MINI", "328P", 16, 8),
-        ("mini168", "MINI", "168", 16, 8),
-        ("diecimila", "DUEMILANOVE", "328P", 16, 6),
-        ("diecimila168", "DUEMILANOVE", "168", 16, 6),
-        ("lilypad", "LILYPAD", "328P", 8, 6),
-        ("lilypad168", "LILYPAD", "168", 8, 6),
-        ("fio", "FIO", "328P", 8, 8),
-    ];
-    for (board, family, cpu, mhz, analog) in variants.into_iter().skip(first).step_by(3) {
-        let source = format!(
-            "#include <Arduino.h>\n#if !defined(ARDUINO_AVR_{family}) || !defined(__AVR_ATmega{cpu}__) || F_CPU != {mhz}000000L || NUM_ANALOG_INPUTS != {analog}\n#error Wrong target\n#endif\nvoid setup() {{ pinMode(LED_BUILTIN, OUTPUT); }}\nvoid loop() {{}}\n"
-        );
-        let data = json!({"board":board,"source":source,"tabs":{},"simulate":false});
-        match request(&Control::default(), &serde_json::to_vec(&data).unwrap()) {
-            Ok(result) => {
-                assert_eq!(result["board"], result["build_args"][6]);
-                assert!(result["flash_bytes"].as_u64().unwrap() > 0);
-                assert!(result.get("measurement").is_none());
-                eprintln!("{board} {} {}", result["run"], result["flash_bytes"]);
-            }
-            Err(error) => failures.push(format!("{board}: {error}")),
-        }
-    }
-    assert!(failures.is_empty(), "{failures:?}");
 }
 
 #[test]

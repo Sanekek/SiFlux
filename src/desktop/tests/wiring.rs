@@ -1,11 +1,35 @@
 use super::*;
 use std::time::{Duration, Instant};
 #[test]
-#[ignore = "simulator avr: wiring and conflicts"]
-fn check_wiring() -> Result<()> {
+#[ignore = "simulator avr: wiring and conflicts, boards 1, 5, 9 and so on"]
+fn check_wiring_1() -> Result<()> {
+    check_wiring(0)
+}
+
+#[test]
+#[ignore = "simulator avr: wiring and conflicts, boards 2, 6, 10 and so on"]
+fn check_wiring_2() -> Result<()> {
+    check_wiring(1)
+}
+
+#[test]
+#[ignore = "simulator avr: wiring and conflicts, boards 3, 7, 11 and so on"]
+fn check_wiring_3() -> Result<()> {
+    check_wiring(2)
+}
+
+#[test]
+#[ignore = "simulator avr: wiring and conflicts, boards 4, 8, 12 and so on"]
+fn check_wiring_4() -> Result<()> {
+    check_wiring(3)
+}
+
+/// Checks every fourth board. Together the tests check all of them, and they can run at once.
+fn check_wiring(first: usize) -> Result<()> {
     let tools = live::wiring_test_tools()?;
-    for board in crate::boards::BOARDS {
-        let Some(count) = crate::design::gpio_count(board.id) else { continue };
+    let boards = crate::boards::BOARDS.iter();
+    let boards = boards.filter_map(|board| Some((board, crate::design::gpio_count(board.id)?)));
+    for (board, count) in boards.skip(first).step_by(4) {
         let input = count - 1;
         let output = count - 2;
         let graph = json!({"version":2,"parts":{"uno":crate::design::wiring_kind(board.id),"sw":"Pushbutton","led":"LED","r":"Resistor"},

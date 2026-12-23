@@ -52,3 +52,7 @@ debug = 0
 # Simulated seconds are hundreds of millions of steps. Unoptimized tests would crawl.
 [profile.dev.package.siflux-avr]
 opt-level = 3
+
+# The same goes for unpacking the compiler.
+[profile.dev.package.libbz2-rs-sys]
+opt-level = 3

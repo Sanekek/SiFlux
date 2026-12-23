@@ -442,10 +442,27 @@ fn library_snapshots_are_validated_before_tool_access() {
 }
 
 #[test]
-#[ignore = "simulator avr: builds every variant"]
-fn compile_avr_variants() {
+#[ignore = "simulator avr: builds variants 1, 4, 7 and so on"]
+fn compile_avr_variants_1() {
+    compile_avr_variants(0);
+}
+
+#[test]
+#[ignore = "simulator avr: builds variants 2, 5, 8 and so on"]
+fn compile_avr_variants_2() {
+    compile_avr_variants(1);
+}
+
+#[test]
+#[ignore = "simulator avr: builds variants 3, 6, 9 and so on"]
+fn compile_avr_variants_3() {
+    compile_avr_variants(2);
+}
+
+/// Builds for every third variant. Together the tests build all of them, and they can run at once.
+fn compile_avr_variants(first: usize) {
     let mut failures = Vec::new();
-    for (board, family, cpu, mhz, analog) in [
+    let variants = [
         ("nano-old", "NANO", "328P", 16, 8),
         ("nano168", "NANO", "168", 16, 8),
         ("mega1280", "MEGA", "1280", 16, 16),
@@ -461,7 +478,8 @@ fn compile_avr_variants() {
         ("lilypad", "LILYPAD", "328P", 8, 6),
         ("lilypad168", "LILYPAD", "168", 8, 6),
         ("fio", "FIO", "328P", 8, 8),
-    ] {
+    ];
+    for (board, family, cpu, mhz, analog) in variants.into_iter().skip(first).step_by(3) {
         let source = format!(
             "#include <Arduino.h>\n#if !defined(ARDUINO_AVR_{family}) || !defined(__AVR_ATmega{cpu}__) || F_CPU != {mhz}000000L || NUM_ANALOG_INPUTS != {analog}\n#error Wrong target\n#endif\nvoid setup() {{ pinMode(LED_BUILTIN, OUTPUT); }}\nvoid loop() {{}}\n"
         );

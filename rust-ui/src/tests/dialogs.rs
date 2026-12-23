@@ -228,3 +228,30 @@ fn a_new_sketch_is_named_and_saved_from_the_keyboard() {
     frame(&mut app, &ctx, vec![]);
     assert!(app.dialog.is_some() && ctx.wants_keyboard_input() && app.notice != "Saved");
 }
+
+#[test]
+fn preferences_open_steadily_and_keep_their_buttons_in_small_windows() {
+    for height in [822., 550.] {
+        let (_fixture, mut app, ctx) = desktop();
+        app.dialog = Some(Dialog::Preferences {
+            dev: false,
+            ai_disabled: false,
+            save_chats: true,
+            confirm_hardware: false,
+        });
+        let window = Rect::from_min_size(Pos2::ZERO, vec2(1362., height));
+        let mut frame = || {
+            let input = RawInput { screen_rect: Some(window), ..Default::default() };
+            let out = ctx.run(input, |ctx| app.dialog(ctx));
+            ["Preferences", "Apply", "Cancel"]
+                .map(|label| text_shapes(out.clone()).find(|(text, ..)| text == label).map(|(_, rect, _)| rect))
+        };
+        frame();
+        let shown = frame();
+        assert!(
+            shown.iter().all(|rect| rect.is_some_and(|rect| window.contains_rect(rect))),
+            "{height}: {shown:?}"
+        );
+        assert_eq!(frame(), shown, "{height}: it moved after it opened");
+    }
+}

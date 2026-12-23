@@ -40,6 +40,9 @@ pub struct Preferences {
     bridge: bool,
     #[serde(default = "enabled")]
     save_chats: bool,
+    /// Replies may ask for calculations, which cost more requests.
+    #[serde(default = "enabled")]
+    calculates: bool,
     #[serde(default)]
     code: CodePrefs,
 }
@@ -113,6 +116,7 @@ impl App {
             confirm_hardware: self.confirm_hardware,
             bridge: self.bridge.enabled,
             save_chats: self.save_chats,
+            calculates: self.agent.calculates(),
             on_board: self.on_board,
             code: CodePrefs {
                 font_size: self.editor.font_size,
@@ -153,6 +157,7 @@ impl App {
         self.confirm_hardware = prefs.confirm_hardware;
         self.bridge.enabled = prefs.bridge;
         self.save_chats = prefs.save_chats;
+        self.agent.set_calculates(prefs.calculates);
         self.on_board = prefs.on_board;
         self.language.enabled = prefs.code.helper;
         self.editor.font_size = prefs.code.font_size.clamp(*FONT_SIZES.start(), *FONT_SIZES.end());

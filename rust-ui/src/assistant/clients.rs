@@ -9,7 +9,10 @@ pub mod sandbox;
 
 use crate::{
     Result,
-    assistant::provider::{Model, Progress, Provider, Report},
+    assistant::{
+        api,
+        provider::{Model, Progress, Provider, Report},
+    },
 };
 use sandbox::Finished;
 use serde_json::Value;
@@ -156,7 +159,7 @@ mod tests {
             std::fs::create_dir(work.join("account"))?;
             let mut cmd = claude::command(work)?;
             cmd.env_remove("ANTHROPIC_API_KEY").env("CLAUDE_CONFIG_DIR", work.join("account"));
-            claude::configure(&mut cmd, Some("opus"), Some("low"));
+            claude::configure(&mut cmd, Some("opus"), Some("low"), true);
             let done = sandbox::supervise(
                 &mut cmd,
                 "Claude Code",
@@ -173,7 +176,8 @@ mod tests {
         let models = opencode::models(&stop).unwrap();
         assert!(models.iter().all(|m| m.contains('/')));
         // An unknown provider fails inside OpenCode, after Landlock and flag parsing.
-        let error = opencode::request("Say ok", "siflux-missing/none", &stop, &|_| {}).unwrap_err().to_string();
+        let error =
+            opencode::request("Say ok", "siflux-missing/none", false, &stop, &|_| {}).unwrap_err().to_string();
         assert!(!error.contains("Cannot start"), "{error}");
     }
 }

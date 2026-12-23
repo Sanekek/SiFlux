@@ -215,6 +215,38 @@ fn circuit_review_matches_switch_fixture_and_keeps_edits_pending() {
 }
 
 #[test]
+fn a_review_shows_what_the_change_does_to_the_circuit() {
+    let (_fixture, mut app, ctx) = desktop();
+    let mut project = Project::new("Circuit");
+    project.graph = Some(json!({"version":2,"parts":{"uno":"Uno Rev3","r":"Resistor","l":"LED"},
+        "layout":{"uno":[61,37],"r":[400,100],"l":[600,100]},"properties":{"r":{"ohms":330}},
+        "wires":[["l.A","r.2"],["l.K","uno.GND"],["r.1","uno.D13"]]}));
+    app.replace(project, false).unwrap();
+    let mut reply = answer();
+    let mut review = |app: &mut App, ohms: &str| {
+        reply["parts"] = json!([{"id":"r","kind":"Resistor","x":400,"y":100,"rotation":0,"value":ohms}]);
+        app.receive_agent(&reply.to_string()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let shown = labels(frame(app, &ctx, vec![]));
+            if !shown.contains("Calculating…") {
+                return shown;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let worse = review(&mut app, "47");
+    for text in ["New: l gets", "The limit is 30 mA", "every state tried", " mA → ", "new problem"] {
+        assert!(worse.contains(text), "{text} missing from {worse}");
+    }
+    app.decide_wiring(true);
+    let better = review(&mut app, "330");
+    assert!(better.contains("Solved: l gets") && better.contains("No problems found"), "{better}");
+    assert!(!better.contains("new problem") && better.contains("Wiring edit"), "{better}");
+}
+
+#[test]
 fn offline_wiring_review_works_with_both_sidebars_hidden() {
     let fixture = Fixture::new();
     let mut app = fixture.app();

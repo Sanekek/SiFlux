@@ -764,6 +764,99 @@ fn turbo_wiring_and_new_chat_reset() {
     assert!(!app.agent.turbo && app.agent.messages.is_empty());
 }
 
+/// An LED on D13 whose resistor is too small.
+fn dim_circuit() -> Project {
+    let mut project = Project::new("Circuit");
+    project.graph = Some(json!({"version":2,"parts":{"uno":"Uno Rev3","r":"Resistor","l":"LED"},
+        "layout":{"uno":[61,37],"r":[400,100],"l":[600,100]},"properties":{"r":{"ohms":47}},
+        "wires":[["l.A","r.2"],["l.K","uno.GND"],["r.1","uno.D13"]]}));
+    project
+}
+
+fn resistor(ohms: &str) -> Value {
+    json!([{"id":"r","kind":"Resistor","x":400,"y":100,"rotation":0,"value":ohms,"start":""}])
+}
+
+#[test]
+fn the_assistant_calculates_first_and_its_question_never_applies() {
+    let (fixture, mut app, ctx) = desktop();
+    app.replace(dim_circuit(), false).unwrap();
+    app.agent.turbo = true;
+    let base = app.project.clone();
+    let mut question = answer();
+    question["calculate"] = json!([{"states":[]}]);
+    question["parts"] = resistor("330");
+    question["files"] = json!([{"name":base.main(),"text":"// not yet"}]);
+    // Even in Turbo a question changes nothing.
+    app.agent.scripted = Some(format!("{question}\n{}", answer()));
+    app.send_agent("Is the LED safe?", ctx.clone()).unwrap();
+    finish_reply(&mut app, &ctx);
+    assert_eq!(app.agent.messages[1].1, "Hello!");
+    assert!(app.project == base && app.agent.build.is_none() && app.agent.edits.is_empty());
+    // The answer to it does, like any other proposal.
+    let mut fix = answer();
+    fix["parts"] = resistor("330");
+    app.agent.scripted = Some(format!("{question}\n{question}\n{fix}"));
+    app.send_agent("Fix it", ctx.clone()).unwrap();
+    finish_reply(&mut app, &ctx);
+    assert_eq!(app.project.graph.as_ref().unwrap()["properties"]["r"]["ohms"], 330);
+    // A third question gets no more requests and is refused.
+    let fixed = app.project.clone();
+    app.agent.scripted = Some(format!("{question}\n{question}\n{question}\n{fix}"));
+    app.send_agent("Again", ctx.clone()).unwrap();
+    finish_reply(&mut app, &ctx);
+    assert!(app.agent.status.contains("No more calculations"), "{}", app.agent.status);
+    assert_eq!(app.project, fixed);
+    // Turned off in Preferences, each message is one request.
+    app.dialog =
+        Some(Dialog::Preferences { dev: false, ai_disabled: false, save_chats: true, confirm_hardware: false });
+    dialog_click(&mut app, &ctx, "Let the assistant calculate circuits before it answers");
+    dialog_click(&mut app, &ctx, "Apply");
+    assert!(!app.agent.calculates());
+    app.agent.scripted = Some(format!("{question}\n{fix}"));
+    app.send_agent("Once more", ctx.clone()).unwrap();
+    finish_reply(&mut app, &ctx);
+    assert!(app.agent.status.contains("No more calculations"), "{}", app.agent.status);
+    drop(app);
+    assert!(!fixture.app().agent.calculates(), "the choice is remembered");
+}
+
+#[test]
+fn mcp_clients_calculate_without_a_review() {
+    use crate::assistant::bridge::Call;
+    let (_fixture, mut app, _ctx) = desktop();
+    app.replace(dim_circuit(), false).unwrap();
+    let base = app.project.clone();
+    app.bridge.approved.push((1, base.name.clone()));
+    let call = |app: &mut App, tool: &str, arguments: Value| {
+        let (call, answer) = Call::new(1, "Test".into(), tool.into(), arguments);
+        app.bridge_call(call);
+        answer.recv_timeout(Duration::from_secs(10)).unwrap()
+    };
+    let project = call(&mut app, "get_project", json!({}))["ok"].clone();
+    assert!(project["rules"].as_str().unwrap().contains("analyze_circuit"));
+    let revision = &project["revision"];
+    // Reading values does not wait for a review or another dialog.
+    app.dialog = Some(Dialog::Proposal(String::new()));
+    let milliamps = |reply: &Value, case: usize| reply["ok"]["cases"][case]["milliamps"]["l"].as_f64().unwrap();
+    let now = call(&mut app, "analyze_circuit", json!({"revision":revision}));
+    assert!(milliamps(&now, 0) > 30. && now["ok"]["check"]["findings"][0]["severity"] == "error", "{now}");
+    let cases = json!([{"states":[]},{"states":[{"id":"uno.D13","state":"low"}]}]);
+    let changed = json!({"revision":revision,"calculate":cases,"parts":resistor("330")});
+    let next = call(&mut app, "analyze_circuit", changed);
+    assert!(milliamps(&next, 0) < 15. && milliamps(&next, 1) == 0., "{next}");
+    for (arguments, expected) in [
+        (json!({}), "changed since get_project"),
+        (json!({"revision":"old"}), "changed since get_project"),
+        (json!({"revision":revision,"action":"build"}), "takes no action"),
+        (json!({"revision":revision,"calculate":[{"states":[{"id":"x","state":"on"}]}]}), "x has no state"),
+    ] {
+        let refused = call(&mut app, "analyze_circuit", arguments);
+        assert!(refused["error"].as_str().unwrap().contains(expected), "{refused}");
+    }
+    assert!(app.project == base && app.agent.pending.is_none());
+}
+
 #[test]
 fn stale_and_cancelled_replies_never_apply() {
     let (_fixture, mut app, ctx) = desktop();

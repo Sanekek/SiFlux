@@ -354,7 +354,8 @@ impl Project {
     pub fn review(&self, reply: &str, free: bool) -> Result<(Self, Edit)> {
         self.response(reply, free, false)?.edit.ok_or_else(|| "No changes".into())
     }
-    pub fn response(&self, reply: &str, free: bool, agent: bool) -> Result<Reply> {
+    /// Validates a reply against what it may change. `calculate` allows it to ask for a calculation.
+    fn checked(&self, reply: &str, free: bool, agent: bool, calculate: bool) -> Result<Value> {
         if reply.len() > 1_000_000 {
             return Err("Proposal exceeds 1 MB".into());
         }
@@ -364,8 +365,19 @@ impl Project {
         } else {
             json!(["none"])
         };
-        let scope = json!({"free":free,"graph":self.graph,"editable":editable,"actions":actions});
-        let mut checked = desktop::project(format!("[{scope},{reply}]").as_bytes())?;
+        let scope = json!({"free":free,"graph":self.graph,"editable":editable,"actions":actions,
+            "calculate":calculate});
+        desktop::project(format!("[{scope},{reply}]").as_bytes())
+    }
+    /// The circuit and states that a reply asks to calculate. Nothing of it is a proposal.
+    pub fn calculation(&self, reply: &str, free: bool) -> Result<(Value, Vec<BTreeMap<String, String>>)> {
+        let mut checked = self.checked(reply, free, true, true)?;
+        let graph = checked["design"].get_mut("graph").map(Value::take).or_else(|| self.graph.clone());
+        let graph = graph.ok_or("This project has no circuit to calculate")?;
+        Ok((graph, serde_json::from_value(checked["calculate"].take())?))
+    }
+    pub fn response(&self, reply: &str, free: bool, agent: bool) -> Result<Reply> {
+        let mut checked = self.checked(reply, free, agent, false)?;
         let mut response = Reply {
             summary: serde_json::from_value(checked["summary"].take())?,
             action: serde_json::from_value(checked["action"].take())?,

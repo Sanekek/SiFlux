@@ -32,6 +32,26 @@ Assistants cannot build, run, upload, open ports, delete files, add libraries
 or use a shell. One request runs at a time, with a 1 MiB prompt and a 256 KiB
 reply. Old exchanges are left out when the history no longer fits.
 
+## Calculated circuits
+
+Assistants get numbers from the [circuit check](simulation.md#circuit-check)
+instead of estimating them.
+
+- **Every request** about a circuit carries its voltages, currents and exceeded
+  limits. This costs no extra request.
+- **Before it answers**, an assistant can ask what a circuit would do: other
+  states, other values or other wiring. One question compares up to 8 cases.
+  SiFlux calculates a copy and sends the result in another request. Nothing of
+  the question applies, not even in Turbo.
+- **Every wiring review** starts with what the change does: new and solved
+  problems, and currents before and after. A new problem also shows beside
+  **Accept**.
+
+One message causes at most two such extra requests. **Edit → Preferences… → Let
+the assistant calculate circuits before it answers** turns them off. The last
+request offers no calculation, and a reply that still asks for one is refused.
+Values are calculated with ideal parts and never prove that a circuit is safe.
+
 ## Backends
 
 | Backend | Connection | Minimum | Sign-in |
@@ -152,6 +172,7 @@ the status bar says so and opens the same window.
 | Tool | Effect |
 | --- | --- |
 | `get_project` | Board, firmware files, wiring, part and pin lists, revision |
+| `analyze_circuit` | Voltages, currents and exceeded limits of the wiring, or of a change to it. Changes nothing and needs no review |
 | `propose_changes` | Opens a review. Refused for stale revisions or while busy |
 | `review_status` | `pending_review`, `accepted`, `rejected` or `closed` |
 
@@ -165,10 +186,11 @@ two clients, 2 MiB requests, 4 MiB answers, 170 s per call. MCP versions
 
 All backends have offline tests with scripted replies. Live, validated project
 edits have run on Codex, Claude Code (plan), OpenCode (`big-pickle`),
-Antigravity and Ollama (`qwen3.5:4b`). A keyed Gemini reply was confirmed by the
-user. Still open: LM Studio, keyed Anthropic, OpenAI and OpenRouter replies, an
-API-billed Claude Code reply, larger projects, and Claude Desktop or Cursor
-against a running window.
+Antigravity and Ollama (`qwen3.5:4b`). The same Ollama model also asked for a
+calculation and used its result. A keyed Gemini reply was confirmed by the user.
+Still open: calculations with the other backends, LM Studio, keyed Anthropic,
+OpenAI and OpenRouter replies, an API-billed Claude Code reply, larger projects,
+and Claude Desktop or Cursor against a running window.
 
 Opt-in live tests use your signed-in accounts and are ignored by default:
 

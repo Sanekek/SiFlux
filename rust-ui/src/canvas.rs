@@ -8,6 +8,7 @@ mod analog;
 mod board;
 mod buzzer;
 mod control;
+mod effect;
 pub(crate) use buzzer::Buzzer;
 use control::Level;
 pub(crate) use control::start_position;

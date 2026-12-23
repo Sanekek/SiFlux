@@ -1,6 +1,9 @@
 //! Linux transport for the separately installed official client.
 pub use crate::assistant::provider::{Progress, Report};
-use crate::{Result, assistant::clients::sandbox, assistant::provider::Model};
+use crate::{
+    Result,
+    assistant::{api, clients::sandbox, provider::Model},
+};
 use std::{
     fs,
     io::{self, BufRead, BufReader, Read, Write},
@@ -238,11 +241,12 @@ pub fn request(
     prompt: &str,
     model: Option<&str>,
     effort: Option<&str>,
+    calculate: bool,
     stop: &AtomicBool,
     report: Report<'_>,
 ) -> Result<String> {
     with_client(stop, |work, mut cmd| {
-        fs::write(work.join("reply.json"), include_str!("../reply.json"))?;
+        fs::write(work.join("reply.json"), api::reply(calculate).to_string())?;
         configure(&mut cmd, model, effort);
         report(Progress::Stage("Starting Codex"));
         supervise(&mut cmd, Some(prompt), stop, Duration::from_secs(120), Some(report))
@@ -429,7 +433,6 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["--sandbox", "read-only"]));
         assert!(args.contains(&"--ignore-user-config"));
         assert!(args.contains(&"--json"));
-        let _: serde_json::Value = serde_json::from_str(include_str!("../reply.json")).unwrap();
     }
 
     #[test]

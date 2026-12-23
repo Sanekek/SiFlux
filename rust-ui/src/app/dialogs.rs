@@ -332,6 +332,9 @@ impl App {
             }
             Dialog::Preferences { dev, ai_disabled, save_chats, confirm_hardware } => {
                 ui.heading("Preferences");
+                // A small window scrolls the choices and keeps the buttons in view.
+                let room = ui.ctx().content_rect().height() - 170.;
+                ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let Editor { font_size, tab_width, .. } = &mut self.editor;
                     ui.label("Code text size");
@@ -360,6 +363,11 @@ impl App {
                         ))
                         .wrap(),
                     );
+                    let mut calculates = self.agent.calculates();
+                    ui.checkbox(&mut calculates, "Let the assistant calculate circuits before it answers")
+                        .on_hover_text("Calculated values of the open circuit are sent either way.");
+                    self.agent.set_calculates(calculates);
+                    ui.label("Up to two more requests per message, at your plan or API costs.");
                 });
                 ui.horizontal(|ui| {
                     let (status, color) = self.external_apps_status();
@@ -393,6 +401,7 @@ impl App {
                     )
                     .wrap(),
                 );
+                });
                 if ui.button("Apply").clicked() {
                     match self.apply_preferences(*dev, *ai_disabled, *save_chats, *confirm_hardware) {
                         Ok(()) => {

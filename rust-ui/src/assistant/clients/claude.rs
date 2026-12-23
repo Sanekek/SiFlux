@@ -70,9 +70,9 @@ fn restrict(cmd: &mut Command) {
         .args(["--no-session-persistence", "--permission-mode", "dontAsk", "--permission-prompts", "none"]);
 }
 
-pub(super) fn configure(cmd: &mut Command, model: Option<&str>, effort: Option<&str>) {
+pub(super) fn configure(cmd: &mut Command, model: Option<&str>, effort: Option<&str>, calculate: bool) {
     restrict(cmd);
-    cmd.args(["--json-schema", include_str!("../reply.json")]).args([
+    cmd.args(["--json-schema", &api::reply(calculate).to_string()]).args([
         "--max-turns",
         "4",
         "--system-prompt",
@@ -209,6 +209,7 @@ pub fn request(
     prompt: &str,
     model: Option<&str>,
     effort: Option<&str>,
+    calculate: bool,
     stop: &AtomicBool,
     report: Report<'_>,
 ) -> Result<String> {
@@ -225,7 +226,7 @@ pub fn request(
         })?;
         sign_in(&done.output?)?;
         let mut cmd = command(work)?;
-        configure(&mut cmd, model, effort);
+        configure(&mut cmd, model, effort, calculate);
         report(Progress::Stage("Starting Claude Code"));
         let done = sandbox::supervise(&mut cmd, NAME, Some(prompt), stop, TURN, |out, _| read_turn(out, report))?;
         reply(done, NAME)
@@ -256,7 +257,7 @@ mod tests {
     #[test]
     fn claude_code_runs_without_tools_settings_or_sessions() {
         let mut cmd = Command::new("/bin/false");
-        configure(&mut cmd, Some("opus"), Some("high"));
+        configure(&mut cmd, Some("opus"), Some("high"), true);
         let args = cmd.get_args().map(|a| a.to_str().unwrap()).collect::<Vec<_>>();
         for pair in [["--tools", ""], ["--model", "opus"], ["--effort", "high"], ["--permission-mode", "dontAsk"]]
         {
@@ -268,7 +269,7 @@ mod tests {
         let schema = args[args.iter().position(|a| *a == "--json-schema").unwrap() + 1];
         let _: Value = serde_json::from_str(schema).unwrap();
         let mut cmd = Command::new("/bin/false");
-        configure(&mut cmd, None, None);
+        configure(&mut cmd, None, None, false);
         assert!(!cmd.get_args().any(|a| a == "--model" || a == "--effort"));
     }
 
@@ -363,7 +364,7 @@ mod tests {
         let stop = AtomicBool::default();
         let (seen, result) = {
             let seen = Mutex::new(Vec::new());
-            let result = request("Say hello in summary. Make no edits.", None, None, &stop, &|event| {
+            let result = request("Say hello in summary. Make no edits.", None, None, false, &stop, &|event| {
                 let (Progress::Stage(text) | Progress::Commentary(text)) = event;
                 seen.lock().unwrap().push(text.to_owned());
             });

@@ -297,8 +297,23 @@ pub fn models(api: Api, host: Host, key: Option<&str>, stop: &AtomicBool) -> Res
     Ok(parse_models(api, &body).ok_or_else(|| format!("{} sent an invalid model list.", api.name()))?)
 }
 
+/// Takes a field out of the reply schema.
+pub fn without(schema: &mut Value, field: &str) {
+    schema["properties"].as_object_mut().expect("reply schema has properties").remove(field);
+    schema["required"].as_array_mut().expect("reply schema lists required fields").retain(|f| f != field);
+}
+
+/// What a reply contains. It can ask for a calculation only while another reply may follow.
+pub fn reply(calculate: bool) -> Value {
+    let mut schema = serde_json::from_str(include_str!("reply.json")).expect("valid reply schema");
+    if !calculate {
+        without(&mut schema, "calculate");
+    }
+    schema
+}
+
 /// The reply schema with local references expanded for grammar samplers.
-pub fn schema() -> Value {
+pub fn schema(calculate: bool) -> Value {
     fn expand(value: &mut Value, defs: &Value) {
         match value {
             Value::Object(map) => {
@@ -313,16 +328,17 @@ pub fn schema() -> Value {
             _ => {}
         }
     }
-    let mut schema: Value = serde_json::from_str(include_str!("reply.json")).expect("valid reply schema");
+    let mut schema = reply(calculate);
     let defs = schema.as_object_mut().and_then(|s| s.remove("$defs")).unwrap_or_default();
     expand(&mut schema, &defs);
     schema
 }
 
-pub fn body(api: Api, model: &str, effort: Option<&str>, prompt: &str) -> Value {
+pub fn body(api: Api, model: &str, effort: Option<&str>, prompt: &str, calculate: bool) -> Value {
+    let schema = schema(calculate);
     let messages = json!([{"role": "user", "content": prompt}]);
     let openai_format = json!({"type": "json_schema",
-        "json_schema": {"name": "siflux_reply", "strict": true, "schema": schema()}});
+        "json_schema": {"name": "siflux_reply", "strict": true, "schema": schema}});
     match api {
         Api::Ollama => {
             // Ollama truncates prompts beyond its default context window.
@@ -330,7 +346,7 @@ pub fn body(api: Api, model: &str, effort: Option<&str>, prompt: &str) -> Value 
             let context = tokens.div_ceil(4096).saturating_mul(4096).clamp(8192, 131072);
             // Reasoning models otherwise spend the reply budget before the JSON.
             // Models without reasoning accept false; only true is rejected.
-            json!({"model": model, "messages": messages, "stream": true, "format": schema(), "think": false,
+            json!({"model": model, "messages": messages, "stream": true, "format": schema, "think": false,
                    "options": {"temperature": 0, "num_ctx": context}})
         }
         Api::LmStudio => json!({"model": model, "messages": messages, "stream": true, "temperature": 0,
@@ -342,7 +358,7 @@ pub fn body(api: Api, model: &str, effort: Option<&str>, prompt: &str) -> Value 
             "response_format": openai_format, "provider": {"require_parameters": true}}),
         Api::Anthropic => {
             let mut body = json!({"model": model, "max_tokens": 64000, "stream": true, "messages": messages,
-                "output_config": {"format": {"type": "json_schema", "schema": schema()}}});
+                "output_config": {"format": {"type": "json_schema", "schema": schema}}});
             if let Some(effort) = effort {
                 body["output_config"]["effort"] = json!(effort);
             }
@@ -354,7 +370,7 @@ pub fn body(api: Api, model: &str, effort: Option<&str>, prompt: &str) -> Value 
         Api::Gemini => {
             // Google keeps requests for later turns unless told not to.
             let mut body = json!({"model": model, "input": prompt, "stream": true, "store": false,
-                "response_format": {"type": "text", "mime_type": "application/json", "schema": schema()}});
+                "response_format": {"type": "text", "mime_type": "application/json", "schema": schema}});
             if let Some(effort) = effort {
                 body["generation_config"] = json!({"thinking_level": effort});
             }
@@ -557,14 +573,16 @@ pub struct Request<'a> {
     pub model: &'a str,
     pub effort: Option<&'a str>,
     pub prompt: &'a str,
+    /// The reply may ask for a calculation.
+    pub calculate: bool,
 }
 
 pub fn chat(request: &Request<'_>, stop: &AtomicBool, report: Report<'_>) -> Result<String> {
-    let Request { api, host, key, model, effort, prompt } = *request;
+    let Request { api, host, key, model, effort, prompt, calculate } = *request;
     if api.remote() && key.is_none() {
         return Err(format!("Add your {} API key first.", api.name()).into());
     }
-    let body = serde_json::to_vec(&body(api, model, effort, prompt))?;
+    let body = serde_json::to_vec(&body(api, model, effort, prompt, calculate))?;
     let mut headers = api.headers(key);
     if api == Api::Anthropic && FALLBACKS.contains(&model) {
         headers.push(("anthropic-beta", Zeroizing::new("server-side-fallback-2026-07-01".into())));
@@ -632,7 +650,7 @@ mod tests {
     }
 
     fn request<'a>(api: Api, port: u16, key: Option<&'a str>, model: &'a str) -> Request<'a> {
-        Request { api, host: Host::Loopback(port), key, model, effort: None, prompt: "hello" }
+        Request { api, host: Host::Loopback(port), key, model, effort: None, prompt: "hello", calculate: false }
     }
 
     // Remote dialects are exercised over loopback; TLS is covered in http.rs.
@@ -771,23 +789,23 @@ mod tests {
 
     #[test]
     fn request_bodies_force_the_reply_schema() {
-        let schema = schema();
+        let schema = schema(true);
         assert!(!schema.to_string().contains("$ref") && schema.get("$defs").is_none());
         assert_eq!(schema["properties"]["connect"]["items"]["required"], json!(["a", "b"]));
-        let ollama = body(Api::Ollama, "smollm:135m", None, &"x".repeat(300_000));
+        let ollama = body(Api::Ollama, "smollm:135m", None, &"x".repeat(300_000), true);
         assert_eq!((&ollama["model"], &ollama["stream"]), (&json!("smollm:135m"), &json!(true)));
         assert_eq!(ollama["format"], schema);
         assert_eq!(ollama["think"], false);
         assert_eq!(ollama["options"]["num_ctx"], 110592);
-        assert_eq!(body(Api::Ollama, "m", None, "hi")["options"]["num_ctx"], 8192);
-        let lmstudio = body(Api::LmStudio, "qwen", None, "hi");
+        assert_eq!(body(Api::Ollama, "m", None, "hi", true)["options"]["num_ctx"], 8192);
+        let lmstudio = body(Api::LmStudio, "qwen", None, "hi", true);
         assert_eq!(lmstudio["response_format"]["json_schema"]["schema"], schema);
         assert_eq!(lmstudio["messages"][0], json!({"role": "user", "content": "hi"}));
-        let openai = body(Api::OpenAi, "gpt-6.3-astra", None, "hi");
+        let openai = body(Api::OpenAi, "gpt-6.3-astra", None, "hi", true);
         assert_eq!(openai["response_format"]["json_schema"]["strict"], true);
         assert!(openai.get("temperature").is_none() && openai.get("provider").is_none());
-        assert_eq!(body(Api::OpenRouter, "a/b", None, "hi")["provider"]["require_parameters"], true);
-        let claude = body(Api::Anthropic, "claude-opus-5-6", Some("high"), "hi");
+        assert_eq!(body(Api::OpenRouter, "a/b", None, "hi", true)["provider"]["require_parameters"], true);
+        let claude = body(Api::Anthropic, "claude-opus-5-6", Some("high"), "hi", true);
         assert_eq!(
             claude["output_config"],
             json!({"format": {"type": "json_schema", "schema": schema}, "effort": "high"})
@@ -797,16 +815,21 @@ mod tests {
             (&json!(64000), &json!(true), &json!("default"))
         );
         assert!(claude.get("temperature").is_none() && claude.get("thinking").is_none());
-        let other = body(Api::Anthropic, "claude-haiku-5-5", None, "hi");
+        let other = body(Api::Anthropic, "claude-haiku-5-5", None, "hi", true);
         assert!(other.get("fallbacks").is_none() && other["output_config"].get("effort").is_none());
-        let gemini = body(Api::Gemini, "gemini-helium", None, "hi");
+        let gemini = body(Api::Gemini, "gemini-helium", None, "hi", true);
         assert_eq!(
             gemini,
             json!({"model": "gemini-helium", "input": "hi", "stream": true, "store": false,
                 "response_format": {"type": "text", "mime_type": "application/json", "schema": schema}})
         );
-        let gemini = body(Api::Gemini, "gemini-helium", Some("xhigh"), "hi");
+        let gemini = body(Api::Gemini, "gemini-helium", Some("xhigh"), "hi", true);
         assert_eq!(gemini["generation_config"], json!({"thinking_level": "xhigh"}));
+        // The last request of a message offers no further calculation.
+        let last = &body(Api::Ollama, "m", None, "hi", false)["format"];
+        assert!(schema["properties"]["calculate"].is_object() && last["properties"]["calculate"].is_null());
+        assert_eq!(last["required"].as_array().unwrap().len() + 1, schema["required"].as_array().unwrap().len());
+        assert!(!last.to_string().contains("calculate"));
     }
 
     #[test]
@@ -999,8 +1022,15 @@ mod tests {
         let names = models(Api::Ollama, Api::Ollama.host(), None, &stop).unwrap();
         let model = std::env::var("SIFLUX_OLLAMA_MODEL").unwrap_or_else(|_| names[0].id.clone());
         let prompt = "Reply with summary \"OK\" and no changes.";
-        let request =
-            Request { api: Api::Ollama, host: Api::Ollama.host(), key: None, model: &model, effort: None, prompt };
+        let request = Request {
+            api: Api::Ollama,
+            host: Api::Ollama.host(),
+            key: None,
+            model: &model,
+            effort: None,
+            prompt,
+            calculate: false,
+        };
         let reply: Value = serde_json::from_str(&chat(&request, &stop, &|_| {}).unwrap()).unwrap();
         assert!(reply["summary"].is_string(), "{reply}");
     }
@@ -1026,6 +1056,7 @@ mod tests {
             model: "gemini-helium",
             effort: None,
             prompt: "hello",
+            calculate: false,
         };
         let error = chat(&wrong, &stop, &|_| {}).unwrap_err().to_string();
         assert!(error.contains("HTTP 400") && error.contains("Check the API key"), "{error}");

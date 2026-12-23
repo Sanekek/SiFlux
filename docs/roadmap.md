@@ -7,7 +7,7 @@
 | AVR simulation | All 19 boards | |
 | ESP32 simulation | All 9 profiles. S2 is a prototype | |
 | Assistant | [Five backends](assistant.md#verified-so-far) with live replies | The other backends, larger projects |
-| MCP bridge | Offline tests | A real client against a running window |
+| MCP bridge | Offline tests, a scripted client against a running window | Claude Desktop or Cursor against a running window |
 | Uploads and serial | One Mega 2560, one classic ESP32 | Uno, native USB, other boards. See [hardware](hardware.md) |
 | Measurement | | Compare D13 of the uploaded bytes with an external instrument |
 | Release | | License, notices, support matrix |

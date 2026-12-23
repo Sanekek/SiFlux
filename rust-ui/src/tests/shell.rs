@@ -552,6 +552,7 @@ fn a_pin_lights_up_in_code_and_wiring() {
     app.open_view(View::Both);
     app.wiring = false;
     let settle = |app: &mut App| {
+        app.canvas.settle_routes();
         for _ in 0..4 {
             frame(app, &ctx, vec![]);
         }

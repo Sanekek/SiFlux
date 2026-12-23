@@ -128,8 +128,9 @@ brightness and sound pressure are not modeled.
 ### Circuit check
 
 The engine can also calculate a circuit that is not finished, and check every
-state it can reach. The desktop does not show it yet. It is
-`desktop::analog::Bench`, with `values` for one state and `check` for all.
+state it can reach. Wiring reviews and [assistants](assistant.md#calculated-circuits)
+use it. The wiring view does not show it yet. It is `desktop::analog::Bench`,
+with `values` for one state and `check` for all.
 
 - **States.** Pins that switch something are tried LOW and HIGH, contacts open and
   closed, and sliders at five positions of their range. The wiring decides what a

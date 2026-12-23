@@ -1,6 +1,7 @@
 //! AI assistant: providers, prompts, replies, chats and the MCP bridge.
 pub mod api;
 pub mod bridge;
+pub mod calculate;
 pub mod chats;
 pub mod clients;
 pub mod keys;
@@ -10,11 +11,18 @@ pub mod provider;
 
 use crate::{
     App, Project, Result,
-    assistant::provider::{Catalog, Choice, Model, Progress, Provider},
+    assistant::{
+        calculate::Circuit,
+        provider::{Catalog, Choice, Model, Progress, Provider},
+    },
     project::{Edit, store::chats::Build},
 };
 use eframe::egui::Context;
 use serde_json::{Value, json};
+
+/// Explains the calculated values that every request about a circuit carries.
+const CALCULATED: &str = "calculated holds voltages, currents and exceeded limits of the wiring as it is, with outputs HIGH and parts as they start, and a check of all states. Quote these numbers instead of estimating your own, say that they are calculated with ideal parts, and never call a circuit safe.";
+const CALCULATE: &str = r#"To answer what-if questions about the circuit, and before you propose wiring or part values, let SiFlux calculate them: put up to 8 cases in calculate. A case lists states by id: low, high, input, pullup or pulldown for wired pins such as uno.D3, and on, off or a number for parts, as in start. What you leave out keeps its usual state, so {"states":[]} is the usual case. For a resistor, battery or other part without states, a number is its value in that case, in the unit of parts, so {"states":[{"id":"r1","state":"220"}]} tries 220 ohms and several cases compare values. The check of all states uses the values in parts. While calculate is filled, parts, remove, disconnect and connect only describe the circuit to calculate. Nothing is proposed or applied. The results return under calculations and you reply again. This works at most twice per message, so leave calculate empty in the reply that answers or proposes."#;
 
 /// Prompts above this are refused; it is about the context window of current models.
 const MAX_PROMPT: usize = 1 << 20;
@@ -88,6 +96,7 @@ pub struct Pending {
 pub struct Agent {
     pub limits: crate::assistant::limits::Limits,
     job: Option<Job>,
+    /// Replies for tests, one per line and request.
     #[cfg(test)]
     pub scripted: Option<String>,
     pub provider: Provider,
@@ -101,6 +110,8 @@ pub struct Agent {
     /// The thinking level the user picked, kept while a model does not accept it.
     pub effort: Option<&'static str>,
     pub chat_only: bool,
+    /// Never sends another request to calculate what a reply asks for.
+    single: bool,
     pub turbo: bool,
     pub messages: Vec<(String, String)>,
     /// Suggested terminal commands, by the index of the reply they belong to.
@@ -253,6 +264,17 @@ impl Agent {
             // Antigravity's own conversation can hold project files.
             self.session = Arc::default();
             self.turbo &= !chat_only;
+        }
+    }
+    /// Whether replies may ask for calculations, which cost more requests.
+    pub fn calculates(&self) -> bool {
+        !self.single
+    }
+    pub fn set_calculates(&mut self, calculates: bool) {
+        if calculates != self.calculates() {
+            self.single = !calculates;
+            // Antigravity's own conversation knows the earlier instructions.
+            self.session = Arc::default();
         }
     }
     pub fn cancel(&self) {
@@ -417,7 +439,7 @@ impl Agent {
             .partition(|(index, _)| !self.chat_only || self.chat_questions.contains(index));
         let history: Vec<_> = history.into_iter().map(|(_, pair)| pair).collect();
         let mut data = json!({"request":text});
-        let mut wiring = "";
+        let mut wiring = String::new();
         let scope = if self.chat_only {
             "Chat only. Answer in summary. No edits or actions."
         } else {
@@ -425,7 +447,13 @@ impl Agent {
             for (key, value) in context.as_object().into_iter().flatten() {
                 data[key] = value.clone();
             }
-            wiring = guidance;
+            wiring = guidance.into();
+            if project.graph.is_some() {
+                wiring = format!("{wiring}\n{CALCULATED}");
+                if self.calculates() {
+                    wiring = format!("{wiring} {CALCULATE}");
+                }
+            }
             let standalone = project.standalone_only();
             if standalone {
                 "For requested changes return full replacements of changed existing firmware files only. AGENTS.md is read-only guidance. Only edit wiring when a graph is present. Request build for firmware changes. This saved example is standalone only. Do not request check."
@@ -499,6 +527,11 @@ impl App {
                 format!("No {label} model available. Install or load a model, then click No models below to check again.")
             }
         })?;
+        let circuit = (!agent.chat_only && self.project.graph.is_some()).then(|| Circuit {
+            project: self.project.clone(),
+            free: self.canvas.free,
+            rounds: if agent.calculates() { calculate::ROUNDS } else { 0 },
+        });
         let choice = Choice { effort: agent.level(&model), name: model.id, key, session: agent.session.clone() };
         let prompt = agent.prompt(&self.project, &self.board, text)?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -528,14 +561,18 @@ impl App {
                 }
                 ctx.request_repaint();
             };
-            let request = || provider.request(&prompt, &choice, &flag, &report).map_err(|e| e.to_string());
-            #[cfg(test)]
-            let answer = {
-                let _ = request;
-                scripted.ok_or_else(|| "No scripted response".to_string())
+            let send = |prompt: &str, calculate: bool| {
+                provider.request(prompt, &choice, calculate, &flag, &report).map_err(|e| e.to_string())
             };
-            #[cfg(not(test))]
-            let answer = request();
+            #[cfg(test)]
+            let send = {
+                let _ = send;
+                let mut replies = scripted.iter().flat_map(|replies| replies.lines());
+                move |_: &str, _: bool| {
+                    replies.next().map(str::to_owned).ok_or_else(|| "No scripted response".to_string())
+                }
+            };
+            let answer = calculate::converse(circuit, prompt, &flag, &report, send);
             ctx.request_repaint();
             answer
         })?;
@@ -947,7 +984,7 @@ mod tests {
     fn live_claude_code_suggests_commands() {
         let stop = std::sync::atomic::AtomicBool::default();
         live_command_reply("Claude Code", |prompt| {
-            crate::assistant::clients::claude::request(prompt, None, None, &stop, &|_| {})
+            crate::assistant::clients::claude::request(prompt, None, None, true, &stop, &|_| {})
         });
     }
 
@@ -957,7 +994,7 @@ mod tests {
         let model = std::env::var("SIFLUX_OPENCODE_MODEL").unwrap_or_else(|_| "opencode/big-pickle".into());
         let stop = std::sync::atomic::AtomicBool::default();
         live_command_reply(&model, |prompt| {
-            crate::assistant::clients::opencode::request(prompt, &model, &stop, &|_| {})
+            crate::assistant::clients::opencode::request(prompt, &model, true, &stop, &|_| {})
         });
     }
 
@@ -970,9 +1007,53 @@ mod tests {
             .unwrap_or_else(|_| api::models(Api::Ollama, Api::Ollama.host(), None, &stop).unwrap()[0].id.clone());
         live_project_reply(&model, |prompt| {
             let host = Api::Ollama.host();
-            let request = api::Request { api: Api::Ollama, host, key: None, model: &model, effort: None, prompt };
+            let request = api::Request {
+                api: Api::Ollama,
+                host,
+                key: None,
+                model: &model,
+                effort: None,
+                prompt,
+                calculate: true,
+            };
             api::chat(&request, &stop, &|_| {})
         });
+    }
+
+    #[test]
+    #[ignore = "host: Ollama with a chat model"]
+    fn live_ollama_calculates_before_it_answers() {
+        use crate::assistant::api::{self, Api};
+        let stop = AtomicBool::default();
+        let host = Api::Ollama.host();
+        let model = std::env::var("SIFLUX_OLLAMA_MODEL")
+            .unwrap_or_else(|_| api::models(Api::Ollama, host, None, &stop).unwrap()[0].id.clone());
+        let mut project = Project::new("Circuit");
+        project.graph = Some(json!({"version":2,"parts":{"uno":"Uno Rev3","r":"Resistor","l":"LED"},
+            "layout":{"uno":[61,37],"r":[400,100],"l":[600,100]},"properties":{"r":{"ohms":47}},
+            "wires":[["l.A","r.2"],["l.K","uno.GND"],["r.1","uno.D13"]]}));
+        let question = "How many mA would the LED l get if r were 1000 ohms instead? Calculate it, then answer. \
+            Do not propose the change.";
+        let prompt = Agent::default().prompt(&project, "uno", question).unwrap();
+        let (mut requests, mut last) = (0, String::new());
+        let circuit = Circuit { project: project.clone(), free: false, rounds: calculate::ROUNDS };
+        let reply = calculate::converse(Some(circuit), prompt, &stop, &|_| {}, |prompt, calculate| {
+            requests += 1;
+            last = prompt.into();
+            let started = Instant::now();
+            let request =
+                api::Request { api: Api::Ollama, host, key: None, model: &model, effort: None, prompt, calculate };
+            let reply = api::chat(&request, &stop, &|_| {}).map_err(|e| e.to_string())?;
+            eprintln!("{model} request {requests}, {} bytes, {:?}: {reply}", prompt.len(), started.elapsed());
+            Ok(reply)
+        });
+        let response = project.response(&reply.unwrap(), false, true).unwrap();
+        let data: Value = serde_json::from_str(last.lines().last().unwrap()).unwrap();
+        let done = data["calculations"]["done"].as_array().expect("a calculation before the answer");
+        let milliamps = done.iter().find_map(|done| done["result"]["cases"][0]["milliamps"]["l"].as_f64());
+        assert!((2. ..4.).contains(&milliamps.expect("a question that could be calculated")), "{done:?}");
+        // How well the answer uses it depends on the model.
+        eprintln!("{milliamps:?} mA, {requests} requests: {}", response.summary);
     }
 
     #[test]
@@ -980,7 +1061,7 @@ mod tests {
     fn live_claude_code_answers_a_project_prompt() {
         let stop = std::sync::atomic::AtomicBool::default();
         live_project_reply("Claude Code", |prompt| {
-            crate::assistant::clients::claude::request(prompt, None, None, &stop, &|_| {})
+            crate::assistant::clients::claude::request(prompt, None, None, true, &stop, &|_| {})
         });
     }
 
@@ -989,7 +1070,7 @@ mod tests {
     fn live_codex_answers_a_project_prompt() {
         let stop = std::sync::atomic::AtomicBool::default();
         live_project_reply("Codex", |prompt| {
-            crate::assistant::clients::codex::request(prompt, None, None, &stop, &|_| {})
+            crate::assistant::clients::codex::request(prompt, None, None, true, &stop, &|_| {})
         });
     }
 
@@ -1052,7 +1133,7 @@ mod tests {
         let model = std::env::var("SIFLUX_OPENCODE_MODEL").unwrap_or_else(|_| "opencode/big-pickle".into());
         let stop = std::sync::atomic::AtomicBool::default();
         live_project_reply(&model, |prompt| {
-            crate::assistant::clients::opencode::request(prompt, &model, &stop, &|_| {})
+            crate::assistant::clients::opencode::request(prompt, &model, true, &stop, &|_| {})
         });
     }
 

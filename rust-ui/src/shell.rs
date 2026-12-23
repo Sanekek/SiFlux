@@ -260,7 +260,7 @@ impl App {
     fn sidebar(&mut self, ui: &mut Ui) {
         ui.set_min_size(ui.max_rect().size());
         let r = ui.max_rect();
-        if let Some(pending) = &self.agent.pending {
+        if let Some(pending) = &mut self.agent.pending {
             tab(ui, 0., "Changes", 90., true);
             let mut body =
                 pane(ui, Rect::from_min_max(r.min + vec2(16., 54.), r.max - vec2(14., 12.)), "change-list");

@@ -91,7 +91,8 @@ def main():
     kind, (number, parts) = options.kind, options.part
     source = installation()
     # Cargo lists the binaries in any order, but all computers have to split the tests alike.
-    queue = sorted(tests(wanted(kind, options.name_filter)), key=lambda test: (test[1], test[2]))
+    # The names of the slowest AVR tests come last. They start first, so that none runs alone at the end.
+    queue = sorted(tests(wanted(kind, options.name_filter)), key=lambda test: (test[1], test[2]), reverse=True)
     # Neighbours are often alike and slow, so they go to different parts.
     queue = queue[number - 1 :: parts]
     if not queue:

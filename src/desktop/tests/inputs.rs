@@ -231,9 +231,8 @@ fn firmware_avr_adc_3() -> Result<()> {
 /// Checks every third board. Together the tests check all of them, and they can run at once.
 fn firmware_avr_adc(first: usize) -> Result<()> {
     let tools = live::wiring_test_tools()?;
-    let boards = crate::boards::BOARDS.iter().filter(|b| crate::design::gpio_count(b.id).is_some());
-    assert_eq!(boards.clone().count(), 19);
-    for board in boards.skip(first).step_by(3) {
+    assert_eq!(avr_boards().count(), 19);
+    for board in avr_boards().skip(first).step_by(3) {
         let (graph, count, reference) = adc_graph(board);
         let serial = if matches!(board.id, "leonardo" | "micro") { "Serial1" } else { "Serial" };
         let source = format!(
@@ -375,43 +374,63 @@ fn contact_polarity_and_required_resistors() {
 }
 
 #[test]
-#[ignore = "simulator avr: input modes and pulls"]
-fn firmware_input_modes_avr() -> Result<()> {
-    firmware_input_modes(|pins| !matches!(pins, crate::boards::Pins::Esp32(_)))
+#[ignore = "simulator avr: input modes and pulls on boards 1, 4, 7 and so on"]
+fn firmware_input_modes_avr_1() -> Result<()> {
+    firmware_input_modes(avr_boards().step_by(3))
+}
+
+#[test]
+#[ignore = "simulator avr: input modes and pulls on boards 2, 5, 8 and so on"]
+fn firmware_input_modes_avr_2() -> Result<()> {
+    firmware_input_modes(avr_boards().skip(1).step_by(3))
+}
+
+#[test]
+#[ignore = "simulator avr: input modes and pulls on boards 3, 6, 9 and so on"]
+fn firmware_input_modes_avr_3() -> Result<()> {
+    firmware_input_modes(avr_boards().skip(2).step_by(3))
 }
 
 #[test]
 #[ignore = "simulator esp32: input modes and pulls on classic ESP32 boards"]
 fn firmware_input_modes_esp32() -> Result<()> {
-    firmware_input_modes(|pins| pins == crate::boards::Pins::Esp32(0))
+    firmware_input_modes(esp_boards(0))
 }
 
 #[test]
 #[ignore = "simulator esp32: input modes and pulls on ESP32-S2"]
 fn firmware_input_modes_s2() -> Result<()> {
-    firmware_input_modes(|pins| pins == crate::boards::Pins::Esp32(2))
+    firmware_input_modes(esp_boards(2))
 }
 
 #[test]
 #[ignore = "simulator esp32: input modes and pulls on ESP32-S3"]
 fn firmware_input_modes_s3() -> Result<()> {
-    firmware_input_modes(|pins| pins == crate::boards::Pins::Esp32(9))
+    firmware_input_modes(esp_boards(9))
 }
 
 #[test]
 #[ignore = "simulator esp32: input modes and pulls on ESP32-C3"]
 fn firmware_input_modes_c3() -> Result<()> {
-    firmware_input_modes(|pins| pins == crate::boards::Pins::Esp32(5))
+    firmware_input_modes(esp_boards(5))
 }
 
 #[test]
 #[ignore = "simulator esp32: input modes and pulls on ESP32-C6"]
 fn firmware_input_modes_c6() -> Result<()> {
-    firmware_input_modes(|pins| pins == crate::boards::Pins::Esp32(13))
+    firmware_input_modes(esp_boards(13))
 }
 
-fn firmware_input_modes(wanted: fn(crate::boards::Pins) -> bool) -> Result<()> {
-    for board in crate::boards::BOARDS.iter().filter(|b| wanted(b.pins)) {
+fn avr_boards() -> impl Iterator<Item = &'static crate::boards::Board> {
+    crate::boards::BOARDS.iter().filter(|board| !matches!(board.pins, crate::boards::Pins::Esp32(_)))
+}
+
+fn esp_boards(chip: u16) -> impl Iterator<Item = &'static crate::boards::Board> {
+    crate::boards::BOARDS.iter().filter(move |board| board.pins == crate::boards::Pins::Esp32(chip))
+}
+
+fn firmware_input_modes(boards: impl Iterator<Item = &'static crate::boards::Board>) -> Result<()> {
+    for board in boards {
         let esp = crate::design::esp_gpio(board.id).is_some();
         let tools = if esp { live::esp_wiring_tools()? } else { live::wiring_test_tools()? };
         let prefix = if esp { "GPIO" } else { "D" };

@@ -215,8 +215,8 @@ impl Bench {
         };
         let supply = if low_voltage(board) { "uno.3V3" } else { "uno.5V" };
         let place = match (kind, label) {
-            // The module of a relay needs 5 V everywhere.
-            ("Relay", "VCC") => "uno.5V",
+            // The module of a relay and a servo need 5 V everywhere.
+            ("Relay" | "Servo", "VCC") => "uno.5V",
             (_, "VCC") => supply,
             (_, "GND") | ("LED" | "RGB LED", "K") | ("Buzzer" | "Battery", "-") => "uno.GND",
             ("Potentiometer", "1" | "2") => {

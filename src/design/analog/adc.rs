@@ -58,6 +58,11 @@ impl Plan {
         for id in &ids {
             let kind = graph.parts.remove(id).ok_or("Missing ADC component")?;
             match component(&kind).0 {
+                kind if pulsed(kind) => {
+                    return Err(format!(
+                        "Wire {id} ({kind}) to digital pins. Fix: move it from the analog input to a pin whose name starts with D."
+                    ));
+                }
                 kind if handle(kind).is_some() => {
                     controls.insert(id.clone(), kind.to_owned());
                 }

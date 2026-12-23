@@ -17,7 +17,7 @@ pub fn lead(kind: &str) -> f32 {
 }
 /// Parts with a terminal below them.
 pub fn low(kind: &str) -> bool {
-    matches!(kind, "Potentiometer" | "Slide switch") || kind.ends_with(" sensor")
+    !tall(kind) && (matches!(kind, "Potentiometer" | "Slide switch") || kind.ends_with(" sensor"))
 }
 /// Parts with rows of terminals on their sides.
 pub fn tall(kind: &str) -> bool {
@@ -27,8 +27,9 @@ pub fn tall(kind: &str) -> bool {
 pub fn row(kind: &str, terminal: usize) -> Option<(f32, f32)> {
     const ROWS: [f32; 3] = [-40., 0., 40.];
     match (kind, terminal) {
-        ("RGB LED" | "Relay", 0..3) => Some((-1., ROWS[terminal])),
+        ("RGB LED" | "Relay" | "Servo" | "Distance sensor", 0..3) => Some((-1., ROWS[terminal])),
         ("RGB LED", 3) => Some((1., 0.)),
+        ("Distance sensor", 3) => Some((1., 40.)),
         ("Relay", 3..6) => Some((1., ROWS[terminal - 3])),
         _ => None,
     }
@@ -48,10 +49,12 @@ pub struct State {
     pub setting: Option<f32>,
     /// Which of red, green and blue shine.
     pub colors: [bool; 3],
+    /// Where the arm of a servo stands.
+    pub degrees: f32,
 }
 impl Default for State {
     fn default() -> Self {
-        Self { lit: false, tint: rgb(0xeb9388), setting: None, colors: [false; 3] }
+        Self { lit: false, tint: rgb(0xeb9388), setting: None, colors: [false; 3], degrees: 90. }
     }
 }
 pub fn icon(p: &Painter, mid: Pos2, kind: &str) {
@@ -65,11 +68,13 @@ pub fn draw(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, state: State) 
     paint(p, mid, kind, z, deg, lead(kind), state);
 }
 fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state: State) {
-    let State { lit, tint, setting, colors } = state;
+    let State { lit, tint, setting, colors, degrees } = state;
     let point = |x: f32, y: f32| mid + rotate(vec2(x, y), deg) * z;
     let highlight = lit
-        && (matches!(kind, "Buzzer" | "Potentiometer" | "Photoresistor" | "Thermistor" | "Relay" | "DC motor")
-            || kind.ends_with(" sensor"));
+        && (matches!(
+            kind,
+            "Buzzer" | "Potentiometer" | "Photoresistor" | "Thermistor" | "Relay" | "DC motor" | "Servo"
+        ) || kind.ends_with(" sensor"));
     let ink = Stroke::new(2.2 * z, if highlight { rgb(0x48d4be) } else { rgb(0xe1e3e6) });
     let line = |x, y, u, v| {
         p.line_segment([point(x, y), point(u, v)], ink);
@@ -78,9 +83,10 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
         line(-span, 0., -gap, 0.);
         line(gap, 0., span, 0.);
     };
-    let rect = |x: f32, y: f32| {
-        p.rect_stroke(Rect::from_two_pos(point(-x, -y), point(x, y)), 0., ink, StrokeKind::Middle);
+    let rect_at = |x: f32, y: f32, u: f32, v: f32| {
+        p.rect_stroke(Rect::from_two_pos(point(x, y), point(u, v)), 0., ink, StrokeKind::Middle);
     };
+    let rect = |x: f32, y: f32| rect_at(-x, -y, x, y);
     match kind {
         "kit" => {
             let body = Rect::from_two_pos(point(-61., -107.), point(61., 107.));
@@ -164,6 +170,41 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
             line(span, 0., 6., 0.);
             p.circle_filled(point(6., 0.), 3. * z, ink.color);
             line(6., 0., 20., if lit { -16. } else { 16. });
+        }
+        "Servo" => {
+            for y in [-40., 0., 40.] {
+                line(-span, y, -26., y);
+            }
+            rect_at(-26., -52., 36., 52.);
+            // The scale runs from 0° on the right over the top to 180°.
+            let hub = |degrees: f32, r: f32| {
+                let angle = degrees.to_radians();
+                (5. + r * angle.cos(), 16. - r * angle.sin())
+            };
+            for tick in 0..=4 {
+                let ((x, y), (u, v)) = (hub(tick as f32 * 45., 26.), hub(tick as f32 * 45., 29.));
+                line(x, y, u, v);
+            }
+            let ((x, y), (u, v)) = (hub(degrees + 180., 7.), hub(degrees, 22.));
+            p.line_segment([point(x, y), point(u, v)], Stroke::new(6. * z, ink.color));
+            let (x, y) = hub(0., 0.);
+            p.circle(point(x, y), 6. * z, PAPER, ink);
+        }
+        "Distance sensor" => {
+            for y in [-40., 0., 40.] {
+                line(-span, y, -26., y);
+            }
+            line(20., 40., span, 40.);
+            rect_at(-26., -52., 20., 52.);
+            // Speaker and microphone.
+            for y in [-25., 25.] {
+                p.circle_stroke(point(-3., y), 15. * z, ink);
+                p.circle_stroke(point(-3., y), 6. * z, ink);
+            }
+            if let Some(level) = setting {
+                let bar = Rect::from_two_pos(point(-20., -3.), point(-20. + level * 34., 3.));
+                p.rect_filled(bar, 1., rgb(0x8dbceb));
+            }
         }
         "DC motor" => {
             leads(17.);

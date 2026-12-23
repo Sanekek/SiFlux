@@ -20,6 +20,8 @@ pub(super) const PARTS: &[(&str, &[&str])] = &[
     ("Motion sensor", &["VCC", "OUT", "GND"]),
     ("Obstacle sensor", &["VCC", "OUT", "GND"]),
     ("Touch sensor", &["VCC", "OUT", "GND"]),
+    ("Distance sensor", &["VCC", "TRIG", "ECHO", "GND"]),
+    ("Servo", &["VCC", "SIG", "GND"]),
     ("Buzzer", &["+", "-"]),
     ("Relay", &["VCC", "IN", "GND", "NO", "COM", "NC"]),
     ("DC motor", &["+", "-"]),
@@ -50,9 +52,14 @@ pub(super) fn optional(kind: &str, terminal: &str) -> bool {
 
 pub(super) const RELAY_CONTACTS: [&str; 3] = ["NO", "COM", "NC"];
 
-/// Modules with a supply that drive their output themselves.
+/// Modules with a supply that hold their output at a level.
 pub(super) fn powered_sensor(kind: &str) -> bool {
-    kind.ends_with(" sensor")
+    matches!(kind, "Moisture sensor" | "Water sensor" | "Motion sensor" | "Obstacle sensor" | "Touch sensor")
+}
+
+/// Parts that speak in pulse lengths, so a run follows their pins cycle by cycle.
+pub(super) fn pulsed(kind: &str) -> bool {
+    matches!(kind, "Servo" | "Distance sensor")
 }
 
 /// Two terminals that touch when the part is on.
@@ -65,7 +72,7 @@ pub(super) fn contact(kind: &str) -> bool {
 pub enum Handle {
     /// On or off. A momentary part springs back when it is let go.
     Toggle { momentary: bool },
-    /// Whole percent or °C. A digital input sees the part switch at `middle`.
+    /// Whole percent, °C or centimeters. A part starts at `middle`, where a digital input sees it switch.
     Level { low: i16, high: i16, middle: i16 },
 }
 
@@ -79,13 +86,18 @@ pub fn handle(kind: &str) -> Option<Handle> {
             Handle::Level { low: 0, high: 100, middle: 50 }
         }
         "Thermistor" => Handle::Level { low: -40, high: 125, middle: 25 },
+        "Distance sensor" => Handle::Level { low: 2, high: 400, middle: 50 },
         _ => return None,
     })
 }
 
 /// The unit of a [`Handle::Level`].
 pub fn unit(kind: &str) -> &'static str {
-    if kind == "Thermistor" { "°C" } else { "%" }
+    match kind {
+        "Thermistor" => "°C",
+        "Distance sensor" => "cm",
+        _ => "%",
+    }
 }
 
 /// Where a part stands when a run or an analysis starts, and how far its slider goes.

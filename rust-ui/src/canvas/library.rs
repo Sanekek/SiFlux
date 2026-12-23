@@ -46,6 +46,12 @@ fn help(kind: &str) -> &'static str {
             "Infrared module. OUT is LOW while something is in front of it. Wire VCC to the logic supply and use INPUT."
         }
         "Touch sensor" => "OUT is HIGH while it is touched. Wire VCC to the logic supply and use INPUT.",
+        "Distance sensor" => {
+            "HC-SR04 ultrasonic module. Hold TRIG HIGH for 10 µs, then measure ECHO with pulseIn. About 58 µs are one centimeter. Give each its own digital pin, and wire VCC to the logic supply. Works on AVR boards."
+        }
+        "Servo" => {
+            "Turns from 0 to 180° with the Servo library. Wire SIG to a digital pin and VCC to 5V. A real servo often needs its own supply. Works on AVR boards."
+        }
         "Relay" => {
             "Module with a driver. HIGH on IN connects COM to NO, otherwise COM touches NC. Wire VCC to the supply. Give the load its own supply through COM, never a digital pin."
         }

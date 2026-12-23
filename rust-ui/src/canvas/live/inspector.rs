@@ -155,6 +155,24 @@ impl Row {
                         detail = "OUTPUT · active-high".into();
                     }
                 }
+                Channel::Device(output, input) => {
+                    let named = |pin: u64| label == format!("{}{pin}", digital_prefix(info));
+                    let terminal = |name: &str| format!("{}.{name}", item.id);
+                    if named(output) {
+                        let name = if input.is_some() { terminal("TRIG") } else { item.id.clone() };
+                        devices.push(name);
+                        number = output as usize;
+                        group = OUTPUT;
+                        mode = "Pulses".into();
+                        detail = "OUTPUT · pulses".into();
+                    } else if input.is_some_and(named) {
+                        devices.push(terminal("ECHO"));
+                        number = input.unwrap_or_default() as usize;
+                        group = INPUT;
+                        mode = "Driven".into();
+                        detail = "INPUT · driven by the sensor".into();
+                    }
+                }
                 _ => {}
             }
         }
@@ -214,6 +232,12 @@ impl Row {
             led,
             search: search.to_lowercase(),
         }
+    }
+
+    /// Whether this is a pin of an item. Those of a device carry the name of their terminal.
+    fn names(&self, item: &Item) -> bool {
+        let device = matches!(item.channel, Channel::Device(..));
+        self.devices.iter().any(|name| *name == item.id || device && part(name) == item.id)
     }
 
     fn reading(&self, sample: Sample) -> (String, Color32) {
@@ -524,7 +548,7 @@ impl Canvas {
         if running {
             self.live.selected = self.inspector.selected.and_then(|i| {
                 let row = &self.inspector.rows[i];
-                self.live.items.iter().position(|it| row.devices.contains(&it.id)).or_else(|| {
+                self.live.items.iter().position(|it| row.names(it)).or_else(|| {
                     self.live.selected.filter(|&n| row.ends.iter().any(|p| part(p) == self.live.items[n].part))
                 })
             });
@@ -686,7 +710,7 @@ impl Canvas {
                                     .and_then(|a| self.diagram.pins.get(&format!("uno.{a}")).map(|v| v.0))
                                     .or_else(|| self.diagram.parts.get("uno").map(|p| p.mid))
                             });
-                        let item = self.live.items.iter().position(|item| row.devices.contains(&item.id));
+                        let item = self.live.items.iter().position(|item| row.names(item));
                         if res.hovered() {
                             s.hovered = Some(i);
                             self.live.hovered = item;
@@ -738,9 +762,14 @@ impl Canvas {
                         {
                             row.adc_bar(ui, &self.info, mv[row.number]);
                         }
-                        if live && (selected || group == ADC) {
+                        if live {
+                            // What slides or turns is always in view, beside the pin that shows its answer.
+                            let shown = |item: &Item| match item.channel {
+                                Channel::Device(_, echo) => (group == INPUT) == echo.is_some(),
+                                _ => selected || group == ADC,
+                            };
                             for (index, item) in
-                                self.live.items.iter().enumerate().filter(|(_, it)| row.devices.contains(&it.id))
+                                self.live.items.iter().enumerate().filter(|(_, it)| row.names(it) && shown(it))
                             {
                                 let card =
                                     ui.push_id(&item.id, |ui| item.card(ui, sample, contacts, &self.live.loads.active, &self.info)).inner;
@@ -769,7 +798,7 @@ impl Canvas {
             if live && s.filter < 2 {
                 for (index, item) in self.live.items.iter().enumerate() {
                     if item.channel != Channel::Analog
-                        || s.rows.iter().any(|r| r.devices.contains(&item.id))
+                        || s.rows.iter().any(|r| r.names(item))
                         || !format!("{} {}", item.id, item.kind).to_lowercase().contains(&query)
                     {
                         continue;

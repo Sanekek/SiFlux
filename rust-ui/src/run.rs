@@ -93,7 +93,10 @@ impl Drop for Monitor {
 }
 #[derive(Default)]
 pub struct Contacts {
+    /// Slider positions of analog controls and distance sensors.
     pub adc: std::collections::BTreeMap<String, u16>,
+    /// What servos and distance sensors made of their pulses.
+    pub readings: std::collections::BTreeMap<String, embedded_lab::desktop::Reading>,
     pub paused: bool,
     pub restart: bool,
     closed: u128,
@@ -114,8 +117,13 @@ impl Contacts {
                 self.closed |= 1 << pin;
             }
         }
-        for id in plan["adc"]["controls"].as_object().into_iter().flat_map(|controls| controls.keys()) {
-            self.adc.insert(id.clone(), crate::canvas::start_position(&info["components"][id]));
+        for group in [&plan["adc"]["controls"], &plan["devices"]] {
+            for id in group.as_object().into_iter().flat_map(|controls| controls.keys()) {
+                let component = &info["components"][id];
+                if !component["control"].is_null() {
+                    self.adc.insert(id.clone(), crate::canvas::start_position(component));
+                }
+            }
         }
     }
     pub fn press(&mut self, input: &Value, shift: bool) {
@@ -395,6 +403,9 @@ impl Monitor {
                     w.op.adc_controls(&self.contacts.adc);
                 }
                 self.sample = w.op.panel(self.contacts.command());
+                if let Some(readings) = w.op.readings() {
+                    self.contacts.readings = readings;
+                }
             }
             if let Some(run) = &mut w.debug {
                 run.update(&w.op, &mut self.contacts.paused);

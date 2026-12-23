@@ -44,7 +44,8 @@ command-line assistants and ESP32.
 
 Wanted, but postponed on 2026-12-22 until AI models are better at work this
 large. The goal is to replace QEMU with our own simulator like the AVR one, so we
-can add components and improve accuracy freely.
+can add components, such as servos and distance sensors, and improve accuracy
+freely.
 
 1. Start an Arduino sketch on the ESP32-C3 (one RISC-V core) and blink. Measure
    the speed, then decide whether to go on. It may need translation to host code.

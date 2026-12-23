@@ -706,3 +706,26 @@ fn large_circuits_benchmark() {
         );
     }
 }
+
+#[test]
+fn servos_and_distance_sensors_are_checked_at_rest() {
+    let parts = [("m", "Servo"), ("d", "Distance sensor")];
+    let supply = ["m.VCC - uno.5V", "m.GND - uno.GND", "d.VCC - uno.5V", "d.GND - uno.GND"];
+    let wires = [&supply[..], &["m.SIG - uno.D9", "d.TRIG - uno.D7", "d.ECHO - uno.D8"]].concat();
+    let graph = uno(&parts, &wires, json!({}));
+    let found = check(&graph);
+    assert!(found.findings.is_empty() && found.complete, "{:#?}", found.findings);
+    // Their real current is unknown, so no number pretends to be it.
+    for id in ["m", "d"] {
+        let load = load(&found.loads, id);
+        assert_eq!((load.unit, load.maximum), ("V", None));
+        close(load.value, 5.);
+    }
+    // The distance changes no voltage, so there is nothing to set.
+    let values = values(&graph, &[]);
+    assert!(!values.states.contains_key("d") && values.states.contains_key("uno.D9"));
+    assert!(bench(&graph).values(&Settings::from([("d".into(), Setting::Level(50.))])).is_err());
+    let loose = check(&uno(&parts[..1], &["m.SIG - uno.D9", "m.GND - uno.GND"], json!({})));
+    let wire = Change::Wire { from: "m.VCC".into(), to: "uno.5V".into() };
+    assert_eq!(find(&loose.findings, Problem::Unwired, "m.VCC").change, Some(wire));
+}

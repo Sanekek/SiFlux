@@ -60,6 +60,15 @@ fn reach(graph: &Design, nets: &[Vec<String>], start: usize) -> Reach {
                     found.source = true;
                     continue;
                 }
+                "Servo" if label == "SIG" => {
+                    found.load = true;
+                    continue;
+                }
+                "Distance sensor" => {
+                    found.load |= label == "TRIG";
+                    found.source |= label == "ECHO";
+                    continue;
+                }
                 kind if powered_sensor(kind) => {
                     found.source |= label == "OUT";
                     continue;
@@ -168,6 +177,7 @@ mod tests {
     fn wiring_shows_what_a_pin_is_for() {
         use Role::*;
         const LED: [(&str, &str); 2] = [("l", "LED"), ("r", "Resistor")];
+        const SONAR: [(&str, &str); 1] = [("d", "Distance sensor")];
         const BUTTON: [(&str, &str); 3] = [("s", "Pushbutton"), ("r", "Resistor"), ("l", "LED")];
         for (parts, wires, expected) in [
             (&LED[..], &["uno.D3 - r.1", "r.2 - l.A", "l.K - uno.GND"][..], Output),
@@ -198,6 +208,9 @@ mod tests {
             ),
             (&[("b", "Battery")], &["b.+ - uno.D3", "b.- - uno.GND"], Input(Drive::Floating)),
             (&[("s", "Slide switch")], &["uno.5V - s.1", "s.2 - uno.GND", "s.C - uno.D3"], Input(Drive::PullUp)),
+            (&[("s", "Servo")], &["uno.D3 - s.SIG", "s.VCC - uno.5V", "s.GND - uno.GND"], Output),
+            (&SONAR, &["uno.D3 - d.TRIG", "uno.D4 - d.ECHO"], Output),
+            (&SONAR, &["uno.D4 - d.TRIG", "uno.D3 - d.ECHO"], Input(Drive::Floating)),
             (&[("k", "Relay")], &["uno.D3 - k.IN", "k.VCC - uno.5V", "k.GND - uno.GND"], Output),
         ] {
             assert_eq!(role(UNO, parts, wires, "uno.D3"), expected, "{wires:?}");

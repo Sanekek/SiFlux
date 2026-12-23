@@ -21,7 +21,7 @@ pub fn part_offset(kind: &str) -> [i32; 2] {
         "Junction" => [27, 33],
         "Ground" => [73, 48],
         "Potentiometer" => [73, 42],
-        "RGB LED" | "Relay" => [73, 76],
+        "RGB LED" | "Relay" | "Servo" | "Distance sensor" => [73, 76],
         _ => [73, 56],
     }
 }
@@ -476,6 +476,7 @@ impl Design {
         };
         let mut inputs = BTreeMap::new();
         let mut outputs = BTreeMap::new();
+        let mut devices: BTreeMap<&String, serde_json::Map<String, Value>> = BTreeMap::new();
         for Channel { key, id, kind, signal: signal_label, common: common_label, input } in
             self.digital_parts(&nodes, &board)?
         {
@@ -485,6 +486,7 @@ impl Design {
             let driven = match kind {
                 "Potentiometer" => Some("1"),
                 "Slide switch" if common_label == BOTH => Some("1"),
+                "Distance sensor" if input => Some("VCC"),
                 kind if powered_sensor(kind) => Some("VCC"),
                 _ => None,
             };
@@ -496,7 +498,7 @@ impl Design {
             let mut reversed = common_label == "1" && kind == "Slide switch";
             if let Some(end) = driven {
                 let mut end = format!("{id}.{end}");
-                if !powered_sensor(kind) && same(&end, ground) {
+                if matches!(kind, "Potentiometer" | "Slide switch") && same(&end, ground) {
                     std::mem::swap(&mut common, &mut end);
                     reversed = kind == "Slide switch";
                     // Below the middle, a wiper that moves from 1 to 2 is closer to ground.
@@ -510,6 +512,10 @@ impl Design {
                 join(&mut expected, end.clone(), supply(&end)?);
             } else if input && (same(&signal, ground) || supply(&signal).is_ok()) {
                 std::mem::swap(&mut signal, &mut common)
+            }
+            if kind == "Servo" {
+                let vcc = format!("{id}.VCC");
+                join(&mut expected, vcc.clone(), supply(&vcc)?);
             }
             if kind == "Relay" {
                 let vcc = format!("{id}.VCC");
@@ -601,7 +607,7 @@ impl Design {
                 } else {
                     signal = far;
                 }
-            } else if !input && !matches!(kind, "Buzzer" | "Relay") {
+            } else if !input && !pulsed(kind) && !matches!(kind, "Buzzer" | "Relay") {
                 return Err(format!(
                     "Board {board}, output {id}: Wire {signal} through a series resistor to a digital pin. Fix: connect {signal} through one resistor to an output-capable pin ({outputs_choices})."
                 ));
@@ -630,7 +636,13 @@ impl Design {
                 ));
             }
             join(&mut expected, signal, format!("uno.{prefix}{pin}"));
-            if input {
+            if pulsed(kind) {
+                let device = devices.entry(id).or_default();
+                device.insert(signal_label.into(), json!(pin));
+                if let Some(Start::Level { start, .. }) = self.control(id) {
+                    device.insert("start".into(), json!(start));
+                }
+            } else if input {
                 let momentary = handle(kind) == Some(Handle::Toggle { momentary: true });
                 let mut contact = json!({"pin":pin,"pull":pull,"toggle":!momentary});
                 for (flag, on) in [
@@ -648,7 +660,7 @@ impl Design {
                 outputs.insert(key, pin);
             }
         }
-        if adc.is_none() && inputs.is_empty() && outputs.is_empty() {
+        if adc.is_none() && inputs.is_empty() && outputs.is_empty() && devices.is_empty() {
             return Err(format!(
                 "Add a digital input or output on a digital pin for {board}. Fix: wire a button, switch, sensor, LED or buzzer to a valid pin ({choices})."
             ));
@@ -666,6 +678,9 @@ impl Design {
             ));
         }
         let mut result = json!({"inputs":inputs,"outputs":outputs});
+        if !devices.is_empty() {
+            result["devices"] = json!(devices);
+        }
         if let Some(adc) = adc {
             result["adc"] = json!(adc);
         }
@@ -685,6 +700,12 @@ impl Design {
                 channels.push(Channel { key, id, kind, signal, common, input });
             };
             match kind {
+                kind if pulsed(kind) && wiring_board(&self.parts["uno"]).and_then(esp_gpio).is_some() => {
+                    return Err(format!(
+                        "Board {board}, {id}: The ESP32 simulator has no exact pulses for a {}. Fix: choose an AVR board to simulate it, or build and test it on hardware.",
+                        kind.to_lowercase()
+                    ));
+                }
                 kind if contact(kind) => add(id.clone(), "A", "B", true),
                 "Slide switch" => {
                     let common = match (wired("1"), wired("2")) {
@@ -716,6 +737,11 @@ impl Design {
                 }
                 "Buzzer" => add(id.clone(), "+", "-", false),
                 "Relay" => add(id.clone(), "IN", "GND", false),
+                "Servo" => add(id.clone(), "SIG", "GND", false),
+                "Distance sensor" => {
+                    add(format!("{id}.TRIG"), "TRIG", "GND", false);
+                    add(format!("{id}.ECHO"), "ECHO", "GND", true);
+                }
                 "DC motor" => {
                     return Err(format!(
                         "Board {board}, motor {id}: A digital pin cannot power a motor. Fix: switch {id} with the NO and COM contacts of a relay, or look at it in the Circuit tab only."

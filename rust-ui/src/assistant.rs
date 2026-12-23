@@ -181,8 +181,9 @@ Numeric part values are decimal strings from 1 to 1000000000 without suffixes. N
 Potentiometer in ohms (e.g. "10000"), Capacitor in picofarads (e.g. "100000"), Inductor in nanohenries (e.g. "10000").
 Resistor, Photoresistor, Thermistor (at 25 °C) and DC motor use ohms, Battery and Zener diode millivolts, Fuse milliamps. LED uses red, green, blue, amber or white.
 Use value "" for parts without editable values, to preserve an existing value, or to use an optional default.
-start is how a part stands when a run starts. Use "on" or "off" for switches, buttons and the Motion, Obstacle and Touch sensors, where on means closed, C to 2 or detecting. Potentiometer, Photoresistor, Moisture sensor and Water sensor take whole percent and Thermistor whole °C from -40 to 125: "30", or "30 10 80" for start, minimum and maximum. Use start "" for all other parts and to keep the state.
+start is how a part stands when a run starts. Use "on" or "off" for switches, buttons and the Motion, Obstacle and Touch sensors, where on means closed, C to 2 or detecting. Potentiometer, Photoresistor, Moisture sensor and Water sensor take whole percent, Thermistor whole °C from -40 to 125 and Distance sensor whole cm from 2 to 400: "30", or "30 10 80" for start, minimum and maximum. Use start "" for all other parts and to keep the state.
 Wire VCC and GND of sensors and relays to the logic supply and GND. Sensors drive OUT, so use INPUT. Obstacle sensor and wet Moisture sensor read LOW, the others HIGH.
+Distance sensor is an HC-SR04 and Servo a hobby servo. Wire VCC and GND the same way, and TRIG, ECHO and SIG each to its own D pin. Both run in simulation on AVR boards only.
 A pin cannot power a DC motor. Switch it with Relay contacts COM and NO, and keep board pins off those contacts. An RGB LED needs one resistor per color and K on GND."#
         };
     }

@@ -473,6 +473,14 @@ impl Block {
                         raise(loads, Load { volts: Some(volts), ..Load::new(id, volts, "V", None) });
                     }
                 }
+                // What they take depends on what they do, so only their supply is certain.
+                (kind, _) if pulsed(kind) => {
+                    if end.is_empty()
+                        && let Some(volts) = volts
+                    {
+                        load(id, volts, "V", None);
+                    }
+                }
                 _ => load(id, amps.abs(), "A", None),
             }
         }
@@ -548,6 +556,12 @@ impl Block {
         }
         hits
     }
+}
+
+/// How a person can set a part, if that changes a voltage. The distance only changes how long an
+/// echo is.
+fn control(graph: &Design, id: &str) -> Option<Start> {
+    graph.control(id).filter(|_| !pulsed(component(&graph.parts[id]).0))
 }
 
 impl Bench {
@@ -670,7 +684,7 @@ impl Bench {
             Some((pin.clone(), options.into_iter().map(Setting::Drive).collect()))
         });
         let parts = block.graph.parts.keys().filter_map(|id| {
-            let options = match block.graph.control(id)? {
+            let options = match control(&block.graph, id)? {
                 Start::On(on) => vec![Setting::Closed(on), Setting::Closed(!on)],
                 Start::Level { start, min, max } => {
                     let (low, span) = (f64::from(min), f64::from(max) - f64::from(min));
@@ -695,7 +709,7 @@ impl Bench {
         let mut states = names.clone();
         for (id, text) in names {
             let Some((kind, value)) = self.graph.parts.get(id).map(|kind| component(kind)) else { continue };
-            if self.graph.control(id).is_some() || matches!(value, None | Some(Property::Color(_))) {
+            if control(&self.graph, id).is_some() || matches!(value, None | Some(Property::Color(_))) {
                 continue;
             }
             let value = property(kind, text.trim())
@@ -726,7 +740,7 @@ impl Bench {
                 };
                 (drive.map(Setting::Drive), "low, high, input, pullup or pulldown".to_owned())
             } else {
-                match self.graph.control(key) {
+                match control(&self.graph, key) {
                     Some(Start::On(_)) => match word.as_str() {
                         "on" => (Some(Setting::Closed(true)), String::new()),
                         "off" => (Some(Setting::Closed(false)), String::new()),
@@ -764,8 +778,8 @@ impl Bench {
                 Setting::Drive(drive) => {
                     self.roles.contains_key(key) && drives(&self.graph.parts["uno"], key).contains(drive)
                 }
-                Setting::Closed(_) => matches!(self.graph.control(key), Some(Start::On(_))),
-                Setting::Level(level) => matches!(self.graph.control(key), Some(Start::Level { min, max, .. })
+                Setting::Closed(_) => matches!(control(&self.graph, key), Some(Start::On(_))),
+                Setting::Level(level) => matches!(control(&self.graph, key), Some(Start::Level { min, max, .. })
                     if (f64::from(min)..=f64::from(max)).contains(level)),
             };
             if !allowed {

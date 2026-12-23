@@ -20,12 +20,16 @@ use std::{
 
 pub(crate) mod analyzer;
 pub(crate) mod build_view;
+mod composer;
+mod controls;
 pub mod history;
 mod plotter;
 mod serial;
 
 /// The tab of the serial plotter.
 pub const PLOTTER: usize = 4;
+/// Height of the message line below the serial output and the plot.
+pub const COMPOSER: f32 = 39.;
 
 /// The place of the calculated circuit among the tabs.
 pub const CIRCUIT: usize = 5;
@@ -87,6 +91,7 @@ impl Drop for Monitor {
         }
         if let Some(worker) = self.worker.take() {
             worker.op.cancel();
+            drop(worker.op);
             let _ = worker.handle.join();
         }
     }
@@ -189,6 +194,7 @@ pub struct Monitor {
     build: build_view::BuildView,
     pub jump: Option<(String, usize)>,
     serial: serial::SerialView,
+    composer: composer::Composer,
     plotter: plotter::Plotter,
     pub baud: u32,
     pub zoom: bool,
@@ -269,11 +275,13 @@ impl Monitor {
         let destination = std::mem::take(&mut self.destination);
         let physical = self.physical.take().filter(crate::device::serial::Physical::is_active);
         let mut plotter = std::mem::take(&mut self.plotter);
+        let composer = std::mem::take(&mut self.composer);
         if physical.is_none() {
             plotter.restart();
         }
         *self = Self::default();
         self.plotter = plotter;
+        self.composer = composer;
         self.baud = baud;
         self.zoom = zoom;
         self.serial.options = options;
@@ -283,7 +291,7 @@ impl Monitor {
     }
     pub(crate) fn set_physical(&mut self, session: crate::device::serial::Physical) {
         self.baud = session.baud;
-        self.serial.cleared = 0;
+        self.serial.restart();
         self.plotter.restart();
         self.physical = Some(session);
     }
@@ -312,7 +320,15 @@ impl Monitor {
     /// Look like a run with the debugger, for tests that say themselves what the sketch does.
     #[cfg(test)]
     pub fn pretend_to_debug(&mut self) {
-        let (op, handle) = (Default::default(), thread::spawn(|| Value::Null));
+        let op = Arc::<Operation>::default();
+        let task = op.clone();
+        // The run lasts until the monitor lets go of it.
+        let handle = thread::spawn(move || {
+            while Arc::strong_count(&task) > 1 {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Value::Null
+        });
         self.worker = Some(Worker { op, handle, interactive: true, debug: Some(DebugRun::default()) });
         self.sample.ready = true;
     }
@@ -514,12 +530,21 @@ impl Monitor {
         out.preview = true;
         out
     }
+    /// Whether Escape leaves the message field or removes a measurement instead of stopping the run.
     pub fn takes_escape(&self) -> bool {
-        self.show && self.tab == PLOTTER && self.plotter.takes_escape()
+        let typing = matches!(self.tab, 2 | PLOTTER) && self.composer.typing;
+        self.show && (typing || self.tab == PLOTTER && self.plotter.takes_escape())
     }
     pub fn open_plotter(&mut self) {
         (self.show, self.tab) = (true, PLOTTER);
         self.plotter.focus();
+    }
+    /// Show the serial stream, as the plot if that is open.
+    pub(crate) fn open_serial(&mut self) {
+        self.show = true;
+        if self.tab != PLOTTER {
+            self.tab = 2;
+        }
     }
     fn plot(&mut self, ui: &mut Ui, stale: bool) {
         let notice = |ui: &mut Ui, label: &str| {
@@ -532,6 +557,9 @@ impl Monitor {
         }
         if stale {
             notice(ui, "Previous snapshot");
+        }
+        if let Some(error) = self.physical.as_ref().and_then(|physical| physical.tx_error.as_ref()) {
+            notice(ui, error);
         }
         let offline = matches!(self.destination, Destination::Board(_)) && !self.physical_active();
         self.connect_requested |= self.plotter.show(ui, offline);
@@ -636,7 +664,12 @@ impl Monitor {
                 self.serial_controls(&mut pane(ui, controls, "serial-controls"));
             }
         }
-        let rect = Rect::from_min_max(r.min + vec2(0., if second_line { 73. } else { 41. }), r.max);
+        let mut rect = Rect::from_min_max(r.min + vec2(0., if second_line { 73. } else { 41. }), r.max);
+        if matches!(self.tab, 2 | PLOTTER) {
+            let (above, line) = rect.split_top_bottom_at_y((rect.bottom() - COMPOSER).max(rect.top()));
+            self.composer(&mut pane(ui, line, "composer"));
+            rect = above;
+        }
         if self.tab == PLOTTER {
             ui.painter().rect_filled(rect, 0., PAPER);
             self.plot(&mut pane(ui, rect, "plotter"), stale);
@@ -647,7 +680,12 @@ impl Monitor {
             (circuit.draw)(&mut pane(ui, rect, "circuit"), Place::Body);
             return;
         }
-        let mut body = pane(ui, rect.shrink2(vec2(16., if self.tab >= 2 { 7. } else { 12. })), "output-body");
+        let mut inside = rect.shrink2(vec2(16., if self.tab >= 2 { 7. } else { 12. }));
+        if self.tab == 2 {
+            // The message line follows at once.
+            inside.max.y = rect.bottom();
+        }
+        let mut body = pane(ui, inside, "output-body");
         if wiring && self.tab == 0 {
             scroll_style(&mut body);
         }

@@ -650,10 +650,10 @@ impl App {
             let panel = TopBottomPanel::bottom("output")
                 .resizable(true)
                 .default_height(self.panes.layout.output_height.unwrap_or(197.))
-                .min_height(if matches!(self.monitor.tab, 3 | crate::run::PLOTTER) {
-                    (size.y * 0.32).min(280.)
-                } else {
-                    20.
+                .min_height(match self.monitor.tab {
+                    3 => (size.y * 0.32).min(280.),
+                    crate::run::PLOTTER => (size.y * 0.32).min(280.) + crate::run::COMPOSER,
+                    _ => 20.,
                 })
                 .max_height((size.y - if reviewing || wide_capture { 360. } else { 230. }).max(20.))
                 .frame(frame)

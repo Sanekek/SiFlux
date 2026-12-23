@@ -564,6 +564,7 @@ impl App {
         } else if idle && plain(Key::B) {
             self.ask_build(ctx, false, None)
         } else if ctx.input(|i| i.key_pressed(Key::Escape))
+            && !Popup::is_any_open(ctx)
             && !self.editor.takes_escape(&self.active)
             && !self.monitor.takes_escape()
             && !self.canvas.clear_inspection()

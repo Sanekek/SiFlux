@@ -407,8 +407,7 @@ impl App {
                 match Physical::start(review, true, ctx.clone()) {
                     Ok(session) => {
                         self.monitor.set_physical(session);
-                        self.monitor.tab = 2;
-                        self.monitor.show = true;
+                        self.monitor.open_serial();
                         self.notice = format!("Connected to /dev/{}", pending.tty);
                     }
                     Err(error) => {
@@ -559,8 +558,7 @@ impl Flow {
                                     match Physical::start(*review, allow_tx, ui.ctx().clone()) {
                                         Ok(session) => {
                                             app.monitor.set_physical(session);
-                                            app.monitor.tab = 2;
-                                            app.monitor.show = true;
+                                            app.monitor.open_serial();
                                             app.notice.clear();
                                             return false;
                                         }

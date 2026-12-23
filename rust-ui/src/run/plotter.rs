@@ -43,10 +43,11 @@ struct Curve {
     decimals: usize,
 }
 
-/// A line of text between the numbers.
+/// A line of text between the numbers, or a message to the sketch.
 struct Note {
     at: f64,
     text: String,
+    sent: bool,
 }
 
 #[derive(Default)]
@@ -54,6 +55,8 @@ pub(super) struct Plotter {
     curves: Vec<Curve>,
     samples: VecDeque<Sample>,
     notes: VecDeque<Note>,
+    /// Messages to the sketch that wait for its next line, because only lines have a time.
+    outbox: Vec<String>,
     /// Names of hidden curves. They stay hidden in the next run.
     hidden: BTreeSet<String>,
     /// Time of the last line.
@@ -127,6 +130,10 @@ fn values(line: &str) -> Option<Vec<Value<'_>>> {
     (!out.is_empty()).then_some(out)
 }
 
+fn plain(line: &str) -> String {
+    line.trim().chars().filter(|c| !c.is_control()).take(MAX_NOTE).collect()
+}
+
 impl Plotter {
     /// Forget the data, but not how the person looks at it.
     pub(super) fn restart(&mut self) {
@@ -152,15 +159,28 @@ impl Plotter {
         self.samples.push_back(Sample { at, values });
     }
 
+    fn note(&mut self, at: f64, text: String, sent: bool) {
+        if self.notes.len() == MAX_NOTES {
+            self.notes.pop_front();
+        }
+        self.notes.push_back(Note { at, text, sent });
+    }
+
+    /// Mark a message that went to the sketch.
+    pub(super) fn sent(&mut self, message: &[u8]) {
+        let text = plain(&String::from_utf8_lossy(message));
+        self.outbox.push(if text.is_empty() { "Sent an empty line".into() } else { format!("Sent {text}") });
+    }
+
     fn line(&mut self, line: &str, at: f64) {
         self.now = at;
+        for message in std::mem::take(&mut self.outbox) {
+            self.note(at, message, true);
+        }
         let Some(values) = values(line) else {
-            let text: String = line.trim().chars().filter(|c| !c.is_control()).take(MAX_NOTE).collect();
+            let text = plain(line);
             if !text.is_empty() {
-                if self.notes.len() == MAX_NOTES {
-                    self.notes.pop_front();
-                }
-                self.notes.push_back(Note { at, text });
+                self.note(at, text, false);
             }
             return;
         };

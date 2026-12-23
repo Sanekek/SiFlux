@@ -6,6 +6,8 @@ use embedded_lab::desktop::analog::{Bench, Change, Check, Drive, Problem, Settin
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 mod plot;
+mod rows;
+mod switch;
 mod table;
 
 type Settings = BTreeMap<String, Setting>;
@@ -93,7 +95,8 @@ pub(super) struct Circuit {
     pub open: bool,
     /// The row of a pin, a part or one color of it.
     picked: Option<String>,
-    hovered: Option<String>,
+    /// Everything in the row under the pointer.
+    hovered: Vec<String>,
     /// Scroll to the row of what was just selected in the drawing.
     reveal: bool,
     over_time: bool,
@@ -133,7 +136,7 @@ impl Circuit {
     pub fn changed(&mut self) {
         self.values.restart();
         self.check.restart();
-        self.hovered = None;
+        self.hovered.clear();
     }
 
     fn calculate(&mut self, ctx: &Context, graph: &Value) {
@@ -181,6 +184,14 @@ impl Circuit {
     }
 
     fn choose(&mut self, key: &str, setting: Setting) {
+        if matches!(setting, Setting::Drive(_)) && self.over_time {
+            let pulse = setting == Setting::Drive(Drive::Pulse);
+            self.plot.set_pulse(key, pulse);
+            // The table keeps the state from before the pulse.
+            if pulse {
+                return;
+            }
+        }
         let old = self.chosen.insert(key.to_owned(), setting);
         let usual = self.values.value().and_then(|values| values.states.get(key));
         let was_output = is_output(old.as_ref().or(usual));
@@ -226,7 +237,7 @@ impl Circuit {
     /// Whether the row of this pin or part is under the pointer, or selected. The drawing marks
     /// selected parts already.
     fn marked(&self, name: &str) -> bool {
-        self.hovered.as_deref().is_some_and(|row| row == name || part_of(row) == Some(name))
+        self.hovered.iter().any(|row| row == name || part_of(row) == Some(name))
             || self.picked.as_deref().is_some_and(|row| row == name && part_of(row).is_none())
     }
 
@@ -288,10 +299,8 @@ impl Canvas {
                 None
             }
             Place::Body => {
-                ui.spacing_mut().item_spacing.y = 3.;
-                self.circuit_states(ui, locked);
                 if self.circuit.over_time {
-                    self.circuit.plot.show(ui, &self.info);
+                    self.circuit_plot(ui, g, locked);
                     None
                 } else {
                     self.circuit_table(ui, g, locked, ask)
@@ -302,112 +311,51 @@ impl Canvas {
 
     fn circuit_tools(&mut self, ui: &mut Ui) {
         let circuit = &mut self.circuit;
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        // From the right edge inwards.
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.;
             for (over_time, name, tip) in [
-                (false, "Values", "Every pin and part, closest to its limit first"),
                 (true, "Over time", "Voltages and currents after power-on or during a pulse"),
+                (false, "Values", table::ABOUT),
             ] {
                 if ui.selectable_label(circuit.over_time == over_time, name).on_hover_text(tip).clicked() {
                     circuit.over_time = over_time;
-                    circuit.hovered = None;
+                    circuit.hovered.clear();
                 }
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let (long, short, tip) = circuit.note();
-                let font = FontId::monospace(11.5);
-                let width = ui.painter().layout_no_wrap(long.clone(), font.clone(), MUTED).size().x;
-                let shown = if width <= ui.available_width() { long } else { short.to_owned() };
-                ui.add(Label::new(RichText::new(shown).font(font).color(MUTED)).truncate()).on_hover_text(tip);
-            });
+            if let Some((note, tip)) = circuit.note() {
+                ui.add_space(4.);
+                let note = RichText::new(note).font(FontId::monospace(11.5)).color(MUTED);
+                ui.add(Label::new(note).truncate()).on_hover_text(tip);
+            }
         });
     }
 
-    /// The states that the values are for, in one line.
-    fn circuit_states(&mut self, ui: &mut Ui, locked: bool) {
-        let Some(values) = self.circuit.values.value() else { return };
-        let mut states: Vec<(String, Setting)> =
-            values.states.iter().map(|(key, setting)| (key.clone(), *setting)).collect();
-        if states.is_empty() {
-            return;
+    /// The plot, with a switch for each pin and part beside it. In a narrow panel they are above it.
+    fn circuit_plot(&mut self, ui: &mut Ui, g: &mut Value, locked: bool) {
+        let area = ui.max_rect();
+        let (switches, plot) = if area.width() >= 480. {
+            area.split_left_right_at_x(area.left() + (area.width() * 0.4).min(300.))
+        } else {
+            area.split_top_bottom_at_y(area.top() + (area.height() * 0.4).min(80.))
+        };
+        self.circuit_switches(&mut pane(ui, switches, "circuit-switches"), g, locked);
+        if plot.left() > area.left() {
+            ui.painter().vline(plot.left(), area.y_range(), SEP);
+        } else {
+            ui.painter().hline(area.x_range(), plot.top(), SEP);
         }
-        // Pins first, by number.
-        states.sort_by_key(|(key, _)| {
-            let digits: String = key.chars().filter(char::is_ascii_digit).collect();
-            (
-                !key.starts_with("uno."),
-                title(key).trim_end_matches(|c: char| c.is_ascii_digit()).to_owned(),
-                digits.parse::<u32>().ok(),
-            )
-        });
-        let board = self.info["graph"]["parts"]["uno"].as_str().unwrap_or_default();
-        let mut change = None;
-        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 31.), Sense::hover());
-        let mut bar = pane(ui, area, "circuit-states");
-        for font in bar.style_mut().text_styles.values_mut() {
-            font.size = 12.;
-        }
-        bar.spacing_mut().item_spacing.x = 5.;
-        bar.spacing_mut().button_padding.x = 5.;
-        bar.spacing_mut().slider_width = 78.;
-        // The track of a slider.
-        bar.visuals_mut().widgets.inactive.bg_fill = rgb(0x45474b);
-        ScrollArea::horizontal().id_salt("circuit-states").show(&mut bar, |ui| {
-            ui.add_enabled_ui(!locked, |ui| {
-                ui.horizontal(|ui| {
-                    for (key, setting) in &states {
-                        // The chosen state follows the hand at once, before the values arrive.
-                        let setting = *self.circuit.chosen.get(key).unwrap_or(setting);
-                        let new = match setting {
-                            Setting::Drive(drive) => {
-                                ui.monospace(title(key));
-                                let pulse = self.circuit.over_time.then_some(&mut self.circuit.plot);
-                                drive_menu(ui, board, key, drive, pulse).map(Setting::Drive)
-                            }
-                            Setting::Closed(on) => {
-                                ui.monospace(key);
-                                let kind = self.info["components"][key]["kind"].as_str().unwrap_or_default();
-                                let mut chosen = None;
-                                ui.scope(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 2.;
-                                    for (value, name) in [false, true].into_iter().zip(control::states(kind)) {
-                                        if ui.selectable_label(on == value, name).clicked() && on != value {
-                                            chosen = Some(Setting::Closed(value));
-                                        }
-                                    }
-                                });
-                                chosen
-                            }
-                            Setting::Level(mut level) => {
-                                let Some(range) = Level::of(&self.info["components"][key]) else { continue };
-                                let tip = if range.name == "Wiper" { "Wiper, from 1 to 2" } else { range.name };
-                                ui.monospace(key).on_hover_text(tip);
-                                let slider = Slider::new(&mut level, range.min.into()..=range.max.into())
-                                    .step_by(1.)
-                                    .show_value(false);
-                                let moved = ui.add(slider).on_hover_text(tip).changed();
-                                ui.monospace(range.text(level));
-                                moved.then_some(Setting::Level(level))
-                            }
-                        };
-                        if let Some(new) = new {
-                            change = Some((key.clone(), new));
-                        }
-                        ui.add_space(5.);
-                    }
-                });
-            });
-        });
-        if let Some((key, setting)) = change {
-            self.circuit.choose(&key, setting);
-        }
+        let mut inner = pane(ui, plot.shrink2(vec2(10., 6.)), "circuit-plot");
+        inner.spacing_mut().item_spacing.y = 3.;
+        self.circuit.plot.show(&mut inner, &self.info);
     }
 
-    /// Selects what a row stands for in the drawing too.
-    fn pick(&mut self, subject: &str) {
-        let parts = part_of(subject).filter(|id| self.diagram.parts.contains_key(*id));
-        self.select(parts.map(str::to_owned).into_iter().collect());
-        self.circuit.picked = Some(subject.to_owned());
+    /// Selects a row and its part in the drawing, or nothing.
+    fn pick(&mut self, row: Option<(String, Option<String>)>) {
+        let part = row.as_ref().and_then(|(_, part)| part_of(part.as_deref()?));
+        let part = part.filter(|id| self.diagram.parts.contains_key(*id)).map(str::to_owned);
+        self.select(part.into_iter().collect());
+        self.circuit.picked = row.map(|(key, _)| key);
         self.circuit.reveal = false;
     }
 
@@ -420,35 +368,6 @@ impl Canvas {
             Change::Drive { pin, drive } => self.circuit.choose(&pin, Setting::Drive(drive)),
         }
     }
-}
-
-/// The use of a pin. In a plot it can pulse as well.
-fn drive_menu(ui: &mut Ui, board: &str, pin: &str, drive: Drive, plot: Option<&mut plot::Plot>) -> Option<Drive> {
-    let name = |drive: Drive| match drive {
-        Drive::Low => "LOW",
-        Drive::High => "HIGH",
-        Drive::Floating => "Input",
-        Drive::PullUp => "Pull-up",
-        Drive::PullDown => "Pull-down",
-        Drive::Pulse => "Pulse",
-    };
-    let options = drives(board, pin);
-    let pulses = plot.as_ref().is_some_and(|plot| plot.pulses.contains(pin));
-    let shown = if pulses { Drive::Pulse } else { drive };
-    let mut chosen = None;
-    ComboBox::from_id_salt(("drive", pin)).width(74.).selected_text(name(shown)).show_ui(ui, |ui| {
-        let pulse = (plot.is_some() && options.contains(&Drive::High)).then_some(Drive::Pulse);
-        for option in options.iter().copied().chain(pulse) {
-            if ui.selectable_label(option == shown, name(option)).clicked() {
-                chosen = Some(option);
-            }
-        }
-    });
-    let chosen = chosen.filter(|chosen| *chosen != shown)?;
-    if let Some(plot) = plot {
-        plot.set_pulse(pin, chosen == Drive::Pulse);
-    }
-    (chosen != Drive::Pulse && chosen != drive).then_some(chosen)
 }
 
 #[cfg(test)]

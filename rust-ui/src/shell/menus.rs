@@ -32,6 +32,21 @@ pub(super) const CODE_KEYS: [(&str, &str, Key, Modifiers); 7] = [
     ("Select next occurrence", "Ctrl+D", Key::D, Modifiers::COMMAND),
 ];
 
+/// What SiFlux is, who owns it and its license, with a note about the assistant.
+macro_rules! about {
+    ($assistant:literal) => {
+        concat!(
+            "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP sketch simulation.\n",
+            "Review all sources before approving a build. ",
+            "Classic AVR and ESP32 physical uploads are supported on Linux.",
+            $assistant,
+            "\n\nCopyright (C) 2026 Shtaruolis Oleksandr\n",
+            "Free software under the GNU GPL, version 3 or later. You may share and change it under those terms. ",
+            "It comes without any warranty. See LICENSE in the source code or https://www.gnu.org/licenses/."
+        )
+    };
+}
+
 /// Everything that has a key, in groups.
 const SHORTCUTS: &str = "\
 Ctrl+N   New sketch
@@ -451,9 +466,9 @@ impl App {
             self.dialog = Some(Dialog::Info(
                 "About SiFlux",
                 if self.ai_disabled {
-                    "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP sketch simulation.\nReview all sources before approving a build. Classic AVR and ESP32 physical uploads are supported on Linux."
+                    about!("")
                 } else {
-                    "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP sketch simulation.\nReview all sources before approving a build. Classic AVR and ESP32 physical uploads are supported on Linux. Send shares the indicated context with the selected assistant."
+                    about!(" Send shares the indicated context with the selected assistant.")
                 },
             ));
         }

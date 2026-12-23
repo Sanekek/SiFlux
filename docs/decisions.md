@@ -10,7 +10,7 @@ here.
 | Systems | One `platform` module. Missing features are stand-in files that explain themselves | The compiler proves nothing half-works, and each port replaces one file |
 | Verdicts | Scored only from pin traces | Firmware can claim anything over UART |
 | Scorer tests | Recorded simulator traces must keep their verdicts | The scorer can change, its answers may not |
-| AVR simulation | Our own simulator in `avr/`, inside the app without `unsafe` code | Works on every system without a C compiler, can pause and step, and has no GPL code |
+| AVR simulation | Our own simulator in `avr/`, inside the app without `unsafe` code | Works on every system without a C compiler, can pause and step, and has no code from other simulators |
 | Circuit check | Solves each group of parts between the supplies on its own, in every state | Tries all states of most circuits in milliseconds, and one loose end spoils nothing else |
 | Circuit values | A tab below the wiring that is always up to date, not a window to open | Problems show while you wire, and the drawing stays clean |
 | Limits of parts | Only numbers with a document, typical parts by name | A made-up limit is worse than none |
@@ -35,15 +35,11 @@ here.
 | Catalog | Explicit downloads from one signed host | Fails closed if Arduino changes its key |
 | clangd download | Only `github.com` and the one host it redirects to | Its size and SHA-256 are pinned, so another file is refused |
 | Chats | 128 per project plus pinned, plain text | Owner's choice, no database |
+| License | GPL-3.0-or-later | Changed versions that are distributed stay open. Fits the Apache-2.0 crates, which GPL-2.0 alone does not |
 | User content | No size caps at realistic sizes, ask once instead | Owner's choice |
 
 Declined or deferred: extending PICSimLab, AVR8js, a background daemon, a plugin
 interface, browser shells, bundled SDKs and full SPICE co-simulation.
-
-## Open question
-
-- Which license should SiFlux use? None is chosen, so nothing may be
-  distributed yet.
 
 ## Licenses to review before any release
 

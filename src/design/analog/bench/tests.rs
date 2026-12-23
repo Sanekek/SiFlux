@@ -729,3 +729,15 @@ fn servos_and_distance_sensors_are_checked_at_rest() {
     let wire = Change::Wire { from: "m.VCC".into(), to: "uno.5V".into() };
     assert_eq!(find(&loose.findings, Problem::Unwired, "m.VCC").change, Some(wire));
 }
+
+#[test]
+fn digital_inputs_are_only_certain_near_the_supplies() {
+    for (board, supply, [low, high]) in [(UNO, 5., [1.5, 3.]), ("ESP esp32", 3.3, [0.825, 2.475])] {
+        let read = |volts| reads_high(board, volts);
+        assert_eq!(
+            [0., low - 0.01, high + 0.01, supply].map(read),
+            [Some(false), Some(false), Some(true), Some(true)]
+        );
+        assert_eq!([low + 0.01, high - 0.01].map(read), [None, None], "{board}");
+    }
+}

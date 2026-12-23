@@ -153,7 +153,7 @@ impl Plot {
                 if let Probe::Volts(pin) = probe
                     && let Some((text, tip)) = reading(info, pin, values[at])
                 {
-                    ui.colored_label(MUTED, text).on_hover_text(tip);
+                    ui.colored_label(MUTED, format!("reads {text}")).on_hover_text(tip);
                 }
                 for (id, seconds) in &trace.tripped {
                     if *seconds <= trace.samples[at].seconds {
@@ -225,7 +225,7 @@ pub(super) fn reading(info: &Value, pin: &str, volts: f64) -> Option<(String, St
         let code = (volts / 3.3 * 4095.).round().clamp(0., 4095.);
         let warning = cap.warning().map(|warning| format!("{warning}. ")).unwrap_or_default();
         return Some((
-            format!("reads {code}"),
+            code.to_string(),
             format!(
                 "ADC{} channel {}. {warning}An ideal 12-bit value over 0 to 3.3 V. A real one is not calibrated.",
                 cap.adc.unit, cap.adc.channel
@@ -235,7 +235,7 @@ pub(super) fn reading(info: &Value, pin: &str, volts: f64) -> Option<(String, St
     let analog = pin.strip_prefix("uno.A").is_some_and(|n| n.parse::<u8>().is_ok());
     let supply = if embedded_lab::desktop::low_voltage(kind) { 3.3 } else { 5. };
     let code = (volts * 1024. / supply).floor().clamp(0., 1023.);
-    analog.then(|| (format!("reads {code}"), format!("An ideal 10-bit value over 0 to {supply} V.")))
+    analog.then(|| (code.to_string(), format!("An ideal 10-bit value over 0 to {supply} V.")))
 }
 
 #[cfg(test)]
@@ -246,12 +246,10 @@ mod tests {
     fn readings_cover_the_whole_range_and_name_the_channel() {
         let info = |kind: &str| json!({"graph":{"parts":{"uno":kind}}});
         let code = |kind: &str, pin: &str, volts| reading(&info(kind), pin, volts).map(|(code, _)| code);
-        for (volts, expected) in
-            [(0., "reads 0"), (1.65, "reads 2048"), (3.3, "reads 4095"), (-1., "reads 0"), (4., "reads 4095")]
-        {
+        for (volts, expected) in [(0., "0"), (1.65, "2048"), (3.3, "4095"), (-1., "0"), (4., "4095")] {
             assert_eq!(code("ESP esp32", "uno.GPIO36", volts).as_deref(), Some(expected));
         }
-        for (volts, expected) in [(0., "reads 0"), (2.5, "reads 512"), (5., "reads 1023"), (-1., "reads 0")] {
+        for (volts, expected) in [(0., "0"), (2.5, "512"), (5., "1023"), (-1., "0")] {
             assert_eq!(code("Uno Rev3", "uno.A0", volts).as_deref(), Some(expected));
         }
         let tip = |board: &str, pin: &str| reading(&info(&format!("ESP {board}")), pin, 1.65).unwrap().1;

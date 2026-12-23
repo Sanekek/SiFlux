@@ -160,8 +160,8 @@ fn the_circuit_tab_reads_analog_inputs_on_every_board() {
     let pins = dialog_labels(&mut app, &ctx);
     assert!(pins.contains("Analog input · analogRead") && pins.contains("ADC1 · Channel 0"), "{pins}");
     dialog_click(&mut app, &ctx, "Circuit");
-    let text = circuit_shows(&mut app, &ctx, "reads 2048");
-    assert!(text.contains("1.65 V") && text.contains("RV1"), "{text}");
+    let text = circuit_shows(&mut app, &ctx, "1.65 V\n2048");
+    assert!(text.contains("GPIO1\nRV1"), "{text}");
 
     let esp = |board: &str, parts: Value, wires: Value| {
         let mut project = Project::new_for("ESP32 Potentiometer", Some("esp32"));
@@ -178,21 +178,19 @@ fn the_circuit_tab_reads_analog_inputs_on_every_board() {
     for (project, pin, reads) in [
         (pot("esp32c3", "GPIO5"), "GPIO5", true),
         (pot("esp32", "GPIO36"), "GPIO36", true),
-        // This pin has no ADC, so a voltage is all there is.
+        // This pin has no ADC. In the middle a digital input can read either level.
         (pot("esp32", "GPIO23"), "GPIO23", false),
     ] {
         app.replace(project, false).unwrap();
         let text = circuit_shows(&mut app, &ctx, pin);
-        assert!(text.contains("1.65 V") && text.contains("reads 2048") == reads, "{pin}: {text}");
+        let expected = if reads { "1.65 V\n2048" } else { "1.65 V\nunclear" };
+        assert!(text.contains(expected), "{pin}: {text}");
     }
     for pin in ["GPIO23", "GPIO36"] {
         let wires = json!([[format!("uno.{pin}"), "x.+"], ["x.-", "uno.GND"]]);
         app.replace(esp("esp32", json!({"x":"Battery"}), wires), false).unwrap();
-        circuit_shows(&mut app, &ctx, "167 %");
-        row_click(&mut app, &ctx, pin);
-        let text = dialog_labels(&mut app, &ctx);
+        let text = circuit_shows(&mut app, &ctx, "6 V\n");
         assert!(text.contains(&format!("{pin} gets 6 V. The limit is 3.6 V.")), "{text}");
-        assert!(!text.contains("reads"), "{text}");
     }
 }
 
@@ -359,7 +357,7 @@ fn standalone_esp_analog_rejects_every_live_ui_path_and_keeps_build_analog() {
 
     frame(&mut app, &ctx, vec![]);
     dialog_click(&mut app, &ctx, "Circuit");
-    circuit_shows(&mut app, &ctx, "reads 2048");
+    circuit_shows(&mut app, &ctx, "1.65 V\n2048");
 }
 
 #[test]

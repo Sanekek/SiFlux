@@ -147,22 +147,28 @@ The Circuit tab beside **Build output** shows what every pin and part takes whil
 you wire, without a sketch or a build. Its title counts the errors and warnings,
 also while another tab is open. **Tools → Circuit values** opens it.
 
-- **Values** has a row for each pin and part: voltage and load now, the highest
-  load over all states, its limit and the state that causes it. Errors come
-  first, then warnings, loose ends and what is closest to its limit. Without a
-  documented limit a row has no percentage.
-- **States** are in the line above. Set a pin to LOW, HIGH or an input, close a
-  switch or move a slider. This changes the calculation only, not the circuit
-  file. Outputs start HIGH, parts at their [start state](#start-states).
-- **Select** a row to mark it in the wiring and read the reason, the limits and
-  their document. Selecting a part or pin in the wiring finds its row. While the
-  tab is open, parts with a problem have a red or amber frame.
-- **Repairs** such as **Use 150 Ω** or **Connect to GND** change the wiring in one
-  step that **Undo** takes back. **Use pull-up** only changes the calculation: use
-  `INPUT_PULLUP` in the sketch.
+- **Values** has a row for each pin and its parts. A resistor and an LED in series
+  take the same current, so they share the row of their pin. Several ways from one
+  pin have a row each, below their sum. Rows with a problem come first.
+- **Outputs** are on the left. Switch a pin LOW or HIGH and see what it takes now,
+  the highest load over all states and how much of its limit that is. The pale
+  part of a bar is the highest load. Without a documented limit there is no bar.
+- **Inputs** are on the right, or below in a narrow panel. Close a switch or move
+  a slider and see what the pin reads. Between HIGH and LOW it is unclear.
+- **Pin modes** are in the menu with the arrow: an output, an input or its pull-up.
+  An output has a switch for LOW and HIGH beside it.
+  Modes and states change the calculation only, not the circuit file. Outputs
+  start HIGH, parts at their [start state](#start-states).
+- **The line at the bottom** says what the worst problem is. **Select** a row to
+  mark it in the wiring and read its path, voltages, limits and their document
+  there. Selecting a part or pin in the wiring finds its row. While the tab is
+  open, parts with a problem have a red or amber frame.
+- **Repairs** such as **Use 150 Ω** or **Connect to GND** are beside that line and
+  change the wiring in one step that **Undo** takes back. **Use pull-up** only
+  changes the calculation: use `INPUT_PULLUP` in the sketch.
 - **Ask** puts the problem into the chat without sending it.
-- **Over time** plots a voltage or current after power-on. A pin can pulse there
-  too. Drag in the plot to read a value.
+- **Over time** plots a voltage or current after power-on, with the same switches
+  beside it. A pin can pulse there too. Drag in the plot to read a value.
 
 A plot covers up to 96 nets and 2,048 samples with a three-second budget. It uses
 fixed-step backward Euler, so sharp edges can be missed.
@@ -181,6 +187,7 @@ every state that the circuit can reach, and the circuit may be unfinished.
   closed, and sliders at five positions of their range. The wiring decides what a
   pin is for, not the sketch. Parts that share only GND or a supply are checked
   apart. A group with more than 1,024 states is sampled, and `complete` is false.
+- **Lines** say which parts belong to which pin. Parts in series share one.
 - **Loose ends** are listed. Everything else keeps its values, and a voltage that
   nothing sets has none.
 - **Findings** name the state that causes them, the limit and its document. A repair

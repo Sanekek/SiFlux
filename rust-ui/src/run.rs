@@ -19,6 +19,7 @@ use std::{
 };
 
 pub(crate) mod analyzer;
+mod axis;
 pub(crate) mod build_view;
 mod composer;
 mod controls;
@@ -26,6 +27,8 @@ pub mod history;
 mod plotter;
 mod serial;
 
+/// The tab of the logic analyzer.
+pub const ANALYZER: usize = 3;
 /// The tab of the serial plotter.
 pub const PLOTTER: usize = 4;
 /// Height of the message line below the serial output and the plot.
@@ -276,12 +279,15 @@ impl Monitor {
         let physical = self.physical.take().filter(crate::device::serial::Physical::is_active);
         let mut plotter = std::mem::take(&mut self.plotter);
         let composer = std::mem::take(&mut self.composer);
+        let mut analyzer = std::mem::take(&mut self.analyzer);
+        analyzer.restart();
         if physical.is_none() {
             plotter.restart();
         }
         *self = Self::default();
         self.plotter = plotter;
         self.composer = composer;
+        self.analyzer = analyzer;
         self.baud = baud;
         self.zoom = zoom;
         self.serial.options = options;
@@ -520,6 +526,15 @@ impl Monitor {
         out.preview = true;
         out
     }
+    /// A finished run with these signals.
+    pub fn preview_signals(capture: embedded_lab::desktop::capture::Capture) -> Self {
+        let mut out = Self::default();
+        out.analyzer.append(capture);
+        out.show = true;
+        out.tab = ANALYZER;
+        out.preview = true;
+        out
+    }
     pub fn preview_build(log: String) -> Self {
         let mut out = Self::default();
         out.show = true;
@@ -533,7 +548,20 @@ impl Monitor {
     /// Whether Escape leaves the message field or removes a measurement instead of stopping the run.
     pub fn takes_escape(&self) -> bool {
         let typing = matches!(self.tab, 2 | PLOTTER) && self.composer.typing;
-        self.show && (typing || self.tab == PLOTTER && self.plotter.takes_escape())
+        let measuring = match self.tab {
+            PLOTTER => self.plotter.takes_escape(),
+            ANALYZER => self.analyzer.takes_escape(),
+            _ => false,
+        };
+        self.show && (typing || measuring)
+    }
+    /// Returns whether the logic analyzer on screen waited for a change.
+    pub fn stop_waiting(&mut self) -> bool {
+        self.show && self.tab == ANALYZER && self.analyzer.stop_waiting()
+    }
+    pub fn open_analyzer(&mut self) {
+        (self.show, self.tab) = (true, ANALYZER);
+        self.analyzer.focus();
     }
     pub fn open_plotter(&mut self) {
         (self.show, self.tab) = (true, PLOTTER);
@@ -546,6 +574,7 @@ impl Monitor {
             self.tab = 2;
         }
     }
+    /// The plotter or the logic analyzer, below what the person should know about the run.
     fn plot(&mut self, ui: &mut Ui, stale: bool) {
         let notice = |ui: &mut Ui, label: &str| {
             Frame::NONE
@@ -557,6 +586,11 @@ impl Monitor {
         }
         if stale {
             notice(ui, "Previous snapshot");
+        }
+        if self.tab == ANALYZER {
+            let live = self.busy();
+            self.analyzer.show(ui, live);
+            return;
         }
         if let Some(error) = self.physical.as_ref().and_then(|physical| physical.tx_error.as_ref()) {
             notice(ui, error);
@@ -601,7 +635,7 @@ impl Monitor {
             (PLOTTER, "Plotter", "Plot", 90., true),
             (CIRCUIT, "Circuit", "Circuit", 108., circuit.is_some()),
             (1, measured_pin, "Trace", 120., measured),
-            (3, "Logic analyzer", "Logic", 145., analyzer),
+            (ANALYZER, "Logic analyzer", "Logic", 145., analyzer),
         ]
         .into_iter()
         .filter(|(.., shown)| *shown)
@@ -615,8 +649,10 @@ impl Monitor {
             let width = if compact { (area.width() / tabs.len() as f32).min(89.) } else { width };
             if tab(ui, left, if compact { short } else { full }, width, self.tab == id).clicked() {
                 self.tab = id;
-                if id == PLOTTER {
-                    self.plotter.focus();
+                match id {
+                    PLOTTER => self.plotter.focus(),
+                    ANALYZER => self.analyzer.focus(),
+                    _ => {}
                 }
             }
             if id == CIRCUIT
@@ -634,6 +670,8 @@ impl Monitor {
             CIRCUIT_TOOLS
         } else if self.tab == PLOTTER {
             plotter::Plotter::CONTROLS + 18.
+        } else if self.tab == ANALYZER {
+            analyzer::Analyzer::CONTROLS + 18.
         } else if self.physical.is_some() {
             460.
         } else if matches!(self.destination, Destination::Board(_)) {
@@ -641,7 +679,9 @@ impl Monitor {
         } else {
             320.
         };
-        let has_controls = matches!(self.tab, 0 | 2 | CIRCUIT) || self.tab == PLOTTER && !self.plotter.is_empty();
+        let has_controls = matches!(self.tab, 0 | 2 | CIRCUIT)
+            || self.tab == PLOTTER && !self.plotter.is_empty()
+            || self.tab == ANALYZER && analyzer;
         let second_line = has_controls && area.width() - left < controls_need;
         if has_controls {
             let (ctrl_left, top, h) =
@@ -660,6 +700,9 @@ impl Monitor {
             } else if self.tab == PLOTTER {
                 let live = self.busy() || self.physical_active();
                 self.plotter.controls(&mut pane(ui, controls, "plotter-controls"), live);
+            } else if self.tab == ANALYZER {
+                let live = self.busy();
+                self.analyzer.controls(&mut pane(ui, controls, "analyzer-controls"), live);
             } else {
                 self.serial_controls(&mut pane(ui, controls, "serial-controls"));
             }
@@ -670,7 +713,7 @@ impl Monitor {
             self.composer(&mut pane(ui, line, "composer"));
             rect = above;
         }
-        if self.tab == PLOTTER {
+        if matches!(self.tab, PLOTTER | ANALYZER) {
             ui.painter().rect_filled(rect, 0., PAPER);
             self.plot(&mut pane(ui, rect, "plotter"), stale);
             return;
@@ -705,13 +748,6 @@ impl Monitor {
                     ui.colored_label(Color32::YELLOW, "Previous snapshot");
                 }
                 self.serial(ui, wiring);
-            }
-            3 => {
-                if stale {
-                    ui.colored_label(Color32::YELLOW, "Previous snapshot");
-                }
-                let live = self.busy();
-                self.analyzer.show(ui, live)
             }
             _ => {
                 let busy = self.busy();

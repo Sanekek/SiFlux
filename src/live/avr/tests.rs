@@ -172,7 +172,7 @@ fn a_pin_test_presses_the_button_and_records_exact_cycles() {
         };
         assert_eq!(levels("D2"), [!active_high, active_high, !active_high], "{report}");
         assert_eq!(levels("D13"), [active_high, !active_high, active_high], "{report}");
-        assert!(!capture.truncated && !capture.host && capture.hz == HZ);
+        assert!(!capture.host && capture.hz == HZ);
         assert!(capture.points.windows(2).all(|p| p[0].tick < p[1].tick));
         assert_eq!(capture.points[0].tick, 0);
         let edge = |pin: u8, from: usize| {
@@ -185,7 +185,7 @@ fn a_pin_test_presses_the_button_and_records_exact_cycles() {
         let (press, answer) = (capture.points[press].tick, capture.points[answer].tick);
         assert!((HZ..HZ + HZ / 20).contains(&press), "{press}");
         assert!((1..20).contains(&(answer - press)), "{press} {answer}");
-        assert_eq!(capture.channels[0].1, Signal::Input(2));
+        assert_eq!(capture.channels[0].signal, Signal::Input(2));
     }
 }
 
@@ -421,6 +421,7 @@ fn voltages_follow_the_controls() {
     let capture = control.capture.lock().unwrap();
     assert!(capture.points.windows(2).all(|p| p[0].tick < p[1].tick));
     assert!(capture.points.iter().any(|p| p.sample.adc_mv.is_some_and(|v| v[0] == 5000)));
+    assert_eq!((&*capture.channels[0].pin, &*capture.channels[0].part), ("A0", "RV1"));
 }
 
 /// Wait for 771 cycles times `n`.
@@ -459,8 +460,15 @@ fn a_servo_and_a_distance_sensor_follow_the_pins() {
         task.join().unwrap().unwrap();
     });
     let capture = control.capture.lock().unwrap();
-    let pins: Vec<_> = capture.channels.iter().map(|(name, signal)| (name.as_str(), *signal)).collect();
-    assert_eq!(pins, [("D8", Signal::Input(8)), ("D6", Signal::Output(6)), ("D7", Signal::Output(7))]);
+    let pins: Vec<_> = capture.channels.iter().map(|c| (&*c.pin, &*c.part, c.signal)).collect();
+    assert_eq!(
+        pins,
+        [
+            ("D8", "eye ECHO", Signal::Input(8)),
+            ("D6", "arm", Signal::Output(6)),
+            ("D7", "eye TRIG", Signal::Output(7))
+        ]
+    );
     // When a pin rose and how long it stayed high, in microseconds.
     let pulses = |pin: u8| {
         let mut rose = None;

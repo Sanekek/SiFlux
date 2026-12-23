@@ -292,6 +292,40 @@ fn escape_removes_a_measurement_before_it_stops_the_run() {
 }
 
 #[test]
+fn escape_ends_the_waiting_of_the_analyzer_before_it_stops_the_run() {
+    use embedded_lab::desktop::{
+        Sample,
+        capture::{Capture, Channel, Point, Signal},
+    };
+    let (_fixture, mut app, ctx) = desktop();
+    let point = |n: u64| {
+        let sample = Sample { ready: true, outputs: 4, levels: u128::from(n % 2) << 2, adc_mv: None };
+        Point { tick: n * 100, sample, gap: false }
+    };
+    app.monitor = Monitor::preview_signals(Capture {
+        channels: vec![Channel { pin: "D2".into(), part: "lamp".into(), signal: Signal::Output(2) }],
+        hz: 1000,
+        points: (0..50).map(point).collect(),
+        ..Default::default()
+    });
+    app.monitor.pretend_to_debug();
+    dialog_click(&mut app, &ctx, "lamp");
+    dialog_click(&mut app, &ctx, "Pause at next rise");
+    let waits = |app: &mut App| labels(frame(app, &ctx, vec![])).contains("Waiting for lamp to rise");
+    assert!(waits(&mut app));
+    // Also after a click somewhere else.
+    click(&mut app, &ctx, pos2(700., 200.));
+    for (stops, still) in [(false, false), (true, false)] {
+        let events = vec![key(Key::Escape, Modifiers::NONE)];
+        let _ = ctx.run(RawInput { events, ..Default::default() }, |ctx| {
+            app.shortcuts(ctx);
+            app.layout(ctx);
+        });
+        assert_eq!((app.monitor.contacts.stop, waits(&mut app)), (stops, still));
+    }
+}
+
+#[test]
 fn the_plotter_sends_messages_like_the_serial_monitor() {
     let (_fixture, mut app, ctx) = desktop();
     app.monitor = Monitor::preview_plot((0..500).map(|n| (f64::from(n) / 50., format!("number:{n}"))));

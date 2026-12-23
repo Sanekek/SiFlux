@@ -247,11 +247,32 @@ The inspector lists expected pin modes while you design and sampled levels
 during a run. Star a pin to watch it. Its wiring checks are advice and never
 change whether a run is allowed.
 
-The analyzer shows up to eight signals with cursors, triggers and CSV or VCD
-export. AVR runs record changes in CPU cycles.
-**HOST** captures (ESP) use computer time and
-may miss changes, so they give no pulse timing. Captures hold 65,536 records and
-are marked incomplete on overflow.
+**Logic analyzer** draws the signals of a run below each other, voltages as lines
+from 0 to 5 V. A signal has the color of its wire in the circuit. Without a wire,
+outputs are teal and inputs blue. The strip above them is the whole run.
+Pins that never changed stand in one line at the bottom.
+
+| To | Do this |
+| --- | --- |
+| Read a pulse | Point at it. The time axis shows its length, period and rate |
+| Pause, or go back to live | Space |
+| Look back | Drag, or click the strip |
+| Follow the run again | Drag or zoom out to the right edge, or double-click |
+| Zoom | Scroll, or choose the time at the top. F shows the whole run |
+| Measure time | Shift + drag. It snaps to edges, and Esc removes it |
+| Go to the next change | Shift + → or ←, for the signal under the pointer |
+| Pause when a signal changes | Click its name, then **Pause at next rise** or **fall** |
+| Hide a signal, or show a pin from the bottom line | Click its name |
+| Use the signals elsewhere | **⋯ → Save view as CSV** or **VCD** |
+
+Where pulses are too close to tell apart, a brighter color means more time on.
+An export holds the signals and the time on screen, or the measured time, and goes
+to `Signal captures` in the sketchbook.
+
+AVR runs record every change in CPU cycles. ESP32 runs look at the pins in
+computer time and may miss changes, so the analyzer says so and shows no pulse
+timing for them. It keeps the last 500,000 changes. When there are more, the
+busiest signal loses its oldest ones first.
 
 ## Known model limits
 

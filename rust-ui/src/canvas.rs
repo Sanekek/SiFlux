@@ -264,6 +264,10 @@ impl Canvas {
         let colors = paint::WireColors::default().updated(&info);
         Self { inspector: live::Inspector::new(&info), info, colors, diagram, routes, ..Default::default() }
     }
+    /// The color of the wires on a pin of the board, such as D2.
+    pub fn wire_color(&self, pin: &str) -> Option<Color32> {
+        self.colors.of(&format!("uno.{pin}"))
+    }
     pub fn buzzer_active(&mut self, sample: Sample) -> bool {
         if !sample.ready {
             return false;

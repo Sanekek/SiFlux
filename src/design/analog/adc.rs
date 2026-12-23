@@ -82,6 +82,15 @@ impl Plan {
         let reference_mv = if low_voltage(&graph.parts["uno"]) { 3300 } else { 5000 };
         Ok(Some(Self { gpios, reference_mv, mask, ids, controls, nets: inputs }))
     }
+
+    /// The part that sets the voltage of a pin, if only one on it can be adjusted.
+    pub fn part(&self, pin: &str) -> Option<&str> {
+        let pin = format!("uno.{pin}");
+        let net = self.nets.iter().find(|net| net.contains(&pin))?;
+        let mut parts = net.iter().map(|p| owner(p)).filter(|id| self.controls.contains_key(*id));
+        let first = parts.next()?;
+        parts.all(|id| id == first).then_some(first)
+    }
 }
 
 pub(crate) struct Feed {

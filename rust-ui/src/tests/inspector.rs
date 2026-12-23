@@ -106,23 +106,23 @@ fn narrow_pin_panel_keeps_values_and_live_controls_in_bounds() {
 }
 
 #[test]
-fn analyzer_tab_finds_a_replay_edge_and_measures_between_cursors() {
+fn analyzer_tab_shows_a_recorded_check() {
     let (_fixture, mut app, ctx) = desktop();
     app.monitor.replay(false).unwrap();
     dialog_click(&mut app, &ctx, "Logic analyzer");
-    let labels = dialog_labels(&mut app, &ctx);
-    assert!(labels.contains("REPLAY") && labels.contains("2.000 Hz") && labels.contains("HIGH"), "{labels}");
-    dialog_click(&mut app, &ctx, "Rise");
-    assert!(dialog_labels(&mut app, &ctx).contains("Triggered"));
+    let shown = dialog_labels(&mut app, &ctx);
+    for text in ["Recorded check", "Whole run", "D13"] {
+        assert!(shown.lines().any(|line| line == text), "{text} missing from {shown}");
+    }
+    // The pointer reads the pulse below it, on the time axis.
     let lane = text_shapes(frame(&mut app, &ctx, vec![]))
         .filter(|(s, _, _)| s == "D13")
         .max_by_key(|(_, r, _)| r.top() as i32)
         .unwrap()
         .1;
-    click(&mut app, &ctx, lane.center() + vec2(180., 0.));
-    assert!(dialog_labels(&mut app, &ctx).contains("Δ "));
-    dialog_click(&mut app, &ctx, "Clear");
-    assert!(!dialog_labels(&mut app, &ctx).contains("Triggered"));
+    frame(&mut app, &ctx, vec![Event::PointerMoved(lane.center() + vec2(300., 0.))]);
+    let shown = labels(frame(&mut app, &ctx, vec![]));
+    assert!(shown.contains("D13 HIGH 250 ms · every 500 ms · 2 Hz"), "{shown}");
 }
 
 #[test]
@@ -174,13 +174,13 @@ fn inspector_watch_is_board_scoped_and_persistent() {
 fn inspector_opens_matching_captures_and_suppresses_stale_pin_links() {
     use embedded_lab::desktop::{
         Sample,
-        capture::{Capture, Point, Signal},
+        capture::{Capture, Channel, Point, Signal},
     };
     let (_fixture, mut app, ctx) = desktop();
     app.new_project("RGB");
     app.monitor.source = Some((app.project.clone(), app.board.clone()));
     app.monitor.analyzer.append(Capture {
-        channels: vec![("D2".into(), Signal::Input(2))],
+        channels: vec![Channel { pin: "D2".into(), part: "b".into(), signal: Signal::Input(2) }],
         points: vec![Point { tick: 0, sample: Sample { ready: true, ..Default::default() }, gap: false }],
         host: true,
         hz: 1_000_000,
@@ -190,7 +190,11 @@ fn inspector_opens_matching_captures_and_suppresses_stale_pin_links() {
     dialog_click(&mut app, &ctx, "D2");
     dialog_click(&mut app, &ctx, "Show in logic analyzer");
     assert!(app.monitor.show && app.monitor.tab == 3);
-    assert!(dialog_labels(&mut app, &ctx).contains("Host samples"));
+    let labels = dialog_labels(&mut app, &ctx);
+    assert!(
+        labels.contains("Changes between samples may be missing") && !labels.contains("No changes"),
+        "{labels}"
+    );
     app.monitor.source = Some((app.project.clone(), "different".into()));
     let labels = dialog_labels(&mut app, &ctx);
     assert!(labels.contains("Previous snapshot") && !labels.contains("Show in logic analyzer"));
@@ -198,10 +202,10 @@ fn inspector_opens_matching_captures_and_suppresses_stale_pin_links() {
 
 #[test]
 #[ignore = "benchmark: release mode"]
-fn analyzer_full_buffer_benchmark() {
+fn analyzer_full_recording_benchmark() {
     use embedded_lab::desktop::{
         Sample,
-        capture::{Capture, LIMIT, Point, Signal},
+        capture::{Capture, Channel, Point, Signal},
     };
     let (_fixture, mut app, ctx) = desktop();
     app.new_project("RGB");
@@ -209,54 +213,43 @@ fn analyzer_full_buffer_benchmark() {
     app.panes.layout.output_height = Some(452.);
     app.monitor.show = true;
     app.monitor.tab = 3;
-    let mut channels: Vec<_> = (2..8).map(|n| (format!("D{n}"), Signal::Output(n))).collect();
-    channels.extend([("A0".into(), Signal::Analog(0)), ("A1".into(), Signal::Analog(1))]);
-    let mut data = Capture {
-        channels,
+    let channel = |pin: String, signal| Channel { pin, part: String::new(), signal };
+    let digital = (2..8).map(|n| channel(format!("D{n}"), Signal::Output(n)));
+    let analog = (0..2).map(|n| channel(format!("A{n}"), Signal::Analog(n)));
+    let mut channels = digital.chain(analog);
+    // More changes than the analyzer keeps, all of them within the 10 seconds on screen.
+    const POINTS: usize = 150_000;
+    let mut points = (0..POINTS + 112).map(|i| {
+        let mut adc = [0; 16];
+        adc[0] = (i % 5001) as u16;
+        adc[1] = 5000 - adc[0];
+        let sample = Sample { ready: true, outputs: 0xfc, levels: (i as u128 & 63) << 2, adc_mv: Some(adc) };
+        Point { tick: i as u64 * 1_000, gap: false, sample }
+    });
+    app.monitor.analyzer.append(Capture {
+        channels: channels.by_ref().collect(),
         backend: "Synthetic benchmark".into(),
         hz: 16_000_000,
-        points: (0..LIMIT)
-            .map(|i| {
-                let mut adc = [0; 16];
-                adc[0] = (i % 5001) as u16;
-                adc[1] = 5000 - adc[0];
-                Point {
-                    tick: i as u64 * 100,
-                    gap: false,
-                    sample: Sample {
-                        ready: true,
-                        outputs: 0xfc,
-                        levels: (i as u128 & 63) << 2,
-                        adc_mv: Some(adc),
-                    },
-                }
-            })
-            .collect(),
+        points: points.by_ref().take(POINTS).collect(),
         ..Default::default()
-    };
-    let mut tail = data.points.split_off(LIMIT - 112).into_iter();
-    app.monitor.analyzer.append(data);
-    for mode in ["Growing", "Full"] {
-        let mut timings = vec![];
-        for i in 0..112 {
-            if let Some(point) = tail.next() {
-                app.monitor.analyzer.append(Capture { points: vec![point], ..Default::default() });
-            }
-            let start = Instant::now();
-            let out = frame(&mut app, &ctx, vec![Event::PointerMoved(pos2(520. + (i * 3) as f32, 600.))]);
-            if i == 10 {
-                let labels = labels(out);
-                assert!(labels.contains("A1") && labels.contains("Signals  8"), "{labels}");
-                continue;
-            }
-            std::hint::black_box(ctx.tessellate(out.shapes, out.pixels_per_point));
-            if i >= 12 {
-                timings.push(start.elapsed().as_micros());
-            }
+    });
+    let mut timings = vec![];
+    for i in 0..112 {
+        let start = Instant::now();
+        app.monitor.analyzer.append(Capture { points: points.by_ref().take(1).collect(), ..Default::default() });
+        let out = frame(&mut app, &ctx, vec![Event::PointerMoved(pos2(520. + (i * 3) as f32, 600.))]);
+        if i == 10 {
+            let labels = labels(out);
+            assert!(labels.contains("A1") && labels.contains("Live"), "{labels}");
+            continue;
         }
-        timings.sort_unstable();
-        eprintln!("{mode} analyzer · 100 frames · median {} µs · p95 {} µs", timings[49], timings[94]);
+        std::hint::black_box(ctx.tessellate(out.shapes, out.pixels_per_point));
+        if i >= 12 {
+            timings.push(start.elapsed().as_micros());
+        }
     }
+    timings.sort_unstable();
+    eprintln!("Full analyzer · 100 frames · median {} µs · p95 {} µs", timings[49], timings[94]);
 }
 
 #[test]
@@ -279,7 +272,7 @@ fn narrow_analyzer_keeps_controls_and_scale_visible_with_both_sidebars() {
     };
     render();
     let shapes: Vec<_> = text_shapes(render()).collect();
-    for name in ["Logic analyzer", "Signals  1", "Rise", "Fall", "CSV", "VCD", "REPLAY", "0.000 s", "4.000 s"] {
+    for name in ["Logic analyzer", "D13", "Live", "Whole run", "0:01.0", "0:03.0", "Recorded check"] {
         let (_, r, clip) = shapes.iter().find(|(s, _, _)| s == name).unwrap_or_else(|| panic!("missing {name}"));
         assert!(clip.expand(1.).contains_rect(*r), "{name} {r:?} outside {clip:?}");
     }
@@ -287,7 +280,7 @@ fn narrow_analyzer_keeps_controls_and_scale_visible_with_both_sidebars() {
 }
 
 #[test]
-fn wiring_view_keeps_analyzer_button_text_visible() {
+fn wiring_view_keeps_analyzer_text_visible() {
     let (_fixture, mut app, ctx) = desktop();
     app.new_project("RGB");
     assert!(app.wiring);
@@ -295,15 +288,14 @@ fn wiring_view_keeps_analyzer_button_text_visible() {
     app.monitor.tab = 3;
     frame(&mut app, &ctx, vec![]);
     let frame = frame(&mut app, &ctx, vec![]);
-    let csv = frame
-        .shapes
-        .iter()
-        .find_map(|s| match &s.shape {
-            Shape::Text(t) if t.galley.text() == "CSV" => Some(t.override_text_color.unwrap_or(t.fallback_color)),
+    let color = |label: &str| {
+        frame.shapes.iter().find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == label => Some(t.override_text_color.unwrap_or(t.fallback_color)),
             _ => None,
         })
-        .unwrap();
-    assert!(csv.r() > 120 && csv.g() > 120 && csv.b() > 120, "CSV text {csv:?}");
+    };
+    let live = color("Live").expect("the state of the view");
+    assert!(live.r() > 120 && live.g() > 120 && live.b() > 120, "{live:?}");
 }
 
 #[test]
@@ -360,4 +352,48 @@ fn live_circuit_tools_are_icons_that_pause_restart_and_fit() {
     assert!(pin(&app).distance(fitted) < 0.1);
     tool_click(&mut app, &ctx, "Restart");
     assert!(app.monitor.contacts.restart);
+}
+
+#[test]
+fn analyzer_signals_have_the_colors_of_their_wires() {
+    use embedded_lab::desktop::{
+        Sample,
+        capture::{Capture, Channel, Point, Signal},
+    };
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("RGB");
+    app.monitor.source = Some((app.project.clone(), app.board.clone()));
+    let pins = [2, 3, 5, 8];
+    let point = |n: u64| {
+        let sample = Sample { ready: true, outputs: !0, levels: u128::from(n % 2) * u128::MAX, adc_mv: None };
+        Point { tick: n * 100, sample, gap: false }
+    };
+    let channel = |n: u8| Channel { pin: format!("D{n}"), part: format!("part{n}"), signal: Signal::Output(n) };
+    app.monitor.analyzer.append(Capture {
+        channels: pins.map(channel).to_vec(),
+        hz: 1000,
+        points: (0..50).map(point).collect(),
+        ..Default::default()
+    });
+    app.monitor.open_analyzer();
+    // The value beside a name has the color of the signal while it is on.
+    let values = |app: &mut App| {
+        frame(app, &ctx, vec![]);
+        let shapes = frame(app, &ctx, vec![]).shapes.into_iter();
+        let values = shapes.filter_map(|s| match s.shape {
+            Shape::Text(t) if t.galley.text() == "HIGH" => Some((t.pos.y as i32, t.fallback_color)),
+            _ => None,
+        });
+        values.collect::<std::collections::BTreeMap<_, _>>().into_values().collect::<Vec<_>>()
+    };
+    let wires = pins.map(|n| app.canvas.wire_color(&format!("D{n}")).expect("a wire"));
+    assert_eq!(
+        wires.iter().map(|color| color.to_array()).collect::<std::collections::BTreeSet<_>>().len(),
+        pins.len()
+    );
+    assert_eq!(values(&mut app), wires);
+    // Another circuit does not change what ran.
+    app.monitor.source = Some((app.project.clone(), "different".into()));
+    app.canvas = crate::canvas::Canvas::default();
+    assert_eq!(values(&mut app), wires);
 }

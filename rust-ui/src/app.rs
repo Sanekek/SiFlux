@@ -567,6 +567,7 @@ impl App {
             && !Popup::is_any_open(ctx)
             && !self.editor.takes_escape(&self.active)
             && !self.monitor.takes_escape()
+            && !self.monitor.stop_waiting()
             && !self.canvas.clear_inspection()
         {
             self.stop_run()

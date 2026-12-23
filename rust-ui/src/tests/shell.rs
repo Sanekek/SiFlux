@@ -421,6 +421,14 @@ fn dev_preview_serial_plot_names_its_curves() {
 }
 
 #[test]
+fn dev_preview_logic_analyzer_names_its_signals() {
+    check_preview(
+        "Logic analyzer",
+        &["Logic analyzer", "Whole run", "led1", "led4", "sw1", "No changes", "D9 HIGH", "10 s", "1:20"],
+    );
+}
+
+#[test]
 fn restart_target_is_an_existing_executable() {
     let path = app::launch_path().unwrap();
     assert!(path.is_absolute() && path.is_file());

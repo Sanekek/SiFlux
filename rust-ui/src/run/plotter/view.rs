@@ -1,7 +1,7 @@
 //! What the person sees and does: the curves with their names at the right end, looking back,
 //! zooming and measuring.
 use super::*;
-use crate::run::controls::*;
+use crate::run::{axis::*, controls::*};
 use std::ops::Range;
 
 const SPANS: [f64; 5] = [2., 5., 10., 30., 60.];
@@ -51,12 +51,7 @@ pub(super) struct View {
     hot: Option<usize>,
     /// Names from top to bottom, so that they do not flicker when curves cross.
     order: Vec<usize>,
-    /// Take the keys as soon as the plot shows.
-    focus: bool,
-    /// The keys came by Tab instead of a click.
-    ring: bool,
-    /// The keys go to the plot.
-    keys: bool,
+    keys: Keys,
     /// Samples in the clipboard and when to stop saying so.
     copied: Option<(usize, f64)>,
 }
@@ -75,9 +70,7 @@ impl Default for View {
             selection: None,
             hot: None,
             order: vec![],
-            focus: false,
-            ring: false,
-            keys: false,
+            keys: Keys::default(),
             copied: None,
         }
     }
@@ -85,33 +78,13 @@ impl Default for View {
 
 impl View {
     pub(super) fn restart(&self) -> Self {
-        Self { span: self.span, lanes: self.lanes, focus: self.focus, ..Self::default() }
+        Self { span: self.span, lanes: self.lanes, keys: self.keys.again(), ..Self::default() }
     }
 
     fn refit(&mut self) {
         self.lock = None;
         self.scales.clear();
     }
-}
-
-/// A round distance for at most `count` steps over `range`.
-fn step(range: f64, count: f32) -> f64 {
-    let raw = range / f64::from(count.max(1.));
-    let base = 10f64.powf(raw.log10().floor());
-    [1., 2., 5.].into_iter().map(|m| m * base).find(|step| *step >= raw * 0.999).unwrap_or(10. * base)
-}
-
-fn digits(step: f64) -> usize {
-    (-(step.log10() + 1e-9).floor()).clamp(0., 12.) as usize
-}
-
-fn clock(at: f64, decimals: usize) -> String {
-    // Round first, so that 59.99 does not become 0:60.
-    let unit = 10f64.powi(decimals as i32);
-    let at = (at.max(0.) * unit).round() / unit;
-    let minutes = (at / 60.).floor();
-    let width = if decimals == 0 { 2 } else { 3 + decimals };
-    format!("{minutes}:{:0width$.decimals$}", at - minutes * 60.)
 }
 
 fn duration(seconds: f64) -> String {
@@ -133,14 +106,6 @@ fn figure(value: f64, decimals: usize) -> String {
     } else {
         format!("{value:.decimals$}")
     }
-}
-
-/// `text`, or as much as fits into this many letters.
-fn shorten(text: &str, letters: usize) -> String {
-    if text.chars().count() <= letters {
-        return text.into();
-    }
-    text.chars().take(letters.saturating_sub(1)).chain(['…']).collect()
 }
 
 /// A connected part of a curve: times and values.
@@ -225,12 +190,12 @@ fn extent(values: impl Iterator<Item = f64>) -> Option<Scale> {
 
 impl Plotter {
     pub(in crate::run) fn focus(&mut self) {
-        self.view.focus = true;
+        self.view.keys.wanted = true;
     }
 
     /// Whether Escape removes the measurement instead of stopping the run.
     pub(in crate::run) fn takes_escape(&self) -> bool {
-        self.view.keys && self.view.selection.is_some()
+        self.view.keys.on && self.view.selection.is_some()
     }
 
     /// The first sample at or after this time.
@@ -309,8 +274,7 @@ impl Plotter {
     pub(in crate::run) fn controls(&mut self, ui: &mut Ui, live: bool) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 5.;
-            let more = quiet(ui, "More", 30., false);
-            text(ui.painter(), more.rect.center(), Align2::CENTER_CENTER, "⋯", TEXT, INK);
+            let more = more(ui);
             menu(&more, RectAlign::BOTTOM_END, 262., |ui| self.menu(ui));
 
             let lanes = quiet(ui, "Lanes", 57., self.view.lanes).on_hover_text("One scale for each value (L)");
@@ -319,16 +283,12 @@ impl Plotter {
                 self.toggle_lanes();
             }
 
-            let span = quiet(ui, "Time across the plot", 74., false).on_hover_text("Time across the plot");
-            let seconds = self.view.span;
-            let label = match seconds {
+            let label = match self.view.span {
                 s if s < 1. => format!("{:.0} ms", s * 1e3),
                 s if s < 10. && s.fract() > 0.05 => format!("{s:.1} s"),
                 s => format!("{s:.0} s"),
             };
-            let rect = span.rect.shrink2(vec2(9., 0.));
-            text(ui.painter(), rect.left_center(), Align2::LEFT_CENTER, &label, TEXT, INK);
-            arrow(ui.painter(), rect.right_center() - vec2(4., 0.), INK);
+            let span = span(ui, &label, 74.);
             menu(&span, RectAlign::BOTTOM_END, 84., |ui| {
                 for seconds in SPANS {
                     if row(ui, &format!("{seconds} s"), "", INK) {
@@ -339,19 +299,7 @@ impl Plotter {
                 }
             });
 
-            let paused = self.view.end.is_some();
-            let (name, tip) =
-                if paused { ("Paused", "Back to live (Space)") } else { ("Live", "Pause the plot (Space)") };
-            let button = quiet(ui, name, 86., false).on_hover_text(tip);
-            let left = button.rect.left_center() + vec2(9., 0.);
-            if paused {
-                for x in [1., 6.] {
-                    ui.painter().vline(left.x + x, Rangef::point(left.y).expand(4.5), Stroke::new(2.5_f32, AMBER));
-                }
-            } else {
-                ui.painter().circle_filled(left + vec2(3.5, 0.), 3.5, if live { TEAL } else { FAINT });
-            }
-            text(ui.painter(), left + vec2(14., 0.), Align2::LEFT_CENTER, name, TEXT, INK);
+            let button = follow(ui, self.view.end.is_none(), live);
             if button.clicked() {
                 self.toggle_pause();
             }
@@ -380,21 +328,17 @@ impl Plotter {
             self.clear();
             ui.close();
         }
-        let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), 11.), Sense::hover());
-        ui.painter().hline(space.x_range(), space.top() + 5., SEP);
-        for (action, keys) in [
-            ("Pause", "Space"),
-            ("Look back", "drag"),
-            ("Zoom", "scroll"),
-            ("Measure", "Shift + drag"),
-            ("Set the scale", "drag its numbers"),
-            ("Back to live", "double-click"),
-        ] {
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.), Sense::hover());
-            let rect = rect.shrink2(vec2(9., 0.));
-            text(ui.painter(), rect.left_center(), Align2::LEFT_CENTER, action, 11.5, MUTED);
-            text(ui.painter(), rect.right_center(), Align2::RIGHT_CENTER, keys, 11.5, INK);
-        }
+        hints(
+            ui,
+            &[
+                ("Pause", "Space"),
+                ("Look back", "drag"),
+                ("Zoom", "scroll"),
+                ("Measure", "Shift + drag"),
+                ("Set the scale", "drag its numbers"),
+                ("Back to live", "double-click"),
+            ],
+        );
     }
 
     /// What to do before any numbers arrive. Returns true when the person wants to connect a board.
@@ -486,22 +430,8 @@ impl Plotter {
             let names: Vec<_> = self.curves.iter().map(|curve| curve.name.as_str()).collect();
             WidgetInfo::labeled(WidgetType::Image, true, format!("Serial plot of {}", names.join(", ")))
         });
-        if std::mem::take(&mut self.view.focus) || stage.is_pointer_button_down_on() && !stage.has_focus() {
-            stage.request_focus();
-            self.view.ring = false;
-        } else if stage.gained_focus() {
-            self.view.ring = true;
-        }
-        if stage.has_focus() {
-            let filter = EventFilter {
-                horizontal_arrows: true,
-                escape: self.view.selection.is_some(),
-                ..EventFilter::default()
-            };
-            ui.memory_mut(|m| m.set_focus_lock_filter(stage.id, filter));
-        }
-        self.view.keys = stage.has_focus() || (stage.hovered() && ui.memory(|m| m.focused().is_none()));
-        if self.view.keys {
+        self.view.keys.update(ui, &stage, self.view.selection.is_some());
+        if self.view.keys.on {
             self.keys(ui);
         }
 
@@ -658,9 +588,7 @@ impl Plotter {
                 self.view.refit();
             }
         }
-        if stage.has_focus() && self.view.ring {
-            ui.painter().rect_stroke(area, 0., Stroke::new(1.5_f32, MARK), StrokeKind::Inside);
-        }
+        self.view.keys.paint(ui, &stage);
         false
     }
 

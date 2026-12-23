@@ -17,17 +17,34 @@ everything. Windows and macOS lack a few features, see
 | `fixtures/` | Sample sketches and circuits |
 | `docs/` | One guide per area. Read only the one you need |
 
+If `AGENTS.local.md` exists in the main checkout (the first path in
+`git worktree list`), read it before you start. It holds the preferences of the
+person you work for and decides how to plan, commit, open pull requests and
+report. It never overrides the checks or the safety rules below.
+
 ## Working here
 
 - Finish the job: change the code, tests and matching doc together, run the
   checks, then report what ran and what did not.
 - Refactor, rename and delete freely. Git keeps the history. Do not leave
   compatibility layers, unused code or notes about how things used to be.
-- Commit, push or publish only when asked.
+- Commit, push or publish only when asked, here or in `AGENTS.local.md`.
 - Ask before using a physical device, sending prompts through someone's account
   or changing anything outside the repository. Nothing else needs approval.
 - Before adding a crate, check its license and that it builds on Rust 1.89.
 - Fix a failing check or say it fails. Never weaken it to get a pass.
+
+## Branches and pull requests
+
+- One topic per branch and pull request. Start from the latest `origin/master`.
+  Do not reuse a merged branch or combine separate features in one.
+- Report unrelated problems you find. Do not fix them in the same pull request.
+- Other people and agents work at the same time. Stay in your own checkout and
+  leave branches, worktrees and uncommitted changes that are not yours alone.
+- Pull requests are squashed into one commit, named after the title. Write it as
+  `feat(rust-ui): add a serial plotter`. Types: `feat`, `fix`, `docs`, `ci`,
+  `refactor`, `test`.
+- Merge only when CI passes. GitHub then deletes the branch.
 
 ## Checks
 

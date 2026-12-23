@@ -3,6 +3,7 @@
 //! form independent blocks. Each block is solved on its own, and one that fails spoils no other.
 use super::super::proposal::property;
 use super::limits::{self, Limit};
+use super::lines::{Line, lines};
 use super::roles::{Role, roles};
 use super::*;
 
@@ -114,6 +115,8 @@ pub struct Check {
     /// The most that every pin and part takes, closest to its limit first.
     pub loads: Vec<Load>,
     pub findings: Vec<Finding>,
+    /// Every wired pin and every part, with those that belong together in one line.
+    pub lines: Vec<Line>,
     /// How many states were solved.
     pub states: usize,
     /// Every combination was tried. Parts with a slider count with five positions of it.
@@ -889,6 +892,7 @@ impl Bench {
             identity: self.identity.clone(),
             loads: vec![],
             findings: self.unwired.clone(),
+            lines: lines(&self.graph, &self.nets, &self.roles, |id| control(&self.graph, id).is_some()),
             states: 0,
             complete: true,
         };

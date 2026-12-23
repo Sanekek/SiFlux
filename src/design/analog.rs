@@ -3,9 +3,12 @@
 pub(crate) mod adc;
 mod bench;
 mod limits;
+mod lines;
 mod roles;
 use super::*;
 pub use bench::{Bench, Change, Check, Finding, Load, Net, Problem, Severity, Values, drives, quantity};
+pub use limits::reads_high;
+pub use lines::Line;
 use std::time::{Duration, Instant};
 
 pub const MODEL: &str = "SiFlux MNA 1";

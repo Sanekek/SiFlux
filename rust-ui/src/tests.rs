@@ -209,14 +209,6 @@ fn circuit_shows(app: &mut App, ctx: &Context, expected: &str) -> String {
     }
 }
 
-/// Clicks a row of the Circuit tab. The states above it can show the same name.
-fn row_click(app: &mut App, ctx: &Context, name: &str) {
-    frame(app, ctx, vec![]);
-    let rows = text_shapes(frame(app, ctx, vec![])).filter(|(text, ..)| text == name);
-    let row = rows.map(|(_, rect, _)| rect.center()).max_by(|a, b| a.y.total_cmp(&b.y));
-    click(app, ctx, row.unwrap_or_else(|| panic!("missing row {name}")));
-}
-
 fn sidebar_click(app: &mut App, ctx: &Context, label: &str) {
     frame(app, ctx, vec![]);
     let rect = ctx.read_response(Id::new(("sidebar", label))).unwrap().rect;

@@ -80,6 +80,15 @@ pub(super) fn chip(kind: &str) -> Chip {
     }
 }
 
+/// What a digital input makes of a voltage. Between HIGH and LOW nothing is certain.
+pub fn reads_high(kind: &str, volts: f64) -> Option<bool> {
+    let supply = if low_voltage(kind) { 3.3 } else { 5. };
+    // From the DC characteristics in the datasheets of the chips.
+    let (low, high) = if prefix(kind) == "GPIO" { (0.25, 0.75) } else { (0.3, 0.6) };
+    let share = volts / supply;
+    if share >= high { Some(true) } else { (share <= low).then_some(false) }
+}
+
 /// What the 5V and 3V3 pins of a board supply. Boards without a published number have none.
 pub(super) fn rail(kind: &str, pin: &str) -> Option<Limit> {
     let id = wiring_board(kind)?;

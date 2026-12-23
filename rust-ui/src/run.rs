@@ -643,15 +643,15 @@ impl Monitor {
             return;
         }
         ui.painter().rect_filled(rect, 0., rgb(0x161719));
+        if let Some(circuit) = circuit.as_mut().filter(|_| self.tab == CIRCUIT) {
+            (circuit.draw)(&mut pane(ui, rect, "circuit"), Place::Body);
+            return;
+        }
         let mut body = pane(ui, rect.shrink2(vec2(16., if self.tab >= 2 { 7. } else { 12. })), "output-body");
         if wiring && self.tab == 0 {
             scroll_style(&mut body);
         }
         let ui = &mut body;
-        if let Some(circuit) = circuit.as_mut().filter(|_| self.tab == CIRCUIT) {
-            (circuit.draw)(ui, Place::Body);
-            return;
-        }
         if !self.unmodeled.is_empty() {
             ui.add(Label::new(RichText::new(self.limits()).size(11.5).color(AMBER)).wrap());
         }

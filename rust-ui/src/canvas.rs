@@ -22,6 +22,7 @@ mod paint;
 mod review;
 pub mod route;
 pub mod symbol;
+mod tools;
 mod trace;
 pub use review::Review;
 mod value;
@@ -33,6 +34,7 @@ type Selection = BTreeSet<String>;
 #[derive(Clone, Copy)]
 pub enum Command {
     Undo,
+    Redo,
     Rotate,
     Copy,
     Cut,
@@ -95,6 +97,8 @@ pub struct Canvas {
     selected: Selection,
     pending: Option<String>,
     undo: VecDeque<Value>,
+    /// What Undo took back, until the next change.
+    redo: Vec<Value>,
     gesture: Option<Gesture>,
     inline: Option<Inline>,
     field: Option<String>,
@@ -299,6 +303,7 @@ impl Canvas {
                 self.undo.pop_front();
             }
             self.undo.push_back(previous);
+            self.redo.clear();
         }
         let diagram = Diagram::new(g, &info);
         if let Some((_, d, r)) = self.preview.take()
@@ -444,6 +449,7 @@ impl Canvas {
     pub fn enabled(&self, c: Command) -> bool {
         match c {
             Command::Undo => !self.undo.is_empty(),
+            Command::Redo => !self.redo.is_empty(),
             Command::Copy | Command::Cut | Command::Delete => self.selected.iter().any(|id| id != "uno"),
             Command::Rotate => self.selected.iter().any(|id| self.info["components"][id]["kind"] != "Junction"),
             Command::Paste => self.copy.is_some(),
@@ -480,11 +486,27 @@ impl Canvas {
             Command::Copy => (),
             Command::SelectAll => self.select(self.diagram.parts.keys().cloned().collect()),
             Command::Undo => {
-                if let Some(old) = self.undo.pop_back()
-                    && let Err(e) = self.apply(g, &old, false)
-                {
-                    self.undo.push_back(old);
-                    self.error = e.to_string();
+                if let Some(old) = self.undo.pop_back() {
+                    let current = g.clone();
+                    match self.apply(g, &old, false) {
+                        Ok(()) => self.redo.push(current),
+                        Err(e) => {
+                            self.undo.push_back(old);
+                            self.error = e.to_string();
+                        }
+                    }
+                }
+            }
+            Command::Redo => {
+                if let Some(next) = self.redo.pop() {
+                    let current = g.clone();
+                    match self.apply(g, &next, false) {
+                        Ok(()) => self.undo.push_back(current),
+                        Err(e) => {
+                            self.redo.push(next);
+                            self.error = e.to_string();
+                        }
+                    }
                 }
             }
             Command::Rotate => self.edit(g, |canvas, next| canvas.turn(next, 1)),
@@ -708,73 +730,6 @@ impl Canvas {
             self.live = live::State::default();
         }
     }
-    fn toolbar(
-        &mut self,
-        ui: &mut Ui,
-        g: &mut Value,
-        locked: bool,
-        sample: Sample,
-        contacts: &mut Contacts,
-    ) -> Rect {
-        if sample.ready {
-            return self.live_toolbar(ui, contacts);
-        }
-        self.end_live();
-        let r = ui.max_rect();
-        let area = Rect::from_min_max(r.min + vec2(8. + self.bar_inset, 5.), r.right_top() + vec2(-8., 39.));
-        let mut bar = pane(ui, area, "wiring-actions");
-        bar.spacing_mut().item_spacing.x = 5.;
-        bar.spacing_mut().button_padding.x = 6.;
-        ScrollArea::horizontal().id_salt("circuit-tools").show(&mut bar, |ui| {
-            ui.horizontal(|ui| {
-                for (name, command) in [("Undo", Command::Undo), ("Rotate", Command::Rotate)] {
-                    if ui.add_enabled(!locked && self.enabled(command), Button::new(name)).clicked() {
-                        self.command = Some(command);
-                    }
-                }
-                if ui.add(Button::new("Reset view")).clicked() {
-                    self.zoom = 0.;
-                }
-                if !locked
-                    && !self.standalone_only
-                    && let Some(pin) = self
-                        .pending
-                        .as_deref()
-                        .and_then(|p| p.strip_prefix("uno.GPIO"))
-                        .and_then(|n| n.parse::<u8>().ok())
-                    && let Some(board) = g["parts"]["uno"].as_str().and_then(embedded_lab::desktop::wiring_board)
-                    && let Some(cap) = embedded_lab::desktop::esp_adc_capability(board, pin)
-                    && cap.warning().is_none()
-                {
-                    let enabled = g["esp_adc"].as_array().is_some_and(|pins| pins.contains(&json!(pin)));
-                    let action = if enabled { "Use digital" } else { "Use ADC" };
-                    if ui.button(format!("{action} · GPIO{pin}")).clicked() {
-                        self.edit(g, |_, next| {
-                            let mut pins = next["esp_adc"].as_array().cloned().unwrap_or_default();
-                            if enabled {
-                                pins.retain(|p| *p != pin);
-                            } else {
-                                pins.push(json!(pin));
-                            }
-                            next["esp_adc"] = json!(pins);
-                        });
-                    }
-                }
-                if ui.add_enabled(!locked, Button::selectable(self.free, "Free placement")).clicked() {
-                    self.free = !self.free;
-                }
-                if self.diff_available
-                    && ui.button("Circuit diff").on_hover_text("View the last applied wiring changes").clicked()
-                {
-                    self.show_diff = true;
-                }
-                if ui.add_enabled(!locked, Button::new("Clear wires")).clicked() {
-                    self.edit(g, |_, next| next["wires"] = json!([]));
-                }
-            })
-        });
-        Rect::from_min_max(r.min + vec2(0., 40.), r.max)
-    }
     // Keep wire targets stationary. Move the note away from the pointer instead of resizing the board.
     fn context_note(&self, ui: &Ui, p: &Painter, bounds: Rect) {
         let hint = self.hint();
@@ -989,10 +944,11 @@ impl Canvas {
                 ("Rotate", "R", Command::Rotate),
                 ("Delete", "Delete", Command::Delete),
                 ("Undo", "Ctrl+Z", Command::Undo),
+                ("Redo", "Ctrl+Shift+Z", Command::Redo),
                 ("Select all", "Ctrl+A", Command::SelectAll),
             ] {
                 if self.selected.is_empty()
-                    && !matches!(command, Command::Paste | Command::Undo | Command::SelectAll)
+                    && !matches!(command, Command::Paste | Command::Undo | Command::Redo | Command::SelectAll)
                 {
                     continue;
                 }
@@ -1104,7 +1060,12 @@ impl Canvas {
             // egui-winit suppresses the V press when the system clipboard
             // is empty. Its release still arrives for the internal clipboard.
             let command = ui.input_mut(|i| {
-                if i.consume_key(Modifiers::CTRL, Key::Z) {
+                // Undo also matches with Shift, so Redo comes first.
+                if i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Z)
+                    || i.consume_key(Modifiers::CTRL, Key::Y)
+                {
+                    Some(Command::Redo)
+                } else if i.consume_key(Modifiers::CTRL, Key::Z) {
                     Some(Command::Undo)
                 } else if i.consume_key(Modifiers::CTRL, Key::A) {
                     Some(Command::SelectAll)

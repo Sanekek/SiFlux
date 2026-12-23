@@ -92,7 +92,7 @@ fn the_circuit_tab_finds_problems_and_repairs_each_in_one_step() {
     let text = circuit_shows(&mut app, &ctx, "All pins together give 17.3 mA of 200 mA. 5V supplies");
     assert!(!text.contains("Not wired"), "{text}");
     for _ in 0..2 {
-        dialog_click(&mut app, &ctx, "Undo");
+        tool_click(&mut app, &ctx, "Undo");
     }
     assert_eq!(
         (value(&app, "/properties/r1/ohms"), value(&app, "/wires").as_array().unwrap().len()),

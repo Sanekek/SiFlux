@@ -40,7 +40,8 @@ original libraries (`.siflux-libraries`), the library catalog
 | Alt+1, Alt+2, Alt+3 (Cmd on macOS) | Show code, wiring, both |
 | Ctrl+Tab, Ctrl+W | Switch tab, close tab |
 | Ctrl+Shift+E, Ctrl+Shift+I | Files, Libraries |
-| R, Delete, Ctrl+C/X/V/Z | Rotate, remove, copy, cut, paste, undo parts |
+| R, Delete, Ctrl+C/X/V | Rotate, remove, copy, cut, paste parts |
+| Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | Undo and redo changes to the wiring |
 | F5, F6 | Resume or pause a live run |
 | F9 | Set or remove a breakpoint |
 | F10, F11, Shift+F11 | Step over, into, out. Before a run, F10 and F11 start it and stop in `setup()` |

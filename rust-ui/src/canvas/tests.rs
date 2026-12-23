@@ -162,6 +162,36 @@ fn captions_keep_designators_and_values_but_not_part_names() {
     assert_eq!(caption("D1"), "D1  Red");
 }
 
+#[test]
+fn redo_repeats_what_undo_took_back_until_the_next_change() {
+    let (mut c, mut g) = setup();
+    let mut states = vec![g.clone()];
+    for x in [600, 640, 680] {
+        c.edit(&mut g, |_, next| next["layout"]["r1"] = json!([x, 40]));
+        states.push(g.clone());
+    }
+    assert!(!c.enabled(Command::Redo));
+    for state in states[..3].iter().rev() {
+        c.execute(&mut g, Command::Undo);
+        assert_eq!(&g, state);
+    }
+    assert!(!c.enabled(Command::Undo));
+    for state in &states[1..] {
+        c.execute(&mut g, Command::Redo);
+        assert_eq!(&g, state);
+    }
+    c.execute(&mut g, Command::Redo);
+    assert_eq!(g, states[3]);
+    c.execute(&mut g, Command::Undo);
+    // A rejected change keeps both histories. A new one ends Redo.
+    c.edit(&mut g, |_, next| next["wires"] = json!([["r1.9", "uno.GND"]]));
+    assert!(!c.error.is_empty() && c.enabled(Command::Redo));
+    c.edit(&mut g, |_, next| next["layout"]["r1"] = json!([500, 40]));
+    assert!(!c.enabled(Command::Redo));
+    c.execute(&mut g, Command::Undo);
+    assert_eq!(g, states[2]);
+}
+
 fn setup() -> (Canvas, Value) {
     let graph = crate::project::Project::new("RGB").graph.unwrap();
     (Canvas::load(&graph).unwrap(), graph)

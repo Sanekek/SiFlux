@@ -61,7 +61,7 @@ fn live_inspector_switches_views_and_preserves_contact_state_on_inspection() {
     assert!(!app.monitor.contacts.closed(3));
     dialog_click(&mut app, &ctx, "Close");
     assert!(app.monitor.contacts.closed(3));
-    dialog_click(&mut app, &ctx, "Pause");
+    tool_click(&mut app, &ctx, "Pause");
     assert!(dialog_labels(&mut app, &ctx).contains("Paused"));
     app.monitor.source = Some((original.clone(), "different".into()));
     assert!(dialog_labels(&mut app, &ctx).contains("Previous snapshot"));
@@ -79,7 +79,7 @@ fn narrow_pin_panel_keeps_values_and_live_controls_in_bounds() {
     app.panes.layout.left_width = Some(180.);
     app.monitor.sample =
         embedded_lab::desktop::Sample { ready: true, adc_mv: Some([2500; 16]), levels: 0, outputs: 0 };
-    for (width, reset) in [(840., "Fit"), (920., "Reset view")] {
+    for width in [840., 920.] {
         let mut render = || {
             ctx.run(
                 RawInput {
@@ -91,10 +91,16 @@ fn narrow_pin_panel_keeps_values_and_live_controls_in_bounds() {
         };
         render();
         let shapes: Vec<_> = text_shapes(render()).collect();
-        for title in ["Pin inspector", "2.500 V", "50.0%", "Wiper", "Pause", "Restart", reset, "≈ 511/1023"] {
+        for title in ["Pin inspector", "2.500 V", "50.0%", "Wiper", "≈ 511/1023"] {
             let (_, r, clip) =
                 shapes.iter().find(|(s, ..)| s == title).unwrap_or_else(|| panic!("Missing {title}"));
             assert!(clip.expand(1.).contains_rect(*r), "{title} {r:?} clipped at {clip:?}");
+        }
+        let mut right = 0.;
+        for name in ["Pause", "Restart", "Reset view"] {
+            let tool = ctx.read_response(Id::new(("circuit-tool", name))).unwrap();
+            assert!(tool.rect.left() >= right && tool.interact_rect == tool.rect, "{name} at {width}: {tool:?}");
+            right = tool.rect.right();
         }
     }
 }
@@ -298,4 +304,54 @@ fn wiring_view_keeps_analyzer_button_text_visible() {
         })
         .unwrap();
     assert!(csv.r() > 120 && csv.g() > 120 && csv.b() > 120, "CSV text {csv:?}");
+}
+
+#[test]
+fn live_circuit_tools_are_icons_that_pause_restart_and_fit() {
+    let (_fixture, mut app, ctx) = desktop();
+    ctx.style_mut(|s| {
+        s.interaction.tooltip_delay = 0.;
+        s.interaction.show_tooltips_only_when_still = false;
+    });
+    app.new_project("RGB");
+    app.monitor.sample = embedded_lab::desktop::Sample { ready: true, ..Default::default() };
+    let shown = dialog_labels(&mut app, &ctx);
+    for name in ["Pins", "Restart", "Reset view"] {
+        assert!(!shown.lines().any(|line| line == name), "{name} in {shown}");
+    }
+    let hint = |app: &mut App, name: &str| {
+        let tool = ctx.read_response(Id::new(("circuit-tool", name))).unwrap();
+        frame(app, &ctx, vec![Event::PointerMoved(tool.rect.center())]);
+        for _ in 0..10 {
+            frame(app, &ctx, vec![]);
+        }
+        labels(frame(app, &ctx, vec![]))
+    };
+    for (name, expected) in [("Pause", "Pause · F6"), ("Restart", "Restart"), ("Reset view", "Reset view")] {
+        let shown = hint(&mut app, name);
+        assert!(shown.lines().any(|line| line == expected), "{expected} missing from {shown}");
+    }
+    tool_click(&mut app, &ctx, "Pause");
+    assert!(app.monitor.contacts.paused);
+    // A click hides the hint until the pointer has left.
+    let away = app.canvas.test_pins["uno.GND"] + vec2(30., 60.);
+    frame(&mut app, &ctx, vec![Event::PointerMoved(away)]);
+    frame(&mut app, &ctx, vec![]);
+    assert!(hint(&mut app, "Resume").contains("Resume · F5"));
+    tool_click(&mut app, &ctx, "Resume");
+    assert!(!app.monitor.contacts.paused);
+
+    let pin = |app: &App| app.canvas.test_pins["uno.GND"];
+    let fitted = pin(&app);
+    let wheel = Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0., 1.), modifiers: Modifiers::NONE };
+    let over = fitted + vec2(30., 60.);
+    frame(&mut app, &ctx, vec![Event::PointerMoved(over)]);
+    frame(&mut app, &ctx, vec![wheel]);
+    frame(&mut app, &ctx, vec![]);
+    assert!(pin(&app).distance(fitted) > 1., "the wheel zooms");
+    tool_click(&mut app, &ctx, "Reset view");
+    frame(&mut app, &ctx, vec![]);
+    assert!(pin(&app).distance(fitted) < 0.1);
+    tool_click(&mut app, &ctx, "Restart");
+    assert!(app.monitor.contacts.restart);
 }

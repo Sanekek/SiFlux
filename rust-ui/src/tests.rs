@@ -215,6 +215,14 @@ fn sidebar_click(app: &mut App, ctx: &Context, label: &str) {
     click(app, ctx, rect.center());
 }
 
+/// Clicks an icon above the wiring.
+fn tool_click(app: &mut App, ctx: &Context, name: &str) {
+    frame(app, ctx, vec![]);
+    let tool = ctx.read_response(Id::new(("circuit-tool", name))).unwrap();
+    assert!(tool.enabled(), "{name} is disabled");
+    click(app, ctx, tool.rect.center());
+}
+
 fn dialog_click(app: &mut App, ctx: &Context, label: &str) {
     frame(app, ctx, vec![]);
     let pos = text_shapes(frame(app, ctx, vec![]))

@@ -3,66 +3,25 @@
 use super::*;
 mod diagnostics;
 use crate::run::analyzer::Analyzer;
+use embedded_lab::desktop::Signal;
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct PinPrefs {
-    pub watch: BTreeSet<String>,
-    collapsed: [bool; 7],
-}
-impl Default for PinPrefs {
-    fn default() -> Self {
-        Self { watch: BTreeSet::new(), collapsed: [false, false, false, false, true, true, true] }
-    }
-}
+const DIM: Color32 = rgb(0x767980);
+const ROW_HOVER: Color32 = rgb(0x25272b);
+const ROW_SELECTED: Color32 = rgb(0x1f2d3c);
+const BTN_BG: Color32 = rgb(0x25262a);
+const BTN_HOVER: Color32 = rgb(0x323439);
+const SOFT_BORDER: Color32 = rgb(0x2a2c30);
+const ROW_H: f32 = 28.;
 
-impl PinPrefs {
-    fn star(&mut self, ui: &mut Ui, r: Rect, key: String) {
-        let on = self.watch.contains(&key);
-        let enabled = on || self.watch.len() < 64;
-        let res = ui.interact(r, ui.id().with("watch"), Sense::click());
-        let label = if on {
-            "Remove from Watch"
-        } else if enabled {
-            "Add to Watch"
-        } else {
-            "Watch is full · remove a pin first"
-        };
-        res.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, enabled, on, &key));
-        let color = if on {
-            GOLD
-        } else if res.hovered() || res.has_focus() {
-            INK
-        } else {
-            MUTED
-        };
-        let mut star: Vec<_> = (0..10)
-            .map(|i| {
-                r.center()
-                    + Vec2::angled(std::f32::consts::PI * (i as f32 / 5. - 0.5))
-                        * if i % 2 == 0 { 7. } else { 3.4 }
-            })
-            .collect();
-        star.push(star[0]);
-        ui.painter().add(Shape::line(star, Stroke::new(if on { 2_f32 } else { 1_f32 }, color)));
-        if res.on_hover_text(label).clicked() && enabled {
-            if on {
-                self.watch.remove(&key);
-            } else {
-                self.watch.insert(key);
-            }
-        }
-    }
-}
-
+const MAIN_GROUPS: usize = 4;
 const GROUPS: [&str; 7] = [
     "Analog inputs",
     "Digital inputs",
-    "Digital outputs",
+    "Outputs",
     "Other connections",
     "Power & ground",
     "Internal nets",
-    "Unwired labels",
+    "Unwired pins",
 ];
 const ADC: usize = 0;
 const INPUT: usize = 1;
@@ -83,6 +42,7 @@ struct Row {
     title: String,
     search: String,
     led: Option<Color32>,
+    kind: String,
 }
 
 fn part(end: &str) -> &str {
@@ -90,13 +50,40 @@ fn part(end: &str) -> &str {
 }
 
 fn describe_part(info: &Value, id: &str) -> String {
-    format!("{id} · {}", part_description(info, id))
+    let desc = part_description(info, id);
+    if desc.is_empty() { id.into() } else { format!("{id} · {desc}") }
 }
+
 fn part_description(info: &Value, id: &str) -> String {
     let c = &info["components"][part(id)];
     let kind = c["kind"].as_str().unwrap_or_default();
     let value = property(kind).map(|p| p.display(c)).unwrap_or_default();
     if value.is_empty() { kind.into() } else { format!("{kind} · {value}") }
+}
+
+fn compact_level(level: Level, value: f64) -> String {
+    if level.unit == "%" {
+        format!("{:.0}%", value.round())
+    } else if (value - value.round()).abs() < 0.05 {
+        format!("{:.0} {}", value.round(), level.unit)
+    } else {
+        format!("{value:.1} {}", level.unit)
+    }
+}
+
+fn adc_code(info: &Value, number: usize, mv: u16) -> Option<(u64, u64, u64)> {
+    let adc = &info["interactive"]["adc"];
+    let reference = adc["reference_mv"].as_u64().filter(|&n| n > 0)?;
+    let esp = adc["gpios"][number].is_u64();
+    let max = if !esp {
+        1023
+    } else if info["graph"]["parts"]["uno"] == "ESP esp32s2" {
+        8191
+    } else {
+        4095
+    };
+    let code = (u64::from(mv) * max + if esp { reference / 2 } else { 0 }) / reference;
+    Some((code, max, reference))
 }
 
 impl Row {
@@ -201,7 +188,7 @@ impl Row {
         let title = if !devices.is_empty() {
             devices.join(", ")
         } else if group == NET {
-            ends.join("  ·  ")
+            ends.join(" · ")
         } else if !adjacent.is_empty() {
             adjacent.join(", ")
         } else if ends.is_empty() {
@@ -211,8 +198,14 @@ impl Row {
         };
         let mut search = format!("{label} {title} {mode} {detail} {} {}", GROUPS[group], ends.join(" "));
         for id in devices.iter().map(String::as_str).chain(adjacent) {
+            search.push(' ');
             search.push_str(&describe_part(info, id));
         }
+        let kind = devices
+            .first()
+            .and_then(|id| info["components"][part(id)]["kind"].as_str())
+            .unwrap_or_default()
+            .to_owned();
         let led = devices.first().and_then(|id| {
             match (info["components"][part(id)]["kind"].as_str()?, id.split_once('.')) {
                 ("LED", _) => Some(paint::symbol_state(info, id, None).tint),
@@ -230,6 +223,7 @@ impl Row {
             detail,
             title,
             led,
+            kind,
             search: search.to_lowercase(),
         }
     }
@@ -240,163 +234,251 @@ impl Row {
         self.devices.iter().any(|name| *name == item.id || device && part(name) == item.id)
     }
 
-    fn reading(&self, sample: Sample) -> (String, Color32) {
-        if sample.ready {
-            match self.group {
-                ADC => {
-                    return sample.adc_mv.map_or_else(
-                        || ("Waiting".into(), MUTED),
-                        |mv| (format!("{:.3} V", f64::from(mv[self.number]) / 1000.), FOCUS),
-                    );
-                }
-                OUTPUT if sample.outputs & (1 << self.number) == 0 => return ("Undriven".into(), GOLD),
-                INPUT | OUTPUT => {
-                    return if sample.levels & (1 << self.number) != 0 {
-                        ("HIGH".into(), TEAL)
-                    } else {
-                        ("LOW".into(), INK)
-                    };
-                }
-                _ => {}
+    fn pin_label(&self) -> &str {
+        self.pin.strip_prefix("uno.").unwrap_or("Net")
+    }
+
+    fn output_state(&self, sample: Sample, contacts: &Contacts, device: Option<&Item>) -> (String, Color32, bool) {
+        if !sample.ready {
+            return (self.mode.clone(), DIM, false);
+        }
+        if let Some(item) = device
+            && matches!(item.channel, Channel::Device(..))
+        {
+            let reading = contacts.readings.get(&item.id).copied().unwrap_or_default();
+            if item.level.is_none() {
+                return match reading.signal {
+                    Signal::Good(_) => (format!("{:.0}°", reading.degrees), TEAL, true),
+                    Signal::Bad(_) => ("Bad pulse".into(), GOLD, false),
+                    Signal::None => ("No pulses".into(), DIM, false),
+                };
             }
+            return match reading.signal {
+                Signal::Good(_) => ("Triggered".into(), TEAL, true),
+                Signal::Bad(_) => ("Short".into(), GOLD, false),
+                Signal::None => ("Idle".into(), DIM, false),
+            };
         }
-        (self.mode.clone(), if self.group == ADC { FOCUS } else { MUTED })
-    }
-
-    fn details(&self, ui: &mut Ui, info: &Value, standalone: bool, live: bool) -> bool {
-        Frame::NONE
-            .fill(FIELD)
-            .inner_margin(7)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.style_mut().wrap_mode = Some(TextWrapMode::Wrap);
-                if !self.detail.is_empty() {
-                    ui.small(format!("Plan · {}", self.detail));
-                }
-                for line in gpio_details(info, &self.pin, standalone || live).into_iter().flatten().skip(1) {
-                    ui.small(line);
-                }
-                let board = info["graph"]["parts"]["uno"].as_str().unwrap_or_default();
-                if embedded_lab::desktop::analog_only(board, &self.pin) {
-                    ui.small("Analog only");
-                }
-                for id in &self.devices {
-                    if !live {
-                        ui.label(describe_part(info, id));
-                    }
-                    if info["components"][id]["kind"] == "Buzzer" {
-                        ui.small("Sounds when HIGH");
-                    }
-                }
-                if !self.ends.is_empty() {
-                    ui.small("Direct net");
-                    for end in &self.ends {
-                        let id = part(end);
-                        if id == "uno" || self.devices.iter().any(|d| part(d) == id) {
-                            ui.label(end);
-                        } else {
-                            ui.label(format!("{end} · {}", part_description(info, id)));
-                        }
-                    }
+        if sample.outputs & (1 << self.number) == 0 {
+            return ("Undriven".into(), GOLD, false);
+        }
+        let high = sample.levels & (1 << self.number) != 0;
+        let label = match self.kind.as_str() {
+            "LED" | "RGB LED" => {
+                if high {
+                    "Lit"
                 } else {
-                    ui.small("No wire on this label");
-                }
-                ui.button("Locate").clicked()
-            })
-            .inner
-    }
-
-    fn adc_bar(&self, ui: &mut Ui, info: &Value, mv: u16) {
-        let adc = &info["interactive"]["adc"];
-        let Some(reference) = adc["reference_mv"].as_u64().filter(|&n| n > 0) else { return };
-        let esp = adc["gpios"][self.number].is_u64();
-        let max = if !esp {
-            1023
-        } else if info["graph"]["parts"]["uno"] == "ESP esp32s2" {
-            8191
-        } else {
-            4095
-        };
-        let code = (u64::from(mv) * max + if esp { reference / 2 } else { 0 }) / reference;
-        ui.add(
-            ProgressBar::new(f32::from(mv) / reference as f32)
-                .fill(rgb(0x37577b))
-                .desired_height(17.)
-                .text(format!("≈ {code}/{max}")),
-        );
-    }
-
-    fn header(&self, ui: &mut Ui, selected: bool, sample: Sample, prefs: &mut PinPrefs, key: String) -> Response {
-        let w = ui.available_width();
-        let (value, color) = self.reading(sample);
-        let narrow = w < 222. && !value.is_empty();
-        let (_, area) = ui.allocate_space(vec2(w, if narrow { 44. } else { 30. }));
-        let r = if self.group != NET {
-            let (body, star) = area.split_left_right_at_x(area.right() - 22.);
-            prefs.star(ui, star, key);
-            body
-        } else {
-            area
-        };
-        let res = ui.interact(r, ui.id().with("row"), Sense::click());
-        let pin = self.pin.strip_prefix("uno.").unwrap_or("Net");
-        res.widget_info(|| {
-            WidgetInfo::selected(
-                WidgetType::SelectableLabel,
-                ui.is_enabled(),
-                selected,
-                format!("{pin} {} {value}", self.title),
-            )
-        });
-        if res.gained_focus() && !res.clicked() {
-            res.scroll_to_me(None);
-        }
-        if !ui.is_rect_visible(r) {
-            return res;
-        }
-        let p = ui.painter();
-        if selected || res.hovered() || res.has_focus() {
-            p.rect_filled(r, 3., if selected { rgb(0x233345) } else { rgb(0x2a2c30) });
-            p.vline(r.left() + 1., r.y_range(), Stroke::new(2_f32, FOCUS));
-        }
-        let y = r.top() + 15.;
-        text(p, pos2(r.left() + 7., y), Align2::LEFT_CENTER, pin, 13., if selected { FOCUS } else { INK });
-        let mut x = r.left() + if pin.starts_with("GPIO") { 62. } else { 43. };
-        if let Some(tint) = self.led {
-            p.circle_filled(pos2(x + 4., y), 4., tint);
-            x += 14.;
-        }
-        let end = if value.is_empty() || narrow {
-            r.right() - 5.
-        } else {
-            r.right() - (14. + value.len() as f32 * 8.).max(60.)
-        };
-        let clip = Rect::from_min_max(pos2(x, r.top()), pos2(end, r.bottom()));
-        let title = p.with_clip_rect(clip.intersect(ui.clip_rect()));
-        let mut job =
-            eframe::egui::text::LayoutJob::simple_singleline(self.title.clone(), FontId::monospace(13.), INK);
-        job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(clip.width().max(1.));
-        let line = title.layout_job(job);
-        title.galley(pos2(x, y - line.size().y * 0.5), line, INK);
-        if narrow {
-            text(p, pos2(x, y + 18.), Align2::LEFT_CENTER, &value, 12., color);
-        } else {
-            if matches!(value.as_str(), "HIGH" | "LOW") {
-                let at = pos2(r.right() - 50., y);
-                if value == "HIGH" {
-                    p.circle_filled(at, 3.5, TEAL);
-                } else {
-                    p.circle_stroke(at, 3.5, Stroke::new(1_f32, MUTED));
+                    "Off"
                 }
             }
-            text(p, pos2(r.right() - 6., y), Align2::RIGHT_CENTER, &value, 13., color);
+            "Buzzer" => {
+                if high {
+                    "Sound"
+                } else {
+                    "Off"
+                }
+            }
+            "Relay" => {
+                if high {
+                    "On"
+                } else {
+                    "Off"
+                }
+            }
+            _ => {
+                if high {
+                    "HIGH"
+                } else {
+                    "LOW"
+                }
+            }
+        };
+        (label.into(), if high { TEAL } else { DIM }, high)
+    }
+
+    fn digital_reading(&self, sample: Sample) -> (String, Color32, bool) {
+        if !sample.ready {
+            return (self.mode.clone(), DIM, false);
         }
-        res.on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(format!("{pin} · {}\n{}\nDouble-click to locate", self.title, self.detail))
+        match self.group {
+            ADC => sample.adc_mv.map_or_else(
+                || ("Waiting".into(), DIM, false),
+                |mv| (format!("{:.2} V", f64::from(mv[self.number]) / 1000.), FOCUS, false),
+            ),
+            INPUT => {
+                let high = sample.levels & (1 << self.number) != 0;
+                (if high { "HIGH" } else { "LOW" }.into(), if high { FOCUS } else { DIM }, high)
+            }
+            _ => (String::new(), DIM, false),
+        }
     }
 }
 
-#[derive(Default)]
+/// Paints a single-row A2 bar (filled left-to-right with bottom accent line).
+/// When `interactive` is false, paints without consuming pointer hover so the parent row keeps its hitbox.
+#[allow(clippy::too_many_arguments)]
+fn paint_scrub_bar(
+    ui: &mut Ui,
+    rect: Rect,
+    id: Id,
+    share: f32,
+    left_label: Option<&str>,
+    right_label: &str,
+    interactive: bool,
+    tooltip: &str,
+) -> (Option<Response>, Option<f32>) {
+    let mut res = if interactive {
+        let r = ui.interact(rect, id, Sense::click_and_drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
+        r.widget_info(|| WidgetInfo::labeled(WidgetType::Slider, true, right_label));
+        Some(r)
+    } else {
+        None
+    };
+
+    let hovered = res.as_ref().is_some_and(|r| r.hovered() || r.has_focus());
+    let active = res.as_ref().is_some_and(|r| r.dragged() || r.is_pointer_button_down_on());
+    let p = ui.painter();
+    let border = if active {
+        Stroke::new(1_f32, FOCUS)
+    } else if hovered {
+        Stroke::new(1_f32, rgb(0x6b7280))
+    } else {
+        BUTTON_BORDER
+    };
+    p.rect(rect, 2., FIELD, border, StrokeKind::Inside);
+
+    let inner = rect.shrink(1.);
+    let clamped = share.clamp(0., 1.);
+    let fill_w = inner.width() * clamped;
+    if fill_w > 0.5 {
+        let fill_rect = Rect::from_min_size(inner.min, vec2(fill_w, inner.height()));
+        p.rect_filled(fill_rect, 0., FOCUS.gamma_multiply(0.18));
+        p.rect_filled(
+            Rect::from_min_max(
+                pos2(inner.left(), inner.bottom() - 2.),
+                pos2(inner.left() + fill_w, inner.bottom()),
+            ),
+            0.,
+            FOCUS,
+        );
+    }
+
+    let right_w = p.layout_no_wrap(right_label.to_owned(), FontId::monospace(11.5), FOCUS).size().x;
+    let show_left = left_label.filter(|left| {
+        let left_w = p.layout_no_wrap((*left).to_owned(), FontId::monospace(10.5), MUTED).size().x;
+        left_w + right_w + 16. <= inner.width()
+    });
+    let clip = p.with_clip_rect(inner.intersect(ui.clip_rect()));
+    if let Some(left) = show_left {
+        text(&clip, pos2(inner.left() + 5., rect.center().y), Align2::LEFT_CENTER, left, 10.5, MUTED);
+    }
+    text(&clip, pos2(inner.right() - 5., rect.center().y), Align2::RIGHT_CENTER, right_label, 11.5, FOCUS);
+
+    let mut next_share = if let Some(r) = &res
+        && (r.dragged() || r.clicked() || r.is_pointer_button_down_on())
+    {
+        r.interact_pointer_pos().map(|pos| ((pos.x - inner.left()) / inner.width().max(1.)).clamp(0., 1.))
+    } else {
+        None
+    };
+    if next_share.is_none()
+        && let Some(r) = &res
+        && r.has_focus()
+    {
+        let step = if ui.input(|i| i.modifiers.shift) { 0.1 } else { 0.02 };
+        if ui.input(|i| i.key_pressed(Key::ArrowLeft)) {
+            next_share = Some((clamped - step).clamp(0., 1.));
+        } else if ui.input(|i| i.key_pressed(Key::ArrowRight)) {
+            next_share = Some((clamped + step).clamp(0., 1.));
+        }
+    }
+    if !tooltip.is_empty() {
+        res = res.map(|r| r.on_hover_text(tooltip));
+    }
+    (res, next_share)
+}
+
+/// Paints a compact inline toggle button (blueish when active, quiet outline when idle).
+fn paint_inline_toggle(ui: &mut Ui, rect: Rect, id: Id, label: &str, active: bool, tooltip: &str) -> Response {
+    let res =
+        ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tooltip);
+    res.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, active, label));
+    let hovered = res.hovered() || res.has_focus();
+    let (fill, stroke, fg) = if active {
+        (
+            FOCUS.gamma_multiply(if hovered { 0.24 } else { 0.16 }),
+            Stroke::new(1_f32, FOCUS.gamma_multiply(if hovered { 0.75 } else { 0.55 })),
+            FOCUS,
+        )
+    } else if hovered {
+        (BTN_HOVER, Stroke::new(1_f32, rgb(0x5c5f66)), INK)
+    } else {
+        (BTN_BG, BUTTON_BORDER, MUTED)
+    };
+    let p = ui.painter();
+    p.rect(rect, 2., fill, stroke, StrokeKind::Inside);
+    text(p, rect.center(), Align2::CENTER_CENTER, label, 11., fg);
+    res
+}
+
+fn paint_drawer_button(ui: &mut Ui, label: &str, accent: bool, wave: bool) -> Response {
+    let font = FontId::monospace(11.);
+    let text_w = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), INK).size().x;
+    let icon_w = if wave { 17. } else { 0. };
+    let w = (text_w + icon_w + 14.).ceil();
+    let (rect, res) = ui.allocate_exact_size(vec2(w, 22.), Sense::click());
+    let res = res.on_hover_cursor(CursorIcon::PointingHand);
+    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+    let hovered = res.hovered() || res.has_focus();
+    let (fill, stroke, fg) = if accent {
+        (
+            FOCUS.gamma_multiply(if hovered { 0.18 } else { 0.10 }),
+            Stroke::new(1_f32, FOCUS.gamma_multiply(if hovered { 0.65 } else { 0.42 })),
+            FOCUS,
+        )
+    } else if hovered {
+        (BTN_HOVER, Stroke::new(1_f32, rgb(0x5c5f66)), Color32::WHITE)
+    } else {
+        (BTN_BG, BUTTON_BORDER, INK)
+    };
+    let p = ui.painter();
+    p.rect(rect, 2., fill, stroke, StrokeKind::Inside);
+    let mut x = rect.left() + 7.;
+    if wave {
+        paint_wave_icon(p, pos2(x + 6., rect.center().y), fg);
+        x += 17.;
+    }
+    text(p, pos2(x, rect.center().y), Align2::LEFT_CENTER, label, 11., fg);
+    res
+}
+
+fn paint_group_header(ui: &mut Ui, title: &str, count: usize, open: Option<bool>) -> bool {
+    ui.add_space(5.);
+    let w = ui.available_width();
+    let (rect, res) =
+        ui.allocate_exact_size(vec2(w, 20.), if open.is_some() { Sense::click() } else { Sense::hover() });
+    let prefix = match open {
+        Some(true) => "− ",
+        Some(false) => "+ ",
+        None => "",
+    };
+    let full = format!("{prefix}{title}");
+    if open.is_some() {
+        res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &full));
+    }
+    let res = if open.is_some() { res.on_hover_cursor(CursorIcon::PointingHand) } else { res };
+    let color = if open.is_some() && (res.hovered() || res.has_focus()) { MUTED } else { DIM };
+    let p = ui.painter();
+    let font = FontId::monospace(10.5);
+    let count_str = count.to_string();
+    let count_w = p.layout_no_wrap(count_str.clone(), font.clone(), DIM).size().x;
+    let max_title_w = (rect.width() - count_w - 16.).max(20.);
+    let shown = fit_label(p, &full, &font, max_title_w);
+    text(p, pos2(rect.left() + 4., rect.center().y), Align2::LEFT_CENTER, &shown, 10.5, color);
+    text(p, pos2(rect.right() - 4., rect.center().y), Align2::RIGHT_CENTER, &count_str, 10.5, DIM);
+    res.clicked()
+}
+
 pub(crate) struct Inspector {
     rows: Vec<Row>,
     query: String,
@@ -405,7 +487,28 @@ pub(crate) struct Inspector {
     selected: Option<usize>,
     hovered: Option<usize>,
     reveal: bool,
+    collapsed: [bool; MAIN_GROUPS],
+    show_plumbing: bool,
+    show_unwired: bool,
     pub(crate) locate: Option<Pos2>,
+}
+
+impl Default for Inspector {
+    fn default() -> Self {
+        Self {
+            rows: vec![],
+            query: String::new(),
+            filter: 0,
+            issues: vec![],
+            selected: None,
+            hovered: None,
+            reveal: false,
+            collapsed: [false; MAIN_GROUPS],
+            show_plumbing: false,
+            show_unwired: false,
+            locate: None,
+        }
+    }
 }
 
 impl Inspector {
@@ -414,6 +517,7 @@ impl Inspector {
         this.refresh(info);
         this
     }
+
     pub(crate) fn refresh(&mut self, info: &Value) {
         let items = Item::list(info);
         self.clear();
@@ -445,18 +549,19 @@ impl Inspector {
             )
         });
     }
+
     pub(super) fn begin_live(&mut self) {
         self.query.clear();
-        if self.filter != 3 {
-            self.filter = 0;
-        }
+        self.filter = 0;
     }
+
     pub(crate) fn clear(&mut self) {
         self.hovered = None;
         self.selected = None;
         self.reveal = false;
         self.locate = None;
     }
+
     fn reveal(&mut self, index: Option<usize>) {
         self.selected = index;
         if index.is_some() {
@@ -465,6 +570,7 @@ impl Inspector {
             self.query.clear();
         }
     }
+
     pub(super) fn reveal_part(&mut self, id: &str) {
         self.reveal(
             self.rows
@@ -479,6 +585,7 @@ impl Canvas {
     pub fn locating(&self) -> bool {
         self.inspector.locate.is_some()
     }
+
     pub fn clear_inspection(&mut self) -> bool {
         let active =
             self.inspector_visible && (self.inspector.selected.is_some() || !self.inspector.query.is_empty());
@@ -489,6 +596,7 @@ impl Canvas {
         }
         active
     }
+
     pub(in crate::canvas) fn inspection_seed(&self) -> Option<&str> {
         if !self.inspector_visible {
             return None;
@@ -496,6 +604,7 @@ impl Canvas {
         let i = self.inspector.hovered.or(self.inspector.selected)?;
         Some(&self.inspector.rows[i].pin)
     }
+
     pub(in crate::canvas) fn pin_outline(&self, p: &Painter, view: paint::View) {
         if let Some(pin) = self.inspection_seed()
             && let Some((at, _)) = self.diagram.pins.get(pin)
@@ -517,6 +626,7 @@ impl Canvas {
             p.circle_stroke(view.point(*at), (7. * view.z).max(6.), Stroke::new(2_f32, FOCUS));
         }
     }
+
     pub(in crate::canvas) fn inspect_at(&mut self, pt: Pos2, z: f32, running: bool) {
         if let Some(pin) = self.diagram.hit(pt) {
             if running || self.inspector_visible {
@@ -554,95 +664,184 @@ impl Canvas {
             });
         }
     }
-}
 
-impl Canvas {
+    fn row_target(&self, row: &Row) -> Option<Pos2> {
+        let device = row.devices.first().or_else(|| (row.group == NET).then(|| row.ends.first()).flatten());
+        device
+            .and_then(|d| self.diagram.parts.get(part(d)))
+            .map(|p| p.mid)
+            .or_else(|| self.diagram.pins.get(&row.pin).map(|v| v.0))
+            .or_else(|| {
+                let name = row.pin.strip_prefix("uno.")?;
+                let alias = self.info["pin_aliases"][name].as_str();
+                alias
+                    .and_then(|a| self.diagram.pins.get(&format!("uno.{a}")).map(|v| v.0))
+                    .or_else(|| self.diagram.parts.get("uno").map(|p| p.mid))
+            })
+    }
+
     pub fn pins(
         &mut self,
         ui: &mut Ui,
         sample: Sample,
         contacts: &mut Contacts,
         stale: bool,
-        prefs: &mut PinPrefs,
         analyzer: &mut Analyzer,
     ) {
-        let board = self.info["graph"]["parts"]["uno"].as_str().unwrap_or_default();
-        let profile = embedded_lab::desktop::wiring_board(board).unwrap_or_default();
-        let key = |r: &Row| format!("{profile}/{}", r.pin.trim_start_matches("uno."));
+        let board = self.info["graph"]["parts"]["uno"].as_str().unwrap_or_default().to_owned();
         let live = sample.ready;
-        let state = if live && stale {
-            "Previous snapshot"
+        let (state_text, state_color) = if live && stale {
+            ("Previous snapshot", GOLD)
         } else if live && contacts.paused {
-            "Paused"
+            ("Paused", GOLD)
         } else if live {
-            "Live"
+            ("Live", TEAL)
         } else {
-            "Design"
+            ("Design", MUTED)
+        };
+
+        let io_count =
+            self.inspector.rows.iter().filter(|r| matches!(r.group, ADC | INPUT | OUTPUT | OTHER)).count();
+        let adc_count = self.inspector.rows.iter().filter(|r| r.group == ADC).count();
+        let summary = if adc_count > 0 {
+            format!("{io_count} I/O · {adc_count} ADC")
+        } else if io_count > 0 {
+            format!("{io_count} I/O")
+        } else {
+            let connected = self.inspector.rows.iter().filter(|r| r.group != NET && !r.ends.is_empty()).count();
+            format!("{connected} wired")
+        };
+
+        // Compact header: board + status on the left, I/O summary on the right only when it fits cleanly.
+        let avail_w = ui.available_width();
+        let show_summary = {
+            let p = ui.painter();
+            let bw = p.layout_no_wrap(board.clone(), FontId::monospace(13.), INK).size().x;
+            let sw = p.layout_no_wrap(state_text.to_owned(), FontId::monospace(13.), state_color).size().x;
+            let sum_w = p.layout_no_wrap(summary.clone(), FontId::monospace(11.), DIM).size().x;
+            bw + sw + sum_w + if live { 38. } else { 26. } <= avail_w
         };
         ui.horizontal_wrapped(|ui| {
-            ui.strong(board);
-            ui.colored_label(
-                if live && (stale || contacts.paused) {
-                    GOLD
-                } else if live {
-                    TEAL
-                } else {
-                    MUTED
-                },
-                state,
-            );
+            ui.spacing_mut().item_spacing.x = 6.;
+            ui.strong(&board);
+            if live {
+                let (dot_rect, _) = ui.allocate_exact_size(vec2(6., 14.), Sense::hover());
+                ui.painter().circle_filled(dot_rect.center(), 3., state_color);
+            }
+            ui.colored_label(state_color, state_text);
+            if show_summary {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(&summary).size(11.).color(DIM)).on_hover_text(
+                        "Counts wired signal pins. Analog and digital aliases can share a physical pin.",
+                    );
+                });
+            }
         });
-        let connected = self.inspector.rows.iter().filter(|r| r.group != NET && !r.ends.is_empty()).count();
-        ui.small(format!("{connected} wired · {}", if live { "Simulated samples" } else { "Expected modes" }))
-            .on_hover_text(
-                "Counts board labels with connections. Analog and digital aliases can share a physical pin.",
-            );
+
         let notes = self.model_notes();
-        let s = &mut self.inspector;
-        s.hovered = None;
+        self.inspector.hovered = None;
         self.live.hovered = None;
-        let hint = if ui.available_width() < 220. { "Find pin…" } else { "Find pin or component…" };
-        let search =
-            search_field(ui, ui.id().with("pin-search"), &mut s.query, hint, vec2(ui.available_width(), 30.));
+        let hint = if avail_w < 210. { "Find pin…" } else { "Find pin or part…" };
+        let search = search_field(
+            ui,
+            ui.id().with("pin-search"),
+            &mut self.inspector.query,
+            hint,
+            vec2(ui.available_width(), 26.),
+        );
         if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
-            s.query.clear();
+            self.inspector.query.clear();
         }
+
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().button_padding.x = 5.;
-            for (i, label) in ["All", "Inputs", "Outputs", "Watch"].into_iter().enumerate() {
-                if ui.selectable_value(&mut s.filter, i, label).changed() {
-                    s.clear();
+            ui.spacing_mut().button_padding = vec2(7., 2.);
+            ui.spacing_mut().item_spacing.x = 3.;
+            for (i, label) in ["All", "Inputs", "Outputs"].into_iter().enumerate() {
+                if ui.selectable_value(&mut self.inspector.filter, i, label).changed() {
+                    self.inspector.clear();
                     self.live.selected = None;
                 }
             }
         });
         if search.changed() {
-            s.clear();
+            self.inspector.clear();
             self.live.selected = None;
         }
-        if s.reveal
-            && let Some(i) = s.selected
-        {
-            prefs.collapsed[s.rows[i].group] = false;
-        }
-        let query = s.query.trim().to_lowercase();
-        let reveal = std::mem::take(&mut s.reveal);
-        let mut visible = 0;
 
-        // Keep the expanded handle inside the gutter beside the watch stars.
+        // Subtle separator between fixed header and scrollable list.
+        let (sep_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.), Sense::hover());
+        ui.painter().hline(sep_rect.x_range(), sep_rect.center().y, Stroke::new(1_f32, SOFT_BORDER));
+
+        // Compute primary item ownership per row so extra/secondary analog controls have accurate
+        // counts and canvas-to-inspector reveal sync.
+        let primary_items: Vec<Option<usize>> = self
+            .inspector
+            .rows
+            .iter()
+            .map(|row| {
+                self.live
+                    .items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| row.names(item))
+                    .min_by_key(|(_, item)| usize::from(item.slider().is_none()))
+                    .map(|(idx, _)| idx)
+            })
+            .collect();
+        let extra_analog_all: Vec<(usize, String)> = if live {
+            self.live
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(idx, item)| item.channel == Channel::Analog && !primary_items.contains(&Some(*idx)))
+                .map(|(idx, item)| {
+                    let pin = self
+                        .inspector
+                        .rows
+                        .iter()
+                        .find(|r| r.group == ADC && r.names(item))
+                        .map_or_else(|| "Net".to_owned(), |r| r.pin_label().to_owned());
+                    (idx, pin)
+                })
+                .collect()
+        } else {
+            vec![]
+        };
+
+        if self.inspector.reveal {
+            if let Some(live_idx) = self.live.selected
+                && extra_analog_all.iter().any(|(idx, _)| *idx == live_idx)
+            {
+                self.inspector.selected = None;
+                self.inspector.collapsed[ADC] = false;
+            } else if let Some(i) = self.inspector.selected {
+                match self.inspector.rows[i].group {
+                    g if g < MAIN_GROUPS => self.inspector.collapsed[g] = false,
+                    POWER | NET => self.inspector.show_plumbing = true,
+                    UNUSED => self.inspector.show_unwired = true,
+                    _ => {}
+                }
+            }
+        }
+        let query = self.inspector.query.trim().to_lowercase();
+        let reveal = std::mem::take(&mut self.inspector.reveal);
+        let mut visible = 0usize;
+
         let gutter = ui.spacing().scroll.bar_width;
         ScrollArea::vertical().id_salt("pin-list").auto_shrink([false, false]).show(ui, |ui| {
             ui.set_width((ui.available_width() - gutter).max(1.));
-            ui.spacing_mut().item_spacing.y = 2.;
+            ui.spacing_mut().item_spacing.y = 1.;
             if live && contacts.paused {
-                ui.small("Samples paused. Input settings apply on resume.");
+                ui.label(RichText::new("Paused · input changes apply on resume.").size(11.).color(MUTED));
             }
             if self.standalone_only {
                 ui.colored_label(GOLD, crate::project::ESP_ADC_SIMULATION_LIMIT);
             }
-            if let Some(target) = diagnostics::show(ui, s, sample, stale) {
-                s.reveal(s.rows.iter().position(|row| row.pin == target || row.ends.contains(&target)));
-                s.locate = self
+            if let Some(target) = diagnostics::show(ui, &self.inspector, sample, stale) {
+                let idx =
+                    self.inspector.rows.iter().position(|row| row.pin == target || row.ends.contains(&target));
+                self.inspector.reveal(idx);
+                self.inspector.locate = self
                     .diagram
                     .pins
                     .get(&target)
@@ -650,197 +849,891 @@ impl Canvas {
                     .or_else(|| self.diagram.parts.get(&target).map(|p| p.mid));
                 ui.ctx().request_repaint();
             }
-            for (group, name) in GROUPS.iter().enumerate() {
-                if s.filter == 1 && !matches!(group, ADC | INPUT) || s.filter == 2 && group != OUTPUT {
+
+            // Main signal groups: Analog inputs, Digital inputs, Outputs, Other connections.
+            for (group, name) in GROUPS.iter().enumerate().take(MAIN_GROUPS) {
+                if self.inspector.filter == 1 && !matches!(group, ADC | INPUT)
+                    || self.inspector.filter == 2 && group != OUTPUT
+                {
                     continue;
                 }
-                let rows: Vec<_> = s
+                let indices: Vec<usize> = self
+                    .inspector
                     .rows
                     .iter()
                     .enumerate()
-                    .filter(|(_, r)| {
-                        r.group == group
-                            && r.search.contains(&query)
-                            && (s.filter != 3 || prefs.watch.contains(&key(r)))
-                    })
+                    .filter(|(_, r)| r.group == group && r.search.contains(&query))
+                    .map(|(i, _)| i)
                     .collect();
-                let count = rows.len();
+
+                // Divider controls and secondary controls sharing an ADC pin.
+                let extra_analog: Vec<(usize, String)> = if live && group == ADC && self.inspector.filter < 2 {
+                    extra_analog_all
+                        .iter()
+                        .filter(|(idx, pin)| {
+                            let item = &self.live.items[*idx];
+                            format!("{pin} {} {} {}", item.id, item.kind, item.detail)
+                                .to_lowercase()
+                                .contains(&query)
+                        })
+                        .cloned()
+                        .collect()
+                } else {
+                    vec![]
+                };
+
+                let count = indices.len() + extra_analog.len();
                 if count == 0 {
                     continue;
                 }
                 visible += count;
-                ui.add_space(5.);
-                let open = !prefs.collapsed[group] || !query.is_empty() || s.filter == 3;
-                let title = format!("{}  {count}", name.to_uppercase());
-                if !query.is_empty() || s.filter == 3 {
-                    ui.small(title);
-                } else if ui
-                    .add(
-                        Button::new(
-                            RichText::new(format!("{} {title}", if open { "−" } else { "+" }))
-                                .size(12.)
-                                .color(MUTED),
-                        )
-                        .frame(false),
-                    )
-                    .clicked()
-                {
-                    prefs.collapsed[group] = open;
-                    if open && s.selected.is_some_and(|i| s.rows[i].group == group) {
-                        s.selected = None;
-                        self.live.selected = None;
+
+                let open = !self.inspector.collapsed[group] || !query.is_empty();
+                let header_title = match group {
+                    ADC if live => {
+                        if let Some(mv) = self.info["interactive"]["adc"]["reference_mv"].as_u64() {
+                            format!("ANALOG INPUTS · {} V", mv as f64 / 1000.)
+                        } else {
+                            "ANALOG INPUTS".into()
+                        }
+                    }
+                    INPUT if live => "CONTROLS · DIGITAL INPUTS".into(),
+                    _ => name.to_uppercase(),
+                };
+                if paint_group_header(ui, &header_title, count, query.is_empty().then_some(open)) {
+                    self.inspector.collapsed[group] = open;
+                    if open {
+                        if self.inspector.selected.is_some_and(|i| self.inspector.rows[i].group == group) {
+                            self.inspector.selected = None;
+                            self.live.selected = None;
+                        } else if group == ADC
+                            && self
+                                .live
+                                .selected
+                                .is_some_and(|idx| extra_analog_all.iter().any(|(e, _)| *e == idx))
+                        {
+                            self.live.selected = None;
+                        }
                     }
                 }
                 if !open {
                     continue;
                 }
-                for (i, row) in rows {
-                    ui.push_id(&row.pin, |ui| {
-                        let res = row.header(ui, s.selected == Some(i), sample, prefs, key(row));
-                        let device =
-                            row.devices.first().or_else(|| (row.group == NET).then(|| row.ends.first()).flatten());
-                        let target = device
-                            .and_then(|d| self.diagram.parts.get(part(d)))
-                            .map(|p| p.mid)
-                            .or_else(|| self.diagram.pins.get(&row.pin).map(|v| v.0))
-                            .or_else(|| {
-                                let name = row.pin.strip_prefix("uno.")?;
-                                let alias = self.info["pin_aliases"][name].as_str();
-                                alias
-                                    .and_then(|a| self.diagram.pins.get(&format!("uno.{a}")).map(|v| v.0))
-                                    .or_else(|| self.diagram.parts.get("uno").map(|p| p.mid))
-                            });
-                        let item = self.live.items.iter().position(|item| row.names(item));
-                        if res.hovered() {
-                            s.hovered = Some(i);
-                            self.live.hovered = item;
-                        }
-                        if res.clicked() {
-                            s.selected =
-                                if s.selected == Some(i) && !res.double_clicked() { None } else { Some(i) };
-                            self.live.selected = s.selected.and(item);
-                        }
-                        if res.double_clicked() {
-                            s.locate = target;
-                        }
-                        let pin = row.pin.trim_start_matches("uno.");
-                        let available = !stale && analyzer.contains(pin);
-                        res.context_menu(|ui| {
-                            if available && ui.button("Show in logic analyzer").clicked() {
-                                analyzer.select(pin);
-                                ui.close();
-                            }
-                            if ui.button("Locate").clicked() {
-                                s.locate = target;
-                                s.selected = Some(i);
-                                self.live.selected = item;
-                                ui.close();
-                            }
-                            if ui.button("Copy pin name").clicked() {
-                                ui.ctx().copy_text(row.pin.trim_start_matches("uno.").to_owned());
-                                ui.close();
-                            }
-                        });
-                        let selected = s.selected == Some(i);
-                        if selected {
-                            if reveal {
-                                res.scroll_to_me_animation(Some(Align::Min), style::ScrollAnimation::none());
-                            }
-                            if available && ui.button("Show in logic analyzer").clicked() {
-                                analyzer.select(pin);
-                            }
-                            if !live && row.pin.starts_with("uno.") && !self.diagram.pins.contains_key(&row.pin) {
-                                ui.small("Right-click the board to add a pin. Aliases share one terminal.");
-                            }
-                            if row.details(ui, &self.info, self.standalone_only, live) {
-                                s.locate = target;
-                            }
-                        }
-                        if live
-                            && group == ADC
-                            && let Some(mv) = sample.adc_mv
+
+                for i in indices {
+                    self.render_signal_row(ui, i, primary_items[i], sample, contacts, stale, analyzer, reveal);
+                }
+
+                for (item_idx, pin_tag) in extra_analog {
+                    self.render_extra_control_row(ui, item_idx, &pin_tag, contacts, reveal);
+                }
+            }
+
+            // Tucked-away sections (only under "All" filter).
+            if self.inspector.filter == 0 {
+                let plumbing: Vec<usize> = self
+                    .inspector
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| matches!(r.group, POWER | NET) && r.search.contains(&query))
+                    .map(|(i, _)| i)
+                    .collect();
+                if !plumbing.is_empty() {
+                    visible += plumbing.len();
+                    ui.add_space(4.);
+                    let (sep, _) = ui.allocate_exact_size(vec2(ui.available_width(), 2.), Sense::hover());
+                    ui.painter().hline(sep.x_range(), sep.center().y, Stroke::new(1_f32, SOFT_BORDER));
+                    let open = self.inspector.show_plumbing || !query.is_empty();
+                    if paint_group_header(
+                        ui,
+                        "POWER & INTERNAL NETS",
+                        plumbing.len(),
+                        query.is_empty().then_some(open),
+                    ) {
+                        self.inspector.show_plumbing = !open;
+                        if open
+                            && self
+                                .inspector
+                                .selected
+                                .is_some_and(|i| matches!(self.inspector.rows[i].group, POWER | NET))
                         {
-                            row.adc_bar(ui, &self.info, mv[row.number]);
+                            self.inspector.selected = None;
+                            self.live.selected = None;
                         }
-                        if live {
-                            // What slides or turns is always in view, beside the pin that shows its answer.
-                            let shown = |item: &Item| match item.channel {
-                                Channel::Device(_, echo) => (group == INPUT) == echo.is_some(),
-                                _ => selected || group == ADC,
-                            };
-                            for (index, item) in
-                                self.live.items.iter().enumerate().filter(|(_, it)| row.names(it) && shown(it))
-                            {
-                                let card =
-                                    ui.push_id(&item.id, |ui| item.card(ui, sample, contacts, &self.live.loads.active, &self.info)).inner;
-                                if card.response.contains_pointer() {
-                                    s.hovered = Some(i);
-                                    self.live.hovered = Some(index);
+                    }
+                    if open {
+                        for i in plumbing {
+                            self.render_signal_row(
+                                ui,
+                                i,
+                                primary_items[i],
+                                sample,
+                                contacts,
+                                stale,
+                                analyzer,
+                                reveal,
+                            );
+                        }
+                    }
+                }
+
+                let unwired: Vec<usize> = self
+                    .inspector
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| r.group == UNUSED && r.search.contains(&query))
+                    .map(|(i, _)| i)
+                    .collect();
+                if !unwired.is_empty() {
+                    visible += unwired.len();
+                    let open = self.inspector.show_unwired || !query.is_empty();
+                    if paint_group_header(ui, "UNWIRED PINS", unwired.len(), query.is_empty().then_some(open)) {
+                        self.inspector.show_unwired = !open;
+                        if open && self.inspector.selected.is_some_and(|i| self.inspector.rows[i].group == UNUSED)
+                        {
+                            self.inspector.selected = None;
+                            self.live.selected = None;
+                        }
+                    }
+                    if open {
+                        for i in unwired {
+                            self.render_signal_row(
+                                ui,
+                                i,
+                                primary_items[i],
+                                sample,
+                                contacts,
+                                stale,
+                                analyzer,
+                                reveal,
+                            );
+                        }
+                    }
+                }
+            }
+
+            if visible == 0 {
+                ui.add_space(10.);
+                ui.label(RichText::new("No matching pins").size(11.5).color(DIM));
+            }
+
+            if live || !notes.is_empty() || (self.info["interactive"].is_object() && !self.standalone_only) {
+                ui.add_space(8.);
+                let (sep, _) = ui.allocate_exact_size(vec2(ui.available_width(), 2.), Sense::hover());
+                ui.painter().hline(sep.x_range(), sep.center().y, Stroke::new(1_f32, SOFT_BORDER));
+                ui.add_space(4.);
+                for note in notes {
+                    ui.label(RichText::new(note).size(11.).color(MUTED));
+                }
+                if live {
+                    ui.label(RichText::new("Qualitative GPIO · pulses may be missed.").size(10.5).color(DIM));
+                    if self.info["interactive"]["adc"].is_object() {
+                        ui.label(
+                            RichText::new(
+                                "ADC solver estimates · 100 µs step. Light, moisture and water are relative.",
+                            )
+                            .size(10.5)
+                            .color(DIM),
+                        );
+                    }
+                } else if self.info["interactive"].is_object() && !self.standalone_only {
+                    ui.label(RichText::new("F5 to simulate").size(11.).color(DIM));
+                }
+            }
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_signal_row(
+        &mut self,
+        ui: &mut Ui,
+        i: usize,
+        primary_item: Option<usize>,
+        sample: Sample,
+        contacts: &mut Contacts,
+        stale: bool,
+        analyzer: &mut Analyzer,
+        reveal: bool,
+    ) {
+        let live = sample.ready;
+        let row_pin = self.inspector.rows[i].pin.clone();
+        let row_group = self.inspector.rows[i].group;
+        let selected = self.inspector.selected == Some(i);
+
+        let target = self.row_target(&self.inspector.rows[i]);
+        let pin_short = self.inspector.rows[i].pin_label().to_owned();
+        let analyzer_avail = !stale && analyzer.contains(&pin_short);
+        let pin_col_w = if pin_short.starts_with("GPIO") { 48. } else { 32. };
+
+        ui.push_id(&row_pin, |ui| {
+            let w = ui.available_width();
+            let (_, area) = ui.allocate_space(vec2(w, ROW_H));
+            let pointer_busy = ui.ctx().is_using_pointer();
+            let row_hovered = ui.rect_contains_pointer(area) && !pointer_busy;
+
+            // Determine right control kind in Live mode.
+            let slider_level = if live {
+                primary_item.and_then(|idx| {
+                    let item = &self.live.items[idx];
+                    if matches!(item.channel, Channel::Device(..)) && row_group != INPUT {
+                        return None;
+                    }
+                    item.slider().map(|lvl| (idx, lvl))
+                })
+            } else {
+                None
+            };
+            let toggle_item = if live && slider_level.is_none() {
+                primary_item.filter(|&idx| {
+                    let item = &self.live.items[idx];
+                    !matches!(item.channel, Channel::Device(..)) && item.adjustable()
+                })
+            } else {
+                None
+            };
+
+            let narrow = w < 228.;
+            let right_w = if slider_level.is_some() {
+                if narrow { 66. } else { 104. }
+            } else if let Some(idx) = toggle_item {
+                let (lbl, _) = self.live.items[idx].toggle_label(contacts);
+                let lw = ui.painter().layout_no_wrap(lbl.to_owned(), FontId::monospace(11.), INK).size().x;
+                (lw + 14.).clamp(48., 96.)
+            } else if live && row_group == ADC {
+                if narrow { 58. } else { 72. }
+            } else {
+                0.
+            };
+
+            // Determine row active styling before painting background.
+            let (is_active_input, is_active_output) = if live {
+                if let Some(idx) = toggle_item {
+                    (self.live.items[idx].input_active(contacts), false)
+                } else if row_group == OUTPUT {
+                    let (_, _, active) = self.inspector.rows[i].output_state(
+                        sample,
+                        contacts,
+                        primary_item.map(|idx| &self.live.items[idx]),
+                    );
+                    (false, active)
+                } else {
+                    (false, false)
+                }
+            } else {
+                (false, false)
+            };
+
+            // Split area into clickable body on left and optional interactive control on right.
+            let min_left = area.left() + 7. + pin_col_w + 6.;
+            let (body_area, ctrl_area) = if right_w > 0. && (slider_level.is_some() || toggle_item.is_some()) {
+                let (left, right) = area.split_left_right_at_x((area.right() - right_w - 6.).max(min_left));
+                (
+                    left,
+                    Some(Rect::from_min_max(
+                        pos2(right.left(), area.center().y - 10.),
+                        pos2(area.right() - 4., area.center().y + 10.),
+                    )),
+                )
+            } else {
+                (area, None)
+            };
+
+            // Optional hover wave button just left of right control / value.
+            let show_wave = analyzer_avail && !narrow && (row_hovered || selected);
+            let (body_rect, wave_rect) = if show_wave && ctrl_area.is_some() {
+                let (b, wr) =
+                    body_area.split_left_right_at_x((body_area.right() - 22.).max(body_area.left() + 30.));
+                (b, Some(Rect::from_center_size(wr.center(), vec2(18., 18.))))
+            } else {
+                (body_area, None)
+            };
+
+            let res = ui.interact(body_rect, ui.id().with("row"), Sense::click());
+            let row = &self.inspector.rows[i];
+            let (val_text, val_color) = if !live {
+                (row.mode.clone(), DIM)
+            } else if row_group == OUTPUT {
+                let (t, c, _) = row.output_state(sample, contacts, primary_item.map(|idx| &self.live.items[idx]));
+                (t, c)
+            } else if row_group == ADC || (row_group == INPUT && toggle_item.is_none()) {
+                let (t, c, _) = row.digital_reading(sample);
+                (t, c)
+            } else {
+                (String::new(), DIM)
+            };
+
+            res.widget_info(|| {
+                WidgetInfo::selected(
+                    WidgetType::SelectableLabel,
+                    ui.is_enabled(),
+                    selected,
+                    format!("{pin_short} {} {val_text}", row.title),
+                )
+            });
+            if res.gained_focus() && !res.clicked() {
+                res.scroll_to_me(None);
+            }
+
+            if ui.is_rect_visible(area) {
+                let p = ui.painter();
+                // Background & left accent bar.
+                if selected {
+                    p.rect_filled(area, 2., ROW_SELECTED);
+                    p.vline(area.left() + 1., area.y_range(), Stroke::new(2_f32, FOCUS));
+                } else if row_hovered || res.has_focus() {
+                    let bg = if is_active_input {
+                        FOCUS.gamma_multiply(0.12)
+                    } else if is_active_output {
+                        TEAL.gamma_multiply(0.11)
+                    } else {
+                        ROW_HOVER
+                    };
+                    p.rect_filled(area, 2., bg);
+                    p.vline(area.left() + 1., area.y_range(), Stroke::new(2_f32, FOCUS.gamma_multiply(0.45)));
+                } else if is_active_input {
+                    p.rect_filled(area, 2., FOCUS.gamma_multiply(0.07));
+                } else if is_active_output {
+                    p.rect_filled(area, 2., TEAL.gamma_multiply(0.06));
+                }
+
+                let y = area.center().y;
+                let pin_color = if selected { FOCUS } else { DIM };
+                text(p, pos2(area.left() + 7., y), Align2::LEFT_CENTER, &pin_short, 11.5, pin_color);
+
+                let pin_col_w = if pin_short.starts_with("GPIO") { 48. } else { 32. };
+                let mut x = area.left() + 7. + pin_col_w;
+
+                // Unified single indicator dot for outputs (LED tint or generic output dot).
+                if let Some(tint) = row.led {
+                    let at = pos2(x + 4., y);
+                    if !live {
+                        p.circle_filled(at, 3.5, tint.gamma_multiply(0.85));
+                    } else if is_active_output {
+                        p.circle_filled(at, 6.0, tint.gamma_multiply(0.22));
+                        p.circle_filled(at, 3.8, tint);
+                    } else {
+                        p.circle_stroke(at, 3.5, Stroke::new(1.4_f32, tint.gamma_multiply(0.48)));
+                    }
+                    x += 14.;
+                } else if live && row_group == OUTPUT {
+                    let at = pos2(x + 4., y);
+                    if is_active_output {
+                        p.circle_filled(at, 5.8, TEAL.gamma_multiply(0.20));
+                        p.circle_filled(at, 3.5, TEAL);
+                    } else {
+                        p.circle_stroke(at, 3.5, Stroke::new(1.2_f32, DIM.gamma_multiply(0.65)));
+                    }
+                    x += 14.;
+                }
+
+                // Right-side non-interactive readout (Design mode, outputs, read-only ADC).
+                let mut right_edge = body_rect.right() - 4.;
+                if ctrl_area.is_none() {
+                    if !val_text.is_empty() {
+                        if live && row_group == ADC {
+                            let bar_rect = Rect::from_min_max(
+                                pos2(area.right() - right_w - 4., area.center().y - 10.),
+                                pos2(area.right() - 4., area.center().y + 10.),
+                            );
+                            let share = sample
+                                .adc_mv
+                                .and_then(|mv| {
+                                    let (_, _, reference) = adc_code(&self.info, row.number, mv[row.number])?;
+                                    Some(f32::from(mv[row.number]) / reference as f32)
+                                })
+                                .unwrap_or(0.);
+                            paint_scrub_bar(
+                                ui,
+                                bar_rect,
+                                ui.id().with("adc-ro"),
+                                share,
+                                None,
+                                &val_text,
+                                false,
+                                "",
+                            );
+                            right_edge = bar_rect.left() - 6.;
+                        } else {
+                            let p = ui.painter();
+                            let vw =
+                                p.layout_no_wrap(val_text.clone(), FontId::monospace(11.5), val_color).size().x;
+                            text(p, pos2(area.right() - 6., y), Align2::RIGHT_CENTER, &val_text, 11.5, val_color);
+                            right_edge = area.right() - vw - 12.;
+                        }
+                    }
+
+                    // Hover wave button on rows without an interactive right control.
+                    if show_wave && right_edge - x > 36. {
+                        let wrect = Rect::from_center_size(pos2(right_edge - 9., y), vec2(18., 18.));
+                        let wres = ui
+                            .interact(wrect, ui.id().with("wave-ro"), Sense::click())
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text("Show in logic analyzer");
+                        let wh = wres.hovered() || wres.has_focus();
+                        let p = ui.painter();
+                        if wh {
+                            p.rect_filled(wrect, 2., BTN_HOVER);
+                        }
+                        paint_wave_icon(p, wrect.center(), if wh { TEAL } else { MUTED });
+                        if wres.clicked() {
+                            analyzer.select(&pin_short);
+                        }
+                        right_edge = wrect.left() - 4.;
+                    }
+                }
+
+                // Hover wave button for rows that have an interactive right control.
+                if let Some(wrect) = wave_rect {
+                    let wres = ui
+                        .interact(wrect, ui.id().with("wave"), Sense::click())
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text("Show in logic analyzer");
+                    let wh = wres.hovered() || wres.has_focus();
+                    let p = ui.painter();
+                    if wh {
+                        p.rect_filled(wrect, 2., BTN_HOVER);
+                    }
+                    paint_wave_icon(p, wrect.center(), if wh { TEAL } else { MUTED });
+                    if wres.clicked() {
+                        analyzer.select(&pin_short);
+                    }
+                }
+
+                // Row component/net title (clipped cleanly before controls; skip when space is exhausted).
+                if right_edge > x + 6. {
+                    let name_color = if matches!(row_group, POWER | NET | UNUSED)
+                        || (live && row_group == OUTPUT && !is_active_output && val_color == DIM)
+                    {
+                        MUTED
+                    } else {
+                        INK
+                    };
+                    let p = ui.painter();
+                    let clip = Rect::from_min_max(pos2(x, area.top()), pos2(right_edge, area.bottom()));
+                    let title_p = p.with_clip_rect(clip.intersect(ui.clip_rect()));
+                    let mut job =
+                        text::LayoutJob::simple_singleline(row.title.clone(), FontId::monospace(12.), name_color);
+                    job.wrap = text::TextWrapping::truncate_at_width(clip.width().max(1.));
+                    let line = title_p.layout_job(job);
+                    title_p.galley(pos2(x, y - line.size().y * 0.5), line, name_color);
+                }
+            }
+
+            // Interactive right controls (A2 draggable bar or blueish inline toggle button).
+            let mut dragging_this = false;
+            if let Some(crect) = ctrl_area {
+                if let Some((idx, level)) = slider_level {
+                    let item_id = self.live.items[idx].id.clone();
+                    let pos = *contacts.adc.entry(item_id.clone()).or_default();
+                    let value = level.level(pos);
+                    let span = f64::from(level.max - level.min).max(1.);
+                    let share = ((value - f64::from(level.min)) / span) as f32;
+                    let setting_text = compact_level(level, value);
+                    let (left_lbl, right_lbl) = if row_group == ADC {
+                        let v_str = sample.adc_mv.map_or_else(
+                            || "Waiting".into(),
+                            |mv| format!("{:.2} V", f64::from(mv[self.inspector.rows[i].number]) / 1000.),
+                        );
+                        (Some(setting_text.as_str()), v_str)
+                    } else {
+                        (None, setting_text.clone())
+                    };
+                    let tip = format!("{}: {}\nDrag horizontally to adjust", level.name, level.text(value));
+                    let (bar_res, next_share) =
+                        paint_scrub_bar(ui, crect, ui.id().with("scrub"), share, left_lbl, &right_lbl, true, &tip);
+                    dragging_this = bar_res.as_ref().is_some_and(|r| r.dragged() || r.is_pointer_button_down_on());
+                    if let Some(s) = next_share {
+                        let next_val = f64::from(level.min) + f64::from(s) * span;
+                        contacts.adc.insert(item_id, level.position(next_val));
+                        self.live.selected = Some(idx);
+                    }
+                    if dragging_this || bar_res.as_ref().is_some_and(|r| r.hovered() && !pointer_busy) {
+                        self.inspector.hovered = Some(i);
+                        self.live.hovered = Some(idx);
+                    }
+                } else if let Some(idx) = toggle_item {
+                    let (lbl, active) = self.live.items[idx].toggle_label(contacts);
+                    let tip = if control::momentary(&self.live.items[idx].kind) {
+                        if active { "Click to release" } else { "Click to latch pressed" }
+                    } else {
+                        "Click to toggle"
+                    };
+                    let btn = paint_inline_toggle(ui, crect, ui.id().with("toggle"), lbl, active, tip);
+                    if btn.clicked() {
+                        self.live.items[idx].press(&self.info["interactive"]["inputs"], contacts, true);
+                        self.live.selected = Some(idx);
+                    }
+                }
+            }
+
+            let tip = {
+                let row = &self.inspector.rows[i];
+                if row.detail.is_empty() {
+                    format!("{pin_short} · {}\nDouble-click to locate", row.title)
+                } else {
+                    format!("{pin_short} · {}\n{}\nDouble-click to locate", row.title, row.detail)
+                }
+            };
+            let res = res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip);
+
+            if row_hovered || dragging_this {
+                self.inspector.hovered = Some(i);
+                if self.live.hovered.is_none() {
+                    self.live.hovered = primary_item;
+                }
+            }
+            if res.clicked() {
+                self.inspector.selected =
+                    if self.inspector.selected == Some(i) && !res.double_clicked() { None } else { Some(i) };
+                self.live.selected = self.inspector.selected.and(primary_item);
+            }
+            if res.double_clicked() {
+                self.inspector.locate = target;
+            }
+
+            let copy_name = self.inspector.rows[i].pin.trim_start_matches("uno.").to_owned();
+            res.context_menu(|ui| {
+                if analyzer_avail && ui.button("Show in logic analyzer").clicked() {
+                    analyzer.select(&pin_short);
+                    ui.close();
+                }
+                if ui.button("Locate").clicked() {
+                    self.inspector.locate = target;
+                    self.inspector.selected = Some(i);
+                    self.live.selected = primary_item;
+                    ui.close();
+                }
+                if ui.button("Copy pin name").clicked() {
+                    ui.ctx().copy_text(copy_name.clone());
+                    ui.close();
+                }
+            });
+
+            if self.inspector.selected == Some(i) {
+                if reveal {
+                    res.scroll_to_me_animation(Some(Align::Min), style::ScrollAnimation::none());
+                }
+                self.render_drawer(ui, i, sample, contacts, stale, analyzer, primary_item, target);
+            }
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_drawer(
+        &mut self,
+        ui: &mut Ui,
+        i: usize,
+        sample: Sample,
+        contacts: &mut Contacts,
+        stale: bool,
+        analyzer: &mut Analyzer,
+        primary_item: Option<usize>,
+        target: Option<Pos2>,
+    ) {
+        let live = sample.ready;
+        let pin_short = self.inspector.rows[i].pin_label().to_owned();
+        let analyzer_avail = !stale && analyzer.contains(&pin_short);
+
+        let outer = Frame::NONE
+            .fill(FIELD)
+            .stroke(Stroke::new(1_f32, SOFT_BORDER))
+            .corner_radius(CornerRadius { ne: 2, se: 2, ..Default::default() })
+            .outer_margin(Margin { left: 10, right: 2, top: 2, bottom: 5 })
+            .inner_margin(Margin::symmetric(9, 7))
+            .show(ui, |ui| {
+                ui.set_width((ui.available_width()).max(1.));
+                ui.spacing_mut().item_spacing.y = 4.;
+                ui.style_mut().wrap_mode = Some(TextWrapMode::Wrap);
+
+                let row = &self.inspector.rows[i];
+                // Part description & wiring plan.
+                for id in &row.devices {
+                    let desc = part_description(&self.info, id);
+                    if !desc.is_empty() {
+                        ui.label(RichText::new(desc).size(11.).color(MUTED));
+                    }
+                    if self.info["components"][part(id)]["kind"] == "Buzzer" {
+                        ui.label(RichText::new("Sounds when HIGH").size(11.).color(MUTED));
+                    }
+                }
+                if !row.detail.is_empty() {
+                    ui.label(RichText::new(&row.detail).size(11.).color(INK));
+                }
+                for line in
+                    gpio_details(&self.info, &row.pin, self.standalone_only || live).into_iter().flatten().skip(1)
+                {
+                    ui.label(RichText::new(line).size(11.).color(MUTED));
+                }
+                let board = self.info["graph"]["parts"]["uno"].as_str().unwrap_or_default();
+                if embedded_lab::desktop::analog_only(board, &row.pin) {
+                    ui.label(RichText::new("Analog only").size(11.).color(MUTED));
+                }
+
+                // Live ADC exact readout & code.
+                if live
+                    && row.group == ADC
+                    && let Some(mv) = sample.adc_mv
+                {
+                    let reading_mv = mv[row.number];
+                    let exact = if let Some((code, max, _)) = adc_code(&self.info, row.number, reading_mv) {
+                        format!("{:.3} V  ·  ≈ {code}/{max}", f64::from(reading_mv) / 1000.)
+                    } else {
+                        format!("{:.3} V", f64::from(reading_mv) / 1000.)
+                    };
+                    ui.label(RichText::new(exact).size(11.).color(FOCUS));
+                }
+
+                // Live exact DragValue for slider items (ADC pot/sensor or HC-SR04 distance).
+                if live && let Some(idx) = primary_item {
+                    let is_device_trig = matches!(self.live.items[idx].channel, Channel::Device(..))
+                        && self.inspector.rows[i].group != INPUT;
+                    if !is_device_trig && let Some(level) = self.live.items[idx].slider() {
+                        let id = self.live.items[idx].id.clone();
+                        let pos = contacts.adc.entry(id).or_default();
+                        let mut val = level.level(*pos);
+                        let range = f64::from(level.min)..=f64::from(level.max);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(level.name).size(11.).color(MUTED));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let field = ui.add(
+                                    DragValue::new(&mut val)
+                                        .speed(0.1)
+                                        .fixed_decimals(1)
+                                        .range(range)
+                                        .suffix(level.suffix()),
+                                );
+                                if field.changed() || field.has_focus() || field.dragged() {
+                                    self.live.selected = Some(idx);
                                 }
-                                if card.inner.selected {
-                                    self.live.selected = Some(index);
-                                }
-                                if card.inner.locate {
-                                    s.locate = self.diagram.parts.get(&item.part).map(|p| p.mid);
-                                }
+                            });
+                        });
+                        *pos = level.position(val);
+                    }
+                    if matches!(self.live.items[idx].channel, Channel::Device(..)) {
+                        let tone = self.live.items[idx].tone(contacts);
+                        let pulses = self.live.items[idx].pulses(contacts);
+                        ui.label(RichText::new(pulses).size(11.).color(tone));
+                    }
+                }
+
+                // Live pinMode mismatch warning if any.
+                if let Some(msg) = diagnostics::row_mismatch(&self.inspector.rows[i], sample, stale) {
+                    ui.label(RichText::new(msg).size(11.).color(GOLD));
+                }
+
+                if !live
+                    && self.inspector.rows[i].pin.starts_with("uno.")
+                    && !self.diagram.pins.contains_key(&self.inspector.rows[i].pin)
+                {
+                    ui.label(
+                        RichText::new("Right-click the board to add a pin. Aliases share one terminal.")
+                            .size(11.)
+                            .color(MUTED),
+                    );
+                }
+
+                // Direct net summary.
+                let row = &self.inspector.rows[i];
+                if !row.ends.is_empty() {
+                    let net_line = row
+                        .ends
+                        .iter()
+                        .map(|end| {
+                            let id = part(end);
+                            if id == "uno" || row.devices.iter().any(|d| part(d) == id) {
+                                end.clone()
+                            } else {
+                                let desc = part_description(&self.info, id);
+                                if desc.is_empty() { end.clone() } else { format!("{end} ({desc})") }
                             }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    ui.label(RichText::new(net_line).size(10.5).color(DIM));
+                } else {
+                    ui.label(RichText::new("No wire on this label").size(10.5).color(DIM));
+                }
+
+                // Action buttons row.
+                ui.add_space(2.);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.;
+                    if paint_drawer_button(ui, "Locate", false, false).clicked() {
+                        self.inspector.locate = target;
+                    }
+                    if analyzer_avail && paint_drawer_button(ui, "Analyzer", true, true).clicked() {
+                        analyzer.select(&pin_short);
+                    }
+                });
+            });
+
+        // Paint crisp 2px blue left accent bar on the drawer.
+        let r = outer.response.rect;
+        ui.painter().vline(r.left() + 1., r.y_range(), Stroke::new(2_f32, FOCUS));
+    }
+
+    /// Renders an interactive analog control that does not own a dedicated ADC pin row
+    /// (for example a potentiometer in a divider network or a secondary button on an ADC pin).
+    fn render_extra_control_row(
+        &mut self,
+        ui: &mut Ui,
+        item_idx: usize,
+        pin_tag: &str,
+        contacts: &mut Contacts,
+        reveal: bool,
+    ) {
+        let item_id = self.live.items[item_idx].id.clone();
+        let item_part = self.live.items[item_idx].part.clone();
+        let item_detail = self.live.items[item_idx].detail.clone();
+        let selected = self.live.selected == Some(item_idx) && self.inspector.selected.is_none();
+        let pin_col_w = if pin_tag.starts_with("GPIO") { 48. } else { 32. };
+        ui.push_id(("extra", &item_id), |ui| {
+            let w = ui.available_width();
+            let (_, area) = ui.allocate_space(vec2(w, ROW_H));
+            let pointer_busy = ui.ctx().is_using_pointer();
+            let row_hovered = ui.rect_contains_pointer(area) && !pointer_busy;
+            let slider = self.live.items[item_idx].slider();
+            let narrow = w < 228.;
+            let right_w = if slider.is_some() {
+                if narrow { 66. } else { 96. }
+            } else {
+                let (lbl, _) = self.live.items[item_idx].toggle_label(contacts);
+                let lw = ui.painter().layout_no_wrap(lbl.to_owned(), FontId::monospace(11.), INK).size().x;
+                (lw + 14.).clamp(48., 96.)
+            };
+            let min_left = area.left() + 7. + pin_col_w + 6.;
+            let (body_rect, right_area) = area.split_left_right_at_x((area.right() - right_w - 6.).max(min_left));
+            let ctrl_rect = Rect::from_min_max(
+                pos2(right_area.left(), area.center().y - 10.),
+                pos2(area.right() - 4., area.center().y + 10.),
+            );
+            let res = ui
+                .interact(body_rect, ui.id().with("row"), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(format!("{pin_tag} · {item_id}\n{item_detail}\nDouble-click to locate"));
+            res.widget_info(|| {
+                WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), selected, &item_id)
+            });
+            let active_in = slider.is_none() && self.live.items[item_idx].input_active(contacts);
+
+            if ui.is_rect_visible(area) {
+                let p = ui.painter();
+                if selected {
+                    p.rect_filled(area, 2., ROW_SELECTED);
+                    p.vline(area.left() + 1., area.y_range(), Stroke::new(2_f32, FOCUS));
+                } else if row_hovered || res.has_focus() {
+                    p.rect_filled(area, 2., if active_in { FOCUS.gamma_multiply(0.12) } else { ROW_HOVER });
+                    p.vline(area.left() + 1., area.y_range(), Stroke::new(2_f32, FOCUS.gamma_multiply(0.45)));
+                } else if active_in {
+                    p.rect_filled(area, 2., FOCUS.gamma_multiply(0.07));
+                }
+                let y = area.center().y;
+                text(
+                    p,
+                    pos2(area.left() + 7., y),
+                    Align2::LEFT_CENTER,
+                    pin_tag,
+                    11.5,
+                    if selected { FOCUS } else { DIM },
+                );
+                let x = area.left() + 7. + pin_col_w;
+                let right_edge = body_rect.right() - 4.;
+                if right_edge > x + 6. {
+                    let clip = Rect::from_min_max(pos2(x, area.top()), pos2(right_edge, area.bottom()));
+                    let tp = p.with_clip_rect(clip.intersect(ui.clip_rect()));
+                    let mut job = text::LayoutJob::simple_singleline(item_id.clone(), FontId::monospace(12.), INK);
+                    job.wrap = text::TextWrapping::truncate_at_width(clip.width().max(1.));
+                    let line = tp.layout_job(job);
+                    tp.galley(pos2(x, y - line.size().y * 0.5), line, INK);
+                }
+            }
+
+            let mut dragging_this = false;
+            if let Some(level) = slider {
+                let pos = *contacts.adc.entry(item_id.clone()).or_default();
+                let value = level.level(pos);
+                let span = f64::from(level.max - level.min).max(1.);
+                let share = ((value - f64::from(level.min)) / span) as f32;
+                let text_val = compact_level(level, value);
+                let tip = format!("{}: {}\nDrag horizontally to adjust", level.name, level.text(value));
+                let (bar_res, next_share) =
+                    paint_scrub_bar(ui, ctrl_rect, ui.id().with("scrub"), share, None, &text_val, true, &tip);
+                dragging_this = bar_res.as_ref().is_some_and(|r| r.dragged() || r.is_pointer_button_down_on());
+                if let Some(s) = next_share {
+                    let next_val = f64::from(level.min) + f64::from(s) * span;
+                    contacts.adc.insert(item_id.clone(), level.position(next_val));
+                    self.live.selected = Some(item_idx);
+                }
+            } else {
+                let (lbl, active) = self.live.items[item_idx].toggle_label(contacts);
+                let tip = if control::momentary(&self.live.items[item_idx].kind) {
+                    if active { "Click to release" } else { "Click to latch pressed" }
+                } else {
+                    "Click to toggle"
+                };
+                let btn = paint_inline_toggle(ui, ctrl_rect, ui.id().with("toggle"), lbl, active, tip);
+                if btn.clicked() {
+                    self.live.items[item_idx].press(&self.info["interactive"]["inputs"], contacts, true);
+                    self.live.selected = Some(item_idx);
+                }
+            }
+
+            if row_hovered || dragging_this {
+                self.live.hovered = Some(item_idx);
+            }
+            if res.clicked() {
+                self.inspector.selected = None;
+                self.live.selected = if selected && !res.double_clicked() { None } else { Some(item_idx) };
+            }
+            if res.double_clicked() {
+                self.inspector.locate = self.diagram.parts.get(&item_part).map(|p| p.mid);
+            }
+            if selected {
+                if reveal {
+                    res.scroll_to_me_animation(Some(Align::Min), style::ScrollAnimation::none());
+                }
+                let outer = Frame::NONE
+                    .fill(FIELD)
+                    .stroke(Stroke::new(1_f32, SOFT_BORDER))
+                    .corner_radius(CornerRadius { ne: 2, se: 2, ..Default::default() })
+                    .outer_margin(Margin { left: 10, right: 2, top: 2, bottom: 5 })
+                    .inner_margin(Margin::symmetric(9, 7))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width().max(1.));
+                        ui.spacing_mut().item_spacing.y = 4.;
+                        ui.style_mut().wrap_mode = Some(TextWrapMode::Wrap);
+                        let desc = part_description(&self.info, &item_id);
+                        if !desc.is_empty() {
+                            ui.label(RichText::new(desc).size(11.).color(MUTED));
+                        }
+                        ui.label(RichText::new(&item_detail).size(11.).color(DIM));
+                        if let Some(level) = slider {
+                            let pos = contacts.adc.entry(item_id.clone()).or_default();
+                            let mut val = level.level(*pos);
+                            let range = f64::from(level.min)..=f64::from(level.max);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(level.name).size(11.).color(MUTED));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.add(
+                                        DragValue::new(&mut val)
+                                            .speed(0.1)
+                                            .fixed_decimals(1)
+                                            .range(range)
+                                            .suffix(level.suffix()),
+                                    );
+                                });
+                            });
+                            *pos = level.position(val);
+                        }
+                        ui.add_space(2.);
+                        if paint_drawer_button(ui, "Locate", false, false).clicked() {
+                            self.inspector.locate = self.diagram.parts.get(&item_part).map(|p| p.mid);
                         }
                     });
-                }
-                if live
-                    && group == ADC
-                    && let Some(mv) = self.info["interactive"]["adc"]["reference_mv"].as_u64()
-                {
-                    ui.small(format!("ADC inputs · {} V reference", mv as f64 / 1000.));
-                    ui.small("Solver estimates. Firmware may sample a different instant.");
-                }
-            }
-            if live && s.filter < 2 {
-                for (index, item) in self.live.items.iter().enumerate() {
-                    if item.channel != Channel::Analog
-                        || s.rows.iter().any(|r| r.names(item))
-                        || !format!("{} {}", item.id, item.kind).to_lowercase().contains(&query)
-                    {
-                        continue;
-                    }
-                    visible += 1;
-                    let card = ui.push_id(&item.id, |ui| item.card(ui, sample, contacts, &self.live.loads.active, &self.info)).inner;
-                    if reveal && self.live.selected == Some(index) {
-                        card.response.scroll_to_me_animation(None, style::ScrollAnimation::none());
-                    }
-                    if card.response.contains_pointer() {
-                        self.live.hovered = Some(index);
-                    }
-                    if card.inner.selected {
-                        self.live.selected = Some(index);
-                    }
-                    if card.inner.locate {
-                        s.locate = self.diagram.parts.get(&item.part).map(|p| p.mid);
-                    }
-                }
-            }
-            if visible == 0 {
-                ui.weak(if s.filter == 3 && query.is_empty() {
-                    "Star a pin in All to watch it on this board."
-                } else {
-                    "No matching pins"
-                });
-            }
-            ui.add_space(6.);
-            ui.separator();
-            if !notes.is_empty() {
-                ui.small("Digital model");
-                for note in notes {
-                    ui.label(note);
-                }
-            }
-            if live {
-                ui.small("Qualitative GPIO · pulses may be missed.");
-                if self.info["interactive"]["adc"].is_object() {
-                    ui.small("ADC solver · 100 µs step. Levels are requested settings. Light, moisture and water are relative.");
-                }
-            } else if self.info["interactive"].is_object() && !self.standalone_only {
-                ui.small("F5 to simulate");
+                let r = outer.response.rect;
+                ui.painter().vline(r.left() + 1., r.y_range(), Stroke::new(2_f32, FOCUS));
             }
         });
     }
@@ -895,6 +1788,6 @@ mod tests {
         let d4 = canvas.inspector.rows.iter().find(|r| r.pin == "uno.D4").unwrap();
         assert_eq!(d4.title, "led");
         assert_eq!(d4.group, OTHER);
-        assert_eq!(d4.reading(Sample { ready: true, levels: 16, outputs: 16, adc_mv: None }).0, "");
+        assert_eq!(d4.digital_reading(Sample { ready: true, levels: 16, outputs: 16, adc_mv: None }).0, "");
     }
 }

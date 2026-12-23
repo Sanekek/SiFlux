@@ -469,6 +469,23 @@ pub fn paint_search_icon(p: &Painter, center: Pos2, color: Color32) {
     p.line_segment([c + vec2(3.0, 3.0), c + vec2(6.5, 6.5)], stroke);
 }
 
+pub fn paint_wave_icon(p: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.3_f32, color);
+    let pts = [
+        (-5.5, 2.8),
+        (-3.2, 2.8),
+        (-3.2, -2.8),
+        (-0.5, -2.8),
+        (-0.5, 2.8),
+        (1.8, 2.8),
+        (1.8, -2.8),
+        (4.2, -2.8),
+        (4.2, 2.8),
+        (5.8, 2.8),
+    ];
+    p.add(Shape::line(pts.map(|(x, y)| center + vec2(x, y)).to_vec(), stroke));
+}
+
 /// Truncates `text` to fit within `max_width` pixels with an ellipsis so text
 /// never overflows or clips awkwardly inside a button or menu row.
 pub fn fit_label(p: &Painter, text: &str, font: &FontId, max_width: f32) -> String {

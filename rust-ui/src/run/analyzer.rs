@@ -8,7 +8,7 @@ use embedded_lab::desktop::{
 };
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     ops::Range,
 };
 
@@ -179,11 +179,6 @@ impl Analyzer {
             self.view.reveal(i);
             self.open = true;
         }
-    }
-
-    /// Put the pins that the person watches first.
-    pub fn prioritize(&mut self, board: &str, watch: &BTreeSet<String>) {
-        self.tracks.sort_by_key(|track| !watch.contains(&format!("{board}/{}", track.channel.pin)));
     }
 
     /// Give the signals the colors of their wires. The others keep theirs.

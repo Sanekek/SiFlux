@@ -23,13 +23,13 @@ fn inspector_filters_the_design_and_marks_replay_separately() {
     assert_eq!(digital, ["D2", "D3", "D8", "D5", "D12", "D13"]);
     dialog_click(&mut app, &ctx, "Outputs");
     assert!(!pins(&mut app).iter().any(|l| l == "D2"));
-    dialog_click(&mut app, &ctx, "Find pin or component…");
+    dialog_click(&mut app, &ctx, "Find pin or part…");
     frame(&mut app, &ctx, vec![Event::Text("GrEeN".into())]);
     let filtered = pins(&mut app);
     assert!(filtered.iter().any(|l| l == "D12") && !filtered.iter().any(|l| l == "D13"), "{filtered:?}");
     dialog_click(&mut app, &ctx, "D12");
     let details = dialog_labels(&mut app, &ctx);
-    assert!(details.contains("OUTPUT · active-high") && details.contains("r2.2 · Resistor"), "{details}");
+    assert!(details.contains("OUTPUT · active-high") && details.contains("r2.2 (Resistor"), "{details}");
     assert!(app.canvas.clear_inspection());
     app.monitor.replay(false).unwrap();
     let replay = dialog_labels(&mut app, &ctx);
@@ -50,17 +50,18 @@ fn live_inspector_switches_views_and_preserves_contact_state_on_inspection() {
         adc_mv: None,
     };
     let text = dialog_labels(&mut app, &ctx);
-    assert!(text.contains("Live") && text.contains("Undriven") && text.contains("HIGH"), "{text}");
+    assert!(text.contains("Live") && text.contains("Undriven") && text.contains("Lit"), "{text}");
     assert_eq!(app.panes.section, 1);
     app.canvas.settle_routes();
     let label =
         text_shapes(frame(&mut app, &ctx, vec![])).find(|(s, r, _)| s == "b" && r.left() > 380.).unwrap().1;
     click(&mut app, &ctx, label.center());
     let text = dialog_labels(&mut app, &ctx);
-    assert!(text.contains("INPUT_PULLUP") && text.contains("Close"), "{text}");
+    assert!(text.contains("INPUT_PULLUP") && text.contains("Open"), "{text}");
     assert!(!app.monitor.contacts.closed(3));
-    dialog_click(&mut app, &ctx, "Close");
+    dialog_click(&mut app, &ctx, "Open");
     assert!(app.monitor.contacts.closed(3));
+    assert!(dialog_labels(&mut app, &ctx).contains("Closed"));
     tool_click(&mut app, &ctx, "Pause");
     assert!(dialog_labels(&mut app, &ctx).contains("Paused"));
     app.monitor.source = Some((original.clone(), "different".into()));
@@ -91,7 +92,7 @@ fn narrow_pin_panel_keeps_values_and_live_controls_in_bounds() {
         };
         render();
         let shapes: Vec<_> = text_shapes(render()).collect();
-        for title in ["Pin inspector", "2.500 V", "50.0%", "Wiper", "≈ 511/1023"] {
+        for title in ["Pin inspector", "A0", "2.50 V"] {
             let (_, r, clip) =
                 shapes.iter().find(|(s, ..)| s == title).unwrap_or_else(|| panic!("Missing {title}"));
             assert!(clip.expand(1.).contains_rect(*r), "{title} {r:?} clipped at {clip:?}");
@@ -152,22 +153,61 @@ fn signal_exports_are_private_exclusive_and_reject_links() {
 }
 
 #[test]
-fn inspector_watch_is_board_scoped_and_persistent() {
-    let (_fixture, mut app, ctx) = desktop();
+fn inspector_tucks_plumbing_and_loads_legacy_pin_preferences() {
+    let (fixture, mut app, ctx) = desktop();
     app.new_project("RGB");
     sidebar_click(&mut app, &ctx, "Pin inspector");
-    let pin = text_shapes(frame(&mut app, &ctx, vec![])).find(|(s, r, _)| s == "D2" && r.left() < 350.).unwrap().1;
-    let star = pos2(app.panes.layout.left_width.unwrap() - 26., pin.center().y);
-    click(&mut app, &ctx, star);
-    assert!(app.panes.layout.pins.watch.contains("uno/D2"), "{:?}", app.panes.layout.pins.watch);
-    dialog_click(&mut app, &ctx, "Watch");
-    let pins: Vec<_> =
-        text_shapes(frame(&mut app, &ctx, vec![])).filter(|(_, r, _)| r.left() < 350.).map(|(s, ..)| s).collect();
-    assert!(pins.iter().any(|s| s == "D2") && !pins.iter().any(|s| s == "D3"));
+    let sidebar = |app: &mut App| {
+        text_shapes(frame(app, &ctx, vec![]))
+            .filter(|(_, r, clip)| r.left() < 350. && clip.intersects(*r))
+            .map(|(s, ..)| s)
+            .collect::<Vec<_>>()
+    };
+    let shown = sidebar(&mut app);
+    assert!(!shown.iter().any(|s| s == "Watch"), "{shown:?}");
+    assert!(shown.iter().any(|s| s.contains("POWER & INTERNAL NETS")), "{shown:?}");
+    assert!(!shown.iter().any(|s| s == "5V"), "power rails stay tucked until opened or searched: {shown:?}");
+    // Searching reveals tucked-away rails immediately.
+    dialog_click(&mut app, &ctx, "Find pin or part…");
+    frame(&mut app, &ctx, vec![Event::Text("5V".into())]);
+    assert!(sidebar(&mut app).iter().any(|s| s == "5V"));
+    assert!(app.canvas.clear_inspection());
+    assert!(!sidebar(&mut app).iter().any(|s| s == "5V"));
+    dialog_click(&mut app, &ctx, "+ POWER & INTERNAL NETS");
+    assert!(sidebar(&mut app).iter().any(|s| s == "5V"));
+    // Legacy preference files carrying the removed `layout.pins` watch object still load cleanly.
     app.save_preferences().unwrap();
-    app.panes.layout.pins.watch.clear();
-    app.restore_preferences().unwrap();
-    assert!(app.panes.layout.pins.watch.contains("uno/D2"));
+    drop(app);
+    let path = fixture.root().join(".rust-preferences.json");
+    let mut data: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    data["layout"]["pins"] =
+        json!({"watch": ["uno/D2"], "collapsed": [false, false, false, false, true, true, true]});
+    fs::write(&path, data.to_string()).unwrap();
+    let restored = fixture.app();
+    assert!(!restored.notice.contains("Preferences unavailable"), "{}", restored.notice);
+}
+
+#[test]
+fn live_inspector_latches_buttons_inline_in_blue_without_expanding() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("RGB");
+    app.monitor.sample = embedded_lab::desktop::Sample { ready: true, outputs: 1 << 13, levels: 0, adc_mv: None };
+    frame(&mut app, &ctx, vec![]);
+    assert!(!app.monitor.contacts.closed(2));
+    dialog_click(&mut app, &ctx, "Latch");
+    assert!(app.monitor.contacts.closed(2));
+    let out = frame(&mut app, &ctx, vec![]);
+    let pressed_color = out.shapes.iter().find_map(|s| match &s.shape {
+        Shape::Text(t) if t.galley.text() == "Pressed" => Some(t.override_text_color.unwrap_or(t.fallback_color)),
+        _ => None,
+    });
+    assert_eq!(
+        pressed_color,
+        Some(crate::theme::rgb(0x88bdff)),
+        "pressed inputs use the blue analog/focus accent"
+    );
+    dialog_click(&mut app, &ctx, "Pressed");
+    assert!(!app.monitor.contacts.closed(2));
 }
 
 #[test]
@@ -187,8 +227,9 @@ fn inspector_opens_matching_captures_and_suppresses_stale_pin_links() {
         ..Default::default()
     });
     sidebar_click(&mut app, &ctx, "Pin inspector");
+    assert!(dialog_labels(&mut app, &ctx).contains("Logic"));
     dialog_click(&mut app, &ctx, "D2");
-    dialog_click(&mut app, &ctx, "Show in logic analyzer");
+    dialog_click(&mut app, &ctx, "Analyzer");
     assert!(app.monitor.show && app.monitor.tab == 3);
     let labels = dialog_labels(&mut app, &ctx);
     assert!(
@@ -197,7 +238,7 @@ fn inspector_opens_matching_captures_and_suppresses_stale_pin_links() {
     );
     app.monitor.source = Some((app.project.clone(), "different".into()));
     let labels = dialog_labels(&mut app, &ctx);
-    assert!(labels.contains("Previous snapshot") && !labels.contains("Show in logic analyzer"));
+    assert!(labels.contains("Previous snapshot") && !labels.contains("Analyzer"));
 }
 
 #[test]

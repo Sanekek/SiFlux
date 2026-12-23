@@ -79,41 +79,55 @@ pub(super) fn inspect(info: &Value, rows: &[Row]) -> Vec<Issue> {
     issues
 }
 
+pub(super) fn row_mismatch(row: &Row, sample: Sample, stale: bool) -> Option<&'static str> {
+    if !sample.ready || stale || !matches!(row.group, INPUT | OUTPUT) {
+        return None;
+    }
+    let is_output = sample.outputs & (1 << row.number) != 0;
+    if is_output == (row.group == OUTPUT) {
+        return None;
+    }
+    Some(if row.group == OUTPUT {
+        "Output currently undriven. Check initialization and pinMode."
+    } else {
+        "Contact pin sampled as output. Check the input mode."
+    })
+}
+
 pub(super) fn show(ui: &mut Ui, s: &Inspector, sample: Sample, stale: bool) -> Option<String> {
     let mut target = None;
-    let mismatch = |r: &&Row| {
-        sample.ready
-            && !stale
-            && matches!(r.group, INPUT | OUTPUT)
-            && (sample.outputs & (1 << r.number) != 0) != (r.group == OUTPUT)
-    };
-    let count = s.issues.len() + s.rows.iter().filter(mismatch).count();
+    let mismatches: Vec<_> =
+        s.rows.iter().filter_map(|r| row_mismatch(r, sample, stale).map(|msg| (r, msg))).collect();
+    let count = s.issues.len() + mismatches.len();
     if count == 0 {
         return None;
     }
-    CollapsingHeader::new(RichText::new(format!("Wiring checks  {count}")).color(GOLD))
-        .id_salt("checks")
-        .default_open(s.issues.iter().any(|d| !d.warning))
+    Frame::NONE
+        .fill(GOLD.gamma_multiply(0.10))
+        .stroke(Stroke::new(1_f32, GOLD.gamma_multiply(0.35)))
+        .corner_radius(2)
+        .inner_margin(Margin::symmetric(7, 5))
         .show(ui, |ui| {
-            let mut line = |text: &str, pin: Option<&str>, warning: bool| {
-                ui.colored_label(if warning { GOLD } else { Color32::LIGHT_RED }, text);
-                if let Some(pin) = pin
-                    && ui.small_button(format!("Locate {}", pin.trim_start_matches("uno."))).clicked()
-                {
-                    target = Some(pin.to_owned());
-                }
-            };
-            for issue in &s.issues {
-                line(&issue.message, issue.target.as_deref(), issue.warning);
-            }
-            for r in s.rows.iter().filter(mismatch) {
-                let message = if r.group == OUTPUT {
-                    "Output currently undriven. Check initialization and pinMode."
-                } else {
-                    "Contact pin sampled as output. Check the input mode."
-                };
-                line(&format!("{} · {message}", r.pin.trim_start_matches("uno.")), Some(&r.pin), true);
-            }
+            ui.set_width(ui.available_width());
+            CollapsingHeader::new(RichText::new(format!("Wiring checks  {count}")).size(11.5).color(GOLD))
+                .id_salt("checks")
+                .default_open(s.issues.iter().any(|d| !d.warning))
+                .show(ui, |ui| {
+                    let mut line = |text: &str, pin: Option<&str>, warning: bool| {
+                        ui.colored_label(if warning { GOLD } else { Color32::LIGHT_RED }, text);
+                        if let Some(pin) = pin
+                            && ui.small_button(format!("Locate {}", pin.trim_start_matches("uno."))).clicked()
+                        {
+                            target = Some(pin.to_owned());
+                        }
+                    };
+                    for issue in &s.issues {
+                        line(&issue.message, issue.target.as_deref(), issue.warning);
+                    }
+                    for (r, message) in &mismatches {
+                        line(&format!("{} · {message}", r.pin.trim_start_matches("uno.")), Some(&r.pin), true);
+                    }
+                });
         });
     target
 }

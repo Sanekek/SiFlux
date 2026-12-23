@@ -17,7 +17,6 @@ mod geometry;
 mod library;
 mod live;
 use live::Live;
-pub(crate) use live::PinPrefs;
 mod paint;
 mod review;
 pub mod route;

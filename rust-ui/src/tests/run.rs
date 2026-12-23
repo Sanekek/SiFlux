@@ -192,11 +192,11 @@ fn live_circuit_master_volume_follows_output_pause_and_stop() {
     assert_eq!(app.sound.requested_gain(), 0);
     app.monitor.sample.outputs |= 1 << 7;
     let text = dialog_labels(&mut app, &ctx);
-    for s in ["RV1 · A0", "Potentiometer", "50.0%", "BZ1", "D7", "HIGH"] {
+    for s in ["A0", "RV1", "50%", "BZ1", "D7", "Sound"] {
         assert!(text.contains(s), "{s} missing in {text}");
     }
     dialog_click(&mut app, &ctx, "D7");
-    assert!(dialog_labels(&mut app, &ctx).contains("On · HIGH"));
+    assert!(dialog_labels(&mut app, &ctx).contains("Sounds when HIGH"));
     assert_eq!(app.sound.requested_gain(), 25);
     app.monitor.sample.levels &= !(1 << 7);
     frame(&mut app, &ctx, vec![]);

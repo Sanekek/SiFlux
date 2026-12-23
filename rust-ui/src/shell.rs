@@ -97,10 +97,7 @@ fn section(ui: &mut Ui, label: &str) {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct LayoutPrefs {
-    #[serde(default)]
-    pub pins: crate::canvas::PinPrefs,
     pub left: bool,
     pub right: bool,
     pub collapsed: bool,
@@ -118,7 +115,6 @@ pub struct LayoutPrefs {
 impl Default for LayoutPrefs {
     fn default() -> Self {
         Self {
-            pins: Default::default(),
             left: true,
             right: true,
             collapsed: false,
@@ -289,6 +285,38 @@ impl App {
             INK,
         );
         ui.painter().hline(heading.x_range(), heading.bottom() - 0.5, SEP);
+        if self.panes.section == 1 && self.monitor.analyzer.available() {
+            let show_label = heading.width() >= 205.;
+            let width = if show_label { 64. } else { 26. };
+            let rect = Rect::from_min_size(
+                pos2(heading.right() - width - 10., heading.center().y - 12.),
+                vec2(width, 24.),
+            );
+            let res = ui
+                .interact(rect, ui.id().with("inspector-logic"), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text("Open logic analyzer");
+            res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Logic"));
+            let hovered = res.hovered() || res.has_focus();
+            let p = ui.painter();
+            p.rect(
+                rect,
+                2.,
+                if hovered { rgb(0x323439) } else { rgb(0x25262a) },
+                if hovered { Stroke::new(1_f32, rgb(0x5a5d64)) } else { BUTTON_BORDER },
+                StrokeKind::Inside,
+            );
+            let fg = if hovered { Color32::WHITE } else { INK };
+            if show_label {
+                paint_wave_icon(p, pos2(rect.left() + 13., rect.center().y), fg);
+                text(p, pos2(rect.left() + 24., rect.center().y), Align2::LEFT_CENTER, "Logic", 11.5, fg);
+            } else {
+                paint_wave_icon(p, rect.center(), fg);
+            }
+            if res.clicked() {
+                self.monitor.open_analyzer();
+            }
+        }
         let area = Rect::from_min_max(heading.left_bottom(), r.max);
         if self.panes.section == LIBRARIES {
             self.library_heading(ui, heading);
@@ -314,9 +342,6 @@ impl App {
             let mut inspector = pane(&mut body, area.shrink(9.), "inspector");
             let stale = self.stale();
             let measured = self.monitor.result["measurement"].is_object();
-            if self.monitor.analyzer.available() && inspector.button("Open logic analyzer").clicked() {
-                self.monitor.open_analyzer();
-            }
             if self.project.graph.is_some() {
                 if measured {
                     let kind = if self.monitor.source.is_none() {
@@ -336,7 +361,6 @@ impl App {
                     self.monitor.sample,
                     &mut self.monitor.contacts,
                     stale,
-                    &mut self.panes.layout.pins,
                     &mut self.monitor.analyzer,
                 );
                 if std::mem::take(&mut self.monitor.analyzer.open) {

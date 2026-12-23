@@ -17,7 +17,7 @@ enum Tool {
 }
 
 impl Tool {
-    /// The name, which also finds the button in tests, and its shortcut.
+    /// The name and the shortcut.
     fn names(self) -> (&'static str, &'static str) {
         match self {
             Self::Undo => ("Undo", "Ctrl+Z"),
@@ -31,12 +31,17 @@ impl Tool {
         }
     }
 
+    /// Pause and Resume are one button, so it keeps the keyboard focus.
+    fn id(self) -> Id {
+        Id::new(("circuit-tool", if self == Self::Resume { Self::Pause } else { self }.names().0))
+    }
+
     /// A quiet icon that gets its frame under the pointer. `on` is set for a switch.
     fn button(self, ui: &mut Ui, enabled: bool, on: Option<bool>) -> bool {
         let (name, key) = self.names();
         let response = ui.add_enabled(enabled, |ui: &mut Ui| {
             let (_, rect) = ui.allocate_space(SIZE);
-            let response = ui.interact(rect, Id::new(("circuit-tool", name)), Sense::click());
+            let response = ui.interact(rect, self.id(), Sense::click());
             let enabled = ui.is_enabled();
             response.widget_info(|| match on {
                 Some(on) => WidgetInfo::selected(WidgetType::Checkbox, enabled, on, name),
@@ -178,7 +183,7 @@ impl Canvas {
             }
         });
 
-        let between = area.with_min_x(left.right() + 6.).with_max_x(right.left() - 6.);
+        let between = area.with_min_x(left.right() + 4.).with_max_x(right.left() - 4.);
         if !locked && between.is_positive() {
             self.adc_choice(&mut pane(ui, between, "wiring-pin-mode"), g);
         }
@@ -226,7 +231,7 @@ impl Canvas {
             let font = TextStyle::Button.resolve(ui.style());
             let width = ui.painter().layout_no_wrap(full.clone(), font, INK).size().x + 12.;
             let label = if width <= ui.available_width() { full.as_str() } else { action };
-            if ui.button(label).on_hover_text(&full).clicked() {
+            if ui.add(Button::new(label).wrap_mode(TextWrapMode::Extend)).on_hover_text(&full).clicked() {
                 self.edit(g, |_, next| {
                     let mut pins = next["esp_adc"].as_array().cloned().unwrap_or_default();
                     if enabled {

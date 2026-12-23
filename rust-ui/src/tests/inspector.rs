@@ -337,9 +337,15 @@ fn live_circuit_tools_are_icons_that_pause_restart_and_fit() {
     let away = app.canvas.test_pins["uno.GND"] + vec2(30., 60.);
     frame(&mut app, &ctx, vec![Event::PointerMoved(away)]);
     frame(&mut app, &ctx, vec![]);
-    assert!(hint(&mut app, "Resume").contains("Resume · F5"));
-    tool_click(&mut app, &ctx, "Resume");
+    assert!(hint(&mut app, "Pause").contains("Resume · F5"));
+    tool_click(&mut app, &ctx, "Pause");
     assert!(!app.monitor.contacts.paused);
+    ctx.memory_mut(|m| m.request_focus(Id::new(("circuit-tool", "Pause"))));
+    for paused in [true, false] {
+        frame(&mut app, &ctx, vec![key(Key::Space, Modifiers::NONE)]);
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.monitor.contacts.paused, paused, "the button keeps the focus");
+    }
 
     let pin = |app: &App| app.canvas.test_pins["uno.GND"];
     let fitted = pin(&app);

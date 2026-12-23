@@ -177,7 +177,7 @@ fn click(app: &mut App, ctx: &Context, pos: Pos2) {
     }
 }
 
-fn text_shapes(output: FullOutput) -> impl Iterator<Item = (String, Rect, Rect)> {
+pub(super) fn text_shapes(output: FullOutput) -> impl Iterator<Item = (String, Rect, Rect)> {
     output.shapes.into_iter().filter_map(|s| match s.shape {
         Shape::Text(t) => {
             Some((t.galley.text().to_owned(), Rect::from_min_size(t.pos, t.galley.size()), s.clip_rect))

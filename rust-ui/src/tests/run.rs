@@ -216,7 +216,7 @@ fn live_circuit_master_volume_follows_output_pause_and_stop() {
     click(&mut app, &ctx, control("circuit-volume"));
     tool_click(&mut app, &ctx, "Pause");
     assert_eq!(app.sound.requested_gain(), 0);
-    tool_click(&mut app, &ctx, "Resume");
+    tool_click(&mut app, &ctx, "Pause");
     assert_eq!(app.sound.requested_gain(), gain);
     app.wiring = false;
     frame(&mut app, &ctx, vec![]);

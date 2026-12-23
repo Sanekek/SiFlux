@@ -906,7 +906,7 @@ impl Canvas {
     fn context_menu(&mut self, response: &Response, g: &mut Value) {
         use crate::shell::{item, separator};
         response.context_menu(|ui| {
-            ui.set_width(190.);
+            ui.set_width(220.);
             if let Some(CanvasMenu::Pin(pin)) = &self.menu {
                 let wired = self.diagram.wires.iter().any(|pair| pair.contains(pin));
                 if g["version"] == 2

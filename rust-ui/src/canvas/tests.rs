@@ -292,3 +292,25 @@ fn all_library_parts_have_slots_and_pin_targets() {
     c.execute(&mut fixture, Command::Undo);
     assert_eq!(fixture["version"], 1);
 }
+
+#[test]
+fn the_pin_mode_fits_between_the_icons_beside_the_code() {
+    let mut graph =
+        json!({"version":2,"parts":{"uno":"ESP esp32"},"layout":{"uno":[0,0]},"wires":[],"esp_adc":[36]});
+    let mut canvas = Canvas::load(&graph).unwrap();
+    canvas.diff_available = true;
+    canvas.pending = Some("uno.GPIO36".into());
+    let ctx = Context::default();
+    crate::theme::setup(&ctx);
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(270., 400.));
+    let mut output = FullOutput::default();
+    for _ in 0..2 {
+        output = ctx.run(RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
+            CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+                canvas.draw(ui, &mut graph, Default::default(), false, &mut Default::default());
+            });
+        });
+    }
+    let (_, rect, clip) = crate::tests::text_shapes(output).find(|(text, ..)| text == "Use digital").unwrap();
+    assert!(rect.height() < 20. && clip.contains_rect(rect), "{rect} in {clip}");
+}

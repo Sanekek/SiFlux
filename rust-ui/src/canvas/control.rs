@@ -81,6 +81,7 @@ impl Level {
             "Photoresistor" => "Light",
             "Thermistor" => "Temperature",
             "Water sensor" => "Water",
+            "Distance sensor" => "Distance",
             _ => "Moisture",
         };
         Some(Self { name, unit: unit(kind), start, min, max, low, high })

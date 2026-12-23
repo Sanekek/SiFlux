@@ -216,6 +216,8 @@ fn next_id(g: &Value, kind: &str) -> String {
         "Motion sensor" => "PIR",
         "Obstacle sensor" => "IR",
         "Touch sensor" => "TS",
+        "Distance sensor" => "SONAR",
+        "Servo" => "SERVO",
         "Relay" => "K",
         "DC motor" => "M",
         "Battery" => "BT",
@@ -614,6 +616,8 @@ impl Canvas {
             ),
             ("Water sensor", "Click the water sensor to switch between dry and wet. Its pin is HIGH when wet."),
             ("Obstacle sensor", "The obstacle sensor is LOW while it sees something."),
+            ("Distance sensor", "Drag the distance sensor to move what stands in front of it."),
+            ("Servo", "Servos turn from 0 to 180° for pulses of 544 to 2400 µs."),
             ("RGB LED", "RGB LED colors light up separately. PWM brightness is not shown."),
             ("Relay", "Relays switch at once. Loads show their steady state."),
             ("Capacitor", "Capacitors act as open circuits."),
@@ -687,6 +691,13 @@ impl Canvas {
         for (id, pin) in self.panel()["outputs"].as_object().into_iter().flatten() {
             let pin = pin.as_u64().unwrap_or_default();
             labels.push(format!("{id} {prefix}{pin} OUTPUT{}", adc_note(pin)));
+        }
+        for (id, pins) in self.panel()["devices"].as_object().into_iter().flatten() {
+            for (terminal, mode) in [("SIG", "OUTPUT"), ("TRIG", "OUTPUT"), ("ECHO", "INPUT")] {
+                if let Some(pin) = pins[terminal].as_u64() {
+                    labels.push(format!("{id} {terminal} {prefix}{pin} {mode}"));
+                }
+            }
         }
         let notes = self.model_notes();
         if !notes.is_empty() {

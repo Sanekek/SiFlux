@@ -6,6 +6,7 @@ use crate::{
 mod avr;
 mod clock;
 pub mod debug;
+mod devices;
 use clock::Target;
 
 pub fn supports_run_check(board: &str) -> bool {

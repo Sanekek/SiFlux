@@ -2,6 +2,7 @@
 use super::{
     clock::Target,
     debug::{Debugger, Reason},
+    devices::Devices,
 };
 use crate::{
     Event, MAX_EVENTS, Result, Trace, circuit,
@@ -10,7 +11,7 @@ use crate::{
         analog::adc::{Feed, Plan},
     },
     desktop::{
-        Contact, Panel, Sample, UartInput,
+        Contact, Device, Panel, Sample, UartInput,
         capture::{Point, Recorder},
     },
     probe::Probe,
@@ -160,7 +161,7 @@ struct Bench {
     outputs: u128,
     pull_ups: u128,
 
-    /// Pins with a button or switch, those that need the chip's pull-up, and those that go high.
+    /// Pins that a part drives, those that need the chip's pull-up, and those that go high.
     contacts: u128,
     open: u128,
     active_high: u128,
@@ -171,6 +172,7 @@ struct Bench {
     /// Wired analog inputs, and the Arduino pins they share, which must stay undriven.
     analog: u16,
     analog_pins: u128,
+    devices: Devices,
 
     /// Millivolts of the running solver block.
     rows: Vec<[u16; 16]>,
@@ -197,6 +199,9 @@ impl Bench {
         let contacts = |keep: fn(&Contact) -> bool| {
             plan.inputs.values().filter(|c| keep(c)).fold(0u128, |mask, c| mask | 1 << c.pin)
         };
+        let inputs =
+            plan.devices.values().filter_map(Device::input).fold(contacts(|_| true), |mask, pin| mask | 1 << pin);
+        let outputs = plan.outputs.values().copied().chain(plan.devices.values().map(Device::output));
         let analog = plan.adc.as_ref().map_or(0, |adc| adc.mask);
         let shared = adc_pins(board).iter().enumerate().filter(|(n, _)| analog >> n & 1 != 0);
         Self {
@@ -205,13 +210,14 @@ impl Bench {
             levels: 0,
             outputs: 0,
             pull_ups: 0,
-            contacts: contacts(|_| true),
+            contacts: inputs,
             open: contacts(|c| !c.pull),
             active_high: contacts(|c| c.active_high),
             pulled_down: contacts(|c| c.active_high && !c.driven),
-            wired: contacts(|_| true) | plan.outputs.values().fold(0, |mask, pin| mask | 1 << pin),
+            wired: outputs.fold(inputs, |mask, pin| mask | 1 << pin),
             analog,
             analog_pins: shared.filter_map(|(_, pin)| *pin).fold(0, |mask, pin| mask | 1 << pin),
+            devices: Devices::new(target, plan),
             rows: vec![],
             row: 0,
             started: 0,
@@ -325,6 +331,7 @@ impl Host for Bench {
                 *all = if port >> bit & 1 != 0 { *all | mask } else { *all & !mask };
             }
         }
+        self.devices.follow(cycle, self.levels & self.outputs);
         if let Some(mask) = self.recorded
             && ((before.0 ^ self.levels) | (before.1 ^ self.outputs)) & mask != 0
         {
@@ -437,15 +444,36 @@ pub(super) struct Session<'a> {
 }
 
 impl Session<'_> {
+    /// Run to `end` or a breakpoint, and let the parts answer on the way.
+    fn advance(avr: &mut Avr, bench: &mut Bench, end: u64) -> std::result::Result<Stop, siflux_avr::Error> {
+        loop {
+            bench.devices.answer(avr);
+            let until = bench.devices.next(avr.cycle()).min(end);
+            match avr.run(bench, until)? {
+                Stop::Time if avr.cycle() < end => (),
+                stop => return Ok(stop),
+            }
+        }
+    }
+
+    /// Show the pins and what the parts made of them.
+    fn publish(&self, sample: Sample, bench: &Bench) -> Result<()> {
+        lock(&self.control.panel)?.1 = sample;
+        if !bench.devices.is_empty() {
+            *lock(&self.control.readings)? = bench.devices.readings();
+        }
+        Ok(())
+    }
+
     /// Keep the sketch stopped until the person goes on. Returns false if the run ends instead.
     fn hold(
         &self,
         avr: &mut Avr,
         debugger: &mut Debugger,
-        sample: Sample,
+        bench: &Bench,
         why: (Reason, Option<u32>),
     ) -> Result<bool> {
-        lock(&self.control.panel)?.1 = sample;
+        self.publish(bench.sample(), bench)?;
         let stop = debugger.stop(avr, why.0, why.1);
         debugger.publish(avr, Some(stop));
         loop {
@@ -473,8 +501,11 @@ impl Session<'_> {
         if recorder.is_open() {
             bench.recorded = Some(if self.probe.is_some() { u128::MAX } else { bench.wired });
         }
-        let contacts: Vec<(u8, Pin)> =
-            (0..).zip(Pin::list(target.pins())).filter(|(n, _)| bench.contacts >> n & 1 != 0).collect();
+        let contacts: Vec<(u8, Pin)> = (0..)
+            .zip(Pin::list(target.pins()))
+            .filter(|(n, _)| self.plan.inputs.values().any(|contact| contact.pin == *n))
+            .collect();
+        bench.devices.connect(&mut avr);
         let block = target.clock.hz() / RATE;
         let mut probe = Probe::default();
         let mut sample = Sample::default();
@@ -491,9 +522,8 @@ impl Session<'_> {
                     }
                 }
                 None => {
-                    let mut panel = lock(&control.panel)?;
-                    panel.1 = sample;
-                    panel.0
+                    self.publish(sample, &bench)?;
+                    lock(&control.panel)?.0
                 }
             };
             if command & 1 != 0 {
@@ -504,9 +534,10 @@ impl Session<'_> {
                 pace = Pace(Instant::now());
                 continue;
             }
+            let mut positions = lock(&control.adc)?.clone();
+            bench.devices.place(&mut positions)?;
             let rows = match &mut self.feed {
                 Some((plan, feed)) => {
-                    let positions = lock(&control.adc)?.clone();
                     let bytes = feed.block(plan, &positions)?;
                     let row = |b: &[u8; 32]| std::array::from_fn(|i| u16::from_le_bytes([b[2 * i], b[2 * i + 1]]));
                     bytes.as_chunks::<32>().0.iter().map(row).collect()
@@ -527,7 +558,7 @@ impl Session<'_> {
             let end = avr.cycle() + block;
             let mut pause = debugger.as_mut().is_some_and(|d| d.poll(&mut avr));
             let result = loop {
-                let result = if pause { Ok(Stop::Breakpoint) } else { avr.run(&mut bench, end) };
+                let result = if pause { Ok(Stop::Breakpoint) } else { Self::advance(&mut avr, &mut bench, end) };
                 let Some(debugger) = &mut debugger else { break result };
                 let why = match &result {
                     Ok(Stop::Time) => break result,
@@ -543,7 +574,7 @@ impl Session<'_> {
                 bench.add_point(avr.cycle());
                 bench.show(control, recorder)?;
                 let began = Instant::now();
-                let goes_on = self.hold(&mut avr, debugger, bench.sample(), why)?;
+                let goes_on = self.hold(&mut avr, debugger, &bench, why)?;
                 if result.is_err() {
                     break result;
                 }
@@ -554,6 +585,7 @@ impl Session<'_> {
                 pace.0 += began.elapsed();
             };
             bench.end(&avr);
+            bench.devices.turn(1. / RATE as f64);
             *lock(&control.unmodeled)? = gaps(&avr);
             bench.show(control, recorder)?;
             if let Some(fault) = bench.fault {

@@ -66,7 +66,7 @@ Every part that you can change during a run has a start state in **Properties**:
 open or closed, clear or detecting, or a level with a minimum and a maximum.
 Live runs, pin samples and the Analog window begin there, and **Restart** goes
 back to it. The circuit file keeps only states that differ from the usual open,
-50% or 25 °C.
+50%, 25 °C or 50 cm.
 
 - Minimum and maximum limit the slider in the Analog window and on analog
   inputs. A digital input has two states, so it only asks whether the start is
@@ -91,6 +91,29 @@ Sensors need VCC and GND and drive their pin, so use `INPUT`. The ESP32
 simulator can stop a run that uses an internal pull on such a pin. Percentages
 are relative, not lux or soil moisture. Warm-up, hold times and noise are not
 modeled.
+
+### Servos and distance sensors
+
+AVR boards only. Both parts work with pulses of microseconds, which the ESP32
+simulator gets wrong: servo libraries for ESP32 use its LEDC timer, whose pulses
+never reach a simulated pin, and inputs change only every 10 ms, which is 170 cm
+of distance. A run on an ESP32 board says so and does not start.
+
+Connect VCC to the supply of the board's logic or a battery of that voltage, and
+each signal to its own digital pin.
+
+- **Servo**: pulses of 544 to 2,400 µs turn the arm from 0° to 180°, like the
+  Arduino `Servo` library, at 60° in 0.12 s. The arm stands at 90° until the first
+  pulse. Pulses outside 400 to 2,600 µs or less than 4 ms apart, such as
+  `analogWrite()`, show **Not a servo signal** and leave the arm where it is. Load,
+  current and continuous rotation are not modeled.
+- **Distance sensor** (HC-SR04): a HIGH of 10 µs on TRIG starts a measurement, and
+  450 µs later ECHO is HIGH for 58.3 µs per cm (343 m/s). A trigger during an echo
+  is ignored. Drag its slider during a run, from 2 to 400 cm. Every measurement
+  gets an echo: missed echoes, noise, temperature and the angle of the target are
+  not modeled.
+- In the Analog window both are at rest: 1 kΩ from VCC to GND, 10 kΩ on SIG and
+  TRIG, and ECHO held LOW.
 
 ### Relays, motors and RGB LEDs
 

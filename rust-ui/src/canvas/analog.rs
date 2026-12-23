@@ -33,6 +33,10 @@ impl Panel {
         self.steps = 512;
         self.milliseconds = 10.;
         for (id, c) in info["components"].as_object().into_iter().flatten() {
+            // An echo is no steady voltage.
+            if c["kind"] == "Distance sensor" {
+                continue;
+            }
             let control = match control::start(c) {
                 Some(Start::On(on)) => Setting::Closed(on),
                 Some(Start::Level { start, .. }) => Setting::Level(start.into()),

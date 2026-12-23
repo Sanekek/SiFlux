@@ -286,3 +286,39 @@ fn sliders_start_at_the_saved_level_and_stop_at_its_limits() {
     b.frame(vec![pointer(sensor, false)]);
     assert_eq!(b.graph, graph);
 }
+
+#[test]
+fn a_servo_shows_its_angle_and_a_distance_sensor_slides() {
+    let graph = json!({"version":2,"parts":{"uno":"Uno Rev3","SERVO1":"Servo","SONAR1":"Distance sensor"},
+        "layout":{"uno":[350,30],"SERVO1":[60,30],"SONAR1":[60,250]},
+        "controls":{"SONAR1":{"level":{"start":100,"min":10,"max":210}}},
+        "wires":[["SERVO1.VCC","uno.5V"],["SERVO1.SIG","uno.D9"],["SERVO1.GND","uno.GND"],
+            ["SONAR1.VCC","uno.5V"],["SONAR1.TRIG","uno.D7"],["SONAR1.ECHO","uno.D8"],["SONAR1.GND","uno.GND"]]});
+    let mut b = Board::new(&graph.to_string());
+    assert_eq!(b.contacts.adc, [("SONAR1".to_owned(), 980)].into(), "a servo has no slider");
+    for text in ["No pulses yet", "Not triggered yet", "Distance", "100.0 cm", "SONAR1.TRIG", "SONAR1.ECHO"] {
+        b.label(text);
+    }
+    let reading = |signal, degrees| embedded_lab::desktop::Reading { signal, degrees };
+    b.contacts.readings =
+        [("SERVO1".into(), reading(Signal::Good(1008.), 45.)), ("SONAR1".into(), reading(Signal::Bad(4.), 0.))]
+            .into();
+    b.label("45° · 1008 µs");
+    b.label("Trigger of 4 µs is too short");
+    let live = Live { sample: b.sample, contacts: &b.contacts, loads: &b.canvas.live.loads.active };
+    let state = |id| paint::symbol_state(&b.canvas.info, id, Some(live));
+    assert_eq!((state("SERVO1").lit, state("SERVO1").degrees), (true, 45.));
+    assert!(!state("SONAR1").lit && (state("SONAR1").setting.unwrap() - 98. / 398.).abs() < 1e-6);
+
+    let sensor = b.part("SONAR1");
+    b.frame(vec![Event::PointerMoved(sensor)]);
+    b.frame(vec![pointer(sensor, true)]);
+    b.frame(vec![Event::PointerMoved(sensor + vec2(50., 0.))]);
+    assert_eq!(b.contacts.adc["SONAR1"], 1480);
+    b.frame(vec![Event::PointerMoved(sensor + vec2(400., 0.))]);
+    assert_eq!(b.contacts.adc["SONAR1"], 2080);
+    b.frame(vec![pointer(sensor, false)]);
+    b.click(b.part("SERVO1"));
+    assert_eq!(b.contacts.adc.len(), 1);
+    assert_eq!(b.graph, graph);
+}

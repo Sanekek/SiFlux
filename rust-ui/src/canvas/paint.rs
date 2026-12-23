@@ -1,4 +1,5 @@
 use super::*;
+use embedded_lab::desktop::Signal;
 
 #[derive(Clone, Copy)]
 pub(super) struct View {
@@ -210,7 +211,9 @@ pub(super) fn symbol_state(info: &Value, id: &str, live: Option<Live>) -> symbol
         [false; 3]
     };
     let setting = level.zip(position).map(|(level, position)| level.share(level.level(position)));
-    symbol::State { lit, tint, setting, colors }
+    let reading = contacts.readings.get(id);
+    let lit = lit || reading.is_some_and(|reading| matches!(reading.signal, Signal::Good(_)));
+    symbol::State { lit, tint, setting, colors, degrees: reading.map_or(90., |reading| reading.degrees) }
 }
 
 impl Canvas {
@@ -435,7 +438,8 @@ impl Canvas {
                     } else if out.x == 0. {
                         vec2(10. + 4. * label.len() as f32, 0.)
                     } else {
-                        vec2(0., -14.)
+                        // Names of four letters and more would run into the body.
+                        vec2(out.x * (4.2 * label.len() as f32 - 12.6).max(0.), -14.)
                     };
                     let size = if uno && part.angle % 180 != 0 { 12. } else { 14. };
                     let ink = if added {

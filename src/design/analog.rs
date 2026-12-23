@@ -83,9 +83,9 @@ impl Coil {
 
 /// A closed and an open relay contact, in ohms. An open one leaks a little, so no net floats.
 const RELAY_OHMS: [f64; 2] = [0.1, 1e9];
-/// The supply side of a 5 V relay, and the input of its module.
+/// The supply side of a 5 V relay, and the input of a module.
 const COIL_OHMS: f64 = 70.;
-const RELAY_INPUT_OHMS: f64 = 10_000.;
+const INPUT_OHMS: f64 = 10_000.;
 /// How firmly a sensor module drives its output.
 const SENSOR_OHMS: f64 = 1000.;
 /// End to end resistance of a moisture or water sensor's output stage.
@@ -225,6 +225,16 @@ impl Circuit {
                     branches.push((format!("{id}.VCC-OUT"), pin("VCC")?, pin("OUT")?, resistance(up)));
                     branches.push((format!("{id}.OUT-GND"), pin("OUT")?, pin("GND")?, resistance(down)));
                 }
+                // Both at rest: they draw a little current, listen, and an echo pin stays low.
+                (kind, _) if pulsed(kind) => {
+                    let ground = pin("GND")?;
+                    let listens = if kind == "Servo" { "SIG" } else { "TRIG" };
+                    branches.push((id.clone(), pin("VCC")?, ground, resistance(SENSOR_OHMS)));
+                    branches.push((format!("{id}.{listens}"), pin(listens)?, ground, resistance(INPUT_OHMS)));
+                    if kind == "Distance sensor" {
+                        branches.push((format!("{id}.ECHO"), pin("ECHO")?, ground, resistance(SENSOR_OHMS)));
+                    }
+                }
                 ("Slide switch", Some(Setting::Closed(on))) => {
                     let common = pin("C")?;
                     for (side, closed) in [("1", !on), ("2", on)] {
@@ -258,7 +268,7 @@ impl Circuit {
                     };
                     if forced.is_none() {
                         branches.push((id.clone(), coil.vcc, coil.ground, part(COIL_OHMS, true)));
-                        let input = Model::Resistance(RELAY_INPUT_OHMS);
+                        let input = Model::Resistance(INPUT_OHMS);
                         branches.push((format!("{id}.IN"), coil.input, coil.ground, input));
                     }
                     for (side, energized) in [("NO", true), ("NC", false)] {

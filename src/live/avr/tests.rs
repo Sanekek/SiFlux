@@ -53,6 +53,8 @@ const fn ldi(value: u16) -> u16 {
 const LDS: u16 = 0x9100;
 const STS: u16 = 0x9300;
 const STAY: u16 = rjmp(-1);
+/// Count r16 down to zero, three cycles a step. Zero counts as 256.
+const COUNT: [u16; 2] = [0x950a, 0xf7f1];
 
 fn flash(parts: &[&[u16]]) -> Vec<u8> {
     parts.concat().iter().flat_map(|w| w.to_le_bytes()).collect()
@@ -416,6 +418,83 @@ fn voltages_follow_the_controls() {
     let capture = control.capture.lock().unwrap();
     assert!(capture.points.windows(2).all(|p| p[0].tick < p[1].tick));
     assert!(capture.points.iter().any(|p| p.sample.adc_mv.is_some_and(|v| v[0] == 5000)));
+}
+
+/// Wait for 771 cycles times `n`.
+fn long(n: u16) -> Vec<u16> {
+    // Count r17 down around the loop of r16.
+    [&[ldi(n) | 1 << 4, ldi(0)], &COUNT[..], &[0x951a, 0xf7d9]].concat()
+}
+
+#[test]
+fn a_servo_and_a_distance_sensor_follow_the_pins() {
+    let plan = panel(json!({"inputs":{},"outputs":{},
+        "devices":{"arm":{"SIG":6},"eye":{"TRIG":7,"ECHO":8,"start":100}}}));
+    // A servo pulse of about 1.4 ms and a trigger of 13 µs, every 26 ms.
+    let mut code = [vec![sbi(DDRD, 6), sbi(DDRD, 7), sbi(PORTD, 6)], long(30), vec![cbi(PORTD, 6)]].concat();
+    code.extend([sbi(PORTD, 7), ldi(70), COUNT[0], COUNT[1], cbi(PORTD, 7)]);
+    code.extend([long(255), long(255)].concat());
+    code.push(rjmp(1 - code.len() as i16));
+    let code = flash(&[&code]);
+
+    let control = Control::default();
+    let run = |control: &Control| {
+        let mut recorder = Recorder::new(control, &plan, "test", "uno", false, Some(HZ)).unwrap();
+        session(control, &plan, None).run(&code, None, &mut recorder).map(|_| ()).map_err(|e| e.to_string())
+    };
+    thread::scope(|scope| {
+        let task = scope.spawn(|| run(&control));
+        let reading = |id: &str| control.readings.lock().unwrap().get(id).copied().unwrap_or_default();
+        wait("the servo", || matches!(reading("arm").signal, crate::desktop::Signal::Good(_)));
+        wait("the arm", || (reading("arm").degrees - 87.4).abs() < 0.2);
+        wait("the trigger", || matches!(reading("eye").signal, crate::desktop::Signal::Good(us) if us < 14.));
+        // As far as the sensor reaches.
+        control.adc.lock().unwrap().insert("eye".into(), 3980);
+        let since = control.capture.lock().unwrap().points.len();
+        wait("more echoes", || control.capture.lock().unwrap().points.len() > since + 60);
+        control.panel.lock().unwrap().0 = 1;
+        task.join().unwrap().unwrap();
+    });
+    let capture = control.capture.lock().unwrap();
+    let pins: Vec<_> = capture.channels.iter().map(|(name, signal)| (name.as_str(), *signal)).collect();
+    assert_eq!(pins, [("D8", Signal::Input(8)), ("D6", Signal::Output(6)), ("D7", Signal::Output(7))]);
+    // When a pin rose and how long it stayed high, in microseconds.
+    let pulses = |pin: u8| {
+        let mut rose = None;
+        let mut pulses = vec![];
+        for point in &capture.points {
+            match (point.sample.levels >> pin & 1 != 0, rose) {
+                (true, None) => rose = Some(point.tick),
+                (false, Some(tick)) => {
+                    pulses.push((tick as f64 / 16., (point.tick - tick) as f64 / 16.));
+                    rose = None;
+                }
+                _ => (),
+            }
+        }
+        pulses
+    };
+    let (triggers, echoes) = (pulses(7), pulses(8));
+    assert!(echoes.len() >= 2);
+    for ((trigger, width), (echo, _)) in triggers.iter().zip(&echoes) {
+        let delay = echo - trigger - width;
+        assert!((450. ..451.).contains(&delay), "{delay}");
+    }
+    let lengths = |echo: &(f64, f64)| [5830.9, 23323.6].iter().position(|us| (echo.1 - us).abs() < 0.5);
+    let distances: Vec<_> = echoes.iter().map(lengths).collect();
+    assert!(distances.first() == Some(&Some(0)) && distances.last() == Some(&Some(1)), "{echoes:?}");
+    assert!(distances.is_sorted() && !distances.contains(&None), "{echoes:?}");
+
+    let control = Control::default();
+    control.adc.lock().unwrap().insert("eye".into(), 5000);
+    assert_eq!(run(&control).unwrap_err(), "Set eye between 2 and 400 cm");
+}
+
+#[test]
+fn an_echo_pin_must_stay_an_input() {
+    let plan = panel(json!({"inputs":{},"outputs":{},"devices":{"eye":{"TRIG":7,"ECHO":8,"start":100}}}));
+    let error = probe(&plan, &flash(&[&[sbi(DDRB, 0), STAY]])).err().unwrap();
+    assert!(error.starts_with("Driver conflict on D8."), "{error}");
 }
 
 #[test]

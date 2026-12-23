@@ -184,7 +184,7 @@ impl Composer {
             ui.ctx().request_repaint();
         }
         if live {
-            field_hover(&p, rect, &edit);
+            field_hover(&p, area, &edit);
         }
         p.hline(area.x_range(), area.top() + 0.5, SEP);
     }

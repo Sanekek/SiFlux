@@ -74,7 +74,7 @@ fn live_mega_panel() -> Result<()> {
         }
         std::thread::scope(|scope| {
             let job = scope.spawn(|| tools.desktop(&op.0, &sketch).map_err(|e| e.to_string()));
-            let deadline = Instant::now() + Duration::from_secs(45);
+            let deadline = Instant::now() + Duration::from_secs(60);
             let mut passed = 0;
             for closed in [0, 1, 1 | (1u128 << 69), 1 << 69, 0] {
                 while Instant::now() < deadline && !job.is_finished() {

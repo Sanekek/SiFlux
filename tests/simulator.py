@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -126,15 +127,21 @@ def main():
         for root in free:
             clone(source, root, kind)
 
+        stopped = threading.Event()
+
         def run(group):
             root = free.pop()
             try:
-                return [run_test(test, root) for test in group]
+                return [run_test(test, root) for test in group if not stopped.is_set()]
             finally:
                 free.append(root)
 
         with concurrent.futures.ThreadPoolExecutor(len(free)) as pool:
-            results = [result for group in pool.map(run, queue) for result in group]
+            try:
+                results = [result for group in pool.map(run, queue) for result in group]
+            finally:
+                # When interrupted, no other test of a board starts.
+                stopped.set()
     failed = [result for result in results if result[0]]
     for _, name, output in failed:
         print(f"\n--- {name}\n{output[-6000:]}")

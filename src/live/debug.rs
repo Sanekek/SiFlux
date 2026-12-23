@@ -144,10 +144,15 @@ impl Link {
 
 /// The name in the project of a source file in the private build folder.
 fn project_file(path: &str) -> Option<String> {
-    [("/work/blink/", ""), ("/work/build/sketch/", ""), ("/work/libraries/", "libraries/")]
-        .into_iter()
-        .find_map(|(folder, prefix)| Some(format!("{prefix}{}", direct(path.rsplit_once(folder)?.1))))
-        .filter(|name| name != "blink.ino.cpp")
+    let (folder, name) = path.rsplit_once("/work/")?.1.split_once('/')?;
+    let name = match folder {
+        "blink" => direct(name),
+        // A folder for this build, then the sketch as Arduino CLI prepared it.
+        "sketches" => direct(name.split_once("/sketch/")?.1),
+        "libraries" => format!("libraries/{}", direct(name)),
+        _ => return None,
+    };
+    (name != "blink.ino.cpp").then_some(name)
 }
 
 /// Compilers name an included file from the folder of the file that includes it: `src/a/../b.h`.

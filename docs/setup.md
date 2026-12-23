@@ -38,6 +38,10 @@ The compiler goes to a private folder of its own, never into an Arduino IDE:
 | Windows | `%LOCALAPPDATA%\SiFlux\Uno` |
 | macOS | `~/Library/Application Support/SiFlux/Uno` |
 
+The first build for a board also compiles the Arduino core. Later builds reuse it
+from `cores` in the tool folder, which holds the 48 last used: 350 KB each for AVR
+and 3 MB for ESP32. You can delete that folder at any time.
+
 A cancelled or failed setup leaves nothing behind, and an existing folder is never
 replaced. To install again, delete the folder first.
 

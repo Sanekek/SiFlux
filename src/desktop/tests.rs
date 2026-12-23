@@ -412,7 +412,7 @@ fn compile_avr_targets() {
         );
         let data = json!({"board":board,"source":source,"tabs":{},"simulate":false});
         let result = request(&Control::default(), &serde_json::to_vec(&data).unwrap()).unwrap();
-        assert_eq!(result["board"], result["build_args"][7]);
+        assert_eq!(result["board"], result["build_args"][6]);
         assert!(result["flash_bytes"].as_u64().unwrap() > 0);
         assert!(result.get("measurement").is_none());
     }
@@ -505,7 +505,7 @@ fn compile_avr_variants(first: usize) {
         let data = json!({"board":board,"source":source,"tabs":{},"simulate":false});
         match request(&Control::default(), &serde_json::to_vec(&data).unwrap()) {
             Ok(result) => {
-                assert_eq!(result["board"], result["build_args"][7]);
+                assert_eq!(result["board"], result["build_args"][6]);
                 assert!(result["flash_bytes"].as_u64().unwrap() > 0);
                 assert!(result.get("measurement").is_none());
                 eprintln!("{board} {} {}", result["run"], result["flash_bytes"]);
@@ -541,7 +541,7 @@ fn compile_esp32() {
     let data = json!({"board":board,"source":source,"tabs":tabs,"simulate":false});
     let result = request(&Control::default(), &serde_json::to_vec(&data).unwrap()).unwrap();
     assert_eq!(result["board"], format!("esp32:esp32:{board}"));
-    assert_eq!(result["board"], result["build_args"][7]);
+    assert_eq!(result["board"], result["build_args"][6]);
     assert!(result.get("measurement").is_none() && result.get("hex_sha256").is_none());
     eprintln!("{board} {} {}", result["run"], result["flash_bytes"]);
 }

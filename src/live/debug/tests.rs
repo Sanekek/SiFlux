@@ -358,9 +358,9 @@ fn damaged_debug_information_never_stops_the_desktop() {
 fn only_files_of_the_project_have_names() {
     for (path, name) in [
         ("/home/me/runs/desktop-1/work/blink/blink.ino", Some("blink.ino")),
-        ("C:/Users/me/runs/desktop-1/work/build/sketch/motor.h", Some("motor.h")),
+        ("C:/Users/me/runs/desktop-1/work/sketches/12A0/sketch/motor.h", Some("motor.h")),
         ("/tmp/work/libraries/Servo/src/avr/Servo.cpp", Some("libraries/Servo/src/avr/Servo.cpp")),
-        ("/tmp/work/build/sketch/blink.ino.cpp", None),
+        ("/tmp/work/sketches/12A0/sketch/blink.ino.cpp", None),
         ("/opt/tools/hardware/avr/cores/arduino/main.cpp", None),
     ] {
         assert_eq!(project_file(path).as_deref(), name);

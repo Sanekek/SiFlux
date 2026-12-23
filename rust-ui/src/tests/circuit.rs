@@ -164,7 +164,7 @@ fn rows_and_the_drawing_point_at_each_other() {
     assert!(text.contains("D13 gives 39 mA when D13 is HIGH."), "{text}");
     // In another tab the drawing stays as it was.
     frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
-    dialog_click(&mut app, &ctx, "Build output");
+    click_below(&mut app, &ctx, "Build");
     let hidden = colors(&mut app);
     assert!(!has(&hidden, red) && !has(&hidden, amber), "{hidden:?}");
     // The same without the panel, where nobody would keep the marks up to date.

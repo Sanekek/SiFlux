@@ -158,8 +158,40 @@ projects.
 ## Serial, uploads and boards
 
 See [hardware](hardware.md). A simulated board uses the same Serial monitor.
-Messages hold up to 255 bytes including the line ending. Timestamps are
-estimates from the baud rate because captures carry no per-line timing.
+Messages hold up to 255 bytes including the line ending. Timestamps in the
+Serial monitor are estimates from the baud rate.
+
+### Plotter
+
+**Plotter**, beside the Serial monitor, draws the numbers that a sketch prints,
+from simulated and real boards. Print one line per sample:
+
+```cpp
+Serial.print("temp:"); Serial.print(temperature);
+Serial.print(",light:"); Serial.println(light);
+```
+
+Commas, semicolons, tabs or spaces separate values, and names are optional. A line
+with other text is not drawn. It becomes a mark on the time axis; point at it to
+read it. `nan` interrupts a curve.
+
+| To | Do this |
+| --- | --- |
+| Read a moment | Point at it |
+| Pause, or go back to live | Space |
+| Look back | Drag. Double-click returns to live |
+| Zoom | Scroll, or choose the time at the top |
+| Measure time, frequency and change | Shift + drag. Esc removes it |
+| Set the scale | Drag its numbers. F fits it again |
+| Give each value its own scale | **Lanes** or L |
+| Hide a curve | Click its name |
+| Use the numbers elsewhere | **⋯ → Copy as CSV** |
+
+The scale grows when a value needs it but never shrinks by itself, so a height
+keeps its meaning. Simulated AVR boards give each line its exact simulated time.
+For USB and ESP32 the time is when the line arrived, usually within 20 ms. The
+plot keeps 8 curves, the last 200,000 samples and 10,000 messages. A Shift+F5
+check has no line times, so it is not drawn.
 
 ## Limits
 

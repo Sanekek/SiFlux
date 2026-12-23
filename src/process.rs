@@ -39,6 +39,8 @@ pub struct Control {
     pub panel: std::sync::Mutex<(u128, crate::desktop::Sample)>,
     pub adc: std::sync::Mutex<std::collections::BTreeMap<String, u16>>,
     pub uart: std::sync::Mutex<(u64, Vec<u8>)>,
+    /// Written while `uart` is locked.
+    pub(crate) line_ends: std::sync::Mutex<crate::desktop::serial::LineEnds>,
     pub(crate) uart_input: std::sync::Mutex<crate::desktop::UartInput>,
     /// What the running sketch used that the simulator does not model.
     pub(crate) unmodeled: std::sync::Mutex<Vec<String>>,

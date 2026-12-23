@@ -410,6 +410,9 @@ impl App {
             self.monitor.tab = 2;
             self.monitor.show = true;
         }
+        if item(ui, "Serial plotter", "", true) {
+            self.monitor.open_plotter();
+        }
         if item(ui, "Circuit values", "", self.canvas.has_circuit() && self.project.graph.is_some()) {
             self.monitor.tab = CIRCUIT;
             self.monitor.show = true;

@@ -17,6 +17,10 @@ pub const SCENARIOS: &[Scenario] = &[
         build: || Ok(Content::Monitor(Box::new(Monitor::preview_serial(serial_text())))),
     },
     Scenario {
+        title: "Serial plot",
+        build: || Ok(Content::Monitor(Box::new(Monitor::preview_plot(plot_lines())))),
+    },
+    Scenario {
         title: "Build failure",
         build: || Ok(Content::Monitor(Box::new(Monitor::preview_build(build_log())))),
     },
@@ -133,6 +137,26 @@ fn circuit_diff() -> Result<Box<canvas::Review>> {
     });
     let (after, edit) = before.review(&reply.to_string(), true)?;
     Ok(canvas::Review::new(&before, &after, edit.diff)?.preview())
+}
+
+/// A room whose heater follows a target, 50 times per second.
+fn plot_lines() -> impl Iterator<Item = (f64, String)> {
+    let (mut temp, mut heating, mut seed) = (22., false, 7u64);
+    let mut noise = move |size: f64| {
+        seed = seed * 16807 % 2147483647;
+        (seed as f64 / 2147483647. - 0.5) * size
+    };
+    (0..3750).flat_map(move |i| {
+        let at = f64::from(i) / 50.;
+        let target = [22., 25., 23.5][(at / 14.) as usize % 3];
+        let before = heating;
+        heating = if heating { temp <= target + 0.35 } else { temp < target - 0.35 };
+        temp += (if heating { 27.5 } else { 20. } - temp) * 0.0032;
+        let note = (heating != before).then(|| format!("heater {}", if heating { "on" } else { "off" }));
+        let outside = 20.6 + 0.5 * (at / 17.).sin() + noise(0.05);
+        let line = format!("temp:{:.2},target:{target:.1},outside:{outside:.2}", temp + noise(0.08));
+        note.into_iter().chain([line]).map(move |line| (at, line))
+    })
 }
 
 fn build_log() -> String {

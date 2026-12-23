@@ -13,6 +13,7 @@ use embedded_lab::desktop::{
         Port,
         monitor::{self, Decision, ReadStatus, Review, WriteError},
     },
+    serial::{LineEnd, LineEnds},
 };
 use std::{
     sync::{
@@ -39,6 +40,7 @@ struct Shared {
     budget_base: u64,
     rx_burst: bool,
     bytes: Vec<u8>,
+    lines: LineEnds,
     status: Status,
     baud: u32,
     tx_pending: bool,
@@ -52,6 +54,7 @@ impl Shared {
             budget_base: 0,
             rx_burst: false,
             bytes: Vec::new(),
+            lines: LineEnds::default(),
             status,
             baud,
             tx_pending: false,
@@ -109,6 +112,8 @@ pub(crate) struct Physical {
     pub(crate) tx_error: Option<String>,
     pub(crate) rx_burst: bool,
     pub(crate) data: (u64, Vec<u8>),
+    /// When the lines ended that the plotter has not read yet.
+    pub(crate) lines: Vec<LineEnd>,
 }
 
 impl Drop for Physical {
@@ -136,7 +141,8 @@ impl Physical {
         let shared = Arc::new(Mutex::new(Shared::new(Status::Opening, baud)));
         let buf_ref = shared.clone();
         let handle = thread::Builder::new().name("siflux-serial-monitor".into()).spawn(move || {
-            let mut budget_started = Instant::now();
+            let started = Instant::now();
+            let mut budget_started = started;
             let mut active_baud = baud;
             let mut session = match grant.open() {
                 Ok(session) => session,
@@ -218,6 +224,8 @@ impl Physical {
                     ReadStatus::Bytes(n) => {
                         if let Ok(mut guard) = buf_ref.lock() {
                             guard.receive(&chunk[..n], active_baud, budget_started.elapsed());
+                            let end = guard.total;
+                            guard.lines.arrived(&chunk[..n], end, active_baud, started.elapsed());
                         }
                         ctx.request_repaint();
                     }
@@ -259,6 +267,7 @@ impl Physical {
             tx_error: None,
             rx_burst: false,
             data: (0, Vec::new()),
+            lines: Vec::new(),
         })
     }
 
@@ -295,7 +304,7 @@ impl Physical {
     }
 
     fn sync_from_shared(&mut self) {
-        if let Ok(guard) = self.shared.lock() {
+        if let Ok(mut guard) = self.shared.lock() {
             self.status = guard.status.clone();
             self.baud = guard.baud;
             self.rx_burst = guard.rx_burst;
@@ -304,6 +313,7 @@ impl Physical {
             if self.data.0 != guard.total {
                 self.data.0 = guard.total;
                 self.data.1.clone_from(&guard.bytes);
+                self.lines.append(&mut guard.lines.take());
             }
         }
     }

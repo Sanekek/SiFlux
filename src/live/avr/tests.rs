@@ -263,6 +263,9 @@ fn a_live_run_follows_the_panel_in_real_time_and_echoes_serial() {
         run.join().unwrap().unwrap();
     });
     assert_eq!(control.uart.lock().unwrap().0, 7);
+    // The line carries the time of the simulation, which keeps next to real time.
+    let ends = control.line_ends.lock().unwrap().take();
+    assert!(matches!(ends[..], [(7, 1..20_000_000)]), "{ends:?}");
     assert!(control.unmodeled.lock().unwrap().is_empty());
 
     let plan = button_panel(false, false);

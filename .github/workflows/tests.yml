@@ -104,3 +104,20 @@ jobs:
           SIFLUX_TOOLS="$data/SiFlux/Uno" cargo test -p siflux --locked --offline installs_from_arduino -- --ignored --nocapture
       - name: Builds and simulation of real sketches
         run: python3 tests/simulator.py avr --part ${{ matrix.part }}
+
+  # The only check that master requires, so the jobs above can be split or renamed.
+  # It always runs, because GitHub counts a skipped check as passed.
+  passed:
+    name: CI passed
+    if: always()
+    needs: [checks, sketches]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every job above succeeded
+        env:
+          CHECKS: ${{ needs.checks.result }}
+          SKETCHES: ${{ needs.sketches.result }}
+        run: |
+          echo "checks: $CHECKS, sketches: $SKETCHES"
+          [ "$CHECKS" = success ] && [ "$SKETCHES" = success ]

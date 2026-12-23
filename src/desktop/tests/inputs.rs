@@ -211,15 +211,29 @@ fn avr_adc_plans() {
 }
 
 #[test]
-#[ignore = "simulator avr: ADC on every profile"]
-fn firmware_avr_adc() -> Result<()> {
-    let selected = std::env::var("SIFLUX_TEST_BOARD").ok();
+#[ignore = "simulator avr: ADC on boards 1, 4, 7 and so on"]
+fn firmware_avr_adc_1() -> Result<()> {
+    firmware_avr_adc(0)
+}
+
+#[test]
+#[ignore = "simulator avr: ADC on boards 2, 5, 8 and so on"]
+fn firmware_avr_adc_2() -> Result<()> {
+    firmware_avr_adc(1)
+}
+
+#[test]
+#[ignore = "simulator avr: ADC on boards 3, 6, 9 and so on"]
+fn firmware_avr_adc_3() -> Result<()> {
+    firmware_avr_adc(2)
+}
+
+/// Checks every third board. Together the tests check all of them, and they can run at once.
+fn firmware_avr_adc(first: usize) -> Result<()> {
     let tools = live::wiring_test_tools()?;
-    let mut tested = 0;
-    for board in crate::boards::BOARDS.iter().filter(|b| crate::design::gpio_count(b.id).is_some()) {
-        if selected.as_ref().is_some_and(|id| id != board.id) {
-            continue;
-        }
+    let boards = crate::boards::BOARDS.iter().filter(|b| crate::design::gpio_count(b.id).is_some());
+    assert_eq!(boards.clone().count(), 19);
+    for board in boards.skip(first).step_by(3) {
         let (graph, count, reference) = adc_graph(board);
         let serial = if matches!(board.id, "leonardo" | "micro") { "Serial1" } else { "Serial" };
         let source = format!(
@@ -242,9 +256,7 @@ fn firmware_avr_adc() -> Result<()> {
             result["probe"]["uart"]
         );
         eprintln!("{} verified {count} inputs at {reference} mV {}", board.id, result["run"]);
-        tested += 1;
     }
-    assert_eq!(tested, if selected.is_some() { 1 } else { 19 });
     Ok(())
 }
 

@@ -29,10 +29,12 @@ jobs:
           persist-credentials: false
       # Keeps compiled crates, but nothing of this workspace.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: tests
       - name: Fetch locked crates
         run: |
           rustc -Vv
-          cargo fetch --locked
+          cargo fetch --locked --target "$(rustc --print host-tuple)"
       - name: Formatting
         if: runner.os == 'Linux'
         run: cargo fmt --all -- --check
@@ -74,10 +76,11 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # All parts compile the same.
-          save-if: ${{ startsWith(matrix.part, '1/') }}
+          # The checks compile the same crates and more.
+          shared-key: tests
+          save-if: false
       - name: Fetch locked crates
-        run: cargo fetch --locked
+        run: cargo fetch --locked --target "$(rustc --print host-tuple)"
       # Builds isolate their tools with unshare, which Ubuntu's AppArmor default blocks.
       - name: Allow unprivileged user namespaces on this runner
         if: runner.os == 'Linux'

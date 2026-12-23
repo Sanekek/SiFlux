@@ -1,5 +1,6 @@
 //! Transient simulation controls. Selection here never edits the saved graph.
 use super::*;
+use embedded_lab::desktop::Signal;
 
 mod inspector;
 pub(crate) use inspector::{Inspector, PinPrefs};
@@ -39,6 +40,8 @@ enum Channel {
     Analog,
     Input(u64),
     Output(u64),
+    /// Follows the pulses on one pin and may answer on another.
+    Device(u64, Option<u64>),
 }
 
 struct Item {
@@ -58,7 +61,7 @@ impl Item {
     fn list(info: &Value) -> Vec<Self> {
         let panel = &info["interactive"];
         let mut items = Vec::new();
-        for group in [&panel["adc"]["controls"], &panel["inputs"], &panel["outputs"]] {
+        for group in [&panel["adc"]["controls"], &panel["inputs"], &panel["outputs"], &panel["devices"]] {
             for (id, entry) in group.as_object().into_iter().flatten() {
                 let part = id.split_once('.').map_or(id.as_str(), |(part, _)| part);
                 let component = &info["components"][part];
@@ -67,6 +70,12 @@ impl Item {
                     (Channel::Output(pin), format!("{}{pin}", super::digital_prefix(info)))
                 } else if let Some(pin) = entry["pin"].as_u64() {
                     (Channel::Input(pin), format!("{}{pin}", super::digital_prefix(info)))
+                } else if let Some(pin) = entry["SIG"].as_u64() {
+                    (Channel::Device(pin, None), format!("D{pin}"))
+                } else if let Some(pin) = entry["TRIG"].as_u64() {
+                    let echo = entry["ECHO"].as_u64();
+                    let echoes = echo.map(|echo| format!(" · ECHO D{echo}")).unwrap_or_default();
+                    (Channel::Device(pin, echo), format!("TRIG D{pin}{echoes}"))
                 } else {
                     // Only name ADC pins on a shared net. A divider can have
                     // controls on other nets, so the plan's mask isn't enough.
@@ -100,9 +109,18 @@ impl Item {
         items
     }
 
-    /// Digital inputs see only two states, so only analog ones slide.
+    /// Digital inputs see only two states, so they do not slide.
     fn slider(&self) -> Option<Level> {
-        self.level.filter(|_| self.channel == Channel::Analog)
+        self.level.filter(|_| matches!(self.channel, Channel::Analog | Channel::Device(..)))
+    }
+
+    /// A part that a person can change.
+    fn adjustable(&self) -> bool {
+        match self.channel {
+            Channel::Output(_) => false,
+            Channel::Device(..) => self.level.is_some(),
+            _ => true,
+        }
     }
 
     fn on(&self, sample: Sample) -> bool {
@@ -121,6 +139,7 @@ impl Item {
                 }
                 .into();
             }
+            Channel::Device(..) => return self.pulses(contacts),
             Channel::Input(pin) => contacts.closed(pin) != self.reversed,
             Channel::Analog => {
                 let position = contacts.adc.get(&self.id).copied().unwrap_or_default();
@@ -133,8 +152,32 @@ impl Item {
         control::states(&self.kind)[usize::from(on)].into()
     }
 
+    /// What a servo or distance sensor made of the pulses on its pin.
+    fn pulses(&self, contacts: &Contacts) -> String {
+        let reading = contacts.readings.get(&self.id).copied().unwrap_or_default();
+        let servo = self.level.is_none();
+        match reading.signal {
+            Signal::None if servo => "No pulses yet".into(),
+            Signal::None => "Not triggered yet".into(),
+            Signal::Good(us) if servo => format!("{:.0}° · {us:.0} µs", reading.degrees),
+            Signal::Good(_) => "Triggered".into(),
+            Signal::Bad(us) if servo => format!("Not a servo signal · {us:.0} µs"),
+            Signal::Bad(us) => format!("Trigger of {us:.0} µs is too short"),
+        }
+    }
+
+    fn tone(&self, contacts: &Contacts) -> Color32 {
+        match contacts.readings.get(&self.id).map(|reading| reading.signal) {
+            Some(Signal::Good(_)) => TEAL,
+            Some(Signal::Bad(_)) => GOLD,
+            _ => INK,
+        }
+    }
+
     fn hint(&self) -> &'static str {
         match self.kind.as_str() {
+            "Distance sensor" => "Drag horizontally to move the object",
+            "Servo" => "Turns to the angle of its pulses",
             "Potentiometer" if self.slider().is_some() => "Drag horizontally to move wiper",
             "Photoresistor" if self.slider().is_some() => "Drag to adjust relative light",
             _ if self.slider().is_some() => "Drag horizontally to adjust",
@@ -367,13 +410,20 @@ impl Item {
                 );
                 action.selected |= slider.changed() || slider.dragged() || slider.clicked();
                 *position = level.position(value);
+                if matches!(self.channel, Channel::Device(..)) {
+                    ui.colored_label(self.tone(contacts), self.pulses(contacts));
+                }
             } else {
                 let status = self.status(sample, contacts);
                 ui.horizontal(|ui| {
                     let states = control::states(&self.kind);
-                    let color = if self.on(sample) || status == states[1] { TEAL } else { INK };
+                    let color = match self.channel {
+                        Channel::Device(..) => self.tone(contacts),
+                        _ if self.on(sample) || status == states[1] => TEAL,
+                        _ => INK,
+                    };
                     ui.colored_label(color, &status);
-                    if !matches!(self.channel, Channel::Output(_)) {
+                    if self.adjustable() {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let toggle = match (control::momentary(&self.kind), states[1], status == states[1]) {
                                 (true, _, true) => "Release",
@@ -402,7 +452,7 @@ impl Canvas {
             let Some(part) = self.diagram.parts.get(&item.part) else { continue };
             let body = view.rect(part.body()).expand(5.);
             if active != Some(index) {
-                if !matches!(item.channel, Channel::Output(_)) {
+                if item.adjustable() {
                     let r = view.rect(part.bounds).expand(3.);
                     for (corner, sign) in [(r.left_top(), 1.), (r.right_bottom(), -1.)] {
                         p.line_segment([corner, corner + Vec2::X * 6. * sign], Stroke::new(1.5_f32, FOCUS));
@@ -413,7 +463,11 @@ impl Canvas {
             }
             // A part with several pins has an item for each.
             let states = self.live.items.iter().filter(|other| other.part == item.part).map(|other| {
-                let status = other.status(sample, contacts);
+                let mut status = other.status(sample, contacts);
+                if let (Channel::Device(..), Some(level)) = (other.channel, other.level) {
+                    let position = contacts.adc.get(&other.id).copied().unwrap_or_default();
+                    status = format!("{}  {status}", level.text(level.level(position)));
+                }
                 other.id.split_once('.').map_or(status.clone(), |(_, pin)| format!("{pin} {status}"))
             });
             let value = states.collect::<Vec<_>>().join("  ");

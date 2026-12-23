@@ -1,4 +1,5 @@
 use super::*;
+use embedded_lab::desktop::Signal;
 
 #[derive(Clone, Copy)]
 pub(super) struct View {
@@ -210,7 +211,9 @@ pub(super) fn symbol_state(info: &Value, id: &str, live: Option<Live>) -> symbol
         [false; 3]
     };
     let setting = level.zip(position).map(|(level, position)| level.share(level.level(position)));
-    symbol::State { lit, tint, setting, colors }
+    let reading = contacts.readings.get(id);
+    let lit = lit || reading.is_some_and(|reading| matches!(reading.signal, Signal::Good(_)));
+    symbol::State { lit, tint, setting, colors, degrees: reading.map_or(90., |reading| reading.degrees) }
 }
 
 impl Canvas {
@@ -368,8 +371,9 @@ impl Canvas {
                 ));
             }
             let mut state = symbol_state(&self.info, id, live);
-            if let Some(analog) = self.analog.state(id, comp) {
-                state = symbol::State { tint: state.tint, ..analog };
+            let calculated = live.is_none() && overlay.is_none();
+            if calculated && let Some(shown) = self.circuit.state(id, comp) {
+                state = symbol::State { tint: state.tint, ..shown };
             }
             let uno = id == "uno";
             let compact = uno && self.info["graph"]["version"] == 2;
@@ -377,6 +381,24 @@ impl Canvas {
                 board::draw(p, view, part, kind);
             } else if kind != "Junction" {
                 symbol::draw(p, mid, if uno { "kit" } else { kind }, z, part.angle, state);
+            }
+            if calculated {
+                for (area, name) in std::iter::once((part.body().expand2(vec2(9., 7.)), id))
+                    .filter(|_| !uno && kind != "Junction")
+                    .chain(part.pins.iter().filter(|_| uno).map(|(pin, (at, out))| {
+                        // A board pin lies between its label and the start of its wire.
+                        let (label, end) = (*at - *out * 74., *at + *out * 8.);
+                        (
+                            Rect::from_two_pos(label, end).expand2(vec2(1. - out.x.abs(), 1. - out.y.abs()) * 10.),
+                            pin,
+                        )
+                    }))
+                {
+                    if let Some((color, focus)) = self.circuit.frame(name) {
+                        let edge = Stroke::new(if focus { 2. } else { 1.4 } * z, color);
+                        p.rect(view.rect(area), 4. * z, color.gamma_multiply(0.07), edge, StrokeKind::Middle);
+                    }
+                }
             }
             let readable = z * p.ctx().pixels_per_point() >= 0.58;
             if !uno && (readable || live.is_some() && z >= 0.43) {
@@ -440,7 +462,8 @@ impl Canvas {
                     } else if out.x == 0. {
                         vec2(10. + 4. * label.len() as f32, 0.)
                     } else {
-                        vec2(0., -14.)
+                        // Names of four letters and more would run into the body.
+                        vec2(out.x * (4.2 * label.len() as f32 - 12.6).max(0.), -14.)
                     };
                     let size = if uno && part.angle % 180 != 0 { 12. } else { 14. };
                     let ink = if added {

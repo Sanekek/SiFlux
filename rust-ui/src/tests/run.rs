@@ -255,3 +255,40 @@ fn serial_monitor_idle_hint_matches_sketch_and_circuit_modes() {
         assert!(texts.iter().any(|t| t.contains(expected)), "wiring={wiring}: {texts:?}");
     }
 }
+
+#[test]
+fn escape_removes_a_measurement_before_it_stops_the_run() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.monitor = Monitor::preview_plot((0..500).map(|n| (f64::from(n) / 50., format!("number:{n}"))));
+    (app.monitor.tab, app.monitor.show) = (0, false);
+    app.monitor.pretend_to_debug();
+    app.monitor.open_plotter();
+    frame(&mut app, &ctx, vec![]);
+    let name = text_shapes(frame(&mut app, &ctx, vec![]))
+        .find_map(|(text, rect, _)| (text == "number").then(|| rect.center()))
+        .unwrap();
+    let (from, to) = (name - vec2(300., 0.), name - vec2(200., 0.));
+    for events in [
+        vec![Event::PointerMoved(from)],
+        vec![pointer(from, true)],
+        vec![Event::PointerMoved(to)],
+        vec![pointer(to, false)],
+    ] {
+        let modifiers = Modifiers::SHIFT;
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1362., 822.)));
+        let _ = ctx.run(RawInput { screen_rect, modifiers, events, ..Default::default() }, |ctx| app.layout(ctx));
+    }
+    let measured = |app: &mut App| labels(frame(app, &ctx, vec![])).contains(" Hz");
+    assert!(measured(&mut app));
+    let escape = |app: &mut App| {
+        let events = vec![key(Key::Escape, Modifiers::NONE)];
+        let _ = ctx.run(RawInput { events, ..Default::default() }, |ctx| {
+            app.shortcuts(ctx);
+            app.layout(ctx);
+        });
+    };
+    escape(&mut app);
+    assert!(!measured(&mut app) && !app.monitor.contacts.stop);
+    escape(&mut app);
+    assert!(app.monitor.contacts.stop);
+}

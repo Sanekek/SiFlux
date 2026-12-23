@@ -6,6 +6,7 @@ use crate::{
 mod avr;
 mod clock;
 pub mod debug;
+mod devices;
 use clock::Target;
 
 pub fn supports_run_check(board: &str) -> bool {
@@ -693,8 +694,9 @@ impl Tools {
         }
         if let Some(pin) = sketch.probe {
             let uart = control.uart.lock().map_err(|_| "UART unavailable")?;
+            let tail = &uart.1[uart.1.len().saturating_sub(avr::TAIL)..];
             let count = crate::design::gpio_count(board).ok_or("Missing GPIO map")?;
-            result["probe"] = probe.report((0..count).map(|n| (n, format!("D{n}"))), pin, uart.0, &uart.1)?;
+            result["probe"] = probe.report((0..count).map(|n| (n, format!("D{n}"))), pin, uart.0, tail)?;
             write_json(dir, "samples.json", &probe.raw())?;
             result["samples_sha256"] = json!(sha(&read(&dir.join("samples.json"), 65536)?));
             result["circuit_sha256"] =

@@ -11,7 +11,7 @@ real timing or a working board.
 | Live run (F5) | [Our simulator](avr.md), controls, LEDs, UART, ADC | QEMU, controls, LEDs, UART0, ADC |
 | Fixed check (Shift+F5) | D13 for four virtual seconds | GPIO13 after a 500 ms boot allowance |
 | Sample pins and UART | Three virtual seconds | Three seconds, host-timed |
-| Analog window | Built-in solver, no firmware | Same |
+| [Circuit tab](#circuit-tab) | Built-in solver, no firmware | Same |
 
 The fixed check scores a 2 Hz square wave. Every full period must be within 1%
 and 49–51% high, with at least five periods and no gaps. UART output never
@@ -64,11 +64,11 @@ may be used by flash, PSRAM, USB or a camera, or missing from the header.
 
 Every part that you can change during a run has a start state in **Properties**:
 open or closed, clear or detecting, or a level with a minimum and a maximum.
-Live runs, pin samples and the Analog window begin there, and **Restart** goes
+Live runs, pin samples and the Circuit tab begin there, and **Restart** goes
 back to it. The circuit file keeps only states that differ from the usual open,
-50% or 25 °C.
+50%, 25 °C or 50 cm.
 
-- Minimum and maximum limit the slider in the Analog window and on analog
+- Minimum and maximum limit the slider in the Circuit tab and on analog
   inputs. A digital input has two states, so it only asks whether the start is
   past the middle: 50%, or 25 °C for a thermistor.
 - On ESP32 a switch or button reaches its start state one simulated second after
@@ -92,6 +92,30 @@ simulator can stop a run that uses an internal pull on such a pin. Percentages
 are relative, not lux or soil moisture. Warm-up, hold times and noise are not
 modeled.
 
+### Servos and distance sensors
+
+AVR boards only. Both parts work with pulses of microseconds, which the ESP32
+simulator gets wrong: servo libraries for ESP32 use its LEDC timer, whose pulses
+never reach a simulated pin, and inputs change only every 10 ms, which is 170 cm
+of distance. A run on an ESP32 board says so and does not start.
+
+Connect VCC to the supply of the board's logic or a battery of that voltage, and
+each signal to its own digital pin.
+
+- **Servo**: pulses of 544 to 2,400 µs turn the arm from 0° to 180°, like the
+  Arduino `Servo` library, at 60° in 0.12 s. The arm stands at 90° until the first
+  pulse. Pulses outside 400 to 2,600 µs or less than 4 ms apart, such as
+  `analogWrite()`, show **Not a servo signal** and leave the arm where it is. Load,
+  current and continuous rotation are not modeled.
+- **Distance sensor** (HC-SR04): a HIGH of 10 µs on TRIG starts a measurement, and
+  450 µs later ECHO is HIGH for 58.3 µs per cm (343 m/s). A trigger during an echo
+  is ignored. Drag its slider during a run, from 2 to 400 cm. Every measurement
+  gets an echo: missed echoes, noise, temperature and the angle of the target are
+  not modeled.
+- In the Circuit tab both are at rest: 1 kΩ from VCC to GND, 10 kΩ on SIG and
+  TRIG, and ECHO held LOW. It shows their supply voltage but no current, because
+  a servo can take far more than this when it moves. Give it its own supply.
+
 ### Relays, motors and RGB LEDs
 
 - A relay is a module with a driver: HIGH on IN connects COM to NO, otherwise COM
@@ -105,7 +129,7 @@ modeled.
   current and voltage spikes are not modeled. No pin can power one directly.
 - An RGB LED has a common cathode and needs a pin and a resistor for each color in
   use. Colors light separately. PWM brightness and mixing are not shown.
-- Zener diodes work in the Analog window, on analog inputs and behind relays.
+- Zener diodes work in the Circuit tab, on analog inputs and behind relays.
 
 ## Serial
 
@@ -117,13 +141,76 @@ modeled.
 | ESP32-C6 | Call `Serial.setRxFIFOFull(1)` to receive single bytes at once |
 | ESP32-S2 | UART0 output only |
 
-## Analog
+## Circuit tab
 
-The Analog window solves DC and transient circuits up to 96 nets and 2,048
-samples with a three-second budget. It uses ideal supplies, 25 Ω pin drivers, a
-30 kΩ pull-up, 0.7 V diodes (Schottky 0.3 V) and fixed-step backward Euler.
-Sharp edges can be missed. Fuses open at once without a thermal model. LED
-brightness and sound pressure are not modeled.
+The Circuit tab beside **Build output** shows what every pin and part takes while
+you wire, without a sketch or a build. Its title counts the errors and warnings,
+also while another tab is open. **Tools → Circuit values** opens it.
+
+- **Values** has a row for each pin and part: voltage and load now, the highest
+  load over all states, its limit and the state that causes it. Errors come
+  first, then warnings, loose ends and what is closest to its limit. Without a
+  documented limit a row has no percentage.
+- **States** are in the line above. Set a pin to LOW, HIGH or an input, close a
+  switch or move a slider. This changes the calculation only, not the circuit
+  file. Outputs start HIGH, parts at their [start state](#start-states).
+- **Select** a row to mark it in the wiring and read the reason, the limits and
+  their document. Selecting a part or pin in the wiring finds its row. While the
+  tab is open, parts with a problem have a red or amber frame.
+- **Repairs** such as **Use 150 Ω** or **Connect to GND** change the wiring in one
+  step that **Undo** takes back. **Use pull-up** only changes the calculation: use
+  `INPUT_PULLUP` in the sketch.
+- **Ask** puts the problem into the chat without sending it.
+- **Over time** plots a voltage or current after power-on. A pin can pulse there
+  too. Drag in the plot to read a value.
+
+A plot covers up to 96 nets and 2,048 samples with a three-second budget. It uses
+fixed-step backward Euler, so sharp edges can be missed.
+
+The solver has ideal supplies, 25 Ω pin drivers, 30 kΩ pull-ups (45 kΩ on ESP32)
+and 0.7 V diodes (Schottky 0.3 V). Fuses open at once without a thermal model.
+LED brightness and sound pressure are not modeled.
+
+### Circuit check
+
+The tab, wiring reviews and [assistants](assistant.md#calculated-circuits) share
+one check, `desktop::analog::Bench`. It has `values` for one state and `check` for
+every state that the circuit can reach, and the circuit may be unfinished.
+
+- **States.** Pins that switch something are tried LOW and HIGH, contacts open and
+  closed, and sliders at five positions of their range. The wiring decides what a
+  pin is for, not the sketch. Parts that share only GND or a supply are checked
+  apart. A group with more than 1,024 states is sampled, and `complete` is false.
+- **Loose ends** are listed. Everything else keeps its values, and a voltage that
+  nothing sets has none.
+- **Findings** name the state that causes them, the limit and its document. A repair
+  is suggested only if the same check finds that it works.
+
+Results are calculated with ideal parts at steady state. They miss inrush, PWM,
+heat from neighbors, tolerances and what the board itself uses, so they never
+prove that a circuit is safe.
+
+| Limit | Recommended | Maximum | Document |
+| --- | --- | --- | --- |
+| AVR pin at 5 V, at 3.3 V | 20 mA, 10 mA | 40 mA | Chip datasheet, Arduino pinouts |
+| All AVR pins, each direction | | 200 mA | Chip datasheet |
+| ESP32 pin | 20 mA | 40 mA out, 28 mA in | Chip datasheet |
+| All ESP32 pins | | 1.2 A, S2 1.8, S3 1.5, C3 and C6 1 | Chip datasheet |
+| Voltage at a pin | GND to supply | 0.5 V beyond, ESP32 0.3 V | Chip datasheet |
+| 3V3 of Uno, Nano, Mega, Leonardo, Micro, Duemilanove | | 50 mA | Arduino pinouts |
+| 5V of the same boards | 500 mA | | USB 2.0 |
+| LED, RGB LED | 20 mA | 30 mA, 25 mA | Kingbright WP7113, WP154A4 |
+| LED backwards | | 5 V | Kingbright WP7113 |
+| Diode, Schottky diode | | 1 A, 50 V and 20 V backwards | Vishay 1N4001, 1N5817 |
+| Resistor, photoresistor, Zener diode | | 0.25 W, 0.1 W, 0.5 W | Yageo CFR-25, GL5528, Vishay BZX55 |
+| Potentiometer | | Current of 0.5 W over its whole track | Bourns 3362 |
+| Pushbutton, relay contact | | 50 mA, 10 A | Omron B3F, Songle SRD-05VDC |
+
+Your parts may differ. Thermistors, buzzers, motors and other switches have no
+limit here, because their datasheets disagree too much. The lower limits for
+groups of AVR pins are not checked either.
+
+### Live ADC
 
 Live ADC feeds the solver into firmware reads. It supports 16 inputs, 24 nets
 and 12 controls at 100 µs steps.
@@ -135,7 +222,7 @@ and 12 controls at 100 µs steps.
 | Not modeled | EXTERNAL reference, loading, feedback from outputs | Calibration, attenuation, `analogReadMilliVolts()`, continuous mode |
 
 Wire a pin and choose **Use ADC** to switch an ESP pin to analog. ESP32-C3
-GPIO5 (ADC2) works only in the Analog window because the installed driver blocks
+GPIO5 (ADC2) works only in the Circuit tab because the installed driver blocks
 it.
 
 | ESP32 family | ADC1 | ADC2 |

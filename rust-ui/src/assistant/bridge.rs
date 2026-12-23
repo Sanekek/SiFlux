@@ -6,7 +6,10 @@
 #[cfg_attr(not(target_os = "linux"), path = "bridge/unavailable.rs")]
 pub mod socket;
 
-use crate::Result;
+use crate::{
+    Result,
+    assistant::{api, calculate},
+};
 use eframe::egui::Context;
 use serde_json::{Value, json};
 use socket::{Socket, Stream};
@@ -50,19 +53,36 @@ pub fn write_line(writer: &mut impl Write, value: &Value) -> io::Result<()> {
 
 /// Tools offered by `siflux mcp`. Every call goes to the open window.
 pub fn tools() -> Value {
-    let mut proposal = crate::assistant::api::schema();
+    let mut proposal = api::schema(false);
     // MCP clients show terminal commands in their own chat; proposals carry project changes only.
-    proposal["properties"].as_object_mut().expect("reply schema has properties").remove("commands");
-    proposal["required"].as_array_mut().expect("reply schema lists required fields").retain(|f| f != "commands");
-    proposal["properties"]["revision"] = json!({"type":"string",
+    api::without(&mut proposal, "commands");
+    let revision = json!({"type":"string",
         "description":"The revision returned by get_project. Stale revisions are refused."});
+    proposal["properties"]["revision"] = revision.clone();
     proposal["properties"]["action"] = json!({"type":"string","enum":["none"]});
     proposal["required"].as_array_mut().expect("reply schema lists required fields").push(json!("revision"));
+    let mut question = api::schema(true);
+    question["properties"]
+        .as_object_mut()
+        .expect("reply schema has properties")
+        .retain(|name, _| calculate::FIELDS.contains(&name.as_str()));
+    question["properties"]["revision"] = revision;
+    question["required"] = json!(["revision"]);
     json!([
         {"name":"get_project","title":"Read the open SiFlux project",
          "description":"Returns the board, firmware files, wiring, part library, editing rules and the revision \
             of the project open in SiFlux. The first call of a connection asks the user in SiFlux for permission.",
          "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
+         "annotations":{"readOnlyHint":true,"openWorldHint":false}},
+        {"name":"analyze_circuit","title":"Calculate the open circuit",
+         "description":"Returns calculated voltages, currents and exceeded limits, and a check of every state \
+            of the pins, switches and sliders, with ideal parts. calculate takes up to 8 cases; a case lists \
+            states by id: low, high, input, pullup or pulldown for wired pins such as uno.D3, and on, off or a \
+            number for parts. For a resistor or other part without states a number is its value, so several \
+            cases compare values. Without cases, outputs are HIGH and parts as they start. Give parts, remove, \
+            disconnect and connect as for propose_changes to calculate a change before you propose it. \
+            Changes nothing and proves nothing safe.",
+         "inputSchema":question,
          "annotations":{"readOnlyHint":true,"openWorldHint":false}},
         {"name":"propose_changes","title":"Propose changes for review in SiFlux",
          "description":"Opens firmware and wiring changes for review in the SiFlux window. Give full \
@@ -335,10 +355,33 @@ pub fn setup() -> String {
         .unwrap_or_default()
 }
 
+/// A calculation for an external client. Large circuits take seconds, so the window does not wait.
+struct Question {
+    project: crate::Project,
+    free: bool,
+    fields: Value,
+}
+
+impl Question {
+    fn answer(self, call: Call) {
+        // Without a thread the call is dropped, and the connection reports that.
+        let _ = thread::Builder::new().name("siflux-calculate".into()).spawn(move || {
+            match calculate::answer(&self.project, &self.fields, self.free) {
+                Ok(value) if value.to_string().len() as u64 > RESPONSE / 2 => {
+                    call.fail("The calculated values exceed the bridge limit of 2 MB. Ask for fewer cases.");
+                }
+                Ok(value) => call.ok(value),
+                Err(e) => call.fail(e.to_string()),
+            }
+        });
+    }
+}
+
 /// Editing rules for external clients. Proposals are reviewed, never run.
 const RULES: &str = "Propose full replacements of changed existing firmware files only. AGENTS.md is read-only \
     guidance. Only edit wiring when project.graph is present. Use empty arrays for unused fields, contact 0 and \
-    action none. Builds, simulations and uploads stay with the user in SiFlux.";
+    action none. Use analyze_circuit for voltages, currents and limits instead of estimating them, also before you \
+    propose wiring. Builds, simulations and uploads stay with the user in SiFlux.";
 
 impl crate::App {
     /// Answers bridge calls on the UI thread. Runs only when a connection sent something.
@@ -398,6 +441,10 @@ impl crate::App {
         }
         let result = match call.tool.as_str() {
             "get_project" => self.bridge_project(),
+            "analyze_circuit" => match self.bridge_question(&call.arguments) {
+                Ok(question) => return question.answer(call),
+                Err(e) => Err(e),
+            },
             "propose_changes" => self.bridge_propose(&call.arguments, &call.client),
             "review_status" => self.bridge_status(&call.arguments),
             _ => Err("Unknown tool".into()),
@@ -425,6 +472,24 @@ impl crate::App {
         Ok(data)
     }
 
+    fn bridge_question(&mut self, arguments: &Value) -> Result<Question> {
+        if !self.finish_fields() {
+            return Err("Finish the circuit edit in SiFlux first.".into());
+        }
+        let fields = self.current(arguments)?;
+        Ok(Question { project: self.project.clone(), free: self.canvas.free, fields })
+    }
+
+    /// The arguments without their revision, if that is the open one.
+    fn current(&self, arguments: &Value) -> Result<Value> {
+        let mut fields = arguments.clone();
+        let based = fields.as_object_mut().and_then(|fields| fields.remove("revision"));
+        if based.as_ref().and_then(Value::as_str) != Some(&revision(&self.project, &self.board)) {
+            return Err("The project changed since get_project. Read it again.".into());
+        }
+        Ok(fields)
+    }
+
     fn bridge_propose(&mut self, arguments: &Value, client: &str) -> Result<Value> {
         // Nothing is lost by closing the setup window.
         if matches!(&self.dialog, Some(crate::Dialog::ExternalApps(external)) if external.back.is_none()) {
@@ -436,16 +501,12 @@ impl crate::App {
         if !self.finish_fields() {
             return Err("Finish the circuit edit in SiFlux first.".into());
         }
-        let mut reply = arguments.clone();
-        if reply.get("commands").is_some() {
+        if arguments.get("commands").is_some() {
             return Err(
                 "propose_changes takes project changes only. Show terminal commands in your own client.".into()
             );
         }
-        let based = reply.as_object_mut().and_then(|fields| fields.remove("revision"));
-        if based.as_ref().and_then(Value::as_str) != Some(&revision(&self.project, &self.board)) {
-            return Err("The project changed since get_project. Read it again and rebase the proposal.".into());
-        }
+        let reply = self.current(arguments)?;
         let (next, mut edit) = self
             .project
             .review(&reply.to_string(), self.canvas.free)
@@ -519,12 +580,17 @@ mod tests {
     fn tools_describe_reviewed_proposals_only() {
         let tools = tools();
         let names = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>();
-        assert_eq!(names, ["get_project", "propose_changes", "review_status"]);
-        let schema = &tools[1]["inputSchema"];
+        assert_eq!(names, ["get_project", "analyze_circuit", "propose_changes", "review_status"]);
+        let question = &tools[1]["inputSchema"];
+        assert_eq!(question["required"], json!(["revision"]));
+        let fields: Vec<_> = question["properties"].as_object().unwrap().keys().collect();
+        assert_eq!(fields, ["calculate", "connect", "disconnect", "parts", "remove", "revision"]);
+        assert_eq!(tools[1]["annotations"]["readOnlyHint"], true);
+        let schema = &tools[2]["inputSchema"];
         assert_eq!(schema["properties"]["action"]["enum"], json!(["none"]));
         assert!(schema["required"].as_array().unwrap().contains(&json!("revision")));
         assert!(!schema.to_string().contains("$ref"));
-        assert!(schema["properties"].get("commands").is_none());
+        assert!(schema["properties"].get("commands").is_none() && schema["properties"].get("calculate").is_none());
         assert!(!schema["required"].as_array().unwrap().contains(&json!("commands")));
     }
 

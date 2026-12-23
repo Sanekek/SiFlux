@@ -7,7 +7,7 @@
 | AVR simulation | All 19 boards | |
 | ESP32 simulation | All 9 profiles. S2 is a prototype | |
 | Assistant | [Five backends](assistant.md#verified-so-far) with live replies | The other backends, larger projects |
-| MCP bridge | Offline tests | A real client against a running window |
+| MCP bridge | Offline tests, a scripted client against a running window | Claude Desktop or Cursor against a running window |
 | Uploads and serial | One Mega 2560, one classic ESP32 | Uno, native USB, other boards. See [hardware](hardware.md) |
 | Measurement | | Compare D13 of the uploaded bytes with an external instrument |
 | Release | | License, notices, support matrix |
@@ -16,7 +16,7 @@
 
 | | Linux x86-64 | Windows | macOS |
 | --- | --- | --- | --- |
-| Editing, wiring, analog window, libraries, chats | Yes | Yes | Yes |
+| Editing, wiring, circuit values, libraries, chats | Yes | Yes | Yes |
 | Assistant through an API key or a local server | Yes | Yes | Yes |
 | Folder choosers, buzzer sound | Yes | Yes | Yes |
 | AVR builds and simulation | Yes | Yes | Yes, with Rosetta |
@@ -44,7 +44,8 @@ command-line assistants and ESP32.
 
 Wanted, but postponed on 2026-12-22 until AI models are better at work this
 large. The goal is to replace QEMU with our own simulator like the AVR one, so we
-can add components and improve accuracy freely.
+can add components, such as servos and distance sensors, and improve accuracy
+freely.
 
 1. Start an Arduino sketch on the ESP32-C3 (one RISC-V core) and blink. Measure
    the speed, then decide whether to go on. It may need translation to host code.

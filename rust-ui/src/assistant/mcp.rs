@@ -21,8 +21,9 @@ const MODERN: &str = "2026-07-28";
 const VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const CLIENT_INFO: &str = "io.modelcontextprotocol/clientInfo";
 const GUIDE: &str = "Works with the project open in the SiFlux window. Call get_project first; SiFlux asks the \
-    user to allow access. Send edits with propose_changes using that revision, then check review_status. The user \
-    reviews every change in SiFlux. No builds, simulations, files outside the project or hardware.";
+    user to allow access. Calculate voltages and currents with analyze_circuit. Send edits with propose_changes \
+    using that revision, then check review_status. The user reviews every change in SiFlux. No builds, \
+    simulations, files outside the project or hardware.";
 
 /// Sends one call to the window and returns its answer.
 pub trait Link {
@@ -140,7 +141,7 @@ impl<L: Link> Server<L> {
                 let Some(name) = params["name"].as_str() else {
                     return Some(error(id, -32602, "Invalid params"));
                 };
-                if !["get_project", "propose_changes", "review_status"].contains(&name) {
+                if !["get_project", "analyze_circuit", "propose_changes", "review_status"].contains(&name) {
                     return Some(error(id, -32602, "Unknown tool"));
                 }
                 let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -232,7 +233,7 @@ mod tests {
         server.client = "Claude Desktop 1.0".into();
         assert!(server.handle(&json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
         let list = server.handle(&request(3, "tools/list", json!({}))).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 3);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 4);
         let call = server.handle(&request(4, "tools/call", json!({"name":"get_project"}))).unwrap();
         assert_eq!(call["result"]["structuredContent"], json!({"revision":"r"}));
         assert_eq!(call["result"]["isError"], false);

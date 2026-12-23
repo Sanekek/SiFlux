@@ -78,10 +78,10 @@ pub fn models(stop: &AtomicBool) -> Result<Vec<String>> {
 }
 
 /// The client has no schema option, so the prompt carries the schema.
-fn instructions(prompt: &str) -> String {
+fn instructions(prompt: &str, calculate: bool) -> String {
     format!(
         "{prompt}\n\nAny project files above are also in the current directory, read-only. Return only one JSON object, with no other text, that matches this JSON Schema:\n{}",
-        include_str!("../reply.json")
+        api::reply(calculate)
     )
 }
 
@@ -141,7 +141,13 @@ fn read_run(output: impl Read, report: Report<'_>) -> io::Result<Vec<u8>> {
     }
 }
 
-pub fn request(prompt: &str, model: &str, stop: &AtomicBool, report: Report<'_>) -> Result<String> {
+pub fn request(
+    prompt: &str,
+    model: &str,
+    calculate: bool,
+    stop: &AtomicBool,
+    report: Report<'_>,
+) -> Result<String> {
     if !installed() {
         return Err(format!("{NAME} was not found at {LOCATION}. Install the distribution package.").into());
     }
@@ -154,7 +160,7 @@ pub fn request(prompt: &str, model: &str, stop: &AtomicBool, report: Report<'_>)
         mirror(prompt, &work.join("project"))?;
         cmd.args(["run", "--standalone", "--format", "json", "--archived", "--agent", "siflux", "-m", model]);
         report(Progress::Stage("Starting OpenCode"));
-        let input = instructions(prompt);
+        let input = instructions(prompt, calculate);
         let done = sandbox::supervise(&mut cmd, NAME, Some(&input), stop, TURN, |out, _| read_run(out, report))?;
         reply(done, NAME)
     })
@@ -169,8 +175,8 @@ mod tests {
         let listed = "opencode/big-pickle\nollama/qwen3.5:9b\nclaude-code/opus\n-x/y\nbad name/x\nnoslash\n\
             openai/text-embedding-3\nopencode/big-pickle\n";
         assert_eq!(parse_models(listed), ["ollama/qwen3.5:9b", "opencode/big-pickle"]);
-        assert!(instructions("Do it").starts_with("Do it\n\nAny project files above"));
-        assert!(instructions("Do it").contains("Return only one JSON object"));
+        assert!(instructions("Do it", true).starts_with("Do it\n\nAny project files above"));
+        assert!(instructions("Do it", true).contains("Return only one JSON object"));
     }
 
     #[test]
@@ -255,7 +261,7 @@ mod tests {
         let model = std::env::var("SIFLUX_OPENCODE_MODEL").unwrap_or_else(|_| "opencode/big-pickle".into());
         let stop = AtomicBool::default();
         let (reply, seen) = stages(|report| {
-            request("Say hello in summary. Make no edits.", &model, &stop, report)
+            request("Say hello in summary. Make no edits.", &model, false, &stop, report)
                 .map(String::into_bytes)
                 .map_err(|e| io::Error::other(e.to_string()))
         });

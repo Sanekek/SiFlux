@@ -4,26 +4,26 @@ use eframe::egui::text::{CCursor, CCursorRange};
 fn help(kind: &str) -> &'static str {
     match kind {
         "LED" | "Diode" | "Schottky diode" => {
-            "A is the anode, K the cathode. Analog uses a forward knee and series resistance. F5 requires a series resistor."
+            "A is the anode, K the cathode. The Circuit tab uses a forward knee and series resistance. F5 requires a series resistor."
         }
         "RGB LED" => {
             "Three LEDs with a common cathode. Connect K to GND and each color you use through its own resistor to a digital pin. HIGH lights the color. F5 shows each color on or off, not PWM brightness."
         }
         "Zener diode" => {
-            "Conducts from K to A above its Zener voltage. Use it with a series resistor in Analog, on analog inputs or on the switched side of a relay."
+            "Conducts from K to A above its Zener voltage. Use it with a series resistor. The Circuit tab calculates it anywhere, F5 only on analog inputs or on the switched side of a relay."
         }
         "Resistor" => "Pins 1 and 2 are interchangeable. Select a resistor to set its value.",
         "Potentiometer" => {
-            "Analog adjusts W from terminal 1 to 2. Connect W to an AVR analog pin or click a wired ESP GPIO and choose Use ADC for live analogRead. Digital mode gives two states. On C3 the installed driver restricts ADC2 (GPIO5); standalone estimates remain available."
+            "The Circuit tab moves W from terminal 1 to 2. Connect W to an AVR analog pin or click a wired ESP GPIO and choose Use ADC for live analogRead. Digital mode gives two states. On C3 the installed driver restricts ADC2 (GPIO5); the Circuit tab still calculates its voltage."
         }
         "Pushbutton" => {
             "Press to connect A and B. Active-low (open HIGH, closed LOW): return B to GND and use INPUT_PULLUP, or INPUT with a pull-up resistor to the logic supply. Active-high (open LOW, closed HIGH): return B to the logic supply and use INPUT with a pull-down resistor to GND; ESP can use INPUT_PULLDOWN except on classic GPIO34–39, which require external pulls in either direction. AVR has no internal pull-down."
         }
         "Buzzer" => {
-            "Analog uses a 250 Ω load and highlights at 2 V across + and −. Use the speaker in the bottom bar to mute or adjust the volume."
+            "The Circuit tab uses a 250 Ω load and highlights it at 2 V across + and −. It sounds during a run. Use the speaker in the bottom bar to mute or adjust the volume."
         }
-        "Battery" => "Set the voltage for Analog. For F5 match the board’s pull-up supply.",
-        "Fuse" => "Analog opens the fuse above its current rating until the next run. F5 assumes an intact link.",
+        "Battery" => "Set its voltage. For F5 match the board’s pull-up supply.",
+        "Fuse" => "The Circuit tab opens it above its current rating. F5 assumes an intact link.",
         "Slide switch" => {
             "C connects to 1 or to 2. Wire C to a digital pin and the ends to the logic supply and GND, or use C and one end like a switch."
         }
@@ -46,6 +46,12 @@ fn help(kind: &str) -> &'static str {
             "Infrared module. OUT is LOW while something is in front of it. Wire VCC to the logic supply and use INPUT."
         }
         "Touch sensor" => "OUT is HIGH while it is touched. Wire VCC to the logic supply and use INPUT.",
+        "Distance sensor" => {
+            "HC-SR04 ultrasonic module. Hold TRIG HIGH for 10 µs, then measure ECHO with pulseIn. About 58 µs are one centimeter. Give each its own digital pin, and wire VCC to the logic supply. Works on AVR boards."
+        }
+        "Servo" => {
+            "Turns from 0 to 180° with the Servo library. Wire SIG to a digital pin and VCC to 5V. A real servo often needs its own supply. Works on AVR boards."
+        }
         "Relay" => {
             "Module with a driver. HIGH on IN connects COM to NO, otherwise COM touches NC. Wire VCC to the supply. Give the load its own supply through COM, never a digital pin."
         }
@@ -56,12 +62,12 @@ fn help(kind: &str) -> &'static str {
             "Closing connects A and B. Active-low (open HIGH, closed LOW): return B to GND and use INPUT_PULLUP, or INPUT with a pull-up resistor to the logic supply. Active-high (open LOW, closed HIGH): return B to the logic supply and use INPUT with a pull-down resistor to GND; ESP can use INPUT_PULLDOWN except on classic GPIO34–39, which require external pulls in either direction. AVR has no internal pull-down."
         }
         "Photoresistor" => {
-            "Set the midpoint resistance, then vary light in Analog. Use a divider on an AVR analog input or click a wired ESP GPIO and choose Use ADC for live light control. On C3 the installed driver restricts ADC2 (GPIO5); standalone estimates remain available."
+            "Set the midpoint resistance, then vary the light in the Circuit tab. Use a divider on an AVR analog input or click a wired ESP GPIO and choose Use ADC for live light control. On C3 the installed driver restricts ADC2 (GPIO5); the Circuit tab still calculates its voltage."
         }
         "Ground" => "All wired Ground symbols share board GND. Connect a return wire here.",
         "Junction" => "Connect several wires to this point. Crossings alone do not connect.",
-        "Inductor" => "Set inductance and use Analog → Transient to plot coil current.",
-        _ => "Nonpolarized capacitor. Set capacitance and use Analog → Transient to inspect charging.",
+        "Inductor" => "Set its inductance. The Circuit tab plots its current under Over time.",
+        _ => "Nonpolarized capacitor. Set its capacitance. The Circuit tab plots how it charges under Over time.",
     }
 }
 

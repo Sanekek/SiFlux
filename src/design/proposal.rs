@@ -41,6 +41,20 @@ impl Wire {
     }
 }
 
+/// The value of a part from its decimal text, in the unit of its kind.
+pub(super) fn property(kind: &str, text: &str) -> crate::Result<Property> {
+    let number = || text.parse::<u32>();
+    Ok(match kind {
+        "Resistor" | "Potentiometer" | "Photoresistor" | "Thermistor" | "DC motor" => Property::Ohms(number()?),
+        "Capacitor" => Property::Picofarads(number()?),
+        "Inductor" => Property::Nanohenries(number()?),
+        "Battery" | "Zener diode" => Property::Millivolts(number()?),
+        "Fuse" => Property::Milliamps(number()?),
+        "LED" => Property::Color(serde_json::from_value(json!(text))?),
+        _ => return Err("This part has no editable value".into()),
+    })
+}
+
 impl Part {
     fn apply(self, plan: &mut Design, free: bool) -> crate::Result<()> {
         let id = self.id;
@@ -52,19 +66,7 @@ impl Part {
             return Err("Use a new ID for a different part type".into());
         }
         if !self.value.is_empty() {
-            let number = || self.value.parse::<u32>();
-            let property = match self.kind.as_str() {
-                "Resistor" | "Potentiometer" | "Photoresistor" | "Thermistor" | "DC motor" => {
-                    Property::Ohms(number()?)
-                }
-                "Capacitor" => Property::Picofarads(number()?),
-                "Inductor" => Property::Nanohenries(number()?),
-                "Battery" | "Zener diode" => Property::Millivolts(number()?),
-                "Fuse" => Property::Milliamps(number()?),
-                "LED" => Property::Color(serde_json::from_value(json!(self.value))?),
-                _ => return Err("This part has no editable value".into()),
-            };
-            plan.properties.insert(id.clone(), property);
+            plan.properties.insert(id.clone(), property(&self.kind, &self.value)?);
         } else if existing.is_none() {
             let required = match self.kind.as_str() {
                 "Potentiometer" => Some(("ohms", "10000")),
@@ -154,6 +156,9 @@ struct Scope {
     graph: Option<Value>,
     editable: BTreeSet<String>,
     actions: BTreeSet<String>,
+    /// Whether another reply may follow a calculation.
+    #[serde(default)]
+    calculate: bool,
 }
 
 #[derive(Deserialize)]
@@ -170,6 +175,43 @@ struct ProjectReply {
     /// Terminal commands the user may run themselves. The assistant never runs them.
     #[serde(default)]
     commands: Vec<Suggestion>,
+    /// States to calculate. The wiring is then only what to calculate, and nothing is proposed.
+    #[serde(default)]
+    calculate: Vec<Case>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Case {
+    states: Vec<State>,
+}
+
+/// A pin or part and its state or value, as `analog::Bench::case` reads it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct State {
+    id: String,
+    state: String,
+}
+
+/// At most this many states of one circuit are calculated at once.
+const CASES: usize = 8;
+
+fn cases(list: Vec<Case>) -> crate::Result<Vec<BTreeMap<String, String>>> {
+    if list.len() > CASES {
+        return Err(format!("Calculate at most {CASES} cases at once").into());
+    }
+    list.into_iter()
+        .map(|case| {
+            let mut states = BTreeMap::new();
+            for State { id, state } in case.states {
+                if states.insert(id.clone(), state).is_some() {
+                    return Err(format!("{id} has two states in one case").into());
+                }
+            }
+            Ok(states)
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -295,6 +337,9 @@ pub fn project(input: &[u8]) -> crate::Result<Value> {
     {
         return Err("Operation outside this request's permissions".into());
     }
+    if !reply.calculate.is_empty() && !scope.calculate {
+        return Err("No more calculations are available for this message".into());
+    }
     let mut edits = BTreeMap::new();
     for edit in reply.files {
         if !scope.editable.contains(&edit.name)
@@ -320,6 +365,7 @@ pub fn project(input: &[u8]) -> crate::Result<Value> {
     result["action"] = json!(reply.action);
     result["contact"] = json!(reply.contact);
     result["commands"] = suggestions(reply.commands)?;
+    result["calculate"] = json!(cases(reply.calculate)?);
     Ok(result)
 }
 
@@ -446,6 +492,31 @@ mod tests {
             let mut invalid = reply.clone();
             invalid[key] = value;
             assert!(check(&invalid).is_err(), "{key}");
+        }
+    }
+
+    #[test]
+    fn calculations_need_permission_and_name_each_state_once() {
+        let mut reply = json!({"summary":"What if","files":[],"action":"none","contact":0,
+            "parts":[],"remove":[],"disconnect":[],"connect":[]});
+        let check = |reply: &Value, calculate: bool| {
+            let scope = json!({"free":false,"editable":[],"actions":["none"],"calculate":calculate});
+            project(&serde_json::to_vec(&(scope, reply)).unwrap())
+        };
+        assert_eq!(check(&reply, true).unwrap()["calculate"], json!([]));
+        let state = |id: &str, state: &str| json!({"id":id,"state":state});
+        reply["calculate"] = json!([{"states":[]}, {"states":[state("uno.D3", "low"), state("p", "30")]}]);
+        assert_eq!(check(&reply, true).unwrap()["calculate"], json!([{}, {"uno.D3":"low","p":"30"}]));
+        let refused = check(&reply, false).unwrap_err().to_string();
+        assert!(refused.contains("No more calculations"), "{refused}");
+        for invalid in [
+            json!([{"states":[state("uno.D3", "low"), state("uno.D3", "high")]}]),
+            json!([{"states":[], "seconds":1}]),
+            json!(vec![json!({"states":[]}); 9]),
+            json!([[]]),
+        ] {
+            reply["calculate"] = invalid;
+            assert!(check(&reply, true).is_err(), "{}", reply["calculate"]);
         }
     }
 

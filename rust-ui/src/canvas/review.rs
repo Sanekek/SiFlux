@@ -1,5 +1,5 @@
 //! Read-only, independently routed snapshots with a shared camera.
-use super::*;
+use super::{effect::Effect, *};
 
 pub(super) const ADDED: Color32 = rgb(0x56e09e);
 pub(super) const CHANGED: Color32 = rgb(0x68b4ff);
@@ -31,6 +31,7 @@ pub struct Review {
     sketch: bool,
     pub diff: String,
     read_only: Option<&'static str>,
+    effect: Effect,
 }
 
 // describe sorts both endpoints and the wire list. Paths and wire indices can change
@@ -95,6 +96,7 @@ impl Review {
             sketch: base.files != next.files,
             diff,
             read_only: None,
+            effect: Effect::default(),
         })
     }
 
@@ -164,9 +166,16 @@ impl Review {
         line
     }
 
-    pub fn list(&self, ui: &mut Ui) {
+    fn poll(&mut self, ctx: &Context) {
+        self.effect.poll(ctx, &self.before.info["graph"], &self.after.info["graph"]);
+    }
+
+    pub fn list(&mut self, ui: &mut Ui) {
+        self.poll(ui.ctx());
         ScrollArea::vertical().id_salt("proposal").show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.;
+            self.effect.list(ui);
+            ui.add_space(10.);
             for (title, color, layer) in
                 [("Added", ADDED, &self.new), ("Changed", CHANGED, &self.new), ("Removed", REMOVED, &self.old)]
             {
@@ -270,6 +279,7 @@ impl Review {
     }
 
     pub fn show(&mut self, ui: &mut Ui) -> Option<bool> {
+        self.poll(ui.ctx());
         let r = ui.max_rect();
         let mut x = r.left() + 8.;
         let combined = self.sketch && r.width() > 395.;
@@ -327,14 +337,16 @@ impl Review {
             return flat(ui, accept, "Close", true).clicked().then_some(false);
         }
         let undo = accept.translate(vec2(-74., 0.));
-        text(
-            ui.painter(),
-            r.left_bottom() + vec2(10., -23.),
-            Align2::LEFT_CENTER,
-            if self.sketch { "Wiring + sketch" } else { "Wiring edit" },
-            15.,
-            INK,
-        );
+        let at = r.left_bottom() + vec2(10., -23.);
+        if let Some((title, details, color)) = self.effect.warning() {
+            // Also seen while the list of changes is hidden.
+            text(ui.painter(), at, Align2::LEFT_CENTER, &title, 15., color);
+            let area = Rect::from_min_max(at - vec2(0., 12.), pos2(undo.left() - 8., at.y + 12.));
+            ui.interact(area, ui.id().with("problems"), Sense::hover()).on_hover_text(details);
+        } else {
+            let title = if self.sketch { "Wiring + sketch" } else { "Wiring edit" };
+            text(ui.painter(), at, Align2::LEFT_CENTER, title, 15., INK);
+        }
         if flat(ui, undo, "Undo", false).on_hover_text("Discard this proposal").clicked() {
             return Some(false);
         }

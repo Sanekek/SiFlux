@@ -181,3 +181,65 @@ fn avr_start_states() -> Result<()> {
     }
     Ok(())
 }
+
+/// The sketch measures a distance and turns the servo by one degree per centimeter.
+const RADAR: &str = "void setup() { pinMode(7,OUTPUT); pinMode(8,INPUT); pinMode(9,OUTPUT); }
+void loop() {
+  digitalWrite(7,HIGH); delayMicroseconds(10); digitalWrite(7,LOW);
+  // A division takes 80 µs at 8 MHz, so it must not happen within the pulse.
+  unsigned int us = 544 + pulseIn(8,HIGH,30000) * 32 / 181;
+  digitalWrite(9,HIGH); delayMicroseconds(us); digitalWrite(9,LOW);
+  delay(20);
+}";
+
+#[test]
+#[ignore = "simulator avr: servo and distance sensor on 16 MHz boards"]
+fn avr_servo_and_distance_sensor() {
+    check_radar("uno", "uno.5V");
+}
+
+#[test]
+#[ignore = "simulator avr: servo and distance sensor at 8 MHz"]
+fn avr_servo_and_distance_sensor_8mhz() {
+    check_radar("pro328-8", "uno.3V3");
+}
+
+#[test]
+#[ignore = "simulator avr: servo and distance sensor on a Mega"]
+fn avr_servo_and_distance_sensor_mega() {
+    check_radar("mega2560", "uno.5V");
+}
+
+fn check_radar(board: &str, rail: &str) {
+    use std::time::{Duration, Instant};
+    let graph = json!({"version":2,"layout":{"uno":[0,0],"arm":[0,0],"eye":[0,0]},
+        "parts":{"uno":crate::design::wiring_kind(board),"arm":"Servo","eye":"Distance sensor"},
+        "controls":{"eye":{"level":{"start":30,"min":2,"max":400}}},
+        "wires":[["arm.VCC",rail],["arm.SIG","uno.D9"],["arm.GND","uno.GND"],
+            ["eye.VCC",rail],["eye.TRIG","uno.D7"],["eye.ECHO","uno.D8"],["eye.GND","uno.GND"]]});
+    let request = json!({"board":board,"source":RADAR,"tabs":{},"simulate":true,"live":true,"circuit":graph});
+    let op = Operation::default();
+    std::thread::scope(|scope| {
+        let run = scope.spawn(|| op.run(request.to_string().as_bytes()));
+        let mut arms = vec![];
+        for centimeters in [30., 150., 5.] {
+            op.adc_controls(&BTreeMap::from([("eye".into(), ((centimeters - 2.) * 10.) as u16)]));
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let arm = loop {
+                let arm = op.readings().and_then(|all| all.get("arm").copied()).unwrap_or_default();
+                let there = (arm.degrees - centimeters).abs() < 1.5 && matches!(arm.signal, Signal::Good(_));
+                if there || Instant::now() > deadline || run.is_finished() {
+                    break arm;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            arms.push((centimeters, arm));
+        }
+        op.cancel();
+        let result = run.join().unwrap();
+        eprintln!("{board} {arms:?} {}", result["error"]);
+        for (centimeters, arm) in arms {
+            assert!((arm.degrees - centimeters).abs() < 1.5, "{board} {centimeters} cm: {arm:?} {result}");
+        }
+    });
+}

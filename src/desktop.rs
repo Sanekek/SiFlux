@@ -4,6 +4,7 @@ pub mod capture;
 /// USB boards. Windows and macOS get the same functions, which report that nothing is there yet.
 #[cfg_attr(not(target_os = "linux"), path = "desktop/ports/unavailable.rs")]
 pub mod ports;
+pub mod serial;
 pub use crate::design::{
     ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, Handle, Start,
     analog, analog_only, board_pin, describe, esp_adc, esp_adc_capability, esp_adc_pin, esp_gpio_direction,
@@ -37,6 +38,8 @@ use std::{
 pub(crate) struct Panel {
     pub inputs: BTreeMap<String, Contact>,
     pub outputs: BTreeMap<String, u8>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub devices: BTreeMap<String, Device>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adc: Option<analog::adc::Plan>,
 }
@@ -54,6 +57,60 @@ pub(crate) struct Contact {
     /// The contact is closed when the run starts.
     #[serde(default)]
     pub closed: bool,
+}
+
+/// A part that speaks in pulse lengths, with its pins by terminal.
+#[derive(Deserialize, serde::Serialize)]
+#[serde(untagged)]
+pub(crate) enum Device {
+    DistanceSensor {
+        #[serde(rename = "TRIG")]
+        trigger: u8,
+        #[serde(rename = "ECHO")]
+        echo: u8,
+        /// Centimeters to the object when the run starts.
+        start: i16,
+    },
+    Servo {
+        #[serde(rename = "SIG")]
+        signal: u8,
+    },
+}
+
+impl Device {
+    /// The pin that the sketch drives.
+    pub fn output(&self) -> u8 {
+        match *self {
+            Self::DistanceSensor { trigger, .. } => trigger,
+            Self::Servo { signal } => signal,
+        }
+    }
+
+    /// The pin that the part drives.
+    pub fn input(&self) -> Option<u8> {
+        match *self {
+            Self::DistanceSensor { echo, .. } => Some(echo),
+            Self::Servo { .. } => None,
+        }
+    }
+}
+
+/// What a servo or distance sensor made of the pulses on its pin.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Reading {
+    pub signal: Signal,
+    /// Where the arm of a servo stands.
+    pub degrees: f32,
+}
+
+/// The last pulse, with its length in microseconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Signal {
+    #[default]
+    None,
+    Good(f32),
+    /// The part cannot use it.
+    Bad(f32),
 }
 
 impl Panel {
@@ -476,6 +533,12 @@ impl Operation {
         self.0.debug.state()
     }
 
+    /// What the servos and distance sensors last received. `None` while the simulator writes it.
+    pub fn readings(&self) -> Option<BTreeMap<String, Reading>> {
+        self.0.readings.try_lock().ok().map(|readings| readings.clone())
+    }
+
+    /// Where the sliders stand, in tenths above the lowest level of each part.
     pub fn adc_controls(&self, values: &BTreeMap<String, u16>) {
         if values.keys().all(|id| id.len() <= crate::design::MAX_ID)
             && let Ok(mut controls) = self.0.adc.try_lock()
@@ -522,6 +585,11 @@ impl Operation {
     pub fn uart(&self, previous: u64) -> Option<(u64, Vec<u8>)> {
         let data = self.0.uart.try_lock().ok()?;
         (data.0 != previous).then(|| data.clone())
+    }
+
+    /// When the lines since the last call ended. Ask after `uart`, so that no line comes without one.
+    pub fn line_ends(&self) -> Vec<serial::LineEnd> {
+        self.0.line_ends.lock().map(|mut ends| ends.take()).unwrap_or_default()
     }
 }
 

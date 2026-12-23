@@ -234,6 +234,67 @@ fn rgb_led_uses_one_pin_and_resistor_per_color() {
     assert!(issue(&dark).contains("led.R, led.G or led.B"));
 }
 
+const SERVO: [&str; 3] = ["uno.5V - arm.VCC", "uno.D9 - arm.SIG", "arm.GND - uno.GND"];
+const EYE: [&str; 4] = ["uno.5V - eye.VCC", "uno.D7 - eye.TRIG", "uno.D8 - eye.ECHO", "eye.GND - uno.GND"];
+
+#[test]
+fn servos_and_distance_sensors_get_their_own_pins() {
+    let parts = [("arm", "Servo"), ("eye", "Distance sensor")];
+    let mut graph = circuit(&parts, &[&SERVO[..], &EYE].concat());
+    let devices = |graph: &Value| plan(graph)["devices"].clone();
+    assert_eq!(devices(&graph), json!({"arm":{"SIG":9},"eye":{"TRIG":7,"ECHO":8,"start":50}}));
+    assert_eq!((&plan(&graph)["inputs"], &plan(&graph)["outputs"]), (&json!({}), &json!({})));
+    graph["controls"] = json!({"eye":{"level":{"start":30,"min":5,"max":200}}});
+    assert_eq!(devices(&graph)["eye"]["start"], 30);
+    graph["controls"]["eye"]["level"]["max"] = json!(401);
+    let error = describe(graph.to_string().as_bytes()).unwrap_err().to_string();
+    assert!(error.contains("within 2 to 400"), "{error}");
+    graph["controls"] = json!({"arm":{"on":true}});
+    assert!(describe(graph.to_string().as_bytes()).is_err(), "a servo follows its pulses");
+
+    // A 5 V battery and a resistor in the signal are common.
+    let mut own = circuit(
+        &[("arm", "Servo"), ("bat", "Battery"), ("r", "Resistor")],
+        &["bat.+ - arm.VCC", "bat.- - uno.GND", "uno.D9 - r.1", "r.2 - arm.SIG", "arm.GND - uno.GND"],
+    );
+    assert_eq!(devices(&own), json!({"arm":{"SIG":9}}));
+    own["wires"][0] = json!(["uno.3V3", "arm.VCC"]);
+    own["wires"].as_array_mut().unwrap().push(json!(["bat.+", "r.2"]));
+    assert_eq!(check(&own)["ready"], false);
+}
+
+#[test]
+fn wrong_wires_of_servos_and_distance_sensors_are_explained() {
+    let servo = |wires: [&str; 3]| issue(&circuit(&[("arm", "Servo")], &wires));
+    let weak = servo(["uno.3V3 - arm.VCC", SERVO[1], SERVO[2]]);
+    assert!(weak.contains("Wire arm.VCC to 5V"), "{weak}");
+    let analog = servo([SERVO[0], "uno.A0 - arm.SIG", SERVO[2]]);
+    assert!(analog.contains("Wire arm (Servo) to digital pins"), "{analog}");
+    let high = servo([SERVO[0], SERVO[1], "arm.GND - uno.D4"]);
+    assert!(high.contains("Wire arm.GND to board GND"), "{high}");
+
+    let eye = |wires: [&str; 4]| issue(&circuit(&[("eye", "Distance sensor")], &wires));
+    let shared = eye([EYE[0], EYE[1], "uno.D7 - eye.ECHO", EYE[3]]);
+    assert!(shared.contains("shared by eye.TRIG and eye.ECHO"), "{shared}");
+    let swapped = eye(["uno.GND - eye.VCC", EYE[1], EYE[2], "eye.GND - uno.5V"]);
+    assert!(swapped.contains("eye.GND"), "{swapped}");
+    let missing = issue(&circuit(&[("eye", "Distance sensor")], &EYE[..3]));
+    assert!(missing.contains("eye.GND"), "{missing}");
+    let behind = relay(&[("arm", "Servo")], &["uno.5V - k.COM", "k.NO - arm.VCC", SERVO[1], SERVO[2]]);
+    assert!(issue(&behind).contains("from the switched side"));
+
+    let mut esp = circuit(&[("arm", "Servo")], &["uno.3V3 - arm.VCC", "uno.GPIO4 - arm.SIG", "arm.GND - uno.GND"]);
+    esp["parts"]["uno"] = json!(wiring_kind("esp32"));
+    assert!(issue(&esp).contains("ESP32 simulator has no exact pulses for a servo"));
+}
+
+#[test]
+fn a_distance_sensor_rests_low_in_the_analog_window() {
+    let parts = [("arm", "Servo"), ("eye", "Distance sensor")];
+    let trace = solve(&circuit(&parts, &[&SERVO[..], &EYE].concat()), &[]).unwrap();
+    assert!(volts(&trace, "eye.ECHO").abs() < 1e-6 && (volts(&trace, "arm.VCC") - 5.).abs() < 1e-6);
+}
+
 const RELAY: [&str; 3] = ["uno.5V - k.VCC", "uno.D7 - k.IN", "k.GND - uno.GND"];
 
 fn relay(parts: &[(&str, &str)], wires: &[&str]) -> Value {
@@ -427,5 +488,5 @@ fn analog_inputs_accept_the_new_sensors() {
     assert!(read(&[("s", 950)]).unwrap_err().contains("between 10 and 90"));
     assert!(read(&[("sw", 500)]).is_err());
     let relay = circuit(&[("k", "Relay")], &["uno.A0 - k.IN", "uno.5V - k.VCC", "k.GND - uno.GND"]);
-    assert!(issue(&relay).contains("standalone Analog"));
+    assert!(issue(&relay).contains("Relay does not work in an ADC network"));
 }

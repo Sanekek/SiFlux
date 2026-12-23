@@ -417,19 +417,27 @@ impl Provider {
         self == Self::Codex
     }
 
-    /// Blocking. Run on a worker thread and honour `stop`.
-    pub fn request(self, prompt: &str, choice: &Choice, stop: &AtomicBool, report: Report<'_>) -> Result<String> {
+    /// Blocking. Run on a worker thread and honour `stop`. With `calculate` the reply may ask for a
+    /// calculation instead of answering.
+    pub fn request(
+        self,
+        prompt: &str,
+        choice: &Choice,
+        calculate: bool,
+        stop: &AtomicBool,
+        report: Report<'_>,
+    ) -> Result<String> {
         let effort = choice.effort;
         let Some(api) = self.api() else {
             let model =
                 Some(choice.name.as_str()).filter(|name| self.builtin().first().is_none_or(|m| m.id != *name));
             return match self {
-                Self::ClaudeCode => clients::claude::request(prompt, model, effort, stop, report),
+                Self::ClaudeCode => clients::claude::request(prompt, model, effort, calculate, stop, report),
                 Self::Antigravity => {
                     clients::antigravity::request(prompt, model, effort, &choice.session, stop, report)
                 }
-                Self::OpenCode => clients::opencode::request(prompt, &choice.name, stop, report),
-                _ => codex::request(prompt, model, effort, stop, report),
+                Self::OpenCode => clients::opencode::request(prompt, &choice.name, calculate, stop, report),
+                _ => codex::request(prompt, model, effort, calculate, stop, report),
             };
         };
         let request = api::Request {
@@ -439,6 +447,7 @@ impl Provider {
             model: &choice.name,
             effort,
             prompt,
+            calculate,
         };
         api::chat(&request, stop, report)
     }

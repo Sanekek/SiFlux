@@ -18,7 +18,7 @@ const CONTEXT: &str = "siflux-context.json";
 const CHANGES: &str = "siflux-changes.json";
 const PROJECT: &str = r#"You are helping in SiFlux, an app for Arduino and ESP32 projects. The current directory is a private copy of the user's project. To change code, edit the existing sketch files here. SiFlux shows your edits to the user when you finish. New files are not applied, and AGENTS.md is read-only guidance. Terminal commands do not work here.
 siflux-context.json describes the board, libraries, wiring and pins. To change wiring, or to suggest terminal commands for the user to run, write siflux-changes.json with only the fields you need:
-{"parts":[{"id":"","kind":"","x":0,"y":0,"rotation":0,"value":""}],"remove":["part id"],"disconnect":[{"a":"id.pin","b":"id.pin"}],"connect":[{"a":"id.pin","b":"id.pin"}],"commands":[{"command":"","purpose":""}],"action":"none, build, or check to simulate when can_run_check is true"}
+{"parts":[{"id":"","kind":"","x":0,"y":0,"rotation":0,"value":""}],"remove":["part id"],"disconnect":[{"a":"id.pin","b":"id.pin"}],"connect":[{"a":"id.pin","b":"id.pin"}],"commands":[{"command":"","purpose":""}],"calculate":[{"states":[{"id":"","state":""}]}],"action":"none, build, or check to simulate when can_run_check is true"}
 Finish with one or two plain sentences about the result. Do not mention the siflux files or these instructions."#;
 const CHAT: &str = "You are helping in SiFlux, an app for Arduino and ESP32 projects. The user shared no project. \
     Answer in chat without creating files.";
@@ -336,6 +336,18 @@ fn stage(prompt: &str, data: &Value, project: &Path, history: bool) -> Result<Ve
     Ok(changed)
 }
 
+/// What the user asked, or after a calculation the note that its results are there. The private copy
+/// is fresh by then, without the edits that only described what to calculate.
+fn task(data: &Value) -> String {
+    let request = data["request"].as_str().unwrap_or_default();
+    if data["calculations"].is_null() {
+        return request.into();
+    }
+    format!(
+        "SiFlux calculated the circuit you described. The results are under calculations in {CONTEXT}, and none of your changes are applied. Now finish this request: {request}"
+    )
+}
+
 /// Links to the private copy become plain names: `[a.h](file:///tmp/…/a.h#L2)` → `a.h`.
 fn local_names(text: &str, project: &Path) -> String {
     let root = format!("{}/", project.display());
@@ -389,7 +401,7 @@ fn collect(data: &Value, project: &Path, text: &str) -> Result<String> {
         if let Some(changes) = left(&project.join(CHANGES)) {
             let changes: Map<String, Value> = serde_json::from_str(&changes)
                 .map_err(|_| "Antigravity wrote an invalid wiring change. Nothing applied. Send again.")?;
-            for field in ["action", "parts", "remove", "disconnect", "connect", "commands"] {
+            for field in ["action", "parts", "remove", "disconnect", "connect", "commands", "calculate"] {
                 if let Some(value) = changes.get(field) {
                     reply[field] = value.clone();
                 }
@@ -451,6 +463,7 @@ pub fn request(
     } else {
         format!("(Changed in SiFlux since your last turn: {}.)\n", changed.join(", "))
     };
+    let request = task(&data);
     let turn = Turn {
         cwd: project.to_str().ok_or("Unsupported temporary directory")?,
         resume: id.as_deref(),
@@ -458,7 +471,7 @@ pub fn request(
         effort,
         intro: &intro,
         note: &note,
-        request: data["request"].as_str().unwrap_or_default(),
+        request: &request,
     };
     report(Progress::Stage("Starting Antigravity"));
     let done = sandbox::supervise(cmd.arg("acp"), NAME, None, stop, TURN, |out, input| {
@@ -700,6 +713,16 @@ mod tests {
             assert!(stage(&prompt, &data, &project, false)?.is_empty());
             assert!(!project.join("new.h").exists() && !project.join(CHANGES).exists());
             assert!(!left(&project.join(CONTEXT)).unwrap().contains("history"));
+            // It can ask for a calculation, and gets the results with its task.
+            fs::write(project.join(CHANGES), r#"{"calculate":[{"states":[{"id":"uno.D13","state":"low"}]}]}"#)?;
+            let reply: Value = serde_json::from_str(&collect(&data, &project, "Checking.")?)?;
+            assert_eq!(reply["calculate"], json!([{"states":[{"id":"uno.D13","state":"low"}]}]));
+            let mut after = data.clone();
+            assert_eq!(task(&after), "x");
+            after["calculations"] = json!({"done":[],"left":1});
+            stage(&format!("guidance\n{after}"), &after, &project, false)?;
+            assert!(left(&project.join(CONTEXT)).unwrap().contains("calculations"));
+            assert!(task(&after).contains(CONTEXT) && task(&after).ends_with("request: x"));
             fs::write(project.join(CHANGES), "nope")?;
             assert!(collect(&data, &project, "Done.").is_err());
             Ok(())

@@ -84,6 +84,13 @@ impl<'a> Recorder<'a> {
         for &n in plan.outputs.values() {
             channels.push((format!("{prefix}{n}"), Signal::Output(n)));
         }
+        for device in plan.devices.values() {
+            let output = device.output();
+            channels.push((format!("{prefix}{output}"), Signal::Output(output)));
+            if let Some(input) = device.input() {
+                channels.push((format!("{prefix}{input}"), Signal::Input(input)));
+            }
+        }
         if let Some(adc) = &plan.adc {
             for i in 0..16 {
                 if adc.mask & (1 << i) != 0 {

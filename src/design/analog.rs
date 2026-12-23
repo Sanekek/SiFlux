@@ -1,13 +1,18 @@
 //! Standalone modified nodal analysis. All calculations use V, A, s, Ω, F and H.
 //! Input is the bounded editor graph, never executable netlist text.
 pub(crate) mod adc;
+mod bench;
+mod limits;
+mod roles;
 use super::*;
+pub use bench::{Bench, Change, Check, Finding, Load, Net, Problem, Severity, Values, drives, quantity};
 use std::time::{Duration, Instant};
 
 pub const MODEL: &str = "SiFlux MNA 1";
 const LIMIT: usize = 96;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Setting {
     /// On, for a contact, a sensor that switches or a relay.
     Closed(bool),
@@ -15,13 +20,36 @@ pub enum Setting {
     Level(f64),
     Drive(Drive),
 }
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Drive {
     Floating,
     Low,
     High,
     PullUp,
+    /// Only ESP32 pins have one.
+    PullDown,
     Pulse,
+}
+
+impl Setting {
+    /// The word for it, as [`Bench::settings`] reads it.
+    pub fn name(self) -> String {
+        match self {
+            Self::Closed(true) => "on".into(),
+            Self::Closed(false) => "off".into(),
+            Self::Level(level) => level.to_string(),
+            Self::Drive(drive) => match drive {
+                Drive::Floating => "input",
+                Drive::Low => "low",
+                Drive::High => "high",
+                Drive::PullUp => "pullup",
+                Drive::PullDown => "pulldown",
+                Drive::Pulse => "pulse",
+            }
+            .into(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -83,9 +111,12 @@ impl Coil {
 
 /// A closed and an open relay contact, in ohms. An open one leaks a little, so no net floats.
 const RELAY_OHMS: [f64; 2] = [0.1, 1e9];
-/// The supply side of a 5 V relay, and the input of its module.
+/// The supply side of a 5 V relay, and the input of a module.
 const COIL_OHMS: f64 = 70.;
-const RELAY_INPUT_OHMS: f64 = 10_000.;
+const INPUT_OHMS: f64 = 10_000.;
+/// How firmly a pin drives, and its internal pull resistor on AVR and ESP32. All are typical.
+const PIN_OHMS: f64 = 25.;
+const PULL_OHMS: [f64; 2] = [30_000., 45_000.];
 /// How firmly a sensor module drives its output.
 const SENSOR_OHMS: f64 = 1000.;
 /// End to end resistance of a moisture or water sensor's output stage.
@@ -106,7 +137,7 @@ impl Branch {
         match self.model {
             Model::Source(..) | Model::Open => (0., 0.),
             Model::Resistance(r) => (1. / r, 0.),
-            Model::Pulse(v) => (0.04, if self.on { -v / 25. } else { 0. }),
+            Model::Pulse(v) => (1. / PIN_OHMS, if self.on { -v / PIN_OHMS } else { 0. }),
             Model::Bias(v, r) => (1. / r, -v / r),
             Model::Capacitor(c) => {
                 let g = dt.map_or(0., |t| c / t);
@@ -139,6 +170,8 @@ pub(super) struct Circuit {
     net_count: usize,
     /// One node of each circuit that only a relay connects to the board. It counts as 0 V there.
     islands: Vec<usize>,
+    /// Solve what has no path to GND too. [`Circuit::groups`] tells which voltages mean nothing then.
+    partial: bool,
 }
 
 impl Circuit {
@@ -161,7 +194,14 @@ impl Circuit {
         settings: &BTreeMap<String, Setting>,
     ) -> Result<Self, String> {
         let nodes = nets.iter().enumerate().flat_map(|(i, net)| net.iter().map(move |p| (p.clone(), i))).collect();
-        let mut c = Self { nodes, parts: vec![], size: nets.len(), net_count: nets.len(), islands: vec![] };
+        let mut c = Self {
+            nodes,
+            parts: vec![],
+            size: nets.len(),
+            net_count: nets.len(),
+            islands: vec![],
+            partial: false,
+        };
         let mut unused = settings.clone();
         for (rail, v) in [("uno.5V", 5.), ("uno.3V3", 3.3)] {
             if let Some(&node) = c.nodes.get(rail) {
@@ -170,6 +210,8 @@ impl Circuit {
         }
         let kind = graph.parts.get("uno").map(String::as_str).unwrap_or(UNO);
         let high = if low_voltage(kind) { 3.3 } else { 5. };
+        let esp = prefix(kind) == "GPIO";
+        let pull = PULL_OHMS[usize::from(esp)];
         for pin in labels(kind).iter().filter(|p| p.starts_with(['A', 'D']) || p.starts_with("GPIO")) {
             let name = format!("uno.{pin}");
             if let Some(&node) = c.nodes.get(&name) {
@@ -179,9 +221,13 @@ impl Circuit {
                         return Err(format!("{name} is analog-only and cannot be driven"));
                     }
                     Some(Setting::Drive(Drive::Pulse)) => Model::Pulse(high),
-                    Some(Setting::Drive(Drive::Low)) => Model::Bias(0., 25.),
-                    Some(Setting::Drive(Drive::High)) => Model::Bias(high, 25.),
-                    Some(Setting::Drive(Drive::PullUp)) => Model::Bias(high, 30000.),
+                    Some(Setting::Drive(Drive::Low)) => Model::Bias(0., PIN_OHMS),
+                    Some(Setting::Drive(Drive::High)) => Model::Bias(high, PIN_OHMS),
+                    Some(Setting::Drive(Drive::PullUp)) => Model::Bias(high, pull),
+                    Some(Setting::Drive(Drive::PullDown)) if esp => Model::Bias(0., pull),
+                    Some(Setting::Drive(Drive::PullDown)) => {
+                        return Err(format!("{name} has no internal pull-down. Fix: wire a resistor to GND."));
+                    }
                     _ => return Err(format!("Invalid pin drive for {name}")),
                 };
                 c.add(&name, node, 0, model);
@@ -225,6 +271,16 @@ impl Circuit {
                     branches.push((format!("{id}.VCC-OUT"), pin("VCC")?, pin("OUT")?, resistance(up)));
                     branches.push((format!("{id}.OUT-GND"), pin("OUT")?, pin("GND")?, resistance(down)));
                 }
+                // Both at rest: they draw a little current, listen, and an echo pin stays low.
+                (kind, _) if pulsed(kind) => {
+                    let ground = pin("GND")?;
+                    let listens = if kind == "Servo" { "SIG" } else { "TRIG" };
+                    branches.push((id.clone(), pin("VCC")?, ground, resistance(SENSOR_OHMS)));
+                    branches.push((format!("{id}.{listens}"), pin(listens)?, ground, resistance(INPUT_OHMS)));
+                    if kind == "Distance sensor" {
+                        branches.push((format!("{id}.ECHO"), pin("ECHO")?, ground, resistance(SENSOR_OHMS)));
+                    }
+                }
                 ("Slide switch", Some(Setting::Closed(on))) => {
                     let common = pin("C")?;
                     for (side, closed) in [("1", !on), ("2", on)] {
@@ -258,7 +314,7 @@ impl Circuit {
                     };
                     if forced.is_none() {
                         branches.push((id.clone(), coil.vcc, coil.ground, part(COIL_OHMS, true)));
-                        let input = Model::Resistance(RELAY_INPUT_OHMS);
+                        let input = Model::Resistance(INPUT_OHMS);
                         branches.push((format!("{id}.IN"), coil.input, coil.ground, input));
                     }
                     for (side, energized) in [("NO", true), ("NC", false)] {
@@ -394,7 +450,62 @@ impl Circuit {
             .collect();
     }
 
+    /// Nodes that hold each other's voltage, by the number of one node in the group. Those with GND
+    /// are in group 0. A solved circuit also knows which diodes and relays do not conduct.
+    fn groups(&self, dt: Option<f64>, solved: bool) -> Vec<usize> {
+        let mut group: Vec<usize> = (0..self.net_count).collect();
+        for part in &self.parts {
+            let conducts = match part.model {
+                Model::Open => false,
+                Model::Capacitor(_) => dt.is_some(),
+                Model::Diode(_) => part.on || !solved,
+                Model::Relay { energized, .. } => part.on == energized || !solved,
+                Model::Resistance(ohms) => ohms < RELAY_OHMS[1] || !solved,
+                _ => true,
+            };
+            if conducts && group[part.a] != group[part.b] {
+                let (a, b) = (group[part.a], group[part.b]);
+                let (keep, drop) = (a.min(b), a.max(b));
+                group.iter_mut().filter(|g| **g == drop).for_each(|g| *g = keep);
+            }
+        }
+        group
+    }
+
+    /// Sources that hold the same two points, so that no resistance limits the current between them.
+    fn conflict(&self) -> Option<Vec<&str>> {
+        let mut group: Vec<usize> = (0..self.net_count).collect();
+        let sources = || self.parts.iter().filter(|part| matches!(part.model, Model::Source(..)));
+        let mut clash = None;
+        for part in sources() {
+            let (a, b) = (group[part.a], group[part.b]);
+            if a == b {
+                clash = Some(part.a);
+            }
+            group.iter_mut().filter(|g| **g == a).for_each(|g| *g = b);
+        }
+        let clash = group[clash?];
+        Some(sources().filter(|part| group[part.a] == clash).map(|part| part.name.as_str()).collect())
+    }
+
+    /// Why this circuit has no single answer, with the pins to look at.
+    fn check_references(&self, nets: &[Vec<String>], dt: Option<f64>) -> Result<(), String> {
+        if let Some(sources) = self.conflict() {
+            return Err(source_conflict(&sources));
+        }
+        let groups = self.groups(dt, false);
+        let held: BTreeSet<_> = self.islands.iter().map(|&node| groups[node]).chain([0]).collect();
+        let Some(node) = (0..self.net_count).find(|&node| !held.contains(&groups[node])) else { return Ok(()) };
+        let pins = nets[node].iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        Err(format!("Nothing sets the voltage of {pins}. Fix: connect it to GND or a supply through a part."))
+    }
+
     fn solve(&mut self, dt: Option<f64>, deadline: Instant) -> Result<Sample, String> {
+        if self.partial {
+            // No current flows through a single connection, so this changes no result.
+            let groups = self.groups(dt, false);
+            self.islands = (1..self.net_count).filter(|&node| groups[node] == node).collect();
+        }
         // Index 0 is the reference. The remaining rows are KCL equations
         // followed by one voltage constraint per ideal source.
         let n = self.size;
@@ -524,6 +635,13 @@ impl Circuit {
     }
 }
 
+fn source_conflict(sources: &[&str]) -> String {
+    format!(
+        "{} hold the same points at fixed voltages. Fix: remove one of them or put a resistor between them.",
+        sources.join(" and ")
+    )
+}
+
 // Partial pivoting. Fail on a singular network instead of inventing a
 // reference for floating inputs or resolving conflicting ideal sources.
 fn eliminate(mut m: Vec<Vec<f64>>) -> Result<Vec<f64>, String> {
@@ -597,6 +715,7 @@ pub fn analyze(bytes: &[u8], settings: &BTreeMap<String, Setting>, analysis: Ana
     if circuit.parts.is_empty() {
         return Err("Add a source or a component to analyze".into());
     }
+    circuit.check_references(&nets, dt)?;
     let mut trace = Trace {
         supply_v: if low_voltage(&graph.parts["uno"]) { 3.3 } else { 5. },
         analysis,
@@ -732,7 +851,8 @@ mod tests {
             (Drive::Floating, 0.),
             (Drive::Low, 0.),
             (Drive::High, 3.3 * 1000. / 1025.),
-            (Drive::PullUp, 3.3 * 1000. / 31000.),
+            (Drive::PullUp, 3.3 * 1000. / 46000.),
+            (Drive::PullDown, 0.),
         ] {
             close(
                 volts(&run(&driven, &[("uno.GPIO4", Setting::Drive(setting))], Dc).unwrap(), "uno.GPIO4"),
@@ -875,9 +995,13 @@ mod tests {
             json!([["r.1", "uno.A1"], ["r.2", "uno.D3"], ["uno.GND", "uno.D4"]]),
             json!({}),
         );
-        assert!(run(&g, &[], Dc).is_err());
+        let error = run(&g, &[], Dc).err().unwrap();
+        assert!(error.contains("Nothing sets the voltage of r.2, uno.D3. Fix:"), "{error}");
+        let down = [("uno.D3", Setting::Drive(Drive::PullDown))];
+        assert!(run(&g, &down, Dc).err().unwrap().contains("uno.D3 has no internal pull-down"));
         g["wires"] = json!([["r.1", "uno.5V"], ["r.2", "uno.GND"], ["uno.5V", "uno.3V3"]]);
-        assert!(run(&g, &[], Dc).is_err());
+        let error = run(&g, &[], Dc).err().unwrap();
+        assert!(error.contains("uno.5V and uno.3V3 hold the same points"), "{error}");
         g["wires"] = json!([["r.1", "uno.GND"]]);
         assert!(run(&g, &[], Dc).is_err());
         g["wires"] = json!([["r.1", "uno.GND"], ["r.2", "uno.5V"]]);

@@ -1,38 +1,6 @@
 use super::*;
 
 #[test]
-fn analog_window_solves_without_firmware_and_switches_to_transient() {
-    let (_fixture, mut app, ctx) = desktop();
-    app.new_project("Analog");
-    let before = app.project.clone();
-    dialog_click(&mut app, &ctx, "Analog");
-    let wait_for = |app: &mut App, expected: &str| {
-        let until = Instant::now() + Duration::from_secs(2);
-        loop {
-            let text = dialog_labels(app, &ctx);
-            assert!(!text.contains("use of widget ID"), "{text}");
-            if text.contains(expected) {
-                break;
-            }
-            assert!(Instant::now() < until, "missing {expected} in {text}");
-            std::thread::yield_now();
-        }
-    };
-    wait_for(&mut app, "ADC 512 / 1023");
-    assert_eq!(app.sound.requested_gain(), 0);
-    let d7 = text_shapes(frame(&mut app, &ctx, vec![])).filter(|(s, ..)| s == "HIGH").last().unwrap().1.center();
-    click(&mut app, &ctx, d7);
-    wait_for(&mut app, "ADC 512 / 1023");
-    assert_eq!(app.sound.requested_gain(), 25);
-    dialog_click(&mut app, &ctx, "Transient");
-    wait_for(&mut app, "t = 10.000000 ms");
-    dialog_click(&mut app, &ctx, "LOW");
-    wait_for(&mut app, "ADC 5 / 1023");
-    assert_eq!(app.project, before);
-    assert!(!app.monitor.busy() && app.dialog.is_none());
-}
-
-#[test]
 #[ignore = "simulator avr: Analog example in the desktop, null audio"]
 fn live_analog_window() {
     assert!(std::env::var_os("SIFLUX_TOOLS").is_some());
@@ -181,138 +149,51 @@ fn esp_analog_examples_follow_every_profile_and_solve_standalone() {
 }
 
 #[test]
-fn analog_window_reports_esp_adc_mapping_units_and_limits() {
+fn the_circuit_tab_reads_analog_inputs_on_every_board() {
     let (_fixture, mut app, ctx) = desktop();
-    let wait_for = |app: &mut App, expected: &str| {
-        let until = Instant::now() + Duration::from_secs(2);
-        loop {
-            let text = dialog_labels(app, &ctx);
-            assert!(!text.contains("use of widget ID"), "{text}");
-            if text.contains(expected) {
-                break;
-            }
-            assert!(Instant::now() < until, "missing {expected} in {text}");
-            std::thread::yield_now();
-        }
-    };
+    app.panes.layout.output_height = Some(400.);
     app.select_board("esp32s3".into()).unwrap();
     app.new_project("ESP32 Potentiometer");
     assert_eq!(app.board, "esp32s3");
-    assert!(!dialog_labels(&mut app, &ctx).contains("F5 to simulate ·"));
     sidebar_click(&mut app, &ctx, "Pin inspector");
     dialog_click(&mut app, &ctx, "GPIO1");
     let pins = dialog_labels(&mut app, &ctx);
     assert!(pins.contains("Analog input · analogRead") && pins.contains("ADC1 · Channel 0"), "{pins}");
-    dialog_click(&mut app, &ctx, "Analog");
-    wait_for(&mut app, "GPIO1 ADC1 ch0 · ideal 12-bit 2048 / 4095");
-    let text = dialog_labels(&mut app, &ctx);
-    for expected in ["esp32s3", "uno.GPIO1", "idealized 12-bit", "not a calibrated ADC transfer function"] {
-        assert!(text.contains(expected), "missing {expected} in {text}");
+    dialog_click(&mut app, &ctx, "Circuit");
+    let text = circuit_shows(&mut app, &ctx, "reads 2048");
+    assert!(text.contains("1.65 V") && text.contains("RV1"), "{text}");
+
+    let esp = |board: &str, parts: Value, wires: Value| {
+        let mut project = Project::new_for("ESP32 Potentiometer", Some("esp32"));
+        project.graph = Some(json!({"version":2,"parts":parts,"layout":{"uno":[0,0],"x":[300,0]},
+            "properties":{"x":if parts["x"] == "Battery" { json!({"millivolts":6000}) } else { json!({"ohms":10000}) }},
+            "wires":wires}));
+        project.graph.as_mut().unwrap()["parts"]["uno"] = json!(format!("ESP {board}"));
+        project
+    };
+    let pot = |board: &str, pin: &str| {
+        let wires = json!([["uno.3V3", "x.2"], ["x.1", "uno.GND"], ["x.W", format!("uno.{pin}")]]);
+        esp(board, json!({"x":"Potentiometer"}), wires)
+    };
+    for (project, pin, reads) in [
+        (pot("esp32c3", "GPIO5"), "GPIO5", true),
+        (pot("esp32", "GPIO36"), "GPIO36", true),
+        // This pin has no ADC, so a voltage is all there is.
+        (pot("esp32", "GPIO23"), "GPIO23", false),
+    ] {
+        app.replace(project, false).unwrap();
+        let text = circuit_shows(&mut app, &ctx, pin);
+        assert!(text.contains("1.65 V") && text.contains("reads 2048") == reads, "{pin}: {text}");
     }
-    dialog_click(&mut app, &ctx, "Transient");
-    wait_for(&mut app, "t = 10.000000 ms");
-    assert!(dialog_labels(&mut app, &ctx).contains("GPIO1 ADC1 ch0 · ideal 12-bit 2048 / 4095"));
-    dialog_click(&mut app, &ctx, "DC");
-    wait_for(&mut app, "GPIO1 ADC1 ch0 · ideal 12-bit 2048 / 4095");
-    dialog_click(&mut app, &ctx, "LOW");
-    wait_for(&mut app, "GPIO1 ADC1 ch0 · ideal 12-bit 20 / 4095");
-    dialog_click(&mut app, &ctx, "Hi-Z");
-    wait_for(&mut app, "GPIO1 ADC1 ch0 · ideal 12-bit 2048 / 4095");
-
-    app.replace(Project::new("Sketch"), false).unwrap();
-    app.select_board("esp32c3".into()).unwrap();
-    app.new_project("ESP32 Photoresistor");
-    assert_eq!(app.board, "esp32c3");
-    dialog_click(&mut app, &ctx, "Analog");
-    wait_for(&mut app, "GPIO0 ADC1 ch0 · ideal 12-bit 2048 / 4095");
-
-    let mut project = Project::new_for("ESP32 Potentiometer", Some("esp32c3"));
-    project.graph = Some(json!({
-        "version":2,
-        "parts":{"uno":"ESP esp32c3","RV1":"Potentiometer"},
-        "layout":{"uno":[0,0],"RV1":[100,0]},
-        "properties":{"RV1":{"ohms":10000}},
-        "wires":[["uno.3V3","RV1.2"],["RV1.1","uno.GND"],["RV1.W","uno.GPIO5"]]
-    }));
-    app.replace(project, false).unwrap();
-    dialog_click(&mut app, &ctx, "Analog");
-    wait_for(&mut app, "GPIO5 ADC2 ch0 · Firmware ADC2 restricted by installed driver · ideal 12-bit 2048 / 4095");
-    let text = dialog_labels(&mut app, &ctx);
-    assert!(!text.contains("GPIO0 ADC1 ch0"), "{text}");
-
-    let mut project = Project::new_for("ESP32 Potentiometer", Some("esp32"));
-    project.graph = Some(json!({
-        "version":2,
-        "parts":{"uno":"ESP esp32","RV1":"Potentiometer"},
-        "layout":{"uno":[0,0],"RV1":[100,0]},
-        "properties":{"RV1":{"ohms":10000}},
-        "wires":[
-            ["uno.3V3","RV1.2"],["RV1.1","uno.GND"],["RV1.W","uno.GPIO36"],["uno.GPIO36","uno.GPIO4"]
-        ]
-    }));
-    app.replace(project, false).unwrap();
-    dialog_click(&mut app, &ctx, "Analog");
-    wait_for(&mut app, "GPIO36 ADC1 ch0, GPIO4 ADC2 ch0 · ideal 12-bit 2048 / 4095");
-
-    let mut project = Project::new_for("ESP32 Potentiometer", Some("esp32"));
-    project.graph = Some(json!({
-        "version":2,
-        "parts":{"uno":"ESP esp32","RV1":"Potentiometer"},
-        "layout":{"uno":[0,0],"RV1":[100,0]},
-        "properties":{"RV1":{"ohms":10000}},
-        "wires":[["uno.3V3","RV1.2"],["RV1.1","uno.GND"],["RV1.W","uno.GPIO23"]]
-    }));
-    app.replace(project, false).unwrap();
-    dialog_click(&mut app, &ctx, "Analog");
-    wait_for(&mut app, "GPIO23");
-    let output = frame(&mut app, &ctx, vec![]);
-    let lines: Vec<_> = text_shapes(output).filter(|(s, ..)| s.contains("GPIO23")).map(|(s, ..)| s).collect();
-    assert!(!lines.is_empty());
-    assert!(lines.iter().all(|s| !s.contains("ADC") && !s.contains("ideal 12-bit")), "{lines:?}");
-
-    let mut project = Project::new_for("ESP32 Potentiometer", Some("esp32"));
-    project.graph = Some(json!({
-        "version":2,
-        "parts":{"uno":"ESP esp32","b":"Battery"},
-        "layout":{"uno":[0,0],"b":[100,0]},
-        "properties":{"b":{"millivolts":6000}},
-        "wires":[["uno.GPIO23","b.+"],["b.-","uno.GND"]]
-    }));
-    app.replace(project, false).unwrap();
-    dialog_click(&mut app, &ctx, "Analog");
-    wait_for(&mut app, "outside 0–3.3 V");
-    let output = frame(&mut app, &ctx, vec![]);
-    let lines: Vec<_> = text_shapes(output).filter(|(s, ..)| s.contains("GPIO23")).map(|(s, ..)| s).collect();
-    assert!(lines.iter().any(|s| s.contains("outside 0–3.3 V")), "{lines:?}");
-    assert!(lines.iter().all(|s| !s.contains("ADC") && !s.contains("ideal 12-bit")), "{lines:?}");
-
-    let mut project = Project::new_for("ESP32 Potentiometer", Some("esp32"));
-    project.graph = Some(json!({
-        "version":2,
-        "parts":{"uno":"ESP esp32","b":"Battery"},
-        "layout":{"uno":[0,0],"b":[100,0]},
-        "properties":{"b":{"millivolts":6000}},
-        "wires":[["uno.GPIO36","b.+"],["b.-","uno.GND"]]
-    }));
-    app.replace(project, false).unwrap();
-    dialog_click(&mut app, &ctx, "Analog");
-    wait_for(&mut app, "outside 0–3.3 V");
-    let output = frame(&mut app, &ctx, vec![]);
-    let lines: Vec<_> = text_shapes(output).filter(|(s, ..)| s.contains("GPIO36")).map(|(s, ..)| s).collect();
-    assert!(lines.iter().any(|s| s.contains("outside 0–3.3 V")), "{lines:?}");
-    assert!(lines.iter().all(|s| !s.contains("ideal 12-bit")), "{lines:?}");
-
-    app.replace(Project::new("Sketch"), false).unwrap();
-    app.select_board("uno".into()).unwrap();
-    app.new_project("Analog");
-    dialog_click(&mut app, &ctx, "Analog");
-    wait_for(&mut app, "ADC 512 / 1023");
-    let output = frame(&mut app, &ctx, vec![]);
-    let lines: Vec<_> = text_shapes(output).filter(|(s, ..)| s.contains("A0")).map(|(s, ..)| s).collect();
-    assert!(
-        lines.iter().any(|s| s.contains("ADC 512 / 1023") && !s.contains("ideal 12-bit") && !s.contains("GPIO")),
-        "{lines:?}"
-    );
+    for pin in ["GPIO23", "GPIO36"] {
+        let wires = json!([[format!("uno.{pin}"), "x.+"], ["x.-", "uno.GND"]]);
+        app.replace(esp("esp32", json!({"x":"Battery"}), wires), false).unwrap();
+        circuit_shows(&mut app, &ctx, "167 %");
+        row_click(&mut app, &ctx, pin);
+        let text = dialog_labels(&mut app, &ctx);
+        assert!(text.contains(&format!("{pin} gets 6 V. The limit is 3.6 V.")), "{text}");
+        assert!(!text.contains("reads"), "{text}");
+    }
 }
 
 #[test]
@@ -477,19 +358,8 @@ fn standalone_esp_analog_rejects_every_live_ui_path_and_keeps_build_analog() {
     }
 
     frame(&mut app, &ctx, vec![]);
-    let analog = text_shapes(frame(&mut app, &ctx, vec![]))
-        .find_map(|(text, rect, clip)| (text == "Analog" && clip.contains_rect(rect)).then(|| rect.center()))
-        .expect("Analog button");
-    click(&mut app, &ctx, analog);
-    let until = Instant::now() + Duration::from_secs(2);
-    loop {
-        let text = dialog_labels(&mut app, &ctx);
-        if text.contains("GPIO0 ADC1 ch0 · ideal 12-bit 2048 / 4095") {
-            break;
-        }
-        assert!(Instant::now() < until, "standalone Analog did not solve: {text}");
-        std::thread::yield_now();
-    }
+    dialog_click(&mut app, &ctx, "Circuit");
+    circuit_shows(&mut app, &ctx, "reads 2048");
 }
 
 #[test]
@@ -566,13 +436,13 @@ fn gpio_hover_tooltips_report_esp_direction_and_adc_capability() {
     };
 
     let unmapped = hover(&mut app, &ctx, "uno.GPIO36");
-    for line in ["GPIO36", "Digital input only", "ADC1 · Channel 0", "Standalone analog analysis available"] {
+    for line in ["GPIO36", "Digital input only", "ADC1 · Channel 0", "Its voltage is in the Circuit tab"] {
         assert!(unmapped.contains(line), "missing {line} in {unmapped}");
     }
     assert!(!unmapped.contains("No ADC channel"), "{unmapped}");
 
     let wired = hover(&mut app, &ctx, "uno.GPIO4");
-    for line in ["GPIO4", "Digital input/output", "ADC2 · Channel 0", "Standalone analog analysis available"] {
+    for line in ["GPIO4", "Digital input/output", "ADC2 · Channel 0", "Its voltage is in the Circuit tab"] {
         assert!(wired.contains(line), "missing {line} in {wired}");
     }
     assert!(!wired.contains("Firmware ADC2 restricted by installed driver"), "{wired}");
@@ -582,7 +452,7 @@ fn gpio_hover_tooltips_report_esp_direction_and_adc_capability() {
         assert!(no_adc.contains(line), "missing {line} in {no_adc}");
     }
     assert!(
-        !no_adc.contains("Standalone analog analysis available") && !no_adc.contains("ADC1 · Channel"),
+        !no_adc.contains("Its voltage is in the Circuit tab") && !no_adc.contains("ADC1 · Channel"),
         "{no_adc}"
     );
 
@@ -604,7 +474,7 @@ fn gpio_hover_tooltips_report_esp_direction_and_adc_capability() {
         "Digital input/output",
         "ADC2 · Channel 0",
         "Firmware ADC2 restricted by installed driver",
-        "Standalone analog analysis available",
+        "Its voltage is in the Circuit tab",
     ] {
         assert!(c3_tip.contains(line), "missing {line} in {c3_tip}");
     }

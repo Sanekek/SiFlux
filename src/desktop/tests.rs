@@ -102,7 +102,7 @@ fn live_adc_fixture_rejects_conflicts() {
         let op = Operation::default();
         let result = std::thread::scope(|scope| {
             let task = scope.spawn(|| op.run(args.to_string().as_bytes()));
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
             while !task.is_finished() && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }

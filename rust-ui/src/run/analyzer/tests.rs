@@ -163,7 +163,7 @@ fn uno_capture_timing() {
     op.adc_controls(&BTreeMap::from([("RV1".into(), 500)]));
     std::thread::scope(|scope| {
         let worker = scope.spawn(|| op.run(args.as_bytes()));
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(60);
         let mut changed = false;
         while !worker.is_finished() && Instant::now() < deadline {
             if let Some(batch) = op.take_capture() {

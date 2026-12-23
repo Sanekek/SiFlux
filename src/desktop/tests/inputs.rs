@@ -210,52 +210,24 @@ fn avr_adc_plans() {
     }
 }
 
-#[test]
-#[ignore = "simulator avr: ADC on boards 1, 4, 7 and so on"]
-fn firmware_avr_adc_1() -> Result<()> {
-    firmware_avr_adc(0)
-}
-
-#[test]
-#[ignore = "simulator avr: ADC on boards 2, 5, 8 and so on"]
-fn firmware_avr_adc_2() -> Result<()> {
-    firmware_avr_adc(1)
-}
-
-#[test]
-#[ignore = "simulator avr: ADC on boards 3, 6, 9 and so on"]
-fn firmware_avr_adc_3() -> Result<()> {
-    firmware_avr_adc(2)
-}
-
-/// Checks every third board. Together the tests check all of them, and they can run at once.
-fn firmware_avr_adc(first: usize) -> Result<()> {
+pub(super) fn firmware_avr_adc(board: &crate::boards::Board) -> Result<()> {
     let tools = live::wiring_test_tools()?;
-    assert_eq!(avr_boards().count(), 19);
-    for board in avr_boards().skip(first).step_by(3) {
-        let (graph, count, reference) = adc_graph(board);
-        let serial = if matches!(board.id, "leonardo" | "micro") { "Serial1" } else { "Serial" };
-        let source = format!(
-            "void setup(){{{serial}.begin(9600);for(int i=0;i<{count};i++){serial}.println(analogRead(A0+i));}} void loop(){{}}"
-        );
-        let (sketch, _) = prepared(&serde_json::to_vec(
-            &json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"probe":0,"circuit":graph}),
-        )?)?;
-        let control = Control { diagnostics: Some(Default::default()), ..Default::default() };
-        let result = tools.desktop(&control, &sketch);
-        eprintln!("{} {}", board.id, control.diagnostics.unwrap().into_inner().unwrap());
-        let result = result?;
-        let expected: String =
-            (1..=count as u32).map(|i| format!("{}\r\n", (200 * i * 1024 / reference).min(1023))).collect();
-        assert_eq!(
-            result["probe"]["uart"],
-            json!(expected.as_bytes()),
-            "{} {:?}",
-            board.id,
-            result["probe"]["uart"]
-        );
-        eprintln!("{} verified {count} inputs at {reference} mV {}", board.id, result["run"]);
-    }
+    let (graph, count, reference) = adc_graph(board);
+    let serial = if matches!(board.id, "leonardo" | "micro") { "Serial1" } else { "Serial" };
+    let source = format!(
+        "void setup(){{{serial}.begin(9600);for(int i=0;i<{count};i++){serial}.println(analogRead(A0+i));}} void loop(){{}}"
+    );
+    let (sketch, _) = prepared(&serde_json::to_vec(
+        &json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"probe":0,"circuit":graph}),
+    )?)?;
+    let control = Control { diagnostics: Some(Default::default()), ..Default::default() };
+    let result = tools.desktop(&control, &sketch);
+    eprintln!("{} {}", board.id, control.diagnostics.unwrap().into_inner().unwrap());
+    let result = result?;
+    let expected: String =
+        (1..=count as u32).map(|i| format!("{}\r\n", (200 * i * 1024 / reference).min(1023))).collect();
+    assert_eq!(result["probe"]["uart"], json!(expected.as_bytes()), "{} {:?}", board.id, result["probe"]["uart"]);
+    eprintln!("{} verified {count} inputs at {reference} mV {}", board.id, result["run"]);
     Ok(())
 }
 
@@ -374,112 +346,87 @@ fn contact_polarity_and_required_resistors() {
 }
 
 #[test]
-#[ignore = "simulator avr: input modes and pulls on boards 1, 4, 7 and so on"]
-fn firmware_input_modes_avr_1() -> Result<()> {
-    firmware_input_modes(avr_boards().step_by(3))
-}
-
-#[test]
-#[ignore = "simulator avr: input modes and pulls on boards 2, 5, 8 and so on"]
-fn firmware_input_modes_avr_2() -> Result<()> {
-    firmware_input_modes(avr_boards().skip(1).step_by(3))
-}
-
-#[test]
-#[ignore = "simulator avr: input modes and pulls on boards 3, 6, 9 and so on"]
-fn firmware_input_modes_avr_3() -> Result<()> {
-    firmware_input_modes(avr_boards().skip(2).step_by(3))
-}
-
-#[test]
 #[ignore = "simulator esp32: input modes and pulls on classic ESP32 boards"]
 fn firmware_input_modes_esp32() -> Result<()> {
-    firmware_input_modes(esp_boards(0))
+    esp_boards(0).try_for_each(firmware_input_modes)
 }
 
 #[test]
 #[ignore = "simulator esp32: input modes and pulls on ESP32-S2"]
 fn firmware_input_modes_s2() -> Result<()> {
-    firmware_input_modes(esp_boards(2))
+    esp_boards(2).try_for_each(firmware_input_modes)
 }
 
 #[test]
 #[ignore = "simulator esp32: input modes and pulls on ESP32-S3"]
 fn firmware_input_modes_s3() -> Result<()> {
-    firmware_input_modes(esp_boards(9))
+    esp_boards(9).try_for_each(firmware_input_modes)
 }
 
 #[test]
 #[ignore = "simulator esp32: input modes and pulls on ESP32-C3"]
 fn firmware_input_modes_c3() -> Result<()> {
-    firmware_input_modes(esp_boards(5))
+    esp_boards(5).try_for_each(firmware_input_modes)
 }
 
 #[test]
 #[ignore = "simulator esp32: input modes and pulls on ESP32-C6"]
 fn firmware_input_modes_c6() -> Result<()> {
-    firmware_input_modes(esp_boards(13))
-}
-
-fn avr_boards() -> impl Iterator<Item = &'static crate::boards::Board> {
-    crate::boards::BOARDS.iter().filter(|board| !matches!(board.pins, crate::boards::Pins::Esp32(_)))
+    esp_boards(13).try_for_each(firmware_input_modes)
 }
 
 fn esp_boards(chip: u16) -> impl Iterator<Item = &'static crate::boards::Board> {
     crate::boards::BOARDS.iter().filter(move |board| board.pins == crate::boards::Pins::Esp32(chip))
 }
 
-fn firmware_input_modes(boards: impl Iterator<Item = &'static crate::boards::Board>) -> Result<()> {
-    for board in boards {
-        let esp = crate::design::esp_gpio(board.id).is_some();
-        let tools = if esp { live::esp_wiring_tools()? } else { live::wiring_test_tools()? };
-        let prefix = if esp { "GPIO" } else { "D" };
-        let mode = if esp { "INPUT_PULLDOWN" } else { "INPUT" };
-        let mut cases = vec![("INPUT_PULLUP", mode, None)];
-        if matches!(board.id, "uno" | "esp32") {
-            cases.extend([
-                ("INPUT", mode, Some("Floating input")),
-                (
-                    "INPUT_PULLUP",
-                    "INPUT_PULLUP",
-                    Some(if esp { "Incompatible pull direction" } else { "Opposing pulls" }),
-                ),
-            ]);
+pub(super) fn firmware_input_modes(board: &crate::boards::Board) -> Result<()> {
+    let esp = crate::design::esp_gpio(board.id).is_some();
+    let tools = if esp { live::esp_wiring_tools()? } else { live::wiring_test_tools()? };
+    let prefix = if esp { "GPIO" } else { "D" };
+    let mode = if esp { "INPUT_PULLDOWN" } else { "INPUT" };
+    let mut cases = vec![("INPUT_PULLUP", mode, None)];
+    if matches!(board.id, "uno" | "esp32") {
+        cases.extend([
+            ("INPUT", mode, Some("Floating input")),
+            (
+                "INPUT_PULLUP",
+                "INPUT_PULLUP",
+                Some(if esp { "Incompatible pull direction" } else { "Opposing pulls" }),
+            ),
+        ]);
+    }
+    for (up, down, expected) in cases {
+        let source = format!(
+            "void setup() {{pinMode(4,{up});pinMode(5,{down});pinMode(13,OUTPUT);}}\nvoid loop() {{digitalWrite(13,digitalRead(4) && digitalRead(5));delay(1);}}"
+        );
+        let (sketch, _) = prepared(&serde_json::to_vec(
+            &json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"probe":5,"circuit":mixed(board.id,!esp)}),
+        )?)?;
+        let control = Control { diagnostics: Some(Default::default()), ..Default::default() };
+        let result = tools.desktop(&control, &sketch);
+        let log = control.diagnostics.unwrap().into_inner().unwrap();
+        eprintln!("{} {up} {down} {log}", board.id);
+        if let Some(reason) = expected {
+            let error = result.err().map(|e| e.to_string()).unwrap_or_default();
+            assert!(error.contains(reason) || log.contains(reason), "{error}");
+            continue;
         }
-        for (up, down, expected) in cases {
-            let source = format!(
-                "void setup() {{pinMode(4,{up});pinMode(5,{down});pinMode(13,OUTPUT);}}\nvoid loop() {{digitalWrite(13,digitalRead(4) && digitalRead(5));delay(1);}}"
-            );
-            let (sketch, _) = prepared(&serde_json::to_vec(
-                &json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"probe":5,"circuit":mixed(board.id,!esp)}),
-            )?)?;
-            let control = Control { diagnostics: Some(Default::default()), ..Default::default() };
-            let result = tools.desktop(&control, &sketch);
-            let log = control.diagnostics.unwrap().into_inner().unwrap();
-            eprintln!("{} {up} {down} {log}", board.id);
-            if let Some(reason) = expected {
-                let error = result.err().map(|e| e.to_string()).unwrap_or_default();
-                assert!(error.contains(reason) || log.contains(reason), "{error}");
-                continue;
-            }
-            let value = result?;
-            let pins = &value["probe"]["pins"];
-            eprintln!(
-                "{} {} {} {}",
-                value["run"],
-                pins[format!("{prefix}4")],
-                pins[format!("{prefix}5")],
-                pins[format!("{prefix}13")]
-            );
-            for pin in [4, 5, 13] {
-                let states = pins[format!("{prefix}{pin}")]["samples"].as_array().unwrap();
-                let levels =
-                    states.iter().filter(|s| s[1] == (pin == 13)).map(|s| s[2] == true).collect::<Vec<_>>();
-                if pin == 4 {
-                    assert_eq!(levels.last(), Some(&true));
-                } else {
-                    assert!(levels.ends_with(&[false, true, false]), "{states:?}");
-                }
+        let value = result?;
+        let pins = &value["probe"]["pins"];
+        eprintln!(
+            "{} {} {} {}",
+            value["run"],
+            pins[format!("{prefix}4")],
+            pins[format!("{prefix}5")],
+            pins[format!("{prefix}13")]
+        );
+        for pin in [4, 5, 13] {
+            let states = pins[format!("{prefix}{pin}")]["samples"].as_array().unwrap();
+            let levels = states.iter().filter(|s| s[1] == (pin == 13)).map(|s| s[2] == true).collect::<Vec<_>>();
+            if pin == 4 {
+                assert_eq!(levels.last(), Some(&true));
+            } else {
+                assert!(levels.ends_with(&[false, true, false]), "{states:?}");
             }
         }
     }

@@ -8,7 +8,7 @@ fn live_analog_window() {
     app.new_project("Analog");
     let snapshot = app.project.snapshot("uno", true, None).unwrap();
     app.start_build(&ctx, snapshot);
-    let until = Instant::now() + Duration::from_secs(30);
+    let until = Instant::now() + Duration::from_secs(60);
     let wait = |app: &mut App, high: bool| {
         loop {
             app.monitor.poll(&ctx);

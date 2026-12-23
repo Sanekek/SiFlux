@@ -13,6 +13,8 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parents[1]
@@ -20,17 +22,17 @@ JOBS = 3
 SKIP = {"cores", "desktop-history", "runs", "avr-wiring", "esp-wiring"}
 
 
-def wanted(kind, name_filter):
+def wanted(kind):
     pattern = re.compile(rf'#\[ignore = "simulator {kind}: [^"]*"\](?:\s*#\[[^\n]*\])*\s*(?:pub )?fn (\w+)')
     names = set()
     for folder in ("src", "rust-ui/src", "tests"):
         for path in (BASE / folder).rglob("*.rs"):
             names.update(pattern.findall(path.read_text(encoding="utf-8")))
-    return {name for name in names if name_filter in name}
+    return names
 
 
 def binaries():
-    build = subprocess.run(["cargo", "test", "--workspace", "--locked", "--offline", "--no-run",
+    build = subprocess.run(["cargo", "test", "-p", "embedded-lab", "-p", "siflux", "--locked", "--offline", "--no-run",
                             "--message-format=json"], cwd=BASE, stdout=subprocess.PIPE, check=True)
     for line in build.stdout.splitlines():
         message = json.loads(line)
@@ -45,6 +47,17 @@ def tests(names):
             name = line.removesuffix(": test")
             if name != line and name.split("::")[-1] in names:
                 yield binary, folder, name
+
+
+def grouped(found):
+    """Tests of one board stay together, so that only the first of them compiles its core."""
+    groups = {}
+    # Cargo lists the binaries in any order, but all computers have to split the tests alike.
+    for binary, folder, name in sorted(found, key=lambda test: (test[1], test[2]), reverse=True):
+        board = name.rpartition("::")[0] if "::boards::" in name else None
+        groups.setdefault((folder, board or name), []).append((binary, folder, name))
+    # The boards take about equally long. They come last, so that no slow test runs alone at the end.
+    return sorted(groups.values(), key=lambda group: "::boards::" in group[0][2])
 
 
 def part(text):
@@ -82,6 +95,17 @@ def clone(source, target, kind):
             shutil.copy2(item, target)
 
 
+def run_test(test, root):
+    binary, folder, name = test
+    start = time.monotonic()
+    result = subprocess.run([binary, name, "--exact", "--ignored", "--nocapture"], cwd=folder,
+                            env=os.environ | {"SIFLUX_TOOLS": str(root)}, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    verdict = "ok    " if result.returncode == 0 else "FAILED"
+    print(f"{verdict} {time.monotonic() - start:5.1f} s  {name}", flush=True)
+    return result.returncode, name, result.stdout
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("kind", nargs="?", choices=("avr", "esp32", "code"), default="avr")
@@ -90,11 +114,9 @@ def main():
     options = parser.parse_args()
     kind, (number, parts) = options.kind, options.part
     source = installation()
-    # Cargo lists the binaries in any order, but all computers have to split the tests alike.
-    # The names of the slowest AVR tests come last. They start first, so that none runs alone at the end.
-    queue = sorted(tests(wanted(kind, options.name_filter)), key=lambda test: (test[1], test[2]), reverse=True)
+    found = [test for test in tests(wanted(kind)) if options.name_filter in test[2]]
     # Neighbours are often alike and slow, so they go to different parts.
-    queue = queue[number - 1 :: parts]
+    queue = grouped(found)[number - 1 :: parts]
     if not queue:
         raise SystemExit("No matching tests")
     # Unwind on kill, so the copies are removed.
@@ -105,23 +127,25 @@ def main():
         for root in free:
             clone(source, root, kind)
 
-        def run(test):
-            binary, folder, name = test
+        stopped = threading.Event()
+
+        def run(group):
             root = free.pop()
             try:
-                result = subprocess.run([binary, name, "--exact", "--ignored", "--nocapture"], cwd=folder,
-                                        env=os.environ | {"SIFLUX_TOOLS": str(root)}, stdin=subprocess.DEVNULL,
-                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                return [run_test(test, root) for test in group if not stopped.is_set()]
             finally:
                 free.append(root)
-            print("ok    " if result.returncode == 0 else "FAILED", name, flush=True)
-            return result.returncode, name, result.stdout
 
         with concurrent.futures.ThreadPoolExecutor(len(free)) as pool:
-            failed = [r for r in pool.map(run, queue) if r[0]]
+            try:
+                results = [result for group in pool.map(run, queue) for result in group]
+            finally:
+                # When interrupted, no other test of a board starts.
+                stopped.set()
+    failed = [result for result in results if result[0]]
     for _, name, output in failed:
         print(f"\n--- {name}\n{output[-6000:]}")
-    print(f"{len(queue) - len(failed)} passed, {len(failed)} failed")
+    print(f"{len(results) - len(failed)} passed, {len(failed)} failed")
     return bool(failed)
 
 

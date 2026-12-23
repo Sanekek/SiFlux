@@ -17,12 +17,81 @@ fn canvas_pointer_wires_and_undo() {
     app.draft_due = Some(Instant::now());
     frame(&mut app, &ctx, vec![]);
     assert_eq!(app.book.draft().unwrap().as_ref(), Some(&app.project));
-    dialog_click(&mut app, &ctx, "Undo");
+    let wired = app.project.clone();
+    tool_click(&mut app, &ctx, "Undo");
     assert!(app.draft_due.is_some());
     app.draft_due = Some(Instant::now());
     frame(&mut app, &ctx, vec![]);
     assert!(app.book.draft().unwrap().is_none());
     assert_eq!(app.project.graph.as_ref().unwrap()["wires"], json!([]));
+    let empty = app.project.clone();
+    tool_click(&mut app, &ctx, "Redo");
+    assert_eq!(app.project, wired);
+    let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+    for (pressed, modifiers, expected) in [
+        (Key::Z, Modifiers::CTRL, &empty),
+        (Key::Z, ctrl_shift, &wired),
+        (Key::Z, ctrl_shift, &wired),
+        (Key::Z, Modifiers::CTRL, &empty),
+        (Key::Y, Modifiers::CTRL, &wired),
+    ] {
+        frame(&mut app, &ctx, vec![key(pressed, modifiers)]);
+        assert_eq!(&app.project, expected, "{pressed:?} {modifiers:?}");
+    }
+}
+
+#[test]
+fn circuit_tools_are_icons_with_hints_and_fit_beside_the_code() {
+    let (_fixture, mut app, ctx) = desktop();
+    ctx.style_mut(|s| {
+        s.interaction.tooltip_delay = 0.;
+        s.interaction.show_tooltips_only_when_still = false;
+    });
+    app.replace(Project::new("RGB"), false).unwrap();
+    let shown = dialog_labels(&mut app, &ctx);
+    for name in ["Undo", "Redo", "Rotate", "Reset view", "Free placement", "Clear wires"] {
+        assert!(!shown.lines().any(|line| line == name), "{name} in {shown}");
+    }
+    let tool = |name: &str| ctx.read_response(Id::new(("circuit-tool", name))).unwrap();
+    for (name, hint, enabled) in [
+        ("Undo", "Undo · Ctrl+Z", false),
+        ("Redo", "Redo · Ctrl+Shift+Z", false),
+        ("Free placement", "Free placement", true),
+        ("Reset view", "Reset view", true),
+    ] {
+        assert_eq!(tool(name).enabled(), enabled, "{name}");
+        frame(&mut app, &ctx, vec![Event::PointerMoved(tool(name).rect.center())]);
+        for _ in 0..10 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let shown = labels(frame(&mut app, &ctx, vec![]));
+        assert!(shown.contains(hint), "{hint} missing from {shown}");
+    }
+    assert!(!app.canvas.free);
+    tool_click(&mut app, &ctx, "Free placement");
+    assert!(app.canvas.free);
+
+    // The least width of the wiring, with every icon.
+    let mut canvas = crate::canvas::Canvas::load(app.project.graph.as_ref().unwrap()).unwrap();
+    canvas.diff_available = true;
+    let mut graph = app.project.graph.clone().unwrap();
+    let narrow = Context::default();
+    theme::setup(&narrow);
+    let area = Rect::from_min_size(Pos2::ZERO, vec2(270., 400.));
+    for _ in 0..2 {
+        let input = RawInput { screen_rect: Some(area), ..Default::default() };
+        let _ = narrow.run(input, |ctx| {
+            CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+                canvas.draw(ui, &mut graph, Default::default(), false, &mut Default::default());
+            });
+        });
+    }
+    let mut right = 0.;
+    for name in ["Undo", "Redo", "Last circuit diff", "Free placement", "Reset view"] {
+        let rect = narrow.read_response(Id::new(("circuit-tool", name))).unwrap().rect;
+        assert!(rect.left() >= right && area.contains_rect(rect), "{name} at {rect}");
+        right = rect.right();
+    }
 }
 
 #[test]
@@ -305,7 +374,7 @@ fn last_circuit_diff_survives_sketch_changes_and_is_read_only() {
     assert!(app.agent.status.contains("wiring unchanged"));
     let applied = app.project.clone();
     frame(&mut app, &ctx, vec![]);
-    dialog_click(&mut app, &ctx, "Circuit diff");
+    tool_click(&mut app, &ctx, "Last circuit diff");
     assert!(matches!(app.dialog, Some(Dialog::CircuitDiff)));
     let labels = dialog_labels(&mut app, &ctx);
     let named = |s| labels.lines().any(|line| line == s);

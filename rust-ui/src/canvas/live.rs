@@ -212,34 +212,6 @@ impl Canvas {
             contacts.place(&self.info);
         }
     }
-    pub(super) fn live_toolbar(&mut self, ui: &mut Ui, contacts: &mut Contacts) -> Rect {
-        self.begin_live(contacts);
-        let r = ui.max_rect();
-        let area = Rect::from_min_max(r.min + vec2(6. + self.bar_inset, 5.), r.right_top() + vec2(-6., 38.));
-        let mut bar = pane(ui, area, "live-bar");
-        bar.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.;
-            ui.spacing_mut().button_padding.x = 6.;
-            if ui.button("Pins").on_hover_text("Open Pin inspector").clicked() {
-                self.show_inspector = true;
-            }
-            if ui.button(if contacts.paused { "Resume" } else { "Pause" }).clicked() {
-                contacts.paused = !contacts.paused;
-            }
-            if ui.button("Restart").clicked() {
-                contacts.restart = true;
-            }
-            if ui.button(if area.width() < 286. { "Fit" } else { "Reset view" }).clicked() {
-                self.live.auto_fit = true;
-            }
-        });
-        let board = Rect::from_min_max(r.min + vec2(0., 40.), r.max);
-        if self.live.auto_fit && board.is_positive() && self.live.drag.is_none() {
-            self.fit_scene(board, 2.5);
-        }
-        board
-    }
-
     pub(super) fn live_controls(
         &mut self,
         ui: &mut Ui,

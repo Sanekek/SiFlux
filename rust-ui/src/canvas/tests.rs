@@ -162,6 +162,36 @@ fn captions_keep_designators_and_values_but_not_part_names() {
     assert_eq!(caption("D1"), "D1  Red");
 }
 
+#[test]
+fn redo_repeats_what_undo_took_back_until_the_next_change() {
+    let (mut c, mut g) = setup();
+    let mut states = vec![g.clone()];
+    for x in [600, 640, 680] {
+        c.edit(&mut g, |_, next| next["layout"]["r1"] = json!([x, 40]));
+        states.push(g.clone());
+    }
+    assert!(!c.enabled(Command::Redo));
+    for state in states[..3].iter().rev() {
+        c.execute(&mut g, Command::Undo);
+        assert_eq!(&g, state);
+    }
+    assert!(!c.enabled(Command::Undo));
+    for state in &states[1..] {
+        c.execute(&mut g, Command::Redo);
+        assert_eq!(&g, state);
+    }
+    c.execute(&mut g, Command::Redo);
+    assert_eq!(g, states[3]);
+    c.execute(&mut g, Command::Undo);
+    // A rejected change keeps both histories. A new one ends Redo.
+    c.edit(&mut g, |_, next| next["wires"] = json!([["r1.9", "uno.GND"]]));
+    assert!(!c.error.is_empty() && c.enabled(Command::Redo));
+    c.edit(&mut g, |_, next| next["layout"]["r1"] = json!([500, 40]));
+    assert!(!c.enabled(Command::Redo));
+    c.execute(&mut g, Command::Undo);
+    assert_eq!(g, states[2]);
+}
+
 fn setup() -> (Canvas, Value) {
     let graph = crate::project::Project::new("RGB").graph.unwrap();
     (Canvas::load(&graph).unwrap(), graph)
@@ -261,4 +291,26 @@ fn all_library_parts_have_slots_and_pin_targets() {
     assert_eq!(fixture["version"], 2);
     c.execute(&mut fixture, Command::Undo);
     assert_eq!(fixture["version"], 1);
+}
+
+#[test]
+fn the_pin_mode_fits_between_the_icons_beside_the_code() {
+    let mut graph =
+        json!({"version":2,"parts":{"uno":"ESP esp32"},"layout":{"uno":[0,0]},"wires":[],"esp_adc":[36]});
+    let mut canvas = Canvas::load(&graph).unwrap();
+    canvas.diff_available = true;
+    canvas.pending = Some("uno.GPIO36".into());
+    let ctx = Context::default();
+    crate::theme::setup(&ctx);
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(270., 400.));
+    let mut output = FullOutput::default();
+    for _ in 0..2 {
+        output = ctx.run(RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
+            CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+                canvas.draw(ui, &mut graph, Default::default(), false, &mut Default::default());
+            });
+        });
+    }
+    let (_, rect, clip) = crate::tests::text_shapes(output).find(|(text, ..)| text == "Use digital").unwrap();
+    assert!(rect.height() < 20. && clip.contains_rect(rect), "{rect} in {clip}");
 }

@@ -194,33 +194,33 @@ impl App {
         let idle = !self.monitor.busy();
         let source = !self.wiring && !self.active.is_empty();
         for (name, key, cmd) in [
-            ("Undo", "Ctrl+Z", Some(Command::Undo)),
-            ("Redo", "Ctrl+Shift+Z", None),
-            ("Cut", "Ctrl+X", Some(Command::Cut)),
-            ("Copy", "Ctrl+C", Some(Command::Copy)),
-            ("Paste", "Ctrl+V", Some(Command::Paste)),
-            ("Select all", "Ctrl+A", Some(Command::SelectAll)),
+            ("Undo", "Ctrl+Z", Command::Undo),
+            ("Redo", "Ctrl+Shift+Z", Command::Redo),
+            ("Cut", "Ctrl+X", Command::Cut),
+            ("Copy", "Ctrl+C", Command::Copy),
+            ("Paste", "Ctrl+V", Command::Paste),
+            ("Select all", "Ctrl+A", Command::SelectAll),
         ] {
             if name == "Cut" {
                 separator(ui)
             }
-            let enabled = source || self.wiring && idle && cmd.is_some_and(|c| self.canvas.enabled(c));
+            let enabled = source || self.wiring && idle && self.canvas.enabled(cmd);
             if !item(ui, name, key, enabled) {
                 continue;
             }
             if self.wiring {
-                self.canvas.command = cmd;
+                self.canvas.command = Some(cmd);
                 continue;
             }
             self.editor.focus();
             match cmd {
-                Some(Command::Cut) => ui.ctx().send_viewport_cmd(ViewportCommand::RequestCut),
-                Some(Command::Copy) => ui.ctx().send_viewport_cmd(ViewportCommand::RequestCopy),
-                Some(Command::Paste) => ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste),
+                Command::Cut => ui.ctx().send_viewport_cmd(ViewportCommand::RequestCut),
+                Command::Copy => ui.ctx().send_viewport_cmd(ViewportCommand::RequestCopy),
+                Command::Paste => ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste),
                 _ => {
                     let (key, modifiers) = match cmd {
-                        Some(Command::SelectAll) => (Key::A, Modifiers::COMMAND),
-                        None => (Key::Z, Modifiers::COMMAND | Modifiers::SHIFT),
+                        Command::SelectAll => (Key::A, Modifiers::COMMAND),
+                        Command::Redo => (Key::Z, Modifiers::COMMAND | Modifiers::SHIFT),
                         _ => (Key::Z, Modifiers::COMMAND),
                     };
                     self.editor.press(key, modifiers);

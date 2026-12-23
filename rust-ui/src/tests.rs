@@ -177,7 +177,7 @@ fn click(app: &mut App, ctx: &Context, pos: Pos2) {
     }
 }
 
-fn text_shapes(output: FullOutput) -> impl Iterator<Item = (String, Rect, Rect)> {
+pub(super) fn text_shapes(output: FullOutput) -> impl Iterator<Item = (String, Rect, Rect)> {
     output.shapes.into_iter().filter_map(|s| match s.shape {
         Shape::Text(t) => {
             Some((t.galley.text().to_owned(), Rect::from_min_size(t.pos, t.galley.size()), s.clip_rect))
@@ -213,6 +213,14 @@ fn sidebar_click(app: &mut App, ctx: &Context, label: &str) {
     frame(app, ctx, vec![]);
     let rect = ctx.read_response(Id::new(("sidebar", label))).unwrap().rect;
     click(app, ctx, rect.center());
+}
+
+/// Clicks an icon above the wiring.
+fn tool_click(app: &mut App, ctx: &Context, name: &str) {
+    frame(app, ctx, vec![]);
+    let tool = ctx.read_response(Id::new(("circuit-tool", name))).unwrap();
+    assert!(tool.enabled(), "{name} is disabled");
+    click(app, ctx, tool.rect.center());
 }
 
 fn dialog_click(app: &mut App, ctx: &Context, label: &str) {

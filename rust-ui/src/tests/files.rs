@@ -27,7 +27,7 @@ fn circuit_context_menus_edit_only_the_clicked_target() {
 
     let part = app.canvas.test_pins["pull.1"].lerp(app.canvas.test_pins["pull.2"], 0.5);
     let menu = right_click(&mut app, &ctx, part);
-    for label in ["Cut", "Copy", "Paste", "Rotate", "Delete", "Undo", "Select all"] {
+    for label in ["Cut", "Copy", "Paste", "Rotate", "Delete", "Undo", "Redo", "Select all"] {
         assert!(menu.lines().any(|s| s == label), "missing {label} in {menu}");
     }
     dialog_click(&mut app, &ctx, "Copy");
@@ -56,7 +56,7 @@ fn background_menu_follows_the_current_circuit_selection() {
             frame(&mut app, &ctx, vec![key(Key::A, Modifiers::CTRL)]);
         }
         let menu = right_click(&mut app, &ctx, background);
-        for label in ["Cut", "Copy", "Paste", "Rotate", "Delete", "Undo", "Select all"] {
+        for label in ["Cut", "Copy", "Paste", "Rotate", "Delete", "Undo", "Redo", "Select all"] {
             assert!(menu.lines().any(|s| s == label), "missing {label} in {menu}");
         }
         dialog_click(&mut app, &ctx, "Rotate");
@@ -232,7 +232,8 @@ fn opening_circuit_from_files_keeps_tree_and_hides_empty_design_prompt() {
     file_menu(&mut app, &ctx, 188.);
     dialog_click(&mut app, &ctx, "Open");
     let text = dialog_labels(&mut app, &ctx);
-    assert!(app.wiring && text.contains("circuit.json") && text.contains("Free placement"));
+    assert!(app.wiring && text.contains("circuit.json"));
+    assert!(ctx.read_response(Id::new(("circuit-tool", "Free placement"))).is_some());
     assert!(!text.contains("Add a button, switch or LED"));
     click(&mut app, &ctx, pos2(90., 158.));
     assert!(!app.wiring);

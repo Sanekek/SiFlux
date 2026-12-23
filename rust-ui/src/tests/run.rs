@@ -214,9 +214,9 @@ fn live_circuit_master_volume_follows_output_pause_and_stop() {
     let gain = app.sound.requested_gain();
     assert!(gain > 50, "{gain}");
     click(&mut app, &ctx, control("circuit-volume"));
-    dialog_click(&mut app, &ctx, "Pause");
+    tool_click(&mut app, &ctx, "Pause");
     assert_eq!(app.sound.requested_gain(), 0);
-    dialog_click(&mut app, &ctx, "Resume");
+    tool_click(&mut app, &ctx, "Pause");
     assert_eq!(app.sound.requested_gain(), gain);
     app.wiring = false;
     frame(&mut app, &ctx, vec![]);

@@ -1,8 +1,9 @@
 """Run the ignored simulator tests against disposable copies of the installed tools.
 
-    python3 tests/simulator.py [avr|esp32|code] [NAME_FILTER]
+    python3 tests/simulator.py [avr|esp32|code] [NAME_FILTER] [--part 1/3]
 
-Real compilers and simulators run offline. The installation itself is only read."""
+Several computers can share the tests: each one runs another part of them. Real compilers and simulators run offline. The installation itself is only read."""
+import argparse
 import concurrent.futures
 import json
 import os
@@ -46,6 +47,13 @@ def tests(names):
                 yield binary, folder, name
 
 
+def part(text):
+    match = re.fullmatch(r"([1-9]\d?)/([1-9]\d?)", text)
+    if not match or int(match[1]) > int(match[2]):
+        raise argparse.ArgumentTypeError("use 1/3, 2/3 or 3/3 for three parts")
+    return int(match[1]), int(match[2])
+
+
 def installation():
     if sys.platform == "win32":
         data = os.environ["LOCALAPPDATA"]
@@ -75,11 +83,18 @@ def clone(source, target, kind):
 
 
 def main():
-    kind = sys.argv[1] if len(sys.argv) > 1 else "avr"
-    if kind not in ("avr", "esp32", "code"):
-        raise SystemExit(__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("kind", nargs="?", choices=("avr", "esp32", "code"), default="avr")
+    parser.add_argument("name_filter", nargs="?", default="")
+    parser.add_argument("--part", type=part, default=(1, 1))
+    options = parser.parse_args()
+    kind, (number, parts) = options.kind, options.part
     source = installation()
-    queue = list(tests(wanted(kind, sys.argv[2] if len(sys.argv) > 2 else "")))
+    # Cargo lists the binaries in any order, but all computers have to split the tests alike.
+    # The names of the slowest AVR tests come last. They start first, so that none runs alone at the end.
+    queue = sorted(tests(wanted(kind, options.name_filter)), key=lambda test: (test[1], test[2]), reverse=True)
+    # Neighbours are often alike and slow, so they go to different parts.
+    queue = queue[number - 1 :: parts]
     if not queue:
         raise SystemExit("No matching tests")
     # Unwind on kill, so the copies are removed.

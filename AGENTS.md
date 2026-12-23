@@ -48,7 +48,8 @@ cargo test --workspace --offline
 | Docs | `python3 tools/check_docs.py` |
 
 `simulator.py` runs real compilers and simulators on a disposable copy of the
-installed tools, so it is always safe. Other ignored tests name what they need:
+installed tools, so it is always safe. `--part 1/3` runs a third of the tests; CI
+shares them between machines that way. Other ignored tests name what they need:
 `host` (a local program), `network`, `benchmark` or `account` (ask first).
 
 ## Code

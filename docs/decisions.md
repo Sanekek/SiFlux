@@ -18,6 +18,7 @@ here.
 | Debugger | Reads the compiler's debug information with gimli, inside the app | GDB is GPL, bigger, and would need a protocol and another process |
 | Debugger builds | A separate, less optimized build only for runs that use the debugger | Normal runs and uploads stay the same program |
 | ESP32 simulation | Espressif QEMU in its own process, until [our own](roadmap.md#our-own-esp32-simulator-later) | Several chips and two CPU families are too much to rebuild for now. Contains crashes, keeps GPL code unlinked |
+| Compiled cores | Kept in the tool folder for later builds, by board, options and tool versions. On an ESP32 also by the headers of the sketch | The core is most of a build and the same for every sketch. Arduino CLI has a store of its own, but it mixes up normal and debugger builds |
 | Code editor | Our own view on egui, with our own colors and undo | The text field of egui slows down with long files and has no carets, folds or changes to review |
 | Code helper | clangd 23.1.0 as an optional download, with a small client of our own | It knows C++ better than anything we could write. LSP crates need async or cover far more |
 | Code helper's project | A private copy that joins the sketch like Arduino does | clangd cannot read `.ino` files, and it never sees settings in the user's folder |

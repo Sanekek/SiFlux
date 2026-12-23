@@ -228,7 +228,7 @@ pub(super) fn build(
     } else {
         None
     };
-    let (logs, ms) = run_compiler(
+    let Compiled { logs, ms, build, core_reused } = run_compiler(
         control,
         root,
         dir,
@@ -241,7 +241,7 @@ pub(super) fn build(
     )?;
     let work = dir.join("work");
     let load = |name: &str, limit| {
-        let path = work.join("build").join(name);
+        let path = build.join(name);
         check_unlinked(&path)?;
         read(&path, limit)
     };
@@ -251,7 +251,7 @@ pub(super) fn build(
     let mut result = json!({"schema":1,"run":run,"board":board.fqbn,"source_sha256":hashes,
         "cli_sha256":CLI_SHA256,"core":"esp32:esp32@3.3.12","build_args":board.args(&[]),
         "archives_sha256":sha(include_bytes!("../../tools/esp32-archives.json")),
-        "compile_ms":ms,"compile_logs":logs,"flash_bytes":image.len(),"flash_sha256":sha(&image),
+        "compile_ms":ms,"core_reused":core_reused,"compile_logs":logs,"flash_bytes":image.len(),"flash_sha256":sha(&image),
         "artifact":"blink.ino.bin","chip_id":chip,"simulation_requested":sketch.simulate});
     if control.diagnostics.is_some() {
         result["compiler_output"] = json!(process::redact_compiler_output(&logs, &root.join("esp32"), &work));

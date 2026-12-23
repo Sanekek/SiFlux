@@ -17,7 +17,7 @@ from pathlib import Path
 
 BASE = Path(__file__).resolve().parents[1]
 JOBS = 3
-SKIP = {"desktop-history", "runs", "avr-wiring", "esp-wiring"}
+SKIP = {"cores", "desktop-history", "runs", "avr-wiring", "esp-wiring"}
 
 
 def wanted(kind, name_filter):

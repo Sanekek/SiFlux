@@ -5,6 +5,7 @@ use crate::{
 };
 mod avr;
 mod clock;
+mod cores;
 pub mod debug;
 mod devices;
 use clock::Target;
@@ -61,19 +62,7 @@ impl Pins {
 }
 impl Board {
     fn args(self, properties: &[&'static str]) -> Vec<&'static str> {
-        let mut args = vec![
-            "compile",
-            "--config-file",
-            "local.yaml",
-            "--clean",
-            "--jobs",
-            "4",
-            "--fqbn",
-            self.fqbn,
-            "--build-path",
-            "build",
-            "blink",
-        ];
+        let mut args = vec!["compile", "--config-file", "local.yaml", "--jobs", "4", "--fqbn", self.fqbn, "blink"];
         args.extend(properties.iter().flat_map(|property| ["--build-property", property]));
         args
     }
@@ -252,12 +241,22 @@ pub struct Observation {
     pub digests: Value,
 }
 
+/// What Arduino CLI made of a sketch.
+struct Compiled {
+    logs: [process::Log; 2],
+    ms: u128,
+    /// The folder with the program.
+    build: PathBuf,
+    core_reused: bool,
+}
+
 struct Build {
     board: Board,
     /// What differs from the normal build of a sketch.
     properties: &'static [&'static str],
     logs: [process::Log; 2],
     build_ms: u128,
+    core_reused: bool,
     hex: Vec<u8>,
     flash: Vec<u8>,
     /// The program with its debug information, from a build for the debugger.
@@ -281,7 +280,7 @@ fn run_compiler(
     board: Board,
     properties: &[&'static str],
     deadline: Instant,
-) -> Result<([process::Log; 2], u128)> {
+) -> Result<Compiled> {
     let work = dir.join("work");
     fs::create_dir(&work)?;
     fs::create_dir(work.join("blink"))?;
@@ -290,7 +289,14 @@ fn run_compiler(
     let library_args = crate::library::stage(&work, libraries)?;
     let args: Vec<&str> =
         board.args(properties).into_iter().chain(library_args.iter().map(String::as_str)).collect();
-    fs::write(work.join("local.yaml"), r#"{"updater":{"enable_notification":false}}"#)?;
+    // Arduino CLI only takes a finished core if it can choose the folder for the build.
+    fs::write(
+        work.join("local.yaml"),
+        r#"{"updater":{"enable_notification":false},"build_cache":{"path":".","compilations_before_purge":0}}"#,
+    )?;
+    let mut core = cores::Core::new(root, board, &board.args(properties), tabs);
+    // If this fails, the build makes its own core.
+    let _ = core.give(&work);
     let esp_root = root.join("esp32");
     let data_root = if matches!(board.pins, Pins::Esp32(_)) { &esp_root } else { root };
     let build_start = Instant::now();
@@ -344,8 +350,14 @@ fn run_compiler(
     } else {
         process::run(control, data_root, &work, &tool(root, "arduino-cli"), &args, deadline)?
     };
-    let build_ms = build_start.elapsed().as_millis();
-    Ok((logs, build_ms))
+    let ms = build_start.elapsed().as_millis();
+    // The program is ready. If this fails, only the next build is slower.
+    let core_reused = core.keep(&work).unwrap_or(false);
+    let mut builds = fs::read_dir(work.join("sketches"))?;
+    let (Some(build), None) = (builds.next(), builds.next()) else {
+        return Err("Arduino CLI left no build".into());
+    };
+    Ok(Compiled { logs, ms, build: build?.path(), core_reused })
 }
 
 /// Bound on a program with its debug information.
@@ -375,7 +387,7 @@ fn compile(
     board.pins.check_variant(root)?;
     let work = dir.join("work");
     let mut properties = if debug { &debug::BUILD_PROPERTIES[..1] } else { &[] };
-    let (logs, build_ms) = loop {
+    let Compiled { logs, ms: build_ms, build, core_reused } = loop {
         match run_compiler(control, root, dir, source, tabs, libraries, board, properties, deadline) {
             Err(_) if properties.len() == 1 && failed_with(control, &["compile time integer constant"]) => {
                 properties = &debug::BUILD_PROPERTIES;
@@ -390,14 +402,15 @@ fn compile(
             result => break result?,
         }
     };
-    let elf = debug.then(|| read(&work.join("build/blink.ino.elf"), MAX_ELF)).transpose()?;
-    let hex = read(&work.join("build/blink.ino.hex"), 4 * board.flash_limit)?;
+    let elf = debug.then(|| read(&build.join("blink.ino.elf"), MAX_ELF)).transpose()?;
+    let hex = read(&build.join("blink.ino.hex"), 4 * board.flash_limit)?;
+    fs::write(work.join("blink.hex"), &hex)?;
     process::run(
         control,
         root,
         &work,
         &tool(root, OBJCOPY),
-        &["-I", "ihex", "-O", "binary", "build/blink.ino.hex", "flash.bin"],
+        &["-I", "ihex", "-O", "binary", "blink.hex", "flash.bin"],
         deadline,
     )?;
     let flash = read(&work.join("flash.bin"), board.flash_limit)?;
@@ -408,7 +421,7 @@ fn compile(
     fs::write(dir.join("blink.ino.hex"), &hex)?;
     fs::write(dir.join("flash.bin"), &flash)?;
     control.check(deadline)?;
-    Ok(Build { board, properties, logs, build_ms, hex, flash, elf })
+    Ok(Build { board, properties, logs, build_ms, core_reused, hex, flash, elf })
 }
 
 fn observe(
@@ -419,7 +432,7 @@ fn observe(
     source: &[u8],
     build: Build,
 ) -> Result<Observation> {
-    let Build { board, logs, build_ms, hex, flash, .. } = build;
+    let Build { board, logs, build_ms, core_reused, hex, flash, .. } = build;
     let target = Target::for_profile(board.id).ok_or("Unsupported D13 observer profile")?;
     fs::remove_dir_all(dir.join("work"))?;
     let start = Instant::now();
@@ -458,7 +471,7 @@ fn observe(
             "arduino_cli":CLI_SHA256,"hex":sha(&hex),"flash":sha(&flash),
             "trace":sha(&read(&dir.join("trace.json"),16_000_000)?),"uart":sha(&uart)},
         "flash_bytes_half_open":[0,flash.len()],"compile_logs":logs,
-        "wall_ms":{"compile":build_ms,"simulation":sim_ms}
+        "core_reused":core_reused,"wall_ms":{"compile":build_ms,"simulation":sim_ms}
     });
     if id == "desktop" {
         manifest["sha256"]["build_manifest"] = json!(sha(&read(&dir.join("build.json"), 16384)?));
@@ -612,7 +625,8 @@ impl Tools {
             .then(|| process::redact_compiler_output(&build.logs, &self.root, &dir.join("work")));
         let mut result = json!({"schema":1,"run":run,"board":sketch.board.fqbn,"source_sha256":hashes,
             "cli_sha256":CLI_SHA256,"core":"arduino:avr@1.8.8","build_args":sketch.board.args(build.properties),
-            "compile_ms":build.build_ms,"compile_logs":build.logs,"flash_bytes":build.flash.len(),
+            "compile_ms":build.build_ms,"core_reused":build.core_reused,"compile_logs":build.logs,
+            "flash_bytes":build.flash.len(),
             "flash_sha256":sha(&build.flash),"hex_sha256":sha(&build.hex),"simulation_requested":sketch.simulate,
             "debugger":sketch.debug});
         if let Some(output) = compiler_output {

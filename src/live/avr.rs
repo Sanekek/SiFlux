@@ -12,6 +12,7 @@ use crate::{
     desktop::{
         Contact, Panel, Sample, UartInput,
         capture::{Point, Recorder},
+        serial::LineEnd,
     },
     probe::Probe,
     process::Control,
@@ -22,8 +23,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Serial text that a check or the panel keeps.
-const TAIL: usize = 4096;
+/// Serial text that a check keeps.
+pub(super) const TAIL: usize = 4096;
+/// Serial text that waits for the panel, which may be hidden and not ask for a while.
+const PANEL_TAIL: usize = 65_536;
 /// Looks at the controls per simulated second.
 const RATE: u64 = 100;
 /// One solver block: 100 rows of 16 inputs in millivolts, 100 µs apart.
@@ -181,6 +184,8 @@ struct Bench {
     recorded: Option<u128>,
     points: Vec<Point>,
     serial: Vec<u8>,
+    /// Where lines end in `serial` and when.
+    lines: Vec<LineEnd>,
     fault: Option<String>,
 }
 
@@ -218,6 +223,7 @@ impl Bench {
             recorded: None,
             points: vec![],
             serial: vec![],
+            lines: vec![],
             fault: None,
         }
     }
@@ -268,7 +274,7 @@ impl Bench {
 
     /// Hand over the serial text and the recorded points.
     fn show(&mut self, control: &Control, recorder: &mut Recorder) -> Result<()> {
-        publish_serial(control, &std::mem::take(&mut self.serial));
+        publish_serial(control, &std::mem::take(&mut self.serial), &std::mem::take(&mut self.lines));
         // What follows can still change the last point.
         let settled = self.points.len().saturating_sub(1);
         recorder.append(self.points.drain(..settled))?;
@@ -350,9 +356,13 @@ impl Host for Bench {
         }
     }
 
-    fn serial(&mut self, _cycle: u64, uart: usize, byte: u8) {
+    fn serial(&mut self, cycle: u64, uart: usize, byte: u8) {
         if uart == self.target.uart() {
             self.serial.push(byte);
+            if byte == b'\n' {
+                let micros = u128::from(cycle) * 1_000_000 / u128::from(self.target.clock.hz());
+                self.lines.push((self.serial.len() as u64, micros as u64));
+            }
         }
     }
 
@@ -413,14 +423,17 @@ fn receive(avr: &mut Avr, uart: usize, control: &Control) -> Result<()> {
     Ok(())
 }
 
-/// Append serial output, of which the panel keeps the end.
-pub(super) fn publish_serial(control: &Control, bytes: &[u8]) {
+/// Append serial output, of which the panel keeps the end. The lines count from its first byte.
+fn publish_serial(control: &Control, bytes: &[u8], lines: &[LineEnd]) {
     if !bytes.is_empty()
         && let Ok(mut slot) = control.uart.lock()
     {
+        if let Ok(mut ends) = control.line_ends.lock() {
+            ends.add(lines.iter().map(|(after, micros)| (slot.0 + after, *micros)));
+        }
         slot.0 = slot.0.saturating_add(bytes.len() as u64);
         slot.1.extend_from_slice(bytes);
-        let excess = slot.1.len().saturating_sub(TAIL);
+        let excess = slot.1.len().saturating_sub(PANEL_TAIL);
         slot.1.drain(..excess);
     }
 }

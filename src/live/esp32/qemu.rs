@@ -47,12 +47,16 @@ pub fn board_uart_mode(board: &str) -> Option<EspUartMode> {
 const ESP_UART_TAIL_LIMIT: usize = 65_536;
 
 #[cfg(target_os = "linux")]
-fn push_uart_tail(control: &process::Control, chunk: &[u8]) {
+fn push_uart_tail(control: &process::Control, chunk: &[u8], now: Duration) {
     if chunk.is_empty() {
         return;
     }
     if let Ok(mut slot) = control.uart.lock() {
         slot.0 = slot.0.saturating_add(chunk.len() as u64);
+        if let Ok(mut ends) = control.line_ends.lock() {
+            // QEMU sends at any speed, so this is only the usual baud rate.
+            ends.arrived(chunk, slot.0, 115_200, now);
+        }
         if chunk.len() >= ESP_UART_TAIL_LIMIT {
             slot.1.clear();
             slot.1.extend_from_slice(&chunk[chunk.len() - ESP_UART_TAIL_LIMIT..]);
@@ -409,7 +413,8 @@ pub(super) fn run(
             )?;
             let mut probe = crate::probe::Probe::default();
             let mut tx_pump = UartTxPump::default();
-            let on_stdout = |chunk: &[u8]| push_uart_tail(control, chunk);
+            let started = Instant::now();
+            let on_stdout = |chunk: &[u8]| push_uart_tail(control, chunk, started.elapsed());
             super::super::set_build_progress(
                 control,
                 100,
@@ -637,13 +642,14 @@ mod tests {
     #[test]
     fn uart_tail_streams_incrementally_and_rotates() {
         let control = process::Control::default();
-        push_uart_tail(&control, b"");
+        push_uart_tail(&control, b"", Duration::from_secs(1));
         assert_eq!(*control.uart.lock().unwrap(), (0, vec![]));
-        push_uart_tail(&control, b"boot\r\n");
-        push_uart_tail(&control, b"READY\r\n");
+        push_uart_tail(&control, b"boot\r\n", Duration::from_secs(1));
+        push_uart_tail(&control, b"READY\r\n", Duration::from_secs(1));
         assert_eq!(*control.uart.lock().unwrap(), (13, b"boot\r\nREADY\r\n".to_vec()));
+        assert_eq!(control.line_ends.lock().unwrap().take(), [(6, 1_000_000), (13, 1_000_000)]);
         let filler = vec![b'A'; ESP_UART_TAIL_LIMIT - 4];
-        push_uart_tail(&control, &filler);
+        push_uart_tail(&control, &filler, Duration::from_secs(1));
         {
             let slot = control.uart.lock().unwrap();
             assert_eq!(slot.0, 13 + (ESP_UART_TAIL_LIMIT - 4) as u64);
@@ -652,7 +658,7 @@ mod tests {
             assert!(slot.1.ends_with(b"AAAA"));
         }
         let giant = [vec![b'B'; ESP_UART_TAIL_LIMIT], b"TAIL".to_vec()].concat();
-        push_uart_tail(&control, &giant);
+        push_uart_tail(&control, &giant, Duration::from_secs(1));
         {
             let slot = control.uart.lock().unwrap();
             assert_eq!(slot.1.len(), ESP_UART_TAIL_LIMIT);

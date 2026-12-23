@@ -237,7 +237,7 @@ impl App {
     pub fn reset_monitor(&mut self, wiring: bool) {
         let mut monitor = Monitor::initial(wiring);
         monitor.show = self.monitor.show;
-        monitor.tab = if self.monitor.tab == 2 { 2 } else { 0 };
+        monitor.tab = if matches!(self.monitor.tab, 2 | crate::run::PLOTTER) { self.monitor.tab } else { 0 };
         monitor.baud = self.monitor.baud;
         monitor.zoom = self.monitor.zoom;
         self.monitor = monitor;
@@ -565,6 +565,7 @@ impl App {
             self.ask_build(ctx, false, None)
         } else if ctx.input(|i| i.key_pressed(Key::Escape))
             && !self.editor.takes_escape(&self.active)
+            && !self.monitor.takes_escape()
             && !self.canvas.clear_inspection()
         {
             self.stop_run()

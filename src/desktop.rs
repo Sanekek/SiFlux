@@ -4,6 +4,7 @@ pub mod capture;
 /// USB boards. Windows and macOS get the same functions, which report that nothing is there yet.
 #[cfg_attr(not(target_os = "linux"), path = "desktop/ports/unavailable.rs")]
 pub mod ports;
+pub mod serial;
 pub use crate::design::{
     ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, Handle, Start,
     analog, analog_only, board_pin, describe, esp_adc, esp_adc_capability, esp_adc_pin, esp_gpio_direction,
@@ -522,6 +523,11 @@ impl Operation {
     pub fn uart(&self, previous: u64) -> Option<(u64, Vec<u8>)> {
         let data = self.0.uart.try_lock().ok()?;
         (data.0 != previous).then(|| data.clone())
+    }
+
+    /// When the lines since the last call ended. Ask after `uart`, so that no line comes without one.
+    pub fn line_ends(&self) -> Vec<serial::LineEnd> {
+        self.0.line_ends.lock().map(|mut ends| ends.take()).unwrap_or_default()
     }
 }
 

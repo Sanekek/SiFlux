@@ -20,7 +20,11 @@ use std::{
 pub(crate) mod analyzer;
 pub(crate) mod build_view;
 pub mod history;
+mod plotter;
 mod serial;
+
+/// The tab of the serial plotter.
+pub const PLOTTER: usize = 4;
 
 struct Worker {
     op: Arc<Operation>,
@@ -164,6 +168,7 @@ pub struct Monitor {
     build: build_view::BuildView,
     pub jump: Option<(String, usize)>,
     serial: serial::SerialView,
+    plotter: plotter::Plotter,
     pub baud: u32,
     pub zoom: bool,
     preview: bool,
@@ -219,13 +224,16 @@ impl Monitor {
         })?;
         let interactive = !snapshot.probing && snapshot.requirement != embedded_lab::desktop::Requirement::None;
         let live_plain = snapshot.live && snapshot.project.graph.is_none();
-        let serial_open = (self.tab == 2 && interactive) || live_plain;
+        let open = match self.tab {
+            tab @ (2 | PLOTTER) if interactive || live_plain => Some(tab),
+            _ => live_plain.then_some(2),
+        };
         self.reset_run();
         self.contacts = contacts;
         self.analyzer.identity = identity;
         self.live_plain = live_plain;
-        if serial_open {
-            self.tab = 2;
+        if let Some(tab) = open {
+            self.tab = tab;
         }
         self.worker = Some(Worker { op, handle, interactive, debug });
         self.source = Some((snapshot.project, snapshot.board));
@@ -239,7 +247,12 @@ impl Monitor {
         let build_history = self.build.preserve_history();
         let destination = std::mem::take(&mut self.destination);
         let physical = self.physical.take().filter(crate::device::serial::Physical::is_active);
+        let mut plotter = std::mem::take(&mut self.plotter);
+        if physical.is_none() {
+            plotter.restart();
+        }
         *self = Self::default();
+        self.plotter = plotter;
         self.baud = baud;
         self.zoom = zoom;
         self.serial.options = options;
@@ -250,6 +263,7 @@ impl Monitor {
     pub(crate) fn set_physical(&mut self, session: crate::device::serial::Physical) {
         self.baud = session.baud;
         self.serial.cleared = 0;
+        self.plotter.restart();
         self.physical = Some(session);
     }
     pub(crate) fn disconnect_physical(&mut self) {
@@ -336,6 +350,9 @@ impl Monitor {
             self.uart.1 = bytes.iter().filter_map(|v| v.as_u64().map(|n| n as u8)).collect();
             self.uart.0 = value["probe"]["uart_total"].as_u64().unwrap_or(bytes.len() as u64);
         }
+        if self.physical.is_none() {
+            self.plotter.feed(self.uart.0, &self.uart.1, vec![]);
+        }
         if let Some(m) = value.as_object_mut() {
             m.remove("build_args");
         }
@@ -349,10 +366,12 @@ impl Monitor {
         self.result = value;
     }
     pub fn poll(&mut self, ctx: &Context) {
-        if let Some(physical) = &mut self.physical
-            && physical.poll()
-        {
-            ctx.request_repaint_after(Duration::from_millis(50));
+        if let Some(physical) = &mut self.physical {
+            if physical.poll() {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+            let ends = std::mem::take(&mut physical.lines);
+            self.plotter.feed(physical.data.0, &physical.data.1, ends);
         }
         if let Some(w) = &mut self.worker {
             if ctx.input(|i| !i.pointer.primary_down() || !i.focused) {
@@ -374,6 +393,10 @@ impl Monitor {
                 self.analyzer.append(batch);
             }
             self.unmodeled = w.op.unmodeled();
+            let ends = w.op.line_ends();
+            if self.physical.is_none() {
+                self.plotter.feed(self.uart.0, &self.uart.1, ends);
+            }
             if w.handle.is_finished() {
                 if let Some(done) = self.worker.take() {
                     let result = done.handle.join().unwrap_or_else(|_| json!({"error":"Build worker panicked"}));
@@ -442,6 +465,21 @@ impl Monitor {
         out.preview = true;
         out
     }
+    /// A plot of lines that ended at these times in seconds.
+    pub fn preview_plot(lines: impl Iterator<Item = (f64, String)>) -> Self {
+        let mut out = Self::default();
+        let (mut text, mut ends) = (String::new(), vec![]);
+        for (at, line) in lines {
+            text += &line;
+            text.push('\n');
+            ends.push((text.len() as u64, (at * 1e6) as u64));
+        }
+        out.plotter.feed(text.len() as u64, text.as_bytes(), ends);
+        out.show = true;
+        out.tab = PLOTTER;
+        out.preview = true;
+        out
+    }
     pub fn preview_build(log: String) -> Self {
         let mut out = Self::default();
         out.show = true;
@@ -451,6 +489,28 @@ impl Monitor {
         out.build.update(&out.result, "blink.ino", &out.data);
         out.preview = true;
         out
+    }
+    pub fn takes_escape(&self) -> bool {
+        self.show && self.tab == PLOTTER && self.plotter.takes_escape()
+    }
+    pub fn open_plotter(&mut self) {
+        (self.show, self.tab) = (true, PLOTTER);
+        self.plotter.focus();
+    }
+    fn plot(&mut self, ui: &mut Ui, stale: bool) {
+        let notice = |ui: &mut Ui, label: &str| {
+            Frame::NONE
+                .inner_margin(Margin { left: 16, right: 16, top: 6, bottom: 0 })
+                .show(ui, |ui| ui.add(Label::new(RichText::new(label).size(11.5).color(AMBER)).wrap()));
+        };
+        if !self.unmodeled.is_empty() {
+            notice(ui, &self.limits());
+        }
+        if stale {
+            notice(ui, "Previous snapshot");
+        }
+        let offline = matches!(self.destination, Destination::Board(_)) && !self.physical_active();
+        self.connect_requested |= self.plotter.show(ui, offline);
     }
     pub fn inspector(&mut self, ui: &mut Ui, stale: bool) {
         if stale {
@@ -477,11 +537,10 @@ impl Monitor {
         let ui = &mut inner;
         let measured = self.result["measurement"].is_object();
         let analyzer = self.analyzer.available();
-        let compact = (analyzer && area.width() < if measured { 540. } else { 420. }) || area.width() < 360.;
-        let mut left = 0.;
-        for (id, full, short, w) in [
+        let tabs = [
             (0, "Build output", "Build", 129.),
             (2, "Serial monitor", "Serial", 145.),
+            (PLOTTER, "Plotter", "Plot", 90.),
             (
                 1,
                 if self.result["measurement"]["pin"] == "GPIO13" { "GPIO13 trace" } else { "D13 trace" },
@@ -489,18 +548,26 @@ impl Monitor {
                 120.,
             ),
             (3, "Logic analyzer", "Logic", 145.),
-        ] {
-            if id == 1 && !measured || id == 3 && !analyzer {
-                continue;
-            }
-            let width = if compact { (area.width() / if measured { 4. } else { 3. }).min(89.) } else { w };
+        ]
+        .into_iter()
+        .filter(|(id, ..)| (*id != 1 || measured) && (*id != 3 || analyzer));
+        let compact = area.width() < tabs.clone().map(|(.., width)| width).sum();
+        let count = tabs.clone().count() as f32;
+        let mut left = 0.;
+        for (id, full, short, w) in tabs {
+            let width = if compact { (area.width() / count).min(89.) } else { w };
             if tab(ui, left, if compact { short } else { full }, width, self.tab == id).clicked() {
                 self.tab = id;
+                if id == PLOTTER {
+                    self.plotter.focus();
+                }
             }
             left += width;
         }
         let controls_need = if self.tab == 0 {
             295.
+        } else if self.tab == PLOTTER {
+            plotter::Plotter::CONTROLS + 18.
         } else if self.physical.is_some() {
             460.
         } else if matches!(self.destination, Destination::Board(_)) {
@@ -508,8 +575,9 @@ impl Monitor {
         } else {
             320.
         };
-        let second_line = (self.tab == 0 || self.tab == 2) && area.width() - left < controls_need;
-        if self.tab == 0 || self.tab == 2 {
+        let controls = matches!(self.tab, 0 | 2) || self.tab == PLOTTER && !self.plotter.is_empty();
+        let second_line = controls && area.width() - left < controls_need;
+        if controls {
             let (ctrl_left, top, h) =
                 if second_line { (8., area.top() + 39., 32.) } else { (left + 6., area.top(), 39.) };
             if second_line {
@@ -521,11 +589,19 @@ impl Monitor {
                 Rect::from_min_max(pos2(area.left() + ctrl_left, top), pos2(area.right() - 12., top + h));
             if self.tab == 0 {
                 self.build.controls(&mut pane(ui, controls, "build-controls"));
+            } else if self.tab == PLOTTER {
+                let live = self.busy() || self.physical_active();
+                self.plotter.controls(&mut pane(ui, controls, "plotter-controls"), live);
             } else {
                 self.serial_controls(&mut pane(ui, controls, "serial-controls"));
             }
         }
         let rect = Rect::from_min_max(r.min + vec2(0., if second_line { 73. } else { 41. }), r.max);
+        if self.tab == PLOTTER {
+            ui.painter().rect_filled(rect, 0., PAPER);
+            self.plot(&mut pane(ui, rect, "plotter"), stale);
+            return;
+        }
         ui.painter().rect_filled(rect, 0., rgb(0x161719));
         let mut body = pane(ui, rect.shrink2(vec2(16., if self.tab >= 2 { 7. } else { 12. })), "output-body");
         if wiring && self.tab == 0 {

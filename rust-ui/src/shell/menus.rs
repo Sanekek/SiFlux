@@ -410,6 +410,9 @@ impl App {
             self.monitor.tab = 2;
             self.monitor.show = true;
         }
+        if item(ui, "Serial plotter", "", true) {
+            self.monitor.open_plotter();
+        }
         separator(ui);
         for (label, slow) in [("Replay 1 Hz", true), ("Replay 2 Hz", false)] {
             if item(ui, label, "", idle) {

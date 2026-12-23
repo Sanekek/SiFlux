@@ -5,7 +5,7 @@ mod bench;
 mod limits;
 mod roles;
 use super::*;
-pub use bench::{Bench, Change, Check, Finding, Net, Problem, Severity, Values, quantity};
+pub use bench::{Bench, Change, Check, Finding, Load, Net, Problem, Severity, Values, drives, quantity};
 use std::time::{Duration, Instant};
 
 pub const MODEL: &str = "SiFlux MNA 1";

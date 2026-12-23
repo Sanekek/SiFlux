@@ -11,7 +11,7 @@ real timing or a working board.
 | Live run (F5) | [Our simulator](avr.md), controls, LEDs, UART, ADC | QEMU, controls, LEDs, UART0, ADC |
 | Fixed check (Shift+F5) | D13 for four virtual seconds | GPIO13 after a 500 ms boot allowance |
 | Sample pins and UART | Three virtual seconds | Three seconds, host-timed |
-| Analog window | Built-in solver, no firmware | Same |
+| [Circuit tab](#circuit-tab) | Built-in solver, no firmware | Same |
 
 The fixed check scores a 2 Hz square wave. Every full period must be within 1%
 and 49–51% high, with at least five periods and no gaps. UART output never
@@ -64,11 +64,11 @@ may be used by flash, PSRAM, USB or a camera, or missing from the header.
 
 Every part that you can change during a run has a start state in **Properties**:
 open or closed, clear or detecting, or a level with a minimum and a maximum.
-Live runs, pin samples and the Analog window begin there, and **Restart** goes
+Live runs, pin samples and the Circuit tab begin there, and **Restart** goes
 back to it. The circuit file keeps only states that differ from the usual open,
 50% or 25 °C.
 
-- Minimum and maximum limit the slider in the Analog window and on analog
+- Minimum and maximum limit the slider in the Circuit tab and on analog
   inputs. A digital input has two states, so it only asks whether the start is
   past the middle: 50%, or 25 °C for a thermistor.
 - On ESP32 a switch or button reaches its start state one simulated second after
@@ -105,7 +105,7 @@ modeled.
   current and voltage spikes are not modeled. No pin can power one directly.
 - An RGB LED has a common cathode and needs a pin and a resistor for each color in
   use. Colors light separately. PWM brightness and mixing are not shown.
-- Zener diodes work in the Analog window, on analog inputs and behind relays.
+- Zener diodes work in the Circuit tab, on analog inputs and behind relays.
 
 ## Serial
 
@@ -117,20 +117,41 @@ modeled.
 | ESP32-C6 | Call `Serial.setRxFIFOFull(1)` to receive single bytes at once |
 | ESP32-S2 | UART0 output only |
 
-## Analog
+## Circuit tab
 
-The Analog window solves DC and transient circuits up to 96 nets and 2,048
-samples with a three-second budget. It uses ideal supplies, 25 Ω pin drivers,
-30 kΩ pull-ups (45 kΩ on ESP32), 0.7 V diodes (Schottky 0.3 V) and fixed-step backward Euler.
-Sharp edges can be missed. Fuses open at once without a thermal model. LED
-brightness and sound pressure are not modeled.
+The Circuit tab beside **Build output** shows what every pin and part takes while
+you wire, without a sketch or a build. Its title counts the errors and warnings,
+also while another tab is open. **Tools → Circuit values** opens it.
+
+- **Values** has a row for each pin and part: voltage and load now, the highest
+  load over all states, its limit and the state that causes it. Errors come
+  first, then warnings, loose ends and what is closest to its limit. Without a
+  documented limit a row has no percentage.
+- **States** are in the line above. Set a pin to LOW, HIGH or an input, close a
+  switch or move a slider. This changes the calculation only, not the circuit
+  file. Outputs start HIGH, parts at their [start state](#start-states).
+- **Select** a row to mark it in the wiring and read the reason, the limits and
+  their document. Selecting a part or pin in the wiring finds its row. While the
+  tab is open, parts with a problem have a red or amber frame.
+- **Repairs** such as **Use 150 Ω** or **Connect to GND** change the wiring in one
+  step that **Undo** takes back. **Use pull-up** only changes the calculation: use
+  `INPUT_PULLUP` in the sketch.
+- **Ask** puts the problem into the chat without sending it.
+- **Over time** plots a voltage or current after power-on. A pin can pulse there
+  too. Drag in the plot to read a value.
+
+A plot covers up to 96 nets and 2,048 samples with a three-second budget. It uses
+fixed-step backward Euler, so sharp edges can be missed.
+
+The solver has ideal supplies, 25 Ω pin drivers, 30 kΩ pull-ups (45 kΩ on ESP32)
+and 0.7 V diodes (Schottky 0.3 V). Fuses open at once without a thermal model.
+LED brightness and sound pressure are not modeled.
 
 ### Circuit check
 
-The engine can also calculate a circuit that is not finished, and check every
-state it can reach. Wiring reviews and [assistants](assistant.md#calculated-circuits)
-use it. The wiring view does not show it yet. It is `desktop::analog::Bench`,
-with `values` for one state and `check` for all.
+The tab, wiring reviews and [assistants](assistant.md#calculated-circuits) share
+one check, `desktop::analog::Bench`. It has `values` for one state and `check` for
+every state that the circuit can reach, and the circuit may be unfinished.
 
 - **States.** Pins that switch something are tried LOW and HIGH, contacts open and
   closed, and sliders at five positions of their range. The wiring decides what a
@@ -138,8 +159,8 @@ with `values` for one state and `check` for all.
   apart. A group with more than 1,024 states is sampled, and `complete` is false.
 - **Loose ends** are listed. Everything else keeps its values, and a voltage that
   nothing sets has none.
-- **Findings** name the state that causes them, the limit and its document. A new
-  resistor value is suggested only if the same check finds that it works.
+- **Findings** name the state that causes them, the limit and its document. A repair
+  is suggested only if the same check finds that it works.
 
 Results are calculated with ideal parts at steady state. They miss inrush, PWM,
 heat from neighbors, tolerances and what the board itself uses, so they never
@@ -177,7 +198,7 @@ and 12 controls at 100 µs steps.
 | Not modeled | EXTERNAL reference, loading, feedback from outputs | Calibration, attenuation, `analogReadMilliVolts()`, continuous mode |
 
 Wire a pin and choose **Use ADC** to switch an ESP pin to analog. ESP32-C3
-GPIO5 (ADC2) works only in the Analog window because the installed driver blocks
+GPIO5 (ADC2) works only in the Circuit tab because the installed driver blocks
 it.
 
 | ESP32 family | ADC1 | ADC2 |

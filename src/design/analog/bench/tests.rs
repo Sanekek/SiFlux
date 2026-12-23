@@ -32,6 +32,12 @@ fn find<'a>(findings: &'a [Finding], problem: Problem, subject: &str) -> &'a Fin
 fn close(value: f64, expected: f64) {
     assert!((value - expected).abs() <= 1e-6 * expected.abs().max(1.), "{value} is not {expected}");
 }
+fn use_ohms(part: &str, ohms: u32) -> Option<Change> {
+    Some(Change::Ohms { part: part.into(), ohms })
+}
+fn load<'a>(loads: &'a [Load], subject: &str) -> &'a Load {
+    loads.iter().find(|load| load.subject == subject).unwrap_or_else(|| panic!("no {subject} in {loads:#?}"))
+}
 const HIGH: Setting = Setting::Drive(Drive::High);
 const LOW: Setting = Setting::Drive(Drive::Low);
 const LED: [(&str, &str); 2] = [("r", "Resistor"), ("l", "LED")];
@@ -118,9 +124,8 @@ fn too_much_current_names_the_state_and_a_checked_resistor() {
     assert_eq!(pin.severity, Severity::Warning, "between 20 and 40 mA");
     assert_eq!(pin.text, "D3 gives 39 mA when D3 is HIGH. Up to 20 mA is recommended.");
     assert!(pin.source.contains("ATmega328P"));
-    let change = led.change.clone().unwrap();
-    assert_eq!((change.part.as_str(), change.ohms), ("r", 150));
-    graph["properties"]["r"]["ohms"] = json!(change.ohms);
+    assert_eq!(led.change, use_ohms("r", 150));
+    graph["properties"]["r"]["ohms"] = json!(150);
     assert!(check(&graph).findings.is_empty());
     // One standard value less would not do.
     graph["properties"]["r"]["ohms"] = json!(120);
@@ -160,7 +165,7 @@ fn unfinished_circuits_keep_the_values_they_have() {
     close(found.amps["l"], 3.2 / 365.);
     assert!(found.amps["l2"].abs() < 1e-9);
     close(volts(&found, "l2.A").volts.unwrap(), 5.);
-    let open = find(&found.findings, Problem::Unwired, "l2");
+    let open = find(&found.findings, Problem::Unwired, "l2.K");
     assert_eq!((open.severity, open.text.as_str()), (Severity::Note, "l2.K is not connected."));
     assert_eq!(find(&found.findings, Problem::Unwired, "spare").text, "spare is not wired.");
     assert_eq!(check(&graph).findings.len(), 2);
@@ -178,7 +183,7 @@ fn a_potentiometer_can_be_a_plain_variable_resistor() {
         json!({"p":{"ohms":1000}}),
     );
     let found = check(&graph);
-    assert_eq!(find(&found.findings, Problem::Unwired, "p").text, "p.2 is not connected.");
+    assert_eq!(find(&found.findings, Problem::Unwired, "p.2").text, "p.2 is not connected.");
     // At the end of the track only the pin limits the current.
     let led = find(&found.findings, Problem::PartCurrent, "l");
     assert_eq!(led.when, Settings::from([("p".into(), Setting::Level(0.)), ("uno.D3".into(), HIGH)]));
@@ -292,7 +297,7 @@ fn parts_and_pins_have_their_own_limits() {
     let heat = battery(&[("r", "Resistor")], &["b.+ - r.1", "r.2 - uno.GND"], json!({"r":{"ohms":100}}));
     let resistor = find(&heat, Problem::PartPower, "r");
     assert_eq!(resistor.text, "r turns 1.44 W into heat. The limit is 250 mW.");
-    assert_eq!(resistor.change, Some(Change { part: "r".into(), ohms: 680 }));
+    assert_eq!(resistor.change, use_ohms("r", 680));
 
     let backwards = battery(&LED, &["b.+ - l.K", "l.A - r.1", "r.2 - uno.GND"], json!({}));
     assert_eq!(
@@ -349,7 +354,7 @@ fn relays_are_checked_with_their_loads() {
     assert_eq!(led.when, Settings::from([("uno.D7".into(), HIGH)]));
     // The resistor gets too hot too. On its own 470 Ω would do, but one value should solve both.
     let resistor = find(&found.findings, Problem::PartPower, "r");
-    assert_eq!(led.change, Some(Change { part: "r".into(), ohms: 560 }));
+    assert_eq!(led.change, use_ohms("r", 560));
     assert_eq!(resistor.change, led.change);
     assert_eq!(found.findings.len(), 2, "{:#?}", found.findings);
     assert!(values(&graph, &[("uno.D7", LOW)]).amps["l"] < 1e-6);
@@ -383,11 +388,14 @@ fn too_many_states_are_sampled_and_the_check_says_so() {
 }
 
 #[test]
-fn states_can_be_held_and_are_validated() {
+fn chosen_states_are_validated_and_say_how_pins_are_used() {
     let graph = uno(&LED, &LED_WIRES, json!({"r":{"ohms":10}}));
     let bench = bench(&graph);
-    let held = bench.check(&Settings::from([("uno.D3".into(), LOW)])).unwrap();
-    assert!(held.findings.is_empty() && held.states == 1);
+    // An output is tried LOW and HIGH, whichever of them is shown. An input switches nothing.
+    let output = bench.check(&Settings::from([("uno.D3".into(), LOW)])).unwrap();
+    assert!(output.states == 2 && output.findings == check(&graph).findings);
+    let input = bench.check(&Settings::from([("uno.D3".into(), Setting::Drive(Drive::PullUp))])).unwrap();
+    assert!(input.states == 1 && input.findings.is_empty(), "{:#?}", input.findings);
     for (key, setting) in [
         ("uno.D4", HIGH),
         ("nothing", Setting::Closed(true)),
@@ -398,7 +406,12 @@ fn states_can_be_held_and_are_validated() {
     ] {
         let error = bench.values(&Settings::from([(key.into(), setting)])).unwrap_err();
         assert!(error.starts_with(key) && error.contains("Choose"), "{error}");
-        assert!(bench.check(&Settings::from([(key.into(), setting)])).is_err());
+        let chosen = Settings::from([("uno.D3".into(), LOW), (key.into(), setting)]);
+        assert!(bench.check(&chosen).is_err());
+        // After an edit, what no longer fits is left out.
+        let left = bench.fitting(chosen);
+        assert_eq!(left.len(), usize::from(key != "uno.D3"));
+        assert!(bench.check(&left).is_ok());
     }
     let pot = uno(&[("p", "Potentiometer")], &["uno.5V - p.1", "p.W - uno.A0", "p.2 - uno.GND"], json!({}));
     for level in [-1., 101., f64::NAN] {
@@ -410,6 +423,152 @@ fn states_can_be_held_and_are_validated() {
 }
 
 #[test]
+fn every_part_and_pin_has_its_highest_load() {
+    let parts = [&LED[..], &[("p", "Potentiometer"), ("s", "Pushbutton"), ("m", "Motion sensor")]].concat();
+    let wires = [
+        &LED_WIRES[..],
+        &["uno.5V - p.1", "p.W - uno.A0", "p.2 - uno.GND", "uno.D2 - s.A", "s.B - uno.GND"],
+        &["m.VCC - uno.5V", "m.GND - uno.GND", "m.OUT - uno.D4"],
+    ];
+    let graph = uno(&parts, &wires.concat(), json!({"r":{"ohms":150}}));
+    let bench = bench(&graph);
+    let low = Settings::from([("uno.D3".into(), LOW)]);
+    let (now, most) = (bench.values(&low).unwrap(), bench.check(&low).unwrap());
+    let amps = (5. - 1.8) / (25. + 150. + 10.);
+    let led = load(&most.loads, "l");
+    close(led.value, amps);
+    assert_eq!((led.unit, led.recommended, led.maximum), ("A", Some(0.02), Some(0.03)));
+    assert_eq!((led.when.as_str(), led.severity()), ("D3 is HIGH", None));
+    close(led.share().unwrap(), amps / 0.02);
+    assert!(load(&now.loads, "l").value < 1e-9 && load(&now.loads, "l").when.is_empty());
+    let pin = load(&most.loads, "uno.D3");
+    close(pin.value, amps);
+    close(pin.volts.unwrap(), 5. - amps * 25.);
+    let resistor = load(&most.loads, "r");
+    close(resistor.value, amps * amps * 150.);
+    assert_eq!(
+        (resistor.unit, resistor.maximum, resistor.source),
+        ("W", Some(0.25), limits::RESISTOR_WATTS.source)
+    );
+    // Inputs show their voltage, and it has no limit as long as it stays within the supply.
+    let input = load(&most.loads, "uno.A0");
+    close(input.value, 5.);
+    assert_eq!((input.unit, input.when.as_str(), input.share()), ("V", "p is at 0 %", None));
+    close(load(&now.loads, "uno.A0").value, 2.5);
+    assert_eq!(load(&most.loads, "uno.D2").when, "s is open");
+    assert_eq!(load(&most.loads, "m").unit, "V");
+    assert_eq!(load(&most.loads, "s").when, "s is closed");
+    assert_eq!(load(&most.loads, "p").when, "always", "the whole track is between the rails");
+    // Everything together, and the supply that feeds it.
+    close(load(&most.loads, "uno").value, amps + load(&most.loads, "s").value);
+    assert_eq!(load(&most.loads, "uno").when, "all at once");
+    assert!(load(&most.loads, "uno.5V").value > amps);
+    // The closest to its limit comes first, and what has none last.
+    let shares: Vec<_> = most.loads.iter().map(|load| load.share().unwrap_or(-1.)).collect();
+    assert!(shares.is_sorted_by(|a, b| a >= b), "{shares:?}");
+    assert_eq!(most.loads[0].subject, "l", "both are equally close, so the name decides");
+
+    // Above the maximum, that is the limit that counts. Such rows come before any warning.
+    let hot = check(&uno(&LED, &LED_WIRES, json!({"r":{"ohms":47}})));
+    let subjects: Vec<_> = hot.loads.iter().map(|load| (load.subject.as_str(), load.severity())).collect();
+    assert_eq!(subjects[..2], [("l", Some(Severity::Error)), ("uno.D3", Some(Severity::Warning))]);
+    assert_eq!((hot.loads[0].limit(), hot.loads[1].limit()), (Some(0.03), Some(0.02)));
+    // Current into a pin is negative, and has a lower limit on an ESP32.
+    let sink = on("ESP esp32", &LED, &["uno.3V3 - l.A", "l.K - r.1", "r.2 - uno.GPIO4"], json!({"r":{"ohms":10}}));
+    let sink = check(&sink);
+    let pin = load(&sink.loads, "uno.GPIO4");
+    assert!(pin.value < -0.03 && pin.maximum == Some(0.028) && pin.when == "GPIO4 is LOW", "{pin:?}");
+    // A voltage beyond the supply has limits.
+    let battery = uno(&[("b", "Battery")], &["b.+ - uno.A0", "b.- - uno.GND"], json!({"b":{"millivolts":9000}}));
+    let battery = check(&battery);
+    assert_eq!(battery.loads[0].subject, "uno.A0");
+    assert_eq!((battery.loads[0].severity(), battery.loads[0].maximum), (Some(Severity::Error), Some(5.5)));
+}
+
+#[test]
+fn a_part_with_several_branches_counts_as_its_worst() {
+    // Each color has a load of its own, and a potentiometer takes the most in one half of its track.
+    let parts = [("c", "RGB LED"), ("r", "Resistor"), ("p", "Potentiometer"), ("s", "Resistor")];
+    let color = ["uno.D3 - r.1", "r.2 - c.R", "c.K - uno.GND"];
+    let track = ["uno.5V - s.1", "s.2 - p.1", "s.2 - p.2", "p.W - uno.GND"];
+    let values = json!({"p":{"ohms":100},"s":{"ohms":47}});
+    let found = check(&uno(&parts, &[&color[..], &track].concat(), values));
+    assert_eq!(load(&found.loads, "c.R").when, "D3 is HIGH");
+    let track = load(&found.loads, "p");
+    let problem = find(&found.findings, Problem::PartCurrent, "p");
+    close(track.value, problem.value.unwrap());
+    assert!(track.value > 0.1, "at an end, half of the track is nearly a short circuit: {track:?}");
+    assert_eq!(track.when, "p is at 0 %", "as in the finding");
+    // The contact of a relay tells more than its coil. Without wires on it there is only the coil.
+    let coil = ["uno.D7 - k.IN", "k.VCC - uno.5V", "k.GND - uno.GND"];
+    let load_of = |wires: &[&str]| {
+        let parts = [("k", "Relay"), ("m", "DC motor"), ("b", "Battery")];
+        let found = check(&uno(&parts, &[&coil[..], wires].concat(), json!({})));
+        load(&found.loads, "k").clone()
+    };
+    let contact = load_of(&["b.+ - k.COM", "k.NO - m.+", "m.- - b.-"]);
+    assert_eq!((contact.maximum, contact.source), (Some(10.), limits::RELAY_CONTACT.source));
+    let coil = load_of(&[]);
+    assert!(coil.maximum.is_none() && coil.value > 0.06 && coil.when == "D7 is HIGH", "{coil:?}");
+}
+
+#[test]
+fn loose_terminals_get_the_wire_they_miss() {
+    let wire = |parts: &[(&str, &str)], wires: &[&str], pin: &str, properties: Value| {
+        let found = check(&uno(parts, wires, properties));
+        let loose = find(&found.findings, Problem::Unwired, pin);
+        match &loose.change {
+            Some(Change::Wire { from, to }) => {
+                assert_eq!(
+                    (from.as_str(), loose.fix.as_str()),
+                    (pin, &*format!("Connect {pin} to {}.", short(to)))
+                );
+                Some(to.clone())
+            }
+            None => None,
+            other => panic!("{other:?}"),
+        }
+    };
+    let some = |pin: &str| Some(pin.to_owned());
+    let button = [("s", "Pushbutton")];
+    assert_eq!(wire(&button, &["uno.D2 - s.A"], "s.B", json!({})), some("uno.GND"));
+    // At the supply the pin would float, or this end could go anywhere.
+    assert_eq!(wire(&button, &["uno.5V - s.A"], "s.B", json!({})), None);
+    assert_eq!(wire(&LED, &LED_WIRES[..2], "l.K", json!({})), some("uno.GND"));
+    // It would light with too much current, or be a short circuit.
+    assert_eq!(wire(&LED, &LED_WIRES[..2], "l.K", json!({"r":{"ohms":47}})), None);
+    assert_eq!(wire(&LED[1..], &["uno.5V - l.A"], "l.K", json!({})), None);
+    let pot = [("p", "Potentiometer")];
+    assert_eq!(wire(&pot, &["p.W - uno.A0", "p.1 - uno.5V"], "p.2", json!({})), some("uno.GND"));
+    assert_eq!(wire(&pot, &["p.W - uno.A0", "p.1 - uno.GND"], "p.2", json!({})), some("uno.5V"));
+    assert_eq!(wire(&pot, &["p.W - uno.A0"], "p.2", json!({})), None);
+    let sensor = [("m", "Motion sensor")];
+    let wires = ["m.OUT - uno.D3", "m.GND - uno.GND"];
+    assert_eq!(wire(&sensor, &wires, "m.VCC", json!({})), some("uno.5V"));
+    assert_eq!(wire(&LED, &["uno.D3 - r.1"], "r.2", json!({})), None);
+    let esp = check(&on("ESP esp32", &sensor, &["m.OUT - uno.GPIO4", "m.GND - uno.GND"], json!({})));
+    assert_eq!(find(&esp.findings, Problem::Unwired, "m.VCC").fix, "Connect m.VCC to 3V3.");
+}
+
+#[test]
+fn an_input_without_its_pull_is_told_to_use_it() {
+    let graph = uno(&[("s", "Pushbutton")], &["uno.D2 - s.A", "s.B - uno.GND"], json!({}));
+    let input = Settings::from([("uno.D2".into(), Setting::Drive(Drive::Floating))]);
+    let found = bench(&graph).check(&input).unwrap();
+    let floating = find(&found.findings, Problem::Floating, "uno.D2");
+    assert_eq!(floating.fix, "Use the pull-up of D2. The sketch needs INPUT_PULLUP.");
+    assert_eq!(floating.change, Some(Change::Drive { pin: "uno.D2".into(), drive: Drive::PullUp }));
+    assert_eq!(load(&found.loads, "uno.D2").when, "", "it is 0 V where it has a voltage at all");
+    // A pin without a pull resistor needs one of its own.
+    let esp = on("ESP esp32", &[("s", "Pushbutton")], &["uno.GPIO34 - s.A", "s.B - uno.GND"], json!({}));
+    assert!(find(&check(&esp).findings, Problem::Floating, "uno.GPIO34").change.is_none());
+    assert_eq!(drives("ESP esp32", "uno.GPIO34"), [Drive::Floating]);
+    assert!(drives("ESP esp32", "uno.GPIO4").contains(&Drive::PullDown));
+    assert!(drives(UNO, "uno.D2").len() == 4 && !drives(UNO, "uno.D2").contains(&Drive::PullDown));
+    assert!(bench(&esp).values(&Settings::from([("uno.GPIO34".into(), HIGH)])).is_err());
+}
+
+#[test]
 fn results_are_plain_data_for_other_programs() {
     let graph = uno(&LED, &LED_WIRES, json!({"r":{"ohms":47}}));
     let report = describe(graph.to_string().as_bytes()).unwrap();
@@ -418,7 +577,7 @@ fn results_are_plain_data_for_other_programs() {
     let led = &check["findings"][0];
     assert_eq!((&led["problem"], &led["severity"]), (&json!("part_current"), &json!("error")));
     assert_eq!(led["when"], json!({"uno.D3":{"drive":"high"}}));
-    assert_eq!(led["change"], json!({"part":"r","ohms":150}));
+    assert_eq!(led["change"], json!({"ohms":{"part":"r","ohms":150}}));
     let values = serde_json::to_value(values(&graph, &[])).unwrap();
     assert_eq!(values["states"], json!({"uno.D3":{"drive":"high"}}));
 }

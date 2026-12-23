@@ -4,12 +4,13 @@ use embedded_lab::desktop::{Sample, Start};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-mod analog;
 mod board;
 mod buzzer;
+mod circuit;
 mod control;
 mod effect;
 pub(crate) use buzzer::Buzzer;
+pub use circuit::Place;
 use control::Level;
 pub(crate) use control::start_position;
 mod geometry;
@@ -71,7 +72,7 @@ struct CopiedPart {
 #[derive(Default)]
 pub struct Canvas {
     info: Value,
-    analog: analog::Panel,
+    circuit: circuit::Circuit,
     live: live::State,
     inspector: live::Inspector,
     pub show_inspector: bool,
@@ -142,7 +143,7 @@ fn gpio_details(info: &Value, pin: &str, standalone_only: bool) -> Option<Vec<St
         } else if !standalone_only {
             lines.push("Click the pin to choose ADC or digital mode".into());
         }
-        lines.push("Standalone analog analysis available".into());
+        lines.push("Its voltage is in the Circuit tab".into());
     } else {
         lines.push("No ADC channel".into());
     }
@@ -257,24 +258,18 @@ impl Canvas {
         let colors = paint::WireColors::default().updated(&info);
         Self { inspector: live::Inspector::new(&info), info, colors, diagram, routes, ..Default::default() }
     }
-    pub fn buzzer_active(&mut self, sample: Sample, analog_visible: bool) -> bool {
-        let buzzer = |id: &str| self.info["components"][id]["kind"] == "Buzzer";
-        if sample.ready {
-            self.live.switch_loads(&self.info, sample);
-            return self.live.loads.active.iter().any(|id| buzzer(id))
-                || self.panel()["outputs"]
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .any(|(id, pin)| buzzer(id) && pin.as_u64().is_some_and(|n| driven_high(sample, n)));
+    pub fn buzzer_active(&mut self, sample: Sample) -> bool {
+        if !sample.ready {
+            return false;
         }
-        analog_visible
-            && self.analog.open
-            && self.info["components"]
+        self.live.switch_loads(&self.info, sample);
+        let buzzer = |id: &str| self.info["components"][id]["kind"] == "Buzzer";
+        self.live.loads.active.iter().any(|id| buzzer(id))
+            || self.panel()["outputs"]
                 .as_object()
                 .into_iter()
                 .flatten()
-                .any(|(id, c)| c["kind"] == "Buzzer" && self.analog.state(id, c).is_some_and(|state| state.lit))
+                .any(|(id, pin)| buzzer(id) && pin.as_u64().is_some_and(|n| driven_high(sample, n)))
     }
     pub fn panel(&self) -> &Value {
         &self.info["interactive"]
@@ -294,8 +289,8 @@ impl Canvas {
         let previous = std::mem::replace(g, info["graph"].clone());
         let changed = *g != previous;
         self.changed |= changed;
-        if changed {
-            self.analog.reset();
+        if !circuit::same_circuit(g, &previous) {
+            self.circuit.changed();
         }
         if record && changed {
             if self.undo.len() >= 64 {
@@ -346,6 +341,7 @@ impl Canvas {
             self.level = None;
             self.show_library = !self.selected.is_empty();
         }
+        self.circuit.select();
         self.error.clear();
         self.pending = None;
     }
@@ -583,10 +579,6 @@ impl Canvas {
             }
             return message;
         }
-        if self.analog.open {
-            return "Analog · select a voltage or current to plot it. Editing the circuit closes the analysis."
-                .into();
-        }
         if self.info["graph"]["version"] == 2 && self.diagram.parts.len() == 1 && self.diagram.wires.is_empty() {
             return "Right-click the board to add pins · Click two terminals to wire them".into();
         }
@@ -756,15 +748,6 @@ impl Canvas {
                             next["esp_adc"] = json!(pins);
                         });
                     }
-                }
-                if self.info["graph"]["version"] == 2
-                    && ui
-                        .add_enabled(!locked, Button::selectable(self.analog.open, "Analog"))
-                        .on_hover_text("DC and transient analysis · no firmware or hardware")
-                        .clicked()
-                    && self.finish_fields(g)
-                {
-                    self.analog.open = !self.analog.open;
                 }
                 if ui.add_enabled(!locked, Button::selectable(self.free, "Free placement")).clicked() {
                     self.free = !self.free;
@@ -1022,6 +1005,7 @@ impl Canvas {
     fn click(&mut self, g: &mut Value, pt: Pos2, double: bool, toggle: bool) {
         if !toggle && let Some(pin) = self.diagram.hit(pt) {
             self.error.clear();
+            self.circuit.show_pin(&pin);
             if let Some(other) = self.pending.take() {
                 self.edit(g, |_, next| wire(next, &other, &pin));
             } else {
@@ -1148,11 +1132,6 @@ impl Canvas {
         }
         let locked = locked || running;
         let bounds = self.toolbar(ui, g, locked, sample, contacts);
-        if locked {
-            self.analog.open = false;
-        } else {
-            self.analog.show(ui, &self.info);
-        }
         if !bounds.is_positive() {
             return;
         }

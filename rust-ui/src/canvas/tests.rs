@@ -118,8 +118,8 @@ fn sensor_and_buzzer_show_digital_states() {
     let mut canvas = Canvas::load(&graph).unwrap();
     assert!(canvas.pin_plan().contains("s D2 INPUT_PULLUP"));
     assert!(canvas.pin_plan().contains("sounds when HIGH"));
-    assert!(!canvas.buzzer_active(Sample { ready: true, levels: 20, ..Default::default() }, false));
-    assert!(canvas.buzzer_active(Sample { ready: true, levels: 16, outputs: 16, ..Default::default() }, false));
+    assert!(!canvas.buzzer_active(Sample { ready: true, levels: 20, ..Default::default() }));
+    assert!(canvas.buzzer_active(Sample { ready: true, levels: 16, outputs: 16, ..Default::default() }));
 }
 
 #[test]

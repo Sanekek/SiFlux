@@ -6,6 +6,11 @@ use super::limits::{self, Limit};
 use super::roles::{Role, roles};
 use super::*;
 
+mod load;
+mod repair;
+pub use load::Load;
+use load::{Loads, Peak, raise};
+
 /// How many states of one block are tried before only the telling ones are.
 const EVERY_STATE: usize = 1024;
 /// More than any part here survives, as in the check of relay loads.
@@ -13,8 +18,6 @@ const SHORT_AMPS: f64 = 10.;
 /// Voltages this close to a limit are rounding.
 const VOLT_MARGIN: f64 = 1e-3;
 const BUDGET: Duration = Duration::from_secs(3);
-/// Standard resistor values, per decade.
-const E12: [u32; 12] = [10, 12, 15, 18, 22, 27, 33, 39, 47, 56, 68, 82];
 
 type Settings = BTreeMap<String, Setting>;
 
@@ -48,18 +51,23 @@ pub enum Problem {
     FuseOpens,
 }
 
-/// A new value for one resistor, already checked in every state.
+/// A repair. It was tried in every state of its group of parts and causes no other problem there.
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Change {
-    pub part: String,
-    pub ohms: u32,
+#[serde(rename_all = "snake_case")]
+pub enum Change {
+    /// A new value for a resistor.
+    Ohms { part: String, ohms: u32 },
+    /// A wire that is missing.
+    Wire { from: String, to: String },
+    /// Another use of a pin. Only the sketch can choose it, so the circuit file stays as it is.
+    Drive { pin: String, drive: Drive },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Finding {
     pub problem: Problem,
     pub severity: Severity,
-    /// A part, or a pin such as `uno.D3`.
+    /// A part, a pin such as `uno.D3`, or a loose terminal such as `r.1`.
     pub subject: String,
     /// In amperes, volts or watts, as `unit` says.
     pub value: Option<f64>,
@@ -94,6 +102,8 @@ pub struct Values {
     pub amps: BTreeMap<String, f64>,
     /// The state of every pin and part that has one, chosen or assumed.
     pub states: Settings,
+    /// What every pin and part takes in this state, closest to its limit first.
+    pub loads: Vec<Load>,
     pub findings: Vec<Finding>,
 }
 
@@ -101,6 +111,8 @@ pub struct Values {
 #[derive(Clone, Debug, Serialize)]
 pub struct Check {
     pub identity: String,
+    /// The most that every pin and part takes, closest to its limit first.
+    pub loads: Vec<Load>,
     pub findings: Vec<Finding>,
     /// How many states were solved.
     pub states: usize,
@@ -162,6 +174,14 @@ type Hits = BTreeMap<Key, Hit>;
 /// Currents that add up over all blocks: out of pins, into pins, from 5V and from 3V3.
 type Sums = [f64; 4];
 
+/// Everything one solved state does wrong, what it takes from the supplies, and every load.
+#[derive(Default)]
+struct Judged {
+    hits: Hits,
+    sums: Sums,
+    loads: Loads,
+}
+
 /// A value with its unit, such as `13.6 mA`.
 pub fn quantity(value: f64, unit: &str) -> String {
     let size = value.abs();
@@ -176,10 +196,6 @@ pub fn quantity(value: f64, unit: &str) -> String {
     let text = format!("{scaled:.digits$}");
     let text = if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.') } else { &text };
     format!("{text} {prefix}{unit}")
-}
-
-fn ohms(value: u32) -> String {
-    quantity(f64::from(value), "Ω")
 }
 
 /// `D3` for `uno.D3`. Terminals of parts keep the name of the part.
@@ -203,7 +219,36 @@ fn unwired(subject: String, text: String, fix: String) -> Finding {
     }
 }
 
+/// How a pin can be used in a calculation. Some have no output or no pull.
+pub fn drives(board: &str, pin: &str) -> &'static [Drive] {
+    use Drive::*;
+    let gpio = pin.strip_prefix("uno.GPIO").and_then(|n| n.parse().ok());
+    let direction = gpio.and_then(|n| esp_gpio_direction(wiring_board(board)?, n));
+    if analog_only(board, pin) || direction == Some(EspGpioDirection::InputOnly) {
+        &[Floating]
+    } else if prefix(board) == "GPIO" {
+        &[Low, High, Floating, PullUp, PullDown]
+    } else {
+        &[Low, High, Floating, PullUp]
+    }
+}
+
 impl Block {
+    /// The same block with pins used as chosen. An output is still tried LOW and HIGH.
+    fn with(&self, chosen: &Settings) -> Self {
+        let mut states = self.states.clone();
+        for (key, options) in &mut states {
+            match chosen.get(key) {
+                Some(Setting::Drive(Drive::Low | Drive::High)) => {
+                    *options = [Drive::Low, Drive::High].map(Setting::Drive).to_vec();
+                }
+                Some(setting @ Setting::Drive(_)) => *options = vec![*setting],
+                _ => (),
+            }
+        }
+        Self { graph: self.graph.clone(), nets: self.nets.clone(), index: self.index.clone(), states }
+    }
+
     fn solve(&self, settings: &Settings, deadline: Instant) -> Result<Solved<'_>, String> {
         self.solve_as(&self.graph, settings, deadline)
     }
@@ -285,10 +330,8 @@ impl Block {
         (cases, false)
     }
 
-    /// Everything one solved state does wrong, and what it takes from the supplies.
-    fn judge(&self, solved: &Solved, roles: &BTreeMap<String, Role>) -> (Hits, Sums) {
-        let mut hits = Hits::new();
-        let mut sums = Sums::default();
+    fn judge(&self, solved: &Solved, roles: &BTreeMap<String, Role>) -> Judged {
+        let mut judged = Judged::default();
         let kind = solved.graph.parts["uno"].as_str();
         let low = low_voltage(kind);
         let chip = limits::chip(kind);
@@ -297,7 +340,7 @@ impl Block {
             if matches!(part.model, Model::Source(..)) && amps.abs() > SHORT_AMPS {
                 let text =
                     format!("Short circuit: {} would give {}", short(&part.name), quantity(amps.abs(), "A"));
-                hits.insert(
+                judged.hits.insert(
                     (Problem::Short, part.name.clone()),
                     Hit {
                         severity: Severity::Error,
@@ -311,12 +354,18 @@ impl Block {
                 );
             }
         }
-        if !hits.is_empty() {
+        if !judged.hits.is_empty() {
             // Everything else in this state follows from the short circuit.
-            return (hits, sums);
+            return judged;
         }
+        let Judged { hits, sums, loads } = &mut judged;
         let mut check = |problem, subject: &str, value: f64, unit, limit: &Limit, text: &str| {
             if let Some((severity, over)) = limit.judge(value) {
+                let key = (problem, subject.to_owned());
+                // A part with several branches counts as its worst one.
+                if hits.get(&key).is_some_and(|old| (old.severity, old.value) >= (severity, value)) {
+                    return;
+                }
                 let hit = Hit {
                     severity,
                     value,
@@ -326,18 +375,19 @@ impl Block {
                     text: text.replace("{}", &quantity(value, unit)),
                     target: limit.target(),
                 };
-                hits.insert((problem, subject.to_owned()), hit);
+                hits.insert(key, hit);
             }
         };
         let across = |part: &Branch| match (solved.volts[part.a], solved.volts[part.b]) {
             (Some((a, zero)), Some((b, other))) if zero == other => Some(a - b),
             _ => None,
         };
+        let above_ground = |node: usize| solved.volts[node].filter(|(_, zero)| *zero == 0).map(|(volts, _)| volts);
         for (part, &amps) in parts() {
             let (id, end) = part.name.split_once('.').unwrap_or((part.name.as_str(), ""));
             if id == "uno" {
                 match part.model {
-                    Model::Bias(..) => {
+                    Model::Bias(_, ohms) => {
                         // A pin gives current out of its driver, against the direction of the branch.
                         let out = -amps;
                         let name = short(&part.name);
@@ -345,6 +395,10 @@ impl Block {
                             if out > 0. { (&chip.sourcing, "gives") } else { (&chip.sinking, "takes in") };
                         let text = format!("{name} {verb} {{}}");
                         check(Problem::PinCurrent, &part.name, out.abs(), "A", limit, &text);
+                        if ohms == PIN_OHMS {
+                            let volts = above_ground(part.a);
+                            raise(loads, Load { volts, ..Load::new(&part.name, out, "A", Some(limit)) });
+                        }
                         sums[usize::from(out < 0.)] += out.abs();
                         if out > 0. {
                             sums[if low { 3 } else { 2 }] += out;
@@ -359,72 +413,95 @@ impl Block {
             let value = solved.graph.properties.get(id).or(default.as_ref());
             let current = |name: &str| format!("{name} gets {{}}");
             let reverse = |name: &str| format!("{name} blocks {{}} the wrong way round");
-            let back = across(part).map_or(0., |volts| -volts);
+            let volts = across(part);
+            let back = volts.map_or(0., |volts| -volts);
+            let mut load = |subject: &str, value, unit, limit: Option<&Limit>| {
+                raise(loads, Load { volts, ..Load::new(subject, value, unit, limit) });
+            };
+            let mut diode = |name: &str, forward: &Limit, backward: &Limit| {
+                check(Problem::PartCurrent, name, amps, "A", forward, &current(name));
+                check(Problem::ReverseVoltage, name, back, "V", backward, &reverse(name));
+                load(name, amps.max(0.), "A", Some(forward));
+            };
             match (kind, value) {
-                ("LED", _) => {
-                    check(Problem::PartCurrent, id, amps, "A", &limits::LED, &current(id));
-                    check(Problem::ReverseVoltage, id, back, "V", &limits::LED_REVERSE, &reverse(id));
-                }
-                ("RGB LED", _) => {
-                    let name = &part.name;
-                    check(Problem::PartCurrent, name, amps, "A", &limits::RGB, &current(name));
-                    check(Problem::ReverseVoltage, name, back, "V", &limits::LED_REVERSE, &reverse(name));
-                }
-                ("Diode", _) => {
-                    check(Problem::PartCurrent, id, amps, "A", &limits::DIODE, &current(id));
-                    check(Problem::ReverseVoltage, id, back, "V", &limits::DIODE_REVERSE, &reverse(id));
-                }
-                ("Schottky diode", _) => {
-                    check(Problem::PartCurrent, id, amps, "A", &limits::SCHOTTKY, &current(id));
-                    check(Problem::ReverseVoltage, id, back, "V", &limits::SCHOTTKY_REVERSE, &reverse(id));
-                }
-                ("Zener diode", _) => {
-                    let watts = amps * across(part).unwrap_or(0.);
-                    let text = format!("{id} turns {{}} into heat");
-                    check(Problem::PartPower, id, watts, "W", &limits::ZENER_WATTS, &text);
-                }
-                ("Resistor", Some(Property::Ohms(r))) => {
-                    let text = format!("{id} turns {{}} into heat");
-                    let watts = amps * amps * f64::from(*r);
-                    check(Problem::PartPower, id, watts, "W", &limits::RESISTOR_WATTS, &text);
-                }
-                ("Photoresistor", _) => {
-                    let text = format!("{id} turns {{}} into heat");
-                    let watts = (amps * across(part).unwrap_or(0.)).abs();
-                    check(Problem::PartPower, id, watts, "W", &limits::PHOTORESISTOR_WATTS, &text);
+                ("LED", _) => diode(id, &limits::LED, &limits::LED_REVERSE),
+                ("RGB LED", _) => diode(&part.name, &limits::RGB, &limits::LED_REVERSE),
+                ("Diode", _) => diode(id, &limits::DIODE, &limits::DIODE_REVERSE),
+                ("Schottky diode", _) => diode(id, &limits::SCHOTTKY, &limits::SCHOTTKY_REVERSE),
+                ("Zener diode" | "Resistor" | "Photoresistor", _) => {
+                    let (watts, limit) = match value {
+                        Some(Property::Ohms(r)) if kind == "Resistor" => {
+                            (amps * amps * f64::from(*r), &limits::RESISTOR_WATTS)
+                        }
+                        _ => (
+                            (amps * volts.unwrap_or(0.)).abs(),
+                            if kind == "Zener diode" {
+                                &limits::ZENER_WATTS
+                            } else {
+                                &limits::PHOTORESISTOR_WATTS
+                            },
+                        ),
+                    };
+                    check(Problem::PartPower, id, watts, "W", limit, &format!("{id} turns {{}} into heat"));
+                    load(id, watts, "W", Some(limit));
                 }
                 ("Potentiometer", Some(Property::Ohms(r))) => {
                     let limit = limits::potentiometer(f64::from(*r));
                     check(Problem::PartCurrent, id, amps.abs(), "A", &limit, &current(id));
+                    load(id, amps.abs(), "A", Some(&limit));
                 }
                 ("Pushbutton", _) => {
                     check(Problem::PartCurrent, id, amps.abs(), "A", &limits::BUTTON, &current(id));
+                    load(id, amps.abs(), "A", Some(&limits::BUTTON));
                 }
                 ("Relay", _) if end.starts_with("COM-") => {
                     let text = format!("The contact of {id} switches {{}}");
                     check(Problem::PartCurrent, id, amps.abs(), "A", &limits::RELAY_CONTACT, &text);
+                    load(id, amps.abs(), "A", Some(&limits::RELAY_CONTACT));
                 }
-                _ => (),
+                ("Relay", _) if !end.is_empty() => (),
+                ("Fuse", Some(Property::Milliamps(ma))) => {
+                    let rating =
+                        Limit { recommended: None, maximum: Some(f64::from(*ma) / 1000.), source: "Its rating" };
+                    load(id, amps.abs(), "A", Some(&rating));
+                }
+                (kind, _) if powered_sensor(kind) => {
+                    // The output is what matters. It lies between the two branches.
+                    if end == "VCC-OUT"
+                        && let Some(volts) = above_ground(part.b)
+                    {
+                        raise(loads, Load { volts: Some(volts), ..Load::new(id, volts, "V", None) });
+                    }
+                }
+                _ => load(id, amps.abs(), "A", None),
             }
         }
         let supply = if low { 3.3 } else { 5. };
         for (node, net) in self.nets.iter().enumerate() {
+            let Some(volts) = above_ground(node) else { continue };
             for pin in net.iter().filter(|pin| roles.contains_key(*pin)) {
-                if let Some((volts, 0)) = solved.volts[node] {
-                    let beyond = (volts - supply).max(-volts) - VOLT_MARGIN;
-                    if let Some((severity, over)) = chip.beyond.judge(beyond) {
-                        let limit = if volts < 0. { -over } else { supply + over };
-                        let hit = Hit {
-                            severity,
-                            value: volts,
-                            limit: Some(limit),
-                            unit: "V",
-                            source: chip.beyond.source,
-                            text: format!("{} gets {}", short(pin), quantity(volts, "V")),
-                            target: None,
-                        };
-                        hits.insert((Problem::PinVoltage, pin.clone()), hit);
-                    }
+                let mut load = Load { volts: Some(volts), ..Load::new(pin, volts, "V", None) };
+                let beyond = (volts - supply).max(-volts) - VOLT_MARGIN;
+                if let Some((severity, over)) = chip.beyond.judge(beyond) {
+                    let limit = if volts < 0. { -over } else { supply + over };
+                    let hit = Hit {
+                        severity,
+                        value: volts,
+                        limit: Some(limit),
+                        unit: "V",
+                        source: chip.beyond.source,
+                        text: format!("{} gets {}", short(pin), quantity(volts, "V")),
+                        target: None,
+                    };
+                    judged.hits.insert((Problem::PinVoltage, pin.clone()), hit);
+                    let edge = if volts < 0. { 0. } else { supply };
+                    load.recommended = chip.beyond.recommended.map(|more| edge + more);
+                    load.maximum = chip.beyond.maximum.map(|more| edge + more);
+                    load.source = chip.beyond.source;
+                }
+                // The current of a pin that drives something tells more.
+                if !judged.loads.get(pin).is_some_and(|load| load.unit == "A") {
+                    raise(&mut judged.loads, load);
                 }
             }
         }
@@ -438,9 +515,9 @@ impl Block {
                 text: format!("{name} opens"),
                 target: None,
             };
-            hits.insert((Problem::FuseOpens, name.clone()), hit);
+            judged.hits.insert((Problem::FuseOpens, name.clone()), hit);
         }
-        (hits, sums)
+        judged
     }
 
     /// Inputs that nothing holds in this state, unless they are only wired to each other.
@@ -471,11 +548,6 @@ impl Block {
         }
         hits
     }
-}
-
-/// Whether `new` is at least as bad as `old`. Rounding does not count.
-fn as_bad(new: &Hit, old: &Hit) -> bool {
-    new.severity > old.severity || (new.severity == old.severity && new.value.abs() >= old.value.abs() * 0.99)
 }
 
 impl Bench {
@@ -527,7 +599,7 @@ impl Bench {
             }
             for (_, pin) in pins().filter(|(label, pin)| !optional(kind, label) && !wired.contains(pin.as_str())) {
                 findings.push(unwired(
-                    id.clone(),
+                    pin.clone(),
                     format!("{pin} is not connected."),
                     format!("Connect {pin} to complete {id}."),
                 ));
@@ -689,12 +761,9 @@ impl Bench {
                 Setting::Drive(Drive::Pulse) => {
                     return Err(format!("{key} can only pulse in a run over time. Choose low or high."));
                 }
-                Setting::Drive(drive) => match self.roles.get(key) {
-                    Some(_) if *drive == Drive::Floating => true,
-                    Some(_) if analog_only(&self.graph.parts["uno"], key) => false,
-                    Some(_) => *drive != Drive::PullDown || prefix(&self.graph.parts["uno"]) == "GPIO",
-                    None => false,
-                },
+                Setting::Drive(drive) => {
+                    self.roles.contains_key(key) && drives(&self.graph.parts["uno"], key).contains(drive)
+                }
                 Setting::Closed(_) => matches!(self.graph.control(key), Some(Start::On(_))),
                 Setting::Level(level) => matches!(self.graph.control(key), Some(Start::Level { min, max, .. })
                     if (f64::from(min)..=f64::from(max)).contains(level)),
@@ -706,6 +775,12 @@ impl Bench {
             }
         }
         Ok(())
+    }
+
+    /// Those of the chosen states that this circuit still has, for example after an edit.
+    pub fn fitting(&self, mut chosen: Settings) -> Settings {
+        chosen.retain(|key, setting| self.accept(&Settings::from([(key.clone(), *setting)])).is_ok());
+        chosen
     }
 
     /// Voltages and currents in one state. Outputs count as HIGH and parts as they start, unless
@@ -720,6 +795,7 @@ impl Bench {
             nets: vec![],
             amps: BTreeMap::new(),
             states: Settings::new(),
+            loads: vec![],
             findings: self.unwired.clone(),
         };
         if !self.broken {
@@ -767,43 +843,47 @@ impl Bench {
                             }
                         }
                     }
-                    let (mut hits, used) = block.judge(&solved, &self.roles);
-                    hits.extend(block.floating(&solved, &settings, &self.roles));
-                    for (sum, used) in sums.iter_mut().zip(used) {
+                    let mut judged = block.judge(&solved, &self.roles);
+                    judged.hits.extend(block.floating(&solved, &settings, &self.roles));
+                    for (sum, used) in sums.iter_mut().zip(judged.sums) {
                         *sum += used;
                     }
-                    for (key, hit) in &hits {
+                    for (key, hit) in &judged.hits {
                         values.findings.push(self.finding(key, hit, Settings::new(), None));
                     }
+                    values.loads.extend(judged.loads.into_values());
                 }
                 Err(error) => values.findings.push(self.unsolved(block, error)),
             }
             values.states.extend(settings);
         }
-        values.findings.extend(self.totals(sums));
+        let (findings, loads) = self.totals(sums);
+        values.findings.extend(findings);
+        values.loads.extend(loads);
+        values.loads.sort_by(Load::order);
         values.nets = nets;
         sort(&mut values.findings);
         Ok(values)
     }
 
-    /// Tries every state of the pins and parts, except those that `fixed` holds.
-    pub fn check(&self, fixed: &Settings) -> Result<Check, String> {
-        self.accept(fixed)?;
+    /// Tries every state of the pins and parts. Of the chosen states only the use of pins matters:
+    /// a pin that is LOW or HIGH is tried as both, and an input keeps its pull.
+    pub fn check(&self, chosen: &Settings) -> Result<Check, String> {
+        self.accept(chosen)?;
         let deadline = Instant::now() + BUDGET;
-        let mut check =
-            Check { identity: self.identity.clone(), findings: self.unwired.clone(), states: 0, complete: true };
+        let mut check = Check {
+            identity: self.identity.clone(),
+            loads: vec![],
+            findings: self.unwired.clone(),
+            states: 0,
+            complete: true,
+        };
         let mut sums = Sums::default();
+        let mut worst = BTreeMap::new();
         for block in &self.blocks {
-            let mut states = block.states.clone();
-            for (key, options) in &mut states {
-                if let Some(setting) = fixed.get(key) {
-                    *options = vec![*setting];
-                }
-            }
-            let block =
-                Block { graph: block.graph.clone(), nets: block.nets.clone(), index: block.index.clone(), states };
+            let block = block.with(chosen);
             let survey = self.survey(&block, &block.graph, deadline);
-            check.states += survey.solved;
+            check.states += survey.cases.len();
             check.complete &= survey.complete;
             for (sum, used) in sums.iter_mut().zip(survey.sums) {
                 *sum += used;
@@ -811,6 +891,18 @@ impl Bench {
             if let Some(error) = survey.error {
                 check.findings.push(self.unsolved(&block, error));
             }
+            let mut loads: BTreeMap<String, Load> = survey
+                .peaks
+                .into_iter()
+                .map(|(subject, peak)| {
+                    let when = if peak.load.value.abs() > 1e-9 {
+                        self.occasion(&block, &survey.cases, &peak.highest())
+                    } else {
+                        String::new()
+                    };
+                    (subject, Load { when, ..peak.load })
+                })
+                .collect();
             let mut changes: Vec<_> = survey
                 .worst
                 .iter()
@@ -819,15 +911,30 @@ impl Bench {
             self.agree(&block, survey.worst.keys().zip(&mut changes), deadline);
             for ((key, (hit, case)), change) in survey.worst.iter().zip(changes) {
                 let when = self.reasons(&block, key, hit, case, deadline);
+                // These are the fewest states, so they say it best.
+                if matches!(key.0, Problem::PinCurrent | Problem::PartCurrent | Problem::PartPower)
+                    && let Some(load) = loads.get_mut(&key.1)
+                {
+                    load.when = if when.is_empty() { "always".into() } else { self.states_text(&when) };
+                }
                 check.findings.push(self.finding(key, hit, when, change));
             }
+            check.loads.extend(loads.into_values());
+            worst.extend(survey.worst);
         }
-        check.findings.extend(self.totals(sums));
+        self.connect(&mut check.findings, chosen, &worst, deadline);
+        let (findings, loads) = self.totals(sums);
+        check.findings.extend(findings);
+        check.loads.extend(loads.into_iter().map(|load| {
+            let when = if load.value.abs() > 1e-9 { "all at once".into() } else { String::new() };
+            Load { when, ..load }
+        }));
+        check.loads.sort_by(Load::order);
         sort(&mut check.findings);
         Ok(check)
     }
 
-    /// The worst of every problem over all states of a block.
+    /// The worst of every problem and the most of every load over all states of a block.
     fn survey(&self, block: &Block, graph: &Design, deadline: Instant) -> Survey {
         let (cases, every) = block.cases();
         let mut survey = Survey { complete: every, ..Default::default() };
@@ -843,13 +950,12 @@ impl Bench {
                     continue;
                 }
             };
-            survey.solved += 1;
-            let (mut hits, sums) = block.judge(&solved, &self.roles);
-            hits.extend(block.floating(&solved, &case, &self.roles));
-            for (most, sum) in survey.sums.iter_mut().zip(sums) {
+            let mut judged = block.judge(&solved, &self.roles);
+            judged.hits.extend(block.floating(&solved, &case, &self.roles));
+            for (most, sum) in survey.sums.iter_mut().zip(judged.sums) {
                 *most = most.max(sum);
             }
-            for (key, hit) in hits {
+            for (key, hit) in judged.hits {
                 let better = survey.worst.get(&key).is_none_or(|(old, _)| {
                     (hit.severity, hit.value.abs()) > (old.severity, old.value.abs() * (1. + 1e-9))
                 });
@@ -857,131 +963,17 @@ impl Bench {
                     survey.worst.insert(key, (hit, case.clone()));
                 }
             }
+            for load in judged.loads.into_values() {
+                Peak::add(&mut survey.peaks, load, survey.cases.len());
+            }
+            survey.cases.push(case);
         }
         survey
     }
 
-    /// The same problem in another state, if it is still there.
-    fn again(&self, block: &Block, key: &Key, case: &Settings, deadline: Instant) -> Option<Hit> {
-        let solved = block.solve(case, deadline).ok()?;
-        let mut hits = block.judge(&solved, &self.roles).0;
-        hits.extend(block.floating(&solved, case, &self.roles));
-        hits.remove(key)
-    }
-
-    /// The states without which a problem would go away or get better.
-    fn reasons(&self, block: &Block, key: &Key, hit: &Hit, case: &Settings, deadline: Instant) -> Settings {
-        let mut case = case.clone();
-        let still = |case: &Settings| self.again(block, key, case, deadline).is_some_and(|new| as_bad(&new, hit));
-        if Instant::now() >= deadline {
-            // Too late to tell them apart, so name all that could have been otherwise.
-            let open = block.states.iter().filter(|(_, options)| options.len() > 1);
-            return open.map(|(name, _)| (name.clone(), case[name])).collect();
-        }
-        // First take back what does not matter, so that the rest is as small as possible.
-        for (name, options) in &block.states {
-            let old = case[name];
-            if options.len() > 1 && old != options[0] {
-                case.insert(name.clone(), options[0]);
-                if !still(&case) {
-                    case.insert(name.clone(), old);
-                }
-            }
-        }
-        let matters = |(name, options): &&(String, Vec<Setting>)| {
-            options.iter().filter(|option| **option != case[name]).any(|option| {
-                let mut other = case.clone();
-                other.insert(name.clone(), *option);
-                !still(&other)
-            })
-        };
-        block.states.iter().filter(matters).map(|(name, _)| (name.clone(), case[name])).collect()
-    }
-
-    /// The next standard value of the resistor in series that solves a problem without causing one.
-    fn repair(
-        &self,
-        block: &Block,
-        key: &Key,
-        hit: &Hit,
-        case: &Settings,
-        before: &BTreeMap<Key, (Hit, Settings)>,
-        deadline: Instant,
-    ) -> Option<Change> {
-        let target = hit.target?;
-        if !matches!(key.0, Problem::PinCurrent | Problem::PartCurrent | Problem::PartPower) {
-            return None;
-        }
-        let solved = block.solve(case, deadline).ok()?;
-        let amps = |name: &str| {
-            let at = solved.circuit.parts.iter().position(|part| part.name == name)?;
-            Some(solved.sample.amps[at].abs())
-        };
-        let through = amps(&key.1).or_else(|| amps(&format!("{}.zener", key.1)))?;
-        // In series means the same current. The biggest one is the one meant to limit it.
-        let (part, old) = block
-            .graph
-            .parts
-            .iter()
-            .filter_map(|(id, kind)| {
-                let (kind, default) = component(kind);
-                let value = block.graph.properties.get(id).cloned().or(default);
-                match (kind, value) {
-                    ("Resistor", Some(Property::Ohms(r))) => Some((id, r)),
-                    _ => None,
-                }
-            })
-            .filter(|(id, _)| amps(id).is_some_and(|amps| (amps - through).abs() <= through * 0.01))
-            .max_by_key(|(_, r)| *r)?;
-        let values: Vec<u32> = (0..6_u32)
-            .flat_map(|decade| E12.map(|value| value * 10_u32.pow(decade)))
-            .filter(|value| *value > old)
-            .collect();
-        let enough = |ohms: u32| {
-            let graph = block.graph.with(part, Property::Ohms(ohms));
-            let Ok(solved) = block.solve_as(&graph, case, deadline) else { return false };
-            let (hits, _) = block.judge(&solved, &self.roles);
-            hits.get(key).is_none_or(|hit| hit.value.abs() <= target)
-        };
-        let ohms = *values.get(values.partition_point(|&value| !enough(value)))?;
-        let after = self.survey(block, &block.graph.with(part, Property::Ohms(ohms)), deadline);
-        // Without the time to try everything, nothing is proven.
-        let good = Instant::now() < deadline
-            && after.error.is_none()
-            && !after.worst.contains_key(key)
-            && after.worst.iter().all(|(key, (new, _))| before.get(key).is_some_and(|(old, _)| !worse(new, old)));
-        good.then(|| Change { part: part.clone(), ohms })
-    }
-
-    /// Several problems of one resistor get one value, if the biggest solves them all.
-    fn agree<'a>(
-        &self,
-        block: &Block,
-        changes: impl Iterator<Item = (&'a Key, &'a mut Option<Change>)>,
-        deadline: Instant,
-    ) {
-        let mut parts: BTreeMap<String, Vec<(&Key, &mut Change)>> = BTreeMap::new();
-        for (key, change) in changes {
-            if let Some(change) = change {
-                parts.entry(change.part.clone()).or_default().push((key, change));
-            }
-        }
-        for (part, mut changes) in parts {
-            let most = changes.iter().map(|(_, change)| change.ohms).max().unwrap_or_default();
-            if changes.iter().all(|(_, change)| change.ohms == most) {
-                continue;
-            }
-            let after = self.survey(block, &block.graph.with(&part, Property::Ohms(most)), deadline);
-            if Instant::now() < deadline && changes.iter().all(|(key, _)| !after.worst.contains_key(*key)) {
-                changes.iter_mut().for_each(|(_, change)| change.ohms = most);
-            }
-        }
-    }
-
     fn finding(&self, key: &Key, hit: &Hit, when: Settings, change: Option<Change>) -> Finding {
         let (problem, subject) = key;
-        let states: Vec<String> = when.iter().map(|(key, setting)| self.state(key, *setting)).collect();
-        let when_text = if states.is_empty() { String::new() } else { format!(" when {}", states.join(" and ")) };
+        let when_text = if when.is_empty() { String::new() } else { format!(" when {}", self.states_text(&when)) };
         let limit = match (hit.limit, hit.severity) {
             (Some(_), _) if *problem == Problem::Short => String::new(),
             (Some(limit), Severity::Error) => format!(" The limit is {}.", quantity(limit, hit.unit)),
@@ -989,7 +981,7 @@ impl Bench {
             (None, _) => String::new(),
         };
         let fix = match &change {
-            Some(change) => format!("Use {} for {}.", ohms(change.ohms), change.part),
+            Some(change) => change.text(),
             None => self.advice(*problem, subject),
         };
         Finding {
@@ -1033,6 +1025,10 @@ impl Bench {
         }
     }
 
+    fn states_text(&self, states: &Settings) -> String {
+        states.iter().map(|(key, setting)| self.state(key, *setting)).collect::<Vec<_>>().join(" and ")
+    }
+
     fn state(&self, key: &str, setting: Setting) -> String {
         let kind = self.graph.parts.get(key).map(|kind| component(kind).0).unwrap_or_default();
         let state = match setting {
@@ -1066,7 +1062,7 @@ impl Bench {
     }
 
     /// Limits for the board as a whole. Blocks do not influence each other, so their most add up.
-    fn totals(&self, [out, into, five, three]: Sums) -> Vec<Finding> {
+    fn totals(&self, [out, into, five, three]: Sums) -> (Vec<Finding>, Vec<Load>) {
         let kind = self.graph.parts["uno"].as_str();
         let chip = limits::chip(kind);
         let mut findings = vec![];
@@ -1084,17 +1080,28 @@ impl Bench {
                 findings.push(self.finding(&(problem, subject.to_owned()), &hit, Settings::new(), None));
             }
         };
+        let mut loads = Loads::new();
         check(Problem::ChipCurrent, "uno", out, &chip.total, "All pins together give up to {}".into());
         check(Problem::ChipCurrent, "uno", into, &chip.total, "All pins together take in up to {}".into());
+        if !self.roles.is_empty() && !self.broken {
+            for amps in [out, -into] {
+                raise(&mut loads, Load::new("uno", amps, "A", Some(&chip.total)));
+            }
+        }
         // Boards make 3.3 V from their 5 V. On a 3.3 V board the pins count there.
         let five = if low_voltage(kind) { five } else { five + three };
         for (pin, amps) in [("uno.5V", five), ("uno.3V3", three)] {
-            if let Some(limit) = limits::rail(kind, pin) {
+            let limit = limits::rail(kind, pin);
+            if let Some(limit) = &limit {
                 let text = format!("{} supplies up to {{}}, and the board itself needs some too", short(pin));
-                check(Problem::SupplyCurrent, pin, amps, &limit, text);
+                check(Problem::SupplyCurrent, pin, amps, limit, text);
+            }
+            let wired = self.nets.iter().flatten().any(|wired| wired == pin);
+            if !self.broken && (wired || amps > 0.) {
+                raise(&mut loads, Load::new(pin, amps, "A", limit.as_ref()));
             }
         }
-        findings
+        (findings, loads.into_values().collect())
     }
 }
 
@@ -1102,13 +1109,11 @@ impl Bench {
 struct Survey {
     worst: BTreeMap<Key, (Hit, Settings)>,
     sums: Sums,
-    solved: usize,
+    /// The states that were solved.
+    cases: Vec<Settings>,
+    peaks: BTreeMap<String, Peak>,
     complete: bool,
     error: Option<String>,
-}
-
-fn worse(new: &Hit, old: &Hit) -> bool {
-    new.severity > old.severity || new.value.abs() > old.value.abs() * 1.001
 }
 
 /// The worst first, then by name.

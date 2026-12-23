@@ -368,8 +368,9 @@ impl Canvas {
                 ));
             }
             let mut state = symbol_state(&self.info, id, live);
-            if let Some(analog) = self.analog.state(id, comp) {
-                state = symbol::State { tint: state.tint, ..analog };
+            let calculated = live.is_none() && overlay.is_none();
+            if calculated && let Some(shown) = self.circuit.state(id, comp) {
+                state = symbol::State { tint: state.tint, ..shown };
             }
             let uno = id == "uno";
             let compact = uno && self.info["graph"]["version"] == 2;
@@ -377,6 +378,24 @@ impl Canvas {
                 board::draw(p, view, part, kind);
             } else if kind != "Junction" {
                 symbol::draw(p, mid, if uno { "kit" } else { kind }, z, part.angle, state);
+            }
+            if calculated {
+                for (area, name) in std::iter::once((part.body().expand2(vec2(9., 7.)), id))
+                    .filter(|_| !uno && kind != "Junction")
+                    .chain(part.pins.iter().filter(|_| uno).map(|(pin, (at, out))| {
+                        // A board pin lies between its label and the start of its wire.
+                        let (label, end) = (*at - *out * 74., *at + *out * 8.);
+                        (
+                            Rect::from_two_pos(label, end).expand2(vec2(1. - out.x.abs(), 1. - out.y.abs()) * 10.),
+                            pin,
+                        )
+                    }))
+                {
+                    if let Some((color, focus)) = self.circuit.frame(name) {
+                        let edge = Stroke::new(if focus { 2. } else { 1.4 } * z, color);
+                        p.rect(view.rect(area), 4. * z, color.gamma_multiply(0.07), edge, StrokeKind::Middle);
+                    }
+                }
             }
             let readable = z * p.ctx().pixels_per_point() >= 0.58;
             if !uno && (readable || live.is_some() && z >= 0.43) {

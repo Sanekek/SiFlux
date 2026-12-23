@@ -427,5 +427,5 @@ fn analog_inputs_accept_the_new_sensors() {
     assert!(read(&[("s", 950)]).unwrap_err().contains("between 10 and 90"));
     assert!(read(&[("sw", 500)]).is_err());
     let relay = circuit(&[("k", "Relay")], &["uno.A0 - k.IN", "uno.5V - k.VCC", "k.GND - uno.GND"]);
-    assert!(issue(&relay).contains("standalone Analog"));
+    assert!(issue(&relay).contains("Relay does not work in an ADC network"));
 }

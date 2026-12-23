@@ -1,5 +1,6 @@
 use crate::{
     Result,
+    canvas::Place,
     project::{Project, Snapshot, store::chats::Build},
     theme::*,
 };
@@ -21,6 +22,16 @@ pub(crate) mod analyzer;
 pub(crate) mod build_view;
 pub mod history;
 mod serial;
+
+/// The place of the calculated circuit among the tabs.
+pub const CIRCUIT: usize = 4;
+
+/// The Circuit tab, which the wiring draws.
+pub struct CircuitTab<'a> {
+    /// How many there are, and the color of the worst.
+    pub problems: Option<(usize, Color32)>,
+    pub draw: &'a mut dyn FnMut(&mut Ui, Place),
+}
 
 struct Worker {
     op: Arc<Operation>,
@@ -426,7 +437,7 @@ impl Monitor {
         out.show = true;
         out.baud = 9600;
         out.data = if wiring {
-            "Drag a part from the library. Click two pins to wire them. Esc cancels.\nThe switch above opens the code. Analog plots voltages and currents without firmware. F5 runs supported digital circuits."
+            "Drag a part from the library. Click two pins to wire them. Esc cancels.\nThe switch above opens the code. Circuit shows voltages, currents and limits without a sketch. F5 runs supported digital circuits."
         } else {
             "Ctrl+B      Compile for the selected board.\nF5          Run a live interactive simulation with the Serial monitor.\nShift+F5    Check AVR D13 or supported ESP GPIO13 registers over four virtual seconds."
         }.into();
@@ -459,7 +470,7 @@ impl Monitor {
         trace(ui, &self.result["measurement"], &mut self.zoom);
     }
     pub fn output(&mut self, ui: &mut Ui, stale: bool, wiring: bool) {
-        self.output_with(ui, stale, wiring, false, |_| {});
+        self.output_with(ui, stale, wiring, false, None, |_| {});
     }
     pub fn output_with(
         &mut self,
@@ -467,8 +478,12 @@ impl Monitor {
         stale: bool,
         wiring: bool,
         suppress_busy: bool,
+        mut circuit: Option<CircuitTab>,
         top_banner: impl FnOnce(&mut Ui),
     ) {
+        if self.tab == CIRCUIT && circuit.is_none() {
+            self.tab = 0;
+        }
         ui.set_min_size(ui.max_rect().size());
         let r = ui.max_rect();
         let (border, area) = r.split_top_bottom_at_y(r.top() + 2.);
@@ -477,30 +492,39 @@ impl Monitor {
         let ui = &mut inner;
         let measured = self.result["measurement"].is_object();
         let analyzer = self.analyzer.available();
-        let compact = (analyzer && area.width() < if measured { 540. } else { 420. }) || area.width() < 360.;
+        let measured_pin =
+            if self.result["measurement"]["pin"] == "GPIO13" { "GPIO13 trace" } else { "D13 trace" };
+        let tabs: Vec<_> = [
+            (0, "Build output", "Build", 129., true),
+            (2, "Serial monitor", "Serial", 145., true),
+            (CIRCUIT, "Circuit", "Circuit", 108., circuit.is_some()),
+            (1, measured_pin, "Trace", 120., measured),
+            (3, "Logic analyzer", "Logic", 145., analyzer),
+        ]
+        .into_iter()
+        .filter(|(.., shown)| *shown)
+        .collect();
+        let full: f32 = tabs.iter().map(|(_, _, _, width, _)| width).sum();
+        let compact = area.width() < full.max(360.);
         let mut left = 0.;
-        for (id, full, short, w) in [
-            (0, "Build output", "Build", 129.),
-            (2, "Serial monitor", "Serial", 145.),
-            (
-                1,
-                if self.result["measurement"]["pin"] == "GPIO13" { "GPIO13 trace" } else { "D13 trace" },
-                "Trace",
-                120.,
-            ),
-            (3, "Logic analyzer", "Logic", 145.),
-        ] {
-            if id == 1 && !measured || id == 3 && !analyzer {
-                continue;
-            }
-            let width = if compact { (area.width() / if measured { 4. } else { 3. }).min(89.) } else { w };
+        for &(id, full, short, width, _) in &tabs {
+            let width = if compact { (area.width() / tabs.len() as f32).min(89.) } else { width };
             if tab(ui, left, if compact { short } else { full }, width, self.tab == id).clicked() {
                 self.tab = id;
+            }
+            if id == CIRCUIT
+                && let Some((count, color)) = circuit.as_ref().and_then(|circuit| circuit.problems)
+            {
+                let at = pos2(area.left() + left + 80., area.top() + 20.5);
+                let p = ui.painter().with_clip_rect(area.with_max_x(area.left() + left + width));
+                text(&p, at, Align2::LEFT_CENTER, &count.to_string(), 13., color);
             }
             left += width;
         }
         let controls_need = if self.tab == 0 {
             295.
+        } else if self.tab == CIRCUIT {
+            235.
         } else if self.physical.is_some() {
             460.
         } else if matches!(self.destination, Destination::Board(_)) {
@@ -508,8 +532,9 @@ impl Monitor {
         } else {
             320.
         };
-        let second_line = (self.tab == 0 || self.tab == 2) && area.width() - left < controls_need;
-        if self.tab == 0 || self.tab == 2 {
+        let has_controls = matches!(self.tab, 0 | 2 | CIRCUIT);
+        let second_line = has_controls && area.width() - left < controls_need;
+        if has_controls {
             let (ctrl_left, top, h) =
                 if second_line { (8., area.top() + 39., 32.) } else { (left + 6., area.top(), 39.) };
             if second_line {
@@ -519,7 +544,9 @@ impl Monitor {
             }
             let controls =
                 Rect::from_min_max(pos2(area.left() + ctrl_left, top), pos2(area.right() - 12., top + h));
-            if self.tab == 0 {
+            if let Some(circuit) = circuit.as_mut().filter(|_| self.tab == CIRCUIT) {
+                (circuit.draw)(&mut pane(ui, controls, "circuit-controls"), Place::Tools);
+            } else if self.tab == 0 {
                 self.build.controls(&mut pane(ui, controls, "build-controls"));
             } else {
                 self.serial_controls(&mut pane(ui, controls, "serial-controls"));
@@ -532,6 +559,10 @@ impl Monitor {
             scroll_style(&mut body);
         }
         let ui = &mut body;
+        if let Some(circuit) = circuit.as_mut().filter(|_| self.tab == CIRCUIT) {
+            (circuit.draw)(ui, Place::Body);
+            return;
+        }
         if !self.unmodeled.is_empty() {
             ui.add(Label::new(RichText::new(self.limits()).size(11.5).color(AMBER)).wrap());
         }

@@ -3,6 +3,7 @@ mod assistant;
 mod boards;
 mod build;
 mod chats;
+mod circuit;
 mod debugger;
 mod device;
 mod dialogs;
@@ -192,6 +193,28 @@ fn labels(output: FullOutput) -> String {
 fn dialog_labels(app: &mut App, ctx: &Context) -> String {
     frame(app, ctx, vec![]);
     labels(frame(app, ctx, vec![]))
+}
+
+/// Frames until the Circuit tab shows this text. Its results come from other threads.
+fn circuit_shows(app: &mut App, ctx: &Context, expected: &str) -> String {
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let text = dialog_labels(app, ctx);
+        assert!(!text.contains("use of widget ID"), "{text}");
+        if text.contains(expected) && !text.contains("Calculating…") && !text.contains("Solving…") {
+            return text;
+        }
+        assert!(Instant::now() < until, "missing {expected} in {text}");
+        std::thread::yield_now();
+    }
+}
+
+/// Clicks a row of the Circuit tab. The states above it can show the same name.
+fn row_click(app: &mut App, ctx: &Context, name: &str) {
+    frame(app, ctx, vec![]);
+    let rows = text_shapes(frame(app, ctx, vec![])).filter(|(text, ..)| text == name);
+    let row = rows.map(|(_, rect, _)| rect.center()).max_by(|a, b| a.y.total_cmp(&b.y));
+    click(app, ctx, row.unwrap_or_else(|| panic!("missing row {name}")));
 }
 
 fn sidebar_click(app: &mut App, ctx: &Context, label: &str) {

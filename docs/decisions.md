@@ -12,6 +12,7 @@ here.
 | Scorer tests | Recorded simulator traces must keep their verdicts | The scorer can change, its answers may not |
 | AVR simulation | Our own simulator in `avr/`, inside the app without `unsafe` code | Works on every system without a C compiler, can pause and step, and has no GPL code |
 | Circuit check | Solves each group of parts between the supplies on its own, in every state | Tries all states of most circuits in milliseconds, and one loose end spoils nothing else |
+| Circuit values | A tab below the wiring that is always up to date, not a window to open | Problems show while you wire, and the drawing stays clean |
 | Limits of parts | Only numbers with a document, typical parts by name | A made-up limit is worse than none |
 | Calculations for assistants | Asked for in the reply, at most two extra requests per message, can be turned off | Works with every backend without giving it tools, and costs stay predictable |
 | Debugger | Reads the compiler's debug information with gimli, inside the app | GDB is GPL, bigger, and would need a protocol and another process |

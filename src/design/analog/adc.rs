@@ -63,7 +63,11 @@ impl Plan {
                 }
                 "Resistor" | "Capacitor" | "Inductor" | "Diode" | "Schottky diode" | "Zener diode"
                 | "Junction" | "Battery" | "Fuse" => (),
-                other => return Err(format!("Use standalone Analog for {other} in the ADC network")),
+                other => {
+                    return Err(format!(
+                        "{other} does not work in an ADC network. Fix: remove it, or look at it in the Circuit tab only."
+                    ));
+                }
             }
         }
         let inputs = split_off(nets, |p| p.starts_with("uno.A") || selected.contains(p) || ids.contains(owner(p)));

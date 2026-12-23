@@ -109,8 +109,7 @@ pub const STANDALONE_ANALOG: &str = ".siflux-standalone-analog";
 const STANDALONE_ANALOG_MARKER: &str =
     "Standalone-only ESP ADC example. ESP ADC firmware simulation is unavailable.\n";
 /// Shared explanation for rejecting live ESP ADC firmware simulation.
-pub const ESP_ADC_SIMULATION_LIMIT: &str =
-    "This saved example is standalone only. Use Analog or open a new ESP divider from Tools for live ADC.";
+pub const ESP_ADC_SIMULATION_LIMIT: &str = "This saved example is standalone only. Use the Circuit tab or open a new ESP divider from Tools for live ADC.";
 
 impl Project {
     pub fn new(example: &str) -> Self {

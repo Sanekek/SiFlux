@@ -242,10 +242,10 @@ fn a_relay_lights_its_loads_and_sounds_its_buzzer() {
         b.sample = sample;
         b.frame(vec![]);
         assert_eq!([lit(&b, "K1"), lit(&b, "M1"), lit(&b, "BZ1"), lit(&b, "D1")], [on, on, on, !on]);
-        assert_eq!(b.canvas.buzzer_active(sample, false), on);
+        assert_eq!(b.canvas.buzzer_active(sample), on);
     }
     // The buzzer is heard while the code covers the circuit.
-    assert!(b.canvas.buzzer_active(high, false));
+    assert!(b.canvas.buzzer_active(high));
 }
 
 #[test]

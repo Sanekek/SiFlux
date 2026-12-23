@@ -16,7 +16,7 @@
 
 | | Linux x86-64 | Windows | macOS |
 | --- | --- | --- | --- |
-| Editing, wiring, analog window, libraries, chats | Yes | Yes | Yes |
+| Editing, wiring, circuit values, libraries, chats | Yes | Yes | Yes |
 | Assistant through an API key or a local server | Yes | Yes | Yes |
 | Folder choosers, buzzer sound | Yes | Yes | Yes |
 | AVR builds and simulation | Yes | Yes | Yes, with Rosetta |

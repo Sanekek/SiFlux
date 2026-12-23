@@ -1,6 +1,6 @@
 # Setup
 
-Editing, wiring and the Analog window need no tools. Building, simulating and
+Editing, wiring and the Circuit tab need no tools. Building, simulating and
 the code helper need the pinned downloads below. Nothing downloads without your click or
 command, and every input is checked against a SHA-256 pin.
 

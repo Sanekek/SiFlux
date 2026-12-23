@@ -7,7 +7,11 @@ mod rail;
 mod toolbar;
 pub(crate) mod view_switch;
 
-use crate::{App, Dialog, FileClipboard, Project, theme::*};
+use crate::{
+    App, Dialog, FileClipboard, Project,
+    run::{CIRCUIT, CircuitTab},
+    theme::*,
+};
 use chat::*;
 use eframe::egui::*;
 use files::*;
@@ -171,6 +175,14 @@ impl Default for Panes {
 impl Panes {
     pub fn clear_selection(&mut self) {
         self.selection = None;
+    }
+    #[cfg(test)]
+    pub fn draft(&self) -> &str {
+        &self.draft
+    }
+    #[cfg(test)]
+    pub fn set_draft(&mut self, text: &str) {
+        self.draft = text.into();
     }
     pub fn reset_draft(&mut self) {
         self.draft.clear();
@@ -604,6 +616,15 @@ impl App {
             }
         }
     }
+    /// Adds a question to the message in the chat. The person sends it, or changes it first.
+    fn ask_about(&mut self, question: &str) {
+        let draft = &mut self.panes.draft;
+        if !draft.trim().is_empty() {
+            draft.push_str("\n\n");
+        }
+        draft.push_str(question);
+        self.panes.layout.right = true;
+    }
     fn output_panel(&mut self, ctx: &Context, frame: Frame, size: Vec2, reviewing: bool, wide_capture: bool) {
         use crate::run::Destination;
         let tty = self.selected_port.as_ref().map(|port| port.tty.as_str());
@@ -615,10 +636,17 @@ impl App {
             self.monitor.destination =
                 if self.on_board { Destination::Board(tty.map(str::to_owned)) } else { Destination::Simulator };
         }
+        if !self.monitor.show {
+            self.canvas.hide_circuit();
+        }
         if self.monitor.show {
             let stale = self.stale();
             let mut inline_action = crate::device::upload::InlineAction::None;
             let sketch = self.project.main();
+            let locked = self.monitor.busy() || reviewing;
+            let open = self.monitor.tab == CIRCUIT && !reviewing;
+            self.canvas.calculate(ctx, open && self.project.graph.is_some());
+            let mut question = None;
             let panel = TopBottomPanel::bottom("output")
                 .resizable(true)
                 .default_height(self.panes.layout.output_height.unwrap_or(197.))
@@ -630,7 +658,21 @@ impl App {
                     let build_progress = self.monitor.build_progress();
                     let build_elapsed = self.monitor.build_elapsed();
                     let wiring = self.wiring_shown();
-                    self.monitor.output_with(ui, stale, wiring, suppress_busy, |ui| {
+                    let problems = self.canvas.problems();
+                    let has_circuit = self.canvas.has_circuit();
+                    let ask = !self.ai_disabled;
+                    let graph = self.project.graph.as_mut().filter(|_| has_circuit);
+                    let mut draw = graph.map(|graph| {
+                        let canvas = &mut self.canvas;
+                        let question = &mut question;
+                        move |ui: &mut Ui, place| {
+                            if let Some(asked) = canvas.circuit_tab(ui, place, graph, locked, ask) {
+                                *question = Some(asked);
+                            }
+                        }
+                    });
+                    let circuit = draw.as_mut().map(|draw| CircuitTab { problems, draw });
+                    self.monitor.output_with(ui, stale, wiring, suppress_busy, circuit, |ui| {
                         inline_action = crate::device::upload::show_inline_banner(
                             ui,
                             &mut self.upload,
@@ -642,6 +684,9 @@ impl App {
                     });
                 });
             self.apply_inline_action(ctx, inline_action);
+            if let Some(question) = question {
+                self.ask_about(&question);
+            }
             if let Some((file, line)) = self.monitor.jump.take()
                 && self.project.has_text(&file)
             {
@@ -803,9 +848,7 @@ impl App {
         let live = self.monitor.sample.ready;
         let active = !self.closing
             && (!live || !(contacts.stop || contacts.restart || contacts.paused))
-            && self
-                .canvas
-                .buzzer_active(self.monitor.sample, self.wiring_shown() && !reviewing && !self.monitor.busy());
+            && self.canvas.buzzer_active(self.monitor.sample);
         self.sound.sync(ctx, active);
         self.palette(ctx);
     }

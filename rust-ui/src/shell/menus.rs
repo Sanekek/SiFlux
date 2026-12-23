@@ -410,6 +410,10 @@ impl App {
             self.monitor.tab = 2;
             self.monitor.show = true;
         }
+        if item(ui, "Circuit values", "", self.canvas.has_circuit() && self.project.graph.is_some()) {
+            self.monitor.tab = CIRCUIT;
+            self.monitor.show = true;
+        }
         separator(ui);
         for (label, slow) in [("Replay 1 Hz", true), ("Replay 2 Hz", false)] {
             if item(ui, label, "", idle) {

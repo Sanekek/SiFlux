@@ -19,7 +19,7 @@ use crate::{
         Project, Snapshot,
         store::{self, Book},
     },
-    run::Monitor,
+    run::{CIRCUIT, Monitor},
     setup, shell,
 };
 use dialogs::Dialog;
@@ -237,7 +237,7 @@ impl App {
     pub fn reset_monitor(&mut self, wiring: bool) {
         let mut monitor = Monitor::initial(wiring);
         monitor.show = self.monitor.show;
-        monitor.tab = if self.monitor.tab == 2 { 2 } else { 0 };
+        monitor.tab = if matches!(self.monitor.tab, 2 | CIRCUIT) { self.monitor.tab } else { 0 };
         monitor.baud = self.monitor.baud;
         monitor.zoom = self.monitor.zoom;
         self.monitor = monitor;

@@ -71,7 +71,7 @@ impl Plan {
                     | "Junction"
             ) {
                 return Err(format!(
-                    "Keep {id} ({kind}) off the switched side of the relay. Fix: wire it to its own digital pin, or use the Analog window."
+                    "Keep {id} ({kind}) off the switched side of the relay. Fix: wire it to its own digital pin, or look at it in the Circuit tab only."
                 ));
             }
         }

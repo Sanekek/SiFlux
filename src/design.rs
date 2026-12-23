@@ -718,12 +718,12 @@ impl Design {
                 "Relay" => add(id.clone(), "IN", "GND", false),
                 "DC motor" => {
                     return Err(format!(
-                        "Board {board}, motor {id}: A digital pin cannot power a motor. Fix: switch {id} with the NO and COM contacts of a relay, or use the Analog window."
+                        "Board {board}, motor {id}: A digital pin cannot power a motor. Fix: switch {id} with the NO and COM contacts of a relay, or look at it in the Circuit tab only."
                     ));
                 }
                 "Zener diode" => {
                     return Err(format!(
-                        "Board {board}, diode {id}: Zener diodes work in the Analog window, on analog inputs and on the switched side of a relay. Fix: move or remove {id} for F5."
+                        "Board {board}, diode {id}: Zener diodes work in the Circuit tab, on analog inputs and on the switched side of a relay. Fix: move or remove {id} for F5."
                     ));
                 }
                 _ => (),

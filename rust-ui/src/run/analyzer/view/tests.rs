@@ -317,10 +317,7 @@ fn looking_back_measuring_and_zooming_work_like_in_the_plotter() {
     let strip = desk.a.view.places.strip;
     desk.drag(strip.center(), strip.left_center(), Modifiers::NONE);
     assert!((desk.a.end() - desk.a.span()).abs() < 1e-6);
-    for (key, end) in [(Key::F, 24.), (Key::ArrowRight, 24.)] {
-        desk.frame(vec![Event::PointerMoved(at), self::key(key, Modifiers::NONE)]);
-        assert_eq!(desk.a.view.end, Some(end));
-    }
+    desk.frame(vec![Event::PointerMoved(at)]);
     desk.frame(vec![press(at, true, Modifiers::NONE)]);
     for pressed in [false, true, false] {
         desk.frame(vec![press(at, pressed, Modifiers::NONE)]);
@@ -330,6 +327,67 @@ fn looking_back_measuring_and_zooming_work_like_in_the_plotter() {
     assert!(desk.a.view.end.is_some());
     desk.click("Paused");
     assert!(desk.a.view.end.is_none());
+}
+
+#[test]
+fn the_view_goes_live_when_it_gets_to_the_right_edge() {
+    let mut desk = Desk::new();
+    let lives = |desk: &Desk| desk.a.view.end.is_none();
+    // By hand, also while the button stays down and the run goes on.
+    desk.a.look(17.);
+    let (from, near, edge) = (desk.at(1, 14.), desk.at(1, 12.), desk.at(1, 10.));
+    desk.frame(vec![Event::PointerMoved(from), press(from, true, Modifiers::NONE)]);
+    desk.frame(vec![Event::PointerMoved(near)]);
+    assert!(!lives(&desk));
+    desk.frame(vec![Event::PointerMoved(edge)]);
+    assert!(lives(&desk));
+    desk.a.append(run(20_100..21_001));
+    desk.frame(vec![]);
+    desk.frame(vec![Event::PointerMoved(edge - vec2(20., 0.))]);
+    assert!(lives(&desk));
+    // The same drag can go back again, from where the run is now.
+    desk.frame(vec![Event::PointerMoved(edge + vec2(30., 0.))]);
+    let back = 21. - 50. * desk.a.span() / f64::from(desk.a.view.places.plot.width());
+    assert!((desk.a.view.end.unwrap() - back).abs() < 1e-3, "{:?}", desk.a.view.end);
+    desk.frame(vec![press(edge, false, Modifiers::NONE)]);
+    desk.time += 1.;
+
+    // By zooming out, with a measurement that stays.
+    desk.a.look(18.);
+    desk.a.view.selection = Some([12_000_000, 12_300_000]);
+    desk.a.zoom(1.2, 0.5);
+    assert!(!lives(&desk));
+    desk.a.zoom(1.5, 0.5);
+    assert!(lives(&desk) && desk.a.view.selection.is_some());
+    // When everything fits, the pointer does not matter.
+    desk.a.look(19.);
+    assert!(!lives(&desk));
+    desk.a.zoom(9., 1.);
+    assert!(lives(&desk));
+
+    // With the keys and the strip.
+    desk.a.view.span = 5.;
+    for (key, after) in [(Key::F, 1), (Key::ArrowRight, 3)] {
+        desk.a.view.whole = false;
+        desk.a.look(19.9);
+        assert!(!lives(&desk));
+        for _ in 0..after {
+            desk.frame(vec![Event::PointerMoved(edge), self::key(key, Modifiers::NONE)]);
+        }
+        assert!(lives(&desk), "{key:?}");
+    }
+    let strip = desk.a.view.places.strip;
+    desk.drag(strip.center(), strip.right_center() - vec2(1., 0.), Modifiers::NONE);
+    assert!(lives(&desk));
+
+    // Zooming in on a pause and going to a change do not start it.
+    desk.a.pause();
+    desk.a.zoom(0.5, 0.5);
+    assert!(!lives(&desk));
+    desk.a.view.span = 1.;
+    desk.a.stay(20.6);
+    desk.a.jump(true, &[LED]);
+    assert!(!lives(&desk));
 }
 
 #[test]

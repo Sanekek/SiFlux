@@ -30,6 +30,7 @@ struct Change {
 
 struct Track {
     channel: Channel,
+    color: Color32,
     changes: VecDeque<Change>,
     /// The level between pulses.
     rest: Option<u16>,
@@ -52,7 +53,12 @@ struct Pulse {
 
 impl Track {
     fn new(channel: Channel) -> Self {
-        Self { channel, changes: VecDeque::new(), rest: None, known: None, moved: false }
+        let color = match channel.signal {
+            Signal::Output(_) => TEAL,
+            Signal::Input(_) | Signal::Analog(_) => SIM,
+            Signal::Level(_) => MUTED,
+        };
+        Self { channel, color, changes: VecDeque::new(), rest: None, known: None, moved: false }
     }
 
     fn name(&self) -> &str {
@@ -178,6 +184,13 @@ impl Analyzer {
     /// Put the pins that the person watches first.
     pub fn prioritize(&mut self, board: &str, watch: &BTreeSet<String>) {
         self.tracks.sort_by_key(|track| !watch.contains(&format!("{board}/{}", track.channel.pin)));
+    }
+
+    /// Give the signals the colors of their wires. The others keep theirs.
+    pub fn tint(&mut self, wire: impl Fn(&str) -> Option<Color32>) {
+        for track in &mut self.tracks {
+            track.color = wire(&track.channel.pin).unwrap_or(track.color);
+        }
     }
 
     /// The signals on screen: those that changed, unless the person decided otherwise.

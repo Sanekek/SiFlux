@@ -247,15 +247,17 @@ The inspector lists expected pin modes while you design and sampled levels
 during a run. Star a pin to watch it. Its wiring checks are advice and never
 change whether a run is allowed.
 
-**Logic analyzer** draws the signals of a run below each other: outputs teal,
-inputs blue, voltages as lines from 0 to 5 V. The strip above them is the whole run.
+**Logic analyzer** draws the signals of a run below each other, voltages as lines
+from 0 to 5 V. A signal has the color of its wire in the circuit. Without a wire,
+outputs are teal and inputs blue. The strip above them is the whole run.
 Pins that never changed stand in one line at the bottom.
 
 | To | Do this |
 | --- | --- |
 | Read a pulse | Point at it. The time axis shows its length, period and rate |
 | Pause, or go back to live | Space |
-| Look back | Drag, or click the strip. Double-click returns to live |
+| Look back | Drag, or click the strip |
+| Follow the run again | Drag or zoom out to the right edge, or double-click |
 | Zoom | Scroll, or choose the time at the top. F shows the whole run |
 | Measure time | Shift + drag. It snaps to edges, and Esc removes it |
 | Go to the next change | Shift + → or ←, for the signal under the pointer |

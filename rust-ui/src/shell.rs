@@ -662,6 +662,9 @@ impl App {
                     let build_progress = self.monitor.build_progress();
                     let build_elapsed = self.monitor.build_elapsed();
                     let wiring = self.wiring_shown();
+                    if !stale {
+                        self.monitor.analyzer.tint(|pin| self.canvas.wire_color(pin));
+                    }
                     let problems = self.canvas.problems();
                     let has_circuit = self.canvas.has_circuit();
                     let ask = !self.ai_disabled;

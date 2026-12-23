@@ -353,3 +353,47 @@ fn live_circuit_tools_are_icons_that_pause_restart_and_fit() {
     tool_click(&mut app, &ctx, "Restart");
     assert!(app.monitor.contacts.restart);
 }
+
+#[test]
+fn analyzer_signals_have_the_colors_of_their_wires() {
+    use embedded_lab::desktop::{
+        Sample,
+        capture::{Capture, Channel, Point, Signal},
+    };
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("RGB");
+    app.monitor.source = Some((app.project.clone(), app.board.clone()));
+    let pins = [2, 3, 5, 8];
+    let point = |n: u64| {
+        let sample = Sample { ready: true, outputs: !0, levels: u128::from(n % 2) * u128::MAX, adc_mv: None };
+        Point { tick: n * 100, sample, gap: false }
+    };
+    let channel = |n: u8| Channel { pin: format!("D{n}"), part: format!("part{n}"), signal: Signal::Output(n) };
+    app.monitor.analyzer.append(Capture {
+        channels: pins.map(channel).to_vec(),
+        hz: 1000,
+        points: (0..50).map(point).collect(),
+        ..Default::default()
+    });
+    app.monitor.open_analyzer();
+    // The value beside a name has the color of the signal while it is on.
+    let values = |app: &mut App| {
+        frame(app, &ctx, vec![]);
+        let shapes = frame(app, &ctx, vec![]).shapes.into_iter();
+        let values = shapes.filter_map(|s| match s.shape {
+            Shape::Text(t) if t.galley.text() == "HIGH" => Some((t.pos.y as i32, t.fallback_color)),
+            _ => None,
+        });
+        values.collect::<std::collections::BTreeMap<_, _>>().into_values().collect::<Vec<_>>()
+    };
+    let wires = pins.map(|n| app.canvas.wire_color(&format!("D{n}")).expect("a wire"));
+    assert_eq!(
+        wires.iter().map(|color| color.to_array()).collect::<std::collections::BTreeSet<_>>().len(),
+        pins.len()
+    );
+    assert_eq!(values(&mut app), wires);
+    // Another circuit does not change what ran.
+    app.monitor.source = Some((app.project.clone(), "different".into()));
+    app.canvas = crate::canvas::Canvas::default();
+    assert_eq!(values(&mut app), wires);
+}

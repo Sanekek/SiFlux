@@ -84,6 +84,11 @@ impl WireColors {
         self.pins.get(pin) == Some(&Net::Ground)
     }
 
+    /// The color of the wires on a pin.
+    pub(super) fn of(&self, pin: &str) -> Option<Color32> {
+        self.pins.get(pin).copied().map(Net::color)
+    }
+
     fn rail(pin: &str) -> Option<Net> {
         match pin {
             "uno.GND" => Some(Net::Ground),

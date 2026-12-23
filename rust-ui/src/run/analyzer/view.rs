@@ -195,14 +195,6 @@ fn shade(
     }
 }
 
-fn color(signal: Signal) -> Color32 {
-    match signal {
-        Signal::Output(_) => TEAL,
-        Signal::Input(_) | Signal::Analog(_) => SIM,
-        Signal::Level(_) => MUTED,
-    }
-}
-
 impl Track {
     /// Whether the signal differs from its level between pulses.
     fn is_active(&self, value: Option<u16>) -> bool {
@@ -427,10 +419,10 @@ impl Analyzer {
 
     /// The time that has to stay in the recording, because the person looks at it.
     pub(super) fn held(&self) -> [u64; 2] {
-        if self.view.end.is_none() {
-            return [self.now; 2];
-        }
-        let view = [self.end() - self.span(), self.end()].map(|seconds| self.tick(seconds));
+        let view = match self.view.end {
+            None => [self.now; 2],
+            Some(end) => [end - self.span(), end].map(|seconds| self.tick(seconds)),
+        };
         self.view.selection.map_or(view, |[from, to]| [from.min(view[0]), to.max(view[1])])
     }
 
@@ -459,13 +451,28 @@ impl Analyzer {
 
     fn whole(&mut self) {
         self.view.whole = true;
-        if self.view.end.is_some() {
-            (self.view.span, self.view.end) = (self.length(), Some(self.seconds(self.now)));
+        self.go_live();
+    }
+
+    /// Follow the run again, but keep a measurement.
+    fn go_live(&mut self) {
+        (self.view.end, self.view.found) = (None, None);
+    }
+
+    /// Move the right edge. The view follows the run once it gets to the newest change.
+    fn look(&mut self, end: f64) {
+        let now = self.seconds(self.now);
+        let end = end.max(now.min(self.seconds(self.first) + self.span()));
+        // A view that waits for what comes after a pause is already further.
+        if end >= now && self.view.end.is_none_or(|old| end > old) {
+            self.go_live();
+        } else {
+            self.stay(end);
         }
     }
 
-    /// Move the right edge, but not beyond the recording.
-    fn look(&mut self, end: f64) {
+    /// Pause with this right edge, but not beyond the recording.
+    fn stay(&mut self, end: f64) {
         self.pause();
         self.view.whole = false;
         let now = self.seconds(self.now);
@@ -524,7 +531,8 @@ impl Analyzer {
         let next = signals.iter().filter(|i| !self.tracks[**i].is_analog());
         let next = next.filter_map(|i| self.beyond(*i, forward));
         if let Some(tick) = if forward { next.min() } else { next.max() } {
-            self.look(self.seconds(tick) + self.span() * if forward { 0.65 } else { 0.35 });
+            // Following the run would carry the change away.
+            self.stay(self.seconds(tick) + self.span() * if forward { 0.65 } else { 0.35 });
         }
     }
 
@@ -802,7 +810,10 @@ impl Analyzer {
             }
             Some(Drag::Pan { from, end, moved }) => {
                 *moved |= (at.x - *from).abs() > 3.;
-                if *moved {
+                if self.view.end.is_none() && at.x <= *from + 3. {
+                    // The run goes on under a pointer that rests or pulls further.
+                    (*from, *end) = (from.min(at.x), self.end());
+                } else if *moved {
                     self.look(*end - f64::from((at.x - *from) / plot.width()) * self.span());
                 }
             }
@@ -861,7 +872,7 @@ impl Analyzer {
             }
             let top = strip.top() + n as f32 * height;
             let y = Rangef::new(top, top + (height - 1.).max(1. / pixels));
-            let color = color(track.channel.signal);
+            let color = track.color;
             let color =
                 |share| if share > 0. { color.gamma_multiply(0.3 + 0.6 * share) } else { Color32::TRANSPARENT };
             shade(&mut mesh, &columns, 0, &shares, y, color);
@@ -1021,7 +1032,7 @@ impl Analyzer {
                 continue;
             }
             let track = &self.tracks[i];
-            let color = color(track.channel.signal);
+            let color = track.color;
             let head = lane.with_max_x(plot.left() - 4.).with_min_x(lane.left() + 4.).shrink2(vec2(0., 2.));
             let button = ui.interact(head, ui.id().with(("signal", &track.channel.pin)), Sense::click());
             button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, track.name()));

@@ -158,7 +158,7 @@ impl App {
                 )
                 .show_ui(ui, |ui| {
                     for (i, r) in entry.releases.iter().enumerate() {
-                        ui.selectable_value(&mut self.catalog.release, i, &r.version);
+                        choice_value(ui, &mut self.catalog.release, i, &r.version);
                     }
                 });
             if inline_present && let Some(l) = library {

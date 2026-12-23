@@ -130,7 +130,7 @@ impl Plot {
             if let Some(probe) = &mut self.probe {
                 ComboBox::from_id_salt("probe").width(170.).selected_text(probe.title()).show_ui(ui, |ui| {
                     for option in &probes {
-                        ui.selectable_value(probe, option.clone(), option.title());
+                        choice_value(ui, probe, option.clone(), option.title());
                     }
                 });
             }
@@ -140,7 +140,7 @@ impl Plot {
                 ui,
                 |ui| {
                     for steps in [128, 256, 512, 1024, 2048] {
-                        changed |= ui.selectable_value(&mut self.steps, steps, steps.to_string()).changed();
+                        changed |= choice_value(ui, &mut self.steps, steps, steps.to_string()).changed();
                     }
                 },
             );

@@ -47,6 +47,7 @@ impl App {
                         .margin(Margin::symmetric(10, 10))
                         .char_limit(256),
                 );
+                theme::field_hover(ui.painter(), field.rect, &field);
                 if std::mem::take(focus) {
                     field.request_focus();
                 }

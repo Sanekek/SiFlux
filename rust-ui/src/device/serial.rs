@@ -484,7 +484,7 @@ impl Flow {
                                 .selected_text(format!("{baud} baud"))
                                 .show_ui(ui, |ui| {
                                     for &rate in monitor::BAUD_RATES {
-                                        ui.selectable_value(baud, rate, rate.to_string());
+                                        crate::theme::choice_value(ui, baud, rate, rate.to_string());
                                     }
                                 });
                         });

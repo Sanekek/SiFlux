@@ -487,6 +487,7 @@ impl Assist {
             Frame::NONE.fill(rgb(0x202124)).stroke(BUTTON_BORDER).inner_margin(6).show(ui, |ui| {
                 let edit = TextEdit::singleline(&mut rename.name).char_limit(128).desired_width(220.);
                 let field = ui.add(edit.id(id.with("new-name")).font(FontId::monospace(13.)));
+                field_hover(ui.painter(), field.rect, &field);
                 if std::mem::take(&mut rename.focus) {
                     field.request_focus();
                     let all = text::CCursorRange::two(

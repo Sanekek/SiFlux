@@ -183,7 +183,8 @@ impl App {
             Dialog::PasteCopy(name, text) => {
                 ui.heading("Paste file as");
                 ui.label("New file name");
-                ui.text_edit_singleline(name);
+                let field = ui.text_edit_singleline(name);
+                theme::field_hover(ui.painter(), field.rect, &field);
                 if ui.button("Paste").clicked() {
                     match self.project.with_copy(name, text) {
                         Err(e) => self.notice = e.to_string(),
@@ -267,6 +268,7 @@ impl App {
                     ui.label("Choose a name, save the project and quit SiFlux.");
                 }
                 let field = ui.text_edit_singleline(name);
+                theme::field_hover(ui.painter(), field.rect, &field);
                 let entered = field.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter));
                 if !entered && ctx.memory(|m| m.focused().is_none()) {
                     // The whole name is selected, so typing replaces it.
@@ -431,6 +433,7 @@ impl App {
                         .char_limit(512)
                         .desired_width(f32::INFINITY),
                 );
+                theme::field_hover(ui.painter(), field.rect, &field);
                 if field.changed() {
                     error.clear();
                 }
@@ -519,7 +522,9 @@ impl App {
                 ui.label("Paste a project reply as JSON. Only existing firmware and wiring may change.");
                 ui.label("No data is sent and tools stay off.");
                 ScrollArea::vertical().max_height(280.).show(ui, |ui| {
-                    ui.add(TextEdit::multiline(reply).char_limit(1_000_000).code_editor().desired_rows(9));
+                    let field =
+                        ui.add(TextEdit::multiline(reply).char_limit(1_000_000).code_editor().desired_rows(9));
+                    theme::field_hover(ui.painter(), field.rect, &field);
                 });
                 if ui.button("Preview").clicked() && self.finish_fields() {
                     match self.project.review(reply, self.canvas.free) {

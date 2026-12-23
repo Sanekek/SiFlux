@@ -183,8 +183,10 @@ impl Composer {
         if empty != self.message.is_empty() {
             ui.ctx().request_repaint();
         }
-        let line = if self.typing { Stroke::new(1_f32, MARK) } else { SEP };
-        p.hline(area.x_range(), area.top() + 0.5, line);
+        if live {
+            field_hover(&p, area, &edit);
+        }
+        p.hline(area.x_range(), area.top() + 0.5, SEP);
     }
 }
 

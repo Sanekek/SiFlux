@@ -318,7 +318,7 @@ impl Canvas {
                 (true, "Over time", "Voltages and currents after power-on or during a pulse"),
                 (false, "Values", table::ABOUT),
             ] {
-                if ui.selectable_label(circuit.over_time == over_time, name).on_hover_text(tip).clicked() {
+                if ui.add(choice(circuit.over_time == over_time, name)).on_hover_text(tip).clicked() {
                     circuit.over_time = over_time;
                     circuit.hovered.clear();
                 }

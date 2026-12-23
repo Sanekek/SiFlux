@@ -356,7 +356,7 @@ impl Picker {
                 let selected = self.row == i;
                 let row = ui.add_sized(
                     [ui.available_width(), 27.],
-                    Button::selectable(selected, *name).right_text(detail.as_str()).truncate(),
+                    choice(selected, *name).right_text(detail.as_str()).truncate(),
                 );
                 if reveal && selected {
                     row.scroll_to_me_animation(None, style::ScrollAnimation::none());

@@ -356,16 +356,15 @@ impl Status {
         let browse = ui
             .horizontal(|ui| {
                 let width = ui.available_width() - 112.;
-                if ui
-                    .add_sized(
-                        [width, 32.],
-                        TextEdit::singleline(&mut self.folder)
-                            .hint_text("Select a folder or paste its path")
-                            .margin(Margin::symmetric(8, 7))
-                            .char_limit(4096),
-                    )
-                    .changed()
-                {
+                let field = ui.add_sized(
+                    [width, 32.],
+                    TextEdit::singleline(&mut self.folder)
+                        .hint_text("Select a folder or paste its path")
+                        .margin(Margin::symmetric(8, 7))
+                        .char_limit(4096),
+                );
+                crate::theme::field_hover(ui.painter(), field.rect, &field);
+                if field.changed() {
                     self.feedback.clear();
                 }
                 let button = dialog_button(ui, "   Browse…", 104., false, INK);

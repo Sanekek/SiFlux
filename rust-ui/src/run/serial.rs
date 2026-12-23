@@ -23,6 +23,7 @@ fn baud_picker(ui: &mut Ui, baud: &mut u32, draft: &mut String, physical: bool) 
             ui.horizontal(|ui| {
                 let field = ui
                     .add(TextEdit::singleline(draft).hint_text("Custom baud").desired_width(210.).char_limit(32));
+                field_hover(ui.painter(), field.rect, &field);
                 let parsed = draft.trim().parse::<std::num::NonZeroU32>().ok();
                 let rate = parsed.filter(|r| supported(r.get()));
                 let apply = ui.add_enabled(rate.is_some(), Button::new("Apply")).clicked();
@@ -58,9 +59,7 @@ fn baud_picker(ui: &mut Ui, baud: &mut u32, draft: &mut String, physical: bool) 
                             if ui
                                 .add_sized(
                                     [76., 27.],
-                                    Button::selectable(*baud == rate, rate.to_string())
-                                        .stroke(Stroke::NONE)
-                                        .corner_radius(2),
+                                    choice(*baud == rate, rate.to_string()).stroke(Stroke::NONE).corner_radius(2),
                                 )
                                 .clicked()
                             {
@@ -192,6 +191,29 @@ pub(super) struct SerialView {
     pub(super) cleared: u64,
     /// Messages to the sketch, with the stream position where they went out.
     sent: VecDeque<(u64, String)>,
+}
+
+/// What the simulated board does, at the right end of the tools. Without wiring it also controls the run.
+fn live_status(ui: &mut Ui, color: Color32, text: &str, hover: &str, run: Option<&mut Contacts>) {
+    let need = if run.is_some() { 310. } else { 120. };
+    if ui.available_rect_before_wrap().width() < need {
+        ui.end_row();
+    }
+    let size = vec2(ui.available_rect_before_wrap().width().floor(), 26.);
+    let (_, rect) = ui.allocate_space(size);
+    pane(ui, rect, "live-status").with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if let Some(run) = run {
+            ui.spacing_mut().item_spacing.x = 4.;
+            run.stop |= ui.small_button("Stop").clicked();
+            run.restart |= ui.small_button("Restart").clicked();
+            run.paused ^= ui.small_button(if run.paused { "Resume" } else { "Pause" }).clicked();
+            ui.add_space(6.);
+        }
+        ui.spacing_mut().item_spacing.x = 6.;
+        ui.add(Label::new(RichText::new(text).color(color).size(11.5)).truncate()).on_hover_text(hover);
+        let (dot, _) = ui.allocate_exact_size(vec2(8., 14.), Sense::hover());
+        ui.painter().circle_filled(dot.center(), 3.2, color);
+    });
 }
 
 /// The lines on screen.
@@ -423,10 +445,10 @@ impl Monitor {
         }
         let live_worker =
             physical.is_none() && self.worker.as_ref().is_some_and(|w| w.interactive && !w.handle.is_finished());
-        if live_worker {
+        let status = live_worker.then(|| {
             let board = self.source.as_ref().map(|(_, b)| b.as_str()).unwrap_or_default();
             let mode = esp_uart_mode(board);
-            let (dot_color, status_text, hover) = if !self.sample.ready {
+            if !self.sample.ready {
                 (
                     rgb(0xdfbf93),
                     format!("Starting live simulation · {board}…"),
@@ -453,38 +475,8 @@ impl Monitor {
                     ),
                     None => (TEAL, format!("Live · {board} · UART"), "Bidirectional UART of the simulated board."),
                 }
-            };
-            Frame::NONE
-                .fill(rgb(0x1c1e21))
-                .stroke(SEP)
-                .corner_radius(3)
-                .inner_margin(Margin::symmetric(8, 3))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        let (dot, _) = ui.allocate_exact_size(vec2(8., 14.), Sense::hover());
-                        ui.painter().circle_filled(dot.center(), 3.2, dot_color);
-                        ui.add(Label::new(RichText::new(&status_text).color(dot_color).size(11.5)).truncate())
-                            .on_hover_text(hover);
-                        if self.live_plain && self.sample.ready {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.spacing_mut().item_spacing.x = 4.;
-                                if ui.small_button("Stop").clicked() {
-                                    self.contacts.stop = true;
-                                }
-                                if ui.small_button("Restart").clicked() {
-                                    self.contacts.restart = true;
-                                }
-                                if ui.small_button(if self.contacts.paused { "Resume" } else { "Pause" }).clicked()
-                                {
-                                    self.contacts.paused = !self.contacts.paused;
-                                }
-                            });
-                        }
-                    });
-                });
-            ui.add_space(2.);
-        }
+            }
+        });
         let stream = self.physical.as_ref().map_or(&self.uart, |p| &p.data);
         let omitted = stream.0.saturating_sub(stream.1.len() as u64);
         let view = &mut self.serial;
@@ -517,6 +509,10 @@ impl Monitor {
                 if Icon::Clear.button(ui, self.preview, end > view.cleared || !view.sent.is_empty()) {
                     view.clear(end);
                     output = Output::default();
+                }
+                if let Some((color, text, hover)) = status {
+                    let contacts = (self.live_plain && self.sample.ready).then_some(&mut self.contacts);
+                    live_status(ui, color, &text, hover, contacts);
                 }
                 (resume, output)
             })
@@ -650,6 +646,47 @@ fn toolbar_fits_minimum_window() {
             let rect = t.galley.rect.translate(t.pos.to_vec2());
             assert!(s.clip_rect.contains_rect(rect), "{} {rect:?} {:?}", t.galley.text(), s.clip_rect);
         }
+    }
+}
+
+#[test]
+fn a_live_run_says_so_beside_the_tools() {
+    let ctx = Context::default();
+    crate::theme::setup(&ctx);
+    let mut monitor = Monitor::preview_serial("text".into());
+    monitor.pretend_to_debug();
+    let mut texts = |plain, width| {
+        monitor.live_plain = plain;
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 300.)));
+        let mut draw = || {
+            ctx.run(RawInput { screen_rect, ..Default::default() }, |ctx| {
+                CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| monitor.output(ui, false, false));
+            })
+        };
+        draw();
+        let shapes = draw().shapes.into_iter().filter_map(|s| match s.shape {
+            Shape::Text(t) if !t.galley.text().is_empty() => {
+                let rect = t.visual_bounding_rect();
+                Some((t.galley.text().to_owned(), rect, s.clip_rect.contains_rect(rect)))
+            }
+            _ => None,
+        });
+        shapes.collect::<Vec<_>>()
+    };
+    for (plain, width, beside) in
+        [(false, 900., true), (true, 900., true), (false, 360., false), (true, 560., false)]
+    {
+        let texts = texts(plain, width);
+        let at = |text: &str| {
+            texts.iter().find(|(shown, ..)| shown.starts_with(text)).map(|(_, rect, whole)| {
+                assert!(whole, "{text} at {width}");
+                *rect
+            })
+        };
+        let (search, live) = (at("Search output").unwrap(), at("Live · ").unwrap());
+        assert_eq!((search.center().y - live.center().y).abs() < 3., beside, "{width}");
+        assert_eq!(at("Stop").is_some(), plain);
+        assert!(at("Stop").is_none_or(|stop| stop.left() > live.right() && stop.right() > width - 40.));
     }
 }
 

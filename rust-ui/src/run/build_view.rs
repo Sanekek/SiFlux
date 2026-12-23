@@ -149,15 +149,7 @@ impl BuildView {
             for (tab, label) in
                 [(BuildTab::Manifest, "Manifest"), (BuildTab::Log, "Log"), (BuildTab::Summary, "Summary")]
             {
-                let active = self.tab == tab;
-                let mut btn = Button::selectable(active, label);
-                if active {
-                    btn = btn.fill(rgb(0x2c2e33));
-                }
-                let res = ui.add(btn);
-                if res.clicked() {
-                    self.tab = tab;
-                }
+                choice_value(ui, &mut self.tab, tab, label);
             }
         });
     }

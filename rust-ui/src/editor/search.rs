@@ -538,7 +538,8 @@ impl Search {
         let edit = TextEdit::singleline(&mut self.with).id(id).char_limit(256).frame(false);
         let hint = RichText::new("Replace with…").color(MUTED);
         let edit = edit.hint_text(hint).desired_width(field.width() - 16.).vertical_align(Align::Center);
-        pane(ui, field.shrink2(vec2(8., 4.)), "replace-field").add(edit);
+        let edit = pane(ui, field.shrink2(vec2(8., 4.)), "replace-field").add(edit);
+        field_hover(ui.painter(), field, &edit);
         action
     }
     /// Draws the matches by file and returns the one that was clicked.

@@ -124,6 +124,31 @@ pub fn flat(ui: &mut Ui, r: Rect, label: &str, on: bool) -> Response {
     text(ui.painter(), r.center(), Align2::CENTER_CENTER, label, 13., INK);
     res
 }
+/// One of a few options side by side or in a list. The chosen one is only a little brighter.
+pub fn choice<'a>(on: bool, label: impl IntoAtoms<'a>) -> Button<'a> {
+    let button = Button::selectable(on, label);
+    if on { button.fill(rgb(0x2c2e33)) } else { button }
+}
+/// A [`choice`] that sets `current` to `option`.
+pub fn choice_value<'a, T: PartialEq>(
+    ui: &mut Ui,
+    current: &mut T,
+    option: T,
+    label: impl IntoAtoms<'a>,
+) -> Response {
+    let mut res = ui.add(choice(*current == option, label));
+    if res.clicked() && *current != option {
+        *current = option;
+        res.mark_changed();
+    }
+    res
+}
+/// Brightens a text field in `rect` a little under the pointer, until it is in use.
+pub fn field_hover(p: &Painter, rect: Rect, field: &Response) {
+    if field.hovered() && !field.has_focus() {
+        p.rect_filled(rect, 2., Color32::from_white_alpha(6));
+    }
+}
 pub fn tab(ui: &mut Ui, x: f32, label: &str, width: f32, on: bool) -> Response {
     let r = Rect::from_min_size(ui.max_rect().min + vec2(x, 0.), vec2(width, 39.));
     let res = ui.interact(r, ui.id().with(label), Sense::click());
@@ -867,11 +892,13 @@ fn search_line_in(ui: &mut Ui, rect: Rect, room: Rect, id: Id, edit: TextEdit, h
             .min_size(field.size())
             .vertical_align(Align::Center),
     );
-    if icon.on_hover_cursor(CursorIcon::Text).clicked() {
+    let icon = icon.on_hover_cursor(CursorIcon::Text);
+    if icon.clicked() {
         edit.request_focus();
     }
     let focused = edit.has_focus();
     let p = ui.painter();
+    field_hover(p, rect, &edit.union(icon));
     paint_search_icon(p, pos2(rect.left() + 10., rect.center().y), if focused { SIM } else { MUTED });
     let line = if focused { Stroke::new(1.5_f32, SEARCH_LINE) } else { Stroke::new(1_f32, BORDER) };
     p.hline(rect.x_range(), rect.bottom() - 1., line);

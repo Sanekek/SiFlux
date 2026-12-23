@@ -751,7 +751,7 @@ impl App {
                 });
                 i.events.len() != before
             });
-        ScrollArea::vertical().show(&mut input, |ui| {
+        let draft = ScrollArea::vertical().show(&mut input, |ui| {
             ui.add(
                 TextEdit::multiline(&mut self.panes.draft)
                     .id(id)
@@ -759,8 +759,9 @@ impl App {
                     .frame(false)
                     .desired_width(f32::INFINITY)
                     .desired_rows(2),
-            );
+            )
         });
+        field_hover(ui.painter(), box_rect, &draft.inner);
         if refreshed {
             input.memory_mut(|m| m.request_focus(id));
         }

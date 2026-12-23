@@ -111,7 +111,7 @@ pub(super) fn mode(
     Popup::menu(&response).show(|ui| {
         ui.set_min_width(96.);
         for &option in options.iter().filter(|option| **option != Drive::Low) {
-            if ui.selectable_label(word(option) == word(shown), word(option)).clicked() {
+            if ui.add(crate::theme::choice(word(option) == word(shown), word(option))).clicked() {
                 chosen = Some(option);
             }
         }

@@ -165,6 +165,7 @@ impl App {
             .desired_width(field.width() - 18.)
             .vertical_align(Align::Center);
         let edit = pane(ui, field.shrink2(vec2(9., 4.)), "palette-line").add(edit);
+        field_hover(ui.painter(), field, &edit);
         if std::mem::take(&mut palette.fresh) {
             edit.request_focus();
         }

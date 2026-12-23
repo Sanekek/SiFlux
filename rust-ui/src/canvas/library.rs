@@ -161,6 +161,7 @@ fn field(
         let at = output.galley_pos + vec2(output.galley.size().x, 0.);
         child.painter().text(at, Align2::LEFT_TOP, hint, font, rgb(0x909297));
     }
+    field_hover(child.painter(), r, &output.response);
     output.response
 }
 impl Canvas {

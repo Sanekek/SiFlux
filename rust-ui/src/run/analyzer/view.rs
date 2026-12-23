@@ -2,7 +2,6 @@
 //! run above them, looking back, zooming and measuring. It works like the plotter.
 use super::*;
 use crate::run::{axis::*, controls::*};
-use std::ops::Range;
 
 const SPANS: [(f64, &str); 6] =
     [(0.001, "1 ms"), (0.01, "10 ms"), (0.1, "100 ms"), (1., "1 s"), (10., "10 s"), (60., "60 s")];
@@ -50,6 +49,8 @@ pub(super) struct View {
     /// Where that happened.
     found: Option<u64>,
     drag: Option<Drag>,
+    /// The last click hit the plot, and not a button on it.
+    clicked: bool,
     /// The signal under the pointer.
     hot: Option<usize>,
     /// Bring this signal into view and mark it until the pointer comes.
@@ -70,6 +71,7 @@ impl Default for View {
             waiting: None,
             found: None,
             drag: None,
+            clicked: false,
             hot: None,
             reveal: None,
             scroll: false,
@@ -389,8 +391,8 @@ struct Note {
     text: Vec<(String, Color32)>,
     /// Where it belongs.
     x: f32,
-    /// The shown signal and the time of the pulse.
-    pulse: Option<(usize, [Option<u64>; 2])>,
+    /// The signal and its change that began the pulse.
+    pulse: Option<(usize, usize)>,
 }
 
 impl Analyzer {
@@ -400,7 +402,7 @@ impl Analyzer {
 
     /// Whether Escape removes the measurement instead of stopping the run.
     pub(in crate::run) fn takes_escape(&self) -> bool {
-        self.view.keys.on && (self.view.selection.is_some() || self.view.waiting.is_some())
+        self.view.keys.on && self.view.selection.is_some()
     }
 
     fn length(&self) -> f64 {
@@ -423,6 +425,15 @@ impl Analyzer {
         }
     }
 
+    /// The time that has to stay in the recording, because the person looks at it.
+    pub(super) fn held(&self) -> [u64; 2] {
+        if self.view.end.is_none() {
+            return [self.now; 2];
+        }
+        let view = [self.end() - self.span(), self.end()].map(|seconds| self.tick(seconds));
+        self.view.selection.map_or(view, |[from, to]| [from.min(view[0]), to.max(view[1])])
+    }
+
     fn pause(&mut self) {
         if self.view.end.is_none() {
             self.view.span = self.span();
@@ -435,7 +446,7 @@ impl Analyzer {
     }
 
     fn toggle_pause(&mut self) {
-        if self.view.waiting.take().is_some() {
+        if self.stop_waiting() {
             return;
         }
         if self.view.end.is_some() {
@@ -477,8 +488,11 @@ impl Analyzer {
     fn wait(&mut self, signal: usize, rise: bool) {
         self.follow();
         self.view.waiting = Some((signal, rise));
-        // Escape has to stop the waiting, not the run.
-        self.focus();
+    }
+
+    /// Returns whether the view waited for a change.
+    pub(in crate::run) fn stop_waiting(&mut self) -> bool {
+        self.view.waiting.take().is_some()
     }
 
     /// A signal rose or fell.
@@ -611,7 +625,7 @@ impl Analyzer {
             self.follow();
         }
         if self.takes_escape() && pressed(Key::Escape) {
-            (self.view.selection, self.view.waiting) = (None, None);
+            self.view.selection = None;
         }
         for (key, forward) in [(Key::ArrowLeft, false), (Key::ArrowRight, true)] {
             if shifted(key) {
@@ -663,6 +677,7 @@ impl Analyzer {
             self.view.drag.is_none()
                 && ui.rect_contains_pointer(plot.with_max_y(axis + AXIS))
                 && columns.time(at.x) <= self.seconds(self.now)
+                && columns.time(at.x) >= self.seconds(self.first) - columns.width
         });
         let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
         text(&p, pos2(area.left() + 12., strip.center().y), Align2::LEFT_CENTER, "Whole run", SMALL, FAINT);
@@ -689,11 +704,12 @@ impl Analyzer {
             text(&p, middle - vec2(0., 9.), Align2::CENTER_CENTER, label, TEXT, MUTED);
             text(&p, middle + vec2(0., 9.), Align2::CENTER_CENTER, hint, SMALL, FAINT);
         }
-        let moment = pointer.map_or(self.tick(self.end()), |at| self.tick(columns.time(at.x)));
+        let moment = pointer.map_or(self.tick(self.end()), |at| self.begun(columns.time(at.x)));
         let source = scroll_area::ScrollSource { drag: false, ..Default::default() };
         ScrollArea::vertical()
             .id_salt("signals")
             .auto_shrink([false; 2])
+            .min_scrolled_height(0.)
             .scroll_source(source)
             .show(&mut pane(ui, lanes, "signals"), |ui| {
                 self.lanes(ui, &shown, &columns, moment, note.as_ref().and_then(|note| note.pulse), live)
@@ -744,10 +760,14 @@ impl Analyzer {
                 }
             }
         }
-        if stage.double_clicked() {
-            self.follow();
-            self.view.drag = None;
-            return;
+        if ui.input(|i| i.pointer.any_click()) {
+            // A button can go away with the first click, so that the second one hits the plot.
+            let twice = std::mem::replace(&mut self.view.clicked, stage.clicked());
+            if twice && stage.double_clicked() {
+                self.follow();
+                self.view.drag = None;
+                return;
+            }
         }
         let Some(at) = stage.interact_pointer_pos().filter(|_| stage.is_pointer_button_down_on()) else {
             match self.view.drag.take() {
@@ -795,7 +815,9 @@ impl Analyzer {
     fn snap(&self, columns: &Columns, at: Pos2, shown: &[usize]) -> u64 {
         let tick = self.tick(columns.time(at.x));
         let lane = ((at.y - self.view.places.top) / self.view.places.lane) as usize;
-        let Some(track) = shown.get(lane).map(|i| &self.tracks[*i]).filter(|track| !track.is_analog()) else {
+        // Edges in computer time say nothing about the length of a pulse.
+        let digital = |track: &&Track| !self.host && !track.is_analog();
+        let Some(track) = shown.get(lane).map(|i| &self.tracks[*i]).filter(digital) else {
             return tick;
         };
         let reach = (7. * f64::from(1. / columns.pixel) * columns.width * self.hz as f64) as u64;
@@ -855,29 +877,34 @@ impl Analyzer {
         p.rect_stroke(window, 0., Stroke::new(1_f32, MARK), StrokeKind::Outside);
     }
 
-    /// Round times. Below a tenth of a second they count from the last full one.
+    /// Round times. Below a tenth of a second they count from a full one.
     fn grid(&self, p: &Painter, columns: &Columns, plot: Rect, note: Option<&Note>) {
         let span = columns.width * columns.count as f64;
         let start = columns.start * columns.width;
         let step = step(span, plot.width() / 72.);
-        let fine = step < 0.0999;
-        let decimals = digits(if fine { 10. * step } else { step });
+        let x = |n: u64| columns.x(n as f64 * step);
+        let mut steps: Vec<_> = ((start.max(0.) / step).ceil() as u64..=((start + span) / step) as u64).collect();
+        for n in &steps {
+            p.vline(x(*n) + columns.pixel / 2., plot.y_range(), Stroke::new(1_f32, GRID));
+        }
+        steps.retain(|n| x(*n) >= plot.left() + 14. && x(*n) <= plot.right() - 14.);
+        // Without a round one in sight, the first one is the full time.
+        let round = steps.iter().any(|n| n.is_multiple_of(10));
+        let base = if round { 0 } else { steps.first().map_or(0, |n| n % 10) };
         let covered = note.map(|note| self.label_range(p, plot, note));
-        for n in (start.max(0.) / step).ceil() as u64..=((start + span) / step) as u64 {
-            let x = columns.x(n as f64 * step);
-            p.vline(x + columns.pixel / 2., plot.y_range(), Stroke::new(1_f32, GRID));
-            let near = covered.is_some_and(|label| label.expand(30.).contains(x));
-            if near || x < plot.left() + 14. || x > plot.right() - 14. {
+        for n in steps {
+            if covered.is_some_and(|label| label.expand(30.).contains(x(n))) {
                 continue;
             }
-            let full = n.is_multiple_of(10);
-            let label = if fine && !full {
-                format!("+{}", duration((n % 10) as f64 * step))
+            let ahead = (n % 10 + 10 - base) % 10;
+            let (label, color) = if step > 0.0999 {
+                (clock(n as f64 * step, digits(step)), FAINT)
+            } else if ahead == 0 {
+                (clock(n as f64 * step, digits(if round { 10. * step } else { step })), MUTED)
             } else {
-                clock(n as f64 * step, decimals)
+                (format!("+{}", duration(ahead as f64 * step)), FAINT)
             };
-            let color = if fine && full { MUTED } else { FAINT };
-            text(p, pos2(x, plot.bottom() + AXIS / 2.), Align2::CENTER_CENTER, &label, SMALL, color);
+            text(p, pos2(x(n), plot.bottom() + AXIS / 2.), Align2::CENTER_CENTER, &label, SMALL, color);
         }
     }
 
@@ -911,7 +938,7 @@ impl Analyzer {
         let Some(i) = self.view.hot else { return Some(note) };
         let track = &self.tracks[i];
         let pixel = columns.width * self.hz as f64 / f64::from(columns.pixel);
-        let nearest = track.near(self.tick(seconds), self.now, pixel);
+        let nearest = track.near(self.begun(seconds), self.now, pixel);
         note.text.push((format!("   {} ", track.name()), MUTED));
         let label = match nearest.map(|i| (i, track.pulse(i))) {
             None | Some((_, Pulse { value: None, .. })) => "not driven or not recorded".into(),
@@ -922,7 +949,7 @@ impl Analyzer {
                 if self.host {
                     level.into()
                 } else {
-                    note.pulse = Some((i, [pulse.from, pulse.to]));
+                    note.pulse = Some((i, n));
                     match (pulse.from, pulse.to) {
                         (Some(from), Some(to)) => {
                             let every = pulse.period.map(|ticks| self.seconds(ticks)).map_or(String::new(), |s| {
@@ -974,7 +1001,7 @@ impl Analyzer {
         shown: &[usize],
         columns: &Columns,
         moment: u64,
-        pulse: Option<(usize, [Option<u64>; 2])>,
+        pulse: Option<(usize, usize)>,
         live: bool,
     ) {
         let plot = self.view.places.plot;
@@ -1046,14 +1073,14 @@ impl Analyzer {
             } else {
                 p.add(pen.digital());
             }
-            if let Some((_, ends)) = pulse.filter(|(signal, _)| *signal == i) {
+            if let Some((_, n)) = pulse.filter(|(signal, _)| *signal == i) {
                 let y = lane.bottom() - 2.5;
-                let [from, to] = ends.map(|tick| tick.map(|tick| columns.x(self.seconds(tick))));
-                let now = columns.x(self.seconds(self.now));
+                let x = |tick: u64| columns.x(self.seconds(tick));
+                let next = track.changes.get(n + 1).map_or(self.now, |next| next.tick);
                 let stroke = Stroke::new(1.5_f32, MARK);
-                p.hline(from.unwrap_or(plot.left())..=to.unwrap_or(now), y, stroke);
-                [from, to].into_iter().flatten().for_each(|x| {
-                    p.vline(x, Rangef::new(y - 3.5, y + 2.5), stroke);
+                p.hline(x(track.changes[n].tick)..=x(next), y, stroke);
+                [track.edge(n), track.edge(n + 1)].into_iter().flatten().for_each(|edge| {
+                    p.vline(x(edge), Rangef::new(y - 3.5, y + 2.5), stroke);
                 });
             }
 
@@ -1127,7 +1154,7 @@ impl Analyzer {
         if self.host {
             Some(("Changes between samples may be missing", AMBER))
         } else if self.failed {
-            Some(("An error ended this run", AMBER))
+            Some(("This run ended early", AMBER))
         } else if self.partial {
             Some(("Part of a longer recording", AMBER))
         } else {

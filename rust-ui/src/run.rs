@@ -555,6 +555,10 @@ impl Monitor {
         };
         self.show && (typing || measuring)
     }
+    /// Returns whether the logic analyzer on screen waited for a change.
+    pub fn stop_waiting(&mut self) -> bool {
+        self.show && self.tab == ANALYZER && self.analyzer.stop_waiting()
+    }
     pub fn open_analyzer(&mut self) {
         (self.show, self.tab) = (true, ANALYZER);
         self.analyzer.focus();

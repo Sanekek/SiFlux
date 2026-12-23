@@ -242,7 +242,24 @@ fn pointing_at_a_pulse_tells_its_length_and_rate_on_the_time_axis() {
     // An error does not change what happened before it.
     desk.a.failed = true;
     assert_eq!(desk.point(1, 15.1), "0:15.10   led HIGH 200 ms · every 500 ms · 2 Hz");
-    assert!(shows(&desk.frame(vec![]), "An error ended this run"));
+    assert!(shows(&desk.frame(vec![]), "This run ended early"));
+    // There is nothing to read before the start.
+    desk.a.restart();
+    desk.a.append(run(0..3_001));
+    desk.frame(vec![]);
+    assert_eq!(desk.point(0, -2.), "");
+    assert!(desk.point(0, 0.6).ends_with("   led HIGH 200 ms · every 500 ms · 2 Hz"));
+    // The shortest pulse is one tick, and all of it reads as that pulse.
+    let mut data = run(3_100..3_101);
+    let on = Point { tick: 3_200_000, ..data.points[0] };
+    let off = Point { tick: 3_200_001, sample: Sample { levels: on.sample.levels & !4, ..on.sample }, ..on };
+    data.points.extend([Point { tick: 3_150_000, ..off }, on, off, Point { tick: 3_200_010, ..off }]);
+    desk.a.append(data);
+    desk.a.view.span = 20e-6;
+    for part in [0.1, 0.9] {
+        let note = desk.point(0, 3.2 + part * 1e-6);
+        assert!(note.contains("led HIGH 1 µs"), "{note}");
+    }
 }
 
 #[test]
@@ -251,10 +268,13 @@ fn computer_time_never_becomes_the_length_of_a_pulse() {
     desk.a.host = true;
     assert_eq!(desk.point(1, 15.1), "0:15.10   led HIGH");
     assert!(shows(&desk.frame(vec![]), "Changes between samples may be missing"));
-    let (from, to) = (desk.at(1, 15.), desk.at(1, 17.));
+    // A measurement is not taken from the edges either.
+    let (from, to) = (desk.at(1, 14.97), desk.at(1, 15.23));
     desk.drag(from, to, Modifiers::SHIFT);
+    let [from, to] = desk.a.view.selection.unwrap();
+    assert!((14_960_000..14_980_000).contains(&from) && (15_220_000..15_240_000).contains(&to), "{from} {to}");
     let texts = desk.frame(vec![]);
-    assert!(shows(&texts, "2 s") && !texts.iter().any(|(text, _)| text.contains("Hz")), "{texts:?}");
+    assert!(!texts.iter().any(|(text, _)| text.contains("Hz")), "{texts:?}");
 }
 
 #[test]
@@ -328,17 +348,83 @@ fn the_view_pauses_at_the_next_rise_and_fills_with_what_follows() {
     let texts = desk.frame(vec![Event::PointerGone]);
     assert!(shows(&texts, "Paused") && shows(&texts, "Paused at 0:20.500"), "{texts:?}");
 
-    // Escape stops waiting, and so does the end of the run.
+    // The end of the run also ends the waiting.
     desk.click("led");
     desk.click("Pause at next fall");
-    assert!(desk.a.takes_escape());
-    desk.frame(vec![key(Key::Escape, Modifiers::NONE)]);
-    assert!(desk.a.view.waiting.is_none());
-    desk.a.wait(LED, true);
+    assert_eq!(desk.a.view.waiting, Some((LED, false)));
     desk.live = false;
     desk.frame(vec![]);
     assert!(desk.a.view.waiting.is_none());
     assert!(!shows(&desk.click("led"), "Pause at next rise"));
+}
+
+#[test]
+fn a_paused_view_stays_in_the_recording() {
+    let mut desk = Desk::new();
+    desk.a.look(16.);
+    desk.a.append(run(20_100..60_001));
+    let edges = |a: &Analyzer, times: Range<u64>| {
+        let track = &a.tracks[LED];
+        (0..track.changes.len()).filter_map(|i| track.edge(i)).filter(|edge| times.contains(edge)).count()
+    };
+    let view = 6_000_000..16_000_001;
+    let before = edges(&desk.a, view.clone());
+    assert_eq!(before, 41);
+    desk.a.trim(60);
+    assert_eq!(edges(&desk.a, view.clone()), before);
+    // Also the pulses at both ends are complete.
+    assert_eq!(edges(&desk.a, 0..6_000_000), 1);
+    assert_eq!(edges(&desk.a, 16_000_001..17_000_000), 2);
+    assert!(edges(&desk.a, 17_000_000..60_000_001) < 20);
+    let led = &desk.a.tracks[LED];
+    assert_eq!((led.value(18_000_000), led.value(60_000_000)), (None, Some(1)));
+    // Live again, only the newest count. The same goes for a view that is too much by itself.
+    let full = |desk: &Desk| desk.a.tracks.iter().map(|track| track.changes.len()).sum::<usize>();
+    desk.a.trim(30);
+    assert!(full(&desk) <= 30 && edges(&desk.a, view) > 0);
+    desk.a.follow();
+    desk.a.trim(10);
+    assert!(full(&desk) <= 10);
+    assert_eq!(desk.a.tracks[LED].value(60_000_000), Some(1));
+}
+
+#[test]
+fn the_second_click_on_a_button_that_went_away_does_not_reach_the_plot() {
+    let mut desk = Desk::new();
+    desk.a.set_shown(1, true);
+    desk.a.look(16.);
+    let texts = desk.frame(vec![]);
+    let name = texts.iter().find(|(text, _)| text == "spare").unwrap().1.center();
+    desk.a.set_shown(1, false);
+    let texts = desk.frame(vec![]);
+    let below = texts.iter().find(|(text, _)| text == "spare").unwrap().1.center();
+    assert!(below.y > name.y);
+    let twice = |desk: &mut Desk, at: Pos2| {
+        desk.frame(vec![Event::PointerMoved(at)]);
+        for pressed in [true, false, true, false] {
+            desk.frame(vec![press(at, pressed, Modifiers::NONE)]);
+        }
+    };
+    twice(&mut desk, below);
+    assert!(desk.a.shown().contains(&1) && desk.a.view.end == Some(16.));
+    desk.time += 1.;
+    let plot = desk.at(1, 10.);
+    twice(&mut desk, plot);
+    assert!(desk.a.view.end.is_none());
+}
+
+#[test]
+fn one_label_on_the_time_axis_is_always_a_full_time() {
+    let mut desk = Desk::new();
+    for (span, end) in [(0.35, 12.345), (0.02, 12.3459), (0.0005, 7.12347), (0.35, 12.02), (3., 9.)] {
+        desk.a.view.span = span;
+        desk.a.look(end);
+        let axis = desk.a.view.places.plot.bottom();
+        let texts = desk.frame(vec![Event::PointerGone]);
+        let labels: Vec<_> = texts.iter().filter(|(_, at)| (axis..axis + AXIS).contains(&at.top())).collect();
+        assert!(labels.len() > 3 && labels.iter().any(|(text, _)| text.contains(':')), "{span}: {labels:?}");
+        assert!(labels.windows(2).all(|pair| pair[0].1.right() + 4. < pair[1].1.left()), "{span}: {labels:?}");
+    }
 }
 
 #[test]

@@ -7,14 +7,17 @@ use embedded_lab::desktop::{
     capture::{Capture, Channel, Point, Signal},
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    ops::Range,
+};
 
 mod export;
 mod view;
 pub(crate) use export::Export;
 
 /// Changes of all signals together. The busiest signal loses its oldest ones first, so that the
-/// others keep the whole run.
+/// others keep the whole run. A paused view keeps what it shows.
 const LIMIT: usize = 500_000;
 
 /// A signal has this value until its next change.
@@ -83,6 +86,16 @@ impl Track {
 
     fn value(&self, tick: u64) -> Option<u16> {
         self.changes[self.at(tick)?].value
+    }
+
+    /// Changes before and after this time that nobody needs to read a pulse in it, or the last value.
+    fn spare(&self, [from, to]: [u64; 2]) -> [Range<usize>; 2] {
+        // A pulse needs its edges and one more for the period.
+        let before = self.at(from).unwrap_or(0).saturating_sub(2);
+        let after = self.changes.partition_point(|change| change.tick <= to) + 2;
+        // The next one stays to say that those after it are missing.
+        let after = (after + 1).min(self.changes.len());
+        [0..before, after..self.changes.len().saturating_sub(1).max(after)]
     }
 
     /// The time of a change between two known levels.
@@ -190,6 +203,11 @@ impl Analyzer {
         ((seconds * self.hz as f64).round().max(0.) as u64).clamp(self.first, self.now)
     }
 
+    /// The tick that lasts at this time.
+    fn begun(&self, seconds: f64) -> u64 {
+        ((seconds * self.hz as f64).max(0.) as u64).clamp(self.first, self.now)
+    }
+
     pub fn append(&mut self, batch: Capture) {
         let Some(first) = batch.points.first() else { return };
         if self.tracks.is_empty() {
@@ -218,11 +236,28 @@ impl Analyzer {
     }
 
     fn trim(&mut self, limit: usize) {
-        while self.tracks.iter().map(|track| track.changes.len()).sum::<usize>() > limit
-            && let Some(busiest) = self.tracks.iter_mut().max_by_key(|track| track.changes.len())
-        {
+        let mut held = self.held();
+        while self.tracks.iter().map(|track| track.changes.len()).sum::<usize>() > limit {
+            let spare = self.tracks.iter_mut().map(|track| (track.spare(held), track));
+            let Some(([before, after], busiest)) =
+                spare.max_by_key(|([before, after], _)| before.len() + after.len())
+            else {
+                return;
+            };
             // Not one by one, because that would move the others every time.
-            busiest.changes.drain(..(limit / 16).clamp(1, busiest.changes.len()));
+            let part =
+                |spare: Range<usize>| spare.start..spare.start + (limit / 16).clamp(1, spare.len().div_ceil(2));
+            if !before.is_empty() {
+                busiest.changes.drain(part(before));
+            } else if !after.is_empty() {
+                busiest.changes[after.start - 1].value = None;
+                busiest.changes.drain(part(after));
+            } else if held != [self.now; 2] {
+                // The view alone is too much.
+                held = [self.now; 2];
+            } else {
+                return;
+            }
         }
     }
 

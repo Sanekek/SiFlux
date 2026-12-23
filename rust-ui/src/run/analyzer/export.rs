@@ -53,7 +53,7 @@ impl Analyzer {
             "SiFlux | {} | {} | {hz} Hz | input SHA256 {} | ticks {lo}..{hi} | {} | ADC solver mV",
             self.backend,
             if self.replay {
-                "replay"
+                "recorded check"
             } else if self.host {
                 "host polls, changes can be missed"
             } else {

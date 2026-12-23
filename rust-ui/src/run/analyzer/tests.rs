@@ -51,7 +51,7 @@ fn a_check_keeps_the_clock_of_the_board_at_every_playback_speed() {
         let close = |ticks: u64, expected: u64| ticks.abs_diff(expected) < expected / 100;
         assert!(close(pulse.period.unwrap(), period), "{pulse:?}");
         assert!(close(pulse.to.unwrap() - pulse.from.unwrap(), period / 2), "{pulse:?}");
-        assert!(a.export_job(Export::Csv)().unwrap().contains("replay"));
+        assert!(a.export_job(Export::Csv)().unwrap().contains("| recorded check |"));
     }
 }
 
@@ -108,6 +108,22 @@ fn the_busiest_signal_loses_its_oldest_changes_first() {
     assert_eq!(fast.pulse(0).from, None);
     assert_eq!(fast.value(100), None);
     assert!(a.export_job(Export::Csv)().unwrap().contains("\n0,,0\n"));
+}
+
+#[test]
+fn many_busy_signals_lose_as_much_as_each_other() {
+    let signal = |n: u8| Channel { pin: format!("D{n}"), part: String::new(), signal: Signal::Output(n) };
+    let template = fixture().points[0].sample;
+    let points = (0..1000_u64).map(|n| {
+        let sample = Sample { outputs: !0, levels: u128::from(n % 2) * u128::MAX, ..template };
+        Point { tick: n * 10, gap: false, sample }
+    });
+    let mut a =
+        recorded(Capture { channels: (0..40).map(signal).collect(), points: points.collect(), ..fixture() });
+    a.trim(1600);
+    let kept: Vec<_> = a.tracks.iter().map(|track| track.changes.len()).collect();
+    assert!(kept.iter().sum::<usize>() <= 1600 && kept.iter().all(|kept| (20..=80).contains(kept)), "{kept:?}");
+    assert!(a.tracks.iter().all(|track| track.value(a.now) == Some(1)));
 }
 
 #[test]

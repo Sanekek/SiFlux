@@ -6,6 +6,7 @@ pub(crate) enum Export {
     Csv,
     Vcd,
 }
+
 impl Export {
     pub fn label(self) -> &'static str {
         match self {
@@ -21,65 +22,76 @@ impl Export {
     }
 }
 
+struct Lane {
+    name: String,
+    analog: bool,
+    changes: Vec<Change>,
+}
+
 impl Analyzer {
+    /// Writes the signals and the time on screen, or the measured time.
     pub fn export_job(&self, format: Export) -> impl FnOnce() -> Result<String> + Send + use<> {
-        let (lo, hi) = self.window.unwrap_or_else(|| self.bounds());
-        let points = &self.data.points[..self.count()];
-        let from = if self.data.host {
-            points.partition_point(|p| p.tick < lo)
-        } else {
-            points.partition_point(|p| p.tick <= lo).saturating_sub(1)
-        };
-        let end = points.partition_point(|p| p.tick <= hi);
-        let mut rows = points[from..end].to_vec();
-        let extend = !self.data.host;
-        let held = rows.first().is_some_and(|p| p.tick < lo);
-        let lanes: Vec<_> = self.lanes.iter().map(|&i| self.data.channels[i].clone()).collect();
-        let hz = self.data.hz;
+        let (lo, hi) = self.range();
+        let lanes: Vec<_> = self
+            .shown()
+            .into_iter()
+            .map(|i| {
+                let track = &self.tracks[i];
+                let from = track.at(lo).unwrap_or(0);
+                let to = track.changes.partition_point(|change| change.tick <= hi).max(from);
+                let mut changes: Vec<_> = track.changes.range(from..to).copied().collect();
+                // The value at the start came earlier.
+                if let Some(first) = changes.first_mut() {
+                    first.tick = first.tick.max(lo);
+                }
+                let analog = track.is_analog();
+                Lane { name: format!("{}{}", track.channel.pin, if analog { "_mV" } else { "" }), analog, changes }
+            })
+            .collect();
+        let hz = self.hz;
         let meta = format!(
-            "SiFlux | {} | {} | {} Hz | input SHA256 {} | ticks {}..{} | {} | {} gaps | ADC solver mV",
-            self.data.backend,
+            "SiFlux | {} | {} | {hz} Hz | input SHA256 {} | ticks {lo}..{hi} | {} | ADC solver mV",
+            self.backend,
             if self.replay {
                 "replay"
-            } else if self.data.host {
+            } else if self.host {
                 "host polls, changes can be missed"
             } else {
                 "virtual time"
             },
-            hz,
             self.identity,
-            lo,
-            hi,
-            if self.failed || self.data.truncated { "incomplete" } else { "display window" },
-            rows.iter().filter(|p| p.gap).count()
+            if self.failed || self.partial { "incomplete" } else { "display window" },
         );
         move || {
-            let mut out = String::new();
-            // Clip only the opening held state. Never synthesize transitions.
-            if rows.is_empty() {
-                return Err("No host samples in this time range".into());
+            if lanes.is_empty() {
+                return Err("Show a signal in the logic analyzer first".into());
             }
-            let meta = if held {
-                let source = rows[0].tick;
-                rows[0].tick = lo;
-                format!("{meta} | opening state held from tick {source}")
-            } else {
-                meta
-            };
+            let mut ticks: Vec<_> = lanes.iter().flat_map(|lane| lane.changes.iter().map(|c| c.tick)).collect();
+            // Both ends of the time are not changes, but say how long the last ones took.
+            ticks.extend([lo, hi]);
+            ticks.sort_unstable();
+            ticks.dedup();
+            let mut out = String::new();
+            let mut next = vec![0; lanes.len()];
             match format {
                 Export::Csv => {
                     writeln!(out, "# {}", meta.replace(',', " "))?;
-                    write!(out, "tick,gap")?;
-                    for (pin, s) in &lanes {
-                        write!(out, ",{}{}", pin, if matches!(s, Signal::Analog(_)) { "_mV" } else { "" })?;
+                    write!(out, "tick")?;
+                    for lane in &lanes {
+                        write!(out, ",{}", lane.name)?;
                     }
                     out.push('\n');
-                    for p in &rows {
-                        write!(out, "{},{}", p.tick, u8::from(p.gap))?;
-                        for (_, s) in &lanes {
+                    let mut values = vec![None; lanes.len()];
+                    for tick in ticks {
+                        write!(out, "{tick}")?;
+                        for ((lane, next), value) in lanes.iter().zip(&mut next).zip(&mut values) {
+                            if let Some(change) = lane.changes.get(*next).filter(|change| change.tick == tick) {
+                                *value = change.value;
+                                *next += 1;
+                            }
                             out.push(',');
-                            if let Some(v) = value(*s, p) {
-                                write!(out, "{v}")?;
+                            if let Some(value) = value {
+                                write!(out, "{value}")?;
                             }
                         }
                         out.push('\n');
@@ -87,42 +99,25 @@ impl Analyzer {
                 }
                 Export::Vcd => {
                     writeln!(out, "$comment {meta} $end\n$timescale 1ps $end\n$scope module siflux $end")?;
-                    for (i, (pin, s)) in lanes.iter().enumerate() {
-                        let analog = matches!(s, Signal::Analog(_));
-                        writeln!(
-                            out,
-                            "$var wire {} s{i} {}{} $end",
-                            if analog { 16 } else { 1 },
-                            pin,
-                            if analog { "_mV" } else { "" }
-                        )?;
+                    for (i, lane) in lanes.iter().enumerate() {
+                        let bits = if lane.analog { 16 } else { 1 };
+                        writeln!(out, "$var wire {bits} s{i} {} $end", lane.name)?;
                     }
                     writeln!(out, "$upscope $end\n$enddefinitions $end")?;
-                    let ps = |tick: u64| u128::from(tick) * 1_000_000_000_000 / u128::from(hz);
-                    for (index, p) in rows.iter().enumerate() {
-                        if index > 0 && p.gap {
-                            writeln!(out, "#{}\n$comment capture gap $end", ps(rows[index - 1].tick) + 1)?;
-                            for (i, (_, s)) in lanes.iter().enumerate() {
-                                writeln!(out, "{}s{i}", if matches!(s, Signal::Analog(_)) { "bx " } else { "x" })?;
+                    for tick in ticks {
+                        writeln!(out, "#{}", u128::from(tick) * 1_000_000_000_000 / u128::from(hz))?;
+                        for (i, (lane, next)) in lanes.iter().zip(&mut next).enumerate() {
+                            let change = lane.changes.get(*next).filter(|change| change.tick == tick);
+                            *next += usize::from(change.is_some());
+                            match change.map(|change| change.value) {
+                                Some(Some(value)) if lane.analog => writeln!(out, "b{value:016b} s{i}")?,
+                                Some(Some(value)) => writeln!(out, "{value}s{i}")?,
+                                Some(None) => writeln!(out, "{}s{i}", if lane.analog { "bx " } else { "x" })?,
+                                None => {}
                             }
                         }
-                        writeln!(out, "#{}", ps(p.tick))?;
-                        for (i, (_, s)) in lanes.iter().enumerate() {
-                            let analog = matches!(s, Signal::Analog(_));
-                            match value(*s, p) {
-                                Some(v) if analog => writeln!(out, "b{v:016b} s{i}")?,
-                                Some(v) => writeln!(out, "{v}s{i}")?,
-                                None => writeln!(out, "{}s{i}", if analog { "bx " } else { "x" })?,
-                            }
-                        }
-                    }
-                    if extend && rows.last().is_some_and(|p| p.tick < hi) {
-                        writeln!(out, "#{}", ps(hi))?;
                     }
                 }
-            }
-            if out.len() > 16 * 1024 * 1024 {
-                return Err("Export exceeds 16 MiB. Zoom in or remove signals.".into());
             }
             Ok(out)
         }

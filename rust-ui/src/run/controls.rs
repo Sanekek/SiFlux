@@ -25,6 +25,56 @@ pub(super) fn arrow(p: &Painter, center: Pos2, color: Color32) {
     p.add(Shape::line(points, Stroke::new(1.6_f32, color)));
 }
 
+/// Opens the menu with the rest.
+pub(super) fn more(ui: &mut Ui) -> Response {
+    let more = quiet(ui, "More", 30., false);
+    text(ui.painter(), more.rect.center(), Align2::CENTER_CENTER, "⋯", TEXT, INK);
+    more
+}
+
+/// Opens the choice of how much time is on screen.
+pub(super) fn span(ui: &mut Ui, label: &str, width: f32) -> Response {
+    let name = "Time across the plot";
+    let span = quiet(ui, name, width, false).on_hover_text(name);
+    let rect = span.rect.shrink2(vec2(9., 0.));
+    text(ui.painter(), rect.left_center(), Align2::LEFT_CENTER, label, TEXT, INK);
+    arrow(ui.painter(), rect.right_center() - vec2(4., 0.), INK);
+    span
+}
+
+/// Pauses the plot or follows the run again. `live` says whether more can arrive.
+pub(super) fn follow(ui: &mut Ui, follows: bool, live: bool) -> Response {
+    let (name, tip) =
+        if follows { ("Live", "Pause the plot (Space)") } else { ("Paused", "Back to live (Space)") };
+    let button = quiet(ui, name, 86., false).on_hover_text(tip);
+    let left = button.rect.left_center() + vec2(9., 0.);
+    if follows {
+        ui.painter().circle_filled(left + vec2(3.5, 0.), 3.5, if live { TEAL } else { FAINT });
+    } else {
+        for x in [1., 6.] {
+            ui.painter().vline(left.x + x, Rangef::point(left.y).expand(4.5), Stroke::new(2.5_f32, AMBER));
+        }
+    }
+    text(ui.painter(), left + vec2(14., 0.), Align2::LEFT_CENTER, name, TEXT, INK);
+    button
+}
+
+/// What the mouse and the keys do, below the rows of a menu.
+pub(super) fn hints(ui: &mut Ui, hints: &[(&str, &str)]) {
+    divider(ui);
+    for (action, keys) in hints {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.), Sense::hover());
+        let rect = rect.shrink2(vec2(9., 0.));
+        text(ui.painter(), rect.left_center(), Align2::LEFT_CENTER, action, 11.5, MUTED);
+        text(ui.painter(), rect.right_center(), Align2::RIGHT_CENTER, keys, 11.5, INK);
+    }
+}
+
+pub(super) fn divider(ui: &mut Ui) {
+    let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), 11.), Sense::hover());
+    ui.painter().hline(space.x_range(), space.top() + 5., SEP);
+}
+
 /// A row of a menu.
 pub(super) fn row(ui: &mut Ui, label: &str, key: &str, color: Color32) -> bool {
     let response = quiet(ui, label, ui.available_width(), false);
@@ -51,4 +101,42 @@ pub(super) fn menu(button: &Response, align: RectAlign, width: f32, content: imp
             ui.spacing_mut().item_spacing.y = 0.;
             content(ui);
         });
+}
+
+/// A plot takes the keys after a click, or under the pointer while nothing else has them.
+#[derive(Default)]
+pub(super) struct Keys {
+    /// Take them as soon as the plot shows.
+    pub wanted: bool,
+    /// They came by Tab instead of a click.
+    ring: bool,
+    pub on: bool,
+}
+
+impl Keys {
+    /// For the next run.
+    pub fn again(&self) -> Self {
+        Self { wanted: self.wanted, ..Self::default() }
+    }
+
+    /// `escape` says whether the plot has a use for that key.
+    pub fn update(&mut self, ui: &Ui, plot: &Response, escape: bool) {
+        if std::mem::take(&mut self.wanted) || plot.is_pointer_button_down_on() && !plot.has_focus() {
+            plot.request_focus();
+            self.ring = false;
+        } else if plot.gained_focus() {
+            self.ring = true;
+        }
+        if plot.has_focus() {
+            let filter = EventFilter { horizontal_arrows: true, escape, ..EventFilter::default() };
+            ui.memory_mut(|m| m.set_focus_lock_filter(plot.id, filter));
+        }
+        self.on = plot.has_focus() || (plot.hovered() && ui.memory(|m| m.focused().is_none()));
+    }
+
+    pub fn paint(&self, ui: &Ui, plot: &Response) {
+        if plot.has_focus() && self.ring {
+            ui.painter().rect_stroke(plot.rect, 0., Stroke::new(1.5_f32, MARK), StrokeKind::Inside);
+        }
+    }
 }

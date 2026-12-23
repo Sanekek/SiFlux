@@ -315,8 +315,7 @@ impl App {
             let stale = self.stale();
             let measured = self.monitor.result["measurement"].is_object();
             if self.monitor.analyzer.available() && inspector.button("Open logic analyzer").clicked() {
-                self.monitor.show = true;
-                self.monitor.tab = 3;
+                self.monitor.open_analyzer();
             }
             if self.project.graph.is_some() {
                 if measured {
@@ -341,8 +340,7 @@ impl App {
                     &mut self.monitor.analyzer,
                 );
                 if std::mem::take(&mut self.monitor.analyzer.open) {
-                    self.monitor.show = true;
-                    self.monitor.tab = 3;
+                    self.monitor.open_analyzer();
                 }
                 if self.canvas.locating() {
                     self.wiring = true;
@@ -359,7 +357,9 @@ impl App {
                     inspector.colored_label(Color32::YELLOW, "Previous snapshot");
                 }
                 inspector.strong("Sampled GPIO");
-                inspector.label("Choose pins in Signals. Host samples can miss pulses. Unwired inputs may float.");
+                inspector.label(
+                    "Pins that never changed stand below the signals. Click one to show it. Unwired inputs may float.",
+                );
             } else {
                 inspector.strong("No circuit");
                 inspector.label(
@@ -757,7 +757,7 @@ impl App {
             self.header(ui)
         });
         TopBottomPanel::bottom("status").exact_height(34.).frame(frame).show(ctx, |ui| self.status(ui));
-        // Reserve enough horizontal space for both cursors and export controls.
+        // Leave enough width for the names of the signals and some of their time.
         // Keep the same dock across tabs so switching views doesn't move the tabs.
         let layout = &self.panes.layout;
         let parts = self.wiring_shown() && !self.monitor.sample.ready && self.project.graph.is_some();
@@ -825,18 +825,14 @@ impl App {
             && self.export.is_none()
         {
             match self.book.export_trace(format, self.monitor.analyzer.export_job(format)) {
-                Ok(job) => {
-                    self.export = Some(job);
-                    self.monitor.analyzer.message = "Exporting…".into();
-                }
-                Err(e) => self.monitor.analyzer.message = e.to_string(),
+                Ok(job) => self.export = Some(job),
+                Err(e) => self.notice = e.to_string(),
             }
         }
         if self.export.as_ref().is_some_and(|job| job.is_finished())
             && let Some(job) = self.export.take()
         {
             self.notice = job.join().unwrap_or_else(|_| "Trace export interrupted".into());
-            self.monitor.analyzer.message.clear();
             ctx.request_repaint();
         } else if self.export.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));

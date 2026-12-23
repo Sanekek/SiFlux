@@ -5,7 +5,8 @@ use std::io;
 #[cfg(target_os = "linux")]
 use std::time::Instant;
 
-pub const LIMIT: usize = 65_536;
+/// Points that wait for the desktop.
+const WAITING: usize = 65_536;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Signal {
     /// Unassigned GPIO in a pin probe. Inputs may float.
@@ -15,43 +16,52 @@ pub enum Signal {
     Analog(usize),
 }
 
+/// One signal of a capture.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Channel {
+    /// As the board calls it, for example D2.
+    pub pin: String,
+    /// The part on the pin, with its terminal if it uses several pins. Empty if there is none.
+    pub part: String,
+    pub signal: Signal,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Point {
     pub tick: u64,
     pub sample: Sample,
+    /// Nothing is known about the time since the point before.
     pub gap: bool,
 }
 
 #[derive(Clone, Default)]
 pub struct Capture {
-    pub channels: Vec<(String, Signal)>,
+    pub channels: Vec<Channel>,
     pub backend: String,
     pub hz: u64,
     pub host: bool,
     pub points: Vec<Point>,
-    pub truncated: bool,
 }
 
 impl Operation {
     /// Transfer ownership of newly published points without waiting for a simulator.
     pub fn take_capture(&self) -> Option<Capture> {
         let mut q = self.0.capture.try_lock().ok()?;
-        if q.points.is_empty() && !q.truncated {
+        if q.points.is_empty() {
             return None;
         }
         let points = std::mem::take(&mut q.points);
         let mut batch = q.clone();
         batch.points = points;
-        q.truncated = false;
         Some(batch)
     }
 }
 
-/// Fills the capture of one run. It stops at `LIMIT` points.
+/// Fills the capture of one run.
 pub(crate) struct Recorder<'a> {
     control: &'a Control,
-    total: usize,
-    full: bool,
+    /// There are signals to record.
+    open: bool,
     #[cfg(target_os = "linux")]
     poll: Poll,
 }
@@ -78,25 +88,27 @@ impl<'a> Recorder<'a> {
         let esp = crate::design::esp_gpio(board);
         let prefix = if esp.is_some() { "GPIO" } else { "D" };
         let mut channels = vec![];
-        for c in plan.inputs.values() {
-            channels.push((format!("{prefix}{}", c.pin), Signal::Input(c.pin)));
+        let mut add = |pin: String, part: String, signal| channels.push(Channel { pin, part, signal });
+        for (part, c) in &plan.inputs {
+            add(format!("{prefix}{}", c.pin), part.clone(), Signal::Input(c.pin));
         }
-        for &n in plan.outputs.values() {
-            channels.push((format!("{prefix}{n}"), Signal::Output(n)));
+        for (part, &n) in &plan.outputs {
+            add(format!("{prefix}{n}"), part.clone(), Signal::Output(n));
         }
-        for device in plan.devices.values() {
+        for (part, device) in &plan.devices {
             let output = device.output();
-            channels.push((format!("{prefix}{output}"), Signal::Output(output)));
-            if let Some(input) = device.input() {
-                channels.push((format!("{prefix}{input}"), Signal::Input(input)));
-            }
+            let Some(input) = device.input() else {
+                add(format!("{prefix}{output}"), part.clone(), Signal::Output(output));
+                continue;
+            };
+            add(format!("{prefix}{output}"), format!("{part} TRIG"), Signal::Output(output));
+            add(format!("{prefix}{input}"), format!("{part} ECHO"), Signal::Input(input));
         }
         if let Some(adc) = &plan.adc {
-            for i in 0..16 {
-                if adc.mask & (1 << i) != 0 {
-                    let name = adc.gpios.get(i).map_or_else(|| format!("A{i}"), |n| format!("GPIO{n}"));
-                    channels.push((name, Signal::Analog(i)));
-                }
+            for i in (0..16).filter(|i| adc.mask & (1 << i) != 0) {
+                let pin = adc.gpios.get(i).map_or_else(|| format!("A{i}"), |n| format!("GPIO{n}"));
+                let part = adc.part(&pin).unwrap_or_default().to_owned();
+                add(pin, part, Signal::Analog(i));
             }
         }
         if probe {
@@ -106,21 +118,21 @@ impl<'a> Recorder<'a> {
             );
             for n in 0..128 {
                 if mask & (1u128 << n) != 0 {
-                    let name = format!("{prefix}{n}");
-                    if !channels.iter().any(|(label, _)| *label == name) {
-                        channels.push((name, Signal::Level(n)));
+                    let pin = format!("{prefix}{n}");
+                    if !channels.iter().any(|channel| channel.pin == pin) {
+                        channels.push(Channel { pin, part: String::new(), signal: Signal::Level(n) });
                     }
                 }
             }
         }
-        channels.sort_by_key(|(_, s)| match s {
-            Signal::Input(n) => (0, *n),
-            Signal::Output(n) => (1, *n),
-            Signal::Analog(i) => (2, *i as u8),
-            Signal::Level(n) => (3, *n),
+        // What the sketch reads comes before what it drives.
+        channels.sort_by_key(|channel| match channel.signal {
+            Signal::Input(n) => (0, n),
+            Signal::Analog(i) => (1, i as u8),
+            Signal::Output(n) => (2, n),
+            Signal::Level(n) => (3, n),
         });
-        channels.dedup();
-        let full = channels.is_empty();
+        let open = !channels.is_empty();
         *control.capture.lock().map_err(|_| io::Error::other("Capture unavailable"))? = Capture {
             channels,
             backend: format!("{backend} · {board}"),
@@ -130,30 +142,32 @@ impl<'a> Recorder<'a> {
         };
         Ok(Self {
             control,
-            total: 0,
-            full,
+            open,
             #[cfg(target_os = "linux")]
             poll: Poll::default(),
         })
     }
 
-    /// Whether more points are wanted.
+    /// Whether points are wanted.
     pub fn is_open(&self) -> bool {
-        !self.full
+        self.open
     }
 
-    /// Add points in time order.
+    /// Add points in time order. If the desktop takes none for long, the oldest ones make room.
     pub fn append(&mut self, points: impl IntoIterator<Item = Point>) -> io::Result<()> {
         let mut points = points.into_iter().peekable();
-        if self.full || points.peek().is_none() {
+        if !self.open || points.peek().is_none() {
             return Ok(());
         }
-        let mut capture = self.control.capture.lock().map_err(|_| io::Error::other("Capture unavailable"))?;
-        let before = capture.points.len();
-        capture.points.extend(points.by_ref().take(LIMIT - self.total));
-        self.total += capture.points.len() - before;
-        self.full = points.next().is_some();
-        capture.truncated |= self.full;
+        let waiting =
+            &mut self.control.capture.lock().map_err(|_| io::Error::other("Capture unavailable"))?.points;
+        for point in points {
+            if waiting.len() == WAITING {
+                waiting.drain(..WAITING / 2);
+                waiting[0].gap = true;
+            }
+            waiting.push(point);
+        }
         Ok(())
     }
 
@@ -192,7 +206,7 @@ mod tests {
     fn host_polls_label_valid_channels_and_break_at_pauses() -> crate::Result<()> {
         let op = Operation::default();
         let mut panel = Panel::default();
-        panel.outputs.insert("red".into(), 13);
+        panel.outputs.insert("rgb.R".into(), 13);
         let mut r = Recorder::new(&op.0, &panel, "test", "uno", true, None)?;
         let sample = Sample { ready: true, ..Default::default() };
         let now = Instant::now();
@@ -206,8 +220,8 @@ mod tests {
         let c = op.take_capture().unwrap();
         assert!(c.host && c.hz == 1_000_000);
         assert_eq!(c.channels.len(), 20);
-        assert_eq!(c.channels[0], ("D13".into(), Signal::Output(13)));
-        assert_eq!(c.channels[1], ("D0".into(), Signal::Level(0)));
+        let first: Vec<_> = c.channels.iter().map(|c| (&*c.pin, &*c.part, c.signal)).take(2).collect();
+        assert_eq!(first, [("D13", "rgb.R", Signal::Output(13)), ("D0", "", Signal::Level(0))]);
         assert_eq!(
             c.points.iter().map(|p| (p.tick, p.gap)).collect::<Vec<_>>(),
             [(0, false), (10000, true), (80000, true)]
@@ -217,7 +231,7 @@ mod tests {
     }
 
     #[test]
-    fn a_full_capture_says_so_once_and_keeps_its_start() -> crate::Result<()> {
+    fn the_newest_points_stay_when_the_desktop_takes_none() -> crate::Result<()> {
         let op = Operation::default();
         assert!(!Recorder::new(&op.0, &Panel::default(), "test", "uno", false, Some(1))?.is_open());
         let mut panel = Panel::default();
@@ -225,19 +239,19 @@ mod tests {
         let mut r = Recorder::new(&op.0, &panel, "test", "mega2560", false, Some(16_000_000))?;
         let point = |tick| Point { tick, sample: Sample { levels: 1 << 69, ..Default::default() }, gap: false };
         r.append([])?;
-        assert!(op.take_capture().is_none());
+        assert!(r.is_open() && op.take_capture().is_none());
         r.append((0..10).map(point))?;
         let first = op.take_capture().unwrap();
-        assert_eq!((first.points.len(), first.hz, first.host, first.truncated), (10, 16_000_000, false, false));
+        assert_eq!((first.points.len(), first.hz, first.host), (10, 16_000_000, false));
         assert_eq!(first.points[9].sample.levels, 1 << 69);
-        r.append((10..LIMIT as u64).map(point))?;
-        assert!(r.is_open());
-        assert_eq!(op.take_capture().unwrap().points.last().unwrap().tick, LIMIT as u64 - 1);
-        r.append([point(LIMIT as u64)])?;
-        assert!(!r.is_open());
-        let last = op.take_capture().unwrap();
-        assert!(last.points.is_empty() && last.truncated);
-        r.append([point(LIMIT as u64 + 1)])?;
+        // Points that the desktop took leave room for as many again.
+        let limit = WAITING as u64;
+        r.append((10..10 + limit).map(point))?;
+        assert!(op.take_capture().unwrap().points.iter().all(|p| !p.gap));
+        r.append((0..=limit).map(point))?;
+        let kept = op.take_capture().unwrap().points;
+        assert_eq!((kept[0].tick, kept[0].gap), (limit / 2, true));
+        assert!(kept[1..].iter().all(|p| !p.gap) && kept.last().unwrap().tick == limit);
         assert!(op.take_capture().is_none());
         Ok(())
     }

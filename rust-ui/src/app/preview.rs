@@ -2,6 +2,10 @@
 //! preview never reads a project, starts a tool or touches a device.
 use crate::{App, Dialog, Project, Result, canvas, run::Monitor, theme::*};
 use eframe::egui::*;
+use embedded_lab::desktop::{
+    Sample,
+    capture::{Capture, Channel, Point, Signal},
+};
 use serde_json::json;
 
 #[derive(Clone, Copy)]
@@ -19,6 +23,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         title: "Serial plot",
         build: || Ok(Content::Monitor(Box::new(Monitor::preview_plot(plot_lines())))),
+    },
+    Scenario {
+        title: "Logic analyzer",
+        build: || Ok(Content::Monitor(Box::new(Monitor::preview_signals(light_game())))),
     },
     Scenario {
         title: "Build failure",
@@ -157,6 +165,41 @@ fn plot_lines() -> impl Iterator<Item = (f64, String)> {
         let line = format!("temp:{:.2},target:{target:.1},outside:{outside:.2}", temp + noise(0.08));
         note.into_iter().chain([line]).map(move |line| (at, line))
     })
+}
+
+/// Four lights take turns until the right button is pressed.
+fn light_game() -> Capture {
+    const HZ: u64 = 16_000_000;
+    // Pin, milliseconds and whether that turned it on.
+    let mut edges = vec![];
+    let mut pulse = |pin: u8, at: u64, length: u64| edges.extend([(at, pin, true), (at + length, pin, false)]);
+    for (start, end, button) in [(400, 56_250, 6), (65_300, 80_900, 7)] {
+        for (n, at) in (start..end).step_by(217).enumerate() {
+            pulse(2 + n as u8 % 4, at, 205);
+        }
+        pulse(button, end + 130, 162);
+        (2..6).for_each(|led| pulse(led, end + 1_270, 480));
+    }
+    edges.sort_unstable();
+    let channel = |name: &str, n: u8, pin: u8, signal: fn(u8) -> Signal| Channel {
+        pin: format!("D{pin}"),
+        part: format!("{name}{n}"),
+        signal: signal(pin),
+    };
+    let buttons = (0..4).map(|n| channel("sw", n + 1, 6 + n, Signal::Input));
+    let leds = (0..4).map(|n| channel("led", n + 1, 2 + n, Signal::Output));
+    // The buttons pull their pins down.
+    let mut sample = Sample { ready: true, levels: 0x3c0, outputs: 0x3c, adc_mv: None };
+    let mut points = vec![Point { tick: 0, sample, gap: false }];
+    for (at, pin, _) in edges {
+        sample.levels ^= 1 << pin;
+        let tick = at * HZ / 1_000;
+        // One light goes on when the one before goes off.
+        points.pop_if(|point| point.tick == tick);
+        points.push(Point { tick, sample, gap: false });
+    }
+    points.push(Point { tick: 86_950 * HZ / 1_000, sample, gap: false });
+    Capture { channels: buttons.chain(leds).collect(), backend: "Sample".into(), hz: HZ, host: false, points }
 }
 
 fn build_log() -> String {

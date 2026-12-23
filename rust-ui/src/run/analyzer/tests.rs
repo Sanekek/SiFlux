@@ -1,131 +1,165 @@
 use super::*;
+use crate::run::*;
 
+/// A pin that the sketch drives from tick 0 to 14, and a steady voltage.
 fn fixture() -> Capture {
+    let channel = |pin: &str, part: &str, signal| Channel { pin: pin.into(), part: part.into(), signal };
+    let point = |tick| Point {
+        tick,
+        gap: false,
+        sample: Sample {
+            ready: true,
+            outputs: 4,
+            levels: if matches!(tick, 2 | 10) { 4 } else { 0 },
+            adc_mv: Some([2500; 16]),
+        },
+    };
     Capture {
-        channels: vec![("D2".into(), Signal::Output(2)), ("A0".into(), Signal::Analog(0))],
+        channels: vec![channel("A0", "RV1", Signal::Analog(0)), channel("D2", "", Signal::Output(2))],
         backend: "mock".into(),
         hz: 8_000_000,
-        points: [0, 2, 5, 10, 14]
-            .into_iter()
-            .map(|tick| Point {
-                tick,
-                gap: false,
-                sample: Sample {
-                    ready: true,
-                    outputs: 4,
-                    levels: if matches!(tick, 2 | 10) { 4 } else { 0 },
-                    adc_mv: Some([2500; 16]),
-                },
-            })
-            .collect(),
+        points: [0, 2, 5, 10, 14].map(point).to_vec(),
         ..Default::default()
     }
 }
 
+fn recorded(data: Capture) -> Analyzer {
+    let mut a = Analyzer::default();
+    a.append(data);
+    a
+}
+
+/// Time and value of every change.
+fn changes(track: &Track) -> Vec<(u64, Option<u16>)> {
+    track.changes.iter().map(|change| (change.tick, change.value)).collect()
+}
+
+fn pulse(value: Option<u16>, from: Option<u64>, to: Option<u64>, period: Option<u64>) -> Pulse {
+    Pulse { value, from, to, period }
+}
+
 #[test]
-fn recorded_clock_and_duty_are_independent_of_playback() {
+fn a_check_keeps_the_clock_of_the_board_at_every_playback_speed() {
     for slow in [false, true] {
         let mut monitor = Monitor::default();
         monitor.replay(slow).unwrap();
         let a = &monitor.analyzer;
-        assert!(a.replay && a.available() && !a.data.truncated && !a.contains("D13"));
-        let (period, high) = timing(Signal::Output(13), &a.data.points).unwrap();
-        let expected = a.data.hz / if slow { 1 } else { 2 };
-        assert!(period.abs_diff(expected) < expected / 100 && high.abs_diff(expected / 2) < expected / 100);
+        assert!(a.replay && a.available() && !a.partial && !a.contains("D13"));
+        assert_eq!(a.shown(), [0]);
+        let period = a.hz / if slow { 1 } else { 2 };
+        let pulse = a.tracks[0].pulse(3);
+        let close = |ticks: u64, expected: u64| ticks.abs_diff(expected) < expected / 100;
+        assert!(close(pulse.period.unwrap(), period), "{pulse:?}");
+        assert!(close(pulse.to.unwrap() - pulse.from.unwrap(), period / 2), "{pulse:?}");
         assert!(a.export_job(Export::Csv)().unwrap().contains("replay"));
     }
 }
 
 #[test]
-fn edges_respect_direction_gaps_and_batch_boundaries() {
-    let mut data = fixture();
-    let d = Signal::Output(2);
-    assert_eq!(timing(d, &data.points), Some((8, 3)));
-    assert_eq!(pulse(d, &data.points[..3]), Some((true, 3)));
-    assert_eq!(pulse(d, &data.points[..4]), Some((false, 5)));
-    data.points[2].gap = true;
-    assert_eq!(timing(d, &data.points), None);
-    assert!(!edge(d, &data.points[1], &data.points[2], false));
-    data.points[2].gap = false;
-    data.points[2].sample.outputs = 0;
-    assert_eq!(timing(d, &data.points), None);
-    let mut a = Analyzer::default();
+fn signals_keep_their_changes_across_batches_and_know_what_is_missing() {
     let mut data = fixture();
     let tail = data.points.split_off(2);
-    a.append(data);
-    a.trigger = Some(false);
+    let mut a = recorded(data);
     a.append(Capture { points: tail, ..Default::default() });
-    assert_eq!(a.cursors, [Some(5), None]);
-    assert_eq!(a.hit, Some(5));
-    assert_eq!(a.trigger, None);
-    a.zoom(0.5, 0.);
-    assert_eq!(a.window, Some((0, 7)));
-    a.pan(2.);
-    assert_eq!(a.window, Some((7, 14)));
-    a.resume();
-    a.prioritize("uno", &["uno/A0".into(), "mega/D2".into()].into());
-    assert_eq!(a.lanes, [1]);
-    a.select("D2");
-    assert_eq!(a.lanes, [1, 0]);
-    assert!(a.open && a.focus == 0);
+    assert_eq!(changes(&a.tracks[0]), [(0, Some(2500))]);
+    let d2 = &a.tracks[1];
+    assert_eq!(changes(d2), [(0, Some(0)), (2, Some(1)), (5, Some(0)), (10, Some(1)), (14, Some(0))]);
+    assert_eq!(d2.pulse(0), pulse(Some(0), None, Some(2), None));
+    assert_eq!(d2.pulse(1), pulse(Some(1), Some(2), Some(5), Some(8)));
+    assert_eq!(
+        d2.pulse(3),
+        pulse(Some(1), Some(10), Some(14), Some(9)),
+        "the last pulse counts from the one before"
+    );
+    assert_eq!(d2.pulse(4), pulse(Some(0), Some(14), None, None));
+    assert_eq!([0, 4, 5, 13].map(|tick| d2.value(tick)), [Some(0), Some(1), Some(0), Some(1)]);
+
+    // Nobody knows what happened in a gap, or while the pin was an input.
+    let mut data = fixture();
+    data.points[2].gap = true;
+    data.points[4].sample.outputs = 0;
+    let a = recorded(data);
+    let d2 = &a.tracks[1];
+    assert_eq!(changes(d2)[1..], [(2, Some(1)), (3, None), (5, Some(0)), (10, Some(1)), (14, None)]);
+    assert_eq!(d2.pulse(1), pulse(Some(1), Some(2), None, None));
+    assert_eq!(d2.pulse(3), pulse(Some(0), None, Some(10), None));
+    assert_eq!(d2.pulse(4), pulse(Some(1), Some(10), None, None));
 }
 
 #[test]
-fn exports_preserve_adc_units_missing_values_and_time_base() {
-    let mut a = Analyzer::default();
+fn the_busiest_signal_loses_its_oldest_changes_first() {
+    let mut data = fixture();
+    data.channels[0] = Channel { pin: "D3".into(), part: "lamp".into(), signal: Signal::Output(3) };
+    let template = data.points[0].sample;
+    data.points = (0..1000_u64)
+        .map(|n| {
+            let levels = u128::from(n % 2) << 3 | u128::from(n / 250 % 2) << 2;
+            Point { tick: n * 10, gap: false, sample: Sample { outputs: 12, levels, ..template } }
+        })
+        .collect();
+    let mut a = recorded(data);
+    a.trim(320);
+    let [fast, slow] = &a.tracks[..] else { panic!("two signals") };
+    assert_eq!(changes(slow), [(0, Some(0)), (2500, Some(1)), (5000, Some(0)), (7500, Some(1))]);
+    assert!((296..=316).contains(&fast.changes.len()), "{}", fast.changes.len());
+    // Its last pulses are complete, and what came before is unknown instead of LOW.
+    let last = fast.changes.len() - 1;
+    assert_eq!(fast.pulse(last - 1), pulse(Some(0), Some(9980), Some(9990), Some(20)));
+    assert_eq!(fast.pulse(0).from, None);
+    assert_eq!(fast.value(100), None);
+    assert!(a.export_job(Export::Csv)().unwrap().contains("\n0,,0\n"));
+}
+
+#[test]
+fn signals_that_never_changed_wait_until_someone_asks_for_them() {
+    let mut a = recorded(fixture());
+    assert_eq!(a.shown(), [1]);
+    a.select("A0");
+    assert!(a.open && a.shown() == [0, 1]);
+    a.set_shown(1, false);
+    assert_eq!(a.shown(), [0]);
+    // The next run looks the same.
+    a.restart();
+    assert!(!a.available());
+    a.append(fixture());
+    assert_eq!(a.shown(), [0]);
+    a.prioritize("uno", &["uno/D2".into(), "mega/A0".into()].into());
+    assert_eq!(a.tracks[0].channel.pin, "D2");
+    assert_eq!(a.shown(), [1]);
+    // Back to what the analyzer would show leaves no choice behind.
+    a.set_shown(0, true);
+    a.set_shown(1, false);
+    assert!(a.choice.is_empty());
+}
+
+#[test]
+fn exports_name_units_missing_values_and_the_time_base() {
     let mut data = fixture();
     data.points[0].sample.outputs = 0;
-    data.truncated = true;
-    a.append(data);
+    let mut a = recorded(data);
+    a.view.fit();
+    a.select("A0");
     let csv = a.export_job(Export::Csv)().unwrap();
-    assert!(csv.contains("incomplete") && csv.contains("tick,gap,D2,A0_mV\n0,0,,2500\n2,0,1,2500"));
+    assert!(csv.contains("| virtual time |") && csv.contains("ticks 0..14 | display window"), "{csv}");
+    assert!(csv.ends_with("\ntick,A0_mV,D2\n0,2500,\n2,2500,1\n5,2500,0\n10,2500,1\n14,2500,0\n"), "{csv}");
     let vcd = a.export_job(Export::Vcd)().unwrap();
-    assert!(vcd.ends_with("#1750000\n0s0\nb0000100111000100 s1\n"));
-    assert!(vcd.contains("#0\nxs0\nb0000100111000100 s1\n#250000\n1s0"));
-    a.window = Some((3, 7));
-    assert!(a.export_job(Export::Csv)().unwrap().contains("held from tick 2"));
-    a.data.host = true;
-    a.data.hz = 1_000_000;
-    a.data.points[2].gap = true;
-    let csv = a.export_job(Export::Csv)().unwrap();
-    assert!(csv.contains("host polls") && csv.ends_with("5,1,0,2500\n"));
-    a.window = Some((3, 4));
-    assert!(a.export_job(Export::Vcd)().is_err());
-    a.window = None;
-    assert!(a.export_job(Export::Vcd)().unwrap().contains("#2000001\n$comment capture gap $end\nxs0\nbx s1"));
-}
+    assert!(vcd.contains("$var wire 16 s0 A0_mV $end\n$var wire 1 s1 D2 $end\n"), "{vcd}");
+    assert!(vcd.contains("\n#0\nb0000100111000100 s0\nxs1\n#250000\n1s1\n#625000\n0s1\n"), "{vcd}");
+    assert!(vcd.ends_with("\n#1750000\n0s1\n"), "{vcd}");
 
-#[test]
-fn host_samples_and_failed_captures_never_show_calculated_timing() {
-    let ctx = Context::default();
-    let mut a = Analyzer::default();
-    a.append(fixture());
-    a.cursors = [Some(2), Some(10)];
-    let render = |a: &mut Analyzer| {
-        let frame = ctx.run(RawInput::default(), |ctx| {
-            CentralPanel::default().show(ctx, |ui| a.show(ui, false));
-        });
-        frame
-            .shapes
-            .into_iter()
-            .filter_map(|s| match s.shape {
-                Shape::Text(t) => Some(t.galley.text().to_string()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    assert!(render(&mut a).contains("1000000.000 Hz"));
-    a.data.host = true;
-    let text = render(&mut a);
-    assert!(text.contains("Host samples") && !text.contains(" Hz"));
-    a.data.host = false;
     a.failed = true;
-    assert!(!render(&mut a).contains(" Hz"));
-    a.failed = false;
-    a.data.truncated = true;
-    let text = render(&mut a);
-    assert!(text.contains("Incomplete capture") && !text.contains(" Hz"));
+    assert!(a.export_job(Export::Csv)().unwrap().contains("| incomplete |"));
+
+    let mut data = fixture();
+    (data.host, data.hz) = (true, 1_000_000);
+    data.points[2].gap = true;
+    let mut a = recorded(data);
+    let csv = a.export_job(Export::Csv)().unwrap();
+    assert!(csv.contains("host polls") && csv.contains("\n2,1\n3,\n5,0\n"), "{csv}");
+    assert!(a.export_job(Export::Vcd)().unwrap().contains("#3000000\nxs0\n#5000000\n0s0"));
+    a.set_shown(1, false);
+    let error = a.export_job(Export::Csv)().unwrap_err().to_string();
+    assert_eq!(error, "Show a signal in the logic analyzer first");
 }
 
 // Exercise the production compiler, simulator, recorder and analyzer in one run.
@@ -168,11 +202,11 @@ fn uno_capture_timing() {
         while !worker.is_finished() && Instant::now() < deadline {
             if let Some(batch) = op.take_capture() {
                 a.append(batch);
-                if !changed && a.data.points.last().is_some_and(|p| p.tick >= 320_000) {
+                if !changed && a.now >= 320_000 {
                     op.adc_controls(&BTreeMap::from([("RV1".into(), 1000)]));
                     changed = true;
                 }
-                if a.data.points.last().is_some_and(|p| p.tick >= 1_600_000) {
+                if a.now >= 1_600_000 {
                     break;
                 }
             }
@@ -185,90 +219,26 @@ fn uno_capture_timing() {
             a.append(batch);
         }
     });
-    assert!(a.available() && !a.data.host && !a.data.truncated);
-    assert_eq!(a.data.hz, 16_000_000);
-    let pts = &a.data.points;
-    assert!(pts.last().unwrap().tick >= 1_600_000);
-    assert!(pts.windows(2).all(|w| w[0].tick < w[1].tick && !w[1].gap));
-    for (pin, high) in [(7, 400), (5, 1)] {
-        let s = Signal::Output(pin);
-        assert_eq!(timing(s, pts), Some((1600, high)));
-        let edges: Vec<_> = pts
-            .windows(2)
-            .filter(|w| edge(s, &w[0], &w[1], true) || edge(s, &w[0], &w[1], false))
-            .map(|w| w[1].tick)
-            .collect();
+    assert!(a.available() && !a.host && a.hz == 16_000_000 && a.now >= 1_600_000);
+    let track = |a: &Analyzer, pin: &str| a.tracks.iter().position(|track| track.channel.pin == pin).unwrap();
+    for (pin, high) in [("D7", 400), ("D5", 1)] {
+        let track = &a.tracks[track(&a, pin)];
+        assert!(track.changes.iter().skip(1).all(|change| change.value.is_some()), "nothing is missing");
+        let edges: Vec<_> = (0..track.changes.len()).filter_map(|i| track.edge(i)).collect();
         assert!(edges.len() > 1800);
-        for w in edges.windows(3).step_by(2) {
-            assert_eq!((w[1] - w[0], w[2] - w[0]), (high, 1600));
+        for edges in edges.windows(3).step_by(2) {
+            assert_eq!((edges[1] - edges[0], edges[2] - edges[0]), (high, 1600));
         }
-        eprintln!("D{pin} · {} edges · HIGH {high} cycles · period 1600 cycles", edges.len());
+        let last = track.changes.iter().rposition(|change| change.value == Some(1)).unwrap() - 2;
+        let pulse = track.pulse(last);
+        assert_eq!((pulse.to.unwrap() - pulse.from.unwrap(), pulse.period), (high, Some(1600)));
+        eprintln!("{pin} · {} edges · HIGH {high} cycles · period 1600 cycles", edges.len());
     }
+    let voltages = &a.tracks[track(&a, "A0")];
     for mv in [2500, 5000] {
-        assert!(pts.iter().any(|p| value(Signal::Analog(0), p) == Some(mv)));
+        assert!(voltages.changes.iter().any(|change| change.value == Some(mv)));
     }
-    assert!(a.export_job(Export::Csv)().unwrap().contains("D5,D7,A0_mV"));
+    a.view.fit();
+    assert!(a.export_job(Export::Csv)().unwrap().contains("\ntick,A0_mV,D5,D7\n"));
     assert!(a.export_job(Export::Vcd)().unwrap().contains("$timescale 1ps"));
-}
-
-#[test]
-fn held_capture_freezes_visible_samples_and_export_until_follow() {
-    let mut a = Analyzer::default();
-    let mut data = fixture();
-    let tail = data.points.split_off(3);
-    a.append(data);
-    let ctx = Context::default();
-    let button = |a: &mut Analyzer, label: &str| {
-        let render = |a: &mut Analyzer, events| {
-            ctx.run(RawInput { events, ..Default::default() }, |ctx| {
-                CentralPanel::default().show(ctx, |ui| a.show(ui, true));
-            })
-        };
-        render(a, vec![]);
-        let pos = render(a, vec![])
-            .shapes
-            .into_iter()
-            .find_map(|s| match s.shape {
-                Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
-                _ => None,
-            })
-            .unwrap();
-        for event in crate::tests::click_events(pos) {
-            render(a, vec![event]);
-        }
-    };
-    button(&mut a, "Hold");
-    let frozen = a.export_job(Export::Csv)().unwrap();
-    a.append(Capture { points: tail, ..Default::default() });
-    assert_eq!(a.count(), 3);
-    assert_eq!(a.export_job(Export::Csv)().unwrap(), frozen);
-    button(&mut a, "Follow");
-    assert_eq!(a.count(), 5);
-    assert!(a.export_job(Export::Csv)().unwrap().contains("14,0,0,2500"));
-}
-
-#[test]
-fn last_edge_trigger_marker_fits_inside_waveform() {
-    let mut a = Analyzer::default();
-    a.append(fixture());
-    a.find_edge(3, false);
-    assert_eq!(a.hit, Some(14));
-    let ctx = Context::default();
-    let frame = ctx.run(
-        RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(820., 300.))), ..Default::default() },
-        |ctx| {
-            CentralPanel::default().show(ctx, |ui| a.show(ui, false));
-        },
-    );
-    let mut labels = 0;
-    for s in frame.shapes {
-        if let Shape::Text(t) = s.shape
-            && t.galley.text() == "A"
-            && t.pos.y > 60.
-        {
-            assert!(s.clip_rect.contains_rect(Rect::from_min_size(t.pos, t.galley.size())));
-            labels += 1;
-        }
-    }
-    assert_eq!(labels, 2);
 }

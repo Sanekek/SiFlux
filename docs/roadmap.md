@@ -10,7 +10,7 @@
 | MCP bridge | Offline tests, a scripted client against a running window | Claude Desktop or Cursor against a running window |
 | Uploads and serial | One Mega 2560, one classic ESP32 | Uno, native USB, other boards. See [hardware](hardware.md) |
 | Measurement | | Compare D13 of the uploaded bytes with an external instrument |
-| Release | | License, notices, support matrix |
+| Release | [License](decisions.md) | Third-party notices, support matrix |
 
 ## Systems
 

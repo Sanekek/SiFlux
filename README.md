@@ -19,7 +19,7 @@ wiring changes for you to review.
   your own API key, or connect an MCP client.
 
 SiFlux is in development. See the [roadmap](docs/roadmap.md) for what is
-verified. No license has been chosen yet, so do not redistribute it.
+verified.
 
 ## Start
 
@@ -53,3 +53,16 @@ so only trust code you have read.
 | [Roadmap](docs/roadmap.md) · [Decisions](docs/decisions.md) | Status, budgets, licenses |
 
 Contributors and coding agents start with [AGENTS.md](AGENTS.md).
+
+## License
+
+Copyright (C) 2026 Shtaruolis Oleksandr
+
+SiFlux is free software: you can redistribute it and/or modify it under the terms
+of the GNU General Public License as published by the Free Software Foundation,
+either version 3 of the License, or (at your option) any later version. It comes
+without any warranty. See [LICENSE](LICENSE).
+
+The QEMU additions `tools/*.inc.c` are GPL-2.0-or-later, and the
+[assistant icons](rust-ui/assets/providers/LICENSE) are MIT. Tools, cores and
+libraries that SiFlux downloads keep [their own licenses](docs/decisions.md#licenses-to-review-before-any-release).

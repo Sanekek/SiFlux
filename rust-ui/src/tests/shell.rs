@@ -344,6 +344,25 @@ fn dev_menu_is_in_the_top_bar_only_in_dev_mode() {
     assert!(app.restart);
 }
 
+#[test]
+fn about_shows_the_owner_and_the_license() {
+    let (_fixture, mut app, ctx) = desktop();
+    for ai_disabled in [false, true] {
+        app.ai_disabled = ai_disabled;
+        dialog_click(&mut app, &ctx, "Help");
+        dialog_click(&mut app, &ctx, "About SiFlux");
+        let text = dialog_labels(&mut app, &ctx);
+        for expected in
+            ["Copyright (C) 2026 Shtaruolis Oleksandr", "GNU GPL, version 3 or later", "without any warranty"]
+        {
+            assert!(text.contains(expected), "{expected} missing from {text}");
+        }
+        assert_eq!(text.contains("selected assistant"), !ai_disabled);
+        dialog_click(&mut app, &ctx, "OK");
+        assert!(app.dialog.is_none());
+    }
+}
+
 fn check_preview(title: &str, expected: &[&str]) {
     let scenario = *preview::SCENARIOS.iter().find(|s| s.title == title).unwrap();
     let (_fixture, mut app, ctx) = desktop();

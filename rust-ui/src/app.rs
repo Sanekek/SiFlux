@@ -606,7 +606,6 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let running = self.monitor.busy();
-        let first = !self.monitor.analyzer.available();
         let debugged = self.monitor.debugging();
         self.monitor.poll(ctx);
         self.note_build(running);
@@ -615,9 +614,6 @@ impl eframe::App for App {
         self.poll_quick_serial(ctx);
         if std::mem::take(&mut self.monitor.connect_requested) && self.dialog.is_none() {
             self.ask_serial_connect(ctx);
-        }
-        if first && self.monitor.analyzer.available() {
-            self.monitor.analyzer.prioritize(&self.board, &self.panes.layout.pins.watch);
         }
         if running
             && !self.monitor.busy()

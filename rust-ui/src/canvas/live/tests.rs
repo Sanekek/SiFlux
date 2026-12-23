@@ -44,14 +44,7 @@ impl Board {
             if self.sample.ready && self.canvas.inspector_visible {
                 self.canvas.begin_live(&mut self.contacts);
                 SidePanel::left("pins").exact_width(self.width).frame(Frame::NONE).show(ctx, |ui| {
-                    self.canvas.pins(
-                        ui,
-                        self.sample,
-                        &mut self.contacts,
-                        false,
-                        &mut Default::default(),
-                        &mut Default::default(),
-                    );
+                    self.canvas.pins(ui, self.sample, &mut self.contacts, false, &mut Default::default());
                 });
             }
             CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
@@ -110,10 +103,9 @@ fn locate_hover_and_drag_leave_graph_and_editor_camera_intact() {
     assert_eq!(camera, (b.canvas.zoom, b.canvas.pan));
     b.frame(vec![pointer(rv + vec2(70., 0.), false)]);
     assert_eq!(b.canvas.live.selected, Some(0));
-    b.label("85.0%");
     let dock = Rect::from_min_size(Pos2::ZERO, vec2(b.width, b.size.y));
-    let slider = b.label("Wiper");
-    b.click(pos2(dock.left() + 26., slider.center().y + 23.));
+    let pct = b.label("85%");
+    b.click(pos2(pct.left() - 2., pct.center().y));
     assert!(b.contacts.adc["RV1"] < 100);
     let pin = b.label("D7");
     b.click(pin.center());
@@ -145,7 +137,7 @@ fn narrow_inspector_reveals_selected_output_and_preserves_switches() {
     assert!(red.x > dock.right());
     b.click(red);
     b.frame(vec![]);
-    assert!(dock.contains(b.label("red · D13 · Red").center()));
+    assert!(dock.contains(b.label("LED · Red").center()));
     assert_eq!(b.canvas.live.items[b.canvas.live.selected.unwrap()].id, "red");
     b.click(b.part("b"));
     assert!(b.contacts.closed(3));
@@ -192,10 +184,11 @@ fn analog_only_panel_shows_solver_voltage_and_code() {
     let mut mv = [0; 16];
     mv[7] = 3300;
     b.sample.adc_mv = Some(mv);
-    b.label("ADC inputs · 3.3 V reference");
-    b.label("A7");
-    b.label("3.300 V");
-    b.label("≈ 1023/1023");
+    b.label("− ANALOG INPUTS · 3.3 V");
+    let a7 = b.label("A7");
+    b.label("3.30 V");
+    b.click(a7.center());
+    b.label("3.300 V  ·  ≈ 1023/1023");
 }
 
 #[test]
@@ -211,13 +204,14 @@ fn esp_dividers_show_native_codes_and_adjust_the_selected_control() {
             let mut mv = [0; 16];
             mv[0] = 1650;
             b.sample.adc_mv = Some(mv);
-            b.label(&format!("GPIO{pin}"));
-            b.label("1.650 V");
-            b.label(&format!("≈ {code}"));
-            let slider = b.label(label);
-            let dock = Rect::from_min_size(Pos2::ZERO, vec2(b.width, b.size.y));
-            b.click(pos2(dock.left() + 26., slider.center().y + 23.));
+            let gpio = b.label(&format!("GPIO{pin}"));
+            b.label("1.65 V");
+            let pct = b.label("50%");
+            b.click(pos2(pct.left() - 2., pct.center().y));
             assert!(b.contacts.adc[id] < 100);
+            b.click(gpio.center());
+            b.label(label);
+            b.label(&format!("1.650 V  ·  ≈ {code}"));
             assert_eq!(b.graph, graph);
         }
     }
@@ -272,8 +266,11 @@ fn sliders_start_at_the_saved_level_and_stop_at_its_limits() {
         "wires":[["R1.1","uno.5V"],["R1.2","TH1.1"],["TH1.1","uno.A0"],["TH1.2","uno.GND"]]});
     let mut b = Board::new(&graph.to_string());
     assert_eq!(b.contacts.adc["TH1"], 600);
-    b.label("20.0 °C");
+    b.label("20 °C");
+    let a0 = b.label("A0");
+    b.click(a0.center());
     b.label("Temperature");
+    b.label("20.0 °C");
     let sensor = b.part("TH1");
     b.frame(vec![Event::PointerMoved(sensor)]);
     b.frame(vec![pointer(sensor, true)]);
@@ -296,15 +293,24 @@ fn a_servo_shows_its_angle_and_a_distance_sensor_slides() {
             ["SONAR1.VCC","uno.5V"],["SONAR1.TRIG","uno.D7"],["SONAR1.ECHO","uno.D8"],["SONAR1.GND","uno.GND"]]});
     let mut b = Board::new(&graph.to_string());
     assert_eq!(b.contacts.adc, [("SONAR1".to_owned(), 980)].into(), "a servo has no slider");
-    for text in ["No pulses yet", "Not triggered yet", "Distance", "100.0 cm", "SONAR1.TRIG", "SONAR1.ECHO"] {
+    for text in ["No pulses", "Idle", "100 cm", "SONAR1.TRIG", "SONAR1.ECHO"] {
+        b.label(text);
+    }
+    let d8 = b.label("D8");
+    b.click(d8.center());
+    for text in ["Distance", "100.0 cm", "Not triggered yet"] {
         b.label(text);
     }
     let reading = |signal, degrees| embedded_lab::desktop::Reading { signal, degrees };
     b.contacts.readings =
         [("SERVO1".into(), reading(Signal::Good(1008.), 45.)), ("SONAR1".into(), reading(Signal::Bad(4.), 0.))]
             .into();
-    b.label("45° · 1008 µs");
+    b.label("45°");
+    b.label("Short");
     b.label("Trigger of 4 µs is too short");
+    let d9 = b.label("D9");
+    b.click(d9.center());
+    b.label("45° · 1008 µs");
     let live = Live { sample: b.sample, contacts: &b.contacts, loads: &b.canvas.live.loads.active };
     let state = |id| paint::symbol_state(&b.canvas.info, id, Some(live));
     assert_eq!((state("SERVO1").lit, state("SERVO1").degrees), (true, 45.));

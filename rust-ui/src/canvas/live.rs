@@ -3,7 +3,7 @@ use super::*;
 use embedded_lab::desktop::Signal;
 
 mod inspector;
-pub(crate) use inspector::{Inspector, PinPrefs};
+pub(crate) use inspector::Inspector;
 
 const FOCUS: Color32 = rgb(0x88bdff);
 
@@ -127,6 +127,27 @@ impl Item {
         matches!(self.channel, Channel::Output(n) if driven_high(sample, n))
     }
 
+    /// Whether a binary input control is currently active (pressed, closed, detecting).
+    fn input_active(&self, contacts: &Contacts) -> bool {
+        match self.channel {
+            Channel::Input(pin) => contacts.closed(pin) != self.reversed,
+            Channel::Analog if self.level.is_none() => {
+                contacts.adc.get(&self.id).copied().unwrap_or_default() == 1000
+            }
+            _ => false,
+        }
+    }
+
+    /// Label and active state for an inline binary control button.
+    fn toggle_label(&self, contacts: &Contacts) -> (&'static str, bool) {
+        let on = self.input_active(contacts);
+        if control::momentary(&self.kind) {
+            (if on { "Pressed" } else { "Latch" }, on)
+        } else {
+            (control::states(&self.kind)[usize::from(on)], on)
+        }
+    }
+
     fn status(&self, sample: Sample, contacts: &Contacts) -> String {
         let on = match self.channel {
             Channel::Output(pin) => {
@@ -171,21 +192,6 @@ impl Item {
             Some(Signal::Good(_)) => TEAL,
             Some(Signal::Bad(_)) => GOLD,
             _ => INK,
-        }
-    }
-
-    fn hint(&self) -> &'static str {
-        match self.kind.as_str() {
-            "Distance sensor" => "Drag horizontally to move the object",
-            "Servo" => "Turns to the angle of its pulses",
-            "Potentiometer" if self.slider().is_some() => "Drag horizontally to move wiper",
-            "Photoresistor" if self.slider().is_some() => "Drag to adjust relative light",
-            _ if self.slider().is_some() => "Drag horizontally to adjust",
-            kind if control::momentary(kind) => "Hold to press · Shift-click to latch or release",
-            "Buzzer" => "Sounds on HIGH · volume in the bottom bar",
-            "Relay" => "Switches its contacts on HIGH",
-            "LED" | "RGB LED" | "Diode" | "Schottky diode" => "Qualitative indication of digital output",
-            _ => "Click the symbol to toggle",
         }
     }
 
@@ -303,117 +309,6 @@ impl State {
 
     fn focus(&self) -> Option<usize> {
         self.drag.map(|(index, ..)| index).or(self.hovered).or(self.selected)
-    }
-}
-
-#[derive(Default)]
-struct Action {
-    selected: bool,
-    locate: bool,
-}
-
-impl Item {
-    fn card(
-        &self,
-        ui: &mut Ui,
-        sample: Sample,
-        contacts: &mut Contacts,
-        loads: &BTreeSet<String>,
-        info: &Value,
-    ) -> InnerResponse<Action> {
-        Frame::NONE.fill(rgb(0x23262b)).stroke(SEP).corner_radius(7).inner_margin(8).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 3.;
-            ui.spacing_mut().interact_size.y = 24.;
-            let (header, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::hover());
-            let select = ui
-                .interact(header, ui.id().with("center"), Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(format!("Click to center {} at the current zoom\n{}", self.id, self.hint()));
-            let p = ui.painter();
-            let icon = header.left_center() + vec2(17., 0.);
-            p.rect_filled(Rect::from_center_size(icon, Vec2::splat(34.)), 5., FIELD);
-            let state = paint::symbol_state(info, &self.part, Some(Live { sample, contacts, loads }));
-            symbol::draw(p, icon, &self.kind, if symbol::tall(&self.kind) { 0.28 } else { 0.40 }, 0, state);
-            let label = p.with_clip_rect(header.intersect(ui.clip_rect()));
-            let at = header.left_center() + vec2(42., 0.);
-            label.text(
-                at - vec2(0., 9.),
-                Align2::LEFT_CENTER,
-                &self.kind,
-                FontId::proportional(15.5),
-                if select.hovered() || select.has_focus() { FOCUS } else { INK },
-            );
-            let detail = format!("{} · {}", self.id, self.detail);
-            let line = label.layout_no_wrap(detail.clone(), FontId::monospace(12.), MUTED);
-            if line.size().x <= header.right() - at.x {
-                label.galley(at + vec2(0., 10. - line.size().y / 2.), line, MUTED);
-            } else {
-                ui.label(RichText::new(detail).size(12.).color(MUTED));
-            }
-            let mut action = Action { selected: select.clicked(), locate: select.clicked() };
-            if let Some(level) = self.slider() {
-                let position = contacts.adc.entry(self.id.clone()).or_default();
-                let mut value = level.level(*position);
-                let range = f64::from(level.min)..=f64::from(level.max);
-                ui.horizontal(|ui| {
-                    ui.label(level.name);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let field = ui.add(
-                            DragValue::new(&mut value)
-                                .speed(0.1)
-                                .fixed_decimals(1)
-                                .range(range.clone())
-                                .suffix(level.suffix()),
-                        );
-                        action.selected |= field.changed() || field.has_focus() || field.dragged();
-                    });
-                });
-                ui.spacing_mut().slider_width = ui.available_width();
-                ui.spacing_mut().slider_rail_height = 4.;
-                ui.spacing_mut().interact_size.y = 16.;
-                ui.visuals_mut().selection.bg_fill = FOCUS;
-                let slider = ui.add(
-                    Slider::new(&mut value, range)
-                        .step_by(0.1)
-                        .show_value(false)
-                        .trailing_fill(true)
-                        .handle_shape(style::HandleShape::Circle),
-                );
-                action.selected |= slider.changed() || slider.dragged() || slider.clicked();
-                *position = level.position(value);
-                if matches!(self.channel, Channel::Device(..)) {
-                    ui.colored_label(self.tone(contacts), self.pulses(contacts));
-                }
-            } else {
-                let status = self.status(sample, contacts);
-                ui.horizontal(|ui| {
-                    let states = control::states(&self.kind);
-                    let color = match self.channel {
-                        Channel::Device(..) => self.tone(contacts),
-                        _ if self.on(sample) || status == states[1] => TEAL,
-                        _ => INK,
-                    };
-                    ui.colored_label(color, &status);
-                    if self.adjustable() {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let toggle = match (control::momentary(&self.kind), states[1], status == states[1]) {
-                                (true, _, true) => "Release",
-                                (true, _, false) => "Latch",
-                                (false, "Closed", true) => "Open",
-                                (false, "Closed", false) => "Close",
-                                _ => "Toggle",
-                            };
-                            if ui.button(toggle).clicked() {
-                                self.press(&info["interactive"]["inputs"], contacts, true);
-                                action.selected = true;
-                            }
-                        });
-                    }
-                });
-            }
-            action
-        })
     }
 }
 

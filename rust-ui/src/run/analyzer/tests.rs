@@ -139,12 +139,9 @@ fn signals_that_never_changed_wait_until_someone_asks_for_them() {
     assert!(!a.available());
     a.append(fixture());
     assert_eq!(a.shown(), [0]);
-    a.prioritize("uno", &["uno/D2".into(), "mega/A0".into()].into());
-    assert_eq!(a.tracks[0].channel.pin, "D2");
-    assert_eq!(a.shown(), [1]);
     // Back to what the analyzer would show leaves no choice behind.
-    a.set_shown(0, true);
-    a.set_shown(1, false);
+    a.set_shown(0, false);
+    a.set_shown(1, true);
     assert!(a.choice.is_empty());
 }
 

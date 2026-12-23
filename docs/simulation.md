@@ -243,9 +243,13 @@ Sound uses the system `/usr/bin/aplay`. Simulation continues without it.
 
 ## Pin inspector and logic analyzer
 
-The inspector lists expected pin modes while you design and sampled levels
-during a run. Star a pin to watch it. Its wiring checks are advice and never
-change whether a run is allowed.
+The inspector lists expected pin modes while you design, and during a run puts
+live controls and pin states in one compact list: drag an analog bar horizontally
+to adjust a sensor or potentiometer, click an input button to latch or toggle it,
+and click any pin to inspect its wiring net, exact ADC code or open it in the
+logic analyzer. Power rails, internal nets and unwired pins stay tucked at the
+bottom unless opened or searched. Its wiring checks are advice and never change
+whether a run is allowed.
 
 **Logic analyzer** draws the signals of a run below each other, voltages as lines
 from 0 to 5 V. A signal has the color of its wire in the circuit. Without a wire,

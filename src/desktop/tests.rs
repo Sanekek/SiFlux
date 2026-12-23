@@ -26,6 +26,25 @@ fn serial_messages_require_a_ready_running_receiver() {
 }
 
 #[test]
+fn a_slider_moves_even_while_the_simulator_reads_it() {
+    let operation = Operation::default();
+    let values = BTreeMap::from([("RV1".into(), 700)]);
+    std::thread::scope(|scope| {
+        let reading = operation.0.adc.lock().unwrap();
+        let (moves, moving) = std::sync::mpsc::channel();
+        let (operation, values) = (&operation, &values);
+        scope.spawn(move || {
+            moves.send(()).unwrap();
+            operation.adc_controls(values);
+        });
+        moving.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        drop(reading);
+    });
+    assert_eq!(*operation.0.adc.lock().unwrap(), values);
+}
+
+#[test]
 #[ignore = "simulator avr: live ADC"]
 fn live_adc_fixture() {
     use std::time::{Duration, Instant};

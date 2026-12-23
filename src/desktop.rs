@@ -538,10 +538,11 @@ impl Operation {
         self.0.readings.try_lock().ok().map(|readings| readings.clone())
     }
 
-    /// Where the sliders stand, in tenths above the lowest level of each part.
+    /// Where the sliders stand, in tenths above the lowest level of each part. The simulator only
+    /// copies them, so this waits for it rather than lose a change.
     pub fn adc_controls(&self, values: &BTreeMap<String, u16>) {
         if values.keys().all(|id| id.len() <= crate::design::MAX_ID)
-            && let Ok(mut controls) = self.0.adc.try_lock()
+            && let Ok(mut controls) = self.0.adc.lock()
         {
             controls.clone_from(values);
         }

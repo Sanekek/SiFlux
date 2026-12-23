@@ -328,7 +328,7 @@ fn paint_scrub_bar(
     tooltip: &str,
 ) -> (Option<Response>, Option<f32>) {
     let mut res = if interactive {
-        let r = ui.interact(rect, id, Sense::click_and_drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
+        let r = ui.interact(rect, id, Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
         r.widget_info(|| WidgetInfo::labeled(WidgetType::Slider, true, right_label));
         Some(r)
     } else {

@@ -22,13 +22,16 @@ fn live_analog_window() {
     };
     wait(&mut app, false);
     let labels = dialog_labels(&mut app, &ctx);
-    assert!(labels.contains("RV1 · A0") && labels.contains("Wiper") && labels.contains("BZ1"), "{labels}");
+    assert!(
+        labels.contains("A0") && labels.contains("RV1") && labels.contains("50%") && labels.contains("BZ1"),
+        "{labels}"
+    );
     dialog_click(&mut app, &ctx, "D7");
     assert_eq!(app.monitor.contacts.adc["RV1"], 500);
     app.monitor.contacts.adc.insert("RV1".into(), 1000);
     wait(&mut app, true);
     let labels = dialog_labels(&mut app, &ctx);
-    assert!(labels.contains("D7\nBZ1\nHIGH"), "{labels}");
+    assert!(labels.contains("D7\nSound\nBZ1") && labels.contains("Sounds when HIGH"), "{labels}");
     app.monitor.contacts.stop = true;
     while app.monitor.busy() {
         assert!(Instant::now() < until);

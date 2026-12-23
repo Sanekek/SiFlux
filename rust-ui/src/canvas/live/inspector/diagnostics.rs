@@ -111,7 +111,7 @@ pub(super) fn show(ui: &mut Ui, s: &Inspector, sample: Sample, stale: bool) -> O
             ui.set_width(ui.available_width());
             CollapsingHeader::new(RichText::new(format!("Wiring checks  {count}")).size(11.5).color(GOLD))
                 .id_salt("checks")
-                .default_open(s.issues.iter().any(|d| !d.warning))
+                .default_open(false)
                 .show(ui, |ui| {
                     let mut line = |text: &str, pin: Option<&str>, warning: bool| {
                         ui.colored_label(if warning { GOLD } else { Color32::LIGHT_RED }, text);

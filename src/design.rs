@@ -269,6 +269,35 @@ pub fn describe(bytes: &[u8]) -> crate::Result<Value> {
 }
 
 impl Design {
+    /// A design with only these parts, for solving them apart from the rest.
+    fn only(&self, ids: &BTreeSet<&str>) -> Self {
+        fn keep<T: Clone>(from: &BTreeMap<String, T>, ids: &BTreeSet<&str>) -> BTreeMap<String, T> {
+            ids.iter().filter_map(|id| from.get_key_value(*id)).map(|(id, v)| (id.clone(), v.clone())).collect()
+        }
+        Self {
+            version: self.version,
+            parts: keep(&self.parts, ids),
+            properties: keep(&self.properties, ids),
+            controls: keep(&self.controls, ids),
+            layout: BTreeMap::new(),
+            board_slots: None,
+            rotations: BTreeMap::new(),
+            esp_adc: self.esp_adc.clone(),
+            wires: vec![],
+        }
+    }
+
+    /// The same design with another value of a part.
+    fn with(&self, id: &str, value: Property) -> Self {
+        let mut changed = self.clone();
+        // Older labels such as "330 Ω" name a value themselves.
+        if let Some(part) = changed.parts.get_mut(id) {
+            *part = component(part).0.to_owned();
+        }
+        changed.properties.insert(id.into(), value);
+        changed
+    }
+
     // Project only the supported steady-state wiring onto digital nets. Keep
     // physical terminals and values in the saved design and connectivity hash.
     fn digital_nets(&self, nets: &Nets) -> Result<Nets, String> {

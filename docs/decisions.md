@@ -11,6 +11,8 @@ here.
 | Verdicts | Scored only from pin traces | Firmware can claim anything over UART |
 | Scorer tests | Recorded simulator traces must keep their verdicts | The scorer can change, its answers may not |
 | AVR simulation | Our own simulator in `avr/`, inside the app without `unsafe` code | Works on every system without a C compiler, can pause and step, and has no GPL code |
+| Circuit check | Solves each group of parts between the supplies on its own, in every state | Tries all states of most circuits in milliseconds, and one loose end spoils nothing else |
+| Limits of parts | Only numbers with a document, typical parts by name | A made-up limit is worse than none |
 | Debugger | Reads the compiler's debug information with gimli, inside the app | GDB is GPL, bigger, and would need a protocol and another process |
 | Debugger builds | A separate, less optimized build only for runs that use the debugger | Normal runs and uploads stay the same program |
 | ESP32 simulation | Espressif QEMU in its own process, until [our own](roadmap.md#our-own-esp32-simulator-later) | Several chips and two CPU families are too much to rebuild for now. Contains crashes, keeps GPL code unlinked |

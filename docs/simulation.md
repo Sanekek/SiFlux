@@ -120,10 +120,51 @@ modeled.
 ## Analog
 
 The Analog window solves DC and transient circuits up to 96 nets and 2,048
-samples with a three-second budget. It uses ideal supplies, 25 Ω pin drivers, a
-30 kΩ pull-up, 0.7 V diodes (Schottky 0.3 V) and fixed-step backward Euler.
+samples with a three-second budget. It uses ideal supplies, 25 Ω pin drivers,
+30 kΩ pull-ups (45 kΩ on ESP32), 0.7 V diodes (Schottky 0.3 V) and fixed-step backward Euler.
 Sharp edges can be missed. Fuses open at once without a thermal model. LED
 brightness and sound pressure are not modeled.
+
+### Circuit check
+
+The engine can also calculate a circuit that is not finished, and check every
+state it can reach. The desktop does not show it yet. It is
+`desktop::analog::Bench`, with `values` for one state and `check` for all.
+
+- **States.** Pins that switch something are tried LOW and HIGH, contacts open and
+  closed, and sliders at five positions of their range. The wiring decides what a
+  pin is for, not the sketch. Parts that share only GND or a supply are checked
+  apart. A group with more than 1,024 states is sampled, and `complete` is false.
+- **Loose ends** are listed. Everything else keeps its values, and a voltage that
+  nothing sets has none.
+- **Findings** name the state that causes them, the limit and its document. A new
+  resistor value is suggested only if the same check finds that it works.
+
+Results are calculated with ideal parts at steady state. They miss inrush, PWM,
+heat from neighbors, tolerances and what the board itself uses, so they never
+prove that a circuit is safe.
+
+| Limit | Recommended | Maximum | Document |
+| --- | --- | --- | --- |
+| AVR pin at 5 V, at 3.3 V | 20 mA, 10 mA | 40 mA | Chip datasheet, Arduino pinouts |
+| All AVR pins, each direction | | 200 mA | Chip datasheet |
+| ESP32 pin | 20 mA | 40 mA out, 28 mA in | Chip datasheet |
+| All ESP32 pins | | 1.2 A, S2 1.8, S3 1.5, C3 and C6 1 | Chip datasheet |
+| Voltage at a pin | GND to supply | 0.5 V beyond, ESP32 0.3 V | Chip datasheet |
+| 3V3 of Uno, Nano, Mega, Leonardo, Micro, Duemilanove | | 50 mA | Arduino pinouts |
+| 5V of the same boards | 500 mA | | USB 2.0 |
+| LED, RGB LED | 20 mA | 30 mA, 25 mA | Kingbright WP7113, WP154A4 |
+| LED backwards | | 5 V | Kingbright WP7113 |
+| Diode, Schottky diode | | 1 A, 50 V and 20 V backwards | Vishay 1N4001, 1N5817 |
+| Resistor, photoresistor, Zener diode | | 0.25 W, 0.1 W, 0.5 W | Yageo CFR-25, GL5528, Vishay BZX55 |
+| Potentiometer | | Current of 0.5 W over its whole track | Bourns 3362 |
+| Pushbutton, relay contact | | 50 mA, 10 A | Omron B3F, Songle SRD-05VDC |
+
+Your parts may differ. Thermistors, buzzers, motors and other switches have no
+limit here, because their datasheets disagree too much. The lower limits for
+groups of AVR pins are not checked either.
+
+### Live ADC
 
 Live ADC feeds the solver into firmware reads. It supports 16 inputs, 24 nets
 and 12 controls at 100 µs steps.

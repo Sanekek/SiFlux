@@ -52,6 +52,8 @@ pub struct Control {
     // Only an interactive desktop build opts into local diagnostics.
     pub diagnostics: Option<std::sync::Mutex<String>>,
     pub build_progress: std::sync::Mutex<(u8, String)>,
+    /// The result of the build, for the time of the simulation after it.
+    pub(crate) built: std::sync::Mutex<Option<serde_json::Value>>,
 }
 
 impl Control {

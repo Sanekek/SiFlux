@@ -21,9 +21,10 @@ impl Control {
     fn paint(self, p: &Painter, center: Pos2, color: Color32) {
         let at = |x: f32, y: f32| center + vec2(x, y);
         let stroke = Stroke::new(1.5_f32, color);
-        let arrow = |tip: Pos2, dx: f32, dy: f32| {
-            p.line_segment([tip, tip + vec2(dx - dy, dy - dx) * 3.2], stroke);
-            p.line_segment([tip, tip + vec2(dx + dy, dy + dx) * 3.2], stroke);
+        let arrow = |tip: Pos2, direction: Vec2| {
+            let side = direction.rot90();
+            let ends = [direction + side, direction - side].map(|back| tip - back * 3.1);
+            p.add(Shape::line(vec![ends[0], tip, ends[1]], stroke));
         };
         match self {
             Control::Run => {
@@ -35,18 +36,18 @@ impl Control {
                 }
             }
             Control::Over => {
-                let arc = (0..=12).map(|i| {
-                    let angle = std::f32::consts::PI * (1. + i as f32 / 12.);
-                    at(6.5 * angle.cos(), 1. + 6. * angle.sin())
-                });
+                let on_arc = |angle: f32| at(7. * angle.cos(), 1. + 6.5 * angle.sin());
+                let (start, end) = (std::f32::consts::PI, std::f32::consts::TAU - 0.3);
+                let arc = (0..=16).map(|i| on_arc(start + (end - start) * i as f32 / 16.));
                 p.add(Shape::line(arc.collect(), stroke));
-                arrow(at(6.5, 1.5), 0., -1.);
+                // The head points where the part of the curve beside it goes, not where the curve ends.
+                arrow(on_arc(end), (on_arc(end) - on_arc(end - 0.7)).normalized());
                 p.circle_filled(at(0., 4.5), 1.8, color);
             }
             Control::Into | Control::Out => {
                 let (tail, tip) = if self == Control::Into { (-7., 1.) } else { (1., -7.) };
                 p.line_segment([at(0., tail), at(0., tip)], stroke);
-                arrow(at(0., tip), 0., if self == Control::Into { -1. } else { 1. });
+                arrow(at(0., tip), if self == Control::Into { Vec2::Y } else { -Vec2::Y });
                 p.circle_filled(at(0., 5.), 1.8, color);
             }
             Control::Stop => {

@@ -417,7 +417,7 @@ fn dev_preview_serial_burst_streams_quickly() {
 
 #[test]
 fn dev_preview_serial_plot_names_its_curves() {
-    check_preview("Serial plot", &["Plotter", "Live", "10 s", "Lanes", "temp", "target", "outside", "1:14"]);
+    check_preview("Serial plot", &["Plotter", "Stopped", "10 s", "Lanes", "temp", "target", "outside", "1:14"]);
 }
 
 #[test]

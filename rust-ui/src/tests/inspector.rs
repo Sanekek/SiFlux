@@ -238,7 +238,7 @@ fn inspector_opens_matching_captures_and_suppresses_stale_pin_links() {
     );
     app.monitor.source = Some((app.project.clone(), "different".into()));
     let labels = dialog_labels(&mut app, &ctx);
-    assert!(labels.contains("Previous snapshot") && !labels.contains("Analyzer"));
+    assert!(!labels.contains("Previous snapshot") && !labels.contains("Analyzer"));
 }
 
 #[test]
@@ -281,7 +281,7 @@ fn analyzer_full_recording_benchmark() {
         let out = frame(&mut app, &ctx, vec![Event::PointerMoved(pos2(520. + (i * 3) as f32, 600.))]);
         if i == 10 {
             let labels = labels(out);
-            assert!(labels.contains("A1") && labels.contains("Live"), "{labels}");
+            assert!(labels.contains("A1") && labels.contains("Stopped"), "{labels}");
             continue;
         }
         std::hint::black_box(ctx.tessellate(out.shapes, out.pixels_per_point));
@@ -313,7 +313,7 @@ fn narrow_analyzer_keeps_controls_and_scale_visible_with_both_sidebars() {
     };
     render();
     let shapes: Vec<_> = text_shapes(render()).collect();
-    for name in ["Logic analyzer", "D13", "Live", "Whole run", "0:01.0", "0:03.0", "Recorded check"] {
+    for name in ["Logic analyzer", "D13", "Stopped", "Whole run", "0:01.0", "0:03.0", "Recorded check"] {
         let (_, r, clip) = shapes.iter().find(|(s, _, _)| s == name).unwrap_or_else(|| panic!("missing {name}"));
         assert!(clip.expand(1.).contains_rect(*r), "{name} {r:?} outside {clip:?}");
     }
@@ -335,8 +335,8 @@ fn wiring_view_keeps_analyzer_text_visible() {
             _ => None,
         })
     };
-    let live = color("Live").expect("the state of the view");
-    assert!(live.r() > 120 && live.g() > 120 && live.b() > 120, "{live:?}");
+    let state = color("Stopped").expect("the state of the view");
+    assert!(state.r() > 120 && state.g() > 120 && state.b() > 120, "{state:?}");
 }
 
 #[test]

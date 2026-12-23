@@ -438,6 +438,10 @@ impl Monitor {
             if let Some(batch) = w.op.take_capture() {
                 self.analyzer.append(batch);
             }
+            if let Some(built) = w.op.take_built() {
+                let main_tab = self.source.as_ref().map(|(p, _)| p.main()).unwrap_or_default();
+                self.build.built(&built, &main_tab);
+            }
             self.unmodeled = w.op.unmodeled();
             let ends = w.op.line_ends();
             if self.physical.is_none() {
@@ -575,7 +579,7 @@ impl Monitor {
         }
     }
     /// The plotter or the logic analyzer, below what the person should know about the run.
-    fn plot(&mut self, ui: &mut Ui, stale: bool) {
+    fn plot(&mut self, ui: &mut Ui) {
         let notice = |ui: &mut Ui, label: &str| {
             Frame::NONE
                 .inner_margin(Margin { left: 16, right: 16, top: 6, bottom: 0 })
@@ -583,9 +587,6 @@ impl Monitor {
         };
         if !self.unmodeled.is_empty() {
             notice(ui, &self.limits());
-        }
-        if stale {
-            notice(ui, "Previous snapshot");
         }
         if self.tab == ANALYZER {
             let live = self.busy();
@@ -629,23 +630,30 @@ impl Monitor {
         let analyzer = self.analyzer.available();
         let measured_pin =
             if self.result["measurement"]["pin"] == "GPIO13" { "GPIO13 trace" } else { "D13 trace" };
+        let problems = circuit.as_ref().and_then(|circuit| circuit.problems);
         let tabs: Vec<_> = [
-            (0, "Build output", "Build", 129., true),
-            (2, "Serial monitor", "Serial", 145., true),
-            (PLOTTER, "Plotter", "Plot", 90., true),
-            (CIRCUIT, "Circuit", "Circuit", 108., circuit.is_some()),
-            (1, measured_pin, "Trace", 120., measured),
-            (ANALYZER, "Logic analyzer", "Logic", 145., analyzer),
+            (0, "Build output", "Build", true),
+            (2, "Serial monitor", "Serial", true),
+            (PLOTTER, "Plotter", "Plot", true),
+            (CIRCUIT, "Circuit", "Circuit", circuit.is_some()),
+            (1, measured_pin, "Trace", measured),
+            (ANALYZER, "Logic analyzer", "Logic", analyzer),
         ]
         .into_iter()
         .filter(|(.., shown)| *shown)
+        .map(|(id, full, short, _)| {
+            // The number of problems stands behind the name.
+            let count = problems.filter(|_| id == CIRCUIT).map(|(count, _)| count.to_string().len());
+            let letters = full.chars().count() + count.unwrap_or_default();
+            (id, full, short, 35.5 + 7.8 * letters as f32 + if count.is_some() { 10. } else { 0. })
+        })
         .collect();
-        let full: f32 = tabs.iter().map(|(_, _, _, width, _)| width).sum();
+        let full: f32 = tabs.iter().map(|(.., width)| width).sum();
         // Short names leave the tools of the Circuit tab beside the tabs, not on a line of their own.
         let tools = if circuit.is_some() { CIRCUIT_TOOLS } else { 0. };
         let compact = area.width() < (full + tools).max(360.);
         let mut left = 0.;
-        for &(id, full, short, width, _) in &tabs {
+        for &(id, full, short, width) in &tabs {
             let width = if compact { (area.width() / tabs.len() as f32).min(89.) } else { width };
             if tab(ui, left, if compact { short } else { full }, width, self.tab == id).clicked() {
                 self.tab = id;
@@ -656,7 +664,7 @@ impl Monitor {
                 }
             }
             if id == CIRCUIT
-                && let Some((count, color)) = circuit.as_ref().and_then(|circuit| circuit.problems)
+                && let Some((count, color)) = problems
             {
                 let at = pos2(area.left() + left + 80., area.top() + 20.5);
                 let p = ui.painter().with_clip_rect(area.with_max_x(area.left() + left + width));
@@ -665,7 +673,7 @@ impl Monitor {
             left += width;
         }
         let controls_need = if self.tab == 0 {
-            295.
+            264.
         } else if self.tab == CIRCUIT {
             CIRCUIT_TOOLS
         } else if self.tab == PLOTTER {
@@ -715,7 +723,7 @@ impl Monitor {
         }
         if matches!(self.tab, PLOTTER | ANALYZER) {
             ui.painter().rect_filled(rect, 0., PAPER);
-            self.plot(&mut pane(ui, rect, "plotter"), stale);
+            self.plot(&mut pane(ui, rect, "plotter"));
             return;
         }
         ui.painter().rect_filled(rect, 0., rgb(0x161719));
@@ -737,18 +745,8 @@ impl Monitor {
             ui.add(Label::new(RichText::new(self.limits()).size(11.5).color(AMBER)).wrap());
         }
         match self.tab {
-            1 => {
-                if stale {
-                    ui.colored_label(Color32::YELLOW, "Previous snapshot");
-                }
-                trace(ui, &self.result["measurement"], &mut self.zoom);
-            }
-            2 => {
-                if stale {
-                    ui.colored_label(Color32::YELLOW, "Previous snapshot");
-                }
-                self.serial(ui, wiring);
-            }
+            1 => trace(ui, &self.result["measurement"], &mut self.zoom),
+            2 => self.serial(ui, wiring),
             _ => {
                 let busy = self.busy();
                 let progress = self.build_progress();
@@ -794,10 +792,7 @@ fn trace(ui: &mut Ui, m: &Value, zoom: &mut bool) {
         }
         ui.weak(m["backend"].as_str().unwrap_or_default());
         if m["omitted"] != 0 || m["truncated"] == true {
-            ui.colored_label(
-                Color32::YELLOW,
-                format!("Incomplete · {} events omitted", m["omitted"].as_u64().unwrap_or(0)),
-            );
+            ui.colored_label(AMBER, format!("Incomplete · {} events omitted", m["omitted"].as_u64().unwrap_or(0)));
         }
         ui.checkbox(zoom, "Measured interval");
     };

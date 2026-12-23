@@ -584,7 +584,7 @@ impl Analyzer {
                     text(ui.painter(), left + vec2(14., 0.), Align2::LEFT_CENTER, &label, TEXT, INK);
                     button.clicked()
                 }
-                None => follow(ui, self.view.end.is_none(), live).clicked(),
+                None => follow(ui, self.view.end.is_none(), live),
             };
             if clicked {
                 self.toggle_pause();

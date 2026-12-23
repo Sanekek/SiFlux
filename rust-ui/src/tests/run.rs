@@ -1,4 +1,5 @@
 use super::*;
+use crate::run::{ANALYZER, PLOTTER};
 
 #[test]
 fn serial_search_copy_and_clear_preserve_measurement() {
@@ -382,4 +383,47 @@ fn a_new_connection_keeps_the_plotter_open() {
         monitor.open_serial();
         assert_eq!((monitor.show, monitor.tab), (true, after));
     }
+}
+
+#[test]
+fn only_the_build_output_names_a_previous_snapshot() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.monitor.replay(false).unwrap();
+    app.monitor.source = Some((app.project.clone(), "different".into()));
+    assert!(app.stale());
+    for (tab, shown) in [(0, true), (1, false), (2, false), (ANALYZER, false), (PLOTTER, false)] {
+        app.monitor.tab = tab;
+        let text = dialog_labels(&mut app, &ctx);
+        assert_eq!(text.contains("Previous snapshot"), shown, "{tab}: {text}");
+    }
+}
+
+#[test]
+fn the_tabs_leave_the_same_room_around_their_names() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("RGB");
+    app.monitor.replay(false).unwrap();
+    // Wide enough for the full names.
+    (app.panes.layout.left, app.panes.layout.right) = (false, false);
+    frame(&mut app, &ctx, vec![]);
+    let texts: Vec<_> = text_shapes(frame(&mut app, &ctx, vec![])).collect();
+    let names = ["Build output", "Serial monitor", "Plotter", "Circuit", "D13 trace", "Logic analyzer"];
+    let places = names.map(|name| texts.iter().find(|(s, ..)| s == name).expect(name).1);
+    for (pair, name) in places.windows(2).zip(names) {
+        let gap = pair[1].left() - pair[0].right();
+        assert!((30. ..40.).contains(&gap), "{gap} after {name}");
+    }
+}
+
+#[test]
+fn the_build_output_is_copied_with_an_icon() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.monitor = Monitor::preview_build("blink.ino:3:1: error: 'x' was not declared".into());
+    frame(&mut app, &ctx, vec![]);
+    let texts: Vec<_> = text_shapes(frame(&mut app, &ctx, vec![])).collect();
+    assert!(!texts.iter().any(|(s, ..)| s == "Copy"));
+    let manifest = texts.iter().find(|(s, ..)| s == "Manifest").unwrap().1;
+    let icon = manifest.right_center() + vec2(38., 0.);
+    assert!(clipboard_at(&mut app, &ctx, icon).contains("'x' was not declared"));
+    assert!(dialog_labels(&mut app, &ctx).contains('✔'));
 }

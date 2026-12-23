@@ -323,7 +323,9 @@ impl App {
                                 MUTED,
                             );
                         }
-                        let plus = Rect::from_center_size(rect.right_center() - vec2(16., 0.), Vec2::splat(22.));
+                        // An odd size leaves the same room on both sides of a line of one pixel.
+                        let middle = rect.right_center() + vec2(-15.5, 0.5);
+                        let plus = Rect::from_center_size(middle, Vec2::splat(21.));
                         let add = ui
                             .interact(plus, ui.id().with("add-library"), Sense::click())
                             .on_hover_text("Add library");
@@ -333,9 +335,7 @@ impl App {
                         if add.hovered() {
                             p.rect(plus, 2., rgb(0x292a2d), BUTTON_BORDER, StrokeKind::Inside);
                         }
-                        for d in [vec2(5., 0.), vec2(0., 5.)] {
-                            p.line_segment([plus.center() - d, plus.center() + d], Stroke::new(1.4_f32, MUTED));
-                        }
+                        paint_plus(&p, plus.center(), 11., MUTED);
                         let res = if count == 0 {
                             res.on_hover_text(
                                 "Add libraries to this project with +. Other projects are unaffected.",

@@ -400,7 +400,7 @@ impl Worker {
         let run = self.runs;
         let events = self.events.clone();
         let large = match board.family() {
-            Family::Esp32 => true,
+            Family::Esp32 | Family::Esp8266 => true,
             Family::Avr => false,
         };
         Session::start(

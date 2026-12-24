@@ -509,8 +509,30 @@ fn circuits_name_the_board_and_its_family() {
 }
 
 #[test]
+fn boards_without_a_simulator_have_no_plan_but_wiring_checks() {
+    let boards: Vec<_> = crate::boards::all().filter(|b| !can_simulate(b.id)).collect();
+    assert_eq!(boards.len(), 3);
+    for board in boards {
+        let kind = wiring_kind(board.id).unwrap();
+        for pin in [0, 5, 12, 16] {
+            let result = check(&led_graph(&kind, pin)).unwrap();
+            assert_eq!((&result["ready"], &result["interactive"]), (&json!(false), &Value::Null), "{kind}");
+            assert_eq!(result["issue"], "", "{kind} GPIO{pin}");
+        }
+        for pin in [6, 11, 17] {
+            let error = check(&led_graph(&kind, pin)).unwrap_err().to_string();
+            assert!(error.contains(&format!("Unknown pin uno.GPIO{pin}")), "{kind}: {error}");
+        }
+        let short = json!([["uno.GPIO4", "sw.A"], ["uno.GPIO5", "sw.A"], ["sw.B", "uno.GND"]]);
+        let result = check(&graph(&kind, &[("sw", "Pushbutton")], short)).unwrap();
+        let issue = result["issue"].as_str().unwrap();
+        assert!(issue.starts_with("Possible MCU pin short: GPIO4, GPIO5"), "{issue}");
+    }
+}
+
+#[test]
 fn all_profiles_validate_gpio_modes_conflicts_and_invalid_pins() {
-    for board in crate::boards::all() {
+    for board in crate::boards::all().filter(|b| can_simulate(b.id)) {
         let kind = wiring_kind(board.id).unwrap();
         let pfx = prefix(&kind);
         let label = |pin: u8| format!("{pfx}{pin}");
@@ -774,9 +796,8 @@ fn esp_adc_mapping_matches_headers_for_each_chip_family_and_profile() {
     assert_eq!(mapped("esp32s3"), S3_ADC);
     assert_eq!(mapped("esp32c3"), C3_ADC);
     assert_eq!(mapped("esp32c6"), C6_ADC);
-    let profiles: Vec<_> = crate::boards::all().filter(|b| esp_gpio(b.id).is_some()).map(|b| b.id).collect();
-    assert_eq!(profiles.len(), 9);
-    for id in ["uno", "nano", "mega2560", "unknown", ""] {
+    assert_eq!(crate::boards::all().filter(|b| b.family() == crate::boards::Family::Esp32).count(), 9);
+    for id in ["uno", "nano", "mega2560", "nodemcu", "unknown", ""] {
         assert_eq!(mapped(id), Vec::new(), "{id}");
         assert_eq!(esp_adc_pin(id, EspAdc { unit: 1, channel: 0 }), None);
     }

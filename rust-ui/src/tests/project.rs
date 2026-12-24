@@ -292,7 +292,7 @@ fn bundled_gpio_examples_validate_and_round_trip() {
 
 #[test]
 fn every_board_profile_project_round_trips() {
-    assert_eq!(embedded_lab::desktop::all_boards().count(), 28);
+    assert_eq!(embedded_lab::desktop::all_boards().count(), 31);
     for board in embedded_lab::desktop::all_boards() {
         let mut project = Project::new("GPIO LED");
         let kind = embedded_lab::desktop::wiring_kind(board.id).unwrap();
@@ -306,12 +306,15 @@ fn every_board_profile_project_round_trips() {
             }
         }
         let checked = project.check().unwrap().unwrap();
-        assert_eq!(checked["ready"], true, "{board}: {}", checked["issue"]);
-        assert_eq!(checked["interactive"]["outputs"]["led"], 13, "{board}");
+        let simulates = embedded_lab::desktop::can_simulate(board.id);
+        assert_eq!(checked["ready"], simulates, "{board}: {}", checked["issue"]);
+        if simulates {
+            assert_eq!(checked["interactive"]["outputs"]["led"], 13, "{board}");
+        }
         let encoded = serde_json::to_string(&project).unwrap();
         let decoded: Project = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, project, "{board}");
-        assert_eq!(decoded.snapshot(board, true, None).unwrap().board, board, "{board}");
+        assert_eq!(decoded.snapshot(board, simulates, None).unwrap().board, board, "{board}");
     }
 }
 

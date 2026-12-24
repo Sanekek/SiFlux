@@ -66,6 +66,16 @@ pub(super) fn chip(kind: &str) -> Chip {
                 beyond: limit(0., 0.3, source),
             };
         }
+        Some(Pins::Esp8266) => {
+            let source = "ESP8266EX datasheet 7.1, table 5-1";
+            return Chip {
+                sourcing: at_most(0.012, source),
+                sinking: at_most(0.012, source),
+                // It has no number for this.
+                total: Limit { recommended: None, maximum: None, source },
+                beyond: limit(0., 0.3, source),
+            };
+        }
         Some(Pins::Avr(Layout::Mega)) => AVR[1],
         Some(Pins::Avr(Layout::Leonardo | Layout::Micro)) => AVR[2],
         Some(Pins::Avr(Layout::Standard | Layout::Eight)) | None => AVR[0],
@@ -85,7 +95,7 @@ pub fn reads_high(kind: &str, volts: f64) -> Option<bool> {
     let supply = if low_voltage(kind) { 3.3 } else { 5. };
     // From the DC characteristics in the datasheets of the chips.
     let (low, high) = match wiring_family(kind) {
-        Some(Family::Esp32) => (0.25, 0.75),
+        Some(Family::Esp32 | Family::Esp8266) => (0.25, 0.75),
         Some(Family::Avr) | None => (0.3, 0.6),
     };
     let share = volts / supply;
@@ -97,7 +107,7 @@ pub(super) fn rail(kind: &str, pin: &str) -> Option<Limit> {
     let id = wiring_board(kind)?;
     let documented: &[&str] = match wiring_family(kind)? {
         Family::Avr => &["uno", "nano", "mega", "leonardo", "micro", "diecimila"],
-        Family::Esp32 => &[],
+        Family::Esp32 | Family::Esp8266 => &[],
     };
     if !documented.iter().any(|name| id.starts_with(name)) {
         return None;

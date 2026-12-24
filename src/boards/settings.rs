@@ -265,7 +265,7 @@ impl Board {
 
     pub(crate) fn space(self) -> Option<&'static Space> {
         match self.family() {
-            Family::Avr => None,
+            Family::Avr | Family::Esp8266 => None,
             Family::Esp32 => {
                 let id = self.value(Setting::AppSpace).unwrap_or(SPACES[0].id);
                 SPACES.iter().find(|space| space.id == id)

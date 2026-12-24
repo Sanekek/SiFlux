@@ -203,9 +203,9 @@ impl Review {
             if self.after.info["ready"] == true {
                 ui.strong("Simulation pin plan");
                 ui.colored_label(MUTED, self.after.pin_plan());
-            } else {
+            } else if let Some(issue) = self.after.info["issue"].as_str().filter(|issue| !issue.is_empty()) {
                 ui.strong("Check wiring");
-                ui.colored_label(MUTED, self.after.info["issue"].as_str().unwrap_or_default());
+                ui.colored_label(MUTED, issue);
             }
             if self.sketch {
                 ui.add_space(10.);

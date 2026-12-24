@@ -1,5 +1,6 @@
 //! Why a problem happens, and repairs that solve it without causing another.
 use super::*;
+use crate::boards::Family;
 
 /// Standard resistor values, per decade.
 const E12: [u32; 12] = [10, 12, 15, 18, 22, 27, 33, 39, 47, 56, 68, 82];
@@ -23,13 +24,15 @@ fn harmless(after: &Survey, before: &Worst) -> bool {
 
 impl Change {
     /// What to do, as a sentence.
-    pub(super) fn text(&self) -> String {
+    pub(super) fn text(&self, board: &str) -> String {
         match self {
             Self::Ohms { part, ohms } => format!("Use {} for {part}.", quantity(f64::from(*ohms), "Ω")),
             Self::Wire { from, to } => format!("Connect {} to {}.", short(from), short(to)),
             Self::Drive { pin, drive } => {
-                let (name, mode) = match drive {
-                    Drive::PullDown => ("pull-down", "INPUT_PULLDOWN"),
+                let (name, mode) = match (drive, wiring_family(board)) {
+                    // Only GPIO16 has one.
+                    (Drive::PullDown, Some(Family::Esp8266)) => ("pull-down", "INPUT_PULLDOWN_16"),
+                    (Drive::PullDown, _) => ("pull-down", "INPUT_PULLDOWN"),
                     _ => ("pull-up", "INPUT_PULLUP"),
                 };
                 format!("Use the {name} of {}. The sketch needs {mode}.", short(pin))
@@ -198,7 +201,7 @@ impl Bench {
                 });
             if good && Instant::now() < deadline {
                 let change = Change::Wire { from: pin, to: to.into() };
-                finding.fix = change.text();
+                finding.fix = change.text(&graph.parts["uno"]);
                 finding.change = Some(change);
             }
         }

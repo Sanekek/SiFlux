@@ -229,10 +229,13 @@ pub fn drives(board: &str, pin: &str) -> &'static [Drive] {
     let direction = gpio.and_then(|n| esp_gpio_direction(wiring_board(board)?, n));
     if analog_only(board, pin) || direction == Some(EspGpioDirection::InputOnly) {
         &[Floating]
-    } else if has_pull_down(board) {
-        &[Low, High, Floating, PullUp, PullDown]
     } else {
-        &[Low, High, Floating, PullUp]
+        match (has_pull_up(board, pin), has_pull_down(board, pin)) {
+            (true, true) => &[Low, High, Floating, PullUp, PullDown],
+            (true, false) => &[Low, High, Floating, PullUp],
+            (false, true) => &[Low, High, Floating, PullDown],
+            (false, false) => &[Low, High, Floating],
+        }
     }
 }
 
@@ -999,7 +1002,7 @@ impl Bench {
             (None, _) => String::new(),
         };
         let fix = match &change {
-            Some(change) => change.text(),
+            Some(change) => change.text(&self.graph.parts["uno"]),
             None => self.advice(*problem, subject),
         };
         Finding {

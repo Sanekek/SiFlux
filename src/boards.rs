@@ -1,5 +1,5 @@
-//! Fixed Arduino AVR 1.8.8 and ESP32 3.3.12 profiles. Only the short ID and settings that a board has cross
-//! the build request boundary.
+//! Fixed profiles for Arduino AVR 1.8.8, ESP32 3.3.12 and ESP8266 3.1.2. Only the short ID and settings that
+//! a board has cross the build request boundary.
 mod settings;
 use settings::Settings;
 pub use settings::{Choice, Setting};
@@ -10,6 +10,7 @@ pub use settings::{Choice, Setting};
 pub enum Family {
     Avr,
     Esp32,
+    Esp8266,
 }
 
 impl Family {
@@ -17,6 +18,7 @@ impl Family {
         match self {
             Self::Avr => "Arduino AVR",
             Self::Esp32 => "ESP32",
+            Self::Esp8266 => "ESP8266",
         }
     }
 
@@ -25,6 +27,7 @@ impl Family {
         match self {
             Self::Avr => "avr",
             Self::Esp32 => "esp32",
+            Self::Esp8266 => "esp8266",
         }
     }
 
@@ -32,7 +35,7 @@ impl Family {
     pub fn pin_prefix(self) -> &'static str {
         match self {
             Self::Avr => "D",
-            Self::Esp32 => "GPIO",
+            Self::Esp32 | Self::Esp8266 => "GPIO",
         }
     }
 }
@@ -51,6 +54,7 @@ pub(crate) enum Layout {
 pub(crate) enum Pins {
     Avr(Layout),
     Esp32(u16), // Application image chip ID
+    Esp8266,
 }
 
 /// One that SiFlux can build for, with the settings of the one that the user has.
@@ -72,6 +76,7 @@ impl Board {
         match self.pins {
             Pins::Avr(_) => Family::Avr,
             Pins::Esp32(_) => Family::Esp32,
+            Pins::Esp8266 => Family::Esp8266,
         }
     }
 
@@ -142,4 +147,9 @@ const BOARDS: &[Board] = &[
     profile("nodemcu-32s", "NodeMCU-32S", "", "esp32:esp32:nodemcu-32s", 1310720, Pins::Esp32(0)),
     profile("esp32doit-devkit-v1", "DOIT ESP32 DEVKIT V1", "", "esp32:esp32:esp32doit-devkit-v1", 1310720, Pins::Esp32(0)),
     profile("lolin32", "WEMOS LOLIN32", "", "esp32:esp32:lolin32", 1310720, Pins::Esp32(0)),
+
+    // The flash limits come from the linker scripts for 4 MB with 2 MB of files, and 1 MB with 64 KB of files.
+    profile("nodemcu", "NodeMCU 1.0", "", "esp8266:esp8266:nodemcuv2", 1044464, Pins::Esp8266),
+    profile("d1-mini", "LOLIN (WEMOS) D1 mini", "", "esp8266:esp8266:d1_mini", 1044464, Pins::Esp8266),
+    profile("esp8266", "Generic ESP8266 Module", "", "esp8266:esp8266:generic", 958448, Pins::Esp8266),
 ];

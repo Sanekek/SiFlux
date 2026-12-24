@@ -2,10 +2,11 @@
 
 | Area | Works | Missing |
 | --- | --- | --- |
-| Code editor | Yes, with the [code helper](desktop.md#code-helper) for AVR and ESP32 | Compare its errors with those of real builds on more libraries |
+| Code editor | Yes, with the [code helper](desktop.md#code-helper) for every board | Compare its errors with those of real builds on more libraries |
 | Editing, libraries, wiring | Yes | Drag latency on a crowded plan is unmeasured (goal: p95 at most 16.7 ms with 100 parts and 200 wires) |
 | AVR simulation | All 19 boards | |
 | ESP32 simulation | All 9 profiles. S2 is a prototype | |
+| ESP8266 | Builds for 3 boards | [Wiring, then uploads](#boards). No simulator is planned |
 | Assistant | [Five backends](assistant.md#verified-so-far) with live replies | The other backends, larger projects |
 | MCP bridge | Offline tests, a scripted client against a running window | Claude Desktop or Cursor against a running window |
 | Uploads and serial | One Mega 2560, one classic ESP32. [Board settings](hardware.md#bench-status) on one ESP32-S3 | Uno, native USB, other boards. See [hardware](hardware.md) |
@@ -21,6 +22,7 @@
 | Folder choosers, buzzer sound | Yes | Yes | Yes |
 | AVR builds and simulation | Yes | Yes | Yes, with Rosetta |
 | Code helper | Yes | Yes | Yes |
+| ESP8266 builds | Yes | Yes | Yes, with Rosetta |
 | ESP32 builds and simulation | Yes | | |
 | Uploads, serial monitor | Yes | | |
 | Repair sessions | Yes | | |
@@ -36,8 +38,9 @@ command-line assistants and ESP32.
 
 Agreed on 2026-12-24, in this order. One pull request each.
 
-1. ESP8266 (NodeMCU, D1 mini, generic): builds on every system, then wiring and
-   the Circuit tab, then uploads and serial on Linux. It has no simulator.
+1. ESP8266 (NodeMCU, D1 mini, generic). Builds are done. Next the wiring: names such
+   as D1 for GPIO5, warnings about pins that decide how it starts, and A0. Then
+   uploads and serial on Linux.
 2. More ESP32 boards: SuperMini, XIAO, Nano ESP32. [Settings](desktop.md#board-settings)
    for PSRAM, flash, app space and Serial are done.
 3. Uploads to boards with built-in USB, first Leonardo and Micro. One approval

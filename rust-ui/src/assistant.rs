@@ -767,7 +767,8 @@ impl App {
                 self.agent.status = e.to_string();
                 return;
             }
-            let simulate = action == "check";
+            // Without a simulator, a build is what remains of a check.
+            let simulate = action == "check" && embedded_lab::desktop::can_simulate(self.board().id);
             if simulate && self.project.standalone_only() {
                 self.agent.status = crate::project::ESP_ADC_SIMULATION_LIMIT.into();
                 return;

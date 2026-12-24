@@ -74,7 +74,7 @@ impl App {
         if !embedded_lab::desktop::supports_upload(self.board().id) {
             self.dialog = Some(Dialog::Info(
                 "Upload unavailable",
-                "Choose a supported classic AVR or ESP32 board in the board picker.",
+                "SiFlux cannot upload to this board yet. It can upload to classic AVR and ESP32 boards.",
             ));
             return;
         }

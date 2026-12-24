@@ -3,7 +3,7 @@ pub mod panel;
 
 use crate::{App, project::Project};
 use embedded_lab::desktop::{
-    can_debug,
+    can_debug, can_simulate,
     debug::{Command, Frame, Position, Reason, State, Variable},
 };
 use std::{
@@ -163,7 +163,7 @@ impl App {
     /// Run in the simulator. With breakpoints, the sketch is built so that it can stop at them.
     pub fn ask_build_live(&mut self, ctx: &eframe::egui::Context) {
         let breakpoints = self.debugger.wanted(&self.project);
-        if breakpoints.is_empty() {
+        if breakpoints.is_empty() || !can_simulate(self.board().id) {
             self.run_live(ctx, None);
         } else if let Err(why) = self.can_debug() {
             self.run_live(ctx, None);

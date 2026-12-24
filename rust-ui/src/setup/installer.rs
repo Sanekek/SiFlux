@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// GitHub has the releases of clangd and Espressif, and keeps their files on another host.
+/// GitHub has the releases of clangd, Espressif and Arduino-ESP8266, and keeps their files on another host.
 const GITHUB: Host = Host::Https("github.com", 443);
 const RELEASES: Host = Host::Https("release-assets.githubusercontent.com", 443);
 const STAGE: &str = ".siflux-setup";
@@ -57,12 +57,14 @@ pub(super) enum Part {
 
 impl Part {
     pub(super) const BASE: Self = Self::Compiler(Family::Avr);
-    pub(super) const ALL: [Self; 3] = [Self::BASE, Self::Compiler(Family::Esp32), Self::Helper];
+    pub(super) const ALL: [Self; 4] =
+        [Self::BASE, Self::Compiler(Family::Esp32), Self::Compiler(Family::Esp8266), Self::Helper];
 
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Compiler(Family::Avr) => "Arduino AVR boards",
             Self::Compiler(Family::Esp32) => "ESP32 boards",
+            Self::Compiler(Family::Esp8266) => "ESP8266 boards",
             Self::Helper => "Code helper",
         }
     }
@@ -76,6 +78,10 @@ impl Part {
             Self::Compiler(Family::Esp32) => {
                 "Builds sketches for ESP32 boards. Running them in the simulator needs one more download, \
                  which the setup guide explains."
+            }
+            Self::Compiler(Family::Esp8266) => {
+                "Builds sketches for NodeMCU, D1 mini and other ESP8266 boards. SiFlux cannot run them in a \
+                 simulator or upload them yet."
             }
             Self::Helper => {
                 "Finds errors while you type, completes names, and finds and renames them everywhere. This \
@@ -92,6 +98,9 @@ impl Part {
             Self::Compiler(Family::Esp32) => {
                 "SiFlux puts Arduino-ESP32 3.3.12 with its compilers and esptool 5.3.1 into the tool folder."
             }
+            Self::Compiler(Family::Esp8266) => {
+                "SiFlux puts Arduino-ESP8266 3.1.2 with its compiler into the tool folder."
+            }
             Self::Helper => "SiFlux puts clangd 23.1.0 into the tool folder.",
         }
     }
@@ -101,6 +110,7 @@ impl Part {
         match self {
             Self::Compiler(Family::Avr) => "Install compiler",
             Self::Compiler(Family::Esp32) => "Install for ESP32",
+            Self::Compiler(Family::Esp8266) => "Install for ESP8266",
             Self::Helper => "Add code helper",
         }
     }
@@ -110,6 +120,7 @@ impl Part {
         match self {
             Self::Compiler(Family::Avr) => "The compiler is installed. Press F5 in a sketch to run it.",
             Self::Compiler(Family::Esp32) => "You can build sketches for ESP32 boards now.",
+            Self::Compiler(Family::Esp8266) => "You can build sketches for ESP8266 boards now.",
             Self::Helper => "The code helper is installed and starts by itself.",
         }
     }
@@ -125,6 +136,7 @@ impl Part {
         let mut pins: std::collections::BTreeMap<String, Vec<Archive>> = serde_json::from_str(match self {
             Self::Compiler(Family::Avr) => include_str!("../../../tools/archives.json"),
             Self::Compiler(Family::Esp32) => include_str!("../../../tools/esp32-archives.json"),
+            Self::Compiler(Family::Esp8266) => include_str!("../../../tools/esp8266-archives.json"),
             Self::Helper => include_str!("../../../tools/clangd-archives.json"),
         })?;
         Ok(["common", OS].into_iter().filter_map(|key| pins.remove(key)).flatten().collect())
@@ -140,6 +152,14 @@ impl Part {
         match self {
             Self::Compiler(Family::Avr) => 350,
             Self::Compiler(Family::Esp32) => 5200,
+            // Only macOS gets a complete Python with it.
+            Self::Compiler(Family::Esp8266) => {
+                if cfg!(target_os = "macos") {
+                    480
+                } else {
+                    400
+                }
+            }
             Self::Helper => 250,
         }
     }
@@ -148,14 +168,14 @@ impl Part {
     fn hosts(self) -> (Host, Option<Host>) {
         match self {
             Self::Compiler(Family::Avr) => (net::HOST, None),
-            Self::Compiler(Family::Esp32) | Self::Helper => (GITHUB, Some(RELEASES)),
+            Self::Compiler(Family::Esp32 | Family::Esp8266) | Self::Helper => (GITHUB, Some(RELEASES)),
         }
     }
 
     pub(super) fn source(self) -> &'static str {
         match self {
             Self::Compiler(Family::Avr) => "Arduino",
-            Self::Compiler(Family::Esp32) | Self::Helper => "GitHub",
+            Self::Compiler(Family::Esp32 | Family::Esp8266) | Self::Helper => "GitHub",
         }
     }
 
@@ -205,7 +225,7 @@ impl Part {
     fn finish(self, folder: &Path) -> Result<()> {
         let programs = match self {
             Self::Compiler(Family::Avr) => PROGRAMS.map(|name| tool(folder, name)).to_vec(),
-            Self::Compiler(Family::Esp32) => vec![],
+            Self::Compiler(Family::Esp32 | Family::Esp8266) => vec![],
             Self::Helper => vec![tool(&folder.join("bin"), "clangd")],
         };
         for program in programs {

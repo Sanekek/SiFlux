@@ -111,12 +111,15 @@ impl Fixture {
     fn install_tools(&self) -> PathBuf {
         let root = self.forget_tools();
         create_dir(&root).unwrap();
-        for name in ["ready", "data/package_index.json", "esp32/archives.json"] {
+        for name in ["ready", "data/package_index.json"] {
             fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
             fs::write(root.join(name), []).unwrap();
         }
         fs::write(embedded_lab::desktop::tool(&root, "arduino-cli"), []).unwrap();
-        fs::write(root.join("esp32/archives.json"), packages::note(Family::Esp32)).unwrap();
+        for (folder, family) in [("esp32", Family::Esp32), ("esp8266", Family::Esp8266)] {
+            create_dir(&root.join(folder)).unwrap();
+            fs::write(root.join(folder).join("archives.json"), packages::note(family)).unwrap();
+        }
         root
     }
     pub(crate) fn book(&self) -> Book {

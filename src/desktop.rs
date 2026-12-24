@@ -23,14 +23,14 @@ pub fn family(board: &str) -> Option<Family> {
 pub fn can_debug(board: &str) -> bool {
     match family(board) {
         Some(Family::Avr) => true,
-        Some(Family::Esp32) | None => false,
+        Some(Family::Esp32 | Family::Esp8266) | None => false,
     }
 }
 pub fn supports_upload(board: &str) -> bool {
     match family(board) {
         Some(Family::Avr) => crate::live::firmware::upload_spec(board).is_some(),
         Some(Family::Esp32) => true,
-        None => false,
+        Some(Family::Esp8266) | None => false,
     }
 }
 /// Says why this computer cannot build for a board.
@@ -187,7 +187,7 @@ impl Sketch {
             }
         }
         if sketch.simulate && !can_simulate(sketch.board.id) {
-            return Err("SiFlux has no simulator for this board. Use Build.".into());
+            return Err(crate::live::NO_SIMULATOR.into());
         }
         if sketch.live && (!sketch.simulate || sketch.probe.is_some()) {
             return Err("live simulation requires simulation without pin sampling".into());
@@ -214,21 +214,30 @@ impl Sketch {
         {
             return Err("pin sampling requires a plain sketch or custom simulation".into());
         }
+        // Some file systems do not tell these apart: `K`, `k` and the Kelvin sign, or `s` and the long one.
+        let same = |name: &str| name.to_uppercase().to_lowercase();
         let mut names = BTreeSet::from(["blink.ino".to_owned()]);
         for name in sketch.tabs.keys() {
-            // The ESP32 platform consumes this file as a compiler response file.
-            match sketch.board.family() {
-                Family::Esp32 if name.eq_ignore_ascii_case("build_opt.h") => {
-                    return Err("ESP32 reserves build_opt.h for compiler flags. Rename this header.".into());
+            // Two cores read compiler flags from a header beside the sketch.
+            let flags = match sketch.board.family() {
+                Family::Avr => false,
+                Family::Esp32 => same(name) == "build_opt.h",
+                // It has the name of the sketch. People who know it from the ESP32 use the other one.
+                Family::Esp8266 => {
+                    same(name) == "build_opt.h" || !name.contains('/') && same(name).ends_with(".ino.globals.h")
                 }
-                Family::Esp32 | Family::Avr => {}
+            };
+            if flags {
+                return Err(
+                    format!("SiFlux does not use the compiler flags in {name}. Rename or remove it.").into()
+                );
             }
             if !is_source(name) {
                 return Err(format!("{name} is not a file that Arduino builds").into());
             }
             crate::library::check_path(name)?;
-            // Some file systems do not tell them apart. The main sketch has a name of its own here.
-            if !names.insert(name.to_ascii_lowercase()) {
+            // The main sketch has a name of its own here.
+            if !names.insert(same(name)) {
                 return Err(format!("Rename {name}. Another file of the build has this name.").into());
             }
         }
@@ -405,7 +414,8 @@ pub fn simulator_requirement(input: &[u8]) -> Result<Requirement> {
     }
     let sketch = prepared(input)?.0;
     Ok(match (sketch.panel, sketch.board.family()) {
-        (None, _) => Requirement::None,
+        // Boards without a simulator never have a panel.
+        (None, _) | (_, Family::Esp8266) => Requirement::None,
         (Some(_), Family::Avr) => Requirement::Avr,
         (Some(_), Family::Esp32) => Requirement::Esp,
     })

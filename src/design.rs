@@ -9,7 +9,7 @@ pub use parts::{Handle, Start, handle, part_active, unit};
 pub use pins::*;
 pub use proposal::{project, propose};
 
-use crate::live::sha;
+use crate::live::{can_simulate, sha};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -921,10 +921,13 @@ impl Design {
                     )
                 })
             });
-        let plan = warning.map_or_else(|| self.interactive(&nets), Err);
-        let issue = match &plan {
-            Ok(_) => String::new(),
-            Err(reason) => format!("F5 digital · {reason}"),
+        let (plan, issue) = if wiring_board(&self.parts["uno"]).is_none_or(can_simulate) {
+            let plan = warning.map_or_else(|| self.interactive(&nets), Err);
+            let issue = plan.as_ref().err().map(|reason| format!("F5 digital · {reason}"));
+            (plan.ok(), issue)
+        } else {
+            // The other rules are about what F5 can run.
+            (None, warning)
         };
         let mut identity = json!([self.version, self.parts, nets]);
         let parts = identity.as_array_mut().expect("identity is a list");
@@ -938,7 +941,7 @@ impl Design {
             parts.push(json!({"controls":self.controls}));
         }
         Ok(
-            json!({"graph":self,"pin_aliases":pin_aliases,"pins":pins,"nets":nets,"ready":plan.is_ok(),"interactive":plan.ok(),"issue":issue,
+            json!({"graph":self,"pin_aliases":pin_aliases,"pins":pins,"nets":nets,"ready":plan.is_some(),"interactive":plan,"issue":issue.unwrap_or_default(),
             "connectivity_sha256":sha(identity.to_string().as_bytes())}),
         )
     }

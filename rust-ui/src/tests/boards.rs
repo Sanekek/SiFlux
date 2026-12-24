@@ -29,7 +29,7 @@ fn board_picker_stages_variants_and_searches_from_the_toolbar() {
     let (_fixture, mut app, ctx) = desktop();
     dialog_click(&mut app, &ctx, "Arduino Uno");
     let initial = dialog_labels(&mut app, &ctx);
-    assert!(initial.contains("19 boards") && initial.contains("Search boards or processors"));
+    assert!(initial.contains("22 boards") && initial.contains("Search boards or processors"));
     assert_eq!(initial.lines().filter(|&s| s == "Arduino Nano").count(), 1);
     dialog_click(&mut app, &ctx, "Arduino Nano");
     dialog_click(&mut app, &ctx, "ATmega328P · Old Bootloader");
@@ -59,6 +59,14 @@ fn board_picker_stages_variants_and_searches_from_the_toolbar() {
 fn board_picker_filters_navigates_and_handles_empty_results() {
     let (_fixture, mut app, ctx) = desktop();
     dialog_click(&mut app, &ctx, "Arduino Uno");
+    dialog_labels(&mut app, &ctx);
+    let shown: Vec<_> = text_shapes(frame(&mut app, &ctx, vec![]))
+        .filter(|(_, rect, clip)| clip.contains_rect(*rect))
+        .map(|(name, ..)| name)
+        .collect();
+    for filter in ["All", "Arduino AVR", "ESP32", "ESP8266"] {
+        assert!(shown.iter().any(|name| name == filter), "{filter} is cut off: {shown:?}");
+    }
     dialog_click(&mut app, &ctx, "ESP32");
     let esp = dialog_labels(&mut app, &ctx);
     assert!(esp.contains("9 boards") && esp.contains("NodeMCU-32S") && !esp.contains("Arduino Mega"), "{esp}");
@@ -75,6 +83,14 @@ fn board_picker_filters_navigates_and_handles_empty_results() {
     frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
     assert!(app.dialog.is_none());
     assert_eq!(app.board().id, "esp32s3");
+
+    dialog_click(&mut app, &ctx, "ESP32-S3 Dev Module");
+    dialog_click(&mut app, &ctx, "ESP8266");
+    let esp = dialog_labels(&mut app, &ctx);
+    assert!(esp.contains("3 boards") && esp.contains("NodeMCU 1.0") && !esp.contains("NodeMCU-32S"), "{esp}");
+    dialog_click(&mut app, &ctx, "LOLIN (WEMOS) D1 mini");
+    confirm_board(&mut app, &ctx);
+    assert_eq!(app.board().id, "d1-mini");
 }
 
 #[test]

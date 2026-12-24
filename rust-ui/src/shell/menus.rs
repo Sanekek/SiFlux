@@ -36,7 +36,7 @@ pub(super) const CODE_KEYS: [(&str, &str, Key, Modifiers); 7] = [
 macro_rules! about {
     ($assistant:literal) => {
         concat!(
-            "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP sketch simulation.\n",
+            "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP32 sketch simulation.\n",
             "Review all sources before approving a build. ",
             "Classic AVR and ESP32 physical uploads are supported on Linux.",
             $assistant,

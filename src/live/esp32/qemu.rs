@@ -178,7 +178,7 @@ fn tool_dir(root: &Path, machine: &str, panel: bool) -> PathBuf {
 }
 
 fn verify(dir: &Path, name: &str, expected: &str) -> Result<()> {
-    if intact(&dir.join(name), expected) {
+    if packages::intact(&dir.join(name), expected) {
         return Ok(());
     }
     let folder = dir.file_name().unwrap_or_default().to_string_lossy();

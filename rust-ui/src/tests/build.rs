@@ -213,6 +213,53 @@ fn approval_bound_to_exact_board_and_inputs() {
     assert!(!app.monitor.busy());
 }
 
+#[test]
+fn a_board_without_a_simulator_builds_and_says_why_it_cannot_run() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    let ctx = Context::default();
+    theme::setup(&ctx);
+    app.new_project("Blink");
+    app.select_board(named("nodemcu")).unwrap();
+    let press = |app: &mut App, modifiers: Modifiers| {
+        app.notice.clear();
+        let input = RawInput { events: vec![key(Key::F5, modifiers)], ..Default::default() };
+        let _ = ctx.run(input, |ctx| app.shortcuts(ctx));
+        (std::mem::take(&mut app.notice), app.dialog.take().is_some() || app.monitor.busy())
+    };
+    let refusal = ("SiFlux has no simulator for this board. Use Build.".to_owned(), false);
+    assert_eq!(press(&mut app, Modifiers::NONE), refusal);
+    assert_eq!(press(&mut app, Modifiers::SHIFT), refusal);
+    // A breakpoint does not make it sound as if the sketch runs.
+    let main = app.project.main();
+    app.toggle_breakpoint(&main, 4);
+    assert_eq!(press(&mut app, Modifiers::NONE), refusal);
+
+    app.ask_upload(&ctx);
+    assert!(matches!(app.dialog, Some(Dialog::Info("Upload unavailable", _))));
+    app.dialog = None;
+    // An assistant that asks for a run gets a build.
+    if embedded_lab::desktop::check_build("nodemcu").is_ok() {
+        let mut reply = answer();
+        reply["action"] = json!("check");
+        app.receive_agent(&reply.to_string()).unwrap();
+        assert!(matches!(app.agent.build, Some((_, board, false)) if board.id == "nodemcu"));
+        app.agent.build = None;
+    }
+
+    // Without the tools, a build leads to the setup for this family.
+    fixture.forget_tools();
+    app.ask_build(&ctx, false, None);
+    if embedded_lab::desktop::check_build("nodemcu").is_ok() {
+        let text = dialog_labels(&mut app, &ctx);
+        assert!(text.contains("Install for ESP8266"), "{text}");
+        app.dialog = None;
+        fixture.install_tools();
+        app.ask_build(&ctx, false, None);
+        assert!(matches!(app.dialog, Some(Dialog::Build(..))));
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn esp32_live_simulation_menu_shortcut_and_trust_labels() {

@@ -224,8 +224,12 @@ impl Circuit {
                     Some(Setting::Drive(Drive::Pulse)) => Model::Pulse(high),
                     Some(Setting::Drive(Drive::Low)) => Model::Bias(0., PIN_OHMS),
                     Some(Setting::Drive(Drive::High)) => Model::Bias(high, PIN_OHMS),
-                    Some(Setting::Drive(Drive::PullUp)) => Model::Bias(high, pull),
-                    Some(Setting::Drive(Drive::PullDown)) if has_pull_down(kind) => Model::Bias(0., pull),
+                    Some(Setting::Drive(Drive::PullUp)) if has_pull_up(kind, &name) => Model::Bias(high, pull),
+                    Some(Setting::Drive(Drive::PullUp)) => {
+                        let rail = if low_voltage(kind) { "3V3" } else { "5V" };
+                        return Err(format!("{name} has no internal pull-up. Fix: wire a resistor to {rail}."));
+                    }
+                    Some(Setting::Drive(Drive::PullDown)) if has_pull_down(kind, &name) => Model::Bias(0., pull),
                     Some(Setting::Drive(Drive::PullDown)) => {
                         return Err(format!("{name} has no internal pull-down. Fix: wire a resistor to GND."));
                     }

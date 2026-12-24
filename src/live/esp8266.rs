@@ -2,6 +2,9 @@
 use super::*;
 
 const PACKAGES: &str = "data/packages/esp8266";
+/// How the compiler asks for `bits/messages_members.h` of its C++ library, after the tool folder:
+/// `esp8266/data/packages/…/bin/../lib/gcc/xtensa-lx106-elf/10.3.0/../../../../xtensa-lx106-elf/include/c++/…`.
+pub(super) const LONGEST_PATH: usize = 206;
 const CORE: &str = "hardware/esp8266/3.1.2";
 const COMPILER: &str = "tools/xtensa-lx106-elf-gcc/3.1.0-gcc10.3-e5f9fec/bin/xtensa-lx106-elf-g++";
 /// Runs the build steps of the core. On Linux it only starts the Python of the system.

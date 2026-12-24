@@ -31,7 +31,7 @@ This works for every entry of the list.
 | System | Needs |
 | --- | --- |
 | Linux x86-64 | util-linux and unprivileged namespaces. `unshare -Urnpf --kill-child=KILL /usr/bin/true` must succeed |
-| Windows x86-64 | A tool folder with only letters of the Windows language. Set `SIFLUX_TOOLS` if your user name has others |
+| Windows x86-64 | A tool folder with only letters of the Windows language, and for ESP8266 a path of at most 52 characters. Set `SIFLUX_TOOLS` if your user name has others or is long |
 | macOS on Apple silicon | Rosetta: `softwareupdate --install-rosetta` |
 
 The compiler goes to a private folder of its own, never into an Arduino IDE:

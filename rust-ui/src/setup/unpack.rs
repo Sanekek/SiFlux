@@ -106,7 +106,25 @@ fn octal(field: &[u8]) -> Result<u64> {
     Ok(u64::from_str_radix(text(field)?.trim(), 8).map_err(|_| DAMAGED)?)
 }
 
-/// Reads the plain tar format with GNU's long names, which is all that the pinned archives use.
+/// Whether the notes about an entry, such as `30 mtime=1591054374.017161964`, only give exact times.
+fn only_times(mut notes: &[u8]) -> bool {
+    while !notes.is_empty() {
+        let digits = notes.iter().take_while(|byte| byte.is_ascii_digit()).count();
+        let length = std::str::from_utf8(&notes[..digits]).ok().and_then(|text| text.parse::<usize>().ok());
+        let Some((note, rest)) = length.and_then(|length| notes.split_at_checked(length)) else { return false };
+        if ![" mtime=", " atime=", " ctime="]
+            .iter()
+            .any(|kind| note[digits.min(note.len())..].starts_with(kind.as_bytes()))
+        {
+            return false;
+        }
+        notes = rest;
+    }
+    true
+}
+
+/// Reads the plain tar format with GNU's long names and exact times, which is all that the pinned archives
+/// use.
 fn untar(mut tar: impl Read, output: &Output) -> Result<()> {
     let mut links: Vec<(String, String)> = vec![];
     // For the next entry, whose own fields are too short.
@@ -130,6 +148,12 @@ fn untar(mut tar: impl Read, output: &Output) -> Result<()> {
             data.read_to_end(&mut bytes)?;
             let long = if kind == b'L' { &mut long_name } else { &mut long_target };
             *long = Some(text(&bytes)?);
+        } else if kind == b'x' && size < 4096 {
+            let mut notes = vec![];
+            data.read_to_end(&mut notes)?;
+            if !only_times(&notes) {
+                return Err(format!("{}: its notes are not supported", text(&header[..100])?).into());
+            }
         } else {
             let short = text(&header[..100])?;
             let folder =

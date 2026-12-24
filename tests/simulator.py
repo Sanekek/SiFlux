@@ -124,8 +124,10 @@ def main():
         raise SystemExit("No matching tests")
     # Unwind on kill, so the copies are removed.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("Stopped"))
-    # Beside the installation, because copy-on-write works only within one filesystem.
-    with tempfile.TemporaryDirectory(dir=source.parent, prefix=".test-") as scratch:
+    # Beside the installation, because copy-on-write works only within one filesystem. Windows has none, and
+    # its limit for the length of a path needs a short folder.
+    place = {"prefix": "t"} if sys.platform == "win32" else {"dir": source.parent, "prefix": ".test-"}
+    with tempfile.TemporaryDirectory(**place) as scratch:
         free = [Path(scratch).resolve() / str(i) for i in range(min(JOBS, len(queue)))]
         for root in free:
             clone(source, root, kind)

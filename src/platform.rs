@@ -33,6 +33,22 @@ pub fn check_tool_path(path: &Path) -> Result<(), String> {
     ))
 }
 
+/// Fails if programs for Windows cannot open the files of a compiler in this folder. `longest` counts the
+/// characters after the folder in the longest path that the compiler asks for.
+pub fn check_path_length(folder: &Path, longest: usize) -> Result<(), String> {
+    if !cfg!(windows) || has_room(folder, longest) {
+        return Ok(());
+    }
+    Err(format!(
+        "The path {} is too long for the compiler. Windows allows 259 characters in the path of a file. Set SIFLUX_TOOLS to a short new folder, such as C:\\SiFlux\\Tools, and start SiFlux again.",
+        folder.display()
+    ))
+}
+
+fn has_room(folder: &Path, longest: usize) -> bool {
+    folder.to_string_lossy().encode_utf16().count() + 1 + longest <= 259
+}
+
 /// Fails if the computer lacks something that the compilers need, with what to do about it.
 pub fn check_tool_support() -> Result<(), String> {
     system::check_tool_support()

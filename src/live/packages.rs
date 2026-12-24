@@ -75,7 +75,8 @@ pub fn installed(root: &Path, family: Family) -> Installed {
 pub fn check_folder(root: &Path, family: Family) -> Result<()> {
     platform::check_tool_path(root)?;
     match family {
-        Family::Avr | Family::Esp8266 => {}
+        Family::Avr => {}
+        Family::Esp8266 => platform::check_path_length(root, esp8266::LONGEST_PATH)?,
         // The build steps of the core put this path into shell commands.
         Family::Esp32 => {
             if !root

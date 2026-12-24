@@ -56,6 +56,7 @@ fn files_folders_and_links_arrive() {
     let tar = [
         entry(b'g', "pax_global_header", "", "666", b"52 comment=0123\n"),
         entry(b'5', "top/", "", "755", b""),
+        entry(b'x', "top/bin/PaxHeader/first", "", "644", b"30 mtime=1591054374.017161964\n20 atime=1591054374\n"),
         entry(b'2', "top/bin/first", "second", "777", b""),
         entry(b'1', "top/other", "top/bin/first", "755", b""),
         entry(b'2', "top/bin/second", "real", "777", b""),
@@ -129,6 +130,18 @@ fn unsafe_and_damaged_archives_are_refused() {
     assert!(refused(&[real.clone(), real.clone()]).contains("exists"));
     assert!(refused(&[real.clone(), entry(b'1', "top/real", "top/real", "777", b"")]).contains("twice"));
     assert!(refused(&[entry(b'3', "top/device", "", "644", b"")]).contains("not supported"));
+    for notes in [
+        "12 path=../x\n",
+        "30 mtime=1\n",
+        "x",
+        "1 mtime=1\n",
+        "0 mtime=1\n",
+        " mtime=1\n",
+        "99999999999999999999 mtime=1\n",
+    ] {
+        let notes = entry(b'x', "top/PaxHeader/real", "", "644", notes.as_bytes());
+        assert!(refused(&[notes, real.clone()]).contains("notes are not supported"));
+    }
     assert!(refused(&[entry(b'0', "top", "", "644", b"x")]).contains(DAMAGED));
     let mut changed = real.clone();
     changed[0] = b'T';

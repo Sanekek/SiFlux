@@ -156,3 +156,16 @@ fn missing_python_is_explained() {
     fs::write(temp.0.join("python3"), []).unwrap();
     python_in(&["/missing", folder]).unwrap();
 }
+
+#[test]
+fn long_tool_folders_are_explained_on_windows() {
+    let folder = |length: usize| PathBuf::from(format!("C:\\{}", "µ".repeat(length - 3)));
+    assert!(has_room(&folder(52), 206) && !has_room(&folder(53), 206));
+    check_path_length(&folder(52), 206).unwrap();
+    let long = check_path_length(&folder(53), 206);
+    if cfg!(windows) {
+        assert!(long.unwrap_err().contains("Set SIFLUX_TOOLS to a short new folder"));
+    } else {
+        long.unwrap();
+    }
+}

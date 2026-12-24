@@ -178,7 +178,7 @@ pub mod upload {
     #[derive(Debug, PartialEq, Eq)]
     pub enum Outcome {
         NotStarted(String),
-        ToolVerified { bytes: usize, mega_marker: Option<bool> },
+        ToolVerified { bytes: usize, mega_marker: Option<bool>, running: bool },
         Uncertain(String),
     }
 

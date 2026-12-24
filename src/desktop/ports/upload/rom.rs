@@ -25,6 +25,9 @@ const SYNC_ATTEMPTS: usize = 20;
 const SYNC_WAIT: Duration = Duration::from_millis(100);
 const REPLY_WAIT: Duration = Duration::from_secs(1);
 
+const NO_ANSWER: &str =
+    "The chip did not answer in upload mode. Hold BOOT, press RESET and release BOOT, then upload again.";
+
 const RTC_KEY: u32 = 0x50d8_3aa1;
 
 /// Register addresses from Espressif's soc headers in the pinned ESP32 core.
@@ -83,20 +86,19 @@ pub(super) fn prepare(port: &File, chip: u16, authorize: impl Fn() -> Result<()>
     let registers = watchdogs(chip).ok_or("Unsupported ESP32 chip ID")?;
     let mut rom = Rom { port, input: Vec::new(), authorize };
     rom.sync()?;
-    // ROMs without this request do not tell their chip. esptool finds it out in another way.
-    let Some(info) = rom.request(SECURITY_INFO, &[])? else { return Ok(()) };
-    if let Some(found) = info.data.get(12..16) {
-        let found = u32::from_le_bytes(found.try_into()?);
-        if found != u32::from(chip) {
-            return Err(format!(
-                "The board has an {}, not an {}. Choose a board with that chip.",
-                label(found),
-                label(chip.into())
-            )
-            .into());
-        }
+    // Every chip with this kind of USB answers.
+    let info = rom.request(SECURITY_INFO, &[])?.data;
+    let found = info.get(12..16).ok_or("The chip did not tell its type")?;
+    let found = u32::from_le_bytes(found.try_into()?);
+    if found != u32::from(chip) {
+        return Err(format!(
+            "The board has an {}, not an {}. Choose a board with that chip.",
+            label(found),
+            label(chip.into())
+        )
+        .into());
     }
-    let secure_download = info.data.first().is_some_and(|flags| flags & 4 != 0);
+    let secure_download = info[0] & 4 != 0;
     if secure_download {
         return Ok(());
     }
@@ -133,28 +135,28 @@ impl<F: Fn() -> Result<()>> Rom<'_, F> {
                 return Ok(());
             }
         }
-        Err("The chip did not answer in upload mode. Hold BOOT, press RESET and release BOOT. Then upload again."
-            .into())
+        Err(NO_ANSWER.into())
     }
 
     fn read(&mut self, address: u32) -> Result<u32> {
-        let reply = self.request(READ_REGISTER, &address.to_le_bytes())?;
-        Ok(reply.ok_or("The chip refused to read a register")?.value)
+        Ok(self.request(READ_REGISTER, &address.to_le_bytes())?.value)
     }
 
     fn write(&mut self, address: u32, value: u32) -> Result<()> {
         let data: Vec<u8> = [address, value, u32::MAX, 0].iter().flat_map(|word| word.to_le_bytes()).collect();
-        self.request(WRITE_REGISTER, &data)?.ok_or("The chip refused to write a register")?;
+        self.request(WRITE_REGISTER, &data)?;
         Ok(())
     }
 
-    /// `None` when the ROM does not know or allow the request.
-    fn request(&mut self, operation: u8, data: &[u8]) -> Result<Option<Reply>> {
+    fn request(&mut self, operation: u8, data: &[u8]) -> Result<Reply> {
         self.send(operation, data)?;
         let reply = self.reply(operation, REPLY_WAIT)?.ok_or("The chip stopped answering before the upload")?;
         // The status is in the last four bytes. The first of them is zero after a success.
         let status = reply.data.len().checked_sub(4).map(|at| reply.data[at]);
-        Ok((status == Some(0)).then_some(reply))
+        if status != Some(0) {
+            return Err(format!("The chip refused request {operation:#04x} before the upload").into());
+        }
+        Ok(reply)
     }
 
     fn send(&mut self, operation: u8, data: &[u8]) -> Result<()> {
@@ -180,6 +182,8 @@ impl<F: Fn() -> Result<()>> Rom<'_, F> {
                 Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
                     thread::sleep(Duration::from_millis(1));
                 }
+                // Linux keeps only a few unread frames.
+                Err(e) if e.kind() == ErrorKind::WouldBlock => return Err(NO_ANSWER.into()),
                 Err(e) => return Err(e.into()),
             }
         }
@@ -366,12 +370,13 @@ pub(super) mod tests {
         let error = result.unwrap_err().to_string();
         assert!(error.contains("has an ESP32-C3, not an ESP32-S3"), "{error}");
         assert!(written.is_empty());
-        // No chip number, and a chip that locks its registers.
-        for (id, flags) in [(None, 0), (Some(9), 4)] {
-            let (result, written) = run(9, id, flags, b"");
-            result?;
-            assert!(written.is_empty());
-        }
+        let (result, written) = run(9, None, 0, b"");
+        assert!(result.unwrap_err().to_string().contains("refused request 0x14"));
+        assert!(written.is_empty());
+        // A chip that locks its registers.
+        let (result, written) = run(9, Some(9), 4, b"");
+        result?;
+        assert!(written.is_empty());
         Ok(())
     }
 
@@ -387,6 +392,12 @@ pub(super) mod tests {
         assert!(prepare(&physical, 0, || Ok(())).is_err());
         drop(board);
         assert!(prepare(&physical, 9, || Ok(())).is_err());
+
+        // A sketch that never reads its port.
+        let (_board, physical, _) = pseudo()?;
+        while (&physical).write(&[b'x'; 256]).is_ok() {}
+        let error = prepare(&physical, 9, || Ok(())).unwrap_err().to_string();
+        assert!(error.contains("Hold BOOT"), "{error}");
 
         let (mut board, physical, _) = pseudo()?;
         let chatter = thread::spawn(move || {

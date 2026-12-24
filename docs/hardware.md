@@ -17,7 +17,7 @@ and the CLI cannot. Linux only.
   again before continuing. One exception: a board with built-in USB disconnects
   when it restarts for an upload. The same approval lets the upload go on once,
   only with the expected device on the same USB port within 5 seconds. The review
-  says so.
+  and the status line say so.
 - A failure after the uploader starts leaves the flash state **uncertain**.
 
 **Preferences → Confirm before physical upload & serial** shows the target and
@@ -49,10 +49,12 @@ Some boards have no USB-UART chip on the port. The main chip answers itself.
 | ESP32-S3, C3, C6 | **ESP32 built-in USB** (`303a:1001`) | SiFlux switches the chip to upload mode and compares its type with the program. It usually stays connected |
 | ESP32-S2 | Not supported | Use the port of its USB-UART chip |
 
-- If a sketch crashes or turns off USB, the port disappears. Hold **BOOT**, press
-  **RESET** and release BOOT on an ESP32. Press **RESET** on a Leonardo or Micro
-  and upload within 8 seconds, to the port of its bootloader. After an upload with
-  BOOT, press RESET once more to start the sketch.
+- An ESP32 does not answer or has no port: hold **BOOT**, press **RESET** and
+  release BOOT. Then choose its port and upload. SiFlux says when the board needs
+  another RESET to start the sketch.
+- A Leonardo or Micro does not come back: upload again and press **RESET** a second
+  later. If it has no port, build first. Then press RESET, choose the port of its
+  bootloader and upload, all within 8 seconds.
 - The Serial monitor stays empty if the [Serial setting](desktop.md#board-settings)
   of an ESP32 names the other port. The review and the monitor point that out.
 - After an upload the port of a Leonardo or Micro closes and opens again. Connect

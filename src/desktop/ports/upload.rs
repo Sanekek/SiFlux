@@ -317,8 +317,13 @@ impl Lease {
                 break device;
             }
             if Instant::now() >= deadline {
+                // A crashed sketch of a Leonardo or Micro ignores the request. An ESP32 chip was reset itself.
+                let advice = match self.grant.review.route {
+                    Route::Caterina { .. } => " Upload again and press RESET on the board a second later.",
+                    _ => "",
+                };
                 return Err(format!(
-                    "The board did not come back on its USB port within {} seconds. Nothing was written. Press its reset button, then upload again.",
+                    "The board did not come back on its USB port within {} seconds. Nothing was written.{advice}",
                     RECONNECT.as_secs()
                 )
                 .into());
@@ -348,6 +353,8 @@ pub enum Outcome {
     ToolVerified {
         bytes: usize,
         mega_marker: Option<bool>,
+        /// `false` if the board may still wait in upload mode.
+        running: bool,
     },
     /// Never retry automatically, even on cancellation or a lost port.
     Uncertain(String),

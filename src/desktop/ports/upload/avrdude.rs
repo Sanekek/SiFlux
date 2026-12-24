@@ -229,7 +229,7 @@ fn attempt(
         Ok(bytes)
     };
     match execute() {
-        Ok(bytes) => Outcome::ToolVerified { bytes, mega_marker },
+        Ok(bytes) => Outcome::ToolVerified { bytes, mega_marker, running: true },
         Err(e) if started => Outcome::Uncertain(e.to_string()),
         Err(e) => Outcome::NotStarted(e.to_string()),
     }
@@ -393,7 +393,7 @@ mod tests {
             |_| {},
         );
         let flash = worker.join().unwrap();
-        assert_eq!(result, Outcome::ToolVerified { bytes: 2, mega_marker: None });
+        assert_eq!(result, Outcome::ToolVerified { bytes: 2, mega_marker: None, running: true });
         assert_eq!(&flash[..2], IMAGE);
         Ok(())
     }
@@ -500,7 +500,7 @@ mod tests {
             let outcome = attempt(&control, &root, &sys.0, lease, backend, Duration::from_secs(10), |_| {});
             (outcome, worker.join().unwrap())
         });
-        assert_eq!(outcome, Outcome::ToolVerified { bytes: 300, mega_marker: None });
+        assert_eq!(outcome, Outcome::ToolVerified { bytes: 300, mega_marker: None, running: true });
         assert_eq!(&written[..300], flash);
         assert!(written[300..].iter().all(|byte| *byte == 0xff));
         Ok(())
@@ -544,7 +544,7 @@ sleep 0.5
                 run(&sys, "leonardo", script, &Upload::default(), TIMEOUT, |_| {}).unwrap()
             })
         };
-        let good = Outcome::ToolVerified { bytes: 2, mega_marker: None };
+        let good = Outcome::ToolVerified { bytes: 2, mega_marker: None, running: true };
         assert_eq!(upload(SKETCH, Some(BOOTLOADER), VERIFIED), good);
         // The person pressed the reset button, so the bootloader already waits.
         assert_eq!(upload(BOOTLOADER, None, VERIFIED), good);
@@ -620,7 +620,7 @@ echo 'avrdude: 2 bytes of flash verified' >&2
         ] {
             let mut phases = vec![];
             let result = run(&sys, profile, script, &Upload::default(), TIMEOUT, |phase| phases.push(phase))?;
-            assert_eq!(result, Outcome::ToolVerified { bytes: 2, mega_marker: None });
+            assert_eq!(result, Outcome::ToolVerified { bytes: 2, mega_marker: None, running: true });
             assert_eq!(phases, [Progress::Preparing, Progress::WritingAndVerifying, Progress::CheckingReport]);
         }
         Ok(())

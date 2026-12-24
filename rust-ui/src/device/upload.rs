@@ -125,11 +125,15 @@ impl App {
 
     pub(crate) fn start_upload_job(&mut self, ctx: &Context, review: Review, firmware: Arc<Firmware>) {
         let tty = review.target().0.tty.clone();
+        let reconnects = review.may_reconnect();
         self.monitor.show = true;
         self.monitor.tab = 0;
         match Job::start(review, firmware, ctx.clone()) {
             Ok(job) => {
                 self.notice = format!("Uploading to /dev/{tty}…");
+                if reconnects {
+                    self.notice += " The board may reconnect once.";
+                }
                 self.upload = Some(InlineUpload::Running { tty, job });
             }
             Err(error) => {
@@ -230,8 +234,8 @@ impl App {
     fn finish_inline_upload(&mut self, tty: String, outcome: Outcome) {
         self.notice = outcome_text(&outcome).1;
         match outcome {
-            Outcome::ToolVerified { bytes, .. } => {
-                self.upload = Some(InlineUpload::Verified { tty, bytes });
+            Outcome::ToolVerified { bytes, running, .. } => {
+                self.upload = Some(InlineUpload::Verified { tty, bytes, running });
             }
             Outcome::NotStarted(reason) => {
                 self.upload = Some(InlineUpload::Failed(format!("Upload did not start. {reason}")));
@@ -338,7 +342,7 @@ pub(crate) fn show_inline_banner(
         }
         _ => {}
     }
-    if let InlineUpload::Verified { tty, bytes } = state {
+    if let InlineUpload::Verified { tty, bytes, running } = state {
         let size = if *bytes >= 1024 * 1024 {
             format!("{:.2} MB", *bytes as f64 / (1024. * 1024.))
         } else if *bytes >= 1024 {
@@ -358,6 +362,9 @@ pub(crate) fn show_inline_banner(
                         ui.spacing_mut().item_spacing.x = 10.;
                         ui.label(RichText::new(format!("✔ Uploaded {size} · /dev/{tty}")).color(TEAL))
                             .on_hover_text(format!("Verified {bytes} bytes on /dev/{tty}"));
+                        if !*running {
+                            ui.label(RichText::new(PRESS_RESET).color(INK));
+                        }
                         let (x_rect, x_res) = ui.allocate_exact_size(vec2(18., 18.), Sense::click());
                         let x_res = x_res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Dismiss");
                         let c = x_rect.center();
@@ -405,7 +412,7 @@ pub(crate) enum InlineUpload {
     Building,
     Checking { port: Port, handle: JoinHandle<std::result::Result<Review, String>> },
     Running { tty: String, job: Job },
-    Verified { tty: String, bytes: usize },
+    Verified { tty: String, bytes: usize, running: bool },
     Failed(String),
 }
 
@@ -605,10 +612,16 @@ fn confirmation(ui: &mut Ui, target: &ConfirmTarget<'_>, checked: &mut bool, det
     .inner
 }
 
+/// For a board that may still wait in upload mode.
+const PRESS_RESET: &str = "Press RESET on the board to start the sketch";
+
 fn outcome_text(outcome: &Outcome) -> (Color32, String) {
     match outcome {
         Outcome::NotStarted(reason) => (Color32::LIGHT_RED, format!("Upload did not start. {reason}")),
-        Outcome::ToolVerified { bytes, .. } => (TEAL, format!("Uploader verified {bytes} bytes of flash.")),
+        Outcome::ToolVerified { bytes, running, .. } => {
+            let start = if *running { String::new() } else { format!(" {PRESS_RESET}.") };
+            (TEAL, format!("Uploader verified {bytes} bytes of flash.{start}"))
+        }
         Outcome::Uncertain(reason) => (
             Color32::LIGHT_RED,
             format!(
@@ -880,8 +893,10 @@ mod tests {
         assert!(error.contains("did not start"));
         let (_, error) = outcome_text(&Outcome::Uncertain("connection lost".into()));
         assert!(error.contains("uncertain") && error.contains("No automatic retry"));
-        let (_, ok) = outcome_text(&Outcome::ToolVerified { bytes: 222, mega_marker: None });
-        assert!(ok.contains("verified 222 bytes"));
+        let (_, ok) = outcome_text(&Outcome::ToolVerified { bytes: 222, mega_marker: None, running: true });
+        assert!(ok.contains("verified 222 bytes") && !ok.contains("RESET"));
+        let (_, waits) = outcome_text(&Outcome::ToolVerified { bytes: 222, mega_marker: None, running: false });
+        assert!(waits.contains("Press RESET on the board to start the sketch."));
     }
 
     #[test]

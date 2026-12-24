@@ -349,9 +349,10 @@ impl EspProgress {
                     });
                 }
             } else if let Some(rest) = trimmed.strip_prefix("Writing at 0x")
-                && let Some((_, tail)) = rest.split_once('(')
-                && let Some((num, _)) = tail.split_once('%')
-                && let Ok(reg_pct) = num.trim().parse::<usize>()
+                // Such as `00011190 [==>      ]  10.6% 65536/616493 bytes...`
+                && let Some((before, _)) = rest.split_once('%')
+                && let Some(num) = before.split_whitespace().last()
+                && let Ok(reg_pct) = num.split('.').next().unwrap_or(num).parse::<usize>()
             {
                 let cur = self.sizes.get(self.region).copied().unwrap_or(0);
                 let written = self.done + cur.saturating_mul(reg_pct.min(100)) / 100;
@@ -760,12 +761,13 @@ exit 1
     #[test]
     fn esp_progress_tracks_weighted_regions_and_verify() {
         let mut p = EspProgress::new([10_000, 3_000, 8_000, 279_000]);
-        let u1 = p.feed(b"Writing at 0x00001000... (100 %)\r\nHash of data verified.\r\n");
+        let u1 = p.feed(b"\rWriting at 0x00001000 [==============================] 100.0% 6143/6143 bytes... \nHash of data verified.\n");
         assert!(matches!(u1.last(), Some(Progress::Flashing { percent }) if (6..=12).contains(percent)));
         let _ = p.feed(b"Hash of data verified.\nHash of data verified.\n");
-        let u2 = p.feed(b"Writing at 0x00020000... (50 %)\r");
+        let u2 =
+            p.feed(b"\rWriting at 0x0008ac43 [==============>               ]  50.5% 70000/138600 bytes... \n");
         assert!(matches!(u2.last(), Some(Progress::Flashing { percent }) if (48..=58).contains(percent)));
-        let u3 = p.feed(b"Writing at 0x00050000... (100 %)\r\nHash of data verified.\r\n");
+        let u3 = p.feed(b"\rWriting at 0x00054000 [==============================] 100.0% 138600/138600 bytes... \nHash of data verified.\n");
         assert_eq!(u3.last(), Some(&Progress::Verifying { percent: 97 }));
     }
 }

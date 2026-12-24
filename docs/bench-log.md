@@ -473,3 +473,21 @@ monitor of the app were not exercised.
 - First run `desktop-f54979cdfbf09dbc522572d83cf70d5f`
 - Source SHA-256 `0aa74549752aa67ab97ac60e0a70ab9952cc967231ebbe81ed40bc4dd426f5ea`
 - Its application SHA-256 `842e9f036b135b5c563565b4afcc83eabc95eb79421ea9a8e96a2b5ab1e7fc75`
+
+**Uploads over the built-in USB of an ESP32-S3 · 2026-12-24, Linux x86-64.** The
+same board on USB 3-1, with the settings of its module and Serial on built-in USB.
+A temporary program used the review, upload and serial monitor of the Rust engine:
+
+| Case | Result |
+|---|---|
+| Settings sketch, 2.6 MB | Verified in 17 s. 8 MB PSRAM, 16 MB flash, files and W5500 as before |
+| [Echo sketch](../fixtures/bench/esp32-echo.ino) over it | Verified in 5 s. A message with a Unicode letter came back |
+| Firmware for ESP32-C3 or C6 | Stopped before writing: "The board has an ESP32-S3" |
+| Firmware for ESP32, ESP32-S2, Uno or Leonardo | Refused in the review |
+| Cancel after 8 s of writing | Uncertain. The next upload worked |
+| Upload over a sketch that crashes, floods the port or hangs without interrupts | Verified, and the new sketch ran |
+
+The board never left USB, so the reconnect was not needed. The GUI built and
+uploaded a sketch, showed its output in the serial monitor, and warned after it was
+closed during an upload. Afterwards the board got its earlier 16 MB back, verified
+by esptool, and started its earlier program.

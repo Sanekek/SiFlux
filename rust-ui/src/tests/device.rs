@@ -59,7 +59,7 @@ fn upload_uses_separate_build_trust_and_blocks_unsupported_profiles() {
         "esp32doit-devkit-v1",
         "lolin32",
     ] {
-        app.select_board(board.into()).unwrap();
+        app.select_board(named(board)).unwrap();
         dialog_click(&mut app, &ctx, "Upload");
         if embedded_lab::desktop::family(board) == Some(Family::Esp32) && !BUILDS_ESP32 {
             assert!(app.dialog.is_none() && app.notice.contains("needs Linux for now"), "{}", app.notice);
@@ -68,19 +68,19 @@ fn upload_uses_separate_build_trust_and_blocks_unsupported_profiles() {
         let text = dialog_labels(&mut app, &ctx);
         assert!(text.contains("Build for upload review") && text.contains("Build once"), "{text}");
         assert!(matches!(&app.dialog, Some(Dialog::Build(snapshot, _))
-            if snapshot.for_upload && !snapshot.simulate && snapshot.board == board));
+            if snapshot.for_upload && !snapshot.simulate && snapshot.board.id == board));
         dialog_click(&mut app, &ctx, "Cancel");
         assert!(!app.monitor.busy() && app.dialog.is_none());
     }
     // Without a selected port, clicking Upload opens the port picker first.
     app.selected_port = None;
-    app.select_board("uno".into()).unwrap();
+    app.select_board(named("uno")).unwrap();
     dialog_click(&mut app, &ctx, "Upload");
     assert!(matches!(app.dialog, Some(Dialog::Upload(_))));
     dialog_click(&mut app, &ctx, "Cancel");
     assert!(app.dialog.is_none());
 
-    app.select_board("leonardo".into()).unwrap();
+    app.select_board(named("leonardo")).unwrap();
     app.ask_upload(&ctx);
     assert!(dialog_labels(&mut app, &ctx).contains("Upload unavailable"));
     dialog_click(&mut app, &ctx, "OK");
@@ -90,11 +90,11 @@ fn upload_uses_separate_build_trust_and_blocks_unsupported_profiles() {
 #[test]
 fn upload_rejects_stale_and_failed_builds_without_scanning() {
     let (_fixture, mut app, ctx) = desktop();
-    app.monitor.source = Some((app.project.clone(), "mega2560".into()));
+    app.monitor.source = Some((app.project.clone(), named("mega2560")));
     app.upload = Some(upload::InlineUpload::Building);
     app.poll_inline_upload(&ctx);
     assert!(app.upload.is_none() && app.notice.contains("changed"));
-    app.monitor.source = Some((app.project.clone(), app.board.clone()));
+    app.monitor.source = Some((app.project.clone(), app.board()));
     app.monitor.result = json!({"firmware_error":"Invalid HEX checksum"});
     app.upload = Some(upload::InlineUpload::Building);
     app.poll_inline_upload(&ctx);
@@ -136,7 +136,7 @@ fn upload_recovery_waits_for_dialog_and_acknowledgement() {
 #[test]
 fn destination_picker_switches_primary_action_and_serial_controls() {
     let (_fixture, mut app, ctx) = desktop();
-    app.select_board("esp32".into()).unwrap();
+    app.select_board(named("esp32")).unwrap();
     app.monitor.tab = 2;
     app.monitor.show = true;
     let sim = dialog_labels(&mut app, &ctx);

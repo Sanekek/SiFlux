@@ -18,6 +18,7 @@ use crate::{
     project::{Edit, store::chats::Build},
 };
 use eframe::egui::Context;
+use embedded_lab::desktop::Board;
 use serde_json::{Value, json};
 
 /// Explains the calculated values that every request about a circuit carries.
@@ -69,7 +70,7 @@ impl Activity {
 
 struct Job {
     activity: Arc<Mutex<Activity>>,
-    base: Option<(Project, String, bool)>,
+    base: Option<(Project, Board, bool)>,
     stop: Arc<AtomicBool>,
     handle: JoinHandle<std::result::Result<String, String>>,
 }
@@ -86,7 +87,7 @@ impl Drop for Agent {
 pub struct Pending {
     base: Project,
     next: Project,
-    board: String,
+    board: Board,
     action: Option<String>,
     edit: Edit,
     pub review: crate::canvas::Review,
@@ -121,7 +122,7 @@ pub struct Agent {
     /// How the project built after these replies, by index.
     pub builds: std::collections::BTreeMap<usize, Build>,
     /// The reply that waits for a build, with the exact project and board it left behind.
-    unbuilt: Option<(usize, Project, String)>,
+    unbuilt: Option<(usize, Project, Board)>,
     /// The user's messages sent in Chat only, by index. The others and their replies can quote
     /// the project, so Chat only never sends them.
     pub chat_questions: std::collections::BTreeSet<usize>,
@@ -131,12 +132,12 @@ pub struct Agent {
     session: Arc<Mutex<Option<crate::assistant::clients::antigravity::Session>>>,
     pub status: String,
     pub pending: Option<Box<Pending>>,
-    pub build: Option<(Project, String, bool)>,
+    pub build: Option<(Project, Board, bool)>,
     pub verifying: bool,
 }
 
 /// The project data every assistant receives, and wiring guidance for it.
-pub(crate) fn context(project: &Project, board: &str) -> Result<(serde_json::Value, &'static str)> {
+pub(crate) fn context(project: &Project, board: Board) -> Result<(serde_json::Value, &'static str)> {
     let mut data = json!({});
     let mut wiring = "";
     let design = project.check()?;
@@ -148,16 +149,17 @@ pub(crate) fn context(project: &Project, board: &str) -> Result<(serde_json::Val
         .iter()
         .map(|l| json!({"name":l.name,"version":l.version,"edited":l.edited.is_some()}))
         .collect();
+    visible.board = None;
     data["project"] = json!(visible);
     if !libraries.is_empty() {
         data["libraries"] = json!(libraries);
     }
     data["board"] = json!(board);
-    data["can_run_check"] = json!(embedded_lab::desktop::can_simulate(board) && !standalone);
+    data["can_run_check"] = json!(embedded_lab::desktop::can_simulate(board.id) && !standalone);
     if standalone {
         data["simulation_limit"] = json!(crate::project::ESP_ADC_SIMULATION_LIMIT);
     }
-    if design.is_none() && embedded_lab::desktop::check_pin(board) == Some("GPIO13") {
+    if design.is_none() && embedded_lab::desktop::check_pin(board.id) == Some("GPIO13") {
         data["check"] = json!(
             "Experimental QEMU GPIO13 output and enable registers, 2 Hz at 50% duty. No pin routing or hardware access."
         );
@@ -427,7 +429,7 @@ impl Agent {
             }
         }
     }
-    fn prompt(&self, project: &Project, board: &str, text: &str) -> Result<String> {
+    fn prompt(&self, project: &Project, board: Board, text: &str) -> Result<String> {
         if text.trim().is_empty() {
             return Err("Type a message first.".into());
         }
@@ -515,6 +517,7 @@ impl App {
         if !self.agent.chat_only && !self.finish_fields() {
             return Err("Finish the circuit edit first.".into());
         }
+        let board = self.board();
         let agent = &mut self.agent;
         let label = agent.provider.label();
         let key = agent.key().cloned();
@@ -534,7 +537,7 @@ impl App {
             rounds: if agent.calculates() { calculate::ROUNDS } else { 0 },
         });
         let choice = Choice { effort: agent.level(&model), name: model.id, key, session: agent.session.clone() };
-        let prompt = agent.prompt(&self.project, &self.board, text)?;
+        let prompt = agent.prompt(&self.project, board, text)?;
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let scope = if agent.chat_only {
@@ -543,7 +546,7 @@ impl App {
             let count = self.project.shared_files().count();
             let files = if count == 1 { "1 file".to_owned() } else { format!("{count} files") };
             let wiring = if self.project.graph.is_some() { " · wiring" } else { "" };
-            format!("{} · {files}{wiring}", self.board)
+            format!("{} · {files}{wiring}", board.id)
         };
         let activity = Arc::new(Mutex::new(Activity {
             started: Instant::now(),
@@ -579,7 +582,7 @@ impl App {
         })?;
         agent.job = Some(Job {
             activity,
-            base: (!agent.chat_only).then(|| (self.project.clone(), self.board.clone(), self.canvas.free)),
+            base: (!agent.chat_only).then(|| (self.project.clone(), board, self.canvas.free)),
             stop,
             handle,
         });
@@ -616,11 +619,11 @@ impl App {
             return Err("AI features are disabled".into());
         }
         let (base, board, simulate) = self.agent.build.take().ok_or("Build request expired")?;
-        if !self.finish_fields() || base != self.project || board != self.board {
+        if !self.finish_fields() || base != self.project || board != self.board() {
             return Err("Snapshot changed. Build request expired.".into());
         }
-        let snapshot = base.snapshot(&board, simulate, None)?;
-        if !self.has_tools(&board)? {
+        let snapshot = base.snapshot(board, simulate, None)?;
+        if !self.has_tools(board)? {
             // The request waits until the user has installed them.
             self.agent.build = Some((base, board, simulate));
             return Ok(());
@@ -699,7 +702,7 @@ impl App {
                 || job.base.is_some_and(|(project, board, free)| {
                     !self.finish_fields()
                         || project != self.project
-                        || board != self.board
+                        || board != self.board()
                         || free != self.canvas.free
                 })
             {
@@ -757,10 +760,10 @@ impl App {
             && (action != "none" || self.agent.edits.contains_key(&last))
         {
             self.agent.builds.insert(last, Build::Waiting);
-            self.agent.unbuilt = Some((last, self.project.clone(), self.board.clone()));
+            self.agent.unbuilt = Some((last, self.project.clone(), self.board()));
         }
         if action != "none" {
-            if let Err(e) = embedded_lab::desktop::check_build(&self.board) {
+            if let Err(e) = embedded_lab::desktop::check_build(self.board().id) {
                 self.agent.status = e.to_string();
                 return;
             }
@@ -769,7 +772,7 @@ impl App {
                 self.agent.status = crate::project::ESP_ADC_SIMULATION_LIMIT.into();
                 return;
             }
-            self.agent.build = Some((self.project.clone(), self.board.clone(), simulate));
+            self.agent.build = Some((self.project.clone(), self.board(), simulate));
         }
     }
 
@@ -795,7 +798,7 @@ impl App {
         }
         let review = crate::canvas::Review::new(&self.project, &next, edit.diff.clone())?;
         let base = self.project.clone();
-        let pending = Pending { base, next, board: self.board.clone(), action, edit, review };
+        let pending = Pending { base, next, board: self.board(), action, edit, review };
         if pending.action.is_some() && self.agent.turbo {
             return self.accept_wiring(pending);
         }
@@ -832,7 +835,7 @@ impl App {
         } else if self.monitor.busy()
             || !self.finish_fields()
             || self.project != pending.base
-            || self.board != pending.board
+            || self.board() != pending.board
         {
             "Project changed or busy. Request a fresh proposal.".into()
         } else {
@@ -852,6 +855,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::named;
     #[test]
     fn progress_keeps_only_recent_public_updates() {
         let mut activity =
@@ -867,7 +871,7 @@ mod tests {
     fn prompt_explains_required_part_values_only_for_editable_circuits() {
         let mut agent = Agent::default();
         let project = Project::new("Circuit");
-        let prompt = agent.prompt(&project, "uno", "remake the circuit").unwrap();
+        let prompt = agent.prompt(&project, named("uno"), "remake the circuit").unwrap();
         for rule in [
             "REQUIRE a nonempty value",
             "Potentiometer in ohms",
@@ -878,13 +882,13 @@ mod tests {
         }
         assert!(!prompt.contains("empty default value"));
         agent.chat_only = true;
-        assert!(!agent.prompt(&project, "uno", "hello").unwrap().contains("picofarads"));
+        assert!(!agent.prompt(&project, named("uno"), "hello").unwrap().contains("picofarads"));
     }
 
     #[test]
     fn prompt_keeps_all_pin_labels_without_repeating_the_catalog() {
         let project = Project::new("RGB");
-        let prompt = Agent::default().prompt(&project, "uno", "review").unwrap();
+        let prompt = Agent::default().prompt(&project, named("uno"), "review").unwrap();
         let data: serde_json::Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
         let design = project.check().unwrap().unwrap();
         assert!(data["pins"]["r2"].is_null());
@@ -898,7 +902,7 @@ mod tests {
     fn prompt_scope_and_limits() {
         let mut project = Project::new("Blink");
         let mut agent = Agent::default();
-        let prompt = agent.prompt(&project, "uno", "hello").unwrap();
+        let prompt = agent.prompt(&project, named("uno"), "hello").unwrap();
         assert!(prompt.contains("AGENTS.md") && prompt.contains("timing.h"));
         for sensitive in [
             "const char *password = \"sensitive\";",
@@ -907,19 +911,19 @@ mod tests {
             "-----BEGIN PRIVATE KEY-----",
         ] {
             project.files.insert("timing.h".into(), sensitive.into());
-            assert!(agent.prompt(&project, "uno", "hello").is_err());
+            assert!(agent.prompt(&project, named("uno"), "hello").is_err());
         }
         agent.chat_only = true;
-        let prompt = agent.prompt(&project, "uno", "hello").unwrap();
+        let prompt = agent.prompt(&project, named("uno"), "hello").unwrap();
         assert!(!prompt.contains("timing.h"));
         // Long chats continue: the oldest exchanges are left out and the prompt says how many.
         agent.messages = vec![("You".into(), "test".into()); 32];
-        assert!(!agent.prompt(&project, "uno", "hello").unwrap().contains("history_omitted"));
+        assert!(!agent.prompt(&project, named("uno"), "hello").unwrap().contains("history_omitted"));
         let long = "x".repeat(300_000);
         agent.messages =
             (0..6).flat_map(|_| [("You".into(), long.clone()), ("Claude".into(), "ok".into())]).collect();
         agent.chat_questions = (0..12).step_by(2).collect();
-        let prompt = agent.prompt(&project, "uno", "hello").unwrap();
+        let prompt = agent.prompt(&project, named("uno"), "hello").unwrap();
         assert!(
             prompt.len() <= MAX_PROMPT && prompt.contains("3 earlier exchanges are not included"),
             "{}",
@@ -927,7 +931,7 @@ mod tests {
         );
         agent.messages.clear();
         assert!(
-            agent.prompt(&project, "uno", &"y".repeat(MAX_PROMPT)).is_err(),
+            agent.prompt(&project, named("uno"), &"y".repeat(MAX_PROMPT)).is_err(),
             "an oversized request alone is refused"
         );
     }
@@ -946,14 +950,14 @@ mod tests {
         agent.set_chat_only(true);
         assert!(!agent.turbo && agent.messages.len() == 4);
         assert!(!Arc::ptr_eq(&session, &agent.session), "Antigravity must not go on with the project's session");
-        let prompt = agent.prompt(&project, "uno", "next").unwrap();
+        let prompt = agent.prompt(&project, named("uno"), "next").unwrap();
         assert!(
             prompt.contains("chat reply") && prompt.contains("1 earlier exchanges are not included"),
             "{prompt}"
         );
         assert!(!prompt.contains("agent ask") && !prompt.contains("agent quote") && !prompt.contains("timing.h"));
         agent.set_chat_only(false);
-        let prompt = agent.prompt(&project, "uno", "next").unwrap();
+        let prompt = agent.prompt(&project, named("uno"), "next").unwrap();
         assert!(["agent quote", "chat reply", "timing.h"].iter().all(|text| prompt.contains(text)));
         assert!(!prompt.contains("history_omitted"));
     }
@@ -961,7 +965,7 @@ mod tests {
     /// Sends the sample Blink project and checks the reply as the panel does.
     fn live_project_reply(name: &str, send: impl FnOnce(&str) -> Result<String>) {
         let project = Project::new("Blink");
-        let prompt = Agent::default().prompt(&project, "uno", "Make the LED blink twice as fast.").unwrap();
+        let prompt = Agent::default().prompt(&project, named("uno"), "Make the LED blink twice as fast.").unwrap();
         let started = Instant::now();
         let reply = send(&prompt).unwrap();
         let response = project.response(&reply, false, true).unwrap();
@@ -977,7 +981,7 @@ mod tests {
         agent.chat_only = true;
         let question =
             "Uploading to my Arduino Uno on Linux fails with permission denied on /dev/ttyACM0. How do I fix it?";
-        let prompt = agent.prompt(&project, "uno", question).unwrap();
+        let prompt = agent.prompt(&project, named("uno"), question).unwrap();
         let response = project.response(&send(&prompt).unwrap(), false, false).unwrap();
         eprintln!("{name}: {}", response.summary);
         for suggestion in &response.commands {
@@ -1041,7 +1045,7 @@ mod tests {
             "wires":[["l.A","r.2"],["l.K","uno.GND"],["r.1","uno.D13"]]}));
         let question = "How many mA would the LED l get if r were 1000 ohms instead? Calculate it, then answer. \
             Do not propose the change.";
-        let prompt = Agent::default().prompt(&project, "uno", question).unwrap();
+        let prompt = Agent::default().prompt(&project, named("uno"), question).unwrap();
         let (mut requests, mut last) = (0, String::new());
         let circuit = Circuit { project: project.clone(), free: false, rounds: calculate::ROUNDS };
         let reply = calculate::converse(Some(circuit), prompt, &stop, &|_| {}, |prompt, calculate| {
@@ -1090,7 +1094,7 @@ mod tests {
         agent.provider = Provider::Antigravity;
         let project = Project::new("Blink");
         let mut ask = |project: &Project, text: &str| {
-            let prompt = agent.prompt(project, "uno", text).unwrap();
+            let prompt = agent.prompt(project, named("uno"), text).unwrap();
             let reply =
                 crate::assistant::clients::antigravity::request(&prompt, None, None, &slot, &stop, &|event| {
                     let (Progress::Stage(text) | Progress::Commentary(text)) = event;
@@ -1117,7 +1121,7 @@ mod tests {
         let mut project = Project::new("Blink");
         project.graph = Some(json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[61,37]},"wires":[]}));
         let request = "Add a red LED with a 220 ohm resistor on D13 to the wiring. Leave the code as it is.";
-        let prompt = agent.prompt(&project, "uno", request).unwrap();
+        let prompt = agent.prompt(&project, named("uno"), request).unwrap();
         let reply = crate::assistant::clients::antigravity::request(
             &prompt,
             None,
@@ -1147,7 +1151,7 @@ mod tests {
     #[test]
     fn prompt_hides_standalone_marker_and_disables_esp_adc_check() {
         let project = Project::legacy_divider("esp32c3");
-        let prompt = Agent::default().prompt(&project, "esp32c3", "review").unwrap();
+        let prompt = Agent::default().prompt(&project, named("esp32c3"), "review").unwrap();
         let data: serde_json::Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
         assert_eq!(data["can_run_check"], false);
         assert_eq!(data["simulation_limit"], crate::project::ESP_ADC_SIMULATION_LIMIT);

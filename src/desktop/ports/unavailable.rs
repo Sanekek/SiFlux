@@ -112,7 +112,7 @@ pub mod monitor {
 
 pub mod upload {
     use super::Port;
-    use crate::Result;
+    use crate::{Result, boards::Board};
     use serde_json::Value;
     use std::path::Path;
 
@@ -138,6 +138,9 @@ pub mod upload {
 
     impl Review {
         pub fn target(&self) -> (&Port, &str, &Value) {
+            match *self {}
+        }
+        pub fn board(&self) -> Board {
             match *self {}
         }
         pub fn decide(self, _: Decision) -> Result<Grant> {

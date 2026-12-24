@@ -70,6 +70,9 @@ fn merge(base: &Project, mine: &Project, disk: &Project, take_disk: bool) -> (Pr
     if choose("Wiring", base.graph == disk.graph, mine.graph == disk.graph, base.graph == mine.graph) {
         next.graph.clone_from(&disk.graph);
     }
+    if choose("The board", base.board == disk.board, mine.board == disk.board, base.board == mine.board) {
+        next.board = disk.board;
+    }
     let libraries: BTreeSet<_> = [base, mine, disk].iter().flat_map(|p| &p.libraries).map(|l| &l.dir).collect();
     for dir in libraries {
         let [old, here, there] = [base, mine, disk].map(|p| p.library(dir));
@@ -91,6 +94,9 @@ fn changed(old: &Project, new: &Project) -> Vec<String> {
     }
     if old.libraries != new.libraries {
         out.push("libraries".into());
+    }
+    if old.board != new.board {
+        out.push("the board".into());
     }
     out
 }
@@ -121,13 +127,13 @@ impl App {
     }
     /// Whether the user trusts this project on this board, as it is or as it was before their own edits.
     pub(crate) fn trusts(&self) -> bool {
-        self.book.trusted(&self.project, &self.board)
-            || self.vouch.revision == self.libraries.revision && self.book.trusted(&self.vouch.base, &self.board)
+        self.book.trusted(&self.project, self.board())
+            || self.vouch.revision == self.libraries.revision && self.book.trusted(&self.vouch.base, self.board())
     }
     /// Remember trust for the project as it is now, if the user gave it.
     pub(crate) fn keep_trust(&mut self) {
         if self.trusts() {
-            let result = self.book.trust(&self.project, &self.board);
+            let result = self.book.trust(&self.project, self.board());
             self.report(result);
             self.vouch();
         }
@@ -145,12 +151,18 @@ impl App {
             return Ok(None);
         }
         let disk = self.book.open(&self.project.name).map_err(read)?;
-        let (next, names) = merge(&self.clean, &self.project, &disk, false);
+        let (next, names) = self.merged(&disk, false);
         if !names.is_empty() {
             return Ok(Some(Clash { disk, names, save: false, stamp }));
         }
         self.take_disk(disk, next, stamp)?;
         Ok(None)
+    }
+    /// A folder that does not say its board leaves the one that the project has.
+    fn merged(&self, disk: &Project, take_disk: bool) -> (Project, Vec<String>) {
+        let board = self.clean.board.or(self.assumed_board);
+        let known = |p: &Project| Project { board: p.board.or(board), ..p.clone() };
+        merge(&known(&self.clean), &self.project, &known(disk), take_disk)
     }
     fn take_disk(&mut self, disk: Project, next: Project, stamp: u64) -> Result<()> {
         next.check()?;
@@ -171,6 +183,7 @@ impl App {
         if !self.active.is_empty() && !self.project.has_text(&self.active) {
             self.active = self.project.main();
         }
+        self.assumed_board = self.clean.board.or(self.assumed_board);
         self.clean = disk;
         self.disk = Some(stamp);
         if !names.is_empty() {
@@ -191,7 +204,7 @@ impl App {
         false
     }
     pub(crate) fn settle(&mut self, clash: &Clash, take_disk: bool) -> Result<()> {
-        let (next, _) = merge(&self.clean, &self.project, &clash.disk, take_disk);
+        let (next, _) = self.merged(&clash.disk, take_disk);
         self.take_disk(clash.disk.clone(), next, clash.stamp)?;
         if clash.save && self.dirty() { self.save(None) } else { Ok(()) }
     }

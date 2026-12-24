@@ -364,7 +364,7 @@ impl Monitor {
         } else {
             self.worker.as_ref().filter(|w| w.interactive && !w.handle.is_finished()).map(|w| &w.op)
         };
-        let esp_mode = self.source.as_ref().and_then(|(_, board)| esp_uart_mode(board));
+        let esp_mode = self.source.as_ref().and_then(|(_, board)| esp_uart_mode(board.id));
         let board_hint = match &self.destination {
             super::Destination::Board(Some(tty)) => Some(format!("Connect to /dev/{tty} to send")),
             super::Destination::Board(None) => Some("Choose a USB port in the toolbar to send".to_owned()),
@@ -428,7 +428,7 @@ impl Monitor {
         let live_worker =
             physical.is_none() && self.worker.as_ref().is_some_and(|w| w.interactive && !w.handle.is_finished());
         let status = live_worker.then(|| {
-            let board = self.source.as_ref().map(|(_, b)| b.as_str()).unwrap_or_default();
+            let board = self.source.as_ref().map(|(_, b)| b.id).unwrap_or_default();
             let mode = esp_uart_mode(board);
             if !self.sample.ready {
                 (

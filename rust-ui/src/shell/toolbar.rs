@@ -256,7 +256,10 @@ impl App {
                 ui.id().with("board-pill"),
                 if board_enabled { Sense::click() } else { Sense::hover() },
             )
-            .on_hover_text(format!("Select board · {name}"));
+            .on_hover_text(match self.board().summary() {
+                Some(settings) => format!("Select board · {name}\n{settings}"),
+                None => format!("Select board · {name}"),
+            });
         if board_enabled && board_res.hovered() {
             p.rect_filled(board.shrink(1.), CornerRadius { nw: 1, sw: 1, ne: 0, se: 0 }, rgb(0x24262a));
         }
@@ -274,7 +277,7 @@ impl App {
             self.dialog = Some(Dialog::Board(crate::device::board_picker::Picker::new(self)));
         }
         p.vline(board.right() + 0.5, target.top() + 5. ..=target.bottom() - 5., SEP);
-        let sim_ok = embedded_lab::desktop::can_simulate(&self.board);
+        let sim_ok = embedded_lab::desktop::can_simulate(self.board().id);
         let port_res = ui
             .interact(
                 port_rect,
@@ -404,7 +407,7 @@ impl App {
             self.upload_primary(ui, &p, run, compact_run);
             return;
         }
-        let simulates = embedded_lab::desktop::can_simulate(&self.board);
+        let simulates = embedded_lab::desktop::can_simulate(self.board().id);
         let enabled = ui.is_enabled() && !self.monitor.busy() && simulates;
         let res = toolbar_action(ui, &p, run, "run", ToolbarKind::Simulator, "Run", Some("F5"), enabled);
         if res.clicked() && enabled {
@@ -413,7 +416,7 @@ impl App {
         let tip = if self.project.standalone_only() {
             crate::project::ESP_ADC_SIMULATION_LIMIT
         } else {
-            match embedded_lab::desktop::family(&self.board).filter(|_| simulates) {
+            match simulates.then(|| self.board().family()) {
                 Some(Family::Esp32) => "Run in QEMU simulator · F5",
                 Some(Family::Avr) => "Run in the simulator · F5",
                 None => "No simulator for this board · Build only",
@@ -423,7 +426,7 @@ impl App {
     }
     /// The Upload primary that replaces Run while a USB board is the destination.
     pub(super) fn upload_primary(&mut self, ui: &mut Ui, p: &Painter, rect: Rect, compact: bool) {
-        let supported = embedded_lab::desktop::supports_upload(&self.board);
+        let supported = embedded_lab::desktop::supports_upload(self.board().id);
         let enabled =
             ui.is_enabled() && supported && !self.monitor.busy() && !self.upload_busy() && self.agent.ready();
         let res = toolbar_action(

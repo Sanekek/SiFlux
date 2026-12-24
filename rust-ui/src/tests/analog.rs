@@ -6,7 +6,7 @@ fn live_analog_window() {
     assert!(std::env::var_os("SIFLUX_TOOLS").is_some());
     let (_fixture, mut app, ctx) = desktop();
     app.new_project("Analog");
-    let snapshot = app.project.snapshot("uno", true, None).unwrap();
+    let snapshot = app.project.snapshot(named("uno"), true, None).unwrap();
     app.start_build(&ctx, snapshot);
     let until = Instant::now() + Duration::from_secs(60);
     let wait = |app: &mut App, high: bool| {
@@ -44,20 +44,21 @@ fn live_analog_window() {
 #[test]
 fn analog_examples_match_the_avr_board() {
     let (_fixture, mut app, _) = desktop();
-    for (id, _) in embedded_lab::desktop::board_labels() {
-        if embedded_lab::desktop::check_pin(&id) != Some("D13") {
+    for board in embedded_lab::desktop::all_boards() {
+        if embedded_lab::desktop::check_pin(board.id) != Some("D13") {
             continue;
         }
-        app.board = id.clone();
+        app.new_project("Sketch");
+        app.select_board(board).unwrap();
         app.new_project("Analog");
-        assert_eq!(app.board, id);
-        app.project.snapshot(&id, true, None).unwrap();
+        assert_eq!(app.board(), board);
+        app.project.snapshot(board, true, None).unwrap();
         let info = app.project.check().unwrap().unwrap();
         assert_eq!(info["interactive"]["adc"]["mask"], 1);
     }
     app.new_project("Light");
-    assert_eq!(app.board, "mega2560");
-    app.project.snapshot("mega2560", true, None).unwrap();
+    assert_eq!(app.board().id, "mega2560");
+    app.project.snapshot(named("mega2560"), true, None).unwrap();
     assert_eq!(app.project.check().unwrap().unwrap()["interactive"]["adc"]["mask"], 1 << 15);
 }
 
@@ -67,10 +68,9 @@ fn esp_analog_examples_follow_every_profile_and_solve_standalone() {
     use embedded_lab::desktop::{EspAdc, esp_adc_pin, wiring_kind};
     let fixture = Fixture::new();
     let book = fixture.book();
-    let boards: Vec<_> = embedded_lab::desktop::board_labels()
-        .into_iter()
-        .filter(|(id, _)| wiring_kind(id).is_some_and(|kind| kind.starts_with("ESP ")))
-        .map(|(id, _)| id)
+    let boards: Vec<_> = embedded_lab::desktop::all_boards()
+        .map(|board| board.id)
+        .filter(|id| wiring_kind(id).is_some_and(|kind| kind.starts_with("ESP ")))
         .collect();
     assert_eq!(boards.len(), 9);
     assert_eq!(
@@ -124,10 +124,10 @@ fn esp_analog_examples_follow_every_profile_and_solve_standalone() {
                 }
             }
             assert_eq!(
-                project.snapshot(board, true, None).unwrap().requirement,
+                project.snapshot(named(board), true, None).unwrap().requirement,
                 embedded_lab::desktop::Requirement::Esp
             );
-            let build_only = project.snapshot(board, false, None).unwrap();
+            let build_only = project.snapshot(named(board), false, None).unwrap();
             assert!(!build_only.simulate, "{board} {key}");
             let encoded = serde_json::to_string(&project).unwrap();
             assert_eq!(serde_json::from_str::<Project>(&encoded).unwrap(), project);
@@ -139,7 +139,7 @@ fn esp_analog_examples_follow_every_profile_and_solve_standalone() {
             assert_eq!(reopened, project, "{board} {key}");
             assert!(!reopened.standalone_only(), "{board} {key}");
             assert_eq!(
-                reopened.snapshot(board, true, None).unwrap().requirement,
+                reopened.snapshot(named(board), true, None).unwrap().requirement,
                 embedded_lab::desktop::Requirement::Esp
             );
         }
@@ -155,9 +155,9 @@ fn esp_analog_examples_follow_every_profile_and_solve_standalone() {
 fn the_circuit_tab_reads_analog_inputs_on_every_board() {
     let (_fixture, mut app, ctx) = desktop();
     app.panes.layout.output_height = Some(400.);
-    app.select_board("esp32s3".into()).unwrap();
+    app.select_board(named("esp32s3")).unwrap();
     app.new_project("ESP32 Potentiometer");
-    assert_eq!(app.board, "esp32s3");
+    assert_eq!(app.board().id, "esp32s3");
     sidebar_click(&mut app, &ctx, "Pin inspector");
     dialog_click(&mut app, &ctx, "GPIO1");
     let pins = dialog_labels(&mut app, &ctx);
@@ -200,7 +200,7 @@ fn the_circuit_tab_reads_analog_inputs_on_every_board() {
 #[test]
 fn tools_menu_opens_esp_analog_examples_for_the_selected_board() {
     let (_fixture, mut app, ctx) = desktop();
-    app.select_board("esp32s2".into()).unwrap();
+    app.select_board(named("esp32s2")).unwrap();
     frame(&mut app, &ctx, vec![]);
     let tools = text_shapes(frame(&mut app, &ctx, vec![]))
         .find_map(|(text, rect, clip)| (text == "Tools" && clip.contains_rect(rect)).then(|| rect.center()))
@@ -212,7 +212,7 @@ fn tools_menu_opens_esp_analog_examples_for_the_selected_board() {
         "{menu}"
     );
     dialog_click(&mut app, &ctx, "ESP32 potentiometer divider");
-    assert_eq!(app.board, "esp32s2");
+    assert_eq!(app.board().id, "esp32s2");
     assert_eq!(app.project.graph.as_ref().unwrap()["parts"]["uno"], "ESP esp32s2");
     assert_eq!(app.project.graph.as_ref().unwrap()["parts"]["RV1"], "Potentiometer");
     let mut menu = || {
@@ -226,7 +226,7 @@ fn tools_menu_opens_esp_analog_examples_for_the_selected_board() {
     let photoresistor = menu();
     assert!(photoresistor.contains("ESP32 photoresistor divider"), "{photoresistor}");
     dialog_click(&mut app, &ctx, "ESP32 photoresistor divider");
-    assert_eq!(app.board, "esp32s2");
+    assert_eq!(app.board().id, "esp32s2");
     assert_eq!(app.project.graph.as_ref().unwrap()["parts"]["uno"], "ESP esp32s2");
     assert_eq!(app.project.graph.as_ref().unwrap()["parts"]["LDR1"], "Photoresistor");
 }
@@ -275,8 +275,8 @@ fn standalone_marker_is_validated_hidden_and_cannot_run_check() {
     let mut build = answer();
     build["action"] = json!("build");
     app.receive_agent(&build.to_string()).unwrap();
-    assert_eq!(matches!(app.agent.build, Some((_, ref board, false)) if board == "esp32"), BUILDS_ESP32);
-    app.agent.build = Some((app.project.clone(), app.board.clone(), true));
+    assert_eq!(matches!(app.agent.build, Some((_, ref board, false)) if board.id == "esp32"), BUILDS_ESP32);
+    app.agent.build = Some((app.project.clone(), app.board(), true));
     let error = app.trust_agent_build(ctx.clone()).unwrap_err().to_string();
     assert_eq!(error, crate::project::ESP_ADC_SIMULATION_LIMIT);
     assert!(!app.monitor.busy());
@@ -368,15 +368,14 @@ fn standalone_esp_analog_rejects_every_live_ui_path_and_keeps_build_analog() {
 fn ordinary_esp_digital_circuits_on_adc_pins_stay_available() {
     let fixture = Fixture::new();
     let book = fixture.book();
-    let profiles: Vec<_> = embedded_lab::desktop::board_labels()
-        .into_iter()
-        .map(|(id, _)| id)
+    let profiles: Vec<_> = embedded_lab::desktop::all_boards()
+        .map(|board| board.id)
         .filter(|id| embedded_lab::desktop::wiring_kind(id).is_some_and(|kind| kind.starts_with("ESP ")))
         .collect();
     assert_eq!(profiles.len(), 9);
     for (index, board) in profiles.into_iter().enumerate() {
         for key in ["ESP32 Potentiometer", "ESP32 Photoresistor"] {
-            let mut project = Project::new_for(key, Some(&board));
+            let mut project = Project::new_for(key, Some(board));
             project.graph.as_mut().unwrap().as_object_mut().unwrap().remove("esp_adc");
             assert!(!project.standalone_only());
             let checked = project.check().unwrap().unwrap();
@@ -388,7 +387,7 @@ fn ordinary_esp_digital_circuits_on_adc_pins_stay_available() {
                 project.main(),
                 format!("void setup() {{ pinMode({pin}, INPUT); }}\nvoid loop() {{ digitalRead({pin}); }}\n"),
             );
-            let snapshot = project.snapshot(&board, true, None).unwrap();
+            let snapshot = project.snapshot(named(board), true, None).unwrap();
             assert_eq!(snapshot.requirement, embedded_lab::desktop::Requirement::Esp);
             assert!(snapshot.project.firmware().any(|(name, _)| name.ends_with(".ino")));
             let mut saved = project.clone();
@@ -402,7 +401,7 @@ fn ordinary_esp_digital_circuits_on_adc_pins_stay_available() {
         ("GPIO LED", embedded_lab::desktop::Requirement::Avr),
     ] {
         let avr = Project::new(kind);
-        assert_eq!(avr.snapshot("uno", true, None).unwrap().requirement, requirement);
+        assert_eq!(avr.snapshot(named("uno"), true, None).unwrap().requirement, requirement);
     }
 }
 

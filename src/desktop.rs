@@ -5,8 +5,8 @@ pub mod capture;
 #[cfg_attr(not(target_os = "linux"), path = "desktop/ports/unavailable.rs")]
 pub mod ports;
 pub mod serial;
-pub use crate::boards::Family;
-use crate::boards::{self, Board};
+use crate::boards;
+pub use crate::boards::{Board, Choice, Family, Setting};
 pub use crate::design::{
     ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, Handle, Start,
     analog, analog_only, board_pin, describe, esp_adc, esp_adc_capability, esp_adc_pin, esp_gpio_direction,
@@ -173,7 +173,7 @@ pub use crate::live::{can_simulate, check_pin};
 
 impl Sketch {
     pub(crate) fn parse(input: &[u8]) -> Result<Self> {
-        let sketch: Sketch = serde_json::from_slice(input)?;
+        let mut sketch: Sketch = serde_json::from_slice(input)?;
         let count = crate::design::gpio_count(sketch.board.id);
         let esp = crate::design::esp_gpio(sketch.board.id);
         if let Some(graph) = &sketch.circuit {
@@ -238,6 +238,9 @@ impl Sketch {
             }
         }
         crate::library::check_all(&sketch.libraries)?;
+        if sketch.simulate {
+            sketch.board = sketch.board.simulated();
+        }
         Ok(sketch)
     }
 }
@@ -356,27 +359,14 @@ pub fn replay(slow: bool) -> Result<Value> {
     Ok(measurement(&serde_json::from_slice(trace)?, uart, "Replay · SiFlux AVR"))
 }
 
-/// Every board profile, as JSON.
+/// Every board, as JSON.
 pub fn boards() -> Value {
-    json!(boards::all().collect::<Vec<_>>())
+    all_boards().map(|b| json!({"id":b.id,"name":b.name,"processor":b.processor})).collect()
 }
 
-/// Board picker metadata. The short ID remains the only build request input.
-#[derive(Clone, Copy)]
-pub struct BoardProfile {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub processor: &'static str,
-    pub family: Family,
-}
-
-pub fn board_profiles() -> impl Iterator<Item = BoardProfile> {
-    boards::all().map(|b| BoardProfile { id: b.id, name: b.name, processor: b.processor, family: b.family() })
-}
-
-pub fn board_labels() -> Vec<(String, String)> {
-    board_profiles().map(|b| (b.id.into(), format!("{} {}", b.name, b.processor).trim_end().into())).collect()
-}
+/// Every board, with standard settings.
+pub use boards::all as all_boards;
+pub use boards::find as find_board;
 
 /// True for an ESP input-only pin (valid GPIO with no output driver).
 pub fn input_only_gpio(board: &str, pin: u8) -> bool {

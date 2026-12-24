@@ -238,7 +238,7 @@ fn builds_are_kept_with_the_reply_they_belong_to() {
     let failed = json!({"error":"Compile failed","log":"<sketch>/blink.ino:1:6: error: expected initializer"});
     let built = json!({"board":"uno","compiler_output":"<sketch>/blink.ino:1:1: warning: unused"});
     let run = |app: &mut App, result: &Value| {
-        app.monitor.pretend_result(&app.project, &app.board, result.clone());
+        app.monitor.pretend_result(&app.project, app.board(), result.clone());
         app.note_build(true);
     };
     // Another project says nothing about this reply.

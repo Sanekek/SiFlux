@@ -105,7 +105,7 @@ impl App {
             serial: self.monitor.tab == 2,
             baud: self.monitor.baud,
             zoom: self.monitor.zoom,
-            board: self.sketch_board.clone(),
+            board: self.sketch_board.to_string(),
             model: self.agent.remembered_model(),
             effort: self.agent.effort.unwrap_or_default().into(),
             provider: self.agent.provider.id().into(),
@@ -142,9 +142,9 @@ impl App {
             self.monitor.baud = prefs.baud;
         }
         self.monitor.zoom = prefs.zoom;
-        if self.profiles.iter().any(|(id, _)| id == &prefs.board) {
-            self.board.clone_from(&prefs.board);
-            self.sketch_board = prefs.board;
+        if let Ok(board) = prefs.board.parse() {
+            self.sketch_board = board;
+            (self.project.board, self.clean.board) = (Some(board), Some(board));
         }
         let provider = Provider::from_id(&prefs.provider).unwrap_or_default();
         self.agent.provider = provider;

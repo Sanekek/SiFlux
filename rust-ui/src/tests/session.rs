@@ -144,7 +144,7 @@ fn a_project_that_is_gone_does_not_stop_the_start() {
 fn trust_lasts_while_only_the_user_edits() {
     let (fixture, mut app, ctx, dir) = saved();
     assert!(!app.trusts());
-    app.book.trust(&app.project, "uno").unwrap();
+    app.book.trust(&app.project, named("uno")).unwrap();
     app.keep_trust();
     // Typing, new files, other names and saving.
     type_at_end(&mut app, "// one");
@@ -153,10 +153,10 @@ fn trust_lasts_while_only_the_user_edits() {
         *name = "other.h".into();
     }
     dialog_click(&mut app, &ctx, "Rename");
-    assert!(app.trusts() && !app.book.trusted(&app.project, "uno"));
-    app.board = "mega".into();
+    assert!(app.trusts() && !app.book.trusted(&app.project, named("uno")));
+    app.select_board(named("mega2560")).unwrap();
     assert!(!app.trusts(), "another board");
-    app.board = "uno".into();
+    app.select_board(named("uno")).unwrap();
     app.save(None).unwrap();
     app.save(Some("Second")).unwrap();
     assert!(app.trusts());
@@ -174,7 +174,7 @@ fn trust_lasts_while_only_the_user_edits() {
     app.keep_trust();
     assert!(!app.trusts(), "nothing to keep");
     // The user looked at it again.
-    app.book.trust(&app.project, "uno").unwrap();
+    app.book.trust(&app.project, named("uno")).unwrap();
     app.keep_trust();
     type_at_end(&mut app, "// three");
     assert!(app.trusts());
@@ -190,7 +190,7 @@ fn trust_lasts_while_only_the_user_edits() {
 #[test]
 fn an_edit_of_an_assistant_asks_for_trust_again() {
     let (_fixture, mut app, ctx) = desktop();
-    app.book.trust(&app.project, "uno").unwrap();
+    app.book.trust(&app.project, named("uno")).unwrap();
     app.vouch();
     let main = app.active.clone();
     let before = app.project.files[&main].clone();

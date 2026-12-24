@@ -16,7 +16,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Without the time that the bytes of the program take.
 const TIMEOUT: Duration = Duration::from_secs(360);
+/// What 115200 baud carries in a second, with some spare.
+const BYTES_PER_SECOND: u64 = 8_000;
 const REGION_COUNT: usize = 4;
 const VERIFIED_LINE: &str = "Hash of data verified.";
 
@@ -86,7 +89,8 @@ pub(super) fn run(
     lease: Lease,
     progress: impl FnMut(Progress),
 ) -> Outcome {
-    attempt(control, root, Path::new(SYS), lease, Backend::Installed, TIMEOUT, progress)
+    let timeout = TIMEOUT + Duration::from_secs(lease.payload.bytes() / BYTES_PER_SECOND);
+    attempt(control, root, Path::new(SYS), lease, Backend::Installed, timeout, progress)
 }
 
 fn attempt(

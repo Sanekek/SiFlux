@@ -9,7 +9,7 @@ mod unit;
 
 use crate::{
     Result,
-    boards::{self, Family},
+    boards::{Board, Family},
     live,
     process::Control,
 };
@@ -46,7 +46,8 @@ pub type Files = BTreeMap<String, Arc<String>>;
 pub struct Project {
     /// Higher with every change.
     pub version: u64,
-    pub board: String,
+    /// Missing before the first project.
+    pub board: Option<Board>,
     /// The file with `setup` and `loop`.
     pub main: String,
     pub files: Files,
@@ -362,7 +363,7 @@ impl Worker {
 
     /// Bring clangd up to date, and start it if it does not run. False if it cannot.
     fn update(&mut self) -> bool {
-        if self.stopped || self.project.board.is_empty() {
+        if self.stopped || self.project.board.is_none() {
             return false;
         }
         if self.session.is_none() {
@@ -383,16 +384,16 @@ impl Worker {
     }
 
     fn open(&mut self) -> Result<Session> {
-        let board = boards::find(&self.project.board).ok_or("Unknown board")?;
+        let board = self.project.board.ok_or("No project yet")?;
         let folder = session::Folder::new()?;
-        let flags = match self.flags.get(board.id) {
+        let flags = match self.flags.get(&board.to_string()) {
             Some(flags) => flags.clone(),
             None => {
                 let flags = match &self.program.flags {
                     Some(flags) => flags.clone(),
                     None => flags::read(&self.control, &self.program.tools, board, folder.path())?,
                 };
-                self.flags.entry(board.id.into()).or_insert(Arc::new(flags)).clone()
+                self.flags.entry(board.to_string()).or_insert(Arc::new(flags)).clone()
             }
         };
         self.runs += 1;

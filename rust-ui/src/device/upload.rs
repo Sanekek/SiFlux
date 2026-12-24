@@ -6,9 +6,12 @@ use crate::{
     theme::{INK, MUTED, PAPER, SEP, TEAL, rgb},
 };
 use eframe::egui::*;
-use embedded_lab::desktop::ports::{
-    Port,
-    upload::{Decision, Firmware, Interrupted, Outcome, Progress, Review, Upload, recover_upload},
+use embedded_lab::desktop::{
+    Board,
+    ports::{
+        Port,
+        upload::{Decision, Firmware, Interrupted, Outcome, Progress, Review, Upload, recover_upload},
+    },
 };
 use std::{
     sync::{
@@ -68,7 +71,7 @@ impl App {
         if self.monitor.busy() || self.upload_busy() || !self.agent.ready() || !self.finish_fields() {
             return;
         }
-        if !embedded_lab::desktop::supports_upload(&self.board) {
+        if !embedded_lab::desktop::supports_upload(self.board().id) {
             self.dialog = Some(Dialog::Info(
                 "Upload unavailable",
                 "Choose a supported classic AVR or ESP32 board in the board picker.",
@@ -97,7 +100,7 @@ impl App {
             self.start_device_check(ctx, port, firmware);
             return;
         }
-        let snapshot = self.project.snapshot(&self.board, false, None);
+        let snapshot = self.project.snapshot(self.board(), false, None);
         self.begin_snapshot(ctx, snapshot.map(|snapshot| Snapshot { for_upload: true, ..snapshot }));
     }
 
@@ -474,14 +477,14 @@ enum Choice {
 
 struct ConfirmTarget<'a> {
     sketch: &'a str,
-    board_name: &'a str,
+    board: Board,
     port: &'a Port,
     location: &'a str,
     manifest: &'a serde_json::Value,
 }
 
 fn confirmation(ui: &mut Ui, target: &ConfirmTarget<'_>, checked: &mut bool, details: &mut bool) -> Choice {
-    let ConfirmTarget { sketch, board_name, port, location, manifest } = *target;
+    let ConfirmTarget { sketch, board, port, location, manifest } = *target;
     let regions = manifest["regions"].as_array().map(Vec::as_slice).unwrap_or_default();
     let esp = manifest["chip_id"].is_u64();
     let mcu = manifest["mcu"].as_str().unwrap_or_default();
@@ -492,17 +495,17 @@ fn confirmation(ui: &mut Ui, target: &ConfirmTarget<'_>, checked: &mut bool, det
         format!("{end} bytes · No chip erase")
     };
 
-    target_card(
-        ui,
-        &[
-            ("Sketch", format!("{sketch} · {size_summary}"), true),
-            ("Port", format!("/dev/{} · {} (USB {location})", port.tty, friendly_bridge(port)), false),
-        ],
-    );
+    let mut rows = vec![
+        ("Sketch", format!("{sketch} · {size_summary}"), true),
+        ("Port", format!("/dev/{} · {} (USB {location})", port.tty, friendly_bridge(port)), false),
+    ];
+    rows.extend(board.summary().map(|settings| ("Settings", settings, false)));
+    target_card(ui, &rows);
 
     ui.label(
         RichText::new(format!(
-            "Replaces the sketch on {board_name} and restarts the board. Close other serial tools first."
+            "Replaces the sketch on {} and restarts the board. Close other serial tools first.",
+            board.label()
         ))
         .color(MUTED)
         .size(12.),
@@ -696,9 +699,8 @@ impl Flow {
                         }
                         let (port, location, manifest) = review.target();
                         let sketch = app.project.main();
-                        let board_name = app.board_name().to_owned();
                         let target =
-                            ConfirmTarget { sketch: &sketch, board_name: &board_name, port, location, manifest };
+                            ConfirmTarget { sketch: &sketch, board: review.board(), port, location, manifest };
                         match confirmation(ui, &target, checked, details) {
                             Choice::Wait => return true,
                             Choice::Cancel => return false,
@@ -722,6 +724,7 @@ impl Flow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::named;
     use crate::theme;
     use embedded_lab::desktop::ports::Inventory;
     use serde_json::json;
@@ -786,7 +789,7 @@ mod tests {
             let p = port();
             let target = ConfirmTarget {
                 sketch: "Sketch.ino",
-                board_name: "Arduino Mega 2560",
+                board: named("mega2560"),
                 port: &p,
                 location: "1-2",
                 manifest: &manifest,
@@ -809,6 +812,7 @@ mod tests {
         for expected in ["ttyUSB0", "CH340", "USB 1-2", "253952", "atmega2560"] {
             assert!(find(&labels, expected).y < 520.);
         }
+        assert!(labels.iter().all(|(s, _)| s != "Settings"));
         // Expand details to inspect both SHA-256 digests.
         let toggle = find(&labels, "Firmware & USB details");
         let _ = draw(Some(toggle));
@@ -891,7 +895,7 @@ mod tests {
         let p = port();
         let target = ConfirmTarget {
             sketch: "Sketch.ino",
-            board_name: "ESP32 Dev Module",
+            board: named("esp32:PSRAM=enabled,PartitionScheme=no_ota"),
             port: &p,
             location: "1-2",
             manifest: &manifest,
@@ -910,6 +914,8 @@ mod tests {
             "partitions",
             "ota",
             "application",
+            "Settings",
+            "PSRAM On, App space 2 MB · 1.9 MB files",
         ] {
             assert!(labels.iter().any(|(s, _)| s.contains(expected)), "{expected} missing in {labels:?}");
         }

@@ -94,6 +94,30 @@ the code, such as `LED` or `13`, and the wire and its parts light up. Point at a
 part or a wire, and the code that uses its pin lights up. This follows constants,
 lists and common calls. Pins that a sketch works out while it runs stay dark.
 
+## Board settings
+
+Click the board in the toolbar to select another one. ESP32 boards come with
+different modules, so they also have settings there. Read yours on the metal cover
+of the module: **N16R8** means 16 MB of flash and 8 MB of PSRAM.
+
+| Setting | Values | Boards |
+| --- | --- | --- |
+| PSRAM | Off, On. S3: Off, QSPI (R2), OPI (R8, R16) | ESP32, S2, S3 |
+| Flash size | 4, 8, 16 MB. S3 also 32 MB | ESP32, S2, S3, C3, C6 |
+| Flash mode | QIO, DIO. S3 also OPI, with OPI PSRAM | The same and ESP32-CAM |
+| App space | Room for the program, a second copy for updates over Wi-Fi, and files | The same, ESP32-CAM and LOLIN32 |
+| Serial | USB-UART chip, built-in USB | S2, S3, C3, C6 |
+
+- Changed settings have a yellow outline, and **Reset** brings back the standard.
+  SiFlux only offers what goes together.
+- They count for builds, uploads and the code helper.
+  [The simulator](simulation.md#boards) keeps standard settings.
+- ESP32-CAM always has PSRAM. NodeMCU-32S, DOIT and AVR boards have no settings.
+
+Every project remembers its board and settings in `siflux.json`. A circuit has a
+board of its own, which counts more. Without either, a project opens with the board
+that you used last.
+
 ## Building
 
 Builds and simulations run local tools **without a sandbox**. The trust prompt

@@ -64,7 +64,7 @@ fn live_inspector_switches_views_and_preserves_contact_state_on_inspection() {
     assert!(dialog_labels(&mut app, &ctx).contains("Closed"));
     tool_click(&mut app, &ctx, "Pause");
     assert!(dialog_labels(&mut app, &ctx).contains("Paused"));
-    app.monitor.source = Some((original.clone(), "different".into()));
+    app.monitor.source = Some((original.clone(), named("nano")));
     assert!(dialog_labels(&mut app, &ctx).contains("Previous snapshot"));
     app.monitor.sample = Default::default();
     frame(&mut app, &ctx, vec![]);
@@ -218,7 +218,7 @@ fn inspector_opens_matching_captures_and_suppresses_stale_pin_links() {
     };
     let (_fixture, mut app, ctx) = desktop();
     app.new_project("RGB");
-    app.monitor.source = Some((app.project.clone(), app.board.clone()));
+    app.monitor.source = Some((app.project.clone(), app.board()));
     app.monitor.analyzer.append(Capture {
         channels: vec![Channel { pin: "D2".into(), part: "b".into(), signal: Signal::Input(2) }],
         points: vec![Point { tick: 0, sample: Sample { ready: true, ..Default::default() }, gap: false }],
@@ -236,7 +236,7 @@ fn inspector_opens_matching_captures_and_suppresses_stale_pin_links() {
         labels.contains("Changes between samples may be missing") && !labels.contains("No changes"),
         "{labels}"
     );
-    app.monitor.source = Some((app.project.clone(), "different".into()));
+    app.monitor.source = Some((app.project.clone(), named("nano")));
     let labels = dialog_labels(&mut app, &ctx);
     assert!(!labels.contains("Previous snapshot") && !labels.contains("Analyzer"));
 }
@@ -403,7 +403,7 @@ fn analyzer_signals_have_the_colors_of_their_wires() {
     };
     let (_fixture, mut app, ctx) = desktop();
     app.new_project("RGB");
-    app.monitor.source = Some((app.project.clone(), app.board.clone()));
+    app.monitor.source = Some((app.project.clone(), app.board()));
     let pins = [2, 3, 5, 8];
     let point = |n: u64| {
         let sample = Sample { ready: true, outputs: !0, levels: u128::from(n % 2) * u128::MAX, adc_mv: None };
@@ -434,7 +434,7 @@ fn analyzer_signals_have_the_colors_of_their_wires() {
     );
     assert_eq!(values(&mut app), wires);
     // Another circuit does not change what ran.
-    app.monitor.source = Some((app.project.clone(), "different".into()));
+    app.monitor.source = Some((app.project.clone(), named("nano")));
     app.canvas = crate::canvas::Canvas::default();
     assert_eq!(values(&mut app), wires);
 }

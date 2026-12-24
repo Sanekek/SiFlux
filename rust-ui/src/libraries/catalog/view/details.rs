@@ -47,7 +47,7 @@ impl App {
         }
 
         // Board compatibility and retirement warnings stay pinned above controls.
-        let board = architecture(&self.board);
+        let board = architecture(self.board());
         if let Some((.., entry)) = known {
             if entry.retired {
                 warn_banner(ui, "Arduino has retired this library.");
@@ -328,7 +328,7 @@ impl App {
                 }
             }
 
-            let board = architecture(&self.board);
+            let board = architecture(self.board());
             let short_url = website(url);
             let details_summary = if let Some((.., entry)) = known {
                 let mut parts = Vec::new();

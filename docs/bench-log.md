@@ -443,3 +443,33 @@ disconnect released `/dev/ttyUSB0`. Closing without acknowledging
 remains covered by the widget test
 `upload_recovery_waits_for_dialog_and_acknowledgement`. Physical AVR
 crash recovery, storage failure and independent readback remain untested.
+
+**Board settings on an ESP32-S3 · 2026-12-24, Linux x86-64.** The operator
+connected an unwired board with an ESP32-S3-WROOM-1 (revision v0.2, 16 MB quad
+flash, 8 MB embedded PSRAM) and a W5500 Ethernet chip through its built-in USB
+(`303a:1001`). SiFlux does not upload there yet. A temporary test built the
+[settings sketch](../fixtures/bench/esp32s3-settings.ino) with the Rust engine,
+and esptool 5.3.1 wrote the four regions of its manifest from the command line,
+with the flash options that the app uses. It verified all of them in every run.
+The sketch then reported over USB:
+
+| Settings | PSRAM | Program room | Files | Serial on USB |
+|---|---|---|---|---|
+| OPI, 16 MB, `app3M_fat9M_16MB`, built-in USB, 2.6 MB program | 8 MB | 3 MB ×2 | FAT, 9.8 MB | Yes |
+| Standard | None | 1.25 MB ×2 | SPIFFS, 1.3 MB | No |
+| OPI, 16 MB, DIO, `fatflash`, built-in USB | 8 MB | 2 MB ×2 | FAT, 11.7 MB | Yes |
+| QSPI, which this module does not have, built-in USB | None | 1.25 MB ×2 | SPIFFS, 1.3 MB | Yes |
+| OPI, 8 MB, `default_8MB` | 8 MB | 3.2 MB ×2 | SPIFFS, 1.4 MB | No |
+| OPI, `huge_app`, built-in USB | 8 MB | 3 MB | SPIFFS, 0.8 MB | Yes |
+
+Each run with PSRAM wrote and read back 8,257,524 bytes without an error. Files
+were written and read in all six, DIO was active only where it was picked, and
+the W5500 answered. No cable was connected, so Ethernet traffic is untested. The
+sketch always reports the 16 MB of the chip, also in builds for less. The flash
+size of a build is known from its bootloader only. Afterwards the board got its
+earlier flash contents back, verified by esptool. The approval, upload and serial
+monitor of the app were not exercised.
+
+- First run `desktop-f54979cdfbf09dbc522572d83cf70d5f`
+- Source SHA-256 `0aa74549752aa67ab97ac60e0a70ab9952cc967231ebbe81ed40bc4dd426f5ea`
+- Its application SHA-256 `842e9f036b135b5c563565b4afcc83eabc95eb79421ea9a8e96a2b5ab1e7fc75`

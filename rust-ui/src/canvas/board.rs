@@ -462,7 +462,7 @@ mod tests {
 
     #[test]
     fn compact_defaults_and_slot_growth_for_every_profile() {
-        for p in embedded_lab::desktop::board_profiles() {
+        for p in embedded_lab::desktop::all_boards() {
             let Some(kind) = embedded_lab::desktop::wiring_kind(p.id) else { continue };
             let mut g = json!({"version":2,"parts":{"uno":kind},"layout":{"uno":[0,0]},"wires":[]});
             let mut canvas = Canvas::load(&g).unwrap();

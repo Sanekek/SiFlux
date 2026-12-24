@@ -5,7 +5,10 @@ use crate::{
     libraries::split_key,
 };
 use eframe::egui::Context;
-use embedded_lab::desktop::language::{self, Answer, Edits, Fix, Helper, News, Question, State};
+use embedded_lab::desktop::{
+    Board,
+    language::{self, Answer, Edits, Fix, Helper, News, Question, State},
+};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 /// What the window knows about the helper.
@@ -20,7 +23,7 @@ pub struct Link {
     /// The first number of the project that is open. What is older belongs to another one.
     first: u64,
     /// What was sent last: the revision, the board, the tab and the session of the editor.
-    sent: Option<(u64, String, String, u64)>,
+    sent: Option<(u64, Board, String, u64)>,
     asked: BTreeMap<u64, Asked>,
     last: u64,
 }
@@ -92,7 +95,7 @@ impl App {
                 }
             }
             // Another board may have what it needs.
-            if self.language.sent.as_ref().is_none_or(|(_, board, ..)| *board == self.board) {
+            if self.language.sent.as_ref().is_none_or(|(_, board, ..)| *board == self.board()) {
                 return;
             }
         }
@@ -117,7 +120,7 @@ impl App {
 
     /// The project, if it changed since the last time.
     pub(crate) fn code_to_read(&mut self) -> Option<language::Project> {
-        let now = (self.libraries.revision, self.board.clone(), self.active.clone(), self.editor.session);
+        let now = (self.libraries.revision, self.board(), self.active.clone(), self.editor.session);
         if self.language.sent.as_ref() == Some(&now) {
             return None;
         }
@@ -130,7 +133,7 @@ impl App {
         let libraries = self.project.libraries.iter();
         Some(language::Project {
             version: self.language.version,
-            board: self.board.clone(),
+            board: Some(self.board()),
             main: self.project.main(),
             files: files.collect(),
             libraries: libraries.filter_map(|l| Some((l.dir.clone(), l.files()?.clone()))).collect(),

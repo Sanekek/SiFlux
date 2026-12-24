@@ -362,6 +362,7 @@ fn about_shows_the_owner_and_the_license() {
 fn check_preview(title: &str, expected: &[&str]) {
     let scenario = *preview::SCENARIOS.iter().find(|s| s.title == title).unwrap();
     let (_fixture, mut app, ctx) = desktop();
+    let before = app.project.clone();
     app.open_preview(scenario);
     assert!(matches!(app.dialog, Some(Dialog::Preview(_))));
     let labels = dialog_labels(&mut app, &ctx);
@@ -369,7 +370,7 @@ fn check_preview(title: &str, expected: &[&str]) {
     for text in expected {
         assert!(labels.contains(text), "{text} missing from {labels}");
     }
-    assert_eq!(app.project, Project::new("Sketch"));
+    assert_eq!(app.project, before);
     assert!(app.draft_due.is_none() && !app.monitor.busy() && !app.agent.busy());
 }
 

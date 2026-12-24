@@ -33,7 +33,7 @@ use eframe::egui::*;
 use serde_json::{Value, json};
 
 use embedded_lab::{
-    desktop::{Family, packages},
+    desktop::{Board, Family, packages},
     platform::{Dir, create_dir},
 };
 use std::{
@@ -153,6 +153,11 @@ pub(crate) fn symlink(target: impl AsRef<Path>, path: impl AsRef<Path>) -> std::
     } else {
         std::os::windows::fs::symlink_file(target, path)
     };
+}
+
+/// A board with its settings, as `esp32s3:PSRAM=opi`.
+pub(crate) fn named(text: &str) -> Board {
+    text.parse().unwrap()
 }
 
 /// Removes a link to a folder, which Windows treats as a folder.

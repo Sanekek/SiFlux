@@ -34,9 +34,10 @@ fn shortcut_modifiers_select_the_requested_project_or_save_mode() {
         app.project.clone()
     };
     let shift = Modifiers::CTRL | Modifiers::SHIFT;
-    assert_eq!(press(shift, Key::N), Project::new("RGB"));
-    assert_eq!(press(Modifiers::CTRL | Modifiers::ALT, Key::N), Project::new("Circuit"));
-    assert_eq!(press(Modifiers::CTRL, Key::N), Project::new("Sketch"));
+    let new = |kind| Project { board: Some(named("uno")), ..Project::new(kind) };
+    assert_eq!(press(shift, Key::N), new("RGB"));
+    assert_eq!(press(Modifiers::CTRL | Modifiers::ALT, Key::N), new("Circuit"));
+    assert_eq!(press(Modifiers::CTRL, Key::N), new("Sketch"));
     press(shift, Key::S);
     assert!(matches!(app.dialog, Some(Dialog::Save(_, false))));
 }
@@ -73,14 +74,15 @@ fn f5_requests_approval_for_the_selected_supported_profile() {
         "esp32c6",
     ] {
         let (fixture, mut app, ctx) = desktop();
-        app.board = board.into();
+        let board = named(board);
+        app.select_board(board).unwrap();
         let mut press = || {
             let input = RawInput { events: vec![key(Key::F5, Modifiers::NONE)], ..Default::default() };
             let _ = ctx.run(input, |ctx| app.shortcuts(ctx));
             assert!(!app.monitor.busy());
             (app.dialog.take(), app.notice.clone())
         };
-        if embedded_lab::desktop::family(board) == Some(Family::Esp32) && !BUILDS_ESP32 {
+        if board.family() == Family::Esp32 && !BUILDS_ESP32 {
             let (dialog, notice) = press();
             assert!(dialog.is_none() && notice.contains("needs Linux for now"), "{notice}");
             continue;
@@ -100,7 +102,7 @@ fn a_build_asks_for_what_its_board_needs() {
         app.ask_build(&ctx, false, None);
         dialog_labels(app, &ctx)
     };
-    app.select_board("esp32".into()).unwrap();
+    app.select_board(named("esp32")).unwrap();
     // The compiler cannot work below a folder with spaces.
     TOOLS.set(Some(fixture.path().join("Tools")));
     let text = asked(&mut app);
@@ -119,10 +121,10 @@ fn a_build_asks_for_what_its_board_needs() {
     let text = asked(&mut app);
     assert!(text.contains("SiFlux downloads 1.4 GB from GitHub and needs 5.2 GB of space."), "{text}");
     // An AVR board needs less.
-    app.select_board("uno".into()).unwrap();
+    app.select_board(named("uno")).unwrap();
     assert!(asked(&mut app).contains("Trust this project?"));
     // The files of another version have to go first.
-    app.select_board("esp32".into()).unwrap();
+    app.select_board(named("esp32")).unwrap();
     fs::create_dir(root.join("esp32")).unwrap();
     let text = asked(&mut app);
     assert!(text.contains("not from this version") && !text.contains("Install for ESP32"), "{text}");
@@ -155,7 +157,7 @@ fn build_prompt_shows_local_errors_and_blocks_execution_if_trust_fails() {
     let (fixture, mut app, ctx) = desktop();
     app.project.files.insert("motor.h".into(), String::new());
     app.notice = "Unrelated board error".into();
-    let snapshot = app.project.snapshot("uno", false, None).unwrap();
+    let snapshot = app.project.snapshot(named("uno"), false, None).unwrap();
     app.dialog = Some(Dialog::Build(snapshot, None));
     let labels = dialog_labels(&mut app, &ctx);
     assert_eq!(labels.matches("Unrelated board error").count(), 1);
@@ -173,7 +175,7 @@ fn build_prompt_shows_local_errors_and_blocks_execution_if_trust_fails() {
     fs::create_dir(fixture.root().join(".rust-trust-Untitled")).unwrap();
     dialog_click(&mut app, &ctx, "Trust and build");
     assert!(dialog_labels(&mut app, &ctx).contains("Could not save trust"));
-    assert!(!app.monitor.busy() && !app.book.trusted(&app.project, &app.board));
+    assert!(!app.monitor.busy() && !app.book.trusted(&app.project, app.board()));
     frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
     assert!(app.dialog.is_none());
 }
@@ -181,28 +183,28 @@ fn build_prompt_shows_local_errors_and_blocks_execution_if_trust_fails() {
 #[test]
 fn simulation_prompt_identifies_the_run_and_cancels_without_trust() {
     let (_fixture, mut app, ctx) = desktop();
-    let snapshot = app.project.snapshot("uno", true, None).unwrap();
+    let snapshot = app.project.snapshot(named("uno"), true, None).unwrap();
     app.dialog = Some(Dialog::Build(snapshot, None));
     let labels = dialog_labels(&mut app, &ctx);
     for expected in ["Build and simulate", "Trust and run", "Run once"] {
         assert!(labels.contains(expected), "{expected} missing from {labels}");
     }
     dialog_click(&mut app, &ctx, "Cancel");
-    assert!(app.dialog.is_none() && !app.monitor.busy() && !app.book.trusted(&app.project, &app.board));
+    assert!(app.dialog.is_none() && !app.monitor.busy() && !app.book.trusted(&app.project, app.board()));
 }
 
 #[test]
 fn approval_bound_to_exact_board_and_inputs() {
     let fixture = Fixture::new();
     let mut app = fixture.app();
-    let snapshot = app.project.snapshot("uno", false, None).unwrap();
+    let snapshot = app.project.snapshot(named("uno"), false, None).unwrap();
     assert!(app.matches_snapshot(&snapshot));
     app.project.files.get_mut("AGENTS.md").unwrap().push(' ');
     assert!(!app.matches_snapshot(&snapshot));
     app.project.files.get_mut("AGENTS.md").unwrap().pop();
-    app.board = "nano".into();
+    app.select_board(named("nano")).unwrap();
     assert!(!app.matches_snapshot(&snapshot));
-    app.board = "uno".into();
+    app.select_board(named("uno")).unwrap();
     app.project.files.get_mut(&app.active).unwrap().push(' ');
     assert!(!app.matches_snapshot(&snapshot));
     app.dialog = Some(Dialog::Build(snapshot, None));
@@ -239,8 +241,8 @@ fn esp32_live_simulation_menu_shortcut_and_trust_labels() {
         ("esp32c6", "Run live in QEMU · bidirectional UART0 (FIFO-full RX)"),
         ("esp32s2", "Run live in QEMU · S2 prototype (UART TX only)"),
     ] {
-        app.select_board(board.into()).unwrap();
-        let snap = app.project.snapshot_live(board, None).unwrap();
+        app.select_board(named(board)).unwrap();
+        let snap = app.project.snapshot_live(app.board(), None).unwrap();
         assert!(snap.live && snap.simulate && !snap.probing);
         assert_eq!(snap.requirement, embedded_lab::desktop::Requirement::Esp);
         menu_click(&mut app, &ctx, "Project", "Run");
@@ -250,7 +252,7 @@ fn esp32_live_simulation_menu_shortcut_and_trust_labels() {
         assert!(app.dialog.is_none());
     }
     // Plain F5 triggers live mode on a plain ESP32 sketch.
-    app.select_board("esp32".into()).unwrap();
+    app.select_board(named("esp32")).unwrap();
     let _ = ctx.run(RawInput { events: vec![key(Key::F5, Modifiers::NONE)], ..Default::default() }, |ctx| {
         app.shortcuts(ctx)
     });

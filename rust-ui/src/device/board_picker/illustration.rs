@@ -1,7 +1,7 @@
 //! Stylized silhouettes for recognition only. Pin mapping belongs to the circuit canvas.
 use crate::theme::{PAPER, SEP, rgb, text};
 use eframe::egui::*;
-use embedded_lab::desktop::{BoardProfile, Family};
+use embedded_lab::desktop::{Board, Family};
 
 const PCB: Color32 = rgb(0x21383d);
 const EDGE: Color32 = rgb(0x709696);
@@ -9,17 +9,17 @@ const DARK: Color32 = rgb(0x121e22);
 const METAL: Color32 = rgb(0x87999b);
 const GOLD: Color32 = rgb(0xb6a883);
 
-pub(super) fn show(ui: &mut Ui, model: BoardProfile) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 123.), Sense::hover());
+pub(super) fn show(ui: &mut Ui, model: Board, height: f32) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let p = ui.painter().with_clip_rect(ui.clip_rect().intersect(r));
     p.rect(r, 3., PAPER, SEP, StrokeKind::Inside);
     for x in 0..(r.width() as usize / 13) {
-        for y in 0..9 {
+        for y in 0..(height as usize / 13) {
             p.circle_filled(r.min + vec2(8. + x as f32 * 13., 9. + y as f32 * 13.), 0.85, rgb(0x303236));
         }
     }
     let id = model.id;
-    let esp = model.family == Family::Esp32;
+    let esp = model.family() == Family::Esp32;
     let size = match id {
         "lilypad" => Vec2::splat(92.),
         "mega2560" => vec2(180., 94.),

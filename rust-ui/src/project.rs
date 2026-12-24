@@ -8,7 +8,7 @@ pub mod store;
 use crate::Result;
 use crate::debugger::Launch;
 use crate::libraries::{self, Library};
-use embedded_lab::desktop;
+use embedded_lab::desktop::{self, Board};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,13 +24,17 @@ pub struct Project {
     /// Sorted by folder ID. Omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub libraries: Vec<Library>,
+    /// The board that the user picked, with its settings. A circuit has the last word, see [`Self::target`].
+    /// Only folders from elsewhere leave it out. Once a project is open, it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<Board>,
 }
 
 /// The exact project and board shown for approval, plus the validated worker input.
 #[derive(Clone)]
 pub struct Snapshot {
     pub project: Project,
-    pub board: String,
+    pub board: Board,
     pub simulate: bool,
     pub live: bool,
     pub probing: bool,
@@ -75,6 +79,7 @@ const DOCUMENTS: &[&str] = &[
 /// Files of a project folder that hold something else than text the user edits.
 pub const CIRCUIT: &str = "circuit.json";
 pub const LOCK: &str = "siflux.lock";
+pub const SETTINGS: &str = "siflux.json";
 
 pub fn is_document(name: &str) -> bool {
     let kind = name.rsplit_once('.').map(|(_, kind)| kind.to_ascii_lowercase());
@@ -82,7 +87,7 @@ pub fn is_document(name: &str) -> bool {
         Some(kind) => DOCUMENTS.contains(&kind.as_str()),
         None => matches!(name, "README" | "LICENSE" | "Makefile"),
     };
-    known && !name.contains('/') && !name.starts_with('.') && name != CIRCUIT
+    known && !name.contains('/') && !name.starts_with('.') && name != CIRCUIT && name != SETTINGS
 }
 
 /// Windows gives these names to devices, whatever follows a dot.
@@ -122,7 +127,7 @@ impl Project {
         if example == "Blink" {
             files.insert("timing.h".into(), examples::BLINK_TIMING.into());
         }
-        Self { name: "Untitled".into(), files, graph, libraries: vec![] }
+        Self { name: "Untitled".into(), files, graph, libraries: vec![], board: None }
     }
     #[cfg(test)]
     pub fn legacy_divider(board: &str) -> Self {
@@ -136,6 +141,21 @@ impl Project {
     }
     pub fn main(&self) -> String {
         format!("{}.ino", self.name)
+    }
+    /// The board to build for, if the project says so. The one in the circuit counts, and has the settings
+    /// that the user picked for it.
+    pub fn target(&self) -> Option<Board> {
+        let Some(graph) = &self.graph else { return self.board };
+        let wired = graph["parts"]["uno"].as_str().and_then(desktop::wiring_board).and_then(desktop::find_board);
+        let wired = wired.unwrap_or_default();
+        Some(self.board.filter(|board| board.id == wired.id).unwrap_or(wired))
+    }
+    /// Equal in everything but the board and its settings.
+    pub fn same_work(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.files == other.files
+            && self.graph == other.graph
+            && self.libraries == other.libraries
     }
     pub fn rename(&mut self, name: &str) -> Result<()> {
         check_name(name)?;
@@ -304,15 +324,15 @@ impl Project {
     pub fn shared_files(&self) -> impl Iterator<Item = (&String, &String)> {
         self.files.iter().filter(|(name, _)| *name == AGENTS || desktop::is_source(name))
     }
-    pub fn snapshot(&self, board: &str, simulate: bool, probe: Option<u8>) -> Result<Snapshot> {
+    pub fn snapshot(&self, board: Board, simulate: bool, probe: Option<u8>) -> Result<Snapshot> {
         self.snapshot_with(board, simulate, false, probe, None)
     }
-    pub fn snapshot_live(&self, board: &str, debug: Option<Launch>) -> Result<Snapshot> {
+    pub fn snapshot_live(&self, board: Board, debug: Option<Launch>) -> Result<Snapshot> {
         self.snapshot_with(board, true, true, None, debug)
     }
     fn snapshot_with(
         &self,
-        board: &str,
+        board: Board,
         simulate: bool,
         live: bool,
         probe: Option<u8>,
@@ -339,7 +359,7 @@ impl Project {
         let requirement = desktop::simulator_requirement(&bytes)?;
         Ok(Snapshot {
             project: self.clone(),
-            board: board.into(),
+            board,
             simulate,
             live,
             probing: probe.is_some(),

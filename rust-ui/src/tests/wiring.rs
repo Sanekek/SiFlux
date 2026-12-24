@@ -226,7 +226,8 @@ fn circuit_review_matches_switch_fixture_and_keeps_edits_pending() {
     let mut graph: Value = serde_json::from_str(include_str!("../../../fixtures/button.json")).unwrap();
     graph["version"] = json!(2);
     base.graph = Some(graph);
-    app.replace(base.clone(), true).unwrap();
+    app.replace(base, true).unwrap();
+    let base = app.project.clone();
     let mut reply = answer();
     reply["parts"] = json!([
         {"id":"toggle","kind":"Switch","x":520,"y":50,"rotation":0,"value":""},
@@ -339,8 +340,8 @@ fn offline_wiring_review_works_with_both_sidebars_hidden() {
 fn missing_part_values_block_the_whole_reply_until_corrected() {
     let fixture = Fixture::new();
     let mut app = fixture.app();
-    let base = Project::new("Circuit");
-    app.replace(base.clone(), true).unwrap();
+    app.replace(Project::new("Circuit"), true).unwrap();
+    let base = app.project.clone();
     for (kind, unit, value) in [
         ("Potentiometer", "ohms", "10000"),
         ("Capacitor", "picofarads", "100000"),
@@ -396,7 +397,7 @@ fn last_circuit_diff_survives_sketch_changes_and_is_read_only() {
 fn compact_board_pin_menu_and_undo() {
     let (_fixture, mut app, ctx) = desktop();
     app.replace(Project::new("Circuit"), false).unwrap();
-    app.select_board("mega2560".into()).unwrap();
+    app.select_board(named("mega2560")).unwrap();
     frame(&mut app, &ctx, vec![]);
     let original = app.project.clone();
     let rail = app.canvas.test_pins["uno.5V"];
@@ -450,7 +451,7 @@ fn compact_board_pin_menu_and_undo() {
 fn pin_picker_adds_a_batch_and_keeps_compatible_layouts() {
     let (_fixture, mut app, ctx) = desktop();
     app.replace(Project::new("Circuit"), false).unwrap();
-    app.select_board("mega2560".into()).unwrap();
+    app.select_board(named("mega2560")).unwrap();
     frame(&mut app, &ctx, vec![]);
     let at = app.canvas.test_pins["uno.5V"] + vec2(150., 10.);
     right_click(&mut app, &ctx, at);
@@ -467,11 +468,11 @@ fn pin_picker_adds_a_batch_and_keeps_compatible_layouts() {
     frame(&mut app, &ctx, vec![Event::Text("3".into())]);
     frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
     assert!(!app.canvas.choosing_pin());
-    app.select_board("mega1280".into()).unwrap();
+    app.select_board(named("mega1280")).unwrap();
     frame(&mut app, &ctx, vec![]);
     assert!(app.canvas.test_pins.contains_key("uno.D53"));
     assert!(app.canvas.test_pins.contains_key("uno.D5"));
-    app.select_board("uno".into()).unwrap();
+    app.select_board(named("uno")).unwrap();
     frame(&mut app, &ctx, vec![]);
     assert_eq!(app.canvas.test_pins.len(), 3);
 }

@@ -47,12 +47,8 @@ pub(crate) fn preflight_esp(root: &Path, board: Board) -> Result<()> {
             "eab5c333330a4c6fbbcc789a3d833f8068c8cd75ff10ce4c708c625020b9cb65",
         )?;
     }
-    let (partition, expected) = if board.id == "esp32cam" {
-        ("huge_app.csv", "46c75a0243c80cae6a1a95cc28b47a29ff6c8239d370986c39332596758c17de")
-    } else {
-        ("default.csv", "2683fd26b661bc909dcb8a9f05723d36c4000f9396995941a278fda409b753f7")
-    };
-    verify(&core.join("tools/partitions").join(partition), expected)?;
+    let space = board.space().ok_or("Unsupported ESP32 profile")?;
+    verify(&core.join("tools/partitions").join(space.file), space.sha256)?;
     let (variant, digest) = match board.id {
         "esp32" | "esp32cam" => ("esp32", "4468b01f68155d1f5c8144c336ff1a702adfcd216e90528e52008f32d259cfd2"),
         "esp32s2" => ("esp32s2", "a7f9e86b1d787a78776002d36e78300c8bcb1667ea97837d9f567daa06f6113e"),
@@ -142,11 +138,15 @@ fn prepare_firmware_with_ota_hash(
     if boot.len() > 0x8000 - boot_offset
         || partitions.len() != 0xc00
         || partitions[64..72] != [0xaa, 0x50, 0, 0x10, 0, 0, 1, 0]
+        || u64::from(u32::from_le_bytes(partitions[72..76].try_into()?)) != board.flash_limit()
         || ota.len() != 0x2000
-        || app.len() > board.flash_limit as usize
-        || app.len() > u32::from_le_bytes(partitions[72..76].try_into()?) as usize
+        || app.len() as u64 > board.flash_limit()
     {
         return Err("Unexpected ESP32 flash layout".into());
+    }
+    // The bootloader refuses partitions that end after the flash it was made for.
+    if 1 << (boot[3] >> 4) != board.flash_megabytes() {
+        return Err("The ESP32 bootloader was made for another flash size".into());
     }
     let region = |role: &str, offset: usize, bytes: &[u8]| {
         json!({
@@ -159,7 +159,7 @@ fn prepare_firmware_with_ota_hash(
     };
     Ok(json!({
         "schema": 1,
-        "board": board.fqbn,
+        "board": board.fqbn(),
         "mcu": mcu,
         "chip_id": chip,
         "chip_erase": false,
@@ -178,7 +178,7 @@ fn virtual_flash(chip: u16, boot: &[u8], partitions: &[u8], ota: &[u8], app: &[u
     let offset = bootloader_offset(chip)?;
     validate_image(boot, chip)?;
     validate_image(app, chip)?;
-    // Third partition in both default.csv and huge_app.csv is app0.
+    // The third partition is app0 in every layout.
     if boot.len() > 0x8000 - offset
         || partitions.len() != 0xc00
         || partitions[64..72] != [0xaa, 0x50, 0, 0x10, 0, 0, 1, 0]
@@ -237,10 +237,10 @@ pub(super) fn build(
         check_unlinked(&path)?;
         read(&path, limit)
     };
-    let image = load("blink.ino.bin", board.flash_limit)?;
+    let image = load("blink.ino.bin", board.flash_limit())?;
     validate_image(&image, chip)?;
     fs::write(dir.join("blink.ino.bin"), &image)?;
-    let mut result = json!({"schema":1,"run":run,"board":board.fqbn,"source_sha256":hashes,
+    let mut result = json!({"schema":1,"run":run,"board":board.fqbn(),"source_sha256":hashes,
         "cli_sha256":CLI_SHA256,"core":"esp32:esp32@3.3.12","build_args":board.args(&[]),
         "archives_sha256":sha(packages::note(Family::Esp32).as_bytes()),
         "compile_ms":ms,"core_reused":core_reused,"compile_logs":logs,"flash_bytes":image.len(),"flash_sha256":sha(&image),
@@ -311,6 +311,7 @@ mod tests {
         let mut bytes = vec![fill; len];
         bytes[0] = 0xe9;
         bytes[1] = 1;
+        bytes[3] = 0x2f; // 4 MB
         bytes[12..14].copy_from_slice(&chip.to_le_bytes());
         bytes[23] = 1;
         let (body, hash) = bytes.split_at_mut(len - 32);
@@ -345,7 +346,7 @@ mod tests {
             let app = test_image(chip, 0x5a, 128);
             let manifest = firmware(board, chip, &boot, &partitions, &ota, &app)?;
             assert_eq!(manifest["schema"], 1);
-            assert_eq!(manifest["board"], board.fqbn);
+            assert_eq!(manifest["board"], board.fqbn());
             assert_eq!(manifest["mcu"], name);
             assert_eq!(manifest["chip_id"], json!(chip));
             assert_eq!(manifest["chip_erase"], json!(false));
@@ -399,6 +400,36 @@ mod tests {
         small[72..76].copy_from_slice(&16u32.to_le_bytes());
         assert!(firmware(board, chip, &boot, &small, &ota, &app).is_err());
         assert!(firmware(board, 99, &boot, &small, &ota, &app).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn firmware_has_the_flash_and_layout_of_the_settings() -> Result<()> {
+        let (chip, ota) = (9, vec![0x5a; 0x2000]);
+        let sized = |code: u8, len| {
+            let mut boot = test_image(chip, 0x11, len);
+            boot[3] = code << 4 | 0xf;
+            let (body, hash) = boot.split_at_mut(len - 32);
+            hash.copy_from_slice(digest::digest(&digest::SHA256, body).as_ref());
+            boot
+        };
+        let layout = |megabytes: u8| {
+            let mut table = test_partitions();
+            table[72..76].copy_from_slice(&[0, 0, megabytes << 4, 0]);
+            table
+        };
+        let app = test_image(chip, 0x5a, (2 << 20) + 64);
+        let board: Board = "esp32s3:FlashSize=16M,PartitionScheme=app3M_fat9M_16MB".parse()?;
+        let manifest = firmware(board, chip, &sized(4, 96), &layout(3), &ota, &app)?;
+        assert_eq!(manifest["board"], format!("esp32:esp32:{board}"));
+        // Another flash size, another layout, and a program that only fits another layout.
+        assert!(firmware(board, chip, &sized(2, 96), &layout(3), &ota, &app).is_err());
+        assert!(firmware(board, chip, &sized(4, 96), &layout(2), &ota, &app).is_err());
+        assert!(firmware(board, chip, &sized(4, 96), &test_partitions(), &ota, &app).is_err());
+        let standard = board.standard();
+        assert!(firmware(standard, chip, &sized(2, 96), &test_partitions(), &ota, &app).is_err());
+        let small = test_image(chip, 0x5a, 128);
+        assert!(firmware(standard, chip, &sized(2, 96), &test_partitions(), &ota, &small).is_ok());
         Ok(())
     }
 

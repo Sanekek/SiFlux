@@ -15,7 +15,7 @@ impl App {
         let operation = if snapshot.project.standalone_only() {
             "Build only · standalone project"
         } else if snapshot.live && snapshot.project.graph.is_none() {
-            match embedded_lab::desktop::esp_uart_mode(&snapshot.board) {
+            match embedded_lab::desktop::esp_uart_mode(snapshot.board.id) {
                 Some(embedded_lab::desktop::EspUartMode::TxOnly) => {
                     "Run live in QEMU · S2 prototype (UART TX only)"
                 }
@@ -28,16 +28,16 @@ impl App {
                 None => "Run live in the simulator · interactive UART",
             }
         } else if snapshot.requirement == embedded_lab::desktop::Requirement::Esp && snapshot.simulate {
-            if snapshot.board == "esp32s2" {
+            if snapshot.board.id == "esp32s2" {
                 "Simulate GPIO & UART TX · S2 prototype with S3 CPU model"
             } else {
                 "Simulate GPIO & bidirectional UART in QEMU"
             }
         } else if snapshot.probing {
             "Build and sample GPIO / UART"
-        } else if snapshot.simulate && snapshot.board == "esp32s2" {
+        } else if snapshot.simulate && snapshot.board.id == "esp32s2" {
             "Check GPIO13 in the experimental S2 prototype (S3 CPU model, limited peripherals)"
-        } else if snapshot.simulate && embedded_lab::desktop::check_pin(&snapshot.board) == Some("GPIO13") {
+        } else if snapshot.simulate && embedded_lab::desktop::check_pin(snapshot.board.id) == Some("GPIO13") {
             "Build and check GPIO13 registers in QEMU (experimental)"
         } else if snapshot.simulate {
             "Build and simulate"
@@ -73,7 +73,7 @@ impl App {
             .show(ui, |ui| {
                 ui.set_width(464.);
                 let main = snapshot.project.main();
-                let board = format!("Board · {}", snapshot.board);
+                let board = format!("Board · {}", snapshot.board.id);
                 let width =
                     |s: &str, size| ui.painter().layout_no_wrap(s.into(), FontId::monospace(size), INK).size().x;
                 let inline =
@@ -91,6 +91,14 @@ impl App {
                 if !inline {
                     ui.add_space(5.);
                     ui.add(Label::new(RichText::new(operation).color(INK)).wrap());
+                }
+                if let Some(settings) = snapshot.board.summary() {
+                    ui.add_space(5.);
+                    let note = match snapshot.simulate {
+                        true => "The simulator keeps the standard board settings.".into(),
+                        false => settings,
+                    };
+                    ui.add(Label::new(RichText::new(note).size(12.).color(MUTED)).wrap());
                 }
                 let graph = snapshot.project.graph.as_ref().filter(|_| snapshot.simulate);
                 let mut files = snapshot.project.firmware().filter(|(name, _)| **name != main).peekable();
@@ -176,7 +184,7 @@ impl App {
             return true;
         }
         if remember {
-            if let Err(e) = self.book.trust(&snapshot.project, &snapshot.board) {
+            if let Err(e) = self.book.trust(&snapshot.project, snapshot.board) {
                 *error = Some(format!("Could not save trust. {e}"));
                 ui.ctx().request_repaint();
                 return true;

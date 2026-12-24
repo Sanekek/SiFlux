@@ -42,7 +42,7 @@ fn built_core(work: &Path) -> Result<PathBuf> {
 }
 
 impl Core {
-    pub fn new(root: &Path, board: Board, args: &[&str], tabs: &BTreeMap<String, String>) -> Self {
+    pub fn new(root: &Path, board: Board, args: &[String], tabs: &BTreeMap<String, String>) -> Self {
         let mut parts = json!([root.to_string_lossy(), CLI_SHA256, CORE, OBJCOPY, args]);
         match board.family() {
             Family::Avr => {}

@@ -20,7 +20,7 @@ impl Lab {
     fn new(helper: Helper, board: &str, all: &[(&str, &str)]) -> Self {
         let project = Project {
             version: 1,
-            board: board.into(),
+            board: board.parse().ok(),
             main: "Main.ino".into(),
             files: files(all),
             libraries: BTreeMap::new(),
@@ -197,10 +197,6 @@ fn a_clangd_that_does_not_fit_is_not_used() {
     let mut lab = Lab::new(Helper::start(Path::new("/nowhere"), || ()), "uno", &[("Main.ino", "")]);
     lab.show();
     assert!(!stopped(&mut lab).is_empty());
-    let mut lab = fake.lab();
-    lab.project.board = "toaster".into();
-    lab.show();
-    assert_eq!(stopped(&mut lab), "Unknown board");
 }
 
 #[test]
@@ -406,7 +402,7 @@ String page() { return String(millis()); }\nvoid work(void *) { for (;;) vTaskDe
     std::thread::scope(|scope| {
         for lane in 0..3 {
             scope.spawn(move || {
-                for board in boards::all().skip(lane).step_by(3) {
+                for board in crate::boards::all().skip(lane).step_by(3) {
                     let own = if board.family() == Family::Esp32 { esp } else { avr };
                     let mut lab = real(board.id, &[("Main.ino", own)]);
                     lab.show();

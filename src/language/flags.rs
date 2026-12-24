@@ -32,8 +32,8 @@ pub fn read(control: &Control, root: &Path, board: Board, work: &Path) -> Result
     fs::create_dir(work.join("blink"))?;
     fs::write(work.join("blink/blink.ino"), "void setup() {}\nvoid loop() {}\n")?;
     fs::write(work.join("local.yaml"), r#"{"updater":{"enable_notification":false}}"#)?;
-    let args =
-        ["compile", "--config-file", "local.yaml", "--fqbn", board.fqbn, "--show-properties=expanded", "blink"];
+    let fqbn = board.fqbn();
+    let args = ["compile", "--config-file", "local.yaml", "--fqbn", &fqbn, "--show-properties=expanded", "blink"];
     let deadline = Instant::now() + Duration::from_secs(60);
     let logs = process::run(control, &data, work, &live::tool(root, "arduino-cli"), &args, deadline)?;
     let output = String::from_utf8_lossy(&logs[0].bytes);

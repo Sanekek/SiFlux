@@ -151,7 +151,7 @@ impl Debugger {
 
 impl App {
     fn can_debug(&self) -> Result<(), &'static str> {
-        if !can_debug(&self.board) {
+        if !can_debug(self.board().id) {
             return Err("Breakpoints and steps work with AVR boards for now");
         }
         if self.project.graph.as_ref().is_some_and(|g| g["version"] == 1) {

@@ -104,7 +104,7 @@ fn tampered_linked_and_unlisted_library_files_are_rejected() {
 
     // Includes that leave the library open fine and are listed for review before a build.
     fs::write(&copy, "#include \"/etc/passwd\"\n").unwrap();
-    let warnings = book.open("Arm").unwrap().snapshot("uno", false, None).unwrap().warnings;
+    let warnings = book.open("Arm").unwrap().snapshot(named("uno"), false, None).unwrap().warnings;
     assert_eq!(warnings, ["libraries/Servo/src/Servo.h: includes the absolute path “/etc/passwd”"]);
     fs::write(&copy, "#pragma once\n").unwrap();
 
@@ -123,7 +123,7 @@ fn missing_originals_keep_projects_open_and_explain_builds() {
     fs::remove_dir_all(fixture.root().join(".siflux-libraries")).unwrap();
     let opened = book.open("Arm").unwrap();
     assert_eq!(opened.libraries[0].status(), Status::Missing);
-    let error = opened.snapshot("uno", false, None).err().unwrap().to_string();
+    let error = opened.snapshot(named("uno"), false, None).err().unwrap().to_string();
     assert!(error.contains("missing from this sketchbook"), "{error}");
 }
 
@@ -132,15 +132,16 @@ fn snapshots_carry_current_library_files() {
     let fixture = Fixture::new();
     let book = fixture.book();
     let mut project = with_servo(&book);
-    let snapshot = project.snapshot("uno", false, None).unwrap();
+    let snapshot = project.snapshot(named("uno"), false, None).unwrap();
     let data: Value = serde_json::from_slice(&snapshot.bytes).unwrap();
     assert_eq!(data["libraries"][0]["dir"], "Servo");
     assert!(data["libraries"][0]["files"]["src/avr/Servo.cpp"].is_string());
     embedded_lab::desktop::validate(&snapshot.bytes).unwrap();
     edit(&mut project, "src/Servo.h", "#pragma once\nint changed;\n");
-    let edited: Value = serde_json::from_slice(&project.snapshot("uno", false, None).unwrap().bytes).unwrap();
+    let edited: Value =
+        serde_json::from_slice(&project.snapshot(named("uno"), false, None).unwrap().bytes).unwrap();
     assert_eq!(edited["libraries"][0]["files"]["src/Servo.h"], "#pragma once\nint changed;\n");
-    assert!(!book.trusted(&project, "uno"));
+    assert!(!book.trusted(&project, named("uno")));
 }
 
 #[test]
@@ -292,7 +293,7 @@ fn unusual_folders_ask_once_and_add_anyway() {
     assert!(app.dialog.is_none());
     assert_eq!(app.project.libraries[0].label(), "Big Fonts 2.0");
     assert!(app.notice.contains("1 include to review"), "{}", app.notice);
-    let snapshot = app.project.snapshot("uno", false, None).unwrap();
+    let snapshot = app.project.snapshot(named("uno"), false, None).unwrap();
     assert_eq!(snapshot.warnings.len(), 1, "{:?}", snapshot.warnings);
 
     // Large files open on request.

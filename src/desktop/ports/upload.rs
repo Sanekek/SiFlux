@@ -3,7 +3,7 @@
 use super::{Port, connection, scan};
 use crate::{
     Result,
-    boards::{self, Board},
+    boards::Board,
     live::{esp32, firmware},
     process,
 };
@@ -91,6 +91,14 @@ pub(crate) enum Payload {
 }
 
 impl Payload {
+    /// What goes over the cable, roughly.
+    fn bytes(&self) -> u64 {
+        match self {
+            Self::Avr { flash, .. } => flash.len() as u64,
+            Self::Esp32 { app, .. } => app.len() as u64,
+        }
+    }
+
     fn prepare(&self, board: Board) -> Result<Value> {
         match self {
             Self::Avr { hex, flash } => firmware::prepare(board, hex, flash),
@@ -125,7 +133,7 @@ impl Firmware {
     }
 
     pub fn review(&self, port: &Port) -> Result<Review> {
-        Review::prepare(Path::new(SYS), port, self.board.id, &self.payload)
+        Review::prepare(Path::new(SYS), port, self.board, &self.payload)
     }
 
     pub fn begin(&self, grant: Grant) -> Result<Lease> {
@@ -151,8 +159,7 @@ pub struct Review {
 }
 
 impl Review {
-    fn prepare(sys: &Path, port: &Port, profile: &str, payload: &Payload) -> Result<Self> {
-        let board = boards::find(profile).ok_or("Unknown board profile")?;
+    fn prepare(sys: &Path, port: &Port, board: Board, payload: &Payload) -> Result<Self> {
         let manifest = payload.prepare(board)?;
         let device = Device::identify(sys, port)?;
         device.check(sys)?;
@@ -161,6 +168,11 @@ impl Review {
 
     pub fn target(&self) -> (&Port, &str, &Value) {
         (&self.device.port, &self.device.location, &self.manifest)
+    }
+
+    /// With the settings that the firmware was built for.
+    pub fn board(&self) -> Board {
+        self.board
     }
 
     /// Call only for explicit local confirmation of the physical board at
@@ -320,7 +332,7 @@ mod tests {
             Review::prepare(
                 &self.0,
                 &scan(&self.0)?.ports[0],
-                board,
+                crate::boards::find(board).ok_or("Unknown board")?,
                 &Payload::Avr { hex: HEX.to_vec(), flash: IMAGE.to_vec() },
             )
         }

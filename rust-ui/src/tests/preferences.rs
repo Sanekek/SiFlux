@@ -42,8 +42,8 @@ fn preferences_restore_hidden_resized_panels_and_agent_on_exit() {
         serial: None,
     });
     app.agent.messages.push(("You".into(), "private text".into()));
-    app.sketch_board.clone_from(&app.profiles.iter().find(|(id, _)| id != "uno").unwrap().0);
-    let board = app.sketch_board.clone();
+    let board = named("esp32s3:PSRAM=opi,FlashSize=16M");
+    app.sketch_board = board;
     frame(&mut app, &ctx, vec![]);
     eframe::App::on_exit(&mut app, None);
     drop(app);
@@ -68,11 +68,11 @@ fn preferences_restore_hidden_resized_panels_and_agent_on_exit() {
     assert_eq!((app.agent.model, app.agent.effort), (2, Some("high")));
     // The board destination is remembered; the port is picked again each session.
     assert!(app.on_board && app.selected_port.is_none());
-    assert_eq!(app.board, board);
+    assert_eq!(app.board(), board);
     app.replace(Project::new("Circuit"), false).unwrap();
-    assert_eq!(app.board, "uno");
+    assert_eq!(app.board().id, "uno");
     app.replace(Project::new("Sketch"), false).unwrap();
-    assert_eq!(app.board, board);
+    assert_eq!(app.board(), board);
     assert!(!app.monitor.show);
     app.panes.layout.left = true;
     app.panes.layout.right = true;
@@ -107,7 +107,7 @@ fn preferences_reject_links_corruption_and_unknown_choices() {
     assert_eq!(app.agent.provider, crate::assistant::provider::Provider::Codex);
     assert_eq!(app.panes.layout.window, [840., 8192.]);
     assert_eq!((app.agent.model, app.agent.effort), (0, None));
-    assert_eq!(app.board, "uno");
+    assert_eq!(app.board().id, "uno");
     assert!(app.agent.chat_only && !app.agent.turbo);
     drop(app);
     for invalid in ["{".to_owned(), format!("{data}{}", " ".repeat(4096))] {

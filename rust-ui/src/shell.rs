@@ -14,7 +14,7 @@ use crate::{
 };
 use chat::*;
 use eframe::egui::*;
-use embedded_lab::desktop::Family;
+use embedded_lab::desktop::{Board, Family};
 use files::*;
 use rail::*;
 use serde::{Deserialize, Serialize};
@@ -229,17 +229,21 @@ impl App {
             self.panes.files()
         }
     }
-    pub(crate) fn select_board(&mut self, id: String) -> crate::Result<()> {
+    pub(crate) fn select_board(&mut self, board: Board) -> crate::Result<()> {
         if !self.finish_fields() {
             return Err("Finish the current edit before changing boards.".into());
         }
-        if let Some(graph) = &self.project.graph {
+        // Picking a board for a new sketch is nothing to save yet.
+        let untouched = !self.saved && !self.wiring && !self.dirty();
+        if let Some(graph) = &self.project.graph
+            && board.id != self.board().id
+        {
             if graph["version"] != 2 {
                 return Err("The fixed button kit requires Uno.".into());
             }
             let mut next = graph.clone();
             next["parts"]["uno"] =
-                embedded_lab::desktop::wiring_kind(&id).ok_or("Wiring requires a supported board.")?.into();
+                embedded_lab::desktop::wiring_kind(board.id).ok_or("Wiring requires a supported board.")?.into();
             // Validate connected terminals independently of any unused pins the user exposed.
             let saved = next.as_object_mut().and_then(|map| map.remove("board_slots"));
             let mut canvas = crate::canvas::Canvas::load(&next)
@@ -255,15 +259,19 @@ impl App {
             self.project.graph = Some(next);
             self.last_wiring = None;
             self.undo_review = None;
-            self.edited_here();
-        } else {
-            self.sketch_board.clone_from(&id);
         }
-        self.board = id;
+        if self.project.graph.is_none() {
+            self.sketch_board = board;
+        }
+        self.project.board = Some(board);
+        if untouched {
+            self.clean.board = self.project.board;
+        }
+        self.edited_here();
         Ok(())
     }
-    pub(crate) fn board_name(&self) -> &str {
-        self.profiles.iter().find(|(id, _)| id == &self.board).map_or("No board", |(_, n)| n)
+    pub(crate) fn board_name(&self) -> String {
+        self.board().label()
     }
     pub fn close_tab(&mut self) {
         self.panes.tabs.retain(|name| name != &self.active);

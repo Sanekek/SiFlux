@@ -110,7 +110,12 @@ pub(super) fn check(root: &Path, family: Family) -> Result<()> {
 
 /// Whether a file is still the one from its archive.
 pub(super) fn intact(path: &Path, expected: &str) -> bool {
-    check_unlinked(path).is_ok() && read(path, 32 * 1024 * 1024).is_ok_and(|bytes| sha(&bytes) == expected)
+    original(path, expected).is_some()
+}
+
+fn original(path: &Path, expected: &str) -> Option<Vec<u8>> {
+    check_unlinked(path).ok()?;
+    read(path, 32 * 1024 * 1024).ok().filter(|bytes| sha(bytes) == expected)
 }
 
 /// Fails unless these files of an Arduino core are still the ones from its archive, and nothing changes
@@ -128,8 +133,13 @@ pub(super) fn check_core(family: Family, core: &Path, files: &[(&str, &str)]) ->
 }
 
 pub(super) fn check_file(family: Family, path: &Path, expected: &str) -> Result<()> {
-    if intact(path, expected) {
-        return Ok(());
+    read_file(family, path, expected).map(drop)
+}
+
+/// The content of a file, if it is still the one from its archive.
+pub(crate) fn read_file(family: Family, path: &Path, expected: &str) -> Result<Vec<u8>> {
+    if let Some(bytes) = original(path, expected) {
+        return Ok(bytes);
     }
     let (family, name) = (family.name(), path.file_name().unwrap_or_default().to_string_lossy());
     Err(format!("The {family} compiler is damaged: {name} is missing or not the original. Remove it in Tools → Compiler setup, then install it again.").into())

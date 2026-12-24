@@ -3,9 +3,27 @@
 use super::*;
 
 /// A build like one from the window, which also has what the compiler said.
-fn build(board: &str, source: &str, tabs: Value) -> Value {
+fn build(board: &str, source: &str, tabs: Value) -> (Value, Operation) {
     let data = json!({"board":board,"source":source,"tabs":tabs,"simulate":false});
-    Operation::default().run(data.to_string().as_bytes())
+    let operation = Operation::default();
+    (operation.run(data.to_string().as_bytes()), operation)
+}
+
+/// Uploads only work on Linux so far.
+#[cfg(target_os = "linux")]
+fn check_firmware(result: &Value, operation: &Operation) {
+    use crate::desktop::ports::upload::check_real_tool;
+    let region = &result["firmware"]["regions"][0];
+    assert_eq!((&region["offset"], &region["sha256"]), (&json!(0), &result["flash_sha256"]));
+    let firmware = operation.take_firmware().unwrap();
+    assert!(operation.take_firmware().is_none());
+    let root = std::path::PathBuf::from(std::env::var_os("SIFLUX_TOOLS").unwrap());
+    check_real_tool(&root, &firmware).unwrap();
+}
+
+#[cfg(not(target_os = "linux"))]
+fn check_firmware(result: &Value, operation: &Operation) {
+    assert!(result["firmware"].is_null() && operation.take_firmware().is_none());
 }
 
 fn run_folder(result: &Value) -> std::path::PathBuf {
@@ -19,20 +37,21 @@ const TAB: &str = "#include <Arduino.h>\n#include \"blink.h\"\nvoid blink() { di
 mod boards {
     use super::*;
 
-    /// Blink for the right board and pins, then once more with the core of the first build.
+    /// Blink for the right board and pins, then once more with the core of the first build. The last one goes
+    /// to a simulated board.
     fn check_blink(id: &str, name: &str, pins: &str) {
         let source = format!(
             "#include \"blink.h\"\n#if !defined(ARDUINO_ESP8266_{name}) || F_CPU != 80000000L || LED_BUILTIN != 2\n#error Wrong target\n#endif\n{pins}\nvoid setup() {{ pinMode(LED_BUILTIN, OUTPUT); Serial.begin(115200); }}\nvoid loop() {{ blink(); Serial.println(millis()); }}\n"
         );
         let mut results = vec![];
         for again in [false, true] {
-            let result =
+            let (result, operation) =
                 build(id, &source, json!({"blink.h":HEADER,"src/blink.cpp":TAB.replace("blink.h", "../blink.h")}));
             assert!(result["error"].is_null(), "{result:#}");
             // Another test may have left the core for the first build.
             assert!(!again || result["core_reused"] == true);
             assert_eq!(result["board"], crate::boards::find(id).unwrap().fqbn());
-            assert!(result["firmware"].is_null() && result["measurement"].is_null());
+            assert!(result["measurement"].is_null());
             let log = result["compiler_output"].as_str().unwrap();
             let limit = crate::boards::find(id).unwrap().flash_limit();
             for expected in [&format!("Maximum is {limit} bytes."), "Global variables use ", "Instruction RAM"] {
@@ -45,6 +64,9 @@ mod boards {
             assert_eq!(result["flash_bytes"], program.len());
             assert!(folder.join("build.json").exists() && !folder.join("work").exists());
             assert!(!folder.join("incomplete").exists());
+            if again {
+                check_firmware(&result, &operation);
+            }
             results.push(result);
         }
         assert_eq!(results[0]["flash_bytes"], results[1]["flash_bytes"]);
@@ -122,7 +144,7 @@ fn check_paths(log: &str) {
 
 fn check_failures(id: &str) {
     let failed = |source: &str| {
-        let result = build(id, source, json!({}));
+        let (result, _) = build(id, source, json!({}));
         (
             result["error"].as_str().unwrap_or_default().to_owned(),
             result["log"].as_str().unwrap_or_default().to_owned(),

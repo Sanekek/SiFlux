@@ -71,13 +71,6 @@ impl App {
         if self.monitor.busy() || self.upload_busy() || !self.agent.ready() || !self.finish_fields() {
             return;
         }
-        if !embedded_lab::desktop::supports_upload(self.board().id) {
-            self.dialog = Some(Dialog::Info(
-                "Upload unavailable",
-                "SiFlux cannot upload to this board yet. It can upload to AVR and ESP32 boards.",
-            ));
-            return;
-        }
         if self.monitor.release_physical() {
             self.notice = "Released serial monitor before upload.".into();
         }
@@ -220,7 +213,7 @@ impl App {
                     let outcome = handle
                         .join()
                         .unwrap_or_else(|_| Outcome::Uncertain("Upload worker stopped unexpectedly.".into()));
-                    self.finish_inline_upload(tty, outcome);
+                    self.finish_inline_upload(tty, job.board, outcome);
                     ctx.request_repaint();
                 } else {
                     ctx.request_repaint_after(Duration::from_millis(50));
@@ -233,11 +226,15 @@ impl App {
         }
     }
 
-    fn finish_inline_upload(&mut self, tty: String, outcome: Outcome) {
+    fn finish_inline_upload(&mut self, tty: String, board: Board, outcome: Outcome) {
         self.notice = outcome_text(&outcome).1;
         match outcome {
             Outcome::ToolVerified { bytes, running, .. } => {
-                self.upload = Some(InlineUpload::Verified { tty, bytes, running });
+                let start = (!running).then(|| start_by_hand(board));
+                if let Some(start) = start {
+                    self.notice += &format!(" {start}.");
+                }
+                self.upload = Some(InlineUpload::Verified { tty, bytes, start });
             }
             Outcome::NotStarted(reason) => {
                 self.upload = Some(InlineUpload::Failed(format!("Upload did not start. {reason}")));
@@ -344,7 +341,7 @@ pub(crate) fn show_inline_banner(
         }
         _ => {}
     }
-    if let InlineUpload::Verified { tty, bytes, running } = state {
+    if let InlineUpload::Verified { tty, bytes, start } = state {
         let size = if *bytes >= 1024 * 1024 {
             format!("{:.2} MB", *bytes as f64 / (1024. * 1024.))
         } else if *bytes >= 1024 {
@@ -364,8 +361,8 @@ pub(crate) fn show_inline_banner(
                         ui.spacing_mut().item_spacing.x = 10.;
                         ui.label(RichText::new(format!("✔ Uploaded {size} · /dev/{tty}")).color(TEAL))
                             .on_hover_text(format!("Verified {bytes} bytes on /dev/{tty}"));
-                        if !*running {
-                            ui.label(RichText::new(PRESS_RESET).color(INK));
+                        if let Some(start) = start {
+                            ui.label(RichText::new(*start).color(INK));
                         }
                         let (x_rect, x_res) = ui.allocate_exact_size(vec2(18., 18.), Sense::click());
                         let x_res = x_res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Dismiss");
@@ -412,9 +409,20 @@ pub(crate) fn show_inline_banner(
 
 pub(crate) enum InlineUpload {
     Building,
-    Checking { port: Port, handle: JoinHandle<std::result::Result<Review, String>> },
-    Running { tty: String, job: Job },
-    Verified { tty: String, bytes: usize, running: bool },
+    Checking {
+        port: Port,
+        handle: JoinHandle<std::result::Result<Review, String>>,
+    },
+    Running {
+        tty: String,
+        job: Job,
+    },
+    /// `start` says how to start the sketch, if the board did not.
+    Verified {
+        tty: String,
+        bytes: usize,
+        start: Option<&'static str>,
+    },
     Failed(String),
 }
 
@@ -425,6 +433,7 @@ pub(crate) enum Flow {
 }
 
 pub(crate) struct Job {
+    board: Board,
     upload: Arc<Upload>,
     progress: Receiver<Progress>,
     stage: Progress,
@@ -444,6 +453,7 @@ impl Drop for Job {
 
 impl Job {
     fn start(review: Review, firmware: Arc<Firmware>, ctx: Context) -> Result<Self> {
+        let board = review.board();
         let grant = review.decide(Decision::ConfirmBoardResetAndUpload)?;
         let upload = Arc::new(Upload::default());
         let task = upload.clone();
@@ -459,6 +469,7 @@ impl Job {
             result.unwrap_or_else(|err| Outcome::NotStarted(err.to_string()))
         })?;
         Ok(Self {
+            board,
             upload,
             progress,
             stage: Progress::Preparing,
@@ -574,16 +585,10 @@ fn confirmation(ui: &mut Ui, target: &ConfirmTarget<'_>, checked: &mut bool, det
                         for (name, hash) in
                             [("Flash SHA-256", &region["sha256"]), ("HEX SHA-256", &manifest["hex_sha256"])]
                         {
+                            // Only the programs for AVR boards come from a HEX file.
+                            let Some(hash) = hash.as_str() else { continue };
                             ui.label(RichText::new(name).color(INK).size(11.));
-                            ui.add(
-                                Label::new(
-                                    RichText::new(hash.as_str().unwrap_or_default())
-                                        .monospace()
-                                        .color(MUTED)
-                                        .size(10.5),
-                                )
-                                .wrap(),
-                            );
+                            ui.add(Label::new(RichText::new(hash).monospace().color(MUTED).size(10.5)).wrap());
                         }
                     }
                 });
@@ -615,15 +620,19 @@ fn confirmation(ui: &mut Ui, target: &ConfirmTarget<'_>, checked: &mut bool, det
 }
 
 /// For a board that may still wait in upload mode.
-const PRESS_RESET: &str = "Press RESET on the board to start the sketch";
+fn start_by_hand(board: Board) -> &'static str {
+    match board.id {
+        "nodemcu" => "Press RST on the board to start the sketch",
+        "d1-mini" => "Disconnect D3 from GND and press RESET to start the sketch",
+        "esp8266" => "Disconnect GPIO0 from GND and restart the module to start the sketch",
+        _ => "Press RESET on the board to start the sketch",
+    }
+}
 
 fn outcome_text(outcome: &Outcome) -> (Color32, String) {
     match outcome {
         Outcome::NotStarted(reason) => (Color32::LIGHT_RED, format!("Upload did not start. {reason}")),
-        Outcome::ToolVerified { bytes, running, .. } => {
-            let start = if *running { String::new() } else { format!(" {PRESS_RESET}.") };
-            (TEAL, format!("Uploader verified {bytes} bytes of flash.{start}"))
-        }
+        Outcome::ToolVerified { bytes, .. } => (TEAL, format!("Uploader verified {bytes} bytes of flash.")),
         Outcome::Uncertain(reason) => (
             Color32::LIGHT_RED,
             format!(
@@ -857,6 +866,7 @@ mod tests {
         app.upload = Some(InlineUpload::Running {
             tty: "ttyUSB0".into(),
             job: Job {
+                board: named("uno"),
                 upload: Arc::new(Upload::default()),
                 progress,
                 stage: Progress::Preparing,
@@ -896,9 +906,28 @@ mod tests {
         let (_, error) = outcome_text(&Outcome::Uncertain("connection lost".into()));
         assert!(error.contains("uncertain") && error.contains("No automatic retry"));
         let (_, ok) = outcome_text(&Outcome::ToolVerified { bytes: 222, mega_marker: None, running: true });
-        assert!(ok.contains("verified 222 bytes") && !ok.contains("RESET"));
-        let (_, waits) = outcome_text(&Outcome::ToolVerified { bytes: 222, mega_marker: None, running: false });
-        assert!(waits.contains("Press RESET on the board to start the sketch."));
+        assert!(ok.contains("verified 222 bytes"));
+    }
+
+    #[test]
+    fn a_board_that_still_waits_says_how_to_start_its_sketch() {
+        let (_fixture, mut app, ctx) = crate::tests::desktop();
+        for (board, expected) in [
+            ("esp32", "Press RESET on the board to start the sketch"),
+            ("nodemcu", "Press RST on the board to start the sketch"),
+            ("d1-mini", "Disconnect D3 from GND and press RESET to start the sketch"),
+            ("esp8266", "Disconnect GPIO0 from GND and restart the module to start the sketch"),
+        ] {
+            for running in [false, true] {
+                let outcome = Outcome::ToolVerified { bytes: 222, mega_marker: None, running };
+                app.finish_inline_upload("ttyUSB0".into(), named(board), outcome);
+                assert_eq!(app.notice.ends_with(&format!(" {expected}.")), !running, "{}", app.notice);
+                let labels = frame(&ctx, None, |ui| {
+                    let _ = show_inline_banner(ui, &mut app.upload, "Sketch.ino", None, (0, String::new()), None);
+                });
+                assert_eq!(labels.iter().any(|(text, _)| text == expected), !running, "{labels:?}");
+            }
+        }
     }
 
     #[test]
@@ -946,6 +975,32 @@ mod tests {
             assert!(labels.iter().any(|(s, _)| s.contains(expected)), "{expected} missing in {labels:?}");
         }
     }
+
+    #[test]
+    fn esp8266_confirmation_shows_the_one_program_and_its_hash() {
+        let ctx = Context::default();
+        theme::setup(&ctx);
+        let region = json!({"role":"application","bytes_half_open":[0,268192],"sha256":"c".repeat(64)});
+        let manifest = json!({"mcu":"esp8266","regions":[region]});
+        let p = port();
+        let target = ConfirmTarget {
+            sketch: "Sketch.ino",
+            board: named("d1-mini"),
+            port: &p,
+            location: "1-2",
+            reconnects: false,
+            manifest: &manifest,
+        };
+        let labels = frame(&ctx, None, |ui| {
+            let _ = confirmation(ui, &target, &mut false, &mut true);
+        });
+        let text = labels.into_iter().map(|(text, _)| text).collect::<Vec<_>>().join("\n");
+        for expected in ["268192 bytes · No chip erase", "(esp8266, SHA-256)", "D1 mini", &"c".repeat(64)] {
+            assert!(text.contains(expected), "{expected} missing in {text}");
+        }
+        assert!(!text.contains("HEX") && !text.contains("Serial goes") && !text.contains("reconnect"), "{text}");
+    }
+
     #[test]
     fn built_in_usb_says_what_the_approval_covers_and_where_serial_goes() {
         let ctx = Context::default();

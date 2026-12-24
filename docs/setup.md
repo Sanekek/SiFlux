@@ -97,12 +97,12 @@ pip, and the glib, libgcrypt, pixman and zlib development files.
 ## ESP8266 tools
 
 Choose **ESP8266 boards**, then **Install for ESP8266**. This downloads Arduino-ESP8266
-3.1.2 with its compiler from the releases of that project on GitHub: 114 MB on Linux,
-121 MB on Windows and 141 MB on macOS. It needs up to 480 MB of space and goes to
-`esp8266` in the tool folder.
+3.1.2 with its compiler and esptool 3.0 from the releases of that project on GitHub:
+114 MB on Linux, 121 MB on Windows and 141 MB on macOS. It needs up to 480 MB of
+space and goes to `esp8266` in the tool folder.
 
-On Linux, builds also need Python 3 from your system. SiFlux says so if it is missing.
-For Windows and macOS it is part of the download.
+On Linux, builds and uploads also need Python 3 from your system. SiFlux says so if
+it is missing. For Windows and macOS it is part of the download.
 
 ## AVR uploads
 

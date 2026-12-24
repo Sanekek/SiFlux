@@ -18,9 +18,13 @@ fn check(rc: libc::c_int) -> io::Result<()> {
     if rc < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
+/// 74880 baud, in which the ROM of an ESP8266 talks. No other speed here lacks a constant of its own.
+pub(in crate::desktop::ports) const ESP8266_BOOT: libc::speed_t = libc::BOTHER;
+
 pub(in crate::desktop::ports) fn raw_at(file: &File, speed: libc::speed_t) -> io::Result<()> {
     let fd = file.as_raw_fd();
-    // SAFETY: tcgetattr initializes the termios before the subsequent calls.
+    let custom = speed == ESP8266_BOOT;
+    // SAFETY: tcgetattr and TCGETS2 initialize their settings before the subsequent calls.
     unsafe {
         let mut settings = std::mem::MaybeUninit::uninit();
         check(libc::tcgetattr(fd, settings.as_mut_ptr()))?;
@@ -28,8 +32,18 @@ pub(in crate::desktop::ports) fn raw_at(file: &File, speed: libc::speed_t) -> io
         libc::cfmakeraw(&mut t);
         t.c_cflag &= !(libc::CRTSCTS | libc::CSTOPB);
         t.c_cflag |= libc::CLOCAL | libc::CREAD;
-        check(libc::cfsetspeed(&mut t, speed))?;
-        check(libc::tcsetattr(fd, libc::TCSANOW, &t))
+        check(libc::cfsetspeed(&mut t, if custom { libc::B115200 } else { speed }))?;
+        check(libc::tcsetattr(fd, libc::TCSANOW, &t))?;
+        if custom {
+            let mut settings = std::mem::MaybeUninit::<libc::termios2>::uninit();
+            check(libc::ioctl(fd, libc::TCGETS2, settings.as_mut_ptr()))?;
+            let mut t = settings.assume_init();
+            // The part for input stays zero, which means the same speed.
+            t.c_cflag = t.c_cflag & !(libc::CBAUD | libc::CIBAUD) | libc::BOTHER;
+            (t.c_ispeed, t.c_ospeed) = (74_880, 74_880);
+            check(libc::ioctl(fd, libc::TCSETS2, &t))?;
+        }
+        Ok(())
     }
 }
 
@@ -222,6 +236,18 @@ fn set_line(file: &File, line: libc::c_int, asserted: bool) -> io::Result<()> {
     check(unsafe { libc::ioctl(file.as_raw_fd(), request, &line) })
 }
 
+/// Asserts one line and releases another at the same moment. Between two steps the reset circuit of an
+/// ESP8266 board could start the chip before it holds GPIO0 low. Newer versions of esptool do the same.
+fn swap_lines(file: &File, assert: libc::c_int, release: libc::c_int) -> io::Result<()> {
+    let mut lines = 0;
+    // SAFETY: both requests use one int behind the pointer.
+    unsafe {
+        check(libc::ioctl(file.as_raw_fd(), libc::TIOCMGET, &mut lines))?;
+        lines = (lines | assert) & !release;
+        check(libc::ioctl(file.as_raw_fd(), libc::TIOCMSET, &lines))
+    }
+}
+
 fn drop_input(file: &File) -> io::Result<()> {
     // SAFETY: tcflush acts only on the held descriptor's input.
     check(unsafe { libc::tcflush(file.as_raw_fd(), libc::TCIFLUSH) })
@@ -247,9 +273,6 @@ const RESET: usize = 4;
 const PROGRAM: [Step; 3] =
     [(libc::TIOCM_DTR, false, 0), (libc::TIOCM_RTS, true, 100), (libc::TIOCM_RTS, false, 0)];
 
-/// The ROM says this when it starts in upload mode instead of the program.
-const WAITING: &[u8] = b"waiting for download";
-
 pub(super) struct Relay {
     master: File,
     _slave: File,
@@ -257,11 +280,38 @@ pub(super) struct Relay {
     physical: File,
     tx: Pending,
     rx: Pending,
+    /// Takes the changes of DTR and RTS, which a pseudoterminal does not have.
+    #[cfg(test)]
+    lines: Option<Lines>,
 }
 
+#[cfg(test)]
+pub(super) type Lines = std::sync::mpsc::Sender<(libc::c_int, bool)>;
+
 impl Relay {
+    fn new((master, slave, name): (File, File, String), physical: File) -> Self {
+        Self {
+            master,
+            _slave: slave,
+            name,
+            physical,
+            tx: Pending::default(),
+            rx: Pending::default(),
+            #[cfg(test)]
+            lines: None,
+        }
+    }
+
+    fn set_line(&self, line: libc::c_int, asserted: bool) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(lines) = &self.lines {
+            return lines.send((line, asserted)).map_err(io::Error::other);
+        }
+        set_line(&self.physical, line, asserted)
+    }
+
     pub fn open(device: &Device, uno: bool, authorize: impl Fn() -> Result<()>) -> Result<Self> {
-        let (master, slave, name) = pseudo()?;
+        let pty = pseudo()?;
         let physical = open_device_tty(Path::new(SYS), device, true, libc::B115200, &authorize)?;
         // Match the pinned Arduino/Wiring negative-logic USB auto-reset pulse.
         let fd = physical.as_raw_fd();
@@ -276,7 +326,7 @@ impl Relay {
         toggle(libc::TIOCMBIC)?;
         std::thread::sleep(Duration::from_millis(100));
         drop_input(&physical)?;
-        Ok(Self { master, _slave: slave, name, physical, tx: Pending::default(), rx: Pending::default() })
+        Ok(Self::new(pty, physical))
     }
 
     /// Open the port of a board that already waits for a program.
@@ -285,10 +335,10 @@ impl Relay {
         speed: libc::speed_t,
         authorize: impl Fn() -> Result<()>,
     ) -> Result<Self> {
-        let (master, slave, name) = pseudo()?;
+        let pty = pseudo()?;
         let physical = open_device_tty(Path::new(SYS), device, true, speed, &authorize)?;
         drop_input(&physical)?;
-        Ok(Self { master, _slave: slave, name, physical, tx: Pending::default(), rx: Pending::default() })
+        Ok(Self::new(pty, physical))
     }
 
     /// Open the built-in USB of an ESP32 chip and restart it in upload mode. Sets `restarted` before
@@ -315,10 +365,10 @@ impl Relay {
         &self.physical
     }
 
-    /// Open a physical tty exclusively and run the classic ESP32 EN/IO0
-    /// download-mode reset sequence (IO0 low while EN pulses low -> high).
-    pub fn open_esp32(device: &Device, authorize: impl Fn() -> Result<()>) -> Result<Self> {
-        let (master, slave, name) = pseudo()?;
+    /// Open a physical tty exclusively and run the classic EN/IO0 download-mode
+    /// reset sequence of ESP chips (IO0 low while EN pulses low -> high).
+    pub fn open_esp(device: &Device, esp8266: bool, authorize: impl Fn() -> Result<()>) -> Result<Self> {
+        let pty = pseudo()?;
         let physical = open_device_tty(Path::new(SYS), device, true, libc::B115200, &authorize)?;
         let set_line = |line, asserted| set_line(&physical, line, asserted);
         // Classic esptool default-reset: DTR controls IO0, RTS controls EN (active low).
@@ -326,30 +376,40 @@ impl Relay {
         set_line(libc::TIOCM_RTS, true)?;
         std::thread::sleep(Duration::from_millis(100));
         authorize()?;
-        set_line(libc::TIOCM_DTR, true)?;
-        set_line(libc::TIOCM_RTS, false)?;
+        if esp8266 {
+            swap_lines(&physical, libc::TIOCM_DTR, libc::TIOCM_RTS)?;
+        } else {
+            set_line(libc::TIOCM_DTR, true)?;
+            set_line(libc::TIOCM_RTS, false)?;
+        }
         std::thread::sleep(Duration::from_millis(50));
         set_line(libc::TIOCM_DTR, false)?;
         drop_input(&physical)?;
-        Ok(Self { master, _slave: slave, name, physical, tx: Pending::default(), rx: Pending::default() })
+        Ok(Self::new(pty, physical))
     }
 
-    /// Pulse EN (RTS) to reboot the ESP32 into the newly written application,
+    /// Pulse EN (RTS) to reboot the chip into the newly written application,
     /// then drain the ROM bootloader burst before the relay closes the tty.
     /// Closing a CP2102 bridge mid-burst can leave its USB RX FIFO latched so
     /// the next serial monitor session replays the trailing packet endlessly.
     ///
-    /// Returns `false` if the chip waits for another upload instead. Holding BOOT can cause that.
-    pub fn esp32_hard_reset(&self) -> io::Result<bool> {
+    /// Returns what the ROM said. It tells whether the chip waits for another upload instead.
+    pub fn hard_reset(&self, esp8266: bool) -> io::Result<Vec<u8>> {
+        if esp8266 {
+            raw_at(&self.physical, ESP8266_BOOT)?;
+        }
         for (line, asserted, pause) in PROGRAM {
-            set_line(&self.physical, line, asserted)?;
+            self.set_line(line, asserted)?;
             std::thread::sleep(Duration::from_millis(pause));
+            if asserted {
+                // The tool may have restarted the chip in upload mode, and the ROM said so.
+                drop_input(&self.physical)?;
+            }
         }
         Ok(self.drain_reset_burst(Duration::from_millis(600), Duration::from_millis(150)))
     }
 
-    /// Whether the chip does not say that it waits for an upload.
-    fn drain_reset_burst(&self, limit: Duration, quiet: Duration) -> bool {
+    fn drain_reset_burst(&self, limit: Duration, quiet: Duration) -> Vec<u8> {
         const MAX_BYTES: usize = 64 * 1024;
         let mut input = &self.physical;
         let mut buf = [0u8; 4096];
@@ -372,13 +432,15 @@ impl Relay {
                 Err(_) => break,
             }
         }
-        !seen.windows(WAITING.len()).any(|part| part == WAITING)
+        seen
     }
 
     #[cfg(test)]
-    pub fn simulated(physical: File) -> Result<Self> {
-        let (master, slave, name) = pseudo()?;
-        Ok(Self { master, _slave: slave, name, physical, tx: Pending::default(), rx: Pending::default() })
+    pub fn simulated(physical: File, lines: Option<Lines>) -> Result<Self> {
+        let pty = pseudo()?;
+        let mut relay = Self::new(pty, physical);
+        relay.lines = lines;
+        Ok(relay)
     }
 
     pub fn mega_marker(&self, mut check: impl FnMut() -> Result<()>) -> Result<bool> {
@@ -440,8 +502,20 @@ pub(in crate::desktop::ports) fn isolated_test_parent() -> Result<bool> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    /// Both sides of a pseudoterminal have the same.
+    pub fn speed(file: &File) -> (u32, u32) {
+        let mut settings = std::mem::MaybeUninit::<libc::termios2>::uninit();
+        // SAFETY: a successful TCGETS2 initializes the settings.
+        unsafe {
+            check(libc::ioctl(file.as_raw_fd(), libc::TCGETS2, settings.as_mut_ptr())).unwrap();
+            let settings = settings.assume_init();
+            (settings.c_ispeed, settings.c_ospeed)
+        }
+    }
+
     #[test]
     fn relay_preserves_partial_writes_and_propagates_disconnects() -> io::Result<()> {
         let mut pending = Pending::default();
@@ -493,10 +567,8 @@ mod tests {
         let (mut board, physical, node) = pseudo()?;
         exclusive(&physical)?;
         assert_eq!(tty(Path::new(&node)).unwrap_err().raw_os_error(), Some(libc::EBUSY));
-        let (master, slave, name) = pseudo()?;
-        let mut tool = tty(Path::new(&name))?;
-        let mut relay =
-            Relay { master, _slave: slave, name, physical, tx: Pending::default(), rx: Pending::default() };
+        let mut relay = Relay::simulated(physical, None)?;
+        let mut tool = tty(Path::new(&relay.name))?;
         for byte in [0, 0x11, 0x13, 0xff, b'\n'] {
             tool.write_all(&[byte])?;
             relay.pump()?;
@@ -518,15 +590,47 @@ mod tests {
     #[test]
     fn drain_reset_burst_consumes_boot_output_and_stops_when_quiet() -> Result<()> {
         let (mut board, physical, _) = pseudo()?;
-        let relay = Relay::simulated(physical)?;
+        let relay = Relay::simulated(physical, None)?;
         board.write_all(b"entry 0x400805b4\r\nESP32 ready\r\n")?;
         let started = Instant::now();
-        assert!(relay.drain_reset_burst(Duration::from_millis(500), Duration::from_millis(40)));
+        let seen = relay.drain_reset_burst(Duration::from_millis(500), Duration::from_millis(40));
+        assert_eq!(seen, b"entry 0x400805b4\r\nESP32 ready\r\n");
         assert!(started.elapsed() < Duration::from_millis(400), "should exit once the burst settles");
         let mut leftover = [0u8; 64];
         assert_eq!((&relay.physical).read(&mut leftover).unwrap_err().kind(), io::ErrorKind::WouldBlock);
-        board.write_all(b"rst:0x15,boot:0x0 (DOWNLOAD(USB/UART0))\r\nwaiting for download\r\n")?;
-        assert!(!relay.drain_reset_burst(Duration::from_millis(500), Duration::from_millis(40)));
+        Ok(())
+    }
+
+    #[test]
+    fn what_a_chip_said_before_its_restart_does_not_count() -> Result<()> {
+        let (mut board, physical, _) = pseudo()?;
+        let (lines, changes) = std::sync::mpsc::channel();
+        let relay = Relay::simulated(physical, Some(lines))?;
+        board.write_all(b"boot mode:(1,6)")?;
+        let chip = std::thread::spawn(move || {
+            let released = |change: &(libc::c_int, bool)| *change == (libc::TIOCM_RTS, false);
+            assert!(changes.iter().any(|change| released(&change)));
+            board.write_all(b"boot mode:(3,6)").unwrap();
+            board
+        });
+        assert_eq!(relay.hard_reset(true)?, b"boot mode:(3,6)");
+        chip.join().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn a_port_takes_the_speed_of_the_esp8266_rom_and_goes_back() -> Result<()> {
+        let (board, port, _) = pseudo()?;
+        for (constant, baud) in [
+            (libc::B9600, 9600),
+            (ESP8266_BOOT, 74_880),
+            (libc::B115200, 115_200),
+            (ESP8266_BOOT, 74_880),
+            (libc::B57600, 57_600),
+        ] {
+            raw_at(&port, constant)?;
+            assert_eq!((speed(&port), speed(&board)), ((baud, baud), (baud, baud)));
+        }
         Ok(())
     }
 

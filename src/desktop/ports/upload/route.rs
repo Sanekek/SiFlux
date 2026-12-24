@@ -90,12 +90,14 @@ mod tests {
             driver: Some("cdc_acm".into()),
             serial: None,
         };
-        let payload = |chip: Option<u16>| match chip {
+        let payload = |board: &str, chip: Option<u16>| match chip {
+            _ if ["nodemcu", "d1-mini", "esp8266"].contains(&board) => Payload::Esp8266 { image: vec![] },
             Some(chip) => Payload::Esp32 { chip, boot: vec![], partitions: vec![], ota: vec![], app: vec![] },
             None => Payload::Avr { hex: vec![], flash: vec![] },
         };
         let route = |board: &str, chip, vendor, product| {
-            find(boards::find(board).unwrap(), &payload(chip), &port(vendor, product)).map_err(|e| e.to_string())
+            find(boards::find(board).unwrap(), &payload(board, chip), &port(vendor, product))
+                .map_err(|e| e.to_string())
         };
         let running = Ok(Route::Caterina { running: true });
         let waiting = Ok(Route::Caterina { running: false });
@@ -109,6 +111,9 @@ mod tests {
             ("micro", 0x2341, 0x0237, &waiting),
             ("uno", 0x2341, 0x0043, &Ok(Route::Bridge)),
             ("mega2560", 0x1a86, 0x7523, &Ok(Route::Bridge)),
+            ("nodemcu", 0x10c4, 0xea60, &Ok(Route::Bridge)),
+            ("d1-mini", 0x1a86, 0x7523, &Ok(Route::Bridge)),
+            ("esp8266", 0x303a, 0x1002, &Ok(Route::Bridge)),
         ] {
             assert_eq!(&route(board, None, vendor, product), expected, "{board} {vendor:04x}:{product:04x}");
         }
@@ -128,6 +133,8 @@ mod tests {
             ("esp32", Some(0), 0x303a, 0x1001, "ESP32 chip"),
             ("esp32", Some(0), 0x2341, 0x0036, "Leonardo or Micro"),
             ("esp32s2", Some(2), 0x303a, 0x0002, "ESP32-S2"),
+            ("nodemcu", None, 0x303a, 0x1001, "ESP32 chip"),
+            ("d1-mini", None, 0x2341, 0x8036, "Leonardo or Micro"),
         ] {
             let error = route(board, chip, vendor, product).unwrap_err();
             assert!(error.contains(reason), "{board} {vendor:04x}:{product:04x}: {error}");

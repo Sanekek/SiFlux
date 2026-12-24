@@ -31,6 +31,7 @@ Choose a USB port in the toolbar and press **Upload** (Ctrl+U).
 | --- | --- | --- | --- |
 | AVR, all 19 boards | AVRDUDE 8.0.0-arduino1 | Application flash only | 120 s |
 | Nine ESP32 profiles | esptool 5.3.1 | Bootloader, partitions, OTA data, application | 360 s, and 1 s more per 8 KB |
+| NodeMCU, D1 mini, generic ESP8266 | esptool 3.0, part of Arduino-ESP8266 | One file from the start of the flash | 360 s, and 1 s more per 8 KB |
 
 The review lists the [board settings](desktop.md#board-settings) that differ from
 the standard. SiFlux checks the flash size and the room for the program in the
@@ -38,6 +39,24 @@ firmware, but cannot tell which module is on the board.
 
 There is no chip erase. A verified upload means the tool compared the flash. It
 is not an independent readback or a measurement.
+
+### ESP8266
+
+NodeMCU and D1 mini switch to upload mode by themselves. SiFlux then asks the chip
+for its type. If it does not answer or is another one, nothing is written and the
+board starts its old sketch again.
+
+- **It does not answer.** NodeMCU: hold **FLASH**, upload again and release it when
+  the upload says **Flashing**. D1 mini: connect D3 to GND, press **RESET** and upload
+  again. Then remove the wire.
+- Parts on D3 (GPIO0), D4 (GPIO2), D8 (GPIO15), RX or TX can prevent uploads. The
+  [circuit check](simulation.md#circuit-check) warns about the first three. Take them
+  off for the upload if it fails.
+- **A module without a board** needs a USB-UART adapter for 3.3 V. Connect GPIO0 to
+  GND and restart the module, then upload. Afterwards disconnect GPIO0 and restart
+  it. SiFlux says so unless the module starts the sketch itself.
+- When it starts, the chip says why in the Serial monitor at **74880** baud. At other
+  speeds this looks like random characters.
 
 ### Built-in USB
 
@@ -83,6 +102,7 @@ Details, hashes and run IDs are in the [bench log](bench-log.md).
 | ESP32-D0WD-V3, CP2102 | Verified uploads, two-way serial, handoff, cancel, unplug, crash recovery | Exact PCB revision, independent readback |
 | ESP32-S3-WROOM-1 N16R8, built-in USB | Verified uploads, wrong boards, cancel, two-way serial, GUI run. PSRAM, flash and app space [settings](desktop.md#board-settings) | Reconnect and unplug during an upload, a USB-UART chip, 32 MB and OPI flash, QSPI PSRAM |
 | Leonardo, Micro | AVRDUDE against a simulated bootloader | Everything on a real board |
+| ESP8266: NodeMCU, D1 mini, generic | esptool against a simulated chip | Everything on a real board |
 | Uno | | Everything |
 
 The [bench sketches](../fixtures/bench) reproduce these runs on unwired boards.

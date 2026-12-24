@@ -6,10 +6,10 @@
 | Editing, libraries, wiring | Yes | Drag latency on a crowded plan is unmeasured (goal: p95 at most 16.7 ms with 100 parts and 200 wires) |
 | AVR simulation | All 19 boards | |
 | ESP32 simulation | All 9 profiles. S2 is a prototype | |
-| ESP8266 | Builds, wiring and circuit values for 3 boards | [Uploads and serial](#boards). No simulator is planned |
+| ESP8266 | Builds, wiring, circuit values and uploads for 3 boards | Uploads to a real board are untested. No simulator is planned |
 | Assistant | [Five backends](assistant.md#verified-so-far) with live replies | The other backends, larger projects |
 | MCP bridge | Offline tests, a scripted client against a running window | Claude Desktop or Cursor against a running window |
-| Uploads and serial | One Mega 2560, one classic ESP32, one ESP32-S3. See [bench status](hardware.md#bench-status) | Uno, Leonardo, Micro, other boards. See [hardware](hardware.md) |
+| Uploads and serial | One Mega 2560, one classic ESP32, one ESP32-S3. See [bench status](hardware.md#bench-status) | Uno, Leonardo, Micro, ESP8266, other boards. See [hardware](hardware.md) |
 | Measurement | | Compare D13 of the uploaded bytes with an external instrument |
 | Release | [License](decisions.md) | Third-party notices, support matrix |
 
@@ -38,8 +38,8 @@ command-line assistants and ESP32.
 
 Agreed on 2026-12-24, in this order. One pull request each.
 
-1. ESP8266 (NodeMCU, D1 mini, generic). Builds and [wiring](simulation.md#esp8266-pins)
-   are done. Next uploads and serial on Linux.
+1. ESP8266 (NodeMCU, D1 mini, generic). Builds, [wiring](simulation.md#esp8266-pins)
+   and [uploads](hardware.md#esp8266) are done. A test on a real board is missing.
 2. More ESP32 boards: SuperMini, XIAO, Nano ESP32. [Settings](desktop.md#board-settings)
    for PSRAM, flash, app space and Serial are done.
 3. Uno R4, then Raspberry Pi Pico, without simulation. They may follow the release.

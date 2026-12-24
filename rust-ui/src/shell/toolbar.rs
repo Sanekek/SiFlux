@@ -426,9 +426,7 @@ impl App {
     }
     /// The Upload primary that replaces Run while a USB board is the destination.
     pub(super) fn upload_primary(&mut self, ui: &mut Ui, p: &Painter, rect: Rect, compact: bool) {
-        let supported = embedded_lab::desktop::supports_upload(self.board().id);
-        let enabled =
-            ui.is_enabled() && supported && !self.monitor.busy() && !self.upload_busy() && self.agent.ready();
+        let enabled = ui.is_enabled() && !self.monitor.busy() && !self.upload_busy() && self.agent.ready();
         let res = toolbar_action(
             ui,
             p,
@@ -439,13 +437,12 @@ impl App {
             (!compact).then_some("Ctrl+U"),
             enabled,
         );
-        let tip = match (&self.selected_port, supported) {
-            (_, false) => "Upload unavailable for this board. Pick an AVR or ESP32 board.".into(),
-            (Some(port), _) if self.confirm_hardware => {
+        let tip = match &self.selected_port {
+            Some(port) if self.confirm_hardware => {
                 format!("Build and review upload to /dev/{} · Ctrl+U", port.tty)
             }
-            (Some(port), _) => format!("Build and upload to /dev/{} · Ctrl+U", port.tty),
-            (None, _) => "Choose a USB port and upload · Ctrl+U".into(),
+            Some(port) => format!("Build and upload to /dev/{} · Ctrl+U", port.tty),
+            None => "Choose a USB port and upload · Ctrl+U".into(),
         };
         if res.on_hover_text(tip).clicked() && enabled {
             self.ask_upload(ui.ctx());

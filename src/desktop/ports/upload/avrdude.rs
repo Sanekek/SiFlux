@@ -131,7 +131,7 @@ fn attempt(
             }
             Backend::Installed => Some(Relay::open(device, spec.start == Start::LongPulse, authorize)?),
             #[cfg(test)]
-            Backend::Simulated(file) => Some(Relay::simulated(file.try_clone()?)?),
+            Backend::Simulated(file) => Some(Relay::simulated(file.try_clone()?, None)?),
             #[cfg(test)]
             Backend::Fixture(_) => None,
         };

@@ -38,7 +38,7 @@ macro_rules! about {
         concat!(
             "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP32 sketch simulation.\n",
             "Review all sources before approving a build. ",
-            "Classic AVR and ESP32 physical uploads are supported on Linux.",
+            "Uploads to real boards work on Linux. Those for ESP8266 only had a simulated board so far.",
             $assistant,
             "\n\nCopyright (C) 2026 Shtaruolis Oleksandr\n",
             "Free software under the GNU GPL, version 3 or later. You may share and change it under those terms. ",

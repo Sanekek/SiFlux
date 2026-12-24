@@ -1,9 +1,11 @@
-//! A few requests to the ROM of an ESP32 chip, before esptool takes over.
+//! A few requests to the ROM of an ESP chip, before esptool takes over.
 //!
-//! A reset over built-in USB leaves the watchdogs of the last sketch running. One of them could restart
+//! esptool 3.0 only warns about a chip that it does not know, so SiFlux checks for an ESP8266 itself.
+//!
+//! On an ESP32 chip, a reset over built-in USB leaves the watchdogs of the last sketch running. One of them could restart
 //! the chip in the middle of a write. esptool stops them when it sees built-in USB, but here it only
 //! sees a pseudoterminal.
-use crate::Result;
+use crate::{Result, boards::Carrier};
 use std::{
     fs::File,
     io::{ErrorKind, Read, Write},
@@ -81,10 +83,35 @@ fn label(chip: u32) -> &'static str {
     }
 }
 
-/// Make sure that the ROM of the right chip listens, then stop its watchdogs.
+/// Every ESP chip has a value here that tells its type.
+const CHIP_TYPE: u32 = 0x4000_1000;
+
+/// Make sure that the ROM of an ESP8266 listens.
+pub(super) fn check_esp8266(port: &File, carrier: Carrier, authorize: impl Fn() -> Result<()>) -> Result<()> {
+    let no_answer = match carrier {
+        Carrier::NodeMcu => {
+            "The ESP8266 did not answer. Hold FLASH, upload again and release it when the upload says Flashing."
+        }
+        Carrier::D1Mini => {
+            "The ESP8266 did not answer. Connect D3 to GND, press RESET and upload again. Then remove the wire."
+        }
+        Carrier::Bare => "The ESP8266 did not answer. Connect GPIO0 to GND, restart the module and upload again.",
+    };
+    let mut rom = Rom { port, input: Vec::new(), authorize, status: 2, no_answer };
+    rom.sync()?;
+    let found = match rom.read(CHIP_TYPE)? {
+        0xfff0_c101 => return Ok(()),
+        0x00f0_1d83 => "an ESP32",
+        0x0000_07c6 => "an ESP32-S2",
+        _ => "another chip",
+    };
+    Err(format!("The board has {found}, not an ESP8266. Choose a board with that chip.").into())
+}
+
+/// Make sure that the ROM of the right ESP32 chip listens, then stop its watchdogs.
 pub(super) fn prepare(port: &File, chip: u16, authorize: impl Fn() -> Result<()>) -> Result<()> {
     let registers = watchdogs(chip).ok_or("Unsupported ESP32 chip ID")?;
-    let mut rom = Rom { port, input: Vec::new(), authorize };
+    let mut rom = Rom { port, input: Vec::new(), authorize, status: 4, no_answer: NO_ANSWER };
     rom.sync()?;
     // Every chip with this kind of USB answers.
     let info = rom.request(SECURITY_INFO, &[])?.data;
@@ -115,6 +142,9 @@ struct Rom<'a, F> {
     port: &'a File,
     input: Vec<u8>,
     authorize: F,
+    /// How many bytes at the end of an answer are its status.
+    status: usize,
+    no_answer: &'static str,
 }
 
 struct Reply {
@@ -135,7 +165,7 @@ impl<F: Fn() -> Result<()>> Rom<'_, F> {
                 return Ok(());
             }
         }
-        Err(NO_ANSWER.into())
+        Err(self.no_answer.into())
     }
 
     fn read(&mut self, address: u32) -> Result<u32> {
@@ -151,8 +181,8 @@ impl<F: Fn() -> Result<()>> Rom<'_, F> {
     fn request(&mut self, operation: u8, data: &[u8]) -> Result<Reply> {
         self.send(operation, data)?;
         let reply = self.reply(operation, REPLY_WAIT)?.ok_or("The chip stopped answering before the upload")?;
-        // The status is in the last four bytes. The first of them is zero after a success.
-        let status = reply.data.len().checked_sub(4).map(|at| reply.data[at]);
+        // The first byte of the status is zero after a success.
+        let status = reply.data.len().checked_sub(self.status).map(|at| reply.data[at]);
         if status != Some(0) {
             return Err(format!("The chip refused request {operation:#04x} before the upload").into());
         }
@@ -164,15 +194,7 @@ impl<F: Fn() -> Result<()>> Rom<'_, F> {
         let length = u16::try_from(data.len())?.to_le_bytes();
         let mut packet = vec![0, operation, length[0], length[1], 0, 0, 0, 0];
         packet.extend_from_slice(data);
-        let mut frame = vec![END];
-        for byte in packet {
-            match byte {
-                END => frame.extend([ESCAPE, 0xdc]),
-                ESCAPE => frame.extend([ESCAPE, 0xdd]),
-                _ => frame.push(byte),
-            }
-        }
-        frame.push(END);
+        let frame = pack(&packet);
         let deadline = Instant::now() + REPLY_WAIT;
         let mut rest = &frame[..];
         while !rest.is_empty() {
@@ -183,7 +205,7 @@ impl<F: Fn() -> Result<()>> Rom<'_, F> {
                     thread::sleep(Duration::from_millis(1));
                 }
                 // Linux keeps only a few unread frames.
-                Err(e) if e.kind() == ErrorKind::WouldBlock => return Err(NO_ANSWER.into()),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => return Err(self.no_answer.into()),
                 Err(e) => return Err(e.into()),
             }
         }
@@ -195,7 +217,7 @@ impl<F: Fn() -> Result<()>> Rom<'_, F> {
         let deadline = Instant::now() + wait;
         let mut buffer = [0; 512];
         loop {
-            while let Some(frame) = self.frame() {
+            while let Some(frame) = unpack(&mut self.input) {
                 if let [1, kind, _, _, a, b, c, d, data @ ..] = &frame[..]
                     && *kind == operation
                 {
@@ -219,32 +241,46 @@ impl<F: Fn() -> Result<()>> Rom<'_, F> {
             }
         }
     }
+}
 
-    /// Takes the next complete frame out of the input.
-    fn frame(&mut self) -> Option<Vec<u8>> {
-        loop {
-            let Some(start) = self.input.iter().position(|byte| *byte == END) else {
-                self.input.clear();
-                return None;
-            };
-            self.input.drain(..start);
-            let end = 1 + self.input[1..].iter().position(|byte| *byte == END)?;
-            if end == 1 {
-                // The end of a frame that began before, then the start of the next one.
-                self.input.remove(0);
-                continue;
-            }
-            let mut frame = Vec::with_capacity(end);
-            let mut bytes = self.input[1..end].iter();
-            while let Some(byte) = bytes.next() {
-                frame.push(match byte {
-                    &ESCAPE if bytes.next() == Some(&0xdc) => END,
-                    byte => *byte,
-                });
-            }
-            self.input.drain(..=end);
-            return Some(frame);
+/// Puts a packet into a frame.
+pub(super) fn pack(packet: &[u8]) -> Vec<u8> {
+    let mut frame = vec![END];
+    for byte in packet {
+        match *byte {
+            END => frame.extend([ESCAPE, 0xdc]),
+            ESCAPE => frame.extend([ESCAPE, 0xdd]),
+            byte => frame.push(byte),
         }
+    }
+    frame.push(END);
+    frame
+}
+
+/// Takes the packet of the next complete frame out of the input.
+fn unpack(input: &mut Vec<u8>) -> Option<Vec<u8>> {
+    loop {
+        let Some(start) = input.iter().position(|byte| *byte == END) else {
+            input.clear();
+            return None;
+        };
+        input.drain(..start);
+        let end = 1 + input[1..].iter().position(|byte| *byte == END)?;
+        if end == 1 {
+            // The end of a frame that began before, then the start of the next one.
+            input.remove(0);
+            continue;
+        }
+        let mut packet = Vec::with_capacity(end);
+        let mut bytes = input[1..end].iter();
+        while let Some(byte) = bytes.next() {
+            packet.push(match byte {
+                &ESCAPE if bytes.next() == Some(&0xdc) => END,
+                byte => *byte,
+            });
+        }
+        input.drain(..=end);
+        return Some(packet);
     }
 }
 
@@ -254,80 +290,75 @@ pub(super) mod tests {
     use crate::desktop::ports::upload::serial::{isolated_test_parent, pseudo};
     use std::collections::BTreeMap;
 
-    /// Answers like the ROM of an ESP32 chip and returns the registers that were written, in order.
-    pub fn chip(mut port: File, id: Option<u32>, flags: u8, noise: &'static [u8]) -> Vec<(u32, u32)> {
-        let frame = |operation: u8, value: u32, data: &[u8]| {
-            let mut packet = vec![1, operation, data.len() as u8, 0];
-            packet.extend(value.to_le_bytes());
-            packet.extend(data);
-            let mut out = vec![END];
-            for byte in packet {
-                match byte {
-                    END => out.extend([ESCAPE, 0xdc]),
-                    ESCAPE => out.extend([ESCAPE, 0xdd]),
-                    _ => out.push(byte),
+    /// An answer to a request, in its frame.
+    pub fn frame(operation: u8, value: u32, data: &[u8]) -> Vec<u8> {
+        let length = (data.len() as u16).to_le_bytes();
+        let mut packet = vec![1, operation, length[0], length[1]];
+        packet.extend(value.to_le_bytes());
+        packet.extend(data);
+        pack(&packet)
+    }
+
+    /// Passes the kind, the checksum and the data of each request on and sends the answers, until the other
+    /// side closes its port. `more` can send something without a request.
+    pub fn requests(
+        mut port: File,
+        mut more: impl FnMut(&File) -> Vec<u8>,
+        mut answer: impl FnMut(u8, u32, &[u8]) -> Vec<u8>,
+    ) {
+        let mut input = Vec::new();
+        let mut buffer = [0; 4096];
+        loop {
+            let _ = port.write_all(&more(&port));
+            match port.read(&mut buffer) {
+                Ok(count) => input.extend_from_slice(&buffer[..count]),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(1));
+                    continue;
+                }
+                Err(_) => return,
+            }
+            while let Some(packet) = unpack(&mut input) {
+                let (head, data) = packet.split_at(8);
+                assert_eq!(usize::from(u16::from_le_bytes([head[2], head[3]])), data.len());
+                let sum = u32::from_le_bytes(head[4..].try_into().unwrap());
+                if port.write_all(&answer(head[1], sum, data)).is_err() {
+                    return;
                 }
             }
-            out.push(END);
-            out
-        };
+        }
+    }
+
+    /// Answers like the ROM of an ESP32 chip and returns the registers that were written, in order.
+    pub fn chip(mut port: File, id: Option<u32>, flags: u8, noise: &'static [u8]) -> Vec<(u32, u32)> {
         port.write_all(noise).unwrap();
         // A value with both special bytes, so that they have to survive the way back.
         let mut registers = BTreeMap::from([(0x6000_80b4, 0x00c0_db01)]);
         let mut written = Vec::new();
-        let mut input = Vec::new();
-        let mut buffer = [0; 512];
-        let mut last = Instant::now();
-        while last.elapsed() < Duration::from_millis(400) {
-            match port.read(&mut buffer) {
-                Ok(count) => input.extend_from_slice(&buffer[..count]),
-                Err(_) => {
-                    thread::sleep(Duration::from_millis(1));
-                    continue;
+        let nothing = |_: &File| Vec::new();
+        requests(port, nothing, |operation, _, data| {
+            let word = |at: usize| u32::from_le_bytes(data[4 * at..4 * at + 4].try_into().unwrap());
+            match operation {
+                SYNC => frame(SYNC, 0x2012_0707, &[0; 4]).repeat(8),
+                SECURITY_INFO => match id {
+                    Some(id) => {
+                        let mut data = vec![flags, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+                        data.extend(id.to_le_bytes());
+                        data.extend([0; 8]);
+                        frame(SECURITY_INFO, 0, &data)
+                    }
+                    None => frame(SECURITY_INFO, 0, &[1, 5, 0, 0]),
+                },
+                READ_REGISTER => frame(READ_REGISTER, registers.get(&word(0)).copied().unwrap_or(0), &[0; 4]),
+                WRITE_REGISTER => {
+                    assert_eq!((word(2), word(3)), (u32::MAX, 0));
+                    registers.insert(word(0), word(1));
+                    written.push((word(0), word(1)));
+                    frame(WRITE_REGISTER, 0, &[0; 4])
                 }
+                other => panic!("unexpected request {other:#x}"),
             }
-            last = Instant::now();
-            while let Some(end) = input.iter().skip(1).position(|byte| *byte == END) {
-                let raw: Vec<u8> = input.drain(..end + 2).collect();
-                let text = raw[1..raw.len() - 1].to_vec();
-                let mut packet = Vec::new();
-                let mut bytes = text.into_iter();
-                while let Some(byte) = bytes.next() {
-                    packet.push(match byte {
-                        ESCAPE if bytes.next() == Some(0xdc) => END,
-                        byte => byte,
-                    });
-                }
-                let word = |at: usize| u32::from_le_bytes(packet[at..at + 4].try_into().unwrap());
-                assert_eq!(usize::from(packet[2]), packet.len() - 8);
-                match packet[1] {
-                    SYNC => (0..8).for_each(|_| port.write_all(&frame(SYNC, 0x2012_0707, &[0; 4])).unwrap()),
-                    SECURITY_INFO => {
-                        let reply = match id {
-                            Some(id) => {
-                                let mut data = vec![flags, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-                                data.extend(id.to_le_bytes());
-                                data.extend([0; 8]);
-                                frame(SECURITY_INFO, 0, &data)
-                            }
-                            None => frame(SECURITY_INFO, 0, &[1, 5, 0, 0]),
-                        };
-                        port.write_all(&reply).unwrap();
-                    }
-                    READ_REGISTER => {
-                        let value = registers.get(&word(8)).copied().unwrap_or(0);
-                        port.write_all(&frame(READ_REGISTER, value, &[0; 4])).unwrap();
-                    }
-                    WRITE_REGISTER => {
-                        assert_eq!((word(16), word(20)), (u32::MAX, 0));
-                        registers.insert(word(8), word(12));
-                        written.push((word(8), word(12)));
-                        port.write_all(&frame(WRITE_REGISTER, 0, &[0; 4])).unwrap();
-                    }
-                    other => panic!("unexpected request {other:#x}"),
-                }
-            }
-        }
+        });
         written
     }
 
@@ -335,6 +366,7 @@ pub(super) mod tests {
         let (board, physical, _) = pseudo().unwrap();
         let worker = thread::spawn(move || chip(board, id, flags, noise));
         let result = prepare(&physical, expected, || Ok(()));
+        drop(physical);
         (result, worker.join().unwrap())
     }
 

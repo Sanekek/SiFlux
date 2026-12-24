@@ -53,6 +53,10 @@ impl Stage {
         Ok(())
     }
 
+    pub(super) fn folder(&self, name: &str) -> Result<()> {
+        Ok(DirBuilder::new().mode(0o700).create(pinned(&self.1).join(name))?)
+    }
+
     pub(super) fn writing(&self) -> Result<()> {
         if !same(&self.1, &directory(&self.0)?)? {
             return Err("Upload directory changed".into());
@@ -142,15 +146,13 @@ fn clean(dir: &File) -> Result<&'static str> {
                 }
                 marker = Some(if name == WRITE { WRITE } else { PREP });
             }
-            "esptool" | "bootloader.bin" | "partitions.bin" | "boot_app0.bin" | "application.bin" | "avrdude"
-            | "avrdude.conf" | "application.hex"
+            "esptool" | "esptool.py" | "bootloader.bin" | "partitions.bin" | "boot_app0.bin"
+            | "application.bin" | "avrdude" | "avrdude.conf" | "application.hex"
                 if entry.file_type()?.is_file() =>
             {
                 files.push(entry.path())
             }
-            _ if name
-                .strip_prefix("_MEI")
-                .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+            _ if (name == "serial" || unpacked_by_esptool(name))
                 && unpacked.is_none()
                 && entry.file_type()?.is_dir() =>
             {
@@ -174,8 +176,12 @@ fn clean(dir: &File) -> Result<&'static str> {
     Ok(marker)
 }
 
-// PyInstaller unpacks esptool below _MEIxxxxxx. Reject links and foreign
-// trees before removing anything. Bound both traversal and descriptor depth.
+/// PyInstaller unpacks esptool 5 below `_MEIxxxxxx`.
+fn unpacked_by_esptool(name: &str) -> bool {
+    name.strip_prefix("_MEI").is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+// Reject links and foreign trees before removing anything. Bound both traversal and descriptor depth.
 fn check_tree(dir: &File, owner: &fs::Metadata, left: &mut usize, depth: usize) -> Result<()> {
     let m = dir.metadata()?;
     if depth == 0 || m.dev() != owner.dev() || m.uid() != owner.uid() {
@@ -266,11 +272,17 @@ mod tests {
         fs::remove_file(&path)?;
         let stage = Stage::create(root)?;
         stage.write("application.hex", b"hex", 0o400)?;
-        let unpack = path.join("_MEIaabbcc");
-        fs::create_dir(&unpack)?;
-        symlink(&other, unpack.join("link"))?;
-        assert!(recover_upload(root).is_err());
-        fs::remove_file(unpack.join("link"))?;
+        for name in ["_MEIaabbcc", "serial"] {
+            stage.folder(name)?;
+            symlink(&other, path.join(name).join("link"))?;
+            assert!(recover_upload(root).is_err());
+            fs::remove_file(path.join(name).join("link"))?;
+            fs::remove_dir(path.join(name))?;
+        }
+        stage.folder("serial")?;
+        stage.folder("serial/tools")?;
+        stage.write("serial/tools/list_ports.py", b"tool", 0o400)?;
+        stage.write("esptool.py", b"tool", 0o400)?;
         fs::write(path.join("unexpected"), b"user")?;
         assert!(recover_upload(root).is_err());
         assert!(path.join("application.hex").exists());

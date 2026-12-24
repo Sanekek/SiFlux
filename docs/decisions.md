@@ -54,6 +54,7 @@ interface, browser shells, bundled SDKs and full SPICE co-simulation.
 | Espressif QEMU and the local patches | GPL-2.0 |
 | AVRDUDE, esptool | GPL-2.0-or-later |
 | Arduino AVR core, Arduino-ESP32, Arduino-ESP8266 | LGPL-2.1-or-later |
+| pySerial, part of Arduino-ESP8266 | BSD-3-Clause |
 | AVR, Xtensa and RISC-V GCC | GPL with runtime exceptions |
 | clangd | Apache-2.0 with LLVM exceptions |
 | eframe, egui, serde, rustls, flate2, bzip2, rfd, gimli, unicode-segmentation | MIT, Apache-2.0 or ISC |

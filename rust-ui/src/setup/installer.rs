@@ -80,8 +80,8 @@ impl Part {
                  which the setup guide explains."
             }
             Self::Compiler(Family::Esp8266) => {
-                "Builds sketches for NodeMCU, D1 mini and other ESP8266 boards. SiFlux cannot run them in a \
-                 simulator or upload them yet."
+                "Builds sketches for NodeMCU, D1 mini and other ESP8266 boards. SiFlux has no simulator for \
+                 them."
             }
             Self::Helper => {
                 "Finds errors while you type, completes names, and finds and renames them everywhere. This \
@@ -99,7 +99,7 @@ impl Part {
                 "SiFlux puts Arduino-ESP32 3.3.12 with its compilers and esptool 5.3.1 into the tool folder."
             }
             Self::Compiler(Family::Esp8266) => {
-                "SiFlux puts Arduino-ESP8266 3.1.2 with its compiler into the tool folder."
+                "SiFlux puts Arduino-ESP8266 3.1.2 with its compiler and esptool 3.0 into the tool folder."
             }
             Self::Helper => "SiFlux puts clangd 23.1.0 into the tool folder.",
         }

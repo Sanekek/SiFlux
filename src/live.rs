@@ -40,7 +40,7 @@ use std::{
 use crate::boards::{self, Board, Family, Layout, Pins, UNO};
 
 pub(crate) mod esp32;
-mod esp8266;
+pub(crate) mod esp8266;
 pub(crate) mod firmware;
 pub(crate) mod history;
 pub mod packages;
@@ -662,9 +662,7 @@ impl Tools {
             && let Some(firmware) = esp.firmware
             && esp.result["firmware"].is_object()
         {
-            let mut slot = control.firmware.lock().map_err(|_| "Firmware handoff unavailable")?;
-            control.check(Instant::now() + Duration::from_secs(1))?;
-            *slot = Some(firmware);
+            hand_over(control, firmware)?;
         }
         Ok(esp.result)
     }
@@ -722,11 +720,8 @@ impl Tools {
             fs::remove_dir_all(dir.join("work"))?;
             #[cfg(target_os = "linux")]
             if result["firmware"].is_object() {
-                let mut slot = control.firmware.lock().map_err(|_| "Firmware handoff unavailable")?;
-                control.check(Instant::now() + Duration::from_secs(1))?;
-                fs::remove_file(dir.join("incomplete"))?;
-                *slot = Some(crate::desktop::ports::upload::Firmware::avr(build.board, build.hex, build.flash));
-                return Ok(result);
+                let firmware = crate::desktop::ports::upload::Firmware::avr(build.board, build.hex, build.flash);
+                hand_over(control, firmware)?;
             }
         }
         fs::remove_file(dir.join("incomplete"))?;
@@ -783,6 +778,15 @@ impl Tools {
         }
         Ok(())
     }
+}
+
+/// Gives a finished build to the desktop, which can ask to upload it.
+#[cfg(target_os = "linux")]
+fn hand_over(control: &process::Control, firmware: crate::desktop::ports::upload::Firmware) -> Result<()> {
+    let mut slot = control.firmware.lock().map_err(|_| "Firmware handoff unavailable")?;
+    control.check(Instant::now() + Duration::from_secs(1))?;
+    *slot = Some(firmware);
+    Ok(())
 }
 
 #[cfg(test)]

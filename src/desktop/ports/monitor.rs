@@ -3,7 +3,10 @@
 //! advisory USB lock and exclusive tty open without pulsing DTR/RTS.
 use super::{
     Port,
-    upload::{Device, SYS, TTL, serial::open_device_tty},
+    upload::{
+        Device, SYS, TTL,
+        serial::{ESP8266_BOOT, open_device_tty},
+    },
 };
 use crate::{Result, desktop::UART_MESSAGE_LIMIT};
 use std::{
@@ -17,8 +20,8 @@ use std::{
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub const BAUD_RATES: &[u32] = &[
-    50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400,
-    460800, 500000, 576000, 921600, 1000000, 1500000, 2000000, 3000000, 4000000,
+    50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800, 2400, 4800, 9600, 19200, 38400, 57600, 74880, 115200,
+    230400, 460800, 500000, 576000, 921600, 1000000, 1500000, 2000000, 3000000, 4000000,
 ];
 
 fn termios_speed(baud: u32) -> Result<libc::speed_t> {
@@ -39,6 +42,7 @@ fn termios_speed(baud: u32) -> Result<libc::speed_t> {
         19200 => libc::B19200,
         38400 => libc::B38400,
         57600 => libc::B57600,
+        74880 => ESP8266_BOOT,
         115200 => libc::B115200,
         230400 => libc::B230400,
         460800 => libc::B460800,
@@ -337,7 +341,9 @@ mod tests {
         assert!(suspended.open_at(&sys.0, |_, _, _| unreachable!()).is_err());
         assert!(is_supported_baud(9600));
         assert!(is_supported_baud(115200));
-        assert!(!is_supported_baud(74880));
+        assert!(is_supported_baud(74880), "what an ESP8266 says when it starts");
+        assert!(!is_supported_baud(31250));
+        assert!(BAUD_RATES.iter().all(|&baud| is_supported_baud(baud)) && BAUD_RATES.is_sorted());
         Ok(())
     }
 
@@ -463,8 +469,10 @@ mod tests {
         assert_eq!(session.baud(), 115200);
         session.set_baud_at(&sys.0, 9600)?;
         assert_eq!(session.baud(), 9600);
-        assert!(session.set_baud_at(&sys.0, 74880).is_err());
+        assert!(session.set_baud_at(&sys.0, 31250).is_err());
         assert_eq!(session.baud(), 9600);
+        session.set_baud_at(&sys.0, 74880)?;
+        assert_eq!(session.baud(), 74880);
         Ok(())
     }
 

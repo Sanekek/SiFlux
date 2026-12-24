@@ -26,13 +26,6 @@ pub fn can_debug(board: &str) -> bool {
         Some(Family::Esp32 | Family::Esp8266) | None => false,
     }
 }
-pub fn supports_upload(board: &str) -> bool {
-    match family(board) {
-        Some(Family::Avr) => crate::live::firmware::upload_spec(board).is_some(),
-        Some(Family::Esp32) => true,
-        Some(Family::Esp8266) | None => false,
-    }
-}
 /// Says why this computer cannot build for a board.
 pub fn check_build(board: &str) -> Result<()> {
     family(board).map_or(Ok(()), check_host)

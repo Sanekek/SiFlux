@@ -1,10 +1,10 @@
-//! Trusted desktop boundary for a single reset-capable open and AVR application
-//! upload. No CLI, MCP, persisted grant or user-supplied lock path.
+//! Trusted desktop boundary for a single reset-capable open and one upload. No CLI, MCP, persisted grant
+//! or user-supplied lock path.
 use super::{Port, connection, scan};
 use crate::{
     Result,
     boards::Board,
-    live::{esp32, firmware},
+    live::{esp32, esp8266, firmware},
     process,
 };
 use serde_json::Value;
@@ -19,9 +19,12 @@ use std::{
 
 mod avrdude;
 mod esptool;
+mod esptool3;
 mod rom;
 mod route;
 mod stage;
+#[cfg(test)]
+pub(crate) use esptool::tests::check_real_tool;
 use route::Route;
 pub use stage::{Interrupted, recover_upload};
 pub(super) mod serial;
@@ -122,6 +125,7 @@ impl Device {
 pub(crate) enum Payload {
     Avr { hex: Vec<u8>, flash: Vec<u8> },
     Esp32 { chip: u16, boot: Vec<u8>, partitions: Vec<u8>, ota: Vec<u8>, app: Vec<u8> },
+    Esp8266 { image: Vec<u8> },
 }
 
 impl Payload {
@@ -130,6 +134,7 @@ impl Payload {
         match self {
             Self::Avr { flash, .. } => flash.len() as u64,
             Self::Esp32 { app, .. } => app.len() as u64,
+            Self::Esp8266 { image } => image.len() as u64,
         }
     }
 
@@ -139,6 +144,7 @@ impl Payload {
             Self::Esp32 { chip, boot, partitions, ota, app } => {
                 esp32::prepare_firmware(board, *chip, boot, partitions, ota, app)
             }
+            Self::Esp8266 { image } => esp8266::prepare_firmware(board, image),
         }
     }
 }
@@ -164,6 +170,10 @@ impl Firmware {
         app: Vec<u8>,
     ) -> Self {
         Self { board, payload: Payload::Esp32 { chip, boot, partitions, ota, app } }
+    }
+
+    pub(crate) fn esp8266(board: Board, image: Vec<u8>) -> Self {
+        Self { board, payload: Payload::Esp8266 { image } }
     }
 
     pub fn review(&self, port: &Port) -> Result<Review> {
@@ -375,7 +385,7 @@ impl Upload {
     pub fn run(&self, root: &Path, lease: Lease, progress: impl FnMut(Progress)) -> Outcome {
         match lease.payload {
             Payload::Avr { .. } => avrdude::run(&self.control, root, lease, progress),
-            Payload::Esp32 { .. } => esptool::run(&self.control, root, lease, progress),
+            Payload::Esp32 { .. } | Payload::Esp8266 { .. } => esptool::run(&self.control, root, lease, progress),
         }
     }
 }

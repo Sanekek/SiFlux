@@ -1,13 +1,14 @@
-//! One supervised esptool 5.3.1 attempt for ESP32 multi-region uploads.
+//! One supervised esptool attempt: 5.3.1 with four files for ESP32 chips, 3.0 with one for the ESP8266.
 //! The physical tty stays in the parent under TIOCEXCL; esptool only sees a PTY.
 use super::stage::Stage;
 use super::{
-    Lease, Outcome, Payload, Port, Progress, SYS, rom,
+    Lease, Outcome, Payload, Port, Progress, SYS, esptool3, rom,
     route::{self, Route},
     serial::{self, Relay},
 };
 use crate::{
     Result,
+    boards::{Carrier, Pins},
     live::{
         self,
         esp32::{ESPTOOL_SHA256, ESPTOOL_VERSION, bootloader_offset, chip_name},
@@ -25,8 +26,65 @@ use std::{
 const TIMEOUT: Duration = Duration::from_secs(360);
 /// What 115200 baud carries in a second, with some spare.
 const BYTES_PER_SECOND: u64 = 8_000;
-const REGION_COUNT: usize = 4;
 const VERIFIED_LINE: &str = "Hash of data verified.";
+/// The ROM of an ESP32 chip says this when it starts in upload mode instead of the program.
+const WAITING: &str = "waiting for download";
+/// The same for the ESP8266. The number is what its pins select, 3 stands for the program.
+const ESP8266_WAITING: &str = "boot mode:(1,";
+const ESP8266_PROGRAM: &str = "boot mode:(3,";
+
+/// The chip as esptool calls it, and what goes where.
+type Plan<'a> = (&'static str, Vec<(usize, &'static str, &'a [u8])>);
+
+fn plan(payload: &Payload) -> Result<Plan<'_>> {
+    match payload {
+        Payload::Esp32 { chip, boot, partitions, ota, app } => Ok((
+            chip_name(*chip).ok_or("Unsupported ESP32 chip ID")?,
+            vec![
+                (bootloader_offset(*chip)?, "bootloader.bin", boot),
+                (0x8000, "partitions.bin", partitions),
+                (0xe000, "boot_app0.bin", ota),
+                (0x10000, "application.bin", app),
+            ],
+        )),
+        Payload::Esp8266 { image } => Ok(("esp8266", vec![(0, "application.bin", image)])),
+        Payload::Avr { .. } => Err("Expected firmware for an ESP chip".into()),
+    }
+}
+
+fn arguments(chip: &str, port: &str, files: Vec<String>) -> Vec<String> {
+    let mut args = [
+        "--chip",
+        chip,
+        "--port",
+        port,
+        "--baud",
+        "115200",
+        "--before",
+        "no-reset",
+        "--after",
+        "no-reset",
+        "write-flash",
+        "-z",
+        "--flash-mode",
+        "keep",
+        "--flash-freq",
+        "keep",
+        "--flash-size",
+        "keep",
+    ]
+    .map(String::from)
+    .to_vec();
+    if chip == "esp8266" {
+        // Version 3 has the same words with underscores in them.
+        for arg in &mut args {
+            let word = arg.trim_start_matches('-');
+            *arg = format!("{}{}", &arg[..arg.len() - word.len()], word.replace('-', "_"));
+        }
+    }
+    args.extend(files);
+    args
+}
 
 fn strip_ansi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -78,11 +136,26 @@ enum Backend {
         port: std::fs::File,
         by_reset: bool,
     },
+    /// An ESP8266 behind this port. The installed tool runs if there is no script.
+    #[cfg(test)]
+    Simulated {
+        script: Option<&'static [u8]>,
+        port: std::fs::File,
+        lines: Option<serial::Lines>,
+    },
 }
 
 impl Backend {
-    fn stage(&self, root: &Path, work: &Stage) -> Result<()> {
+    fn stage(
+        &self,
+        control: &process::Control,
+        root: &Path,
+        work: &Stage,
+        esp8266: bool,
+        deadline: Instant,
+    ) -> Result<()> {
         match self {
+            Self::Installed if esp8266 => esptool3::stage(control, root, work, deadline),
             Self::Installed => {
                 let path =
                     root.join("esp32/data/packages/esp32/tools/esptool_py").join(ESPTOOL_VERSION).join("esptool");
@@ -90,7 +163,11 @@ impl Backend {
                 work.write("esptool", &binary, 0o500)
             }
             #[cfg(test)]
-            Self::Fixture(script) | Self::Reconnects { script, .. } => work.write("esptool", script, 0o500),
+            Self::Simulated { script: None, .. } => esptool3::stage(control, root, work, deadline),
+            #[cfg(test)]
+            Self::Fixture(script)
+            | Self::Reconnects { script, .. }
+            | Self::Simulated { script: Some(script), .. } => work.write("esptool", script, 0o500),
         }
     }
 }
@@ -120,26 +197,32 @@ fn attempt(
     let mut execute = || -> Result<(usize, bool)> {
         progress(Progress::Preparing);
         control.check(deadline)?;
-        let Payload::Esp32 { chip, ref boot, ref partitions, ref ota, ref app } = lease.payload else {
-            return Err("Expected ESP32 firmware payload".into());
+        let (chip_arg, regions) = plan(&lease.payload)?;
+        let board = lease.grant.review.board;
+        let carrier = match board.pins {
+            Pins::Esp8266(carrier) => Some(carrier),
+            _ => None,
         };
-        let chip_arg = chip_name(chip).ok_or("Unsupported ESP32 chip ID")?;
-        let boot_addr = format!("0x{:x}", bootloader_offset(chip)?);
         let tools = live::desktop_tools(root)?;
         let stage = Stage::create(&tools.root)?;
-        backend.stage(root, &stage)?;
-        for (name, bytes) in [
-            ("bootloader.bin", boot.as_slice()),
-            ("partitions.bin", partitions.as_slice()),
-            ("boot_app0.bin", ota.as_slice()),
-            ("application.bin", app.as_slice()),
-        ] {
+        backend.stage(control, root, &stage, carrier.is_some(), deadline)?;
+        let mut files = Vec::new();
+        let mut sizes = Vec::new();
+        for (offset, name, bytes) in regions {
             stage.write(name, bytes, 0o400)?;
             if live::read(&stage.0.join(name), bytes.len() as u64)? != bytes {
-                return Err("Staged ESP32 firmware changed".into());
+                return Err("Staged firmware changed".into());
             }
+            files.extend([format!("0x{offset:x}"), name.into()]);
+            sizes.push(bytes.len());
         }
-        let region_sizes = [boot.len(), partitions.len(), ota.len(), app.len()];
+        let bytes = sizes.iter().sum();
+        let count = sizes.len();
+        // Only for the ROM behind built-in USB.
+        let chip = match lease.payload {
+            Payload::Esp32 { chip, .. } => chip,
+            _ => 0,
+        };
         let native = lease.grant.review.route == Route::UsbJtag;
         let check = || Ok(control.check(deadline)?);
         let open = |lease: &Lease, start: bool| -> Result<Option<Relay>> {
@@ -160,7 +243,13 @@ fn attempt(
                     rom::prepare(relay.physical(), chip, authorize)?;
                     Ok(Some(relay))
                 }
-                Backend::Installed => Ok(Some(Relay::open_esp32(device, authorize)?)),
+                Backend::Installed => {
+                    let relay = Relay::open_esp(device, carrier.is_some(), authorize)?;
+                    if let Some(carrier) = carrier {
+                        check_esp8266(&relay, carrier, authorize)?;
+                    }
+                    Ok(Some(relay))
+                }
                 #[cfg(test)]
                 Backend::Fixture(_) => Ok(None),
                 #[cfg(test)]
@@ -173,8 +262,14 @@ fn attempt(
                 }
                 #[cfg(test)]
                 Backend::Reconnects { port, .. } => {
-                    let relay = Relay::simulated(port.try_clone()?)?;
+                    let relay = Relay::simulated(port.try_clone()?, None)?;
                     rom::prepare(relay.physical(), chip, authorize)?;
+                    Ok(Some(relay))
+                }
+                #[cfg(test)]
+                Backend::Simulated { port, lines, .. } => {
+                    let relay = Relay::simulated(port.try_clone()?, lines.clone())?;
+                    check_esp8266(&relay, carrier.ok_or("Not an ESP8266")?, authorize)?;
                     Ok(Some(relay))
                 }
             }
@@ -194,41 +289,15 @@ fn attempt(
             lease.validate(sys)
         };
         let port = relay.as_ref().map_or("fixture", |r| r.name.as_str()).to_owned();
-        let args = [
-            "--chip",
-            chip_arg,
-            "--port",
-            &port,
-            "--baud",
-            "115200",
-            "--before",
-            "no-reset",
-            "--after",
-            "no-reset",
-            "write-flash",
-            "-z",
-            "--flash-mode",
-            "keep",
-            "--flash-freq",
-            "keep",
-            "--flash-size",
-            "keep",
-            &boot_addr,
-            "bootloader.bin",
-            "0x8000",
-            "partitions.bin",
-            "0xe000",
-            "boot_app0.bin",
-            "0x10000",
-            "application.bin",
-        ];
+        let args = arguments(chip_arg, &port, files);
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
         progress(Progress::WritingAndVerifying);
         authorize()?;
         let mut next = Instant::now();
         stage.writing()?;
         authorize()?;
         started = true;
-        let parser = std::sync::Mutex::new((EspProgress::new(region_sizes), Vec::new()));
+        let parser = std::sync::Mutex::new((EspProgress::new(sizes), Vec::new()));
         let on_stdout = |chunk: &[u8]| {
             if let Ok(mut g) = parser.lock() {
                 let updates = g.0.feed(chunk);
@@ -272,16 +341,18 @@ fn attempt(
             return Err("esptool output truncated".into());
         }
         let verified = verified_regions(&logs);
-        if verified != REGION_COUNT {
-            return Err(format!("Expected {REGION_COUNT} verified ESP32 regions, saw {verified}").into());
+        if verified != count {
+            let family = board.family().name();
+            return Err(format!("Expected {count} verified {family} regions, saw {verified}").into());
         }
-        let running = match relay.as_ref().map(Relay::esp32_hard_reset) {
-            // The new sketch may switch the USB of its chip off as soon as it starts.
-            Some(Err(_)) if native => false,
-            Some(running) => running?,
+        let running = match relay.as_ref().map(|relay| relay.hard_reset(carrier.is_some())) {
+            // The new sketch may switch the USB of its chip off as soon as it starts. Someone has to restart
+            // an ESP8266 whose adapter cannot.
+            Some(Err(_)) if native || carrier.is_some() => false,
+            Some(said) => runs(carrier, &String::from_utf8_lossy(&said?)),
             None => true,
         };
-        Ok((region_sizes.iter().sum(), running))
+        Ok((bytes, running))
     };
     match execute() {
         Ok((bytes, running)) => Outcome::ToolVerified { bytes, mega_marker: None, running },
@@ -292,6 +363,23 @@ fn attempt(
         )),
         Err(error) => Outcome::NotStarted(error.to_string()),
     }
+}
+
+/// Whether a chip starts its program, from what its ROM says after a reset.
+fn runs(esp8266: Option<Carrier>, said: &str) -> bool {
+    match esp8266 {
+        None => !said.contains(WAITING),
+        // Nothing may connect the reset line of a module, and then it says nothing.
+        Some(Carrier::Bare) => said.contains(ESP8266_PROGRAM),
+        Some(Carrier::NodeMcu | Carrier::D1Mini) => !said.contains(ESP8266_WAITING),
+    }
+}
+
+/// Make sure that an ESP8266 waits for a program. Otherwise the board goes back to its old sketch.
+fn check_esp8266(relay: &Relay, carrier: Carrier, authorize: impl Fn() -> Result<()>) -> Result<()> {
+    rom::check_esp8266(relay.physical(), carrier, authorize).inspect_err(|_| {
+        let _ = relay.hard_reset(true);
+    })
 }
 
 /// Whether the board disconnected in its reset. Linux can take a moment to notice behind a USB hub.
@@ -313,7 +401,7 @@ fn same_chip(before: &Port, port: &Port) -> bool {
 }
 
 struct EspProgress {
-    sizes: [usize; REGION_COUNT],
+    sizes: Vec<usize>,
     total: usize,
     done: usize,
     region: usize,
@@ -322,7 +410,7 @@ struct EspProgress {
 }
 
 impl EspProgress {
-    fn new(sizes: [usize; REGION_COUNT]) -> Self {
+    fn new(sizes: Vec<usize>) -> Self {
         let total = sizes.iter().sum::<usize>().max(1);
         Self { sizes, total, done: 0, region: 0, last_pct: 0, pending: String::new() }
     }
@@ -335,23 +423,23 @@ impl EspProgress {
             self.pending.drain(..=pos);
             let trimmed = line.trim();
             if trimmed == VERIFIED_LINE {
-                if self.region < REGION_COUNT {
-                    self.done += self.sizes[self.region];
+                if let Some(size) = self.sizes.get(self.region) {
+                    self.done += size;
                     self.region += 1;
                 }
                 let pct = (5 + self.done.saturating_mul(92) / self.total).min(97) as u8;
                 if pct > self.last_pct {
                     self.last_pct = pct;
-                    updates.push(if self.region >= REGION_COUNT {
+                    updates.push(if self.region >= self.sizes.len() {
                         Progress::Verifying { percent: pct }
                     } else {
                         Progress::Flashing { percent: pct }
                     });
                 }
             } else if let Some(rest) = trimmed.strip_prefix("Writing at 0x")
-                // Such as `00011190 [==>      ]  10.6% 65536/616493 bytes...`
+                // Such as `00011190 [==>      ]  10.6% 65536/616493 bytes...` or `00008000... (7 %)`
                 && let Some((before, _)) = rest.split_once('%')
-                && let Some(num) = before.split_whitespace().last()
+                && let Some(num) = before.split_whitespace().last().map(|num| num.trim_start_matches('('))
                 && let Ok(reg_pct) = num.split('.').next().unwrap_or(num).parse::<usize>()
             {
                 let cur = self.sizes.get(self.region).copied().unwrap_or(0);
@@ -368,13 +456,13 @@ impl EspProgress {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{
         boards::{self, Board},
         desktop::ports::{
             scan,
-            upload::{Decision, Review, tests::Fake},
+            upload::{Decision, Review, esptool3::tests::Fault, tests::Fake},
         },
     };
     use ring::digest;
@@ -403,6 +491,54 @@ mod tests {
         partitions[64..76].copy_from_slice(&[0xaa, 0x50, 0, 0x10, 0, 0, 1, 0, 0, 0, 0x14, 0]);
         let ota = vec![0x33; 0x2000];
         Payload::Esp32 { chip, boot, partitions, ota, app }
+    }
+
+    /// Uploads a build with the installed tool to a simulated board.
+    pub fn check_real_tool(root: &Path, firmware: &super::super::Firmware) -> Result<()> {
+        let Payload::Esp8266 { image } = &firmware.payload else { return Err("Not for an ESP8266".into()) };
+        let sys = Fake::new()?;
+        for fault in
+            [None, Some(Fault::Held), Some(Fault::Flash), Some(Fault::Chip(0x00f0_1d83)), Some(Fault::Silence)]
+        {
+            let (board, port, _) = super::super::serial::pseudo()?;
+            let (lines, changes) = std::sync::mpsc::channel();
+            let chip = std::thread::spawn(move || esptool3::tests::chip(board, &changes, fault));
+            let mut phases = vec![];
+            let outcome = attempt(
+                &process::Control::default(),
+                root,
+                &sys.0,
+                fixture_lease(&sys, firmware.board, firmware.payload.clone())?,
+                Backend::Simulated { script: None, port, lines: Some(lines) },
+                TIMEOUT,
+                |phase| phases.push(phase),
+            );
+            let (flash, resets) = chip.join().unwrap();
+            assert_eq!(resets, usize::from(!matches!(fault, Some(Fault::Flash))), "{fault:?}");
+            let written = flash.iter().any(|byte| *byte != 0xff);
+            match (fault, &outcome) {
+                (None | Some(Fault::Held), Outcome::ToolVerified { bytes, running, .. }) => {
+                    assert_eq!((*bytes, *running), (image.len(), fault.is_none()));
+                    assert!(flash.starts_with(image) && flash[image.len()..].iter().all(|byte| *byte == 0xff));
+                    let flashing = phases.iter().filter(|phase| matches!(phase, Progress::Flashing { .. }));
+                    assert!(flashing.count() > 5, "{phases:?}");
+                    assert_eq!(
+                        phases[phases.len() - 2..],
+                        [Progress::Verifying { percent: 97 }, Progress::CheckingReport]
+                    );
+                }
+                (Some(Fault::Flash), Outcome::Uncertain(_)) => assert!(written),
+                (Some(Fault::Chip(_)), Outcome::NotStarted(error)) => {
+                    assert!(error.contains("an ESP32, not an ESP8266") && !written, "{error}");
+                }
+                (Some(Fault::Silence), Outcome::NotStarted(error)) => {
+                    assert!(error.contains("did not answer") && !written, "{error}");
+                }
+                _ => panic!("{fault:?}: {outcome:?}"),
+            }
+            assert!(!root.join(".siflux-upload-v1").exists());
+        }
+        Ok(())
     }
 
     fn fixture_lease(sys: &Fake, board: Board, payload: Payload) -> Result<Lease> {
@@ -561,6 +697,91 @@ exit 1
         assert!(matches!(out, Outcome::NotStarted(msg) if msg.contains("Unsupported ESP32 chip ID")));
         fs::remove_dir_all(root)?;
         Ok(())
+    }
+
+    #[test]
+    fn an_esp8266_gets_one_file_from_the_older_tool() -> Result<()> {
+        if super::super::serial::isolated_test_parent()? {
+            return Ok(());
+        }
+        const SCRIPT: &[u8] = br#"#!/bin/sh
+set -eu
+touch ../started
+port=$4
+case $port in /dev/pts/*) ;; *) exit 3;; esac
+test "$*" = "--chip esp8266 --port $port --baud 115200 --before no_reset --after no_reset write_flash -z --flash_mode keep --flash_freq keep --flash_size keep 0x0 application.bin"
+test "$(wc -c < application.bin)" = 5000
+printf 'Writing at 0x00000000... (50 %%)\rWriting at 0x00004000... (100 %%)\nWrote 5000 bytes\n'
+printf 'Hash of data verified.\n'
+"#;
+        let sys = Fake::new()?;
+        let root = fixture_root(&sys)?;
+        let started = root.join("started");
+        let control = process::Control::default();
+        let upload = |id: &str, fault: Option<Fault>, adapter: bool, control: &process::Control| {
+            let (board, port, _) = super::super::serial::pseudo().unwrap();
+            let (lines, changes) = std::sync::mpsc::channel();
+            let chip = std::thread::spawn(move || esptool3::tests::chip(board, &changes, fault));
+            let payload = Payload::Esp8266 { image: vec![0xe9; 5000] };
+            let lease = fixture_lease(&sys, boards::find(id).unwrap(), payload).unwrap();
+            let mut phases = vec![];
+            let backend = Backend::Simulated { script: Some(SCRIPT), port, lines: adapter.then_some(lines) };
+            let outcome = attempt(control, &root, &sys.0, lease, backend, TIMEOUT, |phase| phases.push(phase));
+            let (_, resets) = chip.join().unwrap();
+            assert_eq!(fs::read_dir(&root).unwrap().count(), usize::from(started.exists()));
+            (outcome, phases, resets)
+        };
+        for id in ["nodemcu", "d1-mini", "esp8266"] {
+            // The last adapter cannot restart the chip.
+            for (fault, adapter) in [(None, true), (Some(Fault::Held), true), (None, false)] {
+                let (outcome, phases, resets) = upload(id, fault, adapter, &control);
+                let running = fault.is_none() && adapter;
+                assert_eq!(outcome, Outcome::ToolVerified { bytes: 5000, mega_marker: None, running });
+                assert_eq!(resets, usize::from(adapter));
+                let flashing = |percent| Progress::Flashing { percent };
+                let checked = Progress::Verifying { percent: 97 };
+                assert_eq!(phases[2..], [flashing(50), flashing(95), checked, Progress::CheckingReport]);
+                fs::remove_file(&started)?;
+            }
+        }
+        let cancelled = process::Control::default();
+        cancelled.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+        for (id, fault, control, reason) in [
+            ("nodemcu", Some(Fault::Silence), &control, "Hold FLASH, upload again"),
+            ("d1-mini", Some(Fault::Silence), &control, "Connect D3 to GND, press RESET"),
+            ("esp8266", Some(Fault::Silence), &control, "Connect GPIO0 to GND"),
+            ("nodemcu", Some(Fault::Chip(0x00f0_1d83)), &control, "has an ESP32, not an ESP8266"),
+            ("nodemcu", Some(Fault::Chip(0x0000_07c6)), &control, "has an ESP32-S2, not an ESP8266"),
+            ("nodemcu", Some(Fault::Chip(9)), &control, "has another chip, not an ESP8266"),
+            ("nodemcu", None, &cancelled, "cancelled"),
+        ] {
+            let (outcome, _, resets) = upload(id, fault, true, control);
+            assert!(matches!(&outcome, Outcome::NotStarted(e) if e.contains(reason)), "{outcome:?}");
+            assert_eq!(resets, usize::from(fault.is_some()), "back to the old sketch");
+            assert!(!started.exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_rom_tells_whether_the_program_starts() {
+        let program = "ets Jan  8 2013,rst cause:2, boot mode:(3,6)\r\n";
+        let waiting = "ets Jan  8 2013,rst cause:2, boot mode:(1,6)\r\n";
+        for (carrier, said, expected) in [
+            (None, "ESP32 ready\r\n", true),
+            (None, "", true),
+            (None, "rst:0x15,boot:0x0 (DOWNLOAD(USB/UART0))\r\nwaiting for download\r\n", false),
+            (Some(Carrier::NodeMcu), program, true),
+            (Some(Carrier::NodeMcu), waiting, false),
+            (Some(Carrier::D1Mini), waiting, false),
+            // The adapter may not have the unusual speed of the ROM.
+            (Some(Carrier::D1Mini), "\u{fffd}x", true),
+            (Some(Carrier::Bare), program, true),
+            (Some(Carrier::Bare), waiting, false),
+            (Some(Carrier::Bare), "", false),
+        ] {
+            assert_eq!(runs(carrier, said), expected, "{carrier:?} {said}");
+        }
     }
 
     #[test]
@@ -760,7 +981,7 @@ exit 1
 
     #[test]
     fn esp_progress_tracks_weighted_regions_and_verify() {
-        let mut p = EspProgress::new([10_000, 3_000, 8_000, 279_000]);
+        let mut p = EspProgress::new(vec![10_000, 3_000, 8_000, 279_000]);
         let u1 = p.feed(b"\rWriting at 0x00001000 [==============================] 100.0% 6143/6143 bytes... \nHash of data verified.\n");
         assert!(matches!(u1.last(), Some(Progress::Flashing { percent }) if (6..=12).contains(percent)));
         let _ = p.feed(b"Hash of data verified.\nHash of data verified.\n");
@@ -769,5 +990,10 @@ exit 1
         assert!(matches!(u2.last(), Some(Progress::Flashing { percent }) if (48..=58).contains(percent)));
         let u3 = p.feed(b"\rWriting at 0x00054000 [==============================] 100.0% 138600/138600 bytes... \nHash of data verified.\n");
         assert_eq!(u3.last(), Some(&Progress::Verifying { percent: 97 }));
+        // Version 3 writes less. Its lines can arrive in pieces.
+        let mut p = EspProgress::new(vec![100_000]);
+        assert!(p.feed(b"\rWriting at 0x00008000... (4").is_empty());
+        assert_eq!(p.feed(b"0 %)\r"), [Progress::Flashing { percent: 41 }]);
+        assert_eq!(p.feed(b"Hash of data verified.\r\n"), [Progress::Verifying { percent: 97 }]);
     }
 }

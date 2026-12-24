@@ -581,6 +581,7 @@ dependencies = [
 name = "embedded-lab"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "gimli",
  "libc",
  "ring",

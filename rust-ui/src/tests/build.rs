@@ -235,9 +235,6 @@ fn a_board_without_a_simulator_builds_and_says_why_it_cannot_run() {
     app.toggle_breakpoint(&main, 4);
     assert_eq!(press(&mut app, Modifiers::NONE), refusal);
 
-    app.ask_upload(&ctx);
-    assert!(matches!(app.dialog, Some(Dialog::Info("Upload unavailable", _))));
-    app.dialog = None;
     // An assistant that asks for a run gets a build.
     if embedded_lab::desktop::check_build("nodemcu").is_ok() {
         let mut reply = answer();

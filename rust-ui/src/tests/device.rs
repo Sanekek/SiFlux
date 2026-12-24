@@ -60,6 +60,9 @@ fn upload_uses_separate_build_trust() {
         "nodemcu-32s",
         "esp32doit-devkit-v1",
         "lolin32",
+        "nodemcu",
+        "d1-mini",
+        "esp8266",
     ] {
         app.select_board(named(board)).unwrap();
         dialog_click(&mut app, &ctx, "Upload");

@@ -1,5 +1,7 @@
-//! Builds for ESP8266 boards on every system. SiFlux has no simulator for them and does not upload to them yet.
+//! Builds for ESP8266 boards on every system. SiFlux has no simulator for them.
 use super::*;
+#[cfg(target_os = "linux")]
+use crate::desktop::ports::upload::Firmware;
 
 const PACKAGES: &str = "data/packages/esp8266";
 /// How the compiler asks for `bits/messages_members.h` of its C++ library, after the tool folder:
@@ -99,6 +101,27 @@ fn check_image(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// What an upload writes, for the person who approves it.
+pub(crate) fn prepare_firmware(board: Board, image: &[u8]) -> Result<Value> {
+    if board.family() != Family::Esp8266 || image.len() as u64 > board.flash_limit() + EXTRA {
+        return Err("The program does not fit this board. Choose the right board, then build again.".into());
+    }
+    check_image(image)?;
+    Ok(json!({
+        "schema": 1,
+        "board": board.fqbn(),
+        "mcu": "esp8266",
+        "chip_erase": false,
+        "regions": [{
+            "memory": "flash",
+            "role": "application",
+            "offset": 0,
+            "bytes_half_open": [0, image.len()],
+            "sha256": sha(image),
+        }]
+    }))
+}
+
 /// What the linker and Arduino CLI mean when something is too big. The linker looks at each part of the
 /// program, Arduino CLI at all that goes into flash.
 const FULL: [(&[&str], &str); 3] = [
@@ -166,9 +189,15 @@ pub(super) fn build(
         without_python_warnings(&mut logs[1]);
         result["compiler_output"] = json!(process::redact_compiler_output(&logs, &data_root(root, board), &work));
     }
+    #[cfg(target_os = "linux")]
+    {
+        result["firmware"] = prepare_firmware(board, &image)?;
+    }
     write_json(dir, "build.json", &result)?;
     fs::remove_dir_all(work)?;
     control.check(deadline)?;
+    #[cfg(target_os = "linux")]
+    hand_over(control, Firmware::esp8266(board, image))?;
     fs::remove_file(dir.join("incomplete"))?;
     Ok(result)
 }
@@ -202,6 +231,24 @@ mod tests {
             bad[at] ^= 1;
             assert!(check_image(&bad).is_err(), "{at}");
         }
+    }
+
+    #[test]
+    fn an_upload_names_the_program_and_its_board() {
+        let good = image();
+        for id in ["nodemcu", "d1-mini", "esp8266"] {
+            let board = boards::find(id).unwrap();
+            let manifest = prepare_firmware(board, &good).unwrap();
+            assert_eq!((&manifest["mcu"], &manifest["board"]), (&json!("esp8266"), &json!(board.fqbn())));
+            let region = json!({"memory":"flash","role":"application","offset":0,
+                "bytes_half_open":[0, good.len()],"sha256":sha(&good)});
+            assert_eq!(manifest["regions"], json!([region]));
+            let mut large = vec![0; (board.flash_limit() + EXTRA) as usize + 1];
+            large[..good.len()].copy_from_slice(&good);
+            assert!(prepare_firmware(board, &large).unwrap_err().to_string().contains("does not fit"));
+        }
+        assert!(prepare_firmware(boards::find("esp32").unwrap(), &good).is_err());
+        assert!(prepare_firmware(boards::find("d1-mini").unwrap(), &good[1..]).is_err());
     }
 
     #[test]

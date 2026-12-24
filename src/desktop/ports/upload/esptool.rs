@@ -1,7 +1,11 @@
 //! One supervised esptool 5.3.1 attempt for ESP32 multi-region uploads.
 //! The physical tty stays in the parent under TIOCEXCL; esptool only sees a PTY.
 use super::stage::Stage;
-use super::{Lease, Outcome, Payload, Progress, SYS, serial::Relay};
+use super::{
+    Lease, Outcome, Payload, Port, Progress, SYS, rom,
+    route::{self, Route},
+    serial::{self, Relay},
+};
 use crate::{
     Result,
     live::{
@@ -11,6 +15,7 @@ use crate::{
     process,
 };
 use std::{
+    cell::Cell,
     io,
     path::Path,
     time::{Duration, Instant},
@@ -66,6 +71,13 @@ enum Backend {
     Installed,
     #[cfg(test)]
     Fixture(&'static [u8]),
+    /// The board disconnects and comes back with this port.
+    #[cfg(test)]
+    Reconnects {
+        script: &'static [u8],
+        port: std::fs::File,
+        by_reset: bool,
+    },
 }
 
 impl Backend {
@@ -78,7 +90,7 @@ impl Backend {
                 work.write("esptool", &binary, 0o500)
             }
             #[cfg(test)]
-            Self::Fixture(script) => work.write("esptool", script, 0o500),
+            Self::Fixture(script) | Self::Reconnects { script, .. } => work.write("esptool", script, 0o500),
         }
     }
 }
@@ -97,14 +109,15 @@ fn attempt(
     control: &process::Control,
     root: &Path,
     sys: &Path,
-    lease: Lease,
+    mut lease: Lease,
     backend: Backend,
     timeout: Duration,
     mut progress: impl FnMut(Progress),
 ) -> Outcome {
     let deadline = Instant::now() + timeout;
+    let reset = Cell::new(false);
     let mut started = false;
-    let mut execute = || -> Result<usize> {
+    let mut execute = || -> Result<(usize, bool)> {
         progress(Progress::Preparing);
         control.check(deadline)?;
         let Payload::Esp32 { chip, ref boot, ref partitions, ref ota, ref app } = lease.payload else {
@@ -126,16 +139,59 @@ fn attempt(
                 return Err("Staged ESP32 firmware changed".into());
             }
         }
+        let region_sizes = [boot.len(), partitions.len(), ota.len(), app.len()];
+        let native = lease.grant.review.route == Route::UsbJtag;
+        let check = || Ok(control.check(deadline)?);
+        let open = |lease: &Lease, start: bool| -> Result<Option<Relay>> {
+            let device = &lease.grant.review.device;
+            let authorize = || -> Result<()> {
+                check()?;
+                lease.validate(sys)
+            };
+            authorize()?;
+            match &backend {
+                Backend::Installed if native => {
+                    let relay = if start {
+                        Relay::open_usb_jtag(device, &reset, authorize)?
+                    } else {
+                        serial::wait_until_open_is_allowed(device, authorize)?;
+                        Relay::open_waiting(device, libc::B115200, authorize)?
+                    };
+                    rom::prepare(relay.physical(), chip, authorize)?;
+                    Ok(Some(relay))
+                }
+                Backend::Installed => Ok(Some(Relay::open_esp32(device, authorize)?)),
+                #[cfg(test)]
+                Backend::Fixture(_) => Ok(None),
+                #[cfg(test)]
+                Backend::Reconnects { by_reset, .. } if start => {
+                    reset.set(*by_reset);
+                    while device.check(sys).is_ok() {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err("The board disconnected".into())
+                }
+                #[cfg(test)]
+                Backend::Reconnects { port, .. } => {
+                    let relay = Relay::simulated(port.try_clone()?)?;
+                    rom::prepare(relay.physical(), chip, authorize)?;
+                    Ok(Some(relay))
+                }
+            }
+        };
+        let mut relay = match open(&lease, true) {
+            // The reset can make the chip connect again.
+            Err(_) if reset.get() && left(&lease, sys, check)? => {
+                let before = lease.grant.review.device.port.clone();
+                lease.follow(sys, check, |port| same_chip(&before, port))?;
+                open(&lease, false)?
+            }
+            other => other?,
+        };
         let device = &lease.grant.review.device;
         let authorize = || -> Result<()> {
-            control.check(deadline)?;
+            check()?;
             lease.validate(sys)
-        };
-        authorize()?;
-        let mut relay = match &backend {
-            Backend::Installed => Some(Relay::open_esp32(device, authorize)?),
-            #[cfg(test)]
-            Backend::Fixture(_) => None,
         };
         let port = relay.as_ref().map_or("fixture", |r| r.name.as_str()).to_owned();
         let args = [
@@ -172,7 +228,6 @@ fn attempt(
         stage.writing()?;
         authorize()?;
         started = true;
-        let region_sizes = [boot.len(), partitions.len(), ota.len(), app.len()];
         let parser = std::sync::Mutex::new((EspProgress::new(region_sizes), Vec::new()));
         let on_stdout = |chunk: &[u8]| {
             if let Ok(mut g) = parser.lock() {
@@ -220,16 +275,41 @@ fn attempt(
         if verified != REGION_COUNT {
             return Err(format!("Expected {REGION_COUNT} verified ESP32 regions, saw {verified}").into());
         }
-        if let Some(relay) = &relay {
-            relay.esp32_hard_reset()?;
-        }
-        Ok(boot.len() + partitions.len() + ota.len() + app.len())
+        let running = match relay.as_ref().map(Relay::esp32_hard_reset) {
+            // The new sketch may switch the USB of its chip off as soon as it starts.
+            Some(Err(_)) if native => false,
+            Some(running) => running?,
+            None => true,
+        };
+        Ok((region_sizes.iter().sum(), running))
     };
     match execute() {
-        Ok(bytes) => Outcome::ToolVerified { bytes, mega_marker: None },
+        Ok((bytes, running)) => Outcome::ToolVerified { bytes, mega_marker: None, running },
         Err(error) if started => Outcome::Uncertain(error.to_string()),
+        Err(error) if reset.get() => Outcome::NotStarted(format!(
+            "{}. To go back to the old sketch, press RESET on the board.",
+            error.to_string().trim_end_matches('.')
+        )),
         Err(error) => Outcome::NotStarted(error.to_string()),
     }
+}
+
+/// Whether the board disconnected in its reset. Linux can take a moment to notice behind a USB hub.
+fn left(lease: &Lease, sys: &Path, check: impl Fn() -> Result<()>) -> Result<bool> {
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while lease.grant.review.device.check(sys).is_ok() {
+        check()?;
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(true)
+}
+
+/// The USB of an ESP32 chip has the hardware address of the chip as its serial number.
+fn same_chip(before: &Port, port: &Port) -> bool {
+    route::usb_jtag(port) && port.serial.is_some() && port.serial == before.serial
 }
 
 struct EspProgress {
@@ -327,8 +407,9 @@ mod tests {
     fn fixture_lease(sys: &Fake, board: Board, payload: Payload) -> Result<Lease> {
         let port = scan(&sys.0)?.ports[0].clone();
         let device = super::super::Device::identify(&sys.0, &port)?;
-        let review = Review { device, board, manifest: serde_json::json!({}) };
-        Ok(Lease { grant: review.decide(Decision::ConfirmBoardResetAndUpload)?, payload })
+        let review =
+            Review { device, route: route::find(board, &payload, &port)?, board, manifest: serde_json::json!({}) };
+        Ok(Lease { grant: review.decide(Decision::ConfirmBoardResetAndUpload)?, payload, followed: false })
     }
 
     fn fixture_root(sys: &Fake) -> Result<PathBuf> {
@@ -391,7 +472,10 @@ printf '%s[1A%s[2KHash of data verified.\n' "$esc" "$esc"
             TIMEOUT,
             |p| phases.push(p),
         );
-        assert_eq!(out, Outcome::ToolVerified { bytes: 96 + 0xc00 + 0x2000 + 128, mega_marker: None });
+        assert_eq!(
+            out,
+            Outcome::ToolVerified { bytes: 96 + 0xc00 + 0x2000 + 128, mega_marker: None, running: true }
+        );
         // Each verified region advances the percentage by its share of the image.
         assert_eq!(
             phases,
@@ -423,7 +507,10 @@ printf 'Hash of data verified.\n%.0s' 1 2 3 4
             TIMEOUT,
             |_| {},
         );
-        assert_eq!(out, Outcome::ToolVerified { bytes: 96 + 0xc00 + 0x2000 + 128, mega_marker: None });
+        assert_eq!(
+            out,
+            Outcome::ToolVerified { bytes: 96 + 0xc00 + 0x2000 + 128, mega_marker: None, running: true }
+        );
         assert_eq!(fs::read_dir(&root)?.count(), 0);
 
         let short_script = br#"#!/bin/sh
@@ -472,6 +559,73 @@ exit 1
         );
         assert!(matches!(out, Outcome::NotStarted(msg) if msg.contains("Unsupported ESP32 chip ID")));
         fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn built_in_usb_may_reconnect_once_with_the_same_serial_number() -> Result<()> {
+        if super::super::serial::isolated_test_parent()? {
+            return Ok(());
+        }
+        const ID: &str = "303a:1001";
+        const SERIAL: Option<&str> = Some("AA:BB:CC:00:11:22");
+        const VERIFIED: &[u8] =
+            b"#!/bin/sh\ntest $2 = esp32s3 && touch ../started\nprintf 'Hash of data verified.\\n%.0s' 1 2 3 4\n";
+        let sys = Fake::new()?;
+        let root = fixture_root(&sys)?;
+        let started = root.join("started");
+        let upload = |backend: Backend, change: &(dyn Fn() + Sync)| -> Outcome {
+            let _ = fs::remove_file(&started);
+            sys.replace(ID, SERIAL).unwrap();
+            let lease = fixture_lease(&sys, boards::find("esp32s3").unwrap(), esp_payload(9)).unwrap();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(100));
+                    change();
+                });
+                attempt(&process::Control::default(), &root, &sys.0, lease, backend, TIMEOUT, |_| {})
+            })
+        };
+        let good =
+            |running| Outcome::ToolVerified { bytes: 96 + 0xc00 + 0x2000 + 128, mega_marker: None, running };
+        assert_eq!(upload(Backend::Fixture(VERIFIED), &|| {}), good(true));
+        assert!(started.exists());
+
+        for (id, reason) in [(9, None), (5, Some("has an ESP32-C3, not an ESP32-S3"))] {
+            let (board, physical, _) = super::super::serial::pseudo()?;
+            let chip = std::thread::spawn(move || rom::tests::chip(board, Some(id), 0, b""));
+            let backend = Backend::Reconnects { script: VERIFIED, port: physical, by_reset: true };
+            let outcome = upload(backend, &|| sys.replace(ID, SERIAL).unwrap());
+            let stopped = chip.join().unwrap();
+            match reason {
+                None => {
+                    // A pseudoterminal has no RTS line, so nobody can tell whether the sketch started.
+                    assert_eq!(outcome, good(false));
+                    assert_eq!(stopped.len(), 6, "the watchdogs");
+                }
+                Some(reason) => {
+                    assert!(
+                        matches!(&outcome, Outcome::NotStarted(e) if e.contains(reason) && e.contains("press RESET")),
+                        "{outcome:?}"
+                    );
+                }
+            }
+            assert_eq!(started.exists(), reason.is_none());
+        }
+        // Another chip on the same USB port, one without a serial number, and none at all.
+        // The approval does not cover a board that disconnected before SiFlux restarted it.
+        let changes: [(&(dyn Fn() + Sync), bool, &str); 4] = [
+            (&|| sys.replace(ID, Some("AA:BB:CC:00:11:33")).unwrap(), true, "did not come back as expected"),
+            (&|| sys.replace(ID, None).unwrap(), true, "did not come back as expected"),
+            (&|| sys.unplug().unwrap(), true, "did not come back on its USB port"),
+            (&|| sys.replace(ID, SERIAL).unwrap(), false, "The board disconnected"),
+        ];
+        for (change, by_reset, reason) in changes {
+            let (_board, port, _) = super::super::serial::pseudo()?;
+            let outcome = upload(Backend::Reconnects { script: VERIFIED, port, by_reset }, change);
+            assert!(matches!(&outcome, Outcome::NotStarted(e) if e.contains(reason)), "{outcome:?}");
+            assert!(!started.exists());
+        }
         Ok(())
     }
 

@@ -1,7 +1,7 @@
 //! Operator-only physical upload flow. Build trust never grants device consent.
 use crate::{
     App, Dialog, Result,
-    device::ports::{HeaderIcon, Ports, action_button, friendly_bridge, modal_header, target_card},
+    device::ports::{HeaderIcon, Ports, action_button, friendly_bridge, modal_header, serial_hint, target_card},
     project::Snapshot,
     theme::{INK, MUTED, PAPER, SEP, TEAL, rgb},
 };
@@ -72,10 +72,8 @@ impl App {
             return;
         }
         if !embedded_lab::desktop::supports_upload(self.board().id) {
-            self.dialog = Some(Dialog::Info(
-                "Upload unavailable",
-                "Choose a supported classic AVR or ESP32 board in the board picker.",
-            ));
+            self.dialog =
+                Some(Dialog::Info("Upload unavailable", "Choose an AVR or ESP32 board in the board picker."));
             return;
         }
         if self.monitor.release_physical() {
@@ -127,11 +125,15 @@ impl App {
 
     pub(crate) fn start_upload_job(&mut self, ctx: &Context, review: Review, firmware: Arc<Firmware>) {
         let tty = review.target().0.tty.clone();
+        let reconnects = review.may_reconnect();
         self.monitor.show = true;
         self.monitor.tab = 0;
         match Job::start(review, firmware, ctx.clone()) {
             Ok(job) => {
                 self.notice = format!("Uploading to /dev/{tty}…");
+                if reconnects {
+                    self.notice += " The board may reconnect once.";
+                }
                 self.upload = Some(InlineUpload::Running { tty, job });
             }
             Err(error) => {
@@ -232,8 +234,8 @@ impl App {
     fn finish_inline_upload(&mut self, tty: String, outcome: Outcome) {
         self.notice = outcome_text(&outcome).1;
         match outcome {
-            Outcome::ToolVerified { bytes, .. } => {
-                self.upload = Some(InlineUpload::Verified { tty, bytes });
+            Outcome::ToolVerified { bytes, running, .. } => {
+                self.upload = Some(InlineUpload::Verified { tty, bytes, running });
             }
             Outcome::NotStarted(reason) => {
                 self.upload = Some(InlineUpload::Failed(format!("Upload did not start. {reason}")));
@@ -340,7 +342,7 @@ pub(crate) fn show_inline_banner(
         }
         _ => {}
     }
-    if let InlineUpload::Verified { tty, bytes } = state {
+    if let InlineUpload::Verified { tty, bytes, running } = state {
         let size = if *bytes >= 1024 * 1024 {
             format!("{:.2} MB", *bytes as f64 / (1024. * 1024.))
         } else if *bytes >= 1024 {
@@ -360,6 +362,9 @@ pub(crate) fn show_inline_banner(
                         ui.spacing_mut().item_spacing.x = 10.;
                         ui.label(RichText::new(format!("✔ Uploaded {size} · /dev/{tty}")).color(TEAL))
                             .on_hover_text(format!("Verified {bytes} bytes on /dev/{tty}"));
+                        if !*running {
+                            ui.label(RichText::new(PRESS_RESET).color(INK));
+                        }
                         let (x_rect, x_res) = ui.allocate_exact_size(vec2(18., 18.), Sense::click());
                         let x_res = x_res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Dismiss");
                         let c = x_rect.center();
@@ -407,7 +412,7 @@ pub(crate) enum InlineUpload {
     Building,
     Checking { port: Port, handle: JoinHandle<std::result::Result<Review, String>> },
     Running { tty: String, job: Job },
-    Verified { tty: String, bytes: usize },
+    Verified { tty: String, bytes: usize, running: bool },
     Failed(String),
 }
 
@@ -480,11 +485,12 @@ struct ConfirmTarget<'a> {
     board: Board,
     port: &'a Port,
     location: &'a str,
+    reconnects: bool,
     manifest: &'a serde_json::Value,
 }
 
 fn confirmation(ui: &mut Ui, target: &ConfirmTarget<'_>, checked: &mut bool, details: &mut bool) -> Choice {
-    let ConfirmTarget { sketch, board, port, location, manifest } = *target;
+    let ConfirmTarget { sketch, board, port, location, reconnects, manifest } = *target;
     let regions = manifest["regions"].as_array().map(Vec::as_slice).unwrap_or_default();
     let esp = manifest["chip_id"].is_u64();
     let mcu = manifest["mcu"].as_str().unwrap_or_default();
@@ -502,14 +508,14 @@ fn confirmation(ui: &mut Ui, target: &ConfirmTarget<'_>, checked: &mut bool, det
     rows.extend(board.summary().map(|settings| ("Settings", settings, false)));
     target_card(ui, &rows);
 
-    ui.label(
-        RichText::new(format!(
-            "Replaces the sketch on {} and restarts the board. Close other serial tools first.",
-            board.label()
-        ))
-        .color(MUTED)
-        .size(12.),
+    let restart = if reconnects { "board, which may reconnect once on this USB port" } else { "board" };
+    let replaces = format!(
+        "Replaces the sketch on {} and restarts the {restart}. Close other serial tools first.",
+        board.label()
     );
+    for note in std::iter::once(replaces.as_str()).chain(serial_hint(board, port)) {
+        ui.label(RichText::new(note).color(MUTED).size(12.));
+    }
 
     let toggle_label = format!(
         "{} Firmware & USB details ({mcu}, SHA-256{})",
@@ -533,7 +539,7 @@ fn confirmation(ui: &mut Ui, target: &ConfirmTarget<'_>, checked: &mut bool, det
                     ui.spacing_mut().item_spacing.y = 4.;
                     ui.label(
                         RichText::new(format!(
-                            "Bridge: {:04x}:{:04x} · {} · Serial: {}",
+                            "USB: {:04x}:{:04x} · {} · Serial: {}",
                             port.vendor,
                             port.product,
                             port.driver.as_deref().unwrap_or("Unknown"),
@@ -606,10 +612,16 @@ fn confirmation(ui: &mut Ui, target: &ConfirmTarget<'_>, checked: &mut bool, det
     .inner
 }
 
+/// For a board that may still wait in upload mode.
+const PRESS_RESET: &str = "Press RESET on the board to start the sketch";
+
 fn outcome_text(outcome: &Outcome) -> (Color32, String) {
     match outcome {
         Outcome::NotStarted(reason) => (Color32::LIGHT_RED, format!("Upload did not start. {reason}")),
-        Outcome::ToolVerified { bytes, .. } => (TEAL, format!("Uploader verified {bytes} bytes of flash.")),
+        Outcome::ToolVerified { bytes, running, .. } => {
+            let start = if *running { String::new() } else { format!(" {PRESS_RESET}.") };
+            (TEAL, format!("Uploader verified {bytes} bytes of flash.{start}"))
+        }
         Outcome::Uncertain(reason) => (
             Color32::LIGHT_RED,
             format!(
@@ -699,8 +711,14 @@ impl Flow {
                         }
                         let (port, location, manifest) = review.target();
                         let sketch = app.project.main();
-                        let target =
-                            ConfirmTarget { sketch: &sketch, board: review.board(), port, location, manifest };
+                        let target = ConfirmTarget {
+                            sketch: &sketch,
+                            board: review.board(),
+                            port,
+                            location,
+                            reconnects: review.may_reconnect(),
+                            manifest,
+                        };
                         match confirmation(ui, &target, checked, details) {
                             Choice::Wait => return true,
                             Choice::Cancel => return false,
@@ -792,6 +810,7 @@ mod tests {
                 board: named("mega2560"),
                 port: &p,
                 location: "1-2",
+                reconnects: false,
                 manifest: &manifest,
             };
             let labels = frame(&ctx, click, |ui| {
@@ -812,7 +831,9 @@ mod tests {
         for expected in ["ttyUSB0", "CH340", "USB 1-2", "253952", "atmega2560"] {
             assert!(find(&labels, expected).y < 520.);
         }
-        assert!(labels.iter().all(|(s, _)| s != "Settings"));
+        assert!(
+            labels.iter().all(|(s, _)| s != "Settings" && !s.contains("reconnect") && !s.contains("Serial goes"))
+        );
         // Expand details to inspect both SHA-256 digests.
         let toggle = find(&labels, "Firmware & USB details");
         let _ = draw(Some(toggle));
@@ -872,8 +893,10 @@ mod tests {
         assert!(error.contains("did not start"));
         let (_, error) = outcome_text(&Outcome::Uncertain("connection lost".into()));
         assert!(error.contains("uncertain") && error.contains("No automatic retry"));
-        let (_, ok) = outcome_text(&Outcome::ToolVerified { bytes: 222, mega_marker: None });
-        assert!(ok.contains("verified 222 bytes"));
+        let (_, ok) = outcome_text(&Outcome::ToolVerified { bytes: 222, mega_marker: None, running: true });
+        assert!(ok.contains("verified 222 bytes") && !ok.contains("RESET"));
+        let (_, waits) = outcome_text(&Outcome::ToolVerified { bytes: 222, mega_marker: None, running: false });
+        assert!(waits.contains("Press RESET on the board to start the sketch."));
     }
 
     #[test]
@@ -898,6 +921,7 @@ mod tests {
             board: named("esp32:PSRAM=enabled,PartitionScheme=no_ota"),
             port: &p,
             location: "1-2",
+            reconnects: false,
             manifest: &manifest,
         };
         let labels = frame(&ctx, None, |ui| {
@@ -919,5 +943,36 @@ mod tests {
         ] {
             assert!(labels.iter().any(|(s, _)| s.contains(expected)), "{expected} missing in {labels:?}");
         }
+    }
+    #[test]
+    fn built_in_usb_says_what_the_approval_covers_and_where_serial_goes() {
+        let ctx = Context::default();
+        theme::setup(&ctx);
+        let manifest = json!({"mcu": "esp32s3", "chip_id": 9, "regions": []});
+        let native = Port { vendor: 0x303a, product: 0x1001, driver: Some("cdc_acm".into()), ..port() };
+        let labels = |board: &str, port: &Port| {
+            let target = ConfirmTarget {
+                sketch: "Sketch.ino",
+                board: named(board),
+                port,
+                location: "3-1",
+                reconnects: port.vendor == 0x303a,
+                manifest: &manifest,
+            };
+            let labels = frame(&ctx, None, |ui| {
+                let _ = confirmation(ui, &target, &mut false, &mut false);
+            });
+            labels.into_iter().map(|(text, _)| text).collect::<Vec<_>>().join("\n")
+        };
+        let text = labels("esp32s3", &native);
+        assert!(
+            text.contains("may reconnect once on this USB port") && text.contains("ESP32 built-in USB"),
+            "{text}"
+        );
+        assert!(text.contains("Serial goes to the USB-UART chip, not to this port"), "{text}");
+        assert!(!labels("esp32s3:CDCOnBoot=cdc", &native).contains("Serial goes"));
+        assert!(!labels("esp32s3", &port()).contains("Serial goes"));
+        assert!(labels("esp32s3:CDCOnBoot=cdc", &port()).contains("Serial goes to the built-in USB"));
+        assert!(!labels("esp32", &port()).contains("Serial goes"));
     }
 }

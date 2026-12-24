@@ -3,18 +3,19 @@ mod illustration;
 
 use crate::{App, theme::*};
 use eframe::egui::*;
-use embedded_lab::desktop::{BoardProfile, board_profiles, wiring_kind};
+use embedded_lab::desktop::{BoardProfile, Family, board_profiles, wiring_kind};
 
 struct Model {
     name: &'static str,
-    family: &'static str,
+    family: Family,
     variants: Vec<BoardProfile>,
 }
 
 pub struct Picker {
     models: Vec<Model>,
-    families: Vec<&'static str>,
-    family: &'static str,
+    families: Vec<Family>,
+    /// Shows only this one.
+    family: Option<Family>,
     query: String,
     // Model index and suggested variant, preferring the active profile when it matches.
     results: Vec<(usize, usize)>,
@@ -31,7 +32,7 @@ fn normalize(s: &str) -> String {
 impl Picker {
     pub fn new(app: &App) -> Self {
         let mut models: Vec<Model> = Vec::new();
-        let mut families = vec!["All"];
+        let mut families = Vec::new();
         for p in board_profiles() {
             if app.project.graph.is_some() && wiring_kind(p.id).is_none() {
                 continue;
@@ -48,7 +49,7 @@ impl Picker {
         let mut picker = Self {
             models,
             families,
-            family: "All",
+            family: None,
             query: String::new(),
             results: Vec::new(),
             row: 0,
@@ -69,11 +70,11 @@ impl Picker {
         let terms: Vec<_> = self.query.split_whitespace().map(normalize).collect();
         self.results.clear();
         for (i, model) in self.models.iter().enumerate() {
-            if self.family != "All" && self.family != model.family {
+            if self.family.is_some_and(|family| family != model.family) {
                 continue;
             }
             let matches = |p: &BoardProfile| {
-                let fields = [p.name, p.family, p.processor, p.id].map(normalize);
+                let fields = [p.name, p.family.name(), p.processor, p.id].map(normalize);
                 terms.iter().all(|term| fields.iter().any(|s| s.contains(term)))
             };
             let mut hits = model.variants.iter().enumerate().filter(|(_, p)| matches(p));
@@ -199,7 +200,7 @@ impl Picker {
                 ui.label(RichText::new(model.name).size(15.).color(INK));
                 if model.variants.len() == 1 {
                     ui.add_space(5.);
-                    ui.colored_label(MUTED, model.family);
+                    ui.colored_label(MUTED, model.family.name());
                 } else {
                     ui.add_space(12.);
                     let label = if model.variants.iter().any(|p| p.processor.contains("MHz")) {
@@ -267,13 +268,19 @@ impl Picker {
                 ui.spacing_mut().item_spacing.x = 2.;
                 ui.spacing_mut().interact_size.y = 25.;
                 ui.spacing_mut().button_padding = vec2(2., 3.);
-                let width = (ui.available_width() + 2.) / self.families.len() as f32 - 2.;
-                for &family in &self.families {
+                let choices = || std::iter::once(None).chain(self.families.iter().copied().map(Some));
+                let width = (ui.available_width() + 2.) / choices().count() as f32 - 2.;
+                for family in choices() {
                     let active = self.family == family;
-                    let button =
-                        Button::new(RichText::new(family).size(12.).color(if active { INK } else { MUTED }))
-                            .selected(active)
-                            .corner_radius(2);
+                    let button = Button::new(
+                        RichText::new(family.map_or("All", Family::name)).size(12.).color(if active {
+                            INK
+                        } else {
+                            MUTED
+                        }),
+                    )
+                    .selected(active)
+                    .corner_radius(2);
                     let button = if active { button.fill(rgb(0x343539)) } else { button };
                     if ui.add_sized([width, 25.], button).clicked() {
                         self.family = family;

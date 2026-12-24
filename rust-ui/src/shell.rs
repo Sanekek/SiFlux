@@ -14,6 +14,7 @@ use crate::{
 };
 use chat::*;
 use eframe::egui::*;
+use embedded_lab::desktop::Family;
 use files::*;
 use rail::*;
 use serde::{Deserialize, Serialize};

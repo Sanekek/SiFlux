@@ -3,19 +3,21 @@
 use super::{Port, connection, scan};
 use crate::{
     Result,
-    boards::{BOARDS, Board},
+    boards::{self, Board},
     live::{esp32, firmware},
+    process,
 };
 use serde_json::Value;
 use std::{
     fs::File,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
+    sync::atomic::Ordering,
     time::{Duration, Instant, SystemTime},
 };
 
-pub mod avrdude;
-pub mod esptool;
+mod avrdude;
+mod esptool;
 mod stage;
 pub use stage::{Interrupted, recover_upload};
 pub(super) mod serial;
@@ -150,7 +152,7 @@ pub struct Review {
 
 impl Review {
     fn prepare(sys: &Path, port: &Port, profile: &str, payload: &Payload) -> Result<Self> {
-        let board = *BOARDS.iter().find(|b| b.id == profile).ok_or("Unknown board profile")?;
+        let board = boards::find(profile).ok_or("Unknown board profile")?;
         let manifest = payload.prepare(board)?;
         let device = Device::identify(sys, port)?;
         device.check(sys)?;
@@ -234,6 +236,48 @@ impl Lease {
             return Err("Upload approval expired. Review the request again.".into());
         }
         Ok(())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Progress {
+    Preparing,
+    WritingAndVerifying,
+    Flashing { percent: u8 },
+    Verifying { percent: u8 },
+    CheckingReport,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    NotStarted(String),
+    /// The pinned tool reported a successful comparison. No independent
+    /// readback or electrical observations are implied.
+    ToolVerified {
+        bytes: usize,
+        mega_marker: Option<bool>,
+    },
+    /// Never retry automatically, even on cancellation or a lost port.
+    Uncertain(String),
+}
+
+/// One upload with the tool for the family of the board.
+#[derive(Default)]
+pub struct Upload {
+    control: process::Control,
+}
+
+impl Upload {
+    pub fn cancel(&self) {
+        self.control.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    /// Run off the UI thread. An attempt consumes the lease on every path.
+    pub fn run(&self, root: &Path, lease: Lease, progress: impl FnMut(Progress)) -> Outcome {
+        match lease.payload {
+            Payload::Avr { .. } => avrdude::run(&self.control, root, lease, progress),
+            Payload::Esp32 { .. } => esptool::run(&self.control, root, lease, progress),
+        }
     }
 }
 

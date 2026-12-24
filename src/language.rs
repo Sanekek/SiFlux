@@ -7,7 +7,12 @@ mod session;
 mod tests;
 mod unit;
 
-use crate::{Result, boards::BOARDS, live, process::Control};
+use crate::{
+    Result,
+    boards::{self, Family},
+    live,
+    process::Control,
+};
 use serde_json::Value;
 use session::Session;
 use std::{
@@ -378,14 +383,14 @@ impl Worker {
     }
 
     fn open(&mut self) -> Result<Session> {
-        let board = BOARDS.iter().find(|board| board.id == self.project.board).ok_or("Unknown board")?;
+        let board = boards::find(&self.project.board).ok_or("Unknown board")?;
         let folder = session::Folder::new()?;
         let flags = match self.flags.get(board.id) {
             Some(flags) => flags.clone(),
             None => {
                 let flags = match &self.program.flags {
                     Some(flags) => flags.clone(),
-                    None => flags::read(&self.control, &self.program.tools, *board, folder.path())?,
+                    None => flags::read(&self.control, &self.program.tools, board, folder.path())?,
                 };
                 self.flags.entry(board.id.into()).or_insert(Arc::new(flags)).clone()
             }
@@ -393,7 +398,10 @@ impl Worker {
         self.runs += 1;
         let run = self.runs;
         let events = self.events.clone();
-        let large = matches!(board.pins, crate::boards::Pins::Esp32(_));
+        let large = match board.family() {
+            Family::Esp32 => true,
+            Family::Avr => false,
+        };
         Session::start(
             &program(&self.program.tools),
             &self.program.arguments,

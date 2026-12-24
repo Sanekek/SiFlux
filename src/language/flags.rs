@@ -1,7 +1,7 @@
 //! How the compiler is started for a board, for a tool that only reads code. Arduino CLI knows it.
 use crate::{
     Result,
-    boards::{Board, Pins},
+    boards::Board,
     live,
     process::{self, Control},
 };
@@ -27,14 +27,8 @@ const MAX: u64 = 4 << 20;
 /// Ask Arduino CLI about a board. `work` is an empty folder.
 pub fn read(control: &Control, root: &Path, board: Board, work: &Path) -> Result<Flags> {
     live::check_host(board)?;
-    live::preflight(root)?;
-    let data = match board.pins {
-        Pins::Esp32(_) => {
-            live::esp32::preflight_esp(root, board)?;
-            root.join("esp32")
-        }
-        _ => root.to_owned(),
-    };
+    live::preflight(root, board)?;
+    let data = live::data_root(root, board);
     fs::create_dir(work.join("blink"))?;
     fs::write(work.join("blink/blink.ino"), "void setup() {}\nvoid loop() {}\n")?;
     fs::write(work.join("local.yaml"), r#"{"updater":{"enable_notification":false}}"#)?;

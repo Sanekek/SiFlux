@@ -1,7 +1,7 @@
 use super::*;
 use std::time::{Duration, Instant};
 
-pub(super) fn check_wiring(board: &crate::boards::Board) -> Result<()> {
+pub(super) fn check_wiring(board: Board) -> Result<()> {
     let tools = live::wiring_test_tools()?;
     let count = crate::design::gpio_count(board.id).unwrap();
     let input = count - 1;
@@ -9,11 +9,7 @@ pub(super) fn check_wiring(board: &crate::boards::Board) -> Result<()> {
     let graph = json!({"version":2,"parts":{"uno":crate::design::wiring_kind(board.id),"sw":"Pushbutton","led":"LED","r":"Resistor"},
         "layout":{"uno":[0,0],"sw":[200,0],"led":[200,100],"r":[200,200]},
         "wires":[["sw.A",format!("uno.D{input}")],["sw.B","uno.GND"],["r.1",format!("uno.D{output}")],["r.2","led.A"],["led.K","uno.GND"]]});
-    let serial = if matches!(board.pins, crate::boards::Pins::Micro | crate::boards::Pins::Leonardo) {
-        "Serial1"
-    } else {
-        "Serial"
-    };
+    let serial = if matches!(board.id, "leonardo" | "micro") { "Serial1" } else { "Serial" };
     for mode in ["INPUT_PULLUP", "OUTPUT"] {
         let source = format!(
             "void setup() {{ pinMode({input},{mode}); pinMode({output},OUTPUT); {serial}.begin(9600); {serial}.write('W'); }}\nvoid loop() {{ digitalWrite({output},!digitalRead({input})); }}"

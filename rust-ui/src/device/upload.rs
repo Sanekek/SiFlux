@@ -7,11 +7,7 @@ use crate::{
 use eframe::egui::*;
 use embedded_lab::desktop::ports::{
     Port,
-    upload::{
-        Decision, Firmware, Interrupted, Review,
-        avrdude::{Outcome, Progress, Upload},
-        recover_upload,
-    },
+    upload::{Decision, Firmware, Interrupted, Outcome, Progress, Review, Upload, recover_upload},
 };
 use std::{
     sync::{

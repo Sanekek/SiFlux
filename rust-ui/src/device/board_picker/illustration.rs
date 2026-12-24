@@ -1,7 +1,7 @@
 //! Stylized silhouettes for recognition only. Pin mapping belongs to the circuit canvas.
 use crate::theme::{PAPER, SEP, rgb, text};
 use eframe::egui::*;
-use embedded_lab::desktop::BoardProfile;
+use embedded_lab::desktop::{BoardProfile, Family};
 
 const PCB: Color32 = rgb(0x21383d);
 const EDGE: Color32 = rgb(0x709696);
@@ -19,7 +19,7 @@ pub(super) fn show(ui: &mut Ui, model: BoardProfile) {
         }
     }
     let id = model.id;
-    let esp = model.family == "ESP32";
+    let esp = model.family == Family::Esp32;
     let size = match id {
         "lilypad" => Vec2::splat(92.),
         "mega2560" => vec2(180., 94.),

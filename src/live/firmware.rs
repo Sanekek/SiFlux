@@ -134,7 +134,7 @@ pub(crate) fn prepare(board: Board, hex: &[u8], flash: &[u8]) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::boards::{BOARDS, UNO};
+    use crate::boards::{self, UNO};
 
     fn prepare(hex: &[u8], flash: &[u8]) -> Result<Value> {
         super::prepare(UNO, hex, flash)
@@ -142,7 +142,7 @@ mod tests {
 
     #[test]
     fn mega_banks_and_bootloader_boundary() {
-        let mega = *BOARDS.iter().find(|b| b.id == "mega2560").unwrap();
+        let mega = boards::find("mega2560").unwrap();
         let mut hex = String::new();
         for offset in (0..253952usize).step_by(16) {
             if offset > 0 && offset.is_multiple_of(65536) {

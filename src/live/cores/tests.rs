@@ -19,7 +19,7 @@ fn built(root: &Path, content: &[u8]) -> Result<PathBuf> {
 }
 
 fn board(id: &str) -> Board {
-    *crate::boards::BOARDS.iter().find(|board| board.id == id).unwrap()
+    crate::boards::find(id).unwrap()
 }
 
 fn uno(root: &Path, properties: &[&'static str]) -> Core {

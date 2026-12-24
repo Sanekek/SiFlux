@@ -1,7 +1,7 @@
 //! What pins and parts withstand, each with the document the number comes from. A part without a
 //! dependable document has no limit here, and is not checked.
 use super::*;
-use crate::boards::Pins;
+use crate::boards::{self, Family, Layout, Pins};
 
 pub(super) struct Limit {
     /// Good practice. More is a warning.
@@ -48,7 +48,7 @@ pub(super) fn chip(kind: &str) -> Chip {
         "ATmega2560 datasheet 2549, absolute maximum ratings, and Arduino pinouts",
         "ATmega32U4 datasheet 7766, absolute maximum ratings, and Arduino pinouts",
     ];
-    let pins = wiring_board(kind).and_then(|id| crate::boards::BOARDS.iter().find(|b| b.id == id)).map(|b| b.pins);
+    let pins = wiring_board(kind).and_then(boards::find).map(|b| b.pins);
     let source = match pins {
         Some(Pins::Esp32(chip)) => {
             let (total, source) = match chip {
@@ -66,9 +66,9 @@ pub(super) fn chip(kind: &str) -> Chip {
                 beyond: limit(0., 0.3, source),
             };
         }
-        Some(Pins::Mega) => AVR[1],
-        Some(Pins::Leonardo | Pins::Micro) => AVR[2],
-        _ => AVR[0],
+        Some(Pins::Avr(Layout::Mega)) => AVR[1],
+        Some(Pins::Avr(Layout::Leonardo | Layout::Micro)) => AVR[2],
+        Some(Pins::Avr(Layout::Standard | Layout::Eight)) | None => AVR[0],
     };
     // The datasheets promise output levels up to 20 mA at 5 V and 10 mA at 3 V.
     let recommended = if low_voltage(kind) { 0.01 } else { 0.02 };
@@ -84,7 +84,10 @@ pub(super) fn chip(kind: &str) -> Chip {
 pub fn reads_high(kind: &str, volts: f64) -> Option<bool> {
     let supply = if low_voltage(kind) { 3.3 } else { 5. };
     // From the DC characteristics in the datasheets of the chips.
-    let (low, high) = if prefix(kind) == "GPIO" { (0.25, 0.75) } else { (0.3, 0.6) };
+    let (low, high) = match wiring_family(kind) {
+        Some(Family::Esp32) => (0.25, 0.75),
+        Some(Family::Avr) | None => (0.3, 0.6),
+    };
     let share = volts / supply;
     if share >= high { Some(true) } else { (share <= low).then_some(false) }
 }

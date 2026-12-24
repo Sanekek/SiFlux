@@ -1,11 +1,7 @@
 //! One supervised esptool 5.3.1 attempt for ESP32 multi-region uploads.
 //! The physical tty stays in the parent under TIOCEXCL; esptool only sees a PTY.
 use super::stage::Stage;
-use super::{
-    Lease, Payload, SYS,
-    avrdude::{Outcome, Progress},
-    serial::Relay,
-};
+use super::{Lease, Outcome, Payload, Progress, SYS, serial::Relay};
 use crate::{
     Result,
     live::{
@@ -84,7 +80,7 @@ impl Backend {
     }
 }
 
-pub(super) fn run_with_control(
+pub(super) fn run(
     control: &process::Control,
     root: &Path,
     lease: Lease,
@@ -290,7 +286,7 @@ impl EspProgress {
 mod tests {
     use super::*;
     use crate::{
-        boards::{BOARDS, Board},
+        boards::{self, Board},
         desktop::ports::{
             scan,
             upload::{Decision, Review, tests::Fake},
@@ -343,7 +339,7 @@ mod tests {
             return Ok(());
         }
         let sys = Fake::new()?;
-        let board = *BOARDS.iter().find(|b| b.id == "esp32").unwrap();
+        let board = boards::find("esp32").unwrap();
         let payload = esp_payload(0);
         let root = fixture_root(&sys)?;
         let ok_script = br#"#!/bin/sh
@@ -508,7 +504,7 @@ exit 1
 
         let sys = Fake::new()?;
         let root = fixture_root(&sys)?;
-        let board = *BOARDS.iter().find(|b| b.id == "esp32").unwrap();
+        let board = boards::find("esp32").unwrap();
         let approve = || -> Result<Lease> {
             let lease = fixture_lease(&sys, board, esp_payload(0))?;
             lease.grant.review.device.lock_usb()?;
@@ -569,7 +565,7 @@ exit 1
         }
         const BLOCK: &[u8] = b"#!/bin/sh\ntouch ../started\nsleep 20 &\nwait\n";
         let sys = Fake::new()?;
-        let board = *BOARDS.iter().find(|b| b.id == "esp32").unwrap();
+        let board = boards::find("esp32").unwrap();
         let payload = esp_payload(0);
         let root = fixture_root(&sys)?;
         let cancelled = process::Control::default();

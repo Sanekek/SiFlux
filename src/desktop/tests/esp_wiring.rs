@@ -10,7 +10,7 @@ fn esp_circuit(board: &str, input: u8, output: u8) -> Value {
 
 #[test]
 fn esp_snapshots_validate_banks_rails_contacts_and_board_identity() {
-    for board in crate::boards::BOARDS {
+    for board in crate::boards::all() {
         let Some((valid, outputs)) = crate::design::esp_gpio(board.id) else { continue };
         let input = 63 - valid.leading_zeros() as u8;
         let graph = esp_circuit(board.id, input, 0);
@@ -77,7 +77,7 @@ fn esp_wiring_c6() -> Result<()> {
 
 fn esp_wiring(chip: u16) -> Result<()> {
     let tools = live::esp_wiring_tools()?;
-    for board in crate::boards::BOARDS.iter().filter(|b| b.pins == crate::boards::Pins::Esp32(chip)) {
+    for board in crate::boards::all().filter(|b| b.pins == crate::boards::Pins::Esp32(chip)) {
         let (input, output) = match chip {
             0 => (34, 33),
             2 => (39, 40),
@@ -180,10 +180,10 @@ void loop(){digitalWrite(42,!digitalRead(0));delay(1);}";
 
 #[test]
 fn live_plain_sketch_validation_and_requirements() {
-    for board in crate::boards::BOARDS {
+    for board in crate::boards::all() {
         let live_req = json!({"board":board.id,"source":"void setup(){} void loop(){}","tabs":{},"simulate":true,"live":true});
         let req = simulator_requirement(&serde_json::to_vec(&live_req).unwrap()).unwrap();
-        if matches!(board.pins, crate::boards::Pins::Esp32(_)) {
+        if board.family() == Family::Esp32 {
             assert_eq!(req, Requirement::Esp, "{}", board.id);
         } else {
             assert_eq!(req, Requirement::Avr, "{}", board.id);

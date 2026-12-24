@@ -9,6 +9,7 @@ use crate::{
     libraries::split_key,
 };
 use eframe::egui::Ui;
+use embedded_lab::desktop::Family;
 use std::{collections::BTreeMap, sync::Arc};
 
 /// Places that the user jumped away from.
@@ -122,10 +123,11 @@ impl App {
             }
             let code = lines.text(text, line - 1);
             // The newer compiler counts what is on screen, the older one bytes.
-            let at = if board.starts_with("esp32") {
-                at_column(code, column - 1, 8)
-            } else {
-                (0..column.min(code.len() + 1)).rev().find(|at| code.is_char_boundary(*at)).unwrap_or_default()
+            let at = match embedded_lab::desktop::family(board) {
+                Some(Family::Esp32) => at_column(code, column - 1, 8),
+                Some(Family::Avr) | None => {
+                    (0..column.min(code.len() + 1)).rev().find(|at| code.is_char_boundary(*at)).unwrap_or_default()
+                }
             };
             let start = lines.start(line - 1);
             let name = word(text, start + at);

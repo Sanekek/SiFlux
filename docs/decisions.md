@@ -27,6 +27,7 @@ here.
 | Compiler setup | Written in Rust inside the app, from one list of pins per system | New users need no Python, and every system shares the code |
 | Build processes | A namespace on Linux, a job on Windows, a guard process on macOS | Each ends the compiler and all it started, even when SiFlux crashes. Only Linux also cuts the network |
 | File dialogs | rfd on Windows and macOS, the desktop portal on Linux | Native dialogs without unsafe code of our own |
+| Board families | Boards with the same compiler, uploader and simulator are one `Family`. Code that depends on it uses `match` without a catch-all | A new family does not compile until every place knows it, so nothing treats it as an AVR by accident |
 | Untrusted projects | Not built. No sandbox exists | A build runs code |
 | Providers | Official clients or the user's API key | Provider terms. See [assistant](assistant.md#provider-terms) |
 | HTTP | In-house blocking client over rustls with ring | Vendor SDKs need async and a newer Rust |

@@ -804,7 +804,7 @@ mod tests {
 
     #[test]
     fn esp_standalone_dividers_use_3v3_adc_gpio_and_digital_drives() {
-        for board in crate::boards::BOARDS {
+        for board in crate::boards::all() {
             let Some(pin) = crate::design::esp_adc_pin(board.id, crate::design::EspAdc { unit: 1, channel: 0 })
             else {
                 continue;

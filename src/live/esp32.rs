@@ -219,9 +219,8 @@ pub(super) fn build(
 ) -> Result<EspBuild> {
     let deadline = Instant::now() + Duration::from_secs(120);
     control.check(deadline)?;
-    preflight(root)?;
     let board = sketch.board;
-    preflight_esp(root, board)?;
+    preflight(root, board)?;
     let simulator = if sketch.simulate {
         let machine = qemu::machine(board.id).ok_or("No ESP simulator for this board")?;
         Some(qemu::preflight(root, machine, sketch.panel.is_some())?)
@@ -312,7 +311,7 @@ pub(super) fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::boards::BOARDS;
+    use crate::boards;
 
     fn test_image(chip: u16, fill: u8, len: usize) -> Vec<u8> {
         assert!(len >= 64);
@@ -346,7 +345,7 @@ mod tests {
             ("esp32s3", 9, "esp32s3", 0),
             ("esp32c6", 13, "esp32c6", 0),
         ] {
-            let board = *BOARDS.iter().find(|b| b.id == id).unwrap();
+            let board = boards::find(id).unwrap();
             let boot = test_image(chip, 0x11, 96);
             let partitions = test_partitions();
             let ota = vec![0x5a; 0x2000];
@@ -379,7 +378,7 @@ mod tests {
 
     #[test]
     fn firmware_manifest_rejects_bad_ota_and_layout() -> Result<()> {
-        let board = *BOARDS.iter().find(|b| b.id == "esp32").unwrap();
+        let board = boards::find("esp32").unwrap();
         let chip = 0;
         let boot = test_image(chip, 0x11, 96);
         let partitions = test_partitions();

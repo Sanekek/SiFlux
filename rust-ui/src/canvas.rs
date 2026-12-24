@@ -1,6 +1,6 @@
 use crate::{Result, run::Contacts, theme::*};
 use eframe::egui::*;
-use embedded_lab::desktop::{Sample, Start};
+use embedded_lab::desktop::{Family, Sample, Start};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -141,8 +141,11 @@ pub struct Canvas {
 fn view_fit(bounds: Rect) -> f32 {
     (bounds.width() / 800.).min(bounds.height() / 410.).clamp(0.01, 2.5)
 }
+fn family(info: &Value) -> Option<Family> {
+    embedded_lab::desktop::wiring_family(info["graph"]["parts"]["uno"].as_str()?)
+}
 fn digital_prefix(info: &Value) -> &'static str {
-    if info["graph"]["parts"]["uno"].as_str().is_some_and(|k| k.starts_with("ESP ")) { "GPIO" } else { "D" }
+    family(info).map_or("D", Family::pin_prefix)
 }
 
 fn gpio_details(info: &Value, pin: &str, standalone_only: bool) -> Option<Vec<String>> {
@@ -657,7 +660,7 @@ impl Canvas {
             .filter_map(|(_, p)| p["kind"].as_str())
             .collect();
         let mut notes = vec![];
-        if digital_prefix(&self.info) == "GPIO" {
+        if family(&self.info) == Some(Family::Esp32) {
             notes.push("ESP registers only · no pin routing");
         }
         for (kind, note) in [

@@ -5,26 +5,37 @@ pub mod capture;
 #[cfg_attr(not(target_os = "linux"), path = "desktop/ports/unavailable.rs")]
 pub mod ports;
 pub mod serial;
+pub use crate::boards::Family;
+use crate::boards::{self, Board};
 pub use crate::design::{
     ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, Handle, Start,
     analog, analog_only, board_pin, describe, esp_adc, esp_adc_capability, esp_adc_pin, esp_gpio_direction,
     handle, load, low_voltage, part_active, part_offset, part_terminals, part_value, project, unit, wiring_board,
-    wiring_kind,
+    wiring_family, wiring_kind,
 };
 pub use crate::live::debug;
 pub use crate::live::esp32::qemu::{EspUartMode, board_uart_mode as esp_uart_mode};
 pub use crate::live::history::{HistoryEntry, run_history};
+pub fn family(board: &str) -> Option<Family> {
+    boards::find(board).map(Board::family)
+}
 /// Whether the simulator of a board can stop at breakpoints.
 pub fn can_debug(board: &str) -> bool {
-    crate::boards::BOARDS.iter().any(|b| b.id == board && !matches!(b.pins, crate::boards::Pins::Esp32(_)))
+    match family(board) {
+        Some(Family::Avr) => true,
+        Some(Family::Esp32) | None => false,
+    }
 }
 pub fn supports_upload(board: &str) -> bool {
-    crate::live::firmware::upload_spec(board).is_some()
-        || crate::boards::BOARDS.iter().any(|b| b.id == board && matches!(b.pins, crate::boards::Pins::Esp32(_)))
+    match family(board) {
+        Some(Family::Avr) => crate::live::firmware::upload_spec(board).is_some(),
+        Some(Family::Esp32) => true,
+        None => false,
+    }
 }
 /// Says why this computer cannot build for a board.
 pub fn check_build(board: &str) -> Result<()> {
-    crate::boards::BOARDS.iter().find(|b| b.id == board).map_or(Ok(()), |b| live::check_host(*b))
+    boards::find(board).map_or(Ok(()), live::check_host)
 }
 pub use crate::live::{PROGRAMS, tool};
 use crate::{Result, Trace, live, process::Control, score, summary};
@@ -125,7 +136,7 @@ impl Panel {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Sketch {
     #[serde(default)]
-    pub board: crate::boards::Board,
+    pub board: Board,
     pub source: String,
     pub tabs: BTreeMap<String, String>,
     #[serde(default)]
@@ -158,7 +169,7 @@ pub struct Sample {
 }
 
 pub use crate::language;
-pub use crate::live::{check_pin, supports_run_check};
+pub use crate::live::{can_simulate, check_pin};
 
 impl Sketch {
     pub(crate) fn parse(input: &[u8]) -> Result<Self> {
@@ -175,8 +186,8 @@ impl Sketch {
                 return Err("Wiring must match the selected board.".into());
             }
         }
-        if sketch.simulate && !supports_run_check(sketch.board.id) {
-            return Err("Run & Check is unavailable for this board. Use Build.".into());
+        if sketch.simulate && !can_simulate(sketch.board.id) {
+            return Err("SiFlux has no simulator for this board. Use Build.".into());
         }
         if sketch.live && (!sketch.simulate || sketch.probe.is_some()) {
             return Err("live simulation requires simulation without pin sampling".into());
@@ -192,9 +203,6 @@ impl Sketch {
         if sketch.debug && sketch.circuit.as_ref().is_some_and(|c| c["version"] == 1) {
             return Err("The fixed button kit cannot stop at lines. Remove the breakpoints to run it.".into());
         }
-        if sketch.live && sketch.circuit.is_none() && wiring_kind(sketch.board.id).is_none() {
-            return Err("Live simulation is unavailable for this board.".into());
-        }
         if let Some(pin) = sketch.probe
             && (!sketch.simulate
                 || pin != 0
@@ -209,10 +217,11 @@ impl Sketch {
         let mut names = BTreeSet::from(["blink.ino".to_owned()]);
         for name in sketch.tabs.keys() {
             // The ESP32 platform consumes this file as a compiler response file.
-            if matches!(sketch.board.pins, crate::boards::Pins::Esp32(_))
-                && name.eq_ignore_ascii_case("build_opt.h")
-            {
-                return Err("ESP32 reserves build_opt.h for compiler flags. Rename this header.".into());
+            match sketch.board.family() {
+                Family::Esp32 if name.eq_ignore_ascii_case("build_opt.h") => {
+                    return Err("ESP32 reserves build_opt.h for compiler flags. Rename this header.".into());
+                }
+                Family::Esp32 | Family::Avr => {}
             }
             if !is_source(name) {
                 return Err(format!("{name} is not a file that Arduino builds").into());
@@ -301,7 +310,7 @@ fn request_with_tools(
         None => live::lock_root().map_err(|e| e.to_string()),
     };
     if input == b"boards" {
-        return Ok(json!({"profiles":crate::boards::BOARDS}));
+        return Ok(json!({"profiles":boards()}));
     }
     if let Some(bytes) = input.strip_prefix(b"wiring:") {
         return crate::design::describe(bytes);
@@ -349,7 +358,7 @@ pub fn replay(slow: bool) -> Result<Value> {
 
 /// Every board profile, as JSON.
 pub fn boards() -> Value {
-    json!(crate::boards::BOARDS)
+    json!(boards::all().collect::<Vec<_>>())
 }
 
 /// Board picker metadata. The short ID remains the only build request input.
@@ -358,19 +367,11 @@ pub struct BoardProfile {
     pub id: &'static str,
     pub name: &'static str,
     pub processor: &'static str,
-    pub family: &'static str,
+    pub family: Family,
 }
 
 pub fn board_profiles() -> impl Iterator<Item = BoardProfile> {
-    crate::boards::BOARDS.iter().map(|b| BoardProfile {
-        id: b.id,
-        name: b.name,
-        processor: b.processor,
-        family: match b.pins {
-            crate::boards::Pins::Esp32(_) => "ESP32",
-            _ => "Arduino AVR",
-        },
-    })
+    boards::all().map(|b| BoardProfile { id: b.id, name: b.name, processor: b.processor, family: b.family() })
 }
 
 pub fn board_labels() -> Vec<(String, String)> {
@@ -413,10 +414,10 @@ pub fn simulator_requirement(input: &[u8]) -> Result<Requirement> {
         .into());
     }
     let sketch = prepared(input)?.0;
-    Ok(match sketch.panel {
-        Some(_) if matches!(sketch.board.pins, crate::boards::Pins::Esp32(_)) => Requirement::Esp,
-        Some(_) => Requirement::Avr,
-        None => Requirement::None,
+    Ok(match (sketch.panel, sketch.board.family()) {
+        (None, _) => Requirement::None,
+        (Some(_), Family::Avr) => Requirement::Avr,
+        (Some(_), Family::Esp32) => Requirement::Esp,
     })
 }
 

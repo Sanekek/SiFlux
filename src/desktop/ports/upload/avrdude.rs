@@ -1,9 +1,8 @@
 //! One supervised AVRDUDE attempt. No caller-supplied programs or flags.
 //! The physical tty stays in the parent. Only a temporary PTY reaches AVRDUDE.
 use super::stage::Stage;
-use super::{Lease, Payload, SYS, esptool, serial::Relay};
+use super::{Lease, Outcome, Payload, Progress, SYS, serial::Relay};
 use crate::{Result, live, process};
-use std::sync::atomic::Ordering;
 use std::{
     io,
     path::Path,
@@ -14,33 +13,6 @@ pub const VERSION: &str = "8.0.0-arduino1";
 const BINARY: &str = "04eacdfa8a54734408be7a746cb5c725ea0817df2515c6d9013747a88ad02700";
 const CONFIG: &str = "1f7de8da35b354ef4600d3fa26780bbd713f112d0658a38c3ffa85fdb0e242db";
 const TIMEOUT: Duration = Duration::from_secs(120);
-
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub enum Progress {
-    Preparing,
-    WritingAndVerifying,
-    Flashing { percent: u8 },
-    Verifying { percent: u8 },
-    CheckingReport,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum Outcome {
-    NotStarted(String),
-    /// The pinned tool reported a successful comparison. No independent
-    /// readback or electrical observations are implied.
-    ToolVerified {
-        bytes: usize,
-        mega_marker: Option<bool>,
-    },
-    /// Never retry automatically, even on cancellation or a lost port.
-    Uncertain(String),
-}
-
-#[derive(Default)]
-pub struct Upload {
-    control: process::Control,
-}
 
 fn pinned(path: &Path, limit: u64, digest: &str) -> Result<Vec<u8>> {
     crate::platform::check_unlinked(path)
@@ -83,154 +55,148 @@ impl Backend {
     }
 }
 
-impl Upload {
-    pub fn cancel(&self) {
-        self.control.cancelled.store(true, Ordering::Relaxed);
-    }
+pub(super) fn run(
+    control: &process::Control,
+    root: &Path,
+    lease: Lease,
+    progress: impl FnMut(Progress),
+) -> Outcome {
+    attempt(control, root, Path::new(SYS), lease, Backend::Installed, TIMEOUT, progress)
+}
 
-    /// Run off the UI thread. An attempt consumes the lease on every path.
-    pub fn run(&self, root: &Path, lease: Lease, progress: impl FnMut(Progress)) -> Outcome {
-        if matches!(lease.payload, Payload::Esp32 { .. }) {
-            return esptool::run_with_control(&self.control, root, lease, progress);
-        }
-        self.attempt(root, Path::new(SYS), lease, Backend::Installed, TIMEOUT, progress)
-    }
-
-    fn attempt(
-        &self,
-        root: &Path,
-        sys: &Path,
-        lease: Lease,
-        backend: Backend,
-        timeout: Duration,
-        mut progress: impl FnMut(Progress),
-    ) -> Outcome {
-        let deadline = Instant::now() + timeout;
-        let mut started = false;
-        let mut mega_marker = None;
-        let mut execute = || -> Result<usize> {
-            progress(Progress::Preparing);
-            self.control.check(deadline)?;
-            let Payload::Avr { ref hex, .. } = lease.payload else {
-                return Err("Expected AVR firmware payload".into());
-            };
-            let tools = live::desktop_tools(root)?;
-            let stage = Stage::create(&tools.root)?;
-            backend.stage(root, &stage)?;
-            stage.write("application.hex", hex, 0o400)?;
-            let review = &lease.grant.review;
-            let spec =
-                crate::live::firmware::upload_spec(review.board.id).ok_or("Unsupported AVR upload target")?;
-            let part = format!("-p{}", spec.mcu);
-            let protocol = format!("-c{}", spec.protocol);
-            let baud = format!("-b{}", spec.baud);
-            let bytes =
-                review.manifest["regions"][0]["bytes_half_open"][1].as_u64().ok_or("Missing image size")? as usize;
-            let device = &review.device;
-            if live::read(&stage.0.join("application.hex"), hex.len() as u64)? != *hex {
-                return Err("Staged firmware changed".into());
-            }
-            let authorize = || -> Result<()> {
-                self.control.check(deadline)?;
-                lease.validate(sys)
-            };
-            authorize()?;
-            let mut relay = match &backend {
-                Backend::Installed => Some(Relay::open(device, spec.long_reset_pulse, authorize)?),
-                #[cfg(test)]
-                Backend::Simulated(file) => Some(Relay::simulated(file.try_clone()?)?),
-                #[cfg(test)]
-                Backend::Fixture(_) => None,
-            };
-            let port = format!("-P{}", relay.as_ref().map_or("fixture", |r| r.name.as_str()));
-            let args = [
-                "-Cavrdude.conf",
-                "-N",
-                "-v",
-                &part,
-                &protocol,
-                &port,
-                &baud,
-                "-xnoautoreset",
-                "-D",
-                "-Uflash:w:application.hex:i",
-            ];
-            progress(Progress::WritingAndVerifying);
-            authorize()?;
-            let mut next = Instant::now();
-            stage.writing()?;
-            authorize()?;
-            started = true;
-            let parser = std::sync::Mutex::new((AvrProgress::default(), Vec::new()));
-            let on_stderr = |chunk: &[u8]| {
-                if let Ok(mut g) = parser.lock()
-                    && let Some(update) = g.0.feed(chunk)
-                {
-                    g.1.push(update);
-                }
-            };
-            let logs = process::run_with_stream(
-                &self.control,
-                root,
-                &stage.0,
-                &stage.0.join("avrdude"),
-                &args,
-                deadline,
-                None,
-                Some(&on_stderr),
-                || {
-                    if let Ok(mut g) = parser.lock() {
-                        for update in g.1.drain(..) {
-                            progress(update);
-                        }
-                    }
-                    if Instant::now() >= next {
-                        device.check(sys).map_err(|_| io::Error::other("USB connection lost or changed"))?;
-                        next = Instant::now() + Duration::from_millis(100);
-                    }
-                    if let Some(relay) = &mut relay {
-                        relay.pump()?;
-                    }
-                    Ok(())
-                },
-            )?;
-            if let Ok(mut g) = parser.lock() {
-                for update in g.1.drain(..) {
-                    progress(update);
-                }
-            }
-            device.check(sys)?;
-            progress(Progress::CheckingReport);
-            self.control.check(deadline)?;
-            if logs.iter().any(|log| log.discarded_bytes != 0) {
-                return Err("AVRDUDE output truncated".into());
-            }
-            let expected = format!("{bytes} bytes of flash verified");
-            if !String::from_utf8_lossy(&logs[1].bytes).lines().any(|line| {
-                let message = line.trim();
-                message == expected || message == format!("avrdude: {expected}")
-            }) {
-                return Err("Missing full-length AVRDUDE verification report".into());
-            }
-            if lease.grant.check_marker
-                && let Some(relay) = relay
-            {
-                mega_marker = Some(
-                    relay
-                        .mega_marker(|| {
-                            self.control.check(deadline)?;
-                            device.check(sys)
-                        })
-                        .unwrap_or(false),
-                );
-            }
-            Ok(bytes)
+fn attempt(
+    control: &process::Control,
+    root: &Path,
+    sys: &Path,
+    lease: Lease,
+    backend: Backend,
+    timeout: Duration,
+    mut progress: impl FnMut(Progress),
+) -> Outcome {
+    let deadline = Instant::now() + timeout;
+    let mut started = false;
+    let mut mega_marker = None;
+    let mut execute = || -> Result<usize> {
+        progress(Progress::Preparing);
+        control.check(deadline)?;
+        let Payload::Avr { ref hex, .. } = lease.payload else {
+            return Err("Expected AVR firmware payload".into());
         };
-        match execute() {
-            Ok(bytes) => Outcome::ToolVerified { bytes, mega_marker },
-            Err(e) if started => Outcome::Uncertain(e.to_string()),
-            Err(e) => Outcome::NotStarted(e.to_string()),
+        let tools = live::desktop_tools(root)?;
+        let stage = Stage::create(&tools.root)?;
+        backend.stage(root, &stage)?;
+        stage.write("application.hex", hex, 0o400)?;
+        let review = &lease.grant.review;
+        let spec = crate::live::firmware::upload_spec(review.board.id).ok_or("Unsupported AVR upload target")?;
+        let part = format!("-p{}", spec.mcu);
+        let protocol = format!("-c{}", spec.protocol);
+        let baud = format!("-b{}", spec.baud);
+        let bytes =
+            review.manifest["regions"][0]["bytes_half_open"][1].as_u64().ok_or("Missing image size")? as usize;
+        let device = &review.device;
+        if live::read(&stage.0.join("application.hex"), hex.len() as u64)? != *hex {
+            return Err("Staged firmware changed".into());
         }
+        let authorize = || -> Result<()> {
+            control.check(deadline)?;
+            lease.validate(sys)
+        };
+        authorize()?;
+        let mut relay = match &backend {
+            Backend::Installed => Some(Relay::open(device, spec.long_reset_pulse, authorize)?),
+            #[cfg(test)]
+            Backend::Simulated(file) => Some(Relay::simulated(file.try_clone()?)?),
+            #[cfg(test)]
+            Backend::Fixture(_) => None,
+        };
+        let port = format!("-P{}", relay.as_ref().map_or("fixture", |r| r.name.as_str()));
+        let args = [
+            "-Cavrdude.conf",
+            "-N",
+            "-v",
+            &part,
+            &protocol,
+            &port,
+            &baud,
+            "-xnoautoreset",
+            "-D",
+            "-Uflash:w:application.hex:i",
+        ];
+        progress(Progress::WritingAndVerifying);
+        authorize()?;
+        let mut next = Instant::now();
+        stage.writing()?;
+        authorize()?;
+        started = true;
+        let parser = std::sync::Mutex::new((AvrProgress::default(), Vec::new()));
+        let on_stderr = |chunk: &[u8]| {
+            if let Ok(mut g) = parser.lock()
+                && let Some(update) = g.0.feed(chunk)
+            {
+                g.1.push(update);
+            }
+        };
+        let logs = process::run_with_stream(
+            control,
+            root,
+            &stage.0,
+            &stage.0.join("avrdude"),
+            &args,
+            deadline,
+            None,
+            Some(&on_stderr),
+            || {
+                if let Ok(mut g) = parser.lock() {
+                    for update in g.1.drain(..) {
+                        progress(update);
+                    }
+                }
+                if Instant::now() >= next {
+                    device.check(sys).map_err(|_| io::Error::other("USB connection lost or changed"))?;
+                    next = Instant::now() + Duration::from_millis(100);
+                }
+                if let Some(relay) = &mut relay {
+                    relay.pump()?;
+                }
+                Ok(())
+            },
+        )?;
+        if let Ok(mut g) = parser.lock() {
+            for update in g.1.drain(..) {
+                progress(update);
+            }
+        }
+        device.check(sys)?;
+        progress(Progress::CheckingReport);
+        control.check(deadline)?;
+        if logs.iter().any(|log| log.discarded_bytes != 0) {
+            return Err("AVRDUDE output truncated".into());
+        }
+        let expected = format!("{bytes} bytes of flash verified");
+        if !String::from_utf8_lossy(&logs[1].bytes).lines().any(|line| {
+            let message = line.trim();
+            message == expected || message == format!("avrdude: {expected}")
+        }) {
+            return Err("Missing full-length AVRDUDE verification report".into());
+        }
+        if lease.grant.check_marker
+            && let Some(relay) = relay
+        {
+            mega_marker = Some(
+                relay
+                    .mega_marker(|| {
+                        control.check(deadline)?;
+                        device.check(sys)
+                    })
+                    .unwrap_or(false),
+            );
+        }
+        Ok(bytes)
+    };
+    match execute() {
+        Ok(bytes) => Outcome::ToolVerified { bytes, mega_marker },
+        Err(e) if started => Outcome::Uncertain(e.to_string()),
+        Err(e) => Outcome::NotStarted(e.to_string()),
     }
 }
 
@@ -292,7 +258,7 @@ impl AvrProgress {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        Decision,
+        Decision, Upload,
         tests::{Fake, HEX, IMAGE},
     };
     use super::*;
@@ -315,7 +281,7 @@ mod tests {
         DirBuilder::new().mode(0o700).recursive(true).create(&root)?;
         let grant = sys.review(profile)?.decide(Decision::ConfirmBoardResetAndUpload)?;
         let lease = grant.acquire(&sys.0, Payload::Avr { hex: HEX.to_vec(), flash: IMAGE.to_vec() })?;
-        let outcome = upload.attempt(&root, &sys.0, lease, Backend::Fixture(script), timeout, progress);
+        let outcome = attempt(&upload.control, &root, &sys.0, lease, Backend::Fixture(script), timeout, progress);
         assert_eq!(fs::read_dir(root)?.count(), 0);
         Ok(outcome)
     }
@@ -375,7 +341,8 @@ mod tests {
             }
             flash
         });
-        let result = Upload::default().attempt(
+        let result = attempt(
+            &process::Control::default(),
             &root,
             &sys.0,
             lease,

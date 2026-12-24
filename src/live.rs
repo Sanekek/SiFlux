@@ -10,12 +10,17 @@ pub mod debug;
 mod devices;
 use clock::Target;
 
-pub fn supports_run_check(board: &str) -> bool {
+/// Whether SiFlux has a simulator for a board.
+pub fn can_simulate(board: &str) -> bool {
     check_pin(board).is_some()
 }
 
+/// The pin that the fixed check watches.
 pub fn check_pin(board: &str) -> Option<&'static str> {
-    if Target::for_profile(board).is_some() { Some("D13") } else { esp32::qemu::machine(board).map(|_| "GPIO13") }
+    match boards::find(board)?.family() {
+        Family::Avr => Target::for_profile(board).map(|_| "D13"),
+        Family::Esp32 => esp32::qemu::machine(board).map(|_| "GPIO13"),
+    }
 }
 use ring::{
     digest,
@@ -29,28 +34,27 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::boards::{Board, Pins, UNO};
+use crate::boards::{self, Board, Family, Layout, Pins, UNO};
 
 pub(crate) mod esp32;
 pub(crate) mod firmware;
 pub(crate) mod history;
 
-impl Pins {
+impl Layout {
     fn check_variant(self, root: &Path) -> Result<()> {
         // The common preflight also verifies standard, included by eightanaloginputs.
         let (variant, expected) = match self {
-            Pins::Esp32(_) => return Err("ESP32 requires the desktop application builder".into()),
-            Pins::Standard => return Ok(()),
-            Pins::Eight => {
+            Self::Standard => return Ok(()),
+            Self::Eight => {
                 ("eightanaloginputs", "f781478ed9f9507b6553e44dc90873103ea84e654528dc0e34901a32bfee3149")
             }
-            Pins::Mega => ("mega", "d563f983b968f8859b667bf586a6bea48de49c1a80621d40f1c60181b28cc8a3"),
-            Pins::Micro => {
+            Self::Mega => ("mega", "d563f983b968f8859b667bf586a6bea48de49c1a80621d40f1c60181b28cc8a3"),
+            Self::Micro => {
                 // The Micro header includes the Leonardo pin map.
-                Pins::Leonardo.check_variant(root)?;
+                Self::Leonardo.check_variant(root)?;
                 ("micro", "eb9aaa91e2a4131b0044f38ba29cdcc7160ab41c03ebbd7ba471226d83a566d0")
             }
-            Pins::Leonardo => ("leonardo", "449274743a34fc1a7601b9aa06035bc9f1f5d951b4c4bdc685b8bdfca2c41c1e"),
+            Self::Leonardo => ("leonardo", "449274743a34fc1a7601b9aa06035bc9f1f5d951b4c4bdc685b8bdfca2c41c1e"),
         };
         let path = root.join(CORE).join("variants").join(variant).join("pins_arduino.h");
         check_unlinked(&path)?;
@@ -94,8 +98,9 @@ pub const PROGRAMS: [&str; 9] = [
 
 /// Says why this computer cannot build for a board.
 pub(crate) fn check_host(board: Board) -> Result<()> {
-    if matches!(board.pins, Pins::Esp32(_)) {
-        platform::linux_only("Building for ESP32 boards")?;
+    match board.family() {
+        Family::Avr => {}
+        Family::Esp32 => platform::linux_only("Building for ESP32 boards")?,
     }
     if cfg!(all(target_os = "linux", not(target_arch = "x86_64"))) {
         return Err("Building on Linux needs an x86-64 processor for now.".into());
@@ -142,7 +147,24 @@ fn validate_root(root: PathBuf) -> Result<PathBuf> {
     Ok(root)
 }
 
-pub(crate) fn preflight(root: &Path) -> Result<()> {
+/// Where Arduino CLI finds the core and the compiler for a board.
+pub(crate) fn data_root(root: &Path, board: Board) -> PathBuf {
+    match board.family() {
+        Family::Avr => root.to_owned(),
+        Family::Esp32 => root.join("esp32"),
+    }
+}
+
+/// Check the installed tools that a build for this board uses.
+pub(crate) fn preflight(root: &Path, board: Board) -> Result<()> {
+    check_compiler(root)?;
+    match board.pins {
+        Pins::Avr(layout) => layout.check_variant(root),
+        Pins::Esp32(_) => esp32::preflight_esp(root, board),
+    }
+}
+
+fn check_compiler(root: &Path) -> Result<()> {
     platform::check_tool_path(root)?;
     for name in PROGRAMS {
         let path = tool(root, name);
@@ -303,8 +325,7 @@ fn run_compiler(
     let mut core = cores::Core::new(root, board, &board.args(properties), tabs);
     // If this fails, the build makes its own core.
     let _ = core.give(&work);
-    let esp_root = root.join("esp32");
-    let data_root = if matches!(board.pins, Pins::Esp32(_)) { &esp_root } else { root };
+    let data_root = &data_root(root, board);
     let build_start = Instant::now();
     let logs = if control.diagnostics.is_some() {
         set_build_progress(control, 5, "Preparing build…");
@@ -389,8 +410,7 @@ fn compile(
 ) -> Result<Build> {
     let deadline = Instant::now() + Duration::from_secs(300);
     control.check(deadline)?;
-    preflight(root)?;
-    board.pins.check_variant(root)?;
+    preflight(root, board)?;
     let work = dir.join("work");
     let mut properties = if debug { &debug::BUILD_PROPERTIES[..1] } else { &[] };
     let Compiled { logs, ms: build_ms, build, core_reused } = loop {
@@ -609,22 +629,46 @@ impl Tools {
         let source = sketch.source.as_bytes();
         let dir = self.begin(&run, "desktop", source)?;
         let hashes = save_tabs(&dir, source, &sketch.tabs, &sketch.libraries)?;
-        if let Pins::Esp32(chip) = sketch.board.pins {
-            let esp = esp32::build(control, &self.root, &dir, sketch, chip, &run, hashes)?;
-            #[cfg(target_os = "linux")]
-            if !sketch.simulate
-                && sketch.panel.is_none()
-                && let Some(firmware) = esp.firmware
-                && esp.result["firmware"].is_object()
-            {
-                let mut slot = control.firmware.lock().map_err(|_| "Firmware handoff unavailable")?;
-                control.check(Instant::now() + Duration::from_secs(1))?;
-                *slot = Some(firmware);
-            }
-            return Ok(esp.result);
+        match sketch.board.pins {
+            Pins::Avr(_) => self.avr(control, sketch, &dir, &run, hashes),
+            Pins::Esp32(chip) => self.esp32(control, sketch, &dir, &run, hashes, chip),
         }
+    }
+
+    fn esp32(
+        &self,
+        control: &process::Control,
+        sketch: &crate::desktop::Sketch,
+        dir: &Path,
+        run: &str,
+        hashes: Value,
+        chip: u16,
+    ) -> Result<Value> {
+        let esp = esp32::build(control, &self.root, dir, sketch, chip, run, hashes)?;
+        #[cfg(target_os = "linux")]
+        if !sketch.simulate
+            && sketch.panel.is_none()
+            && let Some(firmware) = esp.firmware
+            && esp.result["firmware"].is_object()
+        {
+            let mut slot = control.firmware.lock().map_err(|_| "Firmware handoff unavailable")?;
+            control.check(Instant::now() + Duration::from_secs(1))?;
+            *slot = Some(firmware);
+        }
+        Ok(esp.result)
+    }
+
+    fn avr(
+        &self,
+        control: &process::Control,
+        sketch: &crate::desktop::Sketch,
+        dir: &Path,
+        run: &str,
+        hashes: Value,
+    ) -> Result<Value> {
+        let source = sketch.source.as_bytes();
         let (tabs, libraries) = (&sketch.tabs, &sketch.libraries);
-        let build = compile(control, &self.root, &dir, source, tabs, libraries, sketch.board, sketch.debug)?;
+        let build = compile(control, &self.root, dir, source, tabs, libraries, sketch.board, sketch.debug)?;
         let compiler_output = control
             .diagnostics
             .is_some()
@@ -650,14 +694,14 @@ impl Tools {
         }
         if let Some(plan) = &sketch.panel {
             fs::remove_dir_all(dir.join("work"))?;
-            self.interact(control, sketch, plan, &dir, &build, &mut result)?;
+            self.interact(control, sketch, plan, dir, &build, &mut result)?;
             fs::remove_file(dir.join("incomplete"))?;
             return Ok(result);
         }
-        write_json(&dir, "build.json", &result)?;
+        write_json(dir, "build.json", &result)?;
         if sketch.simulate {
             set_build_progress(control, 100, "Running check…");
-            let observation = observe(control, &self.root, &dir, "desktop", source, build)?;
+            let observation = observe(control, &self.root, dir, "desktop", source, build)?;
             result["measurement"] = crate::desktop::display_measurement(
                 &observation.trace,
                 &read(&dir.join("uart.bin"), 4096)?,

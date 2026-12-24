@@ -39,6 +39,8 @@ pub enum Problem {
     Unwired,
     /// Nothing sets the voltage of an input.
     Floating,
+    /// The pin decides how the board starts, and has the wrong level then.
+    Start,
     Short,
     /// Two sources hold the same points, or the solver found no answer.
     Unsolved,
@@ -124,6 +126,7 @@ pub struct Check {
 }
 
 /// Parts and nets that no other part influences.
+#[derive(Clone)]
 struct Block {
     graph: Design,
     /// Those of the block, after GND and the rails.
@@ -132,6 +135,8 @@ struct Block {
     index: Vec<usize>,
     /// What can change, with the usual state first.
     states: Vec<(String, Vec<Setting>)>,
+    /// The sketch does not run yet, and only the levels that decide how the board starts matter.
+    starting: bool,
 }
 
 pub struct Bench {
@@ -201,9 +206,47 @@ pub fn quantity(value: f64, unit: &str) -> String {
     format!("{text} {prefix}{unit}")
 }
 
-/// `D3` for `uno.D3`. Terminals of parts keep the name of the part.
-fn short(pin: &str) -> &str {
-    pin.strip_prefix("uno.").unwrap_or(pin)
+/// The voltage of a net with a supply or GND on it.
+fn rail_volts(net: &[String]) -> Option<f64> {
+    net.iter().find_map(|pin| match pin.as_str() {
+        "uno.GND" => Some(0.),
+        "uno.5V" => Some(5.),
+        "uno.3V3" => Some(3.3),
+        _ => None,
+    })
+}
+
+/// What is wrong with a voltage at a pin. `highest` and `beyond` are its [`limits::range`].
+fn outside(kind: &str, pin: &str, volts: f64, highest: f64, beyond: &Limit) -> Option<Hit> {
+    let (severity, over) = beyond.judge((volts - highest).max(-volts) - VOLT_MARGIN)?;
+    Some(Hit {
+        severity,
+        value: volts,
+        limit: Some(if volts < 0. { 0. - over } else { highest + over }),
+        unit: "V",
+        source: beyond.source,
+        text: format!("{} gets {}", pin_name(kind, pin), quantity(volts, "V")),
+        target: None,
+    })
+}
+
+/// What is wrong with a voltage at a pin while the board starts.
+fn wrong_start(kind: &str, pin: &str, volts: f64) -> Option<Hit> {
+    let high = start_level(kind, pin.strip_prefix("uno.")?)?;
+    if limits::reads_high(kind, volts) == Some(high) {
+        return None;
+    }
+    let shown = (volts * 100.).round() / 100. + 0.;
+    Some(Hit {
+        severity: Severity::Warning,
+        // How far it is from the right level.
+        value: if high { 3.3 - volts } else { volts },
+        limit: None,
+        unit: "V",
+        source: "ESP8266EX datasheet 7.1, section 2",
+        text: format!("The board may not start with {} at {}", quantity(shown, "V"), pin_name(kind, pin)),
+        target: None,
+    })
 }
 
 fn unwired(subject: String, text: String, fix: String) -> Finding {
@@ -252,7 +295,21 @@ impl Block {
                 _ => (),
             }
         }
-        Self { graph: self.graph.clone(), nets: self.nets.clone(), index: self.index.clone(), states }
+        Self { states, ..self.clone() }
+    }
+
+    /// The same block while the board starts, if it has a pin that matters then. All pins are inputs, and
+    /// the chip pulls those that matter up.
+    fn at_start(&self) -> Option<Self> {
+        let kind = &self.graph.parts["uno"];
+        let matters = |pin: &str| pin.strip_prefix("uno.").is_some_and(|pin| start_level(kind, pin).is_some());
+        self.states.iter().any(|(key, _)| matters(key)).then(|| {
+            let mut block = Self { starting: true, ..self.clone() };
+            for (key, options) in block.states.iter_mut().filter(|(key, _)| owner(key) == "uno") {
+                *options = vec![Setting::Drive(if matters(key) { Drive::PullUp } else { Drive::Floating })];
+            }
+            block
+        })
     }
 
     fn solve(&self, settings: &Settings, deadline: Instant) -> Result<Solved<'_>, String> {
@@ -336,7 +393,40 @@ impl Block {
         (cases, false)
     }
 
-    fn judge(&self, solved: &Solved, roles: &BTreeMap<String, Role>) -> Judged {
+    /// Everything that is wrong in this state.
+    fn judge(&self, solved: &Solved, settings: &Settings, roles: &BTreeMap<String, Role>) -> Judged {
+        if self.starting {
+            return Judged { hits: self.start(solved), ..Default::default() };
+        }
+        let mut judged = self.running(solved, roles);
+        judged.hits.extend(self.floating(solved, settings, roles));
+        judged
+    }
+
+    /// Pins with a level that keeps the board from starting.
+    fn start(&self, solved: &Solved) -> Hits {
+        let kind = &self.graph.parts["uno"];
+        // Servos and distance sensors differ too much in what they do to a pin that is not driven yet.
+        let known = |net: &[String]| {
+            !net.iter().any(|pin| {
+                let part = self.graph.parts.get(owner(pin)).map(|part| component(part).0);
+                part.is_some_and(pulsed) && (pin.ends_with(".SIG") || pin.ends_with(".TRIG"))
+            })
+        };
+        let mut hits = Hits::new();
+        for (net, volts) in self.nets.iter().zip(&solved.volts) {
+            // Every block has the rails, so they are checked apart.
+            let Some((volts, 0)) = volts.filter(|_| known(net) && rail_volts(net).is_none()) else { continue };
+            for pin in net {
+                if let Some(hit) = wrong_start(kind, pin, volts) {
+                    hits.insert((Problem::Start, pin.clone()), hit);
+                }
+            }
+        }
+        hits
+    }
+
+    fn running(&self, solved: &Solved, roles: &BTreeMap<String, Role>) -> Judged {
         let mut judged = Judged::default();
         let kind = solved.graph.parts["uno"].as_str();
         let low = low_voltage(kind);
@@ -344,8 +434,11 @@ impl Block {
         let parts = || solved.circuit.parts.iter().zip(&solved.sample.amps);
         for (part, &amps) in parts() {
             if matches!(part.model, Model::Source(..)) && amps.abs() > SHORT_AMPS {
-                let text =
-                    format!("Short circuit: {} would give {}", short(&part.name), quantity(amps.abs(), "A"));
+                let text = format!(
+                    "Short circuit: {} would give {}",
+                    pin_name(kind, &part.name),
+                    quantity(amps.abs(), "A")
+                );
                 judged.hits.insert(
                     (Problem::Short, part.name.clone()),
                     Hit {
@@ -396,7 +489,7 @@ impl Block {
                     Model::Bias(_, ohms) => {
                         // A pin gives current out of its driver, against the direction of the branch.
                         let out = -amps;
-                        let name = short(&part.name);
+                        let name = pin_name(kind, &part.name);
                         let (limit, verb) =
                             if out > 0. { (&chip.sourcing, "gives") } else { (&chip.sinking, "takes in") };
                         let text = format!("{name} {verb} {{}}");
@@ -490,28 +583,17 @@ impl Block {
                 _ => load(id, amps.abs(), "A", None),
             }
         }
-        let supply = if low { 3.3 } else { 5. };
         for (node, net) in self.nets.iter().enumerate() {
             let Some(volts) = above_ground(node) else { continue };
             for pin in net.iter().filter(|pin| roles.contains_key(*pin)) {
                 let mut load = Load { volts: Some(volts), ..Load::new(pin, volts, "V", None) };
-                let beyond = (volts - supply).max(-volts) - VOLT_MARGIN;
-                if let Some((severity, over)) = chip.beyond.judge(beyond) {
-                    let limit = if volts < 0. { -over } else { supply + over };
-                    let hit = Hit {
-                        severity,
-                        value: volts,
-                        limit: Some(limit),
-                        unit: "V",
-                        source: chip.beyond.source,
-                        text: format!("{} gets {}", short(pin), quantity(volts, "V")),
-                        target: None,
-                    };
+                let (highest, beyond) = limits::range(kind, pin);
+                if let Some(hit) = outside(kind, pin, volts, highest, &beyond) {
                     judged.hits.insert((Problem::PinVoltage, pin.clone()), hit);
-                    let edge = if volts < 0. { 0. } else { supply };
-                    load.recommended = chip.beyond.recommended.map(|more| edge + more);
-                    load.maximum = chip.beyond.maximum.map(|more| edge + more);
-                    load.source = chip.beyond.source;
+                    let edge = if volts < 0. { 0. } else { highest };
+                    load.recommended = beyond.recommended.map(|more| edge + more);
+                    load.maximum = beyond.maximum.map(|more| edge + more);
+                    load.source = beyond.source;
                 }
                 // The current of a pin that drives something tells more.
                 if !judged.loads.get(pin).is_some_and(|load| load.unit == "A") {
@@ -553,7 +635,7 @@ impl Block {
                         limit: None,
                         unit: "",
                         source: "",
-                        text: format!("Nothing sets the voltage of {}", short(pin)),
+                        text: format!("Nothing sets the voltage of {}", pin_name(&self.graph.parts["uno"], pin)),
                         target: None,
                     };
                     hits.insert((Problem::Floating, pin.clone()), hit);
@@ -590,7 +672,7 @@ impl Bench {
         }
         let mut broken = false;
         for net in &nets {
-            let rails: Vec<_> = net.iter().filter(|pin| is_rail(pin)).map(|pin| short(pin)).collect();
+            let rails: Vec<_> = net.iter().filter(|pin| is_rail(pin)).map(|pin| &pin["uno.".len()..]).collect();
             if rails.len() > 1 {
                 broken = true;
                 let names = rails.join(" and ");
@@ -674,7 +756,7 @@ impl Bench {
                     .map(|&n| self.nets[n].iter().filter(|pin| keep.contains(owner(pin))).cloned().collect())
                     .collect();
                 let graph = self.graph.only(&keep);
-                let mut block = Block { graph, nets, index, states: vec![] };
+                let mut block = Block { graph, nets, index, states: vec![], starting: false };
                 block.states = self.states(&block);
                 block
             })
@@ -820,13 +902,9 @@ impl Bench {
         };
         if !self.broken {
             for net in &mut nets {
-                net.volts = net.pins.iter().find_map(|pin| match pin.as_str() {
-                    "uno.GND" => Some(0.),
-                    "uno.5V" => Some(5.),
-                    "uno.3V3" => Some(3.3),
-                    _ => None,
-                });
+                net.volts = rail_volts(&net.pins);
             }
+            values.findings.extend(self.at_rails(false));
         }
         let mut sums = Sums::default();
         for block in &self.blocks {
@@ -863,8 +941,7 @@ impl Bench {
                             }
                         }
                     }
-                    let mut judged = block.judge(&solved, &self.roles);
-                    judged.hits.extend(block.floating(&solved, &settings, &self.roles));
+                    let judged = block.judge(&solved, &settings, &self.roles);
                     for (sum, used) in sums.iter_mut().zip(judged.sums) {
                         *sum += used;
                     }
@@ -899,6 +976,9 @@ impl Bench {
             states: 0,
             complete: true,
         };
+        if !self.broken {
+            check.findings.extend(self.at_rails(true));
+        }
         let mut sums = Sums::default();
         let mut worst = BTreeMap::new();
         for block in &self.blocks {
@@ -942,6 +1022,16 @@ impl Bench {
             }
             check.loads.extend(loads.into_values());
             worst.extend(survey.worst);
+            if let Some(block) = block.at_start() {
+                let survey = self.survey(&block, &block.graph, deadline);
+                check.states += survey.cases.len();
+                check.complete &= survey.complete;
+                for (key, (hit, case)) in &survey.worst {
+                    let when = self.reasons(&block, key, hit, case, deadline);
+                    check.findings.push(self.finding(key, hit, when, None));
+                }
+                worst.extend(survey.worst);
+            }
         }
         self.connect(&mut check.findings, chosen, &worst, deadline);
         let (findings, loads) = self.totals(sums);
@@ -953,6 +1043,24 @@ impl Bench {
         check.loads.sort_by(Load::order);
         sort(&mut check.findings);
         Ok(check)
+    }
+
+    /// Problems of pins that are wired to a supply or GND without a part in between, which no block has.
+    fn at_rails(&self, starting: bool) -> Vec<Finding> {
+        let kind = self.graph.parts["uno"].as_str();
+        let mut findings = vec![];
+        for net in &self.nets {
+            let Some(volts) = rail_volts(net) else { continue };
+            for pin in net.iter().filter(|pin| owner(pin) == "uno" && !is_rail(pin)) {
+                let (highest, beyond) = limits::range(kind, pin);
+                let high = outside(kind, pin, volts, highest, &beyond).map(|hit| (Problem::PinVoltage, hit));
+                let start = wrong_start(kind, pin, volts).filter(|_| starting).map(|hit| (Problem::Start, hit));
+                for (problem, hit) in high.into_iter().chain(start) {
+                    findings.push(self.finding(&(problem, pin.clone()), &hit, Settings::new(), None));
+                }
+            }
+        }
+        findings
     }
 
     /// The worst of every problem and the most of every load over all states of a block.
@@ -971,8 +1079,7 @@ impl Bench {
                     continue;
                 }
             };
-            let mut judged = block.judge(&solved, &self.roles);
-            judged.hits.extend(block.floating(&solved, &case, &self.roles));
+            let judged = block.judge(&solved, &case, &self.roles);
             for (most, sum) in survey.sums.iter_mut().zip(judged.sums) {
                 *most = most.max(sum);
             }
@@ -1021,15 +1128,34 @@ impl Bench {
     }
 
     fn advice(&self, problem: Problem, subject: &str) -> String {
-        let pin = short(subject);
+        let kind = self.graph.parts["uno"].as_str();
+        let pin = pin_name(kind, subject);
         match problem {
             Problem::Unwired => format!("Connect {subject}."),
             Problem::Floating => {
-                let low = low_voltage(&self.graph.parts["uno"]);
-                format!(
-                    "Wire a resistor, for example 10 kΩ, from {pin} to GND or {}.",
-                    if low { "3V3" } else { "5V" }
-                )
+                let supply = if low_voltage(kind) { ("3V3", 3.3) } else { ("5V", 5.) };
+                // A bare ESP8266 module cannot measure its own supply.
+                let or = if limits::range(kind, subject).0 < supply.1 {
+                    String::new()
+                } else {
+                    format!(" or {}", supply.0)
+                };
+                format!("Wire a resistor, for example 10 kΩ, from {pin} to GND{or}.")
+            }
+            Problem::Start => {
+                let label = subject.strip_prefix("uno.").unwrap_or(subject);
+                let level = if start_level(kind, label) == Some(false) { "LOW" } else { "HIGH" };
+                let wired = |pin: &str| self.nets.iter().flatten().any(|other| other == pin);
+                let free = ["uno.GPIO5", "uno.GPIO4", "uno.GPIO14", "uno.GPIO12", "uno.GPIO13"];
+                let other = free.into_iter().find(|pin| !wired(pin));
+                let other = other.map(|pin| format!(", for example {}", pin_name(kind, pin))).unwrap_or_default();
+                let must = format!("{pin} must be {level} while the board starts.");
+                if level == "LOW" && board_resistor(kind, subject).is_none() {
+                    // Nothing else pulls it down, so an open pin would be wrong too.
+                    let pull = format!("Wire a resistor, for example 10 kΩ, from {pin} to GND.");
+                    return format!("{must} {pull} Parts that hold it HIGH need another pin{other}.");
+                }
+                format!("{must} Use another pin{other}.")
             }
             Problem::Short => "Put the load between the supply and GND.".into(),
             Problem::Unsolved => "Check the wiring of these parts.".into(),
@@ -1063,7 +1189,7 @@ impl Bench {
             Setting::Closed(on) => format!("is {}", if on { "on" } else { "off" }),
             Setting::Level(level) => format!("is at {level:.0} {}", unit(kind)),
         };
-        format!("{} {state}", short(key))
+        format!("{} {state}", pin_name(&self.graph.parts["uno"], key))
     }
 
     fn unsolved(&self, block: &Block, error: String) -> Finding {
@@ -1114,7 +1240,8 @@ impl Bench {
         for (pin, amps) in [("uno.5V", five), ("uno.3V3", three)] {
             let limit = limits::rail(kind, pin);
             if let Some(limit) = &limit {
-                let text = format!("{} supplies up to {{}}, and the board itself needs some too", short(pin));
+                let text =
+                    format!("{} supplies up to {{}}, and the board itself needs some too", pin_name(kind, pin));
                 check(Problem::SupplyCurrent, pin, amps, limit, text);
             }
             let wired = self.nets.iter().flatten().any(|wired| wired == pin);

@@ -521,7 +521,7 @@ fn loose_terminals_get_the_wire_they_miss() {
             Some(Change::Wire { from, to }) => {
                 assert_eq!(
                     (from.as_str(), loose.fix.as_str()),
-                    (pin, &*format!("Connect {pin} to {}.", short(to)))
+                    (pin, &*format!("Connect {pin} to {}.", &to["uno.".len()..]))
                 );
                 Some(to.clone())
             }
@@ -564,8 +564,8 @@ fn an_input_without_its_pull_is_told_to_use_it() {
     assert!(find(&check(&esp).findings, Problem::Floating, "uno.GPIO34").change.is_none());
     // An ESP8266 has the opposite pull at GPIO16, with a name of its own.
     for (pin, rail, expected) in [
-        ("GPIO16", "3V3", Some("Use the pull-down of GPIO16. The sketch needs INPUT_PULLDOWN_16.")),
-        ("GPIO5", "GND", Some("Use the pull-up of GPIO5. The sketch needs INPUT_PULLUP.")),
+        ("GPIO16", "3V3", Some("Use the pull-down of D0 (GPIO16). The sketch needs INPUT_PULLDOWN_16.")),
+        ("GPIO5", "GND", Some("Use the pull-up of D1 (GPIO5). The sketch needs INPUT_PULLUP.")),
         ("GPIO16", "GND", None),
         ("GPIO5", "3V3", None),
     ] {
@@ -580,6 +580,189 @@ fn an_input_without_its_pull_is_told_to_use_it() {
     assert!(drives("ESP esp32", "uno.GPIO4").contains(&Drive::PullDown));
     assert!(drives(UNO, "uno.D2").len() == 4 && !drives(UNO, "uno.D2").contains(&Drive::PullDown));
     assert!(bench(&esp).values(&Settings::from([("uno.GPIO34".into(), HIGH)])).is_err());
+}
+
+/// Every ESP8266 board, and whether it is more than a module.
+const ESP8266: [(&str, bool); 3] = [("ESP nodemcu", true), ("ESP d1-mini", true), ("ESP esp8266", false)];
+
+#[test]
+fn pins_that_decide_how_an_esp8266_starts_get_a_warning() {
+    let starts = |board: &str, parts: &[(&str, &str)], wires: &[&str], properties: Value| {
+        let found = check(&on(board, parts, wires, properties)).findings;
+        let of_start = found.into_iter().filter(|finding| finding.problem == Problem::Start);
+        of_start.map(|finding| (finding.text, finding.fix)).collect::<Vec<_>>()
+    };
+    let button = [("s", "Pushbutton")];
+    assert_eq!(
+        starts("ESP d1-mini", &button, &["uno.GPIO0 - s.A", "s.B - uno.GND"], json!({})),
+        [(
+            "The board may not start with 0 V at D3 (GPIO0) when s is closed.".into(),
+            "D3 (GPIO0) must be HIGH while the board starts. Use another pin, for example D1 (GPIO5).".into()
+        )]
+    );
+    for (board, printed) in ESP8266 {
+        let texts = |parts: &[(&str, &str)], wires: &[&str], properties: Value| {
+            starts(board, parts, wires, properties).into_iter().map(|(text, _)| text).collect::<Vec<_>>()
+        };
+        let warns = |pin: &str, parts: &[(&str, &str)], wires: &[&str], when: bool| {
+            let found = texts(parts, wires, json!({}));
+            assert_eq!(found.len(), 1, "{board} {pin}: {found:?}");
+            assert!(found[0].contains(pin), "{board} {pin}: {found:?}");
+            assert_eq!(found[0].ends_with("when s is closed."), when, "{board} {pin}: {found:?}");
+        };
+        warns("GPIO2", &button, &["uno.GPIO2 - s.A", "s.B - uno.GND"], true);
+        warns("GPIO1", &button, &["uno.GPIO1 - s.A", "s.B - uno.GND"], true);
+        // A module has nothing that pulls this pin down, so it is HIGH with an open button too.
+        warns("GPIO15", &button, &["uno.GPIO15 - s.A", "s.B - uno.3V3"], printed);
+        // An LED takes what the pull-up gives and leaves too little, always.
+        warns("GPIO2", &LED, &["uno.GPIO2 - r.1", "r.2 - l.A", "l.K - uno.GND"], false);
+        // So does a wire to GND without a part in between.
+        warns("GPIO0", &button, &["uno.GPIO0 - uno.GND", "uno.GND - s.A", "s.B - uno.GPIO5"], false);
+        let to_ground = texts(&button, &["uno.GPIO15 - s.A", "s.B - uno.GND"], json!({}));
+        assert_eq!(to_ground.first().map(|text| text.ends_with("when s is open.")), (!printed).then_some(true));
+        // The right level does no harm, and other pins may have any.
+        let sensor = [("m", "Motion sensor")];
+        for wires in [
+            &["uno.GPIO0 - s.A", "s.B - uno.3V3"][..],
+            &["uno.GPIO5 - s.A", "s.B - uno.GND"],
+            &["uno.GPIO16 - s.A", "s.B - uno.GND"],
+            &["uno.GPIO15 - uno.GND", "uno.GPIO0 - uno.3V3", "uno.GPIO4 - s.A", "s.B - uno.GND"],
+        ] {
+            assert_eq!(texts(&button, wires, json!({})), [""; 0], "{board} {wires:?}");
+        }
+        let supply = ["m.VCC - uno.3V3", "m.GND - uno.GND"];
+        let on_off =
+            |pin: &str| texts(&sensor, &[&supply[..], &[&format!("m.OUT - uno.{pin}")]].concat(), json!({}));
+        assert!(on_off("GPIO0")[0].ends_with("when m is off."), "{board}");
+        assert!(on_off("GPIO15")[0].ends_with("when m is on."), "{board}");
+        // An LED to GND keeps GPIO15 low only if the board has a resistor there. A module needs its own.
+        let led = ["uno.GPIO15 - r.1", "r.2 - l.A", "l.K - uno.GND"];
+        assert_eq!(texts(&LED, &led, json!({})).is_empty(), printed, "{board}");
+        let held = [&led[..], &["uno.GPIO15 - pull.1", "pull.2 - uno.GND"]].concat();
+        let parts = [LED[0], LED[1], ("pull", "Resistor")];
+        assert_eq!(texts(&parts, &held, json!({"pull":{"ohms":10_000}})), [""; 0], "{board}");
+        // Nobody knows what a servo does to a pin before the sketch runs.
+        let servo = ["uno.GPIO2 - v.SIG", "v.VCC - b.+", "b.- - uno.GND", "v.GND - uno.GND"];
+        assert_eq!(texts(&[("v", "Servo"), ("b", "Battery")], &servo, json!({})), [""; 0], "{board}");
+    }
+    // One warning for each pin, even if several parts of the circuit have such pins.
+    let two = [("s", "Pushbutton"), ("t", "Pushbutton")];
+    let wires = ["uno.GPIO0 - uno.GND", "uno.GPIO2 - s.A", "s.B - uno.GND", "uno.GPIO1 - t.A", "t.B - uno.GND"];
+    assert_eq!(starts("ESP d1-mini", &two, &wires, json!({})).len(), 3);
+    // A module needs its own resistor, because an open pin would be HIGH there.
+    let led = starts("ESP esp8266", &LED, &["uno.GPIO15 - r.1", "r.2 - l.A", "l.K - uno.GND"], json!({}));
+    let fix = "GPIO15 must be LOW while the board starts. Wire a resistor, for example 10 kΩ, from GPIO15 to GND. \
+        Parts that hold it HIGH need another pin, for example GPIO5.";
+    assert_eq!(led[0].1, fix);
+    // No repair makes the start fail.
+    for (pin, offered) in [("GPIO0", false), ("GPIO15", true), ("GPIO5", true)] {
+        let loose = check(&on("ESP d1-mini", &button, &[&format!("uno.{pin} - s.A")], json!({})));
+        let end = find(&loose.findings, Problem::Unwired, "s.B");
+        assert_eq!(end.change.is_some(), offered, "{pin}: {}", end.fix);
+    }
+    // The states of a start do not count for anything else, and other chips have no such pins here.
+    let normal = check(&on("ESP d1-mini", &button, &["uno.GPIO0 - s.A", "s.B - uno.GND"], json!({})));
+    assert_eq!((normal.findings.len(), normal.states, normal.complete), (1, 4, true));
+    assert!(starts("ESP esp32", &button, &["uno.GPIO0 - s.A", "s.B - uno.GND"], json!({})).is_empty());
+    // In one state of a running sketch the start is over.
+    let graph = on("ESP d1-mini", &button, &["uno.GPIO0 - s.A", "s.B - uno.GND"], json!({}));
+    assert!(values(&graph, &[("s", Setting::Closed(true))]).findings.is_empty());
+}
+
+#[test]
+fn analog_input_of_an_esp8266_has_the_range_of_its_board() {
+    let dial = [("p", "Potentiometer")];
+    let wires = ["uno.3V3 - p.1", "p.2 - uno.GND", "p.W - uno.A0"];
+    for (board, divider) in ESP8266 {
+        let highest = |found: &Check| {
+            let hit = found.findings.iter().find(|finding| finding.problem == Problem::PinVoltage);
+            hit.map(|finding| (finding.severity, finding.limit.unwrap(), finding.text.clone()))
+        };
+        let found = check(&on(board, &dial, &wires, json!({})));
+        if divider {
+            assert_eq!(found.findings, [], "{board}");
+        } else {
+            let text = "A0 gets 3.3 V when p is at 0 %. The limit is 1 V.";
+            assert_eq!(highest(&found), Some((Severity::Error, 1., text.into())), "{board}");
+        }
+        // The same without a part in between.
+        let supply = check(&on(board, &[], &["uno.3V3 - uno.A0"], json!({})));
+        assert_eq!(highest(&supply).is_none(), divider, "{board}");
+        // 5 V are too much for each of them, and so is less than GND.
+        let battery = [("b", "Battery"), ("r", "Resistor")];
+        let five = ["b.+ - r.1", "r.2 - uno.A0", "b.- - uno.GND"];
+        let (severity, limit, _) = highest(&check(&on(board, &battery, &five, json!({})))).unwrap();
+        assert_eq!((severity, limit), (Severity::Error, if divider { 3.3 } else { 1. }), "{board}");
+        let below = ["b.- - r.1", "r.2 - uno.A0", "b.+ - uno.GND"];
+        let (_, limit, text) = highest(&check(&on(board, &battery, &below, json!({})))).unwrap();
+        assert!(limit == 0. && text.ends_with("The limit is 0 V."), "{board}: {text}");
+        // It is no output, and has no pull.
+        assert_eq!(drives(board, "uno.A0"), [Drive::Floating], "{board}");
+    }
+    // Two resistors make 1 V of the supply for a module.
+    let parts = [("a", "Resistor"), ("b", "Resistor")];
+    let half = ["uno.3V3 - a.1", "a.2 - uno.A0", "uno.A0 - b.1", "b.2 - uno.GND"];
+    let ohms = json!({"a":{"ohms":240_000},"b":{"ohms":100_000}});
+    let module = on("ESP esp8266", &parts, &half, ohms.clone());
+    assert_eq!(check(&module).findings, []);
+    close(volts(&values(&module, &[]), "uno.A0").volts.unwrap(), 3.3 * 100. / 340.);
+    // The divider of the other boards is 320 kΩ to GND, which such weak resistors notice.
+    let both = 1. / (1. / 100. + 1. / 320.);
+    let board = values(&on("ESP nodemcu", &parts, &half, ohms), &[]);
+    close(volts(&board, "uno.A0").volts.unwrap(), 3.3 * both / (240. + both));
+}
+
+#[test]
+fn an_open_analog_input_is_only_told_what_it_can_take() {
+    let button = [("s", "Pushbutton")];
+    let wires = ["uno.A0 - s.A", "s.B - uno.GND"];
+    let floating = |board: &str| {
+        let found = check(&on(board, &button, &wires, json!({}))).findings;
+        found.into_iter().find(|finding| finding.problem == Problem::Floating).map(|finding| finding.fix)
+    };
+    assert_eq!(
+        floating("ESP esp8266").as_deref(),
+        Some("Wire a resistor, for example 10 kΩ, from A0 to GND."),
+        "3V3 would be too much"
+    );
+    assert_eq!(floating("ESP nodemcu"), None, "the divider holds it");
+}
+
+#[test]
+fn resistors_on_the_board_hold_open_pins() {
+    let button = [("s", "Pushbutton")];
+    let open = |board: &str, pin: &str, drive: Drive| {
+        let wires = [format!("uno.{pin} - s.A"), "s.B - uno.GND".to_owned()];
+        let graph = on(board, &button, &wires.each_ref().map(String::as_str), json!({}));
+        let pin = format!("uno.{pin}");
+        let values = values(&graph, &[(&pin, Setting::Drive(drive))]);
+        volts(&values, &pin).volts
+    };
+    for board in ["ESP nodemcu", "ESP d1-mini"] {
+        assert_eq!(open(board, "GPIO0", Drive::Floating), Some(3.3), "{board}");
+        assert_eq!(open(board, "GPIO15", Drive::Floating), Some(0.), "{board}");
+        // The pull-up inside is weaker than the pull-down on the board, so this button does nothing.
+        close(open(board, "GPIO15", Drive::PullUp).unwrap(), 3.3 * 12. / 62.);
+        assert_eq!(open(board, "GPIO5", Drive::Floating), None, "{board}");
+    }
+    assert_eq!(open("ESP esp8266", "GPIO0", Drive::Floating), None);
+}
+
+#[test]
+fn printed_names_order_the_lines() {
+    let parts: Vec<_> = ["a", "b", "c", "d"].map(|id| (id, "Pushbutton")).into();
+    let pins = ["uno.GPIO16", "uno.GPIO0", "uno.GPIO5", "uno.A0"];
+    let wires: Vec<_> = parts
+        .iter()
+        .zip(pins)
+        .flat_map(|((id, _), pin)| [format!("{pin} - {id}.A"), format!("{id}.B - uno.GND")])
+        .collect();
+    let wires: Vec<_> = wires.iter().map(String::as_str).collect();
+    let order = |board: &str| -> Vec<String> {
+        check(&on(board, &parts, &wires, json!({}))).lines.into_iter().filter_map(|line| line.pin).collect()
+    };
+    assert_eq!(order("ESP nodemcu"), ["uno.GPIO16", "uno.GPIO5", "uno.GPIO0", "uno.A0"], "D0, D1, D3");
+    assert_eq!(order("ESP esp8266"), ["uno.GPIO0", "uno.GPIO5", "uno.GPIO16", "uno.A0"]);
 }
 
 #[test]

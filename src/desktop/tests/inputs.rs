@@ -172,7 +172,7 @@ fn adc_graph(board: Board) -> (Value, usize, u32) {
         Pins::Avr(Layout::Eight) => 8,
         Pins::Avr(Layout::Mega) => 16,
         Pins::Avr(Layout::Leonardo | Layout::Micro) => 12,
-        Pins::Esp32(_) | Pins::Esp8266 => unreachable!(),
+        Pins::Esp32(_) | Pins::Esp8266(_) => unreachable!(),
     };
     let reference = if matches!(board.id, "pro328-8" | "pro168-8" | "fio") { 3300 } else { 5000 };
     let mut graph =

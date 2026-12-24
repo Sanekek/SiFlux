@@ -31,11 +31,12 @@ pub(super) fn visible(g: &Value, info: &Value) -> BTreeSet<String> {
     names
 }
 
-fn order(name: &str) -> (usize, u8) {
+fn order(info: &Value, name: &str) -> (usize, u8) {
     if let Some(i) = RAILS.iter().position(|&rail| name == rail) {
         return (0, i as u8);
     }
-    let number = name.trim_start_matches(|c: char| !c.is_ascii_digit()).parse().unwrap_or_default();
+    // RX and TX come after the numbers.
+    let number = printed(info, name).trim_start_matches(|c: char| !c.is_ascii_digit()).parse().unwrap_or(u8::MAX);
     (if name.starts_with('A') { 2 } else { 1 }, number)
 }
 
@@ -79,13 +80,21 @@ fn splits([supplies, digital, analog, ground]: [usize; 4], rows: usize) -> Vec<[
     choices
 }
 
-fn arrange(names: &BTreeSet<String>, g: &Value, diagram: &Diagram, mid: Pos2, angle: u64, half: Vec2) -> Slots {
+fn arrange(
+    names: &BTreeSet<String>,
+    g: &Value,
+    info: &Value,
+    diagram: &Diagram,
+    mid: Pos2,
+    angle: u64,
+    half: Vec2,
+) -> Slots {
     let rows = names.len().div_ceil(2).max(MIN_ROWS);
     let mut groups = [vec![], vec![], vec![], vec![]];
     let mut pins: Vec<_> = names.iter().map(String::as_str).collect();
-    pins.sort_by_cached_key(|name| order(name));
+    pins.sort_by_cached_key(|name| order(info, name));
     for (i, name) in pins.iter().enumerate() {
-        groups[if *name == "GND" { 3 } else { order(name).0 }].push(i);
+        groups[if *name == "GND" { 3 } else { order(info, name).0 }].push(i);
     }
     let local = |p: Pos2| rotate(p - mid, (360 - angle) % 360);
     let index = |s: &str| s.strip_prefix("uno.").and_then(|n| pins.iter().position(|&p| p == n));
@@ -182,7 +191,7 @@ pub(super) fn geometry(
     angle: u64,
 ) -> (Rect, Vec<(String, crate::canvas::route::Port)>) {
     let half = symbol::offset(g["parts"]["uno"].as_str().unwrap_or_default());
-    let slots = arrange(&visible(g, info), g, diagram, mid, angle, half);
+    let slots = arrange(&visible(g, info), g, info, diagram, mid, angle, half);
     layout(slots, mid, angle, half)
 }
 
@@ -280,7 +289,7 @@ impl Picker {
         ui.set_width((ui.ctx().content_rect().width() - 50.).clamp(220., 360.));
         ui.strong(format!("Add pin · {}", title(kind)));
         if let Some(from) = pending {
-            ui.label(format!("Connect from {from}"));
+            ui.label(format!("Connect from {}", called(info, from)));
         }
         let id = ui.make_persistent_id("pin-search");
         let mut step = 0;
@@ -310,9 +319,12 @@ impl Picker {
         }
         let query = self.query.trim().to_ascii_uppercase();
         let mut matches = vec![];
+        // The pin with exactly this name, printed or not.
+        let names = info["pin_names"].as_object();
+        let exact = names.into_iter().flatten().find(|(_, name)| *name == &query).map_or(&query, |(pin, _)| pin);
         // An occupied exact match must never silently select another pin with the same prefix.
         let occupied =
-            slots.contains(&query) || info["pin_aliases"][&query].as_str().is_some_and(|a| slots.contains(a));
+            slots.contains(exact) || info["pin_aliases"][exact].as_str().is_some_and(|a| slots.contains(a));
         for name in info["pins"]["uno"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             let alias = info["pin_aliases"][name].as_str();
             if slots.contains(name) || alias.is_some_and(|a| slots.contains(a)) {
@@ -321,7 +333,11 @@ impl Picker {
             let detail = if name.starts_with('D') {
                 alias.map_or_else(|| "Digital".into(), |a| format!("Digital · also {a}"))
             } else if name.starts_with('A') {
-                alias.map_or_else(|| "Analog only".into(), |d| format!("Analog · also {d}"))
+                let note = info["pin_notes"][name].as_str();
+                alias.map_or_else(
+                    || note.map_or_else(|| "Analog only".into(), |note| format!("Analog only · {note}")),
+                    |d| format!("Analog · also {d}"),
+                )
             } else if let Some(gpio) = name.strip_prefix("GPIO") {
                 let n = gpio.parse().unwrap_or_default();
                 let mut detail =
@@ -333,12 +349,20 @@ impl Picker {
                         detail += " · restricted";
                     }
                 }
+                if let Some(note) = info["pin_notes"][name].as_str() {
+                    detail = note.into();
+                }
+                if printed(info, name) != name {
+                    detail = format!("{name} · {detail}");
+                }
                 detail
             } else {
                 "Power".into()
             };
-            if !occupied && (name.contains(&query) || detail.to_ascii_uppercase().contains(&query)) {
-                matches.push((name != query, !name.starts_with(&query), order(name), name, detail));
+            let shown = printed(info, name);
+            if !occupied && (shown.contains(&query) || detail.to_ascii_uppercase().contains(&query)) {
+                let starts = shown.starts_with(&query) || name.starts_with(&query);
+                matches.push((name != exact, !starts, order(info, name), name, detail));
             }
         }
         matches.sort_unstable();
@@ -347,10 +371,12 @@ impl Picker {
         let h = (ui.ctx().content_rect().height() - 220.).clamp(74., 300.);
         ScrollArea::vertical().max_height(h).min_scrolled_height(h).auto_shrink([false, false]).show(ui, |ui| {
             if matches.is_empty() {
-                if let Some(alias) = info["pin_aliases"][&query].as_str().filter(|a| slots.contains(*a)) {
+                if let Some(alias) = info["pin_aliases"][exact].as_str().filter(|a| slots.contains(*a)) {
                     ui.label(format!("{query} is already shown as {alias}."));
-                } else if slots.contains(&query) {
+                } else if slots.contains(exact) {
                     ui.label(format!("{query} is already on the board."));
+                } else if embedded_lab::desktop::flash_pin(kind, &query) {
+                    ui.label(format!("The flash memory of this board needs {query}."));
                 } else {
                     ui.label("No unused pins match.");
                 }
@@ -359,7 +385,7 @@ impl Picker {
                 let selected = self.row == i;
                 let row = ui.add_sized(
                     [ui.available_width(), 27.],
-                    choice(selected, *name).right_text(detail.as_str()).truncate(),
+                    choice(selected, printed(info, name)).right_text(detail.as_str()).truncate(),
                 );
                 if reveal && selected {
                     row.scroll_to_me_animation(None, style::ScrollAnimation::none());
@@ -393,7 +419,7 @@ impl Canvas {
     pub(super) fn arrange_pins(&self, names: &BTreeSet<String>, g: &Value) -> Slots {
         let board = &self.diagram.parts["uno"];
         let half = symbol::offset(g["parts"]["uno"].as_str().unwrap_or_default());
-        arrange(names, g, &self.diagram, board.mid, board.angle, half)
+        arrange(names, g, &self.info, &self.diagram, board.mid, board.angle, half)
     }
 
     pub(super) fn set_pin_visible(&mut self, g: &mut Value, name: &str, show: bool) {
@@ -488,7 +514,7 @@ mod tests {
                 assert_eq!(canvas.diagram.parts["uno"].bounds.height(), if count <= 10 { 180. } else { 206. });
             }
             let mut sorted = names.clone();
-            sorted.sort_by_key(|n| order(n));
+            sorted.sort_by_key(|n| order(&canvas.info, n));
             let mut displayed = names;
             displayed.sort_by_key(|n| {
                 let p = canvas.diagram.pins[&format!("uno.{n}")].0;

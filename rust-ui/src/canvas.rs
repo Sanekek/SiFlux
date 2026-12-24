@@ -148,12 +148,28 @@ fn digital_prefix(info: &Value) -> &'static str {
     family(info).map_or("D", Family::pin_prefix)
 }
 
+/// What the board prints beside a pin: `D1` for `GPIO5` on a D1 mini.
+fn printed<'a>(info: &'a Value, label: &'a str) -> &'a str {
+    info["pin_names"][label].as_str().unwrap_or(label)
+}
+/// A terminal in a message, such as `led.A` or `uno.D1 (GPIO5)`.
+fn called(info: &Value, pin: &str) -> String {
+    let name = pin.strip_prefix("uno.").and_then(|label| Some((label, info["pin_names"][label].as_str()?)));
+    name.map_or_else(|| pin.to_owned(), |(label, name)| format!("uno.{name} ({label})"))
+}
+
 fn gpio_details(info: &Value, pin: &str, standalone_only: bool) -> Option<Vec<String>> {
     let board = embedded_lab::desktop::wiring_board(info["graph"]["parts"]["uno"].as_str()?)?;
-    let n = pin.strip_prefix("uno.GPIO")?.parse::<u8>().ok()?;
+    let label = pin.strip_prefix("uno.")?;
+    let note = info["pin_notes"][label].as_str().map(str::to_owned);
+    if label.starts_with('A') && note.is_some() {
+        return Some([label.to_owned(), "Analog input only".into()].into_iter().chain(note).collect());
+    }
+    let n = label.strip_prefix("GPIO")?.parse::<u8>().ok()?;
     let direction = embedded_lab::desktop::esp_gpio_direction(board, n)?;
+    let name = printed(info, label);
     let mut lines = vec![
-        format!("GPIO{n}"),
+        if name == label { label.to_owned() } else { format!("{name} · {label}") },
         match direction {
             embedded_lab::desktop::EspGpioDirection::InputOnly => "Digital input only".into(),
             embedded_lab::desktop::EspGpioDirection::InputOutput => "Digital input/output".into(),
@@ -167,9 +183,10 @@ fn gpio_details(info: &Value, pin: &str, standalone_only: bool) -> Option<Vec<St
             lines.push("Click the pin to choose ADC or digital mode".into());
         }
         lines.push("Its voltage is in the Circuit tab".into());
-    } else {
+    } else if family(info) == Some(Family::Esp32) {
         lines.push("No ADC channel".into());
     }
+    lines.extend(note);
     Some(lines)
 }
 fn input_mode(v: &Value) -> (&'static str, &'static str) {
@@ -624,14 +641,14 @@ impl Canvas {
             return format!("{}{}   ·   R to rotate · Esc to stop", placement.kind, value.unwrap_or_default());
         }
         if let Some(pin) = &self.pending {
-            let mut message = format!("From {pin}   ·   Choose another pin");
+            let mut message = format!("From {}   ·   Choose another pin", called(&self.info, pin));
             let neighbors: Vec<_> = self
                 .diagram
                 .wires
                 .iter()
                 .filter(|w| w.contains(pin))
                 .take(5)
-                .map(|w| w[usize::from(&w[0] == pin)].as_str())
+                .map(|w| called(&self.info, &w[usize::from(&w[0] == pin)]))
                 .collect();
             if !neighbors.is_empty() {
                 message += &format!("   ·   Wired to {}", neighbors[..neighbors.len().min(4)].join(", "));

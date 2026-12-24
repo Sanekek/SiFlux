@@ -1,7 +1,7 @@
 //! What pins and parts withstand, each with the document the number comes from. A part without a
 //! dependable document has no limit here, and is not checked.
 use super::*;
-use crate::boards::{self, Family, Layout, Pins};
+use crate::boards::{self, Carrier, Family, Layout, Pins};
 
 pub(super) struct Limit {
     /// Good practice. More is a warning.
@@ -38,7 +38,7 @@ pub(super) struct Chip {
     pub sinking: Limit,
     /// All pins together, in each direction.
     pub total: Limit,
-    /// Volts beyond the supply or below GND at a pin.
+    /// Volts beyond the supply or below GND at a digital pin.
     pub beyond: Limit,
 }
 
@@ -66,7 +66,7 @@ pub(super) fn chip(kind: &str) -> Chip {
                 beyond: limit(0., 0.3, source),
             };
         }
-        Some(Pins::Esp8266) => {
+        Some(Pins::Esp8266(_)) => {
             let source = "ESP8266EX datasheet 7.1, table 5-1";
             return Chip {
                 sourcing: at_most(0.012, source),
@@ -87,6 +87,22 @@ pub(super) fn chip(kind: &str) -> Chip {
         sinking: limit(recommended, 0.04, source),
         total: at_most(0.2, source),
         beyond: limit(0., 0.5, source),
+    }
+}
+
+/// The highest voltage that belongs on a pin such as `uno.D3`, and how far beyond it or below GND it
+/// may go.
+pub(super) fn range(kind: &str, pin: &str) -> (f64, Limit) {
+    let supply = if low_voltage(kind) { 3.3 } else { 5. };
+    match wiring_board(kind).and_then(boards::find).map(|board| board.pins) {
+        Some(Pins::Esp8266(Carrier::Bare)) if analog_only(kind, pin) => {
+            (1., at_most(0., "ESP8266EX datasheet 7.1, section 4.9"))
+        }
+        // The divider makes 1.03 V of the supply, so readings end a little below it.
+        Some(Pins::Esp8266(Carrier::NodeMcu | Carrier::D1Mini)) if analog_only(kind, pin) => {
+            (supply, at_most(0., "The divider before A0 in the schematics of these boards"))
+        }
+        _ => (supply, chip(kind).beyond),
     }
 }
 

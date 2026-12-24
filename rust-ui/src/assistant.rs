@@ -175,6 +175,12 @@ pub(crate) fn context(project: &Project, board: Board) -> Result<(serde_json::Va
             });
         }
         data["pins"] = pins;
+        // What an ESP8266 board prints beside its pins, and which of them decide how it starts.
+        for key in ["pin_names", "pin_notes"] {
+            if design[key].as_object().is_some_and(|pins| !pins.is_empty()) {
+                data[key] = design[key].take();
+            }
+        }
         wiring = if design["graph"]["version"] == 1 {
             "The button kit allows wire edits only. Use id.pin endpoints."
         } else {

@@ -65,6 +65,33 @@ fn value<'a>(app: &'a App, path: &str) -> &'a Value {
 }
 
 #[test]
+fn the_circuit_tab_warns_about_pins_that_stop_an_esp8266_from_starting() {
+    let mut project = Project::new("Circuit");
+    project.board = Some(named("d1-mini"));
+    project.graph = Some(json!({"version":2,
+        "parts":{"uno":"ESP d1-mini","btn":"Pushbutton","pot":"Potentiometer"},
+        "layout":{"uno":[60,40],"btn":[470,330],"pot":[470,200]},
+        "wires":[["btn.A","uno.GPIO0"],["btn.B","uno.GND"],["pot.1","uno.3V3"],["pot.2","uno.GND"],
+            ["pot.W","uno.A0"]]}));
+    let (_fixture, mut app, ctx) = tall();
+    app.replace(project.clone(), false).unwrap();
+    circuit_shows(&mut app, &ctx, "Circuit\n1");
+    dialog_click(&mut app, &ctx, "Circuit");
+    let text = circuit_shows(&mut app, &ctx, "The board may not start with 0 V at D3 (GPIO0) when btn is closed.");
+    assert!(text.contains("Use another pin, for example D1 (GPIO5)."), "{text}");
+    // The row has the short name. The divider on the board takes a little of the 1.65 V at A0.
+    assert!(text.lines().any(|line| line == "D3") && text.lines().any(|line| line == "523"), "{text}");
+
+    // The same dial is too much for a module.
+    let graph = project.graph.as_mut().unwrap();
+    graph["parts"]["uno"] = json!("ESP esp8266");
+    graph["wires"][0][1] = json!("uno.GPIO5");
+    project.board = Some(named("esp8266"));
+    app.replace(project, false).unwrap();
+    circuit_shows(&mut app, &ctx, "The limit is 1 V.");
+}
+
+#[test]
 fn the_circuit_tab_finds_problems_and_repairs_each_in_one_step() {
     let (_fixture, mut app, ctx) = tall();
     app.replace(kit(), false).unwrap();

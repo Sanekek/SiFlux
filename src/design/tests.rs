@@ -519,14 +519,17 @@ fn boards_without_a_simulator_have_no_plan_but_wiring_checks() {
             assert_eq!((&result["ready"], &result["interactive"]), (&json!(false), &Value::Null), "{kind}");
             assert_eq!(result["issue"], "", "{kind} GPIO{pin}");
         }
-        for pin in [6, 11, 17] {
+        for (pin, reason) in
+            [(6, "The flash memory of"), (11, "The flash memory of"), (17, "Unknown pin uno.GPIO17")]
+        {
             let error = check(&led_graph(&kind, pin)).unwrap_err().to_string();
-            assert!(error.contains(&format!("Unknown pin uno.GPIO{pin}")), "{kind}: {error}");
+            assert!(error.starts_with(reason), "{kind}: {error}");
         }
         let short = json!([["uno.GPIO4", "sw.A"], ["uno.GPIO5", "sw.A"], ["sw.B", "uno.GND"]]);
         let result = check(&graph(&kind, &[("sw", "Pushbutton")], short)).unwrap();
         let issue = result["issue"].as_str().unwrap();
-        assert!(issue.starts_with("Possible MCU pin short: GPIO4, GPIO5"), "{issue}");
+        let pins = ["uno.GPIO4", "uno.GPIO5"].map(|pin| pin_name(&kind, pin)).join(", ");
+        assert!(issue.starts_with(&format!("Possible MCU pin short: {pins}")), "{issue}");
     }
 }
 
@@ -992,6 +995,24 @@ fn pins_of_a_sketch_have_the_names_of_the_wiring_editor() {
         // The core decides about these, and not every board has them.
         ("esp32", "A0", None),
         ("esp32", "LED_BUILTIN", None),
+        ("esp32", "D1", None),
+        ("uno", "D1", None),
+        ("nodemcu", "5", Some("GPIO5")),
+        ("nodemcu", "D1", Some("GPIO5")),
+        ("nodemcu", "D10", Some("GPIO1")),
+        // It prints them, but its sketches do not have them.
+        ("nodemcu", "RX", None),
+        ("nodemcu", "LED_BUILTIN", Some("GPIO2")),
+        ("nodemcu", "A0", Some("A0")),
+        ("d1-mini", "D8", Some("GPIO15")),
+        ("d1-mini", "RX", Some("GPIO3")),
+        // Only NodeMCU counts further than D8, and the flash needs GPIO6.
+        ("d1-mini", "D9", None),
+        ("d1-mini", "6", None),
+        ("d1-mini", "A1", None),
+        ("esp8266", "5", Some("GPIO5")),
+        ("esp8266", "D1", None),
+        ("esp8266", "A0", Some("A0")),
         ("uno", "", None),
         ("uno", "999", None),
         ("uno", "+1", None),
@@ -1008,6 +1029,63 @@ fn pins_of_a_sketch_have_the_names_of_the_wiring_editor() {
             }
         }
     }
+}
+
+#[test]
+fn esp8266_boards_have_the_names_that_are_printed_on_them() {
+    let names = |board: &str| {
+        let kind = wiring_kind(board).unwrap();
+        let graph = json!({"version":2,"parts":{"uno":kind},"layout":{"uno":[0,0]},"wires":[]});
+        let info = describe(graph.to_string().as_bytes()).unwrap();
+        let labels = super::pins::labels(&kind);
+        for field in ["pin_names", "pin_notes"] {
+            for label in info[field].as_object().unwrap().keys() {
+                assert!(labels.contains(label), "{board} has no {label} for {field}");
+            }
+        }
+        (info["pin_names"].clone(), info["pin_notes"].clone())
+    };
+    let printed = json!({"GPIO16":"D0","GPIO5":"D1","GPIO4":"D2","GPIO0":"D3","GPIO2":"D4","GPIO14":"D5",
+        "GPIO12":"D6","GPIO13":"D7","GPIO15":"D8","GPIO3":"RX","GPIO1":"TX"});
+    for board in ["nodemcu", "d1-mini"] {
+        let (names, notes) = names(board);
+        assert_eq!(names, printed, "{board}");
+        assert_eq!(notes["A0"], "0 to 3.2 V");
+        assert_eq!(notes["GPIO15"], "Must be LOW during start-up");
+        // The pin list has one line for the name, the number and the note.
+        assert!(notes.as_object().unwrap().values().all(|note| note.as_str().unwrap().chars().count() < 30));
+    }
+    let (names, notes) = names("esp8266");
+    assert_eq!((names, &notes["A0"]), (json!({}), &json!("0 to 1 V only")));
+    for board in ["ESP esp32", UNO] {
+        assert_eq!((printed_name(board, "GPIO5"), pin_note(board, "GPIO0")), (None, None));
+        assert!(!flash_pin(board, "GPIO6"));
+    }
+    assert_eq!(pin_name("ESP d1-mini", "uno.GPIO5"), "D1 (GPIO5)");
+    assert_eq!(pin_name("ESP esp8266", "uno.GPIO5"), "GPIO5");
+    assert_eq!(pin_name("ESP d1-mini", "uno.3V3"), "3V3");
+    // A part can have such a name too.
+    assert_eq!(pin_name("ESP d1-mini", "GPIO5"), "GPIO5");
+}
+
+#[test]
+fn esp8266_wiring_explains_pins_that_are_missing_or_shorted() {
+    let issue = |wires: Value| {
+        let graph = json!({"version":2,"parts":{"uno":"ESP d1-mini","s":"Pushbutton"},
+            "layout":{"uno":[0,0],"s":[300,0]},"wires":wires});
+        describe(graph.to_string().as_bytes())
+            .map(|info| info["issue"].as_str().unwrap().to_owned())
+            .unwrap_or_else(|error| error.to_string())
+    };
+    assert_eq!(
+        issue(json!([["uno.GPIO6", "s.A"]])),
+        "The flash memory of LOLIN (WEMOS) D1 mini (d1-mini) needs GPIO6. Fix: use another pin \
+         (GPIO 0–5, 12–16 or A0 for an analog input)."
+    );
+    let short = issue(json!([["uno.GPIO5", "s.A"], ["uno.GPIO4", "s.A"], ["s.B", "uno.GND"]]));
+    assert!(short.starts_with("Possible MCU pin short: D2 (GPIO4), D1 (GPIO5) on"), "{short}");
+    assert_eq!(issue(json!([["uno.A0", "s.A"], ["s.B", "uno.GND"]])), "");
+    assert!(issue(json!([["uno.A1", "s.A"]])).starts_with("Unknown pin uno.A1"));
 }
 
 #[test]

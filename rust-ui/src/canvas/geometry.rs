@@ -433,11 +433,13 @@ fn board_pin_targets_are_distinct_and_inside_the_rotated_board() {
         ("esp32s3", 45),
         ("esp32c3", 22),
         ("esp32c6", 31),
+        ("nodemcu", 11),
+        ("esp8266", 11),
     ] {
         g.as_object_mut().unwrap().remove("board_slots");
         g["parts"]["uno"] = serde_json::json!(embedded_lab::desktop::wiring_kind(id));
         // Explicitly expose every GPIO, including digital aliases, for this dense layout test.
-        let prefix = if id.starts_with("esp") { "GPIO" } else { "D" };
+        let prefix = embedded_lab::desktop::family(id).unwrap().pin_prefix();
         let mut map = super::board::Slots::new();
         let info = embedded_lab::desktop::describe(&serde_json::to_vec(&g).unwrap()).unwrap();
         for (i, label) in info["pins"]["uno"]
@@ -455,8 +457,8 @@ fn board_pin_targets_are_distinct_and_inside_the_rotated_board() {
             g["rotations"] = serde_json::json!({"uno":angle});
             let canvas = super::Canvas::load(&g).unwrap();
             let diagram = &canvas.diagram;
-            let prefix = if id.starts_with("esp") { "uno.GPIO" } else { "uno.D" };
-            let names: Vec<_> = diagram.pins.keys().filter(|name| name.starts_with(prefix)).cloned().collect();
+            let prefix = format!("uno.{prefix}");
+            let names: Vec<_> = diagram.pins.keys().filter(|name| name.starts_with(&prefix)).cloned().collect();
             assert_eq!(names.len(), count);
             for name in names {
                 let pt = diagram.pins[&name].0;

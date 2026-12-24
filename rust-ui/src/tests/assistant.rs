@@ -2,6 +2,21 @@ use super::*;
 use crate::project::Edit;
 
 #[test]
+fn assistants_learn_the_printed_names_and_the_boot_pins() {
+    let mut project = Project::new("Circuit");
+    for (id, printed) in [("d1-mini", Some("D1")), ("esp8266", None)] {
+        project.graph =
+            Some(json!({"version":2,"parts":{"uno":format!("ESP {id}")},"layout":{"uno":[0,0]},"wires":[]}));
+        let (data, _) = crate::assistant::context(&project, named(id)).unwrap();
+        assert_eq!(data["pin_names"]["GPIO5"].as_str(), printed);
+        assert_eq!(data["pin_notes"]["GPIO15"], "Must be LOW during start-up");
+    }
+    project.graph = Some(json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[0,0]},"wires":[]}));
+    let (data, _) = crate::assistant::context(&project, named("uno")).unwrap();
+    assert!(data.get("pin_names").is_none() && data.get("pin_notes").is_none());
+}
+
+#[test]
 fn chat_offsets_prompts_and_preserves_position_when_expanding_changes() {
     let (_fixture, mut app, ctx) = desktop();
     ctx.style_mut(|style| style.animation_time = 0.);

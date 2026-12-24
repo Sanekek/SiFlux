@@ -215,11 +215,12 @@ impl Circuit {
         let pull = pull_ohms(kind);
         for pin in labels(kind).iter().filter(|p| p.starts_with(['A', 'D']) || p.starts_with("GPIO")) {
             let name = format!("uno.{pin}");
+            let called = || pin_name(kind, &name);
             if let Some(&node) = c.nodes.get(&name) {
                 let model = match unused.remove(&name) {
                     None | Some(Setting::Drive(Drive::Floating)) => Model::Open,
                     _ if analog_only(kind, &name) => {
-                        return Err(format!("{name} is analog-only and cannot be driven"));
+                        return Err(format!("{} is analog-only and cannot be driven", called()));
                     }
                     Some(Setting::Drive(Drive::Pulse)) => Model::Pulse(high),
                     Some(Setting::Drive(Drive::Low)) => Model::Bias(0., PIN_OHMS),
@@ -227,13 +228,28 @@ impl Circuit {
                     Some(Setting::Drive(Drive::PullUp)) if has_pull_up(kind, &name) => Model::Bias(high, pull),
                     Some(Setting::Drive(Drive::PullUp)) => {
                         let rail = if low_voltage(kind) { "3V3" } else { "5V" };
-                        return Err(format!("{name} has no internal pull-up. Fix: wire a resistor to {rail}."));
+                        return Err(format!(
+                            "{} has no internal pull-up. Fix: wire a resistor to {rail}.",
+                            called()
+                        ));
                     }
                     Some(Setting::Drive(Drive::PullDown)) if has_pull_down(kind, &name) => Model::Bias(0., pull),
                     Some(Setting::Drive(Drive::PullDown)) => {
-                        return Err(format!("{name} has no internal pull-down. Fix: wire a resistor to GND."));
+                        return Err(format!(
+                            "{} has no internal pull-down. Fix: wire a resistor to GND.",
+                            called()
+                        ));
                     }
-                    _ => return Err(format!("Invalid pin drive for {name}")),
+                    _ => return Err(format!("Invalid pin drive for {}", called())),
+                };
+                let model = match (model, board_resistor(kind, &name)) {
+                    (Model::Open, Some((volts, ohms))) => Model::Bias(volts, ohms),
+                    // The pull inside the pin and the one on the board. An output is far stronger.
+                    (Model::Bias(volts, ohms), Some((other, more))) if ohms != PIN_OHMS => {
+                        let both = 1. / (1. / ohms + 1. / more);
+                        Model::Bias((volts / ohms + other / more) * both, both)
+                    }
+                    (model, _) => model,
                 };
                 c.add(&name, node, 0, model);
             }
@@ -494,14 +510,14 @@ impl Circuit {
     }
 
     /// Why this circuit has no single answer, with the pins to look at.
-    fn check_references(&self, nets: &[Vec<String>], dt: Option<f64>) -> Result<(), String> {
+    fn check_references(&self, kind: &str, nets: &[Vec<String>], dt: Option<f64>) -> Result<(), String> {
         if let Some(sources) = self.conflict() {
             return Err(source_conflict(&sources));
         }
         let groups = self.groups(dt, false);
         let held: BTreeSet<_> = self.islands.iter().map(|&node| groups[node]).chain([0]).collect();
         let Some(node) = (0..self.net_count).find(|&node| !held.contains(&groups[node])) else { return Ok(()) };
-        let pins = nets[node].iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        let pins = nets[node].iter().take(3).map(|pin| pin_name(kind, pin)).collect::<Vec<_>>().join(", ");
         Err(format!("Nothing sets the voltage of {pins}. Fix: connect it to GND or a supply through a part."))
     }
 
@@ -720,7 +736,7 @@ pub fn analyze(bytes: &[u8], settings: &BTreeMap<String, Setting>, analysis: Ana
     if circuit.parts.is_empty() {
         return Err("Add a source or a component to analyze".into());
     }
-    circuit.check_references(&nets, dt)?;
+    circuit.check_references(&graph.parts["uno"], &nets, dt)?;
     let mut trace = Trace {
         supply_v: if low_voltage(&graph.parts["uno"]) { 3.3 } else { 5. },
         analysis,
@@ -1001,9 +1017,9 @@ mod tests {
             json!({}),
         );
         let error = run(&g, &[], Dc).err().unwrap();
-        assert!(error.contains("Nothing sets the voltage of r.2, uno.D3. Fix:"), "{error}");
+        assert!(error.contains("Nothing sets the voltage of r.2, D3. Fix:"), "{error}");
         let down = [("uno.D3", Setting::Drive(Drive::PullDown))];
-        assert!(run(&g, &down, Dc).err().unwrap().contains("uno.D3 has no internal pull-down"));
+        assert!(run(&g, &down, Dc).err().unwrap().contains("D3 has no internal pull-down"));
         g["wires"] = json!([["r.1", "uno.5V"], ["r.2", "uno.GND"], ["uno.5V", "uno.3V3"]]);
         let error = run(&g, &[], Dc).err().unwrap();
         assert!(error.contains("uno.5V and uno.3V3 hold the same points"), "{error}");

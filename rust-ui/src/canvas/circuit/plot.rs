@@ -34,10 +34,10 @@ impl Default for Plot {
 }
 
 impl Probe {
-    fn title(&self) -> String {
+    fn title(&self, info: &Value) -> String {
         match self {
-            Self::Volts(pin) => format!("Voltage of {}", title(pin)),
-            Self::Amps(name) => format!("Current of {}", title(name)),
+            Self::Volts(pin) => format!("Voltage of {}", title(info, pin)),
+            Self::Amps(name) => format!("Current of {}", title(info, name)),
         }
     }
 
@@ -128,9 +128,9 @@ impl Plot {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.;
             if let Some(probe) = &mut self.probe {
-                ComboBox::from_id_salt("probe").width(170.).selected_text(probe.title()).show_ui(ui, |ui| {
+                ComboBox::from_id_salt("probe").width(170.).selected_text(probe.title(info)).show_ui(ui, |ui| {
                     for option in &probes {
-                        choice_value(ui, probe, option.clone(), option.title());
+                        choice_value(ui, probe, option.clone(), option.title(info));
                     }
                 });
             }
@@ -232,10 +232,9 @@ pub(super) fn reading(info: &Value, pin: &str, volts: f64) -> Option<(String, St
             ),
         ));
     }
-    let analog = pin.strip_prefix("uno.A").is_some_and(|n| n.parse::<u8>().is_ok());
-    let supply = if embedded_lab::desktop::low_voltage(kind) { 3.3 } else { 5. };
-    let code = (volts * 1024. / supply).floor().clamp(0., 1023.);
-    analog.then(|| (code.to_string(), format!("An ideal 10-bit value over 0 to {supply} V.")))
+    let range = embedded_lab::desktop::analog_range(kind, pin)?;
+    let code = (volts * 1024. / range).floor().clamp(0., 1023.);
+    Some((code.to_string(), format!("An ideal 10-bit value over 0 to {range} V.")))
 }
 
 #[cfg(test)]
@@ -253,6 +252,17 @@ mod tests {
             assert_eq!(code("Uno Rev3", "uno.A0", volts).as_deref(), Some(expected));
         }
         let tip = |board: &str, pin: &str| reading(&info(&format!("ESP {board}")), pin, 1.65).unwrap().1;
+        for (board, volts, expected) in [
+            ("nodemcu", 1.6, "512"),
+            ("nodemcu", 3.3, "1023"),
+            ("d1-mini", 0.8, "256"),
+            ("esp8266", 0.5, "512"),
+            ("esp8266", 3.3, "1023"),
+        ] {
+            assert_eq!(code(&format!("ESP {board}"), "uno.A0", volts).as_deref(), Some(expected), "{board}");
+        }
+        assert_eq!(code("ESP nodemcu", "uno.GPIO5", 1.65), None);
+        assert!(tip("esp8266", "uno.A0").ends_with("over 0 to 1 V."));
         assert!(tip("esp32", "uno.GPIO36").starts_with("ADC1 channel 0. An ideal 12-bit"));
         let restricted = tip("esp32c3", "uno.GPIO5");
         assert!(restricted.starts_with("ADC2 channel 0. Firmware ADC2 restricted by installed driver."));

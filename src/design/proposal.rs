@@ -34,8 +34,9 @@ struct Wire {
 }
 
 impl Wire {
-    fn pair(self) -> [String; 2] {
-        let mut pair = [self.a, self.b];
+    /// Its ends as the wiring of this board calls them.
+    fn pair(self, board: &str) -> [String; 2] {
+        let mut pair = [self.a, self.b].map(|pin| wiring_name(board, pin));
         pair.sort();
         pair
     }
@@ -137,7 +138,11 @@ fn diff(old: &Design, new: &Design) -> String {
     for (sign, a, b) in [("-", old, new), ("+", new, old)] {
         for pair in &a.wires {
             if b.wires.binary_search(pair).is_err() {
-                result.push_str(&format!("{sign} {} ↔ {}\n", pair[0], pair[1]));
+                let [from, to] = pair.each_ref().map(|pin| match pin.strip_prefix("uno.") {
+                    Some(_) => format!("uno.{}", pin_name(&a.parts["uno"], pin)),
+                    None => pin.clone(),
+                });
+                result.push_str(&format!("{sign} {from} ↔ {to}\n"));
             }
         }
     }
@@ -197,7 +202,7 @@ struct State {
 /// At most this many states of one circuit are calculated at once.
 const CASES: usize = 8;
 
-fn cases(list: Vec<Case>) -> crate::Result<Vec<BTreeMap<String, String>>> {
+fn cases(list: Vec<Case>, board: &str) -> crate::Result<Vec<BTreeMap<String, String>>> {
     if list.len() > CASES {
         return Err(format!("Calculate at most {CASES} cases at once").into());
     }
@@ -205,6 +210,7 @@ fn cases(list: Vec<Case>) -> crate::Result<Vec<BTreeMap<String, String>>> {
         .map(|case| {
             let mut states = BTreeMap::new();
             for State { id, state } in case.states {
+                let id = wiring_name(board, id);
                 if states.insert(id.clone(), state).is_some() {
                     return Err(format!("{id} has two states in one case").into());
                 }
@@ -349,9 +355,11 @@ pub fn project(input: &[u8]) -> crate::Result<Value> {
             return Err("Invalid, repeated or unauthorized file edit".into());
         }
     }
+    let graph = scope.graph.unwrap_or(Value::Null);
+    let calculate = cases(reply.calculate, graph["parts"]["uno"].as_str().unwrap_or_default())?;
     let mut result = apply(
         scope.free,
-        scope.graph.unwrap_or(Value::Null),
+        graph,
         Proposal {
             summary: reply.summary,
             sketch: String::new(),
@@ -365,7 +373,7 @@ pub fn project(input: &[u8]) -> crate::Result<Value> {
     result["action"] = json!(reply.action);
     result["contact"] = json!(reply.contact);
     result["commands"] = suggestions(reply.commands)?;
-    result["calculate"] = json!(cases(reply.calculate)?);
+    result["calculate"] = json!(calculate);
     Ok(result)
 }
 
@@ -384,10 +392,11 @@ fn apply(free: bool, graph: Value, reply: Proposal) -> crate::Result<Value> {
     if old.version == 1 && (!parts.is_empty() || !remove.is_empty()) {
         return Err("The button kit permits wire edits only".into());
     }
+    let board = old.parts.get("uno").map(String::as_str).unwrap_or_default();
     let mut next = old.clone();
     let mut touched = BTreeSet::new();
     for wire in disconnect {
-        let pair = wire.pair();
+        let pair = wire.pair(board);
         let index = next.wires.binary_search(&pair).map_err(|_| "Wire to disconnect is missing")?;
         next.wires.remove(index);
     }
@@ -409,7 +418,7 @@ fn apply(free: bool, graph: Value, reply: Proposal) -> crate::Result<Value> {
         }
         part.apply(&mut next, free)?;
     }
-    next.wires.extend(connect.into_iter().map(Wire::pair));
+    next.wires.extend(connect.into_iter().map(|wire| wire.pair(board)));
     let checked = describe(&serde_json::to_vec(&next)?)?;
     let normalized: Design = Design::deserialize(&checked["graph"])?;
     let changes = diff(&old, &normalized);
@@ -584,6 +593,33 @@ mod tests {
         assert!(deleted["design"]["graph"]["rotations"].is_null());
         assert!(deleted["changes"].as_str().unwrap().contains("- lamp.K ↔ uno.GND"));
         assert_eq!(deleted["design"]["ready"], false);
+    }
+
+    #[test]
+    fn printed_names_of_pins_work_in_replies() {
+        let mut graph = blank();
+        graph["parts"]["uno"] = json!("ESP d1-mini");
+        let mut delta = change();
+        delta["connect"][0]["a"] = json!("uno.D1");
+        let added = propose(&graph, &delta).unwrap();
+        let graph = &added["design"]["graph"];
+        assert!(graph["wires"].as_array().unwrap().contains(&json!(["r.1", "uno.GPIO5"])));
+        assert!(added["changes"].as_str().unwrap().contains("+ r.1 ↔ uno.D1 (GPIO5)"));
+        let moved = json!({"summary":"Use D2","sketch":"","parts":[],"remove":[],
+            "disconnect":[{"a":"uno.D1","b":"r.1"}],"connect":[{"a":"uno.GPIO4","b":"r.1"}]});
+        let moved = propose(graph, &moved).unwrap();
+        assert!(moved["design"]["graph"]["wires"].as_array().unwrap().contains(&json!(["r.1", "uno.GPIO4"])));
+
+        let scope = json!({"free":false,"graph":graph,"editable":[],"actions":["none"],"calculate":true});
+        let ask = |states: Value| {
+            let reply = json!({"summary":"What if","files":[],"action":"none","contact":0,"parts":[],"remove":[],
+                "disconnect":[],"connect":[],"calculate":[{"states":states}]});
+            project(&serde_json::to_vec(&(&scope, reply)).unwrap())
+        };
+        let low = json!({"id":"uno.D1","state":"low"});
+        assert_eq!(ask(json!([low])).unwrap()["calculate"], json!([{"uno.GPIO5":"low"}]));
+        let twice = ask(json!([low, {"id":"uno.GPIO5","state":"high"}])).unwrap_err().to_string();
+        assert!(twice.contains("two states"), "{twice}");
     }
 
     #[test]

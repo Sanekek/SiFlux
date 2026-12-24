@@ -478,6 +478,70 @@ fn pin_picker_adds_a_batch_and_keeps_compatible_layouts() {
 }
 
 #[test]
+fn esp8266_pins_have_the_names_that_are_printed_on_the_board() {
+    let (_fixture, mut app, ctx) = desktop();
+    ctx.style_mut(|style| {
+        style.interaction.tooltip_delay = 0.;
+        style.interaction.show_tooltips_only_when_still = false;
+    });
+    app.select_board(named("d1-mini")).unwrap();
+    app.new_project("Circuit");
+    frame(&mut app, &ctx, vec![]);
+    let at = app.canvas.test_pins["uno.3V3"] + vec2(150., 10.);
+    let open = |app: &mut App| {
+        right_click(app, &ctx, at);
+        dialog_click(app, &ctx, "Add pin…");
+        frame(app, &ctx, vec![]);
+        labels(frame(app, &ctx, vec![]))
+    };
+    let list = open(&mut app);
+    for text in ["D0", "GPIO16 · No interrupts and no pull-up", "D3", "GPIO0 · Must be HIGH during start-up"] {
+        assert!(list.lines().any(|line| line == text), "no {text} in {list}");
+    }
+    let find = |app: &mut App, text: &str| {
+        frame(app, &ctx, vec![key(Key::A, Modifiers::CTRL | Modifiers::COMMAND)]);
+        frame(app, &ctx, vec![Event::Text(text.into())]);
+        labels(frame(app, &ctx, vec![]))
+    };
+    // Both names find it, and the flash memory keeps its pins.
+    for text in ["d1", "gpio5"] {
+        assert!(find(&mut app, text).contains("GPIO5 · Digital I/O"), "{text}");
+    }
+    assert!(find(&mut app, "gpio6").contains("The flash memory of this board needs GPIO6."));
+    // The exact name wins, although GPIO16 also begins with GPIO1 and comes first in the list.
+    for (text, pin) in [("gpio1", "uno.GPIO1"), ("d1", "uno.GPIO5")] {
+        find(&mut app, text);
+        frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+        frame(&mut app, &ctx, vec![]);
+        assert!(app.canvas.test_pins.contains_key(pin), "{text}");
+        open(&mut app);
+    }
+    assert!(!app.canvas.test_pins.contains_key("uno.GPIO16"));
+    assert!(find(&mut app, "d1").contains("D1 is already on the board."));
+    find(&mut app, "a0");
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    // The board has both names, and so does everything that speaks of the pin.
+    let drawn = labels(frame(&mut app, &ctx, vec![]));
+    assert!(drawn.contains("D1GPIO5"), "{drawn}");
+    let hover = |app: &mut App, pin: &str| {
+        let at = app.canvas.test_pins[pin];
+        frame(app, &ctx, vec![Event::PointerMoved(at)]);
+        for _ in 0..6 {
+            frame(app, &ctx, vec![]);
+        }
+        labels(frame(app, &ctx, vec![]))
+    };
+    let tip = hover(&mut app, "uno.GPIO5");
+    assert!(tip.contains("D1 · GPIO5") && tip.contains("Digital input/output") && !tip.contains("ADC"), "{tip}");
+    let tip = hover(&mut app, "uno.A0");
+    assert!(tip.contains("Analog input only") && tip.contains("0 to 3.2 V"), "{tip}");
+    let at = app.canvas.test_pins["uno.GPIO5"];
+    click(&mut app, &ctx, at);
+    let hint = labels(frame(&mut app, &ctx, vec![Event::PointerGone]));
+    assert!(hint.contains("From uno.D1 (GPIO5)"), "{hint}");
+}
+
+#[test]
 fn a_searches_the_parts_only_while_they_are_open() {
     let (_fixture, mut app, ctx) = desktop();
     app.replace(Project::new("RGB"), false).unwrap();

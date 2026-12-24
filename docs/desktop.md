@@ -135,9 +135,9 @@ with that value. Another **Enter** places it. A new part starts with the last
 value you used for its kind.
 
 Click two pins to connect them; click again to disconnect. Double-click a value to
-edit it. While you type `1123`, a label shows that it is 1.123 kΩ. Below the parts you can set the value of the selected ones, how a switch,
-sensor or potentiometer [starts](simulation.md#start-states) and how far its
-slider goes.
+edit it. While you type `1123`, a label shows that it is 1.123 kΩ. Below the parts
+you can set the value of the selected ones, how a switch, sensor or potentiometer
+[starts](simulation.md#start-states) and how far its slider goes.
 Right-click the board for **Add pin…**. Boards show only the pins you use;
 optional `board_slots` in the file record them. Middle-drag or hold Space to
 pan and scroll to zoom. See [simulation](simulation.md) for what runs.

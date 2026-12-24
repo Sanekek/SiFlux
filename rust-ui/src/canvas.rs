@@ -345,6 +345,12 @@ impl Canvas {
         self.inspector.refresh(&info);
         self.info = info;
         self.selected.retain(|id| g["parts"].get(id).is_some());
+        // Undo can empty the place of the last part.
+        if let Some(mut held) = self.placement.take() {
+            held.last = None;
+            held.slot = held.slot.map(|_| self.slot(&held.kind));
+            self.placement = Some(held);
+        }
         self.field = None;
         self.level = None;
         self.inline = None;
@@ -1091,12 +1097,24 @@ impl Canvas {
         if over.is_some() {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
         }
-        let enter = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+        // Holding Enter down places only one.
+        let mut enter = false;
+        ui.input_mut(|i| {
+            i.events.retain(|event| match event {
+                Event::Key { key: Key::Enter, pressed: true, repeat, modifiers, .. } if modifiers.is_none() => {
+                    enter |= !repeat;
+                    false
+                }
+                _ => true,
+            })
+        });
         let over = over.map(|at| snap(at, self.free));
         let at = if enter {
             over.filter(|at| held.last != Some(*at)).or(held.slot)
         } else {
-            let pressed = !space && ui.input(|i| i.pointer.primary_pressed());
+            // The divider beside the code reaches over the wiring.
+            let on = response.is_pointer_button_down_on();
+            let pressed = !space && on && ui.input(|i| i.pointer.primary_pressed());
             over.filter(|at| pressed && held.last != Some(*at))
         };
         if let Some(at) = at {
@@ -1131,7 +1149,8 @@ impl Canvas {
             self.placement = None;
             self.find_part = true;
         }
-        if self.gesture.is_none() && self.placement.is_none() {
+        let held = self.placement.is_some();
+        if self.gesture.is_none() && self.placement.as_ref().is_none_or(|placement| !placement.drag) {
             // egui-winit suppresses the V press when the system clipboard
             // is empty. Its release still arrives for the internal clipboard.
             let command = ui.input_mut(|i| {
@@ -1142,6 +1161,8 @@ impl Canvas {
                     Some(Command::Redo)
                 } else if i.consume_key(Modifiers::CTRL, Key::Z) {
                     Some(Command::Undo)
+                } else if held {
+                    None
                 } else if i.consume_key(Modifiers::CTRL, Key::A) {
                     Some(Command::SelectAll)
                 } else if i.consume_key(Modifiers::NONE, Key::Delete) {

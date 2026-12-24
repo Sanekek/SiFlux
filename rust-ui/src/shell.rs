@@ -754,6 +754,8 @@ impl App {
             self.panes.section = 0;
         }
         if self.wiring_shown() && self.canvas.find_part {
+            // The panel can take the room of the code beside the wiring.
+            self.wiring = true;
             self.panes.section = 0;
             self.panes.layout.left = true;
         }

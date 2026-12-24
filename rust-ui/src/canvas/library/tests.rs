@@ -49,7 +49,12 @@ impl Bench {
 
     fn press(&mut self, pressed: Key) {
         self.frame(vec![key(pressed, Modifiers::NONE)]);
-        self.frame(vec![]);
+        self.release(pressed);
+    }
+
+    fn release(&mut self, key: Key) {
+        let modifiers = Modifiers::NONE;
+        self.frame(vec![Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers }]);
     }
 
     /// Opens the search with its key and replaces what is in it.
@@ -129,6 +134,67 @@ fn keys_alone_place_parts_beside_each_other() {
     assert_eq!(bench.graph, before);
     bench.press(Key::Escape);
     assert_eq!(bench.canvas.shelf.query, "", "Esc empties the search");
+}
+
+#[test]
+fn undo_takes_back_a_placed_part_while_holding_the_next() {
+    let mut bench = Bench::new();
+    let empty = bench.graph.clone();
+    bench.click(bench.part("Resistor"));
+    let at = pos2(700., 700.);
+    for _ in 0..2 {
+        bench.click(at);
+        assert_eq!(bench.kinds().len(), 1, "the same place is free again");
+        bench.frame(vec![key(Key::Z, Modifiers::CTRL)]);
+        bench.frame(vec![]);
+        assert_eq!(bench.graph["parts"], empty["parts"]);
+        assert_eq!(bench.held(), Some("Resistor"));
+    }
+    // Delete belongs to a selection, not to the part in hand.
+    bench.click(at);
+    bench.press(Key::Delete);
+    assert_eq!(bench.kinds().len(), 1);
+}
+
+#[test]
+fn holding_enter_takes_a_part_but_places_none() {
+    let mut bench = Bench::new();
+    bench.search("10k");
+    for _ in 0..5 {
+        bench.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+    }
+    assert_eq!((bench.held(), bench.kinds().len()), (Some("Resistor"), 0));
+    bench.release(Key::Enter);
+    for _ in 0..5 {
+        bench.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+    }
+    assert_eq!(bench.kinds().len(), 1);
+}
+
+#[test]
+fn start_states_fit_at_every_width() {
+    for side in [180., 210., 240., 300.] {
+        for kind in ["Switch", "Slide switch", "Motion sensor", "Obstacle sensor", "Touch sensor", "Thermistor"] {
+            let mut bench = Bench::new();
+            bench.side = side;
+            bench.graph["parts"]["p"] = json!(kind);
+            bench.graph["layout"]["p"] = json!([0, 0]);
+            bench.canvas = Canvas::load(&bench.graph).unwrap();
+            bench.canvas.select(Selection::from(["p".into()]));
+            bench.frame(vec![]);
+            let shown = bench.frame(vec![]);
+            let from = shown.iter().position(|(text, ..)| text.starts_with("Start")).unwrap();
+            let count = if kind == "Thermistor" { 5 } else { 3 };
+            let texts = &shown[from..from + count];
+            for (i, (text, rect, clip)) in texts.iter().enumerate() {
+                assert!(rect.left() >= 13. && rect.right() <= side - 9., "{text} at {side}: {rect}");
+                assert!(clip.contains_rect(*rect), "{text} at {side}");
+                for (other, place, _) in &texts[..i] {
+                    assert!(!rect.shrink(1.).intersects(*place), "{text} on {other} at {side}");
+                }
+            }
+        }
+    }
 }
 
 #[test]

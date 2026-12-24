@@ -8,6 +8,14 @@ const SWATCH: f32 = 26.;
 /// From this width on, the start and the range of a level fit side by side.
 const LEVEL_WIDTH: f32 = 290.;
 
+/// Whether the two states of a part need a row of their own.
+fn stacked(component: &Value, width: f32) -> bool {
+    let states = control::states(component["kind"].as_str().unwrap_or_default());
+    // A letter of 12 points is a little over 7 wide.
+    let letters = states.iter().map(|state| state.len()).sum::<usize>() + "Starts".len();
+    width < letters as f32 * 7.3 + 70.
+}
+
 /// The frame of a value with its usual choices behind the arrow.
 fn combo(ui: &mut Ui, r: Rect, shown: &str, options: &[&'static str]) -> Option<&'static str> {
     let arrow = r.right_center() - vec2(12., 0.);
@@ -200,7 +208,7 @@ impl Canvas {
     pub(super) fn properties_height(&self, width: f32) -> f32 {
         let start = match self.common_start() {
             Some((_, Start::Level { .. }, _)) => 1. + f32::from(u8::from(width < LEVEL_WIDTH)),
-            Some(_) => 1.,
+            Some((component, ..)) => 1. + f32::from(u8::from(stacked(component, width))),
             None if self.common().is_some() => 0.,
             None => return 0.,
         };
@@ -264,10 +272,12 @@ impl Canvas {
             let states = control::states(kind);
             let shown = same.then_some(start == Start::On(true));
             caption(ui, row, "Starts");
+            let stacked = stacked(component, row.width() + 24.);
+            let row = if stacked { row.translate(vec2(0., ROW + GAP)) } else { row };
             let mut chosen = None;
             let sides = Layout::right_to_left(Align::Center);
             ui.scope_builder(UiBuilder::new().id_salt("start").max_rect(row).layout(sides), |ui| {
-                ui.spacing_mut().button_padding = vec2(8., 2.);
+                ui.spacing_mut().button_padding = vec2(if stacked { 4. } else { 8. }, 2.);
                 ui.spacing_mut().item_spacing.x = 3.;
                 ui.spacing_mut().interact_size.y = 24.;
                 for on in [true, false] {

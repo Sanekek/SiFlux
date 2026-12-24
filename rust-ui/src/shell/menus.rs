@@ -83,8 +83,9 @@ F5, F6   Run or resume, pause
 Shift+F5   Run & Check
 F9   Breakpoint
 F10, F11, Shift+F11   Step over, into, out
-Esc   Cancel a build, drag or wire
+Esc   Cancel a build, drag or wire, put a part down
 
+A   Find a part to place
 R   Rotate a part
 Space+drag   Pan the wiring";
 

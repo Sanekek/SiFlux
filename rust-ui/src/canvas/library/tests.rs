@@ -173,7 +173,7 @@ fn holding_enter_takes_a_part_but_places_none() {
 
 #[test]
 fn start_states_fit_at_every_width() {
-    for side in [180., 210., 240., 300.] {
+    for side in [180., 210., 240., 282., 300.] {
         for kind in ["Switch", "Slide switch", "Motion sensor", "Obstacle sensor", "Touch sensor", "Thermistor"] {
             let mut bench = Bench::new();
             bench.side = side;
@@ -355,4 +355,32 @@ fn only_parts_with_settings_open_the_properties() {
     bench.click(pos2(SIDE - 10. - 2.5 * 26., 900. - 48. + 23.));
     assert_eq!(bench.graph["properties"]["led"], json!({"color":"blue"}));
     assert_eq!(bench.canvas.shelf.value("LED"), Some(json!({"color":"blue"})));
+}
+
+#[test]
+fn the_converted_value_shows_in_full_above_its_field() {
+    for side in [180., 287.] {
+        let mut bench = Bench::new();
+        bench.side = side;
+        bench.graph["parts"]["Speed"] = json!("Potentiometer");
+        bench.graph["layout"]["Speed"] = json!([0, 0]);
+        bench.canvas = Canvas::load(&bench.graph).unwrap();
+        bench.canvas.select(Selection::from(["Speed".into()]));
+        bench.frame(vec![]);
+        let height = bench.canvas.properties_height(side);
+        let field = pos2(side - 60., 900. - height + 24.);
+        bench.click(field);
+        bench.frame(vec![key(Key::A, Modifiers::COMMAND)]);
+        bench.frame(vec![Event::Text("1123".into())]);
+        let shown = bench.frame(vec![]);
+        let (_, rect, clip) = shown.iter().find(|(text, ..)| text == "= 1.123 kΩ").expect("the converted value");
+        assert!(clip.contains_rect(*rect) && rect.right() <= side && rect.bottom() < field.y - 14., "{rect}");
+        // A value that is short already needs no label.
+        bench.frame(vec![key(Key::A, Modifiers::COMMAND)]);
+        bench.frame(vec![Event::Text("470".into())]);
+        let shown = bench.frame(vec![]);
+        assert!(!shown.iter().any(|(text, ..)| text.starts_with("= ")));
+        bench.press(Key::Enter);
+        assert_eq!(bench.graph["properties"]["Speed"]["ohms"], 470);
+    }
 }

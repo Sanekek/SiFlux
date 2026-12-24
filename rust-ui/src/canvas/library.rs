@@ -287,6 +287,7 @@ impl Canvas {
         let board = self.info["graph"]["parts"]["uno"].as_str().unwrap_or_default();
         let held = self.placement.as_ref().map(|placement| placement.kind.as_str());
         let look = Look { held, avr: !board.starts_with("ESP "), sides: r.x_range() };
+        self.library_shown = true;
         let focus = std::mem::take(&mut self.find_part);
         let taken = self.shelf.show(&mut pane(ui, parts, "shelf"), focus, &look);
         if let Some(taken) = taken {

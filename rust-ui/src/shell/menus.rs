@@ -85,7 +85,7 @@ F9   Breakpoint
 F10, F11, Shift+F11   Step over, into, out
 Esc   Cancel a build, drag or wire, put a part down
 
-A   Find a part to place
+A   Search the parts beside the wiring
 R   Rotate a part
 Space+drag   Pan the wiring";
 

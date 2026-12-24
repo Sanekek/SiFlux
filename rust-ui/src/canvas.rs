@@ -130,8 +130,10 @@ pub struct Canvas {
     pub command: Option<Command>,
     pasted: bool,
     pub show_library: bool,
-    /// Opens the library with the keys in its search.
-    pub find_part: bool,
+    /// Whether the library was drawn beside the wiring in this frame.
+    library_shown: bool,
+    /// Puts the keys in the search of the library.
+    find_part: bool,
     pub standalone_only: bool,
     #[cfg(test)]
     pub(crate) test_pins: BTreeMap<String, Pos2>,
@@ -1135,7 +1137,7 @@ impl Canvas {
             self.shelf.remember(&held.kind, value);
         }
     }
-    fn shortcuts(&mut self, ui: &Ui, g: &mut Value) {
+    fn shortcuts(&mut self, ui: &Ui, g: &mut Value, library: bool) {
         if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::R)) {
             if let Some(placement) = &mut self.placement {
                 placement.angle = (placement.angle + 90) % 360;
@@ -1145,7 +1147,7 @@ impl Canvas {
                 self.command = Some(Command::Rotate);
             }
         }
-        if self.gesture.is_none() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::A)) {
+        if library && self.gesture.is_none() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::A)) {
             self.placement = None;
             self.find_part = true;
         }
@@ -1194,6 +1196,7 @@ impl Canvas {
         }
     }
     pub fn draw(&mut self, ui: &mut Ui, g: &mut Value, sample: Sample, locked: bool, contacts: &mut Contacts) {
+        let library = std::mem::take(&mut self.library_shown);
         let running = sample.ready;
         if running {
             self.live.switch_loads(&self.info, sample);
@@ -1285,7 +1288,7 @@ impl Canvas {
                 || self.gesture.is_some()
                 || response.has_focus()
             {
-                self.shortcuts(ui, g);
+                self.shortcuts(ui, g, library);
             }
             if let Some(c) = self.command.take() {
                 self.execute(g, c)

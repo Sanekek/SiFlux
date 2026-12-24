@@ -40,7 +40,7 @@ original libraries (`.siflux-libraries`), the library catalog
 | Alt+1, Alt+2, Alt+3 (Cmd on macOS) | Show code, wiring, both |
 | Ctrl+Tab, Ctrl+W | Switch tab, close tab |
 | Ctrl+Shift+E, Ctrl+Shift+I | Files, Libraries |
-| A | Find a part to place, from the wiring |
+| A | Search the parts, if they are open beside the wiring |
 | R, Delete, Ctrl+C/X/V | Rotate, remove, copy, cut, paste parts |
 | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | Undo and redo changes to the wiring |
 | F5, F6 | Resume or pause a live run |
@@ -135,7 +135,7 @@ with that value. Another **Enter** places it. A new part starts with the last
 value you used for its kind.
 
 Click two pins to connect them; click again to disconnect. Double-click a value to
-edit it. Below the parts you can set the value of the selected ones, how a switch,
+edit it. While you type `1123`, a label shows that it is 1.123 kΩ. Below the parts you can set the value of the selected ones, how a switch,
 sensor or potentiometer [starts](simulation.md#start-states) and how far its
 slider goes.
 Right-click the board for **Add pin…**. Boards show only the pins you use;

@@ -753,12 +753,6 @@ impl App {
         if self.wiring_shown() && std::mem::take(&mut self.canvas.show_library) && self.panes.section != 1 {
             self.panes.section = 0;
         }
-        if self.wiring_shown() && self.canvas.find_part {
-            // The panel can take the room of the code beside the wiring.
-            self.wiring = true;
-            self.panes.section = 0;
-            self.panes.layout.left = true;
-        }
         if std::mem::take(&mut self.canvas.show_inspector) {
             self.panes.section = 1;
             self.panes.layout.left = true;

@@ -6,7 +6,7 @@ const ROW: f32 = 28.;
 const GAP: f32 = 6.;
 const SWATCH: f32 = 26.;
 /// From this width on, the start and the range of a level fit side by side.
-const LEVEL_WIDTH: f32 = 290.;
+const LEVEL_WIDTH: f32 = 282.;
 
 /// Whether the two states of a part need a row of their own.
 fn stacked(component: &Value, width: f32) -> bool {
@@ -75,6 +75,40 @@ fn colors(ui: &mut Ui, r: Rect, shown: &str, options: &[&'static str]) -> Option
     chosen
 }
 
+/// Numbers look like the value field above them, not like buttons.
+fn level_look(ui: &mut Ui) {
+    let style = ui.style_mut();
+    style.override_font_id = Some(FontId::monospace(12.));
+    style.spacing.interact_size.y = 24.;
+    style.spacing.button_padding = vec2(4., 2.);
+    let widgets = &mut style.visuals.widgets;
+    for (look, fill) in [
+        (&mut widgets.inactive, FIELD),
+        (&mut widgets.hovered, rgb(0x1f2022)),
+        (&mut widgets.active, rgb(0x1f2022)),
+    ] {
+        look.corner_radius = 3.into();
+        look.weak_bg_fill = fill;
+        look.expansion = 0.;
+    }
+}
+
+/// Shows above the field `r` what the typed value amounts to. The field itself has no room for it.
+fn converted_label(ui: &Ui, r: Rect, field: &Response, kind: &str, typed: &str) {
+    let converted = property(kind).filter(|_| field.has_focus()).and_then(|q| q.converted(typed));
+    let Some(converted) = converted else { return };
+    let p = ui.ctx().layer_painter(LayerId::new(Order::Tooltip, ui.id().with("converted")));
+    let galley = p.layout_no_wrap(format!("= {converted}"), FontId::monospace(13.), INK);
+    let size = vec2(galley.size().x + 18., 25.);
+    let screen = ui.ctx().content_rect().shrink(2.);
+    let top = if r.top() - 5. - size.y < screen.top() { r.bottom() + 5. } else { r.top() - 5. - size.y };
+    let left = (r.right() - size.x).max(screen.left());
+    let label = Rect::from_min_size(pos2(left, top), size);
+    p.add(ui.visuals().popup_shadow.as_shape(label, 3.));
+    p.rect(label, 3., rgb(0x292a2d), BUTTON_BORDER, StrokeKind::Inside);
+    p.galley(label.center() - galley.size() / 2., galley, INK);
+}
+
 fn field(
     ui: &mut Ui,
     r: Rect,
@@ -104,10 +138,9 @@ fn field(
             .set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(buf.chars().count()))));
         output.state.store(ui.ctx(), output.response.id);
     }
-    if let Some(q) = property(kind) {
-        let hint = q.hint(buf);
+    if let Some(unit) = property(kind).and_then(|q| q.implied_unit(buf)) {
         let at = output.galley_pos + vec2(output.galley.size().x, 0.);
-        child.painter().text(at, Align2::LEFT_TOP, hint, font, rgb(0x909297));
+        child.painter().text(at, Align2::LEFT_TOP, format!(" {unit}"), font, rgb(0x909297));
     }
     field_hover(child.painter(), r, &output.response);
     output.response
@@ -138,6 +171,7 @@ impl Canvas {
         ui.painter().rect(r, 3., FIELD, Stroke::new(1_f32, INK), StrokeKind::Inside);
         let response =
             field(ui, r.shrink(1.), &mut edit.text, kind, edit.focus, (14. * view.z).round().clamp(11., 20.), "");
+        converted_label(ui, r, &response, kind, &edit.text);
         if ui.input(|i| i.key_pressed(Key::Escape)) {
             return;
         }
@@ -246,6 +280,7 @@ impl Canvas {
             let inside = Rect::from_min_max(rect.min + vec2(4., 1.), rect.max - vec2(24., 1.));
             let hint = if shown.is_empty() { "Mixed" } else { q.presets[0] };
             let res = field(ui, inside, buf, &kind, false, 13., hint);
+            converted_label(ui, rect, &res, &kind, buf);
             if ui.is_enabled() && res.lost_focus() {
                 if change.is_none() && *buf != shown && !ui.input(|i| i.key_pressed(Key::Escape)) {
                     change = Some(buf.clone())
@@ -292,21 +327,22 @@ impl Canvas {
             }
             return;
         };
-        // Both are in one row if there is room.
+        // Both are in one row if there is room, with three fields of the same width.
         let narrow = row.width() + 24. < LEVEL_WIDTH;
+        let first = caption(ui, row, "Start");
         let (first, range) = if narrow {
-            (caption(ui, row, "Start"), row.translate(vec2(0., ROW + GAP)))
+            (first, row.translate(vec2(0., ROW + GAP)))
         } else {
-            let first = caption(ui, row, "Start");
-            (first.with_max_x(first.left() + 58.), row.with_min_x(first.left() + 68.))
+            let width = (first.width() - (first.left() - row.left()) - 16.) / 3.;
+            (first.with_max_x(first.left() + width), row.with_min_x(first.left() + width + 8.))
         };
         let limits_at = caption(ui, range, "Range");
         let (min, max) = limits_at.split_left_right_at_fraction(0.5);
         let limits = |a, b| if same { a..=b } else { level.low..=level.high };
         for (bound, rect, value, limits) in [
             (Bound::Start, first, level.start, limits(level.min, level.max)),
-            (Bound::Min, min.with_max_x(min.right() - 2.), level.min, limits(level.low, level.max - 1)),
-            (Bound::Max, max.with_min_x(max.left() + 2.), level.max, limits(level.min + 1, level.high)),
+            (Bound::Min, min.with_max_x(min.right() - 4.), level.min, limits(level.low, level.max - 1)),
+            (Bound::Max, max.with_min_x(max.left() + 4.), level.max, limits(level.min + 1, level.high)),
         ] {
             let editing = self.level.filter(|(edited, _)| *edited == bound).map(|(_, value)| value);
             let mut number = editing.unwrap_or(value);
@@ -317,7 +353,11 @@ impl Canvas {
                 field.custom_formatter(|_, _| "Mixed".into())
             };
             let id = ui.id().with(("level", bound as u8));
-            let res = ui.push_id(id, |ui| ui.put(rect, field)).inner.on_hover_text(match bound {
+            let look = |ui: &mut Ui| {
+                level_look(ui);
+                ui.put(rect.shrink2(vec2(0., 2.)), field)
+            };
+            let res = ui.push_id(id, look).inner.on_hover_text(match bound {
                 Bound::Start => "Where the part stands when a run or an analysis starts",
                 Bound::Min => "The lowest level its slider reaches",
                 Bound::Max => "The highest level its slider reaches",

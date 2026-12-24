@@ -11,7 +11,7 @@ use crate::{
     theme::*,
 };
 use eframe::egui::*;
-use embedded_lab::library as engine;
+use embedded_lab::{desktop::Family, library as engine};
 use std::{
     collections::BTreeSet,
     sync::{Arc, atomic::Ordering},
@@ -192,10 +192,7 @@ enum State {
 }
 
 fn architecture(board: &str) -> &'static str {
-    match embedded_lab::desktop::board_profiles().find(|b| b.id == board) {
-        Some(b) if b.family == "ESP32" => "esp32",
-        _ => "avr",
-    }
+    embedded_lab::desktop::family(board).unwrap_or(Family::Avr).architecture()
 }
 
 /// Only plain web addresses are opened.

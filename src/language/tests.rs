@@ -406,8 +406,8 @@ String page() { return String(millis()); }\nvoid work(void *) { for (;;) vTaskDe
     std::thread::scope(|scope| {
         for lane in 0..3 {
             scope.spawn(move || {
-                for board in BOARDS.iter().skip(lane).step_by(3) {
-                    let own = if matches!(board.pins, crate::boards::Pins::Esp32(_)) { esp } else { avr };
+                for board in boards::all().skip(lane).step_by(3) {
+                    let own = if board.family() == Family::Esp32 { esp } else { avr };
                     let mut lab = real(board.id, &[("Main.ino", own)]);
                     lab.show();
                     assert_eq!(lab.check("Main.ino"), [""; 0], "{}", board.id);

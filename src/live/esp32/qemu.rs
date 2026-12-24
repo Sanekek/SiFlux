@@ -548,7 +548,7 @@ mod tests {
 
     #[test]
     fn selected_machine_and_observer_files() {
-        for board in crate::boards::BOARDS {
+        for board in crate::boards::all() {
             let expected = match board.pins {
                 Pins::Esp32(0) => Some("esp32"),
                 Pins::Esp32(2) => Some("esp32s2"),

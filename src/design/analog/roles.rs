@@ -122,7 +122,6 @@ fn reach(graph: &Design, nets: &[Vec<String>], start: usize) -> Reach {
 /// The role of every wired signal pin that has a part on it.
 pub(super) fn roles(graph: &Design, nets: &[Vec<String>]) -> BTreeMap<String, Role> {
     let kind = graph.parts["uno"].as_str();
-    let esp = prefix(kind) == "GPIO";
     let mut roles = BTreeMap::new();
     for (index, net) in nets.iter().enumerate() {
         if net.iter().any(|pin| is_rail(pin)) {
@@ -144,7 +143,7 @@ pub(super) fn roles(graph: &Design, nets: &[Vec<String>]) -> BTreeMap<String, Ro
             } else if input_only || adc || !found.contact || found.held || found.source {
                 Role::Input(Drive::Floating)
             } else if found.to_supply && !found.to_ground {
-                Role::Input(if esp { Drive::PullDown } else { Drive::Floating })
+                Role::Input(if has_pull_down(kind) { Drive::PullDown } else { Drive::Floating })
             } else if found.to_supply && found.level {
                 Role::Input(Drive::Floating)
             } else {

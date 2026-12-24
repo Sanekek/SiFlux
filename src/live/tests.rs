@@ -4,7 +4,7 @@ use super::*;
 fn build_profiles() {
     let mut ids = std::collections::BTreeSet::new();
     let mut targets = std::collections::BTreeSet::new();
-    for board in crate::boards::BOARDS {
+    for board in crate::boards::all() {
         assert!(ids.insert(board.id));
         assert!(targets.insert(board.fqbn));
         assert_eq!(&board.args(&[])[5..7], &["--fqbn", board.fqbn]);

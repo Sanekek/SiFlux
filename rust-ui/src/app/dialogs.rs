@@ -16,6 +16,7 @@ use crate::{
     setup, theme,
 };
 use eframe::egui::*;
+use embedded_lab::desktop::Family;
 pub use external::External;
 
 pub enum Dialog {
@@ -158,8 +159,7 @@ impl App {
                 return !ui.button("OK").clicked() && !ctx.input(|i| i.key_pressed(Key::Escape));
             }
             Dialog::Sample => {
-                let prefix =
-                    if embedded_lab::desktop::check_pin(&self.board) == Some("GPIO13") { "GPIO" } else { "D" };
+                let prefix = embedded_lab::desktop::family(&self.board).map_or("D", Family::pin_prefix);
                 ui.heading("Sample pins and UART");
                 if self.project.standalone_only() {
                     ui.add(Label::new(crate::project::ESP_ADC_SIMULATION_LIMIT).wrap());

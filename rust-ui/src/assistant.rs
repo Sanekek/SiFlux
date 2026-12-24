@@ -153,7 +153,7 @@ pub(crate) fn context(project: &Project, board: &str) -> Result<(serde_json::Val
         data["libraries"] = json!(libraries);
     }
     data["board"] = json!(board);
-    data["can_run_check"] = json!(embedded_lab::desktop::supports_run_check(board) && !standalone);
+    data["can_run_check"] = json!(embedded_lab::desktop::can_simulate(board) && !standalone);
     if standalone {
         data["simulation_limit"] = json!(crate::project::ESP_ADC_SIMULATION_LIMIT);
     }

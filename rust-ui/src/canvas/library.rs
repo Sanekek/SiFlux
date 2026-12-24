@@ -284,9 +284,8 @@ impl Canvas {
     pub fn tools(&mut self, ui: &mut Ui, g: &mut Value) {
         let r = ui.max_rect();
         let (parts, properties) = r.split_top_bottom_at_y(r.bottom() - self.properties_height(r.width()));
-        let board = self.info["graph"]["parts"]["uno"].as_str().unwrap_or_default();
         let held = self.placement.as_ref().map(|placement| placement.kind.as_str());
-        let look = Look { held, avr: !board.starts_with("ESP "), sides: r.x_range() };
+        let look = Look { held, avr: family(&self.info) == Some(Family::Avr), sides: r.x_range() };
         self.library_shown = true;
         let focus = std::mem::take(&mut self.find_part);
         let taken = self.shelf.show(&mut pane(ui, parts, "shelf"), focus, &look);

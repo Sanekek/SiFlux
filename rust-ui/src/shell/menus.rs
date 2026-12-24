@@ -358,8 +358,8 @@ impl App {
                 Err(e) => self.notice = e.to_string(),
             }
         }
-        if item(ui, "Sample pins and UART…", "", idle && embedded_lab::desktop::wiring_kind(&self.board).is_some())
-        {
+        let simulates = embedded_lab::desktop::can_simulate(&self.board);
+        if item(ui, "Sample pins and UART…", "", idle && simulates) {
             self.dialog = Some(Dialog::Sample)
         }
         if item(ui, "Build", "Ctrl+B", idle) {
@@ -369,11 +369,11 @@ impl App {
             self.on_board = true;
             self.ask_upload(ui.ctx())
         }
-        if item(ui, "Run", "F5", idle && embedded_lab::desktop::wiring_kind(&self.board).is_some()) {
+        if item(ui, "Run", "F5", idle && simulates) {
             self.use_simulator();
             self.ask_build_live(ui.ctx())
         }
-        if item(ui, "Run & Check", "Shift+F5", idle && embedded_lab::desktop::supports_run_check(&self.board)) {
+        if item(ui, "Run & Check", "Shift+F5", idle && simulates) {
             self.use_simulator();
             self.ask_build(ui.ctx(), true, None)
         }

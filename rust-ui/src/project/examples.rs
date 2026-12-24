@@ -79,7 +79,7 @@ pub const AGENTS: &str = r#"# Project instructions
 /// The sketch and optional circuit of an example. Unknown names give an empty sketch.
 pub fn source(example: &str, board: Option<&str>) -> (String, Option<Value>) {
     if ESP_ANALOG_EXAMPLES.iter().any(|(name, _)| *name == example) {
-        let target = board.filter(|b| desktop::wiring_kind(b).is_some_and(|kind| kind.starts_with("ESP ")));
+        let target = board.filter(|b| desktop::family(b) == Some(desktop::Family::Esp32));
         let (graph, code) = esp_analog(example, target.unwrap_or("esp32"))
             .or_else(|| esp_analog(example, "esp32"))
             .expect("built-in ESP32 ADC mapping");
@@ -100,10 +100,7 @@ pub fn source(example: &str, board: Option<&str>) -> (String, Option<Value>) {
 }
 
 fn esp_analog(example: &str, board: &str) -> Option<(Value, String)> {
-    let kind = desktop::wiring_kind(board)?;
-    if !kind.starts_with("ESP ") {
-        return None;
-    }
+    let kind = desktop::wiring_kind(board).filter(|_| desktop::family(board) == Some(desktop::Family::Esp32))?;
     let pin = desktop::esp_adc_pin(board, desktop::EspAdc { unit: 1, channel: 0 })?;
     let (parts, layout, properties, wires, description) = match example {
         "ESP32 Potentiometer" => (

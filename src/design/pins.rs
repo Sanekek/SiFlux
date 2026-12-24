@@ -1,5 +1,6 @@
 //! Board pins as the wiring editor names them, and what each ESP32 pin can do.
 use super::*;
+use crate::boards::{self, Board, Family, Layout, Pins};
 
 pub(super) const UNO: &str = "Uno Rev3";
 pub(super) const BOARD: &[&str] = &[
@@ -9,29 +10,36 @@ pub(super) const BOARD: &[&str] = &[
 // Keep the stable "uno" endpoint ID in existing nets. The board part
 // carries the exact profile, including processor and clock variants.
 pub fn wiring_kind(id: &str) -> Option<String> {
-    if esp_gpio(id).is_some() {
-        return Some(format!("ESP {id}"));
+    let family = boards::find(id)?.family();
+    Some(if id == "uno" { UNO.into() } else { format!("{} {id}", tag(family)) })
+}
+
+/// What stands before the board ID in a circuit file.
+const fn tag(family: Family) -> &'static str {
+    match family {
+        Family::Avr => "AVR",
+        Family::Esp32 => "ESP",
     }
-    gpio_count(id).map(|_| if id == "uno" { UNO.into() } else { format!("AVR {id}") })
 }
 
 pub fn wiring_board(kind: &str) -> Option<&str> {
     if kind == UNO {
         return Some("uno");
     }
-    if let Some(id) = kind.strip_prefix("ESP ") {
-        return esp_gpio(id).map(|_| id);
-    }
-    let id = kind.strip_prefix("AVR ")?;
-    (id != "uno" && gpio_count(id).is_some()).then_some(id)
+    let (start, id) = kind.split_once(' ')?;
+    (id != "uno" && start == tag(boards::find(id)?.family())).then_some(id)
+}
+
+/// The family of a board in a circuit.
+pub fn wiring_family(kind: &str) -> Option<Family> {
+    boards::find(wiring_board(kind)?).map(Board::family)
 }
 
 pub(crate) fn gpio_count(id: &str) -> Option<u8> {
-    use crate::boards::Pins;
-    match crate::boards::BOARDS.iter().find(|b| b.id == id)?.pins {
-        Pins::Mega => Some(70),
-        Pins::Leonardo | Pins::Micro => Some(24),
-        Pins::Standard | Pins::Eight => Some(20),
+    match boards::find(id)?.pins {
+        Pins::Avr(Layout::Mega) => Some(70),
+        Pins::Avr(Layout::Leonardo | Layout::Micro) => Some(24),
+        Pins::Avr(Layout::Standard | Layout::Eight) => Some(20),
         Pins::Esp32(_) => None,
     }
 }
@@ -39,10 +47,7 @@ pub(crate) fn gpio_count(id: &str) -> Option<u8> {
 // Arduino-ESP32 3.3.12 soc_caps.h valid GPIO and output masks.
 // Numbers refer to the SoC, independently of header routing or peripherals.
 pub(crate) fn esp_gpio(id: &str) -> Option<(u64, u64)> {
-    let crate::boards::Pins::Esp32(chip) = crate::boards::BOARDS.iter().find(|b| b.id == id)?.pins else {
-        return None;
-    };
-    let (count, holes, inputs) = match chip {
+    let (count, holes, inputs) = match esp_chip(id)? {
         0 => (40, 0xf100_0000u64, 0x3f_u64 << 34),
         2 => (47, 0xf << 22, 1 << 46),
         9 => (49, 0xf << 22, 0),
@@ -55,7 +60,23 @@ pub(crate) fn esp_gpio(id: &str) -> Option<(u64, u64)> {
 }
 
 pub(super) fn prefix(kind: &str) -> &'static str {
-    if kind.starts_with("ESP ") { "GPIO" } else { "D" }
+    wiring_family(kind).unwrap_or(Family::Avr).pin_prefix()
+}
+
+/// The typical pull-up inside a pin, in ohms.
+pub(super) fn pull_ohms(kind: &str) -> f64 {
+    match wiring_family(kind) {
+        Some(Family::Esp32) => 45_000.,
+        Some(Family::Avr) | None => 30_000.,
+    }
+}
+
+/// Whether the pins have a pull-down inside as well.
+pub(super) fn has_pull_down(kind: &str) -> bool {
+    match wiring_family(kind) {
+        Some(Family::Esp32) => true,
+        Some(Family::Avr) | None => false,
+    }
 }
 
 /// Typed ADC unit and channel for one ESP GPIO.
@@ -100,9 +121,9 @@ pub(super) const ESP32C6_ADC: &[(u8, u8, u8)] = &[
 ];
 
 pub(super) fn esp_chip(id: &str) -> Option<u8> {
-    match crate::boards::BOARDS.iter().find(|b| b.id == id)?.pins {
-        crate::boards::Pins::Esp32(chip) => u8::try_from(chip).ok(),
-        _ => None,
+    match boards::find(id)?.pins {
+        Pins::Esp32(chip) => u8::try_from(chip).ok(),
+        Pins::Avr(_) => None,
     }
 }
 
@@ -190,12 +211,16 @@ pub fn esp_gpio_direction(id: &str, pin: u8) -> Option<EspGpioDirection> {
 
 /// Whether this wiring profile uses the 3V3 logic rail.
 pub fn low_voltage(kind: &str) -> bool {
-    kind.starts_with("ESP ") || matches!(wiring_board(kind), Some("pro328-8" | "pro168-8" | "fio"))
+    match wiring_family(kind) {
+        Some(Family::Esp32) => true,
+        Some(Family::Avr) => matches!(wiring_board(kind), Some("pro328-8" | "pro168-8" | "fio")),
+        None => false,
+    }
 }
 
 pub(super) fn board_context(kind: &str) -> String {
     let Some(id) = wiring_board(kind) else { return kind.to_owned() };
-    let name = crate::boards::BOARDS.iter().find(|b| b.id == id).map_or(kind, |b| b.name);
+    let name = boards::find(id).map_or(kind, |b| b.name);
     format!("{name} ({id})")
 }
 
@@ -219,7 +244,6 @@ pub(super) fn bit_ranges(mask: u64) -> String {
 // Arduino AVR 1.8.8 variants. The two extra channels on eight-input
 // variants have no digital aliases.
 pub(crate) fn adc_pins(id: &str) -> &'static [Option<u8>] {
-    use crate::boards::Pins;
     const STANDARD: [Option<u8>; 8] = [Some(14), Some(15), Some(16), Some(17), Some(18), Some(19), None, None];
     const MEGA: [Option<u8>; 16] = {
         let mut pins = [None; 16];
@@ -244,12 +268,12 @@ pub(crate) fn adc_pins(id: &str) -> &'static [Option<u8>] {
         Some(10),
         Some(12),
     ];
-    match crate::boards::BOARDS.iter().find(|b| b.id == id).map(|b| b.pins) {
-        Some(Pins::Standard) => &STANDARD[..6],
-        Some(Pins::Eight) => &STANDARD,
-        Some(Pins::Mega) => &MEGA,
-        Some(Pins::Leonardo | Pins::Micro) => &USB,
-        _ => &[],
+    match boards::find(id).map(|b| b.pins) {
+        Some(Pins::Avr(Layout::Standard)) => &STANDARD[..6],
+        Some(Pins::Avr(Layout::Eight)) => &STANDARD,
+        Some(Pins::Avr(Layout::Mega)) => &MEGA,
+        Some(Pins::Avr(Layout::Leonardo | Layout::Micro)) => &USB,
+        Some(Pins::Esp32(_)) | None => &[],
     }
 }
 
@@ -257,16 +281,20 @@ pub(crate) fn adc_pins(id: &str) -> &'static [Option<u8>] {
 /// wiring editor. None if this board has no such pin or leaves its place open.
 pub fn board_pin(board: &str, written: &str) -> Option<String> {
     let number = |text: &str| text.bytes().all(|b| b.is_ascii_digit()).then(|| text.parse::<u8>().ok()).flatten();
-    if let Some((valid, _)) = esp_gpio(board) {
-        let n = number(written.strip_prefix("GPIO_NUM_").unwrap_or(written))?;
-        return (n < 64 && valid & (1 << n) != 0).then(|| format!("GPIO{n}"));
+    match boards::find(board)?.family() {
+        Family::Esp32 => {
+            let (valid, _) = esp_gpio(board)?;
+            let n = number(written.strip_prefix("GPIO_NUM_").unwrap_or(written))?;
+            (n < 64 && valid & (1 << n) != 0).then(|| format!("GPIO{n}"))
+        }
+        Family::Avr => {
+            if let Some(n) = written.strip_prefix('A').and_then(number) {
+                return (usize::from(n) < adc_pins(board).len()).then(|| format!("A{n}"));
+            }
+            let n = if written == "LED_BUILTIN" { 13 } else { number(written)? };
+            (n < gpio_count(board)?).then(|| format!("D{n}"))
+        }
     }
-    let count = gpio_count(board)?;
-    if let Some(n) = written.strip_prefix('A').and_then(number) {
-        return (usize::from(n) < adc_pins(board).len()).then(|| format!("A{n}"));
-    }
-    let n = if written == "LED_BUILTIN" { 13 } else { number(written)? };
-    (n < count).then(|| format!("D{n}"))
 }
 
 pub fn analog_only(kind: &str, endpoint: &str) -> bool {
@@ -275,12 +303,11 @@ pub fn analog_only(kind: &str, endpoint: &str) -> bool {
 }
 
 pub(super) fn pin_choices(kind: &str) -> String {
-    let Some(id) = wiring_board(kind) else { return "a supported board pin".into() };
-    if let Some((valid, _)) = esp_gpio(id) {
-        return format!("GPIO {}", bit_ranges(valid));
-    }
-    let count = gpio_count(id).unwrap_or_default();
-    format!("D0–D{}", count.saturating_sub(1))
+    let choices = wiring_board(kind).and_then(|id| match boards::find(id)?.family() {
+        Family::Esp32 => Some(format!("GPIO {}", bit_ranges(esp_gpio(id)?.0))),
+        Family::Avr => Some(format!("D0–D{}", gpio_count(id)? - 1)),
+    });
+    choices.unwrap_or_else(|| "a supported board pin".into())
 }
 
 pub(super) fn output_pin_choices(kind: &str) -> String {
@@ -297,11 +324,19 @@ pub(super) fn find_gpio(nodes: &Nets, prefix: &str, signal: &str) -> Option<u8> 
 
 pub(super) fn labels(kind: &str) -> Vec<String> {
     let Some(board) = wiring_board(kind) else { return vec![] };
-    if let Some((valid, _)) = esp_gpio(board) {
-        let mut pins = vec!["3V3".into(), "GND".into()];
-        pins.extend((0..64).filter(|n| valid & (1u64 << n) != 0).map(|p| format!("GPIO{p}")));
-        return pins;
+    match boards::find(board).map(Board::family) {
+        Some(Family::Esp32) => {
+            let valid = esp_gpio(board).map_or(0, |(valid, _)| valid);
+            let mut pins = vec!["3V3".into(), "GND".into()];
+            pins.extend((0..64).filter(|n| valid & (1u64 << n) != 0).map(|p| format!("GPIO{p}")));
+            pins
+        }
+        Some(Family::Avr) => avr_labels(kind, board),
+        None => vec![],
     }
+}
+
+fn avr_labels(kind: &str, board: &str) -> Vec<String> {
     let low = low_voltage(kind);
     let mut pins = BOARD
         .iter()

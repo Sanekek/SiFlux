@@ -409,6 +409,19 @@ fn build_errors_are_marked_and_stepped_through() {
 }
 
 #[test]
+fn build_errors_are_marked_in_the_column_that_the_compiler_of_the_board_means() {
+    for (board, column) in [("uno", 2), ("mega2560", 2), ("esp32", 9), ("nodemcu-32s", 9), ("lolin32", 9)] {
+        let (_fixture, mut app, ctx) = code("|int a;\n\tbar();\n");
+        let log = format!("<sketch>/blink.ino:2:{column}: error: no bar");
+        app.monitor.pretend_result(&app.project, board, json!({"error":"failed","log":log}));
+        app.mark_build();
+        app.next_problem(false);
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!((app.editor.line, app.editor.column), (1, 1), "{board}");
+    }
+}
+
+#[test]
 fn replace_changes_every_file_and_can_be_undone() {
     let (_fixture, mut app, ctx) = code("|led(LED);\r\nled2();\r\n");
     app.project.files.insert("motor.h".into(), "// led\n".into());

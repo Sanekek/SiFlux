@@ -14,8 +14,8 @@ struct Target {
 }
 
 impl Target {
-    fn board(&self) -> &'static crate::boards::Board {
-        crate::boards::BOARDS.iter().find(|board| board.id == self.id).unwrap()
+    fn board(&self) -> crate::boards::Board {
+        crate::boards::find(self.id).unwrap()
     }
 }
 
@@ -84,7 +84,7 @@ boards! {
 
 #[test]
 fn every_avr_board_is_built_and_simulated() {
-    let avr = crate::boards::BOARDS.iter().filter(|board| !matches!(board.pins, crate::boards::Pins::Esp32(_)));
+    let avr = crate::boards::all().filter(|board| board.family() == Family::Avr);
     assert_eq!(TARGETS.iter().map(|t| t.id).collect::<Vec<_>>(), avr.map(|board| board.id).collect::<Vec<_>>());
 }
 

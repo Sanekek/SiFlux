@@ -160,33 +160,29 @@ pub mod upload {
         Ok(None)
     }
 
-    pub mod avrdude {
-        use super::{Lease, Path};
+    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    pub enum Progress {
+        Preparing,
+        WritingAndVerifying,
+        Flashing { percent: u8 },
+        Verifying { percent: u8 },
+        CheckingReport,
+    }
 
-        #[derive(Debug, PartialEq, Eq, Clone, Copy)]
-        pub enum Progress {
-            Preparing,
-            WritingAndVerifying,
-            Flashing { percent: u8 },
-            Verifying { percent: u8 },
-            CheckingReport,
-        }
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Outcome {
+        NotStarted(String),
+        ToolVerified { bytes: usize, mega_marker: Option<bool> },
+        Uncertain(String),
+    }
 
-        #[derive(Debug, PartialEq, Eq)]
-        pub enum Outcome {
-            NotStarted(String),
-            ToolVerified { bytes: usize, mega_marker: Option<bool> },
-            Uncertain(String),
-        }
+    #[derive(Default)]
+    pub struct Upload {}
 
-        #[derive(Default)]
-        pub struct Upload {}
-
-        impl Upload {
-            pub fn cancel(&self) {}
-            pub fn run(&self, _: &Path, lease: Lease, _: impl FnMut(Progress)) -> Outcome {
-                match lease {}
-            }
+    impl Upload {
+        pub fn cancel(&self) {}
+        pub fn run(&self, _: &Path, lease: Lease, _: impl FnMut(Progress)) -> Outcome {
+            match lease {}
         }
     }
 }

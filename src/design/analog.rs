@@ -117,9 +117,8 @@ const RELAY_OHMS: [f64; 2] = [0.1, 1e9];
 /// The supply side of a 5 V relay, and the input of a module.
 const COIL_OHMS: f64 = 70.;
 const INPUT_OHMS: f64 = 10_000.;
-/// How firmly a pin drives, and its internal pull resistor on AVR and ESP32. All are typical.
+/// How firmly a pin drives. Typical.
 const PIN_OHMS: f64 = 25.;
-const PULL_OHMS: [f64; 2] = [30_000., 45_000.];
 /// How firmly a sensor module drives its output.
 const SENSOR_OHMS: f64 = 1000.;
 /// End to end resistance of a moisture or water sensor's output stage.
@@ -213,8 +212,7 @@ impl Circuit {
         }
         let kind = graph.parts.get("uno").map(String::as_str).unwrap_or(UNO);
         let high = if low_voltage(kind) { 3.3 } else { 5. };
-        let esp = prefix(kind) == "GPIO";
-        let pull = PULL_OHMS[usize::from(esp)];
+        let pull = pull_ohms(kind);
         for pin in labels(kind).iter().filter(|p| p.starts_with(['A', 'D']) || p.starts_with("GPIO")) {
             let name = format!("uno.{pin}");
             if let Some(&node) = c.nodes.get(&name) {
@@ -227,7 +225,7 @@ impl Circuit {
                     Some(Setting::Drive(Drive::Low)) => Model::Bias(0., PIN_OHMS),
                     Some(Setting::Drive(Drive::High)) => Model::Bias(high, PIN_OHMS),
                     Some(Setting::Drive(Drive::PullUp)) => Model::Bias(high, pull),
-                    Some(Setting::Drive(Drive::PullDown)) if esp => Model::Bias(0., pull),
+                    Some(Setting::Drive(Drive::PullDown)) if has_pull_down(kind) => Model::Bias(0., pull),
                     Some(Setting::Drive(Drive::PullDown)) => {
                         return Err(format!("{name} has no internal pull-down. Fix: wire a resistor to GND."));
                     }
@@ -804,7 +802,7 @@ mod tests {
 
     #[test]
     fn esp_standalone_dividers_use_3v3_adc_gpio_and_digital_drives() {
-        for board in crate::boards::BOARDS {
+        for board in crate::boards::all() {
             let Some(pin) = crate::design::esp_adc_pin(board.id, crate::design::EspAdc { unit: 1, channel: 0 })
             else {
                 continue;

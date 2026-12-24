@@ -24,7 +24,7 @@ use crate::{
 };
 use dialogs::Dialog;
 use eframe::egui::*;
-use embedded_lab::desktop::debug::Command as Step;
+use embedded_lab::desktop::{Family, debug::Command as Step};
 use std::time::{Duration, Instant};
 
 // Prefer the path the app was launched from. /proc/self/exe can point at a
@@ -335,7 +335,7 @@ impl App {
         let mut project = Project::new_for(kind, Some(&self.board));
         if kind == "Analog"
             && let Some(board) = embedded_lab::desktop::wiring_kind(&self.board)
-            && board.starts_with("AVR ")
+            && embedded_lab::desktop::family(&self.board) == Some(Family::Avr)
             && let Some(graph) = &mut project.graph
         {
             graph["parts"]["uno"] = board.as_str().into();

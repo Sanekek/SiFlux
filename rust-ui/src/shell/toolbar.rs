@@ -274,7 +274,7 @@ impl App {
             self.dialog = Some(Dialog::Board(crate::device::board_picker::Picker::new(self)));
         }
         p.vline(board.right() + 0.5, target.top() + 5. ..=target.bottom() - 5., SEP);
-        let sim_ok = embedded_lab::desktop::supports_run_check(&self.board);
+        let sim_ok = embedded_lab::desktop::can_simulate(&self.board);
         let port_res = ui
             .interact(
                 port_rect,
@@ -404,20 +404,20 @@ impl App {
             self.upload_primary(ui, &p, run, compact_run);
             return;
         }
-        let sim_kind = embedded_lab::desktop::wiring_kind(&self.board);
-        let enabled = ui.is_enabled() && !self.monitor.busy() && sim_kind.is_some();
+        let simulates = embedded_lab::desktop::can_simulate(&self.board);
+        let enabled = ui.is_enabled() && !self.monitor.busy() && simulates;
         let res = toolbar_action(ui, &p, run, "run", ToolbarKind::Simulator, "Run", Some("F5"), enabled);
         if res.clicked() && enabled {
             self.ask_build_live(ui.ctx())
         }
         let tip = if self.project.standalone_only() {
             crate::project::ESP_ADC_SIMULATION_LIMIT
-        } else if sim_kind.as_deref().is_some_and(|kind| kind.starts_with("ESP ")) {
-            "Run in QEMU simulator · F5"
-        } else if sim_kind.is_some() {
-            "Run in the simulator · F5"
         } else {
-            "No simulator for this board · Build only"
+            match embedded_lab::desktop::family(&self.board).filter(|_| simulates) {
+                Some(Family::Esp32) => "Run in QEMU simulator · F5",
+                Some(Family::Avr) => "Run in the simulator · F5",
+                None => "No simulator for this board · Build only",
+            }
         };
         res.on_hover_text(tip);
     }

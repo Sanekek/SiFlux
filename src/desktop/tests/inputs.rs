@@ -33,7 +33,7 @@ fn firmware_esp_adc() -> Result<()> {
     let selected = std::env::var("SIFLUX_TEST_BOARD").ok();
     let tools = live::esp_wiring_tools()?;
     let mut tested = 0;
-    for board in crate::boards::BOARDS.iter().filter(|b| crate::design::esp_gpio(b.id).is_some()) {
+    for board in crate::boards::all().filter(|b| crate::design::esp_gpio(b.id).is_some()) {
         if selected.as_ref().is_some_and(|id| id != board.id) {
             continue;
         }
@@ -61,7 +61,7 @@ fn firmware_esp_adc() -> Result<()> {
 #[test]
 fn esp_adc_selection_and_bounds() -> Result<()> {
     let mut count = 0;
-    for board in crate::boards::BOARDS.iter().filter(|b| crate::design::esp_gpio(b.id).is_some()) {
+    for board in crate::boards::all().filter(|b| crate::design::esp_gpio(b.id).is_some()) {
         let (mut graph, a, b) = esp_divider(board.id);
         let plan = validated_panel(&graph)?.adc.unwrap();
         assert_eq!(plan.gpios, [a.min(b), a.max(b)]);
@@ -165,13 +165,13 @@ delay(1);
     })
 }
 
-fn adc_graph(board: &crate::boards::Board) -> (Value, usize, u32) {
-    use crate::boards::Pins;
+fn adc_graph(board: Board) -> (Value, usize, u32) {
+    use crate::boards::{Layout, Pins};
     let count = match board.pins {
-        Pins::Standard => 6,
-        Pins::Eight => 8,
-        Pins::Mega => 16,
-        Pins::Leonardo | Pins::Micro => 12,
+        Pins::Avr(Layout::Standard) => 6,
+        Pins::Avr(Layout::Eight) => 8,
+        Pins::Avr(Layout::Mega) => 16,
+        Pins::Avr(Layout::Leonardo | Layout::Micro) => 12,
         Pins::Esp32(_) => unreachable!(),
     };
     let reference = if matches!(board.id, "pro328-8" | "pro168-8" | "fio") { 3300 } else { 5000 };
@@ -192,7 +192,7 @@ fn adc_graph(board: &crate::boards::Board) -> (Value, usize, u32) {
 
 #[test]
 fn avr_adc_plans() {
-    for board in crate::boards::BOARDS.iter().filter(|b| crate::design::gpio_count(b.id).is_some()) {
+    for board in crate::boards::all().filter(|b| crate::design::gpio_count(b.id).is_some()) {
         let (mut g, count, reference) = adc_graph(board);
         let plan = validated_panel(&g).unwrap().adc.unwrap();
         assert_eq!(plan.reference_mv as u32, reference);
@@ -210,7 +210,7 @@ fn avr_adc_plans() {
     }
 }
 
-pub(super) fn firmware_avr_adc(board: &crate::boards::Board) -> Result<()> {
+pub(super) fn firmware_avr_adc(board: Board) -> Result<()> {
     let tools = live::wiring_test_tools()?;
     let (graph, count, reference) = adc_graph(board);
     let serial = if matches!(board.id, "leonardo" | "micro") { "Serial1" } else { "Serial" };
@@ -328,7 +328,7 @@ fn mixed(board: &str, external: bool) -> Value {
 
 #[test]
 fn contact_polarity_and_required_resistors() {
-    for board in crate::boards::BOARDS {
+    for board in crate::boards::all() {
         let esp = crate::design::esp_gpio(board.id).is_some();
         let mut graph = mixed(board.id, true);
         let plan = validated_panel(&graph).unwrap();
@@ -375,11 +375,11 @@ fn firmware_input_modes_c6() -> Result<()> {
     esp_boards(13).try_for_each(firmware_input_modes)
 }
 
-fn esp_boards(chip: u16) -> impl Iterator<Item = &'static crate::boards::Board> {
-    crate::boards::BOARDS.iter().filter(move |board| board.pins == crate::boards::Pins::Esp32(chip))
+fn esp_boards(chip: u16) -> impl Iterator<Item = Board> {
+    crate::boards::all().filter(move |board| board.pins == crate::boards::Pins::Esp32(chip))
 }
 
-pub(super) fn firmware_input_modes(board: &crate::boards::Board) -> Result<()> {
+pub(super) fn firmware_input_modes(board: Board) -> Result<()> {
     let esp = crate::design::esp_gpio(board.id).is_some();
     let tools = if esp { live::esp_wiring_tools()? } else { live::wiring_test_tools()? };
     let prefix = if esp { "GPIO" } else { "D" };

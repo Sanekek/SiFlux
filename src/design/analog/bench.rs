@@ -229,7 +229,7 @@ pub fn drives(board: &str, pin: &str) -> &'static [Drive] {
     let direction = gpio.and_then(|n| esp_gpio_direction(wiring_board(board)?, n));
     if analog_only(board, pin) || direction == Some(EspGpioDirection::InputOnly) {
         &[Floating]
-    } else if prefix(board) == "GPIO" {
+    } else if has_pull_down(board) {
         &[Low, High, Floating, PullUp, PullDown]
     } else {
         &[Low, High, Floating, PullUp]

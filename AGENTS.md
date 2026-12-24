@@ -9,7 +9,7 @@ everything. Windows and macOS lack a few features, see
 
 | Path | Contents |
 | --- | --- |
-| `src/` | Engine: `scoring` and `circuit` (verdicts), `design` (wiring), `live` (simulators, AVR debugger), `desktop` (API for the UI, `ports` for devices), `exercise` (repair sessions), `language` (code helper: clangd client), `library`, `process`, `platform` (files, locks, processes and build tools per system), `cli` |
+| `src/` | Engine: `boards` (profiles and their families), `scoring` and `circuit` (verdicts), `design` (wiring), `live` (simulators, AVR debugger), `desktop` (API for the UI, `ports` for devices), `exercise` (repair sessions), `language` (code helper: clangd client), `library`, `process`, `platform` (files, locks, processes and build tools per system), `cli` |
 | `avr/` | AVR simulator, a library without dependencies. See [avr](docs/avr.md) before changing it |
 | `rust-ui/src/` | Desktop: `app`, `shell` (layout), `editor`, `canvas`, `run`, `project`, `libraries`, `debugger`, `assistant`, `markdown` (assistant replies), `device`, `setup`, `tests` |
 | `tools/` | Pinned downloads, ESP32 installers and QEMU additions |

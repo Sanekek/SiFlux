@@ -304,7 +304,7 @@ fn the_debugger_needs_a_live_simulation_of_an_avr_board() {
 
 #[test]
 fn desktop_targets_enforce_simulation_capabilities() {
-    for profile in &crate::boards::BOARDS[1..] {
+    for profile in crate::boards::all().skip(1) {
         let board = profile.id;
         let mut data = json!({"board":board,"source":"","tabs":{},"simulate":false});
         assert!(Sketch::parse(&serde_json::to_vec(&data).unwrap()).is_ok());

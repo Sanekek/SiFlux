@@ -184,7 +184,7 @@ impl Project {
                 .graph
                 .as_ref()
                 .and_then(|g| g["parts"]["uno"].as_str())
-                .is_some_and(|kind| kind.starts_with("ESP "));
+                .is_some_and(|kind| desktop::wiring_family(kind) == Some(desktop::Family::Esp32));
             if !esp {
                 return Err("Standalone Analog marker requires an ESP circuit".into());
             }

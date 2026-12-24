@@ -65,12 +65,12 @@ fn analog_examples_match_the_avr_board() {
 #[test]
 fn esp_analog_examples_follow_every_profile_and_solve_standalone() {
     use embedded_lab::desktop::analog::{Analysis, Setting, analyze};
-    use embedded_lab::desktop::{EspAdc, esp_adc_pin, wiring_kind};
+    use embedded_lab::desktop::{EspAdc, esp_adc_pin};
     let fixture = Fixture::new();
     let book = fixture.book();
     let boards: Vec<_> = embedded_lab::desktop::all_boards()
+        .filter(|board| board.family() == Family::Esp32)
         .map(|board| board.id)
-        .filter(|id| wiring_kind(id).is_some_and(|kind| kind.starts_with("ESP ")))
         .collect();
     assert_eq!(boards.len(), 9);
     assert_eq!(
@@ -369,8 +369,8 @@ fn ordinary_esp_digital_circuits_on_adc_pins_stay_available() {
     let fixture = Fixture::new();
     let book = fixture.book();
     let profiles: Vec<_> = embedded_lab::desktop::all_boards()
+        .filter(|board| board.family() == Family::Esp32)
         .map(|board| board.id)
-        .filter(|id| embedded_lab::desktop::wiring_kind(id).is_some_and(|kind| kind.starts_with("ESP ")))
         .collect();
     assert_eq!(profiles.len(), 9);
     for (index, board) in profiles.into_iter().enumerate() {

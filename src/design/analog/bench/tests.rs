@@ -562,6 +562,20 @@ fn an_input_without_its_pull_is_told_to_use_it() {
     // A pin without a pull resistor needs one of its own.
     let esp = on("ESP esp32", &[("s", "Pushbutton")], &["uno.GPIO34 - s.A", "s.B - uno.GND"], json!({}));
     assert!(find(&check(&esp).findings, Problem::Floating, "uno.GPIO34").change.is_none());
+    // An ESP8266 has the opposite pull at GPIO16, with a name of its own.
+    for (pin, rail, expected) in [
+        ("GPIO16", "3V3", Some("Use the pull-down of GPIO16. The sketch needs INPUT_PULLDOWN_16.")),
+        ("GPIO5", "GND", Some("Use the pull-up of GPIO5. The sketch needs INPUT_PULLUP.")),
+        ("GPIO16", "GND", None),
+        ("GPIO5", "3V3", None),
+    ] {
+        let wires = [format!("uno.{pin} - s.A"), format!("s.B - uno.{rail}")];
+        let graph = on("ESP nodemcu", &[("s", "Pushbutton")], &wires.each_ref().map(String::as_str), json!({}));
+        let input = Settings::from([(format!("uno.{pin}"), Setting::Drive(Drive::Floating))]);
+        let found = bench(&graph).check(&input).unwrap();
+        let floating = find(&found.findings, Problem::Floating, &format!("uno.{pin}"));
+        assert_eq!(floating.change.as_ref().map(|_| floating.fix.as_str()), expected, "{pin} {rail}");
+    }
     assert_eq!(drives("ESP esp32", "uno.GPIO34"), [Drive::Floating]);
     assert!(drives("ESP esp32", "uno.GPIO4").contains(&Drive::PullDown));
     assert!(drives(UNO, "uno.D2").len() == 4 && !drives(UNO, "uno.D2").contains(&Drive::PullDown));

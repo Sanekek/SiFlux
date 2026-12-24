@@ -81,8 +81,8 @@ Shift+Alt+F work. It is clangd in its own process. Turn it off in Preferences.
   **Build** decides.
 - It reads projects before you trust them, but never runs them. It ignores
   settings that a project brings along, and on Linux it has no network.
-- Its memory comes on top of SiFlux: about 80 MB for an AVR sketch and 650 MB for
-  ESP32. It ends after 10 minutes without typing and gives that back.
+- Its memory comes on top of SiFlux: about 80 MB for an AVR sketch, 350 MB for ESP8266
+  and 650 MB for ESP32. It ends after 10 minutes without typing and gives that back.
 
 Without it, colors, brackets, folding, search and names from the sketch and
 Arduino still work, and errors appear after a build.
@@ -112,7 +112,8 @@ of the module: **N16R8** means 16 MB of flash and 8 MB of PSRAM.
   SiFlux only offers what goes together.
 - They count for builds, uploads and the code helper.
   [The simulator](simulation.md#boards) keeps standard settings.
-- ESP32-CAM always has PSRAM. NodeMCU-32S, DOIT and AVR boards have no settings.
+- ESP32-CAM always has PSRAM. NodeMCU-32S, DOIT, ESP8266 and AVR boards have no
+  settings.
 
 Every project remembers its board and settings in `siflux.json`. A circuit has a
 board of its own, which counts more. Without either, a project opens with the board

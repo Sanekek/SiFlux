@@ -1,4 +1,5 @@
 mod boards;
+mod esp8266;
 #[cfg(target_os = "linux")]
 mod esp_wiring;
 mod inputs;
@@ -312,7 +313,12 @@ fn desktop_targets_enforce_simulation_capabilities() {
         assert!(Sketch::parse(&serde_json::to_vec(&data).unwrap()).is_err());
         data["circuit"] = Value::Null;
         data["simulate"] = json!(true);
-        assert!(validate(&serde_json::to_vec(&data).unwrap()).is_ok(), "{board}");
+        let checked = validate(&serde_json::to_vec(&data).unwrap());
+        if profile.family() == Family::Esp8266 {
+            assert_eq!(checked.unwrap_err().to_string(), "SiFlux has no simulator for this board. Use Build.");
+            continue;
+        }
+        assert!(checked.is_ok(), "{board}");
         data["probe"] = json!(0);
         assert_eq!(Sketch::parse(&serde_json::to_vec(&data).unwrap()).is_ok(), wiring_kind(board).is_some());
     }
@@ -445,11 +451,22 @@ fn a_simulation_has_standard_settings() {
 }
 
 #[test]
-fn esp32_rejects_recipe_inputs_before_tool_access() {
+fn recipe_inputs_are_rejected_before_tool_access() {
+    let parse = |board: &str, name: &str| {
+        let input = json!({"board":board,"source":"","tabs":{name:""},"simulate":false});
+        Sketch::parse(&serde_json::to_vec(&input).unwrap())
+    };
     for name in ["build_opt.h", "BUILD_OPT.h", "partitions.csv", "bootloader.bin"] {
-        let input = json!({"board":"esp32s3","source":"","tabs":{name:""},"simulate":false});
-        assert!(Sketch::parse(&serde_json::to_vec(&input).unwrap()).is_err());
+        assert!(parse("esp32s3", name).is_err());
     }
+    // Also with the Kelvin sign and a long s, which macOS takes for the usual letters.
+    for name in ["blink.ino.globals.h", "Weather.ino.Globals.h", "blin\u{212a}.ino.global\u{17f}.h"] {
+        let error = parse("nodemcu", name).err().unwrap().to_string();
+        assert!(error.contains(name) && error.contains("Rename or remove it"), "{error}");
+        assert!(parse("uno", name).is_ok() && parse("esp32", name).is_ok(), "{name}");
+    }
+    assert!(parse("nodemcu", "build_opt.h").is_err() && parse("uno", "build_opt.h").is_ok());
+    assert!(parse("nodemcu", "src/a.ino.globals.h").is_ok() && parse("nodemcu", "globals.h").is_ok());
 }
 
 #[test]

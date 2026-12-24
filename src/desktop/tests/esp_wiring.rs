@@ -10,8 +10,8 @@ fn esp_circuit(board: &str, input: u8, output: u8) -> Value {
 
 #[test]
 fn esp_snapshots_validate_banks_rails_contacts_and_board_identity() {
-    for board in crate::boards::all() {
-        let Some((valid, outputs)) = crate::design::esp_gpio(board.id) else { continue };
+    for board in crate::boards::all().filter(|b| b.family() == Family::Esp32) {
+        let (valid, outputs) = crate::design::esp_gpio(board.id).unwrap();
         let input = 63 - valid.leading_zeros() as u8;
         let graph = esp_circuit(board.id, input, 0);
         let mut request =
@@ -180,7 +180,7 @@ void loop(){digitalWrite(42,!digitalRead(0));delay(1);}";
 
 #[test]
 fn live_plain_sketch_validation_and_requirements() {
-    for board in crate::boards::all() {
+    for board in crate::boards::all().filter(|b| can_simulate(b.id)) {
         let live_req = json!({"board":board.id,"source":"void setup(){} void loop(){}","tabs":{},"simulate":true,"live":true});
         let req = simulator_requirement(&serde_json::to_vec(&live_req).unwrap()).unwrap();
         if board.family() == Family::Esp32 {

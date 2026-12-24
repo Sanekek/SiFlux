@@ -8,15 +8,19 @@ fn build_profiles() {
         assert!(ids.insert(board.id));
         assert!(targets.insert(board.fqbn()));
         assert_eq!(board.args(&[])[5..7], ["--fqbn".into(), board.fqbn()]);
-        if let Pins::Esp32(_) = board.pins {
-            assert_eq!(board.fqbn(), format!("esp32:esp32:{}", board.id));
-            assert_eq!(board.flash_limit(), if board.id == "esp32cam" { 3145728 } else { 1310720 });
-            continue;
-        }
-        assert!(board.fqbn().starts_with("arduino:avr:"));
+        let start = match board.family() {
+            Family::Avr => "arduino:avr:",
+            Family::Esp32 => "esp32:esp32:",
+            Family::Esp8266 => "esp8266:esp8266:",
+        };
+        assert!(board.fqbn().starts_with(start));
         assert_eq!(
             board.flash_limit(),
             match board.id {
+                "esp32cam" => 3145728,
+                "nodemcu" | "d1-mini" => 1044464,
+                "esp8266" => 958448,
+                _ if board.family() == Family::Esp32 => 1310720,
                 "uno" => 32256,
                 "mega2560" => 253952,
                 "mega1280" => 126976,
@@ -26,7 +30,7 @@ fn build_profiles() {
             }
         );
     }
-    assert_eq!(ids.len(), 28);
+    assert_eq!(ids.len(), 31);
 }
 
 #[test]

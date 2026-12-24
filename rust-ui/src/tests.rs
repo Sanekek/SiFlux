@@ -97,10 +97,11 @@ impl Fixture {
     fn app(&self) -> App {
         App::new(Ok(self.book())).unwrap()
     }
-    /// A folder beside this one, because the compiler for ESP32 cannot work below spaces.
-    fn plain(&self) -> PathBuf {
-        let name = self.0.file_name().unwrap().to_str().unwrap().replace(' ', "-").replace('µ', "tools");
-        self.0.with_file_name(name)
+    /// A folder beside this one, because the compiler for ESP32 cannot work below spaces and the one for
+    /// ESP8266 needs a short path on Windows.
+    pub(crate) fn plain(&self) -> PathBuf {
+        let name = self.0.file_name().unwrap().to_str().unwrap();
+        self.0.with_file_name(name.replace("SiFlux µ ", "t").replace(' ', "-"))
     }
     /// Pretend that nothing is installed. Returns where it would be.
     fn forget_tools(&self) -> PathBuf {
@@ -111,12 +112,15 @@ impl Fixture {
     fn install_tools(&self) -> PathBuf {
         let root = self.forget_tools();
         create_dir(&root).unwrap();
-        for name in ["ready", "data/package_index.json", "esp32/archives.json"] {
+        for name in ["ready", "data/package_index.json"] {
             fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
             fs::write(root.join(name), []).unwrap();
         }
         fs::write(embedded_lab::desktop::tool(&root, "arduino-cli"), []).unwrap();
-        fs::write(root.join("esp32/archives.json"), packages::note(Family::Esp32)).unwrap();
+        for (folder, family) in [("esp32", Family::Esp32), ("esp8266", Family::Esp8266)] {
+            create_dir(&root.join(folder)).unwrap();
+            fs::write(root.join(folder).join("archives.json"), packages::note(family)).unwrap();
+        }
         root
     }
     pub(crate) fn book(&self) -> Book {

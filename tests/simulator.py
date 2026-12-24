@@ -1,6 +1,6 @@
 """Run the ignored simulator tests against disposable copies of the installed tools.
 
-    python3 tests/simulator.py [avr|esp32|code] [NAME_FILTER] [--part 1/3]
+    python3 tests/simulator.py [avr|esp32|esp8266|code] [NAME_FILTER] [--part 1/3]
 
 Several computers can share the tests: each one runs another part of them. Real compilers and simulators run offline. The installation itself is only read."""
 import argparse
@@ -19,6 +19,8 @@ from pathlib import Path
 
 BASE = Path(__file__).resolve().parents[1]
 JOBS = 3
+# What the names of folders start with that a kind of tests leaves alone.
+OTHER = {"avr": ("esp",), "esp32": ("esp8266",), "esp8266": ("esp32", "esp-"), "code": ()}
 SKIP = {"cores", "desktop-history", "runs", "avr-wiring", "esp-wiring"}
 
 
@@ -83,7 +85,8 @@ def installation():
 
 def clone(source, target, kind):
     target.mkdir(mode=0o700)
-    items = [p for p in source.iterdir() if p.name not in SKIP and (kind != "avr" or not p.name.startswith("esp"))]
+    # The tests of a kind need no tools for other boards. Those of the code helper need all of them.
+    items = [p for p in source.iterdir() if p.name not in SKIP and not p.name.startswith(OTHER[kind])]
     if sys.platform == "linux":
         # Copy-on-write where the filesystem has it, so a multi-gigabyte tool folder costs nothing.
         subprocess.run(["cp", "-a", "--reflink=auto", *items, target], check=True)
@@ -108,7 +111,7 @@ def run_test(test, root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("kind", nargs="?", choices=("avr", "esp32", "code"), default="avr")
+    parser.add_argument("kind", nargs="?", choices=("avr", "esp32", "esp8266", "code"), default="avr")
     parser.add_argument("name_filter", nargs="?", default="")
     parser.add_argument("--part", type=part, default=(1, 1))
     options = parser.parse_args()
@@ -121,8 +124,10 @@ def main():
         raise SystemExit("No matching tests")
     # Unwind on kill, so the copies are removed.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("Stopped"))
-    # Beside the installation, because copy-on-write works only within one filesystem.
-    with tempfile.TemporaryDirectory(dir=source.parent, prefix=".test-") as scratch:
+    # Beside the installation, because copy-on-write works only within one filesystem. Windows has none, and
+    # its limit for the length of a path needs a short folder.
+    place = {"prefix": "t"} if sys.platform == "win32" else {"dir": source.parent, "prefix": ".test-"}
+    with tempfile.TemporaryDirectory(**place) as scratch:
         free = [Path(scratch).resolve() / str(i) for i in range(min(JOBS, len(queue)))]
         for root in free:
             clone(source, root, kind)

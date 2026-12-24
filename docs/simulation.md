@@ -19,7 +19,7 @@ decides a verdict. A pin trace says nothing about LED current or light.
 
 ## Boards
 
-The [profile list](../src/boards.rs) has 19 AVR and 9 ESP32 profiles.
+The [profile list](../src/boards.rs) has 19 AVR, 9 ESP32 and 3 ESP8266 profiles.
 
 | AVR board | Processor | MHz |
 | --- | --- | --- |
@@ -32,8 +32,12 @@ The [profile list](../src/boards.rs) has 19 AVR and 9 ESP32 profiles.
 | Leonardo, Micro | ATmega32U4 | 16 |
 
 ESP32 profiles: `esp32`, `esp32cam`, `nodemcu-32s`, `esp32doit-devkit-v1`,
-`lolin32`, `esp32s2`, `esp32s3`, `esp32c3`, `esp32c6`. Nano Every, Nano 33, Uno
-R4 and ESP8266 are unsupported.
+`lolin32`, `esp32s2`, `esp32s3`, `esp32c3`, `esp32c6`. Nano Every, Nano 33 and Uno
+R4 are unsupported.
+
+ESP8266 profiles: `nodemcu`, `d1-mini`, `esp8266` (a module without a board). SiFlux
+builds for them and calculates their circuits, but has no simulator for them. The
+wiring names their pins by GPIO number and does not offer A0 yet.
 
 The [settings of a board](desktop.md#board-settings) do not reach the simulator.
 It always has 4 MB of flash, no PSRAM and Serial on UART0. App space stays if it
@@ -50,7 +54,7 @@ but can still be edited and built.
 | GND | None | `INPUT_PULLUP` | HIGH → LOW |
 | GND | To supply | `INPUT` | HIGH → LOW |
 | Supply | To GND | `INPUT` | LOW → HIGH |
-| Supply | None | `INPUT_PULLDOWN` (ESP only) | LOW → HIGH |
+| Supply | None | `INPUT_PULLDOWN` (ESP32 only) | LOW → HIGH |
 
 - Supply is 5 V, or 3.3 V on ESP, Fio and the 8 MHz Pro boards.
 - Classic ESP32 GPIO34–39 are input-only and need external pulls. S2 GPIO46 is
@@ -177,7 +181,7 @@ also while another tab is open. **Tools → Circuit values** opens it.
 A plot covers up to 96 nets and 2,048 samples with a three-second budget. It uses
 fixed-step backward Euler, so sharp edges can be missed.
 
-The solver has ideal supplies, 25 Ω pin drivers, 30 kΩ pull-ups (45 kΩ on ESP32)
+The solver has ideal supplies, 25 Ω pin drivers, 30 kΩ pull-ups (45 kΩ on ESP32, 50 kΩ on ESP8266)
 and 0.7 V diodes (Schottky 0.3 V). Fuses open at once without a thermal model.
 LED brightness and sound pressure are not modeled.
 
@@ -207,7 +211,8 @@ prove that a circuit is safe.
 | All AVR pins, each direction | | 200 mA | Chip datasheet |
 | ESP32 pin | 20 mA | 40 mA out, 28 mA in | Chip datasheet |
 | All ESP32 pins | | 1.2 A, S2 1.8, S3 1.5, C3 and C6 1 | Chip datasheet |
-| Voltage at a pin | GND to supply | 0.5 V beyond, ESP32 0.3 V | Chip datasheet |
+| ESP8266 pin | | 12 mA | Chip datasheet |
+| Voltage at a pin | GND to supply | 0.5 V beyond, ESP32 and ESP8266 0.3 V | Chip datasheet |
 | 3V3 of Uno, Nano, Mega, Leonardo, Micro, Duemilanove | | 50 mA | Arduino pinouts |
 | 5V of the same boards | 500 mA | | USB 2.0 |
 | LED, RGB LED | 20 mA | 30 mA, 25 mA | Kingbright WP7113, WP154A4 |

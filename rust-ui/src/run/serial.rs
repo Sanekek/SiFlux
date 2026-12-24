@@ -1,5 +1,5 @@
 use super::*;
-use embedded_lab::desktop::{EspUartMode, UartStatus, esp_uart_mode};
+use embedded_lab::desktop::{EspUartMode, UartStatus, can_simulate, esp_uart_mode};
 use std::{collections::VecDeque, fmt::Write};
 
 const ACCENT: Color32 = rgb(0xabc7e6);
@@ -364,7 +364,8 @@ impl Monitor {
         } else {
             self.worker.as_ref().filter(|w| w.interactive && !w.handle.is_finished()).map(|w| &w.op)
         };
-        let esp_mode = self.source.as_ref().and_then(|(_, board)| esp_uart_mode(board.id));
+        let board = self.source.as_ref().map(|(_, board)| *board);
+        let esp_mode = board.and_then(|board| esp_uart_mode(board.id));
         let board_hint = match &self.destination {
             super::Destination::Board(Some(tty)) => Some(format!("Connect to /dev/{tty} to send")),
             super::Destination::Board(None) => Some("Choose a USB port in the toolbar to send".to_owned()),
@@ -386,6 +387,7 @@ impl Monitor {
                     Some("ESP32-S2 prototype · UART TX only (send unavailable)")
                 }
                 None if board_hint.is_some() => board_hint.as_deref(),
+                None if board.is_some_and(|board| !can_simulate(board.id)) => Some("No simulator for this board"),
                 None => Some("Press F5 to send messages"),
                 Some(_) if self.contacts.paused => Some("Resume to send"),
                 Some(_) if self.contacts.stop || self.contacts.restart => Some("Simulation stopping"),

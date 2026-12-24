@@ -46,6 +46,7 @@ impl Core {
         let mut parts = json!([root.to_string_lossy(), CLI_SHA256, CORE, OBJCOPY, args]);
         match board.family() {
             Family::Avr => {}
+            Family::Esp8266 => parts = json!([parts, packages::note(Family::Esp8266)]),
             Family::Esp32 => {
                 // Here the core sees the folder of the sketch, so a header there can replace one of its own.
                 let source = |name: &str| [".ino", ".c", ".cpp", ".S"].iter().any(|end| name.ends_with(end));

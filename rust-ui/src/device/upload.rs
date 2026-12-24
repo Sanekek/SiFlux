@@ -72,8 +72,10 @@ impl App {
             return;
         }
         if !embedded_lab::desktop::supports_upload(self.board().id) {
-            self.dialog =
-                Some(Dialog::Info("Upload unavailable", "Choose an AVR or ESP32 board in the board picker."));
+            self.dialog = Some(Dialog::Info(
+                "Upload unavailable",
+                "SiFlux cannot upload to this board yet. It can upload to AVR and ESP32 boards.",
+            ));
             return;
         }
         if self.monitor.release_physical() {

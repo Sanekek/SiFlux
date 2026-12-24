@@ -112,7 +112,7 @@ impl State {
     }
 
     /// All parts in the order of [`Part::ALL`].
-    fn all(root: std::result::Result<&Path, String>) -> [Self; 3] {
+    fn all(root: std::result::Result<&Path, String>) -> [Self; Part::ALL.len()] {
         let root = match root {
             Ok(root) => root,
             Err(e) => return Part::ALL.map(|_| Self::Unusable(e.clone())),
@@ -136,7 +136,7 @@ pub struct Status {
     book: String,
     root: Option<PathBuf>,
     /// In the order of [`Part::ALL`].
-    states: [State; 3],
+    states: [State; Part::ALL.len()],
     /// The part that the window is about now.
     chosen: Part,
     /// Whether the user still has to confirm that the part goes away.

@@ -8,6 +8,7 @@ pub fn folder(family: Family) -> Option<&'static str> {
     match family {
         Family::Avr => None,
         Family::Esp32 => Some("esp32"),
+        Family::Esp8266 => Some("esp8266"),
     }
 }
 
@@ -16,9 +17,12 @@ pub fn folder(family: Family) -> Option<&'static str> {
 pub fn note(family: Family) -> &'static str {
     static ESP32: LazyLock<String> =
         LazyLock::new(|| describe(include_str!("../../tools/esp32-archives.json"), "data/packages/esp32/"));
+    static ESP8266: LazyLock<String> =
+        LazyLock::new(|| describe(include_str!("../../tools/esp8266-archives.json"), "data/packages/esp8266/"));
     match family {
         Family::Avr => "",
         Family::Esp32 => &ESP32,
+        Family::Esp8266 => &ESP8266,
     }
 }
 
@@ -72,6 +76,7 @@ pub fn check_folder(root: &Path, family: Family) -> Result<()> {
     platform::check_tool_path(root)?;
     match family {
         Family::Avr => {}
+        Family::Esp8266 => platform::check_path_length(root, esp8266::LONGEST_PATH)?,
         // The build steps of the core put this path into shell commands.
         Family::Esp32 => {
             if !root
@@ -101,6 +106,33 @@ pub(super) fn check(root: &Path, family: Family) -> Result<()> {
         )
         .into()),
     }
+}
+
+/// Whether a file is still the one from its archive.
+pub(super) fn intact(path: &Path, expected: &str) -> bool {
+    check_unlinked(path).is_ok() && read(path, 32 * 1024 * 1024).is_ok_and(|bytes| sha(&bytes) == expected)
+}
+
+/// Fails unless these files of an Arduino core are still the ones from its archive, and nothing changes
+/// its recipes.
+pub(super) fn check_core(family: Family, core: &Path, files: &[(&str, &str)]) -> Result<()> {
+    let name = family.name();
+    for file in ["platform.local.txt", "boards.local.txt"] {
+        match core.join(file).symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+            Ok(_) => return Err(format!("The {name} compiler is changed: {file} overrides its recipes. Remove the compiler in Tools → Compiler setup, then install it again.").into()),
+        }
+    }
+    files.iter().try_for_each(|(file, expected)| check_file(family, &core.join(file), expected))
+}
+
+pub(super) fn check_file(family: Family, path: &Path, expected: &str) -> Result<()> {
+    if intact(path, expected) {
+        return Ok(());
+    }
+    let (family, name) = (family.name(), path.file_name().unwrap_or_default().to_string_lossy());
+    Err(format!("The {family} compiler is damaged: {name} is missing or not the original. Remove it in Tools → Compiler setup, then install it again.").into())
 }
 
 #[cfg(test)]
@@ -138,6 +170,23 @@ mod tests {
             fs::remove_dir_all(root.join("esp32")).unwrap();
             assert!(fails().contains("Install it in Tools"));
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_changed_core_is_refused() {
+        let root = Dir::open(&env::temp_dir()).unwrap().location().unwrap().join(new_id("core µ ü").unwrap());
+        create_dir(&root).unwrap();
+        fs::write(root.join("boards.txt"), "a").unwrap();
+        let check = |expected: &str| {
+            let checked = check_core(Family::Esp8266, &root, &[("boards.txt", expected)]);
+            checked.map_err(|e| e.to_string()).err().unwrap_or_default()
+        };
+        let good = sha(b"a");
+        assert_eq!(check(&good), "");
+        assert!(check(&sha(b"b")).contains("ESP8266 compiler is damaged: boards.txt"));
+        fs::write(root.join("platform.local.txt"), "").unwrap();
+        assert!(check(&good).contains("ESP8266 compiler is changed: platform.local.txt"));
         fs::remove_dir_all(root).unwrap();
     }
 

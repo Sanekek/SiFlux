@@ -198,9 +198,12 @@ fn a_board_family_joins_the_compiler_and_leaves_again() {
     fs::create_dir(&esp32).unwrap();
     fs::rename(root.join("ready"), root.join("other")).unwrap();
     assert!(error(remove(ESP32, &root, &good)).contains("ready is missing") && esp32.exists());
-    assert!(matches!(State::all(Ok(&root)), [State::Broken(_), State::Unusable(_), State::Unusable(_)]));
+    assert!(matches!(
+        State::all(Ok(&root)),
+        [State::Broken(_), State::Unusable(_), State::Unusable(_), State::Unusable(_)]
+    ));
     fs::rename(root.join("other"), root.join("ready")).unwrap();
-    assert!(matches!(State::all(Ok(&root)), [State::Ready, State::Broken(_), State::Missing]));
+    assert!(matches!(State::all(Ok(&root)), [State::Ready, State::Broken(_), State::Missing, State::Missing]));
 
     // What the compiler brings has to be there before anything downloads.
     fs::remove_dir(&esp32).unwrap();
@@ -248,11 +251,11 @@ fn siflux_stays_open_while_a_setup_works() {
 #[test]
 fn a_broken_compiler_blocks_the_other_parts() {
     let base = Fixture::new();
-    let root = base.path().join("Uno");
+    let root = base.plain();
     let states = || State::all(Ok(&root));
-    assert!(matches!(states(), [State::Missing, _, State::Missing]));
+    assert!(matches!(states(), [State::Missing, _, State::Missing, State::Missing]));
     fs::create_dir(&root).unwrap();
-    let [compiler, _, helper] = states();
+    let [compiler, _, _, helper] = states();
     assert!(matches!(compiler, State::Broken(why) if why.contains("ready is missing")));
     assert!(matches!(helper, State::Unusable(why) if why.contains("needs attention first")));
     let status = Status::inspect(Ok(root.clone()));
@@ -341,6 +344,18 @@ fn every_system_has_pins_for_all_programs() {
         assert!(a.to.starts_with("data/packages/esp32/") && a.path.starts_with("/espressif/"), "{}", a.path);
         assert!([".zip", ".tar.gz"].iter().any(|end| a.path.ends_with(end)) && a.sha256.len() == 64);
     }
+    let pins: std::collections::BTreeMap<String, Vec<Archive>> =
+        serde_json::from_str(include_str!("../../../../tools/esp8266-archives.json")).unwrap();
+    for system in ["linux", "macos", "windows"] {
+        let [core, compiler, python] = [&pins["common"][0], &pins[system][0], &pins[system][1]];
+        let places =
+            [(core, "hardware/esp8266"), (compiler, "tools/xtensa-lx106-elf-gcc"), (python, "tools/python3")];
+        for (a, place) in places {
+            assert!(a.to.starts_with(&format!("data/packages/esp8266/{place}/")), "{system}: {}", a.to);
+            assert!([".zip", ".tar.gz"].iter().any(|end| a.path.ends_with(end)) && a.sha256.len() == 64);
+        }
+        assert_eq!((pins["common"].len(), pins[system].len()), (1, 2));
+    }
     assert_eq!(Part::Helper.download_list().matches("https://github.com/clangd/").count(), 1);
     let list = Part::BASE.download_list();
     assert_eq!(list.matches("https://downloads.arduino.cc/").count(), 8, "{list}");
@@ -378,6 +393,15 @@ fn installs_the_code_helper() {
 fn installs_for_esp32() {
     let root = PathBuf::from(env::var_os("SIFLUX_TOOLS").expect("set SIFLUX_TOOLS to a folder with the compiler"));
     let part = Part::Compiler(Family::Esp32);
+    really_install(part, &root);
+    assert!(matches!(State::of(part, &root), State::Ready));
+}
+
+#[test]
+#[ignore = "network: downloads the ESP8266 compiler into a SIFLUX_TOOLS that has the Arduino compiler"]
+fn installs_for_esp8266() {
+    let root = PathBuf::from(env::var_os("SIFLUX_TOOLS").expect("set SIFLUX_TOOLS to a folder with the compiler"));
+    let part = Part::Compiler(Family::Esp8266);
     really_install(part, &root);
     assert!(matches!(State::of(part, &root), State::Ready));
 }

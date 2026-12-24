@@ -31,7 +31,7 @@ This works for every entry of the list.
 | System | Needs |
 | --- | --- |
 | Linux x86-64 | util-linux and unprivileged namespaces. `unshare -Urnpf --kill-child=KILL /usr/bin/true` must succeed |
-| Windows x86-64 | A tool folder with only letters of the Windows language. Set `SIFLUX_TOOLS` if your user name has others |
+| Windows x86-64 | A tool folder with only letters of the Windows language, and for ESP8266 a path of at most 52 characters. Set `SIFLUX_TOOLS` if your user name has others or is long |
 | macOS on Apple silicon | Rosetta: `softwareupdate --install-rosetta` |
 
 The compiler goes to a private folder of its own, never into an Arduino IDE:
@@ -43,8 +43,8 @@ The compiler goes to a private folder of its own, never into an Arduino IDE:
 | macOS | `~/Library/Application Support/SiFlux/Uno` |
 
 The first build for a board also compiles the Arduino core. Later builds reuse it
-from `cores` in the tool folder, which holds the 48 last used: 350 KB each for AVR
-and 3 MB for ESP32. You can delete that folder at any time.
+from `cores` in the tool folder, which holds the 48 last used: 350 KB each for AVR,
+3 MB for ESP32 and 6 MB for ESP8266. You can delete that folder at any time.
 
 A cancelled or failed setup leaves nothing behind, and an existing folder is never
 replaced. If SiFlux ends in the middle of it, the next setup removes the rest. After a
@@ -93,6 +93,16 @@ The simulator for these boards still needs a terminal and Python 3.12 or newer:
 
 Building QEMU needs GCC, Make, patch, Ninja, pkg-config, Python with venv and
 pip, and the glib, libgcrypt, pixman and zlib development files.
+
+## ESP8266 tools
+
+Choose **ESP8266 boards**, then **Install for ESP8266**. This downloads Arduino-ESP8266
+3.1.2 with its compiler from the releases of that project on GitHub: 114 MB on Linux,
+121 MB on Windows and 141 MB on macOS. It needs up to 480 MB of space and goes to
+`esp8266` in the tool folder.
+
+On Linux, builds also need Python 3 from your system. SiFlux says so if it is missing.
+For Windows and macOS it is part of the download.
 
 ## AVR uploads
 

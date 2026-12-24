@@ -2,35 +2,20 @@
 use super::*;
 pub(crate) mod qemu;
 
-fn intact(path: &Path, expected: &str) -> bool {
-    check_unlinked(path).is_ok() && read(path, 32 * 1024 * 1024).is_ok_and(|bytes| sha(&bytes) == expected)
-}
-
-fn verify(path: &Path, expected: &str) -> Result<()> {
-    if intact(path, expected) {
-        return Ok(());
-    }
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    Err(format!("The ESP32 compiler is damaged: {name} is missing or not the original. Remove it in Tools → Compiler setup, then install it again.").into())
-}
-
 pub(crate) fn preflight_esp(root: &Path, board: Board) -> Result<()> {
     packages::check(root, Family::Esp32)?;
     let esp = data_root(root, board);
     let packages = esp.join("data/packages/esp32");
     let core = packages.join("hardware/esp32/3.3.12");
-    for file in ["platform.local.txt", "boards.local.txt"] {
-        match core.join(file).symlink_metadata() {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            Err(error) => return Err(error.into()),
-            Ok(_) => return Err("Unapproved ESP32 recipe override".into()),
-        }
-    }
-    verify(&core.join("boards.txt"), "31c820f215889dfb1da31fc437c59f6a5684f483de84f867942f9bcbf4828f37")?;
-    verify(&core.join("platform.txt"), "a205ad3ee8db95e95b4ba2419413af78dfb79145782ac847146f1396e875b187")?;
-    verify(
-        &core.join("tools/gen_esp32part.py"),
-        "b82195fe2ff6b0841a8c8927e07cc90efc31695168f4c6b776194fa9b4f2950c",
+    let verify = |path: &Path, expected: &str| packages::check_file(Family::Esp32, path, expected);
+    packages::check_core(
+        Family::Esp32,
+        &core,
+        &[
+            ("boards.txt", "31c820f215889dfb1da31fc437c59f6a5684f483de84f867942f9bcbf4828f37"),
+            ("platform.txt", "a205ad3ee8db95e95b4ba2419413af78dfb79145782ac847146f1396e875b187"),
+            ("tools/gen_esp32part.py", "b82195fe2ff6b0841a8c8927e07cc90efc31695168f4c6b776194fa9b4f2950c"),
+        ],
     )?;
     verify(
         &packages.join("tools/esptool_py/5.3.1/esptool"),

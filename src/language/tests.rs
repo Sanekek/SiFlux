@@ -376,6 +376,12 @@ fn the_code_helper_finds_its_way_on_esp32() {
     finds_its_way("esp32");
 }
 
+#[test]
+#[ignore = "simulator code: uses the compiler and clangd"]
+fn the_code_helper_finds_its_way_on_esp8266() {
+    finds_its_way("nodemcu");
+}
+
 /// Sketches that build have no errors here either.
 #[test]
 #[ignore = "simulator code: uses the compiler and clangd"]
@@ -391,6 +397,13 @@ void setup() { Serial.begin(115200); WiFi.begin(\"a\", \"b\"); server.on(\"/\", 
   xTaskCreate(work, \"work\", 2048, nullptr, 1, nullptr); timer = timerBegin(1000000); timerAttachInterrupt(timer, &tick); ledcAttach(4, 5000, 8); }
 void loop() { server.handleClient(); Serial.printf(\"%d\\n\", ticks); ESP.restart(); }
 String page() { return String(millis()); }\nvoid work(void *) { for (;;) vTaskDelay(pdMS_TO_TICKS(10)); }\n";
+    let esp8266 = "#include <EEPROM.h>\n#include <ESP8266HTTPClient.h>\n#include <ESP8266WebServer.h>\n#include <ESP8266WiFi.h>
+#include <LittleFS.h>\n#include <SPI.h>\n#include <SoftwareSerial.h>\n#include <Ticker.h>\n#include <Wire.h>\n
+ESP8266WebServer server(80);\nSoftwareSerial port(12, 13);\nTicker timer;\nconst char text[] PROGMEM = \"µ\";\nvolatile int ticks;\nvoid IRAM_ATTR tick() { ticks = ticks + 1; }\n
+void setup() { Serial.begin(115200); Serial.println(F(\"hi\")); WiFi.mode(WIFI_STA); WiFi.begin(\"a\", \"b\"); LittleFS.begin(); Wire.begin(4, 5); SPI.begin(); EEPROM.begin(16);
+  server.on(\"/\", [] { server.send(200, \"text/plain\", page()); }); server.begin(); timer.attach(1, [] { ticks = 0; }); attachInterrupt(digitalPinToInterrupt(14), tick, FALLING); }
+void loop() { server.handleClient(); Serial.printf_P(PSTR(\"%d %u\\n\"), analogRead(A0), ESP.getFreeHeap()); port.println(FPSTR(text)); yield(); ESP.restart(); }
+String page() { return String(millis()); }\n";
     let fixtures = |folder: &str| {
         let all = std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(folder)).unwrap();
         all.map(|item| item.unwrap().path())
@@ -403,7 +416,11 @@ String page() { return String(millis()); }\nvoid work(void *) { for (;;) vTaskDe
         for lane in 0..3 {
             scope.spawn(move || {
                 for board in crate::boards::all().skip(lane).step_by(3) {
-                    let own = if board.family() == Family::Esp32 { esp } else { avr };
+                    let own = match board.family() {
+                        Family::Avr => avr,
+                        Family::Esp32 => esp,
+                        Family::Esp8266 => esp8266,
+                    };
                     let mut lab = real(board.id, &[("Main.ino", own)]);
                     lab.show();
                     assert_eq!(lab.check("Main.ino"), [""; 0], "{}", board.id);
@@ -411,6 +428,7 @@ String page() { return String(millis()); }\nvoid work(void *) { for (;;) vTaskDe
                         let name = path.file_stem().unwrap().to_str().unwrap();
                         let fits = match name {
                             _ if name.contains("esp32s3") => "esp32s3",
+                            _ if name.contains("esp8266") => "nodemcu",
                             _ if name.contains("esp") => "esp32",
                             "avr-light" | "mega-upload" => "mega",
                             _ => "uno",

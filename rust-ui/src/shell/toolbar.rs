@@ -419,7 +419,7 @@ impl App {
             match simulates.then(|| self.board().family()) {
                 Some(Family::Esp32) => "Run in QEMU simulator · F5",
                 Some(Family::Avr) => "Run in the simulator · F5",
-                None => "No simulator for this board · Build only",
+                Some(Family::Esp8266) | None => "No simulator for this board · Build only",
             }
         };
         res.on_hover_text(tip);

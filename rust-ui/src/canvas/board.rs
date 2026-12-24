@@ -231,6 +231,9 @@ fn title(kind: &str) -> &str {
         "esp32c6" => "ESP32-C6",
         "esp32cam" => "ESP32-CAM",
         "esp32doit-devkit-v1" => "DOIT ESP32 V1",
+        "nodemcu" => "NodeMCU",
+        "d1-mini" => "D1 mini",
+        "esp8266" => "ESP8266",
         id => id,
     }
 }

@@ -68,16 +68,65 @@ impl Control {
     }
 }
 
+/// How much of each log goes into a message.
+const EXCERPT: usize = 8192;
+
+/// How much of `text` names a folder at its start. Programs for Windows write the same folder with small
+/// letters, other slashes, or two backslashes in quotes.
+fn names_folder(text: &str, folder: &str, windows: bool) -> Option<usize> {
+    if !windows {
+        return text.starts_with(folder).then_some(folder.len());
+    }
+    let mut rest = text.chars();
+    for expected in folder.chars() {
+        match (expected, rest.next()?) {
+            ('/' | '\\', '/') => {}
+            ('/' | '\\', '\\') => rest = rest.as_str().strip_prefix('\\').unwrap_or(rest.as_str()).chars(),
+            (expected, found) if expected.to_lowercase().eq(found.to_lowercase()) => {}
+            _ => return None,
+        }
+    }
+    Some(text.len() - rest.as_str().len())
+}
+
+/// Gives folders of this computer other names. The first that fits counts.
+fn redact(text: &str, folders: &[(&Path, &str)], windows: bool) -> String {
+    let folders: Vec<_> = folders.iter().map(|(folder, name)| (folder.to_string_lossy(), *name)).collect();
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(next) = rest.chars().next() {
+        let mut known = folders.iter().filter(|(folder, _)| !folder.is_empty());
+        let found = known.find_map(|(folder, name)| Some((names_folder(rest, folder, windows)?, name)));
+        match found {
+            Some((length, name)) => {
+                out.push_str(name);
+                rest = &rest[length..];
+            }
+            None => {
+                out.push(next);
+                rest = &rest[next.len_utf8()..];
+            }
+        }
+    }
+    out
+}
+
+/// The start of a log without folders of this computer, and how much is missing.
+fn excerpt(log: &Log, folders: &[(&Path, &str)]) -> String {
+    // Cut after the names went in. Half a folder would stay.
+    let text = redact(&String::from_utf8_lossy(&log.bytes), folders, cfg!(windows));
+    let kept = text.len().min(EXCERPT);
+    let mut out = String::from_utf8_lossy(&text.as_bytes()[..kept]).into_owned();
+    let lost = text.len() - kept + log.discarded_bytes;
+    if lost > 0 {
+        out.push_str(&format!("\n[{lost} bytes omitted]\n"));
+    }
+    out
+}
+
 pub(crate) fn redact_compiler_output(logs: &[Log], root: &Path, work: &Path) -> String {
     let sketch = work.join("blink");
-    let sketch = sketch.to_string_lossy();
-    let work_s = work.to_string_lossy();
-    let root_s = root.to_string_lossy();
-    let redact = |s: &str| {
-        s.replace(sketch.as_ref(), "<sketch>")
-            .replace(work_s.as_ref(), "<work>")
-            .replace(root_s.as_ref(), "<tools>")
-    };
+    let folders = [(sketch.as_path(), "<sketch>"), (work, "<work>"), (root, "<tools>")];
 
     let mut out = String::new();
     // From stdout (index 0), keep concise summary/diagnostic lines even when --verbose is enabled.
@@ -92,48 +141,32 @@ pub(crate) fn redact_compiler_output(logs: &[Log], root: &Path, work: &Path) -> 
                 || trimmed.contains(": fatal error:")
                 || trimmed.contains(": warning:")
             {
-                if out.len() + trimmed.len() + 1 > 8192 {
+                if out.len() + trimmed.len() + 1 > EXCERPT {
                     break;
                 }
-                out.push_str(&redact(trimmed));
+                out.push_str(&redact(trimmed, &folders, cfg!(windows)));
                 out.push('\n');
             }
         }
     }
-    // From stderr (index 1), preserve compiler diagnostics up to 8 KiB.
+    // From stderr (index 1), preserve compiler diagnostics.
     if let Some(stderr) = logs.get(1)
         && !stderr.bytes.is_empty()
     {
-        let n = stderr.bytes.len().min(8192);
-        let text = redact(&String::from_utf8_lossy(&stderr.bytes[..n]));
-        if !out.is_empty() && !text.is_empty() {
+        if !out.is_empty() {
             out.push('\n');
         }
-        out.push_str(&text);
-        let lost = stderr.bytes.len() - n + stderr.discarded_bytes;
-        if lost > 0 {
-            out.push_str(&format!("\n[{lost} bytes omitted]\n"));
-        }
+        out.push_str(&excerpt(stderr, &folders));
     }
     out
 }
 
-pub(crate) fn redact_logs(logs: &[Log], root: &Path, work: &Path) -> String {
-    let mut message = String::new();
-    for log in logs {
-        let n = log.bytes.len().min(8192);
-        message.push_str(
-            &String::from_utf8_lossy(&log.bytes[..n])
-                .replace(work.join("blink").to_string_lossy().as_ref(), "<sketch>")
-                .replace(work.to_string_lossy().as_ref(), "<work>")
-                .replace(root.to_string_lossy().as_ref(), "<tools>"),
-        );
-        let lost = log.bytes.len() - n + log.discarded_bytes;
-        if lost > 0 {
-            message.push_str(&format!("\n[{lost} bytes omitted]\n"));
-        }
-    }
-    message
+fn redact_logs(logs: &[Log], root: &Path, work: &Path, program: &Path) -> String {
+    let sketch = work.join("blink");
+    let mut folders = vec![(sketch.as_path(), "<sketch>"), (work, "<work>"), (root, "<tools>")];
+    // Families have their packages in a folder beside Arduino CLI, which tells them its own path.
+    folders.extend(program.parent().filter(|folder| root.starts_with(folder)).map(|folder| (folder, "<tools>")));
+    logs.iter().map(|log| excerpt(log, &folders)).collect()
 }
 
 #[derive(Serialize)]
@@ -283,7 +316,7 @@ fn run_inner(
         if !result?.success() {
             if let Some(capture) = &control.diagnostics {
                 *capture.lock().map_err(|_| io::Error::other("diagnostic capture failed"))? =
-                    redact_logs(&logs, root, work);
+                    redact_logs(&logs, root, work, program);
             } else if control.session_end.is_none() {
                 for log in &logs {
                     eprintln!(
@@ -313,6 +346,50 @@ mod tests {
         let log = drain(io::repeat(1).take(1_048_600)).unwrap();
         assert_eq!(log.bytes.len(), 1_048_576);
         assert_eq!(log.discarded_bytes, 24);
+    }
+
+    #[test]
+    fn logs_name_no_folder_of_this_computer() {
+        let [tools, work] = ["/home/me/tools", "/tmp/build"].map(Path::new);
+        let (sketch, family) = (work.join("blink"), tools.join("esp8266"));
+        let [sketch, data] = [&sketch, &family].map(|folder| folder.display());
+        let text = format!("{sketch}/blink.ino /tmp/build/core.a {data}/data /home/me/tools/ide /usr/bin");
+        let logs = [Log { bytes: text.into(), discarded_bytes: 0 }];
+        let clean = |program: &str| redact_logs(&logs, &family, work, Path::new(program));
+        let shown = "<sketch>/blink.ino <work>/core.a <tools>/data <tools>/ide /usr/bin";
+        assert_eq!(clean("/home/me/tools/arduino-cli"), shown);
+        // A program of the system says nothing about the tool folder.
+        assert!(clean("/usr/bin/python3").ends_with(" /home/me/tools/ide /usr/bin"));
+
+        let [tools, work] = [r"C:\Users\Mü\tools", r"C:\Users\Mü\work"].map(Path::new);
+        let clean = |text: &str| redact(text, &[(work, "<work>"), (tools, "<tools>"), (Path::new(""), "?")], true);
+        for (text, shown) in [
+            (r#""C:\\Users\\Mü\\tools\\python3" -o C:\Users\Mü\work\a.h"#, r#""<tools>\\python3" -o <work>\a.h"#),
+            ("c:/users/mÜ/tools/bin/../ld.exe: C:/Users/Mü/work\\b.o", "<tools>/bin/../ld.exe: <work>\\b.o"),
+            (r"C:\Users\M", r"C:\Users\M"),
+            (r"C:\Users\Other\tools", r"C:\Users\Other\tools"),
+        ] {
+            assert_eq!(clean(text), shown);
+        }
+        // Elsewhere these are other folders.
+        assert_eq!(redact("/HOME/me/tools", &[(Path::new("/home/me/tools"), "<tools>")], false), "/HOME/me/tools");
+    }
+
+    #[test]
+    fn a_cut_log_does_not_end_in_half_a_folder() {
+        let [tools, work] = ["/home/me/tools", "/tmp/build"].map(Path::new);
+        for before in EXCERPT - 20..=EXCERPT {
+            let text = format!("{}/home/me/tools/bin and more", "µ".repeat(before / 2));
+            let logs = [Log { bytes: text.into(), discarded_bytes: 5 }];
+            for clean in [
+                redact_logs(&logs, tools, work, Path::new("/usr/bin/x")),
+                excerpt(&logs[0], &[(tools, "<tools>")]),
+            ] {
+                assert!(!clean.contains("/home"), "{before}");
+                let lost = before / 2 * 2 + "<tools>/bin and more".len() - EXCERPT + 5;
+                assert!(clean.ends_with(&format!("\n[{lost} bytes omitted]\n")), "{before}");
+            }
+        }
     }
 
     #[test]

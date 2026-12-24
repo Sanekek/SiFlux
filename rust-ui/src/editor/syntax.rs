@@ -131,6 +131,7 @@ const CONSTANTS: &[&str] = &[
     "INPUT",
     "INPUT_ANALOG",
     "INPUT_PULLDOWN",
+    "INPUT_PULLDOWN_16",
     "INPUT_PULLUP",
     "LED_BUILTIN",
     "LOW",

@@ -33,7 +33,7 @@ fn firmware_esp_adc() -> Result<()> {
     let selected = std::env::var("SIFLUX_TEST_BOARD").ok();
     let tools = live::esp_wiring_tools()?;
     let mut tested = 0;
-    for board in crate::boards::all().filter(|b| crate::design::esp_gpio(b.id).is_some()) {
+    for board in crate::boards::all().filter(|b| b.family() == Family::Esp32) {
         if selected.as_ref().is_some_and(|id| id != board.id) {
             continue;
         }
@@ -61,7 +61,7 @@ fn firmware_esp_adc() -> Result<()> {
 #[test]
 fn esp_adc_selection_and_bounds() -> Result<()> {
     let mut count = 0;
-    for board in crate::boards::all().filter(|b| crate::design::esp_gpio(b.id).is_some()) {
+    for board in crate::boards::all().filter(|b| b.family() == Family::Esp32) {
         let (mut graph, a, b) = esp_divider(board.id);
         let plan = validated_panel(&graph)?.adc.unwrap();
         assert_eq!(plan.gpios, [a.min(b), a.max(b)]);
@@ -172,7 +172,7 @@ fn adc_graph(board: Board) -> (Value, usize, u32) {
         Pins::Avr(Layout::Eight) => 8,
         Pins::Avr(Layout::Mega) => 16,
         Pins::Avr(Layout::Leonardo | Layout::Micro) => 12,
-        Pins::Esp32(_) => unreachable!(),
+        Pins::Esp32(_) | Pins::Esp8266 => unreachable!(),
     };
     let reference = if matches!(board.id, "pro328-8" | "pro168-8" | "fio") { 3300 } else { 5000 };
     let mut graph =
@@ -328,8 +328,8 @@ fn mixed(board: &str, external: bool) -> Value {
 
 #[test]
 fn contact_polarity_and_required_resistors() {
-    for board in crate::boards::all() {
-        let esp = crate::design::esp_gpio(board.id).is_some();
+    for board in crate::boards::all().filter(|b| can_simulate(b.id)) {
+        let esp = board.family() == Family::Esp32;
         let mut graph = mixed(board.id, true);
         let plan = validated_panel(&graph).unwrap();
         assert!(plan.inputs["down"].active_high && plan.inputs["down"].pull);

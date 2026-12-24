@@ -1,12 +1,12 @@
 # SiFlux
 
-A lightweight native IDE for Arduino and ESP32. Write sketches, draw the
+A lightweight native IDE for Arduino, ESP32 and ESP8266. Write sketches, draw the
 circuit, simulate both together and upload to real boards. Everything works
 offline and without an account. An optional assistant can propose code and
 wiring changes for you to review.
 
-- **Edit and build** multi-file sketches for 19 AVR and 9 ESP32 boards, with
-  errors and completion while you type.
+- **Edit and build** multi-file sketches for 19 AVR, 9 ESP32 and 3 ESP8266 boards,
+  with errors and completion while you type.
 - **See code and wiring together.** Point at a pin in one and it lights up in the
   other.
 - **Simulate** buttons, LEDs, serial and analog inputs for AVR and ESP32.
@@ -24,7 +24,7 @@ verified.
 ## Start
 
 Linux x86-64 runs everything. Windows and macOS run everything for AVR boards
-except uploads and the serial monitor. Their
+except uploads and the serial monitor, and build for ESP8266. Their
 [tests pass](docs/roadmap.md#systems), but nobody has used the app there yet.
 With Rust 1.89 or newer:
 
@@ -34,7 +34,7 @@ cargo run --release
 
 Editing and wiring work right away. To build and simulate, open **Tools →
 Compiler setup** and choose **Install compiler**. The same window offers the
-ESP32 compiler and the code helper. The ESP32 simulator needs
+compilers for ESP32 and ESP8266, and the code helper. The ESP32 simulator needs
 [a separate step](docs/setup.md#esp32-tools).
 
 Then try **Tools → RGB example** and press **F5**. Builds run without a sandbox,
@@ -46,7 +46,7 @@ so only trust code you have read.
 | --- | --- |
 | [Desktop guide](docs/desktop.md) | Sketchbook, shortcuts, code helper, circuits, libraries |
 | [Simulation](docs/simulation.md) | Boards, wiring rules, analog, limits |
-| [Setup](docs/setup.md) | Toolchains, offline install, ESP32 |
+| [Setup](docs/setup.md) | Toolchains, offline install, ESP32, ESP8266 |
 | [Assistant](docs/assistant.md) | Backends, privacy, MCP bridge |
 | [Physical boards](docs/hardware.md) | Uploads, serial monitor, recovery |
 | [Command line](docs/cli.md) | `embedded-lab`, scoring, repair sessions |

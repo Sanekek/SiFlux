@@ -19,7 +19,10 @@ pub(super) fn show(ui: &mut Ui, model: Board, height: f32) {
         }
     }
     let id = model.id;
-    let esp = model.family() == Family::Esp32;
+    let esp = match model.family() {
+        Family::Avr => false,
+        Family::Esp32 | Family::Esp8266 => true,
+    };
     let size = match id {
         "lilypad" => Vec2::splat(92.),
         "mega2560" => vec2(180., 94.),
@@ -27,7 +30,7 @@ pub(super) fn show(ui: &mut Ui, model: Board, height: f32) {
         "nano" => vec2(218., 88.),
         "micro" => vec2(218., 76.),
         "pro" | "mini" | "fio" => vec2(159., 84.),
-        "esp32cam" | "esp32c3" | "esp32c6" => vec2(147., 90.),
+        "esp32cam" | "esp32c3" | "esp32c6" | "d1-mini" | "esp8266" => vec2(147., 90.),
         _ => vec2(185., 90.),
     };
     let board = Rect::from_center_size(r.center(), size);
@@ -54,7 +57,7 @@ pub(super) fn show(ui: &mut Ui, model: Board, height: f32) {
     } else {
         38.
     };
-    if !matches!(id, "pro" | "mini" | "esp32cam") {
+    if !matches!(id, "pro" | "mini" | "esp32cam" | "esp8266") {
         let y = if wide { 18. } else { mid - usb_width * 0.4 };
         block(-6., y, usb_width, usb_width * 0.8, METAL);
         block(-3., y + 1., 3., usb_width * 0.8 - 2., EDGE);
@@ -115,7 +118,9 @@ pub(super) fn show(ui: &mut Ui, model: Board, height: f32) {
         text(&p, at(w * 0.7, 26.), Align2::CENTER_CENTER, name, 10., rgb(0xbacdc9));
         return;
     }
-    let pins = if esp {
+    let pins = if matches!(id, "d1-mini" | "esp8266") {
+        8
+    } else if esp {
         16
     } else if w > 170. {
         15
@@ -136,8 +141,11 @@ pub(super) fn show(ui: &mut Ui, model: Board, height: f32) {
         p.circle_filled(at(48., mid - 4.), 3., METAL);
         components(110., 25., 8);
     } else if esp {
-        button(15., 22.);
-        button(15., h - 22.);
+        // The generic one is only the module.
+        if id != "esp8266" {
+            button(15., 22.);
+            button(15., h - 22.);
+        }
         chip(&p, at(39., mid), 15.);
         components(55., 20., 3);
         components(55., 57., 3);
@@ -148,6 +156,7 @@ pub(super) fn show(ui: &mut Ui, model: Board, height: f32) {
             "esp32s2" => "S2",
             "esp32c3" => "C3",
             "esp32c6" => "C6",
+            "nodemcu" | "d1-mini" | "esp8266" => "ESP8266",
             _ => "ESP32",
         };
         text(&p, at(w - 52., mid), Align2::CENTER_CENTER, name, 10., PCB);

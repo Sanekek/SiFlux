@@ -69,6 +69,10 @@ fn every_kind_of_build_has_its_own_core() {
     assert_ne!(plain, header);
     assert_ne!(header, key(esp, &[], &[("esp_system.h", "#pragma once")]));
     assert_ne!(header, key(esp, &[], &[("src/esp_system.h", "")]));
+    // On an ESP8266 it does not see the folder of the sketch.
+    let nodemcu = board("nodemcu");
+    assert_eq!(key(nodemcu, &[], &[]), key(nodemcu, &[], &[("Esp.h", "")]));
+    assert_ne!(key(nodemcu, &[], &[]), key(board("d1-mini"), &[], &[]));
 }
 
 #[test]

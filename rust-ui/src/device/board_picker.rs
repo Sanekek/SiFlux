@@ -289,13 +289,11 @@ impl Picker {
     fn filters(&mut self, ui: &mut Ui) -> bool {
         let old = self.family;
         Frame::NONE.fill(PAPER).corner_radius(2).inner_margin(3).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(2., 2.);
                 ui.spacing_mut().interact_size.y = 25.;
-                ui.spacing_mut().button_padding = vec2(2., 3.);
-                let choices = || std::iter::once(None).chain(self.families.iter().copied().map(Some));
-                let width = (ui.available_width() + 2.) / choices().count() as f32 - 2.;
-                for family in choices() {
+                ui.spacing_mut().button_padding = vec2(7., 3.);
+                for family in std::iter::once(None).chain(self.families.iter().copied().map(Some)) {
                     let active = self.family == family;
                     let button = Button::new(
                         RichText::new(family.map_or("All", Family::name)).size(12.).color(if active {
@@ -307,7 +305,7 @@ impl Picker {
                     .selected(active)
                     .corner_radius(2);
                     let button = if active { button.fill(rgb(0x343539)) } else { button };
-                    if ui.add_sized([width, 25.], button).clicked() {
+                    if ui.add(button).clicked() {
                         self.family = family;
                     }
                 }

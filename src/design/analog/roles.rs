@@ -143,11 +143,11 @@ pub(super) fn roles(graph: &Design, nets: &[Vec<String>]) -> BTreeMap<String, Ro
             } else if input_only || adc || !found.contact || found.held || found.source {
                 Role::Input(Drive::Floating)
             } else if found.to_supply && !found.to_ground {
-                Role::Input(if has_pull_down(kind) { Drive::PullDown } else { Drive::Floating })
+                Role::Input(if has_pull_down(kind, pin) { Drive::PullDown } else { Drive::Floating })
             } else if found.to_supply && found.level {
                 Role::Input(Drive::Floating)
             } else {
-                Role::Input(Drive::PullUp)
+                Role::Input(if has_pull_up(kind, pin) { Drive::PullUp } else { Drive::Floating })
             };
             roles.insert(pin.clone(), role);
         }

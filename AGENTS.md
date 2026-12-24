@@ -56,11 +56,11 @@ cargo test --workspace --offline
 
 | After changing | Also run |
 | --- | --- |
-| Builds, simulators, scoring | `python3 tests/simulator.py avr` (1 min), or `esp32` (10 min). Both take a name filter, for example `avr boards::nano_old` for one board |
-| Code helper | `python3 tests/simulator.py code` (1 min, needs the ESP32 tools and the code helper) |
+| Builds, simulators, scoring | `python3 tests/simulator.py avr` (1 min), `esp8266` (1 min) or `esp32` (10 min). They take a name filter, for example `avr boards::nano_old` for one board |
+| Code helper | `python3 tests/simulator.py code` (1 min, needs the ESP32 and ESP8266 tools and the code helper) |
 | `avr/` | `python3 tests/avr.py` (30 s, needs the [simavr source](docs/avr.md#how-it-is-checked), takes a name filter) |
 | Repair sessions or the CLI | `cargo build --release --workspace`, then `python3 tests/repair.py` and `tests/wiring.py` |
-| Compiler setup | `SIFLUX_TOOLS=/new/folder cargo test -p siflux installs_from_arduino -- --ignored` (downloads 75 MB), then the same with `installs_the_code_helper` (118 MB) and, on Linux, `installs_for_esp32` (1.4 GB). `SIFLUX_ARCHIVES=/folder` takes the files from there |
+| Compiler setup | `SIFLUX_TOOLS=/new/folder cargo test -p siflux installs_from_arduino -- --ignored` (downloads 75 MB), then the same with `installs_the_code_helper` (118 MB), `installs_for_esp8266` (114 MB) and, on Linux, `installs_for_esp32` (1.4 GB). `SIFLUX_ARCHIVES=/folder` takes the files from there |
 | ESP32 simulator installer | `python3 tests/esp32_installer.py` |
 | Docs | `python3 tools/check_docs.py` |
 

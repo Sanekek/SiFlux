@@ -1,0 +1,160 @@
+//! Compilers for board families other than AVR. Each has a folder of its own in the tool folder,
+//! which works on top of the Arduino compiler there and notes what it was made from.
+use super::*;
+use std::sync::LazyLock;
+
+/// The folder of a family in the tool folder. The compiler for AVR boards has none of its own.
+pub fn folder(family: Family) -> Option<&'static str> {
+    match family {
+        Family::Avr => None,
+        Family::Esp32 => Some("esp32"),
+    }
+}
+
+/// The place and checksum of every archive that makes up the tools, as an installation notes them
+/// in [`NOTE`].
+pub fn note(family: Family) -> &'static str {
+    static ESP32: LazyLock<String> =
+        LazyLock::new(|| describe(include_str!("../../tools/esp32-archives.json"), "data/packages/esp32/"));
+    match family {
+        Family::Avr => "",
+        Family::Esp32 => &ESP32,
+    }
+}
+
+pub const NOTE: &str = "archives.json";
+
+fn describe(pins: &str, packages: &str) -> String {
+    #[derive(serde::Deserialize)]
+    struct Pin {
+        to: String,
+        path: String,
+        sha256: String,
+    }
+    // Compiled in. A test reads every one.
+    let mut pins: std::collections::BTreeMap<String, Vec<Pin>> =
+        serde_json::from_str(pins).expect("the list of archives is valid");
+    let mut list: Vec<[String; 3]> = ["common", env::consts::OS]
+        .iter()
+        .filter_map(|system| pins.remove(*system))
+        .flatten()
+        .map(|pin| {
+            let name = pin.path.rsplit('/').next().unwrap_or_default().to_owned();
+            [pin.to.trim_start_matches(packages).to_owned(), name, pin.sha256]
+        })
+        .collect();
+    list.sort();
+    serde_json::to_string_pretty(&list).expect("text becomes JSON") + "\n"
+}
+
+/// What the tool folder has for a family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Installed {
+    No,
+    Yes,
+    /// Something else is in its place, such as the tools of another version of SiFlux.
+    Other,
+}
+
+/// Looks for what a family needs besides the Arduino compiler. A build checks the tools themselves.
+pub fn installed(root: &Path, family: Family) -> Installed {
+    let Some(folder) = folder(family).map(|folder| root.join(folder)) else { return Installed::Yes };
+    if folder.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return Installed::No;
+    }
+    let path = folder.join(NOTE);
+    let known = check_unlinked(&path).is_ok() && read(&path, 8192).is_ok_and(|b| b == note(family).as_bytes());
+    if known { Installed::Yes } else { Installed::Other }
+}
+
+/// Says why the tools of a family cannot work in this tool folder.
+pub fn check_folder(root: &Path, family: Family) -> Result<()> {
+    platform::check_tool_path(root)?;
+    match family {
+        Family::Avr => {}
+        // The build steps of the core put this path into shell commands.
+        Family::Esp32 => {
+            if !root
+                .as_os_str()
+                .as_encoded_bytes()
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || b"/._+-".contains(b))
+            {
+                return Err(format!(
+                    "The ESP32 compiler cannot work in {}. Set SIFLUX_TOOLS to a folder whose path has only plain letters, digits and / . _ + -, then start SiFlux again.",
+                    root.display()
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Fails unless the tools of a family are there, with what to do about it.
+pub(super) fn check(root: &Path, family: Family) -> Result<()> {
+    check_folder(root, family)?;
+    let name = family.name();
+    match installed(root, family) {
+        Installed::Yes => Ok(()),
+        Installed::No => {
+            Err(format!("The compiler for {name} boards is missing. Install it in Tools → Compiler setup.").into())
+        }
+        Installed::Other => Err(format!(
+            "The compiler for {name} boards belongs to another version of SiFlux. Remove it in Tools → Compiler setup, then install it again."
+        )
+        .into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_same_archives_count_as_installed() {
+        // macOS keeps its temporary folder behind a link, which tool folders refuse.
+        let base = Dir::open(&env::temp_dir()).unwrap().location().unwrap();
+        let root = base.join(new_id("packages").unwrap());
+        create_dir(&root).unwrap();
+        let state = || installed(&root, Family::Esp32);
+        assert_eq!((state(), installed(&root, Family::Avr)), (Installed::No, Installed::Yes));
+        create_dir(&root.join("esp32")).unwrap();
+        assert_eq!(state(), Installed::Other, "without a note");
+        let path = root.join("esp32").join(NOTE);
+        for (text, expected) in [
+            ("[]\n".to_owned(), Installed::Other),
+            (note(Family::Esp32).replace("3.3.12", "3.3.11"), Installed::Other),
+            (note(Family::Esp32).repeat(9), Installed::Other),
+            (note(Family::Esp32).to_owned(), Installed::Yes),
+        ] {
+            fs::write(&path, text).unwrap();
+            assert_eq!(state(), expected);
+        }
+        #[cfg(unix)]
+        {
+            let fails = || check(&root, Family::Esp32).unwrap_err().to_string();
+            assert!(check(&root, Family::Esp32).is_ok());
+            fs::rename(&path, root.join("real")).unwrap();
+            std::os::unix::fs::symlink(root.join("real"), &path).unwrap();
+            assert_eq!(state(), Installed::Other, "a link");
+            assert!(fails().contains("Remove it in Tools"));
+            fs::remove_dir_all(root.join("esp32")).unwrap();
+            assert!(fails().contains("Install it in Tools"));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The note also names the cores that are kept and the archives in build results.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_note_lists_every_archive_in_order() {
+        let note = note(Family::Esp32);
+        assert_eq!(sha(note.as_bytes()), "a64c19d04674595ce56e7a4a6fdd6969e654dfa129e16acb685b830d3a7a6e7a");
+        let list: Vec<[String; 3]> = serde_json::from_str(note).unwrap();
+        assert_eq!(list.len(), 9);
+        assert!(list.iter().all(|[to, name, sha]| {
+            (to.starts_with("hardware/") || to.starts_with("tools/")) && name.contains('.') && sha.len() == 64
+        }));
+    }
+}

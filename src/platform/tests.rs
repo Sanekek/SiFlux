@@ -144,3 +144,15 @@ fn local_time_is_a_real_date() {
     assert!((1..=12).contains(&month) && (1..=31).contains(&day));
     assert!((0..24).contains(&hour) && (0..60).contains(&minute));
 }
+
+#[test]
+fn missing_python_is_explained() {
+    let temp = Temp::new();
+    let folder = temp.0.to_str().unwrap();
+    // A folder with the name of the program does not help.
+    create_dir(&temp.0.join("python3")).unwrap();
+    assert!(python_in(&[folder]).unwrap_err().contains("Install python3"));
+    fs::remove_dir(temp.0.join("python3")).unwrap();
+    fs::write(temp.0.join("python3"), []).unwrap();
+    python_in(&["/missing", folder]).unwrap();
+}

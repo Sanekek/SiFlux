@@ -38,6 +38,18 @@ pub fn check_tool_support() -> Result<(), String> {
     system::check_tool_support()
 }
 
+/// Fails if tools cannot find Python 3, which the build steps of some boards run.
+pub fn check_python() -> Result<(), String> {
+    python_in(&["/usr/bin", "/bin"])
+}
+
+fn python_in(folders: &[&str]) -> Result<(), String> {
+    if folders.iter().any(|folder| Path::new(folder).join("python3").is_file()) {
+        return Ok(());
+    }
+    Err("Builds for this board need Python 3. Install python3 with your package manager, then try again.".into())
+}
+
 /// An open folder. Use [`Dir::path`] for its contents: while the folder is open that path cannot
 /// start to mean another folder. Windows refuses to rename or remove a folder that is open.
 #[derive(Debug)]

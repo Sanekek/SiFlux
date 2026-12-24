@@ -452,9 +452,9 @@ impl App {
                     self.notice = e.to_string();
                     return;
                 }
-                if b.requirement == embedded_lab::desktop::Requirement::Avr {
-                    let status = setup::Status::new(&self.book);
-                    if !status.ready() {
+                if let Some(family) = embedded_lab::desktop::family(&b.board) {
+                    let status = setup::Status::for_family(&self.book, family);
+                    if !status.ready(family) {
                         self.dialog = Some(Dialog::Setup(Box::new(status)));
                         return;
                     }

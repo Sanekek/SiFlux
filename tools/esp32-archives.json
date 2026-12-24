@@ -1,47 +1,60 @@
-[
-  [
-    "hardware/esp32/3.3.12",
-    "esp32-core-3.3.12.zip",
-    "87401004f279a206781e368b66098a8383b7cf87cce7811a6afd0163503fa78f"
+{
+  "common": [
+    {
+      "to": "data/packages/esp32/hardware/esp32/3.3.12",
+      "path": "/espressif/arduino-esp32/releases/download/3.3.12/esp32-core-3.3.12.zip",
+      "size": 51102895,
+      "sha256": "87401004f279a206781e368b66098a8383b7cf87cce7811a6afd0163503fa78f"
+    },
+    {
+      "to": "data/packages/esp32/tools/esp32-libs/3.3.12",
+      "path": "/espressif/arduino-esp32/releases/download/3.3.12/esp32-libs-3.3.12.zip",
+      "size": 48020175,
+      "sha256": "4efd0f654c860b018e0ca2f858042ea6a78d8c2d57eef790b0d480d63bb56edc"
+    },
+    {
+      "to": "data/packages/esp32/tools/esp32c3-libs/3.3.12",
+      "path": "/espressif/arduino-esp32/releases/download/3.3.12/esp32c3-libs-3.3.12.zip",
+      "size": 60831692,
+      "sha256": "4f14e59ca2adc7b917126638287a7115a7a2c0b6aed98df6138f56c3491b3a29"
+    },
+    {
+      "to": "data/packages/esp32/tools/esp32c6-libs/3.3.12",
+      "path": "/espressif/arduino-esp32/releases/download/3.3.12/esp32c6-libs-3.3.12.zip",
+      "size": 69563845,
+      "sha256": "20d5f7704dd436a41f0d1e4c68c9e1dcefb25bed12b1706d72c289dd981cffae"
+    },
+    {
+      "to": "data/packages/esp32/tools/esp32s2-libs/3.3.12",
+      "path": "/espressif/arduino-esp32/releases/download/3.3.12/esp32s2-libs-3.3.12.zip",
+      "size": 45952096,
+      "sha256": "2a0736a6c25227ed04fdd755241dfe6564da7ee275e791580b8cd3611d6f0444"
+    },
+    {
+      "to": "data/packages/esp32/tools/esp32s3-libs/3.3.12",
+      "path": "/espressif/arduino-esp32/releases/download/3.3.12/esp32s3-libs-3.3.12.zip",
+      "size": 91711095,
+      "sha256": "08f4e7292fee97dc011dc64e3c670a9a4e83a6b52a604c4b9b18ab2885cdd092"
+    }
   ],
-  [
-    "tools/esp-rv32/2601",
-    "riscv32-esp-elf-14.2.0_20260121-x86_64-linux-gnu.tar.gz",
-    "1b79617f43cf0e25b92646359d1623d8bef135050aca44586df59b6a64496d82"
-  ],
-  [
-    "tools/esp-x32/2601",
-    "xtensa-esp-elf-14.2.0_20260121-x86_64-linux-gnu.tar.gz",
-    "4e090a6cbf1ff7769684d9a248c9b8bdbe4c0ada098adda54b4c67a91449afa7"
-  ],
-  [
-    "tools/esp32-libs/3.3.12",
-    "esp32-libs-3.3.12.zip",
-    "4efd0f654c860b018e0ca2f858042ea6a78d8c2d57eef790b0d480d63bb56edc"
-  ],
-  [
-    "tools/esp32c3-libs/3.3.12",
-    "esp32c3-libs-3.3.12.zip",
-    "4f14e59ca2adc7b917126638287a7115a7a2c0b6aed98df6138f56c3491b3a29"
-  ],
-  [
-    "tools/esp32c6-libs/3.3.12",
-    "esp32c6-libs-3.3.12.zip",
-    "20d5f7704dd436a41f0d1e4c68c9e1dcefb25bed12b1706d72c289dd981cffae"
-  ],
-  [
-    "tools/esp32s2-libs/3.3.12",
-    "esp32s2-libs-3.3.12.zip",
-    "2a0736a6c25227ed04fdd755241dfe6564da7ee275e791580b8cd3611d6f0444"
-  ],
-  [
-    "tools/esp32s3-libs/3.3.12",
-    "esp32s3-libs-3.3.12.zip",
-    "08f4e7292fee97dc011dc64e3c670a9a4e83a6b52a604c4b9b18ab2885cdd092"
-  ],
-  [
-    "tools/esptool_py/5.3.1",
-    "esptool-v5.3.1-linux-amd64.tar.gz",
-    "e9cc641f8e4a0b644b52836d7a6b59f3c6d3261213c5ccc41f8f3c3035d06aa4"
+  "linux": [
+    {
+      "to": "data/packages/esp32/tools/esp-rv32/2601",
+      "path": "/espressif/crosstool-NG/releases/download/esp-14.2.0_20260121/riscv32-esp-elf-14.2.0_20260121-x86_64-linux-gnu.tar.gz",
+      "size": 590607738,
+      "sha256": "1b79617f43cf0e25b92646359d1623d8bef135050aca44586df59b6a64496d82"
+    },
+    {
+      "to": "data/packages/esp32/tools/esp-x32/2601",
+      "path": "/espressif/crosstool-NG/releases/download/esp-14.2.0_20260121/xtensa-esp-elf-14.2.0_20260121-x86_64-linux-gnu.tar.gz",
+      "size": 334265784,
+      "sha256": "4e090a6cbf1ff7769684d9a248c9b8bdbe4c0ada098adda54b4c67a91449afa7"
+    },
+    {
+      "to": "data/packages/esp32/tools/esptool_py/5.3.1",
+      "path": "/espressif/esptool/releases/download/v5.3.1/esptool-v5.3.1-linux-amd64.tar.gz",
+      "size": 83577947,
+      "sha256": "e9cc641f8e4a0b644b52836d7a6b59f3c6d3261213c5ccc41f8f3c3035d06aa4"
+    }
   ]
-]
+}

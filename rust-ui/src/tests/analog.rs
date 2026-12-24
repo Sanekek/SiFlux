@@ -290,7 +290,8 @@ fn standalone_marker_is_validated_hidden_and_cannot_run_check() {
 
 #[test]
 fn standalone_esp_analog_rejects_every_live_ui_path_and_keeps_build_analog() {
-    let (_fixture, mut app, ctx) = desktop();
+    let (fixture, mut app, ctx) = desktop();
+    fixture.install_tools();
     app.replace(Project::legacy_divider("esp32c3"), false).unwrap();
     let limit = crate::project::ESP_ADC_SIMULATION_LIMIT;
     let output = frame(&mut app, &ctx, vec![]);

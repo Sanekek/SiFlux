@@ -1,6 +1,6 @@
 """Build the private Linux GPIO observers from cached, pinned sources."""
 import fcntl
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
@@ -9,9 +9,8 @@ import shutil
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
-
-from esp32_setup import unpack
 
 # GitHub codeload tar.gz of espressif/qemu esp-develop-9.2.2-20261109
 # and github.com/qemu mirrors at the revisions in subprojects/*.wrap.
@@ -26,6 +25,29 @@ PATCH = Path(__file__).resolve().with_name("esp32-gpio.patch")
 PROGRAMS = ["qemu-system-xtensa", "qemu-system-riscv32"]
 C6_ROM = "esp32c6-rom.bin"
 ROMS = [C6_ROM, "esp32-v3-rom.bin", "esp32-v3-rom-app.bin", "esp32s3_rev0_rom.bin", "esp32c3-rom.bin"]
+
+
+def unpack(cache, packages, target, name, digest):
+    source = cache / name
+    if source.resolve() != source or not source.is_file():
+        raise ValueError(f"Missing or linked cached archive: {name}")
+    # Verify a private copy before opening the archive. Only fixed, pinned inputs.
+    with tempfile.TemporaryDirectory(dir=packages) as temp:
+        archive = Path(temp) / name
+        if source.stat().st_size > 600_000_000:
+            raise ValueError(f"Oversized archive: {name}")
+        shutil.copyfile(source, archive)
+        with archive.open("rb") as stream:
+            if file_digest(stream, "sha256").hexdigest() != digest:
+                raise ValueError(f"Unexpected SHA-256 for {name}")
+        scratch = Path(temp) / "extract"
+        with tarfile.open(archive) as bundle:
+            bundle.extractall(scratch, filter="data")
+        entries = list(scratch.iterdir())
+        folder = entries[0] if len(entries) == 1 and entries[0].is_dir() else scratch
+        dest = packages / target
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        folder.rename(dest)
 
 
 S2_MACHINE = PATCH.with_name("esp32s2.inc.c")
@@ -176,7 +198,7 @@ if __name__ == "__main__":
     root = Path(os.getenv("SIFLUX_TOOLS", default))
     if (root.resolve() != root or root.stat().st_uid != os.geteuid() or root.stat().st_mode & 0o077
             or not (root / "esp32/archives.json").is_file()):
-        sys.exit("Set up private ESP32 tools first")
+        sys.exit("Install the ESP32 compiler in Tools → Compiler setup first")
     with tempfile.TemporaryDirectory() as tmp:
         src, out = Path(tmp) / "src", Path(tmp) / "out"
         cache = Path(sys.argv[1])

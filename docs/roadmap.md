@@ -36,16 +36,15 @@ command-line assistants and ESP32.
 
 Agreed on 2026-12-24, in this order. One pull request each.
 
-1. Install board tools inside the app. This replaces the ESP32 compiler script.
-2. ESP8266 (NodeMCU, D1 mini, generic): builds on every system, then wiring and
+1. ESP8266 (NodeMCU, D1 mini, generic): builds on every system, then wiring and
    the Circuit tab, then uploads and serial on Linux. It has no simulator.
-3. More ESP32 boards (SuperMini, XIAO, Nano ESP32) and options for flash, PSRAM,
+2. More ESP32 boards (SuperMini, XIAO, Nano ESP32) and options for flash, PSRAM,
    partitions and USB serial.
-4. Uploads to boards with built-in USB, first Leonardo and Micro. One approval
+3. Uploads to boards with built-in USB, first Leonardo and Micro. One approval
    covers the reset and the reconnect: only the expected device on the same USB
    port, within seconds, without a retry. Change the rule in `AGENTS.md` with it.
-5. Uno R4, then Raspberry Pi Pico, without simulation. They may follow the release.
-6. More boards from Arduino's signed list or a pasted URL, only to edit and build.
+4. Uno R4, then Raspberry Pi Pico, without simulation. They may follow the release.
+5. More boards from Arduino's signed list or a pasted URL, only to edit and build.
    Each URL needs trust once, because its packages run their own programs. They
    upload only with a tool that SiFlux already pins. For others the user saves the
    firmware file.

@@ -12,7 +12,7 @@ everything. Windows and macOS lack a few features, see
 | `src/` | Engine: `boards` (profiles and their families), `scoring` and `circuit` (verdicts), `design` (wiring), `live` (simulators, AVR debugger), `desktop` (API for the UI, `ports` for devices), `exercise` (repair sessions), `language` (code helper: clangd client), `library`, `process`, `platform` (files, locks, processes and build tools per system), `cli` |
 | `avr/` | AVR simulator, a library without dependencies. See [avr](docs/avr.md) before changing it |
 | `rust-ui/src/` | Desktop: `app`, `shell` (layout), `editor`, `canvas`, `run`, `project`, `libraries`, `debugger`, `assistant`, `markdown` (assistant replies), `device`, `setup`, `tests` |
-| `tools/` | Pinned downloads, ESP32 installers and QEMU additions |
+| `tools/` | Pinned downloads, the ESP32 simulator installer and QEMU additions |
 | `tests/` | Rust and Python tests, `recorded/` simulator traces |
 | `fixtures/` | Sample sketches and circuits |
 | `docs/` | One guide per area. Read only the one you need |
@@ -60,8 +60,8 @@ cargo test --workspace --offline
 | Code helper | `python3 tests/simulator.py code` (1 min, needs the ESP32 tools and the code helper) |
 | `avr/` | `python3 tests/avr.py` (30 s, needs the [simavr source](docs/avr.md#how-it-is-checked), takes a name filter) |
 | Repair sessions or the CLI | `cargo build --release --workspace`, then `python3 tests/repair.py` and `tests/wiring.py` |
-| Compiler setup | `SIFLUX_TOOLS=/new/folder cargo test -p siflux installs_from_arduino -- --ignored` (downloads 75 MB), then the same with `installs_the_code_helper` (118 MB) |
-| ESP32 installers | `python3 tests/esp32_installer.py` |
+| Compiler setup | `SIFLUX_TOOLS=/new/folder cargo test -p siflux installs_from_arduino -- --ignored` (downloads 75 MB), then the same with `installs_the_code_helper` (118 MB) and, on Linux, `installs_for_esp32` (1.4 GB). `SIFLUX_ARCHIVES=/folder` takes the files from there |
+| ESP32 simulator installer | `python3 tests/esp32_installer.py` |
 | Docs | `python3 tools/check_docs.py` |
 
 `simulator.py` runs real compilers and simulators on a disposable copy of the

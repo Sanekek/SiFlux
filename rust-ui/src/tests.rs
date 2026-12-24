@@ -32,7 +32,10 @@ use crate::{
 use eframe::egui::*;
 use serde_json::{Value, json};
 
-use embedded_lab::platform::{Dir, create_dir};
+use embedded_lab::{
+    desktop::{Family, packages},
+    platform::{Dir, create_dir},
+};
 use std::{
     cell::RefCell,
     fs,
@@ -56,6 +59,15 @@ thread_local! {
 
 /// Whether SiFlux can build for ESP32 here. Where it cannot, it says so instead of asking for trust.
 const BUILDS_ESP32: bool = cfg!(target_os = "linux");
+
+thread_local! {
+    static TOOLS: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// The tool folder for this test, instead of the one on this computer.
+pub(crate) fn tools() -> Option<PathBuf> {
+    TOOLS.with_borrow(Clone::clone)
+}
 
 pub(crate) struct Fixture(PathBuf);
 
@@ -85,6 +97,24 @@ impl Fixture {
     fn app(&self) -> App {
         App::new(Ok(self.book())).unwrap()
     }
+    /// Pretend that nothing is installed. Returns where it would be.
+    fn forget_tools(&self) -> PathBuf {
+        let root = self.0.join("Tools");
+        TOOLS.set(Some(root.clone()));
+        root
+    }
+    /// Pretend that every compiler is installed. Nothing can really run.
+    fn install_tools(&self) -> PathBuf {
+        let root = self.forget_tools();
+        create_dir(&root).unwrap();
+        for name in ["ready", "data/package_index.json", "esp32/archives.json"] {
+            fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+            fs::write(root.join(name), []).unwrap();
+        }
+        fs::write(embedded_lab::desktop::tool(&root, "arduino-cli"), []).unwrap();
+        fs::write(root.join("esp32/archives.json"), packages::note(Family::Esp32)).unwrap();
+        root
+    }
     pub(crate) fn book(&self) -> Book {
         Book::new(&self.root()).unwrap()
     }
@@ -92,6 +122,9 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
+        if tools().is_some_and(|root| root.starts_with(&self.0)) {
+            TOOLS.set(None);
+        }
         fs::remove_dir_all(&self.0).unwrap();
         BOOK_GUARD.with(|state| {
             let mut state = state.borrow_mut();

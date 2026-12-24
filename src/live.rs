@@ -39,6 +39,7 @@ use crate::boards::{self, Board, Family, Layout, Pins, UNO};
 pub(crate) mod esp32;
 pub(crate) mod firmware;
 pub(crate) mod history;
+pub mod packages;
 
 impl Layout {
     fn check_variant(self, root: &Path) -> Result<()> {
@@ -96,11 +97,14 @@ pub const PROGRAMS: [&str; 9] = [
     OBJCOPY,
 ];
 
-/// Says why this computer cannot build for a board.
-pub(crate) fn check_host(board: Board) -> Result<()> {
-    match board.family() {
+/// Says why this computer cannot build for the boards of a family.
+pub fn check_host(family: Family) -> Result<()> {
+    match family {
         Family::Avr => {}
-        Family::Esp32 => platform::linux_only("Building for ESP32 boards")?,
+        Family::Esp32 => {
+            platform::linux_only("Building for ESP32 boards")?;
+            platform::check_python()?;
+        }
     }
     if cfg!(all(target_os = "linux", not(target_arch = "x86_64"))) {
         return Err("Building on Linux needs an x86-64 processor for now.".into());
@@ -149,10 +153,7 @@ fn validate_root(root: PathBuf) -> Result<PathBuf> {
 
 /// Where Arduino CLI finds the core and the compiler for a board.
 pub(crate) fn data_root(root: &Path, board: Board) -> PathBuf {
-    match board.family() {
-        Family::Avr => root.to_owned(),
-        Family::Esp32 => root.join("esp32"),
-    }
+    packages::folder(board.family()).map_or_else(|| root.to_owned(), |folder| root.join(folder))
 }
 
 /// Check the installed tools that a build for this board uses.

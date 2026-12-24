@@ -27,16 +27,13 @@ fn supply() -> Vec<(Archive, Vec<u8>)> {
 }
 
 fn setup(root: &Path, supply: &[(Archive, Vec<u8>)], shared: &Shared) -> Result<()> {
-    setup_part(Part::Compiler, root, supply, shared)
+    setup_part(Part::BASE, root, supply, shared)
 }
 
 fn setup_part(part: Part, root: &Path, supply: &[(Archive, Vec<u8>)], shared: &Shared) -> Result<()> {
-    let pins: Vec<_> = supply
-        .iter()
-        .map(|(a, _)| Archive { to: a.to.clone(), path: a.path.clone(), size: a.size, sha256: a.sha256.clone() })
-        .collect();
-    install(part, root, &pins, shared, |archive| {
-        Ok(supply.iter().find(|(a, _)| a.path == archive.path).unwrap().1.clone())
+    let pins: Vec<_> = supply.iter().map(|(archive, _)| archive.clone()).collect();
+    install(part, root, &pins, shared, |archive, out| {
+        Ok(out.write_all(&supply.iter().find(|(a, _)| a.path == archive.path).unwrap().1)?)
     })
 }
 
@@ -88,11 +85,11 @@ fn a_failed_or_cancelled_setup_leaves_nothing() {
     assert!(fails(&long, &good).contains("not the file that SiFlux expects"));
     assert!(fails(&supply()[..1], &good).contains("no working"));
     let stopped = Shared::default();
-    stopped.transfer.stop.store(true, Ordering::Relaxed);
+    stopped.cancel();
     assert_eq!(fails(&supply(), &stopped), "Stopped");
     let error =
-        install(Part::Compiler, &root, &[supply().remove(1).0], &good, |_| Err("offline".into())).unwrap_err();
-    assert!(error.to_string() == "offline" && names(base.path()).is_empty());
+        install(Part::BASE, &root, &[supply().remove(1).0], &good, |_, _| Err("offline".into())).unwrap_err();
+    assert!(error.to_string() == "Cannot get data.zip. offline" && names(base.path()).is_empty());
 
     // A crash can leave the unfinished folder. The next setup clears it.
     fs::create_dir(base.path().join(STAGE)).unwrap();
@@ -110,9 +107,9 @@ fn the_code_helper_joins_a_complete_compiler() {
     let helper = [pack("", "clangd.zip", files)];
     let add = |shared: &Shared| setup_part(Part::Helper, &root, &helper, shared);
     let good = Shared::default();
-    assert!(add(&good).unwrap_err().to_string().contains("Install the compiler first"));
+    assert!(add(&good).unwrap_err().to_string().contains("Install the Arduino compiler first"));
     setup(&root, &supply(), &good).unwrap();
-    assert_eq!(Status::inspect(Ok(root.clone())).offer, Some(Part::Helper));
+    assert!(matches!(State::of(Part::Helper, &root), State::Missing));
     let before = names(&root);
     {
         // A build that runs has the folder.
@@ -121,7 +118,7 @@ fn the_code_helper_joins_a_complete_compiler() {
         assert!(add(&good).unwrap_err().to_string().contains("in use"));
     }
     let stopped = Shared::default();
-    stopped.transfer.stop.store(true, Ordering::Relaxed);
+    stopped.cancel();
     assert_eq!(add(&stopped).unwrap_err().to_string(), "Stopped");
     let empty = [pack("", "clangd.zip", vec![("clangd_1/a".into(), "x".into())])];
     let error = setup_part(Part::Helper, &root, &empty, &good).unwrap_err().to_string();
@@ -130,9 +127,100 @@ fn the_code_helper_joins_a_complete_compiler() {
     add(&good).unwrap();
     assert!(language::is_installed(&root));
     assert_eq!(names(&root.join("clangd")), ["bin", "lib"]);
-    let status = Status::inspect(Ok(root.clone()));
-    assert!(status.ready && status.offer.is_none());
+    assert_eq!(Status::inspect(Ok(root.clone())).helper(), Some(root.as_path()));
     assert!(add(&good).unwrap_err().to_string().contains("already exists"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_board_family_joins_the_compiler_and_leaves_again() {
+    const ESP32: Part = Part::Compiler(Family::Esp32);
+    let base = Fixture::new();
+    // The name of the fixture has letters that the shell commands of this core cannot take.
+    let plain = env::temp_dir().canonicalize().unwrap().join(format!("siflux-esp32-{}", std::process::id()));
+    let files = vec![("core/boards.txt".into(), "boards".into()), ("core/tools/a b.py".into(), "".into())];
+    let core = [pack("data/packages/esp32/hardware/esp32/1", "core.zip", files)];
+    let good = Shared::default();
+    let spaces = base.path().join("Uno");
+    let error = setup_part(ESP32, &spaces, &core, &good).unwrap_err().to_string();
+    assert!(error.contains("only plain letters") && names(base.path()).is_empty(), "{error}");
+    assert!(matches!(State::of(ESP32, &spaces), State::Unusable(why) if why.contains("only plain letters")));
+
+    platform::create_dir(&plain).unwrap();
+    let root = plain.join("Uno");
+    let add = |shared: &Shared| setup_part(ESP32, &root, &core, shared);
+    let error = |result: Result<()>| result.unwrap_err().to_string();
+    assert!(error(add(&good)).contains("Install the Arduino compiler first"));
+    setup(&root, &supply(), &good).unwrap();
+    let before = names(&root);
+    let stopped = Shared::default();
+    stopped.cancel();
+    assert_eq!(error(add(&stopped)), "Stopped");
+    assert_eq!(names(&root), before);
+    assert!(matches!(State::of(ESP32, &root), State::Missing));
+
+    add(&good).unwrap();
+    assert!(matches!(State::of(ESP32, &root), State::Ready));
+    assert!(Status::inspect(Ok(root.clone())).ready(Family::Esp32));
+    let esp32 = root.join("esp32");
+    assert_eq!(names(&esp32), ["archives.json", "data"]);
+    assert_eq!(names(&esp32.join("data/packages/esp32/hardware/esp32/1")), ["boards.txt", "tools"]);
+    // Arduino CLI finds its own tools there too, and can start them.
+    let ctags = "data/packages/builtin/tools/ctags/5.8-arduino11/ctags";
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(esp32.join(ctags).metadata().unwrap().mode() & 0o777, 0o700);
+    assert!(error(add(&good)).contains("already exists"));
+
+    // Something else in its place needs attention, and can only be removed if it is a folder.
+    fs::write(esp32.join("archives.json"), "[]").unwrap();
+    assert!(matches!(State::of(ESP32, &root), State::Broken(_)));
+    {
+        let dir = Dir::open(&root).unwrap();
+        let _lock = dir.try_lock().unwrap();
+        assert!(error(remove(ESP32, &root, &good)).contains("in use"));
+    }
+    let mut job = Job::remove(ESP32, &root).unwrap();
+    assert_eq!(job.removed, Some(ESP32));
+    while !job.poll().unwrap() {
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(names(&root), before);
+    assert!(error(remove(ESP32, &root, &good)).contains("No such file"));
+    fs::create_dir(plain.join("mine")).unwrap();
+    std::os::unix::fs::symlink(plain.join("mine"), &esp32).unwrap();
+    assert!(error(remove(ESP32, &root, &good)).contains("not a folder from SiFlux"));
+    assert!(esp32.is_symlink() && plain.join("mine").is_dir());
+    assert!(error(remove(Part::BASE, &root, &good)).contains("needs the Arduino compiler"));
+    assert!(root.join("ready").is_file());
+
+    // What the compiler brings has to be there before anything downloads.
+    fs::remove_file(&esp32).unwrap();
+    fs::remove_dir_all(root.join(BUILTIN)).unwrap();
+    let result = install(ESP32, &root, &[core[0].0.clone()], &good, |_, _| panic!("a download"));
+    assert!(error(result).contains("Cannot copy the tools"));
+    assert!(!root.join(STAGE).exists());
+    fs::remove_dir_all(plain).unwrap();
+}
+
+#[test]
+fn a_broken_compiler_blocks_the_other_parts() {
+    let base = Fixture::new();
+    let root = base.path().join("Uno");
+    let states = || State::all(Ok(&root));
+    assert!(matches!(states(), [State::Missing, _, State::Missing]));
+    fs::create_dir(&root).unwrap();
+    let [compiler, _, helper] = states();
+    assert!(matches!(compiler, State::Broken(why) if why.contains("ready is missing")));
+    assert!(matches!(helper, State::Unusable(why) if why.contains("needs attention first")));
+    let status = Status::inspect(Ok(root.clone()));
+    assert!(status.chosen == Part::BASE && status.missing().is_empty() && !status.can_remove());
+    let status = Status::inspect(Err("No folder".into()));
+    assert!(matches!(status.state(Part::Helper), State::Unusable(why) if why == "No folder"));
+    assert!(status.missing().is_empty() && status.helper().is_none());
+    fs::remove_dir(&root).unwrap();
+    let mut status = Status::inspect(Ok(root));
+    status.chosen = Part::Helper;
+    assert_eq!(status.missing(), [Part::BASE, Part::Helper], "one click installs both");
 }
 
 #[test]
@@ -161,17 +249,20 @@ fn local_archives_are_read_from_the_chosen_folder_only() {
     let base = Fixture::new();
     let (pin, bytes) = supply().remove(0);
     let folder = Dir::open_unlinked(base.path()).unwrap();
-    let missing = local(&folder, &pin).unwrap_err().to_string();
-    assert!(missing.contains("cli.zip is not in the folder"), "{missing}");
+    let read = || {
+        let mut bytes = vec![];
+        local(&folder, &pin, &mut bytes).map(|()| bytes).map_err(|e| e.to_string())
+    };
+    assert!(read().unwrap_err().contains("It is not in the folder"));
     fs::write(base.path().join("cli.zip"), &bytes).unwrap();
-    assert_eq!(local(&folder, &pin).unwrap(), bytes);
+    assert_eq!(read().unwrap(), bytes);
     fs::write(base.path().join("cli.zip"), [&bytes[..], &[0; 9]].concat()).unwrap();
-    assert_eq!(local(&folder, &pin).unwrap().len() as u64, pin.size + 1);
+    assert_eq!(read().unwrap().len() as u64, pin.size + 1);
     #[cfg(unix)]
     {
         fs::rename(base.path().join("cli.zip"), base.path().join("real")).unwrap();
         std::os::unix::fs::symlink("real", base.path().join("cli.zip")).unwrap();
-        assert!(local(&folder, &pin).unwrap_err().to_string().contains("Cannot open"));
+        assert!(read().is_err());
     }
 }
 
@@ -195,18 +286,33 @@ fn every_system_has_pins_for_all_programs() {
         let [a] = pins[system].as_slice() else { panic!("{system}") };
         assert!(a.path.starts_with("/clangd/") && a.path.ends_with(".zip") && a.sha256.len() == 64);
     }
+    let pins: std::collections::BTreeMap<String, Vec<Archive>> =
+        serde_json::from_str(include_str!("../../../../tools/esp32-archives.json")).unwrap();
+    for a in pins.values().flatten() {
+        assert!(a.to.starts_with("data/packages/esp32/") && a.path.starts_with("/espressif/"), "{}", a.path);
+        assert!([".zip", ".tar.gz"].iter().any(|end| a.path.ends_with(end)) && a.sha256.len() == 64);
+    }
     assert_eq!(Part::Helper.download_list().matches("https://github.com/clangd/").count(), 1);
-    let list = Part::Compiler.download_list();
+    let list = Part::BASE.download_list();
     assert_eq!(list.matches("https://downloads.arduino.cc/").count(), 8, "{list}");
-    assert!(Part::Compiler.download_size() > 50_000_000);
+    assert!(Part::BASE.download_size() > 50_000_000);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn esp32_needs_nine_archives() {
+    let part = Part::Compiler(Family::Esp32);
+    assert_eq!(part.download_list().matches("https://github.com/espressif/").count(), 9);
+    assert_eq!(size(part.download_size()), "1.4 GB");
+    assert_eq!(size(Part::BASE.download_size()), "74 MB");
 }
 
 #[test]
 #[ignore = "network: downloads the compiler into a new SIFLUX_TOOLS"]
 fn installs_from_arduino() {
     let root = PathBuf::from(env::var_os("SIFLUX_TOOLS").expect("set SIFLUX_TOOLS to a new folder"));
-    assert_eq!(Status::inspect(Ok(root.clone())).offer, Some(Part::Compiler));
-    really_install(Part::Compiler, &root);
+    assert!(matches!(State::of(Part::BASE, &root), State::Missing));
+    really_install(Part::BASE, &root);
     inspect(&root).unwrap();
 }
 
@@ -218,9 +324,18 @@ fn installs_the_code_helper() {
     assert!(language::is_installed(&root));
 }
 
+#[test]
+#[ignore = "network: downloads the ESP32 compiler into a SIFLUX_TOOLS that has the Arduino compiler"]
+fn installs_for_esp32() {
+    let root = PathBuf::from(env::var_os("SIFLUX_TOOLS").expect("set SIFLUX_TOOLS to a folder with the compiler"));
+    let part = Part::Compiler(Family::Esp32);
+    really_install(part, &root);
+    assert!(matches!(State::of(part, &root), State::Ready));
+}
+
 fn really_install(part: Part, root: &Path) {
     let folder = env::var_os("SIFLUX_ARCHIVES").map(PathBuf::from);
-    let mut job = Job::start(part, root, folder.as_deref()).unwrap();
+    let mut job = Job::install(vec![part], root, folder.as_deref()).unwrap();
     let mut last = String::new();
     while !job.poll().unwrap() {
         let message = job.message();
@@ -230,5 +345,5 @@ fn really_install(part: Part, root: &Path) {
         }
         thread::sleep(Duration::from_millis(50));
     }
-    assert!(folder.is_some() || job.received() == part.download_size());
+    assert!(folder.is_some() || job.received() == job.size);
 }

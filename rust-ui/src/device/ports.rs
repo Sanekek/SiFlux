@@ -1,6 +1,9 @@
 use crate::theme::{self, BORDER, FIELD, INK, MUTED, SEP, TEAL, dialog_header, rgb, text};
 use eframe::egui::*;
-use embedded_lab::desktop::ports::{Inventory, Port, discover};
+use embedded_lab::desktop::{
+    Board, Setting,
+    ports::{Inventory, Port, discover},
+};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -16,10 +19,16 @@ pub enum HeaderIcon {
 
 pub fn friendly_bridge(port: &Port) -> &str {
     match (port.vendor, port.product) {
-        (0x2341, _) | (0x2a03, _) => "Arduino USB-CDC",
+        (0x2341 | 0x2a03, 0x8036) => "Arduino Leonardo",
+        (0x2341 | 0x2a03, 0x0036) => "Leonardo bootloader",
+        (0x2341 | 0x2a03, 0x8037 | 0x8237) => "Arduino Micro",
+        (0x2341 | 0x2a03, 0x0037 | 0x0237) => "Micro bootloader",
+        (0x2341 | 0x2a03, _) => "Arduino USB-CDC",
         (0x1a86, 0x7523) | (0x1a86, 0x5523) | (0x1a86, 0x55d4) => "CH340 USB-Serial",
         (0x10c4, 0xea60) | (0x10c4, 0xea70) => "CP210x USB-UART",
         (0x0403, _) => "FTDI USB-Serial",
+        (0x303a, 0x1001) => "ESP32 built-in USB",
+        (0x303a, 0x1002) => "ESP USB Bridge",
         (0x303a, _) => "ESP32 USB-Serial",
         (0x067b, _) => "Prolific USB-Serial",
         _ => match port.driver.as_deref() {
@@ -31,6 +40,20 @@ pub fn friendly_bridge(port: &Port) -> &str {
             Some(driver) => driver,
             None => "Unknown USB bridge",
         },
+    }
+}
+
+/// Why the Serial monitor stays empty on this port, if the settings of the board send Serial elsewhere.
+pub fn serial_hint(board: Board, port: &Port) -> Option<&'static str> {
+    let built_in = board.chosen(Setting::Serial)?.id == "cdc";
+    match (built_in, port.vendor == 0x303a && port.product != 0x1002) {
+        (false, true) => Some(
+            "Serial goes to the USB-UART chip, not to this port. To see it here, set Serial to Built-in USB in the board settings before the upload.",
+        ),
+        (true, false) => Some(
+            "Serial goes to the built-in USB, not to this port. To see it here, set Serial to USB-UART chip in the board settings before the upload.",
+        ),
+        _ => None,
     }
 }
 

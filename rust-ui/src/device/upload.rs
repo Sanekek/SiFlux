@@ -1,7 +1,7 @@
 //! Operator-only physical upload flow. Build trust never grants device consent.
 use crate::{
     App, Dialog, Result,
-    device::ports::{HeaderIcon, Ports, action_button, friendly_bridge, modal_header, target_card},
+    device::ports::{HeaderIcon, Ports, action_button, friendly_bridge, modal_header, serial_hint, target_card},
     project::Snapshot,
     theme::{INK, MUTED, PAPER, SEP, TEAL, rgb},
 };
@@ -72,10 +72,8 @@ impl App {
             return;
         }
         if !embedded_lab::desktop::supports_upload(self.board().id) {
-            self.dialog = Some(Dialog::Info(
-                "Upload unavailable",
-                "Choose a supported classic AVR or ESP32 board in the board picker.",
-            ));
+            self.dialog =
+                Some(Dialog::Info("Upload unavailable", "Choose an AVR or ESP32 board in the board picker."));
             return;
         }
         if self.monitor.release_physical() {
@@ -480,11 +478,12 @@ struct ConfirmTarget<'a> {
     board: Board,
     port: &'a Port,
     location: &'a str,
+    reconnects: bool,
     manifest: &'a serde_json::Value,
 }
 
 fn confirmation(ui: &mut Ui, target: &ConfirmTarget<'_>, checked: &mut bool, details: &mut bool) -> Choice {
-    let ConfirmTarget { sketch, board, port, location, manifest } = *target;
+    let ConfirmTarget { sketch, board, port, location, reconnects, manifest } = *target;
     let regions = manifest["regions"].as_array().map(Vec::as_slice).unwrap_or_default();
     let esp = manifest["chip_id"].is_u64();
     let mcu = manifest["mcu"].as_str().unwrap_or_default();
@@ -502,14 +501,14 @@ fn confirmation(ui: &mut Ui, target: &ConfirmTarget<'_>, checked: &mut bool, det
     rows.extend(board.summary().map(|settings| ("Settings", settings, false)));
     target_card(ui, &rows);
 
-    ui.label(
-        RichText::new(format!(
-            "Replaces the sketch on {} and restarts the board. Close other serial tools first.",
-            board.label()
-        ))
-        .color(MUTED)
-        .size(12.),
+    let restart = if reconnects { "board, which may reconnect once on this USB port" } else { "board" };
+    let replaces = format!(
+        "Replaces the sketch on {} and restarts the {restart}. Close other serial tools first.",
+        board.label()
     );
+    for note in std::iter::once(replaces.as_str()).chain(serial_hint(board, port)) {
+        ui.label(RichText::new(note).color(MUTED).size(12.));
+    }
 
     let toggle_label = format!(
         "{} Firmware & USB details ({mcu}, SHA-256{})",
@@ -533,7 +532,7 @@ fn confirmation(ui: &mut Ui, target: &ConfirmTarget<'_>, checked: &mut bool, det
                     ui.spacing_mut().item_spacing.y = 4.;
                     ui.label(
                         RichText::new(format!(
-                            "Bridge: {:04x}:{:04x} · {} · Serial: {}",
+                            "USB: {:04x}:{:04x} · {} · Serial: {}",
                             port.vendor,
                             port.product,
                             port.driver.as_deref().unwrap_or("Unknown"),
@@ -699,8 +698,14 @@ impl Flow {
                         }
                         let (port, location, manifest) = review.target();
                         let sketch = app.project.main();
-                        let target =
-                            ConfirmTarget { sketch: &sketch, board: review.board(), port, location, manifest };
+                        let target = ConfirmTarget {
+                            sketch: &sketch,
+                            board: review.board(),
+                            port,
+                            location,
+                            reconnects: review.may_reconnect(),
+                            manifest,
+                        };
                         match confirmation(ui, &target, checked, details) {
                             Choice::Wait => return true,
                             Choice::Cancel => return false,
@@ -792,6 +797,7 @@ mod tests {
                 board: named("mega2560"),
                 port: &p,
                 location: "1-2",
+                reconnects: false,
                 manifest: &manifest,
             };
             let labels = frame(&ctx, click, |ui| {
@@ -812,7 +818,9 @@ mod tests {
         for expected in ["ttyUSB0", "CH340", "USB 1-2", "253952", "atmega2560"] {
             assert!(find(&labels, expected).y < 520.);
         }
-        assert!(labels.iter().all(|(s, _)| s != "Settings"));
+        assert!(
+            labels.iter().all(|(s, _)| s != "Settings" && !s.contains("reconnect") && !s.contains("Serial goes"))
+        );
         // Expand details to inspect both SHA-256 digests.
         let toggle = find(&labels, "Firmware & USB details");
         let _ = draw(Some(toggle));
@@ -898,6 +906,7 @@ mod tests {
             board: named("esp32:PSRAM=enabled,PartitionScheme=no_ota"),
             port: &p,
             location: "1-2",
+            reconnects: false,
             manifest: &manifest,
         };
         let labels = frame(&ctx, None, |ui| {
@@ -919,5 +928,36 @@ mod tests {
         ] {
             assert!(labels.iter().any(|(s, _)| s.contains(expected)), "{expected} missing in {labels:?}");
         }
+    }
+    #[test]
+    fn built_in_usb_says_what_the_approval_covers_and_where_serial_goes() {
+        let ctx = Context::default();
+        theme::setup(&ctx);
+        let manifest = json!({"mcu": "esp32s3", "chip_id": 9, "regions": []});
+        let native = Port { vendor: 0x303a, product: 0x1001, driver: Some("cdc_acm".into()), ..port() };
+        let labels = |board: &str, port: &Port| {
+            let target = ConfirmTarget {
+                sketch: "Sketch.ino",
+                board: named(board),
+                port,
+                location: "3-1",
+                reconnects: port.vendor == 0x303a,
+                manifest: &manifest,
+            };
+            let labels = frame(&ctx, None, |ui| {
+                let _ = confirmation(ui, &target, &mut false, &mut false);
+            });
+            labels.into_iter().map(|(text, _)| text).collect::<Vec<_>>().join("\n")
+        };
+        let text = labels("esp32s3", &native);
+        assert!(
+            text.contains("may reconnect once on this USB port") && text.contains("ESP32 built-in USB"),
+            "{text}"
+        );
+        assert!(text.contains("Serial goes to the USB-UART chip, not to this port"), "{text}");
+        assert!(!labels("esp32s3:CDCOnBoot=cdc", &native).contains("Serial goes"));
+        assert!(!labels("esp32s3", &port()).contains("Serial goes"));
+        assert!(labels("esp32s3:CDCOnBoot=cdc", &port()).contains("Serial goes to the built-in USB"));
+        assert!(!labels("esp32", &port()).contains("Serial goes"));
     }
 }

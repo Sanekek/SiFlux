@@ -194,6 +194,37 @@ impl Pending {
     }
 }
 
+/// Ask a running Leonardo or Micro sketch to restart into its bootloader. The sketch starts a timer when
+/// its port closes at 1200 baud.
+pub(super) fn touch(device: &Device, authorize: impl Fn() -> Result<()>) -> Result<()> {
+    let physical = open_device_tty(Path::new(SYS), device, true, libc::B1200, authorize)?;
+    set_line(&physical, libc::TIOCM_DTR, false)?;
+    Ok(())
+}
+
+/// Linux creates the port of a new device before it lets its users open it.
+pub(super) fn wait_until_open_is_allowed(device: &Device, authorize: impl Fn() -> Result<()>) -> Result<()> {
+    let node = std::ffi::CString::new(format!("/dev/{}", device.port.tty))?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    // SAFETY: access only reads the path, which ends with a zero.
+    while unsafe { libc::access(node.as_ptr(), libc::R_OK | libc::W_OK) } != 0 && Instant::now() < deadline {
+        authorize()?;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+fn set_line(file: &File, line: libc::c_int, asserted: bool) -> io::Result<()> {
+    let request = if asserted { libc::TIOCMBIS } else { libc::TIOCMBIC };
+    // SAFETY: both requests read one int from the pointer.
+    check(unsafe { libc::ioctl(file.as_raw_fd(), request, &line) })
+}
+
+fn drop_input(file: &File) -> io::Result<()> {
+    // SAFETY: tcflush acts only on the held descriptor's input.
+    check(unsafe { libc::tcflush(file.as_raw_fd(), libc::TCIFLUSH) })
+}
+
 pub(super) struct Relay {
     master: File,
     _slave: File,
@@ -219,9 +250,44 @@ impl Relay {
         std::thread::sleep(Duration::from_micros(100));
         toggle(libc::TIOCMBIC)?;
         std::thread::sleep(Duration::from_millis(100));
-        // SAFETY: tcflush acts only on the held descriptor's input.
-        check(unsafe { libc::tcflush(fd, libc::TCIFLUSH) })?;
+        drop_input(&physical)?;
         Ok(Self { master, _slave: slave, name, physical, tx: Pending::default(), rx: Pending::default() })
+    }
+
+    /// Open the port of a board that already waits for a program.
+    pub fn open_waiting(
+        device: &Device,
+        speed: libc::speed_t,
+        authorize: impl Fn() -> Result<()>,
+    ) -> Result<Self> {
+        let (master, slave, name) = pseudo()?;
+        let physical = open_device_tty(Path::new(SYS), device, true, speed, &authorize)?;
+        drop_input(&physical)?;
+        Ok(Self { master, _slave: slave, name, physical, tx: Pending::default(), rx: Pending::default() })
+    }
+
+    /// Open the built-in USB of an ESP32 chip and restart it in upload mode. The hardware acts on the
+    /// order in which the lines change: DTR alone selects the mode, RTS alone resets.
+    pub fn open_usb_jtag(device: &Device, authorize: impl Fn() -> Result<()>) -> Result<Self> {
+        let relay = Self::open_waiting(device, libc::B115200, &authorize)?;
+        let (dtr, rts) = (libc::TIOCM_DTR, libc::TIOCM_RTS);
+        for (line, asserted, pause) in [
+            (rts, false, 0),
+            (dtr, false, 100),
+            (dtr, true, 100),
+            (rts, true, 0),
+            (dtr, false, 100),
+            (rts, false, 0),
+        ] {
+            authorize()?;
+            set_line(&relay.physical, line, asserted)?;
+            std::thread::sleep(Duration::from_millis(pause));
+        }
+        Ok(relay)
+    }
+
+    pub fn physical(&self) -> &File {
+        &self.physical
     }
 
     /// Open a physical tty exclusively and run the classic ESP32 EN/IO0
@@ -229,12 +295,7 @@ impl Relay {
     pub fn open_esp32(device: &Device, authorize: impl Fn() -> Result<()>) -> Result<Self> {
         let (master, slave, name) = pseudo()?;
         let physical = open_device_tty(Path::new(SYS), device, true, libc::B115200, &authorize)?;
-        let fd = physical.as_raw_fd();
-        let set_line = |line: libc::c_int, asserted: bool| -> io::Result<()> {
-            let req = if asserted { libc::TIOCMBIS } else { libc::TIOCMBIC };
-            // SAFETY: TIOCMBIS/TIOCMBIC read one int from the pointer.
-            check(unsafe { libc::ioctl(fd, req, &line) })
-        };
+        let set_line = |line, asserted| set_line(&physical, line, asserted);
         // Classic esptool default-reset: DTR controls IO0, RTS controls EN (active low).
         set_line(libc::TIOCM_DTR, false)?;
         set_line(libc::TIOCM_RTS, true)?;
@@ -244,8 +305,7 @@ impl Relay {
         set_line(libc::TIOCM_RTS, false)?;
         std::thread::sleep(Duration::from_millis(50));
         set_line(libc::TIOCM_DTR, false)?;
-        // SAFETY: tcflush acts only on the held descriptor's input.
-        check(unsafe { libc::tcflush(fd, libc::TCIFLUSH) })?;
+        drop_input(&physical)?;
         Ok(Self { master, _slave: slave, name, physical, tx: Pending::default(), rx: Pending::default() })
     }
 
@@ -254,16 +314,10 @@ impl Relay {
     /// Closing a CP2102 bridge mid-burst can leave its USB RX FIFO latched so
     /// the next serial monitor session replays the trailing packet endlessly.
     pub fn esp32_hard_reset(&self) -> io::Result<()> {
-        let fd = self.physical.as_raw_fd();
-        let rts = libc::TIOCM_RTS;
-        let dtr = libc::TIOCM_DTR;
-        // SAFETY: modem control ioctls read one int from the pointer.
-        unsafe {
-            check(libc::ioctl(fd, libc::TIOCMBIC, &dtr))?;
-            check(libc::ioctl(fd, libc::TIOCMBIS, &rts))?;
-            std::thread::sleep(Duration::from_millis(100));
-            check(libc::ioctl(fd, libc::TIOCMBIC, &rts))?;
-        }
+        set_line(&self.physical, libc::TIOCM_DTR, false)?;
+        set_line(&self.physical, libc::TIOCM_RTS, true)?;
+        std::thread::sleep(Duration::from_millis(100));
+        set_line(&self.physical, libc::TIOCM_RTS, false)?;
         self.drain_reset_burst(Duration::from_millis(600), Duration::from_millis(150));
         Ok(())
     }

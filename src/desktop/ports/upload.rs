@@ -13,17 +13,23 @@ use std::{
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
     sync::atomic::Ordering,
+    thread,
     time::{Duration, Instant, SystemTime},
 };
 
 mod avrdude;
 mod esptool;
+mod rom;
+mod route;
 mod stage;
+use route::Route;
 pub use stage::{Interrupted, recover_upload};
 pub(super) mod serial;
 
 pub(super) const SYS: &str = "/sys";
 pub(super) const TTL: Duration = Duration::from_secs(30);
+/// How long a board with built-in USB may take to come back after its restart.
+const RECONNECT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 
 pub(super) struct Device {
     pub(super) port: Port,
@@ -81,6 +87,34 @@ impl Device {
 
     pub(super) fn lock_usb(&self) -> Result<()> {
         self.usb.try_lock().map_err(|_| "USB device busy or exclusive locking unavailable".into())
+    }
+
+    /// The device that took the place of this one on the same USB port, or `None` until it is complete.
+    fn successor(&self, sys: &Path, expected: impl Fn(&Port) -> bool) -> Result<Option<Self>> {
+        let inventory = scan(sys)?;
+        if inventory.truncated || inventory.skipped != 0 {
+            // The files of a new device appear one after the other.
+            return Ok(None);
+        }
+        for port in inventory.ports {
+            let Ok((port, usb, _)) = connection(sys, port.tty) else { return Ok(None) };
+            if usb.file_name() != Some(self.location.as_ref()) {
+                continue;
+            }
+            let Ok(usb) = directory(&usb) else { return Ok(None) };
+            if same(&usb, &self.usb)? {
+                return Ok(None);
+            }
+            if !expected(&port) {
+                return Err(format!(
+                    "The board did not come back as expected: USB device {:04x}:{:04x} appeared on its port. Check the board and choose its port again.",
+                    port.vendor, port.product
+                )
+                .into());
+            }
+            return Self::identify(sys, &port).map(Some);
+        }
+        Ok(None)
     }
 }
 
@@ -154,6 +188,7 @@ impl crate::desktop::Operation {
 /// Present all of these details to the local operator before confirmation.
 pub struct Review {
     device: Device,
+    route: Route,
     board: Board,
     manifest: Value,
 }
@@ -161,9 +196,10 @@ pub struct Review {
 impl Review {
     fn prepare(sys: &Path, port: &Port, board: Board, payload: &Payload) -> Result<Self> {
         let manifest = payload.prepare(board)?;
+        let route = route::find(board, payload, port)?;
         let device = Device::identify(sys, port)?;
         device.check(sys)?;
-        Ok(Self { device, board, manifest })
+        Ok(Self { device, route, board, manifest })
     }
 
     pub fn target(&self) -> (&Port, &str, &Value) {
@@ -175,8 +211,14 @@ impl Review {
         self.board
     }
 
+    /// Whether the board may disconnect and come back once during the upload. The approval covers that.
+    pub fn may_reconnect(&self) -> bool {
+        self.route != Route::Bridge
+    }
+
     /// Call only for explicit local confirmation of the physical board at
-    /// this location, possible reset on open, and this exact flash request.
+    /// this location, possible reset on open, this exact flash request, and
+    /// one reconnect of a board with built-in USB.
     pub fn decide(self, decision: Decision) -> Result<Grant> {
         if decision == Decision::Deny {
             return Err("Upload declined".into());
@@ -220,8 +262,8 @@ impl Grant {
         if payload.prepare(review.board)? != review.manifest {
             return Err("Firmware changed after approval. Review the new image.".into());
         }
-        review.device.usb.try_lock().map_err(|_| "USB device busy or exclusive locking unavailable")?;
-        Lease { grant: self, payload }.check(sys)
+        review.device.lock_usb()?;
+        Lease { grant: self, payload, followed: false }.check(sys)
     }
 }
 
@@ -231,6 +273,8 @@ impl Grant {
 pub struct Lease {
     grant: Grant,
     payload: Payload,
+    /// The approval covers one reconnect.
+    followed: bool,
 }
 
 impl Lease {
@@ -242,12 +286,48 @@ impl Lease {
 
     fn validate(&self, sys: &Path) -> Result<()> {
         self.grant.review.device.check(sys)?;
-        // Bound the delay before use, including elapsed time across suspend.
+        self.fresh()
+    }
+
+    /// Bound the delay before use, including elapsed time across suspend.
+    fn fresh(&self) -> Result<()> {
         if self.grant.issued.elapsed() >= TTL || !matches!(self.grant.wall.elapsed(), Ok(elapsed) if elapsed < TTL)
         {
             return Err("Upload approval expired. Review the request again.".into());
         }
         Ok(())
+    }
+
+    /// Go on with the board after its restart: only the expected device, on the same USB port, within
+    /// seconds, and once.
+    fn follow(
+        &mut self,
+        sys: &Path,
+        check: impl Fn() -> Result<()>,
+        expected: impl Fn(&Port) -> bool,
+    ) -> Result<()> {
+        if std::mem::replace(&mut self.followed, true) {
+            return Err("The board disconnected again. Check its cable and choose its port again.".into());
+        }
+        let deadline = Instant::now() + RECONNECT;
+        let device = loop {
+            check()?;
+            self.fresh()?;
+            if let Some(device) = self.grant.review.device.successor(sys, &expected)? {
+                break device;
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "The board did not come back on its USB port within {} seconds. Nothing was written. Press its reset button, then upload again.",
+                    RECONNECT.as_secs()
+                )
+                .into());
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
+        device.lock_usb()?;
+        self.grant.review.device = device;
+        self.validate(sys)
     }
 }
 
@@ -317,15 +397,42 @@ mod tests {
         }
 
         fn connect(&self, name: &str, tty: &str) -> Result<()> {
+            self.plug(name, tty, "1a86:7523")
+        }
+
+        fn plug(&self, name: &str, tty: &str, id: &str) -> Result<()> {
             let usb = self.0.join("devices/usb1").join(name);
             let interface = usb.join(format!("{name}:1.0"));
             let target = interface.join(tty).join("tty").join(tty);
             fs::create_dir_all(&target)?;
-            symlink(target, self.0.join("class/tty").join(tty))?;
+            let (vendor, product) = id.split_once(':').ok_or("Missing colon")?;
+            fs::write(usb.join("idVendor"), vendor)?;
+            fs::write(usb.join("idProduct"), product)?;
             symlink("../../drivers/ch341", interface.join("driver"))?;
-            fs::write(usb.join("idVendor"), "1a86\n")?;
-            fs::write(usb.join("idProduct"), "7523\n")?;
+            symlink(target, self.0.join("class/tty").join(tty))?;
             Ok(())
+        }
+
+        pub(super) fn unplug(&self) -> Result<()> {
+            for tty in fs::read_dir(self.0.join("class/tty"))? {
+                fs::remove_file(tty?.path())?;
+            }
+            let devices = self.0.join("devices/usb1");
+            if devices.exists() {
+                fs::remove_dir_all(devices)?;
+            }
+            Ok(())
+        }
+
+        /// The only device goes away and another one takes its place.
+        pub(super) fn replace(&self, id: &str, serial: Option<&str>) -> Result<()> {
+            self.unplug()?;
+            // Before the port, because a scan could see it without its serial number.
+            fs::create_dir_all(self.0.join(USB))?;
+            if let Some(serial) = serial {
+                fs::write(self.0.join(USB).join("serial"), serial)?;
+            }
+            self.plug("1-2", "ttyUSB0", id)
         }
 
         pub(super) fn review(&self, board: &str) -> Result<Review> {
@@ -335,6 +442,13 @@ mod tests {
                 crate::boards::find(board).ok_or("Unknown board")?,
                 &Payload::Avr { hex: HEX.to_vec(), flash: IMAGE.to_vec() },
             )
+        }
+
+        pub(super) fn approve_for(&self, board: &str, payload: Payload) -> Result<Lease> {
+            let board = crate::boards::find(board).ok_or("Unknown board")?;
+            let review = Review::prepare(&self.0, &scan(&self.0)?.ports[0], board, &payload)?;
+            assert!(review.may_reconnect());
+            review.decide(Decision::ConfirmBoardResetAndUpload)?.acquire(&self.0, payload)
         }
 
         pub(super) fn approve(&self) -> Result<Grant> {
@@ -363,6 +477,7 @@ mod tests {
         let sys = Fake::new()?;
         assert!(sys.review("leonardo").is_err());
         let review = sys.review("uno")?;
+        assert!(!review.may_reconnect());
         assert_eq!(review.target().2["mcu"], "atmega328p");
         assert!(review.decide(Decision::Deny).is_err());
         let mut expired = sys.approve()?;
@@ -410,6 +525,101 @@ mod tests {
         let grant = sys.approve()?;
         fs::write(sys.0.join(USB).join("serial"), "replaced")?;
         assert!(grant.acquire(&sys.0, Payload::Avr { hex: HEX.to_vec(), flash: IMAGE.to_vec() }).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_restarted_board_is_followed_once_and_only_on_its_port() -> Result<()> {
+        const SKETCH: &str = "2341:8036";
+        const BOOTLOADER: &str = "2341:0036";
+        // The lease that follows while `change` happens, and what came of it.
+        let follow = |sys: &Fake, change: &(dyn Fn() + Sync)| -> Result<(Lease, Result<()>)> {
+            sys.replace(SKETCH, None)?;
+            let grant = sys.review("leonardo")?.decide(Decision::ConfirmBoardResetAndUpload)?;
+            let mut lease = grant.acquire(&sys.0, Payload::Avr { hex: HEX.to_vec(), flash: IMAGE.to_vec() })?;
+            let result = thread::scope(|scope| {
+                scope.spawn(|| {
+                    thread::sleep(Duration::from_millis(100));
+                    change();
+                });
+                let leonardo = lease.grant.review.board;
+                lease.follow(&sys.0, || Ok(()), |port| route::bootloader(leonardo, port))
+            });
+            Ok((lease, result))
+        };
+        let sys = Fake::new()?;
+        let fails = |change: &(dyn Fn() + Sync)| follow(&sys, change).unwrap().1.unwrap_err().to_string();
+
+        let (mut lease, result) = follow(&sys, &|| sys.replace(BOOTLOADER, None).unwrap())?;
+        result?;
+        assert_eq!(lease.grant.review.target().0.product, 0x0036);
+        lease.validate(&sys.0)?;
+        // The lock moved to the new device, and a second restart is not covered.
+        assert!(Device::identify(&sys.0, &scan(&sys.0)?.ports[0])?.lock_usb().is_err());
+        sys.replace(BOOTLOADER, None)?;
+        assert!(lease.validate(&sys.0).is_err());
+        let again = lease.follow(&sys.0, || Ok(()), |_| true).unwrap_err().to_string();
+        assert!(again.contains("disconnected again"), "{again}");
+        drop(lease);
+
+        for id in ["2341:0037", SKETCH, "1a86:7523"] {
+            let error = fails(&|| sys.replace(id, None).unwrap());
+            assert!(error.contains(&format!("{id} appeared")), "{error}");
+        }
+        let link = || {
+            let target = sys.0.join(USB).join("1-2:1.0/ttyUSB0/tty/ttyUSB0");
+            fs::create_dir_all(&target).unwrap();
+            symlink(target, sys.0.join("class/tty/ttyUSB0")).unwrap();
+        };
+        let changes: [&(dyn Fn() + Sync); 4] = [
+            // Nothing happens, or the board only goes away.
+            &|| {},
+            &|| sys.unplug().unwrap(),
+            // The same kind of board on another USB port.
+            &|| {
+                sys.unplug().unwrap();
+                sys.plug("1-3", "ttyUSB0", BOOTLOADER).unwrap();
+            },
+            // Linux never finishes it.
+            &|| {
+                sys.unplug().unwrap();
+                link();
+            },
+        ];
+        for change in changes {
+            let error = fails(change);
+            assert!(error.contains("did not come back") && error.contains("Nothing was written"), "{error}");
+        }
+        // Two boards wait on two ports. SiFlux cannot tell them apart, so it stops.
+        let error = fails(&|| {
+            sys.unplug().unwrap();
+            sys.plug("1-3", "ttyUSB1", BOOTLOADER).unwrap();
+            sys.plug("1-2", "ttyUSB0", BOOTLOADER).unwrap();
+        });
+        assert!(error.contains("Indistinguishable"), "{error}");
+        // A device that Linux still sets up counts once it is complete.
+        let (_, result) = follow(&sys, &|| {
+            sys.unplug().unwrap();
+            link();
+            thread::sleep(Duration::from_millis(150));
+            fs::write(sys.0.join(USB).join("idVendor"), "2341").unwrap();
+            symlink("../../drivers/cdc_acm", sys.0.join(USB).join("1-2:1.0/driver")).unwrap();
+            fs::write(sys.0.join(USB).join("idProduct"), "0036").unwrap();
+        })?;
+        result?;
+
+        sys.replace(SKETCH, None)?;
+        let lease = || -> Result<Lease> {
+            let grant = sys.review("leonardo")?.decide(Decision::ConfirmBoardResetAndUpload)?;
+            grant.acquire(&sys.0, Payload::Avr { hex: HEX.to_vec(), flash: IMAGE.to_vec() })
+        };
+        let mut expired = lease()?;
+        expired.grant.issued -= TTL;
+        let error = expired.follow(&sys.0, || Ok(()), |_| true).unwrap_err().to_string();
+        assert!(error.contains("expired"), "{error}");
+        drop(expired);
+        let error = lease()?.follow(&sys.0, || Err("cancelled".into()), |_| true).unwrap_err().to_string();
+        assert!(error.contains("cancelled"), "{error}");
         Ok(())
     }
 

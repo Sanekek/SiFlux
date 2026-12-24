@@ -1,6 +1,17 @@
-//! Classic serial-bootloader AVR application images. The enclosing build record supplies
+//! AVR application images for the bootloaders of Arduino. The enclosing build record supplies
 //! run, source, tool and board identities. No device authority is issued here.
 use super::{Board, Result, Value, json, sha};
+
+/// What makes the bootloader listen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Start {
+    /// The USB-UART chip holds the reset line for 250 ms.
+    LongPulse,
+    /// The same for 50 ms.
+    ShortPulse,
+    /// The chip is the USB device itself. A sketch restarts it when its port closes at 1200 baud.
+    Touch,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct UploadSpec {
@@ -8,11 +19,10 @@ pub(crate) struct UploadSpec {
     pub protocol: &'static str,
     pub baud: u32,
     pub extended_hex: bool,
-    pub long_reset_pulse: bool,
+    pub start: Start,
 }
 
 /// Verified against Arduino AVR 1.8.8 boards.txt.
-/// Native-USB boards (Leonardo/Micro) use 1200 bps touch re-enumeration and are excluded here.
 pub(crate) const fn upload_spec(id: &str) -> Option<UploadSpec> {
     match id.as_bytes() {
         b"uno" => Some(UploadSpec {
@@ -20,42 +30,49 @@ pub(crate) const fn upload_spec(id: &str) -> Option<UploadSpec> {
             protocol: "arduino",
             baud: 115200,
             extended_hex: false,
-            long_reset_pulse: true,
+            start: Start::LongPulse,
         }),
         b"nano" | b"mini" => Some(UploadSpec {
             mcu: "atmega328p",
             protocol: "arduino",
             baud: 115200,
             extended_hex: false,
-            long_reset_pulse: true,
+            start: Start::LongPulse,
         }),
         b"nano-old" | b"pro" | b"pro328-8" | b"diecimila" | b"lilypad" | b"fio" => Some(UploadSpec {
             mcu: "atmega328p",
             protocol: "arduino",
             baud: 57600,
             extended_hex: false,
-            long_reset_pulse: true,
+            start: Start::LongPulse,
         }),
         b"nano168" | b"pro168" | b"pro168-8" | b"mini168" | b"diecimila168" | b"lilypad168" => Some(UploadSpec {
             mcu: "atmega168",
             protocol: "arduino",
             baud: 19200,
             extended_hex: false,
-            long_reset_pulse: true,
+            start: Start::LongPulse,
         }),
         b"mega2560" => Some(UploadSpec {
             mcu: "atmega2560",
             protocol: "wiring",
             baud: 115200,
             extended_hex: true,
-            long_reset_pulse: false,
+            start: Start::ShortPulse,
         }),
         b"mega1280" => Some(UploadSpec {
             mcu: "atmega1280",
             protocol: "arduino",
             baud: 57600,
             extended_hex: true,
-            long_reset_pulse: true,
+            start: Start::LongPulse,
+        }),
+        b"leonardo" | b"micro" => Some(UploadSpec {
+            mcu: "atmega32u4",
+            protocol: "avr109",
+            baud: 57600,
+            extended_hex: false,
+            start: Start::Touch,
         }),
         _ => None,
     }

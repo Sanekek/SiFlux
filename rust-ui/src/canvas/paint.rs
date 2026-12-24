@@ -386,7 +386,11 @@ impl Canvas {
                     .filter(|_| !uno && kind != "Junction")
                     .chain(part.pins.iter().filter(|_| uno).map(|(pin, (at, out))| {
                         // A board pin lies between its label and the start of its wire.
-                        let (label, end) = (*at - *out * 74., *at + *out * 8.);
+                        let label = pin.strip_prefix("uno.").unwrap_or(pin);
+                        let name = printed(&self.info, label);
+                        let small = if name == label { 0. } else { 0.5 + 0.7 * label.len() as f32 };
+                        let reach = 56. + 4.2 * (name.len() as f32 + small);
+                        let (label, end) = (*at - *out * reach.max(74.), *at + *out * 8.);
                         (
                             Rect::from_two_pos(label, end).expand2(vec2(1. - out.x.abs(), 1. - out.y.abs()) * 10.),
                             pin,
@@ -477,8 +481,20 @@ impl Canvas {
                         && compact
                     {
                         let angle = if part.angle % 180 == 0 { 0. } else { -std::f32::consts::FRAC_PI_2 };
-                        let galley =
-                            p.layout_no_wrap(label.into(), FontId::monospace((14. * z).max(9.).min(24. * z)), ink);
+                        let size = (14. * z).max(9.).min(24. * z);
+                        let name = printed(&self.info, label);
+                        let mut words = text::LayoutJob::default();
+                        words.append(name, 0., TextFormat::simple(FontId::monospace(size), ink));
+                        if name != label {
+                            // Sketches and examples use either name.
+                            let small = FontId::monospace(size * 0.7);
+                            let format = TextFormat {
+                                valign: Align::Center,
+                                ..TextFormat::simple(small, ink.gamma_multiply(0.6))
+                            };
+                            words.append(label, 4. * z, format);
+                        }
+                        let galley = p.layout_job(words);
                         let start = pt + shift * z - emath::Rot2::from_angle(angle) * galley.size() * 0.5;
                         p.add(epaint::TextShape::new(start, galley, ink).with_angle(angle));
                         continue;

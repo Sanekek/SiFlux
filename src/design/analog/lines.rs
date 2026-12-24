@@ -110,12 +110,6 @@ impl Wiring<'_> {
     }
 }
 
-/// `D10` comes after `D2`, and analog inputs come last.
-fn order(pin: &str) -> (bool, u32) {
-    let digits: String = pin.chars().filter(char::is_ascii_digit).collect();
-    (pin.starts_with("uno.A"), digits.parse().unwrap_or(u32::MAX))
-}
-
 /// Outputs first, then inputs, then what people set, then all other parts. `settable` tells whether
 /// a person can set a part.
 pub(super) fn lines(
@@ -128,7 +122,7 @@ pub(super) fn lines(
     let mut lines = vec![];
     let mut placed: BTreeSet<String> = BTreeSet::new();
     let mut pins: Vec<_> = roles.iter().collect();
-    pins.sort_by_key(|(pin, _)| order(pin));
+    pins.sort_by_key(|(pin, _)| pin_order(&graph.parts["uno"], pin));
     let output = |role: &Role| matches!(role, Role::Output);
     for (pin, _) in pins.iter().filter(|(_, role)| output(role)) {
         let Some(net) = wiring.net_of(pin) else { continue };

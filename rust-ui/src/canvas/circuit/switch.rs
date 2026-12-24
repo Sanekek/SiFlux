@@ -76,15 +76,14 @@ fn word(drive: Drive) -> &'static str {
 pub(super) fn mode(
     ui: &Ui,
     rect: Rect,
-    pin: &str,
+    name: &str,
     shown: Drive,
     options: &[Drive],
     framed: bool,
     enabled: bool,
 ) -> Option<Drive> {
     let choice = options.len() > 1;
-    let response = ui.interact(rect, ui.id().with((pin, "mode")), sense(enabled && choice));
-    let name = title(pin);
+    let response = ui.interact(rect, ui.id().with((name, "mode")), sense(enabled && choice));
     response.widget_info(|| {
         WidgetInfo::labeled(WidgetType::ComboBox, enabled && choice, format!("{name} {}", word(shown)))
     });

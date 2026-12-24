@@ -202,11 +202,12 @@ fn connected(nets: &Nets, a: &str, b: &str) -> bool {
 fn wiring_issue(nets: &Nets, parts: &BTreeMap<String, String>, kind: &str) -> Option<String> {
     let board = board_context(kind);
     for net in nets {
-        let signals: Vec<&str> = net
+        let signals: Vec<String> = net
             .iter()
             .filter_map(|pin| {
                 let (id, label) = pin.split_once('.')?;
-                (id == "uno" && (label.starts_with(['D', 'A']) || label.starts_with("GPIO"))).then_some(label)
+                (id == "uno" && (label.starts_with(['D', 'A']) || label.starts_with("GPIO")))
+                    .then(|| pin_name(kind, pin))
             })
             .collect();
         if signals.len() > 1 {
@@ -794,8 +795,10 @@ impl Design {
         let board = board_context(&self.parts["uno"]);
         let aliases = adc_pins(wiring_board(&self.parts["uno"]).unwrap_or_default());
         let mut choices = pin_choices(&self.parts["uno"]);
-        if !aliases.is_empty() {
-            choices += &format!(" or A0–A{} for analog inputs", aliases.len() - 1);
+        match aliases.len() {
+            0 => {}
+            1 => choices += " or A0 for an analog input",
+            n => choices += &format!(" or A0–A{} for analog inputs", n - 1),
         }
         if self.esp_adc.len() > 16 {
             return Err("Select at most 16 ESP ADC inputs".into());
@@ -865,6 +868,12 @@ impl Design {
                 };
                 if !available.contains(&label) {
                     let hint = if id == "uno" { choices.as_str() } else { "a valid terminal label for that part" };
+                    if id == "uno" && flash_pin(&self.parts["uno"], label) {
+                        return Err(format!(
+                            "The flash memory of {board} needs {label}. Fix: use another pin ({hint})."
+                        )
+                        .into());
+                    }
                     return Err(format!(
                         "Unknown pin {pin} on {board} · {label} is not available on this board. Fix: use a valid pin ({hint})."
                     ).into());
@@ -891,6 +900,11 @@ impl Design {
                 return Err(format!("A{n} and D{d} share one pin on {board}. Use only one name.").into());
             }
         }
+        let kind = self.parts["uno"].as_str();
+        let pin_names: BTreeMap<_, _> =
+            board_pins.iter().filter_map(|pin| Some((pin, printed_name(kind, pin)?))).collect();
+        let pin_notes: BTreeMap<_, _> =
+            board_pins.iter().filter_map(|pin| Some((pin, pin_note(kind, pin)?))).collect();
         nets.sort();
         // All contacts closed, with every slide switch on either side.
         let closed = ["1", "2"].map(|side| {
@@ -941,7 +955,7 @@ impl Design {
             parts.push(json!({"controls":self.controls}));
         }
         Ok(
-            json!({"graph":self,"pin_aliases":pin_aliases,"pins":pins,"nets":nets,"ready":plan.is_some(),"interactive":plan,"issue":issue.unwrap_or_default(),
+            json!({"graph":self,"pin_aliases":pin_aliases,"pin_names":pin_names,"pin_notes":pin_notes,"pins":pins,"nets":nets,"ready":plan.is_some(),"interactive":plan,"issue":issue.unwrap_or_default(),
             "connectivity_sha256":sha(identity.to_string().as_bytes())}),
         )
     }

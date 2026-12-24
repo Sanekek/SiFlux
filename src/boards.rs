@@ -50,11 +50,20 @@ pub(crate) enum Layout {
     Micro,
 }
 
+/// What an ESP8266 is soldered to. It gives the pins their names, and some of them a resistor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Carrier {
+    NodeMcu,
+    D1Mini,
+    /// A module such as an ESP-12, without anything else.
+    Bare,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pins {
     Avr(Layout),
     Esp32(u16), // Application image chip ID
-    Esp8266,
+    Esp8266(Carrier),
 }
 
 /// One that SiFlux can build for, with the settings of the one that the user has.
@@ -76,7 +85,7 @@ impl Board {
         match self.pins {
             Pins::Avr(_) => Family::Avr,
             Pins::Esp32(_) => Family::Esp32,
-            Pins::Esp8266 => Family::Esp8266,
+            Pins::Esp8266(_) => Family::Esp8266,
         }
     }
 
@@ -149,7 +158,7 @@ const BOARDS: &[Board] = &[
     profile("lolin32", "WEMOS LOLIN32", "", "esp32:esp32:lolin32", 1310720, Pins::Esp32(0)),
 
     // The flash limits come from the linker scripts for 4 MB with 2 MB of files, and 1 MB with 64 KB of files.
-    profile("nodemcu", "NodeMCU 1.0", "", "esp8266:esp8266:nodemcuv2", 1044464, Pins::Esp8266),
-    profile("d1-mini", "LOLIN (WEMOS) D1 mini", "", "esp8266:esp8266:d1_mini", 1044464, Pins::Esp8266),
-    profile("esp8266", "Generic ESP8266 Module", "", "esp8266:esp8266:generic", 958448, Pins::Esp8266),
+    profile("nodemcu", "NodeMCU 1.0", "", "esp8266:esp8266:nodemcuv2", 1044464, Pins::Esp8266(Carrier::NodeMcu)),
+    profile("d1-mini", "LOLIN (WEMOS) D1 mini", "", "esp8266:esp8266:d1_mini", 1044464, Pins::Esp8266(Carrier::D1Mini)),
+    profile("esp8266", "Generic ESP8266 Module", "", "esp8266:esp8266:generic", 958448, Pins::Esp8266(Carrier::Bare)),
 ];

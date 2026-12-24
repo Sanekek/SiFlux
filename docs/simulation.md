@@ -36,12 +36,37 @@ ESP32 profiles: `esp32`, `esp32cam`, `nodemcu-32s`, `esp32doit-devkit-v1`,
 R4 are unsupported.
 
 ESP8266 profiles: `nodemcu`, `d1-mini`, `esp8266` (a module without a board). SiFlux
-builds for them and calculates their circuits, but has no simulator for them. The
-wiring names their pins by GPIO number and does not offer A0 yet.
+builds for them and calculates their circuits, but has no simulator for them. See
+[ESP8266 pins](#esp8266-pins).
 
 The [settings of a board](desktop.md#board-settings) do not reach the simulator.
 It always has 4 MB of flash, no PSRAM and Serial on UART0. App space stays if it
 fits into 4 MB. Otherwise a program gets 3 MB.
+
+### ESP8266 pins
+
+The wiring shows the names that NodeMCU and D1 mini print beside their pins, and
+the GPIO numbers of the chip next to them. Both work in the pin search and in
+assistant replies. The saved project has the GPIO number. The bare module has
+numbers only, as printed on it.
+
+| D0 | D1 | D2 | D3 | D4 | D5 | D6 | D7 | D8 | RX | TX |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| GPIO16 | 5 | 4 | 0 | 2 | 14 | 12 | 13 | 15 | 3 | 1 |
+
+Sketches have these names too, but for NodeMCU they call RX and TX `D9` and `D10`.
+
+- The chip reads GPIO0, GPIO2 and GPIO15 when it starts. GPIO0 and GPIO2 must be
+  HIGH, GPIO15 LOW, and nothing may hold GPIO1 (Serial TX) LOW. The
+  [circuit check](#circuit-check) warns about parts that can pull them the other way.
+  It does not check pins without a wire: a bare module needs a resistor from GPIO15 to
+  GND, unless it has one inside.
+- On NodeMCU and D1 mini a button from GPIO15 to GND always reads LOW, because the
+  resistor of the board is stronger than the pull-up of the chip.
+- GPIO6 to GPIO11 belong to the flash memory. The wiring does not offer them.
+- A0 is the only analog input. The chip measures 0 to 1 V. NodeMCU and D1 mini
+  have a divider before it, so there A0 reads 0 to 3.2 V and takes 3.3 V.
+- GPIO16 has no interrupts and no pull-up, but a pull-down (`INPUT_PULLDOWN_16`).
 
 ## Digital wiring
 
@@ -54,7 +79,7 @@ but can still be edited and built.
 | GND | None | `INPUT_PULLUP` | HIGH → LOW |
 | GND | To supply | `INPUT` | HIGH → LOW |
 | Supply | To GND | `INPUT` | LOW → HIGH |
-| Supply | None | `INPUT_PULLDOWN` (ESP32 only) | LOW → HIGH |
+| Supply | None | `INPUT_PULLDOWN` (ESP32), `INPUT_PULLDOWN_16` (GPIO16 of ESP8266) | LOW → HIGH |
 
 - Supply is 5 V, or 3.3 V on ESP, Fio and the 8 MHz Pro boards.
 - Classic ESP32 GPIO34–39 are input-only and need external pulls. S2 GPIO46 is
@@ -182,8 +207,10 @@ A plot covers up to 96 nets and 2,048 samples with a three-second budget. It use
 fixed-step backward Euler, so sharp edges can be missed.
 
 The solver has ideal supplies, 25 Ω pin drivers, 30 kΩ pull-ups (45 kΩ on ESP32, 50 kΩ on ESP8266)
-and 0.7 V diodes (Schottky 0.3 V). Fuses open at once without a thermal model.
-LED brightness and sound pressure are not modeled.
+and 0.7 V diodes (Schottky 0.3 V). NodeMCU and D1 mini add their own resistors:
+12 kΩ to 3V3 at GPIO0 and GPIO2, 12 kΩ to GND at GPIO15, and 320 kΩ to GND at A0.
+Fuses open at once without a thermal model. LED brightness and sound pressure are
+not modeled.
 
 ### Circuit check
 
@@ -195,6 +222,8 @@ every state that the circuit can reach, and the circuit may be unfinished.
   closed, and sliders at five positions of their range. The wiring decides what a
   pin is for, not the sketch. Parts that share only GND or a supply are checked
   apart. A group with more than 1,024 states is sampled, and `complete` is false.
+- **Start-up** of an ESP8266 is one more case: every pin is an input, and the pins
+  that [decide how it starts](#esp8266-pins) must have the right level.
 - **Lines** say which parts belong to which pin. Parts in series share one.
 - **Loose ends** are listed. Everything else keeps its values, and a voltage that
   nothing sets has none.
@@ -213,6 +242,7 @@ prove that a circuit is safe.
 | All ESP32 pins | | 1.2 A, S2 1.8, S3 1.5, C3 and C6 1 | Chip datasheet |
 | ESP8266 pin | | 12 mA | Chip datasheet |
 | Voltage at a pin | GND to supply | 0.5 V beyond, ESP32 and ESP8266 0.3 V | Chip datasheet |
+| A0 of NodeMCU and D1 mini, of a bare ESP8266 | | 3.3 V, 1 V | Schematics of the boards, chip datasheet |
 | 3V3 of Uno, Nano, Mega, Leonardo, Micro, Duemilanove | | 50 mA | Arduino pinouts |
 | 5V of the same boards | 500 mA | | USB 2.0 |
 | LED, RGB LED | 20 mA | 30 mA, 25 mA | Kingbright WP7113, WP154A4 |

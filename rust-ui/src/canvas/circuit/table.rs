@@ -37,10 +37,10 @@ fn label<'a>(row: &Row<'a>) -> &'a str {
 }
 
 /// Words for the button of a repair.
-fn action(change: &Change) -> String {
+fn action(info: &Value, change: &Change) -> String {
     match change {
         Change::Ohms { ohms, .. } => format!("Use {}", quantity(f64::from(*ohms), "Ω")),
-        Change::Wire { to, .. } => format!("Connect to {}", title(to)),
+        Change::Wire { to, .. } => format!("Connect to {}", title(info, to)),
         Change::Drive { drive: Drive::PullDown, .. } => "Use pull-down".into(),
         Change::Drive { .. } => "Use pull-up".into(),
     }
@@ -215,7 +215,7 @@ impl Circuit {
     }
 
     /// What is wrong with a row and what to do. A selected one also has its voltages and limits.
-    fn details(&self, row: &Row, input: bool, selected: bool) -> Vec<(String, Color32)> {
+    fn details(&self, info: &Value, row: &Row, input: bool, selected: bool) -> Vec<(String, Color32)> {
         let mut lines: Vec<(String, Color32)> = vec![];
         for (at, finding) in row.findings.iter().enumerate() {
             let repeated = row.findings[..at].iter().any(|other| other.fix == finding.fix);
@@ -232,7 +232,7 @@ impl Circuit {
         match row.pin {
             Some(pin) if !parts.is_empty() => {
                 let (sign, between) = if input { ("←", ", ") } else { ("→", " → ") };
-                facts.push(format!("{} {sign} {}", title(pin), parts.join(between)));
+                facts.push(format!("{} {sign} {}", title(info, pin), parts.join(between)));
             }
             _ if parts.len() > 1 => facts.push(parts.join(" → ")),
             _ => (),
@@ -248,7 +248,7 @@ impl Circuit {
             for net in &values.nets {
                 let Some(volts) = net.volts else { continue };
                 let against =
-                    net.zero.as_ref().map(|zero| format!(" against {}", title(zero))).unwrap_or_default();
+                    net.zero.as_ref().map(|zero| format!(" against {}", title(info, zero))).unwrap_or_default();
                 for terminal in net.pins.iter().filter_map(|pin| pin.strip_prefix(&prefix)) {
                     levels.push(format!("{terminal} at {}{against}", level(volts)));
                 }
@@ -268,7 +268,7 @@ impl Circuit {
             let loads = self.check.value().into_iter().flat_map(|check| &check.loads);
             for load in loads.filter(|load| load.unit != most.unit && row.names.contains(&load.subject.as_str())) {
                 if let Some(limit) = load.limit() {
-                    let name = title(&load.subject);
+                    let name = title(info, &load.subject);
                     facts.push(format!("{name} {} of {}", amount(load), quantity(limit, load.unit)));
                 }
             }
@@ -280,7 +280,7 @@ impl Circuit {
     }
 
     /// The line at the bottom while no row is selected and nothing is wrong.
-    fn summary(&self) -> String {
+    fn summary(&self, info: &Value) -> String {
         let loads = self.values.value().map(|values| &values.loads[..]).unwrap_or_default();
         let total = |subject: &str| {
             let load = loads.iter().find(|load| load.subject == subject)?;
@@ -288,7 +288,7 @@ impl Circuit {
             Some(match subject {
                 "uno" if load.value < 0. => format!("All pins together take in {of}."),
                 "uno" => format!("All pins together give {of}."),
-                _ => format!("{} supplies {of}.", title(subject)),
+                _ => format!("{} supplies {of}.", title(info, subject)),
             })
         };
         let totals = ["uno", "uno.5V", "uno.3V3"].into_iter().filter_map(total);
@@ -312,7 +312,7 @@ impl Canvas {
             None => 0.,
         };
         [
-            longest(&mut rows.iter().filter_map(|row| row.pin).map(|pin| width(ui, title(pin))), 24.),
+            longest(&mut rows.iter().filter_map(|row| row.pin).map(|pin| width(ui, title(&self.info, pin))), 24.),
             longest(&mut rows.iter().map(|row| width(ui, label(row))), 36.).min(120.),
             longest(&mut rows.iter().map(control), 96.),
         ]
@@ -507,11 +507,11 @@ impl Canvas {
     ) -> f32 {
         const BUTTON: f32 = 22.;
         let lines = match subject {
-            Some((row, input)) => self.circuit.details(row, input, selected),
-            None => vec![(self.circuit.summary(), MUTED)],
+            Some((row, input)) => self.circuit.details(&self.info, row, input, selected),
+            None => vec![(self.circuit.summary(&self.info), MUTED)],
         };
         let row = subject.map(|(row, _)| row);
-        let change = row.and_then(Row::change).map(|(change, tip)| (change, action(change), tip));
+        let change = row.and_then(Row::change).map(|(change, tip)| (change, action(&self.info, change), tip));
         let asks = ask && row.is_some_and(|row| !row.findings.is_empty());
         let wide = |ui: &Ui, text: &str| width(ui, text) + 16.;
         let buttons = change.as_ref().map_or(0., |(_, name, _)| wide(ui, name) + 6.)
@@ -588,7 +588,9 @@ impl Canvas {
     ) {
         let columns = &side.columns;
         let response = ui.interact(rect, ui.id().with((row.key, side.input, "row")), Sense::click());
-        response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, on, title(row.key)));
+        response.widget_info(|| {
+            WidgetInfo::selected(WidgetType::SelectableLabel, true, on, title(&self.info, row.key))
+        });
         if response.clicked() {
             let row = (row.key.to_owned(), row.part.map(str::to_owned));
             events.press = Some(Press::Pick((!on).then_some(row)));
@@ -627,7 +629,7 @@ impl Canvas {
         };
 
         if let Some(pin) = row.pin {
-            cell(columns.pin, false, title(pin), INK);
+            cell(columns.pin, false, title(&self.info, pin), INK);
         }
         let usual = if row.sum { MUTED } else { INK };
         cell(columns.part, false, label(row), ink(row.severity(), usual));
@@ -640,18 +642,19 @@ impl Canvas {
                 options.push(Drive::Pulse);
             }
             let place = columns.mode.or(columns.control).map(field);
+            let name = title(&self.info, pin);
             let chosen = if let Some(place) = place
                 && matches!(drive, Drive::Low | Drive::High)
                 && place.width() > switch::ARROW + 1.
             {
                 let (pair, menu) = place.split_left_right_at_x(place.right() - switch::ARROW);
                 let high = drive == Drive::High;
-                let flipped = switch::pair(ui, pair, title(pin), ["LOW", "HIGH"], high, true, !locked);
+                let flipped = switch::pair(ui, pair, name, ["LOW", "HIGH"], high, true, !locked);
                 let flipped = flipped.map(|high| if high { Drive::High } else { Drive::Low });
-                flipped.or(switch::mode(ui, menu, pin, drive, &options, true, !locked))
+                flipped.or(switch::mode(ui, menu, name, drive, &options, true, !locked))
             } else {
                 let framed = columns.mode.is_none();
-                place.and_then(|place| switch::mode(ui, place, pin, drive, &options, framed, !locked))
+                place.and_then(|place| switch::mode(ui, place, name, drive, &options, framed, !locked))
             };
             if let Some(drive) = chosen {
                 events.press = Some(Press::Set(pin.to_owned(), Setting::Drive(drive)));

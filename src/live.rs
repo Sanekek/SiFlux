@@ -170,7 +170,7 @@ pub(crate) fn preflight(root: &Path, board: Board) -> Result<()> {
     match board.pins {
         Pins::Avr(layout) => layout.check_variant(root),
         Pins::Esp32(_) => esp32::preflight_esp(root, board),
-        Pins::Esp8266 => esp8266::preflight(root, board),
+        Pins::Esp8266(_) => esp8266::preflight(root, board),
     }
 }
 
@@ -642,7 +642,7 @@ impl Tools {
         match sketch.board.pins {
             Pins::Avr(_) => self.avr(control, sketch, &dir, &run, hashes),
             Pins::Esp32(chip) => self.esp32(control, sketch, &dir, &run, hashes, chip),
-            Pins::Esp8266 => esp8266::build(control, &self.root, &dir, sketch, &run, hashes),
+            Pins::Esp8266(_) => esp8266::build(control, &self.root, &dir, sketch, &run, hashes),
         }
     }
 

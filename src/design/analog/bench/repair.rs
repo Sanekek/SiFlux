@@ -27,7 +27,7 @@ impl Change {
     pub(super) fn text(&self, board: &str) -> String {
         match self {
             Self::Ohms { part, ohms } => format!("Use {} for {part}.", quantity(f64::from(*ohms), "Ω")),
-            Self::Wire { from, to } => format!("Connect {} to {}.", short(from), short(to)),
+            Self::Wire { from, to } => format!("Connect {} to {}.", pin_name(board, from), pin_name(board, to)),
             Self::Drive { pin, drive } => {
                 let (name, mode) = match (drive, wiring_family(board)) {
                     // Only GPIO16 has one.
@@ -35,7 +35,7 @@ impl Change {
                     (Drive::PullDown, _) => ("pull-down", "INPUT_PULLDOWN"),
                     _ => ("pull-up", "INPUT_PULLUP"),
                 };
-                format!("Use the {name} of {}. The sketch needs {mode}.", short(pin))
+                format!("Use the {name} of {}. The sketch needs {mode}.", pin_name(board, pin))
             }
         }
     }
@@ -45,9 +45,7 @@ impl Bench {
     /// The same problem in another state, if it is still there.
     fn again(&self, block: &Block, key: &Key, case: &Settings, deadline: Instant) -> Option<Hit> {
         let solved = block.solve(case, deadline).ok()?;
-        let mut hits = block.judge(&solved, &self.roles).hits;
-        hits.extend(block.floating(&solved, case, &self.roles));
-        hits.remove(key)
+        block.judge(&solved, case, &self.roles).hits.remove(key)
     }
 
     /// The states without which a problem would go away or get better.
@@ -148,7 +146,7 @@ impl Bench {
         let enough = |ohms: u32| {
             let graph = block.graph.with(part, Property::Ohms(ohms));
             let Ok(solved) = block.solve_as(&graph, case, deadline) else { return false };
-            block.judge(&solved, &self.roles).hits.get(key).is_none_or(|hit| hit.value.abs() <= target)
+            block.judge(&solved, case, &self.roles).hits.get(key).is_none_or(|hit| hit.value.abs() <= target)
         };
         let ohms = *values.get(values.partition_point(|&value| !enough(value)))?;
         let after = self.survey(block, &block.graph.with(part, Property::Ohms(ohms)), deadline);
@@ -197,7 +195,9 @@ impl Bench {
             let good = !changed.broken
                 && blocks.all(|block| {
                     let block = block.with(&chosen);
-                    harmless(&changed.survey(&block, &block.graph, deadline), before)
+                    let start = block.at_start();
+                    let safe = |block: &Block| harmless(&changed.survey(block, &block.graph, deadline), before);
+                    safe(&block) && start.as_ref().is_none_or(safe)
                 });
             if good && Instant::now() < deadline {
                 let change = Change::Wire { from: pin, to: to.into() };
@@ -239,6 +239,6 @@ impl Bench {
             }
             _ => return None,
         };
-        labels(board).iter().any(|label| label == short(place)).then_some(place)
+        labels(board).iter().any(|label| place.strip_prefix("uno.") == Some(label)).then_some(place)
     }
 }

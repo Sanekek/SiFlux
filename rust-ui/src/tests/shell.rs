@@ -630,4 +630,17 @@ fn a_pin_lights_up_in_code_and_wiring() {
     app.open_view(View::Code);
     settle(&mut app);
     assert!(app.canvas.called.is_empty() && lit(&mut app).is_empty());
+
+    // A D1 mini has its printed names in sketches as well.
+    let mut project = app.project.clone();
+    project.board = Some(named("d1-mini"));
+    project.graph = Some(json!({"version":2,"parts":{"uno":"ESP d1-mini","b":"Pushbutton"},
+        "layout":{"uno":[60,40],"b":[420,60]},"wires":[["b.A","uno.GPIO5"],["b.B","uno.GND"]]}));
+    project.files.insert(main.clone(), "void setup() {\n  pinMode(D1, INPUT_PULLUP);\n}\n".into());
+    app.replace(project, false).unwrap();
+    app.open_view(View::Both);
+    go(&mut app, "D1, INPUT");
+    assert_eq!(app.canvas.called, ["GPIO5"]);
+    assert_eq!(app.canvas.lit_parts(), ["b"]);
+    assert_eq!(lit(&mut app), ["D1"]);
 }

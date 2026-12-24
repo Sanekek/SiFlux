@@ -233,6 +233,13 @@ fn is_pin(written: &str) -> bool {
         || written.strip_prefix("GPIO_NUM_").is_some_and(digits)
 }
 
+/// Whether some boards bring this name along for the pin beside which it is printed. On all others, and
+/// where a sketch gives it a value itself, it is a name like any other.
+fn is_printed(name: &str) -> bool {
+    let numbered = |rest: &str| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit());
+    matches!(name, "RX" | "TX") || name.strip_prefix('D').is_some_and(numbered)
+}
+
 /// The pins that the files of a sketch name.
 #[derive(Default)]
 pub struct Pins {
@@ -266,7 +273,12 @@ impl Pins {
         if is_pin(name) {
             return vec![name.into()];
         }
-        let Some(values) = self.values(name).filter(|_| depth < DEPTH) else { return Vec::new() };
+        let Some(values) = self.values(name).filter(|_| depth < DEPTH) else {
+            let known =
+                |scan: &Scan| scan.changed.contains(name) || scan.values.iter().any(|(known, _)| known == name);
+            let brought = is_printed(name) && !self.files.values().any(|(_, scan)| known(scan));
+            return if brought { vec![name.into()] } else { Vec::new() };
+        };
         values.iter().flat_map(|(_, value)| self.resolve(value, depth + 1)).collect()
     }
 
@@ -402,6 +414,22 @@ void loop() { digitalRead(rows[i]); pinMode(cols[0], INPUT); lcd.print(speeds[1]
             uses(&[("pins.h", pins), ("a.ino", main)]),
             ["SERVO=11", "SERVO_PIN=11", "SERVO_PIN=11", "11=11", "KEY=8", "8=8", "RS=2", "2=2"]
         );
+    }
+
+    #[test]
+    fn printed_names_are_pins_unless_the_sketch_says_otherwise() {
+        let code = "const int LED = D4;\nvoid setup() { pinMode(D1, OUTPUT); pinMode(LED, OUTPUT); }";
+        assert_eq!(uses(&[("a.ino", code)]), ["LED=D4", "D4=D4", "D1=D1", "LED=D4"]);
+        assert_eq!(uses(&[("a.ino", "SoftwareSerial s(RX, TX);")]), ["RX=RX", "TX=TX"]);
+        let own = "#define RX 10\n#define D4 7\nSoftwareSerial s(RX, D4);";
+        assert_eq!(uses(&[("a.ino", own)]), ["RX=10", "10=10", "D4=7", "7=7", "RX=10", "D4=7"]);
+        for unknown in [
+            "int D1 = 4; void loop() { digitalWrite(D1, 1); D1 = 5; }",
+            "int count = D1;",
+            "void loop() { digitalWrite(Dx, 1); digitalWrite(D, 1); }",
+        ] {
+            assert_eq!(uses(&[("a.ino", unknown)]), [""; 0], "{unknown}");
+        }
     }
 
     #[test]

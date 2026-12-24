@@ -103,9 +103,12 @@ pub(super) struct Circuit {
     plot: plot::Plot,
 }
 
-/// `D3` for `uno.D3`, and words for the pins together.
-fn title(subject: &str) -> &str {
-    if subject == "uno" { "All pins" } else { subject.strip_prefix("uno.").unwrap_or(subject) }
+/// `D3` for `uno.D3`, or what the board prints there, and words for the pins together.
+fn title<'a>(info: &'a Value, subject: &'a str) -> &'a str {
+    if subject == "uno" {
+        return "All pins";
+    }
+    subject.strip_prefix("uno.").map_or(subject, |label| printed(info, label))
 }
 
 /// The part of a row, or None for the board and its pins.

@@ -9,7 +9,7 @@
 | ESP8266 | Builds for 3 boards | [Wiring, then uploads](#boards). No simulator is planned |
 | Assistant | [Five backends](assistant.md#verified-so-far) with live replies | The other backends, larger projects |
 | MCP bridge | Offline tests, a scripted client against a running window | Claude Desktop or Cursor against a running window |
-| Uploads and serial | One Mega 2560, one classic ESP32. [Board settings](hardware.md#bench-status) on one ESP32-S3 | Uno, Leonardo, Micro, other boards. See [hardware](hardware.md) |
+| Uploads and serial | One Mega 2560, one classic ESP32, one ESP32-S3. See [bench status](hardware.md#bench-status) | Uno, Leonardo, Micro, other boards. See [hardware](hardware.md) |
 | Measurement | | Compare D13 of the uploaded bytes with an external instrument |
 | Release | [License](decisions.md) | Third-party notices, support matrix |
 

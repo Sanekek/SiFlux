@@ -81,7 +81,7 @@ Details, hashes and run IDs are in the [bench log](bench-log.md).
 | --- | --- | --- |
 | Mega 2560, CH341 | One verified upload and serial marker | GUI run, D13 measurement |
 | ESP32-D0WD-V3, CP2102 | Verified uploads, two-way serial, handoff, cancel, unplug, crash recovery | Exact PCB revision, independent readback |
-| ESP32-S3-WROOM-1 N16R8, built-in USB | PSRAM, flash and app space [settings](desktop.md#board-settings) | Uploads from the app, a USB-UART chip, 32 MB and OPI flash, QSPI PSRAM |
+| ESP32-S3-WROOM-1 N16R8, built-in USB | Verified uploads, wrong boards, cancel, two-way serial, GUI run. PSRAM, flash and app space [settings](desktop.md#board-settings) | Reconnect and unplug during an upload, a USB-UART chip, 32 MB and OPI flash, QSPI PSRAM |
 | Leonardo, Micro | AVRDUDE against a simulated bootloader | Everything on a real board |
 | Uno | | Everything |
 

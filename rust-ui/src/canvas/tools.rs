@@ -226,7 +226,8 @@ impl Canvas {
         {
             let enabled = g["esp_adc"].as_array().is_some_and(|pins| pins.contains(&json!(pin)));
             let action = if enabled { "Use digital" } else { "Use ADC" };
-            let full = format!("{action} · GPIO{pin}");
+            let label = format!("GPIO{pin}");
+            let full = format!("{action} · {}", printed(&self.info, &label));
             ui.spacing_mut().button_padding.x = 6.;
             let font = TextStyle::Button.resolve(ui.style());
             let width = ui.painter().layout_no_wrap(full.clone(), font, INK).size().x + 12.;

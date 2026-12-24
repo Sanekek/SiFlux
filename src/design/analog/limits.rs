@@ -50,7 +50,7 @@ pub(super) fn chip(kind: &str) -> Chip {
     ];
     let pins = wiring_board(kind).and_then(boards::find).map(|b| b.pins);
     let source = match pins {
-        Some(Pins::Esp32(chip)) => {
+        Some(Pins::Esp32(chip, _)) => {
             let (total, source) = match chip {
                 0 => (1.2, "ESP32 datasheet, tables 5-1 and 5-3"),
                 2 => (1.8, "ESP32-S2 datasheet, tables 5-1 and 5-4"),

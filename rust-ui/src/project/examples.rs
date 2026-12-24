@@ -101,7 +101,11 @@ pub fn source(example: &str, board: Option<&str>) -> (String, Option<Value>) {
 
 fn esp_analog(example: &str, board: &str) -> Option<(Value, String)> {
     let kind = desktop::wiring_kind(board).filter(|_| desktop::family(board) == Some(desktop::Family::Esp32))?;
-    let pin = desktop::esp_adc_pin(board, desktop::EspAdc { unit: 1, channel: 0 })?;
+    // Small boards do not have every channel.
+    let pin = (0..10).find_map(|channel| desktop::esp_adc_pin(board, desktop::EspAdc { unit: 1, channel }))?;
+    let label = format!("GPIO{pin}");
+    let written = desktop::printed_name(&kind, &label).map_or_else(|| pin.to_string(), Into::into);
+    let place = desktop::pin_name(&kind, &format!("uno.{label}"));
     let (parts, layout, properties, wires, description) = match example {
         "ESP32 Potentiometer" => (
             json!({"uno":kind,"RV1":"Potentiometer"}),
@@ -128,7 +132,7 @@ fn esp_analog(example: &str, board: &str) -> Option<(Value, String)> {
         json!({"version":2,"parts":parts,"layout":layout,"properties":properties,"wires":wires,"esp_adc":[pin]});
     let graph = desktop::describe(&serde_json::to_vec(&raw).expect("ESP analog graph")).ok()?["graph"].take();
     let code = format!(
-        "// Live {description} on GPIO{pin} (ADC1).\nvoid setup() {{\n  Serial.begin(115200);\n}}\n\nvoid loop() {{\n  Serial.println(analogRead({pin}));\n  delay(100);\n}}\n"
+        "// Live {description} on {place}, ADC1.\nvoid setup() {{\n  Serial.begin(115200);\n}}\n\nvoid loop() {{\n  Serial.println(analogRead({written}));\n  delay(100);\n}}\n"
     );
     Some((graph, code))
 }

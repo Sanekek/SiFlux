@@ -34,6 +34,8 @@ const UNUSED: usize = 6;
 struct Row {
     group: usize,
     pin: String,
+    /// What the board prints beside the pin.
+    name: String,
     ends: Vec<String>,
     devices: Vec<String>,
     number: usize,
@@ -196,7 +198,12 @@ impl Row {
         } else {
             ends.iter().filter(|p| p.as_str() != pin).cloned().collect::<Vec<_>>().join(", ")
         };
-        let mut search = format!("{label} {title} {mode} {detail} {} {}", GROUPS[group], ends.join(" "));
+        let mut search = format!(
+            "{label} {} {title} {mode} {detail} {} {}",
+            printed(info, label),
+            GROUPS[group],
+            ends.join(" ")
+        );
         for id in devices.iter().map(String::as_str).chain(adjacent) {
             search.push(' ');
             search.push_str(&describe_part(info, id));
@@ -215,6 +222,7 @@ impl Row {
         });
         Self {
             group,
+            name: if pin.starts_with("uno.") { printed(info, label) } else { "Net" }.into(),
             pin: pin.into(),
             ends,
             devices,
@@ -232,10 +240,6 @@ impl Row {
     fn names(&self, item: &Item) -> bool {
         let device = matches!(item.channel, Channel::Device(..));
         self.devices.iter().any(|name| *name == item.id || device && part(name) == item.id)
-    }
-
-    fn pin_label(&self) -> &str {
-        self.pin.strip_prefix("uno.").unwrap_or("Net")
     }
 
     fn output_state(&self, sample: Sample, contacts: &Contacts, device: Option<&Item>) -> (String, Color32, bool) {
@@ -800,7 +804,7 @@ impl Canvas {
                         .rows
                         .iter()
                         .find(|r| r.group == ADC && r.names(item))
-                        .map_or_else(|| "Net".to_owned(), |r| r.pin_label().to_owned());
+                        .map_or_else(|| "Net".to_owned(), |r| r.name.clone());
                     (idx, pin)
                 })
                 .collect()
@@ -1063,7 +1067,7 @@ impl Canvas {
         let selected = self.inspector.selected == Some(i);
 
         let target = self.row_target(&self.inspector.rows[i]);
-        let pin_short = self.inspector.rows[i].pin_label().to_owned();
+        let pin_short = self.inspector.rows[i].name.clone();
         let analyzer_avail = !stale && analyzer.contains(&pin_short);
         let pin_col_w = if pin_short.starts_with("GPIO") { 48. } else { 32. };
 
@@ -1393,7 +1397,8 @@ impl Canvas {
                 self.inspector.locate = target;
             }
 
-            let copy_name = self.inspector.rows[i].pin.trim_start_matches("uno.").to_owned();
+            let row = &self.inspector.rows[i];
+            let copy_name = if row.pin.starts_with("uno.") { &row.name } else { &row.pin }.clone();
             res.context_menu(|ui| {
                 if analyzer_avail && ui.button("Show in logic analyzer").clicked() {
                     analyzer.select(&pin_short);
@@ -1433,7 +1438,7 @@ impl Canvas {
         target: Option<Pos2>,
     ) {
         let live = sample.ready;
-        let pin_short = self.inspector.rows[i].pin_label().to_owned();
+        let pin_short = self.inspector.rows[i].name.clone();
         let analyzer_avail = !stale && analyzer.contains(&pin_short);
 
         let outer = Frame::NONE

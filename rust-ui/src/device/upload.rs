@@ -625,6 +625,7 @@ fn start_by_hand(board: Board) -> &'static str {
         "nodemcu" => "Press RST on the board to start the sketch",
         "d1-mini" => "Disconnect D3 from GND and press RESET to start the sketch",
         "esp8266" => "Disconnect GPIO0 from GND and restart the module to start the sketch",
+        "nano-esp32" => "Disconnect B1 from GND and press RST to start the sketch",
         _ => "Press RESET on the board to start the sketch",
     }
 }
@@ -1031,5 +1032,12 @@ mod tests {
         assert!(!labels("esp32s3", &port()).contains("Serial goes"));
         assert!(labels("esp32s3:CDCOnBoot=cdc", &port()).contains("Serial goes to the built-in USB"));
         assert!(!labels("esp32", &port()).contains("Serial goes"));
+        // Without a USB-UART chip there is no setting to change.
+        assert!(!labels("xiao-c3", &native).contains("Serial goes"));
+        let adapter = labels("xiao-c3", &port());
+        assert!(adapter.contains("Use Serial0") && !adapter.contains("board settings"), "{adapter}");
+        // The port of a sketch from another program is still the USB of the board.
+        let own = Port { vendor: 0x2341, product: 0x0070, ..port() };
+        assert!(!labels("nano-esp32", &own).contains("Serial0"));
     }
 }

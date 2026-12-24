@@ -66,12 +66,13 @@ const SPACES: &[Space] = &[
     space("noota_3g", "1 MB · 2.9 MB files", "noota_3g.csv", "e90b698ebf78fabaa163c31369c556063f7bd1f85c45659e93f3071091f2f038", 0x10_0000, 4),
     space("default_8MB", "3.2 MB ×2 · 1.5 MB files", "default_8MB.csv", "ab2f33c14eb855054613fd3a4ba85457ae281c6f371c25931ccc763bc79cb0e2", 0x33_0000, 8),
     space("app3M_fat9M_16MB", "3 MB ×2 · 9.9 MB FAT", "app3M_fat9M_16MB.csv", "7e9c47a69c32d377ea06ce01c26293aa92b1b244d3e16cce3b5bc4da9e28cbe7", 0x30_0000, 16),
+    space("app3M_fat9M_fact512k_16MB", "3 MB ×2 · 9.4 MB FAT", "app3M_fat9M_fact512k_16MB.csv", "d9a17acf0e43d3093c44539482fe2735fc6eee7bad991a6e2fab164fead5baf1", 0x30_0000, 16),
     space("fatflash", "2 MB ×2 · 11.9 MB FAT", "ffat.csv", "4eda1865024fb715bf5ba51ff4c193f13acdb5ec2aebab7ba03d45c0c517faf8", 0x20_0000, 16),
     space("app5M_little24M_32MB", "4.5 MB ×2 · 22.9 MB files", "large_littlefs_32MB.csv", "8a683063895668ce889504835c73d75cf0a2eda8507e8bf9fe6b30546e8b4257", 0x48_0000, 32),
     space("app13M_data7M_32MB", "12.5 MB ×2 · 6.7 MB files", "default_32MB.csv", "99430a0cc1c6b51e2eb361baac8f3cbce408a9a3af8b7997caaf4da0883fbf0c", 0xc8_0000, 32),
 ];
 
-/// The simulator has 4 MB of flash. This leaves the most room for a program in them.
+/// The simulator has the least flash that a board can have. With 4 MB, this leaves the most room for a program.
 const LARGEST_IN_4_MB: &str = "huge_app";
 
 impl Setting {
@@ -118,9 +119,12 @@ impl Setting {
         match (self, board) {
             (Self::Psram, "esp32" | "esp32s2") => &["disabled", "enabled"],
             (Self::Psram, "esp32s3") => &["disabled", "enabled", "opi"],
+            (Self::Psram, "xiao-s3") => &["disabled", "opi"],
             (Self::FlashSize, "esp32" | "esp32s2" | "esp32c3" | "esp32c6") => &["4M", "8M", "16M"],
             (Self::FlashSize, "esp32s3") => &["4M", "8M", "16M", "32M"],
-            (Self::FlashMode, "esp32" | "esp32cam" | "esp32s2" | "esp32c3" | "esp32c6") => &["qio", "dio"],
+            (Self::FlashMode, "esp32" | "esp32cam" | "esp32s2" | "esp32c3" | "esp32c6" | "c6-supermini") => {
+                &["qio", "dio"]
+            }
             (Self::FlashMode, "esp32s3") => &["qio", "dio", "opi"],
             (Self::AppSpace, "esp32" | "esp32s2" | "esp32c3" | "esp32c6") => &[
                 "default",
@@ -149,6 +153,10 @@ impl Setting {
             // Not `default`: Arduino takes a program of 3 MB for it, but only 1.2 MB fit.
             (Self::AppSpace, "esp32cam") => &["huge_app", "min_spiffs", "no_ota", "noota_3g"],
             (Self::AppSpace, "lolin32") => &["default", "min_spiffs", "no_ota"],
+            (Self::AppSpace, "c3-supermini" | "c6-supermini" | "xiao-c3") => {
+                &["default", "min_spiffs", "no_ota", "huge_app", "noota_3g"]
+            }
+            (Self::AppSpace, "xiao-c6") => &["default", "no_ota", "huge_app", "noota_3g"],
             (Self::Serial, "esp32s2" | "esp32s3" | "esp32c3" | "esp32c6") => &["default", "cdc"],
             _ => &[],
         }
@@ -159,6 +167,7 @@ impl Setting {
             (Self::Psram, "disabled") => ("Off", ""),
             (Self::Psram, "enabled") if board == "esp32s3" => ("QSPI", "module ends in R2"),
             (Self::Psram, "enabled") => ("On", ""),
+            (Self::Psram, _) if board == "xiao-s3" => ("On", ""),
             (Self::Psram, _) => ("OPI", "module ends in R8, R16"),
             (Self::FlashSize, "4M") => ("4 MB", ""),
             (Self::FlashSize, "8M") => ("8 MB", ""),
@@ -187,10 +196,14 @@ impl Board {
             && (!opi(Setting::FlashMode) || opi(Setting::Psram))
     }
 
-    /// Boards without this setting have 4 MB.
+    /// What the module has. Few boards without this setting have more than 4 MB.
     pub(crate) fn flash_megabytes(self) -> u64 {
         let size = self.value(Setting::FlashSize).and_then(|size| size.strip_suffix('M')?.parse().ok());
-        size.unwrap_or(4)
+        size.unwrap_or(match self.id {
+            "xiao-s3" => 8,
+            "nano-esp32" => 16,
+            _ => 4,
+        })
     }
 
     /// The settings that this board has.
@@ -244,8 +257,8 @@ impl Board {
         self
     }
 
-    /// What the simulator can take: its module has standard flash and no PSRAM. Programs keep their room as
-    /// far as that flash has it.
+    /// What the simulator can take: standard flash, and PSRAM only if every such board has it. Programs keep
+    /// their room as far as that flash has it.
     pub fn simulated(self) -> Self {
         let standard = self.standard();
         let Some(id) = self.value(Setting::AppSpace) else { return standard };
@@ -258,6 +271,8 @@ impl Board {
         match (self.id, self.value(Setting::Psram)?) {
             (_, "disabled") => None,
             ("esp32s3", "opi") => Some("OPI PSRAM uses GPIO33 to GPIO37. Leave them free."),
+            // Its pins are not on the header.
+            ("xiao-s3", _) => None,
             ("esp32", _) => Some("PSRAM uses GPIO16 and GPIO17 on WROVER modules. Leave them free."),
             _ => Some("PSRAM uses GPIO26. Leave it free."),
         }
@@ -267,7 +282,11 @@ impl Board {
         match self.family() {
             Family::Avr | Family::Esp8266 => None,
             Family::Esp32 => {
-                let id = self.value(Setting::AppSpace).unwrap_or(SPACES[0].id);
+                let id = self.value(Setting::AppSpace).unwrap_or(match self.id {
+                    "xiao-s3" => "default_8MB",
+                    "nano-esp32" => "app3M_fat9M_fact512k_16MB",
+                    _ => "default",
+                });
                 SPACES.iter().find(|space| space.id == id)
             }
         }
@@ -285,8 +304,9 @@ impl Board {
 
     fn written(self, name: &str) -> String {
         let mut text = name.to_owned();
-        for (index, (setting, choice)) in self.changed().enumerate() {
-            text += if index == 0 { ":" } else { "," };
+        for (setting, choice) in self.changed() {
+            // Some boards already have an option in their Arduino name.
+            text += if text.contains('=') { "," } else { ":" };
             text = text + setting.menu() + "=" + choice.id;
         }
         text

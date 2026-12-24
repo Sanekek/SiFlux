@@ -5,7 +5,10 @@
 //! On an ESP32 chip, a reset over built-in USB leaves the watchdogs of the last sketch running. One of them could restart
 //! the chip in the middle of a write. esptool stops them when it sees built-in USB, but here it only
 //! sees a pseudoterminal.
-use crate::{Result, boards::Carrier};
+use crate::{
+    Result,
+    boards::{Board, Carrier, Header, Pins},
+};
 use std::{
     fs::File,
     io::{ErrorKind, Read, Write},
@@ -27,8 +30,16 @@ const SYNC_ATTEMPTS: usize = 20;
 const SYNC_WAIT: Duration = Duration::from_millis(100);
 const REPLY_WAIT: Duration = Duration::from_secs(1);
 
-const NO_ANSWER: &str =
-    "The chip did not answer in upload mode. Hold BOOT, press RESET and release BOOT, then upload again.";
+const BUTTONS: &str = "Hold BOOT, press RESET and release BOOT";
+
+/// How someone switches an ESP32 board to upload mode.
+pub(super) fn by_hand(board: Board) -> &'static str {
+    match board.pins {
+        // It has no button for GPIO0. Arduino describes this for its repair.
+        Pins::Esp32(_, Header::NanoEsp32) => "Connect B1 to GND, press RST and disconnect B1 again",
+        _ => BUTTONS,
+    }
+}
 
 const RTC_KEY: u32 = 0x50d8_3aa1;
 
@@ -97,7 +108,7 @@ pub(super) fn check_esp8266(port: &File, carrier: Carrier, authorize: impl Fn() 
         }
         Carrier::Bare => "The ESP8266 did not answer. Connect GPIO0 to GND, restart the module and upload again.",
     };
-    let mut rom = Rom { port, input: Vec::new(), authorize, status: 2, no_answer };
+    let mut rom = Rom { port, input: Vec::new(), authorize, status: 2, no_answer: no_answer.into() };
     rom.sync()?;
     let found = match rom.read(CHIP_TYPE)? {
         0xfff0_c101 => return Ok(()),
@@ -109,9 +120,10 @@ pub(super) fn check_esp8266(port: &File, carrier: Carrier, authorize: impl Fn() 
 }
 
 /// Make sure that the ROM of the right ESP32 chip listens, then stop its watchdogs.
-pub(super) fn prepare(port: &File, chip: u16, authorize: impl Fn() -> Result<()>) -> Result<()> {
+pub(super) fn prepare(port: &File, chip: u16, by_hand: &str, authorize: impl Fn() -> Result<()>) -> Result<()> {
     let registers = watchdogs(chip).ok_or("Unsupported ESP32 chip ID")?;
-    let mut rom = Rom { port, input: Vec::new(), authorize, status: 4, no_answer: NO_ANSWER };
+    let no_answer = format!("The chip did not answer in upload mode. {by_hand}. Then upload again.");
+    let mut rom = Rom { port, input: Vec::new(), authorize, status: 4, no_answer };
     rom.sync()?;
     // Every chip with this kind of USB answers.
     let info = rom.request(SECURITY_INFO, &[])?.data;
@@ -144,7 +156,7 @@ struct Rom<'a, F> {
     authorize: F,
     /// How many bytes at the end of an answer are its status.
     status: usize,
-    no_answer: &'static str,
+    no_answer: String,
 }
 
 struct Reply {
@@ -165,7 +177,7 @@ impl<F: Fn() -> Result<()>> Rom<'_, F> {
                 return Ok(());
             }
         }
-        Err(self.no_answer.into())
+        Err(self.no_answer.clone().into())
     }
 
     fn read(&mut self, address: u32) -> Result<u32> {
@@ -205,7 +217,7 @@ impl<F: Fn() -> Result<()>> Rom<'_, F> {
                     thread::sleep(Duration::from_millis(1));
                 }
                 // Linux keeps only a few unread frames.
-                Err(e) if e.kind() == ErrorKind::WouldBlock => return Err(self.no_answer.into()),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => return Err(self.no_answer.clone().into()),
                 Err(e) => return Err(e.into()),
             }
         }
@@ -365,7 +377,7 @@ pub(super) mod tests {
     fn run(expected: u16, id: Option<u32>, flags: u8, noise: &'static [u8]) -> (Result<()>, Vec<(u32, u32)>) {
         let (board, physical, _) = pseudo().unwrap();
         let worker = thread::spawn(move || chip(board, id, flags, noise));
-        let result = prepare(&physical, expected, || Ok(()));
+        let result = prepare(&physical, expected, BUTTONS, || Ok(()));
         drop(physical);
         (result, worker.join().unwrap())
     }
@@ -418,17 +430,22 @@ pub(super) mod tests {
             return Ok(());
         }
         let (board, physical, _) = pseudo()?;
-        let error = prepare(&physical, 9, || Ok(())).unwrap_err().to_string();
+        let error = prepare(&physical, 9, BUTTONS, || Ok(())).unwrap_err().to_string();
         assert!(error.contains("Hold BOOT"), "{error}");
-        assert!(prepare(&physical, 9, || Err("cancelled".into())).unwrap_err().to_string().contains("cancelled"));
-        assert!(prepare(&physical, 0, || Ok(())).is_err());
+        assert!(
+            prepare(&physical, 9, BUTTONS, || Err("cancelled".into()))
+                .unwrap_err()
+                .to_string()
+                .contains("cancelled")
+        );
+        assert!(prepare(&physical, 0, BUTTONS, || Ok(())).is_err());
         drop(board);
-        assert!(prepare(&physical, 9, || Ok(())).is_err());
+        assert!(prepare(&physical, 9, BUTTONS, || Ok(())).is_err());
 
         // A sketch that never reads its port.
         let (_board, physical, _) = pseudo()?;
         while (&physical).write(&[b'x'; 256]).is_ok() {}
-        let error = prepare(&physical, 9, || Ok(())).unwrap_err().to_string();
+        let error = prepare(&physical, 9, BUTTONS, || Ok(())).unwrap_err().to_string();
         assert!(error.contains("Hold BOOT"), "{error}");
 
         let (mut board, physical, _) = pseudo()?;
@@ -444,7 +461,7 @@ pub(super) mod tests {
                 }
             }
         });
-        let error = prepare(&physical, 9, || Ok(())).unwrap_err().to_string();
+        let error = prepare(&physical, 9, BUTTONS, || Ok(())).unwrap_err().to_string();
         assert!(error.contains("other data"), "{error}");
         drop(physical);
         chatter.join().unwrap();

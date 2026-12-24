@@ -540,16 +540,18 @@ fn all_profiles_validate_gpio_modes_conflicts_and_invalid_pins() {
         let pfx = prefix(&kind);
         let label = |pin: u8| format!("{pfx}{pin}");
 
-        let g = led_graph(&kind, 13);
+        let [lamp, first, second, third, fourth] = usable(board.id, [13, 2, 3, 4, 5]);
+
+        let g = led_graph(&kind, lamp);
         let result = check(&g).unwrap();
         assert_eq!(result["ready"], true, "{}", result["issue"]);
-        assert_eq!(result["interactive"]["outputs"]["led"], 13);
+        assert_eq!(result["interactive"]["outputs"]["led"], lamp);
         let round: Value = serde_json::from_slice(&serde_json::to_vec(&result["graph"]).unwrap()).unwrap();
         let again = check(&round).unwrap();
         assert_eq!(again["interactive"], result["interactive"]);
         assert_eq!(again["graph"], result["graph"]);
 
-        for (component, pin, toggle) in [("Pushbutton", 2, false), ("Switch", 3, true)] {
+        for (component, pin, toggle) in [("Pushbutton", first, false), ("Switch", second, true)] {
             let g = contact_graph(&kind, component, pin, false, None);
             let result = check(&g).unwrap();
             assert_eq!(result["ready"], true, "{}", result["issue"]);
@@ -561,14 +563,14 @@ fn all_profiles_validate_gpio_modes_conflicts_and_invalid_pins() {
             assert_eq!(result["interactive"]["inputs"]["sw"]["pin"], pin);
         }
 
-        let g = contact_graph(&kind, "Pushbutton", 4, false, Some("pullup"));
+        let g = contact_graph(&kind, "Pushbutton", third, false, Some("pullup"));
         let result = check(&g).unwrap();
         assert_eq!(result["ready"], true, "{}", result["issue"]);
         assert_eq!(result["interactive"]["inputs"]["sw"]["pull"], true);
         assert!(result["interactive"]["inputs"]["sw"].get("active_high").is_none());
 
         let esp = esp_gpio(board.id).is_some();
-        let g = contact_graph(&kind, "Pushbutton", 5, true, None);
+        let g = contact_graph(&kind, "Pushbutton", fourth, true, None);
         let result = check(&g).unwrap();
         if esp {
             assert_eq!(result["ready"], true, "{}", result["issue"]);
@@ -582,7 +584,7 @@ fn all_profiles_validate_gpio_modes_conflicts_and_invalid_pins() {
             for expected in [
                 board.id,
                 board.name,
-                &label(5),
+                &label(fourth),
                 "needs a pull-down resistor to GND",
                 "AVR has no internal pull-down",
                 "floating",
@@ -592,38 +594,39 @@ fn all_profiles_validate_gpio_modes_conflicts_and_invalid_pins() {
                 assert!(issue.contains(expected), "{kind}: missing {expected:?} in {issue}");
             }
         }
-        let g = contact_graph(&kind, "Pushbutton", 5, true, Some("pulldown"));
+        let g = contact_graph(&kind, "Pushbutton", fourth, true, Some("pulldown"));
         let result = check(&g).unwrap();
         assert_eq!(result["ready"], true, "{}", result["issue"]);
         assert_eq!(result["interactive"]["inputs"]["sw"]["active_high"], true);
         assert_eq!(result["interactive"]["inputs"]["sw"]["pull"], true);
 
         for (active_high, direction) in [(true, "opposing"), (false, "opposing")] {
-            let g = contact_graph(&kind, "Pushbutton", 5, active_high, Some(direction));
+            let g = contact_graph(&kind, "Pushbutton", fourth, active_high, Some(direction));
             let result = check(&g).unwrap();
             assert_eq!(result["ready"], false, "{kind} active_high={active_high}");
             let issue = result["issue"].as_str().unwrap();
-            for expected in [board.id, board.name, &label(5), "Conflicting pull resistor", "GND", "Fix"] {
+            for expected in [board.id, board.name, &label(fourth), "Conflicting pull resistor", "GND", "Fix"] {
                 assert!(issue.contains(expected), "{kind}: missing {expected:?} in {issue}");
             }
         }
 
         let rail = if low_voltage(&kind) { "3V3" } else { "5V" };
         for (common, target) in [("GND", rail), (rail, "GND")] {
-            let mut g = two_pull_graph(&kind, 4);
+            let mut g = two_pull_graph(&kind, third);
             g["wires"][1][1] = json!(format!("uno.{common}"));
             g["wires"][3][1] = json!(format!("uno.{target}"));
             let result = check(&g).unwrap();
             assert_eq!(result["ready"], false, "{kind}");
             let issue = result["issue"].as_str().unwrap();
-            for expected in [board.id, board.name, &label(4), "Conflicting pull resistors", "r1", "r2", "Fix"] {
+            for expected in [board.id, board.name, &label(third), "Conflicting pull resistors", "r1", "r2", "Fix"]
+            {
                 assert!(issue.contains(expected), "{kind}: missing {expected:?} in {issue}");
             }
             assert!(issue.contains(&format!("from sw.A to {target}")), "{issue}");
             assert!(!issue.contains("internal pull"), "{issue}");
         }
 
-        let mut g = led_graph(&kind, 13);
+        let mut g = led_graph(&kind, lamp);
         let bad = if esp { "GPIO63".to_owned() } else { format!("D{}", gpio_count(board.id).unwrap()) };
         g["wires"] = json!([[format!("uno.{bad}"), "r.1"], ["r.2", "led.A"], ["led.K", "uno.GND"]]);
         let error = check(&g).unwrap_err().to_string();
@@ -631,8 +634,8 @@ fn all_profiles_validate_gpio_modes_conflicts_and_invalid_pins() {
             assert!(error.contains(expected), "{kind}: missing {expected:?} in {error}");
         }
 
-        let pin13 = format!("uno.{pfx}13");
-        let mut no_resistor = graph(&kind, &[("led", "LED")], json!([[pin13, "led.A"], ["led.K", "uno.GND"]]));
+        let lamp_pin = format!("uno.{}", label(lamp));
+        let mut no_resistor = graph(&kind, &[("led", "LED")], json!([[lamp_pin, "led.A"], ["led.K", "uno.GND"]]));
         no_resistor["properties"] = json!({"led":{"color":"red"}});
         let result = check(&no_resistor).unwrap();
         assert_eq!(result["ready"], false, "{kind}");
@@ -641,16 +644,16 @@ fn all_profiles_validate_gpio_modes_conflicts_and_invalid_pins() {
             assert!(issue.contains(expected), "{kind}: missing {expected:?} in {issue}");
         }
 
-        let pin2 = format!("uno.{pfx}2");
+        let shared_pin = format!("uno.{}", label(first));
         let shared = graph(
             &kind,
             &[("a", "Pushbutton"), ("b", "Pushbutton")],
-            json!([[pin2.clone(), "a.A"], ["a.B", "uno.GND"], [pin2, "b.A"], ["b.B", "uno.GND"]]),
+            json!([[shared_pin.clone(), "a.A"], ["a.B", "uno.GND"], [shared_pin, "b.A"], ["b.B", "uno.GND"]]),
         );
         let result = check(&shared).unwrap();
         assert_eq!(result["ready"], false, "{kind}");
         let issue = result["issue"].as_str().unwrap();
-        for expected in [board.id, &label(2), "shared by", "use separate pins", "Fix"] {
+        for expected in [board.id, &label(first), "shared by", "use separate pins", "Fix"] {
             assert!(issue.contains(expected), "{kind}: missing {expected:?} in {issue}");
         }
     }
@@ -783,6 +786,26 @@ const S3_ADC: &[(u8, u8, u8)] = &[
 const C3_ADC: &[(u8, u8, u8)] = &[(0, 1, 0), (1, 1, 1), (2, 1, 2), (3, 1, 3), (4, 1, 4), (5, 2, 0)];
 const C6_ADC: &[(u8, u8, u8)] = &[(0, 1, 0), (1, 1, 1), (2, 1, 2), (3, 1, 3), (4, 1, 4), (5, 1, 5), (6, 1, 6)];
 
+/// These pins, or others that the board has if one is missing. UART0 stays free for Serial.
+pub(crate) fn usable<const N: usize>(board: &str, wanted: [u8; N]) -> [u8; N] {
+    let Some((valid, outputs)) = esp_gpio(board) else { return wanted };
+    if wanted.iter().all(|pin| valid & (1 << pin) != 0) {
+        return wanted;
+    }
+    let uart: &[u8] = match crate::boards::find(board).unwrap().pins {
+        crate::boards::Pins::Esp32(5, _) => &[20, 21],
+        crate::boards::Pins::Esp32(13, _) => &[16, 17],
+        _ => &[43, 44],
+    };
+    let mut free = (0..64).filter(|pin| outputs & (1 << pin) != 0 && !uart.contains(pin));
+    std::array::from_fn(|_| free.next().unwrap())
+}
+
+/// How a sketch names a pin such as GPIO5.
+pub(crate) fn written(board: &str, pin: u8) -> String {
+    printed_name(&wiring_kind(board).unwrap(), &format!("GPIO{pin}")).map_or(pin.to_string(), Into::into)
+}
+
 fn mapped(board: &str) -> Vec<(u8, u8, u8)> {
     let mut pins: Vec<_> =
         (0..=u8::MAX).filter_map(|pin| esp_adc(board, pin).map(|adc| (pin, adc.unit, adc.channel))).collect();
@@ -799,7 +822,20 @@ fn esp_adc_mapping_matches_headers_for_each_chip_family_and_profile() {
     assert_eq!(mapped("esp32s3"), S3_ADC);
     assert_eq!(mapped("esp32c3"), C3_ADC);
     assert_eq!(mapped("esp32c6"), C6_ADC);
-    assert_eq!(crate::boards::all().filter(|b| b.family() == crate::boards::Family::Esp32).count(), 9);
+    assert_eq!(crate::boards::all().filter(|b| b.family() == crate::boards::Family::Esp32).count(), 15);
+    // Small boards have the channels of their chip at the pins that they have.
+    for (board, chip, count) in [
+        ("c3-supermini", C3_ADC, 6),
+        ("xiao-c3", C3_ADC, 4),
+        ("c6-supermini", C6_ADC, 7),
+        ("xiao-c6", C6_ADC, 3),
+        ("xiao-s3", S3_ADC, 9),
+        ("nano-esp32", S3_ADC, 16),
+    ] {
+        let (valid, _) = esp_gpio(board).unwrap();
+        let expected: Vec<_> = chip.iter().copied().filter(|(pin, ..)| valid & (1 << pin) != 0).collect();
+        assert_eq!((mapped(board), expected.len()), (expected, count), "{board}");
+    }
     for id in ["uno", "nano", "mega2560", "nodemcu", "unknown", ""] {
         assert_eq!(mapped(id), Vec::new(), "{id}");
         assert_eq!(esp_adc_pin(id, EspAdc { unit: 1, channel: 0 }), None);
@@ -964,7 +1000,8 @@ fn esp_adc_capabilities_separate_physical_mapping_from_driver_availability() {
             let capability = esp_adc_capability(board.id, pin);
             assert_eq!(capability.map(|c| c.adc), mapped, "{} GPIO{pin}", board.id);
             if let Some(cap) = capability {
-                let restricted = board.id == "esp32c3" && cap.adc.unit == 2;
+                let c3 = matches!(board.pins, crate::boards::Pins::Esp32(5, _));
+                let restricted = c3 && cap.adc.unit == 2;
                 assert_eq!(cap.firmware == EspAdcFirmware::Restricted, restricted, "{} GPIO{pin}", board.id);
                 assert_eq!(cap.warning().is_some(), restricted, "{} GPIO{pin}", board.id);
             } else {
@@ -1066,6 +1103,139 @@ fn esp8266_boards_have_the_names_that_are_printed_on_them() {
     assert_eq!(pin_name("ESP d1-mini", "uno.3V3"), "3V3");
     // A part can have such a name too.
     assert_eq!(pin_name("ESP d1-mini", "GPIO5"), "GPIO5");
+}
+
+#[test]
+fn small_esp32_boards_only_have_the_pins_at_their_edge() {
+    let count = |board: &str| esp_gpio(board).unwrap().0.count_ones();
+    for (board, chip, pins, printed) in [
+        ("c3-supermini", "esp32c3", 13, 0),
+        ("c6-supermini", "esp32c6", 20, 2),
+        ("xiao-c3", "esp32c3", 11, 11),
+        ("xiao-c6", "esp32c6", 11, 11),
+        ("xiao-s3", "esp32s3", 11, 11),
+        ("nano-esp32", "esp32s3", 22, 22),
+    ] {
+        let kind = wiring_kind(board).unwrap();
+        assert_eq!((count(board), chip_gpio(board)), (pins, chip_gpio(chip)), "{board}");
+        assert!(count(chip) > pins);
+        let labels = super::pins::labels(&kind);
+        assert_eq!(labels.len(), pins as usize + 2);
+        let names: BTreeSet<_> = labels.iter().filter_map(|label| printed_name(&kind, label)).collect();
+        assert_eq!(names.len(), printed, "{board}");
+        // A sketch and an assistant can use every one of them.
+        for (label, name) in labels.iter().filter_map(|label| Some((label, printed_name(&kind, label)?))) {
+            assert_eq!(board_pin(board, name).as_ref(), Some(label), "{board} {name}");
+            assert_eq!(super::pins::wiring_name(&kind, format!("uno.{name}")), format!("uno.{label}"));
+        }
+    }
+    let error = check(&led_graph("ESP xiao-c3", 0)).unwrap_err().to_string();
+    assert!(error.contains("Unknown pin uno.GPIO0") && error.contains("GPIO 2–10, 20–21"), "{error}");
+    assert_eq!(pin_name("ESP xiao-s3", "uno.GPIO43"), "D6 (GPIO43)");
+    // RX and TX come after the numbers.
+    let mut pins = ["uno.GPIO17", "uno.GPIO4", "uno.GPIO16", "uno.GPIO1"];
+    pins.sort_by_key(|pin| super::pins::pin_order("ESP c6-supermini", pin));
+    assert_eq!(pins, ["uno.GPIO1", "uno.GPIO4", "uno.GPIO17", "uno.GPIO16"]);
+    for (board, label, taken) in [
+        ("xiao-c3", "GPIO21", true),
+        ("nano-esp32", "GPIO44", true),
+        ("c6-supermini", "GPIO16", true),
+        ("xiao-c3", "GPIO2", false),
+        // Its Serial is on these pins on the board too.
+        ("esp32c3", "GPIO21", false),
+        ("d1-mini", "GPIO1", false),
+    ] {
+        assert_eq!(simulated_serial(&wiring_kind(board).unwrap(), label), taken, "{board} {label}");
+    }
+}
+
+#[test]
+fn sketches_name_the_pins_of_small_boards_like_arduino() {
+    for (board, written, pin) in [
+        ("c3-supermini", "8", Some("GPIO8")),
+        ("c3-supermini", "LED_BUILTIN", Some("GPIO8")),
+        ("c3-supermini", "13", None),
+        ("c6-supermini", "D10", Some("GPIO14")),
+        ("c6-supermini", "10", None),
+        ("xiao-c3", "D10", Some("GPIO10")),
+        ("xiao-c3", "A0", Some("GPIO2")),
+        ("xiao-c3", "2", Some("GPIO2")),
+        ("xiao-c3", "GPIO_NUM_2", Some("GPIO2")),
+        ("xiao-c3", "LED_BUILTIN", None),
+        // Its LED is not at the edge.
+        ("xiao-s3", "LED_BUILTIN", None),
+        ("xiao-s3", "TX", Some("GPIO43")),
+        ("nano-esp32", "13", Some("GPIO48")),
+        ("nano-esp32", "LED_BUILTIN", Some("GPIO48")),
+        ("nano-esp32", "0", Some("GPIO44")),
+        ("nano-esp32", "15", None),
+        ("nano-esp32", "17", Some("GPIO1")),
+        ("nano-esp32", "A7", Some("GPIO14")),
+        ("nano-esp32", "24", Some("GPIO14")),
+        ("nano-esp32", "25", None),
+        ("nano-esp32", "48", None),
+        // It means D5 to Arduino and GPIO5 to the functions of the chip.
+        ("nano-esp32", "GPIO_NUM_5", None),
+        ("esp32s3", "13", Some("GPIO13")),
+        ("esp32s3", "D5", None),
+    ] {
+        assert_eq!(board_pin(board, written).as_deref(), pin, "{board} {written}");
+    }
+    for (board, pin) in
+        [("esp32c3", true), ("c6-supermini", false), ("c3-supermini", false), ("nano-esp32", false)]
+    {
+        assert!(can_simulate(board));
+        assert_eq!(crate::live::check_pin(board).is_some(), pin, "{board}");
+    }
+}
+
+/// Compares the tables with the files that sketches are built with.
+#[test]
+#[ignore = "simulator esp32: pin names of small boards"]
+fn pin_names_are_those_of_the_core() {
+    let root = std::path::PathBuf::from(std::env::var_os("SIFLUX_TOOLS").unwrap());
+    let folder = root.join("esp32/data/packages/esp32/hardware/esp32/3.3.12/variants");
+    for (board, variant) in [
+        ("c3-supermini", "makergo_c3_supermini"),
+        ("c6-supermini", "makergo_c6_supermini"),
+        ("xiao-c3", "XIAO_ESP32C3"),
+        ("xiao-c6", "XIAO_ESP32C6"),
+        ("xiao-s3", "XIAO_ESP32S3"),
+        ("nano-esp32", "arduino_nano_nora"),
+    ] {
+        let read = |name: &str| std::fs::read_to_string(folder.join(variant).join(name)).unwrap();
+        let mut text = read("pins_arduino.h");
+        if board == "nano-esp32" {
+            // The numbers of the chip come second. Numbers in a sketch go through the other file.
+            let remap = read("io_pin_remap.cpp");
+            let table = remap.split_once("TO_GPIO_NUMBER[] = {").unwrap().1.split_once("};").unwrap().0;
+            for (n, line) in table.lines().filter(|line| line.contains("// [")).enumerate() {
+                let gpio = line.trim().split_once(',').unwrap().0;
+                // Its RGB LED is not at the edge.
+                let expected = (!(14..=16).contains(&n)).then(|| format!("GPIO{gpio}"));
+                assert_eq!(board_pin(board, &n.to_string()), expected, "{n}");
+            }
+            text = text.split_once("#else").unwrap().1.to_owned();
+        }
+        let mut values = BTreeMap::new();
+        for line in text.lines().filter(|line| line.contains(" uint8_t ")) {
+            let (name, value) =
+                line.split_once(" uint8_t ").unwrap().1.split_once(';').unwrap().0.split_once(" = ").unwrap();
+            let value = value.parse::<u8>().ok().or_else(|| values.get(value).copied());
+            values.extend(value.map(|value| (name, value)));
+        }
+        let mut compared = 0;
+        let (edge, _) = esp_gpio(board).unwrap();
+        for (name, gpio) in values {
+            let numbered = name.strip_prefix(['A', 'D']).is_some_and(|n| n.parse::<u8>().is_ok());
+            if numbered || matches!(name, "RX" | "TX" | "LED_BUILTIN") {
+                let expected = (edge & (1 << gpio) != 0).then(|| format!("GPIO{gpio}"));
+                assert_eq!(board_pin(board, name), expected, "{board} {name}");
+                compared += 1;
+            }
+        }
+        assert!(compared >= 9, "{board}: {compared}");
+    }
 }
 
 #[test]

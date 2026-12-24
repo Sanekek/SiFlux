@@ -155,7 +155,7 @@ pub(crate) fn context(project: &Project, board: Board) -> Result<(serde_json::Va
         data["libraries"] = json!(libraries);
     }
     data["board"] = json!(board);
-    data["can_run_check"] = json!(embedded_lab::desktop::can_simulate(board.id) && !standalone);
+    data["can_run_check"] = json!(embedded_lab::desktop::can_check(board.id, design.is_some()) && !standalone);
     if standalone {
         data["simulation_limit"] = json!(crate::project::ESP_ADC_SIMULATION_LIMIT);
     }
@@ -163,6 +163,10 @@ pub(crate) fn context(project: &Project, board: Board) -> Result<(serde_json::Va
         data["check"] = json!(
             "Experimental QEMU GPIO13 output and enable registers, 2 Hz at 50% duty. No pin routing or hardware access."
         );
+    }
+    if embedded_lab::desktop::own_pin_numbers(board) {
+        data["pin_numbers"] =
+            json!("In sketches use D0 to D13 and A0 to A7. A plain number counts D pins: 5 is D5, not GPIO5.");
     }
     if let Some(mut design) = design {
         // Keep Uno and legacy pin lists. The catalog already covers standard parts.
@@ -175,7 +179,7 @@ pub(crate) fn context(project: &Project, board: Board) -> Result<(serde_json::Va
             });
         }
         data["pins"] = pins;
-        // What an ESP8266 board prints beside its pins, and which of them decide how it starts.
+        // What a board prints beside its pins, and which of them decide how it starts.
         for key in ["pin_names", "pin_notes"] {
             if design[key].as_object().is_some_and(|pins| !pins.is_empty()) {
                 data[key] = design[key].take();
@@ -774,7 +778,8 @@ impl App {
                 return;
             }
             // Without a simulator, a build is what remains of a check.
-            let simulate = action == "check" && embedded_lab::desktop::can_simulate(self.board().id);
+            let simulate = action == "check"
+                && embedded_lab::desktop::can_check(self.board().id, self.project.graph.is_some());
             if simulate && self.project.standalone_only() {
                 self.agent.status = crate::project::ESP_ADC_SIMULATION_LIMIT.into();
                 return;

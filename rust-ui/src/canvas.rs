@@ -152,6 +152,10 @@ fn digital_prefix(info: &Value) -> &'static str {
 fn printed<'a>(info: &'a Value, label: &'a str) -> &'a str {
     info["pin_names"][label].as_str().unwrap_or(label)
 }
+/// The same for the number of a digital pin.
+fn digital_name(info: &Value, pin: u64) -> String {
+    printed(info, &format!("{}{pin}", digital_prefix(info))).to_owned()
+}
 /// A terminal in a message, such as `led.A` or `uno.D1 (GPIO5)`.
 fn called(info: &Value, pin: &str) -> String {
     let name = pin.strip_prefix("uno.").and_then(|label| Some((label, info["pin_names"][label].as_str()?)));
@@ -304,9 +308,11 @@ impl Canvas {
         let colors = paint::WireColors::default().updated(&info);
         Self { inspector: live::Inspector::new(&info), info, colors, diagram, routes, ..Default::default() }
     }
-    /// The color of the wires on a pin of the board, such as D2.
+    /// The color of the wires on a pin of the board, such as D2, as printed there.
     pub fn wire_color(&self, pin: &str) -> Option<Color32> {
-        self.colors.of(&format!("uno.{pin}"))
+        let names = self.info["pin_names"].as_object();
+        let label = names.and_then(|names| names.iter().find(|(_, name)| *name == pin)).map(|(label, _)| label);
+        self.colors.of(&format!("uno.{}", label.map_or(pin, String::as_str)))
     }
     pub fn buzzer_active(&mut self, sample: Sample) -> bool {
         if !sample.ready {
@@ -716,7 +722,7 @@ impl Canvas {
             let detail = if detailed { " (external pull-up, active-low)" } else { "" };
             return format!("sw D2 INPUT{detail} · led D13 OUTPUT");
         }
-        let prefix = digital_prefix(&self.info);
+        let name = |pin| digital_name(&self.info, pin);
         let board_kind = self.info["graph"]["parts"]["uno"].as_str().unwrap_or_default();
         let board = embedded_lab::desktop::wiring_board(board_kind);
         let adc_note = |pin: u64| {
@@ -738,7 +744,7 @@ impl Canvas {
             for n in 0..16 {
                 if mask & (1 << n) != 0 {
                     if let Some(pin) = self.panel()["adc"]["gpios"][n].as_u64() {
-                        labels.push(format!("GPIO{pin} analogRead{}", adc_note(pin)));
+                        labels.push(format!("{} analogRead{}", name(pin), adc_note(pin)));
                     } else {
                         labels.push(format!("A{n} analogRead"));
                     }
@@ -748,7 +754,7 @@ impl Canvas {
         for (id, v) in self.panel()["inputs"].as_object().into_iter().flatten() {
             let pin = v["pin"].as_u64().unwrap_or_default();
             let (mode, wiring) = input_mode(v);
-            let mut label = format!("{id} {prefix}{pin} {mode}");
+            let mut label = format!("{id} {} {mode}", name(pin));
             if detailed {
                 let suffix = if pin < 64
                     && board.is_some_and(|board| embedded_lab::desktop::input_only_gpio(board, pin as u8))
@@ -764,12 +770,12 @@ impl Canvas {
         }
         for (id, pin) in self.panel()["outputs"].as_object().into_iter().flatten() {
             let pin = pin.as_u64().unwrap_or_default();
-            labels.push(format!("{id} {prefix}{pin} OUTPUT{}", adc_note(pin)));
+            labels.push(format!("{id} {} OUTPUT{}", name(pin), adc_note(pin)));
         }
         for (id, pins) in self.panel()["devices"].as_object().into_iter().flatten() {
             for (terminal, mode) in [("SIG", "OUTPUT"), ("TRIG", "OUTPUT"), ("ECHO", "INPUT")] {
                 if let Some(pin) = pins[terminal].as_u64() {
-                    labels.push(format!("{id} {terminal} {prefix}{pin} {mode}"));
+                    labels.push(format!("{id} {terminal} {} {mode}", name(pin)));
                 }
             }
         }

@@ -56,7 +56,7 @@ cargo test --workspace --offline
 
 | After changing | Also run |
 | --- | --- |
-| Builds, simulators, scoring | `python3 tests/simulator.py avr` (1 min), `esp8266` (1 min) or `esp32` (10 min). They take a name filter, for example `avr boards::nano_old` for one board |
+| Builds, simulators, scoring | `python3 tests/simulator.py avr` (1 min), `esp8266` (1 min) or `esp32` (25 min, less in parts). They take a name filter, for example `avr boards::nano_old` for one board |
 | Code helper | `python3 tests/simulator.py code` (1 min, needs the ESP32 and ESP8266 tools and the code helper) |
 | `avr/` | `python3 tests/avr.py` (30 s, needs the [simavr source](docs/avr.md#how-it-is-checked), takes a name filter) |
 | Repair sessions or the CLI | `cargo build --release --workspace`, then `python3 tests/repair.py` and `tests/wiring.py` |

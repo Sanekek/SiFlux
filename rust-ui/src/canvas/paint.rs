@@ -486,13 +486,13 @@ impl Canvas {
                         let mut words = text::LayoutJob::default();
                         words.append(name, 0., TextFormat::simple(FontId::monospace(size), ink));
                         if name != label {
-                            // Sketches and examples use either name.
-                            let small = FontId::monospace(size * 0.7);
+                            // Sketches and examples use either name. Both must fit inside the board.
+                            let small = FontId::monospace(size * if name.len() > 2 { 0.6 } else { 0.7 });
                             let format = TextFormat {
                                 valign: Align::Center,
                                 ..TextFormat::simple(small, ink.gamma_multiply(0.6))
                             };
-                            words.append(label, 4. * z, format);
+                            words.append(label, 3. * z, format);
                         }
                         let galley = p.layout_job(words);
                         let start = pt + shift * z - emath::Rot2::from_angle(angle) * galley.size() * 0.5;

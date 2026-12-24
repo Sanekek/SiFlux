@@ -67,9 +67,9 @@ impl Item {
                 let component = &info["components"][part];
                 let kind = component["kind"].as_str().unwrap_or_default();
                 let (channel, pin) = if let Some(pin) = entry.as_u64() {
-                    (Channel::Output(pin), format!("{}{pin}", super::digital_prefix(info)))
+                    (Channel::Output(pin), super::digital_name(info, pin))
                 } else if let Some(pin) = entry["pin"].as_u64() {
-                    (Channel::Input(pin), format!("{}{pin}", super::digital_prefix(info)))
+                    (Channel::Input(pin), super::digital_name(info, pin))
                 } else if let Some(pin) = entry["SIG"].as_u64() {
                     (Channel::Device(pin, None), format!("D{pin}"))
                 } else if let Some(pin) = entry["TRIG"].as_u64() {
@@ -85,7 +85,8 @@ impl Item {
                         if ends.clone().any(|p| p.split_once('.').is_some_and(|(part, _)| part == id)) {
                             pins.extend(
                                 ends.filter_map(|p| p.strip_prefix("uno."))
-                                    .filter(|p| p.starts_with('A') || p.starts_with("GPIO")),
+                                    .filter(|p| p.starts_with('A') || p.starts_with("GPIO"))
+                                    .map(|p| super::printed(info, p)),
                             );
                         }
                     }

@@ -233,6 +233,7 @@ impl App {
         if !self.finish_fields() {
             return Err("Finish the current edit before changing boards.".into());
         }
+        let before = self.board();
         // Picking a board for a new sketch is nothing to save yet.
         let untouched = !self.saved && !self.wiring && !self.dirty();
         if let Some(graph) = &self.project.graph
@@ -268,6 +269,12 @@ impl App {
             self.clean.board = self.project.board;
         }
         self.edited_here();
+        // Uno and Nano ESP32 agree on what 13 is. Other ESP boards count the pins of the chip.
+        let chip = |board: Board| board.family() != Family::Avr && !embedded_lab::desktop::own_pin_numbers(board);
+        if !untouched && board.family() == before.family() && chip(board) != chip(before) {
+            let pin = if chip(board) { "GPIO13" } else { "D13" };
+            self.notice = format!("Check the pin numbers in the sketch. On this board 13 is {pin}.");
+        }
         Ok(())
     }
     pub(crate) fn board_name(&self) -> String {

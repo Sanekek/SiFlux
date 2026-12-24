@@ -17,7 +17,8 @@ fn build_profiles() {
         assert_eq!(
             board.flash_limit(),
             match board.id {
-                "esp32cam" => 3145728,
+                "esp32cam" | "nano-esp32" => 3145728,
+                "xiao-s3" => 3342336,
                 "nodemcu" | "d1-mini" => 1044464,
                 "esp8266" => 958448,
                 _ if board.family() == Family::Esp32 => 1310720,
@@ -30,7 +31,7 @@ fn build_profiles() {
             }
         );
     }
-    assert_eq!(ids.len(), 31);
+    assert_eq!(ids.len(), 37);
 }
 
 #[test]

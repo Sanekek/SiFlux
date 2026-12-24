@@ -5,7 +5,7 @@ circuit, simulate both together and upload to real boards. Everything works
 offline and without an account. An optional assistant can propose code and
 wiring changes for you to review.
 
-- **Edit and build** multi-file sketches for 19 AVR, 9 ESP32 and 3 ESP8266 boards,
+- **Edit and build** multi-file sketches for 19 AVR, 15 ESP32 and 3 ESP8266 boards,
   with errors and completion while you type.
 - **See code and wiring together.** Point at a pin in one and it lights up in the
   other.

@@ -27,7 +27,9 @@ pub(super) fn show(ui: &mut Ui, model: Board, height: f32) {
         "lilypad" => Vec2::splat(92.),
         "mega2560" => vec2(180., 94.),
         "uno" | "leonardo" | "diecimila" => vec2(128., 94.),
-        "nano" => vec2(218., 88.),
+        "nano" | "nano-esp32" => vec2(218., 88.),
+        "c3-supermini" | "xiao-c3" | "xiao-c6" | "xiao-s3" => vec2(116., 90.),
+        "c6-supermini" => vec2(138., 90.),
         "micro" => vec2(218., 76.),
         "pro" | "mini" | "fio" => vec2(159., 84.),
         "esp32cam" | "esp32c3" | "esp32c6" | "d1-mini" | "esp8266" => vec2(147., 90.),
@@ -118,14 +120,14 @@ pub(super) fn show(ui: &mut Ui, model: Board, height: f32) {
         text(&p, at(w * 0.7, 26.), Align2::CENTER_CENTER, name, 10., rgb(0xbacdc9));
         return;
     }
-    let pins = if matches!(id, "d1-mini" | "esp8266") {
-        8
-    } else if esp {
-        16
-    } else if w > 170. {
-        15
-    } else {
-        12
+    let pins = match id {
+        "xiao-c3" | "xiao-c6" | "xiao-s3" => 7,
+        "d1-mini" | "esp8266" | "c3-supermini" => 8,
+        "c6-supermini" => 10,
+        "nano-esp32" => 15,
+        _ if esp => 16,
+        _ if w > 170. => 15,
+        _ => 12,
     };
     for j in 0..pins {
         let x = 9. + j as f32 * (w - 18.) / (pins - 1) as f32;
@@ -133,7 +135,38 @@ pub(super) fn show(ui: &mut Ui, model: Board, height: f32) {
             pad(at(x, y));
         }
     }
-    if id == "esp32cam" {
+    let name = match id {
+        "esp32s3" | "xiao-s3" | "nano-esp32" => "S3",
+        "esp32s2" => "S2",
+        "esp32c3" | "c3-supermini" | "xiao-c3" => "C3",
+        "esp32c6" | "c6-supermini" | "xiao-c6" => "C6",
+        "nodemcu" | "d1-mini" | "esp8266" => "ESP8266",
+        _ => "ESP32",
+    };
+    if matches!(id, "c3-supermini" | "c6-supermini") {
+        // The chip is bare, with a small antenna at the end.
+        for y in [mid - 15., mid + 15.] {
+            button(32., y);
+        }
+        block(w * 0.56 - 14., mid - 14., 28., 28., DARK);
+        text(&p, at(w * 0.56, mid), Align2::CENTER_CENTER, name, 10., METAL);
+        components(w - 34., 24., 3);
+        block(w - 16., mid - 12., 8., 24., GOLD);
+    } else if matches!(id, "xiao-c3" | "xiao-c6" | "xiao-s3") {
+        for y in [22., h - 22.] {
+            block(20., y - 3., 9., 6., METAL);
+            p.circle_filled(at(24.5, y), 2., DARK);
+        }
+        block(36., 17., w - 46., h - 34., METAL);
+        text(&p, at(w / 2. + 13., mid), Align2::CENTER_CENTER, name, 10., PCB);
+    } else if id == "nano-esp32" {
+        components(50., 20., 3);
+        components(50., 54., 3);
+        button(82., mid);
+        block(w - 106., 17., 98., 54., DARK);
+        block(w - 103., 20., 68., 48., METAL);
+        text(&p, at(w - 69., mid), Align2::CENTER_CENTER, name, 10., PCB);
+    } else if id == "esp32cam" {
         block(10., 17., 82., 56., METAL);
         block(28., 20., 46., 50., DARK);
         p.circle(at(51., mid), 19., PCB, Stroke::new(1_f32, EDGE));
@@ -151,14 +184,6 @@ pub(super) fn show(ui: &mut Ui, model: Board, height: f32) {
         components(55., 57., 3);
         block(w - 81., 16., 80., 58., DARK);
         block(w - 78., 19., 53., 52., METAL);
-        let name = match id {
-            "esp32s3" => "S3",
-            "esp32s2" => "S2",
-            "esp32c3" => "C3",
-            "esp32c6" => "C6",
-            "nodemcu" | "d1-mini" | "esp8266" => "ESP8266",
-            _ => "ESP32",
-        };
         text(&p, at(w - 52., mid), Align2::CENTER_CENTER, name, 10., PCB);
         for j in 0..6 {
             let y = 22. + j as f32 * 7.;

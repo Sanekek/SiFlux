@@ -85,10 +85,13 @@ impl<'a> Recorder<'a> {
         probe: bool,
         hz: Option<u64>,
     ) -> io::Result<Self> {
-        let esp = crate::design::esp_gpio(board);
+        let esp = crate::design::chip_gpio(board);
         let prefix = crate::boards::find(board).map_or("D", |board| board.family().pin_prefix());
+        // As printed on the board, like everywhere else.
+        let kind = crate::design::wiring_kind(board).unwrap_or_default();
+        let named = |pin: String| crate::design::printed_name(&kind, &pin).map_or(pin.clone(), Into::into);
         let mut channels = vec![];
-        let mut add = |pin: String, part: String, signal| channels.push(Channel { pin, part, signal });
+        let mut add = |pin: String, part: String, signal| channels.push(Channel { pin: named(pin), part, signal });
         for (part, c) in &plan.inputs {
             add(format!("{prefix}{}", c.pin), part.clone(), Signal::Input(c.pin));
         }
@@ -118,7 +121,7 @@ impl<'a> Recorder<'a> {
             );
             for n in 0..128 {
                 if mask & (1u128 << n) != 0 {
-                    let pin = format!("{prefix}{n}");
+                    let pin = named(format!("{prefix}{n}"));
                     if !channels.iter().any(|channel| channel.pin == pin) {
                         channels.push(Channel { pin, part: String::new(), signal: Signal::Level(n) });
                     }
@@ -227,6 +230,28 @@ mod tests {
             [(0, false), (10000, true), (80000, true)]
         );
         assert!(op.take_capture().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn channels_have_the_names_on_the_board() -> crate::Result<()> {
+        let op = Operation::default();
+        let mut panel = Panel::default();
+        panel.outputs.insert("red".into(), 48);
+        let _ = Recorder::new(&op.0, &panel, "test", "nano-esp32", true, None)?;
+        let channels = op.0.capture.lock().unwrap().channels.clone();
+        let of = |pin: &str| channels.iter().filter(|c| c.pin == pin).map(|c| (&*c.part, c.signal)).collect();
+        let found: Vec<Vec<_>> = ["D13", "A0", "GPIO46", "GPIO48"].map(of).into();
+        // The red part of its RGB LED has no name at the edge.
+        assert_eq!(
+            found,
+            [
+                vec![("red", Signal::Output(48))],
+                vec![("", Signal::Level(1))],
+                vec![("", Signal::Level(46))],
+                vec![]
+            ]
+        );
         Ok(())
     }
 

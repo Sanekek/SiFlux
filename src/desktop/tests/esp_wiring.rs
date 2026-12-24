@@ -1,4 +1,5 @@
 use super::*;
+use crate::design::tests::{usable, written};
 use std::time::{Duration, Instant};
 fn esp_circuit(board: &str, input: u8, output: u8) -> Value {
     json!({"version":2,"parts":{"uno":wiring_kind(board),"sw":"Pushbutton","led":"LED","r":"Resistor","pull":"Resistor"},
@@ -13,22 +14,25 @@ fn esp_snapshots_validate_banks_rails_contacts_and_board_identity() {
     for board in crate::boards::all().filter(|b| b.family() == Family::Esp32) {
         let (valid, outputs) = crate::design::esp_gpio(board.id).unwrap();
         let input = 63 - valid.leading_zeros() as u8;
-        let graph = esp_circuit(board.id, input, 0);
+        // Two more pins. GPIO0 has another number in a request, because 0 stands for no pin.
+        let [low, other] = usable(board.id, [0, 4]);
+        let numbered = |pin| if pin == 0 { PULSE_D0 } else { pin };
+        let graph = esp_circuit(board.id, input, low);
         let mut request =
             json!({"board":board.id,"source":"","tabs":{},"simulate":true,"probe":input,"circuit":graph});
         let check = |v: &Value| simulator_requirement(v.to_string().as_bytes());
         assert_eq!(check(&request).unwrap(), Requirement::Esp);
-        request["probe"] = json!(PULSE_D0);
+        request["probe"] = json!(numbered(low));
         assert!(check(&request).is_err());
         request["probe"] = json!(0);
-        request["circuit"] = esp_circuit(board.id, 0, input);
+        request["circuit"] = esp_circuit(board.id, low, input);
         assert_eq!(check(&request).is_ok(), outputs & (1 << input) != 0);
-        request["circuit"] = esp_circuit(board.id, 0, 4);
-        request["probe"] = json!(PULSE_D0);
+        request["circuit"] = esp_circuit(board.id, low, other);
+        request["probe"] = json!(numbered(low));
         assert_eq!(check(&request).unwrap(), Requirement::Esp);
         request["circuit"]["wires"][3][1] = json!("uno.5V");
         assert!(check(&request).is_err());
-        request["circuit"] = esp_circuit(board.id, 0, 4);
+        request["circuit"] = esp_circuit(board.id, low, other);
         request["circuit"]["wires"].as_array_mut().unwrap().drain(2..4);
         for key in ["layout", "parts", "properties"] {
             request["circuit"][key].as_object_mut().unwrap().remove("pull");
@@ -77,32 +81,36 @@ fn esp_wiring_c6() -> Result<()> {
 
 fn esp_wiring(chip: u16) -> Result<()> {
     let tools = live::esp_wiring_tools()?;
-    for board in crate::boards::all().filter(|b| b.pins == crate::boards::Pins::Esp32(chip)) {
-        let (input, output) = match chip {
-            0 => (34, 33),
-            2 => (39, 40),
-            9 => (41, 42),
-            5 => (4, 5),
-            13 => (18, 19),
+    for board in crate::boards::all().filter(|b| matches!(b.pins, crate::boards::Pins::Esp32(n, _) if n == chip)) {
+        // The last one can be an output, for the direction conflict.
+        let pins = match chip {
+            0 => [34, 33, 4],
+            2 => [39, 40, 4],
+            9 => [41, 42, 4],
+            5 => [4, 5, 4],
+            13 => [18, 19, 4],
             _ => return Err("Unexpected ESP chip".into()),
         };
+        let [input, output, both] = usable(board.id, pins);
         let graph = esp_circuit(board.id, input, output);
         for mode in ["INPUT", "OUTPUT"] {
-            // Use an output-capable input for the direction conflict.
-            let contact = if mode == "OUTPUT" { 4 } else { input };
+            let contact = if mode == "OUTPUT" { both } else { input };
             let circuit = if mode == "OUTPUT" { esp_circuit(board.id, contact, output) } else { graph.clone() };
+            let (read, write) = (written(board.id, contact), written(board.id, output));
             let source = format!(
-                "void setup() {{ pinMode({contact},{mode}); pinMode({output},OUTPUT); Serial.begin(115200); Serial.println(\"ESP contact\"); }}\nvoid loop() {{ digitalWrite({output},!digitalRead({contact})); delay(1); }}"
+                "void setup() {{ pinMode({read},{mode}); pinMode({write},OUTPUT); Serial.begin(115200); Serial.println(\"ESP contact\"); }}\nvoid loop() {{ digitalWrite({write},!digitalRead({read})); delay(1); }}"
             );
+            // 0 only observes.
+            let probe = if contact == 0 { crate::desktop::PULSE_D0 } else { contact };
             let (sketch, _) = prepared(&serde_json::to_vec(
-                &json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"probe":contact,"circuit":circuit}),
+                &json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"probe":probe,"circuit":circuit}),
             )?)?;
             let control = Control { diagnostics: Some(Default::default()), ..Default::default() };
             let result = tools.desktop(&control, &sketch);
             let log = control.diagnostics.unwrap().into_inner().unwrap();
             eprintln!("{} {mode} {log}", board.id);
             if mode == "OUTPUT" {
-                assert!(result.is_err() && log.contains("Driver conflict on GPIO4"), "{result:?}");
+                assert!(result.is_err() && log.contains(&format!("Driver conflict on GPIO{both}")), "{result:?}");
                 continue;
             }
             let value = result?;
@@ -112,7 +120,7 @@ fn esp_wiring(chip: u16) -> Result<()> {
             assert!(String::from_utf8_lossy(&uart).contains("ESP contact"));
             assert_eq!(
                 probe["pins"].as_object().unwrap().len(),
-                crate::design::esp_gpio(board.id).unwrap().0.count_ones() as usize
+                crate::design::chip_gpio(board.id).unwrap().0.count_ones() as usize
             );
             for (pin, driven) in [(input, false), (output, true)] {
                 let states = probe["pins"][format!("GPIO{pin}")]["samples"].as_array().unwrap();
@@ -203,8 +211,17 @@ fn live_plain_sketch_validation_and_requirements() {
 fn esp_live_bidirectional_uart() -> Result<()> {
     let tools = live::esp_wiring_tools()?;
     let selected = std::env::var("SIFLUX_TEST_BOARD").ok();
-    let cases: &[(&str, bool)] =
-        &[("esp32", false), ("esp32s3", true), ("esp32c3", false), ("esp32c6", false), ("esp32s2", false)];
+    let cases: &[(&str, bool)] = &[
+        ("esp32", false),
+        ("esp32s3", true),
+        ("esp32c3", false),
+        ("esp32c6", false),
+        ("esp32s2", false),
+        // Their Serial goes to USB, except in the simulator.
+        ("c6-supermini", false),
+        ("xiao-c3", false),
+        ("nano-esp32", false),
+    ];
     for &(board_id, with_circuit) in cases {
         if selected.as_ref().is_some_and(|id| id != board_id) {
             continue;

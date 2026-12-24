@@ -29,7 +29,9 @@ fn boards_only_have_the_settings_of_their_modules() {
             "esp32s2" | "esp32s3" => &Setting::ALL,
             "esp32c3" | "esp32c6" => &[FlashSize, FlashMode, AppSpace, Serial],
             "esp32cam" => &[FlashMode, AppSpace],
-            "lolin32" => &[AppSpace],
+            "lolin32" | "c3-supermini" | "xiao-c3" | "xiao-c6" => &[AppSpace],
+            "c6-supermini" => &[FlashMode, AppSpace],
+            "xiao-s3" => &[Psram],
             _ => &[],
         };
         assert_eq!(board.settings().collect::<Vec<_>>(), expected, "{}", board.id);
@@ -51,7 +53,12 @@ fn every_combination_survives_being_written() {
         assert_eq!(board.to_string().parse(), Ok(board));
         let json = serde_json::to_string(&board).unwrap();
         assert_eq!(serde_json::from_str::<Board>(&json).unwrap(), board);
-        assert_eq!(board.fqbn(), board.to_string().replacen(board.id, board.arduino, 1));
+        let settings = board.to_string().split_once(':').map(|(_, settings)| settings.to_owned());
+        let separator = if board.arduino.contains('=') { "," } else { ":" };
+        let settings = settings.map_or(String::new(), |settings| format!("{separator}{settings}"));
+        assert_eq!(board.fqbn(), format!("{}{settings}", board.arduino));
+        // Arduino CLI only takes one list of options.
+        assert!(board.fqbn().matches(':').count() <= 3);
         assert_eq!(board.standard(), find(board.id).unwrap());
         assert!(board.space().is_none_or(|space| space.flash <= board.flash_megabytes()));
         count += 1;
@@ -60,6 +67,10 @@ fn every_combination_survives_being_written() {
     let s3 = board("esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,CDCOnBoot=cdc");
     assert_eq!(s3.fqbn(), format!("esp32:esp32:{s3}"));
     assert_eq!((s3.flash_limit(), s3.flash_megabytes()), (3 << 20, 16));
+    let c6 = board("c6-supermini:FlashMode=dio,PartitionScheme=no_ota");
+    assert_eq!(c6.fqbn(), "esp32:esp32:makergo_c6_supermini:CDCOnBoot=cdc,FlashMode=dio,PartitionScheme=no_ota");
+    assert_eq!(board("xiao-s3:PSRAM=opi").fqbn(), "esp32:esp32:XIAO_ESP32S3:USBMode=hwcdc,PSRAM=opi");
+    assert_eq!((board("xiao-s3").flash_megabytes(), board("nano-esp32").flash_megabytes()), (8, 16));
     // The order does not matter, and standard values may be there.
     assert_eq!(
         board("esp32s3:FlashSize=16M,FlashMode=qio,PSRAM=opi").to_string(),
@@ -88,6 +99,10 @@ fn nothing_else_becomes_a_part_of_a_build() {
         "uno:FlashSize=16M",
         "nano:cpu=atmega328",
         "nodemcu-32s:FlashSize=16M",
+        "xiao-c6:PartitionScheme=min_spiffs",
+        "xiao-s3:PSRAM=enabled",
+        "xiao-s3:USBMode=default",
+        "nano-esp32:PartitionScheme=spiffs",
         // Not together.
         "esp32s3:PartitionScheme=default_8MB",
         "esp32s3:FlashMode=opi",
@@ -151,13 +166,16 @@ fn simulations_have_standard_memory_and_as_much_room_as_fits() {
         ("esp32s3:FlashSize=16M,PartitionScheme=fatflash", "esp32s3:PartitionScheme=huge_app"),
         ("esp32cam:PartitionScheme=no_ota", "esp32cam:PartitionScheme=no_ota"),
         ("lolin32:PartitionScheme=no_ota", "lolin32:PartitionScheme=no_ota"),
+        ("xiao-s3:PSRAM=opi", "xiao-s3"),
+        ("xiao-c3:PartitionScheme=huge_app", "xiao-c3:PartitionScheme=huge_app"),
         ("mega2560", "mega2560"),
     ] {
         assert_eq!(board(chosen).simulated().to_string(), simulated);
     }
     for board in all().flat_map(combinations) {
         let simulated = board.simulated();
-        assert_eq!((simulated.simulated(), simulated.flash_megabytes()), (simulated, 4));
+        let megabytes = board.standard().flash_megabytes();
+        assert_eq!((simulated.simulated(), simulated.flash_megabytes()), (simulated, megabytes));
         assert!(simulated.flash_limit() >= board.flash_limit().min(3 << 20) || board.family() == Family::Avr);
     }
 }
@@ -171,6 +189,7 @@ fn psram_says_which_pins_it_takes() {
         ("esp32s2:PSRAM=enabled", Some("GPIO26")),
         ("esp32:PSRAM=enabled", Some("GPIO16 and GPIO17")),
         ("esp32c3:FlashSize=16M", None),
+        ("xiao-s3:PSRAM=opi", None),
         ("uno", None),
     ] {
         assert_eq!(board(text).taken().is_some(), pins.is_some(), "{text}");
@@ -218,15 +237,19 @@ fn arduino_has_the_same_layouts_and_limits() {
         std::fs::read_to_string(root.join("esp32/data/packages/esp32/hardware/esp32/3.3.12/boards.txt")).unwrap();
     let menus: std::collections::HashMap<_, _> = menus.lines().filter_map(|line| line.split_once('=')).collect();
     for board in all().filter(|board| board.family() == Family::Esp32) {
-        let name = board.arduino.rsplit(':').next().unwrap();
+        let name = board.arduino.split(':').nth(2).unwrap();
         let standard = |key: &str| menus.get(format!("{name}.{key}").as_str()).copied();
         for board in std::iter::once(board).chain(combinations(board)) {
-            let id = board.value(Setting::AppSpace).unwrap_or("default");
+            let id = board.value(Setting::AppSpace).unwrap_or(board.space().unwrap().id);
             let menu = |key: &str| menus.get(format!("{name}.menu.PartitionScheme.{id}.{key}").as_str()).copied();
             let limit = menu("upload.maximum_size").or(standard("upload.maximum_size")).unwrap();
             assert_eq!(limit.parse(), Ok(board.flash_limit()), "{board}");
             let file = menu("build.partitions").or(standard("build.partitions")).unwrap();
             assert_eq!(format!("{file}.csv"), board.space().unwrap().file, "{board}");
+        }
+        if let Some(option) = board.arduino.split(':').nth(3) {
+            let key = format!("{name}.menu.{}", option.replace('=', "."));
+            assert!(menus.contains_key(key.as_str()), "{key}");
         }
         for (setting, choice) in board.settings().flat_map(|s| s.values(board.id).iter().map(move |id| (s, id))) {
             let key = format!("{name}.menu.{}.{choice}", setting.menu());

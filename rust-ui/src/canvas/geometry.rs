@@ -433,6 +433,8 @@ fn board_pin_targets_are_distinct_and_inside_the_rotated_board() {
         ("esp32s3", 45),
         ("esp32c3", 22),
         ("esp32c6", 31),
+        ("xiao-s3", 11),
+        ("nano-esp32", 22),
         ("nodemcu", 11),
         ("esp8266", 11),
     ] {

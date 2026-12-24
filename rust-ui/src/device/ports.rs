@@ -23,7 +23,9 @@ pub fn friendly_bridge(port: &Port) -> &str {
         (0x2341 | 0x2a03, 0x0036) => "Leonardo bootloader",
         (0x2341 | 0x2a03, 0x8037 | 0x8237) => "Arduino Micro",
         (0x2341 | 0x2a03, 0x0037 | 0x0237) => "Micro bootloader",
+        (0x2341, 0x0070) => "Arduino Nano ESP32",
         (0x2341 | 0x2a03, _) => "Arduino USB-CDC",
+        (0x2886, 0x0056 | 0x8056 | 0x0063 | 0x8063) => "Seeed XIAO ESP32-S3",
         (0x1a86, 0x7523) | (0x1a86, 0x5523) | (0x1a86, 0x55d4) => "CH340 USB-Serial",
         (0x10c4, 0xea60) | (0x10c4, 0xea70) => "CP210x USB-UART",
         (0x0403, _) => "FTDI USB-Serial",
@@ -45,8 +47,16 @@ pub fn friendly_bridge(port: &Port) -> &str {
 
 /// Why the Serial monitor stays empty on this port, if the settings of the board send Serial elsewhere.
 pub fn serial_hint(board: Board, port: &Port) -> Option<&'static str> {
+    let native = port.vendor == 0x303a && port.product != 0x1002;
+    if board.only_native_usb() {
+        // Sketches from other programs can provide the port under the name of the board.
+        let own = native || matches!(friendly_bridge(port), "Arduino Nano ESP32" | "Seeed XIAO ESP32-S3");
+        return (!own).then_some(
+            "Serial goes to the USB of the board, not to this port. Use Serial0 in the sketch for the pins RX and TX.",
+        );
+    }
     let built_in = board.chosen(Setting::Serial)?.id == "cdc";
-    match (built_in, port.vendor == 0x303a && port.product != 0x1002) {
+    match (built_in, native) {
         (false, true) => Some(
             "Serial goes to the USB-UART chip, not to this port. To see it here, set Serial to Built-in USB in the board settings before the upload.",
         ),

@@ -29,7 +29,7 @@ fn board_picker_stages_variants_and_searches_from_the_toolbar() {
     let (_fixture, mut app, ctx) = desktop();
     dialog_click(&mut app, &ctx, "Arduino Uno");
     let initial = dialog_labels(&mut app, &ctx);
-    assert!(initial.contains("22 boards") && initial.contains("Search boards or processors"));
+    assert!(initial.contains("28 boards") && initial.contains("Search boards or processors"));
     assert_eq!(initial.lines().filter(|&s| s == "Arduino Nano").count(), 1);
     dialog_click(&mut app, &ctx, "Arduino Nano");
     dialog_click(&mut app, &ctx, "ATmega328P · Old Bootloader");
@@ -69,7 +69,7 @@ fn board_picker_filters_navigates_and_handles_empty_results() {
     }
     dialog_click(&mut app, &ctx, "ESP32");
     let esp = dialog_labels(&mut app, &ctx);
-    assert!(esp.contains("9 boards") && esp.contains("NodeMCU-32S") && !esp.contains("Arduino Mega"), "{esp}");
+    assert!(esp.contains("15 boards") && esp.contains("NodeMCU-32S") && !esp.contains("Arduino Mega"), "{esp}");
     frame(&mut app, &ctx, vec![key(Key::ArrowDown, Modifiers::NONE)]);
     frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
     assert_eq!(app.board().id, "esp32s3");
@@ -161,6 +161,24 @@ fn avr_wiring_follows_the_saved_board_and_rejects_incompatible_switches() {
     assert_eq!(app.board().id, "mega1280");
     assert_eq!(app.canvas.panel()["inputs"]["sw"]["pin"], 69);
     frame(&mut app, &ctx, vec![]);
+}
+
+#[test]
+fn another_meaning_of_the_pin_numbers_is_pointed_out() {
+    let (_fixture, mut app, _) = desktop();
+    app.select_board(named("esp32s3")).unwrap();
+    app.attach().unwrap();
+    for (board, expected) in [
+        ("nano-esp32", "On this board 13 is D13."),
+        ("xiao-s3", "On this board 13 is GPIO13."),
+        ("esp32s3", ""),
+        ("uno", ""),
+        ("nano-esp32", ""),
+    ] {
+        app.notice.clear();
+        app.select_board(named(board)).unwrap();
+        assert!(app.notice.ends_with(expected) && app.notice.is_empty() == expected.is_empty(), "{board}");
+    }
 }
 
 #[test]

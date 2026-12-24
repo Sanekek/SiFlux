@@ -80,11 +80,7 @@ pub fn check_folder(root: &Path, family: Family) -> Result<()> {
                 .iter()
                 .all(|b| b.is_ascii_alphanumeric() || b"/._+-".contains(b))
             {
-                return Err(format!(
-                    "The ESP32 compiler cannot work in {}. Set SIFLUX_TOOLS to a folder whose path has only plain letters, digits and / . _ + -, then start SiFlux again.",
-                    root.display()
-                )
-                .into());
+                return Err("The ESP32 compiler cannot work in this tool folder. Set SIFLUX_TOOLS to a new folder whose path has only plain letters, digits and / . _ + -, then start SiFlux again.".into());
             }
         }
     }

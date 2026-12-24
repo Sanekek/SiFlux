@@ -2,8 +2,12 @@
 use super::*;
 pub(crate) mod qemu;
 
+fn intact(path: &Path, expected: &str) -> bool {
+    check_unlinked(path).is_ok() && read(path, 32 * 1024 * 1024).is_ok_and(|bytes| sha(&bytes) == expected)
+}
+
 fn verify(path: &Path, expected: &str) -> Result<()> {
-    if check_unlinked(path).is_ok() && read(path, 32 * 1024 * 1024).is_ok_and(|bytes| sha(&bytes) == expected) {
+    if intact(path, expected) {
         return Ok(());
     }
     let name = path.file_name().unwrap_or_default().to_string_lossy();

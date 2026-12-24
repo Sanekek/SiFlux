@@ -619,7 +619,13 @@ impl App {
         if !self.finish_fields() || base != self.project || board != self.board {
             return Err("Snapshot changed. Build request expired.".into());
         }
-        self.monitor.start(base.snapshot(&board, simulate, None)?, ctx)?;
+        let snapshot = base.snapshot(&board, simulate, None)?;
+        if !self.has_tools(&board)? {
+            // The request waits until the user has installed them.
+            self.agent.build = Some((base, board, simulate));
+            return Ok(());
+        }
+        self.monitor.start(snapshot, ctx)?;
         self.agent.verifying = true;
         self.agent.status = "Running trusted snapshot…".into();
         Ok(())

@@ -97,11 +97,15 @@ impl Fixture {
     fn app(&self) -> App {
         App::new(Ok(self.book())).unwrap()
     }
+    /// A folder beside this one, because the compiler for ESP32 cannot work below spaces.
+    fn plain(&self) -> PathBuf {
+        let name = self.0.file_name().unwrap().to_str().unwrap().replace(' ', "-").replace('µ', "tools");
+        self.0.with_file_name(name)
+    }
     /// Pretend that nothing is installed. Returns where it would be.
     fn forget_tools(&self) -> PathBuf {
-        let root = self.0.join("Tools");
-        TOOLS.set(Some(root.clone()));
-        root
+        TOOLS.set(Some(self.plain()));
+        self.plain()
     }
     /// Pretend that every compiler is installed. Nothing can really run.
     fn install_tools(&self) -> PathBuf {
@@ -122,8 +126,11 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        if tools().is_some_and(|root| root.starts_with(&self.0)) {
+        if tools() == Some(self.plain()) {
             TOOLS.set(None);
+        }
+        if self.plain().exists() {
+            fs::remove_dir_all(self.plain()).unwrap();
         }
         fs::remove_dir_all(&self.0).unwrap();
         BOOK_GUARD.with(|state| {
@@ -223,7 +230,7 @@ fn labels(output: FullOutput) -> String {
     text_shapes(output).map(|(s, ..)| s).collect::<Vec<_>>().join("\n")
 }
 
-fn dialog_labels(app: &mut App, ctx: &Context) -> String {
+pub(super) fn dialog_labels(app: &mut App, ctx: &Context) -> String {
     frame(app, ctx, vec![]);
     labels(frame(app, ctx, vec![]))
 }

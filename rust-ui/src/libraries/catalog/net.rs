@@ -79,8 +79,8 @@ pub struct Remote<'a> {
     pub size: u64,
 }
 
-/// How often a download goes on after a lost connection, and how long it waits before.
-const RETRIES: u32 = 20;
+/// How often in a row a download tries to go on after a lost connection, and how long it waits before.
+const RETRIES: u32 = 100;
 const PAUSE: Duration = if cfg!(test) { Duration::from_millis(1) } else { Duration::from_secs(3) };
 
 enum Trouble {
@@ -101,7 +101,12 @@ pub fn save(remote: Remote, transfer: &Transfer, out: &mut dyn Write) -> Result<
     let mut have = 0;
     let mut retries = RETRIES;
     loop {
-        match receive(remote, &mut have, transfer, out) {
+        let before = have;
+        let result = receive(remote, &mut have, transfer, out);
+        if have > before {
+            retries = RETRIES;
+        }
+        match result {
             Ok(()) => return Ok(()),
             Err(Trouble::Final(e)) => return Err(e),
             // Without a network nothing ever arrives, and waiting would only hide that.
@@ -422,6 +427,11 @@ pub(crate) mod tests {
         assert_eq!(paths.join().unwrap(), ["/a", "/a bytes=2-", "/a bytes=2-", "/a bytes=3-"]);
         assert!(!transfer.lost.load(Ordering::Relaxed));
         assert_eq!(transfer.received.load(Ordering::Relaxed), 4);
+
+        // Every bit of progress gives it all its patience back.
+        let away = vec![busy.clone(); RETRIES as usize - 1];
+        let replies = [vec![cut.clone()], away.clone(), vec![part("o")], away, vec![part("l")]].concat();
+        assert_eq!(saved_from(server(replies).0, None, &transfer), (b"tool".to_vec(), None));
 
         // It ends when the server starts again from the beginning, sends too much or stays away.
         let missing = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec();

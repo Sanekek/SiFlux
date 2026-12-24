@@ -445,24 +445,27 @@ impl App {
         self.begin_snapshot(ctx, snapshot);
     }
     pub fn begin_snapshot(&mut self, ctx: &Context, snapshot: Result<Snapshot>) {
-        match snapshot {
-            Ok(b) => {
-                // Say what is missing before asking anyone to trust a project.
-                if let Err(e) = embedded_lab::desktop::check_build(&b.board) {
-                    self.notice = e.to_string();
-                    return;
-                }
-                if let Some(family) = embedded_lab::desktop::family(&b.board) {
-                    let status = setup::Status::for_family(&self.book, family);
-                    if !status.ready(family) {
-                        self.dialog = Some(Dialog::Setup(Box::new(status)));
-                        return;
-                    }
-                }
-                self.approve_build(ctx, b)
-            }
+        // Say what is missing before asking anyone to trust a project.
+        match snapshot.and_then(|b| Ok((self.has_tools(&b.board)?, b))) {
+            Ok((true, b)) => self.approve_build(ctx, b),
+            Ok((false, _)) => {}
             Err(e) => self.notice = e.to_string(),
         }
+    }
+    /// Whether a setup still works. Closing SiFlux would throw away what it did.
+    pub fn in_setup(&mut self) -> bool {
+        if let Some(Dialog::Setup(status)) = &mut self.dialog { status.stays_open() } else { false }
+    }
+    /// Whether the tools for a board are there. If not, this opens the setup.
+    pub fn has_tools(&mut self, board: &str) -> Result<bool> {
+        embedded_lab::desktop::check_build(board)?;
+        let Some(family) = embedded_lab::desktop::family(board) else { return Ok(true) };
+        let status = setup::Status::for_family(&self.book, family);
+        let ready = status.ready(family);
+        if !ready {
+            self.dialog = Some(Dialog::Setup(Box::new(status)));
+        }
+        Ok(ready)
     }
     pub fn approve_build(&mut self, ctx: &Context, snapshot: Snapshot) {
         if self.trusts() {
@@ -637,6 +640,10 @@ impl eframe::App for App {
         }
         let mut close = !self.closing && ctx.input(|i| i.viewport().close_requested());
         if close && self.stop_active_upload() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            close = false;
+        }
+        if close && self.in_setup() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             close = false;
         }

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     libraries::{archive, item},
-    tests::Fixture,
+    tests::{Fixture, desktop, dialog_labels},
 };
 
 fn sha(bytes: &[u8]) -> String {
@@ -185,7 +185,7 @@ fn a_board_family_joins_the_compiler_and_leaves_again() {
         thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(names(&root), before);
-    assert!(error(remove(ESP32, &root, &good)).contains("No such file"));
+    assert_eq!(error(remove(ESP32, &root, &good)), "It is already gone.");
     fs::create_dir(plain.join("mine")).unwrap();
     std::os::unix::fs::symlink(plain.join("mine"), &esp32).unwrap();
     assert!(error(remove(ESP32, &root, &good)).contains("not a folder from SiFlux"));
@@ -193,13 +193,56 @@ fn a_board_family_joins_the_compiler_and_leaves_again() {
     assert!(error(remove(Part::BASE, &root, &good)).contains("needs the Arduino compiler"));
     assert!(root.join("ready").is_file());
 
-    // What the compiler brings has to be there before anything downloads.
+    // Without a compiler from SiFlux it could be the folder of someone else.
     fs::remove_file(&esp32).unwrap();
+    fs::create_dir(&esp32).unwrap();
+    fs::rename(root.join("ready"), root.join("other")).unwrap();
+    assert!(error(remove(ESP32, &root, &good)).contains("ready is missing") && esp32.exists());
+    assert!(matches!(State::all(Ok(&root)), [State::Broken(_), State::Unusable(_), State::Unusable(_)]));
+    fs::rename(root.join("other"), root.join("ready")).unwrap();
+    assert!(matches!(State::all(Ok(&root)), [State::Ready, State::Broken(_), State::Missing]));
+
+    // What the compiler brings has to be there before anything downloads.
+    fs::remove_dir(&esp32).unwrap();
     fs::remove_dir_all(root.join(BUILTIN)).unwrap();
     let result = install(ESP32, &root, &[core[0].0.clone()], &good, |_, _| panic!("a download"));
     assert!(error(result).contains("Cannot copy the tools"));
     assert!(!root.join(STAGE).exists());
     fs::remove_dir_all(plain).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn tools_that_stopped_working_can_still_be_removed() {
+    let base = Fixture::new();
+    // This path has spaces, as after a move.
+    let root = base.path().join("Uno");
+    setup(&root, &supply(), &Shared::default()).unwrap();
+    fs::create_dir(root.join("esp32")).unwrap();
+    fs::write(root.join("esp32").join(packages::NOTE), packages::note(Family::Esp32)).unwrap();
+    let mut status = Status::inspect(Ok(root.clone()));
+    status.chosen = Part::Compiler(Family::Esp32);
+    assert!(matches!(status.state(status.chosen), State::Broken(why) if why.contains("only plain letters")));
+    assert!(status.can_remove() && status.missing().is_empty() && !status.ready(Family::Esp32));
+    remove(status.chosen, &root, &Shared::default()).unwrap();
+    assert!(!root.join("esp32").exists() && root.join("ready").exists());
+}
+
+#[test]
+fn siflux_stays_open_while_a_setup_works() {
+    let (fixture, mut app, ctx) = desktop();
+    let mut status = Status::inspect(Ok(fixture.path().join("Uno")));
+    assert!(!status.stays_open());
+    let work = |shared: &Shared| loop {
+        shared.check()?;
+        thread::sleep(Duration::from_millis(1));
+    };
+    status.start(Job::start("Working…", 1, None, work));
+    app.dialog = Some(crate::Dialog::Setup(Box::new(status)));
+    assert!(!dialog_labels(&mut app, &ctx).contains("close SiFlux"));
+    app.quit(&ctx);
+    let text = dialog_labels(&mut app, &ctx);
+    assert!(text.contains("Working…") && text.contains("Cancel the setup first, then close SiFlux."), "{text}");
 }
 
 #[test]
@@ -251,13 +294,19 @@ fn local_archives_are_read_from_the_chosen_folder_only() {
     let folder = Dir::open_unlinked(base.path()).unwrap();
     let read = || {
         let mut bytes = vec![];
-        local(&folder, &pin, &mut bytes).map(|()| bytes).map_err(|e| e.to_string())
+        local(&folder, &pin).map(|mut file| file.read_to_end(&mut bytes).unwrap()).map_err(|e| e.to_string())?;
+        Ok::<_, String>(bytes)
     };
     assert!(read().unwrap_err().contains("It is not in the folder"));
     fs::write(base.path().join("cli.zip"), &bytes).unwrap();
     assert_eq!(read().unwrap(), bytes);
     fs::write(base.path().join("cli.zip"), [&bytes[..], &[0; 9]].concat()).unwrap();
-    assert_eq!(read().unwrap().len() as u64, pin.size + 1);
+    assert!(read().unwrap_err().contains("size is wrong"));
+    // The setup looks at all of them before it starts.
+    let root = base.path().join("Uno");
+    let error = install_all(&[Part::BASE], &root, Some(base.path()), &Shared::default()).unwrap_err();
+    assert!(error.to_string().contains("It is not in the folder") && !root.exists(), "{error}");
+    assert_eq!(names(base.path()), ["cli.zip"]);
     #[cfg(unix)]
     {
         fs::rename(base.path().join("cli.zip"), base.path().join("real")).unwrap();

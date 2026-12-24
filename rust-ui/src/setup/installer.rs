@@ -320,15 +320,21 @@ impl Write for Arrival<'_> {
     }
 }
 
-/// Copies an archive from the folder that the user filled.
-fn local(folder: &Dir, archive: &Archive, out: &mut dyn Write) -> Result<()> {
+/// Opens an archive in the folder that the user filled.
+fn local(folder: &Dir, archive: &Archive) -> Result<File> {
     let file = platform::open_file(&folder.join(archive.name())).map_err(|e| match e.kind() {
         ErrorKind::NotFound => "It is not in the folder. Copy the download list for all the files.".into(),
         _ => e.to_string(),
     })?;
-    // One more byte shows that the file is too long.
-    io::copy(&mut io::BufReader::with_capacity(1 << 20, file.take(archive.size + 1)), out)?;
-    Ok(())
+    if file.metadata()?.len() == archive.size {
+        Ok(file)
+    } else {
+        Err("Its size is wrong. Download it again.".into())
+    }
+}
+
+fn cannot_get(archive: &Archive, e: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+    because(&format!("Cannot get {}.", archive.name()), e)
 }
 
 /// Takes the folder with the part for this job, and names the part in it.
@@ -344,6 +350,9 @@ fn hold(part: Part, target: &Path) -> Result<(Dir, &str)> {
             fs::create_dir_all(above)?;
         }
         platform::create_dir(parent)?;
+    } else if part != Part::BASE {
+        // Anything else could be a folder of someone else.
+        inspect(parent)?;
     }
     platform::check_unlinked(parent).map_err(|e| format!("Cannot use {}. {e}", parent.display()))?;
     let dir = Dir::open(parent)?;
@@ -357,7 +366,7 @@ fn lock(part: Part, dir: &Dir) -> Result<platform::Lock> {
     let busy = match part {
         Part::BASE => "Another setup is running. Wait for it to finish.",
         // Every build and simulation holds the same lock.
-        _ => "The compiler is in use. Stop the sketch that runs, then try again.",
+        _ => "The compiler is in use by a sketch or another setup. Stop it or wait for it, then try again.",
     };
     Ok(dir.try_lock().map_err(|e| format!("{busy} ({e})"))?)
 }
@@ -409,7 +418,7 @@ fn install(
             size: 0,
             shared,
         };
-        get(archive, &mut arrival).map_err(|e| because(&format!("Cannot get {name}."), e))?;
+        get(archive, &mut arrival).map_err(|e| cannot_get(archive, e))?;
         let Arrival { file: written, hash, size, .. } = arrival;
         drop(written);
         let sha: String = hash.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect();
@@ -437,13 +446,20 @@ fn remove(part: Part, root: &Path, shared: &Shared) -> Result<()> {
     let target = part.target(root);
     let (dir, name) = hold(part, &target)?;
     let _lock = lock(part, &dir)?;
-    if !target.symlink_metadata()?.is_dir() {
+    let found = target.symlink_metadata().map_err(|e| match e.kind() {
+        ErrorKind::NotFound => "It is already gone.".into(),
+        _ => e.to_string(),
+    })?;
+    if !found.is_dir() {
         return Err(format!("{} is not a folder from SiFlux. Move it away yourself.", target.display()).into());
     }
     let stage = Stage(&dir);
     stage.clear()?;
     // It is gone at once, even if something interrupts the rest.
-    patiently(shared, || dir.rename_new(name, STAGE))?;
+    patiently(shared, || dir.rename_new(name, STAGE)).map_err(|e| {
+        let what = format!("Cannot remove {}. Close other SiFlux windows, then try again.", target.display());
+        because(&what, e)
+    })?;
     shared.say("Removing files…".into());
     patiently(shared, || stage.clear())
         .map_err(|e| format!("Some files are left in {}. {e}", root.join(STAGE).display()).into())
@@ -451,20 +467,26 @@ fn remove(part: Part, root: &Path, shared: &Shared) -> Result<()> {
 
 fn install_all(parts: &[Part], root: &Path, offline: Option<&Path>, shared: &Shared) -> Result<()> {
     platform::check_tool_support()?;
-    // Before the first download, not after it.
+    // Before the first download or archive, not after it.
+    let folder =
+        offline.map(Dir::open_unlinked).transpose().map_err(|e| format!("Cannot open the folder. {e}"))?;
     for part in parts {
         part.check(root)?;
+        if let Some(folder) = &folder {
+            for archive in part.archives()? {
+                local(folder, &archive).map_err(|e| cannot_get(&archive, e))?;
+            }
+        }
     }
     for &part in parts {
         let archives = part.archives()?;
-        match offline {
-            Some(folder) => {
-                let folder = Dir::open_unlinked(folder).map_err(|e| format!("Cannot open the folder. {e}"))?;
-                install(part, root, &archives, shared, |archive, out| {
-                    shared.say(format!("Checking {}…", archive.name()));
-                    local(&folder, archive, out)
-                })
-            }
+        match &folder {
+            Some(folder) => install(part, root, &archives, shared, |archive, out| {
+                shared.say(format!("Checking {}…", archive.name()));
+                let file = local(folder, archive)?.take(archive.size);
+                io::copy(&mut io::BufReader::with_capacity(1 << 20, file), out)?;
+                Ok(())
+            }),
             None => install(part, root, &archives, shared, |archive, out| {
                 shared.say(format!("Downloading {}…", archive.name()));
                 part.download(archive, &shared.transfer, out)

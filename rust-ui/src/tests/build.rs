@@ -95,19 +95,17 @@ fn f5_requests_approval_for_the_selected_supported_profile() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_build_asks_for_what_its_board_needs() {
-    // The compiler for ESP32 cannot work below a folder with spaces.
-    let plain = std::env::temp_dir().canonicalize().unwrap().join(format!("siflux-tools-{}", std::process::id()));
     let (fixture, mut app, ctx) = desktop();
-    let root = fixture.install_tools();
     let asked = |app: &mut App| {
         app.ask_build(&ctx, false, None);
         dialog_labels(app, &ctx)
     };
     app.select_board("esp32".into()).unwrap();
-    fs::remove_dir_all(root.join("esp32")).unwrap();
+    // The compiler cannot work below a folder with spaces.
+    TOOLS.set(Some(fixture.path().join("Tools")));
     let text = asked(&mut app);
     assert!(text.contains("only plain letters") && !text.contains("Install for ESP32"), "{text}");
-    TOOLS.set(Some(plain.clone()));
+    fixture.forget_tools();
     let text = asked(&mut app);
     for expected in [
         "ESP32 boards",
@@ -116,7 +114,8 @@ fn a_build_asks_for_what_its_board_needs() {
     ] {
         assert!(text.contains(expected), "{expected} missing from {text}");
     }
-    fs::rename(&root, &plain).unwrap();
+    let root = fixture.install_tools();
+    fs::remove_dir_all(root.join("esp32")).unwrap();
     let text = asked(&mut app);
     assert!(text.contains("SiFlux downloads 1.4 GB from GitHub and needs 5.2 GB of space."), "{text}");
     // An AVR board needs less.
@@ -124,17 +123,18 @@ fn a_build_asks_for_what_its_board_needs() {
     assert!(asked(&mut app).contains("Trust this project?"));
     // The files of another version have to go first.
     app.select_board("esp32".into()).unwrap();
-    fs::create_dir(plain.join("esp32")).unwrap();
+    fs::create_dir(root.join("esp32")).unwrap();
     let text = asked(&mut app);
     assert!(text.contains("not from this version") && !text.contains("Install for ESP32"), "{text}");
     dialog_click(&mut app, &ctx, "Remove…");
     let text = dialog_labels(&mut app, &ctx);
     assert!(
-        text.contains("Remove it? Installing it again downloads 1.4 GB.") && !text.contains("Close"),
+        text.contains(&format!("Remove {}? Installing it again downloads 1.4 GB.", root.join("esp32").display()))
+            && !text.contains("Close"),
         "{text}"
     );
     dialog_click(&mut app, &ctx, "Keep");
-    assert!(plain.join("esp32").exists());
+    assert!(root.join("esp32").exists());
     dialog_click(&mut app, &ctx, "Remove…");
     dialog_click(&mut app, &ctx, "Remove");
     let until = Instant::now() + Duration::from_secs(5);
@@ -145,10 +145,9 @@ fn a_build_asks_for_what_its_board_needs() {
         }
     };
     assert!(text.contains("Removed.") && text.contains("Install for ESP32"), "{text}");
-    assert!(!plain.join("esp32").exists() && plain.join("ready").exists());
+    assert!(!root.join("esp32").exists() && root.join("ready").exists());
     dialog_click(&mut app, &ctx, "Close");
     assert!(app.dialog.is_none());
-    fs::remove_dir_all(plain).unwrap();
 }
 
 #[test]

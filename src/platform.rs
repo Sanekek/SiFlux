@@ -28,7 +28,7 @@ pub fn check_tool_path(path: &Path) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "The Arduino compiler cannot open {}, because its name has letters from another language than Windows uses. Set SIFLUX_TOOLS to a folder with plain letters, such as C:\\SiFlux\\Tools, and start SiFlux again.",
+        "The Arduino compiler cannot open {}, because its name has letters from another language than Windows uses. Set SIFLUX_TOOLS to a new folder with plain letters, such as C:\\SiFlux\\Tools, and start SiFlux again.",
         path.display()
     ))
 }

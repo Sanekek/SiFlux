@@ -92,23 +92,22 @@ impl State {
                 Self::Broken(OTHER.into())
             };
         };
-        if let Err(e) = check_host(family) {
-            return Self::Unusable(e.to_string());
-        }
+        let usable = check_host(family);
         if part == Part::BASE {
-            return match inspect(root) {
-                Ok(()) => Self::Ready,
-                Err(_) if is_absent(root) => Self::Missing,
-                Err(e) => Self::Broken(e.to_string()),
+            return match (usable, inspect(root)) {
+                (Err(e), _) => Self::Unusable(e.to_string()),
+                (_, Ok(())) => Self::Ready,
+                _ if is_absent(root) => Self::Missing,
+                (_, Err(e)) => Self::Broken(e.to_string()),
             };
         }
-        match packages::installed(root, family) {
-            Installed::Yes => Self::Ready,
-            Installed::Other => Self::Broken(OTHER.into()),
-            Installed::No => match packages::check_folder(root, family) {
-                Ok(()) => Self::Missing,
-                Err(e) => Self::Unusable(e.to_string()),
-            },
+        match (packages::installed(root, family), usable.and_then(|()| packages::check_folder(root, family))) {
+            (Installed::Other, _) => Self::Broken(OTHER.into()),
+            (Installed::Yes, Ok(())) => Self::Ready,
+            (Installed::No, Ok(())) => Self::Missing,
+            // The user can still remove it.
+            (Installed::Yes, Err(e)) => Self::Broken(e.to_string()),
+            (Installed::No, Err(e)) => Self::Unusable(e.to_string()),
         }
     }
 
@@ -120,11 +119,8 @@ impl State {
         };
         let mut states = Part::ALL.map(|part| Self::of(part, root));
         if !matches!(states[0], Self::Ready | Self::Missing) {
-            for state in &mut states[1..] {
-                if matches!(state, Self::Missing) {
-                    *state = Self::Unusable("The Arduino compiler needs attention first.".into());
-                }
-            }
+            // Without a complete compiler these could be the folders of someone else.
+            states[1..].fill_with(|| Self::Unusable("The Arduino compiler needs attention first.".into()));
         }
         states
     }
@@ -146,6 +142,8 @@ pub struct Status {
     /// Whether the user still has to confirm that the part goes away.
     removing: bool,
     job: Option<Job>,
+    /// Whether the user tried to close SiFlux during the job.
+    leaving: bool,
     feedback: String,
     details_open: bool,
     copied: bool,
@@ -179,6 +177,7 @@ impl Status {
             states,
             removing: false,
             job: None,
+            leaving: false,
             feedback: String::new(),
             details_open: false,
             copied: false,
@@ -222,6 +221,12 @@ impl Status {
 
     fn can_remove(&self) -> bool {
         self.chosen.folder().is_some() && matches!(self.state(self.chosen), State::Ready | State::Broken(_))
+    }
+
+    /// Whether a job still runs, which then says so in the window.
+    pub fn stays_open(&mut self) -> bool {
+        self.leaving = self.job.is_some();
+        self.leaving
     }
 
     fn refresh(&mut self, result: Result<()>, removed: bool) {
@@ -331,6 +336,10 @@ impl Status {
                         ui.spinner();
                     }
                     ui.label(job.message());
+                    if self.leaving {
+                        let what = if removed { "Wait until this is done" } else { "Cancel the setup first" };
+                        ui.colored_label(AMBER, format!("{what}, then close SiFlux."));
+                    }
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                     if !removed
                         && (ui.button("Cancel setup").clicked() || ui.input(|i| i.key_pressed(Key::Escape)))
@@ -372,9 +381,11 @@ impl Status {
             };
             ui.label(RichText::new(hint).size(12.).color(MUTED));
         }
-        if self.removing {
-            let again = size(self.chosen.download_size());
-            let question = format!("Remove it? Installing it again downloads {again}.");
+        if self.removing
+            && let (Some(root), Some(folder)) = (&self.root, self.chosen.folder())
+        {
+            let (folder, again) = (root.join(folder), size(self.chosen.download_size()));
+            let question = format!("Remove {}? Installing it again downloads {again}.", folder.display());
             ui.add(Label::new(question).wrap());
         }
         if !self.feedback.is_empty() {
@@ -561,6 +572,7 @@ impl Status {
     }
 
     fn start(&mut self, job: Result<Job>) {
+        self.leaving = false;
         match job {
             Ok(job) => self.job = Some(job),
             Err(e) => self.feedback = format!("Cannot start setup. {e}"),

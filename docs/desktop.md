@@ -40,6 +40,7 @@ original libraries (`.siflux-libraries`), the library catalog
 | Alt+1, Alt+2, Alt+3 (Cmd on macOS) | Show code, wiring, both |
 | Ctrl+Tab, Ctrl+W | Switch tab, close tab |
 | Ctrl+Shift+E, Ctrl+Shift+I | Files, Libraries |
+| A | Find a part to place, from the wiring |
 | R, Delete, Ctrl+C/X/V | Rotate, remove, copy, cut, paste parts |
 | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | Undo and redo changes to the wiring |
 | F5, F6 | Resume or pause a live run |
@@ -124,10 +125,19 @@ Works with AVR boards in the simulator, on every system.
 
 ## Circuits
 
-Drag parts from the library or press Enter to place them. Click two pins to
-connect them; click again to disconnect. Double-click a value to edit it.
-**Properties** below the library also sets how a switch, sensor or potentiometer
-[starts](simulation.md#start-states) and how far its slider goes.
+**Parts** shows the whole library by category. Point at a part to read what it
+does. Drag it onto the wiring to place one, or click it and then place one with
+every click until **Esc**. **R** turns it.
+
+The search knows names, other words such as `ldr` or `endstop`, and values. Press
+**A**, type `10k`, `100n` or `green led`, and **Enter** takes the marked result
+with that value. Another **Enter** places it. A new part starts with the last
+value you used for its kind.
+
+Click two pins to connect them; click again to disconnect. Double-click a value to
+edit it. Below the parts you can set the value of the selected ones, how a switch,
+sensor or potentiometer [starts](simulation.md#start-states) and how far its
+slider goes.
 Right-click the board for **Add pin…**. Boards show only the pins you use;
 optional `board_slots` in the file record them. Middle-drag or hold Space to
 pan and scroll to zoom. See [simulation](simulation.md) for what runs.

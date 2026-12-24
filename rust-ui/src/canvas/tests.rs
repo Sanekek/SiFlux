@@ -127,7 +127,7 @@ fn wire_toggle_rename_delete_undo_and_invalid_edit() {
     let mut g = crate::project::Project::new("Circuit").graph.unwrap();
     let mut c = Canvas::load(&g).unwrap();
     let mut next = g.clone();
-    c.add(&mut next, "Resistor", vec2(100., 100.), 0);
+    c.add(&mut next, "Resistor", None, vec2(100., 100.), 0);
     wire(&mut next, "R1.1", "uno.D2");
     c.apply(&mut g, &next, true).unwrap();
     let before = g.clone();
@@ -152,7 +152,7 @@ fn captions_keep_designators_and_values_but_not_part_names() {
     let mut c = Canvas::load(&g).unwrap();
     let mut next = g.clone();
     for kind in ["Pushbutton", "Switch", "Ground", "LED"] {
-        c.add(&mut next, kind, c.slot(kind), 0);
+        c.add(&mut next, kind, embedded_lab::desktop::part_value(kind), c.slot(kind), 0);
     }
     c.apply(&mut g, &next, false).unwrap();
     let caption = |id: &str| c.diagram.parts[id].caption.clone();
@@ -268,12 +268,11 @@ fn editing_legacy_labels_and_copying_a_connected_group() {
 fn all_library_parts_have_slots_and_pin_targets() {
     let mut g = crate::project::Project::new("Circuit").graph.unwrap();
     let mut c = Canvas::load(&g).unwrap();
-    let palette = c.info["palette"].as_array().unwrap().clone();
-    for item in &palette {
-        let kind = item.as_str().unwrap();
+    let kinds: Vec<_> = library::GROUPS.iter().flat_map(|(_, parts)| *parts).map(|part| part.kind).collect();
+    for &kind in &kinds {
         let mut next = g.clone();
         let at = c.slot(kind);
-        c.add(&mut next, kind, at, 90);
+        c.add(&mut next, kind, embedded_lab::desktop::part_value(kind), at, 90);
         c.apply(&mut g, &next, true).unwrap();
         let part = &c.diagram.parts[c.selected.first().unwrap()];
         assert_eq!(part.mid.to_vec2(), at);
@@ -282,7 +281,7 @@ fn all_library_parts_have_slots_and_pin_targets() {
             assert_eq!(c.diagram.hit(*pin).as_ref(), Some(name));
         }
     }
-    assert_eq!(c.diagram.parts.len(), palette.len() + 1);
+    assert_eq!(c.diagram.parts.len(), kinds.len() + 1);
     let mut fixture: Value = serde_json::from_str(include_str!("../../../fixtures/button.json")).unwrap();
     let mut c = Canvas::load(&fixture).unwrap();
     assert_eq!(c.diagram.parts["uno"].bounds.height(), 214.);

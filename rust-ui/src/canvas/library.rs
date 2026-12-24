@@ -1,472 +1,319 @@
-use super::{control::Bound, *};
-use eframe::egui::text::{CCursor, CCursorRange};
+//! The parts to place, as symbols by category or as the results of a search.
+use super::*;
 
-fn help(kind: &str) -> &'static str {
-    match kind {
-        "LED" | "Diode" | "Schottky diode" => {
-            "A is the anode, K the cathode. The Circuit tab uses a forward knee and series resistance. F5 requires a series resistor."
-        }
-        "RGB LED" => {
-            "Three LEDs with a common cathode. Connect K to GND and each color you use through its own resistor to a digital pin. HIGH lights the color. F5 shows each color on or off, not PWM brightness."
-        }
-        "Zener diode" => {
-            "Conducts from K to A above its Zener voltage. Use it with a series resistor. The Circuit tab calculates it anywhere, F5 only on analog inputs or on the switched side of a relay."
-        }
-        "Resistor" => "Pins 1 and 2 are interchangeable. Select a resistor to set its value.",
-        "Potentiometer" => {
-            "The Circuit tab moves W from terminal 1 to 2. Connect W to an AVR analog pin or click a wired ESP GPIO and choose Use ADC for live analogRead. Digital mode gives two states. On C3 the installed driver restricts ADC2 (GPIO5); the Circuit tab still calculates its voltage."
-        }
-        "Pushbutton" => {
-            "Press to connect A and B. Active-low (open HIGH, closed LOW): return B to GND and use INPUT_PULLUP, or INPUT with a pull-up resistor to the logic supply. Active-high (open LOW, closed HIGH): return B to the logic supply and use INPUT with a pull-down resistor to GND; ESP can use INPUT_PULLDOWN except on classic GPIO34–39, which require external pulls in either direction. AVR has no internal pull-down."
-        }
-        "Buzzer" => {
-            "The Circuit tab uses a 250 Ω load and highlights it at 2 V across + and −. It sounds during a run. Use the speaker in the bottom bar to mute or adjust the volume."
-        }
-        "Battery" => "Set its voltage. For F5 match the board’s pull-up supply.",
-        "Fuse" => "The Circuit tab opens it above its current rating. F5 assumes an intact link.",
-        "Slide switch" => {
-            "C connects to 1 or to 2. Wire C to a digital pin and the ends to the logic supply and GND, or use C and one end like a switch."
-        }
-        "Limit switch" => "Closes while something pushes its lever. Wire it like a pushbutton.",
-        "Reed switch" => "Closes while a magnet is near. Wire it like a switch.",
-        "Tilt switch" => "Closes when it is tilted. Wire it like a switch.",
-        "Thermistor" => {
-            "NTC with B = 3950. Set its resistance at 25 °C, then vary the temperature. Use a divider on an analog input. A digital pin sees only cold or hot."
-        }
-        "Moisture sensor" => {
-            "Drives OUT from VCC when dry to GND when wet. Wire VCC to the logic supply. Read it with analogRead, or with INPUT as dry or wet."
-        }
-        "Water sensor" => {
-            "Drives OUT from GND when dry to VCC when wet. Wire VCC to the logic supply. Read it with analogRead, or with INPUT as dry or wet."
-        }
-        "Motion sensor" => {
-            "PIR module. OUT is HIGH while something moves. Wire VCC to the logic supply and use INPUT."
-        }
-        "Obstacle sensor" => {
-            "Infrared module. OUT is LOW while something is in front of it. Wire VCC to the logic supply and use INPUT."
-        }
-        "Touch sensor" => "OUT is HIGH while it is touched. Wire VCC to the logic supply and use INPUT.",
-        "Distance sensor" => {
-            "HC-SR04 ultrasonic module. Hold TRIG HIGH for 10 µs, then measure ECHO with pulseIn. About 58 µs are one centimeter. Give each its own digital pin, and wire VCC to the logic supply. Works on AVR boards."
-        }
-        "Servo" => {
-            "Turns from 0 to 180° with the Servo library. Wire SIG to a digital pin and VCC to 5V. A real servo often needs its own supply. Works on AVR boards."
-        }
-        "Relay" => {
-            "Module with a driver. HIGH on IN connects COM to NO, otherwise COM touches NC. Wire VCC to the supply. Give the load its own supply through COM, never a digital pin."
-        }
-        "DC motor" => {
-            "Turns above about 1 V. A digital pin cannot power it, so switch it with a relay. Set the winding resistance for its current."
-        }
-        "Switch" => {
-            "Closing connects A and B. Active-low (open HIGH, closed LOW): return B to GND and use INPUT_PULLUP, or INPUT with a pull-up resistor to the logic supply. Active-high (open LOW, closed HIGH): return B to the logic supply and use INPUT with a pull-down resistor to GND; ESP can use INPUT_PULLDOWN except on classic GPIO34–39, which require external pulls in either direction. AVR has no internal pull-down."
-        }
-        "Photoresistor" => {
-            "Set the midpoint resistance, then vary the light in the Circuit tab. Use a divider on an AVR analog input or click a wired ESP GPIO and choose Use ADC for live light control. On C3 the installed driver restricts ADC2 (GPIO5); the Circuit tab still calculates its voltage."
-        }
-        "Ground" => "All wired Ground symbols share board GND. Connect a return wire here.",
-        "Junction" => "Connect several wires to this point. Crossings alone do not connect.",
-        "Inductor" => "Set its inductance. The Circuit tab plots its current under Over time.",
-        _ => "Nonpolarized capacitor. Set its capacitance. The Circuit tab plots how it charges under Over time.",
-    }
+mod search;
+#[cfg(test)]
+pub(super) use search::GROUPS;
+use search::{Found, Part};
+
+const HOT: Color32 = rgb(0x303236);
+const DIM: Color32 = rgb(0x85888e);
+
+#[derive(Default)]
+pub(super) struct Shelf {
+    query: String,
+    /// The category that is shown, or all of them.
+    group: Option<usize>,
+    /// What Enter takes.
+    current: Option<usize>,
+    /// Where the parts were in the last frame, for the arrow keys.
+    places: Vec<Rect>,
+    /// The last value of each kind of part. The next one starts with it.
+    values: BTreeMap<String, Value>,
 }
 
-fn combo<T, S: AsRef<str>>(
-    ui: &mut Ui,
-    r: Rect,
-    id: &str,
-    shown: &str,
-    options: impl IntoIterator<Item = (T, S)>,
-    editable: bool,
-) -> Option<T> {
-    let arrow = r.right_center() - vec2(8., 0.);
-    let button = if editable { Rect::from_min_max(r.right_top() - vec2(20., 0.), r.max) } else { r };
-    let res = ui.interact(button, ui.id().with(id), Sense::click());
-    let p = ui.painter();
-    p.rect(
-        r,
-        3.,
-        if res.hovered() { rgb(0x383a3d) } else { FIELD },
-        Stroke::new(1_f32, rgb(0x454649)),
-        StrokeKind::Inside,
-    );
-    p.add(Shape::convex_polygon(
-        vec![arrow - vec2(4., 2.), arrow + vec2(4., -2.), arrow + vec2(0., 2.)],
-        rgb(0x929498),
-        Stroke::NONE,
-    ));
-    if !editable {
-        text(
-            &p.with_clip_rect(r.shrink2(vec2(10., 0.)).intersect(ui.clip_rect())),
-            r.left_center() + vec2(11., 0.),
-            Align2::LEFT_CENTER,
-            shown,
-            13.,
-            INK,
-        );
+/// A part to place.
+struct Taken {
+    part: &'static Part,
+    value: Option<Value>,
+    drag: bool,
+}
+
+/// How the parts are shown.
+struct Look<'a> {
+    /// The kind that follows the pointer.
+    held: Option<&'a str>,
+    avr: bool,
+    /// The sides of the panel. Descriptions open beside it.
+    sides: Rangef,
+}
+
+/// The next place from `from` in a direction, or none at the edge.
+fn next(places: &[Rect], from: usize, step: Vec2) -> Option<usize> {
+    let start = places.get(from)?.center();
+    let distance = |place: &Rect| {
+        let way = place.center() - start;
+        let (along, across) = (way.dot(step), way.dot(step.rot90()).abs());
+        // Left and right stay in the row.
+        (along > 4. && (step.x == 0. || across < 4.)).then_some(along * 4. + across)
+    };
+    let near = places.iter().enumerate().filter_map(|(i, place)| Some((i, distance(place)?)));
+    near.min_by(|(_, a), (_, b)| a.total_cmp(b)).map(|(i, _)| i)
+}
+
+impl Shelf {
+    pub(super) fn remember(&mut self, kind: &str, value: Value) {
+        self.values.insert(kind.into(), value);
     }
-    let mut chosen = None;
-    Popup::menu(&res).anchor(r).width(r.width()).frame(Frame::NONE.fill(FIELD).stroke(SEP)).show(|ui| {
-        ui.set_width(r.width() - 2.);
-        ui.spacing_mut().item_spacing.y = 0.;
-        ScrollArea::vertical().max_height(300.).show(ui, |ui| {
-            for (option, label) in options {
-                let s = label.as_ref();
-                let (rect, entry) = ui.allocate_exact_size(vec2(ui.available_width(), 29.), Sense::click());
-                if entry.hovered() || s == shown {
-                    ui.painter().rect_filled(rect, 0., rgb(0x484a4e));
+
+    fn value(&self, kind: &str) -> Option<Value> {
+        self.values.get(kind).cloned().or_else(|| embedded_lab::desktop::part_value(kind))
+    }
+
+    fn show(&mut self, ui: &mut Ui, focus: bool, look: &Look) -> Option<Taken> {
+        let r = ui.max_rect();
+        let id = Id::new("part-search");
+        let mut step = Vec2::ZERO;
+        let mut enter = false;
+        if ui.memory(|m| m.has_focus(id)) {
+            ui.input_mut(|i| {
+                let mut pressed = |key| f32::from(u8::from(i.consume_key(Modifiers::NONE, key)));
+                step.y = pressed(Key::ArrowDown) - pressed(Key::ArrowUp);
+                if self.query.is_empty() && step.y == 0. {
+                    step.x = pressed(Key::ArrowRight) - pressed(Key::ArrowLeft);
                 }
-                text(ui.painter(), rect.left_center() + vec2(10., 0.), Align2::LEFT_CENTER, s, 13., INK);
-                if entry.clicked() {
-                    chosen = Some(option);
-                    ui.close();
+                enter = pressed(Key::Enter) > 0.;
+            });
+        }
+        let line = Rect::from_min_size(r.min + vec2(10., 8.), vec2(r.width() - 20., 30.));
+        let hint = if line.width() < 215. { "Find part…" } else { "Find part or value…" };
+        let search = search_field(&mut pane(ui, line, "find"), id, &mut self.query, hint, line.size());
+        let mut changed = search.changed();
+        if focus {
+            search.request_focus();
+            let mut state = text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+            let all =
+                text::CCursorRange::two(text::CCursor::new(0), text::CCursor::new(self.query.chars().count()));
+            state.cursor.set_char_range(Some(all));
+            state.store(ui.ctx(), id);
+        } else if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) && !self.query.is_empty() {
+            self.query.clear();
+            search.request_focus();
+            changed = true;
+        }
+        if self.query.is_empty() && !search.has_focus() && line.width() >= 215. {
+            let key = Rect::from_center_size(line.right_center() - vec2(12., 0.), Vec2::splat(18.));
+            ui.painter().rect(key, 2., rgb(0x25262a), BUTTON_BORDER, StrokeKind::Inside);
+            text(ui.painter(), key.center(), Align2::CENTER_CENTER, "A", 11., MUTED);
+        }
+
+        let top = line.bottom() + 7.;
+        let mut names = pane(ui, Rect::from_min_max(pos2(line.left(), top), r.max), "categories");
+        names.spacing_mut().button_padding = vec2(7., 2.);
+        names.spacing_mut().item_spacing = vec2(3., 2.);
+        names.spacing_mut().interact_size.y = 24.;
+        names.horizontal_wrapped(|ui| {
+            let groups = search::GROUPS.iter().enumerate().map(|(i, (name, _))| (Some(i), *name));
+            for (group, name) in std::iter::once((None, "All")).chain(groups) {
+                let on = self.group == group;
+                if ui.add(choice(on, RichText::new(name).size(12.))).clicked() {
+                    // A second click shows all of them again.
+                    self.group = group.filter(|_| !on);
+                    changed = true;
                 }
             }
         });
-    });
-    chosen
-}
+        let top = names.min_rect().bottom() + 7.;
+        ui.painter().hline(r.x_range(), top, SEP);
 
-fn field(
-    ui: &mut Ui,
-    r: Rect,
-    buf: &mut String,
-    kind: &str,
-    focus: bool,
-    size: f32,
-    placeholder: &str,
-) -> Response {
-    let mut child = pane(ui, r, "quantity");
-    let font = FontId::monospace(size);
-    let mut output = TextEdit::singleline(buf)
-        .char_limit(32)
-        .hint_text(placeholder)
-        .font(font.clone())
-        .desired_width(r.width())
-        .min_size(r.size())
-        .frame(false)
-        .vertical_align(Align::Center)
-        .margin(Margin::symmetric(4, 0))
-        .show(&mut child);
-    if focus {
-        output.response.request_focus();
-        output
-            .state
-            .cursor
-            .set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(buf.chars().count()))));
-        output.state.store(ui.ctx(), output.response.id);
-    }
-    if let Some(q) = property(kind) {
-        let hint = q.hint(buf);
-        let at = output.galley_pos + vec2(output.galley.size().x, 0.);
-        child.painter().text(at, Align2::LEFT_TOP, hint, font, rgb(0x909297));
-    }
-    field_hover(child.painter(), r, &output.response);
-    output.response
-}
-impl Canvas {
-    pub(super) fn edit_label(&mut self, ui: &mut Ui, g: &mut Value, view: paint::View) {
-        if view.bounds.width() <= 8. || view.bounds.height() <= 8. {
-            self.inline = None;
-            return;
+        let query = self.query.trim().to_owned();
+        let found = search::search(&query, self.group);
+        if changed {
+            self.current = (!query.is_empty() && !found.is_empty()).then_some(0);
+        } else if step != Vec2::ZERO && !found.is_empty() {
+            self.current = Some(self.current.map_or(0, |i| next(&self.places, i, step).unwrap_or(i)));
         }
-        let Some(mut edit) = self.inline.take() else {
-            return;
-        };
-        let Some(part) = self.diagram.parts.get(&edit.id) else {
-            return;
-        };
-        let area = view.rect(if edit.value { part.value } else { part.name });
-        let kind =
-            if edit.value { self.info["components"][&edit.id]["kind"].as_str().unwrap_or_default() } else { "" };
-        let size =
-            vec2((area.width() + 16.).max(if edit.value { 96. } else { 64. }), (area.height() + 8.).max(24.))
-                .min(view.bounds.size() - Vec2::splat(4.));
-        let r = Rect::from_center_size(area.center(), size);
-        let r = Rect::from_min_size(
-            r.min.clamp(view.bounds.min + Vec2::splat(2.), view.bounds.max - size - Vec2::splat(2.)),
-            size,
-        );
-        ui.painter().rect(r, 3., FIELD, Stroke::new(1_f32, INK), StrokeKind::Inside);
-        let response =
-            field(ui, r.shrink(1.), &mut edit.text, kind, edit.focus, (14. * view.z).round().clamp(11., 20.), "");
-        if ui.input(|i| i.key_pressed(Key::Escape)) {
-            return;
+        let mut taken = self.current.filter(|_| enter).and_then(|i| found.get(i)).map(|found| Taken {
+            part: found.part,
+            value: found.value.clone(),
+            drag: false,
+        });
+
+        let mut list = pane(ui, Rect::from_min_max(pos2(r.left(), top + 1.), r.max), "parts");
+        let mut area = ScrollArea::vertical().auto_shrink(false);
+        if changed {
+            area = area.vertical_scroll_offset(0.);
         }
-        let commit = !edit.focus
-            && (response.lost_focus() || ui.input(|i| i.key_pressed(Key::Enter)) || response.clicked_elsewhere());
-        edit.focus = false;
-        self.inline = Some(edit);
-        if commit {
-            self.finish_fields(g);
-        }
-    }
-    pub fn finish_fields(&mut self, g: &mut Value) -> bool {
-        if let Some(edit) = self.inline.take() {
-            self.error.clear();
-            if edit.value {
-                let kind = self.info["components"][&edit.id]["kind"].as_str().unwrap_or_default().to_string();
-                self.change_value(g, &kind, &edit.text)
-            } else {
-                self.rename(g, &edit.id, edit.text.trim())
-            }
-            return self.error.is_empty();
-        }
-        if let Some((bound, value)) = self.level.take() {
-            self.error.clear();
-            self.change_start(g, |start| control::moved(start, bound, value));
-            return self.error.is_empty();
-        }
-        if let Some(text) = self.field.take()
-            && let Some((kind, shown)) = self.common()
-            && text != shown
-        {
-            let kind = kind.to_owned();
-            self.error.clear();
-            self.change_value(g, &kind, &text);
-            return self.error.is_empty();
-        }
-        true
-    }
-    fn common(&self) -> Option<(&str, String)> {
-        let first = &self.info["components"][self.selected.first()?];
-        let kind = first["kind"].as_str()?;
-        let q = property(kind)?;
-        let mut same = true;
-        for id in &self.selected {
-            let component = &self.info["components"][id];
-            if component["kind"] != kind {
-                return None;
-            }
-            same &= first["value"] == component["value"];
-        }
-        Some((kind, if same { q.display(first) } else { String::new() }))
-    }
-    /// Where the selected parts start, if they are of one kind, and whether they all start alike.
-    fn common_start(&self) -> Option<(&Value, Start, bool)> {
-        let first = &self.info["components"][self.selected.first()?];
-        let start = control::start(first)?;
-        let mut same = true;
-        for id in &self.selected {
-            let component = &self.info["components"][id];
-            if component["kind"] != first["kind"] {
-                return None;
-            }
-            same &= component["control"] == first["control"];
-        }
-        Some((first, start, same))
-    }
-    /// How the selected parts start, and between which levels they move.
-    fn start_rows(&mut self, ui: &mut Ui, g: &mut Value, row: Rect) {
-        let Some((component, start, same)) = self.common_start() else { return };
-        let kind = component["kind"].as_str().unwrap_or_default();
-        let caption = |ui: &Ui, row: Rect, name: &str| {
-            let at = row.left_center();
-            let label = ui.painter().text(at, Align2::LEFT_CENTER, name, FontId::monospace(13.), INK);
-            row.with_min_x(label.right() + 10.)
-        };
-        let Some(level) = Level::of(component) else {
-            let states = control::states(kind);
-            let shown = if same { states[usize::from(start == Start::On(true))] } else { "Mixed" };
-            let rect = caption(ui, row, "Starts");
-            if let Some(on) = combo(ui, rect, "start", shown, [(false, states[0]), (true, states[1])], false) {
-                self.change_start(g, |_| Start::On(on));
-            }
-            return;
-        };
-        let range = row.translate(vec2(0., 44.));
-        let first = caption(ui, row, "Starts at");
-        let second = caption(ui, range, "Range");
-        let (min, max) = second.split_left_right_at_fraction(0.5);
-        text(ui.painter(), second.center(), Align2::CENTER_CENTER, "to", 13., MUTED);
-        let limits = |a, b| if same { a..=b } else { level.low..=level.high };
-        for (bound, rect, value, limits) in [
-            (Bound::Start, first, level.start, limits(level.min, level.max)),
-            (Bound::Min, min.with_max_x(min.right() - 15.), level.min, limits(level.low, level.max - 1)),
-            (Bound::Max, max.with_min_x(max.left() + 15.), level.max, limits(level.min + 1, level.high)),
-        ] {
-            let editing = self.level.filter(|(edited, _)| *edited == bound).map(|(_, value)| value);
-            let mut number = editing.unwrap_or(value);
-            let mut field = DragValue::new(&mut number).range(limits).speed(0.5);
-            field = if same || editing.is_some() {
-                field.suffix(level.suffix())
-            } else {
-                field.custom_formatter(|_, _| "Mixed".into())
-            };
-            let id = ui.id().with(("level", bound as u8));
-            let res = ui.push_id(id, |ui| ui.put(rect, field)).inner.on_hover_text(match bound {
-                Bound::Start => "Where the part stands when a run or an analysis starts",
-                Bound::Min => "The lowest level its slider reaches",
-                Bound::Max => "The highest level its slider reaches",
-            });
-            if res.changed() {
-                self.level = Some((bound, number));
-            }
-            if res.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
-                self.level = None;
-            } else if self.level.is_some_and(|(edited, _)| edited == bound) && !res.has_focus() && !res.dragged() {
-                self.finish_fields(g);
+        area.show(&mut list, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            if found.is_empty() {
+                self.nothing(ui, &query);
                 return;
             }
-        }
-    }
-    pub fn tools(&mut self, ui: &mut Ui, g: &mut Value) {
-        let bounds = ui.max_rect();
-        let hint=ui.add(Label::new(RichText::new("Drag onto the schematic · R to rotate · Enter to place · Double-click a label to edit its value or name").size(12.).color(MUTED)).wrap());
-        let palette = &self.info["palette"];
-        let tip = ui.painter().layout(
-            help(palette[self.library].as_str().unwrap_or_default()).into(),
-            FontId::monospace(12.),
-            MUTED,
-            bounds.width(),
-        );
-        let value_row = if self.common().is_some() { 44. } else { 0. };
-        let extra = value_row
-            + match self.common_start() {
-                Some((_, Start::Level { .. }, _)) => 88.,
-                Some(_) => 44.,
-                None => 0.,
+            let marked = self.current.filter(|_| search.has_focus());
+            let mut places = Vec::with_capacity(found.len());
+            let mut add = |ui: &mut Ui, found: &Found, size: Vec2| {
+                let mark = marked == Some(places.len());
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                places.push(rect);
+                if mark && step != Vec2::ZERO {
+                    ui.scroll_to_rect(rect, None);
+                }
+                if let Some(drag) = self.part(ui, rect, found, !query.is_empty(), mark, look) {
+                    taken = Some(Taken { part: found.part, value: found.value.clone(), drag });
+                }
             };
-        let bottom = bounds.bottom() - extra - 84. - tip.size().y;
-        let area = Rect::from_min_max(
-            pos2(bounds.left(), hint.rect.bottom() + 10.),
-            pos2(bounds.right(), bottom.max(hint.rect.bottom() + 36.)),
-        );
-        ui.painter().rect(area, 0., FIELD, SEP, StrokeKind::Inside);
-        let mut list = pane(ui, area.shrink(1.), "palette");
-        scroll_style(&mut list);
-        let mut add = None;
-        let scroll =
-            ScrollArea::vertical().scroll_bar_rect(list.max_rect().shrink2(vec2(0., 14.))).show(&mut list, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.;
-                let items = palette.as_array().map_or(&[][..], Vec::as_slice);
-                for (i, item) in items.iter().enumerate() {
-                    let kind = item.as_str().unwrap_or_default();
-                    let (r, res) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::click_and_drag());
-                    if res.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::Grab);
-                    }
-                    if res.hovered() || i == self.library && res.has_focus() {
-                        ui.painter().rect_filled(r, 0., rgb(0x303236));
-                    }
-                    if i == self.library {
-                        ui.painter().vline(r.left() + 1., r.y_range(), Stroke::new(2_f32, INK));
-                    }
-                    symbol::icon(
-                        ui.painter(),
-                        r.left_center() + vec2(41., if symbol::low(kind) { -7. } else { 4. }),
-                        kind,
-                    );
-                    text(ui.painter(), r.left_center() + vec2(75., -1.), Align2::LEFT_CENTER, kind, 13., INK);
-                    if res.clicked() || res.drag_started() {
-                        self.library = i;
-                        res.request_focus();
-                    }
-                    if res.drag_started() {
-                        self.placement = Some((kind.into(), 0));
-                    }
-                    if res.has_focus() && ui.is_enabled() {
-                        let step = ui.input_mut(|i| {
-                            i.consume_key(Modifiers::NONE, Key::ArrowDown) as isize
-                                - i.consume_key(Modifiers::NONE, Key::ArrowUp) as isize
-                        });
-                        if step != 0 {
-                            self.library = i.saturating_add_signed(step).min(items.len() - 1);
-                            res.surrender_focus();
-                            ui.data_mut(|d| d.insert_temp(Id::new("focus-part"), self.library));
-                            ui.ctx().request_repaint();
+            if !query.is_empty() {
+                ui.add_space(6.);
+                for found in &found {
+                    add(ui, found, vec2(ui.available_width(), 30.));
+                }
+                self.places = places;
+                return;
+            }
+            let columns = ((ui.available_width() - 16.) / 66.).floor().max(2.);
+            let size = vec2((ui.available_width() - 16.) / columns, 55.);
+            for (name, parts) in search::GROUPS {
+                let shown: Vec<_> = found.iter().filter(|f| parts.iter().any(|p| p.kind == f.part.kind)).collect();
+                if shown.is_empty() {
+                    continue;
+                }
+                let (title, _) = ui.allocate_exact_size(vec2(ui.available_width(), 23.), Sense::hover());
+                let at = title.left_bottom() + vec2(14., -8.);
+                text(ui.painter(), at, Align2::LEFT_CENTER, &name.to_uppercase(), 11., DIM);
+                for row in shown.chunks(columns as usize) {
+                    ui.horizontal(|ui| {
+                        ui.add_space(8.);
+                        for found in row {
+                            add(ui, found, size);
                         }
-                    }
-                    if ui.data(|d| d.get_temp::<usize>(Id::new("focus-part"))) == Some(i) {
-                        res.request_focus();
-                        res.scroll_to_me(None);
-                        ui.data_mut(|d| d.remove::<usize>(Id::new("focus-part")));
-                    }
-                    if res.double_clicked()
-                        || ui.is_enabled() && res.has_focus() && ui.input(|i| i.key_pressed(Key::Enter))
-                    {
-                        add = Some(kind.to_owned());
-                    }
+                    });
+                }
+            }
+            ui.add_space(8.);
+            self.places = places;
+        });
+        taken
+    }
+
+    fn nothing(&mut self, ui: &mut Ui, query: &str) {
+        Frame::NONE.inner_margin(14.).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.;
+            let place = self.group.map_or(String::new(), |i| format!(" in {}", search::GROUPS[i].0));
+            ui.add(Label::new(RichText::new(format!("No part matches “{query}”{place}.")).color(MUTED)).wrap());
+            let others = if self.group.is_some() { search::search(query, None).len() } else { 0 };
+            if others > 0 && ui.button(format!("Show {others} in all parts")).clicked() {
+                self.group = None;
+                self.current = Some(0);
+            }
+        });
+    }
+
+    /// Draws one part and tells whether it is taken, and whether by dragging it.
+    fn part(&self, ui: &Ui, r: Rect, found: &Found, row: bool, mark: bool, look: &Look) -> Option<bool> {
+        let part = found.part;
+        let value = found.value.clone().or_else(|| self.value(part.kind));
+        let res = ui.interact(r, Id::new(("library-part", part.kind)), Sense::click_and_drag());
+        res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), part.kind));
+        let held = look.held == Some(part.kind);
+        let hot = ui.is_enabled() && (res.hovered() || res.has_focus());
+        let fill = if held {
+            TEAL.gamma_multiply(0.1)
+        } else if hot {
+            HOT
+        } else if mark {
+            rgb(0x26282b)
+        } else {
+            Color32::TRANSPARENT
+        };
+        let p = ui.painter();
+        p.rect_filled(r, if row { 0. } else { 2. }, fill);
+        let ink = if held {
+            TEAL
+        } else if hot {
+            Color32::WHITE
+        } else if row {
+            INK
+        } else {
+            MUTED
+        };
+        if row {
+            symbol::icon(p, r.left_center() + vec2(35., 0.), part.kind, value.as_ref());
+            // The word that matched explains a result whose name does not.
+            let shown = property(part.kind).zip(value.as_ref()).map(|(q, v)| q.display(&json!({"value":v})));
+            let (note, color) = match (found.word.filter(|_| found.value.is_none()), shown) {
+                (Some(word), _) => (word.to_owned(), DIM),
+                (None, shown) => (shown.unwrap_or_default(), if found.value.is_some() { INK } else { DIM }),
+            };
+            let note = p.layout_no_wrap(note, FontId::monospace(12.), color);
+            let end = r.right() - 14. - note.size().x;
+            p.galley(pos2(end, r.center().y - note.size().y / 2.), note, color);
+            let mut name = text::LayoutJob::default();
+            let (before, rest) = part.kind.split_at(found.mark.start);
+            let (match_, after) = rest.split_at(found.mark.len());
+            for (piece, color) in [(before, ink), (match_, if held { ink } else { SIM }), (after, ink)] {
+                name.append(piece, 0., TextFormat::simple(FontId::monospace(13.), color));
+            }
+            let name = p.layout_job(name);
+            let at = pos2(r.left() + 69., r.center().y - name.size().y / 2.);
+            p.with_clip_rect(p.clip_rect().intersect(r.with_max_x(end - 6.))).galley(at, name, ink);
+        } else {
+            symbol::icon(p, r.center_top() + vec2(0., 20.), part.kind, value.as_ref());
+            text(p, r.center_bottom() - vec2(0., 10.), Align2::CENTER_CENTER, part.short, 10.5, ink);
+        }
+        let res = res.on_hover_cursor(CursorIcon::PointingHand);
+        if look.held.is_none() {
+            describe(&res, part, value.as_ref(), look);
+        }
+        if res.drag_started_by(PointerButton::Primary) { Some(true) } else { res.clicked().then_some(false) }
+    }
+}
+
+/// Says beside the panel what a part does.
+fn describe(res: &Response, part: &Part, value: Option<&Value>, look: &Look) {
+    let mut tip = Tooltip::for_enabled(res);
+    let beside = Rect::from_x_y_ranges(look.sides, res.rect.y_range());
+    tip.popup = tip.popup.anchor(beside).align(RectAlign::RIGHT).align_alternatives(&[RectAlign::LEFT]).gap(6.);
+    tip.show(|ui| {
+        ui.set_width(214.);
+        ui.spacing_mut().item_spacing.y = 5.;
+        let (picture, _) = ui.allocate_exact_size(vec2(214., 92.), Sense::hover());
+        ui.painter().rect_filled(picture, 2., PAPER);
+        symbol::labeled(ui.painter(), picture.center(), part.kind, value);
+        ui.label(RichText::new(part.kind).color(Color32::WHITE));
+        ui.add(Label::new(RichText::new(part.about).size(12.).color(MUTED)).wrap());
+        if search::avr_only(part.kind) {
+            let color = if look.avr { DIM } else { AMBER };
+            ui.label(RichText::new("AVR boards only").size(11.).color(color));
+        }
+    });
+}
+
+impl Canvas {
+    /// The sidebar for editing the wiring: parts to place, and below them what the selected ones can be set to.
+    pub fn tools(&mut self, ui: &mut Ui, g: &mut Value) {
+        let r = ui.max_rect();
+        let (parts, properties) = r.split_top_bottom_at_y(r.bottom() - self.properties_height(r.width()));
+        let board = self.info["graph"]["parts"]["uno"].as_str().unwrap_or_default();
+        let held = self.placement.as_ref().map(|placement| placement.kind.as_str());
+        let look = Look { held, avr: !board.starts_with("ESP "), sides: r.x_range() };
+        let focus = std::mem::take(&mut self.find_part);
+        let taken = self.shelf.show(&mut pane(ui, parts, "shelf"), focus, &look);
+        if let Some(taken) = taken {
+            // The Enter that takes a part must not place it too, and R turns it instead of being typed.
+            ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+            ui.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id)
                 }
             });
-        scroll_ends(&mut list, scroll, true);
-        if let Some(kind) = add {
-            self.edit(g, |canvas, next| canvas.add(next, &kind, canvas.slot(&kind), 0));
-            self.reveal = true;
+            self.pending = None;
+            self.error.clear();
+            self.placement = Some(Placement {
+                kind: taken.part.kind.into(),
+                value: taken.value.or_else(|| self.shelf.value(taken.part.kind)),
+                angle: 0,
+                drag: taken.drag,
+                slot: (!taken.drag).then(|| self.slot(taken.part.kind)),
+                last: None,
+            });
+            ui.ctx().request_repaint();
         }
-        ui.painter().galley(area.left_bottom() + vec2(0., 10.), tip, MUTED);
-        let row =
-            Rect::from_min_size(pos2(bounds.left(), bounds.bottom() - 36. - extra), vec2(bounds.width(), 34.));
-        text(ui.painter(), row.left_top() - vec2(0., 19.), Align2::LEFT_CENTER, "PROPERTIES", 13., INK);
-        let entry = |id: &String| {
-            let kind = self.info["components"][id]["kind"].as_str().unwrap_or_default();
-            format!("{id} · {kind}")
-        };
-        let label = match self.selected.len() {
-            0 => "Select a part".into(),
-            1 => self.selected.first().map(entry).unwrap_or_default(),
-            n => format!("{n} selected"),
-        };
-        if let Some(id) = combo(
-            ui,
-            row.with_max_x(row.right() - 79.),
-            "part",
-            &label,
-            self.diagram.parts.keys().map(|id| (id, entry(id))),
-            false,
-        ) {
-            self.select(Selection::from([id.clone()]));
-        }
-        let remove = Rect::from_min_size(row.right_top() + vec2(-69., 1.), vec2(69., 32.));
-        let mut button = pane(ui, remove, "remove");
-        if button
-            .add_enabled(self.enabled(Command::Delete), Button::new("Remove").min_size(remove.size()))
-            .on_hover_text("Remove selected parts and their wires · Delete")
-            .clicked()
-        {
-            self.execute(g, Command::Delete)
-        }
-        self.start_rows(ui, g, row.translate(vec2(0., 44. + value_row)));
-        if let Some((kind, shown)) = self.common()
-            && let Some(q) = property(kind)
-        {
-            let kind = kind.to_owned();
-            let row = row.translate(vec2(0., 44.));
-            let label =
-                ui.painter().text(row.left_center(), Align2::LEFT_CENTER, q.label, FontId::monospace(13.), INK);
-            let rect = Rect::from_min_max(pos2((label.right() + 10.).min(row.right() - 52.), row.top()), row.max);
-            let editable = kind != "LED";
-            let choice = combo(
-                ui,
-                rect,
-                "presets",
-                if shown.is_empty() { "Mixed" } else { &shown },
-                q.presets.iter().map(|&s| (s, s)),
-                editable,
-            );
-            let mut change = choice.map(str::to_owned);
-            if editable {
-                let buf = self.field.get_or_insert_with(|| shown.clone());
-                let res = field(
-                    ui,
-                    Rect::from_min_max(rect.min + vec2(8., 1.), rect.max - vec2(20., 1.)),
-                    buf,
-                    &kind,
-                    false,
-                    13.,
-                    if shown.is_empty() { "Mixed" } else { q.presets[0] },
-                );
-                if ui.is_enabled() && res.lost_focus() {
-                    if change.is_none() && *buf != shown && !ui.input(|i| i.key_pressed(Key::Escape)) {
-                        change = Some(buf.clone())
-                    }
-                    self.field = None;
-                }
-            }
-            if let Some(s) = change {
-                self.change_value(g, &kind, &s)
-            }
+        if properties.is_positive() {
+            self.properties(&mut pane(ui, properties, "properties"), g);
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

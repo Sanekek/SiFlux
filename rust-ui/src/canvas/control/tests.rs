@@ -72,7 +72,6 @@ impl Sidebar {
 fn a_switch_starts_as_chosen_in_the_properties() {
     let mut sidebar = Sidebar::new(json!({"SW1":"Switch","SW2":"Switch"}), &["SW1"]);
     sidebar.at("Starts");
-    sidebar.click("Open");
     sidebar.click("Closed");
     assert_eq!(sidebar.graph["controls"], json!({"SW1":{"on":true}}));
     assert_eq!(sidebar.canvas.undo.len(), 1);
@@ -81,7 +80,6 @@ fn a_switch_starts_as_chosen_in_the_properties() {
     assert!(!symbol_state(&sidebar.canvas.info, "SW2", None).lit);
 
     sidebar.canvas.select(Selection::from(["SW1".into(), "SW2".into()]));
-    sidebar.click("Mixed");
     sidebar.click("Open");
     assert!(sidebar.graph.get("controls").is_none());
     sidebar.canvas.execute(&mut sidebar.graph, Command::Undo);
@@ -91,7 +89,7 @@ fn a_switch_starts_as_chosen_in_the_properties() {
 #[test]
 fn levels_and_limits_are_typed_and_make_room_for_each_other() {
     let mut sidebar = Sidebar::new(json!({"TH1":"Thermistor","PR1":"Photoresistor"}), &["TH1"]);
-    sidebar.at("Starts at");
+    sidebar.at("Start");
     sidebar.at("Range");
     sidebar.enter("25 °C", "30");
     assert_eq!(sidebar.graph["controls"]["TH1"], json!({"level":{"start":30,"min":-40,"max":125}}));
@@ -128,7 +126,7 @@ fn escape_drops_a_typed_level_and_parts_without_a_state_have_no_rows() {
     for selected in [&["R1"][..], &["R1", "RV1"], &["uno"]] {
         sidebar.canvas.select(selected.iter().map(|id| id.to_string()).collect());
         let shown = sidebar.frame(vec![]);
-        assert!(!shown.iter().any(|(text, _)| text.starts_with("Starts")), "{selected:?}");
+        assert!(!shown.iter().any(|(text, _)| text.starts_with("Start")), "{selected:?}");
     }
 }
 

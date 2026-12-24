@@ -54,17 +54,9 @@ impl Part {
         for (i, name) in labels.iter().enumerate() {
             let (at, direction) = if kit {
                 (map(79., 51. - half + i as f32 * 34.), Vec2::X)
-            } else if kind == "Junction" {
-                (mid, Vec2::ZERO)
-            } else if kind == "Ground" {
-                (mid, -Vec2::Y)
-            } else if let Some((side, row)) = symbol::row(kind, i) {
-                (map(span * side, row), vec2(side, 0.))
-            } else if labels.len() == 3 && i == 1 {
-                (map(0., 32.), Vec2::Y)
             } else {
-                let side = if i == 0 { -1. } else { 1. };
-                (map(span * side, 0.), vec2(side, 0.))
+                let (at, out) = symbol::terminal(kind, i, labels.len());
+                (map(at.x, at.y), out)
             };
             pins.push((format!("{id}.{}", name.as_str().unwrap_or_default()), (at, rotate(direction, angle))));
         }
@@ -419,7 +411,7 @@ fn moving_the_whole_design_and_adding_a_clear_part_preserve_routes() {
     canvas.drag(&mut graph, start + shift, false);
     canvas.drag(&mut graph, start + shift, true);
     let mut next = graph.clone();
-    canvas.add(&mut next, "Capacitor", vec2(1400., 890.), 0);
+    canvas.add(&mut next, "Capacitor", None, vec2(1400., 890.), 0);
     canvas.apply(&mut graph, &next, true).unwrap();
     assert_eq!(canvas.routes.done, before.len());
     for (i, path) in before.iter().enumerate() {

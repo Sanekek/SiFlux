@@ -332,11 +332,7 @@ impl App {
             && self.wiring_shown()
             && let Some(g) = &mut self.project.graph
         {
-            let mut lib = pane(
-                &mut body,
-                Rect::from_min_max(area.min + vec2(14., 14.), area.max - vec2(16., 14.)),
-                "library",
-            );
+            let mut lib = pane(&mut body, area, "library");
             lib.add_enabled_ui(!self.monitor.busy(), |ui| self.canvas.tools(ui, g));
         } else if self.panes.section == 1 {
             let mut inspector = pane(&mut body, area.shrink(9.), "inspector");
@@ -756,6 +752,10 @@ impl App {
         }
         if self.wiring_shown() && std::mem::take(&mut self.canvas.show_library) && self.panes.section != 1 {
             self.panes.section = 0;
+        }
+        if self.wiring_shown() && self.canvas.find_part {
+            self.panes.section = 0;
+            self.panes.layout.left = true;
         }
         if std::mem::take(&mut self.canvas.show_inspector) {
             self.panes.section = 1;

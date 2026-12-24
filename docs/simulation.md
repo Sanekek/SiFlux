@@ -62,11 +62,11 @@ may be used by flash, PSRAM, USB or a camera, or missing from the header.
 
 ### Start states
 
-Every part that you can change during a run has a start state in **Properties**:
-open or closed, clear or detecting, or a level with a minimum and a maximum.
-Live runs, pin samples and the Circuit tab begin there, and **Restart** goes
-back to it. The circuit file keeps only states that differ from the usual open,
-50%, 25 °C or 50 cm.
+Every part that you can change during a run has a start state. Select it
+and set it below **Parts**: open or closed, clear or detecting, or a level with a
+minimum and a maximum. Live runs, pin samples and the Circuit tab begin there, and
+**Restart** goes back to it. The circuit file keeps only states that differ from
+the usual open, 50%, 25 °C or 50 cm.
 
 - Minimum and maximum limit the slider in the Circuit tab and on analog
   inputs. A digital input has two states, so it only asks whether the start is

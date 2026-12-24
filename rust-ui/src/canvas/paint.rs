@@ -184,13 +184,7 @@ fn shift_hue(color: Color32, degrees: f32) -> Color32 {
 /// How a part looks: during a run, or as it starts one.
 pub(super) fn symbol_state(info: &Value, id: &str, live: Option<Live>) -> symbol::State {
     let comp = &info["components"][id];
-    let tint = match comp["value"]["color"].as_str() {
-        Some("green") => rgb(0x92c9a6),
-        Some("blue") => rgb(0x8dbceb),
-        Some("amber") => rgb(0xf1bf76),
-        Some("white") => rgb(0xf4f5f7),
-        _ => rgb(0xeb9388),
-    };
+    let tint = symbol::led_tint(Some(&comp["value"]));
     let level = Level::of(comp);
     let Some(Live { sample, contacts, loads }) = live else {
         // A level at its usual start needs no mark.
@@ -500,19 +494,15 @@ impl Canvas {
                 }
             }
         }
-        if let Some(pt) = pointer {
-            if let Some((kind, angle)) = &self.placement {
-                let mut ghost = p.clone();
-                ghost.set_opacity(0.8);
-                symbol::draw(
-                    &ghost,
-                    view.point(snap(pt.to_vec2(), self.free).to_pos2()),
-                    kind,
-                    z,
-                    *angle,
-                    symbol::State::default(),
-                );
-            } else if let Some(Gesture::Box { start, .. }) = self.gesture {
+        if let Some(placement) = &self.placement
+            && let Some(at) = pointer.map(|pt| snap(pt.to_vec2(), self.free)).or(placement.slot)
+        {
+            let mut ghost = p.clone();
+            ghost.set_opacity(0.8);
+            let state = symbol::State { tint: symbol::led_tint(placement.value.as_ref()), ..Default::default() };
+            symbol::draw(&ghost, view.point(at.to_pos2()), &placement.kind, z, placement.angle, state);
+        } else if let Some(pt) = pointer {
+            if let Some(Gesture::Box { start, .. }) = self.gesture {
                 p.rect(
                     view.rect(Rect::from_two_pos(start, pt)),
                     0.,

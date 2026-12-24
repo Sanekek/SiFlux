@@ -410,6 +410,7 @@ String page() { return String(millis()); }\nvoid work(void *) { for (;;) vTaskDe
                     for path in fixtures {
                         let name = path.file_stem().unwrap().to_str().unwrap();
                         let fits = match name {
+                            _ if name.contains("esp32s3") => "esp32s3",
                             _ if name.contains("esp") => "esp32",
                             "avr-light" | "mega-upload" => "mega",
                             _ => "uno",

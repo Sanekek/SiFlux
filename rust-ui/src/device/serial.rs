@@ -3,12 +3,12 @@
 //! until disconnected. Extra-safety mode prompts before every connection.
 use crate::{
     App, Dialog, Result,
-    device::ports::{HeaderIcon, Ports, action_button, friendly_bridge, modal_header, target_card},
+    device::ports::{HeaderIcon, Ports, action_button, friendly_bridge, modal_header, serial_hint, target_card},
     theme::{self, MUTED, TEAL},
 };
 use eframe::egui::*;
 use embedded_lab::desktop::{
-    UART_MESSAGE_LIMIT,
+    Board, UART_MESSAGE_LIMIT,
     ports::{
         Port,
         monitor::{self, Decision, ReadStatus, Review, WriteError},
@@ -359,6 +359,7 @@ impl Physical {
 
 pub(crate) struct QuickConnect {
     pub(crate) tty: String,
+    hint: Option<&'static str>,
     handle: JoinHandle<std::result::Result<Review, String>>,
 }
 
@@ -376,6 +377,7 @@ impl App {
 
     fn start_quick_serial(&mut self, ctx: &Context, port: Port, baud: u32) {
         let tty = port.tty.clone();
+        let hint = serial_hint(self.board(), &port);
         let wake = ctx.clone();
         match thread::Builder::new().name("serial-monitor-review".into()).spawn(move || {
             let res = monitor::review(&port, baud).map_err(|e| e.to_string());
@@ -384,7 +386,7 @@ impl App {
         }) {
             Ok(handle) => {
                 self.notice = format!("Connecting to /dev/{tty}…");
-                self.serial_connect = Some(QuickConnect { tty, handle });
+                self.serial_connect = Some(QuickConnect { tty, hint, handle });
             }
             Err(error) => {
                 self.notice = format!("Could not connect. {error}");
@@ -409,6 +411,10 @@ impl App {
                         self.monitor.set_physical(session);
                         self.monitor.open_serial();
                         self.notice = format!("Connected to /dev/{}", pending.tty);
+                        if let Some(hint) = pending.hint {
+                            self.notice += ". ";
+                            self.notice += hint;
+                        }
                     }
                     Err(error) => {
                         self.notice = format!("Could not connect. {error}");
@@ -545,7 +551,7 @@ impl Flow {
                     }
                     Self::Confirm { review, checked, allow_tx } => {
                         let (port, location, baud) = review.target();
-                        match confirmation(ui, port, location, baud, checked, allow_tx) {
+                        match confirmation(ui, app.board(), port, location, baud, checked, allow_tx) {
                             Choice::Wait => return true,
                             Choice::Cancel => return false,
                             Choice::Back => {
@@ -586,6 +592,7 @@ enum Choice {
 
 fn confirmation(
     ui: &mut Ui,
+    board: Board,
     port: &Port,
     location: &str,
     baud: u32,
@@ -599,7 +606,7 @@ fn confirmation(
             ("Port", format!("/dev/{} · {} (USB {location})", port.tty, friendly_bridge(port)), true),
             ("Settings", format!("{baud} baud · 8N1 · {mode}"), false),
             (
-                "Bridge",
+                "USB",
                 format!(
                     "{:04x}:{:04x} · {} · Serial: {}",
                     port.vendor,
@@ -611,11 +618,10 @@ fn confirmation(
             ),
         ],
     );
-    ui.label(
-        RichText::new("Opening a serial port can reset the board and holds exclusive access until disconnected.")
-            .color(MUTED)
-            .size(12.),
-    );
+    let opens = "Opening a serial port can reset the board and holds exclusive access until disconnected.";
+    for note in std::iter::once(opens).chain(serial_hint(board, port)) {
+        ui.label(RichText::new(note).color(MUTED).size(12.));
+    }
     ui.checkbox(allow_tx, "Allow sending messages (TX) during this session");
     ui.checkbox(checked, "Confirmed board, USB port and baud rate");
     ui.add_space(4.);
@@ -766,7 +772,7 @@ mod tests {
             let mut choice = Choice::Wait;
             let labels = frame(&ctx, click, |ui| {
                 ui.heading("Connect serial monitor");
-                choice = confirmation(ui, &port(), "3-2", 115200, &mut checked, &mut allow_tx);
+                choice = confirmation(ui, Board::default(), &port(), "3-2", 115200, &mut checked, &mut allow_tx);
             });
             (choice, labels, allow_tx)
         };

@@ -94,6 +94,9 @@ These protect users and their hardware. Keep them.
   outside the project, builds, network listeners or devices.
 - Provider sign-in stays in the official clients. Never read credentials.
 - Never open, reset or flash a port without a fresh, single-use approval from
-  the person at the desktop. On doubt or disconnect stop. Never retry.
+  the person at the desktop. On doubt or disconnect stop. Never retry. One
+  exception: an upload approval for a board with built-in USB covers its restart.
+  The upload may go on once, only with the expected device on the same USB port
+  within 5 seconds.
 - Keep secrets and host paths out of exports and messages.
 - Never claim electrical behavior from logs, exit codes, uploads or simulation.

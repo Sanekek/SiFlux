@@ -143,6 +143,9 @@ pub mod upload {
         pub fn board(&self) -> Board {
             match *self {}
         }
+        pub fn may_reconnect(&self) -> bool {
+            match *self {}
+        }
         pub fn decide(self, _: Decision) -> Result<Grant> {
             match self {}
         }
@@ -175,7 +178,7 @@ pub mod upload {
     #[derive(Debug, PartialEq, Eq)]
     pub enum Outcome {
         NotStarted(String),
-        ToolVerified { bytes: usize, mega_marker: Option<bool> },
+        ToolVerified { bytes: usize, mega_marker: Option<bool>, running: bool },
         Uncertain(String),
     }
 

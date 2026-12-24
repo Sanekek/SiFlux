@@ -98,7 +98,7 @@ impl Setting {
             Self::AppSpace => {
                 "Room for the program, and for files.\n×2 keeps a second copy for updates over Wi-Fi. FAT needs the FFat library."
             }
-            Self::Serial => "Where Serial prints. SiFlux uploads only through a USB-UART chip.",
+            Self::Serial => "Where Serial prints. Choose Built-in USB if the cable goes straight to the chip.",
         }
     }
 

@@ -447,7 +447,7 @@ crash recovery, storage failure and independent readback remain untested.
 **Board settings on an ESP32-S3 · 2026-12-24, Linux x86-64.** The operator
 connected an unwired board with an ESP32-S3-WROOM-1 (revision v0.2, 16 MB quad
 flash, 8 MB embedded PSRAM) and a W5500 Ethernet chip through its built-in USB
-(`303a:1001`). SiFlux does not upload there yet. A temporary test built the
+(`303a:1001`). A temporary test built the
 [settings sketch](../fixtures/bench/esp32s3-settings.ino) with the Rust engine,
 and esptool 5.3.1 wrote the four regions of its manifest from the command line,
 with the flash options that the app uses. It verified all of them in every run.

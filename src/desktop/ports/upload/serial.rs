@@ -3,6 +3,7 @@
 use super::{Device, SYS};
 use crate::Result;
 use std::{
+    cell::Cell,
     fs::File,
     io::{self, Read, Write},
     os::{
@@ -194,6 +195,61 @@ impl Pending {
     }
 }
 
+/// Ask a running Leonardo or Micro sketch to restart into its bootloader. The sketch starts a timer when
+/// its port closes at 1200 baud.
+pub(super) fn touch(device: &Device, authorize: impl Fn() -> Result<()>) -> Result<()> {
+    let physical = open_device_tty(Path::new(SYS), device, true, libc::B1200, authorize)?;
+    // A crashed sketch does not answer. Its board can still be restarted by hand.
+    let _ = set_line(&physical, libc::TIOCM_DTR, false);
+    Ok(())
+}
+
+/// Linux creates the port of a new device before it lets its users open it.
+pub(super) fn wait_until_open_is_allowed(device: &Device, authorize: impl Fn() -> Result<()>) -> Result<()> {
+    let node = std::ffi::CString::new(format!("/dev/{}", device.port.tty))?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    // SAFETY: access only reads the path, which ends with a zero.
+    while unsafe { libc::access(node.as_ptr(), libc::R_OK | libc::W_OK) } != 0 && Instant::now() < deadline {
+        authorize()?;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+fn set_line(file: &File, line: libc::c_int, asserted: bool) -> io::Result<()> {
+    let request = if asserted { libc::TIOCMBIS } else { libc::TIOCMBIC };
+    // SAFETY: both requests read one int from the pointer.
+    check(unsafe { libc::ioctl(file.as_raw_fd(), request, &line) })
+}
+
+fn drop_input(file: &File) -> io::Result<()> {
+    // SAFETY: tcflush acts only on the held descriptor's input.
+    check(unsafe { libc::tcflush(file.as_raw_fd(), libc::TCIFLUSH) })
+}
+
+/// A line, its new state and the milliseconds to wait.
+type Step = (libc::c_int, bool, u64);
+
+/// Restarts the built-in USB of an ESP32 chip in upload mode. The hardware acts on the order in which the
+/// lines change: DTR alone selects the mode, RTS alone resets.
+const UPLOAD_MODE: [Step; 6] = [
+    (libc::TIOCM_RTS, false, 0),
+    (libc::TIOCM_DTR, false, 100),
+    (libc::TIOCM_DTR, true, 100),
+    (libc::TIOCM_RTS, true, 0),
+    (libc::TIOCM_DTR, false, 100),
+    (libc::TIOCM_RTS, false, 0),
+];
+/// The step that resets the chip.
+const RESET: usize = 4;
+
+/// Restarts an ESP32 chip into its program, through a USB-UART chip or built-in USB.
+const PROGRAM: [Step; 3] =
+    [(libc::TIOCM_DTR, false, 0), (libc::TIOCM_RTS, true, 100), (libc::TIOCM_RTS, false, 0)];
+
+/// The ROM says this when it starts in upload mode instead of the program.
+const WAITING: &[u8] = b"waiting for download";
+
 pub(super) struct Relay {
     master: File,
     _slave: File,
@@ -219,9 +275,44 @@ impl Relay {
         std::thread::sleep(Duration::from_micros(100));
         toggle(libc::TIOCMBIC)?;
         std::thread::sleep(Duration::from_millis(100));
-        // SAFETY: tcflush acts only on the held descriptor's input.
-        check(unsafe { libc::tcflush(fd, libc::TCIFLUSH) })?;
+        drop_input(&physical)?;
         Ok(Self { master, _slave: slave, name, physical, tx: Pending::default(), rx: Pending::default() })
+    }
+
+    /// Open the port of a board that already waits for a program.
+    pub fn open_waiting(
+        device: &Device,
+        speed: libc::speed_t,
+        authorize: impl Fn() -> Result<()>,
+    ) -> Result<Self> {
+        let (master, slave, name) = pseudo()?;
+        let physical = open_device_tty(Path::new(SYS), device, true, speed, &authorize)?;
+        drop_input(&physical)?;
+        Ok(Self { master, _slave: slave, name, physical, tx: Pending::default(), rx: Pending::default() })
+    }
+
+    /// Open the built-in USB of an ESP32 chip and restart it in upload mode. Sets `restarted` before
+    /// the chip can notice.
+    pub fn open_usb_jtag(
+        device: &Device,
+        restarted: &Cell<bool>,
+        authorize: impl Fn() -> Result<()>,
+    ) -> Result<Self> {
+        let relay = Self::open_waiting(device, libc::B115200, &authorize)?;
+        for (at, (line, asserted, pause)) in UPLOAD_MODE.into_iter().enumerate() {
+            authorize()?;
+            if at == RESET {
+                restarted.set(true);
+            }
+            set_line(&relay.physical, line, asserted)?;
+            std::thread::sleep(Duration::from_millis(pause));
+        }
+        drop_input(&relay.physical)?;
+        Ok(relay)
+    }
+
+    pub fn physical(&self) -> &File {
+        &self.physical
     }
 
     /// Open a physical tty exclusively and run the classic ESP32 EN/IO0
@@ -229,12 +320,7 @@ impl Relay {
     pub fn open_esp32(device: &Device, authorize: impl Fn() -> Result<()>) -> Result<Self> {
         let (master, slave, name) = pseudo()?;
         let physical = open_device_tty(Path::new(SYS), device, true, libc::B115200, &authorize)?;
-        let fd = physical.as_raw_fd();
-        let set_line = |line: libc::c_int, asserted: bool| -> io::Result<()> {
-            let req = if asserted { libc::TIOCMBIS } else { libc::TIOCMBIC };
-            // SAFETY: TIOCMBIS/TIOCMBIC read one int from the pointer.
-            check(unsafe { libc::ioctl(fd, req, &line) })
-        };
+        let set_line = |line, asserted| set_line(&physical, line, asserted);
         // Classic esptool default-reset: DTR controls IO0, RTS controls EN (active low).
         set_line(libc::TIOCM_DTR, false)?;
         set_line(libc::TIOCM_RTS, true)?;
@@ -244,8 +330,7 @@ impl Relay {
         set_line(libc::TIOCM_RTS, false)?;
         std::thread::sleep(Duration::from_millis(50));
         set_line(libc::TIOCM_DTR, false)?;
-        // SAFETY: tcflush acts only on the held descriptor's input.
-        check(unsafe { libc::tcflush(fd, libc::TCIFLUSH) })?;
+        drop_input(&physical)?;
         Ok(Self { master, _slave: slave, name, physical, tx: Pending::default(), rx: Pending::default() })
     }
 
@@ -253,33 +338,29 @@ impl Relay {
     /// then drain the ROM bootloader burst before the relay closes the tty.
     /// Closing a CP2102 bridge mid-burst can leave its USB RX FIFO latched so
     /// the next serial monitor session replays the trailing packet endlessly.
-    pub fn esp32_hard_reset(&self) -> io::Result<()> {
-        let fd = self.physical.as_raw_fd();
-        let rts = libc::TIOCM_RTS;
-        let dtr = libc::TIOCM_DTR;
-        // SAFETY: modem control ioctls read one int from the pointer.
-        unsafe {
-            check(libc::ioctl(fd, libc::TIOCMBIC, &dtr))?;
-            check(libc::ioctl(fd, libc::TIOCMBIS, &rts))?;
-            std::thread::sleep(Duration::from_millis(100));
-            check(libc::ioctl(fd, libc::TIOCMBIC, &rts))?;
+    ///
+    /// Returns `false` if the chip waits for another upload instead. Holding BOOT can cause that.
+    pub fn esp32_hard_reset(&self) -> io::Result<bool> {
+        for (line, asserted, pause) in PROGRAM {
+            set_line(&self.physical, line, asserted)?;
+            std::thread::sleep(Duration::from_millis(pause));
         }
-        self.drain_reset_burst(Duration::from_millis(600), Duration::from_millis(150));
-        Ok(())
+        Ok(self.drain_reset_burst(Duration::from_millis(600), Duration::from_millis(150)))
     }
 
-    fn drain_reset_burst(&self, limit: Duration, quiet: Duration) {
+    /// Whether the chip does not say that it waits for an upload.
+    fn drain_reset_burst(&self, limit: Duration, quiet: Duration) -> bool {
         const MAX_BYTES: usize = 64 * 1024;
         let mut input = &self.physical;
         let mut buf = [0u8; 4096];
         let deadline = Instant::now() + limit;
         let mut last_rx = None;
-        let mut seen = 0usize;
-        while Instant::now() < deadline && seen < MAX_BYTES {
+        let mut seen = Vec::new();
+        while Instant::now() < deadline && seen.len() < MAX_BYTES {
             match input.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
-                    seen = seen.saturating_add(n);
+                    seen.extend_from_slice(&buf[..n]);
                     last_rx = Some(Instant::now());
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -291,6 +372,7 @@ impl Relay {
                 Err(_) => break,
             }
         }
+        !seen.windows(WAITING.len()).any(|part| part == WAITING)
     }
 
     #[cfg(test)]
@@ -327,6 +409,15 @@ impl Relay {
     pub fn pump(&mut self) -> io::Result<()> {
         self.tx.transfer(&self.master, &self.physical)?;
         self.rx.transfer(&self.physical, &self.master)
+    }
+}
+
+/// The tools wait for the last answer of the board, so nothing here is still needed. A board that stopped
+/// reading would otherwise keep the port open for 30 seconds.
+impl Drop for Relay {
+    fn drop(&mut self) {
+        // SAFETY: tcflush acts only on the held descriptor's output.
+        unsafe { libc::tcflush(self.physical.as_raw_fd(), libc::TCOFLUSH) };
     }
 }
 
@@ -430,10 +521,38 @@ mod tests {
         let relay = Relay::simulated(physical)?;
         board.write_all(b"entry 0x400805b4\r\nESP32 ready\r\n")?;
         let started = Instant::now();
-        relay.drain_reset_burst(Duration::from_millis(500), Duration::from_millis(40));
+        assert!(relay.drain_reset_burst(Duration::from_millis(500), Duration::from_millis(40)));
         assert!(started.elapsed() < Duration::from_millis(400), "should exit once the burst settles");
         let mut leftover = [0u8; 64];
         assert_eq!((&relay.physical).read(&mut leftover).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        board.write_all(b"rst:0x15,boot:0x0 (DOWNLOAD(USB/UART0))\r\nwaiting for download\r\n")?;
+        assert!(!relay.drain_reset_burst(Duration::from_millis(500), Duration::from_millis(40)));
         Ok(())
+    }
+
+    #[test]
+    fn built_in_usb_resets_once_into_the_right_mode() {
+        // How the USB-Serial/JTAG controller reads the lines, from the technical reference manual.
+        let resets = |steps: &[Step], (mut dtr, mut rts): (bool, bool)| {
+            let (mut upload, mut resets) = (false, Vec::new());
+            for (at, &(line, asserted, _)) in steps.iter().enumerate() {
+                if line == libc::TIOCM_DTR {
+                    dtr = asserted
+                } else {
+                    rts = asserted
+                }
+                match (rts, dtr) {
+                    (false, false) => upload = false,
+                    (false, true) => upload = true,
+                    (true, false) => resets.push((at, upload)),
+                    (true, true) => (),
+                }
+            }
+            assert_eq!((dtr, rts), (false, false), "a serial monitor finds both lines at rest");
+            resets
+        };
+        // Linux asserts both lines when it opens the port.
+        assert_eq!(resets(&UPLOAD_MODE, (true, true)), [(RESET, true)]);
+        assert_eq!(resets(&PROGRAM, (false, false)), [(1, false)]);
     }
 }

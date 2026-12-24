@@ -30,7 +30,7 @@ fn usb_inventory_shows_partial_results_and_handles_worker_loss() {
 }
 
 #[test]
-fn upload_uses_separate_build_trust_and_blocks_unsupported_profiles() {
+fn upload_uses_separate_build_trust() {
     let (fixture, mut app, ctx) = desktop();
     fixture.install_tools();
     // Pre-select a USB board destination so Upload proceeds directly to build trust.
@@ -49,6 +49,8 @@ fn upload_uses_separate_build_trust_and_blocks_unsupported_profiles() {
         "nano168",
         "mega2560",
         "mega1280",
+        "leonardo",
+        "micro",
         "esp32",
         "esp32s2",
         "esp32s3",
@@ -79,12 +81,6 @@ fn upload_uses_separate_build_trust_and_blocks_unsupported_profiles() {
     assert!(matches!(app.dialog, Some(Dialog::Upload(_))));
     dialog_click(&mut app, &ctx, "Cancel");
     assert!(app.dialog.is_none());
-
-    app.select_board(named("leonardo")).unwrap();
-    app.ask_upload(&ctx);
-    assert!(dialog_labels(&mut app, &ctx).contains("Upload unavailable"));
-    dialog_click(&mut app, &ctx, "OK");
-    assert!(!app.monitor.busy());
 }
 
 #[test]

@@ -1,8 +1,16 @@
 //! One supervised AVRDUDE attempt. No caller-supplied programs or flags.
 //! The physical tty stays in the parent. Only a temporary PTY reaches AVRDUDE.
 use super::stage::Stage;
-use super::{Lease, Outcome, Payload, Progress, SYS, serial::Relay};
-use crate::{Result, live, process};
+use super::{
+    Lease, Outcome, Payload, Progress, SYS,
+    route::{self, Route},
+    serial::{self, Relay},
+};
+use crate::{
+    Result,
+    live::{self, firmware::Start},
+    process,
+};
 use std::{
     io,
     path::Path,
@@ -68,7 +76,7 @@ fn attempt(
     control: &process::Control,
     root: &Path,
     sys: &Path,
-    lease: Lease,
+    mut lease: Lease,
     backend: Backend,
     timeout: Duration,
     mut progress: impl FnMut(Progress),
@@ -86,7 +94,24 @@ fn attempt(
         let stage = Stage::create(&tools.root)?;
         backend.stage(root, &stage)?;
         stage.write("application.hex", hex, 0o400)?;
+        if live::read(&stage.0.join("application.hex"), hex.len() as u64)? != *hex {
+            return Err("Staged firmware changed".into());
+        }
+        if lease.grant.review.route == (Route::Caterina { running: true }) {
+            let check = || Ok(control.check(deadline)?);
+            check()?;
+            lease.validate(sys)?;
+            if matches!(backend, Backend::Installed) {
+                serial::touch(&lease.grant.review.device, || {
+                    check()?;
+                    lease.validate(sys)
+                })?;
+            }
+            let board = lease.grant.review.board;
+            lease.follow(sys, check, |port| route::bootloader(board, port))?;
+        }
         let review = &lease.grant.review;
+        let native = review.route != Route::Bridge;
         let spec = crate::live::firmware::upload_spec(review.board.id).ok_or("Unsupported AVR upload target")?;
         let part = format!("-p{}", spec.mcu);
         let protocol = format!("-c{}", spec.protocol);
@@ -94,34 +119,29 @@ fn attempt(
         let bytes =
             review.manifest["regions"][0]["bytes_half_open"][1].as_u64().ok_or("Missing image size")? as usize;
         let device = &review.device;
-        if live::read(&stage.0.join("application.hex"), hex.len() as u64)? != *hex {
-            return Err("Staged firmware changed".into());
-        }
         let authorize = || -> Result<()> {
             control.check(deadline)?;
             lease.validate(sys)
         };
         authorize()?;
         let mut relay = match &backend {
-            Backend::Installed => Some(Relay::open(device, spec.long_reset_pulse, authorize)?),
+            Backend::Installed if native => {
+                serial::wait_until_open_is_allowed(device, authorize)?;
+                Some(Relay::open_waiting(device, libc::B57600, authorize)?)
+            }
+            Backend::Installed => Some(Relay::open(device, spec.start == Start::LongPulse, authorize)?),
             #[cfg(test)]
             Backend::Simulated(file) => Some(Relay::simulated(file.try_clone()?)?),
             #[cfg(test)]
             Backend::Fixture(_) => None,
         };
         let port = format!("-P{}", relay.as_ref().map_or("fixture", |r| r.name.as_str()));
-        let args = [
-            "-Cavrdude.conf",
-            "-N",
-            "-v",
-            &part,
-            &protocol,
-            &port,
-            &baud,
-            "-xnoautoreset",
-            "-D",
-            "-Uflash:w:application.hex:i",
-        ];
+        let mut args = vec!["-Cavrdude.conf", "-N", "-v", &part, &protocol, &port, &baud];
+        if !native {
+            // SiFlux resets the board. The protocol of Leonardo and Micro never does, and has no such option.
+            args.push("-xnoautoreset");
+        }
+        args.extend(["-D", "-Uflash:w:application.hex:i"]);
         progress(Progress::WritingAndVerifying);
         authorize()?;
         let mut next = Instant::now();
@@ -136,6 +156,7 @@ fn attempt(
                 g.1.push(update);
             }
         };
+        let mut left = false;
         let logs = process::run_with_stream(
             control,
             root,
@@ -146,19 +167,31 @@ fn attempt(
             None,
             Some(&on_stderr),
             || {
+                let mut verified = false;
                 if let Ok(mut g) = parser.lock() {
                     for update in g.1.drain(..) {
                         progress(update);
                     }
+                    verified = g.0.verified;
                 }
-                if Instant::now() >= next {
-                    device.check(sys).map_err(|_| io::Error::other("USB connection lost or changed"))?;
-                    next = Instant::now() + Duration::from_millis(100);
+                if left {
+                    return Ok(());
                 }
-                if let Some(relay) = &mut relay {
-                    relay.pump()?;
+                let mut link = || {
+                    if Instant::now() >= next {
+                        device.check(sys).map_err(|_| io::Error::other("USB connection lost or changed"))?;
+                        next = Instant::now() + Duration::from_millis(100);
+                    }
+                    relay.as_mut().map_or(Ok(()), Relay::pump)
+                };
+                match link() {
+                    // The bootloader starts the new sketch after the last request of AVRDUDE.
+                    Err(_) if native && verified => {
+                        left = true;
+                        Ok(())
+                    }
+                    other => other,
                 }
-                Ok(())
             },
         )?;
         if let Ok(mut g) = parser.lock() {
@@ -166,7 +199,9 @@ fn attempt(
                 progress(update);
             }
         }
-        device.check(sys)?;
+        if !native {
+            device.check(sys)?;
+        }
         progress(Progress::CheckingReport);
         control.check(deadline)?;
         if logs.iter().any(|log| log.discarded_bytes != 0) {
@@ -194,7 +229,7 @@ fn attempt(
         Ok(bytes)
     };
     match execute() {
-        Ok(bytes) => Outcome::ToolVerified { bytes, mega_marker },
+        Ok(bytes) => Outcome::ToolVerified { bytes, mega_marker, running: true },
         Err(e) if started => Outcome::Uncertain(e.to_string()),
         Err(e) => Outcome::NotStarted(e.to_string()),
     }
@@ -202,6 +237,8 @@ fn attempt(
 
 #[derive(Default)]
 struct AvrProgress {
+    /// AVRDUDE said that it compared the flash. The full report is checked at the end.
+    verified: bool,
     verifying: bool,
     saw_writing: bool,
     hashes: u8,
@@ -213,6 +250,7 @@ impl AvrProgress {
     fn feed(&mut self, chunk: &[u8]) -> Option<Progress> {
         let text = String::from_utf8_lossy(chunk);
         self.tail.push_str(&text);
+        self.verified |= self.tail.contains(" bytes of flash verified");
         if let Some((_, after)) = self.tail.split_once("Writing |") {
             self.saw_writing = true;
             self.verifying = false;
@@ -286,10 +324,14 @@ mod tests {
         Ok(outcome)
     }
 
+    /// A tool folder takes one upload at a time.
+    static INSTALLED: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     #[ignore = "host: AVRDUDE in SIFLUX_TOOLS, two PTYs, no device"]
     fn pinned_mega_on_pseudoterminals() -> Result<()> {
         use std::io::Read;
+        let _guard = INSTALLED.lock();
         let sys = Fake::new()?;
         let root = PathBuf::from(std::env::var_os("SIFLUX_TOOLS").ok_or("set SIFLUX_TOOLS")?);
         let (mut board, physical, _) = super::super::serial::pseudo()?;
@@ -351,8 +393,168 @@ mod tests {
             |_| {},
         );
         let flash = worker.join().unwrap();
-        assert_eq!(result, Outcome::ToolVerified { bytes: 2, mega_marker: None });
+        assert_eq!(result, Outcome::ToolVerified { bytes: 2, mega_marker: None, running: true });
         assert_eq!(&flash[..2], IMAGE);
+        Ok(())
+    }
+
+    const SKETCH: &str = "2341:8036";
+    const BOOTLOADER: &str = "2341:0036";
+
+    /// Answers like the Caterina bootloader of Arduino AVR 1.8.8 until AVRDUDE lets it go.
+    fn caterina(mut board: File) -> Vec<u8> {
+        use std::io::Read;
+        let mut flash = vec![0xff; 28672];
+        let mut address = 0;
+        let start = Instant::now();
+        let take = |board: &mut File, count: usize| -> Vec<u8> {
+            let mut bytes = vec![0; count];
+            let mut done = 0;
+            while done < count {
+                match board.read(&mut bytes[done..]) {
+                    Ok(read) => done += read,
+                    Err(e)
+                        if e.kind() == io::ErrorKind::WouldBlock && start.elapsed() < Duration::from_secs(8) =>
+                    {
+                        std::thread::sleep(Duration::from_micros(200));
+                    }
+                    Err(e) => panic!("AVRDUDE stopped asking: {e}"),
+                }
+            }
+            bytes
+        };
+        loop {
+            let reply = match take(&mut board, 1)[0] {
+                b'S' => b"CATERIN".to_vec(),
+                b'V' => b"10".to_vec(),
+                b'p' => b"S".to_vec(),
+                b'a' => b"Y".to_vec(),
+                b'b' => vec![b'Y', 0, 128],
+                b't' => vec![0x44, 0],
+                b's' => vec![0x87, 0x95, 0x1e],
+                b'T' => {
+                    take(&mut board, 1);
+                    b"\r".to_vec()
+                }
+                b'A' => {
+                    let word = take(&mut board, 2);
+                    address = usize::from(u16::from_be_bytes([word[0], word[1]])) * 2;
+                    b"\r".to_vec()
+                }
+                b'B' => {
+                    let head = take(&mut board, 3);
+                    assert_eq!(head[2], b'F');
+                    let page = take(&mut board, usize::from(u16::from_be_bytes([head[0], head[1]])));
+                    flash[address..address + page.len()].copy_from_slice(&page);
+                    address += page.len();
+                    b"\r".to_vec()
+                }
+                b'g' => {
+                    let head = take(&mut board, 3);
+                    let from = address;
+                    address += usize::from(u16::from_be_bytes([head[0], head[1]]));
+                    flash[from..address].to_vec()
+                }
+                b'L' | b'P' => b"\r".to_vec(),
+                b'E' => {
+                    board.write_all(b"\r").unwrap();
+                    std::thread::sleep(Duration::from_millis(500));
+                    return flash;
+                }
+                27 => vec![],
+                _ => b"?".to_vec(),
+            };
+            board.write_all(&reply).unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "host: AVRDUDE in SIFLUX_TOOLS, two PTYs, no device"]
+    fn pinned_leonardo_on_pseudoterminals() -> Result<()> {
+        let _guard = INSTALLED.lock();
+        let root = PathBuf::from(std::env::var_os("SIFLUX_TOOLS").ok_or("set SIFLUX_TOOLS")?);
+        let sys = Fake::new()?;
+        sys.replace(SKETCH, None)?;
+        // Three pages, the last one not full.
+        let flash: Vec<u8> = (0..300u32).map(|i| (i * 7) as u8).collect();
+        let mut hex = String::new();
+        for (row, data) in flash.chunks(16).enumerate() {
+            let mut record = vec![data.len() as u8, (row >> 4) as u8, (row << 4) as u8, 0];
+            record.extend(data);
+            record.push(record.iter().fold(0, |sum: u8, byte| sum.wrapping_sub(*byte)));
+            hex += &format!(":{}\n", record.iter().map(|byte| format!("{byte:02X}")).collect::<String>());
+        }
+        let payload = Payload::Avr { hex: (hex + ":00000001FF\n").into_bytes(), flash: flash.clone() };
+        let (board, physical, _) = super::super::serial::pseudo()?;
+        let lease = sys.approve_for("leonardo", payload)?;
+        let (outcome, written) = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                sys.replace(BOOTLOADER, None).unwrap();
+                let flash = caterina(board);
+                sys.replace(SKETCH, None).unwrap();
+                flash
+            });
+            let control = process::Control::default();
+            let backend = Backend::Simulated(physical);
+            let outcome = attempt(&control, &root, &sys.0, lease, backend, Duration::from_secs(10), |_| {});
+            (outcome, worker.join().unwrap())
+        });
+        assert_eq!(outcome, Outcome::ToolVerified { bytes: 300, mega_marker: None, running: true });
+        assert_eq!(&written[..300], flash);
+        assert!(written[300..].iter().all(|byte| *byte == 0xff));
+        Ok(())
+    }
+
+    #[test]
+    fn a_leonardo_restarts_before_and_after_the_upload() -> Result<()> {
+        if super::super::serial::isolated_test_parent()? {
+            return Ok(());
+        }
+        const VERIFIED: &[u8] = br#"#!/bin/sh
+set -eu
+test "$*" = "-Cavrdude.conf -N -v -patmega32u4 -cavr109 -Pfixture -b57600 -D -Uflash:w:application.hex:i"
+printf ':020000000102FB\n:00000001FF\n' | cmp - application.hex
+echo '2 bytes of flash verified' >&2
+sleep 0.1
+touch ../started
+sleep 0.5
+"#;
+        const UNFINISHED: &[u8] =
+            b"#!/bin/sh\ntouch ../started\nsleep 0.5\necho '2 bytes of flash verified' >&2\n";
+        let sys = Fake::new()?;
+        let marker = sys.0.join("tools µ/started");
+        // `first` answers the restart of the sketch. The board leaves again once the tool has started.
+        let upload = |from: &str, first: Option<&str>, script: &'static [u8]| {
+            sys.replace(from, None).unwrap();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    if let Some(first) = first {
+                        std::thread::sleep(Duration::from_millis(100));
+                        sys.replace(first, None).unwrap();
+                    }
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    while Instant::now() < deadline {
+                        if fs::remove_file(&marker).is_ok() {
+                            return sys.replace(SKETCH, None).unwrap();
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                });
+                run(&sys, "leonardo", script, &Upload::default(), TIMEOUT, |_| {}).unwrap()
+            })
+        };
+        let good = Outcome::ToolVerified { bytes: 2, mega_marker: None, running: true };
+        assert_eq!(upload(SKETCH, Some(BOOTLOADER), VERIFIED), good);
+        // The person pressed the reset button, so the bootloader already waits.
+        assert_eq!(upload(BOOTLOADER, None, VERIFIED), good);
+        let outcome = upload(SKETCH, Some(BOOTLOADER), UNFINISHED);
+        assert!(matches!(&outcome, Outcome::Uncertain(e) if e.contains("USB connection lost")), "{outcome:?}");
+        // Nothing starts for a Micro, or for a board that does not restart.
+        for (first, reason) in [(Some("2341:0037"), "2341:0037 appeared"), (None, "did not come back")] {
+            let outcome = upload(SKETCH, first, VERIFIED);
+            assert!(matches!(&outcome, Outcome::NotStarted(e) if e.contains(reason)), "{outcome:?}");
+        }
         Ok(())
     }
 
@@ -418,7 +620,7 @@ echo 'avrdude: 2 bytes of flash verified' >&2
         ] {
             let mut phases = vec![];
             let result = run(&sys, profile, script, &Upload::default(), TIMEOUT, |phase| phases.push(phase))?;
-            assert_eq!(result, Outcome::ToolVerified { bytes: 2, mega_marker: None });
+            assert_eq!(result, Outcome::ToolVerified { bytes: 2, mega_marker: None, running: true });
             assert_eq!(phases, [Progress::Preparing, Progress::WritingAndVerifying, Progress::CheckingReport]);
         }
         Ok(())

@@ -14,7 +14,10 @@ and the CLI cannot. Linux only.
 - An upload binds the exact board, USB device, image hashes and flash regions.
   Any change needs a new review. Stored build trust never skips it.
 - After a disconnect nothing reopens and nothing retries. Identify the board
-  again before continuing.
+  again before continuing. One exception: a board with built-in USB disconnects
+  when it restarts for an upload. The same approval lets the upload go on once,
+  only with the expected device on the same USB port within 5 seconds. The review
+  and the status line say so.
 - A failure after the uploader starts leaves the flash state **uncertain**.
 
 **Preferences → Confirm before physical upload & serial** shows the target and
@@ -26,17 +29,36 @@ Choose a USB port in the toolbar and press **Upload** (Ctrl+U).
 
 | Boards | Tool | Writes | Time limit |
 | --- | --- | --- | --- |
-| Serial-bootloader AVR | AVRDUDE 8.0.0-arduino1 | Application flash only | 120 s |
+| AVR, all 19 boards | AVRDUDE 8.0.0-arduino1 | Application flash only | 120 s |
 | Nine ESP32 profiles | esptool 5.3.1 | Bootloader, partitions, OTA data, application | 360 s, and 1 s more per 8 KB |
 
 The review lists the [board settings](desktop.md#board-settings) that differ from
 the standard. SiFlux checks the flash size and the room for the program in the
-firmware, but cannot tell which module is on the board. Uploads need a USB-UART
-chip, also when Serial goes to built-in USB.
+firmware, but cannot tell which module is on the board.
 
 There is no chip erase. A verified upload means the tool compared the flash. It
-is not an independent readback or a measurement. Leonardo, Micro and native USB
-ports are not supported or not qualified.
+is not an independent readback or a measurement.
+
+### Built-in USB
+
+Some boards have no USB-UART chip on the port. The main chip answers itself.
+
+| Board | Port in SiFlux | How an upload starts |
+| --- | --- | --- |
+| Leonardo, Micro | **Arduino Leonardo**, **Arduino Micro** | The board restarts into its bootloader and comes back as another USB device |
+| ESP32-S3, C3, C6 | **ESP32 built-in USB** (`303a:1001`) | SiFlux switches the chip to upload mode and compares its type with the program. It usually stays connected |
+| ESP32-S2 | Not supported | Use the port of its USB-UART chip |
+
+- An ESP32 does not answer or has no port: hold **BOOT**, press **RESET** and
+  release BOOT. Then choose its port and upload. SiFlux says when the board needs
+  another RESET to start the sketch.
+- A Leonardo or Micro does not come back: upload again and press **RESET** a second
+  later. If it has no port, build first. Then press RESET, choose the port of its
+  bootloader and upload, all within 8 seconds.
+- The Serial monitor stays empty if the [Serial setting](desktop.md#board-settings)
+  of an ESP32 names the other port. The review and the monitor point that out.
+- After an upload the port of a Leonardo or Micro closes and opens again. Connect
+  the Serial monitor once it is back.
 
 If SiFlux closes during an upload, the next start removes its temporary files
 and shows **Upload interrupted**. **Acknowledge** only clears that warning. Then
@@ -60,6 +82,7 @@ Details, hashes and run IDs are in the [bench log](bench-log.md).
 | Mega 2560, CH341 | One verified upload and serial marker | GUI run, D13 measurement |
 | ESP32-D0WD-V3, CP2102 | Verified uploads, two-way serial, handoff, cancel, unplug, crash recovery | Exact PCB revision, independent readback |
 | ESP32-S3-WROOM-1 N16R8, built-in USB | PSRAM, flash and app space [settings](desktop.md#board-settings) | Uploads from the app, a USB-UART chip, 32 MB and OPI flash, QSPI PSRAM |
+| Leonardo, Micro | AVRDUDE against a simulated bootloader | Everything on a real board |
 | Uno | | Everything |
 
 The [bench sketches](../fixtures/bench) reproduce these runs on unwired boards.

@@ -440,7 +440,7 @@ impl App {
             enabled,
         );
         let tip = match (&self.selected_port, supported) {
-            (_, false) => "Upload unavailable for this board. Pick a classic AVR or ESP32 board.".into(),
+            (_, false) => "Upload unavailable for this board. Pick an AVR or ESP32 board.".into(),
             (Some(port), _) if self.confirm_hardware => {
                 format!("Build and review upload to /dev/{} · Ctrl+U", port.tty)
             }

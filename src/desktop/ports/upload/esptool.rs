@@ -240,7 +240,7 @@ fn attempt(
                         serial::wait_until_open_is_allowed(device, authorize)?;
                         Relay::open_waiting(device, libc::B115200, authorize)?
                     };
-                    rom::prepare(relay.physical(), chip, authorize)?;
+                    rom::prepare(relay.physical(), chip, rom::by_hand(board), authorize)?;
                     Ok(Some(relay))
                 }
                 Backend::Installed => {
@@ -263,7 +263,7 @@ fn attempt(
                 #[cfg(test)]
                 Backend::Reconnects { port, .. } => {
                     let relay = Relay::simulated(port.try_clone()?, None)?;
-                    rom::prepare(relay.physical(), chip, authorize)?;
+                    rom::prepare(relay.physical(), chip, rom::by_hand(board), authorize)?;
                     Ok(Some(relay))
                 }
                 #[cfg(test)]

@@ -21,7 +21,7 @@ pub(crate) fn preflight_esp(root: &Path, board: Board) -> Result<()> {
         &packages.join("tools/esptool_py/5.3.1/esptool"),
         "4be9c2060450b6a5add9d909e353b405bab40a4781ddd79cf9fa9eb92f3f6a40",
     )?;
-    if matches!(board.id, "esp32c3" | "esp32c6") {
+    if matches!(board.pins, Pins::Esp32(5 | 13, _)) {
         verify(
             &packages.join("tools/esp-rv32/2601/bin/riscv32-esp-elf-g++"),
             "13976d952160abd3f9a711b0d92733bc182753766cf905c94f2c36c5f40d6554",
@@ -45,6 +45,16 @@ pub(crate) fn preflight_esp(root: &Path, board: Board) -> Result<()> {
             ("doitESP32devkitV1", "16027150f1a7fdb055f23d1d59fba3490f93b204d81a5cb2b765676bb248b522")
         }
         "lolin32" => ("lolin32", "1d12842af264352bc17a2882c2575b13433d0643f0e02272aaa5a137dc9fa257"),
+        "c3-supermini" => {
+            ("makergo_c3_supermini", "36cb4e5288a1bcc49ebf4a3e0175ba1bf25cc752b13b530ea38a46faa21a4aed")
+        }
+        "c6-supermini" => {
+            ("makergo_c6_supermini", "f6b592f6f56e7d812204a5ed299fffb9fb668d140df74ad645ee570f6c81ad25")
+        }
+        "xiao-c3" => ("XIAO_ESP32C3", "3ca43dbbba1c26f8612ac63331cb76679ba6528ea6d3610d5017a0a656be3056"),
+        "xiao-c6" => ("XIAO_ESP32C6", "9cdb00a2ef0a3e95826e99cb8b581780cd1ef9db14750a59059be7043dab0360"),
+        "xiao-s3" => ("XIAO_ESP32S3", "8da0bfde21f829ad1ecf90b20412f4870d5a4261a826fd05b688bc895497e11a"),
+        "nano-esp32" => ("arduino_nano_nora", "1eca4aa0874410c22f1cc83fac655ec11254a084ab4bbd4f90ebd9d2f7cda7ae"),
         _ => return Err("Unsupported ESP32 profile".into()),
     };
     verify(&core.join("variants").join(variant).join("pins_arduino.h"), digest)
@@ -159,7 +169,14 @@ fn prepare_firmware_with_ota_hash(
 
 // Assemble fresh virtual flash from the same four inputs as the pinned
 // platform's merge-bin recipe. Never reuse writable flash across checks.
-fn virtual_flash(chip: u16, boot: &[u8], partitions: &[u8], ota: &[u8], app: &[u8]) -> Result<Vec<u8>> {
+fn virtual_flash(
+    megabytes: usize,
+    chip: u16,
+    boot: &[u8],
+    partitions: &[u8],
+    ota: &[u8],
+    app: &[u8],
+) -> Result<Vec<u8>> {
     let offset = bootloader_offset(chip)?;
     validate_image(boot, chip)?;
     validate_image(app, chip)?;
@@ -168,12 +185,11 @@ fn virtual_flash(chip: u16, boot: &[u8], partitions: &[u8], ota: &[u8], app: &[u
         || partitions.len() != 0xc00
         || partitions[64..72] != [0xaa, 0x50, 0, 0x10, 0, 0, 1, 0]
         || ota.len() != 0x2000
-        || app.len() > 0x300000
         || app.len() > u32::from_le_bytes(partitions[72..76].try_into()?) as usize
     {
         return Err("Unexpected ESP32 virtual flash layout".into());
     }
-    let mut flash = vec![0xff; 4 * 1024 * 1024];
+    let mut flash = vec![0xff; megabytes << 20];
     for (start, bytes) in [(offset, boot), (0x8000, partitions), (0xe000, ota), (0x10000, app)] {
         flash[start..start + bytes.len()].copy_from_slice(bytes);
     }
@@ -185,6 +201,13 @@ pub(super) struct EspBuild {
     #[cfg(target_os = "linux")]
     pub firmware: Option<crate::desktop::ports::upload::Firmware>,
 }
+
+/// QEMU has no USB. It shows what comes out of UART0.
+const UART0: &str = "build.cdc_on_boot=0";
+/// A Nano ESP32 fades its LED for a second before the sketch starts, to notice a second press of RST. The
+/// simulator looks at the pins by then. These macros replace the call in its variant.cpp, but not the function.
+const NO_LIGHT_SHOW: &str =
+    r#"compiler.cpp.extra_flags="-Drgb_pulse_delay(x)=rgb_pulse_delay_##x()" "-Drgb_pulse_delay_()=(void)0""#;
 
 pub(super) fn build(
     control: &process::Control,
@@ -205,6 +228,12 @@ pub(super) fn build(
     } else {
         None
     };
+    let properties: &[&str] = match board.pins {
+        _ if !sketch.simulate => &[],
+        Pins::Esp32(_, Header::NanoEsp32) => &[UART0, NO_LIGHT_SHOW],
+        _ if board.only_native_usb() => &[UART0],
+        _ => &[],
+    };
     let Compiled { logs, ms, build, core_reused } = run_compiler(
         control,
         root,
@@ -213,7 +242,7 @@ pub(super) fn build(
         &sketch.tabs,
         &sketch.libraries,
         board,
-        &[],
+        properties,
         deadline,
     )?;
     let work = dir.join("work");
@@ -226,7 +255,7 @@ pub(super) fn build(
     validate_image(&image, chip)?;
     fs::write(dir.join("blink.ino.bin"), &image)?;
     let mut result = json!({"schema":1,"run":run,"board":board.fqbn(),"source_sha256":hashes,
-        "cli_sha256":CLI_SHA256,"core":"esp32:esp32@3.3.12","build_args":board.args(&[]),
+        "cli_sha256":CLI_SHA256,"core":"esp32:esp32@3.3.12","build_args":board.args(properties),
         "archives_sha256":sha(packages::note(Family::Esp32).as_bytes()),
         "compile_ms":ms,"core_reused":core_reused,"compile_logs":logs,"flash_bytes":image.len(),"flash_sha256":sha(&image),
         "artifact":"blink.ino.bin","chip_id":chip,"simulation_requested":sketch.simulate});
@@ -260,8 +289,9 @@ pub(super) fn build(
         if let Some(error) = result["firmware_error"].as_str() {
             return Err(error.to_owned().into());
         }
-        let flash = virtual_flash(chip, &boot, &partitions, &ota, &image)?;
-        if flash != load("blink.ino.merged.bin", 4 * 1024 * 1024)? {
+        let megabytes = board.flash_megabytes();
+        let flash = virtual_flash(megabytes.try_into()?, chip, &boot, &partitions, &ota, &image)?;
+        if flash != load("blink.ino.merged.bin", megabytes << 20)? {
             return Err("virtual flash differs from Arduino merge-bin".into());
         }
         fs::write(dir.join("flash.bin"), &flash)?;
@@ -485,20 +515,22 @@ mod tests {
             image[23] = 1;
             let hash = digest::digest(&digest::SHA256, &image);
             image.extend_from_slice(hash.as_ref());
-            let flash = virtual_flash(chip, &image, &table, &ota, &image).unwrap();
+            let flash = virtual_flash(4, chip, &image, &table, &ota, &image).unwrap();
             assert!(flash[..offset].iter().all(|&b| b == 0xff));
             assert_eq!(&flash[offset..offset + image.len()], image);
             if chip == 2 {
-                assert!(virtual_flash(9, &image, &table, &ota, &image).is_err());
+                assert!(virtual_flash(4, 9, &image, &table, &ota, &image).is_err());
             }
             assert_eq!(&flash[0x10000..0x10000 + image.len()], image);
             assert_eq!(&flash[0xe000..0x10000], ota);
             assert!(flash[0x9000..0xe000].iter().all(|&v| v == 0xff));
-            assert!(virtual_flash(chip, &image, &table[..64], &ota, &image).is_err());
-            assert!(virtual_flash(chip, &image, &table, &ota[..1], &image).is_err());
+            let larger = virtual_flash(16, chip, &image, &table, &ota, &image).unwrap();
+            assert_eq!((larger.len(), &larger[..flash.len()]), (16 << 20, &flash[..]));
+            assert!(virtual_flash(4, chip, &image, &table[..64], &ota, &image).is_err());
+            assert!(virtual_flash(4, chip, &image, &table, &ota[..1], &image).is_err());
             let mut bad = table;
             bad[70] = 2;
-            assert!(virtual_flash(chip, &image, &bad, &ota, &image).is_err());
+            assert!(virtual_flash(4, chip, &image, &bad, &ota, &image).is_err());
         }
     }
 

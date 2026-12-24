@@ -476,7 +476,7 @@ impl Design {
             let pin = find_gpio(&nodes, prefix, signal).ok_or_else(|| format!(
                 "Board {board}: Wire {signal} to a digital pin. Fix: connect {signal} to a valid digital pin for this board ({choices})."
             ))?;
-            let name = format!("{prefix}{pin}");
+            let name = pin_name(board_kind, &format!("uno.{prefix}{pin}"));
             if let Some(other) = used.insert(pin, id.to_owned()) {
                 return Err(format!(
                     "Board {board}, pin {name}: {name} shared by {other} and {id} · use separate pins. Fix: assign {other} and {id} different digital pins."
@@ -543,7 +543,8 @@ impl Design {
             }
             starts_closed ^= reversed;
             let input_pin = if input { find_gpio(&nodes, prefix, &signal) } else { None };
-            let pin_text = input_pin.map_or_else(|| signal.clone(), |pin| format!("{prefix}{pin}"));
+            let pin_text = input_pin
+                .map_or_else(|| signal.clone(), |pin| pin_name(board_kind, &format!("uno.{prefix}{pin}")));
             let active_high = match driven {
                 Some(_) => matches!(kind, "Motion sensor" | "Touch sensor" | "Water sensor"),
                 None => (contact(kind) || kind == "Slide switch") && supply(&common).is_ok(),
@@ -623,7 +624,7 @@ impl Design {
                 ));
             }
             let pin = gpio(&signal, &key)?;
-            let pin_name = format!("{prefix}{pin}");
+            let pin_name = pin_name(board_kind, &format!("uno.{prefix}{pin}"));
             if let Some((_, outputs_mask)) = esp {
                 if !input && outputs_mask & (1 << pin) == 0 {
                     return Err(format!(
@@ -808,7 +809,9 @@ impl Design {
                 .and_then(|id| esp_adc_capability(id, gpio))
                 .ok_or_else(|| format!("GPIO{gpio} has no ESP ADC channel"))?;
             if let Some(reason) = cap.warning() {
-                return Err(format!("GPIO{gpio}: {reason}").into());
+                return Err(
+                    format!("{}: {reason}", pin_name(&self.parts["uno"], &format!("uno.GPIO{gpio}"))).into()
+                );
             }
         }
         let board_pins = labels(&self.parts["uno"]);
@@ -962,4 +965,4 @@ impl Design {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

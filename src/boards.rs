@@ -59,10 +59,24 @@ pub(crate) enum Carrier {
     Bare,
 }
 
+/// What an ESP32 chip is soldered to. Small boards lead only some of its pins outside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Header {
+    /// Every pin counts. Boards with a module differ too much to say more.
+    All,
+    C3SuperMini,
+    C6SuperMini,
+    XiaoC3,
+    XiaoC6,
+    XiaoS3,
+    NanoEsp32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pins {
     Avr(Layout),
-    Esp32(u16), // Application image chip ID
+    /// With the chip ID of its programs.
+    Esp32(u16, Header),
     Esp8266(Carrier),
 }
 
@@ -84,9 +98,14 @@ impl Board {
     pub fn family(self) -> Family {
         match self.pins {
             Pins::Avr(_) => Family::Avr,
-            Pins::Esp32(_) => Family::Esp32,
+            Pins::Esp32(..) => Family::Esp32,
             Pins::Esp8266(_) => Family::Esp8266,
         }
+    }
+
+    /// Whether the USB of the chip is the only one that the board has. Its Serial always goes there.
+    pub fn only_native_usb(self) -> bool {
+        matches!(self.pins, Pins::Esp32(_, header) if header != Header::All)
     }
 
     /// The name and the processor, which tells boards with the same name apart.
@@ -147,15 +166,24 @@ const BOARDS: &[Board] = &[
     profile("lilypad168", "LilyPad Arduino", "ATmega168", "arduino:avr:lilypad:cpu=atmega168", 14336, Pins::Avr(Layout::Standard)),
     profile("fio", "Arduino Fio", "", "arduino:avr:fio", 30720, Pins::Avr(Layout::Eight)),
 
-    profile("esp32", "ESP32 Dev Module", "", "esp32:esp32:esp32", 1310720, Pins::Esp32(0)),
-    profile("esp32s3", "ESP32-S3 Dev Module", "", "esp32:esp32:esp32s3", 1310720, Pins::Esp32(9)),
-    profile("esp32c3", "ESP32-C3 Dev Module", "", "esp32:esp32:esp32c3", 1310720, Pins::Esp32(5)),
-    profile("esp32c6", "ESP32-C6 Dev Module", "", "esp32:esp32:esp32c6", 1310720, Pins::Esp32(13)),
-    profile("esp32s2", "ESP32-S2 Dev Module", "", "esp32:esp32:esp32s2", 1310720, Pins::Esp32(2)),
-    profile("esp32cam", "AI Thinker ESP32-CAM", "", "esp32:esp32:esp32cam", 3145728, Pins::Esp32(0)),
-    profile("nodemcu-32s", "NodeMCU-32S", "", "esp32:esp32:nodemcu-32s", 1310720, Pins::Esp32(0)),
-    profile("esp32doit-devkit-v1", "DOIT ESP32 DEVKIT V1", "", "esp32:esp32:esp32doit-devkit-v1", 1310720, Pins::Esp32(0)),
-    profile("lolin32", "WEMOS LOLIN32", "", "esp32:esp32:lolin32", 1310720, Pins::Esp32(0)),
+    profile("esp32", "ESP32 Dev Module", "", "esp32:esp32:esp32", 1310720, Pins::Esp32(0, Header::All)),
+    profile("esp32s3", "ESP32-S3 Dev Module", "", "esp32:esp32:esp32s3", 1310720, Pins::Esp32(9, Header::All)),
+    profile("esp32c3", "ESP32-C3 Dev Module", "", "esp32:esp32:esp32c3", 1310720, Pins::Esp32(5, Header::All)),
+    profile("esp32c6", "ESP32-C6 Dev Module", "", "esp32:esp32:esp32c6", 1310720, Pins::Esp32(13, Header::All)),
+    profile("esp32s2", "ESP32-S2 Dev Module", "", "esp32:esp32:esp32s2", 1310720, Pins::Esp32(2, Header::All)),
+    profile("esp32cam", "AI Thinker ESP32-CAM", "", "esp32:esp32:esp32cam", 3145728, Pins::Esp32(0, Header::All)),
+    profile("nodemcu-32s", "NodeMCU-32S", "", "esp32:esp32:nodemcu-32s", 1310720, Pins::Esp32(0, Header::All)),
+    profile("esp32doit-devkit-v1", "DOIT ESP32 DEVKIT V1", "", "esp32:esp32:esp32doit-devkit-v1", 1310720, Pins::Esp32(0, Header::All)),
+    profile("lolin32", "WEMOS LOLIN32", "", "esp32:esp32:lolin32", 1310720, Pins::Esp32(0, Header::All)),
+
+    // These only have the USB of the chip. Like the modules above, they use its serial port and not TinyUSB,
+    // whose port disappears with every restart.
+    profile("c3-supermini", "ESP32-C3 SuperMini", "", "esp32:esp32:makergo_c3_supermini", 1310720, Pins::Esp32(5, Header::C3SuperMini)),
+    profile("c6-supermini", "ESP32-C6 SuperMini", "", "esp32:esp32:makergo_c6_supermini:CDCOnBoot=cdc", 1310720, Pins::Esp32(13, Header::C6SuperMini)),
+    profile("xiao-c3", "Seeed XIAO ESP32-C3", "", "esp32:esp32:XIAO_ESP32C3", 1310720, Pins::Esp32(5, Header::XiaoC3)),
+    profile("xiao-c6", "Seeed XIAO ESP32-C6", "", "esp32:esp32:XIAO_ESP32C6", 1310720, Pins::Esp32(13, Header::XiaoC6)),
+    profile("xiao-s3", "Seeed XIAO ESP32-S3", "", "esp32:esp32:XIAO_ESP32S3:USBMode=hwcdc", 3342336, Pins::Esp32(9, Header::XiaoS3)),
+    profile("nano-esp32", "Arduino Nano ESP32", "", "esp32:esp32:nano_nora:USBMode=hwcdc", 3145728, Pins::Esp32(9, Header::NanoEsp32)),
 
     // The flash limits come from the linker scripts for 4 MB with 2 MB of files, and 1 MB with 64 KB of files.
     profile("nodemcu", "NodeMCU 1.0", "", "esp8266:esp8266:nodemcuv2", 1044464, Pins::Esp8266(Carrier::NodeMcu)),

@@ -1,6 +1,6 @@
 //! Board pins as the wiring editor names them, and what each ESP pin can do.
 use super::*;
-use crate::boards::{self, Board, Carrier, Family, Layout, Pins};
+use crate::boards::{self, Board, Carrier, Family, Header, Layout, Pins};
 
 pub(super) const UNO: &str = "Uno Rev3";
 pub(super) const BOARD: &[&str] = &[
@@ -40,7 +40,7 @@ pub(crate) fn gpio_count(id: &str) -> Option<u8> {
         Pins::Avr(Layout::Mega) => Some(70),
         Pins::Avr(Layout::Leonardo | Layout::Micro) => Some(24),
         Pins::Avr(Layout::Standard | Layout::Eight) => Some(20),
-        Pins::Esp32(_) | Pins::Esp8266(_) => None,
+        Pins::Esp32(..) | Pins::Esp8266(_) => None,
     }
 }
 
@@ -55,42 +55,154 @@ pub fn flash_pin(kind: &str, label: &str) -> bool {
 fn carrier(kind: &str) -> Option<Carrier> {
     match boards::find(wiring_board(kind)?)?.pins {
         Pins::Esp8266(carrier) => Some(carrier),
-        Pins::Avr(_) | Pins::Esp32(_) => None,
+        Pins::Avr(_) | Pins::Esp32(..) => None,
     }
 }
 
 /// What NodeMCU and D1 mini print beside their pins, and the GPIO of each. Sketches have these names
 /// too, from the variants of Arduino-ESP8266 3.1.2. Only there NodeMCU has D9 and D10, not RX and TX.
 #[rustfmt::skip]
-const PRINTED: [(&str, u8); 11] = [
+const PRINTED: Names = &[
     ("D0", 16), ("D1", 5), ("D2", 4), ("D3", 0), ("D4", 2), ("D5", 14), ("D6", 12), ("D7", 13), ("D8", 15),
     ("RX", 3), ("TX", 1),
 ];
 
-/// The place of a pin such as `GPIO5` in the names that the board prints.
-fn printed(kind: &str, label: &str) -> Option<usize> {
-    let gpio = label.strip_prefix("GPIO")?.parse::<u8>().ok()?;
-    match carrier(kind)? {
-        Carrier::NodeMcu | Carrier::D1Mini => PRINTED.iter().position(|(_, n)| *n == gpio),
-        Carrier::Bare => None,
+/// Names of pins and the GPIO of each.
+type Names = &'static [(&'static str, u8)];
+
+/// What an ESP32 board without a module leads outside, from the variants of Arduino-ESP32 3.3.12.
+struct Edge {
+    /// Every pin at the edge.
+    gpios: &'static [u8],
+    /// What the board prints instead of the GPIO.
+    printed: Names,
+    /// More names that only sketches have.
+    more: Names,
+}
+
+impl Header {
+    #[rustfmt::skip]
+    fn edge(self) -> Option<&'static Edge> {
+        Some(match self {
+            Self::All => return None,
+            Self::C3SuperMini => &Edge {
+                gpios: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20, 21],
+                printed: &[],
+                more: &[
+                    ("A0", 0), ("A1", 1), ("A2", 2), ("A3", 3), ("A4", 4), ("A5", 5), ("RX", 20), ("TX", 21),
+                    ("LED_BUILTIN", 8),
+                ],
+            },
+            // Some pins are pads inside or below. GPIO12 and GPIO13 are left out. They are the USB of the board.
+            Self::C6SuperMini => &Edge {
+                gpios: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23],
+                printed: &[("RX", 17), ("TX", 16)],
+                more: &[
+                    ("A0", 0), ("A1", 1), ("A2", 2), ("A3", 3), ("A4", 4), ("A5", 5), ("A6", 6),
+                    ("D0", 0), ("D1", 1), ("D2", 2), ("D3", 3), ("D4", 4), ("D5", 5), ("D6", 6), ("D7", 7),
+                    ("D8", 8), ("D9", 9), ("D10", 14), ("D11", 18), ("D12", 19), ("D13", 15), ("D14", 20),
+                    ("D16", 16), ("D17", 17), ("D19", 21), ("D20", 22), ("D21", 23),
+                    ("LED_BUILTIN", 15),
+                ],
+            },
+            Self::XiaoC3 => &Edge {
+                gpios: &[2, 3, 4, 5, 6, 7, 8, 9, 10, 20, 21],
+                printed: &[
+                    ("D0", 2), ("D1", 3), ("D2", 4), ("D3", 5), ("D4", 6), ("D5", 7), ("D6", 21), ("D7", 20),
+                    ("D8", 8), ("D9", 9), ("D10", 10),
+                ],
+                more: &[("A0", 2), ("A1", 3), ("A2", 4), ("RX", 20), ("TX", 21)],
+            },
+            Self::XiaoC6 => &Edge {
+                gpios: &[0, 1, 2, 16, 17, 18, 19, 20, 21, 22, 23],
+                printed: &[
+                    ("D0", 0), ("D1", 1), ("D2", 2), ("D3", 21), ("D4", 22), ("D5", 23), ("D6", 16), ("D7", 17),
+                    ("D8", 19), ("D9", 20), ("D10", 18),
+                ],
+                more: &[("A0", 0), ("A1", 1), ("A2", 2), ("RX", 17), ("TX", 16)],
+            },
+            Self::XiaoS3 => &Edge {
+                gpios: &[1, 2, 3, 4, 5, 6, 7, 8, 9, 43, 44],
+                printed: &[
+                    ("D0", 1), ("D1", 2), ("D2", 3), ("D3", 4), ("D4", 5), ("D5", 6), ("D6", 43), ("D7", 44),
+                    ("D8", 7), ("D9", 8), ("D10", 9),
+                ],
+                more: &[
+                    ("A0", 1), ("A1", 2), ("A2", 3), ("A3", 4), ("A4", 5), ("A5", 6), ("A8", 7), ("A9", 8),
+                    ("A10", 9), ("RX", 44), ("TX", 43),
+                ],
+            },
+            Self::NanoEsp32 => &Edge {
+                gpios: &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 17, 18, 21, 38, 43, 44, 47, 48],
+                printed: &[
+                    ("D0", 44), ("D1", 43), ("D2", 5), ("D3", 6), ("D4", 7), ("D5", 8), ("D6", 9), ("D7", 10),
+                    ("D8", 17), ("D9", 18), ("D10", 21), ("D11", 38), ("D12", 47), ("D13", 48),
+                    ("A0", 1), ("A1", 2), ("A2", 3), ("A3", 4), ("A4", 11), ("A5", 12), ("A6", 13), ("A7", 14),
+                ],
+                more: &[("RX", 44), ("TX", 43), ("LED_BUILTIN", 48)],
+            },
+        })
     }
+}
+
+/// The names that a board prints beside its pins.
+fn printed_names(board: Board) -> Names {
+    match board.pins {
+        Pins::Esp8266(Carrier::NodeMcu | Carrier::D1Mini) => PRINTED,
+        Pins::Esp32(_, header) => header.edge().map_or(&[], |edge| edge.printed),
+        Pins::Avr(_) | Pins::Esp8266(Carrier::Bare) => &[],
+    }
+}
+
+/// The name and its place for a pin such as `GPIO5`.
+fn printed(kind: &str, label: &str) -> Option<(usize, &'static str)> {
+    let gpio = label.strip_prefix("GPIO")?.parse::<u8>().ok()?;
+    let mut names = printed_names(boards::find(wiring_board(kind)?)?).iter().enumerate();
+    names.find(|(_, (_, n))| *n == gpio).map(|(at, (name, _))| (at, *name))
 }
 
 /// `D1` for `GPIO5`, if the board prints another name than the wiring uses.
 pub fn printed_name(kind: &str, label: &str) -> Option<&'static str> {
-    printed(kind, label).map(|at| PRINTED[at].0)
+    printed(kind, label).map(|(_, name)| name)
 }
 
-/// The pin that a board prints a name such as `D1` for, as the wiring calls it.
+/// The pin behind a name such as `D1`, as the wiring calls it.
 fn printed_pin(board: Board, name: &str) -> Option<String> {
-    let gpio = match (board.pins, name) {
+    let more: Names = match board.pins {
         // They are RX and TX on the board.
-        (Pins::Esp8266(Carrier::NodeMcu), "D9") => 3,
-        (Pins::Esp8266(Carrier::NodeMcu), "D10") => 1,
-        (Pins::Esp8266(Carrier::NodeMcu | Carrier::D1Mini), _) => PRINTED.iter().find(|(p, _)| *p == name)?.1,
+        Pins::Esp8266(Carrier::NodeMcu) => &[("D9", 3), ("D10", 1)],
+        Pins::Esp32(_, header) => header.edge().map_or(&[], |edge| edge.more),
+        Pins::Avr(_) | Pins::Esp8266(_) => &[],
+    };
+    let (_, gpio) = printed_names(board).iter().chain(more).find(|(known, _)| *known == name)?;
+    Some(format!("GPIO{gpio}"))
+}
+
+/// Whether the simulator needs a pin such as `GPIO21` for Serial, although the board has Serial on its USB.
+pub fn simulated_serial(kind: &str, label: &str) -> bool {
+    wiring_board(kind).and_then(boards::find).is_some_and(|board| {
+        board.only_native_usb()
+            && ["RX", "TX"].iter().any(|name| printed_pin(board, name).as_deref() == Some(label))
+    })
+}
+
+/// Whether the pin numbers in a sketch are those of the board, although the wiring has those of the chip.
+pub fn own_pin_numbers(board: Board) -> bool {
+    matches!(board.pins, Pins::Esp32(_, Header::NanoEsp32))
+}
+
+/// What Arduino makes of a pin number. On a Nano ESP32, 13 is D13, and 17 is A0 because three numbers are
+/// for its RGB LED.
+fn numbered_pin(board: Board, number: u8) -> Option<String> {
+    if !own_pin_numbers(board) {
+        return Some(format!("GPIO{number}"));
+    }
+    let name = match number {
+        0..=13 => format!("D{number}"),
+        17..=24 => format!("A{}", number - 17),
         _ => return None,
     };
-    Some(format!("GPIO{gpio}"))
+    printed_pin(board, &name)
 }
 
 /// The same endpoint as the wiring calls it, for example `uno.GPIO5` for `uno.D1` on a D1 mini.
@@ -111,7 +223,12 @@ pub fn pin_name(kind: &str, pin: &str) -> String {
 pub(super) fn pin_order(kind: &str, pin: &str) -> (bool, u32) {
     let label = pin.strip_prefix("uno.").unwrap_or(pin);
     let digits: String = label.chars().filter(char::is_ascii_digit).collect();
-    let number = printed(kind, label).map(|at| at as u32).or_else(|| digits.parse().ok());
+    let number = match printed(kind, label) {
+        // Boards that print numbers have them last.
+        Some((_, "RX" | "TX")) => None,
+        Some((at, _)) => Some(at as u32),
+        None => digits.parse().ok(),
+    };
     (label.starts_with('A'), number.unwrap_or(u32::MAX))
 }
 
@@ -166,9 +283,20 @@ pub fn analog_range(kind: &str, pin: &str) -> Option<f64> {
     })
 }
 
-// Arduino-ESP32 3.3.12 soc_caps.h valid GPIO and output masks.
-// Numbers refer to the SoC, independently of header routing or peripherals.
+/// The pins that wiring can use on an ESP board, and which of them can be outputs.
 pub(crate) fn esp_gpio(id: &str) -> Option<(u64, u64)> {
+    let (valid, outputs) = chip_gpio(id)?;
+    let outside = match boards::find(id)?.pins {
+        Pins::Esp32(_, header) => header.edge().map(|edge| edge.gpios.iter().fold(0, |mask, n| mask | 1 << n)),
+        Pins::Avr(_) | Pins::Esp8266(_) => None,
+    };
+    let mask = outside.unwrap_or(u64::MAX);
+    Some((valid & mask, outputs & mask))
+}
+
+// Arduino-ESP32 3.3.12 soc_caps.h valid GPIO and output masks.
+/// Every pin of the chip on an ESP board, also those that end at an LED or nowhere.
+pub(crate) fn chip_gpio(id: &str) -> Option<(u64, u64)> {
     if boards::find(id)?.family() == Family::Esp8266 {
         return Some((ESP8266_GPIO, ESP8266_GPIO));
     }
@@ -261,7 +389,7 @@ pub(super) const ESP32C6_ADC: &[(u8, u8, u8)] = &[
 
 pub(super) fn esp_chip(id: &str) -> Option<u8> {
     match boards::find(id)?.pins {
-        Pins::Esp32(chip) => u8::try_from(chip).ok(),
+        Pins::Esp32(chip, _) => u8::try_from(chip).ok(),
         Pins::Avr(_) | Pins::Esp8266(_) => None,
     }
 }
@@ -414,7 +542,7 @@ pub(crate) fn adc_pins(id: &str) -> &'static [Option<u8>] {
         Some(Pins::Avr(Layout::Leonardo | Layout::Micro)) => &USB,
         // Its only analog input has no other use.
         Some(Pins::Esp8266(_)) => &[None],
-        Some(Pins::Esp32(_)) | None => &[],
+        Some(Pins::Esp32(..)) | None => &[],
     }
 }
 
@@ -429,7 +557,13 @@ pub fn board_pin(board: &str, written: &str) -> Option<String> {
     };
     let found = boards::find(board)?;
     match found.family() {
-        Family::Esp32 => gpio(written.strip_prefix("GPIO_NUM_").unwrap_or(written)),
+        Family::Esp32 => match written.strip_prefix("GPIO_NUM_") {
+            // Arduino counts this one as another pin there, and the functions of the chip do not.
+            Some(_) if own_pin_numbers(found) => None,
+            Some(n) => gpio(n),
+            None => printed_pin(found, written)
+                .or_else(|| gpio(numbered_pin(found, number(written)?)?.strip_prefix("GPIO")?)),
+        },
         Family::Esp8266 => match written {
             "A0" => Some(written.into()),
             // All three have it at GPIO2.

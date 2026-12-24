@@ -102,18 +102,19 @@ of the module: **N16R8** means 16 MB of flash and 8 MB of PSRAM.
 
 | Setting | Values | Boards |
 | --- | --- | --- |
-| PSRAM | Off, On. S3: Off, QSPI (R2), OPI (R8, R16) | ESP32, S2, S3 |
+| PSRAM | Off, On. S3: Off, QSPI (R2), OPI (R8, R16) | ESP32, S2, S3, XIAO S3 |
 | Flash size | 4, 8, 16 MB. S3 also 32 MB | ESP32, S2, S3, C3, C6 |
-| Flash mode | QIO, DIO. S3 also OPI, with OPI PSRAM | The same and ESP32-CAM |
-| App space | Room for the program, a second copy for updates over Wi-Fi, and files | The same, ESP32-CAM and LOLIN32 |
+| Flash mode | QIO, DIO. S3 also OPI, with OPI PSRAM | The same, ESP32-CAM and C6 SuperMini |
+| App space | Room for the program, a second copy for updates over Wi-Fi, and files | The first five, ESP32-CAM, LOLIN32, SuperMini, XIAO C3 and C6 |
 | Serial | USB-UART chip, built-in USB | S2, S3, C3, C6 |
 
 - Changed settings have a yellow outline, and **Reset** brings back the standard.
   SiFlux only offers what goes together.
 - They count for builds, uploads and the code helper.
   [The simulator](simulation.md#boards) keeps standard settings.
-- ESP32-CAM always has PSRAM. NodeMCU-32S, DOIT, ESP8266 and AVR boards have no
-  settings.
+- ESP32-CAM and Nano ESP32 always have PSRAM. Nano ESP32, NodeMCU-32S, DOIT, ESP8266
+  and AVR boards have no settings.
+- SuperMini, XIAO and Nano ESP32 always have Serial on their USB.
 
 Every project remembers its board and settings in `siflux.json`. A circuit has a
 board of its own, which counts more. Without either, a project opens with the board

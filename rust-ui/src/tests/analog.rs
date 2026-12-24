@@ -72,7 +72,7 @@ fn esp_analog_examples_follow_every_profile_and_solve_standalone() {
         .filter(|board| board.family() == Family::Esp32)
         .map(|board| board.id)
         .collect();
-    assert_eq!(boards.len(), 9);
+    assert_eq!(boards.len(), 15);
     assert_eq!(
         crate::project::ESP_ANALOG_EXAMPLES,
         [
@@ -82,7 +82,18 @@ fn esp_analog_examples_follow_every_profile_and_solve_standalone() {
     );
     let mut saved = 0;
     for board in &boards {
-        let pin = esp_adc_pin(board, EspAdc { unit: 1, channel: 0 }).unwrap();
+        let (pin, written) = match *board {
+            // Its first channel is not at the edge.
+            "xiao-c3" => (2, "D0".into()),
+            "xiao-c6" => (0, "D0".into()),
+            "xiao-s3" => (1, "D0".into()),
+            // Here 1 is D1.
+            "nano-esp32" => (1, "A0".into()),
+            _ => {
+                let pin = esp_adc_pin(board, EspAdc { unit: 1, channel: 0 }).unwrap();
+                (pin, pin.to_string())
+            }
+        };
         for &(key, label) in crate::project::ESP_ANALOG_EXAMPLES {
             let mut project = Project::new_for(key, Some(board));
             let checked = project.check().unwrap().unwrap();
@@ -93,7 +104,7 @@ fn esp_analog_examples_follow_every_profile_and_solve_standalone() {
             let source = &project.files[&project.main()];
             assert!(source.contains("Live"), "{board} {key}");
             if key == "ESP32 Potentiometer" {
-                assert!(source.contains(&format!("analogRead({pin})")), "{board} {key}");
+                assert!(source.contains(&format!("analogRead({written})")), "{board} {key}");
                 assert!(source.contains("potentiometer wiper"), "{board} {key}");
             } else {
                 assert!(source.contains("photoresistor divider"), "{board} {key}");
@@ -144,7 +155,7 @@ fn esp_analog_examples_follow_every_profile_and_solve_standalone() {
             );
         }
     }
-    assert_eq!(saved, 18);
+    assert_eq!(saved, 30);
     for board in [None, Some("uno"), Some("mega2560"), Some("unknown")] {
         let project = Project::new_for("ESP32 Potentiometer", board);
         assert_eq!(project.graph.unwrap()["parts"]["uno"], "ESP esp32");
@@ -372,7 +383,7 @@ fn ordinary_esp_digital_circuits_on_adc_pins_stay_available() {
         .filter(|board| board.family() == Family::Esp32)
         .map(|board| board.id)
         .collect();
-    assert_eq!(profiles.len(), 9);
+    assert_eq!(profiles.len(), 15);
     for (index, board) in profiles.into_iter().enumerate() {
         for key in ["ESP32 Potentiometer", "ESP32 Photoresistor"] {
             let mut project = Project::new_for(key, Some(board));

@@ -1,5 +1,5 @@
 //! How a program reaches the board: through a USB-UART chip, or over the USB of the chip itself.
-use super::Payload;
+use super::{Payload, rom};
 use crate::{
     Result,
     boards::Board,
@@ -23,6 +23,12 @@ const ARDUINO: [u16; 2] = [0x2341, 0x2a03];
 const SKETCH: u16 = 0x8000;
 const ESPRESSIF: u16 = 0x303a;
 const USB_JTAG: u16 = 0x1001;
+/// Sketches from other programs can provide the port themselves. Then it has the numbers of the board, from
+/// boards.txt and the variants of Arduino-ESP32 3.3.12.
+const NANO_ESP32: (u16, u16) = (0x2341, 0x0070);
+/// Also of the XIAO ESP32-S3 Plus.
+const SEEED: u16 = 0x2886;
+const XIAO_S3: [u16; 4] = [0x0056, 0x8056, 0x0063, 0x8063];
 /// Espressif's own USB-UART chip.
 const ESP_USB_BRIDGE: u16 = 0x1002;
 
@@ -49,7 +55,9 @@ pub(super) fn find(board: Board, payload: &Payload, port: &Port) -> Result<Route
     let caterina = ARDUINO.contains(&port.vendor)
         && ["leonardo", "micro"].iter().any(|id| bootloaders(id).contains(&(port.product & !SKETCH)));
     let sketch = port.product & SKETCH != 0;
-    let espressif = port.vendor == ESPRESSIF && port.product != ESP_USB_BRIDGE;
+    let usb = (port.vendor, port.product);
+    let xiao = port.vendor == SEEED && XIAO_S3.contains(&port.product);
+    let native = port.vendor == ESPRESSIF && port.product != ESP_USB_BRIDGE || xiao || usb == NANO_ESP32;
     let touch = upload_spec(board.id).is_some_and(|spec| spec.start == Start::Touch);
     match payload {
         Payload::Avr { .. } if touch && caterina && (sketch || bootloader(board, port)) => {
@@ -62,13 +70,22 @@ pub(super) fn find(board: Board, payload: &Payload, port: &Port) -> Result<Route
             Err("This is not the USB port of an Arduino Leonardo or Micro. Choose another port.".into())
         }
         Payload::Esp32 { chip: 5 | 9 | 13, .. } if usb_jtag(port) => Ok(Route::UsbJtag),
-        Payload::Esp32 { chip: 5 | 9 | 13, .. } if espressif => {
-            Err("The sketch on the board provides this USB port. Hold BOOT, press RESET and release BOOT. Then choose the port again.".into())
+        Payload::Esp32 { .. } if usb == NANO_ESP32 && board.id != "nano-esp32" => {
+            Err("This is the USB port of an Arduino Nano ESP32. Choose that board, or another port.".into())
         }
-        Payload::Esp32 { chip: 2, .. } if espressif => {
-            Err("SiFlux cannot upload over the built-in USB of an ESP32-S2. Use the port of its USB-UART chip.".into())
+        Payload::Esp32 { chip, .. } if xiao && *chip != 9 => {
+            Err("This is the USB port of a Seeed XIAO ESP32-S3. Choose that board, or another port.".into())
         }
-        _ if espressif => Err("This is the built-in USB of an ESP32 chip. Choose its board, or another port.".into()),
+        Payload::Esp32 { chip: 5 | 9 | 13, .. } if native => Err(format!(
+            "The sketch on the board provides this USB port. {}. Then choose the port again.",
+            rom::by_hand(board)
+        )
+        .into()),
+        Payload::Esp32 { chip: 2, .. } if native => {
+            Err("SiFlux cannot upload over the built-in USB of an ESP32-S2. Use the port of its USB-UART chip."
+                .into())
+        }
+        _ if native => Err("This is the built-in USB of an ESP32 chip. Choose its board, or another port.".into()),
         _ if caterina => {
             Err("This is the USB port of an Arduino Leonardo or Micro. Choose that board, or another port.".into())
         }
@@ -123,6 +140,15 @@ mod tests {
             assert_eq!(route(board, Some(chip), 0x10c4, 0xea60), Ok(Route::Bridge));
             assert!(route(board, Some(chip), 0x303a, 0x4001).unwrap_err().contains("Hold BOOT"));
         }
+        for board in ["xiao-s3", "nano-esp32"] {
+            assert_eq!(route(board, Some(9), 0x303a, 0x1001), Ok(Route::UsbJtag));
+        }
+        // What a new board runs provides the port itself.
+        for product in XIAO_S3 {
+            assert!(route("xiao-s3", Some(9), SEEED, product).unwrap_err().contains("Hold BOOT"));
+        }
+        let nano = route("nano-esp32", Some(9), 0x2341, 0x0070).unwrap_err();
+        assert!(nano.contains("Connect B1 to GND") && !nano.contains("BOOT"), "{nano}");
         for (board, chip, vendor, product, reason) in [
             ("leonardo", None, 0x2341, 0x0037, "another bootloader"),
             ("leonardo", None, 0x2341, 0x0043, "not the USB port"),
@@ -134,6 +160,10 @@ mod tests {
             ("esp32", Some(0), 0x2341, 0x0036, "Leonardo or Micro"),
             ("esp32s2", Some(2), 0x303a, 0x0002, "ESP32-S2"),
             ("nodemcu", None, 0x303a, 0x1001, "ESP32 chip"),
+            ("uno", None, 0x2341, 0x0070, "ESP32 chip"),
+            ("esp32s3", Some(9), 0x2341, 0x0070, "Arduino Nano ESP32"),
+            ("esp32", Some(0), 0x2886, 0x0056, "XIAO ESP32-S3"),
+            ("xiao-c3", Some(5), 0x2886, 0x0056, "XIAO ESP32-S3"),
             ("d1-mini", None, 0x2341, 0x8036, "Leonardo or Micro"),
         ] {
             let error = route(board, chip, vendor, product).unwrap_err();

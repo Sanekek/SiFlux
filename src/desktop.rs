@@ -10,8 +10,9 @@ pub use crate::boards::{Board, Choice, Family, Setting};
 pub use crate::design::{
     ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, Handle, Start,
     analog, analog_only, analog_range, board_pin, describe, esp_adc, esp_adc_capability, esp_adc_pin,
-    esp_gpio_direction, flash_pin, handle, load, low_voltage, part_active, part_offset, part_terminals,
-    part_value, pin_name, pin_note, printed_name, project, unit, wiring_board, wiring_family, wiring_kind,
+    esp_gpio_direction, flash_pin, handle, load, low_voltage, own_pin_numbers, part_active, part_offset,
+    part_terminals, part_value, pin_name, pin_note, printed_name, project, simulated_serial, unit, wiring_board,
+    wiring_family, wiring_kind,
 };
 pub use crate::live::debug;
 pub use crate::live::esp32::qemu::{EspUartMode, board_uart_mode as esp_uart_mode};
@@ -162,13 +163,13 @@ pub struct Sample {
 }
 
 pub use crate::language;
-pub use crate::live::{can_simulate, check_pin};
+pub use crate::live::{can_check, can_simulate, check_pin};
 
 impl Sketch {
     pub(crate) fn parse(input: &[u8]) -> Result<Self> {
         let mut sketch: Sketch = serde_json::from_slice(input)?;
         let count = crate::design::gpio_count(sketch.board.id);
-        let esp = crate::design::esp_gpio(sketch.board.id);
+        let esp = crate::design::chip_gpio(sketch.board.id);
         if let Some(graph) = &sketch.circuit {
             let profile = if graph["version"] == 1 {
                 Some("uno")
@@ -425,6 +426,9 @@ fn prepared(input: &[u8]) -> Result<(Sketch, Option<crate::circuit::Graph>)> {
                 return Ok((sketch, Some(graph)));
             }
             None if sketch.probe.is_some() || sketch.live => sketch.panel = Some(Panel::default()),
+            None if !can_check(sketch.board.id, false) => {
+                return Err("The check of a sketch without wiring watches GPIO13, which is not pin 13 of this board. Add wiring, or use Run.".into());
+            }
             None => (),
         }
     }

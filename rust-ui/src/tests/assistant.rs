@@ -14,6 +14,16 @@ fn assistants_learn_the_printed_names_and_the_boot_pins() {
     project.graph = Some(json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[0,0]},"wires":[]}));
     let (data, _) = crate::assistant::context(&project, named("uno")).unwrap();
     assert!(data.get("pin_names").is_none() && data.get("pin_notes").is_none());
+    // Numbers mean something else on this board, with and without wiring.
+    for graph in
+        [None, Some(json!({"version":2,"parts":{"uno":"ESP nano-esp32"},"layout":{"uno":[0,0]},"wires":[]}))]
+    {
+        project.graph = graph;
+        let (data, _) = crate::assistant::context(&project, named("nano-esp32")).unwrap();
+        assert!(data["pin_numbers"].as_str().unwrap().contains("5 is D5"));
+    }
+    let (data, _) = crate::assistant::context(&Project::new("Blink"), named("xiao-s3")).unwrap();
+    assert!(data.get("pin_numbers").is_none());
 }
 
 #[test]

@@ -6,8 +6,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-/// Enough for every board, with a second one for the debugger on AVR.
-const LIMIT: usize = 48;
+/// Enough for every board, with a second one where the debugger or the simulator needs another core.
+const LIMIT: usize = 64;
 const MAX: u64 = 64 << 20;
 const NEW: &str = "new";
 

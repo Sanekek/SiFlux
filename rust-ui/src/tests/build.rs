@@ -72,6 +72,12 @@ fn f5_requests_approval_for_the_selected_supported_profile() {
         "lolin32",
         "esp32s2",
         "esp32c6",
+        "c3-supermini",
+        "c6-supermini",
+        "xiao-c3",
+        "xiao-c6",
+        "xiao-s3",
+        "nano-esp32",
     ] {
         let (fixture, mut app, ctx) = desktop();
         let board = named(board);

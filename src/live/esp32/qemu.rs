@@ -21,13 +21,9 @@ pub enum EspUartMode {
 }
 
 pub(crate) fn machine(id: &str) -> Option<&'static str> {
-    match id {
-        "esp32" | "esp32cam" | "nodemcu-32s" | "esp32doit-devkit-v1" | "lolin32" => Some("esp32"),
-        "esp32s2" => Some("esp32s2"),
-        "esp32s3" => Some("esp32s3"),
-        "esp32c3" => Some("esp32c3"),
-        "esp32c6" => Some("esp32c6"),
-        _ => None,
+    match crate::boards::find(id)?.pins {
+        Pins::Esp32(chip, _) => chip_name(chip),
+        Pins::Avr(_) | Pins::Esp8266(_) => None,
     }
 }
 
@@ -309,6 +305,10 @@ pub(super) fn run(
     } else {
         args.extend(["-drive", "file=flash.bin,if=mtd,format=raw"]);
     }
+    if matches!(sketch.board.pins, Pins::Esp32(_, Header::NanoEsp32)) {
+        // Before a sketch starts, the board looks for a double press of RST. The mark for it is in its PSRAM.
+        args.extend(["-m", "8M", "-global", "driver=ssi_psram,property=is_octal,value=true"]);
+    }
     let start = Instant::now();
     if let Some(plan) = &sketch.panel {
         #[cfg(not(target_os = "linux"))]
@@ -316,7 +316,7 @@ pub(super) fn run(
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::fs::FileExt;
-            let (valid, outputs) = crate::design::esp_gpio(sketch.board.id).ok_or("Missing GPIO map")?;
+            let (valid, outputs) = crate::design::chip_gpio(sketch.board.id).ok_or("Missing GPIO map")?;
             let mut inputs = 0u64;
             let mut external = 0u64;
             let mut high = 0u64;
@@ -558,16 +558,16 @@ mod tests {
     fn selected_machine_and_observer_files() {
         for board in crate::boards::all() {
             let expected = match board.pins {
-                Pins::Esp32(0) => Some("esp32"),
-                Pins::Esp32(2) => Some("esp32s2"),
-                Pins::Esp32(5) => Some("esp32c3"),
-                Pins::Esp32(13) => Some("esp32c6"),
-                Pins::Esp32(9) => Some("esp32s3"),
+                Pins::Esp32(0, _) => Some("esp32"),
+                Pins::Esp32(2, _) => Some("esp32s2"),
+                Pins::Esp32(5, _) => Some("esp32c3"),
+                Pins::Esp32(13, _) => Some("esp32c6"),
+                Pins::Esp32(9, _) => Some("esp32s3"),
                 _ => None,
             };
             assert_eq!(machine(board.id), expected);
             if let Some(m) = expected {
-                assert_eq!(crate::desktop::check_pin(board.id), Some("GPIO13"));
+                assert!(crate::desktop::can_simulate(board.id));
                 assert_eq!(
                     files(m)[0],
                     if matches!(m, "esp32c3" | "esp32c6") { "qemu-system-riscv32" } else { "qemu-system-xtensa" }

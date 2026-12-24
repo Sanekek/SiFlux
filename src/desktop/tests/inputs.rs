@@ -1,4 +1,5 @@
 use super::*;
+use crate::design::tests::{usable, written};
 
 #[test]
 fn analog_aliases_cannot_be_wired_twice() {
@@ -15,8 +16,11 @@ fn analog_aliases_cannot_be_wired_twice() {
 
 fn esp_divider(board: &str) -> (Value, u8, u8) {
     let pin = |unit, channel| crate::design::esp_adc_pin(board, crate::design::EspAdc { unit, channel });
-    let a = pin(1, 0).unwrap();
-    let b = if matches!(board, "esp32c3" | "esp32c6") { pin(1, 3) } else { pin(2, 0) }.unwrap();
+    // Small boards do not have every channel.
+    let mut first = (0..10).filter_map(|channel| pin(1, channel));
+    let a = first.next().unwrap();
+    let c = matches!(crate::boards::find(board).unwrap().pins, crate::boards::Pins::Esp32(5 | 13, _));
+    let b = if c { pin(1, 3).filter(|b| *b != a) } else { pin(2, 0) }.or_else(|| first.next()).unwrap();
     (
         json!({"version":2,"parts":{"uno":wiring_kind(board).unwrap(),"w":"Potentiometer","b":"Battery"},
         "layout":{"uno":[0,0],"w":[200,0],"b":[200,100]},"properties":{"b":{"millivolts":825}},
@@ -28,33 +32,53 @@ fn esp_divider(board: &str) -> (Value, u8, u8) {
 }
 
 #[test]
-#[ignore = "simulator esp32: ADC on every profile"]
-fn firmware_esp_adc() -> Result<()> {
-    let selected = std::env::var("SIFLUX_TEST_BOARD").ok();
+#[ignore = "simulator esp32: ADC on classic ESP32 boards"]
+fn firmware_esp_adc_esp32() -> Result<()> {
+    esp_boards(0).try_for_each(firmware_esp_adc)
+}
+
+#[test]
+#[ignore = "simulator esp32: ADC on ESP32-S2"]
+fn firmware_esp_adc_s2() -> Result<()> {
+    esp_boards(2).try_for_each(firmware_esp_adc)
+}
+
+#[test]
+#[ignore = "simulator esp32: ADC on ESP32-S3"]
+fn firmware_esp_adc_s3() -> Result<()> {
+    esp_boards(9).try_for_each(firmware_esp_adc)
+}
+
+#[test]
+#[ignore = "simulator esp32: ADC on ESP32-C3"]
+fn firmware_esp_adc_c3() -> Result<()> {
+    esp_boards(5).try_for_each(firmware_esp_adc)
+}
+
+#[test]
+#[ignore = "simulator esp32: ADC on ESP32-C6"]
+fn firmware_esp_adc_c6() -> Result<()> {
+    esp_boards(13).try_for_each(firmware_esp_adc)
+}
+
+fn firmware_esp_adc(board: Board) -> Result<()> {
     let tools = live::esp_wiring_tools()?;
-    let mut tested = 0;
-    for board in crate::boards::all().filter(|b| b.family() == Family::Esp32) {
-        if selected.as_ref().is_some_and(|id| id != board.id) {
-            continue;
-        }
-        let (graph, a, b) = esp_divider(board.id);
-        let source = format!(
-            "void setup(){{Serial.begin(115200);int x=analogRead({a});int y=analogRead({b});Serial.printf(\"ADC=%d,%d!\\n\",x,y);}} void loop(){{delay(10);}}"
-        );
-        let (sketch, _) = prepared(&serde_json::to_vec(
-            &json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"probe":0,"circuit":graph}),
-        )?)?;
-        let control = Control { diagnostics: Some(Default::default()), ..Default::default() };
-        let result = tools.desktop(&control, &sketch);
-        eprintln!("{} {}", board.id, control.diagnostics.unwrap().into_inner().unwrap());
-        let result = result?;
-        let uart: Vec<u8> = serde_json::from_value(result["probe"]["uart"].clone())?;
-        let uart = String::from_utf8_lossy(&uart);
-        eprintln!("{} {} {uart}", board.id, result["run"]);
-        assert!(uart.contains(if board.id == "esp32s2" { "ADC=4096,2048!" } else { "ADC=2048,1024!" }));
-        tested += 1;
-    }
-    assert_eq!(tested, if selected.is_some() { 1 } else { 9 });
+    let (graph, a, b) = esp_divider(board.id);
+    let [a, b] = [a, b].map(|pin| written(board.id, pin));
+    let source = format!(
+        "void setup(){{Serial.begin(115200);int x=analogRead({a});int y=analogRead({b});Serial.printf(\"ADC=%d,%d!\\n\",x,y);}} void loop(){{delay(10);}}"
+    );
+    let (sketch, _) = prepared(&serde_json::to_vec(
+        &json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"probe":0,"circuit":graph}),
+    )?)?;
+    let control = Control { diagnostics: Some(Default::default()), ..Default::default() };
+    let result = tools.desktop(&control, &sketch);
+    eprintln!("{} {}", board.id, control.diagnostics.unwrap().into_inner().unwrap());
+    let result = result?;
+    let uart: Vec<u8> = serde_json::from_value(result["probe"]["uart"].clone())?;
+    let uart = String::from_utf8_lossy(&uart);
+    eprintln!("{} {} {uart}", board.id, result["run"]);
+    assert!(uart.contains(if board.id == "esp32s2" { "ADC=4096,2048!" } else { "ADC=2048,1024!" }));
     Ok(())
 }
 
@@ -78,11 +102,12 @@ fn esp_adc_selection_and_bounds() -> Result<()> {
         assert!(
             analog::adc::Feed::new(&graph, &plan)?.block(&plan, &BTreeMap::new()).unwrap_err().contains("outside")
         );
-        graph["wires"].as_array_mut().unwrap().push(json!(["w.W", "uno.GPIO13"]));
+        let other = usable(board.id, [13, 12, 14]).into_iter().find(|pin| ![a, b].contains(pin)).unwrap();
+        graph["wires"].as_array_mut().unwrap().push(json!(["w.W", format!("uno.GPIO{other}")]));
         assert!(validated_panel(&graph).is_err());
         count += 1;
     }
-    assert_eq!(count, 9);
+    assert_eq!(count, 15);
     let (mut graph, _, _) = esp_divider("esp32c3");
     for bad in [json!([5]), json!([99]), json!([6]), json!([1]), json!([-1])] {
         graph["esp_adc"] = bad;
@@ -172,7 +197,7 @@ fn adc_graph(board: Board) -> (Value, usize, u32) {
         Pins::Avr(Layout::Eight) => 8,
         Pins::Avr(Layout::Mega) => 16,
         Pins::Avr(Layout::Leonardo | Layout::Micro) => 12,
-        Pins::Esp32(_) | Pins::Esp8266(_) => unreachable!(),
+        Pins::Esp32(..) | Pins::Esp8266(_) => unreachable!(),
     };
     let reference = if matches!(board.id, "pro328-8" | "pro168-8" | "fio") { 3300 } else { 5000 };
     let mut graph =
@@ -312,11 +337,12 @@ fn mixed(board: &str, external: bool) -> Value {
     let esp = crate::design::esp_gpio(board).is_some();
     let prefix = if esp { "GPIO" } else { "D" };
     let rail = if esp || matches!(board, "pro328-8" | "pro168-8" | "fio") { "uno.3V3" } else { "uno.5V" };
+    let [up, down, lamp] = usable(board, [4, 5, 13]);
     let mut graph = json!({"version":2,"parts":{"uno":wiring_kind(board),"up":"Switch","down":"Pushbutton","buzz":"Buzzer"},
         "layout":{"uno":[0,0],"up":[300,0],"down":[300,100],"buzz":[300,200]},
-        "wires":[["up.A",format!("uno.{prefix}4")],["up.B","uno.GND"],
-                 ["down.A",rail],["down.B",format!("uno.{prefix}5")],
-                 ["buzz.+",format!("uno.{prefix}13")],["buzz.-","uno.GND"]]});
+        "wires":[["up.A",format!("uno.{prefix}{up}")],["up.B","uno.GND"],
+                 ["down.A",rail],["down.B",format!("uno.{prefix}{down}")],
+                 ["buzz.+",format!("uno.{prefix}{lamp}")],["buzz.-","uno.GND"]]});
     if external {
         graph["parts"]["r"] = json!("Resistor");
         graph["layout"]["r"] = json!([300, 300]);
@@ -338,7 +364,7 @@ fn contact_polarity_and_required_resistors() {
         assert!(validated_panel(&graph).is_err());
         let mut graph = mixed(board.id, false);
         assert_eq!(validated_panel(&graph).is_ok(), esp);
-        if matches!(board.pins, crate::boards::Pins::Esp32(0)) {
+        if matches!(board.pins, crate::boards::Pins::Esp32(0, _)) {
             graph["wires"][3][1] = json!("uno.GPIO34");
             assert!(validated_panel(&graph).err().unwrap().to_string().contains("external pull"));
         }
@@ -376,7 +402,7 @@ fn firmware_input_modes_c6() -> Result<()> {
 }
 
 fn esp_boards(chip: u16) -> impl Iterator<Item = Board> {
-    crate::boards::all().filter(move |board| board.pins == crate::boards::Pins::Esp32(chip))
+    crate::boards::all().filter(move |board| matches!(board.pins, crate::boards::Pins::Esp32(n, _) if n == chip))
 }
 
 pub(super) fn firmware_input_modes(board: Board) -> Result<()> {
@@ -395,12 +421,14 @@ pub(super) fn firmware_input_modes(board: Board) -> Result<()> {
             ),
         ]);
     }
+    let pins = usable(board.id, [4, 5, 13]);
+    let [a, b, lamp] = pins.map(|pin| written(board.id, pin));
     for (up, down, expected) in cases {
         let source = format!(
-            "void setup() {{pinMode(4,{up});pinMode(5,{down});pinMode(13,OUTPUT);}}\nvoid loop() {{digitalWrite(13,digitalRead(4) && digitalRead(5));delay(1);}}"
+            "void setup() {{pinMode({a},{up});pinMode({b},{down});pinMode({lamp},OUTPUT);}}\nvoid loop() {{digitalWrite({lamp},digitalRead({a}) && digitalRead({b}));delay(1);}}"
         );
         let (sketch, _) = prepared(&serde_json::to_vec(
-            &json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"probe":5,"circuit":mixed(board.id,!esp)}),
+            &json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"probe":pins[1],"circuit":mixed(board.id,!esp)}),
         )?)?;
         let control = Control { diagnostics: Some(Default::default()), ..Default::default() };
         let result = tools.desktop(&control, &sketch);
@@ -412,18 +440,13 @@ pub(super) fn firmware_input_modes(board: Board) -> Result<()> {
             continue;
         }
         let value = result?;
-        let pins = &value["probe"]["pins"];
-        eprintln!(
-            "{} {} {} {}",
-            value["run"],
-            pins[format!("{prefix}4")],
-            pins[format!("{prefix}5")],
-            pins[format!("{prefix}13")]
-        );
-        for pin in [4, 5, 13] {
-            let states = pins[format!("{prefix}{pin}")]["samples"].as_array().unwrap();
-            let levels = states.iter().filter(|s| s[1] == (pin == 13)).map(|s| s[2] == true).collect::<Vec<_>>();
-            if pin == 4 {
+        eprintln!("{}", value["run"]);
+        for pin in pins {
+            let states = value["probe"]["pins"][format!("{prefix}{pin}")]["samples"].as_array().unwrap();
+            eprintln!("{prefix}{pin} {states:?}");
+            let levels = states.iter().filter(|s| s[1] == (pin == pins[2])).map(|s| s[2] == true);
+            let levels = levels.collect::<Vec<_>>();
+            if pin == pins[0] {
                 assert_eq!(levels.last(), Some(&true));
             } else {
                 assert!(levels.ends_with(&[false, true, false]), "{states:?}");

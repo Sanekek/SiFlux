@@ -13,13 +13,17 @@ real timing or a working board.
 | Sample pins and UART | Three virtual seconds | Three seconds, host-timed |
 | [Circuit tab](#circuit-tab) | Built-in solver, no firmware | Same |
 
+Without wiring, the fixed check needs a board on which pin 13 of a sketch is GPIO13.
+The [small ESP32 boards](#small-esp32-boards) have none. Add wiring there, or use a
+live run.
+
 The fixed check scores a 2 Hz square wave. Every full period must be within 1%
 and 49–51% high, with at least five periods and no gaps. UART output never
 decides a verdict. A pin trace says nothing about LED current or light.
 
 ## Boards
 
-The [profile list](../src/boards.rs) has 19 AVR, 9 ESP32 and 3 ESP8266 profiles.
+The [profile list](../src/boards.rs) has 19 AVR, 15 ESP32 and 3 ESP8266 profiles.
 
 | AVR board | Processor | MHz |
 | --- | --- | --- |
@@ -32,16 +36,42 @@ The [profile list](../src/boards.rs) has 19 AVR, 9 ESP32 and 3 ESP8266 profiles.
 | Leonardo, Micro | ATmega32U4 | 16 |
 
 ESP32 profiles: `esp32`, `esp32cam`, `nodemcu-32s`, `esp32doit-devkit-v1`,
-`lolin32`, `esp32s2`, `esp32s3`, `esp32c3`, `esp32c6`. Nano Every, Nano 33 and Uno
-R4 are unsupported.
+`lolin32`, `esp32s2`, `esp32s3`, `esp32c3`, `esp32c6`, and the
+[small boards](#small-esp32-boards) `c3-supermini`, `c6-supermini`, `xiao-c3`,
+`xiao-c6`, `xiao-s3`, `nano-esp32`. Nano Every, Nano 33 and Uno R4 are unsupported.
 
 ESP8266 profiles: `nodemcu`, `d1-mini`, `esp8266` (a module without a board). SiFlux
 builds for them and calculates their circuits, but has no simulator for them. See
 [ESP8266 pins](#esp8266-pins).
 
 The [settings of a board](desktop.md#board-settings) do not reach the simulator.
-It always has 4 MB of flash, no PSRAM and Serial on UART0. App space stays if it
-fits into 4 MB. Otherwise a program gets 3 MB.
+It always has the standard flash of the board, no PSRAM and Serial on UART0. Only the
+Nano ESP32 has its 8 MB of PSRAM. App space stays if it fits into that flash.
+Otherwise a program gets 3 MB.
+
+### Small ESP32 boards
+
+The wiring of these boards only offers the pins at their edge, with the names that
+are printed there. As on [ESP8266 boards](#esp8266-pins), the GPIO numbers stand next
+to them, both work in the pin search, and the saved project has the GPIO number.
+
+| Board | Printed names |
+| --- | --- |
+| ESP32-C3 SuperMini | GPIO numbers |
+| ESP32-C6 SuperMini | GPIO numbers. RX is GPIO17, TX is GPIO16 |
+| Seeed XIAO ESP32-C3, C6, S3 | D0 to D10. The GPIO behind each differs between the three |
+| Arduino Nano ESP32 | D0 to D13, A0 to A7. RX is D0, TX is D1 |
+
+- On a **Nano ESP32** the numbers in a sketch are those of the board: `13` is D13,
+  which is GPIO48. Names such as `D13` and `A0` work on every board that prints them.
+- `Serial` goes to USB and never to a pin. The one at RX and TX is `Serial0`. The
+  simulator has no USB, so there `Serial` comes out of UART0. It takes the pins RX and
+  TX as soon as a sketch uses it, so parts on them only work on the real board.
+- The wiring of the C6 SuperMini has no GPIO12 and GPIO13. They carry its USB.
+- The simulator skips the light show with which a Nano ESP32 starts.
+- XIAO ESP32-S3 Sense and Plus have the same pins at the edge. SiFlux does not know
+  the additional ones, and uses 8 of the 16 MB of flash of a Plus.
+- SuperMini boards come from several makers. Compare the pins with yours.
 
 ### ESP8266 pins
 

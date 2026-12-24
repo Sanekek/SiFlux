@@ -318,7 +318,17 @@ fn desktop_targets_enforce_simulation_capabilities() {
             assert_eq!(checked.unwrap_err().to_string(), "SiFlux has no simulator for this board. Use Build.");
             continue;
         }
-        assert!(checked.is_ok(), "{board}");
+        if check_pin(board).is_some() {
+            assert!(checked.is_ok(), "{board}");
+        } else {
+            assert!(
+                checked.unwrap_err().to_string().contains("GPIO13, which is not pin 13 of this board"),
+                "{board}"
+            );
+            data["live"] = json!(true);
+            assert!(validate(&serde_json::to_vec(&data).unwrap()).is_ok(), "{board}");
+            data["live"] = json!(false);
+        }
         data["probe"] = json!(0);
         assert_eq!(Sketch::parse(&serde_json::to_vec(&data).unwrap()).is_ok(), wiring_kind(board).is_some());
     }
@@ -434,6 +444,32 @@ fn compile_esp32_settings() {
         let result = request(&Control::default(), &serde_json::to_vec(&data).unwrap()).unwrap();
         assert_eq!(result["board"], format!("esp32:esp32:{board}"));
         assert_eq!(result["firmware"]["board"], result["board"], "{board}: {}", result["firmware_error"]);
+        eprintln!("{board} {} {}", result["run"], result["flash_bytes"]);
+    }
+}
+
+/// Serial, the USB of the chip and the pins have to be those of the board.
+#[test]
+#[ignore = "simulator esp32: small boards"]
+fn compile_small_esp32_boards() {
+    const USB: &str = "ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT";
+    for (board, arduino, layout, more) in [
+        ("c3-supermini", "MAKERGO_C3_SUPERMINI", "default", "LED_BUILTIN == 8"),
+        ("c6-supermini:FlashMode=dio", "MAKERGO_C6_SUPERMINI", "default", "D13 == 15"),
+        ("xiao-c3:PartitionScheme=huge_app", "XIAO_ESP32C3", "huge_app", "D10 == 10"),
+        ("xiao-c6", "XIAO_ESP32C6", "default", "D10 == 18"),
+        ("xiao-s3:PSRAM=opi", "XIAO_ESP32S3", "default_8MB", "D10 == 9"),
+        ("nano-esp32", "NANO_ESP32", "app3M_fat9M_fact512k_16MB", "LED_BUILTIN == 13"),
+    ] {
+        let psram = if matches!(board, "xiao-s3:PSRAM=opi" | "nano-esp32") { "defined" } else { "!defined" };
+        let source = format!(
+            "#include <Arduino.h>\n#if !defined(ARDUINO_{arduino}) || !defined(ARDUINO_PARTITION_{layout}) || !({USB}) || !{psram}(BOARD_HAS_PSRAM)\n#error Wrong board\n#endif\nstatic_assert({more}, \"pins\");\nvoid setup() {{ Serial.begin(115200); }}\nvoid loop() {{ Serial.println(ESP.getPsramSize()); delay(500); }}\n"
+        );
+        let data = json!({"board":board,"source":source,"tabs":{},"simulate":false});
+        let result = request(&Control::default(), &serde_json::to_vec(&data).unwrap()).unwrap();
+        let expected = board.parse::<Board>().unwrap().fqbn();
+        assert_eq!(result["board"], expected);
+        assert_eq!(result["firmware"]["board"], expected, "{board}: {}", result["firmware_error"]);
         eprintln!("{board} {} {}", result["run"], result["flash_bytes"]);
     }
 }

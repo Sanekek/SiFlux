@@ -36,7 +36,8 @@ fn order(info: &Value, name: &str) -> (usize, u8) {
         return (0, i as u8);
     }
     // RX and TX come after the numbers.
-    let number = printed(info, name).trim_start_matches(|c: char| !c.is_ascii_digit()).parse().unwrap_or(u8::MAX);
+    let name = printed(info, name);
+    let number = name.trim_start_matches(|c: char| !c.is_ascii_digit()).parse().unwrap_or(u8::MAX);
     (if name.starts_with('A') { 2 } else { 1 }, number)
 }
 
@@ -240,6 +241,12 @@ fn title(kind: &str) -> &str {
         "esp32c6" => "ESP32-C6",
         "esp32cam" => "ESP32-CAM",
         "esp32doit-devkit-v1" => "DOIT ESP32 V1",
+        "c3-supermini" => "C3 SuperMini",
+        "c6-supermini" => "C6 SuperMini",
+        "xiao-c3" => "XIAO C3",
+        "xiao-c6" => "XIAO C6",
+        "xiao-s3" => "XIAO S3",
+        "nano-esp32" => "Nano ESP32",
         "nodemcu" => "NodeMCU",
         "d1-mini" => "D1 mini",
         "esp8266" => "ESP8266",
@@ -503,7 +510,7 @@ mod tests {
                 .unwrap()
                 .iter()
                 .filter_map(Value::as_str)
-                .filter(|n| n.starts_with('D') || n.starts_with("GPIO"))
+                .filter(|n| order(&canvas.info, n).0 == 1)
                 .take(11 - before.pins.len())
                 .map(str::to_owned)
                 .collect::<Vec<_>>();

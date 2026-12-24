@@ -30,7 +30,7 @@ Choose a USB port in the toolbar and press **Upload** (Ctrl+U).
 | Boards | Tool | Writes | Time limit |
 | --- | --- | --- | --- |
 | AVR, all 19 boards | AVRDUDE 8.0.0-arduino1 | Application flash only | 120 s |
-| Nine ESP32 profiles | esptool 5.3.1 | Bootloader, partitions, OTA data, application | 360 s, and 1 s more per 8 KB |
+| ESP32, all 15 boards | esptool 5.3.1 | Bootloader, partitions, OTA data, application | 360 s, and 1 s more per 8 KB |
 | NodeMCU, D1 mini, generic ESP8266 | esptool 3.0, part of Arduino-ESP8266 | One file from the start of the flash | 360 s, and 1 s more per 8 KB |
 
 The review lists the [board settings](desktop.md#board-settings) that differ from
@@ -65,12 +65,19 @@ Some boards have no USB-UART chip on the port. The main chip answers itself.
 | Board | Port in SiFlux | How an upload starts |
 | --- | --- | --- |
 | Leonardo, Micro | **Arduino Leonardo**, **Arduino Micro** | The board restarts into its bootloader and comes back as another USB device |
-| ESP32-S3, C3, C6 | **ESP32 built-in USB** (`303a:1001`) | SiFlux switches the chip to upload mode and compares its type with the program. It usually stays connected |
+| ESP32-S3, C3, C6, also on SuperMini, XIAO and Nano ESP32 | **ESP32 built-in USB** (`303a:1001`) | SiFlux switches the chip to upload mode and compares its type with the program. It usually stays connected |
 | ESP32-S2 | Not supported | Use the port of its USB-UART chip |
 
 - An ESP32 does not answer or has no port: hold **BOOT**, press **RESET** and
   release BOOT. Then choose its port and upload. SiFlux says when the board needs
   another RESET to start the sketch.
+- **A new Nano ESP32 or XIAO ESP32-S3** may show up as **Arduino Nano ESP32** or
+  **Seeed XIAO ESP32-S3**. That port belongs to the sketch on it, which SiFlux cannot
+  ask for an upload. Switch the board to upload mode by hand once. Later uploads need
+  no buttons.
+- **Upload mode of a Nano ESP32:** connect B1 to GND, press **RST** and disconnect B1
+  again. Its RGB LED turns green. SiFlux leaves Arduino's recovery program on the
+  board, so pressing RST twice still brings it back to the Arduino IDE.
 - A Leonardo or Micro does not come back: upload again and press **RESET** a second
   later. If it has no port, build first. Then press RESET, choose the port of its
   bootloader and upload, all within 8 seconds.
@@ -101,6 +108,7 @@ Details, hashes and run IDs are in the [bench log](bench-log.md).
 | Mega 2560, CH341 | One verified upload and serial marker | GUI run, D13 measurement |
 | ESP32-D0WD-V3, CP2102 | Verified uploads, two-way serial, handoff, cancel, unplug, crash recovery | Exact PCB revision, independent readback |
 | ESP32-S3-WROOM-1 N16R8, built-in USB | Verified uploads, wrong boards, cancel, two-way serial, GUI run. PSRAM, flash and app space [settings](desktop.md#board-settings) | Reconnect and unplug during an upload, a USB-UART chip, 32 MB and OPI flash, QSPI PSRAM |
+| SuperMini, XIAO, Nano ESP32 | Builds and simulation only | Everything on a real board |
 | Leonardo, Micro | AVRDUDE against a simulated bootloader | Everything on a real board |
 | ESP8266: NodeMCU, D1 mini, generic | esptool against a simulated chip | Everything on a real board |
 | Uno | | Everything |

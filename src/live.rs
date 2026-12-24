@@ -14,14 +14,24 @@ pub(crate) const NO_SIMULATOR: &str = "SiFlux has no simulator for this board. U
 
 /// Whether SiFlux has a simulator for a board.
 pub fn can_simulate(board: &str) -> bool {
-    check_pin(board).is_some()
+    boards::find(board).is_some_and(|found| match found.family() {
+        Family::Avr => Target::for_profile(board).is_some(),
+        Family::Esp32 => esp32::qemu::machine(board).is_some(),
+        Family::Esp8266 => false,
+    })
 }
 
-/// The pin that the fixed check watches.
+/// Whether SiFlux can check a sketch for a board, with or without wiring.
+pub fn can_check(board: &str, wired: bool) -> bool {
+    can_simulate(board) && (wired || check_pin(board).is_some())
+}
+
+/// The pin that the check of a sketch without wiring watches, if the board has it.
 pub fn check_pin(board: &str) -> Option<&'static str> {
     match boards::find(board)?.family() {
         Family::Avr => Target::for_profile(board).map(|_| "D13"),
-        Family::Esp32 => esp32::qemu::machine(board).map(|_| "GPIO13"),
+        // On most boards the 13 of a sketch is this one.
+        Family::Esp32 => (crate::design::board_pin(board, "13")? == "GPIO13").then_some("GPIO13"),
         Family::Esp8266 => None,
     }
 }
@@ -37,7 +47,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::boards::{self, Board, Family, Layout, Pins, UNO};
+use crate::boards::{self, Board, Family, Header, Layout, Pins, UNO};
 
 pub(crate) mod esp32;
 pub(crate) mod esp8266;
@@ -169,7 +179,7 @@ pub(crate) fn preflight(root: &Path, board: Board) -> Result<()> {
     check_compiler(root)?;
     match board.pins {
         Pins::Avr(layout) => layout.check_variant(root),
-        Pins::Esp32(_) => esp32::preflight_esp(root, board),
+        Pins::Esp32(..) => esp32::preflight_esp(root, board),
         Pins::Esp8266(_) => esp8266::preflight(root, board),
     }
 }
@@ -641,7 +651,7 @@ impl Tools {
         let hashes = save_tabs(&dir, source, &sketch.tabs, &sketch.libraries)?;
         match sketch.board.pins {
             Pins::Avr(_) => self.avr(control, sketch, &dir, &run, hashes),
-            Pins::Esp32(chip) => self.esp32(control, sketch, &dir, &run, hashes, chip),
+            Pins::Esp32(chip, _) => self.esp32(control, sketch, &dir, &run, hashes, chip),
             Pins::Esp8266(_) => esp8266::build(control, &self.root, &dir, sketch, &run, hashes),
         }
     }

@@ -159,6 +159,8 @@ impl App {
             }
             Dialog::Sample => {
                 let prefix = self.board().family().pin_prefix();
+                let kind = embedded_lab::desktop::wiring_kind(self.board().id).unwrap_or_default();
+                let name = |pin| embedded_lab::desktop::pin_name(&kind, &format!("uno.{prefix}{pin}"));
                 ui.heading("Sample pins and UART");
                 if self.project.standalone_only() {
                     ui.add(Label::new(crate::project::ESP_ADC_SIMULATION_LIMIT).wrap());
@@ -168,7 +170,7 @@ impl App {
                 ScrollArea::vertical().max_height(300.).show(ui, |ui| {
                     for (id, input) in self.canvas.panel()["inputs"].as_object().into_iter().flatten() {
                         if let Some(n) = input["pin"].as_u64()
-                            && ui.button(format!("Pulse {id} · {prefix}{n}")).clicked()
+                            && ui.button(format!("Pulse {id} · {}", name(n))).clicked()
                         {
                             choice = Some(if n == 0 { embedded_lab::desktop::PULSE_D0 } else { n as u8 })
                         }

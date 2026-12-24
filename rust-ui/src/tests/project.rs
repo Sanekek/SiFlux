@@ -292,16 +292,22 @@ fn bundled_gpio_examples_validate_and_round_trip() {
 
 #[test]
 fn every_board_profile_project_round_trips() {
-    assert_eq!(embedded_lab::desktop::all_boards().count(), 31);
+    assert_eq!(embedded_lab::desktop::all_boards().count(), 37);
     for board in embedded_lab::desktop::all_boards() {
         let mut project = Project::new("GPIO LED");
         let kind = embedded_lab::desktop::wiring_kind(board.id).unwrap();
         let prefix = if kind.starts_with("ESP ") { "GPIO" } else { "D" };
+        // Small ESP32 boards have no GPIO13.
+        let led = match board.id {
+            "c3-supermini" | "c6-supermini" | "xiao-c3" | "xiao-s3" => 5,
+            "xiao-c6" => 1,
+            _ => 13,
+        };
         project.graph.as_mut().unwrap()["parts"]["uno"] = json!(&kind);
         for wire in project.graph.as_mut().unwrap()["wires"].as_array_mut().unwrap() {
             for pin in wire.as_array_mut().unwrap() {
                 if pin == "uno.D13" {
-                    *pin = json!(format!("uno.{prefix}13"));
+                    *pin = json!(format!("uno.{prefix}{led}"));
                 }
             }
         }
@@ -309,7 +315,7 @@ fn every_board_profile_project_round_trips() {
         let simulates = embedded_lab::desktop::can_simulate(board.id);
         assert_eq!(checked["ready"], simulates, "{board}: {}", checked["issue"]);
         if simulates {
-            assert_eq!(checked["interactive"]["outputs"]["led"], 13, "{board}");
+            assert_eq!(checked["interactive"]["outputs"]["led"], led, "{board}");
         }
         let encoded = serde_json::to_string(&project).unwrap();
         let decoded: Project = serde_json::from_str(&encoded).unwrap();

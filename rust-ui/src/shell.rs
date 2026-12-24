@@ -332,11 +332,7 @@ impl App {
             && self.wiring_shown()
             && let Some(g) = &mut self.project.graph
         {
-            let mut lib = pane(
-                &mut body,
-                Rect::from_min_max(area.min + vec2(14., 14.), area.max - vec2(16., 14.)),
-                "library",
-            );
+            let mut lib = pane(&mut body, area, "library");
             lib.add_enabled_ui(!self.monitor.busy(), |ui| self.canvas.tools(ui, g));
         } else if self.panes.section == 1 {
             let mut inspector = pane(&mut body, area.shrink(9.), "inspector");

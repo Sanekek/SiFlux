@@ -475,3 +475,20 @@ fn pin_picker_adds_a_batch_and_keeps_compatible_layouts() {
     frame(&mut app, &ctx, vec![]);
     assert_eq!(app.canvas.test_pins.len(), 3);
 }
+
+#[test]
+fn a_searches_the_parts_only_while_they_are_open() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.replace(Project::new("RGB"), false).unwrap();
+    app.wiring = true;
+    let search = Id::new("part-search");
+    for (open, section, found) in [(false, 0, false), (true, 2, false), (true, 0, true)] {
+        app.panes.layout.left = open;
+        app.panes.section = section;
+        frame(&mut app, &ctx, vec![]);
+        frame(&mut app, &ctx, vec![key(Key::A, Modifiers::NONE)]);
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!((app.panes.layout.left, app.panes.section), (open, section), "nothing opens or changes");
+        assert_eq!(ctx.memory(|m| m.has_focus(search)), found);
+    }
+}

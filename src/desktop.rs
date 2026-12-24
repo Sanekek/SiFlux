@@ -8,7 +8,8 @@ pub mod serial;
 pub use crate::design::{
     ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, Handle, Start,
     analog, analog_only, board_pin, describe, esp_adc, esp_adc_capability, esp_adc_pin, esp_gpio_direction,
-    handle, load, low_voltage, part_active, part_offset, project, unit, wiring_board, wiring_kind,
+    handle, load, low_voltage, part_active, part_offset, part_terminals, part_value, project, unit, wiring_board,
+    wiring_kind,
 };
 pub use crate::live::debug;
 pub use crate::live::esp32::qemu::{EspUartMode, board_uart_mode as esp_uart_mode};

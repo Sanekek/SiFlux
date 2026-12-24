@@ -1,6 +1,7 @@
 //! Coordinates match the pin centers used in the version 2 sketch format.
 use crate::{canvas::rotate, theme::*};
 use eframe::egui::*;
+use serde_json::Value;
 
 pub fn offset(kind: &str) -> Vec2 {
     let [x, y] = embedded_lab::desktop::part_offset(kind);
@@ -15,9 +16,24 @@ pub fn lead(kind: &str) -> f32 {
         _ => 40.,
     }
 }
-/// Parts with a terminal below them.
-pub fn low(kind: &str) -> bool {
-    !tall(kind) && (matches!(kind, "Potentiometer" | "Slide switch") || kind.ends_with(" sensor"))
+/// The height of the middle of a drawing above or below its terminals.
+fn middle(kind: &str) -> f32 {
+    let (top, bottom) = match kind {
+        _ if tall(kind) => (0., 0.),
+        "LED" => (-26., 13.),
+        "Pushbutton" => (-24., 3.),
+        "Switch" => (-15., 3.),
+        "Limit switch" => (-22., 3.),
+        "Slide switch" => (-3., 32.),
+        "Potentiometer" => (-8., 32.),
+        "Photoresistor" => (-24., 8.),
+        "Inductor" => (-10., 2.),
+        "Buzzer" => (-31., 15.),
+        "Ground" => (0., 18.),
+        _ if kind.ends_with(" sensor") => (-18., 32.),
+        _ => (0., 0.),
+    };
+    (top + bottom) / 2.
 }
 /// Parts with rows of terminals on their sides.
 pub fn tall(kind: &str) -> bool {
@@ -32,6 +48,32 @@ pub fn row(kind: &str, terminal: usize) -> Option<(f32, f32)> {
         ("Distance sensor", 3) => Some((1., 40.)),
         ("Relay", 3..6) => Some((1., ROWS[terminal - 3])),
         _ => None,
+    }
+}
+/// Where a terminal of a part without a turn is, and the way its wire leaves.
+pub fn terminal(kind: &str, index: usize, count: usize) -> (Vec2, Vec2) {
+    let span = lead(kind);
+    if kind == "Junction" {
+        (Vec2::ZERO, Vec2::ZERO)
+    } else if kind == "Ground" {
+        (Vec2::ZERO, -Vec2::Y)
+    } else if let Some((side, row)) = row(kind, index) {
+        (vec2(span * side, row), vec2(side, 0.))
+    } else if count == 3 && index == 1 {
+        (vec2(0., 32.), Vec2::Y)
+    } else {
+        let side = if index == 0 { -1. } else { 1. };
+        (vec2(span * side, 0.), vec2(side, 0.))
+    }
+}
+/// The color of an LED with this value.
+pub fn led_tint(value: Option<&Value>) -> Color32 {
+    match value.and_then(|value| value["color"].as_str()) {
+        Some("green") => rgb(0x92c9a6),
+        Some("blue") => rgb(0x8dbceb),
+        Some("amber") => rgb(0xf1bf76),
+        Some("white") => rgb(0xf4f5f7),
+        _ => rgb(0xeb9388),
     }
 }
 pub fn rgb_tint(color: &str) -> Color32 {
@@ -57,11 +99,32 @@ impl Default for State {
         Self { lit: false, tint: rgb(0xeb9388), setting: None, colors: [false; 3], degrees: 90. }
     }
 }
-pub fn icon(p: &Painter, mid: Pos2, kind: &str) {
-    if tall(kind) {
-        paint(p, mid, kind, 0.29, 0, 46., State::default());
-    } else {
-        paint(p, mid, kind, 0.52, 0, 46., State::default());
+/// A small drawing around `center`. `value` colors an LED.
+pub fn icon(p: &Painter, center: Pos2, kind: &str, value: Option<&Value>) {
+    let z = if tall(kind) { 0.27 } else { 0.5 };
+    let state = State { tint: led_tint(value), ..Default::default() };
+    let span = if matches!(kind, "Ground" | "Junction") { 0. } else { 46. };
+    paint(p, center - vec2(0., middle(kind) * z), kind, z, 0, span, state);
+}
+/// A larger drawing with the names of the terminals.
+pub fn labeled(p: &Painter, center: Pos2, kind: &str, value: Option<&Value>) {
+    let tall = tall(kind);
+    let z = if tall { 0.66 } else { 1. };
+    let mid = center - vec2(0., middle(kind) * z);
+    let state = State { tint: led_tint(value), ..Default::default() };
+    draw(p, mid, kind, z, 0, state);
+    let names = embedded_lab::desktop::part_terminals(kind);
+    for (i, name) in names.iter().enumerate().filter(|_| kind != "Junction") {
+        let (at, out) = terminal(kind, i, names.len());
+        let at = mid + at * z;
+        p.circle(at, 2.9 * z, PAPER, Stroke::new(1.4 * z, rgb(0xd3d6da)));
+        let (align, shift) = match (kind, out.x) {
+            ("Ground", _) => continue,
+            (_, 0.) => (Align2::LEFT_CENTER, vec2(7., 0.)),
+            (_, x) if x < 0. => (Align2::RIGHT_CENTER, vec2(-7., 0.)),
+            _ => (Align2::LEFT_CENTER, vec2(7., 0.)),
+        };
+        text(p, at + shift, align, name, if tall { 10.5 } else { 12. }, rgb(0xbdc1c6));
     }
 }
 pub fn draw(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, state: State) {

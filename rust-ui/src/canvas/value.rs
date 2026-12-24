@@ -50,7 +50,13 @@ impl Property {
         }
         let s = s.trim();
         let (number, suffix) = s.split_at(s.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(s.len()));
-        let suffix = suffix.trim().replace(['μ', 'u'], "µ");
+        let mut suffix = suffix.trim().replace(['μ', 'u'], "µ").replace("ohms", "Ω").replace("ohm", "Ω");
+        // "5v" and "100nf" are clear enough.
+        let base = self.units[0].chars().last()?;
+        if suffix.chars().last().is_some_and(|c| c.eq_ignore_ascii_case(&base)) {
+            suffix.pop();
+            suffix.push(base);
+        }
         let unit = match (self.key, suffix.as_str()) {
             ("ohms", "K" | "KΩ" | "k") => "kΩ",
             ("ohms", "M") => "MΩ",
@@ -58,7 +64,8 @@ impl Property {
             (_, "") => self.units[0],
             (_, u) => u,
         };
-        let index = self.units.iter().position(|&u| u == unit)?;
+        // The prefix alone is enough too, as in "100n".
+        let index = self.units.iter().position(|&u| u == unit || u.strip_suffix(base) == Some(unit))?;
         let (whole, frac) = number.split_once('.').unwrap_or((number, ""));
         let digits = frac.trim_end_matches('0');
         if number.ends_with('.') || digits.len() > 3 * index || digits.contains('.') {
@@ -87,15 +94,13 @@ impl Property {
             )
         })
     }
-    pub fn hint(&self, s: &str) -> String {
-        let Some((n, i, bare)) = self.parse(s) else {
-            return String::new();
-        };
-        let mut hint = if bare { format!(" {}", self.units[0]) } else { String::new() };
-        if i != self.scaled(n) {
-            hint += &format!(" -> {}", self.format(n));
-        }
-        hint
+    /// The unit that a number without one gets.
+    pub fn implied_unit(&self, s: &str) -> Option<&'static str> {
+        self.parse(s).filter(|&(_, _, bare)| bare).map(|_| self.units[0])
+    }
+    /// The same value in the unit that suits its size, if it has another one.
+    pub fn converted(&self, s: &str) -> Option<String> {
+        self.parse(s).filter(|&(n, i, _)| i != self.scaled(n)).map(|(n, ..)| self.format(n))
     }
     pub fn display(&self, component: &Value) -> String {
         let value = &component["value"][self.key];
@@ -120,9 +125,30 @@ fn exact_si_values_and_noneditable_hints() {
     for s in ["0", "1.2", "0.0009k", "4..0", "-5", "1e2", "9 V", "1000000001", "9000000000000000000G"] {
         assert!(r.read(s).is_err(), "{s}");
     }
-    assert_eq!(r.hint("4700"), " Ω -> 4.7 kΩ");
-    assert_eq!(r.hint("0.001 MΩ"), " -> 1 kΩ");
-    assert_eq!(property("Capacitor").unwrap().hint("2200"), " pF -> 2.2 nF");
+    for (s, unit, converted) in [
+        ("4700", Some("Ω"), Some("4.7 kΩ")),
+        ("0.001 MΩ", None, Some("1 kΩ")),
+        ("470", Some("Ω"), None),
+        ("4.7k", None, None),
+        ("4.7 q", None, None),
+    ] {
+        assert_eq!((r.implied_unit(s), r.converted(s).as_deref()), (unit, converted), "{s}");
+    }
+    for (kind, short, full) in [
+        ("Capacitor", "100n", "100 nF"),
+        ("Capacitor", ".1uf", "100 nF"),
+        ("Inductor", "10u", "10 µH"),
+        ("Battery", "5v", "5 V"),
+        ("Fuse", "500m", "500 mA"),
+        ("Resistor", "47kohm", "47 kΩ"),
+    ] {
+        let q = property(kind).unwrap();
+        assert_eq!(q.read(short).unwrap(), q.read(full).unwrap(), "{short}");
+    }
+    for (kind, s) in [("Capacitor", "10k"), ("Resistor", "10m"), ("Battery", "5 Ω"), ("Capacitor", "10 n F")] {
+        assert!(property(kind).unwrap().read(s).is_err(), "{s}");
+    }
+    assert_eq!(property("Capacitor").unwrap().converted("2200").unwrap(), "2.2 nF");
     assert_eq!(property("Inductor").unwrap().read("1.23uH").unwrap(), json!({"nanohenries":1230}));
     for kind in
         ["LED", "Resistor", "Capacitor", "Inductor", "Battery", "Fuse", "Thermistor", "DC motor", "Zener diode"]

@@ -18,6 +18,7 @@ mod library;
 mod live;
 use live::Live;
 mod paint;
+mod properties;
 mod review;
 pub mod route;
 pub mod symbol;
@@ -55,6 +56,18 @@ struct Inline {
     value: bool,
     text: String,
     focus: bool,
+}
+/// A part that follows the pointer until it is placed.
+struct Placement {
+    kind: String,
+    value: Option<Value>,
+    angle: u64,
+    /// Dragged from the library, so it ends with the button. Otherwise every click places another one.
+    drag: bool,
+    /// Where Enter places it while the pointer is elsewhere.
+    slot: Option<Vec2>,
+    /// Where the last one is, so a double click places only one.
+    last: Option<Vec2>,
 }
 struct Clipboard {
     parts: BTreeMap<String, CopiedPart>,
@@ -104,8 +117,8 @@ pub struct Canvas {
     /// A level that is still being typed or dragged.
     level: Option<(control::Bound, i16)>,
     error: String,
-    library: usize,
-    placement: Option<(String, u64)>,
+    shelf: library::Shelf,
+    placement: Option<Placement>,
     copy: Option<Clipboard>,
     /// Board pins that the code points at, by their names in the wiring.
     pub called: Vec<String>,
@@ -117,6 +130,10 @@ pub struct Canvas {
     pub command: Option<Command>,
     pasted: bool,
     pub show_library: bool,
+    /// Whether the library was drawn beside the wiring in this frame.
+    library_shown: bool,
+    /// Puts the keys in the search of the library.
+    find_part: bool,
     pub standalone_only: bool,
     #[cfg(test)]
     pub(crate) test_pins: BTreeMap<String, Pos2>,
@@ -210,8 +227,9 @@ fn remove(g: &mut Value, id: &str, new: Option<&str>) {
         });
     }
 }
-fn next_id(g: &Value, kind: &str) -> String {
-    let prefix = match kind {
+/// What the names of new parts of this kind start with.
+fn prefix(kind: &str) -> &'static str {
+    match kind {
         "Resistor" => "R",
         "Potentiometer" => "RV",
         "LED" | "Diode" | "Schottky diode" | "Zener diode" => "D",
@@ -235,7 +253,10 @@ fn next_id(g: &Value, kind: &str) -> String {
         "Buzzer" => "BZ",
         "Ground" => "GND",
         _ => "J",
-    };
+    }
+}
+fn next_id(g: &Value, kind: &str) -> String {
+    let prefix = prefix(kind);
     (1..=512).map(|i| format!("{prefix}{i}")).find(|k| g["parts"][k].is_null()).unwrap_or_default()
 }
 pub fn rotate(v: Vec2, deg: u64) -> Vec2 {
@@ -326,6 +347,12 @@ impl Canvas {
         self.inspector.refresh(&info);
         self.info = info;
         self.selected.retain(|id| g["parts"].get(id).is_some());
+        // Undo can empty the place of the last part.
+        if let Some(mut held) = self.placement.take() {
+            held.last = None;
+            held.slot = held.slot.map(|_| self.slot(&held.kind));
+            self.placement = Some(held);
+        }
         self.field = None;
         self.level = None;
         self.inline = None;
@@ -355,16 +382,13 @@ impl Canvas {
         self.error.clear();
         self.pending = None;
     }
-    fn add(&mut self, g: &mut Value, kind: &str, at: Vec2, angle: u64) {
+    fn add(&mut self, g: &mut Value, kind: &str, value: Option<Value>, at: Vec2, angle: u64) {
         let id = next_id(g, kind);
         g["version"] = json!(2);
         g["parts"][&id] = json!(kind);
         g["layout"][&id] = position(snap(at, self.free) - symbol::offset(kind));
-        match kind {
-            "Capacitor" => g["properties"][&id] = json!({"picofarads":100000}),
-            "Inductor" => g["properties"][&id] = json!({"nanohenries":10000}),
-            "Potentiometer" => g["properties"][&id] = json!({"ohms":10000}),
-            _ => (),
+        if let Some(value) = value {
+            g["properties"][&id] = value;
         }
         if angle != 0 && kind != "Junction" {
             g["rotations"][&id] = json!(angle);
@@ -543,6 +567,9 @@ impl Canvas {
                 next["properties"][id] = v.clone();
             }
         });
+        if self.error.is_empty() {
+            self.shelf.remember(kind, v);
+        }
     }
     fn change_start(&mut self, g: &mut Value, change: impl Fn(Start) -> Start) {
         self.edit(g, |canvas, next| {
@@ -587,6 +614,11 @@ impl Canvas {
         }
         if self.inline.is_some() {
             return "Enter to apply · Esc to cancel".into();
+        }
+        if let Some(placement) = self.placement.as_ref().filter(|placement| !placement.drag) {
+            let value = property(&placement.kind).zip(placement.value.as_ref());
+            let value = value.map(|(q, value)| format!(" {}", q.display(&json!({"value":value}))));
+            return format!("{}{}   ·   R to rotate · Esc to stop", placement.kind, value.unwrap_or_default());
         }
         if let Some(pin) = &self.pending {
             let mut message = format!("From {pin}   ·   Choose another pin");
@@ -1049,17 +1081,78 @@ impl Canvas {
             self.gesture = None;
         }
     }
-    fn shortcuts(&mut self, ui: &Ui, g: &mut Value) {
+    /// Moves on with a part that follows the pointer, which is `over` this place in the drawing.
+    fn placing(&mut self, ui: &Ui, g: &mut Value, response: &Response, over: Option<Vec2>, space: bool) {
+        let Some(mut held) = self.placement.take() else { return };
+        if held.drag {
+            if !ui.input(|i| i.pointer.primary_released()) {
+                self.placement = Some(held);
+            } else if let Some(at) = over {
+                response.request_focus();
+                self.place(g, &held, at);
+            }
+            return;
+        }
+        if response.secondary_clicked() {
+            return;
+        }
+        if over.is_some() {
+            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+        }
+        // Holding Enter down places only one.
+        let mut enter = false;
+        ui.input_mut(|i| {
+            i.events.retain(|event| match event {
+                Event::Key { key: Key::Enter, pressed: true, repeat, modifiers, .. } if modifiers.is_none() => {
+                    enter |= !repeat;
+                    false
+                }
+                _ => true,
+            })
+        });
+        let over = over.map(|at| snap(at, self.free));
+        let at = if enter {
+            over.filter(|at| held.last != Some(*at)).or(held.slot)
+        } else {
+            // The divider beside the code reaches over the wiring.
+            let on = response.is_pointer_button_down_on();
+            let pressed = !space && on && ui.input(|i| i.pointer.primary_pressed());
+            over.filter(|at| pressed && held.last != Some(*at))
+        };
+        if let Some(at) = at {
+            self.place(g, &held, at);
+            if !self.error.is_empty() {
+                return;
+            }
+            // Where Enter placed a part may be out of sight.
+            self.reveal = over != Some(at);
+            held.last = Some(at);
+            held.slot = Some(self.slot(&held.kind));
+        }
+        self.placement = Some(held);
+    }
+    fn place(&mut self, g: &mut Value, held: &Placement, at: Vec2) {
+        self.edit(g, |canvas, next| canvas.add(next, &held.kind, held.value.clone(), at, held.angle));
+        if let Some(value) = held.value.clone().filter(|_| self.error.is_empty()) {
+            self.shelf.remember(&held.kind, value);
+        }
+    }
+    fn shortcuts(&mut self, ui: &Ui, g: &mut Value, library: bool) {
         if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::R)) {
-            if let Some((_, a)) = &mut self.placement {
-                *a = (*a + 90) % 360;
+            if let Some(placement) = &mut self.placement {
+                placement.angle = (placement.angle + 90) % 360;
             } else if let Some(Gesture::Move { turns, .. }) = &mut self.gesture {
                 *turns = (*turns + 1) % 4;
             } else if self.gesture.is_none() {
                 self.command = Some(Command::Rotate);
             }
         }
-        if self.gesture.is_none() && self.placement.is_none() {
+        if library && self.gesture.is_none() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::A)) {
+            self.placement = None;
+            self.find_part = true;
+        }
+        let held = self.placement.is_some();
+        if self.gesture.is_none() && self.placement.as_ref().is_none_or(|placement| !placement.drag) {
             // egui-winit suppresses the V press when the system clipboard
             // is empty. Its release still arrives for the internal clipboard.
             let command = ui.input_mut(|i| {
@@ -1070,6 +1163,8 @@ impl Canvas {
                     Some(Command::Redo)
                 } else if i.consume_key(Modifiers::CTRL, Key::Z) {
                     Some(Command::Undo)
+                } else if held {
+                    None
                 } else if i.consume_key(Modifiers::CTRL, Key::A) {
                     Some(Command::SelectAll)
                 } else if i.consume_key(Modifiers::NONE, Key::Delete) {
@@ -1101,6 +1196,7 @@ impl Canvas {
         }
     }
     pub fn draw(&mut self, ui: &mut Ui, g: &mut Value, sample: Sample, locked: bool, contacts: &mut Contacts) {
+        let library = std::mem::take(&mut self.library_shown);
         let running = sample.ready;
         if running {
             self.live.switch_loads(&self.info, sample);
@@ -1146,13 +1242,21 @@ impl Canvas {
         {
             self.inspect_at(pt, view.z, running);
         }
+        // Keys that go into a text field must not turn or place a part.
+        if ui.ctx().wants_keyboard_input()
+            && !response.has_focus()
+            && self.placement.as_ref().is_some_and(|placement| !placement.drag)
+        {
+            self.placement = None;
+        }
         if locked || canceled {
             self.cancel();
             self.inline = None;
             self.command = None;
         }
         if !locked && !canceled && !editing {
-            if self.placement.is_some() && !ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released())
+            if self.placement.as_ref().is_some_and(|placement| placement.drag)
+                && !ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released())
             {
                 self.placement = None;
             }
@@ -1162,7 +1266,7 @@ impl Canvas {
                 self.pending = None;
                 if response.dragged_by(PointerButton::Middle) || space {
                     self.gesture = Some(Gesture::Pan)
-                } else if response.dragged_by(PointerButton::Primary) {
+                } else if response.dragged_by(PointerButton::Primary) && self.placement.is_none() {
                     if let Some(id) = self.diagram.body(start) {
                         if !self.selected.contains(&id) {
                             let mut ids = if toggle { self.selected.clone() } else { Selection::new() };
@@ -1184,27 +1288,22 @@ impl Canvas {
                 || self.gesture.is_some()
                 || response.has_focus()
             {
-                self.shortcuts(ui, g);
+                self.shortcuts(ui, g, library);
             }
             if let Some(c) = self.command.take() {
                 self.execute(g, c)
             }
-            if self.placement.is_some() && ui.input(|i| i.pointer.primary_released()) {
-                if let Some((kind, angle)) = self.placement.take()
-                    && response.contains_pointer()
-                    && let Some(at) = pointer
-                {
-                    response.request_focus();
-                    self.edit(g, |canvas, next| canvas.add(next, &kind, at.to_vec2(), angle));
+            let over = pointer.filter(|_| response.contains_pointer()).map(Pos2::to_vec2);
+            if matches!(self.gesture, Some(Gesture::Pan)) {
+                self.pan += response.drag_delta();
+                if response.drag_stopped() {
+                    self.gesture = None;
                 }
+                ui.ctx().request_repaint();
+            } else if self.placement.is_some() {
+                self.placing(ui, g, &response, over, space);
             } else if let Some(pt) = pointer {
-                if matches!(self.gesture, Some(Gesture::Pan)) {
-                    self.pan += response.drag_delta();
-                    if response.drag_stopped() {
-                        self.gesture = None;
-                    }
-                    ui.ctx().request_repaint();
-                } else if self.gesture.is_some() {
+                if self.gesture.is_some() {
                     self.drag(g, pt, response.drag_stopped());
                 } else if response.clicked() && !space && self.menu.is_none() {
                     self.click(g, pt, response.double_clicked(), toggle);

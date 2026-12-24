@@ -26,6 +26,16 @@ pub fn part_offset(kind: &str) -> [i32; 2] {
     }
 }
 
+/// The value of a new part, as it is saved in a circuit.
+pub fn part_value(kind: &str) -> Option<Value> {
+    component(kind).1.map(|value| json!(value))
+}
+
+/// The names of the terminals of a part, in the order of its symbol.
+pub fn part_terminals(kind: &str) -> &'static [&'static str] {
+    terminals(kind).unwrap_or_default()
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Color {
@@ -250,7 +260,6 @@ pub fn describe(bytes: &[u8]) -> crate::Result<Value> {
     } else {
         design.validate()?
     };
-    response["palette"] = json!(PARTS.iter().map(|p| p.0).collect::<Vec<_>>());
     let mut components = serde_json::Map::new();
     for (id, part) in &design.parts {
         let (kind, default) = component(part);

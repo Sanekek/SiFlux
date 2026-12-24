@@ -47,8 +47,11 @@ fn choose(app: &mut App, ctx: &Context, from: &str, to: &str) {
 fn place(app: &mut App, ctx: &Context, text: &str) -> Pos2 {
     frame(app, ctx, vec![]);
     let found = text_shapes(frame(app, ctx, vec![]));
-    let mut places =
-        found.filter(|(shown, rect, clip)| shown == text && rect.top() > BELOW && clip.intersects(*rect));
+    // The sidebar goes down beside the panel.
+    let side = app.panes.layout.left_width.unwrap_or_default();
+    let mut places = found.filter(|(shown, rect, clip)| {
+        shown == text && rect.top() > BELOW && rect.left() > side && clip.intersects(*rect)
+    });
     places.next().unwrap_or_else(|| panic!("missing {text}")).1.center()
 }
 
@@ -191,11 +194,11 @@ fn rows_and_the_drawing_point_at_each_other() {
     // Clicking a row selects the part, whose properties open beside the drawing.
     click_below(&mut app, &ctx, "led");
     let text = dialog_labels(&mut app, &ctx);
-    assert!(text.contains("led · LED") && text.contains("Kingbright"), "{text}");
+    assert!(text.contains("led\nLED") && text.contains("Kingbright"), "{text}");
     // A second click takes that back.
     click_below(&mut app, &ctx, "led");
     let text = dialog_labels(&mut app, &ctx);
-    assert!(!text.contains("led · LED") && !text.contains("Kingbright"), "{text}");
+    assert!(!text.contains("led\nLED") && !text.contains("Kingbright"), "{text}");
     // And a click on a pin in the drawing opens its row.
     let pin = app.canvas.test_pins["uno.D13"];
     click(&mut app, &ctx, pin);

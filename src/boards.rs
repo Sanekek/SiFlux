@@ -1,8 +1,8 @@
 //! Fixed Arduino AVR 1.8.8 and ESP32 3.3.12 profiles. Only the short ID crosses the build request boundary.
 use serde::{Deserialize, Serialize};
 
-/// Boards that share a compiler, an uploader and a simulator. Where families differ, use `match` without a
-/// catch-all. Then the compiler lists every place that a new family needs.
+/// Boards that share an Arduino core. Where families differ, use `match` without a catch-all. Then the
+/// compiler lists the places that a new family needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
     Avr,
@@ -99,7 +99,7 @@ const fn profile(
 pub(crate) const UNO: Board =
     profile("uno", "Arduino Uno", "", "arduino:avr:uno", 32256, Pins::Avr(Layout::Standard));
 
-/// Every board. The list below is only read here, so boards can later come from other places too.
+/// Every board. Only this and [`find`] read the list.
 pub(crate) fn all() -> impl Iterator<Item = Board> {
     BOARDS.iter().copied()
 }

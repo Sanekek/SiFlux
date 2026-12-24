@@ -43,7 +43,7 @@ Agreed on 2026-12-24, in this order. One pull request each.
    partitions and USB serial.
 4. Uploads to boards with built-in USB, first Leonardo and Micro. One approval
    covers the reset and the reconnect: only the expected device on the same USB
-   port, within seconds, without a retry.
+   port, within seconds, without a retry. Change the rule in `AGENTS.md` with it.
 5. Uno R4, then Raspberry Pi Pico, without simulation. They may follow the release.
 6. More boards from Arduino's signed list or a pasted URL, only to edit and build.
    Each URL needs trust once, because its packages run their own programs. They

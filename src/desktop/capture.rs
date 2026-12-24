@@ -86,7 +86,7 @@ impl<'a> Recorder<'a> {
         hz: Option<u64>,
     ) -> io::Result<Self> {
         let esp = crate::design::esp_gpio(board);
-        let prefix = if esp.is_some() { "GPIO" } else { "D" };
+        let prefix = crate::boards::find(board).map_or("D", |board| board.family().pin_prefix());
         let mut channels = vec![];
         let mut add = |pin: String, part: String, signal| channels.push(Channel { pin, part, signal });
         for (part, c) in &plan.inputs {

@@ -95,7 +95,10 @@ pub fn reads_high(kind: &str, volts: f64) -> Option<bool> {
 /// What the 5V and 3V3 pins of a board supply. Boards without a published number have none.
 pub(super) fn rail(kind: &str, pin: &str) -> Option<Limit> {
     let id = wiring_board(kind)?;
-    let documented = ["uno", "nano", "mega", "leonardo", "micro", "diecimila"];
+    let documented: &[&str] = match wiring_family(kind)? {
+        Family::Avr => &["uno", "nano", "mega", "leonardo", "micro", "diecimila"],
+        Family::Esp32 => &[],
+    };
     if !documented.iter().any(|name| id.starts_with(name)) {
         return None;
     }

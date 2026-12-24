@@ -251,7 +251,7 @@ fn siflux_stays_open_while_a_setup_works() {
 #[test]
 fn a_broken_compiler_blocks_the_other_parts() {
     let base = Fixture::new();
-    let root = base.path().join("Uno");
+    let root = base.plain();
     let states = || State::all(Ok(&root));
     assert!(matches!(states(), [State::Missing, _, State::Missing, State::Missing]));
     fs::create_dir(&root).unwrap();

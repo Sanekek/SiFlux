@@ -215,7 +215,8 @@ mod tests {
 
     #[test]
     fn missing_tools_say_where_to_get_them() {
-        let missing = std::env::temp_dir().join(new_id("esp8266 tools").unwrap());
+        // Short enough for Windows.
+        let missing = std::env::temp_dir().join(&new_id("").unwrap()[..9]);
         for board in crate::boards::all().filter(|board| board.family() == Family::Esp8266) {
             let error = preflight(&missing, board).unwrap_err().to_string();
             assert!(error.contains("ESP8266 boards is missing. Install it in Tools"), "{error}");

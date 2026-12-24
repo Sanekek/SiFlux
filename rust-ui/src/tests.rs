@@ -97,10 +97,11 @@ impl Fixture {
     fn app(&self) -> App {
         App::new(Ok(self.book())).unwrap()
     }
-    /// A folder beside this one, because the compiler for ESP32 cannot work below spaces.
-    fn plain(&self) -> PathBuf {
-        let name = self.0.file_name().unwrap().to_str().unwrap().replace(' ', "-").replace('µ', "tools");
-        self.0.with_file_name(name)
+    /// A folder beside this one, because the compiler for ESP32 cannot work below spaces and the one for
+    /// ESP8266 needs a short path on Windows.
+    pub(crate) fn plain(&self) -> PathBuf {
+        let name = self.0.file_name().unwrap().to_str().unwrap();
+        self.0.with_file_name(name.replace("SiFlux µ ", "t").replace(' ', "-"))
     }
     /// Pretend that nothing is installed. Returns where it would be.
     fn forget_tools(&self) -> PathBuf {

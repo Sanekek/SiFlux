@@ -339,7 +339,7 @@ impl Bridge {
 }
 
 /// A stable digest of what a proposal is based on.
-pub fn revision(project: &crate::Project, board: &str) -> String {
+pub fn revision(project: &crate::Project, board: embedded_lab::desktop::Board) -> String {
     let bytes = serde_json::to_vec(&json!([project, board])).unwrap_or_default();
     let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
     digest.as_ref()[..12].iter().map(|b| format!("{b:02x}")).collect()
@@ -459,8 +459,8 @@ impl crate::App {
         if !self.finish_fields() {
             return Err("Finish the circuit edit in SiFlux first.".into());
         }
-        let (mut data, wiring) = crate::assistant::context(&self.project, &self.board)?;
-        data["revision"] = json!(revision(&self.project, &self.board));
+        let (mut data, wiring) = crate::assistant::context(&self.project, self.board())?;
+        data["revision"] = json!(revision(&self.project, self.board()));
         data["rules"] = json!(format!("{RULES} {wiring}").trim_end());
         let text = data.to_string();
         if text.len() as u64 > RESPONSE / 2 {
@@ -484,7 +484,7 @@ impl crate::App {
     fn current(&self, arguments: &Value) -> Result<Value> {
         let mut fields = arguments.clone();
         let based = fields.as_object_mut().and_then(|fields| fields.remove("revision"));
-        if based.as_ref().and_then(Value::as_str) != Some(&revision(&self.project, &self.board)) {
+        if based.as_ref().and_then(Value::as_str) != Some(&revision(&self.project, self.board())) {
             return Err("The project changed since get_project. Read it again.".into());
         }
         Ok(fields)

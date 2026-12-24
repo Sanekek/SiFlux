@@ -123,9 +123,9 @@ impl App {
             }
             let code = lines.text(text, line - 1);
             // The newer compiler counts what is on screen, the older one bytes.
-            let at = match embedded_lab::desktop::family(board) {
-                Some(Family::Esp32) => at_column(code, column - 1, 8),
-                Some(Family::Avr) | None => {
+            let at = match board.family() {
+                Family::Esp32 => at_column(code, column - 1, 8),
+                Family::Avr => {
                     (0..column.min(code.len() + 1)).rev().find(|at| code.is_char_boundary(*at)).unwrap_or_default()
                 }
             };

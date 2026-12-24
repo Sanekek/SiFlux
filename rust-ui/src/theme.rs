@@ -18,6 +18,8 @@ pub const SIM: Color32 = rgb(0x8fa8ff);
 const SEARCH_LINE: Color32 = rgb(0x7389d6);
 /// Accent for USB boards, selection and progress.
 pub const TEAL: Color32 = rgb(0x48d4be);
+/// Around a field that differs from its standard value. Only a little brighter than [`BUTTON_BORDER`].
+pub const CHANGED_BORDER: Stroke = Stroke { width: 1., color: rgb(0x5a543e) };
 pub const SEP: Stroke = Stroke { width: 1., color: BORDER };
 
 pub fn bold_family() -> FontFamily {

@@ -66,10 +66,11 @@ impl Layout {
     }
 }
 impl Board {
-    fn args(self, properties: &[&'static str]) -> Vec<&'static str> {
-        let mut args = vec!["compile", "--config-file", "local.yaml", "--jobs", "4", "--fqbn", self.fqbn, "blink"];
+    fn args(self, properties: &[&str]) -> Vec<String> {
+        let fqbn = self.fqbn();
+        let mut args = vec!["compile", "--config-file", "local.yaml", "--jobs", "4", "--fqbn", &fqbn, "blink"];
         args.extend(properties.iter().flat_map(|property| ["--build-property", property]));
-        args
+        args.into_iter().map(Into::into).collect()
     }
 }
 const CORE: &str = "data/packages/arduino/hardware/avr/1.8.8";
@@ -316,14 +317,14 @@ fn run_compiler(
     fs::write(work.join("blink/blink.ino"), source)?;
     write_tabs(&work.join("blink"), tabs)?;
     let library_args = crate::library::stage(&work, libraries)?;
-    let args: Vec<&str> =
-        board.args(properties).into_iter().chain(library_args.iter().map(String::as_str)).collect();
+    let board_args = board.args(properties);
+    let args: Vec<&str> = board_args.iter().chain(&library_args).map(String::as_str).collect();
     // Arduino CLI only takes a finished core if it can choose the folder for the build.
     fs::write(
         work.join("local.yaml"),
         r#"{"updater":{"enable_notification":false},"build_cache":{"path":".","compilations_before_purge":0}}"#,
     )?;
-    let mut core = cores::Core::new(root, board, &board.args(properties), tabs);
+    let mut core = cores::Core::new(root, board, &board_args, tabs);
     // If this fails, the build makes its own core.
     let _ = core.give(&work);
     let data_root = &data_root(root, board);
@@ -430,7 +431,7 @@ fn compile(
         }
     };
     let elf = debug.then(|| read(&build.join("blink.ino.elf"), MAX_ELF)).transpose()?;
-    let hex = read(&build.join("blink.ino.hex"), 4 * board.flash_limit)?;
+    let hex = read(&build.join("blink.ino.hex"), 4 * board.flash_limit())?;
     fs::write(work.join("blink.hex"), &hex)?;
     process::run(
         control,
@@ -440,7 +441,7 @@ fn compile(
         &["-I", "ihex", "-O", "binary", "blink.hex", "flash.bin"],
         deadline,
     )?;
-    let flash = read(&work.join("flash.bin"), board.flash_limit)?;
+    let flash = read(&work.join("flash.bin"), board.flash_limit())?;
     // objcopy rebases at the lowest address. Require a reset vector at address zero.
     if !hex.starts_with(b":10000000") || flash.is_empty() || flash.len() % 2 != 0 {
         return Err("unexpected flash image layout".into());
@@ -486,7 +487,7 @@ fn observe(
             "score_from_cycle":hz/2,"end_exclusive":true,"direction":format!("driver of {pin}"),
             "level":format!("level of {pin}"),"uart":format!("UART{uart_index}, bytes when sent"),
             "uart_omitted":sent - uart.len() as u64},
-        "board":board.fqbn,"mcu":mcu,"build_args":board.args(&[]),
+        "board":board.fqbn(),"mcu":mcu,"build_args":board.args(&[]),
         "toolchain":{"arduino_cli":"1.6.0 50a0e80da","core":"arduino:avr@1.8.8",
             "avr_gcc":"7.3.0-atmel3.6.1-arduino7","ctags":"5.8-arduino11","binutils":"2.26.20160125","avr_libc":"2.0.0",
             "platform_sha256":sha(&read(&root.join(CORE).join("platform.txt"),65536)?)},
@@ -674,7 +675,7 @@ impl Tools {
             .diagnostics
             .is_some()
             .then(|| process::redact_compiler_output(&build.logs, &self.root, &dir.join("work")));
-        let mut result = json!({"schema":1,"run":run,"board":sketch.board.fqbn,"source_sha256":hashes,
+        let mut result = json!({"schema":1,"run":run,"board":sketch.board.fqbn(),"source_sha256":hashes,
             "cli_sha256":CLI_SHA256,"core":"arduino:avr@1.8.8","build_args":sketch.board.args(build.properties),
             "compile_ms":build.build_ms,"core_reused":build.core_reused,"compile_logs":build.logs,
             "flash_bytes":build.flash.len(),

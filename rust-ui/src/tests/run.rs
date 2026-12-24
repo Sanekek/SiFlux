@@ -166,8 +166,8 @@ fn simulator_setup_prompts_preserve_projects_and_match_protocol() {
     assert!(app.project == original);
     for kind in ["RGB", "Analog"] {
         let project = Project::new(kind);
-        assert_eq!(project.snapshot("uno", true, None).unwrap().requirement, Requirement::Avr);
-        assert_eq!(project.snapshot("uno", false, None).unwrap().requirement, Requirement::None);
+        assert_eq!(project.snapshot(named("uno"), true, None).unwrap().requirement, Requirement::Avr);
+        assert_eq!(project.snapshot(named("uno"), false, None).unwrap().requirement, Requirement::None);
     }
 }
 
@@ -391,7 +391,7 @@ fn a_new_connection_keeps_the_plotter_open() {
 fn only_the_build_output_names_a_previous_snapshot() {
     let (_fixture, mut app, ctx) = desktop();
     app.monitor.replay(false).unwrap();
-    app.monitor.source = Some((app.project.clone(), "different".into()));
+    app.monitor.source = Some((app.project.clone(), named("nano")));
     assert!(app.stale());
     for (tab, shown) in [(0, true), (1, false), (2, false), (ANALYZER, false), (PLOTTER, false)] {
         app.monitor.tab = tab;

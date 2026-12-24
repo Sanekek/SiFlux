@@ -11,7 +11,7 @@ use crate::{
     theme::*,
 };
 use eframe::egui::*;
-use embedded_lab::{desktop::Family, library as engine};
+use embedded_lab::{desktop::Board, library as engine};
 use std::{
     collections::BTreeSet,
     sync::{Arc, atomic::Ordering},
@@ -191,8 +191,8 @@ enum State {
     Edited(String),
 }
 
-fn architecture(board: &str) -> &'static str {
-    embedded_lab::desktop::family(board).unwrap_or(Family::Avr).architecture()
+fn architecture(board: Board) -> &'static str {
+    board.family().architecture()
 }
 
 /// Only plain web addresses are opened.
@@ -405,7 +405,7 @@ impl App {
         let key = (
             self.catalog.query.trim().to_owned(),
             self.catalog.topic,
-            architecture(&self.board),
+            architecture(self.board()),
             catalog.signed,
             self.project.libraries.iter().map(|l| l.name.clone()).collect(),
         );
@@ -634,7 +634,7 @@ impl App {
         let entry = catalog.zip(item.entry).map(|(c, e)| &c.entries[e]);
         let library = item.dir.as_deref().and_then(|dir| self.project.library(dir));
         let update = self.library_update(item, catalog.map(AsRef::as_ref));
-        let architecture = architecture(&self.board);
+        let architecture = architecture(self.board());
         let dim = if open { rgb(0x9a9da5) } else { DIM };
         let (tag, tag_color) = match (library, update, entry) {
             (Some(l), Some(new), _) => (format!("{} → {new}", l.version), TEAL),
@@ -861,6 +861,7 @@ fn total(catalog: &Catalog, picks: &[(usize, usize)]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::named;
 
     #[test]
     fn only_web_addresses_open() {
@@ -873,7 +874,7 @@ mod tests {
     #[test]
     fn boards_map_to_library_architectures() {
         assert_eq!(
-            (architecture("uno"), architecture("mega2560"), architecture("esp32c3")),
+            (architecture(named("uno")), architecture(named("mega2560")), architecture(named("esp32c3"))),
             ("avr", "avr", "esp32")
         );
     }

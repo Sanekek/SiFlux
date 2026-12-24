@@ -97,7 +97,7 @@ fn picker_switches_books_and_opens_only_an_unsaved_copy() {
     assert!(app.dialog.is_none() && !app.saved);
     assert_eq!(app.project.name, "Imported");
     assert_eq!(app.book.names().unwrap(), ["Local"]);
-    assert!(other.book().open("Imported").unwrap() == app.project);
+    assert!(other.book().open("Imported").unwrap().same_work(&app.project));
 }
 
 #[test]

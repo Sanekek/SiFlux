@@ -185,18 +185,20 @@ fn refuses_links_oversize_and_group_write() {
 #[test]
 fn snapshots_exclude_instructions_and_validate_board_and_contacts() {
     let p = Project::new("RGB");
-    let snapshot = p.snapshot("uno", true, Some(3)).unwrap();
+    let snapshot = p.snapshot(named("uno"), true, Some(3)).unwrap();
     let request: Value = serde_json::from_slice(&snapshot.bytes).unwrap();
     assert!(request["tabs"].get("AGENTS.md").is_none());
     assert_eq!(request["circuit"]["version"], 2);
-    assert!(p.snapshot("uno", true, Some(4)).is_err());
-    assert!(p.snapshot("nano", true, None).is_err());
-    assert!(p.snapshot("nano", false, None).is_ok());
-    assert!(p.snapshot("--help", false, None).is_err());
+    assert!(p.snapshot(named("uno"), true, Some(4)).is_err());
+    assert!(p.snapshot(named("nano"), true, None).is_err());
+    assert!(p.snapshot(named("nano"), false, None).is_ok());
     let uno = Project::new("Circuit");
-    assert_eq!(uno.snapshot("uno", true, None).unwrap().requirement, embedded_lab::desktop::Requirement::Avr);
-    assert!(uno.snapshot("uno", true, Some(3)).is_err());
-    assert!(Project::new("Sketch").snapshot("uno", true, Some(5)).is_err());
+    assert_eq!(
+        uno.snapshot(named("uno"), true, None).unwrap().requirement,
+        embedded_lab::desktop::Requirement::Avr
+    );
+    assert!(uno.snapshot(named("uno"), true, Some(3)).is_err());
+    assert!(Project::new("Sketch").snapshot(named("uno"), true, Some(5)).is_err());
 }
 
 #[test]
@@ -276,8 +278,8 @@ fn bundled_gpio_examples_validate_and_round_trip() {
         let round = embedded_lab::desktop::describe(&serde_json::to_vec(&graph).unwrap()).unwrap();
         assert_eq!(round["graph"], graph, "{key}");
         assert_eq!(round["interactive"], plan, "{key}");
-        let snapshot = project.snapshot(board, true, None).unwrap();
-        assert_eq!(snapshot.board, board, "{key}");
+        let snapshot = project.snapshot(named(board), true, None).unwrap();
+        assert_eq!(snapshot.board.id, board, "{key}");
         let encoded = serde_json::to_string(&project).unwrap();
         assert_eq!(serde_json::from_str::<Project>(&encoded).unwrap(), project, "{key}");
         let mut saved = project.clone();
@@ -290,11 +292,10 @@ fn bundled_gpio_examples_validate_and_round_trip() {
 
 #[test]
 fn every_board_profile_project_round_trips() {
-    let labels = embedded_lab::desktop::board_labels();
-    assert_eq!(labels.len(), 28);
-    for (board, _) in labels {
+    assert_eq!(embedded_lab::desktop::all_boards().count(), 28);
+    for board in embedded_lab::desktop::all_boards() {
         let mut project = Project::new("GPIO LED");
-        let kind = embedded_lab::desktop::wiring_kind(&board).unwrap();
+        let kind = embedded_lab::desktop::wiring_kind(board.id).unwrap();
         let prefix = if kind.starts_with("ESP ") { "GPIO" } else { "D" };
         project.graph.as_mut().unwrap()["parts"]["uno"] = json!(&kind);
         for wire in project.graph.as_mut().unwrap()["wires"].as_array_mut().unwrap() {
@@ -310,7 +311,7 @@ fn every_board_profile_project_round_trips() {
         let encoded = serde_json::to_string(&project).unwrap();
         let decoded: Project = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, project, "{board}");
-        assert_eq!(decoded.snapshot(&board, true, None).unwrap().board, board, "{board}");
+        assert_eq!(decoded.snapshot(board, true, None).unwrap().board, board, "{board}");
     }
 }
 
@@ -319,35 +320,35 @@ fn local_trust_is_private_versioned_and_revocable() {
     let fixture = Fixture::new();
     let mut project = Project::new("Circuit");
     let book = fixture.book();
-    assert!(!book.trusted(&project, "uno"));
-    book.trust(&project, "uno").unwrap();
+    assert!(!book.trusted(&project, named("uno")));
+    book.trust(&project, named("uno")).unwrap();
     drop(book);
     let book = fixture.book();
-    assert!(book.trusted(&project, "uno"));
-    assert!(!book.trusted(&project, "esp32"));
+    assert!(book.trusted(&project, named("uno")));
+    assert!(!book.trusted(&project, named("esp32")));
     let mut edited = project.clone();
     edited.graph = None;
-    assert!(!book.trusted(&edited, "uno"));
+    assert!(!book.trusted(&edited, named("uno")));
     edited = project.clone();
     edited.files.get_mut("Untitled.ino").unwrap().push_str("// changed");
-    assert!(!book.trusted(&edited, "uno"));
+    assert!(!book.trusted(&edited, named("uno")));
     // No build uses these.
     edited = project.clone();
     edited.files.insert("README.md".into(), "text".into());
     edited.files.remove("AGENTS.md");
-    assert!(book.trusted(&edited, "uno"));
+    assert!(book.trusted(&edited, named("uno")));
     book.forget_trust(&project.name).unwrap();
-    assert!(!book.trusted(&project, "uno"));
+    assert!(!book.trusted(&project, named("uno")));
     let record = fixture.root().join(".rust-trust-Untitled");
     fs::write(&record, "broken").unwrap();
-    assert!(!book.trusted(&project, "uno"));
-    book.trust(&project, "uno").unwrap();
+    assert!(!book.trusted(&project, named("uno")));
+    book.trust(&project, named("uno")).unwrap();
     let moved = fixture.root().join("moved");
     fs::rename(&record, &moved).unwrap();
     symlink(&moved, &record).unwrap();
-    assert!(!book.trusted(&project, "uno"));
+    assert!(!book.trusted(&project, named("uno")));
     project.name = "../escape".into();
-    assert!(book.trust(&project, "uno").is_err());
+    assert!(book.trust(&project, named("uno")).is_err());
 }
 
 #[test]

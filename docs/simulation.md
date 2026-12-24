@@ -33,7 +33,11 @@ The [profile list](../src/boards.rs) has 19 AVR and 9 ESP32 profiles.
 
 ESP32 profiles: `esp32`, `esp32cam`, `nodemcu-32s`, `esp32doit-devkit-v1`,
 `lolin32`, `esp32s2`, `esp32s3`, `esp32c3`, `esp32c6`. Nano Every, Nano 33, Uno
-R4, ESP8266 and custom flash, PSRAM or partition options are unsupported.
+R4 and ESP8266 are unsupported.
+
+The [settings of a board](desktop.md#board-settings) do not reach the simulator.
+It always has 4 MB of flash, no PSRAM and Serial on UART0. App space stays if it
+fits into 4 MB. Otherwise a program gets 3 MB.
 
 ## Digital wiring
 

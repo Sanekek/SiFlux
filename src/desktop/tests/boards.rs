@@ -120,7 +120,7 @@ fn check_sketch(target: &Target) {
     );
     let data = json!({"board":profile.id,"source":source,"tabs":{},"simulate":true});
     let result = request(&Control::default(), &serde_json::to_vec(&data).unwrap()).unwrap();
-    assert_eq!(result["board"], profile.fqbn);
+    assert_eq!(result["board"], profile.fqbn());
     assert_eq!(result["measurement"]["verdict"], "pass", "{result}");
     let path = std::path::PathBuf::from(std::env::var_os("SIFLUX_TOOLS").unwrap())
         .join("runs")
@@ -145,6 +145,6 @@ fn check_sketch(target: &Target) {
     assert_eq!(manifest["flags"]["F_CPU"], format!("{hz}L"));
     assert_eq!(manifest["observation"]["score_from_cycle"], hz / 2);
     assert_eq!(manifest["summary"]["measured"], result["measurement"]["measured"]);
-    assert_eq!(manifest["board"], profile.fqbn);
+    assert_eq!(manifest["board"], profile.fqbn());
     assert_eq!(manifest["build_args"], result["build_args"]);
 }

@@ -6,16 +6,16 @@ fn build_profiles() {
     let mut targets = std::collections::BTreeSet::new();
     for board in crate::boards::all() {
         assert!(ids.insert(board.id));
-        assert!(targets.insert(board.fqbn));
-        assert_eq!(&board.args(&[])[5..7], &["--fqbn", board.fqbn]);
+        assert!(targets.insert(board.fqbn()));
+        assert_eq!(board.args(&[])[5..7], ["--fqbn".into(), board.fqbn()]);
         if let Pins::Esp32(_) = board.pins {
-            assert_eq!(board.fqbn, format!("esp32:esp32:{}", board.id));
-            assert_eq!(board.flash_limit, if board.id == "esp32cam" { 3145728 } else { 1310720 });
+            assert_eq!(board.fqbn(), format!("esp32:esp32:{}", board.id));
+            assert_eq!(board.flash_limit(), if board.id == "esp32cam" { 3145728 } else { 1310720 });
             continue;
         }
-        assert!(board.fqbn.starts_with("arduino:avr:"));
+        assert!(board.fqbn().starts_with("arduino:avr:"));
         assert_eq!(
-            board.flash_limit,
+            board.flash_limit(),
             match board.id {
                 "uno" => 32256,
                 "mega2560" => 253952,

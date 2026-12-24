@@ -364,7 +364,7 @@ fn build_errors_are_marked_and_stepped_through() {
     app.project.files.insert("motor.h".into(), "a\nbaz x;\n".into());
     let log = "<sketch>/blink.ino:2:2: error: no bar\n<sketch>/motor.h:2:5: error: no x\n\
         <sketch>/blink.ino:1:10: error: no foo\n<sketch>/blink.ino:3:1: warning: odd\n<sketch>/gone.h:1:1: error: ?";
-    app.monitor.pretend_result(&app.project, &app.board, json!({"error":"failed","log":log}));
+    app.monitor.pretend_result(&app.project, app.board(), json!({"error":"failed","log":log}));
     app.mark_build();
     let mut steps = Vec::new();
     for back in [false, false, false, false, true] {
@@ -396,13 +396,13 @@ fn build_errors_are_marked_and_stepped_through() {
     assert!(app.notice.starts_with("1 of 2 · no bar"), "{}", app.notice);
     app.monitor.pretend_result(
         &app.project,
-        &app.board,
+        app.board(),
         json!({"compiler_output":"<sketch>/blink.ino:3:1: warning: odd"}),
     );
     app.mark_build();
     app.next_problem(false);
     assert_eq!(app.notice, "1 of 1 · odd");
-    app.monitor.pretend_result(&app.project, &app.board, json!({"compiler_output":""}));
+    app.monitor.pretend_result(&app.project, app.board(), json!({"compiler_output":""}));
     app.mark_build();
     app.next_problem(false);
     assert!(app.notice.contains("No errors"));
@@ -413,7 +413,7 @@ fn build_errors_are_marked_in_the_column_that_the_compiler_of_the_board_means() 
     for (board, column) in [("uno", 2), ("mega2560", 2), ("esp32", 9), ("nodemcu-32s", 9), ("lolin32", 9)] {
         let (_fixture, mut app, ctx) = code("|int a;\n\tbar();\n");
         let log = format!("<sketch>/blink.ino:2:{column}: error: no bar");
-        app.monitor.pretend_result(&app.project, board, json!({"error":"failed","log":log}));
+        app.monitor.pretend_result(&app.project, named(board), json!({"error":"failed","log":log}));
         app.mark_build();
         app.next_problem(false);
         frame(&mut app, &ctx, vec![]);

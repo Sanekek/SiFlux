@@ -123,7 +123,7 @@ fn runs_with_breakpoints_or_a_first_step_use_the_debugger() {
                 Some(snapshot.debug)
             }
             // The compiler is not installed here, which comes before the question of trust.
-            Some(Dialog::Setup(_)) => app.project.snapshot_live(&app.board, None).ok().map(|_| None),
+            Some(Dialog::Setup(_)) => app.project.snapshot_live(app.board(), None).ok().map(|_| None),
             _ => None,
         }
     };
@@ -134,11 +134,11 @@ fn runs_with_breakpoints_or_a_first_step_use_the_debugger() {
     app.toggle_breakpoint("gone.cpp", 1);
     // Where the engine can debug, it accepts the request.
     let snapshot = app.project.snapshot_live(
-        "uno",
+        app.board(),
         Some(crate::debugger::Launch { breakpoints: [at(8)].into(), first: Some(Command::Over) }),
     );
     assert_eq!(snapshot.unwrap().requirement, embedded_lab::desktop::Requirement::Avr);
-    app.board = "esp32".into();
+    app.select_board(named("esp32")).unwrap();
     app.notice.clear();
     press(&mut app, &ctx, key(Key::F10, Modifiers::NONE));
     assert!(app.dialog.is_none() && app.notice.contains("AVR boards"), "{}", app.notice);
@@ -263,7 +263,7 @@ fn a_sketch_stops_steps_and_resumes_in_the_window() {
     };
     app.toggle_breakpoint("blink.ino", 7);
     let launch = crate::debugger::Launch { breakpoints: [at(7)].into(), first: Some(Command::Over) };
-    let snapshot = app.project.snapshot_live("uno", Some(launch)).unwrap();
+    let snapshot = app.project.snapshot_live(named("uno"), Some(launch)).unwrap();
     app.start_build(&ctx, snapshot);
     let line = |app: &App| app.debugger.line("blink.ino").map(|(line, _)| line);
     wait(&mut app, "setup", &|app| line(app) == Some(4));

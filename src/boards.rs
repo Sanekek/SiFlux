@@ -1,5 +1,8 @@
-//! Fixed Arduino AVR 1.8.8 and ESP32 3.3.12 profiles. Only the short ID crosses the build request boundary.
-use serde::{Deserialize, Serialize};
+//! Fixed Arduino AVR 1.8.8 and ESP32 3.3.12 profiles. Only the short ID and settings that a board has cross
+//! the build request boundary.
+mod settings;
+use settings::Settings;
+pub use settings::{Choice, Setting};
 
 /// Boards that share an Arduino core. Where families differ, use `match` without a catch-all. Then the
 /// compiler lists the places that a new family needs.
@@ -35,7 +38,7 @@ impl Family {
 }
 
 /// Which chip pins the Arduino numbers of an AVR board mean.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Layout {
     Standard,
     Eight,
@@ -44,23 +47,24 @@ pub(crate) enum Layout {
     Micro,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pins {
     Avr(Layout),
     Esp32(u16), // Application image chip ID
 }
 
-#[derive(Clone, Copy, PartialEq, Serialize)]
-pub(crate) struct Board {
+/// One that SiFlux can build for, with the settings of the one that the user has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Board {
     pub id: &'static str,
     pub name: &'static str,
     pub processor: &'static str,
-    #[serde(skip)]
-    pub fqbn: &'static str,
-    #[serde(skip)]
-    pub flash_limit: u64,
-    #[serde(skip)]
-    pub pins: Pins,
+    /// What Arduino CLI calls it without settings.
+    arduino: &'static str,
+    /// Room for a program without settings.
+    flash: u64,
+    pub(crate) pins: Pins,
+    settings: Settings,
 }
 
 impl Board {
@@ -70,12 +74,10 @@ impl Board {
             Pins::Esp32(_) => Family::Esp32,
         }
     }
-}
 
-impl<'de> Deserialize<'de> for Board {
-    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
-        let id = String::deserialize(input)?;
-        find(&id).ok_or_else(|| serde::de::Error::custom("Unknown board or processor"))
+    /// The name and the processor, which tells boards with the same name apart.
+    pub fn label(self) -> String {
+        format!("{} {}", self.name, self.processor).trim_end().into()
     }
 }
 
@@ -89,22 +91,22 @@ const fn profile(
     id: &'static str,
     name: &'static str,
     processor: &'static str,
-    fqbn: &'static str,
-    flash_limit: u64,
+    arduino: &'static str,
+    flash: u64,
     pins: Pins,
 ) -> Board {
-    Board { id, name, processor, fqbn, flash_limit, pins }
+    Board { id, name, processor, arduino, flash, pins, settings: Settings::STANDARD }
 }
 
 pub(crate) const UNO: Board =
     profile("uno", "Arduino Uno", "", "arduino:avr:uno", 32256, Pins::Avr(Layout::Standard));
 
 /// Every board. Only this and [`find`] read the list.
-pub(crate) fn all() -> impl Iterator<Item = Board> {
+pub fn all() -> impl Iterator<Item = Board> {
     BOARDS.iter().copied()
 }
 
-pub(crate) fn find(id: &str) -> Option<Board> {
+pub fn find(id: &str) -> Option<Board> {
     all().find(|board| board.id == id)
 }
 

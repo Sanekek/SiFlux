@@ -142,7 +142,7 @@ fn jumps_lead_to_a_name_and_back() {
 #[test]
 fn edits_of_the_code_helper_are_the_users_own_and_fit_the_text() {
     let (_fixture, mut app, ctx) = open(CODE, "led");
-    app.book.trust(&app.project, "uno").unwrap();
+    app.book.trust(&app.project, named("uno")).unwrap();
     app.keep_trust();
     app.vouch();
     let main = app.active.clone();

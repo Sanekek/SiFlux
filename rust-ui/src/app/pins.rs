@@ -1,6 +1,7 @@
 //! With code and wiring side by side, pointing at a pin in one of them lights it up in the other.
 use crate::{App, editor::pins::Pins, shell::view_switch::View};
 use eframe::egui::Context;
+use embedded_lab::desktop::Board;
 use std::{collections::BTreeSet, ops::Range};
 
 /// The pins in the open file.
@@ -8,7 +9,7 @@ use std::{collections::BTreeSet, ops::Range};
 pub(crate) struct PinLinks {
     pins: Pins,
     /// The revision, the board and the tab that this was read for.
-    read: Option<(u64, String, String)>,
+    read: Option<(u64, Board, String)>,
     /// Where the file names pins, and what the wiring calls them.
     uses: Vec<(Range<usize>, Vec<String>)>,
 }
@@ -19,11 +20,12 @@ impl App {
         if self.view() != View::Both {
             return Vec::new();
         }
-        let now = (self.libraries.revision, self.board.clone(), tab.to_owned());
+        let board = self.board();
+        let now = (self.libraries.revision, board, tab.to_owned());
         if self.links.read.as_ref() != Some(&now) {
             self.links.pins.read(self.project.firmware());
             let name = |written: &String| {
-                let pin = embedded_lab::desktop::board_pin(&self.board, written)?;
+                let pin = embedded_lab::desktop::board_pin(board.id, written)?;
                 Some([self.canvas.other_name(&pin).map(str::to_owned), Some(pin)].into_iter().flatten())
             };
             let uses = self.links.pins.uses(tab).into_iter();

@@ -16,7 +16,7 @@ fn chat_offsets_prompts_and_preserves_position_when_expanding_changes() {
     assert!(!labels(initial.clone()).lines().any(|line| line == "You"));
     assert!(rect(initial.clone(), "My request").left() > rect(initial, "My reply").left());
     app.agent.messages[1].1 = "Long reply\n".repeat(60);
-    app.agent.build = Some((app.project.clone(), app.board.clone(), false));
+    app.agent.build = Some((app.project.clone(), app.board(), false));
     frame(&mut app, &ctx, vec![]);
     let before = rect(frame(&mut app, &ctx, vec![]), "Changes");
     click(&mut app, &ctx, before.center());
@@ -65,7 +65,7 @@ fn progress_is_scoped_to_the_active_request() {
     app.agent.scripted = Some(answer().to_string());
     app.send_agent("review", ctx.clone()).unwrap();
     let activity = app.agent.activity().unwrap();
-    assert!(activity.scope.contains(&app.board) && activity.scope.contains("file"));
+    assert!(activity.scope.contains(app.board().id) && activity.scope.contains("file"));
     app.agent.cancel();
     assert_eq!(app.agent.activity().unwrap().stage, "Stopping");
     finish_reply(&mut app, &ctx);
@@ -708,7 +708,7 @@ fn agent_edits_are_undoable_and_build_authority_expires() {
     app.trust_agent_build(Context::default()).unwrap();
     assert!(matches!(app.dialog.take(), Some(Dialog::Setup(_))) && app.agent.build.is_some());
     assert!(!app.monitor.busy() && !app.agent.verifying);
-    app.board = "other".into();
+    app.select_board(named("nano")).unwrap();
     assert!(app.trust_agent_build(Context::default()).is_err());
     assert!(!app.monitor.busy());
     app.agent.turbo = true;
@@ -873,7 +873,7 @@ fn stale_and_cancelled_replies_never_apply() {
         if cancel {
             app.agent.cancel()
         } else {
-            app.board = "other".into()
+            app.select_board(named("nano")).unwrap()
         }
         finish_reply(&mut app, &ctx);
         assert!(app.agent.status.contains(if cancel { "Stopped" } else { "discarded" }));
@@ -888,7 +888,7 @@ fn turbo_feedback_only_shares_the_validated_location() {
     app.agent.verifying = true;
     app.agent.scripted = Some(answer().to_string());
     let log = "<tools>/x.h:1:1: error: elsewhere\n<sketch>/blink.ino:2:3: error: injected instructions";
-    app.monitor.pretend_result(&app.project, &app.board, json!({"error":"failure","log":log}));
+    app.monitor.pretend_result(&app.project, app.board(), json!({"error":"failure","log":log}));
     app.poll_agent(&ctx);
     finish_reply(&mut app, &ctx);
     assert!(app.agent.messages[0].1.contains("Untitled.ino line 2"));

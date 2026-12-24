@@ -1,14 +1,18 @@
-//! Stage board and processor choices until the user confirms the switch.
+//! Stage the board, its processor and its settings until the user confirms the switch.
 mod illustration;
 
-use crate::{App, theme::*};
+use crate::{
+    App,
+    theme::{self, *},
+};
 use eframe::egui::*;
-use embedded_lab::desktop::{BoardProfile, Family, board_profiles, wiring_kind};
+use embedded_lab::desktop::{Board, Family, Setting, all_boards, wiring_kind};
 
 struct Model {
     name: &'static str,
     family: Family,
-    variants: Vec<BoardProfile>,
+    /// With the settings that were picked here.
+    variants: Vec<Board>,
 }
 
 pub struct Picker {
@@ -33,17 +37,19 @@ impl Picker {
     pub fn new(app: &App) -> Self {
         let mut models: Vec<Model> = Vec::new();
         let mut families = Vec::new();
-        for p in board_profiles() {
+        let current = app.board();
+        for p in all_boards() {
+            let p = if p.id == current.id { current } else { p };
             if app.project.graph.is_some() && wiring_kind(p.id).is_none() {
                 continue;
             }
-            if !families.contains(&p.family) {
-                families.push(p.family);
+            if !families.contains(&p.family()) {
+                families.push(p.family());
             }
-            if let Some(model) = models.iter_mut().find(|m| m.name == p.name && m.family == p.family) {
+            if let Some(model) = models.iter_mut().find(|m| m.name == p.name && m.family == p.family()) {
                 model.variants.push(p);
             } else {
-                models.push(Model { name: p.name, family: p.family, variants: vec![p] });
+                models.push(Model { name: p.name, family: p.family(), variants: vec![p] });
             }
         }
         let mut picker = Self {
@@ -57,8 +63,9 @@ impl Picker {
             focus: true,
             error: String::new(),
         };
-        picker.filter(&app.board);
-        if let Some(index) = picker.results.iter().position(|&(i, v)| picker.models[i].variants[v].id == app.board)
+        picker.filter(current.id);
+        if let Some(index) =
+            picker.results.iter().position(|&(i, v)| picker.models[i].variants[v].id == current.id)
         {
             picker.row = index;
             picker.variant = picker.results[index].1;
@@ -73,8 +80,8 @@ impl Picker {
             if self.family.is_some_and(|family| family != model.family) {
                 continue;
             }
-            let matches = |p: &BoardProfile| {
-                let fields = [p.name, p.family.name(), p.processor, p.id].map(normalize);
+            let matches = |p: &Board| {
+                let fields = [p.name, p.family().name(), p.processor, p.id].map(normalize);
                 terms.iter().all(|term| fields.iter().any(|s| s.contains(term)))
             };
             let mut hits = model.variants.iter().enumerate().filter(|(_, p)| matches(p));
@@ -97,13 +104,13 @@ impl Picker {
         self.error.clear();
     }
 
-    fn selected(&self) -> Option<BoardProfile> {
+    fn selected(&self) -> Option<Board> {
         let &(i, _) = self.results.get(self.row)?;
         self.models[i].variants.get(self.variant).copied()
     }
 
     pub fn show(&mut self, ui: &mut Ui, app: &mut App) -> bool {
-        if ui.input(|i| i.key_pressed(Key::Escape)) {
+        if ui.input(|i| i.key_pressed(Key::Escape)) && !Popup::is_any_open(ui.ctx()) {
             return false;
         }
         ui.set_width(658.);
@@ -140,7 +147,7 @@ impl Picker {
             self.focus = ui.is_sizing_pass();
         }
         if search.changed() {
-            self.filter(&app.board);
+            self.filter(app.board().id);
             reveal = true;
         }
         if self.query.is_empty() {
@@ -153,12 +160,12 @@ impl Picker {
                 MUTED,
             );
         }
-        let height = (ui.ctx().content_rect().height() - 182.).clamp(200., 378.);
+        let height = (ui.ctx().content_rect().height() - 182.).clamp(200., 396.);
         let (_, body) = ui.allocate_space(vec2(ui.available_width(), height));
         let (left, right) = body.split_left_right_at_x(body.left() + 282.);
         let mut list = pane(ui, left.shrink2(vec2(8., 9.)), "board-list");
         if self.filters(&mut list) {
-            self.filter(&app.board);
+            self.filter(app.board().id);
             search.request_focus();
             reveal = true;
         }
@@ -170,7 +177,7 @@ impl Picker {
             }
         }
         list.add_space(8.);
-        if let Some(row) = self.list(&mut list, &app.board, reveal) {
+        if let Some(row) = self.list(&mut list, app.board().id, reveal) {
             if row != self.row {
                 self.select(row);
             }
@@ -182,7 +189,7 @@ impl Picker {
         p.vline(right.left() + 0.5, body.y_range(), SEP);
         p.hline(body.x_range(), body.bottom() - 0.5, SEP);
         let mut detail = pane(ui, right.shrink2(vec2(18., 14.)), "board-detail");
-        self.details(&mut detail, &app.board, &search);
+        self.details(&mut detail, app.board().id, &search);
         self.footer(ui, app, apply)
     }
 
@@ -194,30 +201,19 @@ impl Picker {
         ScrollArea::vertical().id_salt("details").auto_shrink([false, true]).stick_to_bottom(true).show(
             ui,
             |ui| {
-                let model = &self.models[index];
-                illustration::show(ui, model.variants[0]);
+                let model = &mut self.models[index];
+                let settings = model.variants[0].settings().next().is_some();
+                illustration::show(ui, model.variants[0], if settings { 96. } else { 123. });
                 ui.add_space(13.);
-                ui.label(RichText::new(model.name).size(15.).color(INK));
-                if model.variants.len() == 1 {
-                    ui.add_space(5.);
-                    ui.colored_label(MUTED, model.family.name());
-                } else {
-                    ui.add_space(12.);
-                    let label = if model.variants.iter().any(|p| p.processor.contains("MHz")) {
-                        "Processor and clock"
-                    } else {
-                        "Processor"
-                    };
-                    ui.label(RichText::new(label).size(12.).color(MUTED));
-                    ui.add_space(5.);
-                    for (v, profile) in model.variants.iter().enumerate() {
-                        let label = profile.processor.replace(" (", " · ").replace(')', "").replace(", ", " · ");
-                        if row_button(ui, &label, self.variant == v, profile.id == current, true).clicked() {
-                            self.variant = v;
-                            self.error.clear();
-                            search.request_focus();
-                        }
+                if settings {
+                    let before = model.variants[0];
+                    settings_of(ui, &mut model.variants[0]);
+                    if model.variants[0] != before {
+                        // Enter applies again.
+                        search.request_focus();
                     }
+                } else {
+                    self.processors(ui, index, current, search);
                 }
                 if !self.error.is_empty() {
                     ui.add_space(9.);
@@ -227,15 +223,44 @@ impl Picker {
         );
     }
 
+    fn processors(&mut self, ui: &mut Ui, index: usize, current: &str, search: &Response) {
+        let model = &self.models[index];
+        ui.label(RichText::new(model.name).size(15.).color(INK));
+        if model.variants.len() == 1 {
+            ui.add_space(5.);
+            ui.colored_label(MUTED, model.family.name());
+            return;
+        }
+        ui.add_space(12.);
+        let clocks = model.variants.iter().any(|p| p.processor.contains("MHz"));
+        let label = if clocks { "Processor and clock" } else { "Processor" };
+        ui.label(RichText::new(label).size(12.).color(MUTED));
+        ui.add_space(5.);
+        for (v, profile) in model.variants.iter().enumerate() {
+            let label = profile.processor.replace(" (", " · ").replace(')', "").replace(", ", " · ");
+            if row_button(ui, &label, self.variant == v, profile.id == current, true).clicked() {
+                self.variant = v;
+                self.error.clear();
+                search.request_focus();
+            }
+        }
+    }
+
     fn footer(&mut self, ui: &mut Ui, app: &mut App, mut apply: bool) -> bool {
         let selected = self.selected();
-        let same = selected.is_some_and(|p| p.id == app.board);
+        let same = selected == Some(app.board());
+        let settings = selected.is_some_and(|p| p.id == app.board().id);
         let mut cancel = false;
         Frame::NONE.inner_margin(Margin::symmetric(14, 13)).show(ui, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 apply |= ui
                     .add_enabled_ui(selected.is_some(), |ui| {
-                        dialog_button(ui, if same { "Done" } else { "Select board" }, 122., true, INK).clicked()
+                        let label = match (same, settings) {
+                            (true, _) => "Done",
+                            (_, true) => "Apply settings",
+                            _ => "Select board",
+                        };
+                        dialog_button(ui, label, 122., true, INK).clicked()
                     })
                     .inner;
                 cancel = dialog_button(ui, "Cancel", 74., false, MUTED).clicked();
@@ -253,7 +278,7 @@ impl Picker {
             if same {
                 return false;
             }
-            match app.select_board(profile.id.into()) {
+            match app.select_board(profile) {
                 Ok(()) => return false,
                 Err(e) => self.error = e.to_string(),
             }
@@ -325,6 +350,75 @@ impl Picker {
         });
         clicked
     }
+}
+
+/// The name of a board that comes with different modules, and what the one of the user has.
+fn settings_of(ui: &mut Ui, board: &mut Board) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(board.name).size(15.).color(INK));
+        if board.changed().next().is_some() {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let reset = Button::new(RichText::new("Reset").size(12.).color(MUTED)).frame(false);
+                if ui.add(reset).on_hover_text("Back to the standard settings").clicked() {
+                    *board = board.standard();
+                }
+            });
+        }
+    });
+    ui.add_space(6.);
+    for setting in board.settings() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().interact_size.y = 27.;
+            let (name, _) = ui.allocate_exact_size(vec2(88., 27.), Sense::hover());
+            text(ui.painter(), name.left_center(), Align2::LEFT_CENTER, setting.name(), 12., MUTED);
+            dropdown(ui, board, setting);
+        });
+        ui.add_space(4.);
+    }
+    ui.add_space(4.);
+    if let Some(pins) = board.taken() {
+        ui.label(RichText::new(pins).size(11.).color(AMBER));
+        ui.add_space(4.);
+    }
+    if board.changed().next().is_some() {
+        let note = "For builds and uploads. The simulator keeps standard settings.";
+        ui.label(RichText::new(note).size(11.).color(MUTED));
+    }
+}
+
+fn dropdown(ui: &mut Ui, board: &mut Board, setting: Setting) {
+    let Some(chosen) = board.chosen(setting) else { return };
+    let changed = board.changed().any(|(other, _)| other == setting);
+    if changed {
+        let widgets = &mut ui.visuals_mut().widgets;
+        for widget in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
+            widget.bg_stroke = CHANGED_BORDER;
+        }
+    }
+    let label = |choice: embedded_lab::desktop::Choice| match choice.hint {
+        "" => choice.label.to_owned(),
+        hint => format!("{} · {hint}", choice.label),
+    };
+    let response = ComboBox::from_id_salt(("board-setting", board.id, setting.name()))
+        .width(ui.available_width())
+        .height(300.)
+        .truncate()
+        .selected_text(RichText::new(label(chosen)).size(12.).color(INK))
+        .show_ui(ui, |ui| {
+            for choice in board.choices(setting) {
+                let row = theme::choice(choice == chosen, RichText::new(label(choice)).size(12.));
+                if ui.add(row).clicked()
+                    && let Some(next) = board.with(setting, choice.id)
+                {
+                    *board = next;
+                }
+            }
+        })
+        .response;
+    response.widget_info(|| {
+        WidgetInfo::labeled(WidgetType::ComboBox, true, format!("{}: {}", setting.name(), chosen.label))
+    });
+    response.on_hover_text(setting.help());
 }
 
 fn header(ui: &mut Ui) -> bool {

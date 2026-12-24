@@ -64,10 +64,10 @@ pub(crate) const fn upload_spec(id: &str) -> Option<UploadSpec> {
 pub(crate) fn prepare(board: Board, hex: &[u8], flash: &[u8]) -> Result<Value> {
     let spec = upload_spec(board.id).ok_or("Unsupported upload profile")?;
     let mcu = spec.mcu;
-    if flash.is_empty() || !flash.len().is_multiple_of(2) || flash.len() as u64 > board.flash_limit {
+    if flash.is_empty() || !flash.len().is_multiple_of(2) || flash.len() as u64 > board.flash_limit() {
         return Err("AVR application must fit below the bootloader and contain whole words".into());
     }
-    if hex.len() as u64 > 4 * board.flash_limit || !hex.is_ascii() {
+    if hex.len() as u64 > 4 * board.flash_limit() || !hex.is_ascii() {
         return Err("Invalid or oversized AVR HEX file".into());
     }
 
@@ -124,7 +124,7 @@ pub(crate) fn prepare(board: Board, hex: &[u8], flash: &[u8]) -> Result<Value> {
         return Err("Incomplete AVR HEX application".into());
     }
     Ok(json!({
-        "schema": 1, "board": board.fqbn, "mcu": mcu,
+        "schema": 1, "board": board.fqbn(), "mcu": mcu,
         "hex_sha256": sha(hex), "chip_erase": false,
         "regions": [{"memory": "flash", "role": "application",
             "bytes_half_open": [0, offset], "sha256": sha(flash)}]

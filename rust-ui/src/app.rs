@@ -24,7 +24,7 @@ use crate::{
 };
 use dialogs::Dialog;
 use eframe::egui::*;
-use embedded_lab::desktop::{Family, debug::Command as Step};
+use embedded_lab::desktop::{Board, Family, debug::Command as Step};
 use std::time::{Duration, Instant};
 
 // Prefer the path the app was launched from. /proc/self/exe can point at a
@@ -107,9 +107,10 @@ pub struct App {
     pub trail: code::Trail,
     pub debugger: Debugger,
     pub active: String,
-    pub board: String,
-    pub sketch_board: String,
-    pub profiles: Vec<(String, String)>,
+    /// The one that was picked last, for new sketches and for folders that do not say theirs.
+    pub sketch_board: Board,
+    /// What the open project got because its folder does not say.
+    assumed_board: Option<Board>,
     pub wiring: bool,
     pub canvas: Canvas,
     pub sound: canvas::Buzzer,
@@ -142,7 +143,7 @@ pub struct App {
 impl App {
     pub fn new(book: Result<Book>) -> Result<Self> {
         let book = book?;
-        let project = Project::new("Sketch");
+        let project = Project { board: Some(Board::default()), ..Project::new("Sketch") };
         let mut app = Self {
             panes: Default::default(),
             agent: Default::default(),
@@ -161,9 +162,8 @@ impl App {
             links: Default::default(),
             trail: Default::default(),
             debugger: Debugger::default(),
-            board: "uno".into(),
-            sketch_board: "uno".into(),
-            profiles: embedded_lab::desktop::board_labels(),
+            sketch_board: Board::default(),
+            assumed_board: None,
             wiring: false,
             canvas: Canvas::default(),
             sound: canvas::Buzzer::default(),
@@ -267,17 +267,32 @@ impl App {
         }
     }
     pub fn dirty(&self) -> bool {
-        self.project != self.clean
+        self.project.board != self.clean.board.or(self.assumed_board) || !self.project.same_work(&self.clean)
+    }
+    /// The board to build for, with its settings.
+    pub fn board(&self) -> Board {
+        self.project.target().unwrap_or(self.sketch_board)
+    }
+    /// The board is not a part of the edit, so another one does not stand in the way.
+    pub(crate) fn can_undo_edit(&self) -> bool {
+        self.undo_review.as_ref().is_some_and(|(_, after)| after.same_work(&self.project))
+    }
+    pub(crate) fn undo_edit(&mut self) {
+        if let Some((old, _)) = self.undo_review.take() {
+            let result = self.install(Project { board: self.project.board, ..old });
+            self.report(result);
+        }
     }
     pub fn stale(&self) -> bool {
-        self.monitor.source.as_ref().is_some_and(|(p, b)| !p.builds_like(&self.project) || b != &self.board)
+        self.monitor.source.as_ref().is_some_and(|(p, b)| !p.builds_like(&self.project) || *b != self.board())
     }
     pub fn report(&mut self, r: Result<()>) {
         if let Err(e) = r {
             self.notice = e.to_string();
         }
     }
-    pub fn install(&mut self, p: Project) -> Result<()> {
+    pub fn install(&mut self, mut p: Project) -> Result<()> {
+        p.board = p.board.or_else(|| p.target()).or(Some(self.sketch_board));
         let standalone = p.standalone_only();
         self.canvas = p.check()?.map(Canvas::from_description).unwrap_or_default();
         self.canvas.standalone_only = standalone;
@@ -285,16 +300,9 @@ impl App {
         self.active = p.main();
         self.wiring = p.graph.is_some();
         if self.wiring {
-            self.board = p
-                .graph
-                .as_ref()
-                .and_then(|g| g["parts"]["uno"].as_str())
-                .and_then(embedded_lab::desktop::wiring_board)
-                .unwrap_or("uno")
-                .into();
             self.panes.section = 0;
         } else {
-            self.board.clone_from(&self.sketch_board);
+            self.sketch_board = p.board.unwrap_or(self.sketch_board);
             if self.panes.section == 0 {
                 self.panes.section = 2;
             }
@@ -313,6 +321,7 @@ impl App {
     pub fn replace(&mut self, p: Project, saved: bool) -> Result<()> {
         self.editor.reset();
         self.trail = Default::default();
+        let board = p.board;
         self.install(p)?;
         // A download belongs to the project it was started in.
         self.catalog.cancel();
@@ -320,6 +329,10 @@ impl App {
         self.debugger.clear();
         self.saved = saved;
         self.clean = self.project.clone();
+        if saved {
+            self.clean.board = board;
+        }
+        self.assumed_board = self.project.board;
         self.disk = saved.then(|| self.book.stamp(&self.project.name).ok()).flatten();
         self.vouch();
         self.reset_monitor(self.wiring);
@@ -332,10 +345,11 @@ impl App {
         self.book.recoverable(None)
     }
     pub fn new_project(&mut self, kind: &str) {
-        let mut project = Project::new_for(kind, Some(&self.board));
+        let mut project = Project::new_for(kind, Some(self.board().id));
+        project.board = Some(self.board());
         if kind == "Analog"
-            && let Some(board) = embedded_lab::desktop::wiring_kind(&self.board)
-            && embedded_lab::desktop::family(&self.board) == Some(Family::Avr)
+            && let Some(board) = embedded_lab::desktop::wiring_kind(self.board().id)
+            && self.board().family() == Family::Avr
             && let Some(graph) = &mut project.graph
         {
             graph["parts"]["uno"] = board.as_str().into();
@@ -351,7 +365,7 @@ impl App {
         }
         if kind == "Circuit"
             && let Some(g) = &mut project.graph
-            && let Some(part) = embedded_lab::desktop::wiring_kind(&self.board)
+            && let Some(part) = embedded_lab::desktop::wiring_kind(self.board().id)
         {
             g["parts"]["uno"] = part.into();
         }
@@ -380,6 +394,8 @@ impl App {
     }
     pub fn save(&mut self, as_new: Option<&str>) -> Result<()> {
         let mut notice = "Saved".to_owned();
+        // Every saved project says which board it is for.
+        self.project.board = Some(self.board());
         if let Some(name) = as_new {
             let mut copy = self.project.clone();
             copy.rename(name.trim_end_matches(".ino"))?;
@@ -434,19 +450,19 @@ impl App {
         if !self.finish_fields() {
             return;
         }
-        let snapshot = self.project.snapshot(&self.board, simulate, probe);
+        let snapshot = self.project.snapshot(self.board(), simulate, probe);
         self.begin_snapshot(ctx, snapshot);
     }
     pub fn run_live(&mut self, ctx: &Context, debug: Option<Launch>) {
         if !self.finish_fields() {
             return;
         }
-        let snapshot = self.project.snapshot_live(&self.board, debug);
+        let snapshot = self.project.snapshot_live(self.board(), debug);
         self.begin_snapshot(ctx, snapshot);
     }
     pub fn begin_snapshot(&mut self, ctx: &Context, snapshot: Result<Snapshot>) {
         // Say what is missing before asking anyone to trust a project.
-        match snapshot.and_then(|b| Ok((self.has_tools(&b.board)?, b))) {
+        match snapshot.and_then(|b| Ok((self.has_tools(b.board)?, b))) {
             Ok((true, b)) => self.approve_build(ctx, b),
             Ok((false, _)) => {}
             Err(e) => self.notice = e.to_string(),
@@ -457,9 +473,9 @@ impl App {
         if let Some(Dialog::Setup(status)) = &mut self.dialog { status.stays_open() } else { false }
     }
     /// Whether the tools for a board are there. If not, this opens the setup.
-    pub fn has_tools(&mut self, board: &str) -> Result<bool> {
-        embedded_lab::desktop::check_build(board)?;
-        let Some(family) = embedded_lab::desktop::family(board) else { return Ok(true) };
+    pub fn has_tools(&mut self, board: Board) -> Result<bool> {
+        embedded_lab::desktop::check_build(board.id)?;
+        let family = board.family();
         let status = setup::Status::for_family(&self.book, family);
         let ready = status.ready(family);
         if !ready {
@@ -492,7 +508,7 @@ impl App {
         }
     }
     pub fn matches_snapshot(&self, snapshot: &Snapshot) -> bool {
-        self.board == snapshot.board && self.project == snapshot.project
+        self.board() == snapshot.board && self.project == snapshot.project
     }
     pub fn shortcuts(&mut self, ctx: &Context) {
         let idle = !self.monitor.busy();

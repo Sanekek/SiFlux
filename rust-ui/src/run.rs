@@ -6,7 +6,7 @@ use crate::{
 };
 use eframe::egui::*;
 use embedded_lab::desktop::{
-    Operation,
+    Board, Operation,
     debug::{Command, Position, State},
     replay,
 };
@@ -192,7 +192,7 @@ pub struct Monitor {
     pub show: bool,
     pub tab: usize,
     pub live_plain: bool,
-    pub source: Option<(Project, String)>,
+    pub source: Option<(Project, Board)>,
     uart: (u64, Vec<u8>),
     build: build_view::BuildView,
     pub jump: Option<(String, usize)>,
@@ -340,8 +340,8 @@ impl Monitor {
     }
     /// Look like a finished run with this result.
     #[cfg(test)]
-    pub fn pretend_result(&mut self, project: &Project, board: &str, result: Value) {
-        self.source = Some((project.clone(), board.into()));
+    pub fn pretend_result(&mut self, project: &Project, board: Board, result: Value) {
+        self.source = Some((project.clone(), board));
         self.finish(result);
     }
     fn debug_run(&mut self) -> Option<(&Operation, &mut DebugRun)> {

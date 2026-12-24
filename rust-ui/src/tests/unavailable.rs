@@ -19,7 +19,7 @@ fn settle(app: &mut App, ctx: &Context) -> String {
 fn esp32_builds_explain_what_is_missing() {
     let (_fixture, mut app, ctx) = desktop();
     app.new_project("Blink");
-    app.select_board("esp32".into()).unwrap();
+    app.select_board(named("esp32")).unwrap();
     let project = app.project.clone();
     app.ask_build(&ctx, true, None);
     assert!(app.notice.contains(WHY) && app.dialog.is_none(), "{}", app.notice);
@@ -32,7 +32,7 @@ fn esp32_builds_explain_what_is_missing() {
     assert!(app.project.files[&app.active] == "// edited\n" && app.agent.build.is_none());
     assert!(app.agent.status.contains(WHY), "{}", app.agent.status);
     // The engine refuses too, whatever the window does.
-    let snapshot = app.project.snapshot("esp32", false, None).unwrap();
+    let snapshot = app.project.snapshot(named("esp32"), false, None).unwrap();
     let result = embedded_lab::desktop::Operation::default().run(&snapshot.bytes);
     assert!(result["error"].as_str().unwrap().contains(WHY), "{result}");
 }

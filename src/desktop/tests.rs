@@ -394,6 +394,56 @@ fn compile_esp32() {
     eprintln!("{board} {} {}", result["run"], result["flash_bytes"]);
 }
 
+/// The settings must reach the compiler, the layout and the bootloader. The build checks the last two.
+#[test]
+#[ignore = "simulator esp32: board settings"]
+fn compile_esp32_settings() {
+    for (board, layout, wanted) in [
+        (
+            "esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,CDCOnBoot=cdc",
+            "app3M_fat9M_16MB",
+            "defined(BOARD_HAS_PSRAM) && ARDUINO_USB_CDC_ON_BOOT",
+        ),
+        (
+            "esp32s3:PSRAM=opi,FlashSize=32M,FlashMode=opi,PartitionScheme=app13M_data7M_32MB",
+            "default_32MB",
+            "defined(BOARD_HAS_PSRAM) && !ARDUINO_USB_CDC_ON_BOOT",
+        ),
+        (
+            "esp32s3:PSRAM=enabled,FlashSize=8M,PartitionScheme=default_8MB",
+            "default_8MB",
+            "defined(BOARD_HAS_PSRAM)",
+        ),
+        ("esp32:PSRAM=enabled,PartitionScheme=no_ota", "no_ota", "defined(BOARD_HAS_PSRAM)"),
+        ("esp32s2:PSRAM=enabled,FlashMode=dio,CDCOnBoot=cdc", "default", "ARDUINO_USB_CDC_ON_BOOT"),
+        ("esp32c3:FlashSize=16M,FlashMode=dio,PartitionScheme=fatflash", "ffat", "!defined(BOARD_HAS_PSRAM)"),
+        ("esp32c6:PartitionScheme=min_spiffs,CDCOnBoot=cdc", "min_spiffs", "ARDUINO_USB_CDC_ON_BOOT"),
+        ("esp32cam:PartitionScheme=noota_3g", "noota_3g", "defined(BOARD_HAS_PSRAM)"),
+        ("lolin32:PartitionScheme=no_ota", "no_ota", "!defined(BOARD_HAS_PSRAM)"),
+    ] {
+        let source = format!(
+            "#include <Arduino.h>\n#if !defined(ARDUINO_PARTITION_{layout}) || !({wanted})\n#error Wrong settings\n#endif\nvoid setup() {{ Serial.begin(115200); }}\nvoid loop() {{ Serial.println(ESP.getPsramSize()); delay(500); }}\n"
+        );
+        let data = json!({"board":board,"source":source,"tabs":{},"simulate":false});
+        let result = request(&Control::default(), &serde_json::to_vec(&data).unwrap()).unwrap();
+        assert_eq!(result["board"], format!("esp32:esp32:{board}"));
+        assert_eq!(result["firmware"]["board"], result["board"], "{board}: {}", result["firmware_error"]);
+        eprintln!("{board} {} {}", result["run"], result["flash_bytes"]);
+    }
+}
+
+#[test]
+fn a_simulation_has_standard_settings() {
+    const BIG: &str = "esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB";
+    for (simulate, expected) in [(true, "esp32s3:PartitionScheme=huge_app"), (false, BIG)] {
+        let data = json!({"board":BIG,"source":"","tabs":{},"simulate":simulate});
+        assert_eq!(Sketch::parse(&serde_json::to_vec(&data).unwrap()).unwrap().board.to_string(), expected);
+    }
+    let data = json!({"board":"esp32s3:PSRAM=lots","source":"","tabs":{},"simulate":false});
+    let error = Sketch::parse(&serde_json::to_vec(&data).unwrap()).err().unwrap().to_string();
+    assert!(error.contains("does not know this board"), "{error}");
+}
+
 #[test]
 fn esp32_rejects_recipe_inputs_before_tool_access() {
     for name in ["build_opt.h", "BUILD_OPT.h", "partitions.csv", "bootloader.bin"] {

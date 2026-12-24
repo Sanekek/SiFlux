@@ -345,9 +345,7 @@ impl App {
         }
         let edit = self.agent.latest_edit();
         let can_circuit_diff = self.agent.pending.is_none() && self.last_wiring.is_some() && !self.agent.busy();
-        let can_undo = self.agent.pending.is_none()
-            && !self.agent.busy()
-            && self.undo_review.as_ref().is_some_and(|(_, after)| after == &self.project);
+        let can_undo = self.agent.pending.is_none() && !self.agent.busy() && self.can_undo_edit();
         if edit.is_some() || can_circuit_diff || can_undo {
             let (mut undo, mut circuit) = (false, false);
             let idle = !self.monitor.busy();
@@ -361,9 +359,8 @@ impl App {
             }) {
                 toggled = Some(last);
             }
-            if undo && let Some((old, _)) = self.undo_review.take() {
-                let result = self.install(old);
-                self.report(result);
+            if undo {
+                self.undo_edit();
                 self.agent.build = None;
                 self.agent.status = "Undone".into();
                 if self.agent.forget_edit() {
@@ -385,7 +382,7 @@ impl App {
         if self.agent.pending.is_none()
             && let Some((base, board, simulate)) = &self.agent.build
         {
-            if *base != self.project || *board != self.board {
+            if *base != self.project || *board != self.board() {
                 self.agent.build = None;
                 self.agent.status = "Snapshot changed. Build request expired.".into();
             } else {

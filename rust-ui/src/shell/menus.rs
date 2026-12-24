@@ -116,7 +116,7 @@ impl App {
     pub fn attach(&mut self) -> crate::Result<()> {
         if self.project.graph.is_none() {
             let mut g = Project::new("Circuit").graph.ok_or("Missing initial wiring")?;
-            g["parts"]["uno"] = embedded_lab::desktop::wiring_kind(&self.board)
+            g["parts"]["uno"] = embedded_lab::desktop::wiring_kind(self.board().id)
                 .ok_or("Select a supported board to attach wiring.")?
                 .into();
             self.canvas = crate::canvas::Canvas::load(&g)?;
@@ -261,12 +261,8 @@ impl App {
             if item(ui, "Review edits…", "", idle) {
                 self.dialog = Some(Dialog::Proposal(String::new()))
             }
-            let can = self.undo_review.as_ref().is_some_and(|(_, after)| after == &self.project);
-            if item(ui, "Undo reviewed edits", "", can && idle)
-                && let Some((old, _)) = self.undo_review.take()
-            {
-                let r = self.install(old);
-                self.report(r)
+            if item(ui, "Undo reviewed edits", "", self.can_undo_edit() && idle) {
+                self.undo_edit();
             }
         }
         separator(ui);
@@ -358,7 +354,7 @@ impl App {
                 Err(e) => self.notice = e.to_string(),
             }
         }
-        let simulates = embedded_lab::desktop::can_simulate(&self.board);
+        let simulates = embedded_lab::desktop::can_simulate(self.board().id);
         if item(ui, "Sample pins and UART…", "", idle && simulates) {
             self.dialog = Some(Dialog::Sample)
         }

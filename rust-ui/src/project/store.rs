@@ -4,9 +4,10 @@ use crate::{
     Result,
     app::{preferences::Preferences, session::Session},
     libraries::{self, Files, Library},
-    project::{AGENTS, CIRCUIT, LOCK, Project, STANDALONE_ANALOG, check_name, is_document},
+    project::{AGENTS, CIRCUIT, LOCK, Project, SETTINGS, STANDALONE_ANALOG, check_name, is_document},
 };
 use embedded_lab::{
+    desktop::Board,
     library as engine,
     platform::{self, Dir, create_dir, create_file},
 };
@@ -70,6 +71,13 @@ struct LockEntry {
     name: String,
     version: String,
     sha256: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SettingsFile {
+    schema: u32,
+    board: Board,
 }
 
 /// Deterministic lock file: one entry per library in folder order.
@@ -154,6 +162,11 @@ fn contents(p: &Project) -> Result<BTreeMap<String, Vec<u8>>> {
     }
     if !p.libraries.is_empty() {
         out.insert(LOCK.into(), lock_bytes(p)?);
+    }
+    if let Some(board) = p.board {
+        let mut bytes = serde_json::to_vec_pretty(&SettingsFile { schema: 1, board })?;
+        bytes.push(b'\n');
+        out.insert(SETTINGS.into(), bytes);
     }
     for library in &p.libraries {
         for (path, text) in library.edited.iter().flatten() {
@@ -261,7 +274,8 @@ fn read_sources(dir: &Dir, prefix: &str, files: &mut BTreeMap<String, String>) -
 
 /// Read a project without resolving library originals. What SiFlux does not know stays in the folder.
 fn load(dir: &Dir, name: &str) -> Result<Project> {
-    let mut p = Project { name: name.into(), files: Default::default(), graph: None, libraries: vec![] };
+    let mut p =
+        Project { name: name.into(), files: Default::default(), graph: None, libraries: vec![], board: None };
     let mut copies = None;
     let mut lock = None;
     for item in fs::read_dir(dir.path())? {
@@ -283,6 +297,15 @@ fn load(dir: &Dir, name: &str) -> Result<Project> {
         } else if key == LOCK {
             let text = read(&path, MAX_FILE as u64).map_err(|e| format!("{key}: {e}"))?;
             lock = Some(serde_json::from_str::<LockFile>(&text).map_err(|e| format!("{LOCK}: {e}"))?);
+        } else if key == SETTINGS {
+            let text = read(&path, 4096).map_err(|e| format!("{key}: {e}"))?;
+            let help = "Update SiFlux, or delete this file and pick the board again.";
+            let file: SettingsFile =
+                serde_json::from_str(&text).map_err(|e| format!("{SETTINGS}: {e}. {help}"))?;
+            if file.schema != 1 {
+                return Err(format!("{SETTINGS}: unsupported schema {}. {help}", file.schema).into());
+            }
+            p.board = Some(file.board);
         } else if embedded_lab::desktop::is_source(&key) || matches!(key.as_str(), AGENTS | STANDALONE_ANALOG) {
             p.files.insert(key.clone(), read(&path, MAX_FILE as u64).map_err(|e| format!("{key}: {e}"))?);
         } else if is_document(&key)
@@ -575,7 +598,8 @@ impl Book {
         let mut names = Vec::new();
         for item in fs::read_dir(dir.path())? {
             let name = item?.file_name().to_string_lossy().into_owned();
-            let known = p.files.contains_key(&name) || matches!(&*name, CIRCUIT | LOCK | LIBRARY_DIR | SOURCES);
+            let known =
+                p.files.contains_key(&name) || matches!(&*name, CIRCUIT | LOCK | SETTINGS | LIBRARY_DIR | SOURCES);
             if !known && !name.starts_with('.') {
                 names.push(name);
             }
@@ -717,22 +741,23 @@ impl Book {
         Ok(self.0.join(format!(".rust-trust-{name}")))
     }
 
-    /// Of everything that a build uses.
-    fn fingerprint(project: &Project, board: &str) -> Result<String> {
+    /// Of everything that a build uses. Settings of a board only pick among what SiFlux knows, so they need no
+    /// new trust.
+    fn fingerprint(project: &Project, board: Board) -> Result<String> {
         let files: Vec<_> = project.firmware().collect();
         let parts = (&project.name, files, &project.graph, &project.libraries);
-        let bytes = serde_json::to_vec(&("local-build-v2", board, parts))?;
+        let bytes = serde_json::to_vec(&("local-build-v2", board.id, parts))?;
         let hash = ring::digest::digest(&ring::digest::SHA256, &bytes);
         Ok(serde_json::to_string(hash.as_ref())?)
     }
 
-    pub fn trusted(&self, project: &Project, board: &str) -> bool {
+    pub fn trusted(&self, project: &Project, board: Board) -> bool {
         self.trust_path(&project.name)
             .and_then(|path| read(&path, 128))
             .is_ok_and(|saved| Self::fingerprint(project, board).is_ok_and(|current| current == saved))
     }
 
-    pub fn trust(&self, project: &Project, board: &str) -> Result<()> {
+    pub fn trust(&self, project: &Project, board: Board) -> Result<()> {
         let path = self.trust_path(&project.name)?;
         self.replace_record(".rust-trust-new.tmp", &path, Self::fingerprint(project, board)?.as_bytes())
     }

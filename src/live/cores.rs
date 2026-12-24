@@ -50,7 +50,7 @@ impl Core {
                 // Here the core sees the folder of the sketch, so a header there can replace one of its own.
                 let source = |name: &str| [".ino", ".c", ".cpp", ".S"].iter().any(|end| name.ends_with(end));
                 let headers: BTreeMap<_, _> = tabs.iter().filter(|(name, _)| !source(name)).collect();
-                parts = json!([parts, include_str!("../../tools/esp32-archives.json"), headers]);
+                parts = json!([parts, packages::note(Family::Esp32), headers]);
             }
         }
         Self { all: root.join("cores"), key: sha(parts.to_string().as_bytes()), given: None }

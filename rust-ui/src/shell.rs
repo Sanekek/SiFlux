@@ -203,6 +203,9 @@ impl Panes {
 
 impl App {
     pub fn quit(&mut self, ctx: &Context) {
+        if self.in_setup() {
+            return;
+        }
         if self.dirty() || self.monitor.busy() {
             self.dialog = Some(Dialog::Close(None))
         } else {

@@ -24,7 +24,8 @@ here.
 | Code helper's project | A private copy that joins the sketch like Arduino does | clangd cannot read `.ino` files, and it never sees settings in the user's folder |
 | Trust | Stays while only the user types | Asking after each own edit taught people to click it away |
 | Tools | Pinned, user-installed, never bundled | Reproducible and no redistribution duties yet |
-| Compiler setup | Written in Rust inside the app, from one list of pins per system | New users need no Python, and every system shares the code |
+| Compiler setup | Written in Rust inside the app, from one list of pins per system | New users need no terminal, and every system shares the code |
+| Compilers of other families | A folder of their own in the tool folder, with a list of its archives. They use the Arduino CLI of the AVR compiler | Each can come and go alone. The list shows whether the tools fit this version |
 | Build processes | A namespace on Linux, a job on Windows, a guard process on macOS | Each ends the compiler and all it started, even when SiFlux crashes. Only Linux also cuts the network |
 | File dialogs | rfd on Windows and macOS, the desktop portal on Linux | Native dialogs without unsafe code of our own |
 | Board families | Boards with the same Arduino core are one `Family`. Code that depends on it uses `match` without a catch-all | The compiler then lists what a new family needs, so nothing treats it as an AVR by accident |
@@ -35,7 +36,7 @@ here.
 | Libraries | Read-only originals keyed by digest, copied on edit | Editing one project never changes another |
 | ZIP and OpenPGP | Small strict readers instead of crates | One fixed format each, less code to audit |
 | Catalog | Explicit downloads from one signed host | Fails closed if Arduino changes its key |
-| clangd download | Only `github.com` and the one host it redirects to | Its size and SHA-256 are pinned, so another file is refused |
+| GitHub downloads | Only `github.com` and the one host it redirects to | Size and SHA-256 are pinned, so another file is refused |
 | Chats | 128 per project plus pinned, plain text | Owner's choice, no database |
 | License | GPL-3.0-or-later | Changed versions that are distributed stay open. Fits the Apache-2.0 crates, which GPL-2.0 alone does not |
 | User content | No size caps at realistic sizes, ask once instead | Owner's choice |

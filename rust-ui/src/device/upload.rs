@@ -2,6 +2,7 @@
 use crate::{
     App, Dialog, Result,
     device::ports::{HeaderIcon, Ports, action_button, friendly_bridge, modal_header, target_card},
+    project::Snapshot,
     theme::{INK, MUTED, PAPER, SEP, TEAL, rgb},
 };
 use eframe::egui::*;
@@ -96,13 +97,8 @@ impl App {
             self.start_device_check(ctx, port, firmware);
             return;
         }
-        match self.project.snapshot(&self.board, false, None) {
-            Ok(mut snapshot) => {
-                snapshot.for_upload = true;
-                self.approve_build(ctx, snapshot);
-            }
-            Err(error) => self.notice = error.to_string(),
-        }
+        let snapshot = self.project.snapshot(&self.board, false, None);
+        self.begin_snapshot(ctx, snapshot.map(|snapshot| Snapshot { for_upload: true, ..snapshot }));
     }
 
     fn start_device_check(&mut self, ctx: &Context, port: Port, firmware: Arc<Firmware>) {

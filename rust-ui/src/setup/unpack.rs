@@ -5,8 +5,8 @@ use bzip2::bufread::MultiBzDecoder;
 use embedded_lab::platform;
 use flate2::bufread::GzDecoder;
 use std::{
-    fs,
-    io::{self, Read},
+    fs::{self, File},
+    io::{self, BufReader, Read},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -16,21 +16,22 @@ const BLOCK: usize = 512;
 
 /// Writes the contents of an archive into the folder `to`. With `unwrap` it leaves out the one
 /// folder that holds everything else.
-pub fn unpack(name: &str, bytes: Vec<u8>, to: &Path, unwrap: bool, stop: &AtomicBool) -> Result<()> {
+pub fn unpack(name: &str, archive: &File, to: &Path, unwrap: bool, stop: &AtomicBool) -> Result<()> {
     let output = Output { to, unwrap, stop };
+    let stream = || BufReader::with_capacity(1 << 16, archive);
     if name.ends_with(".zip") {
-        for entry in zip::entries(&bytes)? {
+        for entry in zip::entries(archive)? {
             if let Some(folder) = entry.name.strip_suffix('/') {
                 output.folder(folder)?;
             } else {
-                output.file(&entry.name, false, &mut zip::read_entry(&bytes, &entry)?.as_slice())?;
+                output.file(&entry.name, false, &mut zip::read_entry(archive, &entry)?.as_slice())?;
             }
         }
         Ok(())
     } else if name.ends_with(".tar.gz") {
-        untar(GzDecoder::new(bytes.as_slice()), &output)
+        untar(GzDecoder::new(stream()), &output)
     } else if name.ends_with(".tar.bz2") {
-        untar(MultiBzDecoder::new(bytes.as_slice()), &output)
+        untar(MultiBzDecoder::new(stream()), &output)
     } else {
         Err("Unknown kind of archive".into())
     }
@@ -58,6 +59,22 @@ impl Output<'_> {
             }
         }
         Ok(Some(place).filter(|p| p != self.to))
+    }
+
+    /// The entry that a link means. It can go up, but not out of the folder.
+    fn follow(&self, link: &str, target: &str) -> Result<String> {
+        let mut path: Vec<_> = link.split('/').collect();
+        path.pop();
+        for part in target.split('/') {
+            if part != ".." {
+                path.push(part);
+            } else if path.len() > usize::from(self.unwrap) {
+                path.pop();
+            } else {
+                return Err(format!("Unsafe path “{}” in the archive.", target.escape_default()).into());
+            }
+        }
+        Ok(path.join("/"))
     }
 
     fn folder(&self, name: &str) -> Result<()> {
@@ -89,10 +106,11 @@ fn octal(field: &[u8]) -> Result<u64> {
     Ok(u64::from_str_radix(text(field)?.trim(), 8).map_err(|_| DAMAGED)?)
 }
 
-/// Reads the plain tar format with GNU's long names, which is all that Arduino uses.
+/// Reads the plain tar format with GNU's long names, which is all that the pinned archives use.
 fn untar(mut tar: impl Read, output: &Output) -> Result<()> {
     let mut links: Vec<(String, String)> = vec![];
-    let mut long_name = None;
+    // For the next entry, whose own fields are too short.
+    let (mut long_name, mut long_target) = (None, None);
     loop {
         let mut header = [0; BLOCK];
         tar.read_exact(&mut header).map_err(|_| DAMAGED)?;
@@ -106,27 +124,31 @@ fn untar(mut tar: impl Read, output: &Output) -> Result<()> {
         }
         let size = octal(&header[124..136])?;
         let mut data = (&mut tar).take(size);
-        let short = text(&header[..100])?;
-        let folder = if header[257..].starts_with(b"ustar\0") { text(&header[345..500])? } else { String::new() };
-        let name = long_name.take().unwrap_or(if folder.is_empty() { short } else { format!("{folder}/{short}") });
-        let target = text(&header[157..257])?;
-        match header[156] {
-            0 | b'0' => output.file(&name, octal(&header[100..108])? & 0o100 != 0, &mut data)?,
-            b'5' => output.folder(name.trim_end_matches('/'))?,
-            b'1' => links.push((name, target)),
-            b'2' => {
-                let folder = name.rsplit_once('/').map_or("", |(folder, _)| folder);
-                let target = format!("{folder}/{target}");
-                links.push((name, target));
+        let kind = header[156];
+        if matches!(kind, b'L' | b'K') && size < 4096 {
+            let mut bytes = vec![];
+            data.read_to_end(&mut bytes)?;
+            let long = if kind == b'L' { &mut long_name } else { &mut long_target };
+            *long = Some(text(&bytes)?);
+        } else {
+            let short = text(&header[..100])?;
+            let folder =
+                if header[257..].starts_with(b"ustar\0") { text(&header[345..500])? } else { String::new() };
+            let short = if folder.is_empty() { short } else { format!("{folder}/{short}") };
+            let name = long_name.take().unwrap_or(short);
+            let target = long_target.take().map_or_else(|| text(&header[157..257]), Ok)?;
+            match kind {
+                0 | b'0' => output.file(&name, octal(&header[100..108])? & 0o100 != 0, &mut data)?,
+                b'5' => output.folder(name.trim_end_matches('/'))?,
+                b'1' => links.push((name, target)),
+                b'2' => {
+                    let target = output.follow(&name, &target)?;
+                    links.push((name, target));
+                }
+                // Notes about the whole archive.
+                b'g' => {}
+                kind => return Err(format!("{name}: entries of kind {kind} are not supported").into()),
             }
-            b'L' if size < 4096 => {
-                let mut bytes = vec![];
-                data.read_to_end(&mut bytes)?;
-                long_name = Some(text(&bytes)?);
-            }
-            // Notes about the whole archive.
-            b'g' => {}
-            kind => return Err(format!("{name}: entries of kind {kind} are not supported").into()),
         }
         // Skip what is left, and the zeros up to the next block.
         io::copy(&mut data, &mut io::sink())?;
@@ -148,6 +170,9 @@ fn untar(mut tar: impl Read, output: &Output) -> Result<()> {
             } else if link.symlink_metadata().is_ok() {
                 return Err(format!("{name}: listed twice in the archive").into());
             } else {
+                if let Some(folder) = link.parent() {
+                    fs::create_dir_all(folder)?;
+                }
                 fs::copy(file, link)?;
             }
         }

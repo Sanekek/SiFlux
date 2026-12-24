@@ -31,7 +31,8 @@ fn usb_inventory_shows_partial_results_and_handles_worker_loss() {
 
 #[test]
 fn upload_uses_separate_build_trust_and_blocks_unsupported_profiles() {
-    let (_fixture, mut app, ctx) = desktop();
+    let (fixture, mut app, ctx) = desktop();
+    fixture.install_tools();
     // Pre-select a USB board destination so Upload proceeds directly to build trust.
     app.on_board = true;
     app.selected_port = Some(embedded_lab::desktop::ports::Port {
@@ -60,6 +61,10 @@ fn upload_uses_separate_build_trust_and_blocks_unsupported_profiles() {
     ] {
         app.select_board(board.into()).unwrap();
         dialog_click(&mut app, &ctx, "Upload");
+        if embedded_lab::desktop::family(board) == Some(Family::Esp32) && !BUILDS_ESP32 {
+            assert!(app.dialog.is_none() && app.notice.contains("needs Linux for now"), "{}", app.notice);
+            continue;
+        }
         let text = dialog_labels(&mut app, &ctx);
         assert!(text.contains("Build for upload review") && text.contains("Build once"), "{text}");
         assert!(matches!(&app.dialog, Some(Dialog::Build(snapshot, _))

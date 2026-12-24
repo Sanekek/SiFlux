@@ -13,6 +13,7 @@ fn replay_uses_recorded_measurements() {
 #[test]
 fn dirty_switch_and_build_stay_pending() {
     let fixture = Fixture::new();
+    fixture.install_tools();
     let mut app = fixture.app();
     edit_draft(&mut app);
     app.choose(Project::new("RGB"), false);
@@ -71,22 +72,82 @@ fn f5_requests_approval_for_the_selected_supported_profile() {
         "esp32s2",
         "esp32c6",
     ] {
-        let (_fixture, mut app, ctx) = desktop();
+        let (fixture, mut app, ctx) = desktop();
         app.board = board.into();
-        let req = app.project.snapshot_live(board, None).unwrap().requirement;
-        let avr = req == embedded_lab::desktop::Requirement::Avr;
-        let ready = if avr { setup::Status::new(&app.book).ready() } else { BUILDS_ESP32 };
-        let input = RawInput { events: vec![key(Key::F5, Modifiers::NONE)], ..Default::default() };
-        let _ = ctx.run(input, |ctx| app.shortcuts(ctx));
-        if ready {
-            assert!(matches!(app.dialog, Some(Dialog::Build(ref b, _)) if b.board == board && b.simulate));
-        } else if avr {
-            assert!(matches!(app.dialog, Some(Dialog::Setup(..))));
-        } else {
-            assert!(app.dialog.is_none() && app.notice.contains("needs Linux for now"), "{}", app.notice);
+        let mut press = || {
+            let input = RawInput { events: vec![key(Key::F5, Modifiers::NONE)], ..Default::default() };
+            let _ = ctx.run(input, |ctx| app.shortcuts(ctx));
+            assert!(!app.monitor.busy());
+            (app.dialog.take(), app.notice.clone())
+        };
+        if embedded_lab::desktop::family(board) == Some(Family::Esp32) && !BUILDS_ESP32 {
+            let (dialog, notice) = press();
+            assert!(dialog.is_none() && notice.contains("needs Linux for now"), "{notice}");
+            continue;
         }
-        assert!(!app.monitor.busy());
+        fixture.forget_tools();
+        assert!(matches!(press(), (Some(Dialog::Setup(_)), _)));
+        fixture.install_tools();
+        assert!(matches!(press(), (Some(Dialog::Build(b, _)), _) if b.board == board && b.simulate));
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_build_asks_for_what_its_board_needs() {
+    let (fixture, mut app, ctx) = desktop();
+    let asked = |app: &mut App| {
+        app.ask_build(&ctx, false, None);
+        dialog_labels(app, &ctx)
+    };
+    app.select_board("esp32".into()).unwrap();
+    // The compiler cannot work below a folder with spaces.
+    TOOLS.set(Some(fixture.path().join("Tools")));
+    let text = asked(&mut app);
+    assert!(text.contains("only plain letters") && !text.contains("Install for ESP32"), "{text}");
+    fixture.forget_tools();
+    let text = asked(&mut app);
+    for expected in [
+        "ESP32 boards",
+        "Install for ESP32",
+        "SiFlux downloads 1.5 GB from Arduino and GitHub and needs 5.6 GB of space. This includes the Arduino compiler.",
+    ] {
+        assert!(text.contains(expected), "{expected} missing from {text}");
+    }
+    let root = fixture.install_tools();
+    fs::remove_dir_all(root.join("esp32")).unwrap();
+    let text = asked(&mut app);
+    assert!(text.contains("SiFlux downloads 1.4 GB from GitHub and needs 5.2 GB of space."), "{text}");
+    // An AVR board needs less.
+    app.select_board("uno".into()).unwrap();
+    assert!(asked(&mut app).contains("Trust this project?"));
+    // The files of another version have to go first.
+    app.select_board("esp32".into()).unwrap();
+    fs::create_dir(root.join("esp32")).unwrap();
+    let text = asked(&mut app);
+    assert!(text.contains("not from this version") && !text.contains("Install for ESP32"), "{text}");
+    dialog_click(&mut app, &ctx, "Remove…");
+    let text = dialog_labels(&mut app, &ctx);
+    assert!(
+        text.contains(&format!("Remove {}? Installing it again downloads 1.4 GB.", root.join("esp32").display()))
+            && !text.contains("Close"),
+        "{text}"
+    );
+    dialog_click(&mut app, &ctx, "Keep");
+    assert!(root.join("esp32").exists());
+    dialog_click(&mut app, &ctx, "Remove…");
+    dialog_click(&mut app, &ctx, "Remove");
+    let until = Instant::now() + Duration::from_secs(5);
+    let text = loop {
+        let text = dialog_labels(&mut app, &ctx);
+        if text.contains("Removed.") || Instant::now() > until {
+            break text;
+        }
+    };
+    assert!(text.contains("Removed.") && text.contains("Install for ESP32"), "{text}");
+    assert!(!root.join("esp32").exists() && root.join("ready").exists());
+    dialog_click(&mut app, &ctx, "Close");
+    assert!(app.dialog.is_none());
 }
 
 #[test]
@@ -154,6 +215,7 @@ fn approval_bound_to_exact_board_and_inputs() {
 #[test]
 fn esp32_live_simulation_menu_shortcut_and_trust_labels() {
     let fixture = Fixture::new();
+    fixture.install_tools();
     let mut app = fixture.app();
     let ctx = Context::default();
     theme::setup(&ctx);

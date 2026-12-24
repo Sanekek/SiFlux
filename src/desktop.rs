@@ -35,9 +35,9 @@ pub fn supports_upload(board: &str) -> bool {
 }
 /// Says why this computer cannot build for a board.
 pub fn check_build(board: &str) -> Result<()> {
-    boards::find(board).map_or(Ok(()), live::check_host)
+    family(board).map_or(Ok(()), check_host)
 }
-pub use crate::live::{PROGRAMS, tool};
+pub use crate::live::{PROGRAMS, check_host, packages, tool};
 use crate::{Result, Trace, live, process::Control, score, summary};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -322,7 +322,7 @@ fn request_with_tools(
         return crate::design::propose(bytes);
     }
     let (sketch, kit) = prepared(input)?;
-    live::check_host(sketch.board)?;
+    live::check_host(sketch.board.family())?;
     crate::platform::check_tool_support()?;
     if let Some(graph) = kit {
         let obs = lock()?.button(

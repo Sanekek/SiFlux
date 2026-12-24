@@ -26,7 +26,7 @@ const MAX: u64 = 4 << 20;
 
 /// Ask Arduino CLI about a board. `work` is an empty folder.
 pub fn read(control: &Control, root: &Path, board: Board, work: &Path) -> Result<Flags> {
-    live::check_host(board)?;
+    live::check_host(board.family())?;
     live::preflight(root, board)?;
     let data = live::data_root(root, board);
     fs::create_dir(work.join("blink"))?;

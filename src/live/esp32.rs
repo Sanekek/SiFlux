@@ -2,28 +2,21 @@
 use super::*;
 pub(crate) mod qemu;
 
+fn intact(path: &Path, expected: &str) -> bool {
+    check_unlinked(path).is_ok() && read(path, 32 * 1024 * 1024).is_ok_and(|bytes| sha(&bytes) == expected)
+}
+
 fn verify(path: &Path, expected: &str) -> Result<()> {
-    check_unlinked(path)?;
-    if sha(&read(path, 32 * 1024 * 1024)?) != expected {
-        return Err("ESP32 tool input mismatch. Check the private ESP32 installation.".into());
+    if intact(path, expected) {
+        return Ok(());
     }
-    Ok(())
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    Err(format!("The ESP32 compiler is damaged: {name} is missing or not the original. Remove it in Tools → Compiler setup, then install it again.").into())
 }
 
 pub(crate) fn preflight_esp(root: &Path, board: Board) -> Result<()> {
-    // Pinned platform hooks interpolate the staged paths into Bash commands.
-    if !root.as_os_str().as_encoded_bytes().iter().all(|b| b.is_ascii_alphanumeric() || b"/._+-".contains(b)) {
-        return Err("ESP32 requires a simple tool path without spaces or shell characters".into());
-    }
-    let esp = root.join("esp32");
-    let pins = esp.join("archives.json");
-    if !pins.is_file() {
-        return Err("ESP32 tools missing. Run python3 tools/esp32_setup.py with the cached archives.".into());
-    }
-    check_unlinked(&pins)?;
-    if read(&pins, 8192)? != include_bytes!("../../tools/esp32-archives.json") {
-        return Err("Unexpected ESP32 tool versions".into());
-    }
+    packages::check(root, Family::Esp32)?;
+    let esp = data_root(root, board);
     let packages = esp.join("data/packages/esp32");
     let core = packages.join("hardware/esp32/3.3.12");
     for file in ["platform.local.txt", "boards.local.txt"] {
@@ -249,7 +242,7 @@ pub(super) fn build(
     fs::write(dir.join("blink.ino.bin"), &image)?;
     let mut result = json!({"schema":1,"run":run,"board":board.fqbn,"source_sha256":hashes,
         "cli_sha256":CLI_SHA256,"core":"esp32:esp32@3.3.12","build_args":board.args(&[]),
-        "archives_sha256":sha(include_bytes!("../../tools/esp32-archives.json")),
+        "archives_sha256":sha(packages::note(Family::Esp32).as_bytes()),
         "compile_ms":ms,"core_reused":core_reused,"compile_logs":logs,"flash_bytes":image.len(),"flash_sha256":sha(&image),
         "artifact":"blink.ino.bin","chip_id":chip,"simulation_requested":sketch.simulate});
     if control.diagnostics.is_some() {
@@ -494,13 +487,15 @@ mod tests {
     }
 
     #[test]
-    fn reject_missing_addon_and_shell_metacharacters() {
+    fn missing_tools_and_shell_characters_are_explained() {
         let board: Board = serde_json::from_str(r#""esp32""#).unwrap();
         for path in ["/tool root", "/tool'root", "/tool$(echo)", "/tmp/µ"] {
-            assert!(preflight_esp(Path::new(path), board).unwrap_err().to_string().contains("simple tool path"));
+            assert!(preflight_esp(Path::new(path), board).unwrap_err().to_string().contains("only plain letters"));
         }
         let temp = std::env::temp_dir().join(new_id("esp32").unwrap());
-        assert!(preflight_esp(&temp, board).is_err());
+        // Every path on Windows has a character that shells know.
+        let expected = if cfg!(windows) { "only plain letters" } else { "Install it in Tools" };
+        assert!(preflight_esp(&temp, board).unwrap_err().to_string().contains(expected));
         assert!(!temp.exists());
     }
 }

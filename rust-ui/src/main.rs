@@ -23,6 +23,7 @@ mod theme;
 
 use app::{App, FileClipboard, dialogs::Dialog};
 use eframe::egui::ViewportBuilder;
+use embedded_lab::desktop::Family;
 use project::{Project, store::Book};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -72,7 +73,7 @@ fn desktop() -> eframe::Result {
             }
             let status = setup::Status::new(&app.book);
             app.language.tools = status.helper().map(Into::into);
-            if !status.ready() {
+            if !status.ready(Family::Avr) {
                 if let Err(e) = setup::tools() {
                     app.notice = e.to_string();
                 } else if !app.dirty() && app.dialog.is_none() {

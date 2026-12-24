@@ -690,7 +690,7 @@ fn earlier_changes_unfold_and_undo_forgets_only_the_latest() {
 
 #[test]
 fn agent_edits_are_undoable_and_build_authority_expires() {
-    let (_fixture, mut app, _) = desktop();
+    let (fixture, mut app, _) = desktop();
     let mut reply = answer();
     reply["files"] = json!([{"name":app.active,"text":"// edited\r\n"}]);
     reply["action"] = json!("build");
@@ -703,6 +703,11 @@ fn agent_edits_are_undoable_and_build_authority_expires() {
     assert!(app.draft_due.is_some());
     assert!(app.agent.build.is_some());
     assert!(app.dialog.is_none() && !app.monitor.busy());
+    // The request waits while the user installs what is missing.
+    fixture.forget_tools();
+    app.trust_agent_build(Context::default()).unwrap();
+    assert!(matches!(app.dialog.take(), Some(Dialog::Setup(_))) && app.agent.build.is_some());
+    assert!(!app.monitor.busy() && !app.agent.verifying);
     app.board = "other".into();
     assert!(app.trust_agent_build(Context::default()).is_err());
     assert!(!app.monitor.busy());

@@ -33,8 +33,16 @@ pub(crate) fn bzip(entries: &[Vec<u8>]) -> Vec<u8> {
     out.finish().unwrap()
 }
 
+/// Unpacks bytes from a file, as after a download.
+fn unpack_bytes(name: &str, bytes: Vec<u8>, to: &Path, unwrap: bool, stop: &AtomicBool) -> Result<()> {
+    let folder = Fixture::new();
+    let path = folder.path().join("archive");
+    fs::write(&path, bytes).unwrap();
+    unpack(name, &File::open(path).unwrap(), to, unwrap, stop)
+}
+
 fn open(name: &str, bytes: Vec<u8>, to: &Path) -> Result<()> {
-    unpack(name, bytes, to, true, &AtomicBool::default())
+    unpack_bytes(name, bytes, to, true, &AtomicBool::default())
 }
 
 #[test]
@@ -56,16 +64,28 @@ fn files_folders_and_links_arrive() {
         deep,
         entry(b'L', "././@LongLink", "", "0", format!("{long}\0").as_bytes()),
         entry(b'0', "top/cut", "", "644", b"line\r\n"),
+        // A link can have both, in any order.
+        entry(b'K', "././@LongLink", "", "0", format!("{long}\0").as_bytes()),
+        entry(b'L', "././@LongLink", "", "0", format!("{long}.2\0").as_bytes()),
+        entry(b'1', "top/cut", "cut", "644", b""),
+        entry(b'L', "././@LongLink", "", "0", format!("{long}.3\0").as_bytes()),
+        entry(b'K', "././@LongLink", "", "0", b"long.h\0"),
+        entry(b'2', "top/cut", "cut", "644", b""),
+        entry(b'1', "top/short", "top/bin/real", "755", b""),
+        entry(b'2', "top/lib/plug/up", "../../bin/real", "777", b""),
     ];
     open("a.tar.bz2", bzip(&tar), folder.path()).unwrap();
     let read = |name: &str| fs::read(folder.path().join(name)).unwrap();
-    for name in ["bin/real", "bin/first", "bin/second", "other"] {
+    for name in ["bin/real", "bin/first", "bin/second", "other", "short", "lib/plug/up"] {
         assert_eq!(read(name), [7; 513], "{name}");
         assert!(!folder.path().join(name).is_symlink());
     }
     assert!(folder.path().join("empty").is_dir());
     assert_eq!(read("a b/file"), b"deep");
-    assert_eq!(read(long.strip_prefix("top/").unwrap()), b"line\r\n");
+    let long = long.strip_prefix("top/").unwrap();
+    for end in ["", ".2", ".3"] {
+        assert_eq!(read(&format!("{long}{end}")), b"line\r\n", "{end}");
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -78,7 +98,8 @@ fn files_folders_and_links_arrive() {
     open("a.zip", zip, folder.path()).unwrap();
     assert_eq!(fs::read(folder.path().join("a b/µ.txt")).unwrap(), b"zip");
     // Without a wrapping folder.
-    unpack("b.zip", archive(&[item("tool", "x")], ""), folder.path(), false, &AtomicBool::default()).unwrap();
+    let tool = archive(&[item("tool", "x")], "");
+    unpack_bytes("b.zip", tool, folder.path(), false, &AtomicBool::default()).unwrap();
     assert!(folder.path().join("tool").is_file());
 }
 
@@ -97,7 +118,7 @@ fn unsafe_and_damaged_archives_are_refused() {
         assert!(open("a.zip", archive(&[item(name, "x")], ""), &folder).is_err(), "{name}");
     }
     let real = entry(b'0', "top/real", "", "644", b"x");
-    for target in ["../x", "/etc/passwd", "a/../../../x"] {
+    for target in ["../x", "../top/real", "/etc/passwd", "a/../../../x", "./real"] {
         assert!(refused(&[real.clone(), entry(b'2', "top/link", target, "777", b"")]).contains("Unsafe path"));
         assert!(refused(&[real.clone(), entry(b'1', "top/link", target, "777", b"")]).contains("Unsafe path"));
     }
@@ -124,6 +145,6 @@ fn unsafe_and_damaged_archives_are_refused() {
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1, "nothing outside the folder");
 
     let stop = AtomicBool::new(true);
-    let error = unpack("a.zip", archive(&[item("top/x", "x")], ""), &folder, true, &stop).unwrap_err();
+    let error = unpack_bytes("a.zip", archive(&[item("top/x", "x")], ""), &folder, true, &stop).unwrap_err();
     assert_eq!(error.to_string(), "Stopped");
 }

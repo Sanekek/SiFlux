@@ -177,6 +177,14 @@ fn tool_dir(root: &Path, machine: &str, panel: bool) -> PathBuf {
     if panel { root.join(format!("esp-panel-{}", sha(PANEL))) } else { observer_dir(root, machine) }
 }
 
+fn verify(dir: &Path, name: &str, expected: &str) -> Result<()> {
+    if intact(&dir.join(name), expected) {
+        return Ok(());
+    }
+    let folder = dir.file_name().unwrap_or_default().to_string_lossy();
+    Err(format!("The ESP32 simulator is damaged: {name} is missing or not the original. Move {folder} out of the tool folder, then install the simulator again with python3 tools/esp32_qemu.py.").into())
+}
+
 pub(super) fn preflight(root: &Path, machine: &str, panel: bool) -> Result<Value> {
     let dir = tool_dir(root, machine, panel);
     let ready = dir.join("ready.json");
@@ -206,7 +214,7 @@ pub(super) fn preflight(root: &Path, machine: &str, panel: bool) -> Result<Value
         return Err("Missing C6 ROM. Run python3 tools/esp32_qemu.py /absolute/cache --add-c6".into());
     }
     for name in files(machine) {
-        verify(&dir.join(name), pins[*name].as_str().ok_or("Missing ESP simulator digest")?)?;
+        verify(&dir, name, pins[*name].as_str().ok_or("Missing ESP simulator digest")?)?;
     }
     Ok(pins)
 }
@@ -296,8 +304,8 @@ pub(super) fn run(
     ]);
     if machine == "esp32s2" {
         // The S2 prototype loads both files directly from the private working directory.
+        verify(&tool_dir, S2_ROM, S2_ROM_HASH)?;
         fs::copy(tool_dir.join(S2_ROM), sim.join(S2_ROM))?;
-        verify(&sim.join(S2_ROM), S2_ROM_HASH)?;
     } else {
         args.extend(["-drive", "file=flash.bin,if=mtd,format=raw"]);
     }

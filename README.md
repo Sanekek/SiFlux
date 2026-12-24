@@ -34,7 +34,8 @@ cargo run --release
 
 Editing and wiring work right away. To build and simulate, open **Tools →
 Compiler setup** and choose **Install compiler**. The same window offers the
-code helper. ESP32 needs [a separate step](docs/setup.md#esp32-tools).
+ESP32 compiler and the code helper. The ESP32 simulator needs
+[a separate step](docs/setup.md#esp32-tools).
 
 Then try **Tools → RGB example** and press **F5**. Builds run without a sandbox,
 so only trust code you have read.

@@ -229,7 +229,8 @@ fn sidebar_icons_toggle_and_keep_their_positions_in_source_view() {
 
 #[test]
 fn desktop_controls_change_views_and_require_approval() {
-    let (_fixture, mut app, ctx) = desktop();
+    let (fixture, mut app, ctx) = desktop();
+    fixture.install_tools();
     frame(&mut app, &ctx, vec![]);
     click(&mut app, &ctx, pos2(90., 158.));
     assert_eq!(app.active, "AGENTS.md");
@@ -247,12 +248,7 @@ fn desktop_controls_change_views_and_require_approval() {
     click(&mut app, &ctx, pos2(530., 613.));
     assert_eq!(app.monitor.tab, 2);
     click(&mut app, &ctx, pos2(1270., 22.));
-    let req = app.project.snapshot_live(&app.board, None).unwrap().requirement;
-    if req != embedded_lab::desktop::Requirement::Avr || setup::Status::new(&app.book).ready() {
-        assert!(matches!(app.dialog, Some(Dialog::Build(..))));
-    } else {
-        assert!(matches!(app.dialog, Some(Dialog::Setup(..))));
-    }
+    assert!(matches!(app.dialog, Some(Dialog::Build(..))));
     assert!(!app.monitor.busy());
 }
 

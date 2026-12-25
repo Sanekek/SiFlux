@@ -9,8 +9,10 @@ use eframe::egui::*;
 use embedded_lab::desktop::{
     Board,
     ports::{
-        Port, after_upload,
-        upload::{Decision, Firmware, Interrupted, Outcome, Progress, Review, Upload, recover_upload},
+        Port,
+        upload::{
+            Decision, Firmware, Interrupted, Outcome, Progress, Review, Upload, after_upload, recover_upload,
+        },
     },
 };
 use std::{
@@ -486,7 +488,7 @@ impl Job {
             });
             let outcome = result.unwrap_or_else(|err| Outcome::NotStarted(err.to_string()));
             let restarted = reconnects && matches!(outcome, Outcome::ToolVerified { .. });
-            (outcome, after_upload(&before, restarted))
+            (outcome, after_upload(&before, board, restarted))
         })?;
         Ok(Self {
             board,

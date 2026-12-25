@@ -49,6 +49,17 @@ pub(super) fn bootloader(board: Board, port: &Port) -> bool {
     ARDUINO.contains(&port.vendor) && bootloaders(board.id).contains(&port.product)
 }
 
+/// Whether the port may belong to a sketch on this board. One on a Micro may have been built for a Leonardo.
+pub(super) fn sketch(board: Board, port: &Port) -> bool {
+    if let Some(ports) = added::ports(board) {
+        return ports.sketches.contains(&(port.vendor, port.product));
+    }
+    !bootloaders(board.id).is_empty()
+        && ARDUINO.contains(&port.vendor)
+        && port.product & SKETCH != 0
+        && ["leonardo", "micro"].iter().any(|id| bootloaders(id).contains(&(port.product & !SKETCH)))
+}
+
 pub(super) fn usb_jtag(port: &Port) -> bool {
     (port.vendor, port.product) == (ESPRESSIF, USB_JTAG)
 }

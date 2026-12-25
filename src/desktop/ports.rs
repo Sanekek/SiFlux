@@ -1,19 +1,12 @@
 //! Passive Linux USB serial inventory. These fields are display hints only.
 //! Never open a tty, query a USB endpoint, or derive authority from a row.
 use crate::{Result, live::read};
-use std::{
-    fs,
-    path::Path,
-    thread,
-    time::{Duration, Instant},
-};
+use std::{fs, path::Path};
 
 const ENTRY_LIMIT: usize = 4096;
 const PORT_LIMIT: usize = 128;
 /// Shorter serial numbers, such as `0001`, are the same on many boards.
 const OWN_SERIAL: usize = 12;
-/// How long a board with built-in USB may take to come back after a restart.
-const RECONNECT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 
 pub mod monitor;
 pub mod upload;
@@ -41,31 +34,6 @@ pub fn discover() -> Result<Inventory> {
     static SCAN: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = SCAN.try_lock().map_err(|_| "USB inventory busy. Refresh in a moment.")?;
     scan(Path::new("/sys"))
-}
-
-/// The port to keep selected after an upload, or `None` if the board is gone. `restarted` waits for a
-/// board with built-in USB to come back on the same USB port.
-pub fn after_upload(port: &Port, restarted: bool) -> Option<Port> {
-    after_upload_at(Path::new("/sys"), port, restarted)
-}
-
-fn after_upload_at(sys: &Path, port: &Port, restarted: bool) -> Option<Port> {
-    let Some(before) = &port.connection else { return Some(port.clone()) };
-    let place = |connection: &str| connection.split_once(':').map(|(place, _)| place.to_owned());
-    let deadline = Instant::now() + RECONNECT;
-    loop {
-        // Between two connections the list is incomplete, so look again.
-        let ports = scan(sys).map(|inventory| inventory.ports).unwrap_or_default();
-        let found = ports.into_iter().find(|now| {
-            let same = now.connection == port.connection;
-            let returned = now.connection.as_deref().and_then(place) == place(before);
-            (now.vendor, now.product) == (port.vendor, port.product) && (same || restarted && returned)
-        });
-        if found.is_some() || !restarted || Instant::now() >= deadline {
-            return found;
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
 }
 
 fn scan(sys: &Path) -> Result<Inventory> {

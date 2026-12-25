@@ -260,11 +260,13 @@ impl Physical {
                 }
             }
             // Linux closes the port shortly before it removes the device.
-            let unplugged = ended.is_some()
-                && (0..10).any(|_| {
-                    thread::sleep(Duration::from_millis(50));
-                    session.check_connected().is_err()
-                });
+            let deadline = Instant::now() + Duration::from_millis(500);
+            let mut unplugged = false;
+            while ended.is_some() && !unplugged && !stop_flag.load(Ordering::Relaxed) && Instant::now() < deadline
+            {
+                thread::sleep(Duration::from_millis(20));
+                unplugged = session.is_unplugged();
+            }
             drop(session);
             if let Ok(mut guard) = buf_ref.lock() {
                 match ended {

@@ -277,6 +277,10 @@ impl Session {
         Ok(written)
     }
 
+    pub fn is_unplugged(&self) -> bool {
+        self.device.is_unplugged(Path::new(SYS))
+    }
+
     pub fn check_connected(&self) -> Result<()> {
         self.device.check(Path::new(SYS))
     }
@@ -436,6 +440,7 @@ mod tests {
         // Detect idle unplug even without reading an EOF.
         fs::remove_file(sys.0.join("class/tty/ttyUSB0"))?;
         assert!(session.check_at(&sys.0).is_err());
+        assert!(session.device.is_unplugged(&sys.0));
         // Closing the board side reports Closed.
         drop(board);
         assert!(matches!(session.read(&mut buf), ReadStatus::Closed(_)));
@@ -482,6 +487,7 @@ mod tests {
         let sys = Fake::new()?;
         let grant = sys.approve(115200)?;
         sys.connect("3-3", "ttyUSB1")?;
+        assert!(!grant.review.device.is_unplugged(&sys.0), "a second board does not unplug the first");
         assert!(grant.open_at(&sys.0, |_, _, _| unreachable!()).is_err());
         Ok(())
     }

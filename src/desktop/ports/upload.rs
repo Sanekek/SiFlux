@@ -1,6 +1,6 @@
 //! Trusted desktop boundary for a single reset-capable open and one upload. No CLI, MCP, persisted grant
 //! or user-supplied lock path.
-use super::{Port, RECONNECT, connection, scan};
+use super::{Port, connection, scan};
 use crate::{
     Result,
     boards::Board,
@@ -31,6 +31,8 @@ pub(super) mod serial;
 
 pub(super) const SYS: &str = "/sys";
 pub(super) const TTL: Duration = Duration::from_secs(30);
+/// How long a board with built-in USB may take to come back after its restart.
+const RECONNECT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 
 pub(super) struct Device {
     pub(super) port: Port,
@@ -91,6 +93,13 @@ impl Device {
         Ok(())
     }
 
+    /// Whether the board left its USB port, unlike `check`, which also fails if another one joins.
+    pub(super) fn is_unplugged(&self, sys: &Path) -> bool {
+        !connection(sys, self.port.tty.clone())
+            .and_then(|(_, usb, _)| same(&directory(&usb)?, &self.usb))
+            .unwrap_or(false)
+    }
+
     pub(super) fn lock_usb(&self) -> Result<()> {
         self.usb.try_lock().map_err(|_| "USB device busy or exclusive locking unavailable".into())
     }
@@ -121,6 +130,35 @@ impl Device {
             return Self::identify(sys, &port).map(Some);
         }
         Ok(None)
+    }
+}
+
+/// The port to keep selected after an upload, or `None` if the board is gone. `restarted` waits for a
+/// board with built-in USB to come back on the same USB port and start its sketch.
+pub fn after_upload(port: &Port, board: Board, restarted: bool) -> Option<Port> {
+    after_upload_at(Path::new(SYS), port, board, restarted)
+}
+
+fn after_upload_at(sys: &Path, port: &Port, board: Board, restarted: bool) -> Option<Port> {
+    let Some(before) = &port.connection else { return Some(port.clone()) };
+    let place = |connection: &str| connection.split_once(':').map(|(place, _)| place.to_owned());
+    let deadline = Instant::now() + RECONNECT;
+    loop {
+        // Between two connections the list is incomplete, so look again.
+        let ports = scan(sys).map(|inventory| inventory.ports).unwrap_or_default();
+        let found = ports.into_iter().find(|now| {
+            if !restarted {
+                return now == port;
+            }
+            let same_type = (now.vendor, now.product) == (port.vendor, port.product);
+            now.connection.as_deref().and_then(place) == place(before)
+                && !route::bootloader(board, now)
+                && (same_type || route::sketch(board, now))
+        });
+        if found.is_some() || !restarted || Instant::now() >= deadline {
+            return found;
+        }
+        thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -553,11 +591,11 @@ mod tests {
 
     #[test]
     fn a_selected_port_means_one_connection_of_a_board() -> Result<()> {
-        use crate::desktop::ports::after_upload_at;
         let sys = Fake::new()?;
+        let [uno, leonardo] = ["uno", "leonardo"].map(|id| crate::boards::find(id).unwrap());
         let review = |port: &Port| {
             let payload = Payload::Avr { hex: HEX.to_vec(), flash: IMAGE.to_vec() };
-            Review::prepare(&sys.0, port, crate::boards::find("uno").unwrap(), &payload).map(|_| ())
+            Review::prepare(&sys.0, port, uno, &payload).map(|_| ())
         };
         let port = || scan(&sys.0).unwrap().ports.remove(0);
 
@@ -566,15 +604,15 @@ mod tests {
             sys.replace("1a86:7523", serial)?;
             let chosen = port();
             review(&chosen)?;
-            assert_eq!(after_upload_at(&sys.0, &chosen, false).as_ref(), Some(&chosen));
+            assert_eq!(after_upload_at(&sys.0, &chosen, uno, false).as_ref(), Some(&chosen));
             sys.unplug()?;
             let error = review(&chosen).unwrap_err().to_string();
             assert!(error.contains("No board is on /dev/ttyUSB0"), "{error}");
-            assert_eq!(after_upload_at(&sys.0, &chosen, false), None);
+            assert_eq!(after_upload_at(&sys.0, &chosen, uno, false), None);
             sys.replace("1a86:7523", serial)?;
             let error = review(&chosen).unwrap_err().to_string();
             assert!(error.contains("after you chose it"), "{error}");
-            assert_eq!(after_upload_at(&sys.0, &chosen, false), None);
+            assert_eq!(after_upload_at(&sys.0, &chosen, uno, false), None);
             review(&port())?;
         }
         // One of its own says that it is the same board.
@@ -590,17 +628,26 @@ mod tests {
         sys.replace(SKETCH, None)?;
         let chosen = port();
         sys.replace("2341:0036", None)?;
-        let returned = thread::scope(|scope| {
-            scope.spawn(|| {
-                thread::sleep(Duration::from_millis(100));
-                sys.replace(SKETCH, None).unwrap();
+        let bootloader = port();
+        // It was chosen as a sketch for a Micro, as a sketch for a Leonardo, or as its bootloader.
+        let micro = Port { product: 0x8037, ..chosen.clone() };
+        for before in [&chosen, &micro, &bootloader] {
+            sys.replace("2341:0036", None)?;
+            let returned = thread::scope(|scope| {
+                scope.spawn(|| {
+                    thread::sleep(Duration::from_millis(100));
+                    sys.replace(SKETCH, None).unwrap();
+                });
+                after_upload_at(&sys.0, before, leonardo, true)
             });
-            after_upload_at(&sys.0, &chosen, true)
-        });
-        assert!(returned.as_ref() != Some(&chosen) && returned == Some(port()));
-        sys.unplug()?;
-        sys.plug("1-3", "ttyUSB0", SKETCH)?;
-        assert_eq!(after_upload_at(&sys.0, &chosen, true), None);
+            assert!(returned.as_ref() != Some(before) && returned == Some(port()));
+        }
+        // Not another device there, and not the same one elsewhere.
+        for (place, id) in [("1-2", "1a86:7523"), ("1-3", SKETCH)] {
+            sys.unplug()?;
+            sys.plug(place, "ttyUSB0", id)?;
+            assert_eq!(after_upload_at(&sys.0, &chosen, leonardo, true), None);
+        }
         Ok(())
     }
 

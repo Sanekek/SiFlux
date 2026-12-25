@@ -23,10 +23,6 @@ pub fn discover() -> Result<Inventory> {
     unavailable()
 }
 
-pub fn after_upload(_: &Port, _: bool) -> Option<Port> {
-    None
-}
-
 fn unavailable<T>() -> Result<T> {
     linux_only("Using a USB board")?;
     Err("USB boards are unavailable".into())
@@ -109,6 +105,9 @@ pub mod monitor {
         pub fn write(&mut self, _: &[u8]) -> std::result::Result<usize, WriteError> {
             match *self {}
         }
+        pub fn is_unplugged(&self) -> bool {
+            match *self {}
+        }
         pub fn check_connected(&self) -> Result<()> {
             match *self {}
         }
@@ -164,6 +163,10 @@ pub mod upload {
         pub fn acknowledge(&self) -> Result<()> {
             match *self {}
         }
+    }
+
+    pub fn after_upload(_: &Port, _: Board, _: bool) -> Option<Port> {
+        None
     }
 
     /// Nothing can have been interrupted.

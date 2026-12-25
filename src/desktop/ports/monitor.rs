@@ -24,7 +24,7 @@ pub const BAUD_RATES: &[u32] = &[
     230400, 460800, 500000, 576000, 921600, 1000000, 1500000, 2000000, 3000000, 4000000,
 ];
 
-fn termios_speed(baud: u32) -> Result<libc::speed_t> {
+pub(super) fn termios_speed(baud: u32) -> Result<libc::speed_t> {
     Ok(match baud {
         50 => libc::B50,
         75 => libc::B75,

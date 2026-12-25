@@ -1,5 +1,6 @@
 //! One supervised AVRDUDE attempt. No caller-supplied programs or flags.
 //! The physical tty stays in the parent. Only a temporary PTY reaches AVRDUDE.
+use super::super::monitor::termios_speed;
 use super::stage::Stage;
 use super::{
     Lease, Outcome, Payload, Progress, SYS,
@@ -39,7 +40,7 @@ enum Backend {
     #[cfg(test)]
     Simulated(File),
     #[cfg(test)]
-    Fixture(&'static [u8]),
+    Fixture(&'static [u8], File),
 }
 
 impl Backend {
@@ -55,7 +56,7 @@ impl Backend {
                 work.write("avrdude.conf", &config, 0o400)
             }
             #[cfg(test)]
-            Self::Fixture(script) => {
+            Self::Fixture(script, _) => {
                 work.write("avrdude", script, 0o500)?;
                 work.write("avrdude.conf", b"fixture", 0o400)
             }
@@ -123,19 +124,26 @@ fn attempt(
             control.check(deadline)?;
             lease.validate(sys)
         };
+        let speed = termios_speed(spec.baud)?;
         authorize()?;
         let mut relay = match &backend {
             Backend::Installed if native => {
                 serial::wait_until_open_is_allowed(device, authorize)?;
-                Some(Relay::open_waiting(device, libc::B57600, authorize)?)
+                Relay::open_waiting(device, speed, authorize)?
             }
-            Backend::Installed => Some(Relay::open(device, spec.start == Start::LongPulse, authorize)?),
+            Backend::Installed => Relay::open(device, spec.start == Start::LongPulse, authorize)?,
             #[cfg(test)]
-            Backend::Simulated(file) => Some(Relay::simulated(file.try_clone()?, None)?),
+            Backend::Simulated(file) => Relay::simulated(file.try_clone()?, None)?,
             #[cfg(test)]
-            Backend::Fixture(_) => None,
+            Backend::Fixture(_, file) => {
+                let mut relay = Relay::simulated(file.try_clone()?, None)?;
+                relay.name = "fixture".into();
+                relay
+            }
         };
-        let port = format!("-P{}", relay.as_ref().map_or("fixture", |r| r.name.as_str()));
+        // AVRDUDE only sets the speed of the PTY. The board listens at the speed of its bootloader.
+        serial::raw_at(relay.physical(), speed)?;
+        let port = format!("-P{}", relay.name);
         let mut args = vec!["-Cavrdude.conf", "-N", "-v", &part, &protocol, &port, &baud];
         if !native {
             // SiFlux resets the board. The protocol of Leonardo and Micro never does, and has no such option.
@@ -182,7 +190,7 @@ fn attempt(
                         device.check(sys).map_err(|_| io::Error::other("USB connection lost or changed"))?;
                         next = Instant::now() + Duration::from_millis(100);
                     }
-                    relay.as_mut().map_or(Ok(()), Relay::pump)
+                    relay.pump()
                 };
                 match link() {
                     // The bootloader starts the new sketch after the last request of AVRDUDE.
@@ -214,9 +222,7 @@ fn attempt(
         }) {
             return Err("Missing full-length AVRDUDE verification report".into());
         }
-        if lease.grant.check_marker
-            && let Some(relay) = relay
-        {
+        if lease.grant.check_marker {
             mega_marker = Some(
                 relay
                     .mega_marker(|| {
@@ -319,7 +325,13 @@ mod tests {
         DirBuilder::new().mode(0o700).recursive(true).create(&root)?;
         let grant = sys.review(profile)?.decide(Decision::ConfirmBoardResetAndUpload)?;
         let lease = grant.acquire(&sys.0, Payload::Avr { hex: HEX.to_vec(), flash: IMAGE.to_vec() })?;
-        let outcome = attempt(&upload.control, &root, &sys.0, lease, Backend::Fixture(script), timeout, progress);
+        let (board, port, _) = serial::pseudo()?;
+        let backend = Backend::Fixture(script, port);
+        let outcome = attempt(&upload.control, &root, &sys.0, lease, backend, timeout, progress);
+        if matches!(outcome, Outcome::ToolVerified { .. }) {
+            let baud = live::firmware::upload_spec(profile).unwrap().baud;
+            assert_eq!(serial::tests::speed(&board), (baud, baud), "{profile}");
+        }
         assert_eq!(fs::read_dir(root)?.count(), 0);
         Ok(outcome)
     }

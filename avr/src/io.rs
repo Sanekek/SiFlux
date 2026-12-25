@@ -325,6 +325,7 @@ impl Avr {
         self.next_due = crate::NEVER;
         self.external = Default::default();
         self.timers = Default::default();
+        self.edges.clear();
         for (n, timer) in self.timers.iter_mut().enumerate() {
             timer.start(
                 match n {

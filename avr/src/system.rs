@@ -198,6 +198,7 @@ impl Avr {
                 self.due[i] = due + slept;
             }
         }
+        self.edges.iter_mut().for_each(|edge| edge.delay(slept));
         self.pause_timers(pause.since, self.cycle);
     }
 }

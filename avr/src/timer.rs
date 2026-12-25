@@ -112,6 +112,31 @@ pub(crate) struct Prescaler {
     pub held: bool,
 }
 
+const NOISE_CANCELER: u8 = 0x80;
+const RISING_CAPTURE: u8 = 0x40;
+
+/// Cycles from a change on a clock or capture pin to the timer acting on it, measured on an Uno.
+const SYNCHRONIZER: u64 = 2;
+/// The noise canceler passes a level on after this many equal samples.
+const NOISE_SAMPLES: u64 = 4;
+
+/// A change on a clock or capture pin that a timer has not noticed yet.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Edge {
+    timer: usize,
+    capture: bool,
+    rose: bool,
+    at: u64,
+    due: u64,
+}
+
+impl Edge {
+    pub fn delay(&mut self, cycles: u64) {
+        self.at += cycles;
+        self.due += cycles;
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Timer {
     pub size: Size,
@@ -459,9 +484,8 @@ impl Avr {
                 let value = u16::from_le_bytes([value, timer.temp]);
                 match offset {
                     4 => (timer.count, timer.blocked) = (value, true),
-                    // The program may only write ICR while it sets the top.
-                    6 if timer.top == Top::Capture => timer.capture = value,
-                    6 => {}
+                    // The datasheet allows this only while ICR sets the top. A real chip always does it.
+                    6 => timer.capture = value,
                     _ => timer.set_compare(usize::from(offset) / 2 - 4, value),
                 }
             }
@@ -478,23 +502,51 @@ impl Avr {
         }
     }
 
-    pub(crate) fn timer_clock_edge(&mut self, n: usize, rose: bool, at: u64) {
-        self.sync_timer(n, at);
-        if matches!(self.timers[n].clock, Clock::Pin { rising } if rising == rose) {
-            self.timers[n].advance(1);
-            self.plan_timer(n);
-            self.timer_pins(n, at);
+    /// A clock or capture pin changed. The timer notices after its synchronizer, and after the noise
+    /// canceler if the program turned that on. It needs the I/O clock.
+    pub(crate) fn timer_edge(&mut self, n: usize, capture: bool, rose: bool, at: u64) {
+        if self.pause.is_some() {
+            return;
         }
+        let mut delay = SYNCHRONIZER;
+        if capture && self.timers[n].control[1] & NOISE_CANCELER != 0 {
+            delay += NOISE_SAMPLES - 1;
+            // A pulse that is too short for the canceler has neither edge.
+            let last = self.edges.iter().rposition(|edge| edge.capture && edge.timer == n);
+            if let Some(last) = last
+                && at < self.edges[last].at + NOISE_SAMPLES
+            {
+                self.edges.remove(last);
+                return self.plan_edges();
+            }
+        }
+        self.edges.push(Edge { timer: n, capture, rose, at, due: at + delay });
+        self.plan_edges();
     }
 
-    pub(crate) fn timer_capture_edge(&mut self, n: usize, rose: bool, at: u64) {
-        self.sync_timer(n, at);
-        let timer = &mut self.timers[n];
-        if timer.top != Top::Capture && (timer.control[1] & 0x40 != 0) == rose {
-            timer.capture = timer.count;
-            timer.flags |= CAPTURE;
-            self.plan_timer(n);
+    fn plan_edges(&mut self) {
+        self.schedule(slot::EDGE, self.edges.iter().map(|edge| edge.due).min().unwrap_or(NEVER));
+    }
+
+    pub(crate) fn edge_due(&mut self, at: u64) {
+        while let Some(i) = self.edges.iter().position(|edge| edge.due <= at) {
+            let Edge { timer: n, capture, rose, .. } = self.edges.remove(i);
+            if capture {
+                self.sync_timer(n, at - 1);
+                let timer = &mut self.timers[n];
+                if timer.top != Top::Capture && (timer.control[1] & RISING_CAPTURE != 0) == rose {
+                    timer.capture = timer.count;
+                    timer.flags |= CAPTURE;
+                    self.plan_timer(n);
+                }
+            } else if matches!(self.timers[n].clock, Clock::Pin { rising } if rising == rose) {
+                self.sync_timer(n, at);
+                self.timers[n].advance(1);
+                self.plan_timer(n);
+                self.timer_pins(n, at);
+            }
         }
+        self.plan_edges();
     }
 
     /// GTCCR: restart the prescalers, or hold them so that several timers start together.

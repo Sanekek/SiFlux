@@ -160,13 +160,11 @@ fn a_16_bit_count_is_read_and_written_in_one_piece() {
 }
 
 #[test]
-fn the_capture_register_is_writable_only_as_a_top() {
-    let program = [set(&[(0x86, 9), (0x81, 0x10), (0x87, 0), (0x86, 7)]), vec![HALT]].concat();
-    let mut avr = load(UNO, &program);
-    avr.run(&mut (), 4).unwrap();
-    assert_eq!(avr.timers[1].read(6), 0);
-    avr.run(&mut (), 20).unwrap();
-    assert_eq!(avr.timers[1].read(6), 7);
+fn the_capture_register_is_writable_in_every_mode() {
+    for mode in [0, 0x10] {
+        let (avr, _) = run(&[set(&[(0x81, mode), (0x87, 0x12), (0x86, 0x34)]), vec![HALT]].concat(), 20);
+        assert_eq!(avr.timers[1].capture, 0x1234);
+    }
 }
 
 #[test]
@@ -174,8 +172,9 @@ fn input_capture_stores_the_count_at_an_edge() {
     let program = [set(&[(0x81, 0x41), (0x6f, 0x20)]), vec![HALT]].concat();
     let (mut avr, icp) = (load(UNO, &program), Pin::new('B', 0));
     avr.run(&mut (), 1000).unwrap();
+    avr.sync_timer(1, avr.cycle);
     avr.drive(icp, Some(true));
-    let at = avr.timers[1].count;
+    let at = avr.timers[1].count + 1;
     avr.run(&mut (), 1500).unwrap();
     avr.drive(icp, Some(false));
     avr.run(&mut (), 1600).unwrap();
@@ -192,6 +191,66 @@ fn a_timer_counts_pulses_on_its_clock_pin() {
         avr.drive(t0, Some(i % 2 == 0));
     }
     assert_eq!(avr.timers[0].read(2), 5);
+}
+
+/// Timer 1 counts every cycle from zero when the program below raises D8 for `width` cycles.
+/// Returns the captured count, if any, less the count that the last cycle before the edge had.
+fn captured(control: u8, width: usize) -> Option<u16> {
+    let program = [
+        set(&[(0x24, 1), (0x81, control), (0x85, 0), (0x84, 0)]),
+        vec![NOP; 20],
+        // Two SBIs. The second one, on PINB, lowers the pin again.
+        vec![sbi(0x25, 0)],
+        vec![NOP; width - 2],
+        vec![sbi(0x23, 0)],
+        vec![NOP; 20],
+        vec![HALT],
+    ]
+    .concat();
+    let (mut avr, log) = run(&program, 100);
+    let edge = log.edges(Pin::new('B', 0));
+    assert_eq!(edge[1].0 - edge[0].0, width as u64);
+    avr.sync_timer(1, avr.cycle);
+    let at_edge = avr.timers[1].count - (avr.cycle - edge[0].0) as u16;
+    (avr.timers[1].flags & 0x20 != 0).then(|| avr.timers[1].capture - at_edge)
+}
+
+#[test]
+fn an_edge_reaches_the_timer_as_late_as_on_an_uno() {
+    // Measured with fixtures/bench/uno-capture.ino. The noise canceler wants four equal samples.
+    assert_eq!(captured(0x41, 2), Some(1));
+    assert_eq!(captured(0xc1, 5), Some(4));
+    assert_eq!(captured(0xc1, 4), Some(4));
+    assert_eq!(captured(0xc1, 3), None);
+    assert_eq!(captured(0xc1, 2), None);
+
+    // What a program reads this many cycles after it raised the pin.
+    let read = |setup: &[(u16, u8)], raise: u16, load: &[u16], wait: usize| {
+        let program = [set(setup), vec![raise], vec![NOP; wait], load.to_vec(), vec![HALT]].concat();
+        run(&program, 100).0.registers()[17]
+    };
+    let flag = |wait| read(&[(0x24, 1), (0x81, 0x41)], sbi(0x25, 0), &[input(17, 0x36)], wait) >> 5;
+    assert_eq!([0, 1, 2, 3].map(flag), [0, 0, 1, 1]);
+    let count = |wait| read(&[(0x2a, 0x20), (0x81, 7)], sbi(0x2b, 5), &lds(17, 0x84), wait);
+    assert_eq!([0, 1, 2, 3].map(count), [0, 1, 1, 1]);
+}
+
+#[test]
+fn edges_of_two_short_pulses_do_not_add_up() {
+    let program = [set(&[(0x81, 0xc1), (0x6f, 0x20)]), vec![HALT]].concat();
+    let (mut avr, icp) = (load(UNO, &program), Pin::new('B', 0));
+    for (cycle, high) in [(100, true), (102, false), (104, true), (106, false), (200, true), (210, false)] {
+        avr.run(&mut (), cycle).unwrap();
+        assert_eq!(avr.timers[1].flags & 0x20, 0);
+        avr.drive(icp, Some(high));
+        if cycle == 200 {
+            avr.run(&mut (), 208).unwrap();
+            assert_eq!(std::mem::take(&mut avr.timers[1].flags) & 0x20, 0x20);
+        }
+    }
+    assert!(!avr.edges.is_empty());
+    avr.run(&mut (), 300).unwrap();
+    assert_eq!((avr.edges.len(), avr.timers[1].flags & 0x20), (0, 0));
 }
 
 #[test]

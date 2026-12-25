@@ -346,13 +346,17 @@ impl App {
     pub fn new_project(&mut self, kind: &str) {
         let mut project = Project::new_for(kind, Some(self.board().id));
         project.board = Some(self.board());
-        if kind == "Analog"
+        if matches!(kind, "Analog" | "Matrix")
             && let Some(board) = embedded_lab::desktop::wiring_kind(self.board().id)
             && self.board().family() == Family::Avr
             && let Some(graph) = &mut project.graph
         {
-            graph["parts"]["uno"] = board.as_str().into();
-            if embedded_lab::desktop::low_voltage(&board) {
+            let low = embedded_lab::desktop::low_voltage(&board);
+            // The matrix needs 5 V, so its example stays on an Uno.
+            if kind == "Analog" || !low {
+                graph["parts"]["uno"] = board.as_str().into();
+            }
+            if kind == "Analog" && low {
                 for wire in graph["wires"].as_array_mut().into_iter().flatten() {
                     for pin in wire.as_array_mut().into_iter().flatten() {
                         if pin == "uno.5V" {

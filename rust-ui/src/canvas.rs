@@ -269,6 +269,7 @@ fn prefix(kind: &str) -> &'static str {
         "Touch sensor" => "TS",
         "Distance sensor" => "SONAR",
         "Servo" => "SERVO",
+        symbol::MATRIX => "MATRIX",
         "Relay" => "K",
         "DC motor" => "M",
         "Battery" => "BT",
@@ -376,7 +377,7 @@ impl Canvas {
         // Undo can empty the place of the last part.
         if let Some(mut held) = self.placement.take() {
             held.last = None;
-            held.slot = held.slot.map(|_| self.slot(&held.kind));
+            held.slot = held.slot.map(|_| self.slot(&held.kind, held.value.as_ref()));
             self.placement = Some(held);
         }
         self.field = None;
@@ -421,7 +422,8 @@ impl Canvas {
         }
         self.select(Selection::from([id]));
     }
-    fn slot(&self, kind: &str) -> Vec2 {
+    /// A free place for a new part.
+    fn slot(&self, kind: &str, value: Option<&Value>) -> Vec2 {
         let mut center = Vec2::ZERO;
         let offset = symbol::offset(kind);
         for i in 0..144 {
@@ -430,7 +432,11 @@ impl Canvas {
                     + offset,
                 self.free,
             );
-            let slot = Rect::from_min_size((center - offset).to_pos2(), vec2(146., 78.)).expand2(vec2(32., 28.));
+            let corner = (center - offset).to_pos2();
+            let mut slot = Rect::from_min_size(corner, vec2(146., 78.)).expand2(vec2(32., 28.));
+            if kind == symbol::MATRIX {
+                slot = slot.union(symbol::matrix_bounds(symbol::modules(value)).translate(center).expand(28.));
+            }
             if self.diagram.parts.values().all(|p| !p.body().intersects(slot)) {
                 break;
             }
@@ -698,6 +704,7 @@ impl Canvas {
             ("Obstacle sensor", "The obstacle sensor is LOW while it sees something."),
             ("Distance sensor", "Drag the distance sensor to move what stands in front of it."),
             ("Servo", "Servos turn from 0 to 180° for pulses of 544 to 2400 µs."),
+            (symbol::MATRIX, "LED matrix colors, brightness and current are estimates."),
             ("RGB LED", "RGB LED colors light up separately. PWM brightness is not shown."),
             ("Relay", "Relays switch at once. Loads show their steady state."),
             ("Capacitor", "Capacitors act as open circuits."),
@@ -773,7 +780,8 @@ impl Canvas {
             labels.push(format!("{id} {} OUTPUT{}", name(pin), adc_note(pin)));
         }
         for (id, pins) in self.panel()["devices"].as_object().into_iter().flatten() {
-            for (terminal, mode) in [("SIG", "OUTPUT"), ("TRIG", "OUTPUT"), ("ECHO", "INPUT")] {
+            for terminal in ["SIG", "TRIG", "ECHO", "CLK", "CS", "DIN"] {
+                let mode = if terminal == "ECHO" { "INPUT" } else { "OUTPUT" };
                 if let Some(pin) = pins[terminal].as_u64() {
                     labels.push(format!("{id} {terminal} {} {mode}", name(pin)));
                 }
@@ -1153,7 +1161,7 @@ impl Canvas {
             // Where Enter placed a part may be out of sight.
             self.reveal = over != Some(at);
             held.last = Some(at);
-            held.slot = Some(self.slot(&held.kind));
+            held.slot = Some(self.slot(&held.kind, held.value.as_ref()));
         }
         self.placement = Some(held);
     }

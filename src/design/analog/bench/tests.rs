@@ -928,6 +928,25 @@ fn servos_and_distance_sensors_are_checked_at_rest() {
 }
 
 #[test]
+fn an_led_matrix_says_which_supply_it_needs() {
+    const SIGNALS: [&str; 4] = ["uno.D13 - m.CLK", "uno.D10 - m.CS", "uno.D11 - m.DIN", "m.GND - uno.GND"];
+    let wires = |supply: &'static str| [&SIGNALS[..], &[supply]].concat();
+    let parts = [("m", "LED matrix")];
+    let fine = check(&uno(&parts, &wires("m.VCC - uno.5V"), json!({})));
+    assert!(fine.findings.is_empty() && fine.complete, "{:#?}", fine.findings);
+    let weak = check(&uno(&parts, &wires("m.VCC - uno.3V3"), json!({})));
+    let found = find(&weak.findings, Problem::PartVoltage, "m");
+    assert!(found.text.contains("m gets 3.3 V, but works with 4 to 5.5 V"), "{}", found.text);
+    let strong = [("m", "LED matrix"), ("b", "Battery")];
+    let strong =
+        uno(&strong, &[&wires("m.VCC - b.+")[..], &["b.- - uno.GND"]].concat(), json!({"b":{"millivolts":9000}}));
+    assert!(find(&check(&strong).findings, Problem::PartVoltage, "m").text.contains("gets 9 V"));
+    let loose = check(&uno(&parts, &SIGNALS, json!({})));
+    let wire = Change::Wire { from: "m.VCC".into(), to: "uno.5V".into() };
+    assert_eq!(find(&loose.findings, Problem::Unwired, "m.VCC").change, Some(wire));
+}
+
+#[test]
 fn digital_inputs_are_only_certain_near_the_supplies() {
     for (board, supply, [low, high]) in [(UNO, 5., [1.5, 3.]), ("ESP esp32", 3.3, [0.825, 2.475])] {
         let read = |volts| reads_high(board, volts);

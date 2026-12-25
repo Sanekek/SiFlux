@@ -1,6 +1,10 @@
-//! Parts that speak in pulse lengths: hobby servos and HC-SR04 distance sensors. They follow the
-//! pins of a run cycle by cycle.
-use super::{Result, clock::Target};
+//! Parts that follow the pins of a run cycle by cycle: hobby servos, HC-SR04 distance sensors and
+//! LED matrix displays.
+use super::{
+    Result,
+    clock::Target,
+    matrix::{Matrix, Picture},
+};
 use crate::{
     design::{Handle, handle},
     desktop::{Device, Panel, Reading, Signal},
@@ -65,14 +69,17 @@ struct DistanceSensor {
 pub(super) struct Devices {
     /// Cycles per microsecond.
     rate: f64,
+    /// The Arduino pins where the SPI controller sends data and clock.
+    spi: [u8; 2],
     servos: Vec<Servo>,
     sensors: Vec<DistanceSensor>,
+    matrices: Vec<(String, Matrix)>,
 }
 
 impl Devices {
     pub fn new(target: Target, plan: &Panel) -> Self {
         let pins: Vec<_> = Pin::list(target.pins()).collect();
-        let (mut servos, mut sensors) = (vec![], vec![]);
+        let (mut servos, mut sensors, mut matrices) = (vec![], vec![], vec![]);
         for (id, device) in &plan.devices {
             let (id, pulse, signal) = (id.clone(), Pulse::default(), Signal::default());
             match *device {
@@ -89,13 +96,19 @@ impl Devices {
                     centimeters: start.into(),
                     edge: None,
                 }),
+                Device::LedMatrix { clock, select, data, modules } => {
+                    matrices.push((id, Matrix::new([clock, select, data], modules)));
+                }
             }
         }
-        Self { rate: target.clock.hz() as f64 / 1e6, servos, sensors }
+        let number =
+            |pin: Pin| pins.iter().position(|other| *other == pin).expect("every board has SPI pins") as u8;
+        let spi = target.chip.spi_outputs().map(number);
+        Self { rate: target.clock.hz() as f64 / 1e6, spi, servos, sensors, matrices }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.servos.is_empty() && self.sensors.is_empty()
+        self.servos.is_empty() && self.sensors.is_empty() && self.matrices.is_empty()
     }
 
     fn cycles(&self, microseconds: f64) -> u64 {
@@ -125,6 +138,9 @@ impl Devices {
     /// The sketch now drives these pins high.
     pub fn follow(&mut self, cycle: u64, high: u128) {
         let microseconds = |cycles: u64| cycles as f64 / self.rate;
+        for (_, matrix) in &mut self.matrices {
+            matrix.follow(high);
+        }
         for servo in &mut self.servos {
             let Some(start) = servo.pulse.follow(cycle, high >> servo.pin & 1 != 0) else { continue };
             let length = microseconds(cycle - start);
@@ -153,6 +169,13 @@ impl Devices {
         }
     }
 
+    /// The SPI controller sends a byte while the sketch drives these pins.
+    pub fn spi(&mut self, outputs: u128, byte: u8) {
+        if self.spi.iter().all(|pin| outputs >> pin & 1 != 0) {
+            self.matrices.iter_mut().for_each(|(_, matrix)| matrix.spi(self.spi, byte));
+        }
+    }
+
     /// The cycle at which a run has to return so that no echo is late.
     pub fn next(&self, cycle: u64) -> u64 {
         let look = cycle + self.cycles(LOOK);
@@ -178,6 +201,10 @@ impl Devices {
             let step = SERVO_SPEED * seconds;
             servo.degrees += (servo.target - servo.degrees).clamp(-step, step);
         }
+    }
+
+    pub fn pictures(&self) -> BTreeMap<String, Picture> {
+        self.matrices.iter().map(|(id, matrix)| (id.clone(), matrix.picture())).collect()
     }
 
     pub fn readings(&self) -> BTreeMap<String, Reading> {

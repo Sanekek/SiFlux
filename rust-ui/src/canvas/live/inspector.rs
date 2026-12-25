@@ -162,6 +162,17 @@ impl Row {
                         detail = "INPUT · driven by the sensor".into();
                     }
                 }
+                Channel::Display(pins) => {
+                    for (terminal, pin) in DISPLAY.into_iter().zip(pins) {
+                        if label == format!("{}{pin}", digital_prefix(info)) {
+                            devices.push(format!("{}.{terminal}", item.id));
+                            number = pin as usize;
+                            group = OUTPUT;
+                            mode = "Data".into();
+                            detail = "OUTPUT · display data".into();
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -238,13 +249,24 @@ impl Row {
 
     /// Whether this is a pin of an item. Those of a device carry the name of their terminal.
     fn names(&self, item: &Item) -> bool {
-        let device = matches!(item.channel, Channel::Device(..));
+        let device = matches!(item.channel, Channel::Device(..) | Channel::Display(_));
         self.devices.iter().any(|name| *name == item.id || device && part(name) == item.id)
     }
 
     fn output_state(&self, sample: Sample, contacts: &Contacts, device: Option<&Item>) -> (String, Color32, bool) {
         if !sample.ready {
             return (self.mode.clone(), DIM, false);
+        }
+        if let Some(item) = device
+            && let Channel::Display(_) = item.channel
+        {
+            let state = contacts.pictures.get(&item.id).map_or(matrix::State::Silent, |picture| picture.state);
+            return match state {
+                matrix::State::Silent => ("No data".into(), DIM, false),
+                matrix::State::ShutDown => ("Off".into(), DIM, false),
+                matrix::State::On(_) if state.good() == Some(true) => ("On".into(), TEAL, true),
+                _ => ("Check".into(), GOLD, false),
+            };
         }
         if let Some(item) = device
             && matches!(item.channel, Channel::Device(..))
@@ -1516,10 +1538,10 @@ impl Canvas {
                         });
                         *pos = level.position(val);
                     }
-                    if matches!(self.live.items[idx].channel, Channel::Device(..)) {
+                    if matches!(self.live.items[idx].channel, Channel::Device(..) | Channel::Display(_)) {
                         let tone = self.live.items[idx].tone(contacts);
-                        let pulses = self.live.items[idx].pulses(contacts);
-                        ui.label(RichText::new(pulses).size(11.).color(tone));
+                        let status = self.live.items[idx].status(sample, contacts);
+                        ui.label(RichText::new(status).size(11.).color(tone));
                     }
                 }
 

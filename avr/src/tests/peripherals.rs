@@ -165,6 +165,16 @@ fn spi_exchanges_bytes_at_the_chosen_speed() {
     }
 }
 
+#[test]
+fn spi_can_send_the_lowest_bit_first() {
+    let program =
+        [set(&[(0x4c, 0x70), (0x4d, 1), (0x4e, 0x53)]), vec![0xb40d, 0xfe07, rjmp(-3), input(17, 0x4e), HALT]]
+            .concat();
+    let (mut avr, mut log) = (load(UNO, &program), Log { inverter: true, ..Log::default() });
+    avr.run(&mut log, 200).unwrap();
+    assert_eq!((log.spi, avr.registers()[17]), (vec![0xca], !0x53));
+}
+
 /// Send each control value to the I2C controller, waiting for it in between.
 fn i2c(steps: &[(Option<u8>, u8)]) -> Vec<u16> {
     let mut program = set(&[(0xb8, 72)]);

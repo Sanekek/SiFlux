@@ -204,9 +204,13 @@ impl Bench {
         let contacts = |keep: fn(&Contact) -> bool| {
             plan.inputs.values().filter(|c| keep(c)).fold(0u128, |mask, c| mask | 1 << c.pin)
         };
-        let inputs =
-            plan.devices.values().filter_map(Device::input).fold(contacts(|_| true), |mask, pin| mask | 1 << pin);
-        let outputs = plan.outputs.values().copied().chain(plan.devices.values().map(Device::output));
+        let inputs = plan
+            .devices
+            .values()
+            .filter_map(Device::input)
+            .fold(contacts(|_| true), |mask, (_, pin)| mask | 1 << pin);
+        let signals = plan.devices.values().flat_map(Device::outputs).map(|(_, pin)| pin);
+        let outputs = plan.outputs.values().copied().chain(signals);
         let analog = plan.adc.as_ref().map_or(0, |adc| adc.mask);
         let shared = adc_pins(board).iter().enumerate().filter(|(n, _)| analog >> n & 1 != 0);
         Self {
@@ -373,6 +377,11 @@ impl Host for Bench {
         }
     }
 
+    fn spi(&mut self, _cycle: u64, byte: u8) -> Option<u8> {
+        self.devices.spi(self.outputs, byte);
+        None
+    }
+
     fn analog(&mut self, cycle: u64, channel: usize) -> f32 {
         self.advance_rows(cycle);
         let input = self.target.channels().iter().position(|&c| c == channel);
@@ -474,6 +483,7 @@ impl Session<'_> {
         lock(&self.control.panel)?.1 = sample;
         if !bench.devices.is_empty() {
             *lock(&self.control.readings)? = bench.devices.readings();
+            *lock(&self.control.pictures)? = bench.devices.pictures();
         }
         Ok(())
     }

@@ -76,8 +76,9 @@ pub trait Host {
     fn analog(&mut self, _cycle: u64, _channel: usize) -> f32 {
         0.0
     }
-    /// The SPI controller sends a byte and receives the answer. `None` means nobody answered, so
-    /// the controller reads the level of its input pin.
+    /// The SPI controller sends a byte and receives the answer. The highest bit of both travels
+    /// first, whatever order the sketch chose. `None` means nobody answered, so the controller reads
+    /// the level of its input pin.
     fn spi(&mut self, _cycle: u64, _byte: u8) -> Option<u8> {
         None
     }

@@ -61,6 +61,10 @@ impl Part {
             pins.push((format!("{id}.{}", name.as_str().unwrap_or_default()), (at, rotate(direction, angle))));
         }
         let bounds = match kind {
+            symbol::MATRIX => {
+                let r = symbol::matrix_bounds(symbol::modules(Some(&comp["value"])));
+                Rect::from_two_pos(map(r.left(), r.top()), map(r.right(), r.bottom()))
+            }
             _ if id == "uno" => Rect::from_two_pos(map(-79., -half), map(79., half)),
             "Junction" => Rect::from_center_size(mid, Vec2::splat(20.)),
             "Ground" => Rect::from_two_pos(map(-18., 0.), map(18., 21.)),
@@ -98,10 +102,12 @@ impl Part {
         // keeps wire paths independent of display scale and zoom.
         const ADVANCE: f32 = 537. / 64.;
         let width = part.caption.chars().count() as f32 * ADVANCE + 4.;
+        // The terminals of a matrix are at one end of it.
+        let center = if kind == symbol::MATRIX { bounds.center() } else { mid };
         let left = if angle.is_multiple_of(180) == (kind == "Ground") {
-            pos2(if angle == 270 { bounds.left() - width - 7. } else { bounds.right() + 7. }, mid.y - 10.)
+            pos2(if angle == 270 { bounds.left() - width - 7. } else { bounds.right() + 7. }, center.y - 10.)
         } else {
-            pos2(mid.x - width / 2., if angle == 180 { bounds.bottom() + 4. } else { bounds.top() - 25. })
+            pos2(center.x - width / 2., if angle == 180 { bounds.bottom() + 4. } else { bounds.top() - 25. })
         };
         part.label = Rect::from_min_size(left, vec2(width, 21.));
         part.name = Rect::from_min_size(left + vec2(2., 0.), vec2(id.len() as f32 * ADVANCE, 21.));

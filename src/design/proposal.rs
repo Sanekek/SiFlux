@@ -52,6 +52,7 @@ pub(super) fn property(kind: &str, text: &str) -> crate::Result<Property> {
         "Battery" | "Zener diode" => Property::Millivolts(number()?),
         "Fuse" => Property::Milliamps(number()?),
         "LED" => Property::Color(serde_json::from_value(json!(text))?),
+        "LED matrix" => Property::Modules(number()?),
         _ => return Err("This part has no editable value".into()),
     })
 }

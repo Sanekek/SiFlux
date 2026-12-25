@@ -9,6 +9,7 @@ mod clock;
 mod cores;
 pub mod debug;
 mod devices;
+pub mod matrix;
 use clock::Target;
 
 pub(crate) const NO_SIMULATOR: &str = "SiFlux has no simulator for this board. Use Build.";

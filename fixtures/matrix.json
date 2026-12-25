@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "parts": {"uno":"Uno Rev3","MATRIX1":"LED matrix"},
+  "layout": {"uno":[600,37],"MATRIX1":[371,75]},
+  "properties": {"MATRIX1":{"modules":4}},
+  "wires": [
+    ["MATRIX1.CLK","uno.D13"],["MATRIX1.CS","uno.D10"],["MATRIX1.DIN","uno.D11"],
+    ["MATRIX1.GND","uno.GND"],["MATRIX1.VCC","uno.5V"]
+  ]
+}

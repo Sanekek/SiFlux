@@ -321,7 +321,7 @@ fn every_name_fits_at_every_width() {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 31);
+        assert_eq!(seen, 32);
     }
 }
 

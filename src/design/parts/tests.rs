@@ -295,6 +295,72 @@ fn a_distance_sensor_rests_low_in_the_analog_window() {
     assert!(volts(&trace, "eye.ECHO").abs() < 1e-6 && (volts(&trace, "arm.VCC") - 5.).abs() < 1e-6);
 }
 
+const MATRIX: [&str; 5] =
+    ["uno.D13 - a.CLK", "uno.D10 - a.CS", "uno.D11 - a.DIN", "a.GND - uno.GND", "uno.5V - a.VCC"];
+
+#[test]
+fn led_matrices_share_clock_and_data_but_not_cs() {
+    let mut graph = circuit(&[("a", "LED matrix")], &MATRIX);
+    assert_eq!(plan(&graph)["devices"], json!({"a":{"CLK":13,"CS":10,"DIN":11,"modules":4}}));
+    for modules in [1, 8] {
+        graph["properties"] = json!({"a":{"modules":modules}});
+        assert_eq!(plan(&graph)["devices"]["a"]["modules"], modules);
+    }
+    for bad in [json!({"modules":0}), json!({"modules":9}), json!({"ohms":4})] {
+        graph["properties"] = json!({"a":bad});
+        assert!(describe(graph.to_string().as_bytes()).is_err(), "{bad}");
+    }
+
+    let both = |wires: [&str; 3]| {
+        let supply = ["b.GND - uno.GND", "uno.5V - b.VCC"];
+        circuit(&[("a", "LED matrix"), ("b", "LED matrix")], &[&MATRIX[..], &wires, &supply].concat())
+    };
+    // Wires can go from pin to pin or from part to part.
+    for clock in ["uno.D13 - b.CLK", "a.CLK - b.CLK"] {
+        let devices = plan(&both([clock, "uno.D9 - b.CS", "a.DIN - b.DIN"]))["devices"].clone();
+        assert_eq!(devices["b"], json!({"CLK":13,"CS":9,"DIN":11,"modules":4}));
+        assert_eq!(devices["a"]["CLK"], 13);
+    }
+    for (wires, shared) in [
+        (["a.CLK - b.CLK", "a.CS - b.CS", "a.DIN - b.DIN"], "shared by a.CS and b.CS"),
+        (["uno.D11 - b.CLK", "uno.D9 - b.CS", "uno.D13 - b.DIN"], "shared by a."),
+        (["a.CLK - b.CLK", "a.CLK - b.CS", "a.DIN - b.DIN"], "shared by"),
+    ] {
+        let issue = issue(&both(wires));
+        assert!(issue.contains(shared), "{issue}");
+    }
+    // The resistor of an LED on the same pin is not one in the signal.
+    let led = [("a", "LED matrix"), ("r", "Resistor"), ("l", "LED")];
+    let led = issue(&circuit(&led, &[&MATRIX[..], &["uno.D13 - r.1", "r.2 - l.A", "l.K - uno.GND"]].concat()));
+    assert!(led.contains("D13 shared by a.CLK and l"), "{led}");
+}
+
+#[test]
+fn led_matrices_need_five_volts_and_an_avr_board() {
+    let with = |change: &str, wire: &str| {
+        let wires: Vec<_> = MATRIX.iter().map(|w| if w.contains(change) { wire } else { *w }).collect();
+        issue(&circuit(&[("a", "LED matrix")], &wires))
+    };
+    let weak = with("VCC", "uno.3V3 - a.VCC");
+    assert!(weak.contains("Wire a.VCC to 5V"), "{weak}");
+    let analog = with("CS", "uno.A0 - a.CS");
+    assert!(analog.contains("Wire a (LED matrix) to digital pins"), "{analog}");
+    let missing = issue(&circuit(&[("a", "LED matrix")], &MATRIX[..4]));
+    assert!(missing.contains("a.VCC"), "{missing}");
+
+    let mut low = circuit(&[("a", "LED matrix")], &MATRIX);
+    low["parts"]["uno"] = json!(wiring_kind("pro328-8"));
+    low["wires"][4] = json!(["uno.3V3", "a.VCC"]);
+    let low = issue(&low);
+    assert!(low.contains("needs 5 V"), "{low}");
+    let pins = ["uno.GPIO18 - a.CLK", "uno.GPIO5 - a.CS", "uno.GPIO23 - a.DIN", MATRIX[3]];
+    let supply = ["b.+ - a.VCC", "b.- - uno.GND"];
+    let mut esp = circuit(&[("a", "LED matrix"), ("b", "Battery")], &[&pins[..], &supply].concat());
+    esp["parts"]["uno"] = json!(wiring_kind("esp32"));
+    let esp = issue(&esp);
+    assert!(esp.contains("ESP32 simulator has no exact pulses for an LED matrix"), "{esp}");
+}
+
 const RELAY: [&str; 3] = ["uno.5V - k.VCC", "uno.D7 - k.IN", "k.GND - uno.GND"];
 
 fn relay(parts: &[(&str, &str)], wires: &[&str]) -> Value {

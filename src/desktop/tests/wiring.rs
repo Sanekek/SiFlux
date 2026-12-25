@@ -204,7 +204,6 @@ fn avr_servo_and_distance_sensor_mega() {
 }
 
 fn check_radar(board: &str, rail: &str) {
-    use std::time::{Duration, Instant};
     let graph = json!({"version":2,"layout":{"uno":[0,0],"arm":[0,0],"eye":[0,0]},
         "parts":{"uno":crate::design::wiring_kind(board),"arm":"Servo","eye":"Distance sensor"},
         "controls":{"eye":{"level":{"start":30,"min":2,"max":400}}},
@@ -235,4 +234,143 @@ fn check_radar(board: &str, rail: &str) {
             assert!((arm.degrees - centimeters).abs() < 1.5, "{board} {centimeters} cm: {arm:?} {result}");
         }
     });
+}
+
+/// Two displays on the same clock and data, with a different picture on each module.
+const PICTURES: &str = "#include <SPI.h>
+const byte SELECT[] = {10, 9};
+void put(byte value) {
+#if HARDWARE
+  SPI.transfer(value);
+#else
+  shiftOut(DATA, CLOCK, MSBFIRST, value);
+#endif
+}
+void send(byte display, byte target, const byte *values) {
+  digitalWrite(SELECT[display], LOW);
+  for (byte n = 0; n < 2; n++) { put(target); put(values[n]); }
+  digitalWrite(SELECT[display], HIGH);
+}
+void setup() {
+  for (byte n = 0; n < 2; n++) { digitalWrite(SELECT[n], HIGH); pinMode(SELECT[n], OUTPUT); }
+#if HARDWARE
+  SPI.begin();
+#else
+  pinMode(CLOCK, OUTPUT); pinMode(DATA, OUTPUT);
+#endif
+  for (byte display = 0; display < 2; display++) {
+    const byte setup[][3] = {{15, 0, 0}, {9, 0, 0}, {11, 7, 7}, {10, 0, 15}, {12, 1, 1}};
+    for (auto &command : setup) send(display, command[0], command + 1);
+    for (byte row = 0; row < 8; row++) {
+      byte left = 0x80 >> row, right = display * 16 + row;
+      byte values[] = {left, right};
+      send(display, row + 1, values);
+    }
+  }
+}
+void loop() {}";
+
+#[test]
+#[ignore = "simulator avr: LED matrices on an Uno"]
+fn avr_led_matrix() -> Result<()> {
+    check_matrices("uno", [11, 13], true)?;
+    check_matrices("uno", [6, 7], false)
+}
+
+#[test]
+#[ignore = "simulator avr: LED matrices on a Mega"]
+fn avr_led_matrix_mega() -> Result<()> {
+    check_matrices("mega2560", [51, 52], true)?;
+    check_matrices("mega2560", [30, 45], false)
+}
+
+/// Runs a sketch until its displays look right.
+fn wait_for_pictures(
+    request: &Value,
+    mut right: impl FnMut(&BTreeMap<String, matrix::Picture>) -> bool,
+) -> Result<()> {
+    let op = Operation::default();
+    std::thread::scope(|scope| {
+        let run = scope.spawn(|| op.run(request.to_string().as_bytes()));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut shown = op.pictures().unwrap_or_default();
+        while !right(&shown) {
+            if Instant::now() > deadline || run.is_finished() {
+                op.cancel();
+                let result = run.join().unwrap();
+                return Err(format!("{} shows {shown:?}, {result}", request["board"]).into());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+            shown = op.pictures().unwrap_or(shown);
+        }
+        op.cancel();
+        run.join().unwrap();
+        Ok(())
+    })
+}
+
+fn check_matrices(board: &str, [data, clock]: [u8; 2], hardware: bool) -> Result<()> {
+    let mut wires = vec![];
+    for (id, select) in [("a", 10), ("b", 9)] {
+        for (terminal, pin) in [("CLK", clock), ("CS", select), ("DIN", data)] {
+            wires.push(json!([format!("{id}.{terminal}"), format!("uno.D{pin}")]));
+        }
+        wires.extend([json!([format!("{id}.VCC"), "uno.5V"]), json!([format!("{id}.GND"), "uno.GND"])]);
+    }
+    let graph = json!({"version":2,"layout":{"uno":[0,0],"a":[0,0],"b":[0,0]},
+        "parts":{"uno":crate::design::wiring_kind(board),"a":"LED matrix","b":"LED matrix"},
+        "properties":{"a":{"modules":2},"b":{"modules":2}},"wires":wires});
+    let source =
+        format!("#define HARDWARE {}\n#define DATA {data}\n#define CLOCK {clock}\n{PICTURES}", u8::from(hardware));
+    let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"live":true,"circuit":graph});
+    wait_for_pictures(&request, |shown| {
+        ["a", "b"].into_iter().enumerate().all(|(display, id)| {
+            let Some(picture) = shown.get(id) else { return false };
+            let [right, left] = &picture.modules[..] else { return false };
+            left.rows == std::array::from_fn(|row| 0x80 >> row)
+                && right.rows == std::array::from_fn(|row| (display * 16 + row) as u8)
+                && (left.brightness, right.brightness) == (1. / 32., 31. / 32.)
+                && matches!(picture.state, matrix::State::On(_))
+        })
+    })
+}
+
+/// The dots of a letter in the font of the example, by row.
+fn letter(columns: [u8; 5]) -> [u8; 8] {
+    std::array::from_fn(|row| columns.iter().fold(0, |dots, column| dots << 1 | column >> row & 1) << 3)
+}
+
+#[test]
+#[ignore = "simulator avr: the LED matrix example"]
+fn avr_led_matrix_example() -> Result<()> {
+    let circuit: Value = serde_json::from_str(include_str!("../../../fixtures/matrix.json"))?;
+    let source = include_str!("../../../fixtures/matrix.ino");
+    let h = letter([0x7f, 0x08, 0x08, 0x08, 0x7f]);
+    let e = letter([0x7f, 0x49, 0x49, 0x49, 0x41]);
+    for board in ["uno", "mega2560"] {
+        let mut graph = circuit.clone();
+        graph["parts"]["uno"] = json!(crate::design::wiring_kind(board));
+        let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"live":true,"circuit":graph});
+        // The text comes in from the right and leaves on the left, one dot at a time.
+        let (mut entered, mut frames) = (None, 0);
+        let mut last = None;
+        wait_for_pictures(&request, |shown| {
+            let Some(picture) = shown.get("MATRIX1") else { return false };
+            let rows: Vec<_> = picture.modules.iter().map(|module| module.rows).collect();
+            if entered.is_some() && last.as_ref() != Some(&rows) {
+                frames += 1;
+            }
+            last = Some(rows.clone());
+            if entered.is_none() && rows[0] == std::array::from_fn(|row| h[row] | e[row] >> 6) {
+                entered = Some(Instant::now());
+            }
+            rows[3] == std::array::from_fn(|row| h[row] | e[row] >> 6)
+        })?;
+        // 24 columns of 40 ms, and the time to draw them.
+        let took = entered.unwrap().elapsed().as_secs_f32();
+        eprintln!("{board}: {took:.2} s and {frames} pictures for 24 columns");
+        assert!((0.96..2.).contains(&took), "{board} takes {took} s");
+        assert!(frames >= 24, "{board} shows {frames} pictures");
+    }
+    Ok(())
 }

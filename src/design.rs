@@ -21,7 +21,7 @@ pub fn part_offset(kind: &str) -> [i32; 2] {
         "Junction" => [27, 33],
         "Ground" => [73, 48],
         "Potentiometer" => [73, 42],
-        "RGB LED" | "Relay" | "Servo" | "Distance sensor" => [73, 76],
+        "RGB LED" | "Relay" | "Servo" | "Distance sensor" | "LED matrix" => [73, 76],
         _ => [73, 56],
     }
 }
@@ -67,6 +67,8 @@ enum Property {
     Millivolts(u32),
     Milliamps(u32),
     Color(Color),
+    /// Displays in a row.
+    Modules(u32),
 }
 
 impl Property {
@@ -81,6 +83,7 @@ impl Property {
                 | (Self::Millivolts(1..=1_000_000_000), "Battery" | "Zener diode")
                 | (Self::Milliamps(1..=1_000_000_000), "Fuse")
                 | (Self::Color(_), "LED")
+                | (Self::Modules(1..=8), "LED matrix")
         )
     }
 }
@@ -103,6 +106,7 @@ fn component(kind: &str) -> (&str, Option<Property>) {
         "Thermistor" => ("Thermistor", Some(Property::Ohms(10000))),
         "DC motor" => ("DC motor", Some(Property::Ohms(30))),
         "Zener diode" => ("Zener diode", Some(Property::Millivolts(5100))),
+        "LED matrix" => ("LED matrix", Some(Property::Modules(4))),
         _ => (kind, None),
     }
 }
@@ -416,6 +420,22 @@ impl Design {
         let board = board_context(board_kind);
         let choices = pin_choices(board_kind);
         let outputs_choices = output_pin_choices(board_kind);
+        // First, as no other change helps.
+        for (id, part) in &self.parts {
+            let kind = component(part).0;
+            let matrix = kind == "LED matrix";
+            if timed(kind) && wiring_board(board_kind).and_then(esp_gpio).is_some() {
+                let name = if matrix { "an LED matrix".into() } else { format!("a {}", kind.to_lowercase()) };
+                return Err(format!(
+                    "Board {board}, {id}: The ESP32 simulator has no exact pulses for {name}. Fix: choose an AVR board to simulate it, or build and test it on hardware."
+                ));
+            }
+            if matrix && low_voltage(board_kind) {
+                return Err(format!(
+                    "Board {board}, {id}: An LED matrix needs 5 V, also as the HIGH of its signals. Fix: choose a 5 V board."
+                ));
+            }
+        }
         let mut nodes = self.digital_nets(nets)?;
         let same = |a: &str, b: &str| connected(&nodes, a, b);
         let ground = "uno.GND";
@@ -472,12 +492,14 @@ impl Design {
         let prefix = prefix(board_kind);
         let esp = wiring_board(board_kind).and_then(esp_gpio);
         let mut used = BTreeMap::new();
-        let mut gpio = |signal: &str, id: &str| -> Result<u8, String> {
+        let mut gpio = |signal: &str, id: &str, line: Option<&'static str>| -> Result<u8, String> {
             let pin = find_gpio(&nodes, prefix, signal).ok_or_else(|| format!(
                 "Board {board}: Wire {signal} to a digital pin. Fix: connect {signal} to a valid digital pin for this board ({choices})."
             ))?;
             let name = pin_name(board_kind, &format!("uno.{prefix}{pin}"));
-            if let Some(other) = used.insert(pin, id.to_owned()) {
+            if let Some((other, same)) = used.insert(pin, (id.to_owned(), line))
+                && (line.is_none() || line != same)
+            {
                 return Err(format!(
                     "Board {board}, pin {name}: {name} shared by {other} and {id} · use separate pins. Fix: assign {other} and {id} different digital pins."
                 ));
@@ -523,7 +545,7 @@ impl Design {
             } else if input && (same(&signal, ground) || supply(&signal).is_ok()) {
                 std::mem::swap(&mut signal, &mut common)
             }
-            if kind == "Servo" {
+            if matches!(kind, "Servo" | "LED matrix") {
                 let vcc = format!("{id}.VCC");
                 join(&mut expected, vcc.clone(), supply(&vcc)?);
             }
@@ -591,7 +613,9 @@ impl Design {
                     "Board {board}, pin {pin_text}: Conflicting pull resistors {list} on {signal} · use one resistor per input. Fix: use INPUT and keep just one resistor from {signal} to {target}."
                 ));
             }
-            let resistor = attached.into_iter().next();
+            // A part that is on a pin already leaves the resistor there to an LED.
+            let wired = timed(kind) && find_gpio(&nodes, prefix, &signal).is_some();
+            let resistor = attached.into_iter().next().filter(|_| !wired);
             let pull = resistor.is_some() || driven.is_some();
             if let Some((r, near, far)) = resistor {
                 resistors.remove(r);
@@ -618,12 +642,12 @@ impl Design {
                 } else {
                     signal = far;
                 }
-            } else if !input && !pulsed(kind) && !matches!(kind, "Buzzer" | "Relay") {
+            } else if !input && !timed(kind) && !matches!(kind, "Buzzer" | "Relay") {
                 return Err(format!(
                     "Board {board}, output {id}: Wire {signal} through a series resistor to a digital pin. Fix: connect {signal} through one resistor to an output-capable pin ({outputs_choices})."
                 ));
             }
-            let pin = gpio(&signal, &key)?;
+            let pin = gpio(&signal, &key, bus_line(kind, signal_label))?;
             let pin_name = pin_name(board_kind, &format!("uno.{prefix}{pin}"));
             if let Some((_, outputs_mask)) = esp {
                 if !input && outputs_mask & (1 << pin) == 0 {
@@ -647,8 +671,13 @@ impl Design {
                 ));
             }
             join(&mut expected, signal, format!("uno.{prefix}{pin}"));
-            if pulsed(kind) {
+            if timed(kind) {
                 let device = devices.entry(id).or_default();
+                if let Some(Property::Modules(count)) =
+                    self.properties.get(id).cloned().or_else(|| component(&self.parts[id]).1)
+                {
+                    device.insert("modules".into(), json!(count));
+                }
                 device.insert(signal_label.into(), json!(pin));
                 if let Some(Start::Level { start, .. }) = self.control(id) {
                     device.insert("start".into(), json!(start));
@@ -711,12 +740,6 @@ impl Design {
                 channels.push(Channel { key, id, kind, signal, common, input });
             };
             match kind {
-                kind if pulsed(kind) && wiring_board(&self.parts["uno"]).and_then(esp_gpio).is_some() => {
-                    return Err(format!(
-                        "Board {board}, {id}: The ESP32 simulator has no exact pulses for a {}. Fix: choose an AVR board to simulate it, or build and test it on hardware.",
-                        kind.to_lowercase()
-                    ));
-                }
                 kind if contact(kind) => add(id.clone(), "A", "B", true),
                 "Slide switch" => {
                     let common = match (wired("1"), wired("2")) {
@@ -749,6 +772,11 @@ impl Design {
                 "Buzzer" => add(id.clone(), "+", "-", false),
                 "Relay" => add(id.clone(), "IN", "GND", false),
                 "Servo" => add(id.clone(), "SIG", "GND", false),
+                "LED matrix" => {
+                    for signal in listens(kind) {
+                        add(format!("{id}.{signal}"), signal, "GND", false);
+                    }
+                }
                 "Distance sensor" => {
                     add(format!("{id}.TRIG"), "TRIG", "GND", false);
                     add(format!("{id}.ECHO"), "ECHO", "GND", true);

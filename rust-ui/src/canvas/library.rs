@@ -299,12 +299,14 @@ impl Canvas {
             });
             self.pending = None;
             self.error.clear();
+            let value = taken.value.or_else(|| self.shelf.value(taken.part.kind));
+            let slot = (!taken.drag).then(|| self.slot(taken.part.kind, value.as_ref()));
             self.placement = Some(Placement {
                 kind: taken.part.kind.into(),
-                value: taken.value.or_else(|| self.shelf.value(taken.part.kind)),
+                value,
                 angle: 0,
                 drag: taken.drag,
-                slot: (!taken.drag).then(|| self.slot(taken.part.kind)),
+                slot,
                 last: None,
             });
             ui.ctx().request_repaint();

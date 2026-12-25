@@ -14,6 +14,13 @@ pub(crate) struct Spi {
     seen: bool,
 }
 
+impl Spi {
+    /// Between a byte in the data register and one with its first bit on the wire at the top.
+    fn ordered(&self, byte: u8) -> u8 {
+        if self.control & 0x20 != 0 { byte.reverse_bits() } else { byte }
+    }
+}
+
 impl Avr {
     pub(crate) fn read_spi(&mut self, offset: u8) -> u8 {
         let spi = &mut self.spi;
@@ -65,7 +72,7 @@ impl Avr {
                     self.spi.busy = true;
                     self.spi.finished = false;
                     self.spi.answer = None;
-                    self.emit(at, Event::Spi { byte: value });
+                    self.emit(at, Event::Spi { byte: self.spi.ordered(value) });
                     let divider = [4, 16, 64, 128][usize::from(self.spi.control & 3)] >> u8::from(self.spi.double);
                     self.schedule(slot::SPI, at + 8 * divider);
                 }
@@ -76,7 +83,8 @@ impl Avr {
     pub(crate) fn spi_due(&mut self, _at: u64) {
         self.spi.busy = false;
         self.spi.finished = true;
-        self.spi.data = self.spi.answer.unwrap_or(if self.level(self.spec.spi_input) { 0xff } else { 0 });
+        let answer = self.spi.answer.unwrap_or(if self.level(self.spec.spi_input) { 0xff } else { 0 });
+        self.spi.data = self.spi.ordered(answer);
         self.spi_request();
     }
 }

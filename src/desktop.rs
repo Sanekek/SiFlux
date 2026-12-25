@@ -17,6 +17,7 @@ pub use crate::design::{
 pub use crate::live::debug;
 pub use crate::live::esp32::qemu::{EspUartMode, board_uart_mode as esp_uart_mode};
 pub use crate::live::history::{HistoryEntry, run_history};
+pub use crate::live::matrix;
 pub fn family(board: &str) -> Option<Family> {
     boards::find(board).map(Board::family)
 }
@@ -65,7 +66,7 @@ pub(crate) struct Contact {
     pub closed: bool,
 }
 
-/// A part that speaks in pulse lengths, with its pins by terminal.
+/// A part whose pins a run follows cycle by cycle, by terminal.
 #[derive(Deserialize, serde::Serialize)]
 #[serde(untagged)]
 pub(crate) enum Device {
@@ -81,22 +82,32 @@ pub(crate) enum Device {
         #[serde(rename = "SIG")]
         signal: u8,
     },
+    LedMatrix {
+        #[serde(rename = "CLK")]
+        clock: u8,
+        #[serde(rename = "CS")]
+        select: u8,
+        #[serde(rename = "DIN")]
+        data: u8,
+        modules: u8,
+    },
 }
 
 impl Device {
-    /// The pin that the sketch drives.
-    pub fn output(&self) -> u8 {
+    /// The pins that the sketch drives, with their terminals.
+    pub fn outputs(&self) -> Vec<(&'static str, u8)> {
         match *self {
-            Self::DistanceSensor { trigger, .. } => trigger,
-            Self::Servo { signal } => signal,
+            Self::DistanceSensor { trigger, .. } => vec![("TRIG", trigger)],
+            Self::Servo { signal } => vec![("SIG", signal)],
+            Self::LedMatrix { clock, select, data, .. } => vec![("CLK", clock), ("CS", select), ("DIN", data)],
         }
     }
 
     /// The pin that the part drives.
-    pub fn input(&self) -> Option<u8> {
+    pub fn input(&self) -> Option<(&'static str, u8)> {
         match *self {
-            Self::DistanceSensor { echo, .. } => Some(echo),
-            Self::Servo { .. } => None,
+            Self::DistanceSensor { echo, .. } => Some(("ECHO", echo)),
+            Self::Servo { .. } | Self::LedMatrix { .. } => None,
         }
     }
 }
@@ -546,6 +557,11 @@ impl Operation {
     /// What the servos and distance sensors last received. `None` while the simulator writes it.
     pub fn readings(&self) -> Option<BTreeMap<String, Reading>> {
         self.0.readings.try_lock().ok().map(|readings| readings.clone())
+    }
+
+    /// What the displays show. `None` while the simulator writes it.
+    pub fn pictures(&self) -> Option<BTreeMap<String, matrix::Picture>> {
+        self.0.pictures.try_lock().ok().map(|pictures| pictures.clone())
     }
 
     /// Where the sliders stand, in tenths above the lowest level of each part. The simulator only

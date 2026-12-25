@@ -22,6 +22,7 @@ pub(super) const PARTS: &[(&str, &[&str])] = &[
     ("Touch sensor", &["VCC", "OUT", "GND"]),
     ("Distance sensor", &["VCC", "TRIG", "ECHO", "GND"]),
     ("Servo", &["VCC", "SIG", "GND"]),
+    ("LED matrix", &["CLK", "CS", "DIN", "GND", "VCC"]),
     ("Buzzer", &["+", "-"]),
     ("Relay", &["VCC", "IN", "GND", "NO", "COM", "NC"]),
     ("DC motor", &["+", "-"]),
@@ -57,9 +58,34 @@ pub(super) fn powered_sensor(kind: &str) -> bool {
     matches!(kind, "Moisture sensor" | "Water sensor" | "Motion sensor" | "Obstacle sensor" | "Touch sensor")
 }
 
-/// Parts that speak in pulse lengths, so a run follows their pins cycle by cycle.
-pub(super) fn pulsed(kind: &str) -> bool {
-    matches!(kind, "Servo" | "Distance sensor")
+/// Terminals of parts whose pins a run follows cycle by cycle, where they listen to the sketch.
+/// Other parts have none.
+pub(super) fn listens(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "Servo" => &["SIG"],
+        "Distance sensor" => &["TRIG"],
+        "LED matrix" => &["CLK", "CS", "DIN"],
+        _ => &[],
+    }
+}
+
+/// Parts whose pins a run follows cycle by cycle, which only works on AVR boards.
+pub(super) fn timed(kind: &str) -> bool {
+    !listens(kind).is_empty()
+}
+
+/// What a terminal is on a bus. Several parts can share a pin for the same line of it.
+pub(super) fn bus_line(kind: &str, terminal: &str) -> Option<&'static str> {
+    match (kind, terminal) {
+        ("LED matrix", "CLK") => Some("SPI clock"),
+        ("LED matrix", "DIN") => Some("SPI data"),
+        _ => None,
+    }
+}
+
+/// The supply that a part needs, in volts, and its document.
+pub(super) fn supply_range(kind: &str) -> Option<([f64; 2], &'static str)> {
+    (kind == "LED matrix").then_some(([4., 5.5], "MAX7219 datasheet 19-4452, electrical characteristics"))
 }
 
 /// Two terminals that touch when the part is on.

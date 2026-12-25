@@ -152,7 +152,7 @@ fn captions_keep_designators_and_values_but_not_part_names() {
     let mut c = Canvas::load(&g).unwrap();
     let mut next = g.clone();
     for kind in ["Pushbutton", "Switch", "Ground", "LED"] {
-        c.add(&mut next, kind, embedded_lab::desktop::part_value(kind), c.slot(kind), 0);
+        c.add(&mut next, kind, embedded_lab::desktop::part_value(kind), c.slot(kind, None), 0);
     }
     c.apply(&mut g, &next, false).unwrap();
     let caption = |id: &str| c.diagram.parts[id].caption.clone();
@@ -271,7 +271,7 @@ fn all_library_parts_have_slots_and_pin_targets() {
     let kinds: Vec<_> = library::GROUPS.iter().flat_map(|(_, parts)| *parts).map(|part| part.kind).collect();
     for &kind in &kinds {
         let mut next = g.clone();
-        let at = c.slot(kind);
+        let at = c.slot(kind, None);
         c.add(&mut next, kind, embedded_lab::desktop::part_value(kind), at, 90);
         c.apply(&mut g, &next, true).unwrap();
         let part = &c.diagram.parts[c.selected.first().unwrap()];

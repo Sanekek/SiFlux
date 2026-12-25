@@ -1,6 +1,7 @@
 //! Coordinates match the pin centers used in the version 2 sketch format.
 use crate::{canvas::rotate, theme::*};
 use eframe::egui::*;
+use embedded_lab::desktop::matrix::Module;
 use serde_json::Value;
 
 pub fn offset(kind: &str) -> Vec2 {
@@ -39,6 +40,17 @@ fn middle(kind: &str) -> f32 {
 pub fn tall(kind: &str) -> bool {
     row(kind, 0).is_some()
 }
+pub const MATRIX: &str = "LED matrix";
+/// The side of a module, with its 8 × 8 LEDs.
+const MODULE: f32 = 96.;
+/// Where the modules begin, left of the names of the terminals.
+const EDGE: f32 = -20.;
+
+/// The body of a row of modules and its leads.
+pub fn matrix_bounds(modules: usize) -> Rect {
+    Rect::from_min_max(pos2(EDGE - modules as f32 * MODULE, -60.), pos2(lead(MATRIX), 60.))
+}
+
 /// The side and height of a terminal of a tall part.
 pub fn row(kind: &str, terminal: usize) -> Option<(f32, f32)> {
     const ROWS: [f32; 3] = [-40., 0., 40.];
@@ -47,6 +59,8 @@ pub fn row(kind: &str, terminal: usize) -> Option<(f32, f32)> {
         ("RGB LED", 3) => Some((1., 0.)),
         ("Distance sensor", 3) => Some((1., 40.)),
         ("Relay", 3..6) => Some((1., ROWS[terminal - 3])),
+        // The connector is on the right when the text is upright.
+        (MATRIX, 0..5) => Some((1., terminal as f32 * 20. - 40.)),
         _ => None,
     }
 }
@@ -93,25 +107,46 @@ pub struct State {
     pub colors: [bool; 3],
     /// Where the arm of a servo stands.
     pub degrees: f32,
+    /// The modules of an LED matrix, from the right.
+    pub modules: Vec<Module>,
+}
+impl State {
+    /// A part with this value that does nothing.
+    pub fn idle(value: Option<&Value>) -> Self {
+        Self { tint: led_tint(value), modules: vec![Module::default(); modules(value)], ..Default::default() }
+    }
+}
+/// How many modules an LED matrix with this value has.
+pub fn modules(value: Option<&Value>) -> usize {
+    value.and_then(|value| value["modules"].as_u64()).unwrap_or_default() as usize
 }
 impl Default for State {
     fn default() -> Self {
-        Self { lit: false, tint: rgb(0xeb9388), setting: None, colors: [false; 3], degrees: 90. }
+        Self { lit: false, tint: rgb(0xeb9388), setting: None, colors: [false; 3], degrees: 90., modules: vec![] }
     }
+}
+/// A part in the library. One module stands for an LED matrix of any length.
+fn example(kind: &str, value: Option<&Value>) -> (State, f32) {
+    let mut state = State::idle(value);
+    if kind != MATRIX {
+        return (state, 0.);
+    }
+    state.modules = vec![Module::default()];
+    (state, matrix_bounds(1).center().x)
 }
 /// A small drawing around `center`. `value` colors an LED.
 pub fn icon(p: &Painter, center: Pos2, kind: &str, value: Option<&Value>) {
     let z = if tall(kind) { 0.27 } else { 0.5 };
-    let state = State { tint: led_tint(value), ..Default::default() };
+    let (state, middle_x) = example(kind, value);
     let span = if matches!(kind, "Ground" | "Junction") { 0. } else { 46. };
-    paint(p, center - vec2(0., middle(kind) * z), kind, z, 0, span, state);
+    paint(p, center - vec2(middle_x, middle(kind)) * z, kind, z, 0, span, state);
 }
 /// A larger drawing with the names of the terminals.
 pub fn labeled(p: &Painter, center: Pos2, kind: &str, value: Option<&Value>) {
     let tall = tall(kind);
     let z = if tall { 0.66 } else { 1. };
-    let mid = center - vec2(0., middle(kind) * z);
-    let state = State { tint: led_tint(value), ..Default::default() };
+    let (state, middle_x) = example(kind, value);
+    let mid = center - vec2(middle_x, middle(kind)) * z;
     draw(p, mid, kind, z, 0, state);
     let names = embedded_lab::desktop::part_terminals(kind);
     for (i, name) in names.iter().enumerate().filter(|_| kind != "Junction") {
@@ -131,7 +166,7 @@ pub fn draw(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, state: State) 
     paint(p, mid, kind, z, deg, lead(kind), state);
 }
 fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state: State) {
-    let State { lit, tint, setting, colors, degrees } = state;
+    let State { lit, tint, setting, colors, degrees, modules } = state;
     let point = |x: f32, y: f32| mid + rotate(vec2(x, y), deg) * z;
     let highlight = lit
         && (matches!(
@@ -267,6 +302,27 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
             if let Some(level) = setting {
                 let bar = Rect::from_two_pos(point(-20., -3.), point(-20. + level * 34., 3.));
                 p.rect_filled(bar, 1., rgb(0x8dbceb));
+            }
+        }
+        MATRIX => {
+            for y in [-40., -20., 0., 20., 40.] {
+                line(20., y, span, y);
+            }
+            let left = EDGE - modules.len() as f32 * MODULE;
+            let body = Rect::from_two_pos(point(left, -60.), point(20., 60.));
+            p.rect(body, 0., rgb(0x1a1b1e), ink, StrokeKind::Middle);
+            for (n, module) in modules.iter().enumerate() {
+                let right = EDGE - n as f32 * MODULE;
+                p.line_segment([point(right, -60.), point(right, 60.)], Stroke::new(z, rgb(0x55585d)));
+                for (y, row) in module.rows.iter().enumerate() {
+                    for x in 0..8 {
+                        let on = row >> x & 1 != 0;
+                        // An LED looks half as bright with far less than half of the time.
+                        let share = if on { 0.4 + 0.6 * module.brightness.powf(0.5) } else { 0. };
+                        let at = point(right - 6. - x as f32 * 12., y as f32 * 12. - 42.);
+                        p.circle_filled(at, 4.6 * z, rgb(0x3a2a2c).lerp_to_gamma(rgb(0xff5548), share));
+                    }
+                }
             }
         }
         "DC motor" => {

@@ -31,6 +31,7 @@ pub fn property(kind: &str) -> Option<Property> {
             ("millivolts", "Zener voltage", &["mV", "V"], &["3.3 V", "5.1 V", "6.2 V", "9.1 V", "12 V"])
         }
         "Fuse" => ("milliamps", "Current rating", &["mA", "A"], &["100 mA", "250 mA", "500 mA", "1 A", "2 A"]),
+        "LED matrix" => ("modules", "Modules", &[], &["1 module", "2 modules", "4 modules", "8 modules"]),
         "LED" => ("color", "Color", &[], &["Red", "Green", "Blue", "Amber", "White"]),
         _ => return None,
     };
@@ -87,6 +88,16 @@ impl Property {
                 .then(|| json!({"color":color}))
                 .ok_or_else(|| "Choose Red, Green, Blue, Amber or White.".into());
         }
+        if self.key == "modules" {
+            let s = s.trim();
+            let digits = s.trim_end_matches(|c: char| !c.is_ascii_digit());
+            let modules = digits.parse::<u8>().ok().filter(|n| (1..=8).contains(n));
+            let unit = s[digits.len()..].trim().to_ascii_lowercase();
+            return modules
+                .filter(|_| matches!(unit.as_str(), "" | "module" | "modules"))
+                .map(|n| json!({"modules":n}))
+                .ok_or_else(|| "Use 1 to 8 modules.".into());
+        }
         self.parse(s).map(|(n, _, _)| json!({(self.key):n})).ok_or_else(|| {
             format!(
                 "Use 1–1,000,000,000 whole {} or an equivalent value such as {}.",
@@ -111,6 +122,8 @@ impl Property {
                 .copied()
                 .unwrap_or_default()
                 .to_owned()
+        } else if self.key == "modules" {
+            value.as_u64().map(|n| format!("{n} module{}", if n == 1 { "" } else { "s" })).unwrap_or_default()
         } else {
             value.as_u64().map(|n| self.format(n)).unwrap_or_default()
         }
@@ -148,11 +161,27 @@ fn exact_si_values_and_noneditable_hints() {
     for (kind, s) in [("Capacitor", "10k"), ("Resistor", "10m"), ("Battery", "5 Ω"), ("Capacitor", "10 n F")] {
         assert!(property(kind).unwrap().read(s).is_err(), "{s}");
     }
+    let matrix = property("LED matrix").unwrap();
+    for s in ["4", " 4 modules ", "4module", "4 MODULES"] {
+        assert_eq!(matrix.read(s).unwrap(), json!({"modules":4}), "{s}");
+    }
+    for s in ["0", "9", "", "modules", "4 k", "2.5", "-1", "4 µ", "300"] {
+        assert!(matrix.read(s).is_err(), "{s}");
+    }
     assert_eq!(property("Capacitor").unwrap().converted("2200").unwrap(), "2.2 nF");
     assert_eq!(property("Inductor").unwrap().read("1.23uH").unwrap(), json!({"nanohenries":1230}));
-    for kind in
-        ["LED", "Resistor", "Capacitor", "Inductor", "Battery", "Fuse", "Thermistor", "DC motor", "Zener diode"]
-    {
+    for kind in [
+        "LED",
+        "LED matrix",
+        "Resistor",
+        "Capacitor",
+        "Inductor",
+        "Battery",
+        "Fuse",
+        "Thermistor",
+        "DC motor",
+        "Zener diode",
+    ] {
         let p = property(kind).unwrap();
         for s in p.presets {
             assert_eq!(p.display(&json!({"value":p.read(s).unwrap()})), *s);

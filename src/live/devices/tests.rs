@@ -1,5 +1,5 @@
 use super::*;
-use crate::live::clock::Clock;
+use crate::live::{clock::Clock, matrix::State};
 use serde_json::json;
 use siflux_avr::Chip;
 
@@ -91,4 +91,36 @@ fn an_echo_is_as_long_as_the_way_there_and_back() {
 
     let error = all.place(&mut BTreeMap::from([("eye".into(), 3981)])).unwrap_err().to_string();
     assert_eq!(error, "Set eye between 2 and 400 cm");
+}
+
+#[test]
+fn displays_on_one_bus_only_take_what_their_cs_ends() {
+    let target = Target { chip: Chip::Atmega328p, clock: Clock::Mhz16 };
+    let display = |select: u8, clock: u8| json!({"CLK":clock,"CS":select,"DIN":11,"modules":1});
+    let plan = json!({"inputs":{},"outputs":{},
+        "devices":{"a":display(10, 13),"b":display(9, 13),"c":display(8, 7)}});
+    let mut all = Devices::new(target, &serde_json::from_value(plan).unwrap());
+    let (outputs, idle) = (1 << 7 | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 11 | 1 << 13, 1 << 8 | 1 << 9 | 1 << 10);
+    let mut cycle = 0;
+    let mut send = |all: &mut Devices, select: u8, outputs: u128, word: u16| {
+        for high in [idle, idle & !(1 << select)] {
+            cycle += 100;
+            all.follow(cycle, high);
+        }
+        word.to_be_bytes().into_iter().for_each(|byte| all.spi(outputs, byte));
+        all.follow(cycle + 50, idle);
+    };
+    // Without the pins as outputs, the controller reaches nobody.
+    send(&mut all, 10, outputs & !(1 << 11), 0x01ff);
+    assert_eq!(all.pictures()["a"].state, State::Silent);
+    for (select, row) in [(10, 0x0181), (9, 0x0142)] {
+        for word in [0x0b07, 0x0c01, row] {
+            send(&mut all, select, outputs, word);
+        }
+    }
+    let shown = all.pictures();
+    assert_eq!((shown["a"].modules[0].rows[0], shown["b"].modules[0].rows[0]), (0x81, 0x42));
+    assert_eq!(shown["c"].state, State::OtherPins([11, 13]));
+    assert_eq!(shown["c"].state.text(), "SPI sends on D11 and D13. Wire DIN and CLK there");
+    assert!(all.readings().is_empty() && !all.is_empty());
 }

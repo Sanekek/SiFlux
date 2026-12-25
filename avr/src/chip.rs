@@ -32,6 +32,11 @@ impl Chip {
         Self::ALL.into_iter().find(|chip| chip.name() == name)
     }
 
+    /// The pins on which the SPI controller sends: data, then clock.
+    pub const fn spi_outputs(self) -> [Pin; 2] {
+        self.spec().spi_outputs
+    }
+
     pub(crate) const fn spec(self) -> &'static Spec {
         match self {
             Self::Atmega168 => &MEGA168,
@@ -120,6 +125,8 @@ pub(crate) struct Spec {
     pub slave_select: Pin,
     /// MISO, where the SPI controller listens.
     pub spi_input: Pin,
+    /// MOSI and SCK, where it sends.
+    pub spi_outputs: [Pin; 2],
 }
 
 pub(crate) struct TimerSpec {
@@ -200,6 +207,7 @@ const MEGA328: Spec = Spec {
     twi: 24,
     slave_select: Pin::new('B', 2),
     spi_input: Pin::new('B', 4),
+    spi_outputs: [Pin::new('B', 3), Pin::new('B', 5)],
 };
 
 const MEGA168: Spec = Spec { flash: 0x4000, ram_end: 0x4ff, eeprom: 512, ..MEGA328 };
@@ -288,6 +296,7 @@ const MEGA2560: Spec = Spec {
     twi: 39,
     slave_select: Pin::new('B', 0),
     spi_input: Pin::new('B', 3),
+    spi_outputs: [Pin::new('B', 2), Pin::new('B', 1)],
 };
 
 const MEGA1280: Spec = Spec { flash: 0x20000, long_pc: false, ..MEGA2560 };
@@ -342,4 +351,5 @@ const MEGA32U4: Spec = Spec {
     twi: 36,
     slave_select: Pin::new('B', 0),
     spi_input: Pin::new('B', 3),
+    spi_outputs: [Pin::new('B', 2), Pin::new('B', 1)],
 };

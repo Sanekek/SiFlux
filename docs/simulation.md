@@ -162,6 +162,31 @@ each signal to its own digital pin.
   TRIG, and ECHO held LOW. It shows their supply voltage but no current, because
   a servo can take far more than this when it moves. Give it its own supply.
 
+### LED matrices
+
+AVR boards with 5 V only. A run on an ESP32 or a 3.3 V board says so and does not
+start. The part is a row of 1 to 8 modules of the type FC-16: 8×8 red LEDs with a
+MAX7219 each, wired from the right to the left. Text is upright with the pins on the
+right. **Tools → LED matrix example** scrolls a text without a library.
+
+Connect VCC to 5V, GND to GND, and CLK, CS and DIN to digital pins. Any three work
+with `shiftOut()`. For the SPI library, CLK goes to SCK and DIN to MOSI: D13 and D11
+on an Uno, D52 and D51 on a Mega. Several displays can share CLK and DIN, each with
+its own CS.
+
+- The canvas shows every LED with its brightness, and the pin inspector what the
+  chips do: shut down, display test, fewer than 8 rows, decoded digits. It also names
+  common mistakes, such as SPI on other pins, a CS that never rises and commands for
+  too few modules.
+- The current is an estimate of 40 mA for each LED while it is on, with the usual
+  resistor of 10 kΩ. A module with all LEDs at full brightness needs about 0.3 A.
+  Above 0.5 A for the whole display it warns that USB gives less.
+- Colors and brightness on the screen are not measured. Other modules can be wired in
+  another order, so their text may be mirrored or turned. Wires to DOUT, the time
+  limits of the chip and voltage drops along the row are not modeled.
+- In the Circuit tab a display is at rest: it shows the supply voltage without a
+  current, and warns outside 4 to 5.5 V.
+
 ### Relays, motors and RGB LEDs
 
 - A relay is a module with a driver: HIGH on IN connects COM to NO, otherwise COM
@@ -332,9 +357,11 @@ busiest signal loses its oldest ones first.
 
 ## Known model limits
 
-- **AVR**: follows the datasheets but has not been compared with a board. No
-  devices are attached to SPI and I2C. **Not simulated** in the run view names
-  other missing features a sketch used.
+- **AVR**: follows the datasheets but has not been compared with a board. On SPI
+  there are only [LED matrices](#led-matrices), which send nothing back, and on I2C
+  there is nothing. The logic analyzer does not show what the SPI and I2C controllers
+  send, only their pins at rest. **Not simulated** in the run view names other missing
+  features a sketch used.
 - **ESP32**: virtual time does not predict hardware timing. Pin routing, Wi-Fi,
   Bluetooth, PSRAM and cameras are not modeled.
 - **ESP32-S2** is a local prototype that uses an S3 CPU model. Unsupported code

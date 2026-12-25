@@ -71,7 +71,7 @@ impl Wiring<'_> {
                 break;
             }
             way.parts.extend(names);
-            way.load |= matches!(kind, "LED" | "RGB LED" | "Buzzer" | "DC motor" | "Servo")
+            way.load |= matches!(kind, "LED" | "RGB LED" | "Buzzer" | "DC motor" | "Servo" | "LED matrix")
                 || kind == "Relay" && label == "IN";
             let Some([a, b]) = terminals(kind) else { break };
             let other = format!("{id}.{}", if *a == label { b } else { a });
@@ -130,7 +130,8 @@ pub(super) fn lines(
         let mut ways: Vec<Vec<String>> = vec![];
         for terminal in &terminals {
             let mut parts = wiring.way(terminal).parts;
-            parts.retain(|name| !placed.contains(name));
+            // A module with several signals belongs to each of its pins.
+            parts.retain(|name| timed(wiring.kind(name)) || !placed.contains(name));
             placed.extend(parts.iter().cloned());
             if !parts.is_empty() {
                 ways.push(parts);
@@ -266,6 +267,9 @@ mod tests {
         // The distance sensor belongs to both of its pins, and has nothing to set.
         let wires = ["uno.D3 - d.TRIG", "uno.D4 - d.ECHO", "d.VCC - uno.5V", "d.GND - uno.GND"];
         assert_eq!(shown(&[("d", "Distance sensor")], &wires), ["D3: d", "D4 < d"]);
+        let wires = ["uno.D11 - m.DIN", "uno.D13 - m.CLK", "uno.D10 - m.CS", "uno.D9 - n.CS", "uno.D11 - n.DIN"];
+        let found = shown(&[("m", "LED matrix"), ("n", "LED matrix")], &wires);
+        assert_eq!(found, ["D9: n", "D10: m", "D11: ", "+D11: m", "+D11: n", "D13: m"]);
     }
 
     #[test]

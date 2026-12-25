@@ -10,6 +10,7 @@ SiFlux knows 19 AVR, 15 ESP32 and 3 ESP8266 boards. You can
 | [Simulator](simulation.md) | Yes | Yes | No | No |
 | Buttons, LEDs, serial and analog inputs in it | Yes | Yes | | |
 | [Servos and distance sensors](simulation.md#servos-and-distance-sensors) in it | Yes | No | | |
+| [LED matrices](simulation.md#led-matrices) in it | With 5 V | No | | |
 | [Logic analyzer](simulation.md#pin-inspector-and-logic-analyzer) | Every change | May miss changes, no pulse timing | | |
 | [Debugger](desktop.md#debugger) | Yes | No | | |
 | Wi-Fi and Bluetooth in it | | No | | |

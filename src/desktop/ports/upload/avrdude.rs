@@ -22,7 +22,10 @@ use std::{
 pub const VERSION: &str = "8.0.0-arduino1";
 const BINARY: &str = "04eacdfa8a54734408be7a746cb5c725ea0817df2515c6d9013747a88ad02700";
 const CONFIG: &str = "1f7de8da35b354ef4600d3fa26780bbd713f112d0658a38c3ffa85fdb0e242db";
+/// Without the time that the bytes of the program take.
 const TIMEOUT: Duration = Duration::from_secs(120);
+/// A Mega 2560 wrote and compared 1,900 bytes in a second.
+const BYTES_PER_SECOND: u64 = 1_000;
 
 fn pinned(path: &Path, limit: u64, digest: &str) -> Result<Vec<u8>> {
     crate::platform::check_unlinked(path)
@@ -71,7 +74,12 @@ pub(super) fn run(
     lease: Lease,
     progress: impl FnMut(Progress),
 ) -> Outcome {
-    attempt(control, root, Path::new(SYS), lease, Backend::Installed, TIMEOUT, progress)
+    let timeout = limit(&lease.payload);
+    attempt(control, root, Path::new(SYS), lease, Backend::Installed, timeout, progress)
+}
+
+fn limit(payload: &Payload) -> Duration {
+    TIMEOUT + Duration::from_secs(payload.bytes() / BYTES_PER_SECOND)
 }
 
 /// What to do when the bootloader stays silent. AVRDUDE has not sent any part of the program then.
@@ -654,6 +662,14 @@ echo 'avrdude: 2 bytes of flash verified' >&2
             assert_eq!(phases, [Progress::Preparing, Progress::WritingAndVerifying, Progress::CheckingReport]);
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_full_mega_has_time_to_spare() {
+        let limit = |bytes| super::limit(&Payload::Avr { hex: vec![], flash: vec![0; bytes] });
+        // 251,506 bytes took 130 seconds on a real board.
+        assert!(limit(251_506) > Duration::from_secs(2 * 130));
+        assert_eq!(limit(2), TIMEOUT);
     }
 
     #[test]

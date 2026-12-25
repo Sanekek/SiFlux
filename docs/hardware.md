@@ -29,7 +29,7 @@ Choose a USB port in the toolbar and press **Upload** (Ctrl+U).
 
 | Boards | Tool | Writes | Time limit |
 | --- | --- | --- | --- |
-| AVR, all 19 boards | AVRDUDE 8.0.0-arduino1 | Application flash only | 120 s |
+| AVR, all 19 boards | AVRDUDE 8.0.0-arduino1 | Application flash only | 120 s, and 1 s more per 1 KB |
 | ESP32, all 15 boards | esptool 5.3.1 | Bootloader, partitions, OTA data, application | 360 s, and 1 s more per 8 KB |
 | NodeMCU, D1 mini, generic ESP8266 | esptool 3.0, part of Arduino-ESP8266 | One file from the start of the flash | 360 s, and 1 s more per 8 KB |
 
@@ -128,7 +128,7 @@ Details, hashes and run IDs are in the [bench log](bench-log.md).
 
 | Board | Passed | Open |
 | --- | --- | --- |
-| Mega 2560, CH341 | One verified upload and serial marker | GUI run, D13 measurement |
+| Mega 2560, CH341 | Verified uploads up to 251 KB, wrong processor, two-way serial, D13 seen blinking | GUI run, D13 measurement |
 | Nano, ATmega328P with the new bootloader, CH340 | Verified uploads, two-way serial, D13 seen blinking | GUI run, old bootloader, ATmega168 |
 | ESP32-D0WD-V3, CP2102 | Verified uploads, two-way serial, handoff, cancel, unplug, crash recovery | Exact PCB revision, independent readback |
 | ESP32-S3-WROOM-1 N16R8, built-in USB | Verified uploads, wrong boards, cancel, two-way serial, GUI run. PSRAM, flash and app space [settings](desktop.md#board-settings) | Reconnect and unplug during an upload, a USB-UART chip, 32 MB and OPI flash, QSPI PSRAM |

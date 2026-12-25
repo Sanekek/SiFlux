@@ -529,3 +529,20 @@ used, and no D1 mini or bare module was tested.
 
 - Echo sketch, flash SHA-256 `f043a81b46c3466197b5fb7adc8f21d0f22658cd90297b09e79b6cee4a5b3028`
 - Files sketch, flash SHA-256 `694005bd92516cbe358c525e0756ef7c07d41263ce57c72289821a68629c6d51`
+
+**Large uploads to a Mega 2560 · 2026-12-25, Linux x86-64.** A Mega 2560 with a
+CH340 bridge (`1a86:7523`, `ch341`) on USB 3-1, without wires. A temporary program
+used the review, upload and serial monitor of the Rust engine with Arduino AVR 1.8.8
+and AVRDUDE 8.0.0-arduino1:
+
+| Case | Result |
+|---|---|
+| [Upload sketch](../fixtures/bench/mega-upload.ino) | Verified 2,700 bytes in 2 s. The marker arrived |
+| Upload with the board set to ATmega1280 | "The board did not answer. Nothing was written." after 51 s |
+| [Full sketch](../fixtures/bench/mega-full.ino) with 75,000 words of padding | Verified 154,508 bytes in 80 s. The sketch found no error in the padding, and `hello µ 456` came back. The operator saw the two short flashes and the pause |
+| Full sketch, limit of 120 s | Stopped by the limit, uncertain |
+| Full sketch, limit that grows with the program | Verified 251,506 bytes in 130 s. No error in the padding, and serial worked both ways |
+
+The GUI was not used.
+
+- Full sketch, HEX SHA-256 `6c3f7fc3eae16e5bd915c2ee74fa3af4980bd743f61acdfe0dbaaceab531d0c2`

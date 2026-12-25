@@ -319,6 +319,7 @@ pub enum ChatBtnStyle {
     Ghost,
     Quiet,
     Primary,
+    Blue,
     Amber,
     Danger,
 }
@@ -361,6 +362,15 @@ impl ChatBtnStyle {
                     (rgb(0x29524c), Stroke::new(1_f32, TEAL), Color32::WHITE)
                 } else {
                     (rgb(0x1f3c38), Stroke::new(1_f32, rgb(0x367b70)), TEAL)
+                }
+            }
+            Self::Blue => {
+                if active {
+                    (rgb(0x222c42), Stroke::new(1_f32, SIM), Color32::WHITE)
+                } else if hovered {
+                    (rgb(0x27324a), Stroke::new(1_f32, SIM), Color32::WHITE)
+                } else {
+                    (rgb(0x1e2638), Stroke::new(1_f32, rgb(0x465a84)), SIM)
                 }
             }
             Self::Amber => {

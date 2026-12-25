@@ -5,9 +5,9 @@ pub mod calculate;
 pub mod chats;
 pub mod clients;
 pub mod keys;
-pub mod limits;
 pub mod mcp;
 pub mod provider;
+pub mod usage;
 
 use crate::{
     App, Project, Result,
@@ -95,7 +95,7 @@ pub struct Pending {
 
 #[derive(Default)]
 pub struct Agent {
-    pub limits: crate::assistant::limits::Limits,
+    pub usage: crate::assistant::usage::Usage,
     job: Option<Job>,
     /// Replies for tests, one per line and request.
     #[cfg(test)]
@@ -319,6 +319,7 @@ impl Agent {
     pub fn select(&mut self, provider: Provider) {
         if provider != self.provider {
             self.reset();
+            self.usage.reset();
             (self.provider, self.model, self.picked, self.effort) = (provider, 0, false, None);
             self.catalog = Catalog::default();
         }
@@ -695,9 +696,6 @@ impl App {
         let answer = job.handle.join();
         if self.ai_disabled {
             return;
-        }
-        if self.agent.provider.has_limits() {
-            self.agent.limits.schedule_refresh();
         }
         if job.stop.load(Ordering::Relaxed) {
             if !self.agent.messages.is_empty() {

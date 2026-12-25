@@ -77,6 +77,25 @@ pub fn models(stop: &AtomicBool) -> Result<Vec<String>> {
     })
 }
 
+/// Recent 7-day usage statistics via `opencode stats --json --days 7`.
+pub fn usage(stop: &AtomicBool) -> Result<String> {
+    if !installed() {
+        return Err(format!("{NAME} was not found at {LOCATION}.").into());
+    }
+    sandbox::workspace(|work| {
+        check_version(&mut command(work)?, NAME, MINIMUM, stop)?;
+        let mut cmd = command(work)?;
+        cmd.args(["stats", "--json", "--days", "7"]);
+        let done = sandbox::supervise(&mut cmd, NAME, Some(""), stop, Duration::from_secs(15), |out, _| {
+            sandbox::bounded(out, 262144)
+        })?;
+        if !done.success {
+            return Err(format!("{NAME} could not read usage statistics.").into());
+        }
+        Ok(String::from_utf8(done.output?)?)
+    })
+}
+
 /// The client has no schema option, so the prompt carries the schema.
 fn instructions(prompt: &str, calculate: bool) -> String {
     format!(

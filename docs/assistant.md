@@ -27,6 +27,11 @@ passes the shared validation and your review.
   carry a warning.
 - Replies show common Markdown. Links appear with their address and are never
   opened. The copy button in a reply header copies the original text.
+- Typing `/` in the composer opens local commands: `/usage` (dismissible card
+  showing live account limits and usage while open for Codex, Claude Code,
+  Antigravity, OpenCode and OpenRouter, refreshed silently every 30 s, or
+  session info on other backends), `/new`, `/agent`, `/chat`, `/auto`,
+  `/undo`, `/diff` and `/rules`.
 
 Assistants cannot build, run, upload, open ports, delete files, add libraries
 or use a shell. One request runs at a time, with a 1 MiB prompt and a 256 KiB
@@ -130,8 +135,7 @@ without sending a prompt. A short built-in list is used if that fails, and
 opening the model list tries again. For Ollama, LM Studio and OpenCode, opening
 it always checks for new or removed models.
 Local servers and API services are listed the same way; services need a key
-first. Ollama hides remote and embedding models. The Codex **5h** and **7d**
-bars read account limits without sending chat or project data.
+first. Ollama hides remote and embedding models.
 
 Until you pick a model, SiFlux follows the default Codex, Claude Code or
 Antigravity reports and shows its name. Codex and Antigravity also report a

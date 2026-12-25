@@ -107,6 +107,34 @@ pub fn models(stop: &AtomicBool) -> Result<Vec<Model>> {
     })
 }
 
+/// Account quota usage via `agy usage --json`. Sends no prompt.
+pub fn usage(stop: &AtomicBool) -> Result<String> {
+    if !installed() {
+        return Err(format!("{NAME} was not found at {LOCATION}.").into());
+    }
+    sandbox::workspace(|work| {
+        check_version(&mut command(work)?, NAME, MINIMUM, stop)?;
+        let mut cmd = command(work)?;
+        let done = sandbox::supervise(
+            cmd.args(["usage", "--json"]),
+            NAME,
+            Some(""),
+            stop,
+            Duration::from_secs(15),
+            |out, _| sandbox::bounded(out, 262144),
+        )?;
+        let text = String::from_utf8_lossy(&done.output?).into_owned();
+        if !done.success {
+            let diag = String::from_utf8_lossy(&done.diagnostics);
+            if text.to_ascii_lowercase().contains("sign in") || diag.to_ascii_lowercase().contains("sign in") {
+                return Err(SIGNED_OUT.into());
+            }
+            return Err("Antigravity could not read account usage.".into());
+        }
+        Ok(text)
+    })
+}
+
 /// Whether this names exactly one conversation. Cleaning without a name could match others.
 fn conversation(id: &str) -> bool {
     id.len() == 36

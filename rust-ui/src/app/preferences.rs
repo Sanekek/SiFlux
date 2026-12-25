@@ -82,17 +82,13 @@ impl App {
             (self.dev, self.ai_disabled, self.save_chats, self.confirm_hardware) = old;
             return Err(error);
         }
-        if old.1 != ai_disabled {
-            if ai_disabled {
-                if self.agent.verifying {
-                    self.cancel_run();
-                }
-                self.agent.reset();
-                self.agent.limits.cancel();
-                self.panes.reset_draft();
-            } else {
-                self.agent.limits.schedule_refresh();
+        if old.1 != ai_disabled && ai_disabled {
+            if self.agent.verifying {
+                self.cancel_run();
             }
+            self.agent.reset();
+            self.agent.usage.reset();
+            self.panes.reset_draft();
         }
         Ok(())
     }

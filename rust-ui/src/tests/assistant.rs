@@ -1013,79 +1013,16 @@ fn disabling_ai_cancels_chat_and_survives_restart() {
     let mut app = fixture.app();
     assert!(app.ai_disabled && !app.dirty());
     assert!(!app.project.files.contains_key("AGENTS.md"));
-    app.agent.limits.scripted = Some(r#"{"primary":{"usedPercent":35}}"#.into());
     let output = dialog_labels(&mut app, &ctx);
-    assert!(!output.contains("Codex") && !output.contains("5h"));
-    assert!(app.agent.limits.scripted.is_some());
+    assert!(!output.contains("Codex"));
     app.new_project("Circuit");
     assert!(app.wiring && !app.project.files.contains_key("AGENTS.md"));
     app.apply_preferences(false, false, true, true).unwrap();
     assert!(app.confirm_hardware);
     assert!(dialog_labels(&mut app, &ctx).contains("Codex"));
-    assert!(app.agent.limits.scripted.is_none());
     drop(app);
     let reopened = fixture.app();
     assert!(!reopened.ai_disabled && reopened.confirm_hardware);
-}
-
-#[test]
-fn startup_loads_limits_once_without_a_chat_or_click() {
-    let (_fixture, mut app, ctx) = desktop();
-    app.agent.limits.scripted = Some(r#"{"primary":{"usedPercent":35,"windowDurationMins":300}}"#.into());
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !labels(frame(&mut app, &ctx, vec![])).contains("65%") {
-        assert!(Instant::now() < deadline);
-    }
-    app.agent.limits.scripted = Some("{}".into());
-    app.agent.reset();
-    frame(&mut app, &ctx, vec![]);
-    assert!(app.agent.limits.scripted.is_some());
-    assert!(app.agent.messages.is_empty() && app.agent.ready());
-}
-
-#[test]
-fn limit_refresh_preserves_active_chat_and_composer() {
-    let (_fixture, mut app, ctx) = desktop();
-    frame(&mut app, &ctx, vec![]);
-    let label_shapes = text_shapes(frame(&mut app, &ctx, vec![])).collect::<Vec<_>>();
-    let meter = label_shapes.iter().find(|(s, _, _)| s == "5h").unwrap().1.center();
-    let five_hour_x = label_shapes.iter().find(|(s, _, _)| s == "5h").unwrap().1.left();
-    let seven_day_x = label_shapes.iter().find(|(s, _, _)| s == "7d").unwrap().1.left();
-    assert!(seven_day_x - five_hour_x > 84.);
-    app.agent.scripted = Some(answer().to_string());
-    app.send_agent("hello", ctx.clone()).unwrap();
-    click(&mut app, &ctx, pos2(1110., 680.));
-    frame(&mut app, &ctx, vec![Event::Text("follow".into())]);
-    app.agent.status = "waiting".into();
-    click(&mut app, &ctx, meter);
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !labels(frame(&mut app, &ctx, vec![])).lines().any(|s| s == "!") {
-        assert!(Instant::now() < deadline);
-    }
-    assert!(app.agent.busy());
-    assert_eq!(app.agent.status, "waiting");
-    frame(&mut app, &ctx, vec![Event::Text(" up".into())]);
-    assert!(labels(frame(&mut app, &ctx, vec![])).contains("follow up"));
-    app.agent.limits.scripted = Some(r#"{"primary":{"usedPercent":35,"windowDurationMins":300},"secondary":{"usedPercent":7,"windowDurationMins":10080}}"#.into());
-    finish_reply(&mut app, &ctx);
-    loop {
-        let output = labels(frame(&mut app, &ctx, vec![]));
-        if output.contains("65%") && output.contains("93%") {
-            break;
-        }
-        assert!(Instant::now() < deadline);
-    }
-    assert_eq!(app.agent.messages, [("You".into(), "hello".into()), ("Codex".into(), "Hello!".into())]);
-    assert!(labels(frame(&mut app, &ctx, vec![])).contains("follow up"));
-    assert!(app.agent.ready());
-    // Send the preserved draft immediately after another manual refresh.
-    app.agent.scripted = Some(answer().to_string());
-    click(&mut app, &ctx, meter);
-    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
-    assert!(app.agent.busy());
-    finish_reply(&mut app, &ctx);
-    assert_eq!(app.agent.messages[2].1, "follow up");
-    assert_eq!(app.agent.messages.len(), 4);
 }
 
 #[test]
@@ -1123,4 +1060,91 @@ fn narrow_chat_panel_avoids_header_context_and_footer_overlap() {
     assert!(auto.right() <= send.left(), "compact Auto button must sit left of Send");
     click(&mut app, &ctx, auto.center());
     assert!(app.agent.turbo);
+}
+
+#[test]
+fn slash_commands_autocomplete_execute_locally_and_show_dismissible_usage() {
+    let (_fixture, mut app, ctx) = desktop();
+    // Usage is strictly on-demand: startup never fetches Codex limits.
+    app.agent.usage.scripted = Some(
+        r#"{"primary":{"usedPercent":38.14,"windowDurationMins":300},"secondary":{"usedPercent":10.37,"windowDurationMins":10080}}"#
+            .into(),
+    );
+    frame(&mut app, &ctx, vec![]);
+    assert!(!app.agent.usage.is_open() && app.agent.usage.scripted.is_some());
+
+    // Typing `/` opens the autocomplete menu and filters commands.
+    click(&mut app, &ctx, pos2(1110., 680.));
+    frame(&mut app, &ctx, vec![Event::Text("/u".into())]);
+    let menu = labels(frame(&mut app, &ctx, vec![]));
+    assert!(menu.contains("/usage") && menu.contains("/undo") && !menu.contains("/rules"), "{menu}");
+
+    // Pressing Enter runs `/usage`, clears the draft, and fetches live Codex limits.
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(app.agent.usage.is_open() && app.panes.draft().is_empty());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let shown = labels(frame(&mut app, &ctx, vec![]));
+        if shown.contains("Weekly Limit Remaining") && shown.contains("89.6%") && shown.contains("61.9%") {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+    }
+
+    // Escape dismisses the `/usage` overlay cleanly (even when global shortcuts run first) and keeps focus in the chat input.
+    let _ = ctx.run(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1362., 822.))),
+            events: vec![key(Key::Escape, Modifiers::NONE)],
+            ..Default::default()
+        },
+        |ctx| {
+            app.shortcuts(ctx);
+            app.layout(ctx);
+        },
+    );
+    assert!(!app.agent.usage.is_open());
+
+    // Reopen via `/usage` on Claude Code (no extra click needed) and dismiss with the × button.
+    app.agent.select(crate::assistant::provider::Provider::ClaudeCode);
+    app.agent.usage.scripted = Some(
+        r#"{"subscription_type":"pro","rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":45,"utilization_precise":45},"seven_day":{"utilization":11,"utilization_precise":10.1}}}"#
+            .into(),
+    );
+    frame(&mut app, &ctx, vec![Event::Text("/usage".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(app.agent.usage.is_open());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let shown = labels(frame(&mut app, &ctx, vec![]));
+        if shown.contains("Weekly Limit Remaining") && shown.contains("89.9%") && shown.contains("55%") {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+    }
+    let close = ctx.read_response(Id::new(("chat", "usage-close"))).expect("missing usage × button").rect;
+    click(&mut app, &ctx, close.center());
+    assert!(!app.agent.usage.is_open());
+
+    // Local commands work right away without clicking back into the chat input.
+    frame(&mut app, &ctx, vec![Event::Text("/auto".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(app.agent.turbo && app.agent.messages.is_empty());
+
+    frame(&mut app, &ctx, vec![Event::Text("/chat".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(app.agent.chat_only && !app.agent.turbo);
+
+    frame(&mut app, &ctx, vec![Event::Text("/agent".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(!app.agent.chat_only);
+
+    frame(&mut app, &ctx, vec![Event::Text("/rules".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(app.active, "AGENTS.md");
+
+    // Unknown slash command shows a quiet status note and is never sent to the assistant.
+    frame(&mut app, &ctx, vec![Event::Text("/doesnotexist".into())]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(app.agent.messages.is_empty() && app.agent.status.contains("Unknown command /doesnotexist"));
 }

@@ -202,11 +202,8 @@ impl App {
         if app.ai_disabled {
             app.project.files.remove("AGENTS.md");
             app.clean = app.project.clone();
-        } else {
-            app.agent.limits.schedule_refresh();
-            if let Err(e) = app.agent.keys.load(&app.book) {
-                app.notice = format!("Saved API keys unavailable. {e}");
-            }
+        } else if let Err(e) = app.agent.keys.load(&app.book) {
+            app.notice = format!("Saved API keys unavailable. {e}");
         }
         let draft = app.book.draft()?;
         let session = app.book.session().unwrap_or_else(|e| {
@@ -601,6 +598,7 @@ impl App {
             self.ask_build(ctx, false, None)
         } else if ctx.input(|i| i.key_pressed(Key::Escape))
             && !Popup::is_any_open(ctx)
+            && !self.agent.usage.is_open()
             && !self.editor.takes_escape(&self.active)
             && !self.monitor.takes_escape()
             && !self.monitor.stop_waiting()

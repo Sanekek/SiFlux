@@ -577,6 +577,25 @@ pub struct Request<'a> {
     pub calculate: bool,
 }
 
+/// Key credit limit and recent spend from OpenRouter's `/api/v1/key` endpoint.
+pub fn openrouter_usage(key: &str, stop: &AtomicBool) -> Result<String> {
+    openrouter_usage_at(Api::OpenRouter.host(), key, stop)
+}
+
+fn openrouter_usage_at(host: Host, key: &str, stop: &AtomicBool) -> Result<String> {
+    let api = Api::OpenRouter;
+    let headers = api.headers(Some(key));
+    let headers = headers.iter().map(|(k, v)| (*k, v.as_str())).collect::<Vec<_>>();
+    let mut response = http::send(host, "GET", "/api/v1/key", &headers, None, stop, DETECT_REMOTE)
+        .map_err(|e| api.describe(host, e))?;
+    if response.status != 200 {
+        let error = http::read_all(&mut response.body, 16384).unwrap_or_default();
+        return Err(api.failure(response.status, &error).into());
+    }
+    let body = http::read_all(&mut response.body, 65536).map_err(|e| api.describe(host, e))?;
+    Ok(String::from_utf8(body)?)
+}
+
 pub fn chat(request: &Request<'_>, stop: &AtomicBool, report: Report<'_>) -> Result<String> {
     let Request { api, host, key, model, effort, prompt, calculate } = *request;
     if api.remote() && key.is_none() {
@@ -1062,6 +1081,20 @@ mod tests {
         assert!(error.contains("HTTP 400") && error.contains("Check the API key"), "{error}");
         // OpenRouter's catalog is public.
         assert!(!models(Api::OpenRouter, Api::OpenRouter.host(), None, &stop).unwrap().is_empty());
+    }
+
+    #[test]
+    fn openrouter_usage_fetches_key_endpoint_with_bearer_auth() {
+        let payload = r#"{"data":{"limit":20.0,"limit_remaining":14.35,"usage_daily":0.42}}"#;
+        let (port, server) = serve(ok(payload));
+        let stop = AtomicBool::default();
+        let got = openrouter_usage_at(Host::Loopback(port), "sk-or-test-key", &stop).unwrap();
+        assert_eq!(got, payload);
+        let req = String::from_utf8(server.join().unwrap()).unwrap();
+        assert!(req.starts_with("GET /api/v1/key HTTP/1.1\r\n"), "{req}");
+        let (port, _server) = serve("HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\n\r\n{}");
+        let err = openrouter_usage_at(Host::Loopback(port), "sk-or-bad", &stop).unwrap_err().to_string();
+        assert!(err.contains("Check the API key"), "{err}");
     }
 
     #[test]

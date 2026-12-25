@@ -140,6 +140,8 @@ pub struct Panes {
     made_room: bool,
     draft: String,
     model_search: String,
+    slash_index: usize,
+    slash_dismissed: Option<String>,
     fun_starter: usize,
     /// The reply in the chat whose changes are unfolded.
     changes_open: Option<usize>,
@@ -161,6 +163,8 @@ impl Default for Panes {
             made_room: false,
             draft: String::new(),
             model_search: String::new(),
+            slash_index: 0,
+            slash_dismissed: None,
             fun_starter: seed % FUN_STARTERS.len(),
             changes_open: None,
             last_title: String::new(),
@@ -184,7 +188,15 @@ impl Panes {
     pub fn reset_draft(&mut self) {
         self.draft.clear();
         self.model_search.clear();
+        self.slash_index = 0;
+        self.slash_dismissed = None;
         self.fun_starter = (self.fun_starter + 1) % FUN_STARTERS.len();
+    }
+    pub fn slash_menu_open(&self) -> bool {
+        let draft = self.draft.as_str();
+        draft.starts_with('/')
+            && !draft.contains(['\n', '\r', ' ', '\t'])
+            && self.slash_dismissed.as_deref() != Some(draft)
     }
     pub fn close_changes(&mut self) {
         self.changes_open = None;

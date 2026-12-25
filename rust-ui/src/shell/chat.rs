@@ -78,17 +78,58 @@ fn build_line(ui: &mut Ui, build: &Build) {
     ui.add(Label::new(RichText::new(text).size(12.).color(color)).wrap());
 }
 
+#[derive(Clone, Copy)]
+struct SlashCommand {
+    name: &'static str,
+    summary: &'static str,
+}
+
+const SLASH_COMMANDS: &[SlashCommand] = &[
+    SlashCommand { name: "usage", summary: "Show account usage and limits" },
+    SlashCommand { name: "new", summary: "Start a new chat" },
+    SlashCommand { name: "agent", summary: "Switch to Agent mode" },
+    SlashCommand { name: "chat", summary: "Switch to Chat-only mode" },
+    SlashCommand { name: "auto", summary: "Toggle Auto mode" },
+    SlashCommand { name: "undo", summary: "Undo last assistant edit" },
+    SlashCommand { name: "diff", summary: "Toggle changes diff" },
+    SlashCommand { name: "rules", summary: "Open AGENTS.md" },
+];
+
+fn matching_slash_commands(draft: &str) -> Vec<SlashCommand> {
+    let Some(query) = draft.strip_prefix('/') else {
+        return Vec::new();
+    };
+    let query = query.to_ascii_lowercase();
+    let prefix: Vec<_> =
+        SLASH_COMMANDS.iter().copied().filter(|cmd| query.is_empty() || cmd.name.starts_with(&query)).collect();
+    if !prefix.is_empty() {
+        return prefix;
+    }
+    SLASH_COMMANDS
+        .iter()
+        .copied()
+        .filter(|cmd| cmd.name.contains(&query) || cmd.summary.to_ascii_lowercase().contains(&query))
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+enum ChipStyle {
+    Neutral,
+    Sim,
+    Board,
+}
+
 /// Small quiet pill inside the composer's top context strip.
-fn context_chip(ui: &mut Ui, label: &str, board: bool) -> Response {
+fn context_chip(ui: &mut Ui, label: &str, style: ChipStyle) -> Response {
     let font = FontId::monospace(11.);
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, if board { SIM } else { rgb(0xc5c8ce) });
+    let (fg, fill, stroke) = match style {
+        ChipStyle::Sim => (SIM, rgb(0x1b202e), Stroke::new(1_f32, rgb(0x354160))),
+        ChipStyle::Board => (TEAL, rgb(0x172725), Stroke::new(1_f32, rgb(0x2c5850))),
+        ChipStyle::Neutral => (rgb(0xc5c8ce), rgb(0x202227), Stroke::new(1_f32, rgb(0x2d3036))),
+    };
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, fg);
     let size = vec2((galley.size().x + 10.).ceil(), 18.);
     let (rect, res) = ui.allocate_exact_size(size, Sense::hover());
-    let (fill, stroke) = if board {
-        (rgb(0x1b202e), Stroke::new(1_f32, rgb(0x354160)))
-    } else {
-        (rgb(0x202227), Stroke::new(1_f32, rgb(0x2d3036)))
-    };
     ui.painter().rect(rect, 2., fill, stroke, StrokeKind::Inside);
     ui.painter().galley(pos2(rect.left() + 5., rect.center().y - galley.size().y * 0.5), galley, INK);
     res
@@ -176,6 +217,99 @@ fn changes_box(ui: &mut Ui, edit: Option<&Edit>, open: bool, actions: impl FnOnc
 }
 
 impl App {
+    fn execute_slash_command(&mut self, raw: &str, ctx: &Context) -> bool {
+        let trimmed = raw.trim();
+        let Some(body) = trimmed.strip_prefix('/') else {
+            return false;
+        };
+        let mut parts = body.split_whitespace();
+        let cmd = parts.next().unwrap_or_default().to_ascii_lowercase();
+        let arg = parts.next().unwrap_or_default().to_ascii_lowercase();
+        match cmd.as_str() {
+            "usage" => {
+                self.agent.usage.open(self.agent.provider, self.agent.keys.get(self.agent.provider), ctx);
+            }
+            "new" => {
+                if self.agent.pending.is_none() {
+                    self.agent.reset();
+                    self.panes.reset_draft();
+                } else {
+                    self.agent.status = "Review pending wiring changes first.".into();
+                }
+            }
+            "agent" => {
+                if self.agent.ready() {
+                    self.agent.set_chat_only(false);
+                } else {
+                    self.agent.status = "Finish the current request first.".into();
+                }
+            }
+            "chat" => {
+                if self.agent.ready() {
+                    self.agent.set_chat_only(true);
+                } else {
+                    self.agent.status = "Finish the current request first.".into();
+                }
+            }
+            "auto" => {
+                if !self.agent.ready() {
+                    self.agent.status = "Finish the current request first.".into();
+                } else if self.agent.chat_only {
+                    self.agent.status = "Switch to Agent mode to use Auto.".into();
+                } else {
+                    match arg.as_str() {
+                        "" => self.agent.turbo = !self.agent.turbo,
+                        "on" => self.agent.turbo = true,
+                        "off" => self.agent.turbo = false,
+                        _ => self.agent.status = "Use /auto, /auto on, or /auto off.".into(),
+                    }
+                }
+            }
+            "undo" => {
+                if self.agent.pending.is_none()
+                    && !self.agent.busy()
+                    && !self.monitor.busy()
+                    && self.can_undo_edit()
+                {
+                    self.undo_edit();
+                    self.agent.build = None;
+                    self.agent.status = "Undone".into();
+                    if self.agent.forget_edit() {
+                        self.save_chat();
+                    }
+                } else {
+                    self.agent.status = "Nothing to undo.".into();
+                }
+            }
+            "diff" => {
+                let last = self.agent.messages.len().saturating_sub(1);
+                if self.agent.latest_edit().is_some() {
+                    self.panes.changes_open = (self.panes.changes_open != Some(last)).then_some(last);
+                    ctx.request_repaint();
+                } else if self.agent.pending.is_none() && self.last_wiring.is_some() && !self.agent.busy() {
+                    self.dialog = Some(Dialog::CircuitDiff);
+                } else {
+                    self.agent.status = "No changes to show.".into();
+                }
+            }
+            "rules" => {
+                if self.project.files.contains_key("AGENTS.md") {
+                    self.active = "AGENTS.md".into();
+                    self.wiring = false;
+                    self.panes.section = 2;
+                } else {
+                    self.agent.status = "No AGENTS.md in this project.".into();
+                }
+            }
+            "" => {
+                self.agent.status = "Type / to see available commands.".into();
+            }
+            _ => {
+                self.agent.status = format!("Unknown command /{cmd}. Type / to see available commands.");
+            }
+        }
+        true
+    }
     pub(super) fn open_api_key_dialog(&mut self, provider: Provider) {
         self.dialog = Some(Dialog::ApiKey {
             provider,
@@ -209,32 +343,29 @@ impl App {
     pub(super) fn conversation(&mut self, ui: &mut Ui, stream_height: f32) -> bool {
         let mut focus_prompt = false;
         ui.set_width(ui.available_width());
-        if self.agent.messages.is_empty() && self.agent.status.is_empty() {
+        let empty = self.agent.messages.is_empty() && self.agent.status.is_empty();
+        if empty {
             let has_setup = self.agent.setup_hint().is_some();
             let height_id = Id::new(("chat-empty-h", self.agent.chat_only, has_setup));
-            let fallback = if self.agent.chat_only { 76. } else { 256. } + if has_setup { 128. } else { 0. };
+            let fallback = if self.agent.chat_only { 52. } else { 240. } + if has_setup { 120. } else { 0. };
             let measured = ui.ctx().data(|d| d.get_temp::<f32>(height_id)).unwrap_or(fallback);
-            ui.add_space((stream_height - measured - 12.).max(14.));
-            let body = ui.scope(|ui| {
+            ui.add_space(((stream_height - measured) * 0.42).max(16.));
+            let body = Frame::new().inner_margin(Margin::symmetric(8, 0)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
-                    RichText::new(if self.agent.chat_only {
-                        "Ask about Arduino"
-                    } else {
-                        "What should we change?"
-                    })
-                    .font(FontId::new(13.5, bold_family()))
-                    .color(Color32::WHITE),
+                    RichText::new(if self.agent.chat_only { "Ask questions" } else { "What should we change?" })
+                        .font(FontId::new(13., bold_family()))
+                        .color(rgb(0x9a9da5)),
                 );
-                ui.add_space(3.);
-                let hint = if self.agent.chat_only {
-                    "Ask a question without sharing project files."
-                } else {
-                    "Edits apply to the sketch in place with one-click Undo."
-                };
-                ui.add(Label::new(RichText::new(hint).size(12.).color(MUTED)).wrap());
+                if self.agent.chat_only {
+                    ui.add_space(4.);
+                    ui.add(
+                        Label::new(RichText::new("Project files are not shared.").size(12.).color(rgb(0x6e7178)))
+                            .wrap(),
+                    );
+                }
                 if let Some(setup) = self.agent.setup_hint() {
-                    ui.add_space(10.);
+                    ui.add_space(12.);
                     let provider = self.agent.provider;
                     let needs_key = provider.needs_key() && self.agent.key().is_none();
                     Frame::new()
@@ -281,15 +412,15 @@ impl App {
                         });
                 }
                 if !self.agent.chat_only {
-                    ui.add_space(10.);
+                    ui.add_space(12.);
                     let fun = FUN_STARTERS[self.panes.fun_starter % FUN_STARTERS.len()];
                     let starters: Vec<_> = CORE_STARTERS.iter().copied().chain(std::iter::once(fun)).collect();
-                    let hairline = Stroke::new(1_f32, rgb(0x1f2125));
+                    let hairline = Stroke::new(1_f32, rgb(0x1b1d21));
                     ui.scope(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.;
                         for (idx, (label, prompt)) in starters.iter().enumerate() {
                             let width = ui.available_width();
-                            let (rect, res) = ui.allocate_exact_size(vec2(width, 30.), Sense::click());
+                            let (rect, res) = ui.allocate_exact_size(vec2(width, 38.), Sense::click());
                             let res = res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(*prompt);
                             let hovered = res.hovered() || res.has_focus();
                             let p = ui.painter();
@@ -298,10 +429,10 @@ impl App {
                                 p.hline(rect.x_range(), rect.bottom(), hairline);
                             }
                             if hovered {
-                                p.rect_filled(rect.shrink2(vec2(0., 1.)), 2., rgb(0x1c1e22));
+                                p.rect_filled(rect.shrink2(vec2(0., 1.)), 2., rgb(0x1a1c20));
                             }
-                            let fg = if hovered { Color32::WHITE } else { rgb(0xc8cbd0) };
-                            let arrow_fg = if hovered { TEAL } else { rgb(0x5d6068) };
+                            let fg = if hovered { INK } else { rgb(0x7c7f87) };
+                            let arrow_fg = if hovered { SIM } else { rgb(0x46484f) };
                             text(
                                 p,
                                 pos2(rect.right() - 8., rect.center().y),
@@ -311,7 +442,7 @@ impl App {
                                 arrow_fg,
                             );
                             let text_rect = Rect::from_min_max(
-                                pos2(rect.left() + 6., rect.top()),
+                                pos2(rect.left() + 8., rect.top()),
                                 pos2(rect.right() - 24., rect.bottom()),
                             );
                             let font = FontId::monospace(12.5);
@@ -559,40 +690,43 @@ impl App {
         if mode.is_some_and(|before| before != self.agent.chat_only) {
             mode_line(ui, self.agent.chat_only);
         }
-        ui.add_space(8.);
+        if !empty {
+            ui.add_space(8.);
+        }
         focus_prompt
     }
     pub(super) fn chat(&mut self, ui: &mut Ui) {
         let panel = ui.max_rect();
         ui.set_min_size(panel.size());
         self.agent.ensure_models(ui.ctx());
+        let mut refocus_prompt = false;
+        if self.agent.usage.is_open()
+            && !self.panes.slash_menu_open()
+            && !Popup::is_any_open(ui.ctx())
+            && ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.agent.usage.close();
+            refocus_prompt = true;
+        }
 
         // Quiet 40px top bar matching the compact workbench scale.
         let header_rect = Rect::from_min_size(panel.min, vec2(panel.width(), 40.));
         ui.painter().rect_filled(header_rect, 0., PANEL);
         ui.painter().hline(panel.x_range(), header_rect.bottom(), Stroke::new(1_f32, rgb(0x26282c)));
         let mut header = pane(ui, header_rect.shrink2(vec2(8., 6.)), "chat-header");
-        let mut refreshed = false;
-        // Codex usage bars and API key buttons need the room of the longer "+ New" label.
-        let narrow = panel.width()
-            < if self.agent.provider.has_limits() {
-                390.
-            } else if self.agent.provider.needs_key() {
-                345.
-            } else {
-                300.
-            };
+        // API key buttons need the room of the longer "+ New" label.
+        let narrow = panel.width() < if self.agent.provider.needs_key() { 345. } else { 300. };
         header.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
             let mut provider = self.agent.provider;
             let new_w = if narrow { 28. } else { 58. };
-            let extra_right = if provider.has_limits() {
-                170.
-            } else if provider.needs_key() {
+            let extra_right = if provider.needs_key() {
                 if self.agent.key().is_none() {
                     if narrow { 60. } else { 76. }
+                } else if narrow {
+                    48.
                 } else {
-                    if narrow { 48. } else { 60. }
+                    60.
                 }
             } else {
                 0.
@@ -684,9 +818,6 @@ impl App {
                     self.panes.reset_draft();
                 }
                 self.chat_history(ui);
-                if self.agent.provider.has_limits() {
-                    refreshed = self.agent.limits.show(ui);
-                }
                 let provider = self.agent.provider;
                 if provider.needs_key() {
                     let (label, hint, style) = match (self.agent.key(), self.agent.keys.remembered(provider)) {
@@ -749,8 +880,13 @@ impl App {
         );
         let mut input = pane(ui, input_rect, "draft");
         let id = input.id().with("prompt");
+        if focus_prompt || refocus_prompt {
+            input.memory_mut(|m| m.request_focus(id));
+            ui.ctx().request_repaint();
+        }
         let focused = input.memory(|m| m.has_focus(id));
-        let card_stroke = if focused { Stroke::new(1_f32, TEAL) } else { Stroke::new(1_f32, rgb(0x33353b)) };
+        let card_stroke =
+            if focused { Stroke::new(1_f32, rgb(0x4a5b82)) } else { Stroke::new(1_f32, rgb(0x33353b)) };
         ui.painter().rect(card_rect, 4., rgb(0x181a1d), card_stroke, StrokeKind::Inside);
 
         // Top integrated context strip inside the card.
@@ -765,13 +901,8 @@ impl App {
             Stroke::new(1_f32, rgb(0x232529)),
         );
         let enabled = self.agent.ready();
-        let scope_tip = (!self.agent.chat_only).then(|| {
-            let names = self.project.shared_files().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
-            format!(
-                "Sent to {}\nIncludes unsaved files and chat history. Check for sensitive data before sending.\n{names}",
-                self.agent.provider.destination()
-            )
-        });
+        let shared_names = (!self.agent.chat_only)
+            .then(|| self.project.shared_files().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", "));
         let mut ctx_bar = pane(ui, ctx_rect.shrink2(vec2(7., 3.)), "chat-context");
         ctx_bar.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
@@ -781,15 +912,15 @@ impl App {
                 let board_label = self.board_name();
                 let board_short = short_board_name(&board_label);
                 let has_agents = self.project.files.contains_key("AGENTS.md") && panel.width() >= 260.;
-                let right_reserve = if has_agents { 72. } else { 0. };
+                let right_reserve = if has_agents { 68. } else { 0. };
                 let has_graph = self.project.graph.is_some();
-                let wiring_reserve = if has_graph { 54. } else { 0. };
+                let wiring_reserve = if has_graph { 48. } else { 0. };
                 let board_max = (ui.available_width() - right_reserve - 16.).clamp(48., 112.);
                 let board_shown = fit_label(ui.painter(), board_short, &FontId::monospace(11.), board_max);
-                let board_res = context_chip(ui, &board_shown, true);
-                if let Some(tip) = &scope_tip {
-                    board_res.on_hover_text(tip);
-                }
+                let board_style = if self.on_board { ChipStyle::Board } else { ChipStyle::Sim };
+                let board_mode = if self.on_board { "Hardware" } else { "Simulator" };
+                context_chip(ui, &board_shown, board_style)
+                    .on_hover_text(format!("Board: {board_label} ({board_mode})"));
                 let sketch = self.project.main();
                 let extra = self
                     .project
@@ -799,20 +930,17 @@ impl App {
                 let file_chip = if extra > 0 { format!("{sketch} +{extra}") } else { sketch };
                 let avail = ui.available_width() - right_reserve;
                 let file_budget =
-                    if has_graph && avail > wiring_reserve + 56. { avail - wiring_reserve } else { avail };
+                    if has_graph && avail > wiring_reserve + 52. { avail - wiring_reserve } else { avail };
                 if file_budget > 44. {
                     let shown =
-                        fit_label(ui.painter(), &file_chip, &FontId::monospace(11.), (file_budget - 12.).max(24.));
-                    let file_res = context_chip(ui, &shown, false);
-                    if let Some(tip) = &scope_tip {
-                        file_res.on_hover_text(tip);
+                        fit_label(ui.painter(), &file_chip, &FontId::monospace(11.), (file_budget - 10.).max(24.));
+                    let file_res = context_chip(ui, &shown, ChipStyle::Neutral);
+                    if let Some(names) = &shared_names {
+                        file_res.on_hover_text(format!("Shared files: {names}"));
                     }
                 }
-                if has_graph && ui.available_width() - right_reserve > 54. {
-                    let wire_res = context_chip(ui, "wiring", false);
-                    if let Some(tip) = &scope_tip {
-                        wire_res.on_hover_text(tip);
-                    }
+                if has_graph && ui.available_width() - right_reserve > 48. {
+                    context_chip(ui, "wiring", ChipStyle::Neutral).on_hover_text("Circuit wiring included");
                 }
                 if has_agents {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -847,6 +975,39 @@ impl App {
             }
         });
 
+        if self.panes.slash_dismissed.as_deref().is_some_and(|d| d != self.panes.draft) {
+            self.panes.slash_dismissed = None;
+        }
+        let slash_matches = if self.panes.slash_menu_open() && enabled && !Popup::is_any_open(input.ctx()) {
+            matching_slash_commands(&self.panes.draft)
+        } else {
+            Vec::new()
+        };
+        if !slash_matches.is_empty() && self.panes.slash_index >= slash_matches.len() {
+            self.panes.slash_index = 0;
+        }
+        let mut slash_run: Option<&'static str> = None;
+        let mut slash_tab_complete = false;
+        if focused && input.is_enabled() && !slash_matches.is_empty() {
+            let count = slash_matches.len();
+            input.input_mut(|i| {
+                if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                    self.panes.slash_index = (self.panes.slash_index + 1) % count;
+                } else if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                    self.panes.slash_index = (self.panes.slash_index + count - 1) % count;
+                } else if i.consume_key(Modifiers::NONE, Key::Escape) {
+                    self.panes.slash_dismissed = Some(self.panes.draft.clone());
+                } else if i.consume_key(Modifiers::NONE, Key::Tab) {
+                    slash_tab_complete = true;
+                }
+            });
+            if slash_tab_complete {
+                let picked = slash_matches[self.panes.slash_index].name;
+                self.panes.draft = format!("/{picked}");
+                self.panes.slash_index = 0;
+            }
+        }
+
         let enter = focused
             && input.is_enabled()
             && !Popup::is_any_open(input.ctx())
@@ -861,6 +1022,9 @@ impl App {
                 });
                 i.events.len() != before
             });
+        if enter && !slash_matches.is_empty() {
+            slash_run = Some(slash_matches[self.panes.slash_index].name);
+        }
         let draft = ScrollArea::vertical().show(&mut input, |ui| {
             ui.add(
                 TextEdit::multiline(&mut self.panes.draft)
@@ -876,8 +1040,105 @@ impl App {
             pos2(card_rect.right() - 1., footer_rect.top()),
         );
         field_hover(ui.painter(), hover_rect, &draft.inner);
-        if refreshed || focus_prompt {
-            input.memory_mut(|m| m.request_focus(id));
+
+        // Floating `/` command autocomplete menu right above the composer card.
+        if self.panes.slash_dismissed.as_deref().is_some_and(|d| d != self.panes.draft) {
+            self.panes.slash_dismissed = None;
+        }
+        let slash_matches = if self.panes.slash_menu_open()
+            && enabled
+            && !Popup::is_any_open(input.ctx())
+            && slash_run.is_none()
+        {
+            matching_slash_commands(&self.panes.draft)
+        } else {
+            Vec::new()
+        };
+        if !slash_matches.is_empty() && self.panes.slash_index >= slash_matches.len() {
+            self.panes.slash_index = 0;
+        }
+        if !slash_matches.is_empty() {
+            let menu_w = card_rect.width().max(220.);
+            let menu_h = slash_matches.len() as f32 * 26. + 8.;
+            let menu_y = (card_rect.top() - 6. - menu_h).max(header_rect.bottom() + 4.);
+            Area::new(Id::new("chat-slash-menu"))
+                .order(Order::Foreground)
+                .fixed_pos(pos2(card_rect.left(), menu_y))
+                .show(ui.ctx(), |ui| {
+                    let mut frame = chat_popup_frame(ui.style());
+                    frame.inner_margin = Margin { left: 1, right: 1, top: 4, bottom: 4 };
+                    frame.shadow =
+                        Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(110) };
+                    frame.show(ui, |ui| {
+                        ui.set_width(menu_w - 2.);
+                        ui.spacing_mut().item_spacing.y = 0.;
+                        for (idx, cmd) in slash_matches.iter().enumerate() {
+                            let selected = idx == self.panes.slash_index;
+                            let (rect, res) =
+                                ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::click());
+                            let res = res.on_hover_cursor(CursorIcon::PointingHand);
+                            if res.hovered() {
+                                self.panes.slash_index = idx;
+                            }
+                            let hot = selected || res.hovered();
+                            let p = ui.painter();
+                            if hot {
+                                let fill = if selected { rgb(0x252b38) } else { rgb(0x212530) };
+                                p.rect_filled(rect, 0., fill);
+                            }
+                            if selected {
+                                text(
+                                    p,
+                                    pos2(rect.left() + 8., rect.center().y),
+                                    Align2::LEFT_CENTER,
+                                    ">",
+                                    11.5,
+                                    SIM,
+                                );
+                            }
+                            let badge = match cmd.name {
+                                "auto" if !self.agent.chat_only => {
+                                    Some(if self.agent.turbo { ("ON", AMBER) } else { ("OFF", rgb(0x6d7280)) })
+                                }
+                                "agent" if !self.agent.chat_only => Some(("Active", SIM)),
+                                "chat" if self.agent.chat_only => Some(("Active", SIM)),
+                                _ => None,
+                            };
+                            let mut right = rect.right() - 10.;
+                            if let Some((tag, color)) = badge {
+                                let galley = p.layout_no_wrap(tag.to_owned(), FontId::monospace(10.5), color);
+                                right -= galley.size().x;
+                                p.galley(pos2(right, rect.center().y - galley.size().y * 0.5), galley, color);
+                                right -= 8.;
+                            }
+                            let name_text = format!("/{}", cmd.name);
+                            let name_color = if selected { SIM } else { Color32::WHITE };
+                            let name_galley = p.layout_no_wrap(name_text, FontId::monospace(12.), name_color);
+                            let name_x = rect.left() + 22.;
+                            p.galley(
+                                pos2(name_x, rect.center().y - name_galley.size().y * 0.5),
+                                name_galley.clone(),
+                                name_color,
+                            );
+                            let desc_x = name_x + name_galley.size().x + 8.;
+                            let desc_avail = (right - desc_x).max(0.);
+                            if desc_avail > 20. {
+                                let desc_font = FontId::monospace(11.);
+                                let desc_shown = fit_label(p, cmd.summary, &desc_font, desc_avail);
+                                let desc_color = if selected { rgb(0x9ca4b8) } else { rgb(0x6d7280) };
+                                let desc_galley = p.layout_no_wrap(desc_shown, desc_font, desc_color);
+                                p.galley(
+                                    pos2(desc_x, rect.center().y - desc_galley.size().y * 0.5),
+                                    desc_galley,
+                                    desc_color,
+                                );
+                            }
+                            if res.clicked() {
+                                slash_run = Some(cmd.name);
+                            }
+                        }
+                    });
+                });
         }
 
         let mut controls = pane(ui, footer_rect, "chat-controls");
@@ -910,11 +1171,10 @@ impl App {
                         if enabled {
                             res = res.on_hover_cursor(CursorIcon::PointingHand);
                         }
-                        if !is_chat && let Some(tip) = &scope_tip {
-                            res = res.on_hover_text(tip);
-                        } else if is_chat {
-                            res = res
-                                .on_hover_text("Chat only without sharing project files. The conversation stays.");
+                        if !is_chat {
+                            res = res.on_hover_text("Includes project files and wiring");
+                        } else {
+                            res = res.on_hover_text("Chat only without sharing project files");
                         }
                         let hovered = enabled && (res.hovered() || res.has_focus());
                         let fill = if active {
@@ -1162,7 +1422,7 @@ impl App {
                     res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Stop"));
                     res.on_hover_text("Stop")
                 } else {
-                    let style = if can_send { ChatBtnStyle::Primary } else { ChatBtnStyle::Default };
+                    let style = if can_send { ChatBtnStyle::Blue } else { ChatBtnStyle::Default };
                     let res = chat_footer_button_id(
                         ui,
                         send_id,
@@ -1216,12 +1476,35 @@ impl App {
                 }
             });
         });
-        if send && can_send {
+        if let Some(cmd) = slash_run {
+            self.panes.draft.clear();
+            self.panes.slash_index = 0;
+            self.panes.slash_dismissed = None;
+            self.execute_slash_command(&format!("/{cmd}"), ui.ctx());
+            ui.memory_mut(|m| m.request_focus(id));
+        } else if send && can_send {
             let text = std::mem::take(&mut self.panes.draft);
-            if let Err(e) = self.send_agent(&text, ui.ctx().clone()) {
+            self.panes.slash_index = 0;
+            self.panes.slash_dismissed = None;
+            if !self.execute_slash_command(&text, ui.ctx())
+                && let Err(e) = self.send_agent(&text, ui.ctx().clone())
+            {
                 self.panes.draft = text;
                 self.agent.status = e.to_string();
             }
+        }
+
+        let usage_model = self.agent.choices().get(self.agent.model).map(|m| m.display()).unwrap_or_default();
+        if self.agent.usage.show(
+            ui.ctx(),
+            stream_rect,
+            self.agent.provider,
+            self.agent.keys.get(self.agent.provider),
+            &usage_model,
+            self.agent.messages.len(),
+        ) {
+            ui.memory_mut(|m| m.request_focus(id));
+            ui.ctx().request_repaint();
         }
     }
 }

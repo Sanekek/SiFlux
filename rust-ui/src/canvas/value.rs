@@ -1,5 +1,6 @@
 //! Circuit properties use integer base units throughout, including while
 //! parsing decimal SI prefixes. Never silently round a fractional base unit.
+use embedded_lab::desktop::Grid;
 use serde_json::{Value, json};
 
 pub struct Property {
@@ -31,11 +32,15 @@ pub fn property(kind: &str) -> Option<Property> {
             ("millivolts", "Zener voltage", &["mV", "V"], &["3.3 V", "5.1 V", "6.2 V", "9.1 V", "12 V"])
         }
         "Fuse" => ("milliamps", "Current rating", &["mA", "A"], &["100 mA", "250 mA", "500 mA", "1 A", "2 A"]),
-        "LED matrix" => ("modules", "Modules", &[], &["1 module", "2 modules", "4 modules", "8 modules"]),
+        "LED matrix" => ("grid", "Modules", &[], &["1x1", "1x4", "1x8", "2x4", "4x2", "4x4"]),
         "LED" => ("color", "Color", &[], &["Red", "Green", "Blue", "Amber", "White"]),
         _ => return None,
     };
     Some(Property { key, label, units, presets })
+}
+/// The modules of an LED matrix with this value.
+pub fn grid(value: Option<&Value>) -> Option<Grid> {
+    value?["grid"].as_str()?.parse().ok()
 }
 impl Property {
     fn scaled(&self, n: u64) -> usize {
@@ -88,15 +93,8 @@ impl Property {
                 .then(|| json!({"color":color}))
                 .ok_or_else(|| "Choose Red, Green, Blue, Amber or White.".into());
         }
-        if self.key == "modules" {
-            let s = s.trim();
-            let digits = s.trim_end_matches(|c: char| !c.is_ascii_digit());
-            let modules = digits.parse::<u8>().ok().filter(|n| (1..=8).contains(n));
-            let unit = s[digits.len()..].trim().to_ascii_lowercase();
-            return modules
-                .filter(|_| matches!(unit.as_str(), "" | "module" | "modules"))
-                .map(|n| json!({"modules":n}))
-                .ok_or_else(|| "Use 1 to 8 modules.".into());
+        if self.key == "grid" {
+            return s.parse::<Grid>().map(|grid| json!({"grid":grid}));
         }
         self.parse(s).map(|(n, _, _)| json!({(self.key):n})).ok_or_else(|| {
             format!(
@@ -122,8 +120,8 @@ impl Property {
                 .copied()
                 .unwrap_or_default()
                 .to_owned()
-        } else if self.key == "modules" {
-            value.as_u64().map(|n| format!("{n} module{}", if n == 1 { "" } else { "s" })).unwrap_or_default()
+        } else if self.key == "grid" {
+            value.as_str().unwrap_or_default().to_owned()
         } else {
             value.as_u64().map(|n| self.format(n)).unwrap_or_default()
         }
@@ -162,10 +160,10 @@ fn exact_si_values_and_noneditable_hints() {
         assert!(property(kind).unwrap().read(s).is_err(), "{s}");
     }
     let matrix = property("LED matrix").unwrap();
-    for s in ["4", " 4 modules ", "4module", "4 MODULES"] {
-        assert_eq!(matrix.read(s).unwrap(), json!({"modules":4}), "{s}");
+    for (s, grid) in [("1x4", "1x4"), (" 4 X 2 ", "4x2"), ("2×4 snake", "2x4 snake")] {
+        assert_eq!(matrix.read(s).unwrap(), json!({"grid":grid}), "{s}");
     }
-    for s in ["0", "9", "", "modules", "4 k", "2.5", "-1", "4 µ", "300"] {
+    for s in ["4", "", "8x8", "0x1", "4 modules"] {
         assert!(matrix.read(s).is_err(), "{s}");
     }
     assert_eq!(property("Capacitor").unwrap().converted("2200").unwrap(), "2.2 nF");

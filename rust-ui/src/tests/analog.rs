@@ -60,7 +60,7 @@ fn analog_examples_match_the_avr_board() {
         let low = embedded_lab::desktop::low_voltage(&embedded_lab::desktop::wiring_kind(board.id).unwrap());
         assert_eq!(app.board(), if low { named("uno") } else { board });
         let info = app.project.check().unwrap().unwrap();
-        assert_eq!(info["interactive"]["devices"]["MATRIX1"]["modules"], 4, "{board}: {}", info["issue"]);
+        assert_eq!(info["interactive"]["devices"]["MATRIX1"]["grid"], "1x4", "{board}: {}", info["issue"]);
     }
     app.new_project("Light");
     assert_eq!(app.board().id, "mega2560");

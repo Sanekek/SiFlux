@@ -1,6 +1,6 @@
 use crate::{Result, run::Contacts, theme::*};
 use eframe::egui::*;
-use embedded_lab::desktop::{Family, Sample, Start};
+use embedded_lab::desktop::{Family, Grid, Sample, Start};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -435,7 +435,7 @@ impl Canvas {
             let corner = (center - offset).to_pos2();
             let mut slot = Rect::from_min_size(corner, vec2(146., 78.)).expand2(vec2(32., 28.));
             if kind == symbol::MATRIX {
-                slot = slot.union(symbol::matrix_bounds(symbol::modules(value)).translate(center).expand(28.));
+                slot = slot.union(symbol::matrix_bounds(value::grid(value)).translate(center).expand(28.));
             }
             if self.diagram.parts.values().all(|p| !p.body().intersects(slot)) {
                 break;
@@ -582,6 +582,32 @@ impl Canvas {
         let mut next = g.clone();
         change(self, &mut next);
         self.commit(g, next);
+    }
+    /// Another size of the selected LED matrices, or another order of their rows.
+    fn change_grids(&mut self, g: &mut Value, change: impl Fn(Grid) -> Grid) {
+        let mut last = None;
+        self.edit(g, |canvas, next| {
+            for id in &canvas.selected {
+                if let Some(old) = value::grid(Some(&canvas.info["components"][id]["value"])) {
+                    let new = json!({"grid":change(old)});
+                    next["version"] = json!(2);
+                    next["properties"][id] = new.clone();
+                    last = Some(new);
+                }
+            }
+        });
+        if let Some(last) = last.filter(|_| self.error.is_empty()) {
+            self.shelf.remember(symbol::MATRIX, last);
+        }
+    }
+    /// What was chosen or typed for the selected parts. The order of the rows of an LED matrix stays.
+    fn change_field(&mut self, g: &mut Value, kind: &str, s: &str) {
+        match s.parse::<Grid>() {
+            Ok(new) if kind == symbol::MATRIX && new.to_string() == new.size() => {
+                self.change_grids(g, |old| Grid { rows: new.rows, columns: new.columns, ..old });
+            }
+            _ => self.change_value(g, kind, s),
+        }
     }
     fn change_value(&mut self, g: &mut Value, kind: &str, s: &str) {
         let Some(prop) = property(kind) else { return };

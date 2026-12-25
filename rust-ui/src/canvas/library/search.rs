@@ -120,8 +120,8 @@ pub const GROUPS: &[(&str, &[Part])] = &[
         &[part(
             "LED matrix",
             "Matrix",
-            "max7219 dot display 8x8 fc-16 text scroll",
-            "MAX7219 modules in a row, each with 8×8 LEDs. The text is upright with the pins on the right.",
+            "max7219 dot display 8x8 8x32 32x8 fc-16 text scroll",
+            "MAX7219 modules with 8×8 LEDs each, in one or more rows. The text is upright with the pins on the right.",
         )],
     ),
     (
@@ -257,8 +257,11 @@ mod tests {
         assert_eq!(shown("motor 10"), ["DC motor 10 Ω"]);
         assert_eq!(shown("r 4.7k")[0], "Resistor 4.7 kΩ");
         assert_eq!(shown("c 100n")[0], "Capacitor 100 nF");
-        assert_eq!(shown("8 modules"), ["LED matrix 8 modules"]);
-        assert_eq!(shown("matrix 1"), ["LED matrix 1 module"]);
+        assert_eq!(shown("2x4"), ["LED matrix 2x4"]);
+        assert_eq!(shown("matrix 1x1"), ["LED matrix 1x1"]);
+        // These are LEDs, not modules.
+        assert_eq!(shown("8x8"), ["LED matrix"]);
+        assert_eq!(shown("8x32 matrix"), ["LED matrix"]);
         assert_eq!(shown("green led"), ["LED Green"]);
         assert_eq!(shown("BLUE"), ["LED Blue"]);
         for query in ["0k", "1.2.3", "10 parsecs", "led 10k", "99999999999999999999k", "relay red"] {

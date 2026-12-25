@@ -81,7 +81,7 @@ impl Item {
                     let echo = entry["ECHO"].as_u64();
                     let echoes = echo.map(|echo| format!(" · ECHO D{echo}")).unwrap_or_default();
                     (Channel::Device(pin, echo), format!("TRIG D{pin}{echoes}"))
-                } else if entry["modules"].is_u64() {
+                } else if entry["grid"].is_string() {
                     let pins = DISPLAY.map(|terminal| entry[terminal].as_u64().unwrap_or_default());
                     let named: Vec<_> =
                         DISPLAY.iter().zip(pins).map(|(name, pin)| format!("{name} D{pin}")).collect();

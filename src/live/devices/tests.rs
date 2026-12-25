@@ -96,7 +96,7 @@ fn an_echo_is_as_long_as_the_way_there_and_back() {
 #[test]
 fn displays_on_one_bus_only_take_what_their_cs_ends() {
     let target = Target { chip: Chip::Atmega328p, clock: Clock::Mhz16 };
-    let display = |select: u8, clock: u8| json!({"CLK":clock,"CS":select,"DIN":11,"modules":1});
+    let display = |select: u8, clock: u8| json!({"CLK":clock,"CS":select,"DIN":11,"grid":"1x1"});
     let plan = json!({"inputs":{},"outputs":{},
         "devices":{"a":display(10, 13),"b":display(9, 13),"c":display(8, 7)}});
     let mut all = Devices::new(target, &serde_json::from_value(plan).unwrap());

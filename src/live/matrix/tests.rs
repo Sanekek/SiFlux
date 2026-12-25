@@ -4,7 +4,7 @@ const CLK: u8 = 13;
 const CS: u8 = 10;
 const DIN: u8 = 11;
 
-fn matrix(modules: u8) -> Matrix {
+fn matrix(modules: usize) -> Matrix {
     let mut matrix = Matrix::new([CLK, CS, DIN], modules);
     matrix.follow(1 << CS);
     matrix
@@ -24,10 +24,10 @@ fn send(matrix: &mut Matrix, words: &[u16]) {
     matrix.follow(1 << CS);
 }
 
-fn on(modules: u8) -> Matrix {
+fn on(modules: usize) -> Matrix {
     let mut matrix = matrix(modules);
     for word in [0x0b07, 0x0c01] {
-        send(&mut matrix, &vec![word; modules.into()]);
+        send(&mut matrix, &vec![word; modules]);
     }
     matrix
 }
@@ -53,10 +53,9 @@ fn commands_travel_through_the_first_module_to_the_last() {
     assert_eq!(matrix.picture().state, State::Short { bits: 16, needed: 64 });
     assert_eq!(matrix.picture().state.text(), "CS rises after 16 bits. 4 modules need 64");
 
-    // The longest row that fits into the shift register.
-    let mut long = on(8);
-    send(&mut long, &[0x0108, 0x0107, 0x0106, 0x0105, 0x0104, 0x0103, 0x0102, 0x0101]);
-    assert_eq!(first(&long), [1, 2, 3, 4, 5, 6, 7, 8]);
+    let mut long = on(32);
+    send(&mut long, &(1..=32).rev().map(|n| 0x0100 | n).collect::<Vec<_>>());
+    assert_eq!(first(&long), (1..=32).collect::<Vec<_>>());
 }
 
 #[test]
@@ -137,4 +136,12 @@ fn many_bright_leds_need_more_than_usb() {
     send(&mut matrix, &[0x0a0f; 4]);
     let state = matrix.picture().state;
     assert_eq!((state.text().as_str(), state.good()), ("On · about 1.2 A, more than USB gives", Some(false)));
+}
+
+#[test]
+fn a_turned_module_shows_everything_the_other_way_round() {
+    let module = Module { rows: [0x80, 0xc0, 0, 0, 0, 0, 0, 0x0f], brightness: 0.5 };
+    let turned = module.turned();
+    assert_eq!(turned.rows, [0xf0, 0, 0, 0, 0, 0, 0x03, 0x01]);
+    assert_eq!(turned.turned(), module);
 }

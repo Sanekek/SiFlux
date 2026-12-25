@@ -1,7 +1,10 @@
 //! Coordinates match the pin centers used in the version 2 sketch format.
-use crate::{canvas::rotate, theme::*};
+use crate::{
+    canvas::{rotate, value::grid},
+    theme::*,
+};
 use eframe::egui::*;
-use embedded_lab::desktop::matrix::Module;
+use embedded_lab::desktop::{Grid, matrix::Module};
 use serde_json::Value;
 
 pub fn offset(kind: &str) -> Vec2 {
@@ -46,9 +49,12 @@ const MODULE: f32 = 96.;
 /// Where the modules begin, left of the names of the terminals.
 const EDGE: f32 = -20.;
 
-/// The body of a row of modules and its leads.
-pub fn matrix_bounds(modules: usize) -> Rect {
-    Rect::from_min_max(pos2(EDGE - modules as f32 * MODULE, -60.), pos2(lead(MATRIX), 60.))
+/// The body of an LED matrix and its leads. The terminals are beside the row that gets the data first.
+pub fn matrix_bounds(grid: Option<Grid>) -> Rect {
+    let Some(grid) = grid else { return Rect::ZERO };
+    let (left, more) = (EDGE - f32::from(grid.columns) * MODULE, f32::from(grid.rows - 1) * MODULE);
+    let (up, down) = if grid.top { (0., more) } else { (more, 0.) };
+    Rect::from_min_max(pos2(left, -60. - up), pos2(lead(MATRIX), 60. + down))
 }
 
 /// The side and height of a terminal of a tall part.
@@ -107,32 +113,39 @@ pub struct State {
     pub colors: [bool; 3],
     /// Where the arm of a servo stands.
     pub degrees: f32,
-    /// The modules of an LED matrix, from the right.
+    /// How the modules of an LED matrix stand.
+    pub grid: Option<Grid>,
+    /// What they show, in the order of the data. Without a run there is nothing.
     pub modules: Vec<Module>,
 }
 impl State {
     /// A part with this value that does nothing.
     pub fn idle(value: Option<&Value>) -> Self {
-        Self { tint: led_tint(value), modules: vec![Module::default(); modules(value)], ..Default::default() }
+        Self { tint: led_tint(value), grid: grid(value), ..Default::default() }
     }
-}
-/// How many modules an LED matrix with this value has.
-pub fn modules(value: Option<&Value>) -> usize {
-    value.and_then(|value| value["modules"].as_u64()).unwrap_or_default() as usize
 }
 impl Default for State {
     fn default() -> Self {
-        Self { lit: false, tint: rgb(0xeb9388), setting: None, colors: [false; 3], degrees: 90., modules: vec![] }
+        Self {
+            lit: false,
+            tint: rgb(0xeb9388),
+            setting: None,
+            colors: [false; 3],
+            degrees: 90.,
+            grid: None,
+            modules: vec![],
+        }
     }
 }
-/// A part in the library. One module stands for an LED matrix of any length.
+/// A part in the library. One module stands for an LED matrix of any size.
 fn example(kind: &str, value: Option<&Value>) -> (State, f32) {
     let mut state = State::idle(value);
     if kind != MATRIX {
         return (state, 0.);
     }
-    state.modules = vec![Module::default()];
-    (state, matrix_bounds(1).center().x)
+    state.grid = "1x1".parse().ok();
+    let middle = matrix_bounds(state.grid).center().x;
+    (state, middle)
 }
 /// A small drawing around `center`. `value` colors an LED.
 pub fn icon(p: &Painter, center: Pos2, kind: &str, value: Option<&Value>) {
@@ -166,7 +179,7 @@ pub fn draw(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, state: State) 
     paint(p, mid, kind, z, deg, lead(kind), state);
 }
 fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state: State) {
-    let State { lit, tint, setting, colors, degrees, modules } = state;
+    let State { lit, tint, setting, colors, degrees, grid, modules } = state;
     let point = |x: f32, y: f32| mid + rotate(vec2(x, y), deg) * z;
     let highlight = lit
         && (matches!(
@@ -308,20 +321,43 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
             for y in [-40., -20., 0., 20., 40.] {
                 line(20., y, span, y);
             }
-            let left = EDGE - modules.len() as f32 * MODULE;
-            let body = Rect::from_two_pos(point(left, -60.), point(20., 60.));
+            let Some(grid) = grid else { return };
+            let r = matrix_bounds(Some(grid)).with_max_x(20.);
+            let body = Rect::from_two_pos(point(r.left(), r.top()), point(r.right(), r.bottom()));
             p.rect(body, 0., rgb(0x1a1b1e), ink, StrokeKind::Middle);
-            for (n, module) in modules.iter().enumerate() {
-                let right = EDGE - n as f32 * MODULE;
-                p.line_segment([point(right, -60.), point(right, 60.)], Stroke::new(z, rgb(0x55585d)));
+            let seam = Stroke::new(z, rgb(0x55585d));
+            for n in 0..grid.columns {
+                let x = EDGE - f32::from(n) * MODULE;
+                p.line_segment([point(x, r.top()), point(x, r.bottom())], seam);
+            }
+            for n in 1..grid.rows {
+                let y = r.top() + 12. + f32::from(n) * MODULE;
+                p.line_segment([point(r.left(), y), point(EDGE, y)], seam);
+            }
+            for (n, place) in grid.places().enumerate() {
+                let mut module = modules.get(n).copied().unwrap_or_default();
+                if place.turned {
+                    module = module.turned();
+                }
+                let right = EDGE - f32::from(place.column) * MODULE;
+                let middle = f32::from(place.row) * if grid.top { MODULE } else { -MODULE };
                 for (y, row) in module.rows.iter().enumerate() {
                     for x in 0..8 {
                         let on = row >> x & 1 != 0;
                         // An LED looks half as bright with far less than half of the time.
                         let share = if on { 0.4 + 0.6 * module.brightness.powf(0.5) } else { 0. };
-                        let at = point(right - 6. - x as f32 * 12., y as f32 * 12. - 42.);
+                        let at = point(right - 6. - x as f32 * 12., middle + y as f32 * 12. - 42.);
                         p.circle_filled(at, 4.6 * z, rgb(0x3a2a2c).lerp_to_gamma(rgb(0xff5548), share));
                     }
+                }
+                // The order matters with several rows. Libraries count from zero.
+                if modules.is_empty() && grid.rows > 1 && z * p.ctx().pixels_per_point() >= 0.3 {
+                    let ink = rgb(0xc9ccd1);
+                    let galley = p.layout_no_wrap(n.to_string(), FontId::monospace(40. * z), ink);
+                    let angle = (deg as f32 + if place.turned { 180. } else { 0. }).to_radians();
+                    let start =
+                        point(right - MODULE / 2., middle) - emath::Rot2::from_angle(angle) * galley.size() * 0.5;
+                    p.add(epaint::TextShape::new(start, galley, ink).with_angle(angle));
                 }
             }
         }

@@ -384,3 +384,54 @@ fn the_converted_value_shows_in_full_above_its_field() {
         assert_eq!(bench.graph["properties"]["Speed"]["ohms"], 470);
     }
 }
+
+#[test]
+fn an_led_matrix_has_a_size_and_an_order_of_its_rows() {
+    let mut bench = Bench::new();
+    for (id, grid) in [("a", "1x4"), ("b", "2x4 snake")] {
+        bench.graph["parts"][id] = json!("LED matrix");
+        bench.graph["layout"][id] = json!([900, 600]);
+        bench.graph["properties"][id] = json!({"grid":grid});
+    }
+    bench.canvas = Canvas::load(&bench.graph).unwrap();
+    let select = |bench: &mut Bench, ids: &[&str]| {
+        bench.canvas.select(ids.iter().map(|id| id.to_string()).collect());
+        bench.frame(vec![]);
+        bench.canvas.properties_height(SIDE)
+    };
+    let grid = |bench: &Bench, id: &str| bench.graph["properties"][id]["grid"].as_str().unwrap().to_owned();
+    assert_eq!(select(&mut bench, &["a"]), 48., "one row has no order");
+    assert_eq!(select(&mut bench, &["a", "b"]), 82.);
+
+    // Another size keeps the order, and the terminals stay where they are.
+    select(&mut bench, &["b"]);
+    let pins = bench.canvas.diagram.parts["b"].pins.clone();
+    let tall = |bench: &Bench| {
+        let part = &bench.canvas.diagram.parts["b"];
+        (
+            (part.mid.y - part.bounds.top()) as i32,
+            (part.bounds.bottom() - part.mid.y) as i32,
+            part.bounds.width() as i32,
+        )
+    };
+    assert_eq!(tall(&bench), (156, 60, 444));
+    bench.canvas.change_field(&mut bench.graph, "LED matrix", "3x2");
+    assert_eq!((grid(&bench, "b").as_str(), tall(&bench)), ("3x2 snake", (252, 60, 252)));
+    bench.canvas.change_field(&mut bench.graph, "LED matrix", "8x8");
+    assert!(bench.canvas.error.contains("up to 32 modules"), "{}", bench.canvas.error);
+
+    // The four buttons are beside each other at the right of the second row.
+    let height = bench.canvas.properties_height(SIDE);
+    for (i, order) in ["3x2", "3x2 top", "3x2 snake", "3x2 snake top"].into_iter().enumerate() {
+        let bottom = bench.ctx.content_rect().bottom();
+        bench.click(pos2(SIDE - 10. - (4 - i) as f32 * 36. + 17., bottom - height + 10. + 28. + 6. + 14.));
+        assert_eq!(grid(&bench, "b"), order);
+        assert_eq!(bench.canvas.diagram.parts["b"].pins, pins);
+    }
+    assert_eq!(tall(&bench), (60, 252, 252));
+    // Both change at once, and the next one from the library is alike.
+    select(&mut bench, &["a", "b"]);
+    bench.canvas.change_field(&mut bench.graph, "LED matrix", "2x2");
+    assert_eq!((grid(&bench, "a"), grid(&bench, "b")), ("2x2".into(), "2x2 snake top".into()));
+    assert_eq!(bench.canvas.shelf.value("LED matrix").unwrap(), json!({"grid":"2x2 snake top"}));
+}

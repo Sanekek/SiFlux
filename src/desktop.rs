@@ -8,7 +8,7 @@ pub mod serial;
 use crate::boards;
 pub use crate::boards::{Board, Choice, Family, Setting, added};
 pub use crate::design::{
-    ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, Handle, Start,
+    ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, Grid, Handle, Start,
     analog, analog_only, analog_range, board_pin, describe, esp_adc, esp_adc_capability, esp_adc_pin,
     esp_gpio_direction, flash_pin, handle, load, low_voltage, own_pin_numbers, part_active, part_offset,
     part_terminals, part_value, pin_name, pin_note, printed_name, project, simulated_serial, unit, wiring_board,
@@ -89,7 +89,7 @@ pub(crate) enum Device {
         select: u8,
         #[serde(rename = "DIN")]
         data: u8,
-        modules: u8,
+        grid: crate::design::Grid,
     },
 }
 

@@ -165,9 +165,22 @@ each signal to its own digital pin.
 ### LED matrices
 
 AVR boards with 5 V only. A run on an ESP32 or a 3.3 V board says so and does not
-start. The part is a row of 1 to 8 modules of the type FC-16: 8×8 red LEDs with a
-MAX7219 each, wired from the right to the left. Text is upright with the pins on the
-right. **Tools → LED matrix example** scrolls a text without a library.
+start. The part is a grid of FC-16 modules: 8×8 red LEDs with a MAX7219 each.
+**Tools → LED matrix example** scrolls a text without a library.
+
+Its size is rows x columns, so `1x4` is the usual row of four and `2x4` two of them,
+with up to 32 modules. Data enters on the right, where the pins are, and runs to the
+left. With several rows, **Rows** says how the next one is connected, and the canvas
+numbers the modules in the order of the data:
+
+| Rows | Next row | For example |
+| --- | --- | --- |
+| Straight | Starts on the right again, all modules upright | MD_MAXPanel, `zigzag` in ESPHome |
+| Snake | Starts where the last one ends, upside down | MD_Parola with `PA_FLIP_UD` and `PA_FLIP_LR`, `snake` in ESPHome |
+
+Both start with the bottom row, as MD_Parola and MD_MAXPanel do, or with the top row.
+Some guides call straight rows zig-zag, after the wire from the end of a row to the
+start of the next.
 
 Connect VCC to 5V, GND to GND, and CLK, CS and DIN to digital pins. Any three work
 with `shiftOut()`. For the SPI library, CLK goes to SCK and DIN to MOSI: D13 and D11

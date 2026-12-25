@@ -1,9 +1,11 @@
 //! Desktop wiring plans and the supported digital topology.
 pub mod analog;
+mod grid;
 pub mod load;
 mod parts;
 mod pins;
 mod proposal;
+pub use grid::Grid;
 use parts::*;
 pub use parts::{Handle, Start, handle, part_active, unit};
 pub use pins::*;
@@ -67,8 +69,8 @@ enum Property {
     Millivolts(u32),
     Milliamps(u32),
     Color(Color),
-    /// Displays in a row.
-    Modules(u32),
+    /// The modules of a display.
+    Grid(Grid),
 }
 
 impl Property {
@@ -83,7 +85,7 @@ impl Property {
                 | (Self::Millivolts(1..=1_000_000_000), "Battery" | "Zener diode")
                 | (Self::Milliamps(1..=1_000_000_000), "Fuse")
                 | (Self::Color(_), "LED")
-                | (Self::Modules(1..=8), "LED matrix")
+                | (Self::Grid(_), "LED matrix")
         )
     }
 }
@@ -106,7 +108,9 @@ fn component(kind: &str) -> (&str, Option<Property>) {
         "Thermistor" => ("Thermistor", Some(Property::Ohms(10000))),
         "DC motor" => ("DC motor", Some(Property::Ohms(30))),
         "Zener diode" => ("Zener diode", Some(Property::Millivolts(5100))),
-        "LED matrix" => ("LED matrix", Some(Property::Modules(4))),
+        "LED matrix" => {
+            ("LED matrix", Some(Property::Grid(Grid { rows: 1, columns: 4, snake: false, top: false })))
+        }
         _ => (kind, None),
     }
 }
@@ -673,10 +677,10 @@ impl Design {
             join(&mut expected, signal, format!("uno.{prefix}{pin}"));
             if timed(kind) {
                 let device = devices.entry(id).or_default();
-                if let Some(Property::Modules(count)) =
+                if let Some(Property::Grid(grid)) =
                     self.properties.get(id).cloned().or_else(|| component(&self.parts[id]).1)
                 {
-                    device.insert("modules".into(), json!(count));
+                    device.insert("grid".into(), json!(grid));
                 }
                 device.insert(signal_label.into(), json!(pin));
                 if let Some(Start::Level { start, .. }) = self.control(id) {

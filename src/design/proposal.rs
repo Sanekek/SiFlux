@@ -52,7 +52,7 @@ pub(super) fn property(kind: &str, text: &str) -> crate::Result<Property> {
         "Battery" | "Zener diode" => Property::Millivolts(number()?),
         "Fuse" => Property::Milliamps(number()?),
         "LED" => Property::Color(serde_json::from_value(json!(text))?),
-        "LED matrix" => Property::Modules(number()?),
+        "LED matrix" => Property::Grid(text.parse()?),
         _ => return Err("This part has no editable value".into()),
     })
 }
@@ -565,6 +565,22 @@ mod tests {
         assert_eq!(layout["lamp"], json!([527, 84]));
         delta["freePlacement"] = json!(true);
         assert!(propose(graph, &delta).is_err());
+    }
+
+    #[test]
+    fn an_led_matrix_has_its_grid_as_text() {
+        let part = |value: &str| {
+            let mut delta = change();
+            let mut matrix = delta["parts"][0].clone();
+            for (key, text) in [("id", "m"), ("kind", "LED matrix"), ("value", value)] {
+                matrix[key] = json!(text);
+            }
+            delta["parts"].as_array_mut().unwrap().push(matrix);
+            propose(&blank(), &delta)
+        };
+        let result = part("2x4 snake").unwrap();
+        assert_eq!(result["design"]["graph"]["properties"]["m"]["grid"], "2x4 snake");
+        assert!(part("8").unwrap_err().to_string().contains("such as 1x4"));
     }
 
     #[test]

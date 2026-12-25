@@ -301,12 +301,13 @@ const MATRIX: [&str; 5] =
 #[test]
 fn led_matrices_share_clock_and_data_but_not_cs() {
     let mut graph = circuit(&[("a", "LED matrix")], &MATRIX);
-    assert_eq!(plan(&graph)["devices"], json!({"a":{"CLK":13,"CS":10,"DIN":11,"modules":4}}));
-    for modules in [1, 8] {
-        graph["properties"] = json!({"a":{"modules":modules}});
-        assert_eq!(plan(&graph)["devices"]["a"]["modules"], modules);
+    assert_eq!(plan(&graph)["devices"], json!({"a":{"CLK":13,"CS":10,"DIN":11,"grid":"1x4"}}));
+    for (written, grid) in [("1x1", "1x1"), ("2×4 top snake", "2x4 snake top"), ("1x8 snake", "1x8")] {
+        graph["properties"] = json!({"a":{"grid":written}});
+        assert_eq!(plan(&graph)["devices"]["a"]["grid"], grid);
+        assert_eq!(check(&graph)["graph"]["properties"]["a"]["grid"], grid);
     }
-    for bad in [json!({"modules":0}), json!({"modules":9}), json!({"ohms":4})] {
+    for bad in [json!({"grid":"0x4"}), json!({"grid":"8x8"}), json!({"grid":4}), json!({"ohms":4})] {
         graph["properties"] = json!({"a":bad});
         assert!(describe(graph.to_string().as_bytes()).is_err(), "{bad}");
     }
@@ -318,7 +319,7 @@ fn led_matrices_share_clock_and_data_but_not_cs() {
     // Wires can go from pin to pin or from part to part.
     for clock in ["uno.D13 - b.CLK", "a.CLK - b.CLK"] {
         let devices = plan(&both([clock, "uno.D9 - b.CS", "a.DIN - b.DIN"]))["devices"].clone();
-        assert_eq!(devices["b"], json!({"CLK":13,"CS":9,"DIN":11,"modules":4}));
+        assert_eq!(devices["b"], json!({"CLK":13,"CS":9,"DIN":11,"grid":"1x4"}));
         assert_eq!(devices["a"]["CLK"], 13);
     }
     for (wires, shared) in [

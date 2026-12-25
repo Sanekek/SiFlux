@@ -1,10 +1,12 @@
 //! LED matrix displays with a MAX7219 for every 8 × 8 LEDs, wired like FC-16 modules. Written from the
 //! datasheet of the chip (19-4452).
 
+use std::collections::VecDeque;
+
 /// What a display shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Picture {
-    /// The first one is next to the connector, on the right.
+    /// In the order of the data, each as if its connector were on the right.
     pub modules: Vec<Module>,
     pub state: State,
 }
@@ -15,6 +17,15 @@ pub struct Module {
     pub rows: [u8; 8],
     /// The share of time that a row is on while its turn lasts, up to 31/32.
     pub brightness: f32,
+}
+
+impl Module {
+    /// How it looks when it is turned by 180°.
+    pub fn turned(mut self) -> Self {
+        self.rows.reverse();
+        self.rows = self.rows.map(u8::reverse_bits);
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -139,13 +150,13 @@ impl Chip {
     }
 }
 
-/// Up to eight modules in a row, wired to three pins.
+/// Modules in a chain, wired to three pins.
 pub(super) struct Matrix {
     clock: u8,
     select: u8,
     data: u8,
-    /// The shift registers of all chips. Those next to the connector have the lowest bits.
-    shift: u128,
+    /// The shift registers of all chips, with the bit that came first in front.
+    shift: VecDeque<bool>,
     chips: Vec<Chip>,
     clock_high: bool,
     select_high: bool,
@@ -160,13 +171,13 @@ pub(super) struct Matrix {
 }
 
 impl Matrix {
-    pub fn new([clock, select, data]: [u8; 3], modules: u8) -> Self {
+    pub fn new([clock, select, data]: [u8; 3], modules: usize) -> Self {
         Self {
             clock,
             select,
             data,
-            shift: 0,
-            chips: vec![Chip::default(); usize::from(modules)],
+            shift: vec![false; 16 * modules].into(),
+            chips: vec![Chip::default(); modules],
             clock_high: false,
             select_high: false,
             bits: 0,
@@ -182,7 +193,7 @@ impl Matrix {
         let level = |pin: u8| high >> pin & 1 != 0;
         let clock = level(self.clock);
         if clock && !std::mem::replace(&mut self.clock_high, clock) {
-            self.shift_in(1, level(self.data).into());
+            self.shift_in(std::iter::once(level(self.data)));
         }
         self.clock_high = clock;
         let select = level(self.select);
@@ -196,15 +207,18 @@ impl Matrix {
     /// The SPI controller sends a byte on its data and clock pins.
     pub fn spi(&mut self, pins: [u8; 2], byte: u8) {
         if pins == [self.data, self.clock] {
-            self.shift_in(8, byte.into());
+            self.shift_in((0..8).rev().map(|bit| byte >> bit & 1 != 0));
         } else {
             self.elsewhere = Some(pins);
         }
     }
 
     /// The chips shift with the clock, whatever CS is. Other parts on the bus rely on that.
-    fn shift_in(&mut self, count: usize, bits: u128) {
-        self.shift = self.shift << count | bits;
+    fn shift_in(&mut self, bits: impl Iterator<Item = bool>) {
+        let before = self.shift.len();
+        self.shift.extend(bits);
+        let count = self.shift.len() - before;
+        self.shift.drain(..count);
         self.received = true;
         if !self.select_high {
             self.bits += count;
@@ -213,8 +227,9 @@ impl Matrix {
 
     /// CS rises, and every chip takes the 16 bits that it has at this moment.
     fn take(&mut self) {
-        for (n, chip) in self.chips.iter_mut().enumerate() {
-            chip.write((self.shift >> (16 * n)) as u16);
+        // What came first is in the last chip.
+        for (n, chip) in self.chips.iter_mut().rev().enumerate() {
+            chip.write(self.shift.range(16 * n..16 * (n + 1)).fold(0, |word, &bit| word << 1 | u16::from(bit)));
         }
         self.woken |= self.chips.iter().any(|chip| chip.on);
         if self.bits > 0 {

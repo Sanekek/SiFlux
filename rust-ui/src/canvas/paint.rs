@@ -212,8 +212,8 @@ pub(super) fn symbol_state(info: &Value, id: &str, live: Option<Live>) -> symbol
     let reading = contacts.readings.get(id);
     let lit = lit || reading.is_some_and(|reading| matches!(reading.signal, Signal::Good(_)));
     let degrees = reading.map_or(90., |reading| reading.degrees);
-    let modules = contacts.pictures.get(id).map_or(idle.modules, |picture| picture.modules.clone());
-    symbol::State { lit, tint: idle.tint, setting, colors, degrees, modules }
+    let modules = contacts.pictures.get(id).map(|picture| picture.modules.clone()).unwrap_or_default();
+    symbol::State { lit, setting, colors, degrees, modules, ..idle }
 }
 
 impl Canvas {
@@ -373,7 +373,7 @@ impl Canvas {
             let mut state = symbol_state(&self.info, id, live);
             let calculated = live.is_none() && overlay.is_none();
             if calculated && let Some(shown) = self.circuit.state(id, comp) {
-                state = symbol::State { tint: state.tint, modules: state.modules, ..shown };
+                state = symbol::State { tint: state.tint, grid: state.grid, ..shown };
             }
             let uno = id == "uno";
             let compact = uno && self.info["graph"]["version"] == 2;

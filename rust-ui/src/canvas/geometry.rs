@@ -1,5 +1,8 @@
 //! Layout, hit tests and routing all operate in the same unscaled coordinates.
-use super::{origin, rotate, symbol, value::property};
+use super::{
+    origin, rotate, symbol,
+    value::{grid, property},
+};
 use crate::canvas::route::{self, Path, Port};
 use eframe::egui::*;
 use serde_json::Value;
@@ -62,7 +65,7 @@ impl Part {
         }
         let bounds = match kind {
             symbol::MATRIX => {
-                let r = symbol::matrix_bounds(symbol::modules(Some(&comp["value"])));
+                let r = symbol::matrix_bounds(grid(Some(&comp["value"])));
                 Rect::from_two_pos(map(r.left(), r.top()), map(r.right(), r.bottom()))
             }
             _ if id == "uno" => Rect::from_two_pos(map(-79., -half), map(79., half)),

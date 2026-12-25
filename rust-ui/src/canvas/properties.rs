@@ -1,5 +1,5 @@
 //! What the selected parts can be set to, below the library, and the labels that are edited in the wiring.
-use super::{control::Bound, *};
+use super::{control::Bound, value::grid, *};
 use eframe::egui::text::{CCursor, CCursorRange};
 
 const ROW: f32 = 28.;
@@ -49,6 +49,57 @@ fn combo(ui: &mut Ui, r: Rect, shown: &str, options: &[&'static str]) -> Option<
             }
         });
     });
+    chosen
+}
+
+/// The ways to connect the rows of an LED matrix, side by side. Each is the path of the data.
+fn orders(ui: &mut Ui, row: Rect, grids: &[Grid]) -> Option<(bool, bool)> {
+    const WIDTH: f32 = 34.;
+    let left = row.left_center();
+    ui.painter().text(left, Align2::LEFT_CENTER, "Rows", FontId::monospace(12.), MUTED);
+    let mut chosen = None;
+    for (i, (snake, top, name, more)) in [
+        (false, false, "Straight, up", "Every row starts on the right. The first is at the bottom."),
+        (false, true, "Straight, down", "Every row starts on the right. The first is at the top."),
+        (true, false, "Snake, up", "Every second row is upside down and runs back. The first is at the bottom."),
+        (true, true, "Snake, down", "Every second row is upside down and runs back. The first is at the top."),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let corner = pos2(row.right() - (4 - i) as f32 * (WIDTH + 2.), row.center().y - 13.);
+        let at = Rect::from_min_size(corner, vec2(WIDTH, 26.));
+        let res = ui.interact(at, ui.id().with(("order", i)), Sense::click());
+        let on = grids.iter().filter(|grid| grid.rows > 1).all(|grid| (grid.snake, grid.top) == (snake, top));
+        res.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, ui.is_enabled(), on, name));
+        let p = ui.painter();
+        if res.hovered() || res.has_focus() {
+            p.rect_filled(at, 2., rgb(0x383a3d));
+        }
+        if on {
+            p.rect_stroke(at, 2., Stroke::new(1_f32, INK), StrokeKind::Inside);
+        }
+        let ink = if on { INK } else { MUTED };
+        let y = if top { -5. } else { 5. };
+        let first = [at.center() + vec2(9., y), at.center() + vec2(-9., y)];
+        let mut second = [at.center() + vec2(9., -y), at.center() + vec2(-9., -y)];
+        if snake {
+            second.reverse();
+        }
+        let faint = ink.gamma_multiply(0.45);
+        p.line_segment([first[1], second[0]], Stroke::new(1_f32, faint));
+        p.line_segment(first, Stroke::new(1.6_f32, ink));
+        p.line_segment(second, Stroke::new(1.6_f32, ink));
+        p.circle_filled(first[0], 2.6, ink);
+        let back = if snake { -4. } else { 4. };
+        for side in [-3., 3.] {
+            p.line_segment([second[1], second[1] + vec2(back, side)], Stroke::new(1.6_f32, ink));
+        }
+        let res = res.on_hover_cursor(CursorIcon::PointingHand);
+        if res.on_hover_text(format!("{name}. {more}")).clicked() && !on {
+            chosen = Some((snake, top));
+        }
+    }
     chosen
 }
 
@@ -205,7 +256,7 @@ impl Canvas {
         {
             let kind = kind.to_owned();
             self.error.clear();
-            self.change_value(g, &kind, &text);
+            self.change_field(g, &kind, &text);
             return self.error.is_empty();
         }
         true
@@ -214,15 +265,25 @@ impl Canvas {
         let first = &self.info["components"][self.selected.first()?];
         let kind = first["kind"].as_str()?;
         let q = property(kind)?;
+        // The order of the rows has its own buttons.
+        let shown = |component: &Value| {
+            grid(Some(&component["value"])).map_or_else(|| q.display(component), |grid| grid.size())
+        };
         let mut same = true;
         for id in &self.selected {
             let component = &self.info["components"][id];
             if component["kind"] != kind {
                 return None;
             }
-            same &= first["value"] == component["value"];
+            same &= shown(first) == shown(component);
         }
-        Some((kind, if same { q.display(first) } else { String::new() }))
+        Some((kind, if same { shown(first) } else { String::new() }))
+    }
+    /// The selected LED matrices, if one of them has several rows.
+    fn orders(&self) -> Vec<Grid> {
+        let grids = self.selected.iter().map(|id| grid(Some(&self.info["components"][id]["value"])));
+        let grids: Vec<_> = grids.collect::<Option<_>>().unwrap_or_default();
+        if grids.iter().any(|grid| grid.rows > 1) { grids } else { vec![] }
     }
     /// Where the selected parts start, if they are of one kind, and whether they all start alike.
     fn common_start(&self) -> Option<(&Value, Start, bool)> {
@@ -243,7 +304,7 @@ impl Canvas {
         let start = match self.common_start() {
             Some((_, Start::Level { .. }, _)) => 1. + f32::from(u8::from(width < LEVEL_WIDTH)),
             Some((component, ..)) => 1. + f32::from(u8::from(stacked(component, width))),
-            None if self.common().is_some() => 0.,
+            None if self.common().is_some() => f32::from(u8::from(!self.orders().is_empty())),
             None => return 0.,
         };
         20. + ROW + start * (ROW + GAP)
@@ -270,6 +331,13 @@ impl Canvas {
         text(&title, pos2(id.right() + 8., row.center().y), Align2::LEFT_CENTER, &kind, 13., MUTED);
 
         self.start_rows(ui, g, row.translate(vec2(0., ROW + GAP)));
+        let grids = self.orders();
+        if !grids.is_empty()
+            && let Some((snake, top)) = orders(ui, row.translate(vec2(0., ROW + GAP)), &grids)
+        {
+            self.change_grids(g, |old| Grid { snake, top, ..old });
+            return;
+        }
         let (Some(shown), Some(q)) = (value, property(&kind)) else { return };
         let rect = row.with_min_x(row.right() - width);
         let change = if kind == "LED" {
@@ -290,7 +358,7 @@ impl Canvas {
             change
         };
         if let Some(s) = change {
-            self.change_value(g, &kind, &s)
+            self.change_field(g, &kind, &s)
         }
     }
 

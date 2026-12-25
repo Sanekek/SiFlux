@@ -334,13 +334,13 @@ fn displays_show_their_dots_and_say_what_is_wrong() {
     use embedded_lab::desktop::matrix::{Module, Picture, State};
     let graph = json!({"version":2,"parts":{"uno":"Uno Rev3","M1":"LED matrix","M2":"LED matrix"},
         "layout":{"uno":[700,30],"M1":[371,30],"M2":[371,250]},
-        "properties":{"M1":{"modules":2},"M2":{"modules":4}},
+        "properties":{"M1":{"grid":"1x2"},"M2":{"grid":"2x2 snake"}},
         "wires":[["M1.VCC","uno.5V"],["M1.GND","uno.GND"],["M2.VCC","uno.5V"],["M2.GND","uno.GND"],
             ["M1.CLK","uno.D13"],["M1.DIN","uno.D11"],["M1.CS","uno.D10"],
             ["M2.CLK","uno.D13"],["M2.DIN","uno.D11"],["M2.CS","uno.D9"]]});
     let mut b = Board::new(&graph.to_string());
     assert!(b.contacts.adc.is_empty(), "a display has no slider");
-    for text in ["M1.DIN, M2.DIN", "M1.CLK, M2.CLK", "M1.CS", "M2.CS", "No data", "M1  2 modules"] {
+    for text in ["M1.DIN, M2.DIN", "M1.CLK, M2.CLK", "M1.CS", "M2.CS", "No data", "M1  1x2", "M2  2x2 snake"] {
         b.label(text);
     }
     let modules = vec![Module { rows: [0x81; 8], brightness: 0.5 }, Module::default()];
@@ -354,7 +354,8 @@ fn displays_show_their_dots_and_say_what_is_wrong() {
     let live = Live { sample: b.sample, contacts: &b.contacts, loads: &b.canvas.live.loads.active };
     assert_eq!(paint::symbol_state(&b.canvas.info, "M1", Some(live)).modules, modules);
     // Without a run, all LEDs are dark.
-    assert_eq!(paint::symbol_state(&b.canvas.info, "M1", None).modules, [Module::default(); 2]);
+    let idle = paint::symbol_state(&b.canvas.info, "M2", None);
+    assert_eq!((idle.modules, idle.grid.unwrap().to_string()), (vec![], "2x2 snake".into()));
     b.click(b.part("M1") - vec2(60., 0.));
     assert_eq!(b.canvas.live.items[b.canvas.live.focus().unwrap()].part, "M1");
     assert_eq!(b.graph, graph);

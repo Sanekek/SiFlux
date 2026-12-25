@@ -319,7 +319,7 @@ fn check_matrices(board: &str, [data, clock]: [u8; 2], hardware: bool) -> Result
     }
     let graph = json!({"version":2,"layout":{"uno":[0,0],"a":[0,0],"b":[0,0]},
         "parts":{"uno":crate::design::wiring_kind(board),"a":"LED matrix","b":"LED matrix"},
-        "properties":{"a":{"modules":2},"b":{"modules":2}},"wires":wires});
+        "properties":{"a":{"grid":"1x2"},"b":{"grid":"2x1 snake"}},"wires":wires});
     let source =
         format!("#define HARDWARE {}\n#define DATA {data}\n#define CLOCK {clock}\n{PICTURES}", u8::from(hardware));
     let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"live":true,"circuit":graph});

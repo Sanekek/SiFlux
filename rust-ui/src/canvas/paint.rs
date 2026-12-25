@@ -201,6 +201,15 @@ impl WireColors {
 }
 
 const HIGHLIGHT_HUE_SHIFT: f32 = 16.;
+/// What the highlight mode takes from the light of all that is not connected.
+const DARK: f32 = 0.86;
+
+/// A painter for things that are in the dark by this share.
+pub(super) fn darker(p: &Painter, shade: f32) -> Painter {
+    let mut p = p.clone();
+    p.multiply_opacity(1. - DARK * shade);
+    p
+}
 
 fn shift_hue(color: Color32, degrees: f32) -> Color32 {
     let [r, g, b, a] = color.to_srgba_unmultiplied();
@@ -301,7 +310,7 @@ impl Canvas {
         let ghosts = overlay.is_some_and(|layer| layer.removed);
         let trace = &self.trace;
         let strength = trace.strength;
-        let dim = |color: Color32| color.lerp_to_gamma(PAPER, 0.45 * strength);
+        let dim = |color: Color32| color.lerp_to_gamma(PAPER, (0.45 * strength).max(DARK * trace.shade));
         let bright = |color: Color32| color.lerp_to_gamma(Color32::WHITE, 0.32 * strength);
         // Paint ordinary wires before highlights. The old layer only shows removals.
         for highlight in [false, true] {
@@ -390,7 +399,7 @@ impl Canvas {
         if !ghosts {
             for (i, (pin, at)) in routes.branches.iter().enumerate() {
                 let color = shift_hue(self.colors.pins[pin].color(), HIGHLIGHT_HUE_SHIFT);
-                let reached = trace.branches.get(i).is_some_and(|d| *d <= trace.radius);
+                let reached = strength > 0. && trace.branches.get(i).is_some_and(|d| *d <= trace.radius);
                 p.circle_filled(view.point(*at), 3.8 * z, if reached { bright(color) } else { dim(color) });
             }
             if let Some(id) = self.pending.as_deref()
@@ -431,7 +440,10 @@ impl Canvas {
             let base = pending_net.map(Net::color).unwrap_or_else(|| self.colors.preview(pin, None));
             shift_hue(base, HIGHLIGHT_HUE_SHIFT).lerp_to_gamma(Color32::WHITE, 0.32)
         });
+        let bright_parts = p;
+        let dark_parts = darker(p, trace.shade);
         for (id, part) in &diagram.parts {
+            let p = if trace.shade_of(id) > 0. { &dark_parts } else { bright_parts };
             if let Some(layer) = overlay {
                 if let Some(&accent) = layer.parts.get(id) {
                     let pad = if ghosts { vec2(14., 11.) } else { vec2(10., 7.) };
@@ -505,6 +517,7 @@ impl Canvas {
                     }))
                 {
                     if let Some((color, focus)) = self.circuit.frame(name) {
+                        let p = if uno && !trace.pins.contains_key(name) { &dark_parts } else { p };
                         let edge = Stroke::new(if focus { 2. } else { 1.4 } * z, color);
                         p.rect(view.rect(area), 4. * z, color.gamma_multiply(0.07), edge, StrokeKind::Middle);
                     }
@@ -521,6 +534,8 @@ impl Canvas {
                 );
             }
             for (name, (at, out)) in &part.pins {
+                // The pins of the board show which of them are meant.
+                let p = if uno && !trace.pins.contains_key(name) { &dark_parts } else { p };
                 let pt = view.point(*at);
                 let chosen = self.pending.as_ref() == Some(name);
                 let connected = !chosen && joined.contains(name.as_str());

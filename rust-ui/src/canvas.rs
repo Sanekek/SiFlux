@@ -107,6 +107,8 @@ pub struct Canvas {
     routes: Routes,
     preview: Option<((Vec2, u64), Diagram, Routes)>,
     pub free: bool,
+    /// Pointing at something shows only what it is connected to.
+    pub highlight: bool,
     pub changed: bool,
     zoom: f32,
     pan: Vec2,
@@ -972,13 +974,22 @@ impl Canvas {
             };
             for pin in net {
                 found.insert((*pin).to_owned());
-                let Some((id, end)) = pin.split_once('.') else { continue };
-                if matches!(self.info["components"][id]["kind"].as_str(), Some("Resistor" | "Fuse")) {
-                    left.push(format!("{id}.{}", if end == "1" { "2" } else { "1" }));
-                }
+                left.extend(self.passed(pin));
             }
         }
         found
+    }
+
+    /// The other end of the resistor or fuse with this pin.
+    fn passed(&self, pin: &str) -> Option<String> {
+        let (id, end) = pin.split_once('.')?;
+        matches!(self.info["components"][id]["kind"].as_str(), Some("Resistor" | "Fuse"))
+            .then(|| format!("{id}.{}", if end == "1" { "2" } else { "1" }))
+    }
+
+    /// Shows another circuit in the same way.
+    pub fn replace(&mut self, next: Self) {
+        *self = Self { highlight: self.highlight, ..next };
     }
 
     /// What the code points at, and everything it is wired to.
@@ -1316,11 +1327,11 @@ impl Canvas {
         if running {
             self.live_controls(ui, &response, &view, contacts);
         }
-        if locked
+        let panning = locked
             && self.live.drag.is_none()
             && response.dragged()
-            && (space || response.dragged_by(PointerButton::Middle))
-        {
+            && (space || response.dragged_by(PointerButton::Middle));
+        if panning {
             self.live.auto_fit = false;
             self.pan += response.drag_delta();
             ui.ctx().request_repaint();
@@ -1437,9 +1448,11 @@ impl Canvas {
             view.routing(&p);
         }
         if routing
+            || panning
             || self.gesture.is_some()
             || self.pending.is_some()
             || self.inline.is_some()
+            || self.asks()
             || self.placement.is_some()
             || self.preview.is_some()
             || self.live.drag.is_some()
@@ -1489,7 +1502,7 @@ impl Canvas {
                 }
             });
         }
-        self.pin_outline(&p, view);
+        self.pin_outline(&paint::darker(&p, self.trace.shade), view);
         if running {
             self.live_overlay(&p, view, sample, contacts);
         } else {

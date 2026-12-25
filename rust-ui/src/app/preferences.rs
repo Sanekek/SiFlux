@@ -32,6 +32,9 @@ pub struct Preferences {
     /// not remembered: it is picked again each session so a stale tty is never targeted.
     #[serde(default)]
     on_board: bool,
+    /// The highlight mode of the wiring.
+    #[serde(default)]
+    highlight: bool,
     /// Assistant backend id. Older files used Codex only.
     #[serde(default)]
     provider: String,
@@ -114,6 +117,7 @@ impl App {
             save_chats: self.save_chats,
             calculates: self.agent.calculates(),
             on_board: self.on_board,
+            highlight: self.canvas.highlight,
             code: CodePrefs {
                 font_size: self.editor.font_size,
                 tab_width: self.editor.tab_width,
@@ -155,6 +159,7 @@ impl App {
         self.save_chats = prefs.save_chats;
         self.agent.set_calculates(prefs.calculates);
         self.on_board = prefs.on_board;
+        self.canvas.highlight = prefs.highlight;
         self.language.enabled = prefs.code.helper;
         self.editor.font_size = prefs.code.font_size.clamp(*FONT_SIZES.start(), *FONT_SIZES.end());
         self.editor.tab_width = prefs.code.tab_width.clamp(*TAB_WIDTHS.start(), *TAB_WIDTHS.end());

@@ -167,7 +167,8 @@ fn a_copy_is_on_the_same_supplies() {
 
 #[test]
 fn pointing_at_a_symbol_lights_up_its_supply() {
-    let (canvas, _) = load(LEDS);
+    let (mut canvas, _) = load(LEDS);
+    canvas.highlight = true;
     let at = canvas.diagram.marks["a.K"].area.center_bottom();
     assert_eq!(canvas.diagram.mark_at(at), Some("a.K"));
     assert_eq!(trace::wire_at(&canvas, at, 1.), Some("a.K"));
@@ -244,6 +245,7 @@ fn a_ground_symbol_of_the_user_stays_as_it_is() {
 fn a_supply_pin_without_room_lights_up_too() {
     let (mut canvas, _) = load(LEDS);
     canvas.diagram.marks.remove("uno.GND");
+    canvas.highlight = true;
     let ctx = Context::default();
     let mut trace = trace::Trace::default();
     let at = canvas.diagram.marks["a.K"].area.center_bottom();

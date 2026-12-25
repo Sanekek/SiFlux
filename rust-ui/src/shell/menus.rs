@@ -119,7 +119,7 @@ impl App {
             g["parts"]["uno"] = embedded_lab::desktop::wiring_kind(self.board().id)
                 .ok_or("Select a supported board to attach wiring.")?
                 .into();
-            self.canvas = crate::canvas::Canvas::load(&g)?;
+            self.canvas.replace(crate::canvas::Canvas::load(&g)?);
             self.project.graph = Some(g);
             self.edited_here();
             if self.monitor.source.is_none() {

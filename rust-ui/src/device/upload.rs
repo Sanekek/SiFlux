@@ -353,13 +353,7 @@ pub(crate) fn show_inline_banner(
         _ => {}
     }
     if let InlineUpload::Verified { tty, bytes, start } = state {
-        let size = if *bytes >= 1024 * 1024 {
-            format!("{:.2} MB", *bytes as f64 / (1024. * 1024.))
-        } else if *bytes >= 1024 {
-            format!("{:.1} KB", *bytes as f64 / 1024.)
-        } else {
-            format!("{bytes} B")
-        };
+        let size = crate::run::build_view::fmt_bytes(*bytes as u64);
         ui.horizontal(|ui| {
             Frame::NONE
                 .fill(rgb(0x18211f))
@@ -918,6 +912,20 @@ mod tests {
         assert!(error.contains("uncertain") && error.contains("No automatic retry"));
         let (_, ok) = outcome_text(&Outcome::ToolVerified { bytes: 222, mega_marker: None, running: true });
         assert!(ok.contains("verified 222 bytes"));
+    }
+
+    #[test]
+    fn the_uploaded_size_reads_as_in_the_build_summary() {
+        let (_fixture, mut app, ctx) = crate::tests::desktop();
+        for (bytes, size) in [(29_800, "29.8 KB"), (3694, "3,694 B")] {
+            let outcome = Outcome::ToolVerified { bytes, mega_marker: None, running: true };
+            app.finish_inline_upload("ttyUSB0".into(), named("uno"), outcome);
+            let labels = frame(&ctx, None, |ui| {
+                let _ = show_inline_banner(ui, &mut app.upload, "Sketch.ino", None, (0, String::new()), None);
+            });
+            let expected = format!("✔ Uploaded {size} · /dev/ttyUSB0");
+            assert!(labels.iter().any(|(text, _)| *text == expected), "{labels:?}");
+        }
     }
 
     #[test]

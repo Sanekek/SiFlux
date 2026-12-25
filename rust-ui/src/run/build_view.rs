@@ -772,7 +772,7 @@ fn fmt_duration(ms: u64) -> String {
     if ms >= 1000 { format!("{:.1}s", ms as f64 / 1000.) } else { format!("{ms}ms") }
 }
 
-fn fmt_bytes(bytes: u64) -> String {
+pub(crate) fn fmt_bytes(bytes: u64) -> String {
     if bytes >= 1_000_000 {
         format!("{:.2} MB", bytes as f64 / 1_000_000.)
     } else if bytes >= 10_000 {

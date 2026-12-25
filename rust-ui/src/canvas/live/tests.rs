@@ -386,6 +386,6 @@ fn i2c_displays_name_the_pins_of_their_board() {
     b.click(b.part("O2") + vec2(0., 20.));
     assert_eq!(b.canvas.live.items[b.canvas.live.focus().unwrap()].part, "O2");
     let live = Live { sample: b.sample, contacts: &b.contacts, loads: &b.canvas.live.loads.active };
-    assert_eq!(*paint::symbol_state(&b.canvas.info, "O1", Some(live)).screen.unwrap().picture.rows, [1; 64]);
+    assert_eq!(paint::symbol_state(&b.canvas.info, "O1", Some(live)).screen.unwrap().rows, [1; 64]);
     assert!(paint::symbol_state(&b.canvas.info, "O1", None).screen.is_none());
 }

@@ -252,6 +252,33 @@ one show the same picture.
 - In the Circuit tab a display is at rest: it shows the supply voltage without a
   current, and warns outside 3.3 to 5 V.
 
+### LCD displays
+
+AVR boards with 5 V only. The part is an LCD1602: two lines of 16 characters with an
+I2C adapter on the back. **Tools → LCD example** shows a text with a heart and counts
+seconds without an extra library.
+
+Connect VCC to 5V, GND to GND, and SDA and SCL to the same [I2C pins](#oled-displays) as
+an OLED display. Both kinds can share the wires, each with its own address. The address
+is 0x27, or 0x3F for adapters with a PCF8574A. Solder bridges on the adapter change it to
+others from 0x20 to 0x27 and 0x38 to 0x3F, which you can type in the properties.
+
+- Text, custom characters, cursor, blinking, scrolling and the backlight work as in the
+  datasheets of the HD44780U and the PCF8574. Letters have the dots of the usual ROM with
+  the code A00, where `\` is ¥ and `~` is an arrow. Others have Cyrillic or European
+  letters instead of the Japanese ones.
+- Before its setup, the first line shows a row of boxes, as a real one does.
+- The pin inspector says what the display does and names common mistakes: another
+  address, no `init()`, no `backlight()`, a setup for one line, a text right after
+  `createChar()`, and commands that come while it still clears itself.
+- Sketches need the Wire library, or another one that uses it. Tried with
+  LiquidCrystal I2C 1.1.2 and hd44780 1.3.2, which finds the address itself.
+- The contrast is always right. A real display that shows nothing may only need a turn of
+  the screw on its adapter. Colors are estimates, and no current is shown.
+- Displays with four lines or without an adapter are not modeled.
+- In the Circuit tab a display is at rest: it shows the supply voltage without a
+  current, and warns outside 4.5 to 5.5 V.
+
 ### Relays, motors and RGB LEDs
 
 - A relay is a module with a driver: HIGH on IN connects COM to NO, otherwise COM
@@ -424,9 +451,9 @@ busiest signal loses its oldest ones first.
 
 - **AVR**: follows the datasheets but has not been compared with a board. On SPI
   there are only [LED matrices](#led-matrices), which send nothing back, and on I2C
-  only [OLED displays](#oled-displays). The logic analyzer does not show what the SPI and I2C controllers
-  send, only their pins at rest. **Not simulated** in the run view names other missing
-  features a sketch used.
+  only [OLED](#oled-displays) and [LCD displays](#lcd-displays). The logic analyzer does
+  not show what the SPI and I2C controllers send, only their pins at rest.
+  **Not simulated** in the run view names other missing features a sketch used.
 - **ESP32**: virtual time does not predict hardware timing. Pin routing, Wi-Fi,
   Bluetooth, PSRAM and cameras are not modeled.
 - **ESP32-S2** is a local prototype that uses an S3 CPU model. Unsupported code

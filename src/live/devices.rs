@@ -1,9 +1,17 @@
 //! Parts that follow the pins of a run cycle by cycle: hobby servos, HC-SR04 distance sensors and
 //! displays.
-use super::{Result, clock::Target, display::Picture, i2c::Bus, matrix::Matrix, oled::Oled};
+use super::{
+    Result,
+    clock::Target,
+    display::Picture,
+    i2c::{Bus, Chip},
+    lcd::Lcd,
+    matrix::Matrix,
+    oled::Oled,
+};
 use crate::{
     design::{Handle, handle},
-    desktop::{Device, Panel, Reading, Signal},
+    desktop::{Device, I2cDisplay, Panel, Reading, Signal},
 };
 use siflux_avr::{Avr, I2c, Pin};
 use std::collections::BTreeMap;
@@ -97,8 +105,13 @@ impl Devices {
                 Device::LedMatrix { clock, select, data, ref grid } => {
                     matrices.push((id, Matrix::new([clock, select, data], grid.places().len())));
                 }
-                Device::Oled { clock, address, .. } => {
-                    i2c.add(id, address.0, clock, Oled::new(target.clock.hz()));
+                Device::I2c { clock, display, .. } => {
+                    let hz = target.clock.hz();
+                    let (address, chip): (_, Box<dyn Chip>) = match display {
+                        I2cDisplay::Oled(address) => (address, Box::new(Oled::new(hz))),
+                        I2cDisplay::Lcd(address) => (address, Box::new(Lcd::new(hz))),
+                    };
+                    i2c.add(id, address.0, clock, chip);
                 }
             }
         }

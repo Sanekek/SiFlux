@@ -25,11 +25,11 @@ fn on() -> Oled {
 }
 
 fn shown(oled: &Oled) -> Box<[u128; 64]> {
-    oled.picture(Silence::Unused).rows
+    oled.shown(Silence::Unused).rows
 }
 
 fn state(oled: &Oled) -> State {
-    oled.picture(Silence::Unused).state
+    oled.shown(Silence::Unused).state
 }
 
 /// Every lit dot as column and line, from the left and the top.
@@ -47,7 +47,7 @@ fn columns_run_from_the_left_and_bits_from_the_top() {
     commands(&mut oled, &[0x21, 126, 127, 0x22, 7, 7]);
     data(&mut oled, &[0x40, 0x80]);
     assert_eq!(dots(&oled), [(0, 0), (1, 1), (0, 7), (126, 62), (127, 63)]);
-    assert_eq!(oled.picture(Silence::Unused).brightness, 208. / 256.);
+    assert_eq!(oled.shown(Silence::Unused).brightness, 208. / 256.);
 
     commands(&mut oled, &[0xa7]);
     assert_eq!(dots(&oled).len(), 128 * 64 - 5);
@@ -61,12 +61,12 @@ fn columns_run_from_the_left_and_bits_from_the_top() {
 fn it_says_why_it_is_dark() {
     let mut oled = Oled::new(HZ);
     assert_eq!(state(&oled), State::Silent(Silence::Unused));
-    assert_eq!(oled.picture(Silence::Found(0x3c)).state.text(), "Answers at 0x3C, no commands yet");
+    assert_eq!(oled.shown(Silence::Found(0x3c)).state.text(), "Answers at 0x3C, no commands yet");
     commands(&mut oled, &[0x20, 0]);
     assert_eq!(state(&oled), State::Asleep);
-    assert_eq!(oled.read(), 0x40);
+    assert_eq!(oled.read(0), 0x40);
     commands(&mut oled, &[0xaf]);
-    assert_eq!((state(&oled), oled.read()), (State::NoPump, 0));
+    assert_eq!((state(&oled), oled.read(0)), (State::NoPump, 0));
     assert!(dots(&oled).is_empty());
     // It starts with noise, which stays until the sketch writes all of it.
     commands(&mut oled, &[0x8d, 0x14, 0x20, 0]);
@@ -84,7 +84,7 @@ fn commands_wait_for_their_bytes_in_other_transmissions() {
     commands(&mut oled, &[0x81]);
     data(&mut oled, &[1]);
     commands(&mut oled, &[0]);
-    assert_eq!(oled.picture(Silence::Unused).brightness, 1. / 256.);
+    assert_eq!(oled.shown(Silence::Unused).brightness, 1. / 256.);
     assert_eq!(dots(&oled), [(0, 0)]);
     // One byte each, with a control byte in front of every one.
     oled.begin();
@@ -191,7 +191,7 @@ fn any_bytes_leave_it_working() {
         }
         oled.write(n * 1000, (random >> 24) as u8);
         if n % 100 == 0 {
-            oled.picture(Silence::Unused);
+            oled.shown(Silence::Unused);
         }
     }
 }

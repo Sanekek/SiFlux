@@ -23,7 +23,7 @@ pub fn part_offset(kind: &str) -> [i32; 2] {
         "Junction" => [27, 33],
         "Ground" => [73, 48],
         "Potentiometer" => [73, 42],
-        "RGB LED" | "Relay" | "Servo" | "Distance sensor" | "LED matrix" => [73, 76],
+        "RGB LED" | "Relay" | "Servo" | "Distance sensor" | "LED matrix" | LCD => [73, 76],
         _ => [73, 56],
     }
 }
@@ -108,6 +108,20 @@ impl TryFrom<String> for Address {
     }
 }
 
+/// The I2C address of a part, written like `0x3C`.
+pub fn i2c_address(kind: &str, text: &str) -> Result<Address, String> {
+    let address = text.parse()?;
+    if Property::Address(address).valid_for(kind) {
+        return Ok(address);
+    }
+    Err(if kind == LCD {
+        "Use 0x27 or 0x3F. An adapter with solder bridges has another one from 0x20 to 0x27 or 0x38 to 0x3F."
+    } else {
+        "Use 0x3C or 0x3D. Boards that print 0x78 have 0x3C, and those with 0x7A have 0x3D."
+    }
+    .into())
+}
+
 impl Property {
     fn valid_for(&self, kind: &str) -> bool {
         matches!(
@@ -122,6 +136,8 @@ impl Property {
                 | (Self::Color(_), "LED")
                 | (Self::Grid(_), "LED matrix")
                 | (Self::Address(Address(0x3c | 0x3d)), OLED)
+                // The two kinds of adapters, with any jumpers.
+                | (Self::Address(Address(0x20..=0x27 | 0x38..=0x3f)), LCD)
         )
     }
 }
@@ -149,6 +165,7 @@ fn component(kind: &str) -> (&str, Option<Property>) {
             ("LED matrix", Some(Property::Grid(row.into())))
         }
         OLED => (OLED, Some(Property::Address(Address(0x3c)))),
+        LCD => (LCD, Some(Property::Address(Address(0x27)))),
         _ => (kind, None),
     }
 }
@@ -482,21 +499,23 @@ impl Design {
         // First, as no other change helps.
         for (id, part) in &self.parts {
             let kind = component(part).0;
-            let matrix = kind == "LED matrix";
-            if kind == OLED && wiring_board(board_kind).and_then(esp_gpio).is_some() {
+            if matches!(kind, OLED | LCD) && wiring_board(board_kind).and_then(esp_gpio).is_some() {
                 return Err(format!(
                     "Board {board}, {id}: The ESP32 simulator has nothing on its I2C bus. Fix: choose an AVR board to simulate an {kind}, or build and test it on hardware."
                 ));
             }
             if timed(kind) && wiring_board(board_kind).and_then(esp_gpio).is_some() {
-                let name = if matrix { "an LED matrix".into() } else { format!("a {}", kind.to_lowercase()) };
+                let name = match kind {
+                    "LED matrix" => "an LED matrix".into(),
+                    _ => format!("a {}", kind.to_lowercase()),
+                };
                 return Err(format!(
                     "Board {board}, {id}: The ESP32 simulator has no exact pulses for {name}. Fix: choose an AVR board to simulate it, or build and test it on hardware."
                 ));
             }
-            if matrix && low_voltage(board_kind) {
+            if matches!(kind, "LED matrix" | LCD) && low_voltage(board_kind) {
                 return Err(format!(
-                    "Board {board}, {id}: An LED matrix needs 5 V, also as the HIGH of its signals. Fix: choose a 5 V board."
+                    "Board {board}, {id}: An {kind} needs 5 V, also as the HIGH of its signals. Fix: choose a 5 V board."
                 ));
             }
         }
@@ -582,6 +601,7 @@ impl Design {
         let mut inputs = BTreeMap::new();
         let mut outputs = BTreeMap::new();
         let mut devices: BTreeMap<&String, serde_json::Map<String, Value>> = BTreeMap::new();
+        let mut addresses = BTreeMap::new();
         for Channel { key, id, kind, signal: signal_label, common: common_label, input } in
             self.digital_parts(&nodes, &board)?
         {
@@ -618,7 +638,7 @@ impl Design {
             } else if input && (same(&signal, ground) || supply(&signal).is_ok()) {
                 std::mem::swap(&mut signal, &mut common)
             }
-            if matches!(kind, "Servo" | "LED matrix") {
+            if matches!(kind, "Servo" | "LED matrix" | LCD) {
                 let vcc = format!("{id}.VCC");
                 join(&mut expected, vcc.clone(), supply(&vcc)?);
             }
@@ -763,7 +783,17 @@ impl Design {
                 let device = devices.entry(id).or_default();
                 match self.properties.get(id).cloned().or_else(|| component(&self.parts[id]).1) {
                     Some(Property::Grid(grid)) => _ = device.insert("grid".into(), json!(grid)),
-                    Some(Property::Address(address)) => _ = device.insert("oled".into(), json!(address)),
+                    Some(Property::Address(address)) => {
+                        // Displays of one kind show the same, but others would mix up their commands.
+                        if let Some((other, _)) =
+                            addresses.insert(address.0, (id, kind)).filter(|(_, k)| *k != kind)
+                        {
+                            return Err(format!(
+                                "Board {board}: {other} and {id} both have the I2C address {address}. Fix: give one of them another address."
+                            ));
+                        }
+                        device.insert(if kind == LCD { "lcd" } else { "oled" }.into(), json!(address));
+                    }
                     _ => (),
                 }
                 device.insert(signal_label.into(), json!(pin));
@@ -860,7 +890,7 @@ impl Design {
                 "Buzzer" => add(id.clone(), "+", "-", false),
                 "Relay" => add(id.clone(), "IN", "GND", false),
                 "Servo" => add(id.clone(), "SIG", "GND", false),
-                "LED matrix" | OLED => {
+                "LED matrix" | OLED | LCD => {
                     for signal in listens(kind) {
                         add(format!("{id}.{signal}"), signal, "GND", false);
                     }

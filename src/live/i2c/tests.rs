@@ -1,12 +1,15 @@
 use super::*;
-use crate::live::oled::State;
+use crate::live::{
+    lcd::{self, Lcd},
+    oled::{Oled, State},
+};
 
 const CLOCK: u8 = 19;
 
 fn bus(addresses: &[u8]) -> Bus {
     let mut bus = Bus::default();
     for (id, address) in ["a", "b"].into_iter().zip(addresses) {
-        bus.add(id.into(), *address, CLOCK, Oled::new(16_000_000));
+        bus.add(id.into(), *address, CLOCK, Box::new(Oled::new(16_000_000)));
     }
     bus
 }
@@ -48,6 +51,23 @@ fn displays_at_one_address_show_the_same() {
     let mut bus = bus(&[0x3c, 0x3c]);
     send(&mut bus, 0x3c, &[0, 0xaf]);
     assert_eq!(states(&mut bus), [State::NoPump; 2]);
+}
+
+#[test]
+fn other_displays_share_the_bus() {
+    let mut bus = bus(&[0x3c]);
+    bus.add("lcd".into(), 0x27, CLOCK, Box::new(Lcd::new(16_000_000)));
+    let lcd = |bus: &mut Bus| match bus.pictures(0).last() {
+        Some((_, Picture::Lcd(picture))) => (picture.state, picture.light),
+        other => panic!("{other:?}"),
+    };
+    send(&mut bus, 0x3c, &[0, 0xaf]);
+    assert_eq!(lcd(&mut bus), (lcd::State::Silent(Silence::Unused), true));
+    // The adapter takes every byte of a transmission for its pins.
+    send(&mut bus, 0x27, &[0x08, 0]);
+    assert_eq!(lcd(&mut bus), (lcd::State::Waiting, false));
+    bus.act(0, I2c::Address(0x27, true));
+    assert_eq!(bus.act(0, I2c::Read(false)), Some(0));
 }
 
 #[test]

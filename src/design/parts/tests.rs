@@ -445,6 +445,40 @@ fn an_i2c_bus_has_room_for_more() {
     assert!(shared.contains("A4 shared by"), "{shared}");
 }
 
+#[test]
+fn lcd_displays_need_five_volts_and_their_own_address() {
+    let wires = OLED_WIRES;
+    let lcd = |change: &str, wire: &str| {
+        let wires: Vec<_> = wires.iter().map(|w| if w.contains(change) { wire } else { *w }).collect();
+        circuit(&[("a", LCD)], &wires)
+    };
+    let mut graph = lcd("none", "");
+    assert_eq!(plan(&graph)["devices"], json!({"a":{"SCL":19,"SDA":18,"lcd":"0x27"}}));
+    for (address, fine) in [("0x20", true), ("0x3f", true), ("0x28", false), ("0x37", false), ("0x4E", false)] {
+        graph["properties"] = json!({"a":{"address":address}});
+        assert_eq!(describe(graph.to_string().as_bytes()).is_ok(), fine, "{address}");
+    }
+    let place = issue(&lcd("SDA", "uno.D2 - a.SDA"));
+    assert!(place.contains("Fix: connect a.SDA to A4."), "{place}");
+    let supply = issue(&lcd("VCC", "uno.3V3 - a.VCC"));
+    assert!(supply.contains("connect a.VCC to 5V"), "{supply}");
+    let mut low = lcd("VCC", "uno.3V3 - a.VCC");
+    low["parts"]["uno"] = json!(wiring_kind("pro328-8"));
+    assert!(issue(&low).contains("An LCD display needs 5 V"));
+    let mut esp =
+        circuit(&[("a", LCD)], &["uno.GPIO21 - a.SDA", "uno.GPIO22 - a.SCL", "uno.3V3 - a.VCC", OLED_WIRES[2]]);
+    esp["parts"]["uno"] = json!(wiring_kind("esp32"));
+    let esp = issue(&esp);
+    assert!(esp.contains("choose an AVR board to simulate an LCD display"), "{esp}");
+
+    let second = ["a.SDA - b.SDA", "a.SCL - b.SCL", "uno.GND - b.GND", "a.VCC - b.VCC"];
+    let mut both = circuit(&[("a", OLED), ("b", LCD)], &[&OLED_WIRES, &second[..]].concat());
+    assert_eq!(plan(&both)["devices"]["b"], json!({"SCL":19,"SDA":18,"lcd":"0x27"}));
+    both["properties"] = json!({"b":{"address":"0x3C"}});
+    let same = issue(&both);
+    assert!(same.contains("a and b both have the I2C address 0x3C"), "{same}");
+}
+
 const RELAY: [&str; 3] = ["uno.5V - k.VCC", "uno.D7 - k.IN", "k.GND - uno.GND"];
 
 fn relay(parts: &[(&str, &str)], wires: &[&str]) -> Value {

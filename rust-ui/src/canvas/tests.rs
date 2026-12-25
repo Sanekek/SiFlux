@@ -322,7 +322,7 @@ fn an_oled_display_turns_with_its_part() {
             let p = ctx.layer_painter(LayerId::background());
             let state = oled::State::Silent(Silence::Unused);
             let picture = oled::Picture { rows: Box::new([1; 64]), brightness: 1., state };
-            let screen = Some(symbol::Screen { id: Id::new("a"), picture });
+            let screen = Some(symbol::Screen::oled(Id::new("a"), &picture));
             let state = symbol::State { screen, ..Default::default() };
             symbol::draw(&p, pos2(500., 500.), symbol::OLED, 1., deg, state);
         });
@@ -337,6 +337,39 @@ fn an_oled_display_turns_with_its_part() {
         let lit = image.pixels.iter().enumerate().filter(|(_, dot)| **dot == Color32::WHITE);
         assert!(lit.clone().all(|(at, _)| at % 384 >= 381) && lit.count() == 3 * 192);
     }
+}
+
+#[test]
+fn an_lcd_display_shows_letters_and_boxes() {
+    use embedded_lab::desktop::display::lcd;
+    let mut characters = Box::new([[[0; 8]; lcd::COLUMNS]; lcd::LINES]);
+    // The dot at the top left, the one at the bottom right, and the first of the last character.
+    characters[0][0][0] = 0x10;
+    characters[1][15][7] = 1;
+    characters[1][15][0] = 0x10;
+    let picture = lcd::Picture { characters, boxes: true, light: true, state: lcd::State::OneLine };
+    let screen = symbol::Screen::lcd(Id::new("a"), &picture);
+    assert_eq!(screen.rows.len(), 17);
+    assert_eq!([screen.rows[0], screen.rows[8], screen.rows[9], screen.rows[16]], [1 << 94, 0, 0x10, 1]);
+    let boxes = |screen: Option<symbol::Screen>| {
+        let mut screen = screen;
+        let output = Context::default().run(RawInput::default(), |ctx| {
+            let p = ctx.layer_painter(LayerId::background());
+            let state = symbol::State { screen: screen.take(), ..Default::default() };
+            symbol::draw(&p, pos2(500., 500.), symbol::LCD, 1., 0, state);
+        });
+        let fills = output.shapes.iter().filter_map(|shape| match &shape.shape {
+            Shape::Rect(rect) => Some((rect.rect, rect.fill)),
+            _ => None,
+        });
+        // The board, its frame and the glass come before the characters.
+        fills.skip(3).collect::<Vec<_>>()
+    };
+    let lit = boxes(Some(screen));
+    assert_eq!(lit.len(), 32);
+    assert!(lit[0].1 != lit[16].1 && lit[0].1 == lit[15].1 && lit[16].0.top() > lit[0].0.bottom());
+    let idle = boxes(None);
+    assert!(idle[0].1 == idle[16].1 && idle[16].1 != lit[16].1);
 }
 
 #[test]

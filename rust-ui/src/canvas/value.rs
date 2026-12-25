@@ -1,9 +1,11 @@
 //! Circuit properties use integer base units throughout, including while
 //! parsing decimal SI prefixes. Never silently round a fractional base unit.
-use embedded_lab::desktop::Grid;
+use super::symbol::{LCD, OLED};
+use embedded_lab::desktop::{Grid, i2c_address};
 use serde_json::{Value, json};
 
 pub struct Property {
+    kind: String,
     key: &'static str,
     pub label: &'static str,
     units: &'static [&'static str],
@@ -33,11 +35,12 @@ pub fn property(kind: &str) -> Option<Property> {
         }
         "Fuse" => ("milliamps", "Current rating", &["mA", "A"], &["100 mA", "250 mA", "500 mA", "1 A", "2 A"]),
         "LED matrix" => ("grid", "Modules", &[], &["1x1", "1x4", "1x8", "2x4", "4x2", "4x4"]),
-        super::symbol::OLED => ("address", "I2C address", &[], &["0x3C", "0x3D"]),
+        OLED => ("address", "I2C address", &[], &["0x3C", "0x3D"]),
+        LCD => ("address", "I2C address", &[], &["0x27", "0x3F"]),
         "LED" => ("color", "Color", &[], &["Red", "Green", "Blue", "Amber", "White"]),
         _ => return None,
     };
-    Some(Property { key, label, units, presets })
+    Some(Property { kind: kind.into(), key, label, units, presets })
 }
 /// The modules of an LED matrix with this value.
 pub fn grid(value: Option<&Value>) -> Option<Grid> {
@@ -95,10 +98,7 @@ impl Property {
                 .ok_or_else(|| "Choose Red, Green, Blue, Amber or White.".into());
         }
         if self.key == "address" {
-            let known = self.presets.iter().find(|p| p.eq_ignore_ascii_case(s.trim()));
-            return known.map(|address| json!({"address":address})).ok_or_else(|| {
-                "Use 0x3C or 0x3D. Boards that print 0x78 have 0x3C, and those with 0x7A have 0x3D.".into()
-            });
+            return i2c_address(&self.kind, s).map(|address| json!({"address":address}));
         }
         if self.key == "grid" {
             return s.parse::<Grid>().map(|grid| json!({"grid":grid}));
@@ -186,12 +186,17 @@ fn exact_si_values_and_noneditable_hints() {
     let oled = property("OLED display").unwrap();
     assert_eq!(oled.read(" 0x3d ").unwrap(), json!({"address":"0x3D"}));
     assert!(oled.read("0x78").unwrap_err().contains("have 0x3C"));
+    let lcd = property("LCD display").unwrap();
+    assert_eq!(lcd.read("0x20").unwrap(), json!({"address":"0x20"}));
+    assert!(lcd.read("0x4e").unwrap_err().contains("0x27 or 0x3F"));
+    assert!(lcd.read("27").unwrap_err().contains("like 0x3C"));
     assert_eq!(property("Capacitor").unwrap().converted("2200").unwrap(), "2.2 nF");
     assert_eq!(property("Inductor").unwrap().read("1.23uH").unwrap(), json!({"nanohenries":1230}));
     for kind in [
         "LED",
         "LED matrix",
         "OLED display",
+        "LCD display",
         "Resistor",
         "Capacitor",
         "Inductor",

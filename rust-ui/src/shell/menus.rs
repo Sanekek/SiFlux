@@ -454,6 +454,7 @@ impl App {
             ("Mega light divider", "Light"),
             ("LED matrix example", "Matrix"),
             ("OLED example", "OLED"),
+            ("LCD example", "LCD"),
         ];
         for (label, kind) in examples
             .into_iter()

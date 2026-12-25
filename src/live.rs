@@ -11,6 +11,7 @@ pub mod debug;
 mod devices;
 pub mod display;
 mod i2c;
+pub mod lcd;
 pub mod matrix;
 pub mod oled;
 use clock::Target;

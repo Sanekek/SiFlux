@@ -1,10 +1,11 @@
 //! What the displays of a run show.
-pub use super::{i2c::Silence, matrix, oled};
+pub use super::{i2c::Silence, lcd, matrix, oled};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Picture {
     Matrix(matrix::Picture),
     Oled(oled::Picture),
+    Lcd(lcd::Picture),
 }
 
 impl Picture {
@@ -13,6 +14,7 @@ impl Picture {
         match self {
             Self::Matrix(picture) => picture.state.text(),
             Self::Oled(picture) => picture.state.text(),
+            Self::Lcd(picture) => picture.state.text(),
         }
     }
 
@@ -21,6 +23,7 @@ impl Picture {
         match self {
             Self::Matrix(picture) => picture.state.good(),
             Self::Oled(picture) => picture.state.good(),
+            Self::Lcd(picture) => picture.state.good(),
         }
     }
 
@@ -31,6 +34,7 @@ impl Picture {
             (Some(false), _) => "Check",
             (None, Self::Matrix(matrix::Picture { state: matrix::State::ShutDown, .. })) => "Off",
             (None, Self::Oled(oled::Picture { state: oled::State::Off, .. })) => "Off",
+            (None, Self::Lcd(lcd::Picture { state: lcd::State::Off | lcd::State::Dark, .. })) => "Off",
             (None, _) => "No data",
         }
     }

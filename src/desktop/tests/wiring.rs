@@ -373,14 +373,14 @@ fn avr_led_matrix_example() -> Result<()> {
     Ok(())
 }
 
-/// The I2C pins of a board, and a display with this address on them.
-fn on_i2c(board: &str, displays: &[(&str, &str)]) -> Value {
+/// The I2C pins of a board, and displays of these kinds and addresses on them.
+fn on_i2c(board: &str, displays: &[(&str, &str, &str)]) -> Value {
     let [data, clock] = if board == "uno" { ["uno.A4", "uno.A5"] } else { ["uno.D20", "uno.D21"] };
     let mut graph = json!({"version":2,"layout":{"uno":[0,0]},"properties":{},"wires":[],
         "parts":{"uno":crate::design::wiring_kind(board)}});
-    for (id, address) in displays {
+    for (id, kind, address) in displays {
         graph["layout"][id] = json!([0, 0]);
-        graph["parts"][id] = json!("OLED display");
+        graph["parts"][id] = json!(kind);
         graph["properties"][id] = json!({"address":address});
         for (terminal, pin) in [("SDA", data), ("SCL", clock), ("VCC", "uno.5V"), ("GND", "uno.GND")] {
             graph["wires"].as_array_mut().unwrap().push(json!([format!("{id}.{terminal}"), pin]));
@@ -422,7 +422,7 @@ void loop() {}";
 #[ignore = "simulator avr: two OLED displays on one bus"]
 fn avr_oled() -> Result<()> {
     for board in ["uno", "mega2560"] {
-        let graph = on_i2c(board, &[("a", "0x3C"), ("b", "0x3D")]);
+        let graph = on_i2c(board, &[("a", "OLED display", "0x3C"), ("b", "OLED display", "0x3D")]);
         let request =
             json!({"board":board,"source":SCREENS,"tabs":{},"simulate":true,"live":true,"circuit":graph});
         wait_for_pictures(&request, |shown| {
@@ -442,7 +442,7 @@ fn avr_oled() -> Result<()> {
 #[test]
 #[ignore = "simulator avr: a sketch with the wrong OLED address"]
 fn avr_oled_address() -> Result<()> {
-    let graph = on_i2c("uno", &[("a", "0x3D")]);
+    let graph = on_i2c("uno", &[("a", "OLED display", "0x3D")]);
     let request = json!({"board":"uno","source":SCREENS,"tabs":{},"simulate":true,"live":true,"circuit":graph});
     let right = "The sketch calls 0x3C, this display is 0x3D";
     wait_for_pictures(&request, |shown| shown.get("a").is_some_and(|picture| picture.text() == right))
@@ -490,6 +490,118 @@ fn avr_oled_example() -> Result<()> {
                 started.get_or_insert_with(Instant::now);
             }
             digit([0x42, 0x61, 0x51, 0x49, 0x46])
+        })?;
+        let took = started.ok_or("it never showed 0")?.elapsed().as_secs_f32();
+        eprintln!("{board}: {took:.2} s from 0 to 2");
+        assert!((1.9..2.4).contains(&took), "{board} takes {took} s");
+    }
+    Ok(())
+}
+
+/// An OLED display and an LCD display on the same wires. The first is filled, and the second gets text,
+/// a custom character and a cursor.
+const TWO_KINDS: &str = "#include <Wire.h>
+byte light = 0x08;
+void adapter(byte pins) {
+  Wire.beginTransmission(0x3F); Wire.write(pins | light);
+  if (Wire.endTransmission() != 0) for (;;);
+}
+void half(byte bits, byte kind) { adapter(bits | kind); adapter(bits | kind | 4); adapter(bits | kind); }
+void send(byte value, byte kind) { half(value & 0xF0, kind); half(value << 4, kind); }
+void command(byte value) { send(value, 0); delay(2); }
+void write(const char *text) { while (*text) send(*text++, 1); }
+void setup() {
+  Wire.begin(); Wire.setClock(400000);
+  const byte start[] = {0x30, 0x30, 0x30, 0x20};
+  for (byte bits : start) { half(bits, 0); delay(5); }
+  const byte setup[] = {0x28, 0x0E, 0x01, 0x40 | 7 << 3};
+  for (byte value : setup) command(value);
+  for (byte n = 0; n < 8; n++) send(1 << (n % 5), 1);
+  command(0x80); write(\"Hello, LCD\");
+  Wire.beginTransmission(0x3C);
+  const byte on[] = {0, 0x8D, 0x14, 0x20, 0, 0xAF};
+  Wire.write(on, sizeof(on)); Wire.endTransmission();
+  for (int n = 0; n < 64; n++) {
+    Wire.beginTransmission(0x3C); Wire.write(0x40);
+    for (byte x = 0; x < 16; x++) Wire.write(0xFF);
+    Wire.endTransmission();
+  }
+  command(0xC0 + 12); send(7, 1); write(\"ok\");
+}
+void loop() {}";
+
+/// A line of an LCD display as text, with a `?` for letters that these tests do not use.
+fn letters(line: &[[u8; 8]; 16]) -> String {
+    const KNOWN: &[(char, [u8; 7])] = &[
+        (' ', [0; 7]),
+        ('H', [0x11, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11]),
+        ('E', [0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f]),
+        ('L', [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1f]),
+        ('O', [0x0e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e]),
+        ('C', [0x0e, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0e]),
+        ('D', [0x1c, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1c]),
+        ('S', [0x0f, 0x10, 0x10, 0x0e, 0x01, 0x01, 0x1e]),
+        ('e', [0, 0, 0x0e, 0x11, 0x1f, 0x10, 0x0e]),
+        ('l', [0x0c, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0e]),
+        ('o', [0, 0, 0x0e, 0x11, 0x11, 0x11, 0x0e]),
+        ('k', [0x10, 0x10, 0x12, 0x14, 0x18, 0x14, 0x12]),
+        (',', [0, 0, 0, 0, 0x0c, 0x04, 0x08]),
+        ('0', [0x0e, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0e]),
+        ('2', [0x0e, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1f]),
+        ('♥', [0, 0x0a, 0x1f, 0x1f, 0x0e, 0x04, 0]),
+        ('#', [1, 2, 4, 8, 16, 1, 2]),
+    ];
+    let letter = |dots: &[u8; 8]| KNOWN.iter().find(|(_, rows)| dots[..7] == *rows).map_or('?', |(c, _)| *c);
+    line.iter().map(letter).collect::<String>().trim_end().into()
+}
+
+#[test]
+#[ignore = "simulator avr: an LCD and an OLED display on one bus"]
+fn avr_lcd() -> Result<()> {
+    for board in ["uno", "mega2560"] {
+        let graph = on_i2c(board, &[("a", "OLED display", "0x3C"), ("b", "LCD display", "0x3F")]);
+        let request =
+            json!({"board":board,"source":TWO_KINDS,"tabs":{},"simulate":true,"live":true,"circuit":graph});
+        wait_for_pictures(&request, |shown| {
+            let (Some(Picture::Oled(a)), Some(Picture::Lcd(b))) = (shown.get("a"), shown.get("b")) else {
+                return false;
+            };
+            let [first, second] = &*b.characters;
+            // The cursor is after the last letter.
+            *a.rows == [u128::MAX; 64]
+                && [letters(first), letters(second)] == ["Hello, LCD".into(), format!("{:12}#ok", "")]
+                && second[15] == [0, 0, 0, 0, 0, 0, 0, 0x1f]
+                && b.light
+                && (a.state, b.state) == (display::oled::State::On, display::lcd::State::On)
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "simulator avr: the LCD example"]
+fn avr_lcd_example() -> Result<()> {
+    let circuit: Value = serde_json::from_str(include_str!("../../../fixtures/lcd.json"))?;
+    let source = include_str!("../../../fixtures/lcd.ino");
+    for board in ["uno", "mega2560"] {
+        let mut graph = circuit.clone();
+        graph["parts"]["uno"] = json!(crate::design::wiring_kind(board));
+        if board != "uno" {
+            graph["wires"][2][1] = json!("uno.D20");
+            graph["wires"][3][1] = json!("uno.D21");
+        }
+        let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"live":true,"circuit":graph});
+        let mut started = None;
+        wait_for_pictures(&request, |shown| {
+            let Some(Picture::Lcd(picture)) = shown.get("LCD1") else { return false };
+            let [first, second] = &*picture.characters;
+            if picture.state != display::lcd::State::On || letters(first) != "    HELLO ♥" {
+                return false;
+            }
+            if letters(second) == "    0 SEC" {
+                started.get_or_insert_with(Instant::now);
+            }
+            letters(second) == "    2 SEC"
         })?;
         let took = started.ok_or("it never showed 0")?.elapsed().as_secs_f32();
         eprintln!("{board}: {took:.2} s from 0 to 2");

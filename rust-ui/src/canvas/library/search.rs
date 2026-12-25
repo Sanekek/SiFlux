@@ -130,6 +130,12 @@ pub const GROUPS: &[(&str, &[Part])] = &[
                 "ssd1306 i2c screen 128x64 0.96 inch graphic text",
                 "128×64 dots with an SSD1306 on I2C. SDA and SCL go to A4 and A5 on an Uno, and to 20 and 21 on a Mega.",
             ),
+            part(
+                "LCD display",
+                "LCD",
+                "lcd1602 1602 16x2 character text i2c hd44780 pcf8574 liquidcrystal screen",
+                "Two lines of 16 characters with an I2C adapter. SDA and SCL go to A4 and A5 on an Uno, and to 20 and 21 on a Mega.",
+            ),
         ],
     ),
     (
@@ -145,7 +151,7 @@ pub const GROUPS: &[(&str, &[Part])] = &[
 
 /// Parts that only run on AVR boards.
 pub fn avr_only(kind: &str) -> bool {
-    matches!(kind, "Servo" | "Distance sensor" | "LED matrix" | "OLED display")
+    matches!(kind, "Servo" | "Distance sensor" | "LED matrix" | "OLED display" | "LCD display")
 }
 
 pub struct Found {
@@ -161,10 +167,10 @@ pub struct Found {
 /// The value in a query, such as "10k" or "4.7 kΩ", and the words around it.
 fn split(query: &str) -> (Vec<&str>, Option<String>) {
     let mut words: Vec<_> = query.split_whitespace().collect();
-    let known = |text: &str| {
-        let mut parts = GROUPS.iter().flat_map(|(_, parts)| *parts);
-        parts.any(|part| property(part.kind).is_some_and(|q| q.read(text).is_ok()))
-    };
+    let any = |found: &dyn Fn(&Part) -> bool| GROUPS.iter().flat_map(|(_, parts)| *parts).any(found);
+    let known = |text: &str| any(&|part| property(part.kind).is_some_and(|q| q.read(text).is_ok()));
+    // Some parts have a number for a name, such as 1602.
+    let named = |text: &str| any(&|part| part.words.split(' ').any(|word| word == text));
     let start = words.iter().position(|word| word.starts_with(|c: char| c.is_ascii_digit() || c == '.'));
     let Some(at) = start else { return (words, None) };
     if let Some(unit) = words.get(at + 1) {
@@ -174,7 +180,7 @@ fn split(query: &str) -> (Vec<&str>, Option<String>) {
             return (words, Some(value));
         }
     }
-    let value = known(words[at]).then(|| words.remove(at).to_owned());
+    let value = (known(words[at]) && !named(words[at])).then(|| words.remove(at).to_owned());
     (words, value)
 }
 
@@ -270,7 +276,10 @@ mod tests {
         // These are LEDs, not modules.
         assert_eq!(shown("8x8"), ["LED matrix"]);
         assert_eq!(shown("8x32 matrix"), ["LED matrix"]);
-        assert_eq!(shown("0x3d"), ["OLED display 0x3D"]);
+        assert_eq!(shown("0x3d"), ["OLED display 0x3D", "LCD display 0x3D"]);
+        assert_eq!(shown("0x27"), ["LCD display 0x27"]);
+        assert_eq!(shown("1602"), ["LCD display"]);
+        assert_eq!(shown("1602 ohm"), ohms("1.602 kΩ"));
         assert_eq!(shown("green led"), ["LED Green"]);
         assert_eq!(shown("BLUE"), ["LED Blue"]);
         for query in ["0k", "1.2.3", "10 parsecs", "led 10k", "99999999999999999999k", "relay red"] {
@@ -295,6 +304,8 @@ mod tests {
             ("matrix", "LED matrix"),
             ("ssd1306", "OLED display"),
             ("oled", "OLED display"),
+            ("1602", "LCD display"),
+            ("lcd", "LCD display"),
             ("gnd", "Ground"),
             ("tor", "Resistor"),
         ] {

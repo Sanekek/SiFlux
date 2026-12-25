@@ -947,6 +947,21 @@ fn an_led_matrix_says_which_supply_it_needs() {
 }
 
 #[test]
+fn an_lcd_display_needs_five_volts() {
+    const SIGNALS: [&str; 3] = ["uno.A4 - l.SDA", "uno.A5 - l.SCL", "l.GND - uno.GND"];
+    let part = [("l", LCD)];
+    let with = |vcc: &'static str| check(&uno(&part, &[&SIGNALS[..], &[vcc]].concat(), json!({})));
+    let fine = with("l.VCC - uno.5V");
+    assert!(fine.findings.is_empty() && fine.complete, "{:#?}", fine.findings);
+    let weak = with("l.VCC - uno.3V3");
+    let found = find(&weak.findings, Problem::PartVoltage, "l");
+    assert!(found.text.contains("l gets 3.3 V, but works with 4.5 to 5.5 V"), "{}", found.text);
+    let loose = check(&uno(&part, &SIGNALS, json!({})));
+    let wire = Change::Wire { from: "l.VCC".into(), to: "uno.5V".into() };
+    assert_eq!(find(&loose.findings, Problem::Unwired, "l.VCC").change, Some(wire));
+}
+
+#[test]
 fn an_oled_display_takes_both_supplies() {
     const SIGNALS: [&str; 3] = ["uno.A4 - o.SDA", "uno.A5 - o.SCL", "o.GND - uno.GND"];
     let wires = |more: &[&'static str]| [&SIGNALS[..], more].concat();

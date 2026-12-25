@@ -6,7 +6,7 @@ use crate::{
 use eframe::egui::*;
 use embedded_lab::desktop::{
     Grid,
-    display::{matrix::Module, oled},
+    display::{lcd, matrix::Module, oled},
 };
 use serde_json::Value;
 
@@ -111,36 +111,88 @@ const OLED_BOARD: Rect = Rect { min: pos2(-106., -20.), max: pos2(106., 116.) };
 /// The glass, with 1.5 units for each dot.
 const GLASS: Rect = Rect { min: pos2(-96., 12.), max: pos2(96., 108.) };
 
+pub const LCD: &str = "LCD display";
+/// The board of an LCD display with its frame, glass and dots, close to the shape of a real one. Its
+/// terminals are on the left.
+const LCD_BOARD: Rect = Rect { min: pos2(-20., -74.), max: pos2(284., 74.) };
+const LCD_FRAME: Rect = Rect { min: pos2(18., -46.), max: pos2(276., 46.) };
+const LCD_GLASS: Rect = Rect { min: pos2(27., -31.), max: pos2(267., 31.) };
+/// How many dots there are with the gaps between the characters, and the size of one.
+const LCD_DOTS: [usize; 2] = [6 * lcd::COLUMNS - 1, 17];
+const LCD_DOT: Vec2 = vec2(2.24, 2.65);
+
+/// The dots of an LCD display from the one at `x` and `y`.
+fn lcd_dots(x: usize, y: usize, count: [usize; 2]) -> Rect {
+    let size = |[x, y]: [usize; 2]| vec2(x as f32, y as f32) * LCD_DOT;
+    let corner = LCD_GLASS.center() - size(LCD_DOTS) / 2.;
+    Rect::from_min_size(corner + size([x, y]), size(count))
+}
+
 /// The body of a display and its leads. Other parts have none.
 pub fn display_bounds(kind: &str, value: Option<&Value>) -> Option<Rect> {
     match kind {
         MATRIX => Some(matrix_bounds(grid(value).as_ref())),
         OLED => Some(OLED_BOARD.with_min_y(-lead(OLED))),
+        LCD => Some(LCD_BOARD.with_min_x(-lead(LCD))),
         _ => None,
     }
 }
 
-/// What the dots of an OLED display show.
+/// What the dots of a display show.
 pub struct Screen {
     /// One for each part, so that a new picture replaces the old one.
-    pub id: Id,
-    pub picture: oled::Picture,
+    id: Id,
+    columns: usize,
+    /// From the top. The lowest bit is the dot on the right.
+    pub rows: Vec<u128>,
+    /// The share of the full brightness, or of the backlight.
+    light: f32,
+    /// The first line of an LCD display has a box behind every character.
+    boxes: bool,
 }
 
 impl Screen {
+    pub fn oled(id: Id, picture: &oled::Picture) -> Self {
+        // Little current still gives a visible picture.
+        let light = 0.4 + 0.6 * picture.brightness.powf(0.5);
+        Self { id, columns: 128, rows: picture.rows.to_vec(), light, boxes: false }
+    }
+
+    /// Characters of 5 × 8 dots, one dot apart.
+    pub fn lcd(id: Id, picture: &lcd::Picture) -> Self {
+        let row = |line: &[[u8; 8]; lcd::COLUMNS], y: usize| {
+            line.iter().fold(0, |row, character| row << 6 | u128::from(character[y]))
+        };
+        let [first, second] = &*picture.characters;
+        let lines = [first, second].map(|line| (0..8).map(move |y| row(line, y)));
+        let [first, second] = lines;
+        let rows = first.chain([0]).chain(second).collect();
+        let light = f32::from(u8::from(picture.light));
+        Self { id, columns: LCD_DOTS[0], rows, light, boxes: picture.boxes }
+    }
+
+    /// Draw the dots between these corners, clockwise from the top left.
+    fn paint(&self, p: &Painter, corners: [Pos2; 4], color: Color32) {
+        let mut mesh = Mesh::with_texture(self.texture(p.ctx()));
+        let ends = [pos2(0., 0.), pos2(1., 0.), pos2(1., 1.), pos2(0., 1.)];
+        mesh.vertices = corners.into_iter().zip(ends).map(|(pos, uv)| epaint::Vertex { pos, uv, color }).collect();
+        mesh.indices = vec![0, 1, 2, 0, 2, 3];
+        p.add(Shape::mesh(mesh));
+    }
+
     /// The dots as white squares, which a mesh can tint and turn.
     fn texture(&self, ctx: &Context) -> TextureId {
         /// More than one texel for each dot, so that a dot keeps its edges in a large view.
         const FINE: usize = 3;
-        type Kept = (std::sync::Arc<[u128; 64]>, TextureHandle);
+        type Kept = (std::sync::Arc<[u128]>, TextureHandle);
         let kept = ctx.data(|data| data.get_temp::<Kept>(self.id));
         if let Some((rows, handle)) = &kept
-            && **rows == *self.picture.rows
+            && **rows == *self.rows
         {
             return handle.id();
         }
-        let size = [128 * FINE, 64 * FINE];
-        let dot = |x: usize, y: usize| self.picture.rows[y / FINE] >> (127 - x / FINE) & 1 != 0;
+        let size = [self.columns * FINE, self.rows.len() * FINE];
+        let dot = |x: usize, y: usize| self.rows[y / FINE] >> (self.columns - 1 - x / FINE) & 1 != 0;
         let dots = (0..size[1]).flat_map(|y| (0..size[0]).map(move |x| (x, y)));
         let dots = dots.map(|(x, y)| if dot(x, y) { Color32::WHITE } else { Color32::TRANSPARENT }).collect();
         let image = ColorImage::new(size, dots);
@@ -151,10 +203,10 @@ impl Screen {
                 handle.set(image, options);
                 handle
             }
-            None => ctx.load_texture("oled", image, options),
+            None => ctx.load_texture("screen", image, options),
         };
         let texture = handle.id();
-        ctx.data_mut(|data| data.insert_temp::<Kept>(self.id, (std::sync::Arc::new(*self.picture.rows), handle)));
+        ctx.data_mut(|data| data.insert_temp::<Kept>(self.id, (self.rows.as_slice().into(), handle)));
         texture
     }
 }
@@ -175,6 +227,7 @@ pub fn row(kind: &str, terminal: usize) -> Option<(f32, f32)> {
         ("Relay", 3..6) => Some((1., ROWS[terminal - 3])),
         // The connector is on the right when the text is upright.
         (MATRIX, 0..5) => Some((1., terminal as f32 * 20. - 40.)),
+        (LCD, 0..4) => Some((-1., terminal as f32 * 40. - 60.)),
         _ => None,
     }
 }
@@ -227,7 +280,7 @@ pub struct State {
     pub grid: Option<Grid>,
     /// What they show, in the order of the data. Without a run there is nothing.
     pub modules: Vec<Module>,
-    /// What an OLED display shows during a run.
+    /// What an OLED or LCD display shows during a run.
     pub screen: Option<Screen>,
 }
 impl State {
@@ -254,7 +307,7 @@ impl Default for State {
 fn example(kind: &str, value: Option<&Value>) -> (State, f32) {
     let mut state = State::idle(value);
     if kind != MATRIX {
-        return (state, 0.);
+        return (state, display_bounds(kind, None).map_or(0., |bounds| bounds.center().x));
     }
     state.grid = "1x1".parse().ok();
     let middle = matrix_bounds(state.grid.as_ref()).center().x;
@@ -264,6 +317,7 @@ fn example(kind: &str, value: Option<&Value>) -> (State, f32) {
 pub fn icon(p: &Painter, center: Pos2, kind: &str, value: Option<&Value>) {
     let z = match kind {
         OLED => 0.2,
+        LCD => 0.15,
         _ if tall(kind) => 0.27,
         _ => 0.5,
     };
@@ -274,7 +328,11 @@ pub fn icon(p: &Painter, center: Pos2, kind: &str, value: Option<&Value>) {
 /// A larger drawing with the names of the terminals.
 pub fn labeled(p: &Painter, center: Pos2, kind: &str, value: Option<&Value>) {
     let tall = tall(kind);
-    let z = if tall { 0.66 } else { 1. };
+    let z = match kind {
+        LCD => 0.45,
+        _ if tall => 0.66,
+        _ => 1.,
+    };
     let (state, middle_x) = example(kind, value);
     let mid = center - vec2(middle_x, middle(kind)) * z;
     draw(p, mid, kind, z, 0, state);
@@ -322,6 +380,9 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
         p.rect_stroke(Rect::from_two_pos(point(x, y), point(u, v)), 0., ink, StrokeKind::Middle);
     };
     let rect = |x: f32, y: f32| rect_at(-x, -y, x, y);
+    let place = |r: Rect| Rect::from_two_pos(point(r.left(), r.top()), point(r.right(), r.bottom()));
+    let corners =
+        |r: Rect| [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].map(|at| point(at.x, at.y));
     match kind {
         "kit" => {
             let body = Rect::from_two_pos(point(-61., -107.), point(61., 107.));
@@ -446,7 +507,6 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
                 line(20., y, span, y);
             }
             let Some(grid) = grid else { return };
-            let place = |r: Rect| Rect::from_two_pos(point(r.left(), r.top()), point(r.right(), r.bottom()));
             for wire in cables(&grid) {
                 let wire = wire.map(|at| point(at.x, at.y));
                 let look = Stroke::new(1.8 * z, rgb(0x33363b));
@@ -496,24 +556,30 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
                 let (at, _) = self::terminal(OLED, terminal, 4);
                 line(at.x, -span, at.x, OLED_BOARD.top());
             }
-            let place = |r: Rect| Rect::from_two_pos(point(r.left(), r.top()), point(r.right(), r.bottom()));
             p.rect(place(OLED_BOARD), 0., rgb(0x1a1b1e), ink, StrokeKind::Middle);
             p.rect(place(GLASS.expand(4.)), 0., rgb(0x050608), Stroke::new(z, rgb(0x55585d)), StrokeKind::Middle);
             if let Some(screen) = screen {
-                // Little current still gives a visible picture.
-                let share = 0.4 + 0.6 * screen.picture.brightness.powf(0.5);
-                let color = rgb(0xd6efff).gamma_multiply(share);
-                let mut mesh = Mesh::with_texture(screen.texture(p.ctx()));
-                for (pos, uv) in [
-                    (GLASS.left_top(), pos2(0., 0.)),
-                    (GLASS.right_top(), pos2(1., 0.)),
-                    (GLASS.right_bottom(), pos2(1., 1.)),
-                    (GLASS.left_bottom(), pos2(0., 1.)),
-                ] {
-                    mesh.vertices.push(epaint::Vertex { pos: point(pos.x, pos.y), uv, color });
+                screen.paint(p, corners(GLASS), rgb(0xd6efff).gamma_multiply(screen.light));
+            }
+        }
+        LCD => {
+            for terminal in 0..4 {
+                let (at, _) = self::terminal(LCD, terminal, 4);
+                line(-span, at.y, LCD_BOARD.left(), at.y);
+            }
+            let light = screen.as_ref().map_or(0., |screen| screen.light);
+            let glass = rgb(0x141c33).lerp_to_gamma(rgb(0x2c5cc5), light);
+            let dots = rgb(0x4a5878).lerp_to_gamma(rgb(0xf1f5ff), light);
+            p.rect(place(LCD_BOARD), 0., rgb(0x1a1b1e), ink, StrokeKind::Middle);
+            p.rect(place(LCD_FRAME), 0., rgb(0x050608), Stroke::new(z, rgb(0x55585d)), StrokeKind::Middle);
+            p.rect_filled(place(LCD_GLASS), 0., glass);
+            for (y, share) in [(0, if screen.as_ref().is_some_and(|s| s.boxes) { 0.5 } else { 0.06 }), (9, 0.06)] {
+                for x in 0..lcd::COLUMNS {
+                    p.rect_filled(place(lcd_dots(6 * x, y, [5, 8])), 0., glass.lerp_to_gamma(dots, share));
                 }
-                mesh.indices = vec![0, 1, 2, 0, 2, 3];
-                p.add(Shape::mesh(mesh));
+            }
+            if let Some(screen) = screen {
+                screen.paint(p, corners(lcd_dots(0, 0, LCD_DOTS)), dots);
             }
         }
         "DC motor" => {

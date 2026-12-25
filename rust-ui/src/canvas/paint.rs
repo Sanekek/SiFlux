@@ -216,7 +216,10 @@ pub(super) fn symbol_state(info: &Value, id: &str, live: Option<Live>) -> symbol
     match contacts.pictures.get(id) {
         Some(Picture::Matrix(picture)) => modules = picture.modules.clone(),
         Some(Picture::Oled(picture)) => {
-            screen = Some(symbol::Screen { id: Id::new(("oled", id)), picture: picture.clone() });
+            screen = Some(symbol::Screen::oled(Id::new(("screen", id)), picture));
+        }
+        Some(Picture::Lcd(picture)) => {
+            screen = Some(symbol::Screen::lcd(Id::new(("screen", id)), picture));
         }
         None => (),
     }
@@ -470,7 +473,7 @@ impl Canvas {
                     let label = name.split('.').next_back().unwrap_or_default();
                     let shift = if uno {
                         -*out * if compact { 51. } else { 39. }
-                    } else if kind == symbol::MATRIX {
+                    } else if matches!(kind, symbol::MATRIX | symbol::LCD) {
                         -*out * 40.
                     } else if kind == symbol::OLED {
                         -*out * 34.
@@ -480,7 +483,8 @@ impl Canvas {
                         // Names of four letters and more would run into the body.
                         vec2(out.x * (4.2 * label.len() as f32 - 12.6).max(0.), -14.)
                     };
-                    let small = uno && part.angle % 180 != 0 || matches!(kind, symbol::MATRIX | symbol::OLED);
+                    let small = uno && part.angle % 180 != 0
+                        || matches!(kind, symbol::MATRIX | symbol::OLED | symbol::LCD);
                     let size = if small { 12. } else { 14. };
                     let ink = if added {
                         TEAL

@@ -68,6 +68,10 @@ fn analog_examples_match_the_avr_board() {
         assert_eq!(app.board(), board);
         let info = app.project.check().unwrap().unwrap();
         assert_eq!(info["interactive"]["devices"]["OLED1"]["oled"], "0x3C", "{board}: {}", info["issue"]);
+        app.new_project("LCD");
+        assert_eq!(app.board(), if low { named("uno") } else { board });
+        let info = app.project.check().unwrap().unwrap();
+        assert_eq!(info["interactive"]["devices"]["LCD1"]["lcd"], "0x27", "{board}: {}", info["issue"]);
     }
     app.new_project("Light");
     assert_eq!(app.board().id, "mega2560");

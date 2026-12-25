@@ -2,7 +2,10 @@
 //! with the pins above it after the commands 0xA1 and 0xC8. Written from the datasheet of the chip
 //! (revision 1.1) and its application note about the charge pump.
 
-use super::i2c::Silence;
+use super::{
+    display,
+    i2c::{Chip, Silence},
+};
 
 const COLUMNS: usize = 128;
 const LINES: usize = 64;
@@ -208,42 +211,6 @@ impl Oled {
         }
     }
 
-    /// The controller called its address.
-    pub fn begin(&mut self) {
-        self.next = Next::Control;
-    }
-
-    pub fn write(&mut self, cycle: u64, byte: u8) {
-        self.advance(cycle);
-        let data = match self.next {
-            Next::Control => {
-                let data = byte & 0x40 != 0;
-                self.next = if byte & 0x80 != 0 { Next::One { data } } else { Next::Rest { data } };
-                return;
-            }
-            Next::One { data } => {
-                self.next = Next::Control;
-                data
-            }
-            Next::Rest { data } => data,
-        };
-        if data {
-            self.store(byte);
-            return;
-        }
-        self.commanded = true;
-        self.command.push(byte);
-        if self.command.len() > arguments(self.command[0]) {
-            let command = std::mem::take(&mut self.command);
-            self.run(cycle, command[0], &command[1..]);
-        }
-    }
-
-    /// Its status, which only tells whether it is off.
-    pub fn read(&self) -> u8 {
-        u8::from(!self.on) << 6
-    }
-
     fn store(&mut self, byte: u8) {
         let column = self.column.at;
         let segment = if self.mirrored { COLUMNS - 1 - column } else { column };
@@ -322,7 +289,7 @@ impl Oled {
     }
 
     /// Scroll until this moment.
-    pub fn advance(&mut self, cycle: u64) {
+    fn advance(&mut self, cycle: u64) {
         while self.scrolling
             && self.due <= cycle
             && let Some(Scroll { up, pages: [first, last], lines, .. }) = self.scroll
@@ -361,7 +328,7 @@ impl Oled {
         Some(if moves { first + (row - first + self.raised) % count } else { row })
     }
 
-    pub fn picture(&self, silence: Silence) -> Picture {
+    fn shown(&self, silence: Silence) -> Picture {
         let lit = self.on && self.pump;
         let rows = std::array::from_fn(|line| {
             let Some(row) = self.source(line).filter(|_| lit) else { return 0 };
@@ -393,6 +360,48 @@ impl Oled {
             () if unwritten() => State::Noise,
             () => State::On,
         }
+    }
+}
+
+impl Chip for Oled {
+    fn begin(&mut self) {
+        self.next = Next::Control;
+    }
+
+    fn write(&mut self, cycle: u64, byte: u8) {
+        self.advance(cycle);
+        let data = match self.next {
+            Next::Control => {
+                let data = byte & 0x40 != 0;
+                self.next = if byte & 0x80 != 0 { Next::One { data } } else { Next::Rest { data } };
+                return;
+            }
+            Next::One { data } => {
+                self.next = Next::Control;
+                data
+            }
+            Next::Rest { data } => data,
+        };
+        if data {
+            self.store(byte);
+            return;
+        }
+        self.commanded = true;
+        self.command.push(byte);
+        if self.command.len() > arguments(self.command[0]) {
+            let command = std::mem::take(&mut self.command);
+            self.run(cycle, command[0], &command[1..]);
+        }
+    }
+
+    /// Its status, which only tells whether it is off.
+    fn read(&self, _cycle: u64) -> u8 {
+        u8::from(!self.on) << 6
+    }
+
+    fn picture(&mut self, cycle: u64, silence: Silence) -> display::Picture {
+        self.advance(cycle);
+        display::Picture::Oled(self.shown(silence))
     }
 }
 

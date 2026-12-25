@@ -10,9 +10,9 @@ pub use crate::boards::{Board, Choice, Family, Setting, added};
 pub use crate::design::{
     Address, ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, Grid,
     Handle, Place, Rows, SIDE, Start, analog, analog_only, analog_range, board_pin, describe, esp_adc,
-    esp_adc_capability, esp_adc_pin, esp_gpio_direction, flash_pin, handle, i2c_pins, load, low_voltage,
-    own_pin_numbers, part_active, part_offset, part_terminals, part_value, pin_name, pin_note, printed_name,
-    project, simulated_serial, unit, wiring_board, wiring_family, wiring_kind,
+    esp_adc_capability, esp_adc_pin, esp_gpio_direction, flash_pin, handle, i2c_address, i2c_pins, load,
+    low_voltage, own_pin_numbers, part_active, part_offset, part_terminals, part_value, pin_name, pin_note,
+    printed_name, project, simulated_serial, unit, wiring_board, wiring_family, wiring_kind,
 };
 pub use crate::live::debug;
 pub use crate::live::display;
@@ -91,14 +91,22 @@ pub(crate) enum Device {
         data: u8,
         grid: crate::design::Grid,
     },
-    Oled {
+    I2c {
         #[serde(rename = "SDA")]
         data: u8,
         #[serde(rename = "SCL")]
         clock: u8,
-        #[serde(rename = "oled")]
-        address: crate::design::Address,
+        #[serde(flatten)]
+        display: I2cDisplay,
     },
+}
+
+/// A display on the I2C bus, with its address.
+#[derive(Clone, Copy, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum I2cDisplay {
+    Oled(Address),
+    Lcd(Address),
 }
 
 impl Device {
@@ -109,7 +117,7 @@ impl Device {
             Self::DistanceSensor { trigger, .. } => vec![("TRIG", trigger)],
             Self::Servo { signal } => vec![("SIG", signal)],
             Self::LedMatrix { clock, select, data, .. } => vec![("CLK", clock), ("CS", select), ("DIN", data)],
-            Self::Oled { .. } => vec![],
+            Self::I2c { .. } => vec![],
         }
     }
 
@@ -117,7 +125,7 @@ impl Device {
     pub fn input(&self) -> Option<(&'static str, u8)> {
         match *self {
             Self::DistanceSensor { echo, .. } => Some(("ECHO", echo)),
-            Self::Servo { .. } | Self::LedMatrix { .. } | Self::Oled { .. } => None,
+            Self::Servo { .. } | Self::LedMatrix { .. } | Self::I2c { .. } => None,
         }
     }
 }

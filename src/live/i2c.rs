@@ -1,7 +1,7 @@
 //! Displays on the I2C bus. The controller of the chip sends on fixed pins, and the check of the wiring
 //! already made sure that every display is there.
 
-use super::{display::Picture, oled::Oled};
+use super::display::Picture;
 use siflux_avr::I2c;
 
 /// Why a display got no commands.
@@ -39,6 +39,16 @@ impl Silence {
     }
 }
 
+/// What answers at an address.
+pub(super) trait Chip {
+    /// The controller called its address.
+    fn begin(&mut self) {}
+    fn write(&mut self, cycle: u64, byte: u8);
+    fn read(&self, cycle: u64) -> u8;
+    /// What the display shows at this moment, and why it got no commands if that is so.
+    fn picture(&mut self, cycle: u64, silence: Silence) -> Picture;
+}
+
 struct Part {
     id: String,
     address: u8,
@@ -51,7 +61,7 @@ struct Part {
     /// How often the sketch pulled the clock down itself.
     pulls: u8,
     pulled: bool,
-    chip: Oled,
+    chip: Box<dyn Chip>,
 }
 
 /// Bits that a sketch sends for an address and its acknowledgement.
@@ -61,7 +71,7 @@ const BYTE: u8 = 9;
 pub(super) struct Bus(Vec<Part>);
 
 impl Bus {
-    pub fn add(&mut self, id: String, address: u8, clock: u8, chip: Oled) {
+    pub fn add(&mut self, id: String, address: u8, clock: u8, chip: Box<dyn Chip>) {
         self.0.push(Part {
             id,
             address,
@@ -114,7 +124,7 @@ impl Bus {
                 Some(0)
             }
             // Whoever sends a zero wins.
-            I2c::Read(_) => Some(selected.fold(0xff, |all, part| all & part.chip.read())),
+            I2c::Read(_) => Some(selected.fold(0xff, |all, part| all & part.chip.read(cycle))),
             I2c::Start | I2c::Stop => {
                 selected.for_each(|part| part.selected = false);
                 None
@@ -131,8 +141,7 @@ impl Bus {
                 None if part.pulls >= BYTE => Silence::Software,
                 None => Silence::Unused,
             };
-            part.chip.advance(cycle);
-            (part.id.clone(), Picture::Oled(part.chip.picture(silence)))
+            (part.id.clone(), part.chip.picture(cycle, silence))
         })
     }
 }

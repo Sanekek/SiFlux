@@ -268,13 +268,13 @@ impl AvrProgress {
         let text = String::from_utf8_lossy(chunk);
         self.tail.push_str(&text);
         self.verified |= self.tail.contains(" bytes of flash verified");
-        self.silent |= !self.saw_writing && self.tail.contains("Error: unable to open port ");
         if let Some((_, after)) = self.tail.split_once("Writing |") {
             self.saw_writing = true;
             self.verifying = false;
             self.hashes = 0;
             self.tail = after.to_owned();
         }
+        self.silent |= !self.saw_writing && self.tail.contains("Error: unable to open port ");
         if self.saw_writing
             && let Some((_, after)) = self.tail.split_once("Reading |")
         {
@@ -740,6 +740,24 @@ exit 1
             assert!(Instant::now() < deadline);
         }
         Ok(())
+    }
+
+    #[test]
+    fn an_error_after_writing_began_never_counts_as_silence() {
+        const WRITING: &str = "Writing | ####\n";
+        const ERROR: &str = "Error: unable to open port /dev/pts/0 for programmer arduino\n";
+        for (chunks, silent) in [
+            (&[ERROR][..], true),
+            (&["Error: unable to op", "en port /dev/pts/0"], true),
+            (&[WRITING, ERROR], false),
+            (&[&(WRITING.to_owned() + ERROR)], false),
+        ] {
+            let mut progress = AvrProgress::default();
+            for chunk in chunks {
+                progress.feed(chunk.as_bytes());
+            }
+            assert_eq!(progress.silent, silent, "{chunks:?}");
+        }
     }
 
     #[test]

@@ -12,7 +12,7 @@
 | MCP bridge | Offline tests, a scripted client against a running window | Claude Desktop or Cursor against a running window |
 | Uploads and serial | One Mega 2560, one classic ESP32, one ESP32-S3. See [bench status](hardware.md#bench-status) | Uno, Leonardo, Micro, small ESP32 boards, ESP8266, other boards. See [hardware](hardware.md) |
 | Measurement | | Compare D13 of the uploaded bytes with an external instrument |
-| Release | [License](decisions.md) | Third-party notices, support matrix |
+| Release | [License](decisions.md), [what works on which board](boards.md) | Third-party notices |
 
 ## Systems
 
@@ -48,7 +48,7 @@ Agreed on 2026-12-24, in this order. One pull request each.
 4. Uno R4, then Raspberry Pi Pico, with uploads but without simulation. They may
    follow the release, as both can already be added.
 
-Before the release: a table of what works on which board, and the license notices.
+Before the release: the license notices.
 
 ## AVR simulator
 

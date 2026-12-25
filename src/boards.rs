@@ -2,6 +2,8 @@
 //! Only the ID and settings that a board has cross the build request boundary.
 pub mod added;
 mod settings;
+#[cfg(test)]
+mod tests;
 use settings::Settings;
 pub use settings::{Choice, Setting};
 

@@ -63,7 +63,7 @@ cargo test --workspace --offline
 | Compiler setup | `SIFLUX_TOOLS=/new/folder cargo test -p siflux installs_from_arduino -- --ignored` (downloads 75 MB), then the same with `installs_the_code_helper` (118 MB), `installs_for_esp8266` (114 MB) and, on Linux, `installs_for_esp32` (1.4 GB). `SIFLUX_ARCHIVES=/folder` takes the files from there |
 | Added boards | `SIFLUX_TOOLS=/folder/with/compiler cargo test -p siflux adds_boards_from_the_web -- --ignored` (2 min, downloads 110 MB). `SIFLUX_LINK` and `SIFLUX_BOARD` try others |
 | ESP32 simulator installer | `python3 tests/esp32_installer.py` |
-| Docs | `python3 tools/check_docs.py` |
+| Docs | `python3 tools/check_docs.py`. A test compares `docs/boards.md` with the profiles |
 
 `simulator.py` runs real compilers and simulators on a disposable copy of the
 installed tools, so it is always safe. `--part 1/3` runs a third of the tests; CI

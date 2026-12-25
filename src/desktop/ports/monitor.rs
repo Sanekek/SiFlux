@@ -5,7 +5,7 @@ use super::{
     Port,
     upload::{
         Device, SYS, TTL,
-        serial::{ESP8266_BOOT, open_device_tty},
+        serial::{drop_input, open_device_tty},
     },
 };
 use crate::{Result, desktop::UART_MESSAGE_LIMIT};
@@ -18,53 +18,22 @@ use std::{
 };
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+const OLD_INPUT: Duration = Duration::from_millis(30);
 
 pub const BAUD_RATES: &[u32] = &[
     50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800, 2400, 4800, 9600, 19200, 38400, 57600, 74880, 115200,
-    230400, 460800, 500000, 576000, 921600, 1000000, 1500000, 2000000, 3000000, 4000000,
+    230400, 250000, 460800, 500000, 576000, 921600, 1000000, 1500000, 2000000, 3000000, 4000000,
 ];
 
-pub(super) fn termios_speed(baud: u32) -> Result<libc::speed_t> {
-    Ok(match baud {
-        50 => libc::B50,
-        75 => libc::B75,
-        110 => libc::B110,
-        134 => libc::B134,
-        150 => libc::B150,
-        200 => libc::B200,
-        300 => libc::B300,
-        600 => libc::B600,
-        1200 => libc::B1200,
-        1800 => libc::B1800,
-        2400 => libc::B2400,
-        4800 => libc::B4800,
-        9600 => libc::B9600,
-        19200 => libc::B19200,
-        38400 => libc::B38400,
-        57600 => libc::B57600,
-        74880 => ESP8266_BOOT,
-        115200 => libc::B115200,
-        230400 => libc::B230400,
-        460800 => libc::B460800,
-        500000 => libc::B500000,
-        576000 => libc::B576000,
-        921600 => libc::B921600,
-        1000000 => libc::B1000000,
-        1500000 => libc::B1500000,
-        2000000 => libc::B2000000,
-        3000000 => libc::B3000000,
-        4000000 => libc::B4000000,
-        _ => {
-            return Err(format!(
-                "Unsupported Linux baud rate {baud}. Choose a standard rate such as 9600 or 115200."
-            )
-            .into());
-        }
-    })
+fn supported(baud: u32) -> Result<()> {
+    if is_supported_baud(baud) {
+        return Ok(());
+    }
+    Err(format!("Unsupported Linux baud rate {baud}. Choose a standard rate such as 9600 or 115200.").into())
 }
 
 pub fn is_supported_baud(baud: u32) -> bool {
-    termios_speed(baud).is_ok()
+    BAUD_RATES.contains(&baud)
 }
 
 pub fn review(port: &Port, baud: u32) -> Result<Review> {
@@ -82,15 +51,14 @@ pub enum Decision {
 pub struct Review {
     device: Device,
     baud: u32,
-    speed: libc::speed_t,
 }
 
 impl Review {
     fn prepare(sys: &Path, port: &Port, baud: u32) -> Result<Self> {
-        let speed = termios_speed(baud)?;
+        supported(baud)?;
         let device = Device::identify(sys, port)?;
         device.check(sys)?;
-        Ok(Self { device, baud, speed })
+        Ok(Self { device, baud })
     }
 
     pub fn target(&self) -> (&Port, &str, u32) {
@@ -135,15 +103,17 @@ impl Grant {
 
     pub fn open(self) -> Result<Session> {
         let write = self.allow_tx;
-        self.open_at(Path::new(SYS), |device, speed, authorize| {
-            open_device_tty(Path::new(SYS), device, write, speed, authorize)
+        self.open_at(Path::new(SYS), |device, baud, authorize| {
+            let file = open_device_tty(Path::new(SYS), device, write, baud, authorize)?;
+            drop_old_input(&device.port, &file)?;
+            Ok(file)
         })
     }
 
     fn open_at(
         self,
         sys: &Path,
-        opener: impl FnOnce(&Device, libc::speed_t, &dyn Fn() -> Result<()>) -> Result<File>,
+        opener: impl FnOnce(&Device, u32, &dyn Fn() -> Result<()>) -> Result<File>,
     ) -> Result<Session> {
         self.check_ttl()?;
         self.review.device.check(sys)?;
@@ -152,9 +122,19 @@ impl Grant {
             self.check_ttl()?;
             self.review.device.check(sys)
         };
-        let file = opener(&self.review.device, self.review.speed, &authorize)?;
+        let file = opener(&self.review.device, self.review.baud, &authorize)?;
         Ok(Session { device: self.review.device, file, baud: self.review.baud, allow_tx: self.allow_tx })
     }
+}
+
+/// A USB-UART chip hands over what it received before the port was open, often at another speed. It takes
+/// a few milliseconds, during which a board that restarts says nothing yet. Built-in USB has no such chip.
+fn drop_old_input(port: &Port, file: &File) -> io::Result<()> {
+    if port.driver.as_deref() != Some("cdc_acm") {
+        thread::sleep(OLD_INPUT);
+        drop_input(file)?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -207,9 +187,9 @@ impl Session {
     }
 
     fn set_baud_at(&mut self, sys: &Path, baud: u32) -> Result<()> {
-        let speed = termios_speed(baud)?;
+        supported(baud)?;
         self.device.check(sys)?;
-        super::upload::serial::raw_at(&self.file, speed)?;
+        super::upload::serial::raw_at(&self.file, baud)?;
         self.baud = baud;
         Ok(())
     }
@@ -346,6 +326,7 @@ mod tests {
         assert!(suspended.open_at(&sys.0, |_, _, _| unreachable!()).is_err());
         assert!(is_supported_baud(9600));
         assert!(is_supported_baud(115200));
+        assert!(is_supported_baud(250000), "exact on boards with 16 MHz");
         assert!(is_supported_baud(74880), "what an ESP8266 says when it starts");
         assert!(!is_supported_baud(31250));
         assert!(BAUD_RATES.iter().all(|&baud| is_supported_baud(baud)) && BAUD_RATES.is_sorted());
@@ -360,10 +341,10 @@ mod tests {
             let (board, physical, _) = pseudo()?;
             let grant = Review::prepare(sys, &scan(sys)?.ports[0], 115200)?
                 .decide(Decision::ConfirmBoardResetAndMonitor)?;
-            let session = grant.open_at(sys, |_, speed, authorize| {
+            let session = grant.open_at(sys, |_, baud, authorize| {
                 authorize()?;
                 exclusive(&physical)?;
-                raw_at(&physical, speed)?;
+                raw_at(&physical, baud)?;
                 Ok(physical)
             })?;
             Ok((board, session))
@@ -415,10 +396,10 @@ mod tests {
         let sys = Fake::new()?;
         let (mut board, physical, node) = pseudo()?;
         let grant = sys.approve(115200)?;
-        let mut session = grant.open_at(&sys.0, |_, speed, authorize| {
+        let mut session = grant.open_at(&sys.0, |_, baud, authorize| {
             authorize()?;
             exclusive(&physical)?;
-            raw_at(&physical, speed)?;
+            raw_at(&physical, baud)?;
             Ok(physical)
         })?;
         assert_eq!(session.location(), "3-2");
@@ -449,10 +430,10 @@ mod tests {
         sys.connect("3-2", "ttyUSB0").ok();
         let sys2 = Fake::new()?;
         let (_b2, p2, _) = pseudo()?;
-        let reopened = sys2.approve(9600)?.open_at(&sys2.0, |_, speed, authorize| {
+        let reopened = sys2.approve(9600)?.open_at(&sys2.0, |_, baud, authorize| {
             authorize()?;
             exclusive(&p2)?;
-            raw_at(&p2, speed)?;
+            raw_at(&p2, baud)?;
             Ok(p2)
         })?;
         assert_eq!(reopened.baud(), 9600);
@@ -466,10 +447,10 @@ mod tests {
         }
         let sys = Fake::new()?;
         let (_board, physical, _) = pseudo()?;
-        let mut session = sys.approve(115200)?.open_at(&sys.0, |_, speed, authorize| {
+        let mut session = sys.approve(115200)?.open_at(&sys.0, |_, baud, authorize| {
             authorize()?;
             exclusive(&physical)?;
-            raw_at(&physical, speed)?;
+            raw_at(&physical, baud)?;
             Ok(physical)
         })?;
         assert_eq!(session.baud(), 115200);
@@ -479,6 +460,31 @@ mod tests {
         assert_eq!(session.baud(), 9600);
         session.set_baud_at(&sys.0, 74880)?;
         assert_eq!(session.baud(), 74880);
+        Ok(())
+    }
+
+    #[test]
+    fn a_monitor_starts_without_what_the_usb_chip_kept() -> Result<()> {
+        let sys = Fake::new()?;
+        let mut port = scan(&sys.0)?.ports.remove(0);
+        for (driver, kept) in [("ch341", &b"new"[..]), ("cp210x", b"new"), ("cdc_acm", b"oldnew")] {
+            let (mut board, mut file, _) = pseudo()?;
+            port.driver = Some(driver.into());
+            thread::scope(|scope| {
+                board.write_all(b"old").unwrap();
+                scope.spawn(|| drop_old_input(&port, &file)).join().unwrap().unwrap();
+            });
+            board.write_all(b"new")?;
+            let (mut seen, mut buf) = (Vec::new(), [0; 9]);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !seen.ends_with(b"new") && Instant::now() < deadline {
+                match file.read(&mut buf) {
+                    Ok(n) => seen.extend(&buf[..n]),
+                    Err(_) => thread::sleep(Duration::from_millis(2)),
+                }
+            }
+            assert_eq!(seen, kept, "{driver}");
+        }
         Ok(())
     }
 
@@ -499,10 +505,10 @@ mod tests {
         }
         let sys = Fake::new()?;
         let (_board, physical_ro, _) = pseudo()?;
-        let mut ro = sys.approve(115200)?.open_at(&sys.0, |_, speed, authorize| {
+        let mut ro = sys.approve(115200)?.open_at(&sys.0, |_, baud, authorize| {
             authorize()?;
             exclusive(&physical_ro)?;
-            raw_at(&physical_ro, speed)?;
+            raw_at(&physical_ro, baud)?;
             Ok(physical_ro)
         })?;
         assert!(!ro.allow_tx());
@@ -511,10 +517,10 @@ mod tests {
 
         let (mut board, physical_rw, _) = pseudo()?;
         let grant = sys.review(115200)?.decide(Decision::ConfirmBoardResetMonitorAndSend)?;
-        let mut rw = grant.open_at(&sys.0, |_, speed, authorize| {
+        let mut rw = grant.open_at(&sys.0, |_, baud, authorize| {
             authorize()?;
             exclusive(&physical_rw)?;
-            raw_at(&physical_rw, speed)?;
+            raw_at(&physical_rw, baud)?;
             Ok(physical_rw)
         })?;
         assert!(rw.allow_tx());

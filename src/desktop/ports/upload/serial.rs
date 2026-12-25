@@ -2,6 +2,7 @@
 //! AVRDUDE gets a fresh pseudoterminal and never sees a reusable USB path.
 use super::{Device, SYS};
 use crate::Result;
+use crate::desktop::ports::monitor::BAUD_RATES;
 use std::{
     cell::Cell,
     fs::File,
@@ -18,37 +19,43 @@ fn check(rc: libc::c_int) -> io::Result<()> {
     if rc < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
-/// 74880 baud, in which the ROM of an ESP8266 talks. No other speed here lacks a constant of its own.
-pub(in crate::desktop::ports) const ESP8266_BOOT: libc::speed_t = libc::BOTHER;
+/// The speed in which the ROM of an ESP8266 talks.
+const ESP8266_BOOT: u32 = 74_880;
 
-pub(in crate::desktop::ports) fn raw_at(file: &File, speed: libc::speed_t) -> io::Result<()> {
+/// 8N1 without flow control or any change to the bytes. The speed is a number and never a constant such as
+/// `libc::B9600`, which has another value.
+pub(in crate::desktop::ports) fn raw_at(file: &File, baud: u32) -> io::Result<()> {
+    if !BAUD_RATES.contains(&baud) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("Unknown baud rate {baud}")));
+    }
     let fd = file.as_raw_fd();
-    let custom = speed == ESP8266_BOOT;
-    // SAFETY: tcgetattr and TCGETS2 initialize their settings before the subsequent calls.
+    // SAFETY: TCGETS2 initializes the settings before the subsequent use.
     unsafe {
-        let mut settings = std::mem::MaybeUninit::uninit();
-        check(libc::tcgetattr(fd, settings.as_mut_ptr()))?;
+        let mut settings = std::mem::MaybeUninit::<libc::termios2>::uninit();
+        check(libc::ioctl(fd, libc::TCGETS2, settings.as_mut_ptr()))?;
         let mut t = settings.assume_init();
-        libc::cfmakeraw(&mut t);
-        t.c_cflag &= !(libc::CRTSCTS | libc::CSTOPB);
-        t.c_cflag |= libc::CLOCAL | libc::CREAD;
-        check(libc::cfsetspeed(&mut t, if custom { libc::B115200 } else { speed }))?;
-        check(libc::tcsetattr(fd, libc::TCSANOW, &t))?;
-        if custom {
-            let mut settings = std::mem::MaybeUninit::<libc::termios2>::uninit();
-            check(libc::ioctl(fd, libc::TCGETS2, settings.as_mut_ptr()))?;
-            let mut t = settings.assume_init();
-            // The part for input stays zero, which means the same speed.
-            t.c_cflag = t.c_cflag & !(libc::CBAUD | libc::CIBAUD) | libc::BOTHER;
-            (t.c_ispeed, t.c_ospeed) = (74_880, 74_880);
-            check(libc::ioctl(fd, libc::TCSETS2, &t))?;
-        }
-        Ok(())
+        t.c_iflag &= !(libc::IGNBRK
+            | libc::BRKINT
+            | libc::PARMRK
+            | libc::ISTRIP
+            | libc::INLCR
+            | libc::IGNCR
+            | libc::ICRNL
+            | libc::IXON);
+        t.c_oflag &= !libc::OPOST;
+        t.c_lflag &= !(libc::ECHO | libc::ECHONL | libc::ICANON | libc::ISIG | libc::IEXTEN);
+        t.c_cflag &= !(libc::CSIZE | libc::PARENB | libc::CRTSCTS | libc::CSTOPB | libc::CBAUD | libc::CIBAUD);
+        // BOTHER takes the speed as a number, because not every one has a constant. The part for input
+        // stays zero, which means the same speed.
+        t.c_cflag |= libc::CS8 | libc::CLOCAL | libc::CREAD | libc::BOTHER;
+        (t.c_ispeed, t.c_ospeed) = (baud, baud);
+        (t.c_cc[libc::VMIN], t.c_cc[libc::VTIME]) = (1, 0);
+        check(libc::ioctl(fd, libc::TCSETS2, &t))
     }
 }
 
 fn raw(file: &File) -> io::Result<()> {
-    raw_at(file, libc::B115200)
+    raw_at(file, 115_200)
 }
 
 pub(in crate::desktop::ports) fn exclusive(file: &File) -> Result<()> {
@@ -135,7 +142,7 @@ pub(in crate::desktop::ports) fn open_device_tty(
     sys: &Path,
     device: &Device,
     write: bool,
-    speed: libc::speed_t,
+    baud: u32,
     authorize: impl Fn() -> Result<()>,
 ) -> Result<File> {
     let node = Path::new("/dev").join(&device.port.tty);
@@ -157,7 +164,7 @@ pub(in crate::desktop::ports) fn open_device_tty(
         device.check(sys)?;
         authorize()
     })?;
-    raw_at(&physical, speed)?;
+    raw_at(&physical, baud)?;
     Ok(physical)
 }
 
@@ -212,7 +219,7 @@ impl Pending {
 /// Ask a running Leonardo or Micro sketch to restart into its bootloader. The sketch starts a timer when
 /// its port closes at 1200 baud.
 pub(super) fn touch(device: &Device, authorize: impl Fn() -> Result<()>) -> Result<()> {
-    let physical = open_device_tty(Path::new(SYS), device, true, libc::B1200, authorize)?;
+    let physical = open_device_tty(Path::new(SYS), device, true, 1200, authorize)?;
     // A crashed sketch does not answer. Its board can still be restarted by hand.
     let _ = set_line(&physical, libc::TIOCM_DTR, false);
     Ok(())
@@ -248,7 +255,7 @@ fn swap_lines(file: &File, assert: libc::c_int, release: libc::c_int) -> io::Res
     }
 }
 
-fn drop_input(file: &File) -> io::Result<()> {
+pub(in crate::desktop::ports) fn drop_input(file: &File) -> io::Result<()> {
     // SAFETY: tcflush acts only on the held descriptor's input.
     check(unsafe { libc::tcflush(file.as_raw_fd(), libc::TCIFLUSH) })
 }
@@ -312,7 +319,7 @@ impl Relay {
 
     pub fn open(device: &Device, uno: bool, authorize: impl Fn() -> Result<()>) -> Result<Self> {
         let pty = pseudo()?;
-        let physical = open_device_tty(Path::new(SYS), device, true, libc::B115200, &authorize)?;
+        let physical = open_device_tty(Path::new(SYS), device, true, 115_200, &authorize)?;
         // Match the pinned Arduino/Wiring negative-logic USB auto-reset pulse.
         let fd = physical.as_raw_fd();
         let lines = libc::TIOCM_DTR | libc::TIOCM_RTS;
@@ -330,13 +337,9 @@ impl Relay {
     }
 
     /// Open the port of a board that already waits for a program.
-    pub fn open_waiting(
-        device: &Device,
-        speed: libc::speed_t,
-        authorize: impl Fn() -> Result<()>,
-    ) -> Result<Self> {
+    pub fn open_waiting(device: &Device, baud: u32, authorize: impl Fn() -> Result<()>) -> Result<Self> {
         let pty = pseudo()?;
-        let physical = open_device_tty(Path::new(SYS), device, true, speed, &authorize)?;
+        let physical = open_device_tty(Path::new(SYS), device, true, baud, &authorize)?;
         drop_input(&physical)?;
         Ok(Self::new(pty, physical))
     }
@@ -348,7 +351,7 @@ impl Relay {
         restarted: &Cell<bool>,
         authorize: impl Fn() -> Result<()>,
     ) -> Result<Self> {
-        let relay = Self::open_waiting(device, libc::B115200, &authorize)?;
+        let relay = Self::open_waiting(device, 115_200, &authorize)?;
         for (at, (line, asserted, pause)) in UPLOAD_MODE.into_iter().enumerate() {
             authorize()?;
             if at == RESET {
@@ -369,7 +372,7 @@ impl Relay {
     /// reset sequence of ESP chips (IO0 low while EN pulses low -> high).
     pub fn open_esp(device: &Device, esp8266: bool, authorize: impl Fn() -> Result<()>) -> Result<Self> {
         let pty = pseudo()?;
-        let physical = open_device_tty(Path::new(SYS), device, true, libc::B115200, &authorize)?;
+        let physical = open_device_tty(Path::new(SYS), device, true, 115_200, &authorize)?;
         let set_line = |line, asserted| set_line(&physical, line, asserted);
         // Classic esptool default-reset: DTR controls IO0, RTS controls EN (active low).
         set_line(libc::TIOCM_DTR, false)?;
@@ -619,18 +622,23 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_port_takes_the_speed_of_the_esp8266_rom_and_goes_back() -> Result<()> {
-        let (board, port, _) = pseudo()?;
-        for (constant, baud) in [
-            (libc::B9600, 9600),
-            (ESP8266_BOOT, 74_880),
-            (libc::B115200, 115_200),
-            (ESP8266_BOOT, 74_880),
-            (libc::B57600, 57_600),
-        ] {
-            raw_at(&port, constant)?;
+    fn a_port_takes_every_speed_and_passes_bytes_unchanged() -> Result<()> {
+        let (mut board, port, _) = pseudo()?;
+        for &baud in BAUD_RATES {
+            raw_at(&port, baud)?;
             assert_eq!((speed(&port), speed(&board)), ((baud, baud), (baud, baud)));
         }
+        for constant in [libc::B9600, libc::B115200] {
+            assert!(raw_at(&port, constant).is_err());
+        }
+        let every: Vec<u8> = (0..=255).collect();
+        let mut got = [0; 256];
+        board.write_all(&every)?;
+        (&port).read_exact(&mut got)?;
+        assert_eq!(got, *every);
+        (&port).write_all(&every)?;
+        board.read_exact(&mut got)?;
+        assert_eq!(got, *every);
         Ok(())
     }
 

@@ -1,6 +1,5 @@
 //! One supervised AVRDUDE attempt. No caller-supplied programs or flags.
 //! The physical tty stays in the parent. Only a temporary PTY reaches AVRDUDE.
-use super::super::monitor::termios_speed;
 use super::stage::Stage;
 use super::{
     Lease, Outcome, Payload, Progress, SYS,
@@ -179,12 +178,11 @@ fn attempt(
             control.check(deadline)?;
             lease.validate(sys)
         };
-        let speed = termios_speed(spec.baud)?;
         authorize()?;
         let mut relay = match &backend {
             Backend::Installed if native => {
                 serial::wait_until_open_is_allowed(device, authorize)?;
-                Relay::open_waiting(device, speed, authorize)?
+                Relay::open_waiting(device, spec.baud, authorize)?
             }
             Backend::Installed => Relay::open(device, spec.start == Start::LongPulse, authorize)?,
             #[cfg(test)]
@@ -197,7 +195,7 @@ fn attempt(
             }
         };
         // AVRDUDE only sets the speed of the PTY. The board listens at the speed of its bootloader.
-        serial::raw_at(relay.physical(), speed)?;
+        serial::raw_at(relay.physical(), spec.baud)?;
         let port = format!("-P{}", relay.name);
         let mut args = vec!["-Cavrdude.conf", "-N", "-v", &part, &protocol, &port, &baud];
         if !native {
@@ -368,7 +366,10 @@ mod tests {
         tests::{Fake, HEX, IMAGE},
     };
     use super::*;
-    use crate::boards::added::{self, tests::Tools};
+    use crate::{
+        boards::added::{self, tests::Tools},
+        desktop::ports::monitor::BAUD_RATES,
+    };
     use std::os::unix::fs::symlink;
     use std::{
         fs::{self, DirBuilder},
@@ -897,7 +898,7 @@ printf 'Writing 256 bytes to flash\n256 bytes of flash verified\n' >&2
 
     #[test]
     fn linux_has_every_speed_of_an_added_board() {
-        assert!(added::SPEEDS.into_iter().all(|speed| termios_speed(speed).is_ok()));
+        assert!(added::SPEEDS.iter().all(|speed| BAUD_RATES.contains(speed)));
     }
 
     #[test]

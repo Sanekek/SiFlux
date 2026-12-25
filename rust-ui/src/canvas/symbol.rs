@@ -386,11 +386,15 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
             }
             // One line goes around all boards that touch.
             let boards = || self::modules(&grid).map(|module| module.expand(RIM)).chain([HEADER]);
-            for board in boards() {
-                p.rect_stroke(place(board), 0., ink, StrokeKind::Middle);
-            }
-            for board in boards() {
-                p.rect_filled(place(board).shrink(ink.width / 2.), 0., rgb(0x1a1b1e));
+            // On whole pixels, or the soft edges of two fills would show where they overlap.
+            let scale = p.ctx().pixels_per_point();
+            let width = (ink.width * scale).round().max(1.) / scale;
+            for (inside, color) in [(0., ink.color), (width, rgb(0x1a1b1e))] {
+                for board in boards() {
+                    let board = place(board).expand(ink.width / 2.);
+                    let [min, max] = [board.min, board.max].map(|at| (at * scale).round() / scale);
+                    p.rect_filled(Rect::from_min_max(min, max).shrink(inside), 0., color);
+                }
             }
             let seam = Stroke::new(z, rgb(0x55585d));
             for module in self::modules(&grid) {
@@ -413,7 +417,7 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
                 }
                 // One row needs no numbers. Libraries count from zero.
                 if modules.is_empty() && several && z * p.ctx().pixels_per_point() >= 0.3 {
-                    let ink = rgb(0xc9ccd1).gamma_multiply(0.45);
+                    let ink = rgb(0xc9ccd1).gamma_multiply(0.22);
                     let angle = (deg as f32 + f32::from(turns) * 90.).to_radians();
                     turned_text(p, point(at.center().x, middle), &n.to_string(), 40. * z, ink, angle);
                 }

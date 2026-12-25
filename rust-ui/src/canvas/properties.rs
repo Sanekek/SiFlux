@@ -115,13 +115,11 @@ fn orders(ui: &mut Ui, row: Rect, grids: &[Grid]) -> Option<Chain> {
     }
     let at =
         Rect::from_min_max(pos2(row.right() - CUSTOM, row.center().y - 13.), row.right_center() + vec2(0., 13.));
-    let on = grids.iter().all(|grid| grid.rows().is_none());
     let res = ui.interact(at, ui.id().with("custom order"), Sense::click());
-    res.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, ui.is_enabled(), on, "Custom"));
+    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), "Custom"));
     let hot = res.hovered() || res.has_focus();
-    let edge = if on { Stroke::new(1_f32, INK) } else { BUTTON_BORDER };
-    p.rect(at, 2., if hot { rgb(0x383a3d) } else { Color32::TRANSPARENT }, edge, StrokeKind::Inside);
-    let ink = if on || hot { INK } else { MUTED };
+    p.rect(at, 2., if hot { rgb(0x383a3d) } else { Color32::TRANSPARENT }, BUTTON_BORDER, StrokeKind::Inside);
+    let ink = if hot { INK } else { MUTED };
     text(&p, at.center(), Align2::CENTER_CENTER, "Custom…", 12., ink);
     let res = res.on_hover_cursor(CursorIcon::PointingHand);
     if res.on_hover_text("Place and turn every module, as they are on your desk.").clicked() {

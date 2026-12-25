@@ -491,3 +491,21 @@ The board never left USB, so the reconnect was not needed. The GUI built and
 uploaded a sketch, showed its output in the serial monitor, and warned after it was
 closed during an upload. Afterwards the board got its earlier 16 MB back, verified
 by esptool, and started its earlier program.
+
+**Uploads to a Nano · 2026-12-25, Linux x86-64.** A Nano with a CH340 bridge
+(`1a86:7523`, `ch341`) on USB 3-2. A temporary program used the review, upload and
+serial monitor of the Rust engine with Arduino AVR 1.8.8 and AVRDUDE 8.0.0-arduino1:
+
+| Case | Result |
+|---|---|
+| [Upload sketch](../fixtures/bench/nano-upload.ino) for ATmega328P | Verified 1,972 bytes in 3.4 s. The marker arrived at 115200 baud |
+| The same for ATmega328P (Old Bootloader) | Verified too, although this board has the new bootloader. SiFlux used 115200 baud for every classic AVR board |
+| [Echo sketch](../fixtures/bench/nano-echo.ino) for ATmega328P | Verified 3,604 bytes in 4.6 s. `hello 123` came back at 9600 baud. The operator saw the two short flashes and the pause |
+| Upload sketch for ATmega328P, with the speed of each bootloader | Verified in 3.2 s. The marker arrived |
+| The same for ATmega328P (Old Bootloader) | AVRDUDE got no answer at 57600 baud and stopped before writing |
+
+The last two runs had the fix for the speed. No board with a bootloader for 57600 or
+19200 baud was tested, and the GUI was not used.
+
+- Upload sketch, HEX SHA-256 `094c4cf7cd11a8e995ea56e1d7923b468987cdbfceb67567d8ab6b2e2573e275`
+- Echo sketch, HEX SHA-256 `a4438dcd689898b78a4b2e903512b6e8372dc552dfd65a2634dd976c967ccd60`

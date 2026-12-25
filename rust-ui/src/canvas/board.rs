@@ -1,11 +1,9 @@
 //! Compact schematic terminals. The complete catalog stays available to the inspector and validator.
-use super::*;
+use super::{supply::RAILS, *};
 
 pub(super) type Slots = BTreeMap<String, i8>;
 const PITCH: f32 = 26.;
 const MIN_ROWS: usize = 5;
-
-const RAILS: [&str; 3] = ["5V", "3V3", "GND"];
 
 pub(super) fn visible(g: &Value, info: &Value) -> BTreeSet<String> {
     // The keys of old manual placements still express which unused pins to show.

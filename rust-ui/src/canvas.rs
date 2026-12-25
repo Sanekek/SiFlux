@@ -22,6 +22,7 @@ mod paint;
 mod properties;
 mod review;
 pub mod route;
+mod supply;
 pub mod symbol;
 mod tools;
 mod trace;
@@ -73,6 +74,7 @@ struct Placement {
 struct Clipboard {
     parts: BTreeMap<String, CopiedPart>,
     wires: Vec<[String; 2]>,
+    supplies: Vec<(String, &'static str)>,
 }
 struct CopiedPart {
     kind: String,
@@ -447,7 +449,9 @@ impl Canvas {
             if let Some(bounds) = symbol::display_bounds(kind, value) {
                 slot = slot.union(bounds.translate(center).expand(28.));
             }
-            if self.diagram.parts.values().all(|p| !p.body().intersects(slot)) {
+            if self.diagram.parts.values().all(|p| !p.body().intersects(slot))
+                && self.diagram.marks.values().all(|mark| !mark.area.intersects(slot))
+            {
                 break;
             }
         }
@@ -489,15 +493,17 @@ impl Canvas {
             g["layout"][&name] = position(part.origin + shift);
             names.insert(id.as_str(), name);
         }
+        let map = |s: &str| {
+            let (id, pin) = s.split_once('.')?;
+            Some(format!("{}.{pin}", names.get(id)?))
+        };
         for pair in &copy.wires {
-            let map = |s: &str| {
-                let (id, pin) = s.split_once('.')?;
-                Some(format!("{}.{pin}", names.get(id)?))
-            };
             if let (Some(a), Some(b)) = (map(&pair[0]), map(&pair[1])) {
                 wire(g, &a, &b)
             }
         }
+        let supplies: Vec<_> = copy.supplies.iter().filter_map(|(pin, rail)| Some((map(pin)?, *rail))).collect();
+        self.paste_supplies(g, &supplies);
         self.select(names.into_values().collect());
         self.reveal = true;
     }
@@ -549,7 +555,9 @@ impl Canvas {
             }
             let internal = |pin: &String| pin.split_once('.').is_some_and(|(id, _)| parts.contains_key(id));
             let wires = self.diagram.wires.iter().filter(|w| w.iter().all(internal)).cloned().collect();
-            self.copy = Some(Clipboard { parts, wires });
+            let supplies = self.diagram.supplied.iter().filter(|(pin, _)| internal(pin));
+            let supplies = supplies.map(|(pin, rail)| (pin.clone(), *rail)).collect();
+            self.copy = Some(Clipboard { parts, wires, supplies });
         }
         match c {
             Command::Copy => (),
@@ -585,6 +593,7 @@ impl Canvas {
                 for id in canvas.selected.iter().filter(|id| *id != "uno") {
                     remove(next, id, None)
                 }
+                canvas.keep_supplies(next, None);
             }),
         }
     }
@@ -860,8 +869,7 @@ impl Canvas {
         p.galley(area.min + vec2(12., 8.), label, INK);
     }
     fn fit_scene(&mut self, bounds: Rect, limit: f32) {
-        let parts = self.diagram.parts.values().fold(Rect::NOTHING, |r, p| r.union(p.body()));
-        let scene = self.routes.paths.iter().flatten().fold(parts, |r, &pt| r.union(Rect::from_pos(pt)));
+        let scene = self.diagram.area(&self.routes);
         if scene.is_positive() {
             let margin = (bounds.height() * 0.1).clamp(10., 44.);
             let z = ((bounds.width() - margin).max(40.) / scene.width())
@@ -1023,7 +1031,8 @@ impl Canvas {
         response.context_menu(|ui| {
             ui.set_width(220.);
             if let Some(CanvasMenu::Pin(pin)) = &self.menu {
-                let wired = self.diagram.wires.iter().any(|pair| pair.contains(pin));
+                let supply = self.diagram.supplied.get(pin);
+                let wired = supply.is_some() || self.diagram.wires.iter().any(|pair| pair.contains(pin));
                 if g["version"] == 2
                     && let Some(name) = pin.strip_prefix("uno.")
                 {
@@ -1034,13 +1043,14 @@ impl Canvas {
                     }
                     separator(ui);
                 }
-                if item(ui, "Remove wires", "", wired, 0.) {
+                let label = match supply {
+                    Some(rail) if pin.strip_prefix("uno.") == Some(rail) => format!("Disconnect all from {rail}"),
+                    Some(rail) => format!("Disconnect from {rail}"),
+                    None => "Remove wires".into(),
+                };
+                if item(ui, &label, "", wired, 0.) {
                     let pin = pin.clone();
-                    self.edit(g, |_, next| {
-                        if let Some(wires) = next["wires"].as_array_mut() {
-                            wires.retain(|w| w[0] != pin && w[1] != pin);
-                        }
-                    });
+                    self.disconnect(g, &pin);
                 }
                 return;
             }
@@ -1089,7 +1099,7 @@ impl Canvas {
             self.error.clear();
             self.circuit.show_pin(&pin);
             if let Some(other) = self.pending.take() {
-                self.edit(g, |_, next| wire(next, &other, &pin));
+                self.connect(g, &other, &pin);
             } else {
                 self.pending = Some(pin)
             }
@@ -1392,19 +1402,21 @@ impl Canvas {
                     self.click(g, pt, response.double_clicked(), toggle);
                 } else if response.secondary_clicked() {
                     let from = self.pending.take();
-                    self.menu = Some(if let Some(pin) = self.diagram.hit(pt) {
-                        CanvasMenu::Pin(pin)
-                    } else {
-                        if let Some(id) = self.diagram.body(pt)
-                            && !self.selected.contains(&id)
-                        {
-                            self.select(Selection::from([id]));
-                        }
-                        if g["version"] == 2 && self.diagram.parts["uno"].body().contains(pt) {
-                            self.pending = from;
-                        }
-                        CanvasMenu::Edit(pt)
-                    });
+                    let mark = || self.diagram.mark_at(pt).filter(|_| self.diagram.body(pt).is_none());
+                    self.menu =
+                        Some(if let Some(pin) = self.diagram.hit(pt).or_else(|| mark().map(str::to_owned)) {
+                            CanvasMenu::Pin(pin)
+                        } else {
+                            if let Some(id) = self.diagram.body(pt)
+                                && !self.selected.contains(&id)
+                            {
+                                self.select(Selection::from([id]));
+                            }
+                            if g["version"] == 2 && self.diagram.parts["uno"].body().contains(pt) {
+                                self.pending = from;
+                            }
+                            CanvasMenu::Edit(pt)
+                        });
                 }
             }
         }

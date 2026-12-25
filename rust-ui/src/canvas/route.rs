@@ -194,10 +194,12 @@ impl Grid {
     }
 }
 
+/// The way around `obstacles`. Wires turn at the sides of `outlines`, which are few to keep the search small.
 pub fn path(
     (p, dp): Port,
     (q, dq): Port,
     obstacles: &[Rect],
+    outlines: &[Rect],
     tracks: &[(&[Pos2], bool)],
     previous: &[Pos2],
 ) -> Path {
@@ -208,7 +210,7 @@ pub fn path(
     let start = p + dp * PITCH;
     let end = q + dq * PITCH;
     let mut axes = [vec![], vec![]];
-    for rect in obstacles {
+    for rect in outlines {
         for (axis, lines) in axes.iter_mut().enumerate() {
             lines.extend([rect.min[axis], rect.max[axis]]);
         }
@@ -362,14 +364,14 @@ pub fn branch(a: impl Iterator<Item = Pos2>, b: impl Iterator<Item = Pos2>) -> O
 fn obstacle_weave_detour_and_lane_separation() {
     let left = (pos2(0., 0.), Vec2::X);
     let right = (pos2(380., 0.), -Vec2::X);
-    let direct = path(left, (pos2(18., 0.), -Vec2::X), &[], &[], &[]);
+    let direct = path(left, (pos2(18., 0.), -Vec2::X), &[], &[], &[], &[]);
     assert_eq!(direct, [pos2(0., 0.), pos2(18., 0.)]);
     let obstacles = [
         Rect::from_min_size(pos2(70., -180.), Vec2::new(40., 215.)),
         Rect::from_min_size(pos2(170., -35.), Vec2::new(40., 215.)),
         Rect::from_min_size(pos2(270., -180.), Vec2::new(40., 215.)),
     ];
-    let weave = path(left, right, &obstacles, &[], &[]);
+    let weave = path(left, right, &obstacles, &obstacles, &[], &[]);
     assert_eq!(weave.first().copied(), Some(left.0));
     assert_eq!(weave.last().copied(), Some(right.0));
     assert!(weave.len() >= 8);
@@ -384,13 +386,13 @@ fn obstacle_weave_detour_and_lane_separation() {
         }
     }
     let middle = [Rect::from_min_size(pos2(120., -50.), Vec2::new(140., 100.))];
-    let detour = path(left, right, &middle, &[], &[]);
+    let detour = path(left, right, &middle, &middle, &[], &[]);
     assert!(detour.len() >= 4);
     for edge in detour.windows(2) {
         assert!(!crosses(edge, middle[0]));
     }
-    let inner = path(left, (pos2(0., 100.), Vec2::X), &[], &[], &[]);
-    let outer = path((pos2(0., -30.), Vec2::X), (pos2(0., 130.), Vec2::X), &[], &[(&inner, false)], &[]);
+    let inner = path(left, (pos2(0., 100.), Vec2::X), &[], &[], &[], &[]);
+    let outer = path((pos2(0., -30.), Vec2::X), (pos2(0., 130.), Vec2::X), &[], &[], &[(&inner, false)], &[]);
     assert!(outer[1].x >= inner[1].x + PITCH);
 }
 
@@ -398,10 +400,10 @@ fn obstacle_weave_detour_and_lane_separation() {
 fn centered_elbows_detours_and_shared_branches() {
     let a = (Pos2::ZERO, Vec2::X);
     let b = (pos2(100., 40.), -Vec2::X);
-    let direct = path(a, b, &[], &[], &[]);
+    let direct = path(a, b, &[], &[], &[], &[]);
     assert_eq!(direct, [a.0, pos2(50., 0.), pos2(50., 40.), b.0]);
     let block = Rect::from_center_size(pos2(50., 20.), Vec2::new(40., 80.));
-    let around = path(a, b, &[block], &[], &direct);
+    let around = path(a, b, &[block], &[block], &[], &direct);
     for edge in around.windows(2) {
         assert!(edge[0].x == edge[1].x || edge[0].y == edge[1].y);
         assert!(!Rect::from_two_pos(edge[0], edge[1]).intersects(block.shrink(0.01)));
@@ -435,7 +437,7 @@ fn avoid_unrelated_elbows_even_when_they_barely_touch() {
     let b = (pos2(100., 60.), -Vec2::X);
     for x in [49., 50., 51.] {
         let wire = [pos2(x, -60.), pos2(x, 0.), pos2(130., 0.)];
-        let routed = path(a, b, &[], &[(&wire, false)], &[]);
+        let routed = path(a, b, &[], &[], &[(&wire, false)], &[]);
         assert_eq!(intersections(&wire, &routed), 0);
         assert!(routed[1].x <= x - PITCH, "{routed:?}");
     }

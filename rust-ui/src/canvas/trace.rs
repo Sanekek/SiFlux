@@ -9,11 +9,16 @@ enum Target {
     /// Named in the code. The parts light up too.
     Called(Vec<String>),
     Wire(usize),
+    /// The symbol on this pin.
+    Supply(String),
 }
 
 fn hit(d: &Diagram, r: &Routes, pt: Pos2, z: f32) -> Option<Target> {
     if d.hit(pt).is_some() || d.body(pt).is_some() {
         return None;
+    }
+    if let Some(pin) = d.mark_at(pt) {
+        return Some(Target::Supply(pin.to_owned()));
     }
     // Reverse paint order breaks ties at a crossing.
     r.paths
@@ -29,8 +34,10 @@ fn hit(d: &Diagram, r: &Routes, pt: Pos2, z: f32) -> Option<Target> {
 }
 
 pub(super) fn wire_at(c: &Canvas, pt: Pos2, z: f32) -> Option<&str> {
-    let Target::Wire(i) = hit(&c.diagram, &c.routes, pt, z)? else { return None };
-    Some(&c.diagram.wires[i][0])
+    match hit(&c.diagram, &c.routes, pt, z)? {
+        Target::Wire(i) => Some(&c.diagram.wires[i][0]),
+        _ => c.diagram.mark_at(pt),
+    }
 }
 
 #[derive(Default)]
@@ -80,7 +87,7 @@ impl Trace {
                     (!pins.is_empty()).then(|| Target::Called(pins.into_iter().collect()))
                 }),
         };
-        let delay = if matches!(next, Some(Target::Wire(_))) { 0.15 } else { 0. };
+        let delay = if matches!(next, Some(Target::Wire(_) | Target::Supply(_))) { 0.15 } else { 0. };
         if next != self.target {
             self.target = next;
             self.since = now;
@@ -115,6 +122,7 @@ impl Trace {
         let mut trace = Self { target: Some(target.clone()), since, ..Default::default() };
         let seeds = match target {
             Target::Pins(pins) | Target::Called(pins) => pins.as_slice(),
+            Target::Supply(pin) => std::slice::from_ref(pin),
             Target::Wire(_) => &[],
         };
         let source = if let Target::Wire(i) = *target {
@@ -126,7 +134,7 @@ impl Trace {
         } else {
             None
         };
-        // The engine joins wired ground symbols even without a drawn line.
+        // The engine joins wired ground parts even without a drawn line.
         let ground = |pin: &str| {
             pin == "uno.GND"
                 || pin.split_once('.').is_some_and(|(id, _)| c.info["components"][id]["kind"] == "Ground")
@@ -176,11 +184,16 @@ impl Trace {
             }
             spans.push(wire);
         }
-        let grounds: Vec<_> =
-            ids.iter().filter(|(pin, _)| ground(pin) && c.colors.is_ground(pin)).map(|(_, &i)| i).collect();
-        for w in grounds.windows(2) {
-            graph[w[0]].push((w[1], 0.));
-            graph[w[1]].push((w[0], 0.));
+        for rail in supply::RAILS {
+            let joined = |pin: &str| match d.marks.get(pin) {
+                Some(mark) => mark.rail == rail,
+                None => rail == "GND" && ground(pin) && c.colors.is_ground(pin),
+            };
+            let joined: Vec<_> = ids.iter().filter(|(pin, _)| joined(pin)).map(|(_, &i)| i).collect();
+            for w in joined.windows(2) {
+                graph[w[0]].push((w[1], 0.));
+                graph[w[1]].push((w[0], 0.));
+            }
         }
         let mut distances = vec![f32::INFINITY; graph.len()];
         let mut queue = BinaryHeap::new();
@@ -216,6 +229,10 @@ impl Trace {
                 }
             }
             trace.wires.push(active);
+        }
+        // Symbols light up without a wire between them.
+        if !trace.pins.is_empty() {
+            trace.extent = trace.extent.max(1.);
         }
         trace
     }

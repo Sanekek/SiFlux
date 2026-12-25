@@ -250,7 +250,8 @@ fn editing_legacy_labels_and_copying_a_connected_group() {
     assert_eq!(g["rotations"]["R1"], 90);
     assert_eq!(g["properties"]["R1"]["ohms"], 4700);
     assert_eq!(g["properties"]["D1"]["color"], "green");
-    assert_eq!(g["wires"].as_array().unwrap().len(), 18);
+    // One between the copies, one to the ground of the LED.
+    assert_eq!(g["wires"].as_array().unwrap().len(), 19);
     assert!(c.diagram.wires.contains(&["D1.A".into(), "R1.2".into()]));
     assert_eq!(origin(&g, "D1") - origin(&g, "R1"), vec2(200., 0.));
     c.execute(&mut g, Command::Cut);

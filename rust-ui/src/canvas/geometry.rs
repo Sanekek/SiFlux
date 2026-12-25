@@ -1,5 +1,5 @@
 //! Layout, hit tests and routing all operate in the same unscaled coordinates.
-use super::{origin, rotate, symbol, value::property};
+use super::{origin, rotate, supply, symbol, value::property};
 use crate::canvas::route::{self, Path, Port};
 use eframe::egui::*;
 use serde_json::Value;
@@ -118,11 +118,29 @@ impl Part {
         part
     }
 }
+/// From a terminal to the middle of its name, for parts that show the names outside.
+pub fn name_shift(label: &str, out: Vec2) -> Vec2 {
+    if out.x == 0. {
+        vec2(10. + 4. * label.len() as f32, 0.)
+    } else {
+        // Names of four letters and more would run into the body.
+        vec2(out.x * (4.2 * label.len() as f32 - 12.6).max(0.), -14.)
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct Diagram {
     pub parts: BTreeMap<String, Part>,
     pub pins: BTreeMap<String, Port>,
     pub wires: Vec<[String; 2]>,
+    /// Pins on GND, 5 V or 3.3 V.
+    pub(super) supplied: BTreeMap<String, &'static str>,
+    /// The symbols on those pins.
+    pub(super) marks: BTreeMap<String, supply::Mark>,
+    /// Around each part with its symbols.
+    pub(super) outlines: Vec<Rect>,
+    /// Wires that the symbols replace.
+    pub(super) hidden: BTreeSet<usize>,
 }
 // Only construct a diagram from desktop::describe or a position/rotation
 // preview of that graph. Every wire then has two catalogued pins. Route
@@ -142,7 +160,14 @@ impl Diagram {
                 diagram.wires.push([a.into(), b.into()]);
             }
         }
+        diagram.place_supplies(info);
         diagram
+    }
+    /// Everything that is drawn.
+    pub fn area(&self, routes: &Routes) -> Rect {
+        let parts = self.parts.values().map(Part::body).chain(self.marks.values().map(|mark| mark.area));
+        let area = parts.fold(Rect::NOTHING, Rect::union);
+        routes.paths.iter().flatten().fold(area, |r, &pt| r.union(Rect::from_pos(pt)))
     }
     pub fn hit(&self, p: Pos2) -> Option<String> {
         self.pins
@@ -168,13 +193,13 @@ pub struct Routes {
 }
 impl Routes {
     pub fn new(d: &Diagram) -> Self {
-        let mut order: Vec<_> = (0..d.wires.len()).collect();
+        let mut order: Vec<_> = (0..d.wires.len()).filter(|i| !d.hidden.contains(i)).collect();
         order.sort_by_cached_key(|&i| {
             let [a, b] = &d.wires[i];
             let gap = (d.pins[a].0 - d.pins[b].0).abs();
             (gap.x + gap.y).to_bits()
         });
-        Self { paths: vec![vec![]; order.len()], order, ..Self::default() }
+        Self { paths: vec![vec![]; d.wires.len()], order, ..Self::default() }
     }
     pub fn moved(&self, d: &Diagram, translate: Option<Vec2>) -> Self {
         if let Some(delta) = translate
@@ -196,6 +221,7 @@ impl Routes {
     }
     pub fn unchanged(&self, old: &Diagram, d: &Diagram) -> bool {
         old.wires == d.wires
+            && old.marks == d.marks
             && old.parts.iter().all(|(id, p)| d.parts.get(id) == Some(p))
             && d.parts.iter().filter(|(id, _)| !old.parts.contains_key(*id)).all(|(_, p)| {
                 p.obstacles().all(|r| {
@@ -208,7 +234,7 @@ impl Routes {
     }
     fn route(&self, d: &Diagram, i: usize) -> Path {
         let pair = &d.wires[i];
-        let obstacles: Vec<_> = d
+        let mut obstacles: Vec<_> = d
             .parts
             .iter()
             .flat_map(|(id, part)| {
@@ -218,6 +244,9 @@ impl Routes {
                 part.obstacles().skip(usize::from(own))
             })
             .collect();
+        let outlines: Vec<_> = obstacles.iter().chain(&d.outlines).copied().collect();
+        let marks = d.marks.iter().filter(|(pin, _)| !pair.contains(pin));
+        obstacles.extend(marks.flat_map(|(_, mark)| mark.covers.iter().map(|r| r.expand(supply::CLEAR))));
         // Later wires have fixed pin exits too. Keep the first route
         // from taking the only lane out of an unrelated terminal.
         let leads: Vec<_> = self.order[self.done..]
@@ -241,6 +270,7 @@ impl Routes {
             d.pins[&pair[0]],
             d.pins[&pair[1]],
             &obstacles,
+            &outlines,
             &tracks,
             self.previous.get(i).map(Vec::as_slice).unwrap_or_default(),
         )
@@ -324,28 +354,33 @@ fn rgb_reference() {
     while canvas.routes.advance(&canvas.diagram) {}
 
     // Compact Uno in fixtures/multi.json, successive elbow coordinates along alternating axes.
-    let expected: &[&[f32]] = &[
-        &[29., 334., 147.14844, 416.],
-        &[41., 136.],
-        &[145., 224., 432., 188.],
-        &[41., 224., 432., 188.],
-        &[176.5, 162.],
-        &[],
-        &[761.34375, 256., 432., 188.],
-        &[5., 15., 432., 84.],
-        &[145., 224., 432., 188.],
-        &[567., 244., 451., 216.],
-        &[747., 256., 432., 188.],
-        &[17., 27., 208., 84.],
-        &[444., 136.],
-        &[],
-        &[555., 162., 432., 110.],
-        &[208., 188.],
-        &[761.34375, 256., 432., 188.],
+    // Symbols replace the wires without a path.
+    let expected: &[Option<&[f32]>] = &[
+        Some(&[25., 334., 147.14844, 416.]),
+        Some(&[41., 136.]),
+        None,
+        None,
+        Some(&[176.5, 162.]),
+        Some(&[]),
+        None,
+        Some(&[13., 20., 432., 84.]),
+        None,
+        Some(&[567., 244., 451., 216.]),
+        None,
+        None,
+        Some(&[444., 136.]),
+        Some(&[]),
+        Some(&[555., 162., 432., 110.]),
+        Some(&[208., 188.]),
+        None,
     ];
     assert_eq!(canvas.routes.paths.len(), expected.len());
     for (i, steps) in expected.iter().enumerate() {
         let [a, b] = &canvas.diagram.wires[i];
+        let Some(steps) = steps else {
+            assert!(canvas.routes.paths[i].is_empty(), "{a} to {b}");
+            continue;
+        };
         let mut at = canvas.diagram.pins[a].0;
         let mut points = vec![at];
         for (k, &v) in steps.iter().enumerate() {
@@ -355,16 +390,7 @@ fn rgb_reference() {
         points.push(canvas.diagram.pins[b].0);
         assert_eq!(canvas.routes.paths[i], points, "{a} to {b}");
     }
-    assert_eq!(canvas.routes.branches.len(), 5);
-    for (name, x, y) in [
-        ("uno.GND", 432., 224.),
-        ("uno.GND", 145., 224.),
-        ("a.A", 41., 86.),
-        ("uno.GND", 747., 256.),
-        ("uno.GND", 761.34375, 256.),
-    ] {
-        assert!(canvas.routes.branches.contains(&(name.into(), pos2(x, y))));
-    }
+    assert_eq!(canvas.routes.branches, [("a.A".to_owned(), pos2(41., 86.))]);
 }
 
 #[test]
@@ -401,7 +427,7 @@ fn rgb_crossings_are_straight_and_clear_of_bends() {
             assert!(count <= 1, "{pair:?} and {:?} cross twice", d.wires[j]);
         }
     }
-    assert_eq!(crossings.len(), 6);
+    assert_eq!(crossings.len(), 2);
 }
 
 #[test]
@@ -420,7 +446,7 @@ fn moving_the_whole_design_and_adding_a_clear_part_preserve_routes() {
     let mut next = graph.clone();
     canvas.add(&mut next, "Capacitor", None, vec2(1400., 890.), 0);
     canvas.apply(&mut graph, &next, true).unwrap();
-    assert_eq!(canvas.routes.done, before.len());
+    assert_eq!(canvas.routes.done, before.iter().filter(|path| !path.is_empty()).count());
     for (i, path) in before.iter().enumerate() {
         let translated: Vec<_> = path.iter().map(|&p| p + shift).collect();
         assert_eq!(canvas.routes.paths[i], translated);

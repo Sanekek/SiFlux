@@ -12,12 +12,12 @@ fn circuit_context_menus_edit_only_the_clicked_target() {
     let original = app.project.graph.clone().unwrap();
     let pin = app.canvas.test_pins["uno.GND"];
     let menu = right_click(&mut app, &ctx, pin);
-    assert!(menu.contains("Remove wires") && !menu.contains("Ctrl+X"), "{menu}");
+    assert!(menu.contains("Disconnect all from GND") && !menu.contains("Ctrl+X"), "{menu}");
     assert_eq!(app.project.graph.as_ref(), Some(&original));
     frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
     assert_eq!(app.project.graph.as_ref(), Some(&original));
     right_click(&mut app, &ctx, pin);
-    dialog_click(&mut app, &ctx, "Remove wires");
+    dialog_click(&mut app, &ctx, "Disconnect all from GND");
     let mut expected = original.clone();
     expected["wires"].as_array_mut().unwrap().retain(|w| w[0] != "uno.GND" && w[1] != "uno.GND");
     assert_ne!(original, expected);

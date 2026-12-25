@@ -7,7 +7,7 @@ use crate::{
         Book,
         chats::{Header, List, Message, UNSAVED},
     },
-    theme::{ChatBtnStyle, ChatIcon, INK, MUTED, chat_button, chat_row, rgb},
+    theme::{ChatBtnStyle, ChatIcon, INK, MUTED, chat_button, chat_popup_frame, chat_row, rgb},
 };
 use eframe::egui::*;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -219,7 +219,7 @@ impl App {
         let button = chat_button(
             ui,
             "",
-            ChatBtnStyle::Default,
+            ChatBtnStyle::Quiet,
             self.agent.ready(),
             28.,
             Some(ChatIcon::History),
@@ -232,13 +232,17 @@ impl App {
             self.chats.error = self.refresh_chats().err().map(|e| e.to_string()).unwrap_or_default();
         }
         let mut action = None;
-        Popup::menu(&button).width(330.).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.;
-            action = self.chat_list(ui);
-            if matches!(action, Some(Action::Open(_))) {
-                ui.close();
-            }
-        });
+        Popup::menu(&button)
+            .frame(chat_popup_frame(ui.style()))
+            .width(330.)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.;
+                action = self.chat_list(ui);
+                if matches!(action, Some(Action::Open(_))) {
+                    ui.close();
+                }
+            });
         let Some(action) = action else { return };
         self.chats.confirm = None;
         let opening = matches!(action, Action::Open(_));

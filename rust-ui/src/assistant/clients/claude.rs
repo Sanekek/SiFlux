@@ -107,6 +107,46 @@ pub fn models(stop: &AtomicBool) -> Result<Vec<Model>> {
     })
 }
 
+/// Account usage and rate limits via Claude Code's own `stream-json` control protocol.
+/// Sends no prompt and never reads credential files.
+pub fn usage(stop: &AtomicBool) -> Result<String> {
+    if !installed() {
+        return Err(format!("{NAME} was not found at {LOCATION}.").into());
+    }
+    sandbox::workspace(|work| {
+        check_version(&mut command(work)?, NAME, MINIMUM, stop)?;
+        let mut cmd = command(work)?;
+        restrict(&mut cmd);
+        cmd.args(["--input-format", "stream-json"]);
+        let requests = concat!(
+            "{\"type\":\"control_request\",\"request_id\":\"init\",\"request\":{\"subtype\":\"initialize\"}}\n",
+            "{\"type\":\"control_request\",\"request_id\":\"usage\",\"request\":{\"subtype\":\"get_usage\"}}\n",
+        );
+        let done = sandbox::supervise(&mut cmd, NAME, Some(requests), stop, Duration::from_secs(20), |out, _| {
+            read_usage(out)
+        })?;
+        Ok(String::from_utf8(done.output?)?)
+    })
+}
+
+fn read_usage(output: impl Read) -> io::Result<Vec<u8>> {
+    let mut payload = None;
+    events(output, NAME, |mut event| {
+        let answer = &mut event["response"];
+        if answer["request_id"] != "usage" {
+            return Ok(true);
+        }
+        if answer["subtype"] == "error" {
+            let msg = answer["error"].as_str().and_then(shown).unwrap_or("Claude Code could not read usage.");
+            return Err(io::Error::other(msg.to_owned()));
+        }
+        payload = Some(answer["response"].take());
+        Ok(false)
+    })?;
+    serde_json::to_vec(&payload.ok_or_else(|| io::Error::other("Claude Code returned no usage data."))?)
+        .map_err(Into::into)
+}
+
 fn read_models(output: impl Read) -> io::Result<Vec<u8>> {
     let mut list = None;
     events(output, NAME, |mut event| {
@@ -348,6 +388,23 @@ mod tests {
             assert!(read_models(bad.as_bytes()).is_err(), "{bad}");
         }
         assert!(parse_models(&Value::Null).is_err());
+    }
+
+    #[test]
+    fn claude_code_reads_usage_from_control_response() {
+        let stream = concat!(
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#,
+            "\n",
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"usage","response":{"subscription_type":"pro","rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":45,"resets_at":"2026-12-25T17:50:00+00:00"}}}}}"#,
+            "\n",
+        );
+        let raw = read_usage(stream.as_bytes()).unwrap();
+        let data: Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(data["subscription_type"], "pro");
+        assert_eq!(data["rate_limits"]["five_hour"]["utilization"], 45);
+        let err_stream = r#"{"type":"control_response","response":{"subtype":"error","request_id":"usage","error":"Not logged in"}}"#;
+        assert!(read_usage(err_stream.as_bytes()).unwrap_err().to_string().contains("Not logged in"));
+        assert!(read_usage("".as_bytes()).is_err());
     }
 
     #[test]

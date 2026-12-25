@@ -102,8 +102,8 @@ fn board_picker_finds_clock_variants_and_reveals_the_current_board() {
     let rows = text_shapes(frame(&mut app, &ctx, vec![]))
         .filter(|(name, rect, clip)| name == "WEMOS LOLIN32" && clip.contains_rect(*rect))
         .count();
-    // Toolbar, list, detail pane and footer.
-    assert_eq!(rows, 4);
+    // Toolbar, assistant context strip, list, detail pane and footer.
+    assert_eq!(rows, 5);
     frame(&mut app, &ctx, vec![Event::Text("pro mini 168 3.3V".into())]);
     frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
     assert_eq!(app.board().id, "pro168-8");

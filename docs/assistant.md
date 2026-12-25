@@ -17,7 +17,7 @@ passes the shared validation and your review.
 - **Chat only** shares no project data and allows no changes or runs. Switching
   modes keeps the conversation and applies from the next message. Chat only
   leaves out earlier Agent messages, because they can quote the project.
-- **Turbo** skips wiring review and may send one repair request after a
+- **Auto** skips wiring review and may send one repair request after a
   recognized compiler error. Builds and simulations still need your trust.
 - Edits to code go into the editor unsaved. New lines are green, and the old ones
   stand above them in red. **Keep** or **Undo** each change there, or all of them
@@ -26,7 +26,12 @@ passes the shared validation and your review.
 - Suggested terminal commands are only shown and copied, never run. Risky ones
   carry a warning.
 - Replies show common Markdown. Links appear with their address and are never
-  opened. The copy button below a reply copies the original text.
+  opened. The copy button in a reply header copies the original text.
+- Typing `/` in the composer opens local commands: `/usage` (dismissible card
+  showing live account limits and usage while open for Codex, Claude Code,
+  Antigravity, OpenCode and OpenRouter, refreshed silently every 30 s, or
+  session info on other backends), `/new`, `/agent`, `/chat`, `/auto`,
+  `/undo`, `/diff` and `/rules`.
 
 Assistants cannot build, run, upload, open ports, delete files, add libraries
 or use a shell. One request runs at a time, with a 1 MiB prompt and a 256 KiB
@@ -42,7 +47,7 @@ instead of estimating them.
 - **Before it answers**, an assistant can ask what a circuit would do: other
   states, other values or other wiring. One question compares up to 8 cases.
   SiFlux calculates a copy and sends the result in another request. Nothing of
-  the question applies, not even in Turbo.
+  the question applies, not even in Auto.
 - **Every wiring review** starts with what the change does: new and solved
   problems, and currents before and after. A new problem also shows beside
   **Accept**.
@@ -130,8 +135,7 @@ without sending a prompt. A short built-in list is used if that fails, and
 opening the model list tries again. For Ollama, LM Studio and OpenCode, opening
 it always checks for new or removed models.
 Local servers and API services are listed the same way; services need a key
-first. Ollama hides remote and embedding models. The Codex **5h** and **7d**
-bars read account limits without sending chat or project data.
+first. Ollama hides remote and embedding models.
 
 Until you pick a model, SiFlux follows the default Codex, Claude Code or
 Antigravity reports and shows its name. Codex and Antigravity also report a
@@ -149,7 +153,7 @@ Chats are plain text in `.siflux-chats/<project>/` in the sketchbook, never in
 the project. SiFlux keeps the last 128 of each project plus pinned ones. Each
 reply also keeps what it changed and whether exactly that version was built,
 with the first error. Assistants never receive this. Complete project files,
-keys, Turbo and approvals are not stored. Turn saving off in Preferences.
+keys, Auto and approvals are not stored. Turn saving off in Preferences.
 
 Projects that were never saved share one list. **File → New sketch** and **New
 circuit** delete it, except pinned chats. Saving a project first keeps its chats.

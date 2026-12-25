@@ -412,11 +412,6 @@ impl Provider {
         }
     }
 
-    /// Account usage bars apply only to the Codex app server.
-    pub fn has_limits(self) -> bool {
-        self == Self::Codex
-    }
-
     /// Blocking. Run on a worker thread and honour `stop`. With `calculate` the reply may ask for a
     /// calculation instead of answering.
     pub fn request(

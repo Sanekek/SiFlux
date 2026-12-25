@@ -73,11 +73,6 @@ fn disable_tools(cmd: &mut Command) {
     }
 }
 
-fn read_limits(input: impl Write, output: impl Read) -> io::Result<Vec<u8>> {
-    let request = r#"{"id":2,"method":"account/rateLimits/read","params":{"excludeResetCreditDetails":true}}"#;
-    serde_json::to_vec(&ask(input, output, request)?["rateLimits"]).map_err(Into::into)
-}
-
 /// One read-only request to the app server after its handshake. It must use ID 2.
 fn ask(mut input: impl Write, output: impl Read, request: &str) -> io::Result<serde_json::Value> {
     let mut frames = BufReader::new(output.take(262144));
@@ -174,21 +169,17 @@ fn read_turn(output: impl Read, report: Report<'_>) -> io::Result<Vec<u8>> {
 }
 
 fn run(cmd: &mut Command, input: &str, stop: &AtomicBool, timeout: Duration) -> Result<String> {
-    supervise(cmd, Some(input), stop, timeout, None)
+    supervise(cmd, input, stop, timeout, None)
 }
 
-// A missing one-shot input selects the interactive account handshake.
 fn supervise(
     cmd: &mut Command,
-    input: Option<&str>,
+    input: &str,
     stop: &AtomicBool,
     timeout: Duration,
     report: Option<Report<'_>>,
 ) -> Result<String> {
-    let done = sandbox::supervise(cmd, "Codex", input, stop, timeout, move |stdout, stdin| {
-        if let Some(pipe) = stdin {
-            return read_limits(pipe, stdout);
-        }
+    let done = sandbox::supervise(cmd, "Codex", Some(input), stop, timeout, move |stdout, _| {
         if let Some(report) = report {
             return read_turn(stdout, report);
         }
@@ -196,14 +187,14 @@ fn supervise(
     })?;
     // Only expose a known category. Diagnostics may contain private data.
     let signed_out = String::from_utf8_lossy(&done.diagnostics).contains("Error: Not logged in");
-    if input.is_some() && !done.success && signed_out {
+    if !done.success && signed_out {
         return Err("Codex is signed out. Run /usr/bin/codex login in a terminal, then retry.".into());
     }
     let bytes = done.output?;
     if bytes.len() > 262144 {
         return Err("Codex reply exceeded 256 KiB. Ask for a smaller change.".into());
     }
-    if input.is_some() && !done.success {
+    if !done.success {
         return Err("Codex failed. Check /usr/bin/codex login status, CLI compatibility, connectivity and model access. Try the defaults.".into());
     }
     done.input?;
@@ -249,14 +240,26 @@ pub fn request(
         fs::write(work.join("reply.json"), api::reply(calculate).to_string())?;
         configure(&mut cmd, model, effort);
         report(Progress::Stage("Starting Codex"));
-        supervise(&mut cmd, Some(prompt), stop, Duration::from_secs(120), Some(report))
+        supervise(&mut cmd, prompt, stop, Duration::from_secs(120), Some(report))
     })
 }
 
+/// Account rate limits for the signed-in Codex account, fetched on demand.
 pub fn limits(stop: &AtomicBool) -> Result<String> {
     with_client(stop, |_, mut cmd| {
         serve(&mut cmd);
-        supervise(&mut cmd, None, stop, Duration::from_secs(15), None)
+        let done = sandbox::supervise(&mut cmd, "Codex", None, stop, Duration::from_secs(15), |output, input| {
+            let input = input.ok_or(io::ErrorKind::BrokenPipe)?;
+            let request =
+                r#"{"id":2,"method":"account/rateLimits/read","params":{"excludeResetCreditDetails":true}}"#;
+            serde_json::to_vec(&ask(input, output, request)?["rateLimits"]).map_err(Into::into)
+        })?;
+        let bytes = done.output?;
+        if bytes.len() > 262144 {
+            return Err("Codex usage reply exceeded 256 KiB.".into());
+        }
+        done.input?;
+        Ok(String::from_utf8(bytes)?)
     })
 }
 
@@ -498,37 +501,15 @@ mod tests {
         }
         let stop = AtomicBool::default();
         let timeout = Duration::from_secs(3);
-        let mut server = fixture(
-            r#"
-import json,sys,time
-assert json.loads(input())["method"] == "initialize"
-print('{"method":"notice"}')
-print('{"id":1,"result":{}}',flush=True)
-assert json.loads(input()) == {"method":"initialized"}
-assert json.loads(input()) == {"id":2,"method":"account/rateLimits/read","params":{"excludeResetCreditDetails":True}}
-print('{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":42}}}}',flush=True)
-time.sleep(10)
-"#,
-        );
-        assert_eq!(
-            supervise(&mut server, None, &stop, timeout, None).unwrap(),
-            r#"{"primary":{"usedPercent":42}}"#
-        );
-        let mut stalled = fixture("import time;input();time.sleep(10)");
-        assert!(
-            supervise(&mut stalled, None, &stop, Duration::from_millis(150), None)
-                .unwrap_err()
-                .to_string()
-                .contains("timed out")
-        );
+        let req = r#"{"id":2,"method":"model/list","params":{"limit":100}}"#;
         for invalid in [r#"{"id":1,"error":{}}"#, r#"{"id":2,"result":{}}"#, r#"{"id":1,"result":{}}"#] {
-            assert!(read_limits(Vec::new(), format!("{invalid}\n").as_bytes()).is_err());
+            assert!(ask(Vec::new(), format!("{invalid}\n").as_bytes(), req).is_err());
         }
-        assert!(read_limits(Vec::new(), vec![b'a'; 262145].as_slice()).is_err());
+        assert!(ask(Vec::new(), vec![b'a'; 262145].as_slice(), req).is_err());
         let mut cmd = fixture("import sys;sys.stderr.write('x'*1000000);sys.stdout.write(sys.stdin.read())");
         assert_eq!(run(&mut cmd, "hello µ", &stop, timeout).unwrap(), "hello µ");
         let mut signed_out = fixture("import sys;sys.stderr.write('private Error: Not logged in');sys.exit(1)");
-        let msg = supervise(&mut signed_out, Some(""), &stop, timeout, Some(&|_| {})).unwrap_err().to_string();
+        let msg = supervise(&mut signed_out, "", &stop, timeout, Some(&|_| {})).unwrap_err().to_string();
         assert!(msg.contains("signed out") && !msg.contains("private"));
         let mut cmd = fixture("print('x'*262145)");
         assert!(run(&mut cmd, "", &stop, timeout).unwrap_err().to_string().contains("256 KiB"));

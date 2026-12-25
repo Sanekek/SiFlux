@@ -57,9 +57,9 @@ impl Net {
             Self::Ground => rgb(0x939ca6),
             Self::Power => rgb(0xff5050),
             Self::Signal(i) => {
-                const PALETTE: [u32; 10] = [
+                const PALETTE: [u32; 16] = [
                     0x8bb6db, 0xd5b887, 0xc48fd6, 0x88bf9c, 0xd39ab9, 0x80bfc3, 0xd5a187, 0xb3bf83, 0x918ddc,
-                    0xdcd890,
+                    0xdcd890, 0xf5b9f5, 0x91e191, 0xa5f5d7, 0xf5f5c3, 0x7d7da5, 0xb97d7d,
                 ];
                 if let Some(&color) = PALETTE.get(i) {
                     return rgb(color);
@@ -760,5 +760,11 @@ fn signal_palette_stays_muted_and_distinct_through_the_wire_limit() {
         // Ground is a gray with a difference of 19.
         assert!(high - low >= 40, "signal {i} looks like ground");
         assert!(seen.insert(color.to_array()), "duplicate at {i}");
+    }
+    // As many signals as a small board has pins are easy to tell apart.
+    for (i, k) in (0..16).flat_map(|i| (0..i).map(move |k| (i, k))) {
+        let [a, b] = [i, k].map(|i| Net::Signal(i).color().to_array());
+        let apart: i32 = a.iter().zip(b).map(|(a, b)| (i32::from(*a) - i32::from(b)).pow(2)).sum();
+        assert!(apart >= 22 * 22, "signals {i} and {k} look alike");
     }
 }

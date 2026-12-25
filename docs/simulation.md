@@ -23,26 +23,9 @@ decides a verdict. A pin trace says nothing about LED current or light.
 
 ## Boards
 
-The [profile list](../src/boards.rs) has 19 AVR, 15 ESP32 and 3 ESP8266 profiles.
-
-| AVR board | Processor | MHz |
-| --- | --- | --- |
-| Uno, Nano (new and old bootloader), Mini, Duemilanove | ATmega328P | 16 |
-| Nano, Mini, Duemilanove | ATmega168 | 16 |
-| Pro / Pro Mini | ATmega328P or ATmega168 | 16 at 5 V, 8 at 3.3 V |
-| LilyPad | ATmega328P or ATmega168 | 8 |
-| Fio | ATmega328P | 8 |
-| Mega | ATmega2560 or ATmega1280 | 16 |
-| Leonardo, Micro | ATmega32U4 | 16 |
-
-ESP32 profiles: `esp32`, `esp32cam`, `nodemcu-32s`, `esp32doit-devkit-v1`,
-`lolin32`, `esp32s2`, `esp32s3`, `esp32c3`, `esp32c6`, and the
-[small boards](#small-esp32-boards) `c3-supermini`, `c6-supermini`, `xiao-c3`,
-`xiao-c6`, `xiao-s3`, `nano-esp32`. Nano Every, Nano 33 and Uno R4 are unsupported.
-
-ESP8266 profiles: `nodemcu`, `d1-mini`, `esp8266` (a module without a board). SiFlux
-builds for them and calculates their circuits, but has no simulator for them. See
-[ESP8266 pins](#esp8266-pins).
+All AVR and ESP32 boards that SiFlux knows have a simulator. ESP8266 boards only have
+wiring and circuit values, and boards that you add have neither.
+[What works on which board](boards.md) lists them all.
 
 The [settings of a board](desktop.md#board-settings) do not reach the simulator.
 It always has the standard flash of the board, no PSRAM and Serial on UART0. Only the

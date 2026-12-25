@@ -139,10 +139,10 @@ impl Avr {
         }
         for timer in self.spec.timers {
             if let Some(rising) = edge(timer.clock) {
-                self.timer_clock_edge(timer.index, rising, at);
+                self.timer_edge(timer.index, false, rising, at);
             }
             if let Some(rising) = edge(timer.capture) {
-                self.timer_capture_edge(timer.index, rising, at);
+                self.timer_edge(timer.index, true, rising, at);
             }
         }
     }

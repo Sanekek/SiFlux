@@ -20,7 +20,7 @@ struct Log {
     millivolts: Vec<f32>,
     sampled: Vec<(u64, usize)>,
     spi: Vec<u8>,
-    /// An SPI device that answers with the inverted byte. Without it the line stays low.
+    /// An SPI device that answers with the inverted byte.
     inverter: bool,
     i2c: Vec<I2c>,
     /// The one I2C address that answers, with the byte it returns.
@@ -40,9 +40,9 @@ impl Host for Log {
         self.sampled.push((cycle, channel));
         self.millivolts.get(channel).copied().unwrap_or(0.0)
     }
-    fn spi(&mut self, _cycle: u64, byte: u8) -> u8 {
+    fn spi(&mut self, _cycle: u64, byte: u8) -> Option<u8> {
         self.spi.push(byte);
-        if self.inverter { !byte } else { 0 }
+        self.inverter.then_some(!byte)
     }
     fn i2c(&mut self, _cycle: u64, action: I2c) -> Option<u8> {
         self.i2c.push(action);

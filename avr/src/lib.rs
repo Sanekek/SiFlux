@@ -76,9 +76,10 @@ pub trait Host {
     fn analog(&mut self, _cycle: u64, _channel: usize) -> f32 {
         0.0
     }
-    /// The SPI controller sends a byte and receives the answer. Nothing connected reads as zero.
-    fn spi(&mut self, _cycle: u64, _byte: u8) -> u8 {
-        0
+    /// The SPI controller sends a byte and receives the answer. `None` means nobody answered, so
+    /// the controller reads the level of its input pin.
+    fn spi(&mut self, _cycle: u64, _byte: u8) -> Option<u8> {
+        None
     }
     /// The I2C controller did something. A device answers a read with a byte, and acknowledges an
     /// address or a written byte with any value. `None` means nobody answered.
@@ -247,15 +248,17 @@ pub(crate) enum Event {
 
 /// Who asked to be woken at a cycle.
 pub(crate) mod slot {
-    pub const TIMER: usize = 0;
-    pub const SEND: usize = 6;
-    pub const RECEIVE: usize = 10;
-    pub const ADC: usize = 14;
-    pub const SPI: usize = 15;
-    pub const I2C: usize = 16;
-    pub const EEPROM: usize = 17;
-    pub const WATCHDOG: usize = 18;
-    pub const COUNT: usize = 19;
+    /// Before the timers: an edge captures the count of the cycle before.
+    pub const EDGE: usize = 0;
+    pub const TIMER: usize = 1;
+    pub const SEND: usize = 7;
+    pub const RECEIVE: usize = 11;
+    pub const ADC: usize = 15;
+    pub const SPI: usize = 16;
+    pub const I2C: usize = 17;
+    pub const EEPROM: usize = 18;
+    pub const WATCHDOG: usize = 19;
+    pub const COUNT: usize = 20;
 }
 pub(crate) const NEVER: u64 = u64::MAX;
 
@@ -307,6 +310,7 @@ pub struct Avr {
     ports: [pins::Port; PORTS],
     external: pins::External,
     timers: [timer::Timer; 6],
+    edges: Vec<timer::Edge>,
     prescalers: [timer::Prescaler; 3],
     uarts: [uart::Uart; 4],
     adc: adc::Adc,
@@ -379,6 +383,7 @@ impl Avr {
             ports: Default::default(),
             external: Default::default(),
             timers: Default::default(),
+            edges: Vec::new(),
             prescalers: Default::default(),
             uarts: Default::default(),
             adc: Default::default(),
@@ -465,6 +470,7 @@ impl Avr {
             let at = self.due[slot];
             self.due[slot] = NEVER;
             match slot {
+                slot::EDGE => self.edge_due(at),
                 slot::TIMER..slot::SEND => self.timer_due(slot - slot::TIMER, at),
                 slot::SEND..slot::RECEIVE => self.send_due(slot - slot::SEND, at),
                 slot::RECEIVE..slot::ADC => self.receive_due(slot - slot::RECEIVE, at),

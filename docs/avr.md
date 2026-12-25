@@ -15,7 +15,7 @@ read their sources while working on it. Comparing results is fine.
 | Chips | ATmega168, 328P, 1280, 2560, 32U4 |
 | CPU | Every instruction, flag and cycle. Interrupt latency, nesting and priority |
 | Pins | Direction, pull-ups, outside drive, input delay, INTn and pin-change interrupts |
-| Timers 0–5 | All modes, prescalers, compare outputs, input capture, clock pins |
+| Timers 0–5 | All modes, prescalers, compare outputs, input capture with its noise canceler, clock pins |
 | UART | Frame shape on TX, line-speed input, two-byte buffer with overrun |
 | Timer 4 of the 32U4 | PLL clock, 10-bit compare, complementary and six-output PWM |
 | ADC | Conversion time, references, differential inputs, triggers from timers |
@@ -29,7 +29,8 @@ the watchdog is off, as Arduino's boot loader leaves it.
 shows it as **Not simulated**: USB, `CLKPR`, the AREF pin, dead time, fault
 protection and enhanced mode of timer 4, the analog comparator, timer 2 on a
 crystal, external memory, synchronous serial, and SPI or I2C as a target. SPI and
-I2C waveforms do not appear on the pins. A bad instruction, a jump out of the
+I2C waveforms do not appear on the pins. Without an SPI device the sketch reads the
+level of MISO: 255 with its pull-up on, 0 without. A bad instruction, a jump out of the
 program and memory the chip does not have stop the run with an explanation.
 
 ## Debugger
@@ -62,7 +63,11 @@ program and memory the chip does not have stop the run with an explanation.
   registers, flags, memory and cycle count, and Arduino sketches must give the
   same pins and text. Set `SIMAVR_ARCHIVE` to the
   [simavr 1.7 source](https://github.com/buserror/simavr/archive/refs/tags/v1.7.tar.gz).
-- Neither proves that it behaves like a chip. That needs a board.
+- Neither proves that it behaves like a chip. That needs a board. On 2026-12-25 an
+  Uno and the simulator ran the same sketch, `fixtures/bench/uno-capture.ino`, and
+  printed the same text. The chip settled two details:
+  `ICR1` can be written in every mode, and an edge on a capture or clock pin counts
+  two cycles after the pin changed.
 
 Known differences from simavr, each following the datasheet:
 

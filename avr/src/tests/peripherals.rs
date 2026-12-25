@@ -155,6 +155,14 @@ fn spi_exchanges_bytes_at_the_chosen_speed() {
     avr.run(&mut log, 200).unwrap();
     assert_eq!((log.spi, avr.registers()[17]), (vec![0x5a], !0x5a));
     assert!(!avr.spi.finished && avr.gaps().is_empty());
+    // Without a device the controller reads its input pin, with or without the pull-up.
+    for (chip, bit) in [(UNO, 0x10), (Chip::Atmega2560, 8), (Chip::Atmega32u4, 8)] {
+        for (port, answer) in [(0, 0), (bit, 0xff)] {
+            let mut avr = load(chip, &[set(&[(0x25, port)]), program.clone()].concat());
+            avr.run(&mut (), 200).unwrap();
+            assert_eq!(avr.registers()[17], answer);
+        }
+    }
 }
 
 /// Send each control value to the I2C controller, waiting for it in between.

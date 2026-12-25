@@ -6,7 +6,7 @@ pub(crate) struct Spi {
     control: u8,
     double: bool,
     data: u8,
-    pub answer: u8,
+    pub answer: Option<u8>,
     busy: bool,
     pub finished: bool,
     collision: bool,
@@ -64,7 +64,7 @@ impl Avr {
                 } else if self.spi.control & 0x50 == 0x50 {
                     self.spi.busy = true;
                     self.spi.finished = false;
-                    self.spi.answer = 0;
+                    self.spi.answer = None;
                     self.emit(at, Event::Spi { byte: value });
                     let divider = [4, 16, 64, 128][usize::from(self.spi.control & 3)] >> u8::from(self.spi.double);
                     self.schedule(slot::SPI, at + 8 * divider);
@@ -76,7 +76,7 @@ impl Avr {
     pub(crate) fn spi_due(&mut self, _at: u64) {
         self.spi.busy = false;
         self.spi.finished = true;
-        self.spi.data = self.spi.answer;
+        self.spi.data = self.spi.answer.unwrap_or(if self.level(self.spec.spi_input) { 0xff } else { 0 });
         self.spi_request();
     }
 }

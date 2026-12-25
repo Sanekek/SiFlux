@@ -118,6 +118,8 @@ pub(crate) struct Spec {
     pub eeprom_ready: u8,
     pub twi: u8,
     pub slave_select: Pin,
+    /// MISO, where the SPI controller listens.
+    pub spi_input: Pin,
 }
 
 pub(crate) struct TimerSpec {
@@ -197,6 +199,7 @@ const MEGA328: Spec = Spec {
     eeprom_ready: 22,
     twi: 24,
     slave_select: Pin::new('B', 2),
+    spi_input: Pin::new('B', 4),
 };
 
 const MEGA168: Spec = Spec { flash: 0x4000, ram_end: 0x4ff, eeprom: 512, ..MEGA328 };
@@ -284,6 +287,7 @@ const MEGA2560: Spec = Spec {
     eeprom_ready: 30,
     twi: 39,
     slave_select: Pin::new('B', 0),
+    spi_input: Pin::new('B', 3),
 };
 
 const MEGA1280: Spec = Spec { flash: 0x20000, long_pc: false, ..MEGA2560 };
@@ -337,4 +341,5 @@ const MEGA32U4: Spec = Spec {
     eeprom_ready: 30,
     twi: 36,
     slave_select: Pin::new('B', 0),
+    spi_input: Pin::new('B', 3),
 };

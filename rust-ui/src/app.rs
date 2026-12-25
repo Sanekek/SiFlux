@@ -16,7 +16,7 @@ use crate::{
     editor::Editor,
     libraries::{self, catalog},
     project::{
-        Project, Snapshot,
+        After, Project, Snapshot,
         store::{self, Book},
     },
     run::{CIRCUIT, Monitor, PLOTTER},
@@ -509,12 +509,12 @@ impl App {
         }
     }
     pub fn start_build(&mut self, ctx: &Context, snapshot: Snapshot) {
-        let for_upload = snapshot.for_upload;
+        let after = snapshot.after;
         let result = self.monitor.start(snapshot, ctx.clone());
-        if for_upload && result.is_ok() {
+        if after != After::Nothing && result.is_ok() {
             self.monitor.show = true;
             self.monitor.tab = 0;
-            self.upload = Some(upload::InlineUpload::Building);
+            self.upload = Some(upload::InlineUpload::Building(after));
         }
         self.report(result);
     }

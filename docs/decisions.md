@@ -30,6 +30,7 @@ here.
 | File dialogs | rfd on Windows and macOS, the desktop portal on Linux | Native dialogs without unsafe code of our own |
 | Board families | Boards with the same Arduino core are one `Family`. Code that depends on it uses `match` without a catch-all | The compiler then lists what a new family needs, so nothing treats it as an AVR by accident |
 | Board settings | Our own list of values, checked against the core, instead of every menu that Arduino has | Each one is tested with the real compiler, and nothing else from a project file reaches a build |
+| Uploads to added boards | Our AVRDUDE with values from `boards.txt` that we know. Never the commands in `platform.txt` | Any program could be behind those, with a device at hand |
 | Board of a project | Saved in `siflux.json`, without paths or tools | A project builds the same on another computer |
 | Untrusted projects | Not built. No sandbox exists | A build runs code |
 | Providers | Official clients or the user's API key | Provider terms. See [assistant](assistant.md#provider-terms) |

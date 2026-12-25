@@ -398,6 +398,7 @@ fn run_compiler(
             &tool(root, "arduino-cli"),
             &args,
             deadline,
+            process::PAUSE,
             Some(&on_stdout),
             None,
             || Ok(()),
@@ -711,7 +712,7 @@ impl Tools {
             result["compiler_output"] = json!(output);
         }
         #[cfg(target_os = "linux")]
-        if !sketch.debug && firmware::upload_spec(sketch.board.id).is_some() {
+        if !sketch.debug && firmware::upload_spec(sketch.board).is_some() {
             match firmware::prepare(sketch.board, &build.hex, &build.flash) {
                 Ok(manifest) => result["firmware"] = manifest,
                 Err(error) => result["firmware_error"] = json!(error.to_string()),

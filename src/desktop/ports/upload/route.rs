@@ -2,7 +2,7 @@
 use super::{Payload, rom};
 use crate::{
     Result,
-    boards::Board,
+    boards::{Board, added},
     desktop::ports::Port,
     live::firmware::{Start, upload_spec},
 };
@@ -11,7 +11,7 @@ use crate::{
 pub(super) enum Route {
     /// The USB-UART chip stays connected while it resets the board.
     Bridge,
-    /// Leonardo and Micro. A running sketch has to restart into the bootloader, which is another
+    /// Leonardo, Micro and boards like them. A running sketch has to restart into the bootloader, which is another
     /// USB device.
     Caterina { running: bool },
     /// The USB of an ESP32-S3, C3 or C6. It normally stays connected during a reset.
@@ -43,6 +43,9 @@ fn bootloaders(board: &str) -> &'static [u16] {
 
 /// Whether the bootloader of this board waits for a program on the port.
 pub(super) fn bootloader(board: Board, port: &Port) -> bool {
+    if let Some(ports) = added::ports(board) {
+        return ports.bootloaders.contains(&(port.vendor, port.product));
+    }
     ARDUINO.contains(&port.vendor) && bootloaders(board.id).contains(&port.product)
 }
 
@@ -58,7 +61,20 @@ pub(super) fn find(board: Board, payload: &Payload, port: &Port) -> Result<Route
     let usb = (port.vendor, port.product);
     let xiao = port.vendor == SEEED && XIAO_S3.contains(&port.product);
     let native = port.vendor == ESPRESSIF && port.product != ESP_USB_BRIDGE || xiao || usb == NANO_ESP32;
-    let touch = upload_spec(board.id).is_some_and(|spec| spec.start == Start::Touch);
+    let touch = upload_spec(board).is_some_and(|spec| spec.start == Start::Touch);
+    if let Some(ports) = added::ports(board) {
+        // Those that look the same get the request to restart. Only then SiFlux knows that the bootloader waits.
+        return match (ports.sketches.contains(&usb), bootloader(board, port)) {
+            (true, _) => Ok(Route::Caterina { running: true }),
+            (_, true) => Ok(Route::Caterina { running: false }),
+            _ => Err(format!(
+                "This is not the USB port of a {}. Choose another port. If the board runs a sketch for another \
+                 one, press RESET twice, choose the port of its bootloader and upload within 8 seconds.",
+                board.name
+            )
+            .into()),
+        };
+    }
     match payload {
         Payload::Avr { .. } if touch && caterina && (sketch || bootloader(board, port)) => {
             Ok(Route::Caterina { running: sketch })
@@ -96,7 +112,7 @@ pub(super) fn find(board: Board, payload: &Payload, port: &Port) -> Result<Route
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::boards;
+    use crate::boards::{self, added::tests::Tools};
 
     #[test]
     fn ports_only_take_programs_for_the_chip_behind_them() {
@@ -149,7 +165,28 @@ mod tests {
         }
         let nano = route("nano-esp32", Some(9), 0x2341, 0x0070).unwrap_err();
         assert!(nano.contains("Connect B1 to GND") && !nano.contains("BOOT"), "{nano}");
+        let tools = Tools::new("route");
+        let text = "pro.name=Pro µ\npro.upload.tool=avrdude\npro.upload.protocol=avr109\npro.upload.speed=57600\n\
+            pro.upload.maximum_size=28672\npro.upload.use_1200bps_touch=true\npro.build.mcu=atmega32u4\n\
+            pro.build.vid=0x1B4F\npro.menu.cpu.16=16\npro.menu.cpu.16.build.pid=0x9206\n\
+            pro.menu.cpu.16.build.pid.0=0x9205\n\
+            same.name=Same\nsame.upload.tool=avrdude\nsame.upload.protocol=avr109\nsame.upload.speed=57600\n\
+            same.upload.maximum_size=28672\nsame.upload.use_1200bps_touch=true\nsame.build.mcu=atmega32u4\n\
+            same.build.vid=0x1B4F\nsame.build.pid=0x0110\n\
+            red.name=Red\nred.upload.tool=avrdude\nred.upload.protocol=arduino\nred.upload.speed=115200\n\
+            red.upload.maximum_size=32256\nred.build.mcu=atmega328p\n";
+        tools.add("maker", "1", &[("boards.txt", text)]).unwrap();
+        added::load(&tools.root);
+        assert_eq!(route("maker:avr:pro", None, 0x1b4f, 0x9206), running);
+        assert_eq!(route("maker:avr:pro", None, 0x1b4f, 0x9205), waiting);
+        assert_eq!(route("maker:avr:same", None, 0x1b4f, 0x0110), running);
+        assert_eq!(route("maker:avr:red", None, 0x1a86, 0x7523), Ok(Route::Bridge));
         for (board, chip, vendor, product, reason) in [
+            ("maker:avr:pro", None, 0x2341, 0x8036, "not the USB port of a Pro µ"),
+            ("maker:avr:pro", None, 0x1b4f, 0x9204, "not the USB port of a Pro µ"),
+            ("maker:avr:pro", None, 0x1a86, 0x7523, "not the USB port of a Pro µ"),
+            ("maker:avr:red", None, 0x2341, 0x8036, "Leonardo or Micro"),
+            ("maker:avr:red", None, 0x303a, 0x1001, "ESP32 chip"),
             ("leonardo", None, 0x2341, 0x0037, "another bootloader"),
             ("leonardo", None, 0x2341, 0x0043, "not the USB port"),
             ("leonardo", None, 0x1234, 0x0036, "not the USB port"),

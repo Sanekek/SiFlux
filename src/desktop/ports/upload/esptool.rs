@@ -345,6 +345,7 @@ fn attempt(
             &stage.0.join("esptool"),
             &args,
             deadline,
+            process::PAUSE,
             Some(&on_stdout),
             Some(&on_stderr),
             || {

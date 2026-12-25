@@ -1,4 +1,5 @@
 use super::*;
+use crate::project::After;
 use embedded_lab::desktop::{ProgramFile, added};
 
 const BOARDS: &str = "menu.cpu=Processor\nuno.name=Arduino Uno\nuno.menu.cpu.big=Big\nuno.menu.cpu.small=Small\n\
@@ -109,7 +110,7 @@ fn an_added_board_gets_its_program_as_a_file() {
     let files = ["uf2", "hex"].map(|kind| ProgramFile { kind: kind.into(), bytes: vec![1; 2000] });
     app.monitor.source = Some((app.project.clone(), app.board()));
     app.monitor.program = files.to_vec().into();
-    app.upload = Some(upload::InlineUpload::Building);
+    app.upload = Some(upload::InlineUpload::Building(After::Save));
     app.poll_inline_upload(&ctx);
     assert!(app.upload.is_none());
     let text = dialog_labels(&mut app, &ctx);
@@ -126,7 +127,52 @@ fn an_added_board_gets_its_program_as_a_file() {
     app.dialog = None;
     app.monitor.source = Some((app.project.clone(), app.board()));
     app.monitor.program = Default::default();
-    app.upload = Some(upload::InlineUpload::Building);
+    app.upload = Some(upload::InlineUpload::Building(After::Save));
     app.poll_inline_upload(&ctx);
     assert!(app.dialog.is_none() && app.upload.is_none());
+}
+
+/// Some boards have a bootloader that SiFlux knows. Their files are still there for a programmer.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_added_board_with_a_known_bootloader_uploads() {
+    let _alone = Alone::new();
+    let (fixture, mut app, ctx) = desktop();
+    let boards = "red.name=Red\nred.upload.tool=avrdude\nred.upload.protocol=arduino\nred.upload.speed=115200\n\
+        red.upload.maximum_size=32256\nred.build.mcu=atmega328p\nmenu.boot=Bootloader\nred.menu.boot.yes=Yes\n\
+        red.menu.boot.no=No\nred.menu.boot.no.upload.protocol=\n";
+    add_boards(&fixture.install_tools(), boards);
+    app.select_board(named("maker:arch:red")).unwrap();
+    let text = dialog_labels(&mut app, &ctx);
+    assert!(text.lines().any(|line| line == "Upload") && !text.contains("Save file"), "{text}");
+    dialog_click(&mut app, &ctx, "Upload");
+    assert!(app.on_board && matches!(app.dialog, Some(Dialog::Upload(_))));
+    app.dialog = None;
+    app.selected_port = Some(embedded_lab::desktop::ports::Port {
+        tty: "ttyUSB0".into(),
+        vendor: 0x1a86,
+        product: 0x7523,
+        driver: Some("ch341".into()),
+        serial: None,
+    });
+    app.ask_upload(&ctx);
+    assert!(matches!(&app.dialog, Some(Dialog::Build(snapshot, _)) if snapshot.after == After::Upload));
+    app.dialog = None;
+
+    app.ask_program(&ctx);
+    let text = dialog_labels(&mut app, &ctx);
+    assert!(text.contains("Build and save the program"), "{text}");
+    app.dialog = None;
+    app.monitor.source = Some((app.project.clone(), app.board()));
+    app.monitor.program = vec![ProgramFile { kind: "hex".into(), bytes: vec![1; 2000] }].into();
+    app.upload = Some(upload::InlineUpload::Building(After::Save));
+    app.poll_inline_upload(&ctx);
+    let text = dialog_labels(&mut app, &ctx);
+    assert!(text.contains("Save program") && text.contains("Upload puts the program on the board"), "{text}");
+    app.dialog = None;
+
+    // Without the bootloader only the file is left.
+    app.select_board(named("maker:arch:red:boot=no")).unwrap();
+    let text = dialog_labels(&mut app, &ctx);
+    assert!(text.contains("Save file") && !text.lines().any(|line| line == "Upload"), "{text}");
 }

@@ -35,7 +35,7 @@ original libraries (`.siflux-libraries`), the library catalog
 | Ctrl+N, Ctrl+Alt+N, Ctrl+Shift+N | New sketch, circuit, RGB example |
 | Ctrl+O, Ctrl+S, Ctrl+Shift+S | Open, save, save a copy |
 | Ctrl+B, F5, Shift+F5 | Build, run live, run a fixed check |
-| Ctrl+U | Upload review. For an added board: build and save the program |
+| Ctrl+U | Upload review. For an added board without uploads: build and save the program |
 | Ctrl+P, Ctrl+Shift+P | Go to a file, find a command. A few letters are enough: `mdr` finds `motor_driver.cpp` |
 | Alt+1, Alt+2, Alt+3 (Cmd on macOS) | Show code, wiring, both |
 | Ctrl+Tab, Ctrl+W | Switch tab, close tab |

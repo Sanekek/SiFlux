@@ -1,7 +1,9 @@
 //! Boards that others made. Arduino calls their files a platform. It is in a folder of its own in the tool
 //! folder, together with its compilers. Its `boards.txt` says which boards there are and what each can have.
 //! Everything in it is text from elsewhere.
-use super::{Board, Choice, Pins, Settings, settings::Menu};
+mod recipe;
+
+use super::{Board, Choice, Pins, Setting, Settings, settings::Menu};
 use crate::{
     Result,
     live::{read, sha},
@@ -14,6 +16,11 @@ use std::{
     path::{Path, PathBuf},
     sync::{PoisonError, RwLock},
 };
+
+use recipe::Recipe;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use recipe::SPEEDS;
+pub(crate) use recipe::{ports, upload_spec};
 
 /// Starts the names of their folders. No package has a plus in its name.
 const PREFIX: &str = "added+";
@@ -48,6 +55,7 @@ pub struct Added {
     pub(super) platform: Option<&'static Platform>,
     pub(super) architecture: &'static str,
     pub(super) menus: Vec<Menu>,
+    recipe: Recipe,
 }
 
 /// Whether Arduino allows this as a part of the name of a board. It then is a safe folder name too.
@@ -115,8 +123,13 @@ impl Platform {
     }
 
     fn read(self, folder: &Path) -> Result<(&'static Self, &'static [Board])> {
-        let path = folder.join(self.hardware()).join("boards.txt");
-        let text = String::from_utf8_lossy(&read(&path, MAX_BOARDS)?).into_owned();
+        let hardware = folder.join(self.hardware());
+        let mut text = String::from_utf8_lossy(&read(&hardware.join("boards.txt"), MAX_BOARDS)?).into_owned();
+        // Arduino reads this one afterwards.
+        let local = hardware.join("boards.local.txt");
+        if local.symlink_metadata().is_ok() {
+            text = text + "\n" + &String::from_utf8_lossy(&read(&local, MAX_BOARDS)?);
+        }
         let platform: &'static Self = Box::leak(Box::new(self));
         Ok((platform, Vec::leak(read_boards(&text, platform))))
     }
@@ -202,6 +215,7 @@ struct Draft<'a> {
     hidden: bool,
     /// Each with the names and labels of its choices. Arduino takes the first one that is mentioned.
     menus: Vec<(&'a str, Vec<Mention<'a>>)>,
+    recipe: Recipe,
 }
 
 /// The boards in a `boards.txt`, in its order. Leaves out what Arduino could not take on its command line.
@@ -225,11 +239,17 @@ fn read_boards(text: &str, platform: &'static Platform) -> Vec<Board> {
             "hide" => draft.hidden = true,
             _ => {
                 let Some((menu, rest)) = rest.strip_prefix("menu.").and_then(|rest| rest.split_once('.')) else {
+                    draft.recipe.add(rest, value);
                     continue;
                 };
                 // Longer keys say what a choice means.
-                let (choice, value) =
-                    rest.split_once('.').map_or((rest, Some(value)), |(choice, _)| (choice, None));
+                let (choice, value) = match rest.split_once('.') {
+                    Some((choice, key)) => {
+                        draft.recipe.add_for(menu, choice, key, value);
+                        (choice, None)
+                    }
+                    None => (rest, Some(value)),
+                };
                 let at = draft.menus.iter().position(|(id, _)| *id == menu).unwrap_or_else(|| {
                     draft.menus.push((menu, vec![]));
                     draft.menus.len() - 1
@@ -246,6 +266,8 @@ fn read_boards(text: &str, platform: &'static Platform) -> Vec<Board> {
         if draft.hidden || draft.name.is_empty() || !is_name(id) {
             return None;
         }
+        let standard = draft.menus.iter().filter_map(|(menu, choices)| Some((*menu, choices.first()?.0)));
+        let recipe = draft.recipe.finish(standard);
         // Without a name for the standard one there would be no way back to it.
         let menus = draft.menus.into_iter().filter_map(|(menu, mut choices)| {
             let usable = |(id, name): &Mention| is_choice(id) && name.is_some();
@@ -265,8 +287,12 @@ fn read_boards(text: &str, platform: &'static Platform) -> Vec<Board> {
                 .map(|(id, name)| choice(id, name.unwrap_or_default()))
                 .collect(),
         });
-        let added =
-            Added { platform: Some(platform), architecture: &platform.architecture, menus: menus.collect() };
+        let added = Added {
+            platform: Some(platform),
+            architecture: &platform.architecture,
+            menus: menus.collect(),
+            recipe,
+        };
         let id = format!("{}:{}:{id}", platform.packager, platform.architecture);
         Some(profile(keep(id), keep(label(draft.name)), "", added))
     };
@@ -368,7 +394,12 @@ pub(super) fn parse(text: &str) -> Option<Board> {
         return Some(*board);
     }
     let [_, architecture, name] = names.map(|name| keep(name.into()));
-    let board = profile(keep(id), name, "(not installed)", Added { platform: None, architecture, menus });
+    let board = profile(
+        keep(id),
+        name,
+        "(not installed)",
+        Added { platform: None, architecture, menus, recipe: Recipe::default() },
+    );
     let board = board.with_all(settings)?;
     known.absent.push((text.into(), board));
     Some(board)

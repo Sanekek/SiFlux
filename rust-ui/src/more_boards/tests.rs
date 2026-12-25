@@ -420,4 +420,7 @@ fn build(root: &Path, board: &str) {
         op.take_program().into_iter().map(|file| format!("{} {}", file.kind, file.bytes.len())).collect();
     eprintln!("{board}: {kinds:?} in {:.0?}", started.elapsed());
     assert!(result.get("error").is_none() && !kinds.is_empty(), "{result:#}");
+    // SiFlux can upload what it built, or says from the start that it cannot.
+    assert!(result.get("firmware_error").is_none(), "{result:#}");
+    assert_eq!(result["firmware"].is_object(), board.parse::<embedded_lab::desktop::Board>().unwrap().uploads());
 }

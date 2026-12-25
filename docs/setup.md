@@ -107,9 +107,9 @@ it is missing. For Windows and macOS it is part of the download.
 ## More boards
 
 **Tools → More boards** adds boards that SiFlux does not have itself. It needs the
-Arduino compiler above. These boards have no wiring, simulator or uploads here. You
-write and build the sketch, then [save the program](hardware.md#added-boards) for the
-board.
+Arduino compiler above. These boards have no wiring or simulator here. You write and
+build the sketch. Then SiFlux [uploads it](hardware.md#added-boards) to many AVR boards
+and saves the program as a file for all others.
 
 1. Find the boards. **Get Arduino's list** has Uno R4, Zero, Due, Portenta and others.
    For boards of someone else, paste the link that their maker gives for the "boards
@@ -127,7 +127,7 @@ board.
 
 - **Trust.** Boards bring their own compilers and scripts. These run with all your
   rights when you build and while the code helper reads a sketch for such a board.
-  SiFlux cannot check what they do. Arduino signs its list. For a link, SiFlux asks
+  Uploads never run them. SiFlux cannot check what they do. Arduino signs its list. For a link, SiFlux asks
   once whether you trust it. Every file has to match its checksum in the list.
 - **Going online.** Only when you open a link, add boards or press **Get Arduino's
   list** or **Update lists**. Links must start with `https://`.
@@ -144,7 +144,7 @@ board.
 
 ## AVR uploads
 
-Linux x86-64 only. Uploads need AVRDUDE 8.0.0-arduino1, which setup does not
+Linux x86-64 only. Uploads to AVR boards, also added ones, need AVRDUDE 8.0.0-arduino1, which setup does not
 install. Unpack
 [Arduino's archive](https://downloads.arduino.cc/tools/avrdude_8.0-arduino.1_Linux_64bit.tar.gz)
 (SHA-256 `1d2edadb07e070fcd016e8c802e961e30bfa606c2db63625c930526e7044aaa6`) and

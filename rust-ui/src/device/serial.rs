@@ -35,6 +35,13 @@ pub(crate) enum Status {
     Disconnected(String),
 }
 
+/// Why a session ended that the user did not end.
+struct Ended {
+    reason: String,
+    /// The board is gone from its USB port.
+    unplugged: bool,
+}
+
 struct Shared {
     total: u64,
     budget_base: u64,
@@ -42,6 +49,7 @@ struct Shared {
     bytes: Vec<u8>,
     lines: LineEnds,
     status: Status,
+    ended: Option<Ended>,
     baud: u32,
     tx_pending: bool,
     tx_error: Option<String>,
@@ -56,10 +64,17 @@ impl Shared {
             bytes: Vec::new(),
             lines: LineEnds::default(),
             status,
+            ended: None,
             baud,
             tx_pending: false,
             tx_error: None,
         }
+    }
+
+    fn end(&mut self, reason: String, unplugged: bool) {
+        self.status = Status::Disconnected(reason.clone());
+        self.ended = Some(Ended { reason, unplugged });
+        self.tx_pending = false;
     }
 
     // Keep the shared lock across enqueue and publication so a fast worker
@@ -148,8 +163,7 @@ impl Physical {
                 Ok(session) => session,
                 Err(error) => {
                     if let Ok(mut guard) = buf_ref.lock() {
-                        guard.status = Status::Disconnected(error.to_string());
-                        guard.tx_pending = false;
+                        guard.end(error.to_string(), false);
                     }
                     ctx.request_repaint();
                     return;
@@ -161,7 +175,7 @@ impl Physical {
             ctx.request_repaint();
             let mut chunk = [0u8; READ_SIZE];
             let mut last_check = Instant::now();
-            let mut reason = "Disconnected by user".to_owned();
+            let mut ended = None;
             while !stop_flag.load(Ordering::Relaxed) {
                 let target_baud = wanted_baud.load(Ordering::Relaxed);
                 if target_baud != active_baud {
@@ -206,7 +220,7 @@ impl Physical {
                                 guard.tx_pending = false;
                                 guard.tx_error = Some(msg.clone());
                             }
-                            reason = msg;
+                            ended = Some(msg);
                             break;
                         }
                         Err(WriteError::Uncertain(msg)) => {
@@ -214,7 +228,7 @@ impl Physical {
                                 guard.tx_pending = false;
                                 guard.tx_error = Some(msg.clone());
                             }
-                            reason = msg;
+                            ended = Some(msg);
                             break;
                         }
                     },
@@ -233,22 +247,33 @@ impl Physical {
                         if last_check.elapsed() >= Duration::from_millis(500) {
                             last_check = Instant::now();
                             if let Err(error) = session.check_connected() {
-                                reason = error.to_string();
+                                ended = Some(error.to_string());
                                 break;
                             }
                         }
                         thread::sleep(Duration::from_millis(15));
                     }
                     ReadStatus::Closed(error) => {
-                        reason = error;
+                        ended = Some(error);
                         break;
                     }
                 }
             }
+            // Linux closes the port shortly before it removes the device.
+            let unplugged = ended.is_some()
+                && (0..10).any(|_| {
+                    thread::sleep(Duration::from_millis(50));
+                    session.check_connected().is_err()
+                });
             drop(session);
             if let Ok(mut guard) = buf_ref.lock() {
-                guard.status = Status::Disconnected(reason);
-                guard.tx_pending = false;
+                match ended {
+                    Some(reason) => guard.end(reason, unplugged),
+                    None => {
+                        guard.status = Status::Disconnected("Disconnected by user".into());
+                        guard.tx_pending = false;
+                    }
+                }
             }
             ctx.request_repaint();
         })?;
@@ -330,6 +355,10 @@ impl Physical {
         self.is_active()
     }
 
+    fn take_ended(&mut self) -> Option<Ended> {
+        self.shared.lock().ok()?.ended.take()
+    }
+
     /// Synchronously stop the reader thread and release the tty and USB locks.
     pub(crate) fn disconnect(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -364,6 +393,22 @@ pub(crate) struct QuickConnect {
 }
 
 impl App {
+    /// Say in the status bar that the board went away. Another one could take its place.
+    pub(crate) fn poll_serial_end(&mut self) {
+        let Some(physical) = &mut self.monitor.physical else { return };
+        let Some(Ended { reason, unplugged }) = physical.take_ended() else { return };
+        let tty = &physical.tty;
+        if !unplugged {
+            self.notice = format!("Serial monitor closed /dev/{tty}. {reason}");
+            return;
+        }
+        self.notice = format!("The board on /dev/{tty} was disconnected.");
+        if self.selected_port.as_ref().is_some_and(|port| port.tty == *tty && port.connection.is_some()) {
+            self.selected_port = None;
+            self.notice += " Connect it and choose its port again.";
+        }
+    }
+
     pub(crate) fn ask_serial_connect(&mut self, ctx: &Context) {
         let baud = if monitor::is_supported_baud(self.monitor.baud) { self.monitor.baud } else { 115200 };
         if !self.confirm_hardware
@@ -651,7 +696,14 @@ mod tests {
     use super::*;
 
     fn port() -> Port {
-        Port { tty: "ttyUSB0".into(), vendor: 0x1a86, product: 0x7523, driver: Some("ch341".into()), serial: None }
+        Port {
+            tty: "ttyUSB0".into(),
+            vendor: 0x1a86,
+            product: 0x7523,
+            driver: Some("ch341".into()),
+            serial: None,
+            connection: None,
+        }
     }
 
     fn frame(ctx: &Context, click: Option<Pos2>, mut draw: impl FnMut(&mut Ui)) -> Vec<(String, Rect)> {
@@ -698,6 +750,47 @@ mod tests {
         shared.status = Status::Connected;
         assert!(!shared.queue(&tx, b"lost"));
         assert!(!shared.tx_pending);
+    }
+
+    #[test]
+    fn a_lost_board_leaves_the_status_bar_and_the_selection() {
+        let (_fixture, mut app, _) = crate::tests::desktop();
+        let own_serial = port();
+        let shared_chip = Port { connection: Some("3-1:14".into()), ..port() };
+        for (port, unplugged, kept, notice) in [
+            (&shared_chip, true, false, "was disconnected. Connect it and choose its port again."),
+            (&own_serial, true, true, "was disconnected."),
+            (&shared_chip, false, true, "Serial monitor closed /dev/ttyUSB0. Port busy"),
+        ] {
+            let mut shared = Shared::new(Status::Connected, 115200);
+            shared.end("Port busy".into(), unplugged);
+            app.selected_port = Some(port.clone());
+            app.notice = "Connected to /dev/ttyUSB0".into();
+            app.monitor.physical = Some(Physical {
+                tty: "ttyUSB0".into(),
+                location: "3-1".into(),
+                baud: 115200,
+                allow_tx: false,
+                stop: Default::default(),
+                desired_baud: Default::default(),
+                tx: None,
+                shared: Arc::new(Mutex::new(shared)),
+                handle: None,
+                status: Status::Connected,
+                tx_pending: false,
+                tx_error: None,
+                rx_burst: false,
+                data: (0, vec![]),
+                lines: vec![],
+            });
+            app.poll_serial_end();
+            assert_eq!(app.selected_port.is_some(), kept, "{notice}");
+            assert!(app.notice.ends_with(notice), "{}", app.notice);
+            // Said once. A later message stays.
+            app.notice = "Later".into();
+            app.poll_serial_end();
+            assert_eq!(app.notice, "Later");
+        }
     }
 
     #[test]

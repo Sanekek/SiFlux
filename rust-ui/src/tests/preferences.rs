@@ -40,6 +40,7 @@ fn preferences_restore_hidden_resized_panels_and_agent_on_exit() {
         product: 0x7523,
         driver: Some("ch341".into()),
         serial: None,
+        connection: None,
     });
     app.agent.messages.push(("You".into(), "private text".into()));
     let board = named("esp32s3:PSRAM=opi,FlashSize=16M");

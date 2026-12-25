@@ -154,6 +154,7 @@ fn an_added_board_with_a_known_bootloader_uploads() {
         product: 0x7523,
         driver: Some("ch341".into()),
         serial: None,
+        connection: None,
     });
     app.ask_upload(&ctx);
     assert!(matches!(&app.dialog, Some(Dialog::Build(snapshot, _)) if snapshot.after == After::Upload));

@@ -9,7 +9,7 @@ use eframe::egui::*;
 use embedded_lab::desktop::{
     Board,
     ports::{
-        Port,
+        Port, after_upload,
         upload::{Decision, Firmware, Interrupted, Outcome, Progress, Review, Upload, recover_upload},
     },
 };
@@ -221,9 +221,12 @@ impl App {
                 if job.handle.as_ref().is_some_and(JoinHandle::is_finished)
                     && let Some(handle) = job.handle.take()
                 {
-                    let outcome = handle
-                        .join()
-                        .unwrap_or_else(|_| Outcome::Uncertain("Upload worker stopped unexpectedly.".into()));
+                    let (outcome, port) = handle.join().unwrap_or_else(|_| {
+                        (Outcome::Uncertain("Upload worker stopped unexpectedly.".into()), None)
+                    });
+                    if self.selected_port.as_ref() == Some(&job.port) {
+                        self.selected_port = port;
+                    }
                     self.finish_inline_upload(tty, job.board, outcome);
                     ctx.request_repaint();
                 } else {
@@ -449,7 +452,9 @@ pub(crate) struct Job {
     stage: Progress,
     started: std::time::Instant,
     stopping: bool,
-    handle: Option<JoinHandle<Outcome>>,
+    port: Port,
+    /// With the port to keep selected.
+    handle: Option<JoinHandle<(Outcome, Option<Port>)>>,
 }
 
 impl Drop for Job {
@@ -464,6 +469,9 @@ impl Drop for Job {
 impl Job {
     fn start(review: Review, firmware: Arc<Firmware>, ctx: Context) -> Result<Self> {
         let board = review.board();
+        let port = review.target().0.clone();
+        let reconnects = review.may_reconnect();
+        let before = port.clone();
         let grant = review.decide(Decision::ConfirmBoardResetAndUpload)?;
         let upload = Arc::new(Upload::default());
         let task = upload.clone();
@@ -476,7 +484,9 @@ impl Job {
                     ctx.request_repaint();
                 }))
             });
-            result.unwrap_or_else(|err| Outcome::NotStarted(err.to_string()))
+            let outcome = result.unwrap_or_else(|err| Outcome::NotStarted(err.to_string()));
+            let restarted = reconnects && matches!(outcome, Outcome::ToolVerified { .. });
+            (outcome, after_upload(&before, restarted))
         })?;
         Ok(Self {
             board,
@@ -485,6 +495,7 @@ impl Job {
             stage: Progress::Preparing,
             started: std::time::Instant::now(),
             stopping: false,
+            port,
             handle: Some(handle),
         })
     }
@@ -770,7 +781,14 @@ mod tests {
     use serde_json::json;
 
     fn port() -> Port {
-        Port { tty: "ttyUSB0".into(), vendor: 0x1a86, product: 0x7523, driver: Some("ch341".into()), serial: None }
+        Port {
+            tty: "ttyUSB0".into(),
+            vendor: 0x1a86,
+            product: 0x7523,
+            driver: Some("ch341".into()),
+            serial: None,
+            connection: None,
+        }
     }
 
     fn frame(ctx: &Context, click: Option<Pos2>, mut draw: impl FnMut(&mut Ui)) -> Vec<(String, Rect)> {
@@ -874,6 +892,7 @@ mod tests {
         let (_fixture, mut app, ctx) = crate::tests::desktop();
         let (tx, progress) = mpsc::sync_channel(3);
         let (finish, wait) = mpsc::sync_channel(1);
+        app.selected_port = Some(port());
         app.upload = Some(InlineUpload::Running {
             tty: "ttyUSB0".into(),
             job: Job {
@@ -883,9 +902,10 @@ mod tests {
                 stage: Progress::Preparing,
                 started: std::time::Instant::now(),
                 stopping: false,
+                port: port(),
                 handle: Some(thread::spawn(move || {
                     let _ = wait.recv_timeout(Duration::from_secs(3));
-                    Outcome::Uncertain("cancelled after launch".into())
+                    (Outcome::Uncertain("cancelled after launch".into()), None)
                 })),
             },
         });
@@ -908,6 +928,7 @@ mod tests {
         }
         assert!(matches!(app.dialog, Some(Dialog::Upload(_))));
         assert!(app.notice.contains("Flash state uncertain"));
+        assert!(app.selected_port.is_none(), "the board is gone");
     }
 
     #[test]

@@ -9,6 +9,7 @@ pub struct Port {
     pub product: u16,
     pub driver: Option<String>,
     pub serial: Option<String>,
+    pub connection: Option<String>,
 }
 
 #[derive(Default)]
@@ -20,6 +21,10 @@ pub struct Inventory {
 
 pub fn discover() -> Result<Inventory> {
     unavailable()
+}
+
+pub fn after_upload(_: &Port, _: bool) -> Option<Port> {
+    None
 }
 
 fn unavailable<T>() -> Result<T> {

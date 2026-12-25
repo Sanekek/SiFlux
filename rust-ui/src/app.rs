@@ -644,6 +644,7 @@ impl eframe::App for App {
         let running = self.monitor.busy();
         let debugged = self.monitor.debugging();
         self.monitor.poll(ctx);
+        self.poll_serial_end();
         self.note_build(running);
         self.debug_changed(self.monitor.debug_state());
         self.poll_inline_upload(ctx);

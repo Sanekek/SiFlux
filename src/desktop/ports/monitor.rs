@@ -318,6 +318,7 @@ mod tests {
             symlink("../../drivers/ch341", interface.join("driver"))?;
             fs::write(usb.join("idVendor"), "1a86\n")?;
             fs::write(usb.join("idProduct"), "7523\n")?;
+            fs::write(usb.join("devnum"), "7\n")?;
             Ok(())
         }
         fn review(&self, baud: u32) -> Result<Review> {

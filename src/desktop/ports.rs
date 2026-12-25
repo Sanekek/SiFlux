@@ -1,10 +1,19 @@
 //! Passive Linux USB serial inventory. These fields are display hints only.
 //! Never open a tty, query a USB endpoint, or derive authority from a row.
 use crate::{Result, live::read};
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
 
 const ENTRY_LIMIT: usize = 4096;
 const PORT_LIMIT: usize = 128;
+/// Shorter serial numbers, such as `0001`, are the same on many boards.
+const OWN_SERIAL: usize = 12;
+/// How long a board with built-in USB may take to come back after a restart.
+const RECONNECT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 
 pub mod monitor;
 pub mod upload;
@@ -16,6 +25,9 @@ pub struct Port {
     pub product: u16,
     pub driver: Option<String>,
     pub serial: Option<String>,
+    /// USB place and device number, such as `3-1:14`. Connecting a board again changes it, so another
+    /// board does not pass as this one. `None` if the serial number tells boards apart.
+    pub connection: Option<String>,
 }
 
 #[derive(Default)]
@@ -29,6 +41,31 @@ pub fn discover() -> Result<Inventory> {
     static SCAN: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = SCAN.try_lock().map_err(|_| "USB inventory busy. Refresh in a moment.")?;
     scan(Path::new("/sys"))
+}
+
+/// The port to keep selected after an upload, or `None` if the board is gone. `restarted` waits for a
+/// board with built-in USB to come back on the same USB port.
+pub fn after_upload(port: &Port, restarted: bool) -> Option<Port> {
+    after_upload_at(Path::new("/sys"), port, restarted)
+}
+
+fn after_upload_at(sys: &Path, port: &Port, restarted: bool) -> Option<Port> {
+    let Some(before) = &port.connection else { return Some(port.clone()) };
+    let place = |connection: &str| connection.split_once(':').map(|(place, _)| place.to_owned());
+    let deadline = Instant::now() + RECONNECT;
+    loop {
+        // Between two connections the list is incomplete, so look again.
+        let ports = scan(sys).map(|inventory| inventory.ports).unwrap_or_default();
+        let found = ports.into_iter().find(|now| {
+            let same = now.connection == port.connection;
+            let returned = now.connection.as_deref().and_then(place) == place(before);
+            (now.vendor, now.product) == (port.vendor, port.product) && (same || restarted && returned)
+        });
+        if found.is_some() || !restarted || Instant::now() >= deadline {
+            return found;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn scan(sys: &Path) -> Result<Inventory> {
@@ -106,10 +143,17 @@ fn connection(sys: &Path, tty: String) -> Result<(Port, std::path::PathBuf, std:
         .ok()
         .and_then(|path| display_text(path.file_name()?.as_encoded_bytes()));
     let serial = read(&usb.join("serial"), 130).ok().and_then(|raw| display_text(&raw));
+    let connection = if serial.as_ref().is_some_and(|serial| serial.len() >= OWN_SERIAL) {
+        None
+    } else {
+        let number: u32 = std::str::from_utf8(&read(&usb.join("devnum"), 12)?)?.trim_end().parse()?;
+        let place = usb.file_name().and_then(|name| name.to_str()).ok_or("Missing USB location")?;
+        Some(format!("{place}:{number}"))
+    };
     if link.canonicalize()? != target {
         return Err("Port changed during discovery".into());
     }
-    Ok((Port { tty, vendor, product, driver, serial }, usb.to_owned(), target))
+    Ok((Port { tty, vendor, product, driver, serial, connection }, usb.to_owned(), target))
 }
 
 #[cfg(test)]
@@ -136,6 +180,7 @@ mod tests {
             fs::write(usb.join("idVendor"), "2341\r\n")?;
             fs::write(usb.join("idProduct"), "0043\n")?;
             fs::write(usb.join("serial"), "duplicate\n")?;
+            fs::write(usb.join("devnum"), "14\n")?;
         }
         let rows = scan(&root)?;
         assert_eq!(rows.skipped, 0);
@@ -144,6 +189,7 @@ mod tests {
         assert_eq!(rows.ports[0].driver.as_deref(), Some("cdc_acm"));
         assert_eq!(rows.ports[1].driver.as_deref(), Some("ch341"));
         assert_eq!(rows.ports[1].serial.as_deref(), Some("duplicate"));
+        assert_eq!(rows.ports[0].connection.as_deref(), Some("1-3:14"));
         assert_eq!((rows.ports[0].vendor, rows.ports[0].product), (0x2341, 0x43));
         fs::remove_file(class.join("ttyUSB0"))?;
         let usb = root.join("devices/usb1/1-3");
@@ -154,12 +200,13 @@ mod tests {
         let replacement = root.join("devices/usb1/1-2");
         let target = replacement.join("1-2:1.0/tty/ttyACM0");
         fs::create_dir_all(&target)?;
-        fs::write(replacement.join("serial"), "replacement")?;
+        fs::write(replacement.join("serial"), "0123456789AB")?;
         fs::remove_file(class.join("ttyACM0"))?;
         symlink(target, class.join("ttyACM0"))?;
         let refreshed = scan(&root)?;
         assert_eq!(refreshed.ports.len(), 1);
-        assert_eq!(refreshed.ports[0].serial.as_deref(), Some("replacement"));
+        assert_eq!(refreshed.ports[0].serial.as_deref(), Some("0123456789AB"));
+        assert!(refreshed.ports[0].connection.is_none());
         let usb = replacement;
         fs::write(usb.join("idVendor"), "bad!")?;
         assert_eq!(scan(&root)?.skipped, 1);

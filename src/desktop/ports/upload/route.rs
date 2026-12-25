@@ -122,6 +122,7 @@ mod tests {
             product,
             driver: Some("cdc_acm".into()),
             serial: None,
+            connection: None,
         };
         let payload = |board: &str, chip: Option<u16>| match chip {
             _ if ["nodemcu", "d1-mini", "esp8266"].contains(&board) => Payload::Esp8266 { image: vec![] },

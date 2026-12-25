@@ -9,6 +9,7 @@ pub struct Port {
     pub product: u16,
     pub driver: Option<String>,
     pub serial: Option<String>,
+    pub connection: Option<String>,
 }
 
 #[derive(Default)]
@@ -104,6 +105,9 @@ pub mod monitor {
         pub fn write(&mut self, _: &[u8]) -> std::result::Result<usize, WriteError> {
             match *self {}
         }
+        pub fn is_unplugged(&self) -> bool {
+            match *self {}
+        }
         pub fn check_connected(&self) -> Result<()> {
             match *self {}
         }
@@ -159,6 +163,10 @@ pub mod upload {
         pub fn acknowledge(&self) -> Result<()> {
             match *self {}
         }
+    }
+
+    pub fn after_upload(_: &Port, _: Board, _: bool) -> Option<Port> {
+        None
     }
 
     /// Nothing can have been interrupted.

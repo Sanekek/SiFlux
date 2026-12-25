@@ -15,6 +15,7 @@ fn usb_inventory_shows_partial_results_and_handles_worker_loss() {
         product: 0x43,
         driver: Some("cdc_acm".into()),
         serial: None,
+        connection: None,
     };
     assert!(tx.send(Ok(Inventory { ports: vec![port], skipped: 1, truncated: true })).is_ok());
     let labels = dialog_labels(&mut app, &ctx);
@@ -42,6 +43,7 @@ fn upload_uses_separate_build_trust() {
         product: 0x7523,
         driver: Some("ch341".into()),
         serial: None,
+        connection: None,
     });
     for board in [
         "uno",
@@ -164,6 +166,7 @@ fn destination_picker_switches_primary_action_and_serial_controls() {
         product: 0x7523,
         driver: Some("ch341".into()),
         serial: None,
+        connection: None,
     });
     let board = dialog_labels(&mut app, &ctx);
     assert!(board.contains("ttyUSB0") && board.contains("Connect to /dev/ttyUSB0 to send"), "{board}");
@@ -190,8 +193,16 @@ fn destination_menu_keeps_port_details_in_hover_text() {
         product: 0xea60,
         driver: Some("cp210x".into()),
         serial: Some("0001".into()),
+        connection: Some("3-1:14".into()),
     };
-    let missing = Port { tty: "ttyUSB1".into(), vendor: 0x1a86, product: 0x7523, driver: None, serial: None };
+    let missing = Port {
+        tty: "ttyUSB1".into(),
+        vendor: 0x1a86,
+        product: 0x7523,
+        driver: None,
+        serial: None,
+        connection: None,
+    };
     let render = |ports: Vec<Port>| {
         let mut menu = crate::device::ports::Watch::fixed(Ok(Inventory { ports, skipped: 0, truncated: false }));
         let out = ctx.run(RawInput::default(), |ctx| {

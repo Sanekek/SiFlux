@@ -565,7 +565,14 @@ fn watch_keeps_the_last_list_until_a_rescan_finishes() {
     let ctx = Context::default();
     let list = |tty: &str| {
         Ok(Inventory {
-            ports: vec![Port { tty: tty.into(), vendor: 1, product: 2, driver: Some("d".into()), serial: None }],
+            ports: vec![Port {
+                tty: tty.into(),
+                vendor: 1,
+                product: 2,
+                driver: Some("d".into()),
+                serial: None,
+                connection: None,
+            }],
             skipped: 0,
             truncated: false,
         })

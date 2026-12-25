@@ -13,11 +13,14 @@ and the CLI cannot. Linux only.
   already in use is refused. Close other serial tools first.
 - An upload binds the exact board, USB device, image hashes and flash regions.
   Any change needs a new review. Stored build trust never skips it.
-- After a disconnect nothing reopens and nothing retries. Identify the board
-  again before continuing. One exception: a board with built-in USB disconnects
-  when it restarts for an upload. The same approval lets the upload go on once,
-  only with the expected device on the same USB port within 5 seconds. The review
-  and the status line say so.
+- After a disconnect nothing reopens and nothing retries. Many boards have the same
+  USB chip, so SiFlux forgets the port: check which board it is and choose its port
+  again. A board stays chosen only if its USB serial number is its own (12 characters
+  or more).
+- One exception: a board with built-in USB disconnects when it restarts for an upload.
+  The same approval lets the upload go on once, only with the expected device on the
+  same USB port within 5 seconds. The review and the status line say so. Its port stays
+  chosen if the board comes back there within 5 seconds after the upload.
 - A failure after the uploader starts leaves the flash state **uncertain**.
 
 **Preferences → Confirm before physical upload & serial** shows the target and

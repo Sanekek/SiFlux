@@ -53,12 +53,17 @@ fn same(a: &File, b: &File) -> Result<bool> {
 impl Device {
     pub(super) fn identify(sys: &Path, selected: &Port) -> Result<Self> {
         let inventory = scan(sys)?;
-        if inventory.truncated
-            || inventory.skipped != 0
-            || !inventory.ports.contains(selected)
-            || selected.driver.is_none()
-        {
-            return Err("Incomplete or changed USB inventory. Refresh and select the board again.".into());
+        if inventory.truncated || inventory.skipped != 0 || selected.driver.is_none() {
+            return Err("The list of USB ports is incomplete. Refresh it and choose the port again.".into());
+        }
+        if !inventory.ports.contains(selected) {
+            let tty = &selected.tty;
+            return Err(if inventory.ports.iter().any(|port| port.tty == *tty) {
+                format!("A board was connected to /dev/{tty} after you chose it. Check which one it is and choose its port again.")
+            } else {
+                format!("No board is on /dev/{tty} any more. Connect it and choose its port again.")
+            }
+            .into());
         }
         if inventory.ports.iter().any(|p| {
             p.tty != selected.tty
@@ -86,6 +91,13 @@ impl Device {
             return Err("USB connection replaced. Review the board again.".into());
         }
         Ok(())
+    }
+
+    /// Whether the board left its USB port, unlike `check`, which also fails if another one joins.
+    pub(super) fn is_unplugged(&self, sys: &Path) -> bool {
+        !connection(sys, self.port.tty.clone())
+            .and_then(|(_, usb, _)| same(&directory(&usb)?, &self.usb))
+            .unwrap_or(false)
     }
 
     pub(super) fn lock_usb(&self) -> Result<()> {
@@ -118,6 +130,35 @@ impl Device {
             return Self::identify(sys, &port).map(Some);
         }
         Ok(None)
+    }
+}
+
+/// The port to keep selected after an upload, or `None` if the board is gone. `restarted` waits for a
+/// board with built-in USB to come back on the same USB port and start its sketch.
+pub fn after_upload(port: &Port, board: Board, restarted: bool) -> Option<Port> {
+    after_upload_at(Path::new(SYS), port, board, restarted)
+}
+
+fn after_upload_at(sys: &Path, port: &Port, board: Board, restarted: bool) -> Option<Port> {
+    let Some(before) = &port.connection else { return Some(port.clone()) };
+    let place = |connection: &str| connection.split_once(':').map(|(place, _)| place.to_owned());
+    let deadline = Instant::now() + RECONNECT;
+    loop {
+        // Between two connections the list is incomplete, so look again.
+        let ports = scan(sys).map(|inventory| inventory.ports).unwrap_or_default();
+        let found = ports.into_iter().find(|now| {
+            if !restarted {
+                return now == port;
+            }
+            let same_type = (now.vendor, now.product) == (port.vendor, port.product);
+            now.connection.as_deref().and_then(place) == place(before)
+                && !route::bootloader(board, now)
+                && (same_type || route::sketch(board, now))
+        });
+        if found.is_some() || !restarted || Instant::now() >= deadline {
+            return found;
+        }
+        thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -393,7 +434,7 @@ impl Upload {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::symlink, path::PathBuf, process::Command};
+    use std::{fs, os::unix::fs::symlink, path::PathBuf, process::Command, sync::atomic::AtomicU32};
 
     pub(super) const HEX: &[u8] = b":020000000102FB\n:00000001FF\n";
     pub(super) const IMAGE: &[u8] = &[1, 2];
@@ -425,6 +466,9 @@ mod tests {
             let (vendor, product) = id.split_once(':').ok_or("Missing colon")?;
             fs::write(usb.join("idVendor"), vendor)?;
             fs::write(usb.join("idProduct"), product)?;
+            // As in Linux, every connection gets another number.
+            static NUMBER: AtomicU32 = AtomicU32::new(1);
+            fs::write(usb.join("devnum"), NUMBER.fetch_add(1, Ordering::Relaxed).to_string())?;
             symlink("../../drivers/ch341", interface.join("driver"))?;
             symlink(target, self.0.join("class/tty").join(tty))?;
             Ok(())
@@ -546,6 +590,68 @@ mod tests {
     }
 
     #[test]
+    fn a_selected_port_means_one_connection_of_a_board() -> Result<()> {
+        let sys = Fake::new()?;
+        let [uno, leonardo] = ["uno", "leonardo"].map(|id| crate::boards::find(id).unwrap());
+        let review = |port: &Port| {
+            let payload = Payload::Avr { hex: HEX.to_vec(), flash: IMAGE.to_vec() };
+            Review::prepare(&sys.0, port, uno, &payload).map(|_| ())
+        };
+        let port = || scan(&sys.0).unwrap().ports.remove(0);
+
+        // Many boards have the same USB chip without a serial number, or with the same one.
+        for serial in [None, Some("0001")] {
+            sys.replace("1a86:7523", serial)?;
+            let chosen = port();
+            review(&chosen)?;
+            assert_eq!(after_upload_at(&sys.0, &chosen, uno, false).as_ref(), Some(&chosen));
+            sys.unplug()?;
+            let error = review(&chosen).unwrap_err().to_string();
+            assert!(error.contains("No board is on /dev/ttyUSB0"), "{error}");
+            assert_eq!(after_upload_at(&sys.0, &chosen, uno, false), None);
+            sys.replace("1a86:7523", serial)?;
+            let error = review(&chosen).unwrap_err().to_string();
+            assert!(error.contains("after you chose it"), "{error}");
+            assert_eq!(after_upload_at(&sys.0, &chosen, uno, false), None);
+            review(&port())?;
+        }
+        // One of its own says that it is the same board.
+        sys.replace("2341:0043", Some("7583530353835151A0B1"))?;
+        let chosen = port();
+        sys.replace("2341:0043", Some("7583530353835151A0B1"))?;
+        review(&chosen)?;
+        sys.replace("2341:0043", Some("7583530353835151A0B2"))?;
+        assert!(review(&chosen).is_err());
+
+        // The restart after an upload keeps the port selected, but only for the same board type and place.
+        const SKETCH: &str = "2341:8036";
+        sys.replace(SKETCH, None)?;
+        let chosen = port();
+        sys.replace("2341:0036", None)?;
+        let bootloader = port();
+        // It was chosen as a sketch for a Micro, as a sketch for a Leonardo, or as its bootloader.
+        let micro = Port { product: 0x8037, ..chosen.clone() };
+        for before in [&chosen, &micro, &bootloader] {
+            sys.replace("2341:0036", None)?;
+            let returned = thread::scope(|scope| {
+                scope.spawn(|| {
+                    thread::sleep(Duration::from_millis(100));
+                    sys.replace(SKETCH, None).unwrap();
+                });
+                after_upload_at(&sys.0, before, leonardo, true)
+            });
+            assert!(returned.as_ref() != Some(before) && returned == Some(port()));
+        }
+        // Not another device there, and not the same one elsewhere.
+        for (place, id) in [("1-2", "1a86:7523"), ("1-3", SKETCH)] {
+            sys.unplug()?;
+            sys.plug(place, "ttyUSB0", id)?;
+            assert_eq!(after_upload_at(&sys.0, &chosen, leonardo, true), None);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_restarted_board_is_followed_once_and_only_on_its_port() -> Result<()> {
         const SKETCH: &str = "2341:8036";
         const BOOTLOADER: &str = "2341:0036";
@@ -621,6 +727,7 @@ mod tests {
             thread::sleep(Duration::from_millis(150));
             fs::write(sys.0.join(USB).join("idVendor"), "2341").unwrap();
             symlink("../../drivers/cdc_acm", sys.0.join(USB).join("1-2:1.0/driver")).unwrap();
+            fs::write(sys.0.join(USB).join("devnum"), "99").unwrap();
             fs::write(sys.0.join(USB).join("idProduct"), "0036").unwrap();
         })?;
         result?;

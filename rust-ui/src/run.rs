@@ -183,7 +183,7 @@ pub struct Monitor {
     pub firmware: Option<Arc<embedded_lab::desktop::ports::upload::Firmware>>,
     /// The files of a build for an added board, the best one first.
     pub program: Arc<Vec<embedded_lab::desktop::ProgramFile>>,
-    physical: Option<crate::device::serial::Physical>,
+    pub(crate) physical: Option<crate::device::serial::Physical>,
     pub connect_requested: bool,
     pub(crate) analyzer: analyzer::Analyzer,
     pub contacts: Contacts,

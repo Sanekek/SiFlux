@@ -22,7 +22,7 @@ emulated Wiring target through the Linux PTY relay. The pinned esptool 5.3.1
 verified four regions on one classic ESP32 below. The Linux operator path uses one
 exclusive descriptor and a single-use grant. The [Mega bench sketch](../fixtures/bench/mega-upload.ino)
 requests D13 at 2 Hz and emits a marker at 115200 baud. Mega 2560 is additional
-coverage. Physical Uno and exact ESP32 board revision remain open.
+coverage. The exact ESP32 board revision remains open.
 One ESP32 passed idle unplug recovery below.
 
 **First Mega upload · 2026-12-19, Linux x86-64.** The operator identified a
@@ -546,3 +546,57 @@ and AVRDUDE 8.0.0-arduino1:
 The GUI was not used.
 
 - Full sketch, HEX SHA-256 `6c3f7fc3eae16e5bd915c2ee74fa3af4980bd743f61acdfe0dbaaceab531d0c2`
+
+**Uno: uploads, serial and unplugging · 2026-12-25, Linux x86-64.** An Uno with a
+CH340 bridge (`1a86:7523`, `ch341`) on USB 3-1, without wires. A temporary program used
+the review, upload and serial monitor of the Rust engine with Arduino AVR 1.8.8 and
+AVRDUDE 8.0.0-arduino1:
+
+| Case | Result |
+|---|---|
+| [Upload sketch](../fixtures/bench/nano-upload.ino) of the Nano | Verified 1,972 bytes in 3.1 s. The marker arrived |
+| [Full sketch](../fixtures/bench/uno-full.ino), all 32,256 bytes | Verified in 27 s. No error in the padding, and `hello µ 456` came back. Two more bytes are refused by the build |
+| [Serial sketch](../fixtures/bench/uno-serial.ino) at 14 speeds from 300 to 2,000,000 baud | Text came back at each. 5,000 lines arrived complete at 115200, 500000 and 1000000 |
+| The same at 230400, 460800 and 921600 baud | Nothing usable. An Uno cannot make these speeds |
+| Board set to Mega 2560, Nano (Old Bootloader), NodeMCU or ESP32 | No answer, nothing written, after 2 to 6 s |
+| Board set to Leonardo | Refused in the review |
+| Port already open, or approval older than 30 s | Refused |
+| Cancel at 45% of another sketch | Uncertain. The old sketch was gone. The next upload worked |
+| Cable pulled while writing, and while verifying | Uncertain, no retry. The next upload worked |
+| Cable pulled with the monitor open | Closed. Sending was refused |
+| Approval from before the cable was pulled | Refused |
+
+In the GUI an upload, the serial monitor, an upload with the monitor open and pulling
+the cable during both worked. After closing SiFlux during an upload, the next start
+showed **Upload interrupted**. The board then got its earlier flash back, compared byte
+for byte.
+
+These runs found that the port stayed chosen after a replug, that the monitor showed old
+bytes and had no 250000 baud, and that one upload had two sizes. All are fixed. The
+serial runs were repeated after that, and the cable was pulled three times in the GUI:
+
+| Cable pulled | Result |
+|---|---|
+| With the monitor open | The status bar said so and the port was cleared. **Upload** asked for a port |
+| During an upload | Uncertain, no retry, and the port was cleared. After choosing it again the upload was verified |
+| While nothing ran | **Upload** refused the replugged board until its port was chosen again |
+
+- Full sketch, HEX SHA-256 `8c265c3caf25c3c30faa2ddd7a6295042a12739a91e986e6ef4933949664621c`
+- Serial sketch, HEX SHA-256 `e239f0eaf6db713bfd19ff559aef7d7085ef265c911426dcb25d379c39e92199`
+
+**The AVR simulator against an Uno · 2026-12-25.** The same Uno and the simulator ran the
+same programs and printed what they saw:
+
+| Sketch | Same | Different (Uno, simulator) |
+|---|---|---|
+| [Chip](../fixtures/bench/uno-chip.ino) | 23 instructions with all operands and flags, 7 `float` results, 23 cycle counts from `digitalWrite` to `sin` | `delay(100)` in steps of 4 µs: 25001, 25002. 40 characters on serial: 852, 851. The 1.1 V reference: 220, 225 |
+| [Pins](../fixtures/bench/uno-pins.ino) | Every pin, pull-up, interrupt, sleep, SPI and I2C result | PWM and `tone()` by up to 4 µs. 4 EEPROM writes: 13.3 ms, 13.6 ms. 1.024 s of watchdog: 1.054 s, 1.024 s. Waiting for 500 `millis()`: 498.7 ms, 500.7 ms, probably by when the wait began |
+| [Capture](../fixtures/bench/uno-capture.ino) | Everything | |
+
+- The watchdog, the EEPROM and the 1.1 V reference differ from chip to chip. The
+  datasheet allows more than was measured.
+- The first run differed in input capture, clock pins, the noise canceler, `ICR1` and SPI
+  without a device. The simulator was changed to match, and the table shows the result.
+- 30 s on the clock of the Uno took 29.9991 s.
+- The [analog sketch](../fixtures/bench/uno-analog.ino) ran only on the Uno. Each analog
+  input read 0 when low, 1023 when high and 1022 or 1023 with its pull-up.

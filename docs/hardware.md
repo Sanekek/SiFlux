@@ -145,6 +145,8 @@ refresh the ports, identify the board and upload a known-good build.
 - The last 1 MiB is kept. Older bytes are counted as omitted.
 - What a USB-UART chip received before the monitor opened is dropped. It is old and
   was often sent at another speed.
+- An Uno, Nano or Mega with 16 MHz cannot make 230400, 460800 and 921600 baud. Use
+  115200, 250000, 500000 or 1000000.
 - **RX exceeded baud rate** means more bytes arrived than the baud rate allows.
   A tested CP2102 repeated old records on open. Check record numbers before
   trusting counts, or let the sketch send only on request, as in the
@@ -157,6 +159,7 @@ Details, hashes and run IDs are in the [bench log](bench-log.md).
 | Board | Passed | Open |
 | --- | --- | --- |
 | Mega 2560, CH341 | Verified uploads up to 251 KB, wrong processor, two-way serial, D13 seen blinking | GUI run, D13 measurement |
+| Uno, CH340 | Verified uploads up to the full flash, wrong boards, cancel, unplug, two-way serial at 14 speeds, GUI run | An Uno with Arduino's own USB chip |
 | Nano, ATmega328P with the new bootloader, CH340 | Verified uploads, two-way serial, D13 seen blinking | GUI run, old bootloader, ATmega168 |
 | ESP32-D0WD-V3, CP2102 | Verified uploads, two-way serial, handoff, cancel, unplug, crash recovery | Exact PCB revision, independent readback |
 | ESP32-S3-WROOM-1 N16R8, built-in USB | Verified uploads, wrong boards, cancel, two-way serial, GUI run. PSRAM, flash and app space [settings](desktop.md#board-settings) | Reconnect and unplug during an upload, a USB-UART chip, 32 MB and OPI flash, QSPI PSRAM |
@@ -164,7 +167,6 @@ Details, hashes and run IDs are in the [bench log](bench-log.md).
 | Leonardo, Micro | AVRDUDE against a simulated bootloader | Everything on a real board |
 | ESP8266: NodeMCU, FT232R | Verified uploads, wrong boards, cancel, two-way serial, LED seen blinking | GUI run, unplug during an upload |
 | ESP8266: D1 mini, module on an adapter | Their settings on the NodeMCU | Everything on such a board |
-| Uno | | Everything |
 | Added AVR boards | AVRDUDE against simulated bootloaders, for each protocol | Everything on a real board |
 
 The [bench sketches](../fixtures/bench) reproduce these runs on unwired boards.

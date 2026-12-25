@@ -32,7 +32,7 @@ install by hand.
 | Board | Versions | Clock | Real board |
 | --- | --- | --- | --- |
 | Arduino Uno | ATmega328P | 16 MHz | No |
-| Arduino Nano | ATmega328P, ATmega328P (Old Bootloader), ATmega168 | 16 MHz | No |
+| Arduino Nano | ATmega328P, ATmega328P (Old Bootloader), ATmega168 | 16 MHz | Yes, ATmega328P |
 | Arduino Mega | ATmega2560, ATmega1280 | 16 MHz | Yes, ATmega2560 |
 | Arduino Leonardo | ATmega32U4 | 16 MHz | No |
 | Arduino Micro | ATmega32U4 | 16 MHz | No |
@@ -77,7 +77,7 @@ explained in the [desktop guide](desktop.md#board-settings).
 
 | Board | Pins in the wiring | Real board |
 | --- | --- | --- |
-| NodeMCU 1.0 | [Printed names](simulation.md#esp8266-pins) | No |
+| NodeMCU 1.0 | [Printed names](simulation.md#esp8266-pins) | Yes |
 | LOLIN (WEMOS) D1 mini | Printed names | No |
 | Generic ESP8266 Module | GPIO numbers | No |
 

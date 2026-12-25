@@ -40,7 +40,7 @@ command-line assistants and ESP32.
 Agreed on 2026-12-24, in this order. One pull request each.
 
 1. ESP8266 (NodeMCU, D1 mini, generic). Builds, [wiring](simulation.md#esp8266-pins)
-   and [uploads](hardware.md#esp8266) are done. A test on a real board is missing.
+   and [uploads](hardware.md#esp8266) are done and tested on a NodeMCU. A D1 mini and a module are missing.
 2. [Small ESP32 boards](simulation.md#small-esp32-boards) (SuperMini, XIAO, Nano ESP32)
    are done. A test on real boards is missing.
 3. [Boards from Arduino's signed list or a link](setup.md#more-boards), without

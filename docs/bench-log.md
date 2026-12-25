@@ -491,3 +491,41 @@ The board never left USB, so the reconnect was not needed. The GUI built and
 uploaded a sketch, showed its output in the serial monitor, and warned after it was
 closed during an upload. Afterwards the board got its earlier 16 MB back, verified
 by esptool, and started its earlier program.
+
+**Uploads to a Nano · 2026-12-25, Linux x86-64.** A Nano with a CH340 bridge
+(`1a86:7523`, `ch341`) on USB 3-2. A temporary program used the review, upload and
+serial monitor of the Rust engine with Arduino AVR 1.8.8 and AVRDUDE 8.0.0-arduino1:
+
+| Case | Result |
+|---|---|
+| [Upload sketch](../fixtures/bench/nano-upload.ino) for ATmega328P | Verified 1,972 bytes in 3.4 s. The marker arrived at 115200 baud |
+| The same for ATmega328P (Old Bootloader) | Verified too, although this board has the new bootloader. SiFlux used 115200 baud for every classic AVR board |
+| [Echo sketch](../fixtures/bench/nano-echo.ino) for ATmega328P | Verified 3,604 bytes in 4.6 s. `hello 123` came back at 9600 baud. The operator saw the two short flashes and the pause |
+| Upload sketch for ATmega328P, with the speed of each bootloader | Verified in 3.2 s. The marker arrived |
+| The same for ATmega328P (Old Bootloader) | AVRDUDE got no answer at 57600 baud and stopped before writing |
+
+The last two runs had the fix for the speed. No board with a bootloader for 57600 or
+19200 baud was tested, and the GUI was not used.
+
+- Upload sketch, HEX SHA-256 `094c4cf7cd11a8e995ea56e1d7923b468987cdbfceb67567d8ab6b2e2573e275`
+- Echo sketch, HEX SHA-256 `a4438dcd689898b78a4b2e903512b6e8372dc552dfd65a2634dd976c967ccd60`
+
+**First uploads to an ESP8266 · 2026-12-25, Linux x86-64.** A NodeMCU with an ESP-12E
+module and an FT232R bridge (`0403:6001`, `ftdi_sio`) on USB 3-1, without wires. A
+temporary program used the review, upload and serial monitor of the Rust engine with
+Arduino-ESP8266 3.1.2 and its esptool 3.0 at 115200 baud:
+
+| Case | Result |
+|---|---|
+| [Echo sketch](../fixtures/bench/esp8266-echo.ino) | Verified 271,088 bytes in 20 s. `hello µ 123` came back. The chip reported 4 MB flash. The operator saw the two short flashes and the pause |
+| Upload with the board set to ESP32 | esptool 5.3.1 stopped before writing: "This chip is ESP8266, not ESP32" |
+| Upload with the board set to Uno | AVRDUDE got no answer and stopped after 51 s |
+| Cancel after 12 s of the next sketch | Uncertain. The next upload worked |
+| [Files sketch](../fixtures/bench/esp8266-files.ino) | Verified 828,080 bytes in 70 s. The sketch read its 512 KB of padding back without an error, and wrote and read a file |
+| Echo sketch with the settings of the generic module and the D1 mini | Verified in 20 s each. Serial worked both ways |
+
+Afterwards the board got its earlier 4 MB back, verified by esptool. The GUI was not
+used, and no D1 mini or bare module was tested.
+
+- Echo sketch, flash SHA-256 `f043a81b46c3466197b5fb7adc8f21d0f22658cd90297b09e79b6cee4a5b3028`
+- Files sketch, flash SHA-256 `694005bd92516cbe358c525e0756ef7c07d41263ce57c72289821a68629c6d51`

@@ -119,11 +119,13 @@ Details, hashes and run IDs are in the [bench log](bench-log.md).
 | Board | Passed | Open |
 | --- | --- | --- |
 | Mega 2560, CH341 | One verified upload and serial marker | GUI run, D13 measurement |
+| Nano, ATmega328P with the new bootloader, CH340 | Verified uploads, two-way serial, D13 seen blinking | GUI run, old bootloader, ATmega168 |
 | ESP32-D0WD-V3, CP2102 | Verified uploads, two-way serial, handoff, cancel, unplug, crash recovery | Exact PCB revision, independent readback |
 | ESP32-S3-WROOM-1 N16R8, built-in USB | Verified uploads, wrong boards, cancel, two-way serial, GUI run. PSRAM, flash and app space [settings](desktop.md#board-settings) | Reconnect and unplug during an upload, a USB-UART chip, 32 MB and OPI flash, QSPI PSRAM |
 | SuperMini, XIAO, Nano ESP32 | Builds and simulation only | Everything on a real board |
 | Leonardo, Micro | AVRDUDE against a simulated bootloader | Everything on a real board |
-| ESP8266: NodeMCU, D1 mini, generic | esptool against a simulated chip | Everything on a real board |
+| ESP8266: NodeMCU, FT232R | Verified uploads, wrong boards, cancel, two-way serial, LED seen blinking | GUI run, unplug during an upload |
+| ESP8266: D1 mini, module on an adapter | Their settings on the NodeMCU | Everything on such a board |
 | Uno | | Everything |
 
 The [bench sketches](../fixtures/bench) reproduce these runs on unwired boards.

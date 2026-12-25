@@ -131,7 +131,10 @@ fn local_providers_detect_models_and_reply_through_the_same_review() {
         text_shapes(out).find(|(text, ..)| text == label).unwrap_or_else(|| panic!("missing {label}")).1
     };
     frame(&mut app, &ctx, vec![]);
-    let title = find(frame(&mut app, &ctx, vec![]), "Codex▾");
+    let title = text_shapes(frame(&mut app, &ctx, vec![]))
+        .find(|(text, rect, _)| text == "Codex" && rect.top() < 100.)
+        .expect("missing Codex header button")
+        .1;
     click(&mut app, &ctx, title.center());
     let option = find(frame(&mut app, &ctx, vec![]), "Ollama");
     click(&mut app, &ctx, option.center());
@@ -216,7 +219,7 @@ fn external_apps_are_set_up_from_the_provider_menu_or_preferences() {
     app.bridge.runtime = Some(runtime);
     let provider = app.agent.provider;
     let open = |app: &mut App| {
-        dialog_click(app, &ctx, &format!("{}▾", provider.label()));
+        dialog_click(app, &ctx, provider.label());
         let shown = dialog_labels(app, &ctx);
         assert!(shown.contains("EXTERNAL APPS"), "{shown}");
         dialog_click(app, &ctx, "Claude Desktop, Cursor…");
@@ -378,7 +381,7 @@ fn command_line_agents_are_offered_only_when_installed() {
         text_shapes(out).find(|(text, ..)| text == label).unwrap_or_else(|| panic!("missing {label}")).1
     };
     // Opening the menu checks the fixed package paths once.
-    let title = find(frame(&mut app, &ctx, vec![]), "Codex▾");
+    let title = find(frame(&mut app, &ctx, vec![]), "Codex");
     click(&mut app, &ctx, title.center());
     let expected = Provider::ALL.iter().copied().filter(|p| !p.installed()).collect::<Vec<_>>();
     assert_eq!(app.agent.missing, expected);
@@ -608,7 +611,7 @@ fn chat_workbench_rail_groups_providers_filters_models_and_copies_replies() {
         text_shapes(out).find(|(text, ..)| text == label).unwrap_or_else(|| panic!("missing {label}")).1
     };
     // Provider menu groups backends into CLI Agents, Local Servers, and Cloud API.
-    let title = find(frame(&mut app, &ctx, vec![]), "Codex▾");
+    let title = find(frame(&mut app, &ctx, vec![]), "Codex");
     click(&mut app, &ctx, title.center());
     let menu = labels(frame(&mut app, &ctx, vec![]));
     for heading in ["CLI AGENTS", "LOCAL SERVERS", "CLOUD API"] {
@@ -645,29 +648,52 @@ fn chat_workbench_rail_groups_providers_filters_models_and_copies_replies() {
     click(&mut app, &ctx, pos2(opus.right() + 100., opus.center().y));
     assert_eq!(app.agent.model_name().as_deref(), Some("anthropic/claude-opus-5-5"));
 
-    // Segmented Agent/Chat toggle on left, Turbo + AGENTS.md on right, and a copy button below assistant messages.
+    // Unified composer: context strip above the prompt (board, sketch, AGENTS.md),
+    // Agent/Chat + model + Auto in the footer, and inline copy button in the reply header.
     let out = frame(&mut app, &ctx, vec![]);
     let agent_rect = find(out.clone(), "Agent");
-    let turbo = find(out.clone(), "Turbo");
-    let agents_md = text_shapes(out)
+    let auto_rect = find(out.clone(), "Auto");
+    let agents_md = text_shapes(out.clone())
         .filter(|(text, rect, _)| text == "AGENTS.md" && rect.left() > agent_rect.left())
         .map(|(_, rect, _)| rect)
         .next()
         .expect("missing chat AGENTS.md button");
-    assert!(turbo.left() > agent_rect.right() && agents_md.left() > turbo.right());
-    click(&mut app, &ctx, turbo.center());
+    assert!(agents_md.bottom() < agent_rect.top(), "AGENTS.md lives in the context strip above footer");
+    assert!(auto_rect.left() > agent_rect.right());
+    assert!(labels(out).contains("Uno"));
+    click(&mut app, &ctx, auto_rect.center());
     assert!(app.agent.turbo);
-    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Turbo ON"));
+    let active_auto = frame(&mut app, &ctx, vec![]);
+    assert!(
+        active_auto
+            .shapes
+            .iter()
+            .any(|shape| matches!(&shape.shape, Shape::Rect(r) if r.fill == theme::rgb(0x2d261d))),
+        "Auto button should show amber highlight when active"
+    );
     app.agent.messages = vec![("You".into(), "Ping".into()), ("OpenRouter".into(), "Pong from assistant".into())];
     frame(&mut app, &ctx, vec![]);
     let out = frame(&mut app, &ctx, vec![]);
     let reply = find(out.clone(), "Pong from assistant");
-    let copy = out.shapes.iter().find_map(|shape| match &shape.shape {
-        Shape::Rect(r) if r.rect.size() == vec2(28., 24.) && r.rect.top() >= reply.bottom() => Some(r.rect),
-        _ => None,
-    });
-    let copy = copy.expect("missing copy button");
-    assert!(copy.left() > reply.right() && copy.top() < reply.bottom() + 12., "{copy:?} {reply:?}");
+    let role_header = text_shapes(out.clone())
+        .filter(|(text, rect, _)| text == "OpenRouter" && rect.bottom() <= reply.top() + 4.)
+        .last()
+        .expect("missing OpenRouter reply header")
+        .1;
+    let copy = out
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            Shape::Rect(r)
+                if (r.rect.size() - vec2(7., 8.5)).length() < 0.5
+                    && r.rect.left() > role_header.right()
+                    && (r.rect.center().y - role_header.center().y).abs() < 12. =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("missing copy button in reply header");
     let [moved, press, release] = click_events(copy.center());
     frame(&mut app, &ctx, vec![moved]);
     frame(&mut app, &ctx, vec![press]);
@@ -956,7 +982,8 @@ fn composer_model_and_effort_menus() {
     click(&mut app, &ctx, pos2(1110., 680.));
     frame(&mut app, &ctx, vec![Event::Text("hello".into())]);
     app.agent.scripted = Some(answer().to_string());
-    let send = find(frame(&mut app, &ctx, vec![]), "Send");
+    frame(&mut app, &ctx, vec![]);
+    let send = ctx.read_response(Id::new(("chat", "send"))).expect("missing chat send button").rect;
     click(&mut app, &ctx, send.center());
     assert!(app.agent.busy());
     finish_reply(&mut app, &ctx);
@@ -1059,4 +1086,41 @@ fn limit_refresh_preserves_active_chat_and_composer() {
     finish_reply(&mut app, &ctx);
     assert_eq!(app.agent.messages[2].1, "follow up");
     assert_eq!(app.agent.messages.len(), 4);
+}
+
+#[test]
+fn narrow_chat_panel_avoids_header_context_and_footer_overlap() {
+    use crate::assistant::provider::Provider;
+    let (_fixture, mut app, ctx) = desktop();
+    app.panes.layout.right_width = Some(262.);
+    app.select_board(named("esp32s3")).unwrap();
+    app.agent.select(Provider::OpenRouter);
+    frame(&mut app, &ctx, vec![]);
+    let out = frame(&mut app, &ctx, vec![]);
+    let api_key =
+        text_shapes(out.clone()).find(|(text, ..)| text == "API key").expect("missing API key header button").1;
+    let provider_text = text_shapes(out.clone())
+        .find(|(text, rect, _)| text.starts_with("Op") && rect.top() < 100.)
+        .expect("missing provider label")
+        .1;
+    assert!(provider_text.right() < api_key.left(), "provider label must not overlap API key");
+
+    let agents_md = text_shapes(out.clone())
+        .filter(|(text, rect, _)| text == "AGENTS.md" && rect.left() > 900.)
+        .map(|(_, rect, _)| rect)
+        .next()
+        .expect("missing chat AGENTS.md link");
+    let board_chip = text_shapes(out)
+        .find(|(text, rect, _)| {
+            text.starts_with("ESP32-S3") && (rect.center().y - agents_md.center().y).abs() < 10.
+        })
+        .expect("missing board context chip")
+        .1;
+    assert!(board_chip.right() < agents_md.left(), "long board chip must not overlap AGENTS.md");
+
+    let auto = ctx.read_response(Id::new(("chat", "auto"))).expect("missing compact Auto button").rect;
+    let send = ctx.read_response(Id::new(("chat", "send"))).expect("missing Send button").rect;
+    assert!(auto.right() <= send.left(), "compact Auto button must sit left of Send");
+    click(&mut app, &ctx, auto.center());
+    assert!(app.agent.turbo);
 }

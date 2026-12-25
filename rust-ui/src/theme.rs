@@ -315,6 +315,8 @@ pub enum ChatBtnStyle {
     Default,
     /// Like `Default`, but fainter until the pointer is over it.
     Dim,
+    /// Transparent at rest with crisp foreground text; subtle fill on hover.
+    Ghost,
     Quiet,
     Primary,
     Amber,
@@ -325,7 +327,7 @@ impl ChatBtnStyle {
     pub fn colors(self, hovered: bool, active: bool, enabled: bool) -> (Color32, Stroke, Color32) {
         if !enabled {
             return match self {
-                Self::Quiet => (Color32::TRANSPARENT, Stroke::NONE, rgb(0x6c6e74)),
+                Self::Ghost | Self::Quiet => (Color32::TRANSPARENT, Stroke::NONE, rgb(0x6c6e74)),
                 _ => (rgb(0x1f2023), Stroke::new(1_f32, rgb(0x323438)), rgb(0x6c6e74)),
             };
         }
@@ -341,11 +343,13 @@ impl ChatBtnStyle {
                     (rgb(0x27282c), BUTTON_BORDER, INK)
                 }
             }
-            Self::Quiet => {
+            Self::Ghost | Self::Quiet => {
                 if active {
-                    (rgb(0x323439), Stroke::new(1_f32, rgb(0x52555c)), Color32::WHITE)
+                    (rgb(0x2e3036), Stroke::new(1_f32, rgb(0x4b4e56)), Color32::WHITE)
                 } else if hovered {
-                    (rgb(0x2b2d31), BUTTON_BORDER, INK)
+                    (rgb(0x26282d), Stroke::new(1_f32, rgb(0x3a3c42)), Color32::WHITE)
+                } else if self == Self::Ghost {
+                    (Color32::TRANSPARENT, Stroke::NONE, INK)
                 } else {
                     (Color32::TRANSPARENT, Stroke::NONE, MUTED)
                 }
@@ -457,14 +461,11 @@ pub fn paint_chat_icon(p: &Painter, center: Pos2, icon: ChatIcon, color: Color32
     match icon {
         ChatIcon::Provider(provider) => paint_provider_icon(p, center, HEADER_ICON, provider, true),
         ChatIcon::Send => {
-            // Crisp Enter/return arrow symbol (↵).
+            // Crisp upward arrow for the compact composer send button.
             let stroke = Stroke::new(1.5_f32, color);
-            p.add(Shape::line(
-                vec![center + vec2(4.2, -3.5), center + vec2(4.2, 1.5), center + vec2(-4.0, 1.5)],
-                stroke,
-            ));
-            p.line_segment([center + vec2(-4.0, 1.5), center + vec2(-1.4, -1.1)], stroke);
-            p.line_segment([center + vec2(-4.0, 1.5), center + vec2(-1.4, 4.1)], stroke);
+            p.line_segment([center + vec2(0., 4.5), center + vec2(0., -4.2)], stroke);
+            p.line_segment([center + vec2(-3.5, -0.7), center + vec2(0., -4.2)], stroke);
+            p.line_segment([center + vec2(3.5, -0.7), center + vec2(0., -4.2)], stroke);
         }
         ChatIcon::Stop => {
             p.rect_filled(Rect::from_center_size(center, vec2(8.0, 8.0)), 1.5, color);
@@ -581,6 +582,93 @@ pub fn fit_label(p: &Painter, text: &str, font: &FontId, max_width: f32) -> Stri
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn chat_button_with(
+    ui: &mut Ui,
+    id: Option<Id>,
+    label: &str,
+    style: ChatBtnStyle,
+    enabled: bool,
+    height: f32,
+    icon: Option<ChatIcon>,
+    chevron: bool,
+    width_limit: Option<f32>,
+    compact: bool,
+) -> Response {
+    let font = FontId::monospace(if compact { 11.5 } else { 13. });
+    let pad_x = if compact { 5. } else { 9. };
+    let provider_icon = if compact { 15. } else { HEADER_ICON };
+    let (icon_w, icon_x) = match icon {
+        Some(ChatIcon::Provider(_)) => (provider_icon + 3., provider_icon / 2.),
+        Some(_) if compact => (11., 5.),
+        Some(_) => (14., 5.5),
+        None => (0., 0.),
+    };
+    let chev_w = if chevron { if compact { 11. } else { 14. } } else { 0. };
+    let has_text = !label.is_empty();
+    let text_gap = if icon.is_some() && has_text { if compact { 3. } else { 4. } } else { 0. };
+    let min_w = if compact { 24. } else { 28. };
+    let text_w =
+        if has_text { ui.painter().layout_no_wrap(label.to_owned(), font.clone(), INK).size().x } else { 0. };
+    let natural_w =
+        if has_text { (text_w + pad_x * 2. + icon_w + text_gap + chev_w).ceil() } else { height.max(min_w) };
+    let width = width_limit.map_or(natural_w, |m| natural_w.min(m).max(min_w));
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, mut res) = match id {
+        Some(id) => {
+            let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+            let res = ui.interact(rect, id, sense);
+            (rect, res)
+        }
+        None => ui.allocate_exact_size(vec2(width, height), sense),
+    };
+    if enabled {
+        res = res.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    let hovered = enabled && (res.hovered() || res.has_focus());
+    let active = enabled && res.is_pointer_button_down_on();
+    let (fill, stroke, fg) = style.colors(hovered, active, enabled);
+    let p = ui.painter();
+    let radius = if compact { 3. } else { 2. };
+    if fill != Color32::TRANSPARENT || stroke != Stroke::NONE {
+        p.rect(rect, radius, fill, stroke, StrokeKind::Inside);
+    }
+    let mut left = rect.left() + pad_x;
+    if let Some(ic) = icon {
+        let center = if has_text { pos2(left + icon_x, rect.center().y) } else { rect.center() };
+        match ic {
+            ChatIcon::Provider(provider) => paint_provider_icon(p, center, provider_icon, provider, true),
+            other => paint_chat_icon(p, center, other, fg),
+        }
+        left += icon_w + text_gap;
+    }
+    let right = rect.right() - pad_x - chev_w;
+    if chevron {
+        let chev_color = if !enabled {
+            rgb(0x6c6e74)
+        } else if hovered {
+            INK
+        } else {
+            MUTED
+        };
+        paint_chevron_down(
+            p,
+            pos2(rect.right() - pad_x - if compact { 3. } else { 3.5 }, rect.center().y),
+            chev_color,
+        );
+    }
+    if has_text {
+        let avail = (right - left).max(8.);
+        let shown = fit_label(p, label, &font, avail);
+        let text_rect = Rect::from_min_max(pos2(left, rect.top()), pos2(right.max(left + 8.), rect.bottom()));
+        let clip = text_rect.intersect(ui.clip_rect());
+        let galley = p.layout_no_wrap(shown, font, fg);
+        let pos = pos2(left, rect.center().y - galley.size().y * 0.5);
+        p.with_clip_rect(clip).galley(pos, galley, fg);
+    }
+    res
+}
+
 /// Renders a crisp, native-scale (13pt) chat button with consistent hover glow,
 /// optional leading vector icon, optional trailing dropdown chevron, and
 /// guaranteed non-clipping text truncation.
@@ -595,60 +683,49 @@ pub fn chat_button(
     chevron: bool,
     width_limit: Option<f32>,
 ) -> Response {
-    let font = FontId::monospace(13.);
-    let pad_x = 9.;
-    let (icon_w, icon_x) = match icon {
-        Some(ChatIcon::Provider(_)) => (HEADER_ICON + 3., HEADER_ICON / 2.),
-        Some(_) => (14., 5.5),
-        None => (0., 0.),
-    };
-    let chev_w = if chevron { 14. } else { 0. };
-    let has_text = !label.is_empty();
-    let text_gap = if icon.is_some() && has_text { 4. } else { 0. };
-    let text_w =
-        if has_text { ui.painter().layout_no_wrap(label.to_owned(), font.clone(), INK).size().x } else { 0. };
-    let natural_w =
-        if has_text { (text_w + pad_x * 2. + icon_w + text_gap + chev_w).ceil() } else { height.max(28.) };
-    let width = width_limit.map_or(natural_w, |m| natural_w.min(m).max(28.));
-    let (rect, mut res) =
-        ui.allocate_exact_size(vec2(width, height), if enabled { Sense::click() } else { Sense::hover() });
-    if enabled {
-        res = res.on_hover_cursor(CursorIcon::PointingHand);
-    }
-    let hovered = enabled && (res.hovered() || res.has_focus());
-    let active = enabled && res.is_pointer_button_down_on();
-    let (fill, stroke, fg) = style.colors(hovered, active, enabled);
-    let p = ui.painter();
-    if fill != Color32::TRANSPARENT || stroke != Stroke::NONE {
-        p.rect(rect, 2., fill, stroke, StrokeKind::Inside);
-    }
-    let mut left = rect.left() + pad_x;
-    if let Some(ic) = icon {
-        let center = if has_text { pos2(left + icon_x, rect.center().y) } else { rect.center() };
-        paint_chat_icon(p, center, ic, fg);
-        left += icon_w + text_gap;
-    }
-    let right = rect.right() - pad_x - chev_w;
-    if chevron {
-        let chev_color = if !enabled {
-            rgb(0x6c6e74)
-        } else if hovered {
-            INK
-        } else {
-            MUTED
-        };
-        paint_chevron_down(p, pos2(rect.right() - pad_x - 3.5, rect.center().y), chev_color);
-    }
-    if has_text {
-        let avail = (right - left).max(8.);
-        let shown = fit_label(p, label, &font, avail);
-        let text_rect = Rect::from_min_max(pos2(left, rect.top()), pos2(right.max(left + 8.), rect.bottom()));
-        let clip = text_rect.intersect(ui.clip_rect());
-        let galley = p.layout_no_wrap(shown, font, fg);
-        let pos = pos2(left, rect.center().y - galley.size().y * 0.5);
-        p.with_clip_rect(clip).galley(pos, galley, fg);
-    }
-    res
+    chat_button_with(ui, None, label, style, enabled, height, icon, chevron, width_limit, false)
+}
+
+/// Compact 11.5pt button for the composer footer bar and tight headers so the
+/// model selector, mode toggle, Auto switch, and Send icon fit cleanly.
+#[allow(clippy::too_many_arguments)]
+pub fn chat_footer_button(
+    ui: &mut Ui,
+    label: &str,
+    style: ChatBtnStyle,
+    enabled: bool,
+    height: f32,
+    icon: Option<ChatIcon>,
+    chevron: bool,
+    width_limit: Option<f32>,
+) -> Response {
+    chat_button_with(ui, None, label, style, enabled, height, icon, chevron, width_limit, true)
+}
+
+/// Compact button with an explicit [`Id`] so callers and tests can locate it cleanly.
+#[allow(clippy::too_many_arguments)]
+pub fn chat_footer_button_id(
+    ui: &mut Ui,
+    id: Id,
+    label: &str,
+    style: ChatBtnStyle,
+    enabled: bool,
+    height: f32,
+    icon: Option<ChatIcon>,
+    chevron: bool,
+    width_limit: Option<f32>,
+) -> Response {
+    chat_button_with(ui, Some(id), label, style, enabled, height, icon, chevron, width_limit, true)
+}
+
+/// Slightly cool-tinted popup frame for assistant menus (provider, model,
+/// chat history) so they stand out cleanly against the neutral workbench.
+pub fn chat_popup_frame(style: &Style) -> Frame {
+    let mut frame = Frame::popup(style);
+    frame.fill = rgb(0x1b1e25);
+    frame.stroke = Stroke::new(1_f32, rgb(0x394052));
+    frame.corner_radius = 4.into();
+    frame
 }
 
 /// Full-width interactive row for provider, model, and reasoning popups.
@@ -672,16 +749,23 @@ pub fn chat_menu_row(
     let hovered = enabled && (res.hovered() || res.has_focus());
     let p = ui.painter();
     let (fill, stroke) = if selected {
-        (rgb(0x1f3632), Stroke::new(1_f32, rgb(0x367b70)))
+        (rgb(0x252b38), Stroke::new(1_f32, rgb(0x404b62)))
     } else if hovered {
-        (rgb(0x2d2f34), Stroke::new(1_f32, rgb(0x454649)))
+        (rgb(0x222631), Stroke::new(1_f32, rgb(0x363d4d)))
     } else {
         (Color32::TRANSPARENT, Stroke::NONE)
     };
     if fill != Color32::TRANSPARENT || stroke != Stroke::NONE {
-        p.rect(rect, 2., fill, stroke, StrokeKind::Inside);
+        p.rect(rect, 3., fill, stroke, StrokeKind::Inside);
     }
-    let mut left = rect.left() + 8.;
+    if selected {
+        let bar = Rect::from_min_max(
+            pos2(rect.left() + 1., rect.top() + 5.),
+            pos2(rect.left() + 3., rect.bottom() - 5.),
+        );
+        p.rect_filled(bar, 1., SIM);
+    }
+    let mut left = rect.left() + 9.;
     if let Some(icon) = icon {
         let center = pos2(left + MENU_ICON / 2., rect.center().y);
         match icon {
@@ -692,7 +776,7 @@ pub fn chat_menu_row(
     }
     let mut right = rect.right() - 8.;
     if check_right && selected {
-        paint_checkmark(p, pos2(right - 5., rect.center().y), TEAL);
+        paint_checkmark(p, pos2(right - 5., rect.center().y), SIM);
         right -= 16.;
     } else if let Some((meta_text, meta_color)) = meta {
         let meta_galley = p.layout_no_wrap(meta_text.to_owned(), FontId::monospace(12.), meta_color);
@@ -703,9 +787,7 @@ pub fn chat_menu_row(
     }
     let fg = if !enabled {
         rgb(0x6c6e74)
-    } else if selected {
-        TEAL
-    } else if hovered {
+    } else if selected || hovered {
         Color32::WHITE
     } else {
         INK
@@ -762,9 +844,14 @@ pub fn chat_row(
     let hovered = ui.rect_contains_pointer(rect) || res.has_focus() || pin.has_focus() || delete.has_focus();
     let p = ui.painter();
     if selected {
-        p.rect(rect, 2., rgb(0x1f3632), Stroke::new(1_f32, rgb(0x367b70)), StrokeKind::Inside);
+        p.rect(rect, 3., rgb(0x252b38), Stroke::new(1_f32, rgb(0x404b62)), StrokeKind::Inside);
+        let bar = Rect::from_min_max(
+            pos2(rect.left() + 1., rect.top() + 6.),
+            pos2(rect.left() + 3., rect.bottom() - 6.),
+        );
+        p.rect_filled(bar, 1., SIM);
     } else if hovered {
-        p.rect(rect, 2., rgb(0x2d2f34), Stroke::new(1_f32, rgb(0x454649)), StrokeKind::Inside);
+        p.rect(rect, 3., rgb(0x222631), Stroke::new(1_f32, rgb(0x363d4d)), StrokeKind::Inside);
     }
     let mut left = rect.left() + 8.;
     if let Some(provider) = provider {
@@ -778,7 +865,7 @@ pub fn chat_row(
     } else {
         rect.right() - 8.
     };
-    let line = single_line(p, title, 13., if selected { TEAL } else { INK }, right - left);
+    let line = single_line(p, title, 13., if selected { Color32::WHITE } else { INK }, right - left);
     let shortened = line.elided;
     p.galley(pos2(left, rect.top() + 6.), line, INK);
     let detail = single_line(p, detail, 11.5, MUTED, right - left);
@@ -817,33 +904,36 @@ fn paint_trash_icon(p: &Painter, center: Pos2, color: Color32) {
 }
 
 pub fn chat_message(ui: &mut Ui, role: &str, body: &str) {
-    ui.add_space(8.);
+    ui.add_space(10.);
     if role == "You" {
         Frame::new()
-            .outer_margin(Margin { left: 18, ..Default::default() })
             .inner_margin(Margin::symmetric(10, 8))
             .corner_radius(3)
-            .fill(rgb(0x25272b))
-            .stroke(Stroke::new(1_f32, rgb(0x35373c)))
+            .fill(rgb(0x1f2125))
+            .stroke(Stroke::new(1_f32, rgb(0x2e3136)))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.add(Label::new(body).wrap().selectable(true));
             });
     } else {
-        ui.colored_label(TEAL, role);
-        ui.add_space(2.);
-        crate::markdown::show(ui, body, 13.);
+        let provider = Provider::ALL.iter().copied().find(|p| p.label() == role);
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.;
+            if let Some(provider) = provider {
+                let (icon_rect, _) = ui.allocate_exact_size(vec2(15., 15.), Sense::hover());
+                paint_provider_icon(ui.painter(), icon_rect.center(), 15., provider, true);
+            }
+            ui.label(RichText::new(role).size(12.).color(MUTED));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(4.);
-                let icon = Some(ChatIcon::Copy);
-                let copy = chat_button(ui, "", ChatBtnStyle::Dim, true, 24., icon, false, None);
+                let copy = chat_button(ui, "", ChatBtnStyle::Quiet, true, 22., Some(ChatIcon::Copy), false, None);
                 copy.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Copy reply"));
                 if copy.on_hover_text("Copy reply").clicked() {
                     ui.ctx().copy_text(body.to_owned());
                 }
             });
         });
+        ui.add_space(2.);
+        crate::markdown::show(ui, body, 13.);
     }
 }
 

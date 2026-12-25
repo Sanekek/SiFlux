@@ -78,52 +78,100 @@ fn build_line(ui: &mut Ui, build: &Build) {
     ui.add(Label::new(RichText::new(text).size(12.).color(color)).wrap());
 }
 
+/// Small quiet pill inside the composer's top context strip.
+fn context_chip(ui: &mut Ui, label: &str, board: bool) -> Response {
+    let font = FontId::monospace(11.);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, if board { SIM } else { rgb(0xc5c8ce) });
+    let size = vec2((galley.size().x + 10.).ceil(), 18.);
+    let (rect, res) = ui.allocate_exact_size(size, Sense::hover());
+    let (fill, stroke) = if board {
+        (rgb(0x1b202e), Stroke::new(1_f32, rgb(0x354160)))
+    } else {
+        (rgb(0x202227), Stroke::new(1_f32, rgb(0x2d3036)))
+    };
+    ui.painter().rect(rect, 2., fill, stroke, StrokeKind::Inside);
+    ui.painter().galley(pos2(rect.left() + 5., rect.center().y - galley.size().y * 0.5), galley, INK);
+    res
+}
+
+fn short_board_name(name: &str) -> &str {
+    name.strip_prefix("Arduino ").unwrap_or(name)
+}
+
 /// The changes of one reply: a header that unfolds the diff, and what changed in each file.
 /// `actions` adds buttons to the header. Returns whether the header was clicked.
 fn changes_box(ui: &mut Ui, edit: Option<&Edit>, open: bool, actions: impl FnOnce(&mut Ui)) -> bool {
     let mut toggled = false;
     ui.add_space(8.);
-    Frame::new().inner_margin(Margin::ZERO).corner_radius(3).fill(PANEL).stroke(SEP).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        Frame::new().inner_margin(Margin::symmetric(8, 6)).fill(rgb(0x202124)).show(ui, |ui| {
+    Frame::new()
+        .inner_margin(Margin::ZERO)
+        .corner_radius(3)
+        .fill(rgb(0x181a1d))
+        .stroke(Stroke::new(1_f32, rgb(0x2d3035)))
+        .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                if edit.is_some() {
-                    for label in [if open { "▾" } else { "▸" }, "Changes"] {
-                        toggled |=
-                            chat_button(ui, label, ChatBtnStyle::Quiet, true, 26., None, false, None).clicked();
+            ui.spacing_mut().item_spacing.y = 0.;
+            Frame::new().inner_margin(Margin::symmetric(8, 5)).fill(rgb(0x1e2024)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(4., 4.);
+                    if edit.is_some() {
+                        for label in [if open { "▾" } else { "▸" }, "Changes"] {
+                            toggled |=
+                                chat_footer_button(ui, label, ChatBtnStyle::Ghost, true, 22., None, false, None)
+                                    .clicked();
+                        }
+                    } else {
+                        ui.strong("Applied changes");
                     }
-                } else {
-                    ui.strong("Applied changes");
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), actions);
+                    ui.with_layout(Layout::right_to_left(Align::Center), actions);
+                });
             });
-            ui.spacing_mut().interact_size.y = 16.;
-            for (name, added, removed) in edit.iter().flat_map(|edit| &edit.files) {
-                ui.horizontal(|ui| {
-                    ui.add_space(9.);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if let Some(edit) = edit
+                && !edit.files.is_empty()
+            {
+                ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1_f32, rgb(0x25272b)));
+                Frame::new().inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 2.;
+                    for (name, added, removed) in &edit.files {
+                        let (row_rect, res) =
+                            ui.allocate_exact_size(vec2(ui.available_width(), 20.), Sense::click());
+                        let res = res.on_hover_cursor(CursorIcon::PointingHand);
+                        if res.hovered() {
+                            ui.painter().rect_filled(row_rect, 2., rgb(0x202227));
+                        }
+                        if res.clicked() {
+                            toggled = true;
+                        }
+                        let p = ui.painter();
+                        let mut right = row_rect.right() - 2.;
                         for (sign, count, color) in [("−", removed, rgb(0xf0b4b6)), ("+", added, rgb(0xb1e5c2))]
                         {
                             if *count > 0 {
-                                ui.label(RichText::new(format!("{sign}{count}")).size(12.).color(color));
+                                let galley =
+                                    p.layout_no_wrap(format!("{sign}{count}"), FontId::monospace(11.5), color);
+                                right -= galley.size().x;
+                                p.galley(pos2(right, row_rect.center().y - galley.size().y * 0.5), galley, color);
+                                right -= 6.;
                             }
                         }
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            ui.add(Label::new(RichText::new(name).size(12.).color(INK)).truncate());
-                        });
-                    });
+                        let left = row_rect.left() + 2.;
+                        let font = FontId::monospace(12.);
+                        let shown = fit_label(p, name, &font, (right - left).max(16.));
+                        let galley = p.layout_no_wrap(shown, font, INK);
+                        p.galley(pos2(left, row_rect.center().y - galley.size().y * 0.5), galley, INK);
+                    }
+                });
+            }
+            if let Some(edit) = edit.filter(|_| open) {
+                ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1_f32, rgb(0x25272b)));
+                Frame::new().inner_margin(Margin::symmetric(4, 4)).fill(FIELD).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    show_diff(ui, &edit.diff);
                 });
             }
         });
-        if let Some(edit) = edit.filter(|_| open) {
-            ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), SEP);
-            Frame::new().inner_margin(Margin::symmetric(4, 4)).fill(FIELD).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                show_diff(ui, &edit.diff);
-            });
-        }
-    });
     toggled
 }
 
@@ -158,98 +206,131 @@ impl App {
             ("Local", MUTED)
         }
     }
-    pub(super) fn conversation(&mut self, ui: &mut Ui) {
+    pub(super) fn conversation(&mut self, ui: &mut Ui, stream_height: f32) -> bool {
+        let mut focus_prompt = false;
         ui.set_width(ui.available_width());
         if self.agent.messages.is_empty() && self.agent.status.is_empty() {
-            ui.add_space(14.);
-            ui.strong(if self.agent.chat_only { "Ask about Arduino" } else { "What should we change?" });
-            ui.add_space(4.);
-            let hint = if self.agent.chat_only {
-                "Ask a question without sharing project files."
-            } else {
-                "Describe a task. Edits apply to the sketch in place with one-click Undo."
-            };
-            ui.add(Label::new(RichText::new(hint).size(12.).color(MUTED)).wrap());
-            if let Some(setup) = self.agent.setup_hint() {
-                ui.add_space(10.);
-                let provider = self.agent.provider;
-                let needs_key = provider.needs_key() && self.agent.key().is_none();
-                Frame::new()
-                    .inner_margin(Margin::symmetric(9, 8))
-                    .corner_radius(3)
-                    .fill(rgb(0x211e1a))
-                    .stroke(Stroke::new(1_f32, rgb(0x66553e)))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.add(Label::new(RichText::new(setup).size(12.).color(INK)).wrap());
-                        ui.add_space(6.);
-                        ui.horizontal_wrapped(|ui| {
-                            if needs_key {
-                                if chat_button(
-                                    ui,
-                                    "Add API key…",
-                                    ChatBtnStyle::Amber,
-                                    self.agent.ready(),
-                                    28.,
-                                    None,
-                                    false,
-                                    None,
-                                )
-                                .clicked()
+            let has_setup = self.agent.setup_hint().is_some();
+            let height_id = Id::new(("chat-empty-h", self.agent.chat_only, has_setup));
+            let fallback = if self.agent.chat_only { 76. } else { 256. } + if has_setup { 128. } else { 0. };
+            let measured = ui.ctx().data(|d| d.get_temp::<f32>(height_id)).unwrap_or(fallback);
+            ui.add_space((stream_height - measured - 12.).max(14.));
+            let body = ui.scope(|ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(if self.agent.chat_only {
+                        "Ask about Arduino"
+                    } else {
+                        "What should we change?"
+                    })
+                    .font(FontId::new(13.5, bold_family()))
+                    .color(Color32::WHITE),
+                );
+                ui.add_space(3.);
+                let hint = if self.agent.chat_only {
+                    "Ask a question without sharing project files."
+                } else {
+                    "Edits apply to the sketch in place with one-click Undo."
+                };
+                ui.add(Label::new(RichText::new(hint).size(12.).color(MUTED)).wrap());
+                if let Some(setup) = self.agent.setup_hint() {
+                    ui.add_space(10.);
+                    let provider = self.agent.provider;
+                    let needs_key = provider.needs_key() && self.agent.key().is_none();
+                    Frame::new()
+                        .inner_margin(Margin::symmetric(9, 8))
+                        .corner_radius(3)
+                        .fill(rgb(0x211e1a))
+                        .stroke(Stroke::new(1_f32, rgb(0x66553e)))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(Label::new(RichText::new(setup).size(12.).color(INK)).wrap());
+                            ui.add_space(6.);
+                            ui.horizontal_wrapped(|ui| {
+                                if needs_key {
+                                    if chat_button(
+                                        ui,
+                                        "Add API key…",
+                                        ChatBtnStyle::Amber,
+                                        self.agent.ready(),
+                                        28.,
+                                        None,
+                                        false,
+                                        None,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.open_api_key_dialog(provider);
+                                    }
+                                } else if provider.builtin().is_empty()
+                                    && chat_button(
+                                        ui,
+                                        "Detect models",
+                                        ChatBtnStyle::Default,
+                                        !self.agent.catalog.loading() && self.agent.ready(),
+                                        28.,
+                                        Some(ChatIcon::Refresh),
+                                        false,
+                                        None,
+                                    )
+                                    .clicked()
                                 {
-                                    self.open_api_key_dialog(provider);
+                                    self.agent.refresh_models(ui.ctx());
                                 }
-                            } else if provider.builtin().is_empty()
-                                && chat_button(
-                                    ui,
-                                    "Detect models",
-                                    ChatBtnStyle::Default,
-                                    !self.agent.catalog.loading() && self.agent.ready(),
-                                    28.,
-                                    Some(ChatIcon::Refresh),
-                                    false,
-                                    None,
-                                )
-                                .clicked()
-                            {
-                                self.agent.refresh_models(ui.ctx());
-                            }
+                            });
                         });
-                    });
-            }
-            if !self.agent.chat_only {
-                ui.add_space(12.);
-                let fun = FUN_STARTERS[self.panes.fun_starter % FUN_STARTERS.len()];
-                for (label, prompt) in CORE_STARTERS.iter().copied().chain(std::iter::once(fun)) {
-                    let width = ui.available_width();
-                    let (rect, res) = ui.allocate_exact_size(vec2(width, 32.), Sense::click());
-                    let res = res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(prompt);
-                    let hovered = res.hovered() || res.has_focus();
-                    let stroke = if hovered { Stroke::new(1_f32, TEAL) } else { SEP };
-                    let fill = if hovered { rgb(0x222428) } else { PANEL };
-                    let fg = if hovered { Color32::WHITE } else { INK };
-                    let p = ui.painter();
-                    p.rect(rect, 2., fill, stroke, StrokeKind::Inside);
-                    let arrow_fg = if hovered { TEAL } else { rgb(0x6c6e74) };
-                    text(p, pos2(rect.right() - 9., rect.center().y), Align2::RIGHT_CENTER, "↵", 13., arrow_fg);
-                    let text_rect = Rect::from_min_max(
-                        pos2(rect.left() + 9., rect.top()),
-                        pos2(rect.right() - 26., rect.bottom()),
-                    );
-                    let font = FontId::monospace(13.);
-                    let shown = fit_label(p, label, &font, text_rect.width().max(12.));
-                    let galley = p.layout_no_wrap(shown, font, fg);
-                    p.with_clip_rect(text_rect.intersect(ui.clip_rect())).galley(
-                        pos2(text_rect.left(), rect.center().y - galley.size().y * 0.5),
-                        galley,
-                        fg,
-                    );
-                    if res.clicked() {
-                        self.panes.draft = prompt.into();
-                    }
-                    ui.add_space(4.);
                 }
-            }
+                if !self.agent.chat_only {
+                    ui.add_space(10.);
+                    let fun = FUN_STARTERS[self.panes.fun_starter % FUN_STARTERS.len()];
+                    let starters: Vec<_> = CORE_STARTERS.iter().copied().chain(std::iter::once(fun)).collect();
+                    let hairline = Stroke::new(1_f32, rgb(0x1f2125));
+                    ui.scope(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.;
+                        for (idx, (label, prompt)) in starters.iter().enumerate() {
+                            let width = ui.available_width();
+                            let (rect, res) = ui.allocate_exact_size(vec2(width, 30.), Sense::click());
+                            let res = res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(*prompt);
+                            let hovered = res.hovered() || res.has_focus();
+                            let p = ui.painter();
+                            p.hline(rect.x_range(), rect.top(), hairline);
+                            if idx + 1 == starters.len() {
+                                p.hline(rect.x_range(), rect.bottom(), hairline);
+                            }
+                            if hovered {
+                                p.rect_filled(rect.shrink2(vec2(0., 1.)), 2., rgb(0x1c1e22));
+                            }
+                            let fg = if hovered { Color32::WHITE } else { rgb(0xc8cbd0) };
+                            let arrow_fg = if hovered { TEAL } else { rgb(0x5d6068) };
+                            text(
+                                p,
+                                pos2(rect.right() - 8., rect.center().y),
+                                Align2::RIGHT_CENTER,
+                                "↵",
+                                13.,
+                                arrow_fg,
+                            );
+                            let text_rect = Rect::from_min_max(
+                                pos2(rect.left() + 6., rect.top()),
+                                pos2(rect.right() - 24., rect.bottom()),
+                            );
+                            let font = FontId::monospace(12.5);
+                            let shown = fit_label(p, label, &font, text_rect.width().max(12.));
+                            let galley = p.layout_no_wrap(shown, font, fg);
+                            p.with_clip_rect(text_rect.intersect(ui.clip_rect())).galley(
+                                pos2(text_rect.left(), rect.center().y - galley.size().y * 0.5),
+                                galley,
+                                fg,
+                            );
+                            if res.clicked() {
+                                self.panes.draft = (*prompt).into();
+                                focus_prompt = true;
+                            }
+                        }
+                    });
+                }
+            });
+            ui.ctx().data_mut(|d| d.insert_temp(height_id, body.response.rect.height()));
         }
         let last = self.agent.messages.len().saturating_sub(1);
         let mut toggled = None;
@@ -285,25 +366,28 @@ impl App {
             }
         }
         if let Some(activity) = self.agent.activity() {
-            ui.add_space(10.);
+            ui.add_space(8.);
             let frame = Frame::new()
-                .inner_margin(Margin { left: 10, right: 8, top: 7, bottom: 7 })
-                .corner_radius(3)
-                .fill(rgb(0x181a1d))
-                .stroke(SEP)
+                .inner_margin(Margin { left: 11, right: 8, top: 6, bottom: 6 })
+                .corner_radius(2)
+                .fill(rgb(0x151b1c))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(Spinner::new().size(12.).color(TEAL));
+                        ui.label(RichText::new(activity.stage).size(12.).color(TEAL));
+                        ui.label(
+                            RichText::new(format!("· {}s", activity.started.elapsed().as_secs()))
+                                .size(11.5)
+                                .color(MUTED),
+                        );
+                    });
+                    ui.add_space(2.);
                     ui.add(Label::new(RichText::new(activity.scope).size(11.5).color(MUTED)).wrap());
                     for update in activity.updates {
-                        ui.add_space(3.);
+                        ui.add_space(2.);
                         crate::markdown::show(ui, &update, 12.);
                     }
-                    ui.add_space(4.);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.add(Spinner::new().size(13.).color(TEAL));
-                        ui.colored_label(TEAL, activity.stage);
-                        ui.colored_label(MUTED, format!("· {}s", activity.started.elapsed().as_secs()));
-                    });
                 });
             let bar = Rect::from_min_max(
                 frame.response.rect.min,
@@ -349,8 +433,9 @@ impl App {
         if edit.is_some() || can_circuit_diff || can_undo {
             let (mut undo, mut circuit) = (false, false);
             let idle = !self.monitor.busy();
-            let button =
-                |ui: &mut Ui, label| chat_button(ui, label, ChatBtnStyle::Default, idle, 26., None, false, None);
+            let button = |ui: &mut Ui, label| {
+                chat_footer_button(ui, label, ChatBtnStyle::Dim, idle, 22., None, false, None)
+            };
             let open = self.panes.changes_open == Some(last);
             if changes_box(ui, edit, open, |ui| {
                 undo = can_undo && button(ui, "Undo changes").clicked();
@@ -388,7 +473,7 @@ impl App {
             } else {
                 let label = if *simulate { "Trust & simulate" } else { "Trust & build" };
                 let title = format!("{} · {}", base.name, self.board_name());
-                let turbo = self.agent.turbo;
+                let auto = self.agent.turbo;
                 let monitor_busy = self.monitor.busy();
                 ui.add_space(8.);
                 Frame::new()
@@ -398,12 +483,19 @@ impl App {
                     .stroke(Stroke::new(1_f32, rgb(0x46577d)))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        Frame::new().inner_margin(Margin::symmetric(8, 6)).fill(rgb(0x1d212b)).show(ui, |ui| {
+                        Frame::new().inner_margin(Margin::symmetric(8, 6)).fill(rgb(0x1d2230)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 ui.colored_label(SIM, RichText::new(title).strong());
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(RichText::new("No sandbox").size(11.).color(MUTED));
+                                    Frame::new()
+                                        .inner_margin(Margin::symmetric(5, 1))
+                                        .corner_radius(2)
+                                        .fill(rgb(0x28231c))
+                                        .stroke(Stroke::new(1_f32, rgb(0x5c4d39)))
+                                        .show(ui, |ui| {
+                                            ui.label(RichText::new("No sandbox").size(10.5).color(AMBER));
+                                        });
                                 });
                             });
                         });
@@ -417,12 +509,12 @@ impl App {
                                 )
                                 .wrap(),
                             );
-                            if turbo {
+                            if auto {
                                 ui.add_space(3.);
                                 ui.add(
                                     Label::new(
                                         RichText::new(
-                                            "Turbo sends the project and first compiler error location for one repair if compilation fails.",
+                                            "Auto sends the project and first compiler error location for one repair if compilation fails.",
                                         )
                                         .size(11.5)
                                         .color(AMBER),
@@ -468,38 +560,59 @@ impl App {
             mode_line(ui, self.agent.chat_only);
         }
         ui.add_space(8.);
+        focus_prompt
     }
     pub(super) fn chat(&mut self, ui: &mut Ui) {
         let panel = ui.max_rect();
         ui.set_min_size(panel.size());
         self.agent.ensure_models(ui.ctx());
 
-        // Top header bar (single crisp 44px workbench rail matching app scale)
-        let header_rect = Rect::from_min_size(panel.min, vec2(panel.width(), 44.));
+        // Quiet 40px top bar matching the compact workbench scale.
+        let header_rect = Rect::from_min_size(panel.min, vec2(panel.width(), 40.));
         ui.painter().rect_filled(header_rect, 0., PANEL);
-        ui.painter().hline(panel.x_range(), header_rect.bottom(), SEP);
-        let mut header = pane(ui, header_rect.shrink2(vec2(10., 7.)), "chat-header");
+        ui.painter().hline(panel.x_range(), header_rect.bottom(), Stroke::new(1_f32, rgb(0x26282c)));
+        let mut header = pane(ui, header_rect.shrink2(vec2(8., 6.)), "chat-header");
         let mut refreshed = false;
-        // Codex usage bars need the room of the longer label.
-        let narrow = panel.width() < if self.agent.provider.has_limits() { 390. } else { 310. };
+        // Codex usage bars and API key buttons need the room of the longer "+ New" label.
+        let narrow = panel.width()
+            < if self.agent.provider.has_limits() {
+                390.
+            } else if self.agent.provider.needs_key() {
+                345.
+            } else {
+                300.
+            };
         header.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
             let mut provider = self.agent.provider;
-            let title = format!("{}▾", provider.label());
+            let new_w = if narrow { 28. } else { 58. };
+            let extra_right = if provider.has_limits() {
+                170.
+            } else if provider.needs_key() {
+                if self.agent.key().is_none() {
+                    if narrow { 60. } else { 76. }
+                } else {
+                    if narrow { 48. } else { 60. }
+                }
+            } else {
+                0.
+            };
+            let provider_max_w = (ui.available_width() - new_w - 30. - extra_right - 8.).max(64.);
             let button = chat_button(
                 ui,
-                &title,
-                ChatBtnStyle::Default,
+                provider.label(),
+                ChatBtnStyle::Ghost,
                 self.agent.ready(),
                 28.,
                 Some(ChatIcon::Provider(provider)),
-                false,
-                None,
+                true,
+                Some(provider_max_w),
             )
             .on_hover_text("Choose assistant backend");
             if button.clicked() {
                 self.agent.detect_clients();
             }
-            Popup::menu(&button).width(284.).show(|ui| {
+            Popup::menu(&button).frame(chat_popup_frame(ui.style())).width(284.).show(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.;
                 use crate::assistant::provider::ProviderGroup;
                 let offered =
@@ -552,11 +665,12 @@ impl App {
                 self.panes.reset_draft();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.;
                 let label = if narrow { "+" } else { "+ New" };
                 if chat_button(
                     ui,
                     label,
-                    ChatBtnStyle::Default,
+                    ChatBtnStyle::Quiet,
                     self.agent.pending.is_none(),
                     28.,
                     None,
@@ -580,159 +694,158 @@ impl App {
                         (Some(_), true) => (
                             "Key ✔",
                             "Key saved on this computer. Click to change or remove.",
-                            ChatBtnStyle::Default,
+                            ChatBtnStyle::Quiet,
                         ),
-                        (Some(_), false) => (
-                            "Key ✔",
-                            "Key kept for this session. Click to change or remove.",
-                            ChatBtnStyle::Default,
-                        ),
+                        (Some(_), false) => {
+                            ("Key ✔", "Key kept for this session. Click to change or remove.", ChatBtnStyle::Quiet)
+                        }
                     };
-                    if chat_button(ui, label, style, self.agent.ready(), 28., None, false, None)
-                        .on_hover_text(hint)
-                        .clicked()
-                    {
+                    let key_btn = if narrow {
+                        chat_footer_button(ui, label, style, self.agent.ready(), 26., None, false, None)
+                    } else {
+                        chat_button(ui, label, style, self.agent.ready(), 28., None, false, None)
+                    };
+                    if key_btn.on_hover_text(hint).clicked() {
                         self.open_api_key_dialog(provider);
                     }
                 }
             });
         });
 
-        // Unified docked composer at the bottom (native 13pt / 28px controls, zero clipping)
-        let composer_height = (panel.height() - 150.).clamp(150., 172.);
-        let composer_rect = Rect::from_min_max(panel.left_bottom() - vec2(0., composer_height), panel.max);
-        ui.painter().rect_filled(composer_rect, 0., PANEL);
-        ui.painter().hline(panel.x_range(), composer_rect.top(), SEP);
+        // Unified floating composer card resting cleanly on the recessed PAPER canvas.
+        let body_rect = Rect::from_min_max(pos2(panel.left(), header_rect.bottom() + 1.), panel.max);
+        ui.painter().rect_filled(body_rect, 0., PAPER);
 
-        // Conversation stream occupies the recessed PAPER region between header and composer
-        let stream_rect = Rect::from_min_max(
-            pos2(panel.left(), header_rect.bottom() + 1.),
-            pos2(panel.right(), composer_rect.top()),
-        );
-        ui.painter().rect_filled(stream_rect, 0., PAPER);
+        let composer_height = (panel.height() - 150.).clamp(132., 146.);
+        let composer_rect = Rect::from_min_max(panel.left_bottom() - vec2(0., composer_height), panel.max);
+
+        let stream_rect = Rect::from_min_max(body_rect.min, pos2(panel.right(), composer_rect.top()));
         let mut history = pane(ui, stream_rect.shrink2(vec2(10., 2.)), "conversation");
         if self.panes.changes_open.is_some_and(|index| !self.agent.edits.contains_key(&index)) {
             self.panes.close_changes();
         }
+        let stream_h = history.available_height();
+        let mut focus_prompt = false;
         ScrollArea::vertical()
             .stick_to_bottom(self.panes.changes_open.is_none())
             .auto_shrink([false, false])
             .show(&mut history, |ui| {
-                self.conversation(ui);
+                focus_prompt = self.conversation(ui, stream_h);
             });
 
-        // Composer inner layout: [top strip: Agent|Chat left, Turbo + AGENTS.md right] [input box + controls]
-        let inner = composer_rect.shrink2(vec2(10., 8.));
-        let strip_rect = Rect::from_min_size(inner.min, vec2(inner.width(), 30.));
-        let mut strip = pane(ui, strip_rect, "chat-settings");
-        strip.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.;
-            let enabled = self.agent.ready();
-            let mut chat = self.agent.chat_only;
-            let scope_tip = (!chat).then(|| {
-                let names =
-                    self.project.shared_files().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
-                format!(
-                    "Sent to {}\nIncludes unsaved files and chat history. Check for sensitive data before sending.\n{names}",
-                    self.agent.provider.destination()
-                )
-            });
-            Frame::new().inner_margin(Margin::same(1)).corner_radius(2).fill(FIELD).stroke(SEP).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.x = 1.;
-                for (text_label, is_chat) in [("Agent", false), ("Chat", true)] {
-                    let active = chat == is_chat;
-                    let w = (ui
-                        .painter()
-                        .layout_no_wrap(text_label.to_owned(), FontId::monospace(13.), INK)
-                        .size()
-                        .x
-                        + 14.)
-                        .ceil();
-                    let (rect, mut res) = ui.allocate_exact_size(
-                        vec2(w, 24.),
-                        if enabled { Sense::click() } else { Sense::hover() },
-                    );
-                    if enabled {
-                        res = res.on_hover_cursor(CursorIcon::PointingHand);
-                    }
-                    if !is_chat
-                        && let Some(tip) = &scope_tip
-                    {
-                        res = res.on_hover_text(tip);
-                    } else if is_chat {
-                        res = res.on_hover_text("Chat only without sharing project files. The conversation stays.");
-                    }
-                    let hovered = enabled && (res.hovered() || res.has_focus());
-                    let fill = if active {
-                        rgb(0x2f3137)
-                    } else if hovered {
-                        rgb(0x232529)
-                    } else {
-                        Color32::TRANSPARENT
-                    };
-                    let fg = if !enabled {
-                        rgb(0x6c6e74)
-                    } else if active || hovered {
-                        Color32::WHITE
-                    } else {
-                        MUTED
-                    };
-                    if fill != Color32::TRANSPARENT {
-                        ui.painter().rect_filled(rect, 1., fill);
-                    }
-                    text(ui.painter(), rect.center(), Align2::CENTER_CENTER, text_label, 13., fg);
-                    if res.clicked() {
-                        chat = is_chat;
-                    }
-                }
-            });
-            self.agent.set_chat_only(chat);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 6.;
-                if !chat {
-                    if panel.width() >= 290.
-                        && self.project.files.contains_key("AGENTS.md")
-                        && chat_button(ui, "AGENTS.md", ChatBtnStyle::Default, enabled, 28., None, false, None)
-                            .on_hover_text("Open project instructions")
-                            .clicked()
-                    {
-                        self.active = "AGENTS.md".into();
-                        self.wiring = false;
-                        self.panes.section = 2;
-                    }
-                    let hint = "Auto-apply wiring and repair failed approved builds. Devices stay off.";
-                    let (turbo_label, turbo_style) = if self.agent.turbo {
-                        ("Turbo ON", ChatBtnStyle::Amber)
-                    } else {
-                        ("Turbo", ChatBtnStyle::Default)
-                    };
-                    if chat_button(
-                        ui,
-                        turbo_label,
-                        turbo_style,
-                        enabled,
-                        28.,
-                        Some(ChatIcon::Turbo),
-                        false,
-                        None,
-                    )
-                    .on_hover_text(hint)
-                    .clicked()
-                    {
-                        self.agent.turbo = !self.agent.turbo;
-                    }
-                }
-            });
-        });
-
-        // Recessed prompt input box + bottom control bar inside one framed unit
-        let box_rect = Rect::from_min_max(pos2(inner.left(), strip_rect.bottom() + 6.), inner.max);
-        let input_rect = Rect::from_min_max(box_rect.min + vec2(8., 6.), box_rect.max - vec2(8., 38.));
+        // Unified card: [context strip] [prompt textarea] [Agent|Chat · model · Auto · Send]
+        let card_rect = Rect::from_min_max(
+            pos2(composer_rect.left() + 10., composer_rect.top() + 4.),
+            pos2(composer_rect.right() - 10., composer_rect.bottom() - 10.),
+        );
+        let ctx_rect = Rect::from_min_size(card_rect.min, vec2(card_rect.width(), 26.));
+        let footer_rect = Rect::from_min_max(
+            pos2(card_rect.left() + 5., card_rect.bottom() - 33.),
+            pos2(card_rect.right() - 5., card_rect.bottom() - 3.),
+        );
+        let input_rect = Rect::from_min_max(
+            pos2(card_rect.left() + 9., ctx_rect.bottom() + 5.),
+            pos2(card_rect.right() - 9., footer_rect.top() - 2.),
+        );
         let mut input = pane(ui, input_rect, "draft");
         let id = input.id().with("prompt");
         let focused = input.memory(|m| m.has_focus(id));
-        let box_stroke = if focused { Stroke::new(1_f32, TEAL) } else { BUTTON_BORDER };
-        ui.painter().rect(box_rect, 2., FIELD, box_stroke, StrokeKind::Inside);
+        let card_stroke = if focused { Stroke::new(1_f32, TEAL) } else { Stroke::new(1_f32, rgb(0x33353b)) };
+        ui.painter().rect(card_rect, 4., rgb(0x181a1d), card_stroke, StrokeKind::Inside);
+
+        // Top integrated context strip inside the card.
+        ui.painter().rect_filled(
+            ctx_rect.shrink2(vec2(1., 1.)),
+            CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 },
+            rgb(0x15171a),
+        );
+        ui.painter().hline(
+            (card_rect.left() + 1.)..=(card_rect.right() - 1.),
+            ctx_rect.bottom(),
+            Stroke::new(1_f32, rgb(0x232529)),
+        );
+        let enabled = self.agent.ready();
+        let scope_tip = (!self.agent.chat_only).then(|| {
+            let names = self.project.shared_files().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
+            format!(
+                "Sent to {}\nIncludes unsaved files and chat history. Check for sensitive data before sending.\n{names}",
+                self.agent.provider.destination()
+            )
+        });
+        let mut ctx_bar = pane(ui, ctx_rect.shrink2(vec2(7., 3.)), "chat-context");
+        ctx_bar.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
+            if self.agent.chat_only {
+                ui.label(RichText::new("Chat only · files not sent").size(11.).color(MUTED));
+            } else {
+                let board_label = self.board_name();
+                let board_short = short_board_name(&board_label);
+                let has_agents = self.project.files.contains_key("AGENTS.md") && panel.width() >= 260.;
+                let right_reserve = if has_agents { 72. } else { 0. };
+                let has_graph = self.project.graph.is_some();
+                let wiring_reserve = if has_graph { 54. } else { 0. };
+                let board_max = (ui.available_width() - right_reserve - 16.).clamp(48., 112.);
+                let board_shown = fit_label(ui.painter(), board_short, &FontId::monospace(11.), board_max);
+                let board_res = context_chip(ui, &board_shown, true);
+                if let Some(tip) = &scope_tip {
+                    board_res.on_hover_text(tip);
+                }
+                let sketch = self.project.main();
+                let extra = self
+                    .project
+                    .shared_files()
+                    .filter(|(name, _)| name.as_str() != sketch && name.as_str() != "AGENTS.md")
+                    .count();
+                let file_chip = if extra > 0 { format!("{sketch} +{extra}") } else { sketch };
+                let avail = ui.available_width() - right_reserve;
+                let file_budget =
+                    if has_graph && avail > wiring_reserve + 56. { avail - wiring_reserve } else { avail };
+                if file_budget > 44. {
+                    let shown =
+                        fit_label(ui.painter(), &file_chip, &FontId::monospace(11.), (file_budget - 12.).max(24.));
+                    let file_res = context_chip(ui, &shown, false);
+                    if let Some(tip) = &scope_tip {
+                        file_res.on_hover_text(tip);
+                    }
+                }
+                if has_graph && ui.available_width() - right_reserve > 54. {
+                    let wire_res = context_chip(ui, "wiring", false);
+                    if let Some(tip) = &scope_tip {
+                        wire_res.on_hover_text(tip);
+                    }
+                }
+                if has_agents {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let font = FontId::monospace(11.);
+                        let galley = ui.painter().layout_no_wrap("AGENTS.md".into(), font, MUTED);
+                        let (rect, mut res) = ui.allocate_exact_size(
+                            vec2((galley.size().x + 8.).ceil(), 19.),
+                            if enabled { Sense::click() } else { Sense::hover() },
+                        );
+                        if enabled {
+                            res = res.on_hover_cursor(CursorIcon::PointingHand);
+                        }
+                        let hovered = enabled && (res.hovered() || res.has_focus());
+                        if hovered {
+                            ui.painter().rect_filled(rect, 2., rgb(0x25272d));
+                        }
+                        let fg = if !enabled {
+                            rgb(0x6c6e74)
+                        } else if hovered {
+                            Color32::WHITE
+                        } else {
+                            rgb(0x888b92)
+                        };
+                        text(ui.painter(), rect.center(), Align2::CENTER_CENTER, "AGENTS.md", 11., fg);
+                        if res.on_hover_text("Open project instructions").clicked() {
+                            self.active = "AGENTS.md".into();
+                            self.wiring = false;
+                            self.panes.section = 2;
+                        }
+                    });
+                }
+            }
+        });
 
         let enter = focused
             && input.is_enabled()
@@ -758,32 +871,93 @@ impl App {
                     .desired_rows(2),
             )
         });
-        field_hover(ui.painter(), box_rect, &draft.inner);
-        if refreshed {
+        let hover_rect = Rect::from_min_max(
+            pos2(card_rect.left() + 1., ctx_rect.bottom() + 1.),
+            pos2(card_rect.right() - 1., footer_rect.top()),
+        );
+        field_hover(ui.painter(), hover_rect, &draft.inner);
+        if refreshed || focus_prompt {
             input.memory_mut(|m| m.request_focus(id));
         }
 
-        let mut controls = pane(
-            ui,
-            Rect::from_min_max(box_rect.left_bottom() + vec2(6., -35.), box_rect.max - vec2(6., 4.)),
-            "chat-controls",
-        );
+        let mut controls = pane(ui, footer_rect, "chat-controls");
         let busy = self.agent.busy() || self.agent.verifying;
         let can_send = self.agent.ready() && !self.panes.draft.trim().is_empty();
         let mut send = enter;
         controls.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.;
+            ui.spacing_mut().item_spacing.x = 3.;
+            let mut chat = self.agent.chat_only;
+            Frame::new()
+                .inner_margin(Margin::same(1))
+                .corner_radius(3)
+                .fill(FIELD)
+                .stroke(Stroke::new(1_f32, rgb(0x2b2d32)))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 1.;
+                    for (text_label, is_chat) in [("Agent", false), ("Chat", true)] {
+                        let active = chat == is_chat;
+                        let w = (ui
+                            .painter()
+                            .layout_no_wrap(text_label.to_owned(), FontId::monospace(11.), INK)
+                            .size()
+                            .x
+                            + 8.)
+                            .ceil();
+                        let (rect, mut res) = ui.allocate_exact_size(
+                            vec2(w, 20.),
+                            if enabled { Sense::click() } else { Sense::hover() },
+                        );
+                        if enabled {
+                            res = res.on_hover_cursor(CursorIcon::PointingHand);
+                        }
+                        if !is_chat && let Some(tip) = &scope_tip {
+                            res = res.on_hover_text(tip);
+                        } else if is_chat {
+                            res = res
+                                .on_hover_text("Chat only without sharing project files. The conversation stays.");
+                        }
+                        let hovered = enabled && (res.hovered() || res.has_focus());
+                        let fill = if active {
+                            rgb(0x2c2e34)
+                        } else if hovered {
+                            rgb(0x212328)
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        let fg = if !enabled {
+                            rgb(0x6c6e74)
+                        } else if active || hovered {
+                            Color32::WHITE
+                        } else {
+                            MUTED
+                        };
+                        if fill != Color32::TRANSPARENT {
+                            ui.painter().rect_filled(rect, 2., fill);
+                        }
+                        text(ui.painter(), rect.center(), Align2::CENTER_CENTER, text_label, 11., fg);
+                        if res.clicked() {
+                            chat = is_chat;
+                        }
+                    }
+                });
+            self.agent.set_chat_only(chat);
+
             let models = self.agent.choices();
             let current = models.get(self.agent.model);
             let efforts =
                 LEVELS.iter().copied().filter(|l| current.is_some_and(|m| m.accepts(l))).collect::<Vec<_>>();
             let has_effort = !efforts.is_empty();
             let level = current.and_then(|m| self.agent.level(m));
-            let font13 = FontId::monospace(13.);
-            let send_text = if busy { "Stop" } else { "Send" };
-            let send_w =
-                (ui.painter().layout_no_wrap(send_text.to_owned(), font13.clone(), INK).size().x + 36.).ceil();
-            let model_max_w = (ui.available_width() - send_w - 8.).max(80.);
+            let compact_auto = panel.width() < 305.;
+            let auto_w = if chat {
+                0.
+            } else if compact_auto {
+                27.
+            } else {
+                55.
+            };
+            let send_w = 27.;
+            let model_max_w = (ui.available_width() - auto_w - send_w - 4.).max(64.);
 
             if models.is_empty() {
                 let note = if self.agent.catalog.loading() {
@@ -794,7 +968,7 @@ impl App {
                     "No models"
                 };
                 let retry = note == "No models" && self.agent.ready();
-                if chat_button(ui, note, ChatBtnStyle::Default, retry, 28., None, false, Some(model_max_w))
+                if chat_footer_button(ui, note, ChatBtnStyle::Quiet, retry, 24., None, false, Some(model_max_w))
                     .on_hover_text("Check for models again")
                     .clicked()
                 {
@@ -822,12 +996,12 @@ impl App {
                 if let Some(error) = &self.agent.catalog.error {
                     tip += &format!("\nShowing the built-in list. {error}");
                 }
-                let model_btn = chat_button(
+                let model_btn = chat_footer_button(
                     ui,
                     &btn_label,
-                    ChatBtnStyle::Default,
+                    ChatBtnStyle::Quiet,
                     self.agent.ready(),
-                    28.,
+                    24.,
                     None,
                     true,
                     Some(model_max_w),
@@ -845,6 +1019,7 @@ impl App {
                 let right_w = 166.;
                 let show_search = models.len() > 4 || self.agent.provider.builtin().is_empty();
                 Popup::from_toggle_button_response(&model_btn)
+                    .frame(chat_popup_frame(ui.style()))
                     .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
                     .width(popup_w)
                     .show(|ui| {
@@ -930,7 +1105,7 @@ impl App {
                             if has_effort {
                                 let sep_x = ui.cursor().left() + 1.;
                                 let top = ui.cursor().top();
-                                ui.painter().vline(sep_x, top..=(top + col_h), SEP);
+                                ui.painter().vline(sep_x, top..=(top + col_h), Stroke::new(1_f32, rgb(0x303645)));
                                 ui.add_space(4.);
                                 ui.allocate_ui_with_layout(
                                     vec2(right_w, col_h),
@@ -948,7 +1123,11 @@ impl App {
                                             12.,
                                             MUTED,
                                         );
-                                        ui.painter().hline(hrect.x_range(), hrect.bottom() - 1., SEP);
+                                        ui.painter().hline(
+                                            hrect.x_range(),
+                                            hrect.bottom() - 1.,
+                                            Stroke::new(1_f32, rgb(0x303645)),
+                                        );
                                         ui.add_space(4.);
                                         for &effort in &efforts {
                                             let selected = level == Some(effort);
@@ -966,21 +1145,74 @@ impl App {
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if busy {
-                    if chat_button(ui, "Stop", ChatBtnStyle::Danger, true, 28., Some(ChatIcon::Stop), false, None)
-                        .clicked()
-                    {
+                ui.spacing_mut().item_spacing.x = 3.;
+                let send_id = Id::new(("chat", "send"));
+                let send_btn = if busy {
+                    let res = chat_footer_button_id(
+                        ui,
+                        send_id,
+                        "",
+                        ChatBtnStyle::Danger,
+                        true,
+                        24.,
+                        Some(ChatIcon::Stop),
+                        false,
+                        None,
+                    );
+                    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Stop"));
+                    res.on_hover_text("Stop")
+                } else {
+                    let style = if can_send { ChatBtnStyle::Primary } else { ChatBtnStyle::Default };
+                    let res = chat_footer_button_id(
+                        ui,
+                        send_id,
+                        "",
+                        style,
+                        can_send,
+                        24.,
+                        Some(ChatIcon::Send),
+                        false,
+                        None,
+                    );
+                    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, can_send, "Send"));
+                    res.on_hover_text("Send · Enter sends · Shift+Enter adds a line")
+                };
+                if send_btn.clicked() {
+                    if busy {
                         if self.agent.verifying {
                             self.cancel_run();
                         } else {
                             self.agent.cancel();
                         }
+                    } else {
+                        send = true;
                     }
-                } else {
-                    let style = if can_send { ChatBtnStyle::Primary } else { ChatBtnStyle::Default };
-                    send |= chat_button(ui, "Send", style, can_send, 28., Some(ChatIcon::Send), false, None)
-                        .on_hover_text("Enter sends · Shift+Enter adds a line")
-                        .clicked();
+                }
+                if !chat {
+                    let auto_label = if compact_auto { "" } else { "Auto" };
+                    let auto_style = if self.agent.turbo { ChatBtnStyle::Amber } else { ChatBtnStyle::Quiet };
+                    let hint = if self.agent.turbo {
+                        "Auto is ON · Auto-apply wiring and repair failed approved builds. Devices stay off."
+                    } else {
+                        "Auto · Auto-apply wiring and repair failed approved builds. Devices stay off."
+                    };
+                    let auto_btn = chat_footer_button_id(
+                        ui,
+                        Id::new(("chat", "auto")),
+                        auto_label,
+                        auto_style,
+                        enabled,
+                        24.,
+                        Some(ChatIcon::Turbo),
+                        false,
+                        None,
+                    );
+                    auto_btn.widget_info(|| {
+                        WidgetInfo::selected(WidgetType::Button, enabled, self.agent.turbo, "Auto")
+                    });
+                    if auto_btn.on_hover_text(hint).clicked() {
+                        self.agent.turbo = !self.agent.turbo;
+                    }
                 }
             });
         });

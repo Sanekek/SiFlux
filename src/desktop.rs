@@ -498,7 +498,7 @@ impl Operation {
         }
     }
 
-    /// The files that a build for an added board made, once. SiFlux cannot upload them.
+    /// The files that a build for an added board made, once.
     pub fn take_program(&self) -> Vec<ProgramFile> {
         self.0.program.lock().map(|mut files| std::mem::take(&mut *files)).unwrap_or_default()
     }

@@ -361,11 +361,14 @@ impl App {
         if item(ui, "Build", "Ctrl+B", idle) {
             self.ask_build(ui.ctx(), false, None)
         }
-        let saves = self.saves_program();
-        let label = if saves { "Save program…" } else { "Upload…" };
-        if item(ui, label, "Ctrl+U", idle && self.agent.ready()) {
-            self.on_board |= !saves;
+        let uploads = !self.saves_program();
+        if uploads && item(ui, "Upload…", "Ctrl+U", idle && self.agent.ready()) {
+            self.on_board = true;
             self.ask_upload(ui.ctx())
+        }
+        let key = if uploads { "" } else { "Ctrl+U" };
+        if self.board().family() == Family::Added && item(ui, "Save program…", key, idle && self.agent.ready()) {
+            self.ask_program(ui.ctx())
         }
         if item(ui, "Run", "F5", idle && simulates) {
             self.use_simulator();

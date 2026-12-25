@@ -2,7 +2,7 @@
 use crate::{
     App, Dialog, Result,
     device::ports::{HeaderIcon, Ports, action_button, friendly_bridge, modal_header, serial_hint, target_card},
-    project::Snapshot,
+    project::{After, Snapshot},
     theme::{INK, MUTED, PAPER, SEP, TEAL, rgb},
 };
 use eframe::egui::*;
@@ -55,7 +55,7 @@ impl App {
     pub(crate) fn upload_busy(&self) -> bool {
         matches!(
             self.upload,
-            Some(InlineUpload::Building | InlineUpload::Checking { .. } | InlineUpload::Running { .. })
+            Some(InlineUpload::Building(_) | InlineUpload::Checking { .. } | InlineUpload::Running { .. })
         )
     }
 
@@ -68,11 +68,11 @@ impl App {
     }
 
     pub(crate) fn ask_upload(&mut self, ctx: &Context) {
-        if self.monitor.busy() || self.upload_busy() || !self.agent.ready() || !self.finish_fields() {
-            return;
-        }
         if self.saves_program() {
             self.ask_program(ctx);
+            return;
+        }
+        if self.monitor.busy() || self.upload_busy() || !self.agent.ready() || !self.finish_fields() {
             return;
         }
         if self.monitor.release_physical() {
@@ -98,7 +98,7 @@ impl App {
             return;
         }
         let snapshot = self.project.snapshot(self.board(), false, None);
-        self.begin_snapshot(ctx, snapshot.map(|snapshot| Snapshot { for_upload: true, ..snapshot }));
+        self.begin_snapshot(ctx, snapshot.map(|snapshot| Snapshot { after: After::Upload, ..snapshot }));
     }
 
     fn start_device_check(&mut self, ctx: &Context, port: Port, firmware: Arc<Firmware>) {
@@ -148,19 +148,19 @@ impl App {
             return;
         };
         match state {
-            InlineUpload::Building => {
+            InlineUpload::Building(after) => {
                 if self.monitor.busy() {
-                    self.upload = Some(InlineUpload::Building);
+                    self.upload = Some(InlineUpload::Building(after));
                     return;
                 }
                 if self.stale() || self.monitor.source.is_none() {
                     self.notice = "Project or board changed. Start a new upload.".into();
                     return;
                 }
-                if self.saves_program() {
+                if after == After::Save {
                     // The build says itself what went wrong.
                     if !self.monitor.program.is_empty() {
-                        self.ask_program(ctx);
+                        self.show_program();
                     }
                     return;
                 }
@@ -295,7 +295,7 @@ pub(crate) fn show_inline_banner(
     };
     let mut action = InlineAction::None;
     match state {
-        InlineUpload::Building => {
+        InlineUpload::Building(_) => {
             let (pct, stage) = if build_progress.1.is_empty() {
                 (build_progress.0.max(5), format!("Building {sketch}…"))
             } else {
@@ -418,7 +418,7 @@ pub(crate) fn show_inline_banner(
 }
 
 pub(crate) enum InlineUpload {
-    Building,
+    Building(After),
     Checking {
         port: Port,
         handle: JoinHandle<std::result::Result<Review, String>>,

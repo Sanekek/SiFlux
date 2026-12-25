@@ -195,9 +195,10 @@ impl App {
         let compact_run = self.project.graph.is_some() || r.width() < 1020.;
         let narrow = r.width() < 920.;
         let on_board = self.on_board;
+        let added = self.board().family() == Family::Added;
         let ctrl_h = 30.;
         let ctrl_y = r.center().y - ctrl_h / 2.;
-        let wide_primary = on_board && !compact_run;
+        let wide_primary = (on_board || added && !self.saves_program()) && !compact_run;
         let run_width = if wide_primary {
             154.
         } else if narrow {
@@ -403,7 +404,7 @@ impl App {
                 self.ask_build(ui.ctx(), false, None)
             }
         }
-        if on_board || self.saves_program() {
+        if on_board || added {
             self.upload_primary(ui, &p, run, compact_run);
             return;
         }
@@ -426,7 +427,7 @@ impl App {
     }
     /// The Upload primary that replaces Run while a USB board is the destination.
     pub(super) fn upload_primary(&mut self, ui: &mut Ui, p: &Painter, rect: Rect, compact: bool) {
-        // Added boards take a file that the user copies.
+        // Some added boards only take a file that the user copies.
         let saves = self.saves_program();
         let enabled = ui.is_enabled() && !self.monitor.busy() && !self.upload_busy() && self.agent.ready();
         let res = toolbar_action(
@@ -448,6 +449,7 @@ impl App {
             None => "Choose a USB port and upload · Ctrl+U".into(),
         };
         if res.on_hover_text(tip).clicked() && enabled {
+            self.on_board |= !saves;
             self.ask_upload(ui.ctx());
         }
     }

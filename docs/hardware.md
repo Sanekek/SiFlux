@@ -29,7 +29,7 @@ Choose a USB port in the toolbar and press **Upload** (Ctrl+U).
 
 | Boards | Tool | Writes | Time limit |
 | --- | --- | --- | --- |
-| AVR, all 19 boards | AVRDUDE 8.0.0-arduino1 | Application flash only | 120 s, and 1 s more per 1 KB |
+| AVR, all 19 boards and many [added ones](#added-boards) | AVRDUDE 8.0.0-arduino1 | Application flash only | 120 s, 1 s more per 1 KB, and the time on the cable |
 | ESP32, all 15 boards | esptool 5.3.1 | Bootloader, partitions, OTA data, application | 360 s, and 1 s more per 8 KB |
 | NodeMCU, D1 mini, generic ESP8266 | esptool 3.0, part of Arduino-ESP8266 | One file from the start of the flash | 360 s, and 1 s more per 8 KB |
 
@@ -98,9 +98,32 @@ Some boards have no USB-UART chip on the port. The main chip answers itself.
 
 ### Added boards
 
-SiFlux does not upload to [boards that you added](setup.md#more-boards). The toolbar
-has **Save file** (Ctrl+U) instead. It builds the sketch and offers every file that
-the build made, the usual one first.
+[Boards that you added](setup.md#more-boards) have **Upload** (Ctrl+U) if they are AVR
+boards with a serial or USB bootloader that SiFlux knows:
+
+| Bootloader | Protocol | Examples |
+| --- | --- | --- |
+| Optiboot and older ones | `arduino` | SparkFun RedBoard, Adafruit Metro |
+| Of a Mega | `wiring` | SparkFun Mega Pro |
+| Caterina | `avr109` | SparkFun Pro Micro, Adafruit Feather 32u4 |
+| Urboot | `urclock` | MiniCore, MightyCore, MegaCore |
+
+- SiFlux reads the chip, protocol, speed, size and USB numbers from the files of the
+  board and uses its own AVRDUDE. It never runs the upload commands of the makers. The
+  review, the approval and the other rules above are the same.
+- Settings count. **No bootloader** in MiniCore, or a speed of 125000 or 250000 baud,
+  leaves only the file.
+- The EEPROM stays as it is.
+- **Urboot:** AVRDUDE changes the start of the program so that a reset runs the
+  bootloader, and clears the last page below it. The flash then differs from the
+  hash in the review in these places. AVRDUDE compares what it wrote.
+- **Board with built-in USB:** SiFlux only takes the USB numbers in the files of the
+  board. A Pro Micro from another maker often has the bootloader of a Leonardo. Choose
+  **Arduino Leonardo** for it.
+
+All other boards have **Save file** (Ctrl+U) instead. It builds the sketch and offers
+every file that the build made, the usual one first. Boards with **Upload** have it as
+**Save program…** in the menu.
 
 | File | How it gets on the board |
 | --- | --- |
@@ -137,6 +160,7 @@ Details, hashes and run IDs are in the [bench log](bench-log.md).
 | ESP8266: NodeMCU, FT232R | Verified uploads, wrong boards, cancel, two-way serial, LED seen blinking | GUI run, unplug during an upload |
 | ESP8266: D1 mini, module on an adapter | Their settings on the NodeMCU | Everything on such a board |
 | Uno | | Everything |
+| Added AVR boards | AVRDUDE against simulated bootloaders, for each protocol | Everything on a real board |
 
 The [bench sketches](../fixtures/bench) reproduce these runs on unwired boards.
 Tests for locks, denial, relays and fake uploaders need no hardware:

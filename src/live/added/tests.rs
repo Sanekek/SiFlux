@@ -76,7 +76,14 @@ fn added_boards_build_with_their_own_tools() {
     let (result, files, again) = build("siflux-test:avr:nano:cpu=atmega168", source);
     assert!(result.get("error").is_none(), "{result}");
     assert_eq!(result["board"], "siflux-test:avr:nano:cpu=atmega168");
-    assert!(result["firmware"].is_null() && again.is_empty());
+    assert!(again.is_empty());
+    // Only Linux uploads.
+    #[cfg(target_os = "linux")]
+    {
+        let firmware = &result["firmware"];
+        assert_eq!((&firmware["mcu"], &firmware["baud"]), (&json!("atmega168"), &json!(19200)), "{result}");
+        assert_eq!(firmware["hex_sha256"], result["files"][0]["sha256"]);
+    }
     let kinds: Vec<_> = files.iter().map(|file| file.kind.as_str()).collect();
     assert_eq!(kinds, ["hex", "with_bootloader.hex", "with_bootloader.bin"]);
     assert!(files[0].bytes.starts_with(b":10000000"));

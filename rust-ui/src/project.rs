@@ -30,6 +30,16 @@ pub struct Project {
     pub board: Option<Board>,
 }
 
+/// What a finished build is for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum After {
+    #[default]
+    Nothing,
+    Upload,
+    /// The user gets the program as a file.
+    Save,
+}
+
 /// The exact project and board shown for approval, plus the validated worker input.
 #[derive(Clone)]
 pub struct Snapshot {
@@ -38,7 +48,7 @@ pub struct Snapshot {
     pub simulate: bool,
     pub live: bool,
     pub probing: bool,
-    pub for_upload: bool,
+    pub after: After,
     /// Build for the debugger and start it like this.
     pub debug: Option<Launch>,
     pub requirement: desktop::Requirement,
@@ -363,7 +373,7 @@ impl Project {
             simulate,
             live,
             probing: probe.is_some(),
-            for_upload: false,
+            after: After::Nothing,
             debug,
             requirement,
             bytes,

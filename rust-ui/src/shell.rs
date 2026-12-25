@@ -697,7 +697,8 @@ impl App {
                 .max_height((size.y - if reviewing || wide_capture { 360. } else { 230. }).max(20.))
                 .frame(frame)
                 .show(ctx, |ui| {
-                    let suppress_busy = matches!(self.upload, Some(crate::device::upload::InlineUpload::Building));
+                    let suppress_busy =
+                        matches!(self.upload, Some(crate::device::upload::InlineUpload::Building(_)));
                     let build_progress = self.monitor.build_progress();
                     let build_elapsed = self.monitor.build_elapsed();
                     let wiring = self.wiring_shown();

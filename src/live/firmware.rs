@@ -1,6 +1,7 @@
 //! AVR application images for the bootloaders of Arduino. The enclosing build record supplies
 //! run, source, tool and board identities. No device authority is issued here.
 use super::{Board, Result, Value, json, sha};
+use crate::boards::{Family, added};
 
 /// What makes the bootloader listen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,73 +19,35 @@ pub(crate) struct UploadSpec {
     pub mcu: &'static str,
     pub protocol: &'static str,
     pub baud: u32,
-    pub extended_hex: bool,
     pub start: Start,
+    /// How many bytes the bootloader leaves for the program.
+    pub room: u64,
 }
 
-/// Verified against Arduino AVR 1.8.8 boards.txt.
-pub(crate) const fn upload_spec(id: &str) -> Option<UploadSpec> {
-    match id.as_bytes() {
-        b"uno" => Some(UploadSpec {
-            mcu: "atmega328p",
-            protocol: "arduino",
-            baud: 115200,
-            extended_hex: false,
-            start: Start::LongPulse,
-        }),
-        b"nano" | b"mini" => Some(UploadSpec {
-            mcu: "atmega328p",
-            protocol: "arduino",
-            baud: 115200,
-            extended_hex: false,
-            start: Start::LongPulse,
-        }),
-        b"nano-old" | b"pro" | b"pro328-8" | b"diecimila" | b"lilypad" | b"fio" => Some(UploadSpec {
-            mcu: "atmega328p",
-            protocol: "arduino",
-            baud: 57600,
-            extended_hex: false,
-            start: Start::LongPulse,
-        }),
-        b"nano168" | b"pro168" | b"pro168-8" | b"mini168" | b"diecimila168" | b"lilypad168" => Some(UploadSpec {
-            mcu: "atmega168",
-            protocol: "arduino",
-            baud: 19200,
-            extended_hex: false,
-            start: Start::LongPulse,
-        }),
-        b"mega2560" => Some(UploadSpec {
-            mcu: "atmega2560",
-            protocol: "wiring",
-            baud: 115200,
-            extended_hex: true,
-            start: Start::ShortPulse,
-        }),
-        b"mega1280" => Some(UploadSpec {
-            mcu: "atmega1280",
-            protocol: "arduino",
-            baud: 57600,
-            extended_hex: true,
-            start: Start::LongPulse,
-        }),
-        b"leonardo" | b"micro" => Some(UploadSpec {
-            mcu: "atmega32u4",
-            protocol: "avr109",
-            baud: 57600,
-            extended_hex: false,
-            start: Start::Touch,
-        }),
-        _ => None,
+/// Fixed boards are verified against Arduino AVR 1.8.8 boards.txt. Others have what their own says.
+pub(crate) fn upload_spec(board: Board) -> Option<UploadSpec> {
+    if board.family() == Family::Added {
+        return added::upload_spec(board);
     }
+    let (mcu, protocol, baud, start) = match board.id {
+        "uno" | "nano" | "mini" => ("atmega328p", "arduino", 115200, Start::LongPulse),
+        "nano-old" | "pro" | "pro328-8" | "diecimila" | "lilypad" | "fio" => {
+            ("atmega328p", "arduino", 57600, Start::LongPulse)
+        }
+        "nano168" | "pro168" | "pro168-8" | "mini168" | "diecimila168" | "lilypad168" => {
+            ("atmega168", "arduino", 19200, Start::LongPulse)
+        }
+        "mega2560" => ("atmega2560", "wiring", 115200, Start::ShortPulse),
+        "mega1280" => ("atmega1280", "arduino", 57600, Start::LongPulse),
+        "leonardo" | "micro" => ("atmega32u4", "avr109", 57600, Start::Touch),
+        _ => return None,
+    };
+    Some(UploadSpec { mcu, protocol, baud, start, room: board.flash_limit() })
 }
 
-pub(crate) fn prepare(board: Board, hex: &[u8], flash: &[u8]) -> Result<Value> {
-    let spec = upload_spec(board.id).ok_or("Unsupported upload profile")?;
-    let mcu = spec.mcu;
-    if flash.is_empty() || !flash.len().is_multiple_of(2) || flash.len() as u64 > board.flash_limit() {
-        return Err("AVR application must fit below the bootloader and contain whole words".into());
-    }
-    if hex.len() as u64 > 4 * board.flash_limit() || !hex.is_ascii() {
+/// The program in a HEX file. Fails unless it starts at zero, has no holes and fits below the bootloader.
+pub(crate) fn image(spec: &UploadSpec, hex: &[u8]) -> Result<Vec<u8>> {
+    if hex.len() as u64 > 4 * spec.room || !hex.is_ascii() {
         return Err("Invalid or oversized AVR HEX file".into());
     }
 
@@ -92,7 +55,7 @@ pub(crate) fn prepare(board: Board, hex: &[u8], flash: &[u8]) -> Result<Value> {
     // EOF. Binary conversion alone can hide rebasing, holes and overlaps.
     let mut base = 0;
     let mut extended = false;
-    let mut offset = 0;
+    let mut flash = vec![];
     let mut eof = false;
     for line in std::str::from_utf8(hex)?.lines() {
         if eof {
@@ -116,35 +79,42 @@ pub(crate) fn prepare(board: Board, hex: &[u8], flash: &[u8]) -> Result<Value> {
         let address = usize::from(u16::from_be_bytes([bytes[1], bytes[2]]));
         let data = &bytes[4..bytes.len() - 1];
         match bytes[3] {
-            0 if base + address == offset && !data.is_empty() && address + data.len() <= 65536 => {
+            0 if base + address == flash.len() && !data.is_empty() && address + data.len() <= 65536 => {
                 extended = false;
-                let end = offset + data.len();
-                if flash.get(offset..end) != Some(data) {
-                    return Err("AVR HEX data differs from the simulation image".into());
-                }
-                offset = end;
+                flash.extend_from_slice(data);
             }
             1 if address == 0 && data.is_empty() && !extended => eof = true,
             // AVR objcopy can use segment or linear addresses above 64 KiB.
-            2 | 4 if spec.extended_hex && address == 0 && data.len() == 2 && !extended => {
+            2 | 4 if spec.room > 1 << 16 && address == 0 && data.len() == 2 && !extended => {
                 let shift = if bytes[3] == 2 { 4 } else { 16 };
                 base = usize::from(u16::from_be_bytes([data[0], data[1]])) << shift;
-                if base != offset || base == 0 || !base.is_multiple_of(65536) {
-                    return Err("Unexpected Mega HEX address extension".into());
+                if base != flash.len() || base == 0 || !base.is_multiple_of(65536) {
+                    return Err("Unexpected HEX address extension".into());
                 }
                 extended = true;
             }
             _ => return Err("Unsupported HEX record or noncontiguous AVR application".into()),
         }
     }
-    if !eof || offset != flash.len() {
+    if !eof {
         return Err("Incomplete AVR HEX application".into());
     }
+    if flash.is_empty() || !flash.len().is_multiple_of(2) || flash.len() as u64 > spec.room {
+        return Err("AVR application must fit below the bootloader and contain whole words".into());
+    }
+    Ok(flash)
+}
+
+pub(crate) fn prepare(board: Board, hex: &[u8], flash: &[u8]) -> Result<Value> {
+    let spec = upload_spec(board).ok_or("Unsupported upload profile")?;
+    if image(&spec, hex)? != flash {
+        return Err("AVR HEX data differs from the simulation image".into());
+    }
     Ok(json!({
-        "schema": 1, "board": board.fqbn(), "mcu": mcu,
+        "schema": 1, "board": board.fqbn(), "mcu": spec.mcu, "protocol": spec.protocol, "baud": spec.baud,
         "hex_sha256": sha(hex), "chip_erase": false,
         "regions": [{"memory": "flash", "role": "application",
-            "bytes_half_open": [0, offset], "sha256": sha(flash)}]
+            "bytes_half_open": [0, flash.len()], "sha256": sha(flash)}]
     }))
 }
 
@@ -193,7 +163,7 @@ mod tests {
         assert_eq!(
             manifest,
             json!({
-                "schema":1, "board":"arduino:avr:uno", "mcu":"atmega328p",
+                "schema":1, "board":"arduino:avr:uno", "mcu":"atmega328p", "protocol":"arduino", "baud":115200,
                 "hex_sha256":sha(HEX.as_bytes()), "chip_erase":false,
                 "regions":[{"memory":"flash","role":"application","bytes_half_open":[0,4],"sha256":sha(IMAGE)}]
             })

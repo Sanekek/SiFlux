@@ -14,7 +14,7 @@ pub enum Family {
     Avr,
     Esp32,
     Esp8266,
-    /// From a list that the user chose. SiFlux only builds for them.
+    /// From a list that the user chose. SiFlux builds for them, and uploads to some.
     Added,
 }
 
@@ -118,6 +118,14 @@ impl Board {
         match self.pins {
             Pins::Added(added) => added.platform,
             Pins::Avr(_) | Pins::Esp32(..) | Pins::Esp8266(_) => None,
+        }
+    }
+
+    /// Whether SiFlux itself can put a program on it. Others that the user added only get their program as a file.
+    pub fn uploads(self) -> bool {
+        match self.family() {
+            Family::Avr | Family::Esp32 | Family::Esp8266 => true,
+            Family::Added => cfg!(target_os = "linux") && added::upload_spec(self).is_some(),
         }
     }
 

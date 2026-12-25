@@ -1,14 +1,14 @@
-//! Saves the program that a build made for an added board. SiFlux knows no tool that it trusts with such a board,
-//! but many of them show a drive that takes the file.
+//! Saves the program that a build made for an added board. SiFlux itself can only upload to some of them, but many
+//! others show a drive that takes the file.
 use super::ports::{HeaderIcon, action_button, modal_header};
 use crate::{
     App, Dialog, Result,
     libraries::catalog::net::Job,
-    project::{Snapshot, folder},
+    project::{After, Snapshot, folder},
     theme::{AMBER, INK, MUTED},
 };
 use eframe::egui::*;
-use embedded_lab::desktop::{Family, ProgramFile};
+use embedded_lab::desktop::ProgramFile;
 use std::{
     fs::OpenOptions,
     io::{ErrorKind, Write},
@@ -65,20 +65,25 @@ fn write(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
 impl App {
     /// Offers the program of the last build, or builds first.
     pub(crate) fn ask_program(&mut self, ctx: &Context) {
+        if self.monitor.busy() || self.upload_busy() || !self.agent.ready() || !self.finish_fields() {
+            return;
+        }
         if self.monitor.program.is_empty() || self.monitor.source.is_none() || self.stale() {
             let snapshot = self.project.snapshot(self.board(), false, None);
-            self.begin_snapshot(ctx, snapshot.map(|snapshot| Snapshot { for_upload: true, ..snapshot }));
+            self.begin_snapshot(ctx, snapshot.map(|snapshot| Snapshot { after: After::Save, ..snapshot }));
         } else {
-            self.dialog = Some(Dialog::Program(Box::new(Saving::new(
-                self.monitor.program.clone(),
-                self.project.name.clone(),
-            ))));
+            self.show_program();
         }
     }
 
-    /// Whether the board only takes files that the user copies.
+    pub(crate) fn show_program(&mut self) {
+        let saving = Saving::new(self.monitor.program.clone(), self.project.name.clone());
+        self.dialog = Some(Dialog::Program(Box::new(saving)));
+    }
+
+    /// Whether SiFlux cannot upload to the board, so that the user has to bring the file there.
     pub(crate) fn saves_program(&self) -> bool {
-        self.board().family() == Family::Added
+        !self.board().uploads()
     }
 }
 
@@ -158,7 +163,11 @@ impl Saving {
                 });
                 return;
             }
-            let note = "SiFlux cannot upload to added boards. Save the program and put it on the board yourself.";
+            let note = if app.saves_program() {
+                "SiFlux cannot upload to this board with its settings. Save the program and put it on the board yourself."
+            } else {
+                "Upload puts the program on the board. These files are for a programmer or another tool."
+            };
             ui.add(Label::new(RichText::new(note).size(12.).color(MUTED)).wrap());
             for (at, file) in self.files.iter().enumerate() {
                 let label = format!(".{} · {}", file.kind, bytes(file.bytes.len()));

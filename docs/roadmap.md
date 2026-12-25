@@ -7,7 +7,7 @@
 | AVR simulation | All 19 boards | |
 | ESP32 simulation | All 15 boards. S2 is a prototype | |
 | ESP8266 | Builds, wiring, circuit values and uploads for 3 boards | Uploads to a real board are untested. No simulator is planned |
-| [Added boards](setup.md#more-boards) | Builds, code helper and saved programs. Tried with Uno R4 WiFi, Pico, Teensy 4.1, Nucleo-64, Feather M0, CH32V003, Pro Micro and MiniCore | Uploads. No saved program has run on a real board. Tried on Linux only |
+| [Added boards](setup.md#more-boards) | Builds, code helper, saved programs and [uploads to many AVR boards](hardware.md#added-boards). Builds tried with Uno R4 WiFi, Pico, Teensy 4.1, Nucleo-64, Feather M0, CH32V003, Pro Micro and MiniCore | Uploads to other boards. No program has run on a real board. Tried on Linux only |
 | Assistant | [Five backends](assistant.md#verified-so-far) with live replies | The other backends, larger projects |
 | MCP bridge | Offline tests, a scripted client against a running window | Claude Desktop or Cursor against a running window |
 | Uploads and serial | One Mega 2560, one classic ESP32, one ESP32-S3. See [bench status](hardware.md#bench-status) | Uno, Leonardo, Micro, small ESP32 boards, ESP8266, other boards. See [hardware](hardware.md) |
@@ -44,7 +44,8 @@ Agreed on 2026-12-24, in this order. One pull request each.
 2. [Small ESP32 boards](simulation.md#small-esp32-boards) (SuperMini, XIAO, Nano ESP32)
    are done. A test on real boards is missing.
 3. [Boards from Arduino's signed list or a link](setup.md#more-boards), without
-   simulation, are done. Uploads with the tools that SiFlux already pins are missing.
+   simulation, are done, with uploads to AVR boards. Missing: copying `.uf2` files to the
+   drive of a board, and ESP32 boards of other makers with the pinned esptool.
 4. Uno R4, then Raspberry Pi Pico, with uploads but without simulation. They may
    follow the release, as both can already be added.
 

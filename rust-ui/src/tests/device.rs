@@ -1,4 +1,5 @@
 use super::*;
+use crate::project::After;
 
 #[test]
 fn usb_inventory_shows_partial_results_and_handles_worker_loss() {
@@ -79,7 +80,7 @@ fn upload_uses_separate_build_trust() {
         let text = dialog_labels(&mut app, &ctx);
         assert!(text.contains("Build for upload review") && text.contains("Build once"), "{text}");
         assert!(matches!(&app.dialog, Some(Dialog::Build(snapshot, _))
-            if snapshot.for_upload && !snapshot.simulate && snapshot.board.id == board));
+            if snapshot.after == After::Upload && !snapshot.simulate && snapshot.board.id == board));
         dialog_click(&mut app, &ctx, "Cancel");
         assert!(!app.monitor.busy() && app.dialog.is_none());
     }
@@ -96,12 +97,12 @@ fn upload_uses_separate_build_trust() {
 fn upload_rejects_stale_and_failed_builds_without_scanning() {
     let (_fixture, mut app, ctx) = desktop();
     app.monitor.source = Some((app.project.clone(), named("mega2560")));
-    app.upload = Some(upload::InlineUpload::Building);
+    app.upload = Some(upload::InlineUpload::Building(After::Upload));
     app.poll_inline_upload(&ctx);
     assert!(app.upload.is_none() && app.notice.contains("changed"));
     app.monitor.source = Some((app.project.clone(), app.board()));
     app.monitor.result = json!({"firmware_error":"Invalid HEX checksum"});
-    app.upload = Some(upload::InlineUpload::Building);
+    app.upload = Some(upload::InlineUpload::Building(After::Upload));
     app.poll_inline_upload(&ctx);
     assert!(
         matches!(&app.upload, Some(upload::InlineUpload::Failed(msg)) if msg.contains("Invalid HEX checksum"))

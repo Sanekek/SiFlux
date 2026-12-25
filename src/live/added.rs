@@ -1,5 +1,5 @@
-//! Builds for boards that the user added, with the tools that came with them. SiFlux knows nothing about the
-//! program that comes out, so it only hands it to the user.
+//! Builds for boards that the user added, with the tools that came with them. The user gets the files that come
+//! out. SiFlux can also upload the program of an AVR board whose bootloader it knows.
 use super::*;
 use crate::boards::added;
 
@@ -50,6 +50,19 @@ fn collect(build: &Path) -> Result<Vec<ProgramFile>> {
     Ok(files)
 }
 
+/// The program for the bootloader of an AVR board.
+#[cfg(target_os = "linux")]
+fn application(
+    spec: &firmware::UploadSpec,
+    board: Board,
+    files: &[ProgramFile],
+) -> Result<(Value, crate::desktop::ports::upload::Firmware)> {
+    let hex = files.iter().find(|file| file.kind == "hex").ok_or("The build made no .hex file")?.bytes.clone();
+    let flash = firmware::image(spec, &hex)?;
+    let manifest = firmware::prepare(board, &hex, &flash)?;
+    Ok((manifest, crate::desktop::ports::upload::Firmware::avr(board, hex, flash)))
+}
+
 pub(super) fn build(
     control: &process::Control,
     root: &Path,
@@ -87,9 +100,24 @@ pub(super) fn build(
         let (data, work) = (data_root(root, board), dir.join("work"));
         result["compiler_output"] = json!(process::redact_compiler_output(&logs, &data, &work));
     }
+    #[cfg(target_os = "linux")]
+    let firmware = firmware::upload_spec(board).and_then(|spec| match application(&spec, board, &files) {
+        Ok((manifest, firmware)) => {
+            result["firmware"] = manifest;
+            Some(firmware)
+        }
+        Err(error) => {
+            result["firmware_error"] = json!(error.to_string());
+            None
+        }
+    });
     write_json(dir, "build.json", &result)?;
     fs::remove_dir_all(dir.join("work"))?;
     control.check(deadline)?;
+    #[cfg(target_os = "linux")]
+    if let Some(firmware) = firmware {
+        hand_over(control, firmware)?;
+    }
     *control.program.lock().map_err(|_| "The program of this build is unavailable")? = files;
     fs::remove_file(dir.join("incomplete"))?;
     Ok(result)

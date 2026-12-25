@@ -177,6 +177,9 @@ pub struct Log {
     pub(crate) discarded_bytes: usize,
 }
 
+/// How long to wait before looking at a running tool again.
+pub(crate) const PAUSE: Duration = Duration::from_millis(10);
+
 pub(crate) type ChunkCallback<'a> = &'a (dyn Fn(&[u8]) + Sync);
 
 #[cfg(test)]
@@ -210,7 +213,7 @@ pub fn run(
     args: &[&str],
     deadline: Instant,
 ) -> io::Result<[Log; 2]> {
-    run_inner(control, root, work, program, args, deadline, false, None, None, |_| Ok(()))
+    run_inner(control, root, work, program, args, deadline, PAUSE, false, None, None, |_| Ok(()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -221,11 +224,12 @@ pub(crate) fn run_with_stream(
     program: &Path,
     args: &[&str],
     deadline: Instant,
+    pause: Duration,
     on_stdout: Option<ChunkCallback<'_>>,
     on_stderr: Option<ChunkCallback<'_>>,
     mut tick: impl FnMut() -> io::Result<()>,
 ) -> io::Result<[Log; 2]> {
-    run_inner(control, root, work, program, args, deadline, false, on_stdout, on_stderr, |_| tick())
+    run_inner(control, root, work, program, args, deadline, pause, false, on_stdout, on_stderr, |_| tick())
 }
 
 #[cfg(target_os = "linux")]
@@ -241,7 +245,7 @@ pub(crate) fn run_with_io(
     on_stdout: Option<ChunkCallback<'_>>,
     tick: impl FnMut(Option<&mut std::process::ChildStdin>) -> io::Result<()>,
 ) -> io::Result<[Log; 2]> {
-    run_inner(control, root, work, program, args, deadline, pipe_stdin, on_stdout, None, tick)
+    run_inner(control, root, work, program, args, deadline, PAUSE, pipe_stdin, on_stdout, None, tick)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -252,6 +256,7 @@ fn run_inner(
     program: &Path,
     args: &[&str],
     deadline: Instant,
+    pause: Duration,
     pipe_stdin: bool,
     on_stdout: Option<ChunkCallback<'_>>,
     on_stderr: Option<ChunkCallback<'_>>,
@@ -303,7 +308,7 @@ fn run_inner(
                     drop(stdin.take());
                     break Ok(status);
                 }
-                Ok(None) => thread::sleep(Duration::from_millis(10)),
+                Ok(None) => thread::sleep(pause),
                 Err(e) => {
                     drop(stdin.take());
                     tool.stop()?;

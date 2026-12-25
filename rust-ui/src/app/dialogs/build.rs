@@ -1,11 +1,10 @@
 //! Trust review shown before local build tools run.
 use crate::{
     App,
-    project::Snapshot,
+    project::{After, Snapshot},
     theme::{self, INK, MUTED, TEAL, dialog_button, dialog_header, text},
 };
 use eframe::egui::*;
-use embedded_lab::desktop::Family;
 
 impl App {
     pub(super) fn build_dialog(&mut self, ui: &mut Ui, snapshot: &Snapshot, error: &mut Option<String>) -> bool {
@@ -45,10 +44,10 @@ impl App {
         } else {
             "Build only"
         };
-        let operation = match (snapshot.for_upload, snapshot.board.family()) {
-            (true, Family::Added) => "Build and save the program",
-            (true, _) => "Build for upload review",
-            _ => operation,
+        let operation = match snapshot.after {
+            After::Save => "Build and save the program",
+            After::Upload => "Build for upload review",
+            After::Nothing => operation,
         };
         ui.set_width(496.);
         ui.spacing_mut().item_spacing = vec2(8., 0.);

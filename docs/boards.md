@@ -13,7 +13,7 @@ SiFlux knows 19 AVR, 15 ESP32 and 3 ESP8266 boards. You can
 | [Logic analyzer](simulation.md#pin-inspector-and-logic-analyzer) | Every change | May miss changes, no pulse timing | | |
 | [Debugger](desktop.md#debugger) | Yes | No | | |
 | Wi-Fi and Bluetooth in it | | No | | |
-| [Uploads](hardware.md#upload) | Yes | Yes | Yes | [Saves a file](hardware.md#added-boards) |
+| [Uploads](hardware.md#upload) | Yes | Yes | Yes | [Many AVR boards](hardware.md#added-boards), a file for others |
 | [Serial monitor](hardware.md#serial-monitor) | Yes | Yes | Yes | Yes |
 
 This is for Linux. Uploads and the serial monitor work only there, and so does

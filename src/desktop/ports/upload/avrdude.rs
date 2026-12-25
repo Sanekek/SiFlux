@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{
     Result,
+    boards::Board,
     live::{self, firmware::Start},
     process,
 };
@@ -73,6 +74,16 @@ pub(super) fn run(
     attempt(control, root, Path::new(SYS), lease, Backend::Installed, TIMEOUT, progress)
 }
 
+/// What to do when the bootloader stays silent. AVRDUDE has not sent any part of the program then.
+fn no_answer(board: Board) -> String {
+    let advice = match board.id {
+        "nano" => "Many Nano boards need the older version: choose ATmega328P (Old Bootloader) as the processor",
+        "nano-old" => "Newer Nano boards need the other version: choose ATmega328P as the processor",
+        _ => "Check the board and its processor, and take parts off RX and TX",
+    };
+    format!("The board did not answer. Nothing was written. {advice}, then upload again.")
+}
+
 fn attempt(
     control: &process::Control,
     root: &Path,
@@ -83,7 +94,9 @@ fn attempt(
     mut progress: impl FnMut(Progress),
 ) -> Outcome {
     let deadline = Instant::now() + timeout;
+    let board = lease.grant.review.board;
     let mut started = false;
+    let mut silent = false;
     let mut mega_marker = None;
     let mut execute = || -> Result<usize> {
         progress(Progress::Preparing);
@@ -108,7 +121,6 @@ fn attempt(
                     lease.validate(sys)
                 })?;
             }
-            let board = lease.grant.review.board;
             lease.follow(sys, check, |port| route::bootloader(board, port))?;
         }
         let review = &lease.grant.review;
@@ -201,12 +213,14 @@ fn attempt(
                     other => other,
                 }
             },
-        )?;
+        );
         if let Ok(mut g) = parser.lock() {
+            silent = g.0.silent;
             for update in g.1.drain(..) {
                 progress(update);
             }
         }
+        let logs = logs?;
         if !native {
             device.check(sys)?;
         }
@@ -236,6 +250,7 @@ fn attempt(
     };
     match execute() {
         Ok(bytes) => Outcome::ToolVerified { bytes, mega_marker, running: true },
+        Err(_) if silent => Outcome::NotStarted(no_answer(board)),
         Err(e) if started => Outcome::Uncertain(e.to_string()),
         Err(e) => Outcome::NotStarted(e.to_string()),
     }
@@ -245,6 +260,8 @@ fn attempt(
 struct AvrProgress {
     /// AVRDUDE said that it compared the flash. The full report is checked at the end.
     verified: bool,
+    /// AVRDUDE gave up before it could write.
+    silent: bool,
     verifying: bool,
     saw_writing: bool,
     hashes: u8,
@@ -263,6 +280,7 @@ impl AvrProgress {
             self.hashes = 0;
             self.tail = after.to_owned();
         }
+        self.silent |= !self.saw_writing && self.tail.contains("Error: unable to open port ");
         if self.saw_writing
             && let Some((_, after)) = self.tail.split_once("Reading |")
         {
@@ -671,6 +689,35 @@ echo 'avrdude: 2 bytes of flash verified' >&2
     }
 
     #[test]
+    fn a_silent_board_gets_advice_unless_writing_began() -> Result<()> {
+        if super::super::serial::isolated_test_parent()? {
+            return Ok(());
+        }
+        const SILENT: &[u8] = b"#!/bin/sh
+echo 'Warning: attempt 10 of 10: not in sync: resp=0x30' >&2
+echo 'Error: unable to open port /dev/pts/0 for programmer arduino' >&2
+exit 1
+";
+        const LATER: &[u8] = b"#!/bin/sh
+echo 'Writing | ####' >&2
+echo 'Error: unable to open port /dev/pts/0 for programmer arduino' >&2
+exit 1
+";
+        let sys = Fake::new()?;
+        for (profile, advice) in [
+            ("nano", "choose ATmega328P (Old Bootloader) as"),
+            ("nano-old", "choose ATmega328P as"),
+            ("uno", "RX and TX"),
+        ] {
+            let outcome = run(&sys, profile, SILENT, &Upload::default(), TIMEOUT, |_| {})?;
+            assert!(matches!(&outcome, Outcome::NotStarted(e) if e.contains(advice)), "{outcome:?}");
+            let outcome = run(&sys, profile, LATER, &Upload::default(), TIMEOUT, |_| {})?;
+            assert!(matches!(outcome, Outcome::Uncertain(_)), "{outcome:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn cancel_timeout_and_disconnect_stop_the_attempt() -> Result<()> {
         if super::super::serial::isolated_test_parent()? {
             return Ok(());
@@ -705,6 +752,24 @@ echo 'avrdude: 2 bytes of flash verified' >&2
             assert!(Instant::now() < deadline);
         }
         Ok(())
+    }
+
+    #[test]
+    fn an_error_after_writing_began_never_counts_as_silence() {
+        const WRITING: &str = "Writing | ####\n";
+        const ERROR: &str = "Error: unable to open port /dev/pts/0 for programmer arduino\n";
+        for (chunks, silent) in [
+            (&[ERROR][..], true),
+            (&["Error: unable to op", "en port /dev/pts/0"], true),
+            (&[WRITING, ERROR], false),
+            (&[&(WRITING.to_owned() + ERROR)], false),
+        ] {
+            let mut progress = AvrProgress::default();
+            for chunk in chunks {
+                progress.feed(chunk.as_bytes());
+            }
+            assert_eq!(progress.silent, silent, "{chunks:?}");
+        }
     }
 
     #[test]

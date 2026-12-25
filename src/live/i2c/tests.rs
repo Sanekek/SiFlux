@@ -82,6 +82,27 @@ fn it_says_why_no_command_arrived() {
     (0..0x80).for_each(|address| _ = send(&mut one, address, &[]));
     assert_eq!(text(&mut one), "Answers at 0x3C, no commands yet");
 
+    // With several displays, each names the address that was probably meant for it.
+    let mut both = bus(&[0x3c]);
+    both.add("lcd".into(), 0x27, CLOCK, Box::new(Lcd::new(16_000_000)));
+    let texts = |bus: &mut Bus| -> Vec<String> {
+        let text = |(_, picture)| match picture {
+            Picture::Oled(picture) => picture.state.text(),
+            Picture::Lcd(picture) => picture.state.text(),
+            other => panic!("{other:?}"),
+        };
+        bus.pictures(0).map(text).collect()
+    };
+    send(&mut both, 0x10, &[]);
+    assert!(texts(&mut both).iter().all(|text| text.starts_with("The sketch calls 0x10")));
+    for _ in 0..2 {
+        for address in [0x3f, 0x3d, 0x10] {
+            send(&mut both, address, &[]);
+        }
+        let [oled, lcd] = &texts(&mut both)[..] else { panic!() };
+        assert!(oled.contains("calls 0x3D") && lcd.contains("calls 0x3F"), "{oled} {lcd}");
+    }
+
     // Both displays are fine if the sketch calls each at its own address.
     let mut two = bus(&[0x3c, 0x3d]);
     send(&mut two, 0x3c, &[0, 0xaf]);

@@ -613,7 +613,8 @@ impl Canvas {
     /// What was chosen or typed for the selected parts. Another size of an LED matrix keeps the order of
     /// regular rows.
     fn change_field(&mut self, g: &mut Value, kind: &str, s: &str) {
-        let size = s.parse::<Grid>().ok().and_then(|grid| grid.rows());
+        // A map has no x in it. It is what it says, also if its rows are regular.
+        let size = s.contains(['x', 'X', '×']).then(|| s.parse::<Grid>().ok()?.rows()).flatten();
         match size {
             Some(new) if kind == symbol::MATRIX && !(new.snake || new.top) => self.change_grids(g, |old| {
                 old.rows().map_or(new, |old| Rows { rows: new.rows, columns: new.columns, ..old }).into()

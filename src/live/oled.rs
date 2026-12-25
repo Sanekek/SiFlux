@@ -364,6 +364,11 @@ impl Oled {
 }
 
 impl Chip for Oled {
+    /// The last two are what many boards print.
+    fn usual(&self, address: u8) -> bool {
+        matches!(address, 0x3c | 0x3d | 0x78 | 0x7a)
+    }
+
     fn begin(&mut self) {
         self.next = Next::Control;
     }

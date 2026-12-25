@@ -40,10 +40,20 @@ impl Arranger {
         Self { places, free, middle: Vec2::ZERO, cell: 0., drag: None }
     }
 
-    fn change(&mut self, places: Vec<Spot>) {
-        if Grid::new(places.clone()).is_ok() {
-            self.places = places;
+    /// If they can stand like that, the modules do so. The first ones stay near 0 and the view with them,
+    /// so no numbers get too large.
+    fn change(&mut self, mut places: Vec<Spot>) {
+        if Grid::new(places.clone()).is_err() {
+            return;
         }
+        let whole = |of: fn(&Spot) -> i16| places.iter().map(of).min().unwrap_or_default().div_euclid(SIDE);
+        let (left, top) = (whole(|spot| spot.x), whole(|spot| spot.y));
+        for spot in &mut places {
+            spot.x -= left * SIDE;
+            spot.y -= top * SIDE;
+        }
+        self.middle -= vec2(left.into(), top.into());
+        self.places = places;
     }
 
     /// Where a module goes that is moved to a place, and the one there that it swaps with.
@@ -71,18 +81,15 @@ impl Arranger {
         // Without enough room, it goes to the nearest place that has it.
         columns.push(wanted.x);
         rows.push(wanted.y);
-        let mut best: Option<(i32, Spot)> = None;
-        for &x in &columns {
-            for &y in &rows {
-                let place = Spot { x, y, turns };
-                let far = away(&place, &wanted);
-                if best.is_none_or(|(least, _)| far < least) && !others().any(|(_, other)| other.overlaps(&place))
-                {
-                    best = Some((far, place));
-                }
-            }
-        }
-        (best.map_or(self.places[n], |(_, place)| place), None)
+        let mut near: Vec<_> =
+            columns.iter().flat_map(|&x| rows.iter().map(move |&y| Spot { x, y, turns })).collect();
+        near.sort_by_key(|place| away(place, &wanted));
+        let mut places = self.places.clone();
+        let fits = |place: &Spot| {
+            places[n] = *place;
+            Grid::new(places.clone()).is_ok()
+        };
+        (near.into_iter().find(fits).unwrap_or(self.places[n]), None)
     }
 
     fn put(&mut self, n: usize, to: Vec2) {
@@ -369,21 +376,22 @@ mod tests {
         let mut desk = Desk::new("1x4");
         desk.drag(desk.place(0, 0), desk.place(-1, 1) + vec2(20., -20.));
         assert_eq!(desk.grid(), "3 . . / 2 1 0");
-        desk.click(desk.place(-1, 1));
+        // The first row and column are always at 0.
+        desk.click(desk.place(0, 0));
         assert_eq!(desk.grid(), "3> . . / 2 1 0");
         // One that is in the way takes the free place.
-        desk.drag(desk.place(-1, 1), desk.place(0, 3));
+        desk.drag(desk.place(0, 0), desk.place(1, 2));
         assert_eq!(desk.grid(), "0 . . / 2 1 3>");
         for _ in 0..3 {
-            desk.click(desk.place(0, 3));
+            desk.click(desk.place(1, 2));
         }
         assert_eq!(desk.grid(), "0 . . / 2 1 3");
         // Back where it was, and out of the view, where it stays at the edge.
-        desk.drag(desk.place(0, 3), desk.place(0, 3) + vec2(20., 20.));
+        desk.drag(desk.place(1, 2), desk.place(1, 2) + vec2(20., 20.));
         assert_eq!(desk.grid(), "0 . . / 2 1 3");
-        desk.drag(desk.place(0, 3), pos2(2000., desk.place(0, 3).y));
+        desk.drag(desk.place(1, 2), pos2(2000., desk.place(1, 2).y));
         let far = desk.arranger.places[3];
-        assert!(far.y == 0 && far.x > 4 * SIDE, "{far:?}");
+        assert!(far.y == SIDE && far.x > 3 * SIDE, "{far:?}");
         // Everything is in view again, also the places around it.
         desk.frame(vec![]);
         for spot in &desk.arranger.places {
@@ -472,10 +480,32 @@ mod tests {
     fn the_longest_row_fits() {
         let mut desk = Desk::new("1x32");
         assert!(desk.arranger.cell > 16.);
-        // It cannot get longer.
+        // It cannot get longer, so the outline shows the nearest place that is left.
+        let (target, other) = desk.arranger.target(0, vec2(32., 0.));
+        assert_eq!((target, other), (Spot { x: 31 * SIDE, y: 0, turns: 0 }, None));
         desk.drag(desk.place(0, 31), desk.place(0, 32));
         assert_eq!(desk.grid(), "1x32");
         desk.drag(desk.place(0, 31), desk.place(-1, 31));
-        assert_eq!(desk.arranger.places[0], Spot { x: 31 * SIDE, y: -SIDE, turns: 0 });
+        assert_eq!(desk.arranger.places[0], Spot { x: 31 * SIDE, y: 0, turns: 0 });
+        assert_eq!(desk.arranger.places[1], Spot { x: 30 * SIDE, y: SIDE, turns: 0 });
+    }
+
+    #[test]
+    fn a_module_can_walk_as_long_as_it_likes() {
+        let mut desk = Desk::new("1x1");
+        for arrow in [Key::ArrowLeft, Key::ArrowUp, Key::ArrowRight, Key::ArrowDown] {
+            desk.frame(vec![key(Key::Tab, Modifiers::NONE)]);
+            desk.frame(vec![]);
+            for _ in 0..400 {
+                desk.frame(vec![key(arrow, Modifiers::NONE)]);
+            }
+            let Arranger { middle, places, .. } = &desk.arranger;
+            assert!(
+                places[0].x == 0 && places[0].y == 0 && middle.length() < 9.,
+                "{arrow:?} {places:?} {middle:?}"
+            );
+        }
+        desk.arranger.add();
+        assert_eq!(desk.grid(), "1x2");
     }
 }

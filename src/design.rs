@@ -467,11 +467,22 @@ impl Design {
         let loads = load::Plan::partition(&mut digital, &mut wires)?;
         // The usual I2C pins of many boards are analog inputs too.
         let aliases = adc_pins(wiring_board(&self.parts["uno"]).unwrap_or_default());
-        for net in wires.iter_mut().filter(|net| net.iter().any(|pin| self.on_i2c(pin))) {
+        for net in &mut wires {
+            let Some(line) = net.iter().find(|pin| self.on_i2c(pin)).cloned() else { continue };
             for (n, alias) in aliases.iter().enumerate() {
                 if let Some(digital) = alias
                     && net.remove(&format!("uno.A{n}"))
                 {
+                    let shares = |id: &&str| {
+                        let kind = self.parts.get(*id).map_or("uno", |kind| component(kind).0);
+                        *id != "uno" && !matches!(kind, OLED | LCD | "Resistor" | "Junction")
+                    };
+                    if let Some(id) = net.iter().map(|pin| owner(pin)).find(shares) {
+                        return Err(format!(
+                            "Board {}, pin A{n}: A{n} shared by {line} and {id} · use separate pins. Fix: connect {id} to another pin.",
+                            board_context(&self.parts["uno"])
+                        ));
+                    }
                     net.insert(format!("uno.D{digital}"));
                 }
             }
@@ -602,6 +613,8 @@ impl Design {
         let mut outputs = BTreeMap::new();
         let mut devices: BTreeMap<&String, serde_json::Map<String, Value>> = BTreeMap::new();
         let mut addresses = BTreeMap::new();
+        // Resistors between a pin and a line that several displays can share.
+        let mut series: Vec<(String, String)> = vec![];
         for Channel { key, id, kind, signal: signal_label, common: common_label, input } in
             self.digital_parts(&nodes, &board)?
         {
@@ -704,16 +717,13 @@ impl Design {
             let line = bus_line(kind, signal_label);
             if let Some(at) = I2C.iter().position(|i2c| Some(*i2c) == line)
                 && let Some(pins) = i2c
+                && !same(&signal, &format!("uno.{prefix}{}", pins[at].0))
             {
-                let (pin, name) = pins[at];
-                if !same(&signal, &format!("uno.{prefix}{pin}")) {
-                    let [(_, data), (_, clock)] = pins;
-                    return Err(format!(
-                        "Board {board}, {id}: I2C works on {data} (SDA) and {clock} (SCL) of this board only. Fix: connect {signal} to {name}."
-                    ));
-                }
+                return Err(i2c_only(&board, pins, at, &signal));
+            }
+            if matches!(kind, OLED | LCD | "LED matrix") {
                 for (r, near, far) in &attached {
-                    // More pull-ups than those on the module do no harm.
+                    // Sketches drive these lines, so more pull-ups do no harm.
                     if let Some(rail) = any_supply(far) {
                         resistors.remove(r);
                         join(&mut expected, near.clone(), signal.clone());
@@ -723,11 +733,11 @@ impl Design {
             }
             // A part that is on a pin already leaves the resistor there to an LED.
             let wired = timed(kind) && find_gpio(&nodes, prefix, &signal).is_some();
-            let resistor = attached.into_iter().next().filter(|_| !wired);
+            let resistor = attached.into_iter().find(|(r, ..)| !wired && resistors.contains(r));
             let pull = resistor.is_some() || driven.is_some();
             if let Some((r, near, far)) = resistor {
                 resistors.remove(r);
-                join(&mut expected, near, signal.clone());
+                join(&mut expected, near.clone(), signal.clone());
                 if input {
                     if active_high {
                         if !same(&far, ground) {
@@ -748,8 +758,15 @@ impl Design {
                         join(&mut expected, far.clone(), far_supply);
                     }
                 } else {
+                    if line.is_some() {
+                        series.push((near, far.clone()));
+                    }
                     signal = far;
                 }
+            } else if let Some((near, far)) = series.iter().find(|(near, _)| line.is_some() && same(near, &signal))
+            {
+                join(&mut expected, near.clone(), signal);
+                signal = far.clone();
             } else if !input && !timed(kind) && !matches!(kind, "Buzzer" | "Relay") {
                 return Err(format!(
                     "Board {board}, output {id}: Wire {signal} through a series resistor to a digital pin. Fix: connect {signal} through one resistor to an output-capable pin ({outputs_choices})."

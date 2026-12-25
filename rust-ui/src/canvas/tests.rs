@@ -395,3 +395,41 @@ fn an_led_matrix_shows_each_module_where_it_stands() {
         assert_eq!(lit.collect::<Vec<_>>(), [&[first][..], &others].concat(), "{deg}");
     }
 }
+
+#[test]
+fn the_names_of_display_pins_stay_apart_in_every_direction() {
+    for (kind, names) in [
+        (symbol::MATRIX, &["VCC", "GND", "DIN", "CS", "CLK"][..]),
+        (symbol::OLED, &["GND", "VCC", "SCL", "SDA"]),
+        (symbol::LCD, &["GND", "VCC", "SDA", "SCL"]),
+    ] {
+        for angle in [0, 90, 180, 270] {
+            let mut graph = json!({"version":2,"parts":{"uno":"Uno Rev3","a":kind},"wires":[],
+                "layout":{"uno":[0,0],"a":[500,0]},"rotations":{"a":angle}});
+            let mut canvas = Canvas::load(&graph).unwrap();
+            let ctx = Context::default();
+            crate::theme::setup(&ctx);
+            let mut shapes = vec![];
+            for _ in 0..2 {
+                let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1400., 900.)));
+                let output = ctx.run(RawInput { screen_rect, ..Default::default() }, |ctx| {
+                    CentralPanel::default().show(ctx, |ui| {
+                        canvas.draw(ui, &mut graph, Default::default(), false, &mut Default::default())
+                    });
+                });
+                shapes = output.shapes;
+            }
+            let shown: Vec<_> = shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::Text(text) if names.contains(&text.galley.text()) => Some(text.visual_bounding_rect()),
+                    _ => None,
+                })
+                .collect();
+            assert!(shown.len() >= names.len(), "{kind} {angle}");
+            for (n, name) in shown.iter().enumerate() {
+                assert!(!shown[..n].iter().any(|other| other.intersects(*name)), "{kind} {angle}: {shown:?}");
+            }
+        }
+    }
+}

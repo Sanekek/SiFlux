@@ -476,4 +476,11 @@ fn an_led_matrix_has_a_size_and_an_order() {
     // A size makes it regular again.
     bench.canvas.change_field(&mut bench.graph, "LED matrix", "2x2");
     assert_eq!(grid(&bench, "b"), "2x2");
+    // A map or words are taken as they are, also on a matrix with another order.
+    for (typed, saved) in
+        [("2x2 snake", "2x2 snake"), ("3 2 / 1 0", "2x2"), ("2x2 snake top", "2x2 snake top"), ("1X4", "1x4")]
+    {
+        bench.canvas.change_field(&mut bench.graph, "LED matrix", typed);
+        assert_eq!(grid(&bench, "b"), saved, "{typed}");
+    }
 }

@@ -336,6 +336,21 @@ fn led_matrices_share_clock_and_data_but_not_cs() {
         let issue = issue(&both(wires));
         assert!(issue.contains(shared), "{issue}");
     }
+    // One resistor in a shared line, and one that keeps a display quiet until the sketch drives CS.
+    let apart = ["uno.D9 - b.CS", "a.DIN - b.DIN", "b.GND - uno.GND", "uno.5V - b.VCC"];
+    let pull = ["r.1 - uno.D13", "r.2 - a.CLK", "a.CLK - b.CLK", "s.1 - a.CS", "s.2 - uno.5V"];
+    let parts = [("a", "LED matrix"), ("b", "LED matrix"), ("r", "Resistor"), ("s", "Resistor")];
+    let graph = circuit(&parts, &[&MATRIX[1..], &apart, &pull].concat());
+    let devices = plan(&graph)["devices"].clone();
+    assert_eq!([&devices["a"]["CLK"], &devices["b"]["CLK"], &devices["a"]["CS"]], [13, 13, 10]);
+    // Both at once in one line.
+    let parts = [("a", "LED matrix"), ("r", "Resistor"), ("s", "Resistor")];
+    for pull in [["r.1 - uno.D10", "r.2 - a.CS"], ["s.1 - uno.D10", "s.2 - a.CS"]] {
+        let other =
+            if pull[0].starts_with('r') { ["s.1 - a.CS", "s.2 - uno.5V"] } else { ["r.1 - a.CS", "r.2 - uno.5V"] };
+        let graph = circuit(&parts, &[&[MATRIX[0]], &MATRIX[2..], &pull, &other].concat());
+        assert_eq!(plan(&graph)["devices"]["a"]["CS"], 10);
+    }
     // The resistor of an LED on the same pin is not one in the signal.
     let led = [("a", "LED matrix"), ("r", "Resistor"), ("l", "LED")];
     let led = issue(&circuit(&led, &[&MATRIX[..], &["uno.D13 - r.1", "r.2 - l.A", "l.K - uno.GND"]].concat()));
@@ -409,13 +424,21 @@ fn oled_displays_work_on_the_i2c_pins() {
 
 #[test]
 fn oled_displays_say_where_they_belong() {
-    let place = "I2C works on A4 (SDA) and A5 (SCL) of this board only. Fix: connect a.SDA to A4.";
+    let place = "I2C works on A4 (SDA) and A5 (SCL) of this board only. Fix: connect a.SDA directly to A4.";
     for wrong in ["uno.D2 - a.SDA", "uno.A0 - a.SDA"] {
         let text = issue(&oled("SDA", wrong));
         assert!(text.contains(place), "{text}");
     }
     let swapped = circuit(&[("a", OLED)], &["uno.A5 - a.SDA", "uno.A4 - a.SCL", OLED_WIRES[2], OLED_WIRES[3]]);
     assert!(issue(&swapped).contains(place));
+    for (pin, board) in [("A4", "uno"), ("D20", "mega2560"), ("A0", "mega2560"), ("A7", "nano")] {
+        let wires = [&format!("uno.{pin} - r.1"), "r.2 - a.SDA", OLED_WIRES[1], OLED_WIRES[2], OLED_WIRES[3]];
+        let mut graph = circuit(&[("a", OLED), ("r", "Resistor")], &wires);
+        graph["parts"]["uno"] = json!(wiring_kind(board));
+        let text = issue(&graph);
+        let place = if board == "mega2560" { "connect a.SDA directly to D20" } else { place };
+        assert!(text.contains(place), "{board} {pin}: {text}");
+    }
     let supply = issue(&oled("VCC", "uno.D7 - a.VCC"));
     assert!(supply.contains("Wire a.VCC to a supply"), "{supply}");
     let mut esp =
@@ -442,7 +465,13 @@ fn an_i2c_bus_has_room_for_more() {
     let knob = |pin: &str| with(&[("p", "Potentiometer")], &["p.1 - uno.5V", "p.2 - uno.GND", pin]);
     assert_eq!(plan(&knob("p.W - uno.A0"))["adc"]["mask"], 1);
     let shared = issue(&knob("p.W - uno.A4"));
-    assert!(shared.contains("A4 shared by"), "{shared}");
+    let apart = "pin A4: A4 shared by a.SDA and p · use separate pins. Fix: connect p to another pin.";
+    assert!(shared.contains(apart), "{shared}");
+    let light = with(
+        &[("p", "Photoresistor"), ("r", "Resistor")],
+        &["p.1 - uno.5V", "p.2 - uno.A4", "r.1 - uno.A4", "r.2 - uno.GND"],
+    );
+    assert!(issue(&light).contains(apart), "{}", issue(&light));
 }
 
 #[test]
@@ -459,7 +488,7 @@ fn lcd_displays_need_five_volts_and_their_own_address() {
         assert_eq!(describe(graph.to_string().as_bytes()).is_ok(), fine, "{address}");
     }
     let place = issue(&lcd("SDA", "uno.D2 - a.SDA"));
-    assert!(place.contains("Fix: connect a.SDA to A4."), "{place}");
+    assert!(place.contains("Fix: connect a.SDA directly to A4."), "{place}");
     let supply = issue(&lcd("VCC", "uno.3V3 - a.VCC"));
     assert!(supply.contains("connect a.VCC to 5V"), "{supply}");
     let mut low = lcd("VCC", "uno.3V3 - a.VCC");

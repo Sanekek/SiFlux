@@ -294,6 +294,11 @@ impl Lcd {
 }
 
 impl Chip for Lcd {
+    /// An adapter could also have the two of an OLED, but hardly any does.
+    fn usual(&self, address: u8) -> bool {
+        matches!(address, 0x20..=0x27 | 0x38..=0x3b | 0x3e | 0x3f)
+    }
+
     fn write(&mut self, cycle: u64, byte: u8) {
         let before = std::mem::replace(&mut self.pins, byte);
         self.written = true;

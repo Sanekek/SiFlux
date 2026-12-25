@@ -41,6 +41,8 @@ impl Silence {
 
 /// What answers at an address.
 pub(super) trait Chip {
+    /// Whether a sketch that calls this address probably means such a display.
+    fn usual(&self, address: u8) -> bool;
     /// The controller called its address.
     fn begin(&mut self) {}
     fn write(&mut self, cycle: u64, byte: u8);
@@ -56,7 +58,7 @@ struct Part {
     /// The controller talks to it now.
     selected: bool,
     called: bool,
-    /// The last address that nobody answered.
+    /// The last address that nobody answered, if possible one that such a display can have.
     missed: Option<u8>,
     /// How often the sketch pulled the clock down itself.
     pulls: u8,
@@ -112,7 +114,11 @@ impl Bus {
                 }
             }
             if !self.0.iter().any(|part| part.selected) {
-                self.0.iter_mut().for_each(|part| part.missed = Some(address));
+                for part in &mut self.0 {
+                    if part.chip.usual(address) || !part.missed.is_some_and(|last| part.chip.usual(last)) {
+                        part.missed = Some(address);
+                    }
+                }
             }
         }
         let mut selected = self.0.iter_mut().filter(|part| part.selected).peekable();

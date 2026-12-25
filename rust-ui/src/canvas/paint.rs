@@ -516,14 +516,14 @@ impl Canvas {
                         p.add(epaint::TextShape::new(start, galley, ink).with_angle(angle));
                         continue;
                     }
-                    text(
-                        p,
-                        pt + shift * z,
-                        Align2::CENTER_CENTER,
-                        label,
-                        (size * z).max(if live.is_some() && uno { 9. } else { 0. }),
-                        ink.gamma_multiply(0.804),
-                    );
+                    let size = (size * z).max(if live.is_some() && uno { 9. } else { 0. });
+                    let ink = ink.gamma_multiply(0.804);
+                    if matches!(kind, symbol::MATRIX | symbol::LCD) && out.x == 0. {
+                        // Side by side, these names have no room.
+                        symbol::turned_text(p, pt + shift * z, label, size, ink, -std::f32::consts::FRAC_PI_2);
+                    } else {
+                        text(p, pt + shift * z, Align2::CENTER_CENTER, label, size, ink);
+                    }
                 }
             }
         }

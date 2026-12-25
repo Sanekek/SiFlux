@@ -204,7 +204,7 @@ touch. They only show the order.
 Connect VCC to 5V, GND to GND, and CLK, CS and DIN to digital pins. Any three work
 with `shiftOut()`. For the SPI library, CLK goes to SCK and DIN to MOSI: D13 and D11
 on an Uno, D52 and D51 on a Mega. Several displays can share CLK and DIN, each with
-its own CS.
+its own CS. A series resistor or a pull-up on these lines is fine.
 
 - The canvas shows every LED with its brightness, and the pin inspector what the
   chips do: shut down, display test, fewer than 8 rows, decoded digits. It also names

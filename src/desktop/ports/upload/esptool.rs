@@ -26,6 +26,8 @@ use std::{
 const TIMEOUT: Duration = Duration::from_secs(360);
 /// What 115200 baud carries in a second, with some spare.
 const BYTES_PER_SECOND: u64 = 8_000;
+/// Far more than esptool says when it cannot begin.
+const MAX_ERROR: usize = 4096;
 const VERIFIED_LINE: &str = "Hash of data verified.";
 /// The ROM of an ESP32 chip says this when it starts in upload mode instead of the program.
 const WAITING: &str = "waiting for download";
@@ -125,6 +127,29 @@ fn pinned(path: &Path, limit: u64, digest: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Why esptool never began to write, from what it said when it stopped.
+fn refusal(said: &str) -> Option<String> {
+    // Such as `This chip is ESP8266, not ESP32. Wrong chip argument?`
+    let chips = said.split_once("This chip is ").and_then(|(_, rest)| rest.split_once(", not "));
+    if let Some((found, rest)) = chips {
+        let wanted = rest.split('.').next().unwrap_or(rest);
+        let chip = |name: &str| {
+            name.starts_with("ESP")
+                && name.len() <= 16
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        };
+        return (chip(found) && chip(wanted)).then(|| {
+            format!(
+                "The board has an {found}, not an {wanted}. Nothing was written. Choose a board with that chip."
+            )
+        });
+    }
+    said.contains("Failed to connect to ").then(|| {
+        "The board did not answer. Nothing was written. Hold BOOT, upload again and release it when the upload says Flashing."
+            .into()
+    })
+}
+
 enum Backend {
     Installed,
     #[cfg(test)]
@@ -194,6 +219,7 @@ fn attempt(
     let deadline = Instant::now() + timeout;
     let reset = Cell::new(false);
     let mut started = false;
+    let mut refused = None;
     let mut execute = || -> Result<(usize, bool)> {
         progress(Progress::Preparing);
         control.check(deadline)?;
@@ -304,6 +330,14 @@ fn attempt(
                 g.1.extend(updates);
             }
         };
+        // esptool stops with one short error if it cannot begin.
+        let errors = std::sync::Mutex::new(Vec::new());
+        let on_stderr = |chunk: &[u8]| {
+            if let Ok(mut errors) = errors.lock() {
+                let room = MAX_ERROR.saturating_sub(errors.len());
+                errors.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            }
+        };
         let logs = process::run_with_stream(
             control,
             root,
@@ -312,7 +346,7 @@ fn attempt(
             &args,
             deadline,
             Some(&on_stdout),
-            None,
+            Some(&on_stderr),
             || {
                 if let Ok(mut g) = parser.lock() {
                     for update in g.1.drain(..) {
@@ -328,12 +362,26 @@ fn attempt(
                 }
                 Ok(())
             },
-        )?;
+        );
         if let Ok(mut g) = parser.lock() {
             for update in g.1.drain(..) {
                 progress(update);
             }
+            if logs.is_err()
+                && !g.0.writing
+                && let Ok(errors) = errors.lock()
+            {
+                refused = refusal(&strip_ansi(&String::from_utf8_lossy(&errors)));
+            }
         }
+        if refused.is_some()
+            && !native
+            && let Some(relay) = &relay
+        {
+            // Back to the old sketch.
+            let _ = relay.hard_reset(carrier.is_some());
+        }
+        let logs = logs?;
         device.check(sys)?;
         progress(Progress::CheckingReport);
         control.check(deadline)?;
@@ -354,7 +402,11 @@ fn attempt(
         };
         Ok((bytes, running))
     };
-    match execute() {
+    let result = execute();
+    if let Some(reason) = refused {
+        return Outcome::NotStarted(reason);
+    }
+    match result {
         Ok((bytes, running)) => Outcome::ToolVerified { bytes, mega_marker: None, running },
         Err(error) if started => Outcome::Uncertain(error.to_string()),
         Err(error) if reset.get() => Outcome::NotStarted(format!(
@@ -401,6 +453,8 @@ fn same_chip(before: &Port, port: &Port) -> bool {
 }
 
 struct EspProgress {
+    /// esptool reported a write, or that it finished one.
+    writing: bool,
     sizes: Vec<usize>,
     total: usize,
     done: usize,
@@ -412,7 +466,7 @@ struct EspProgress {
 impl EspProgress {
     fn new(sizes: Vec<usize>) -> Self {
         let total = sizes.iter().sum::<usize>().max(1);
-        Self { sizes, total, done: 0, region: 0, last_pct: 0, pending: String::new() }
+        Self { writing: false, sizes, total, done: 0, region: 0, last_pct: 0, pending: String::new() }
     }
 
     fn feed(&mut self, chunk: &[u8]) -> Vec<Progress> {
@@ -422,6 +476,7 @@ impl EspProgress {
             let line = strip_ansi(&self.pending[..pos]);
             self.pending.drain(..=pos);
             let trimmed = line.trim();
+            self.writing |= trimmed == VERIFIED_LINE || trimmed.starts_with("Writing at 0x");
             if trimmed == VERIFIED_LINE {
                 if let Some(size) = self.sizes.get(self.region) {
                     self.done += size;
@@ -676,13 +731,56 @@ exit 1
             &process::Control::default(),
             &root,
             &sys.0,
-            fixture_lease(&sys, board, payload)?,
+            fixture_lease(&sys, board, payload.clone())?,
             Backend::Fixture(fail_script),
             TIMEOUT,
             |_| {},
         );
         assert!(matches!(out, Outcome::Uncertain(_)));
         assert_eq!(fs::read_dir(&root)?.count(), 0);
+
+        for (script, reason) in [
+            (
+                &b"#!/bin/sh
+printf '\\nA fatal error occurred: This chip is ESP8266, not ESP32. Wrong chip argument?\\n' >&2
+exit 2
+"[..],
+                Some("an ESP8266, not an ESP32"),
+            ),
+            (
+                b"#!/bin/sh
+echo 'A fatal error occurred: Failed to connect to ESP32: No serial data received.' >&2
+exit 2
+",
+                Some("Hold BOOT"),
+            ),
+            // Only the state before the first write is certain.
+            (
+                b"#!/bin/sh
+echo 'Writing at 0x00001000 [>    ]   1.0% 100/10000 bytes...'
+echo 'A fatal error occurred: Failed to connect to ESP32: No serial data received.' >&2
+exit 2
+",
+                None,
+            ),
+        ] {
+            let out = attempt(
+                &process::Control::default(),
+                &root,
+                &sys.0,
+                fixture_lease(&sys, board, payload.clone())?,
+                Backend::Fixture(script),
+                TIMEOUT,
+                |_| {},
+            );
+            match (&out, reason) {
+                (Outcome::NotStarted(said), Some(reason)) => assert!(said.contains(reason), "{said}"),
+                (Outcome::Uncertain(_), None) => {}
+                _ => panic!("{reason:?}: {out:?}"),
+            }
+            assert_eq!(fs::read_dir(&root)?.count(), 0);
+        }
+        assert_eq!(refusal("This chip is \u{202e}evil, not ESP32. Wrong chip argument?"), None);
 
         let bad = esp_payload(99);
         let out = attempt(

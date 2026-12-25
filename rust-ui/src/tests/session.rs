@@ -238,3 +238,27 @@ fn many_files_scroll_and_stay_above_the_libraries() {
     dialog_click(&mut app, &ctx, "part59.h");
     assert_eq!(app.active, "part59.h");
 }
+
+#[test]
+fn an_unreadable_draft_is_kept_and_does_not_stop_the_start() {
+    let (fixture, mut app, _ctx, _dir) = saved();
+    type_at_end(&mut app, "// mine");
+    app.save_session().unwrap();
+    drop(app);
+    let draft = fixture.root().join(".rust-draft");
+    let graph =
+        json!({"version": 2, "parts": {"R1": "Resistor"}, "wires": [], "properties": {"R1": {"future": 4}}});
+    let unknown = json!({"name": "Mine", "files": {"Mine.ino": "// µ"}, "graph": graph}).to_string();
+    for (n, text) in [unknown.as_str(), "{\"name\":", ""].into_iter().enumerate() {
+        fs::write(&draft, text).unwrap();
+        let app = fixture.app();
+        let name = format!("Unreadable draft {}.json", n + 1);
+        assert!(app.notice.contains(&format!("kept it in the sketchbook folder as {name}.")), "{}", app.notice);
+        // The saved project is still there, and the next draft replaces nothing.
+        assert_eq!((app.project.name.as_str(), app.dirty()), ("Traffic", false));
+        app.book.recoverable(Some(&app.project)).unwrap();
+        assert_eq!(fs::read_to_string(fixture.root().join(name)).unwrap(), text);
+        app.book.recoverable(None).unwrap();
+    }
+    assert_eq!(fixture.app().notice, "Ready");
+}

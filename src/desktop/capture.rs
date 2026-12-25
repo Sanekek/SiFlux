@@ -91,7 +91,14 @@ impl<'a> Recorder<'a> {
         let kind = crate::design::wiring_kind(board).unwrap_or_default();
         let named = |pin: String| crate::design::printed_name(&kind, &pin).map_or(pin.clone(), Into::into);
         let mut channels = vec![];
-        let mut add = |pin: String, part: String, signal| channels.push(Channel { pin: named(pin), part, signal });
+        let mut add = |pin: String, part: String, signal| {
+            let pin = named(pin);
+            // Displays can share a pin.
+            match channels.iter_mut().find(|channel: &&mut Channel| channel.pin == pin) {
+                Some(channel) => channel.part += &format!(", {part}"),
+                None => channels.push(Channel { pin, part, signal }),
+            }
+        };
         for (part, c) in &plan.inputs {
             add(format!("{prefix}{}", c.pin), part.clone(), Signal::Input(c.pin));
         }
@@ -99,13 +106,13 @@ impl<'a> Recorder<'a> {
             add(format!("{prefix}{n}"), part.clone(), Signal::Output(n));
         }
         for (part, device) in &plan.devices {
-            let output = device.output();
-            let Some(input) = device.input() else {
-                add(format!("{prefix}{output}"), part.clone(), Signal::Output(output));
-                continue;
-            };
-            add(format!("{prefix}{output}"), format!("{part} TRIG"), Signal::Output(output));
-            add(format!("{prefix}{input}"), format!("{part} ECHO"), Signal::Input(input));
+            let outputs = device.outputs().into_iter().map(|(terminal, pin)| (terminal, pin, Signal::Output(pin)));
+            let input = device.input().map(|(terminal, pin)| (terminal, pin, Signal::Input(pin)));
+            let signals: Vec<_> = outputs.chain(input).collect();
+            for &(terminal, pin, signal) in &signals {
+                let name = if signals.len() == 1 { part.clone() } else { format!("{part} {terminal}") };
+                add(format!("{prefix}{pin}"), name, signal);
+            }
         }
         if let Some(adc) = &plan.adc {
             for i in (0..16).filter(|i| adc.mask & (1 << i) != 0) {

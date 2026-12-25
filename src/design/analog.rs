@@ -292,12 +292,13 @@ impl Circuit {
                     branches.push((format!("{id}.VCC-OUT"), pin("VCC")?, pin("OUT")?, resistance(up)));
                     branches.push((format!("{id}.OUT-GND"), pin("OUT")?, pin("GND")?, resistance(down)));
                 }
-                // Both at rest: they draw a little current, listen, and an echo pin stays low.
-                (kind, _) if pulsed(kind) => {
+                // At rest: they draw a little current, listen, and an echo pin stays low.
+                (kind, _) if timed(kind) => {
                     let ground = pin("GND")?;
-                    let listens = if kind == "Servo" { "SIG" } else { "TRIG" };
                     branches.push((id.clone(), pin("VCC")?, ground, resistance(SENSOR_OHMS)));
-                    branches.push((format!("{id}.{listens}"), pin(listens)?, ground, resistance(INPUT_OHMS)));
+                    for signal in listens(kind) {
+                        branches.push((format!("{id}.{signal}"), pin(signal)?, ground, resistance(INPUT_OHMS)));
+                    }
                     if kind == "Distance sensor" {
                         branches.push((format!("{id}.ECHO"), pin("ECHO")?, ground, resistance(SENSOR_OHMS)));
                     }

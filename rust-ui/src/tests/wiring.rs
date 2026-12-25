@@ -460,14 +460,14 @@ fn pin_picker_adds_a_batch_and_keeps_compatible_layouts() {
     frame(&mut app, &ctx, vec![Event::Text("D5".into())]);
     frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::SHIFT)]);
     frame(&mut app, &ctx, vec![]);
-    assert!(app.canvas.choosing_pin());
+    assert!(app.canvas.asks());
     frame(&mut app, &ctx, vec![Event::Text("D5".into())]);
     frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
-    assert!(app.canvas.choosing_pin());
+    assert!(app.canvas.asks());
     assert!(!app.canvas.test_pins.contains_key("uno.D50"));
     frame(&mut app, &ctx, vec![Event::Text("3".into())]);
     frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
-    assert!(!app.canvas.choosing_pin());
+    assert!(!app.canvas.asks());
     app.select_board(named("mega1280")).unwrap();
     frame(&mut app, &ctx, vec![]);
     assert!(app.canvas.test_pins.contains_key("uno.D53"));

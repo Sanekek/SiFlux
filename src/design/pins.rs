@@ -509,6 +509,27 @@ pub(super) fn bit_ranges(mask: u64) -> String {
     ranges.join(", ")
 }
 
+/// The pins of an AVR board that the I2C controller uses for data and clock, by their numbers and as the
+/// board calls them.
+pub fn i2c_pins(kind: &str) -> Option<[(u8, &'static str); 2]> {
+    let Pins::Avr(layout) = boards::find(wiring_board(kind)?)?.pins else { return None };
+    Some(match layout {
+        Layout::Standard | Layout::Eight => [(18, "A4"), (19, "A5")],
+        Layout::Mega => [(20, "D20"), (21, "D21")],
+        Layout::Leonardo | Layout::Micro => [(2, "D2"), (3, "D3")],
+    })
+}
+
+/// What to do about SDA (0) or SCL (1) of a part that is not on its pin.
+pub(super) fn i2c_only(board: &str, pins: [(u8, &str); 2], line: usize, signal: &str) -> String {
+    let [(_, data), (_, clock)] = pins;
+    format!(
+        "Board {board}, {}: I2C works on {data} (SDA) and {clock} (SCL) of this board only. Fix: connect {signal} directly to {}.",
+        owner(signal),
+        pins[line].1
+    )
+}
+
 // Arduino AVR 1.8.8 variants. The two extra channels on eight-input
 // variants have no digital aliases.
 pub(crate) fn adc_pins(id: &str) -> &'static [Option<u8>] {

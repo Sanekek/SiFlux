@@ -1,0 +1,8 @@
+{
+  "version": 2,
+  "parts": {"uno":"Uno Rev3","OLED1":"OLED display"},
+  "layout": {"uno":[600,37],"OLED1":[300,75]},
+  "wires": [
+    ["OLED1.GND","uno.GND"],["OLED1.VCC","uno.5V"],["OLED1.SCL","uno.A5"],["OLED1.SDA","uno.A4"]
+  ]
+}

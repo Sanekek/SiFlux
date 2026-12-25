@@ -105,6 +105,8 @@ pub struct Contacts {
     pub adc: std::collections::BTreeMap<String, u16>,
     /// What servos and distance sensors made of their pulses.
     pub readings: std::collections::BTreeMap<String, embedded_lab::desktop::Reading>,
+    /// What the displays show.
+    pub pictures: std::collections::BTreeMap<String, embedded_lab::desktop::display::Picture>,
     pub paused: bool,
     pub restart: bool,
     closed: u128,
@@ -429,6 +431,9 @@ impl Monitor {
                 self.sample = w.op.panel(self.contacts.command());
                 if let Some(readings) = w.op.readings() {
                     self.contacts.readings = readings;
+                }
+                if let Some(pictures) = w.op.pictures() {
+                    self.contacts.pictures = pictures;
                 }
             }
             if let Some(run) = &mut w.debug {

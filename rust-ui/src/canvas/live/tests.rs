@@ -328,3 +328,64 @@ fn a_servo_shows_its_angle_and_a_distance_sensor_slides() {
     assert_eq!(b.contacts.adc.len(), 1);
     assert_eq!(b.graph, graph);
 }
+
+#[test]
+fn displays_show_their_dots_and_say_what_is_wrong() {
+    use embedded_lab::desktop::display::Picture::Matrix;
+    use embedded_lab::desktop::display::matrix::{Module, Picture, State};
+    let graph = json!({"version":2,"parts":{"uno":"Uno Rev3","M1":"LED matrix","M2":"LED matrix"},
+        "layout":{"uno":[700,30],"M1":[371,30],"M2":[371,250]},
+        "properties":{"M1":{"grid":"1x2"},"M2":{"grid":"2x2 snake"}},
+        "wires":[["M1.VCC","uno.5V"],["M1.GND","uno.GND"],["M2.VCC","uno.5V"],["M2.GND","uno.GND"],
+            ["M1.CLK","uno.D13"],["M1.DIN","uno.D11"],["M1.CS","uno.D10"],
+            ["M2.CLK","uno.D13"],["M2.DIN","uno.D11"],["M2.CS","uno.D9"]]});
+    let mut b = Board::new(&graph.to_string());
+    assert!(b.contacts.adc.is_empty(), "a display has no slider");
+    for text in ["M1.DIN, M2.DIN", "M1.CLK, M2.CLK", "M1.CS", "M2.CS", "No data", "M1  1x2", "M2  2x2 snake"] {
+        b.label(text);
+    }
+    let modules = vec![Module { rows: [0x81; 8], brightness: 0.5 }, Module::default()];
+    let first = Picture { modules: modules.clone(), state: State::On(0.09) };
+    let second = Picture { modules: vec![Module::default(); 4], state: State::Asleep };
+    b.contacts.pictures = [("M1".into(), Matrix(first)), ("M2".into(), Matrix(second))].into();
+    b.label("On");
+    let check = b.label("Check");
+    b.click(pos2(check.left() - 60., check.center().y));
+    b.label("Still shut down. Write 1 to register 12");
+    let live = Live { sample: b.sample, contacts: &b.contacts, loads: &b.canvas.live.loads.active };
+    assert_eq!(paint::symbol_state(&b.canvas.info, "M1", Some(live)).modules, modules);
+    // Without a run, all LEDs are dark.
+    let idle = paint::symbol_state(&b.canvas.info, "M2", None);
+    assert_eq!((idle.modules, idle.grid.unwrap().to_string()), (vec![], "2x2 snake".into()));
+    b.click(b.part("M1") - vec2(60., 0.));
+    assert_eq!(b.canvas.live.items[b.canvas.live.focus().unwrap()].part, "M1");
+    assert_eq!(b.graph, graph);
+}
+
+#[test]
+fn i2c_displays_name_the_pins_of_their_board() {
+    use embedded_lab::desktop::display::{Picture, Silence, oled};
+    let graph = json!({"version":2,"parts":{"uno":"Uno Rev3","O1":"OLED display","O2":"OLED display"},
+        "layout":{"uno":[900,30],"O1":[371,30],"O2":[371,300]},"properties":{"O2":{"address":"0x3D"}},
+        "wires":[["O1.VCC","uno.5V"],["O1.GND","uno.GND"],["O2.VCC","uno.5V"],["O2.GND","uno.GND"],
+            ["O1.SDA","uno.A4"],["O1.SCL","uno.A5"],["O2.SDA","uno.A4"],["O2.SCL","uno.A5"]]});
+    let mut b = Board::new(&graph.to_string());
+    assert_eq!(b.canvas.live.items[1].detail, "SDA A4 · SCL A5 · 0x3D");
+    for text in ["O1.SDA, O2.SDA", "O1.SCL, O2.SCL", "O1  0x3C", "O2  0x3D", "No data"] {
+        b.label(text);
+    }
+    assert!(b.canvas.pin_plan().contains("O1 SDA A4 I2C"), "{}", b.canvas.pin_plan());
+    let picture = |state| Picture::Oled(oled::Picture { rows: Box::new([1; 64]), brightness: 1., state });
+    let wrong = oled::State::Silent(Silence::Elsewhere { asked: 0x3c, own: 0x3d });
+    b.contacts.pictures = [("O1".into(), picture(oled::State::On)), ("O2".into(), picture(wrong))].into();
+    // Both share the pins, so the one with a problem comes first, and a row tells about each.
+    let check = b.label("Check");
+    b.click(pos2(check.left() - 60., check.center().y));
+    b.label("O1 · On");
+    b.label("O2 · The sketch calls 0x3C, this display is 0x3D");
+    b.click(b.part("O2") + vec2(0., 20.));
+    assert_eq!(b.canvas.live.items[b.canvas.live.focus().unwrap()].part, "O2");
+    let live = Live { sample: b.sample, contacts: &b.contacts, loads: &b.canvas.live.loads.active };
+    assert_eq!(paint::symbol_state(&b.canvas.info, "O1", Some(live)).screen.unwrap().rows, [1; 64]);
+    assert!(paint::symbol_state(&b.canvas.info, "O1", None).screen.is_none());
+}

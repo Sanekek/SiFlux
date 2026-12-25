@@ -1,5 +1,5 @@
 use super::*;
-use embedded_lab::desktop::Signal;
+use embedded_lab::desktop::{Signal, display::Picture};
 
 #[derive(Clone, Copy)]
 pub(super) struct View {
@@ -184,16 +184,15 @@ fn shift_hue(color: Color32, degrees: f32) -> Color32 {
 /// How a part looks: during a run, or as it starts one.
 pub(super) fn symbol_state(info: &Value, id: &str, live: Option<Live>) -> symbol::State {
     let comp = &info["components"][id];
-    let tint = symbol::led_tint(Some(&comp["value"]));
+    let idle = symbol::State::idle(Some(&comp["value"]));
     let level = Level::of(comp);
     let Some(Live { sample, contacts, loads }) = live else {
         // A level at its usual start needs no mark.
         let saved = !info["graph"]["controls"][id].is_null();
         return symbol::State {
-            tint,
             lit: level.is_none() && control::start_position(comp) != 0,
             setting: level.filter(|_| saved).map(|level| level.share(level.start.into())),
-            ..Default::default()
+            ..idle
         };
     };
     let panel = &info["interactive"];
@@ -212,7 +211,19 @@ pub(super) fn symbol_state(info: &Value, id: &str, live: Option<Live>) -> symbol
     let setting = level.zip(position).map(|(level, position)| level.share(level.level(position)));
     let reading = contacts.readings.get(id);
     let lit = lit || reading.is_some_and(|reading| matches!(reading.signal, Signal::Good(_)));
-    symbol::State { lit, tint, setting, colors, degrees: reading.map_or(90., |reading| reading.degrees) }
+    let degrees = reading.map_or(90., |reading| reading.degrees);
+    let (mut modules, mut screen) = (vec![], None);
+    match contacts.pictures.get(id) {
+        Some(Picture::Matrix(picture)) => modules = picture.modules.clone(),
+        Some(Picture::Oled(picture)) => {
+            screen = Some(symbol::Screen::oled(Id::new(("screen", id)), picture));
+        }
+        Some(Picture::Lcd(picture)) => {
+            screen = Some(symbol::Screen::lcd(Id::new(("screen", id)), picture));
+        }
+        None => (),
+    }
+    symbol::State { lit, setting, colors, degrees, modules, screen, ..idle }
 }
 
 impl Canvas {
@@ -372,7 +383,7 @@ impl Canvas {
             let mut state = symbol_state(&self.info, id, live);
             let calculated = live.is_none() && overlay.is_none();
             if calculated && let Some(shown) = self.circuit.state(id, comp) {
-                state = symbol::State { tint: state.tint, ..shown };
+                state = symbol::State { tint: state.tint, grid: state.grid, ..shown };
             }
             let uno = id == "uno";
             let compact = uno && self.info["graph"]["version"] == 2;
@@ -462,13 +473,19 @@ impl Canvas {
                     let label = name.split('.').next_back().unwrap_or_default();
                     let shift = if uno {
                         -*out * if compact { 51. } else { 39. }
+                    } else if matches!(kind, symbol::MATRIX | symbol::LCD) {
+                        -*out * 40.
+                    } else if kind == symbol::OLED {
+                        -*out * 34.
                     } else if out.x == 0. {
                         vec2(10. + 4. * label.len() as f32, 0.)
                     } else {
                         // Names of four letters and more would run into the body.
                         vec2(out.x * (4.2 * label.len() as f32 - 12.6).max(0.), -14.)
                     };
-                    let size = if uno && part.angle % 180 != 0 { 12. } else { 14. };
+                    let small = uno && part.angle % 180 != 0
+                        || matches!(kind, symbol::MATRIX | symbol::OLED | symbol::LCD);
+                    let size = if small { 12. } else { 14. };
                     let ink = if added {
                         TEAL
                     } else if uno {
@@ -499,14 +516,14 @@ impl Canvas {
                         p.add(epaint::TextShape::new(start, galley, ink).with_angle(angle));
                         continue;
                     }
-                    text(
-                        p,
-                        pt + shift * z,
-                        Align2::CENTER_CENTER,
-                        label,
-                        (size * z).max(if live.is_some() && uno { 9. } else { 0. }),
-                        ink.gamma_multiply(0.804),
-                    );
+                    let size = (size * z).max(if live.is_some() && uno { 9. } else { 0. });
+                    let ink = ink.gamma_multiply(0.804);
+                    if matches!(kind, symbol::MATRIX | symbol::LCD) && out.x == 0. {
+                        // Side by side, these names have no room.
+                        symbol::turned_text(p, pt + shift * z, label, size, ink, -std::f32::consts::FRAC_PI_2);
+                    } else {
+                        text(p, pt + shift * z, Align2::CENTER_CENTER, label, size, ink);
+                    }
                 }
             }
         }
@@ -515,7 +532,7 @@ impl Canvas {
         {
             let mut ghost = p.clone();
             ghost.set_opacity(0.8);
-            let state = symbol::State { tint: symbol::led_tint(placement.value.as_ref()), ..Default::default() };
+            let state = symbol::State::idle(placement.value.as_ref());
             symbol::draw(&ghost, view.point(at.to_pos2()), &placement.kind, z, placement.angle, state);
         } else if let Some(pt) = pointer {
             if let Some(Gesture::Box { start, .. }) = self.gesture {

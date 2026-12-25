@@ -205,13 +205,26 @@ impl App {
         } else if let Err(e) = app.agent.keys.load(&app.book) {
             app.notice = format!("Saved API keys unavailable. {e}");
         }
-        let draft = app.book.draft()?;
+        let (draft, lost) = match app.book.draft() {
+            Ok(draft) => (draft, None),
+            Err(e) => {
+                let name = app.book.set_draft_aside()?;
+                let lost = format!(
+                    "Your unsaved work did not open. SiFlux kept it in the sketchbook folder as {name}. {e}"
+                );
+                eprintln!("{lost}");
+                (None, Some(lost))
+            }
+        };
         let session = app.book.session().unwrap_or_else(|e| {
             eprintln!("The last project is unknown. {e}");
             None
         });
         if let Err(e) = app.resume(session, draft) {
             app.notice = e.to_string();
+        }
+        if let Some(lost) = lost {
+            app.notice = lost;
         }
         Ok(app)
     }
@@ -346,18 +359,26 @@ impl App {
     pub fn new_project(&mut self, kind: &str) {
         let mut project = Project::new_for(kind, Some(self.board().id));
         project.board = Some(self.board());
-        if kind == "Analog"
+        if matches!(kind, "Analog" | "Matrix" | "OLED" | "LCD")
             && let Some(board) = embedded_lab::desktop::wiring_kind(self.board().id)
             && self.board().family() == Family::Avr
             && let Some(graph) = &mut project.graph
         {
-            graph["parts"]["uno"] = board.as_str().into();
-            if embedded_lab::desktop::low_voltage(&board) {
-                for wire in graph["wires"].as_array_mut().into_iter().flatten() {
-                    for pin in wire.as_array_mut().into_iter().flatten() {
-                        if pin == "uno.5V" {
-                            *pin = "uno.3V3".into();
-                        }
+            let low = embedded_lab::desktop::low_voltage(&board);
+            // These need 5 V, so their examples stay on an Uno.
+            let stays = low && matches!(kind, "Matrix" | "LCD");
+            if !stays {
+                graph["parts"]["uno"] = board.as_str().into();
+            }
+            let supply = (low && !stays).then_some(("5V", "3V3"));
+            let bus = embedded_lab::desktop::i2c_pins(&board);
+            let bus = bus.filter(|_| !stays && matches!(kind, "OLED" | "LCD"));
+            let bus = bus.map(|[data, clock]| [("A4", data.1), ("A5", clock.1)]);
+            let moves: Vec<_> = supply.into_iter().chain(bus.into_iter().flatten()).collect();
+            for wire in graph["wires"].as_array_mut().into_iter().flatten() {
+                for pin in wire.as_array_mut().into_iter().flatten() {
+                    if let Some((_, to)) = moves.iter().find(|(from, _)| *pin == format!("uno.{from}")) {
+                        *pin = format!("uno.{to}").into();
                     }
                 }
             }
@@ -696,7 +717,7 @@ impl eframe::App for App {
         self.poll_catalog(ctx);
         self.hear_helper();
         let free = self.dialog.is_none() && self.agent.pending.is_none() && self.palette.is_none();
-        if free && !self.canvas.choosing_pin() {
+        if free && !self.canvas.asks() {
             self.shortcuts(ctx);
         }
         self.layout(ctx);

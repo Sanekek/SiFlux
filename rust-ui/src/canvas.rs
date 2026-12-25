@@ -1,9 +1,10 @@
 use crate::{Result, run::Contacts, theme::*};
 use eframe::egui::*;
-use embedded_lab::desktop::{Family, Sample, Start};
+use embedded_lab::desktop::{Family, Grid, Rows, Sample, Start};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod arrange;
 mod board;
 mod buzzer;
 mod circuit;
@@ -99,6 +100,7 @@ pub struct Canvas {
     trace: trace::Trace,
     menu: Option<CanvasMenu>,
     picker: Option<board::Picker>,
+    arranger: Option<arrange::Arranger>,
     diagram: Diagram,
     routes: Routes,
     preview: Option<((Vec2, u64), Diagram, Routes)>,
@@ -152,9 +154,15 @@ fn digital_prefix(info: &Value) -> &'static str {
 fn printed<'a>(info: &'a Value, label: &'a str) -> &'a str {
     info["pin_names"][label].as_str().unwrap_or(label)
 }
-/// The same for the number of a digital pin.
+/// The same for the number of a digital pin. It is A4 instead of D18 if that is where the wire is.
 fn digital_name(info: &Value, pin: u64) -> String {
-    printed(info, &format!("{}{pin}", digital_prefix(info))).to_owned()
+    let label = format!("{}{pin}", digital_prefix(info));
+    let wired = |label: &str| {
+        let pin = format!("uno.{label}");
+        info["nets"].as_array().into_iter().flatten().filter_map(Value::as_array).flatten().any(|end| *end == *pin)
+    };
+    let alias = info["pin_aliases"][&label].as_str().filter(|alias| wired(alias) && !wired(&label));
+    alias.unwrap_or_else(|| printed(info, &label)).to_owned()
 }
 /// A terminal in a message, such as `led.A` or `uno.D1 (GPIO5)`.
 fn called(info: &Value, pin: &str) -> String {
@@ -269,6 +277,9 @@ fn prefix(kind: &str) -> &'static str {
         "Touch sensor" => "TS",
         "Distance sensor" => "SONAR",
         "Servo" => "SERVO",
+        symbol::MATRIX => "MATRIX",
+        symbol::OLED => "OLED",
+        symbol::LCD => "LCD",
         "Relay" => "K",
         "DC motor" => "M",
         "Battery" => "BT",
@@ -376,7 +387,7 @@ impl Canvas {
         // Undo can empty the place of the last part.
         if let Some(mut held) = self.placement.take() {
             held.last = None;
-            held.slot = held.slot.map(|_| self.slot(&held.kind));
+            held.slot = held.slot.map(|_| self.slot(&held.kind, held.value.as_ref()));
             self.placement = Some(held);
         }
         self.field = None;
@@ -421,7 +432,8 @@ impl Canvas {
         }
         self.select(Selection::from([id]));
     }
-    fn slot(&self, kind: &str) -> Vec2 {
+    /// A free place for a new part.
+    fn slot(&self, kind: &str, value: Option<&Value>) -> Vec2 {
         let mut center = Vec2::ZERO;
         let offset = symbol::offset(kind);
         for i in 0..144 {
@@ -430,7 +442,11 @@ impl Canvas {
                     + offset,
                 self.free,
             );
-            let slot = Rect::from_min_size((center - offset).to_pos2(), vec2(146., 78.)).expand2(vec2(32., 28.));
+            let corner = (center - offset).to_pos2();
+            let mut slot = Rect::from_min_size(corner, vec2(146., 78.)).expand2(vec2(32., 28.));
+            if let Some(bounds) = symbol::display_bounds(kind, value) {
+                slot = slot.union(bounds.translate(center).expand(28.));
+            }
             if self.diagram.parts.values().all(|p| !p.body().intersects(slot)) {
                 break;
             }
@@ -577,6 +593,35 @@ impl Canvas {
         change(self, &mut next);
         self.commit(g, next);
     }
+    /// Another size of the selected LED matrices, or another order of their modules.
+    fn change_grids(&mut self, g: &mut Value, change: impl Fn(&Grid) -> Grid) {
+        let mut last = None;
+        self.edit(g, |canvas, next| {
+            for id in &canvas.selected {
+                if let Some(old) = value::grid(Some(&canvas.info["components"][id]["value"])) {
+                    let new = json!({"grid":change(&old)});
+                    next["version"] = json!(2);
+                    next["properties"][id] = new.clone();
+                    last = Some(new);
+                }
+            }
+        });
+        if let Some(last) = last.filter(|_| self.error.is_empty()) {
+            self.shelf.remember(symbol::MATRIX, last);
+        }
+    }
+    /// What was chosen or typed for the selected parts. Another size of an LED matrix keeps the order of
+    /// regular rows.
+    fn change_field(&mut self, g: &mut Value, kind: &str, s: &str) {
+        // A map has no x in it. It is what it says, also if its rows are regular.
+        let size = s.contains(['x', 'X', '×']).then(|| s.parse::<Grid>().ok()?.rows()).flatten();
+        match size {
+            Some(new) if kind == symbol::MATRIX && !(new.snake || new.top) => self.change_grids(g, |old| {
+                old.rows().map_or(new, |old| Rows { rows: new.rows, columns: new.columns, ..old }).into()
+            }),
+            _ => self.change_value(g, kind, s),
+        }
+    }
     fn change_value(&mut self, g: &mut Value, kind: &str, s: &str) {
         let Some(prop) = property(kind) else { return };
         let v = match prop.read(s) {
@@ -698,6 +743,9 @@ impl Canvas {
             ("Obstacle sensor", "The obstacle sensor is LOW while it sees something."),
             ("Distance sensor", "Drag the distance sensor to move what stands in front of it."),
             ("Servo", "Servos turn from 0 to 180° for pulses of 544 to 2400 µs."),
+            (symbol::MATRIX, "LED matrix colors, brightness and current are estimates."),
+            (symbol::OLED, "OLED colors and brightness are estimates."),
+            (symbol::LCD, "LCD colors are estimates. The contrast is set right."),
             ("RGB LED", "RGB LED colors light up separately. PWM brightness is not shown."),
             ("Relay", "Relays switch at once. Loads show their steady state."),
             ("Capacitor", "Capacitors act as open circuits."),
@@ -773,7 +821,12 @@ impl Canvas {
             labels.push(format!("{id} {} OUTPUT{}", name(pin), adc_note(pin)));
         }
         for (id, pins) in self.panel()["devices"].as_object().into_iter().flatten() {
-            for (terminal, mode) in [("SIG", "OUTPUT"), ("TRIG", "OUTPUT"), ("ECHO", "INPUT")] {
+            for terminal in ["SIG", "TRIG", "ECHO", "CLK", "CS", "DIN", "SDA", "SCL"] {
+                let mode = match terminal {
+                    "ECHO" => "INPUT",
+                    "SDA" | "SCL" => "I2C",
+                    _ => "OUTPUT",
+                };
                 if let Some(pin) = pins[terminal].as_u64() {
                     labels.push(format!("{id} {terminal} {} {mode}", name(pin)));
                 }
@@ -961,6 +1014,7 @@ impl Canvas {
         self.preview = None;
         self.placement = None;
         self.picker = None;
+        self.arranger = None;
         self.pending = None;
         self.error.clear();
     }
@@ -1047,7 +1101,10 @@ impl Canvas {
             let value = part.value.contains(pt);
             let comp = &self.info["components"][&id];
             let prop = property(comp["kind"].as_str().unwrap_or_default());
-            if double && id != "uno" && (part.name.contains(pt) || value && prop.is_some()) {
+            let grid = value::grid(Some(&comp["value"])).filter(|grid| double && value && grid.rows().is_none());
+            if let Some(grid) = grid {
+                self.arranger = Some(arrange::Arranger::new(&grid, self.free));
+            } else if double && id != "uno" && (part.name.contains(pt) || value && prop.is_some()) {
                 let text = if value { prop.map(|q| q.display(comp)).unwrap_or_default() } else { id.clone() };
                 self.inline = Some(Inline { id: id.clone(), text, value, focus: true });
                 selection.clear();
@@ -1153,7 +1210,7 @@ impl Canvas {
             // Where Enter placed a part may be out of sight.
             self.reveal = over != Some(at);
             held.last = Some(at);
-            held.slot = Some(self.slot(&held.kind));
+            held.slot = Some(self.slot(&held.kind, held.value.as_ref()));
         }
         self.placement = Some(held);
     }
@@ -1245,7 +1302,7 @@ impl Canvas {
         let toggle = mods.ctrl || mods.shift;
         let space = ui.input(|i| i.key_down(Key::Space));
         let canceled = ui.input(|i| i.key_pressed(Key::Escape) || i.events.contains(&Event::WindowFocused(false)));
-        let editing = self.inline.is_some() || self.picker.is_some();
+        let editing = self.inline.is_some() || self.asks();
         if running {
             self.live_controls(ui, &response, &view, contacts);
         }
@@ -1430,6 +1487,7 @@ impl Canvas {
             self.edit_label(ui, g, view);
         }
         self.pin_dialog(ui.ctx(), g);
+        self.arrange_dialog(ui.ctx(), g);
         if response.clicked() || response.drag_stopped() || response.secondary_clicked() {
             ui.ctx().request_repaint();
         }

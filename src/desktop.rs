@@ -8,13 +8,14 @@ pub mod serial;
 use crate::boards;
 pub use crate::boards::{Board, Choice, Family, Setting, added};
 pub use crate::design::{
-    ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, Handle, Start,
-    analog, analog_only, analog_range, board_pin, describe, esp_adc, esp_adc_capability, esp_adc_pin,
-    esp_gpio_direction, flash_pin, handle, load, low_voltage, own_pin_numbers, part_active, part_offset,
-    part_terminals, part_value, pin_name, pin_note, printed_name, project, simulated_serial, unit, wiring_board,
-    wiring_family, wiring_kind,
+    Address, ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, Grid,
+    Handle, Place, Rows, SIDE, Start, analog, analog_only, analog_range, board_pin, describe, esp_adc,
+    esp_adc_capability, esp_adc_pin, esp_gpio_direction, flash_pin, handle, i2c_address, i2c_pins, load,
+    low_voltage, own_pin_numbers, part_active, part_offset, part_terminals, part_value, pin_name, pin_note,
+    printed_name, project, simulated_serial, unit, wiring_board, wiring_family, wiring_kind,
 };
 pub use crate::live::debug;
+pub use crate::live::display;
 pub use crate::live::esp32::qemu::{EspUartMode, board_uart_mode as esp_uart_mode};
 pub use crate::live::history::{HistoryEntry, run_history};
 pub fn family(board: &str) -> Option<Family> {
@@ -65,7 +66,7 @@ pub(crate) struct Contact {
     pub closed: bool,
 }
 
-/// A part that speaks in pulse lengths, with its pins by terminal.
+/// A part whose pins a run follows cycle by cycle, by terminal.
 #[derive(Deserialize, serde::Serialize)]
 #[serde(untagged)]
 pub(crate) enum Device {
@@ -81,22 +82,50 @@ pub(crate) enum Device {
         #[serde(rename = "SIG")]
         signal: u8,
     },
+    LedMatrix {
+        #[serde(rename = "CLK")]
+        clock: u8,
+        #[serde(rename = "CS")]
+        select: u8,
+        #[serde(rename = "DIN")]
+        data: u8,
+        grid: crate::design::Grid,
+    },
+    I2c {
+        #[serde(rename = "SDA")]
+        data: u8,
+        #[serde(rename = "SCL")]
+        clock: u8,
+        #[serde(flatten)]
+        display: I2cDisplay,
+    },
+}
+
+/// A display on the I2C bus, with its address.
+#[derive(Clone, Copy, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum I2cDisplay {
+    Oled(Address),
+    Lcd(Address),
 }
 
 impl Device {
-    /// The pin that the sketch drives.
-    pub fn output(&self) -> u8 {
+    /// The pins that the sketch drives, with their terminals. Those of the I2C controller show nothing of
+    /// what it sends.
+    pub fn outputs(&self) -> Vec<(&'static str, u8)> {
         match *self {
-            Self::DistanceSensor { trigger, .. } => trigger,
-            Self::Servo { signal } => signal,
+            Self::DistanceSensor { trigger, .. } => vec![("TRIG", trigger)],
+            Self::Servo { signal } => vec![("SIG", signal)],
+            Self::LedMatrix { clock, select, data, .. } => vec![("CLK", clock), ("CS", select), ("DIN", data)],
+            Self::I2c { .. } => vec![],
         }
     }
 
     /// The pin that the part drives.
-    pub fn input(&self) -> Option<u8> {
+    pub fn input(&self) -> Option<(&'static str, u8)> {
         match *self {
-            Self::DistanceSensor { echo, .. } => Some(echo),
-            Self::Servo { .. } => None,
+            Self::DistanceSensor { echo, .. } => Some(("ECHO", echo)),
+            Self::Servo { .. } | Self::LedMatrix { .. } | Self::I2c { .. } => None,
         }
     }
 }
@@ -546,6 +575,11 @@ impl Operation {
     /// What the servos and distance sensors last received. `None` while the simulator writes it.
     pub fn readings(&self) -> Option<BTreeMap<String, Reading>> {
         self.0.readings.try_lock().ok().map(|readings| readings.clone())
+    }
+
+    /// What the displays show. `None` while the simulator writes it.
+    pub fn pictures(&self) -> Option<BTreeMap<String, display::Picture>> {
+        self.0.pictures.try_lock().ok().map(|pictures| pictures.clone())
     }
 
     /// Where the sliders stand, in tenths above the lowest level of each part. The simulator only

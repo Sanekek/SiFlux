@@ -51,6 +51,8 @@ pub enum Problem {
     PartCurrent,
     PartPower,
     ReverseVoltage,
+    /// Outside the supply voltage that a part works with.
+    PartVoltage,
     FuseOpens,
 }
 
@@ -406,11 +408,11 @@ impl Block {
     /// Pins with a level that keeps the board from starting.
     fn start(&self, solved: &Solved) -> Hits {
         let kind = &self.graph.parts["uno"];
-        // Servos and distance sensors differ too much in what they do to a pin that is not driven yet.
+        // Modules differ too much in what they do to a pin that is not driven yet.
         let known = |net: &[String]| {
             !net.iter().any(|pin| {
-                let part = self.graph.parts.get(owner(pin)).map(|part| component(part).0);
-                part.is_some_and(pulsed) && (pin.ends_with(".SIG") || pin.ends_with(".TRIG"))
+                let Some((id, label)) = pin.split_once('.') else { return false };
+                self.graph.parts.get(id).is_some_and(|part| listens(component(part).0).contains(&label))
             })
         };
         let mut hits = Hits::new();
@@ -573,7 +575,7 @@ impl Block {
                     }
                 }
                 // What they take depends on what they do, so only their supply is certain.
-                (kind, _) if pulsed(kind) => {
+                (kind, _) if timed(kind) => {
                     if end.is_empty()
                         && let Some(volts) = volts
                     {
@@ -581,6 +583,24 @@ impl Block {
                     }
                 }
                 _ => load(id, amps.abs(), "A", None),
+            }
+        }
+        for (part, _) in parts() {
+            let kind = solved.graph.parts.get(&part.name).map(|kind| component(kind).0).unwrap_or_default();
+            let Some(([low, high], source)) = supply_range(kind) else { continue };
+            // Without a supply it is only off.
+            let Some(volts) = across(part).filter(|volts| volts.abs() > 0.1) else { continue };
+            if !(low - VOLT_MARGIN..=high + VOLT_MARGIN).contains(&volts) {
+                let hit = Hit {
+                    severity: Severity::Warning,
+                    value: volts,
+                    limit: None,
+                    unit: "V",
+                    source,
+                    text: format!("{} gets {}, but works with {low} to {high} V", part.name, quantity(volts, "V")),
+                    target: None,
+                };
+                judged.hits.insert((Problem::PartVoltage, part.name.clone()), hit);
             }
         }
         for (node, net) in self.nets.iter().enumerate() {
@@ -649,7 +669,7 @@ impl Block {
 /// How a person can set a part, if that changes a voltage. The distance only changes how long an
 /// echo is.
 fn control(graph: &Design, id: &str) -> Option<Start> {
-    graph.control(id).filter(|_| !pulsed(component(&graph.parts[id]).0))
+    graph.control(id).filter(|_| !timed(component(&graph.parts[id]).0))
 }
 
 impl Bench {
@@ -1168,6 +1188,7 @@ impl Bench {
             Problem::PartCurrent => format!("Put a resistor in series with {subject}."),
             Problem::PartPower => format!("Use a stronger part for {subject}, or lower its current."),
             Problem::ReverseVoltage => format!("Turn {subject} round, or keep reverse voltage away from it."),
+            Problem::PartVoltage => format!("Connect {subject}.VCC and {subject}.GND to a supply that fits."),
             Problem::FuseOpens => format!("Lower the current through {subject}, or choose a bigger fuse."),
         }
     }

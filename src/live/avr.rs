@@ -18,7 +18,7 @@ use crate::{
     probe::Probe,
     process::Control,
 };
-use siflux_avr::{Avr, Host, Pin, Pins, Stop, Supply};
+use siflux_avr::{Avr, Host, I2c, Pin, Pins, Stop, Supply};
 use std::{
     thread,
     time::{Duration, Instant},
@@ -204,9 +204,13 @@ impl Bench {
         let contacts = |keep: fn(&Contact) -> bool| {
             plan.inputs.values().filter(|c| keep(c)).fold(0u128, |mask, c| mask | 1 << c.pin)
         };
-        let inputs =
-            plan.devices.values().filter_map(Device::input).fold(contacts(|_| true), |mask, pin| mask | 1 << pin);
-        let outputs = plan.outputs.values().copied().chain(plan.devices.values().map(Device::output));
+        let inputs = plan
+            .devices
+            .values()
+            .filter_map(Device::input)
+            .fold(contacts(|_| true), |mask, (_, pin)| mask | 1 << pin);
+        let signals = plan.devices.values().flat_map(Device::outputs).map(|(_, pin)| pin);
+        let outputs = plan.outputs.values().copied().chain(signals);
         let analog = plan.adc.as_ref().map_or(0, |adc| adc.mask);
         let shared = adc_pins(board).iter().enumerate().filter(|(n, _)| analog >> n & 1 != 0);
         Self {
@@ -337,7 +341,7 @@ impl Host for Bench {
                 *all = if port >> bit & 1 != 0 { *all | mask } else { *all & !mask };
             }
         }
-        self.devices.follow(cycle, self.levels & self.outputs);
+        self.devices.follow(cycle, self.levels & self.outputs, self.outputs & !self.levels);
         if let Some(mask) = self.recorded
             && ((before.0 ^ self.levels) | (before.1 ^ self.outputs)) & mask != 0
         {
@@ -371,6 +375,15 @@ impl Host for Bench {
                 self.lines.push((self.serial.len() as u64, micros as u64));
             }
         }
+    }
+
+    fn spi(&mut self, _cycle: u64, byte: u8) -> Option<u8> {
+        self.devices.spi(self.outputs, byte);
+        None
+    }
+
+    fn i2c(&mut self, cycle: u64, action: I2c) -> Option<u8> {
+        self.devices.i2c(cycle, action)
     }
 
     fn analog(&mut self, cycle: u64, channel: usize) -> f32 {
@@ -470,10 +483,11 @@ impl Session<'_> {
     }
 
     /// Show the pins and what the parts made of them.
-    fn publish(&self, sample: Sample, bench: &Bench) -> Result<()> {
+    fn publish(&self, sample: Sample, cycle: u64, bench: &mut Bench) -> Result<()> {
         lock(&self.control.panel)?.1 = sample;
         if !bench.devices.is_empty() {
             *lock(&self.control.readings)? = bench.devices.readings();
+            *lock(&self.control.pictures)? = bench.devices.pictures(cycle);
         }
         Ok(())
     }
@@ -483,10 +497,10 @@ impl Session<'_> {
         &self,
         avr: &mut Avr,
         debugger: &mut Debugger,
-        bench: &Bench,
+        bench: &mut Bench,
         why: (Reason, Option<u32>),
     ) -> Result<bool> {
-        self.publish(bench.sample(), bench)?;
+        self.publish(bench.sample(), avr.cycle(), bench)?;
         let stop = debugger.stop(avr, why.0, why.1);
         debugger.publish(avr, Some(stop));
         loop {
@@ -535,7 +549,7 @@ impl Session<'_> {
                     }
                 }
                 None => {
-                    self.publish(sample, &bench)?;
+                    self.publish(sample, avr.cycle(), &mut bench)?;
                     lock(&control.panel)?.0
                 }
             };
@@ -587,7 +601,7 @@ impl Session<'_> {
                 bench.add_point(avr.cycle());
                 bench.show(control, recorder)?;
                 let began = Instant::now();
-                let goes_on = self.hold(&mut avr, debugger, &bench, why)?;
+                let goes_on = self.hold(&mut avr, debugger, &mut bench, why)?;
                 if result.is_err() {
                     break result;
                 }

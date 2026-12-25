@@ -9,6 +9,11 @@ mod clock;
 mod cores;
 pub mod debug;
 mod devices;
+pub mod display;
+mod i2c;
+pub mod lcd;
+pub mod matrix;
+pub mod oled;
 use clock::Target;
 
 pub(crate) const NO_SIMULATOR: &str = "SiFlux has no simulator for this board. Use Build.";

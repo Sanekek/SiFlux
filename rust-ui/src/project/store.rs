@@ -52,6 +52,7 @@ pub const CHANGED: &str = "Files changed on disk. Save again to choose a version
 const STORE: &str = ".siflux-libraries";
 const CATALOG: &str = ".siflux-catalog";
 const SESSION: &str = ".rust-session.json";
+const DRAFT: &str = ".rust-draft";
 /// Holds new files until they are complete.
 const STAGE: &str = ".siflux-stage";
 /// Sketch files are read whole. A file this large could never build anyway.
@@ -714,15 +715,27 @@ impl Book {
     }
     pub fn draft(&self) -> Result<Option<Project>> {
         // SiFlux writes drafts itself, and edited library copies have no size limit.
-        let mut draft: Option<Project> = self.read_json(".rust-draft", u64::MAX >> 1)?;
+        let mut draft: Option<Project> = self.read_json(DRAFT, u64::MAX >> 1)?;
         if let Some(p) = &mut draft {
             p.check()?;
             self.hydrate(p)?;
         }
         Ok(draft)
     }
+    /// Keep a draft that cannot be opened where the next one does not replace it. Returns its new name.
+    pub fn set_draft_aside(&self) -> Result<String> {
+        for n in 1..=u32::MAX {
+            let name = format!("Unreadable draft {n}.json");
+            let path = self.0.join(&name);
+            if path.symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+                fs::rename(self.0.join(DRAFT), path)?;
+                return Ok(name);
+            }
+        }
+        Err("No free name for the unreadable draft".into())
+    }
     pub fn recoverable(&self, p: Option<&Project>) -> Result<()> {
-        let path = self.0.join(".rust-draft");
+        let path = self.0.join(DRAFT);
         if let Some(project) = p {
             project.check()?;
             let tmp = self.0.join(".rust-draft-new");

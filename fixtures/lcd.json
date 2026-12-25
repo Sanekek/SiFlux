@@ -1,0 +1,8 @@
+{
+  "version": 2,
+  "parts": {"uno":"Uno Rev3","LCD1":"LCD display"},
+  "layout": {"uno":[300,37],"LCD1":[560,55]},
+  "wires": [
+    ["LCD1.GND","uno.GND"],["LCD1.VCC","uno.5V"],["LCD1.SDA","uno.A4"],["LCD1.SCL","uno.A5"]
+  ]
+}

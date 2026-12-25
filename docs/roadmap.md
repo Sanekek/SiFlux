@@ -53,8 +53,7 @@ Agreed on 2026-12-24, in this order. One pull request each.
 
 [Our own simulator](avr.md) runs all AVR boards on every system. Next:
 
-1. Go back in time in the [debugger](avr.md#debugger), then virtual SPI and I2C
-   devices.
+1. Go back in time in the [debugger](avr.md#debugger).
 
 Its timing was [compared with a real Uno](bench-log.md).
 
@@ -62,7 +61,7 @@ Its timing was [compared with a real Uno](bench-log.md).
 
 Wanted, but postponed on 2026-12-22 until AI models are better at work this
 large. The goal is to replace QEMU with our own simulator like the AVR one, so we
-can add components, such as servos and distance sensors, and improve accuracy
+can add components, such as servos and displays, and improve accuracy
 freely.
 
 1. Start an Arduino sketch on the ESP32-C3 (one RISC-V core) and blink. Measure

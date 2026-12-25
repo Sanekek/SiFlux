@@ -44,8 +44,21 @@ impl Plan {
                         if p.starts_with("uno.D") || (p.starts_with("uno.GPIO") && !selected.contains(p)) {
                             return Err(format!("Separate {p} from the ADC network"));
                         }
-                        if owner(p) != "uno" {
-                            ids.insert(owner(p).to_owned());
+                        let id = owner(p);
+                        let kind = graph.parts.get(id).map(|kind| component(kind).0).unwrap_or_default();
+                        let line = p.split_once('.').and_then(|(_, label)| bus_line(kind, label));
+                        if let Some(at) = I2C.iter().position(|i2c| Some(*i2c) == line)
+                            && let Some(pins) = i2c_pins(&graph.parts["uno"])
+                        {
+                            return Err(i2c_only(&board_context(&graph.parts["uno"]), pins, at, p));
+                        }
+                        if timed(kind) {
+                            return Err(format!(
+                                "Wire {id} ({kind}) to digital pins. Fix: move it from the analog input to a pin whose name starts with D."
+                            ));
+                        }
+                        if id != "uno" {
+                            ids.insert(id.to_owned());
                         }
                     }
                 }
@@ -58,11 +71,6 @@ impl Plan {
         for id in &ids {
             let kind = graph.parts.remove(id).ok_or("Missing ADC component")?;
             match component(&kind).0 {
-                kind if pulsed(kind) => {
-                    return Err(format!(
-                        "Wire {id} ({kind}) to digital pins. Fix: move it from the analog input to a pin whose name starts with D."
-                    ));
-                }
                 kind if handle(kind).is_some() => {
                     controls.insert(id.clone(), kind.to_owned());
                 }

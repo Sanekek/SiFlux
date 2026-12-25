@@ -26,7 +26,9 @@ original libraries (`.siflux-libraries`), the library catalog
   to keep.
 - **Next start.** The last project opens again with its tabs and carets. Edits
   that you had not saved are still there, because a recovery draft is written
-  700 ms after the last one.
+  700 ms after the last one. If the draft cannot be opened, for example after
+  going back to an older SiFlux, it is kept in the sketchbook folder as
+  `Unreadable draft 1.json`.
 
 ## Shortcuts
 

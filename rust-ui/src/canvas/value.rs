@@ -1,8 +1,11 @@
 //! Circuit properties use integer base units throughout, including while
 //! parsing decimal SI prefixes. Never silently round a fractional base unit.
+use super::symbol::{LCD, OLED};
+use embedded_lab::desktop::{Grid, i2c_address};
 use serde_json::{Value, json};
 
 pub struct Property {
+    kind: String,
     key: &'static str,
     pub label: &'static str,
     units: &'static [&'static str],
@@ -31,10 +34,17 @@ pub fn property(kind: &str) -> Option<Property> {
             ("millivolts", "Zener voltage", &["mV", "V"], &["3.3 V", "5.1 V", "6.2 V", "9.1 V", "12 V"])
         }
         "Fuse" => ("milliamps", "Current rating", &["mA", "A"], &["100 mA", "250 mA", "500 mA", "1 A", "2 A"]),
+        "LED matrix" => ("grid", "Modules", &[], &["1x1", "1x4", "1x8", "2x4", "4x2", "4x4"]),
+        OLED => ("address", "I2C address", &[], &["0x3C", "0x3D"]),
+        LCD => ("address", "I2C address", &[], &["0x27", "0x3F"]),
         "LED" => ("color", "Color", &[], &["Red", "Green", "Blue", "Amber", "White"]),
         _ => return None,
     };
-    Some(Property { key, label, units, presets })
+    Some(Property { kind: kind.into(), key, label, units, presets })
+}
+/// The modules of an LED matrix with this value.
+pub fn grid(value: Option<&Value>) -> Option<Grid> {
+    value?["grid"].as_str()?.parse().ok()
 }
 impl Property {
     fn scaled(&self, n: u64) -> usize {
@@ -87,6 +97,12 @@ impl Property {
                 .then(|| json!({"color":color}))
                 .ok_or_else(|| "Choose Red, Green, Blue, Amber or White.".into());
         }
+        if self.key == "address" {
+            return i2c_address(&self.kind, s).map(|address| json!({"address":address}));
+        }
+        if self.key == "grid" {
+            return s.parse::<Grid>().map(|grid| json!({"grid":grid}));
+        }
         self.parse(s).map(|(n, _, _)| json!({(self.key):n})).ok_or_else(|| {
             format!(
                 "Use 1–1,000,000,000 whole {} or an equivalent value such as {}.",
@@ -111,6 +127,15 @@ impl Property {
                 .copied()
                 .unwrap_or_default()
                 .to_owned()
+        } else if self.key == "address" {
+            value.as_str().unwrap_or_default().to_owned()
+        } else if self.key == "grid" {
+            // A map would be too long.
+            grid(Some(&component["value"])).map_or_else(String::new, |grid| match grid.size() {
+                _ if grid.rows().is_some() => grid.to_string(),
+                Some((rows, columns)) => format!("{rows}x{columns} custom"),
+                None => "custom".into(),
+            })
         } else {
             value.as_u64().map(|n| self.format(n)).unwrap_or_default()
         }
@@ -148,11 +173,39 @@ fn exact_si_values_and_noneditable_hints() {
     for (kind, s) in [("Capacitor", "10k"), ("Resistor", "10m"), ("Battery", "5 Ω"), ("Capacitor", "10 n F")] {
         assert!(property(kind).unwrap().read(s).is_err(), "{s}");
     }
+    let matrix = property("LED matrix").unwrap();
+    for (s, grid) in [("1x4", "1x4"), (" 4 X 2 ", "4x2"), ("2×4 snake", "2x4 snake")] {
+        assert_eq!(matrix.read(s).unwrap(), json!({"grid":grid}), "{s}");
+    }
+    for (map, shown) in [("0 1", "1x2 custom"), ("1 . / . 0", "custom"), ("1 0", "1x2")] {
+        assert_eq!(matrix.display(&json!({"value":matrix.read(map).unwrap()})), shown);
+    }
+    for s in ["4", "", "8x8", "0x1", "4 modules", "0 0"] {
+        assert!(matrix.read(s).is_err(), "{s}");
+    }
+    let oled = property("OLED display").unwrap();
+    assert_eq!(oled.read(" 0x3d ").unwrap(), json!({"address":"0x3D"}));
+    assert!(oled.read("0x78").unwrap_err().contains("have 0x3C"));
+    let lcd = property("LCD display").unwrap();
+    assert_eq!(lcd.read("0x20").unwrap(), json!({"address":"0x20"}));
+    assert!(lcd.read("0x4e").unwrap_err().contains("0x27 or 0x3F"));
+    assert!(lcd.read("27").unwrap_err().contains("like 0x3C"));
     assert_eq!(property("Capacitor").unwrap().converted("2200").unwrap(), "2.2 nF");
     assert_eq!(property("Inductor").unwrap().read("1.23uH").unwrap(), json!({"nanohenries":1230}));
-    for kind in
-        ["LED", "Resistor", "Capacitor", "Inductor", "Battery", "Fuse", "Thermistor", "DC motor", "Zener diode"]
-    {
+    for kind in [
+        "LED",
+        "LED matrix",
+        "OLED display",
+        "LCD display",
+        "Resistor",
+        "Capacitor",
+        "Inductor",
+        "Battery",
+        "Fuse",
+        "Thermistor",
+        "DC motor",
+        "Zener diode",
+    ] {
         let p = property(kind).unwrap();
         for s in p.presets {
             assert_eq!(p.display(&json!({"value":p.read(s).unwrap()})), *s);

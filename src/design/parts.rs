@@ -22,6 +22,9 @@ pub(super) const PARTS: &[(&str, &[&str])] = &[
     ("Touch sensor", &["VCC", "OUT", "GND"]),
     ("Distance sensor", &["VCC", "TRIG", "ECHO", "GND"]),
     ("Servo", &["VCC", "SIG", "GND"]),
+    ("LED matrix", &["CLK", "CS", "DIN", "GND", "VCC"]),
+    (OLED, &["GND", "VCC", "SCL", "SDA"]),
+    (LCD, &["GND", "VCC", "SDA", "SCL"]),
     ("Buzzer", &["+", "-"]),
     ("Relay", &["VCC", "IN", "GND", "NO", "COM", "NC"]),
     ("DC motor", &["+", "-"]),
@@ -35,6 +38,10 @@ pub(super) const PARTS: &[(&str, &[&str])] = &[
     ("Ground", &["GND"]),
     ("Junction", &["J"]),
 ];
+
+pub(super) const OLED: &str = "OLED display";
+/// Two lines of 16 characters with an I2C adapter.
+pub(super) const LCD: &str = "LCD display";
 
 pub(super) fn terminals(kind: &str) -> Option<&'static [&'static str]> {
     PARTS.iter().find(|part| part.0 == kind).map(|part| part.1)
@@ -57,9 +64,46 @@ pub(super) fn powered_sensor(kind: &str) -> bool {
     matches!(kind, "Moisture sensor" | "Water sensor" | "Motion sensor" | "Obstacle sensor" | "Touch sensor")
 }
 
-/// Parts that speak in pulse lengths, so a run follows their pins cycle by cycle.
-pub(super) fn pulsed(kind: &str) -> bool {
-    matches!(kind, "Servo" | "Distance sensor")
+/// Terminals of parts whose pins a run follows cycle by cycle, where they listen to the sketch.
+/// Other parts have none.
+pub(super) fn listens(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "Servo" => &["SIG"],
+        "Distance sensor" => &["TRIG"],
+        "LED matrix" => &["CLK", "CS", "DIN"],
+        OLED | LCD => &["SDA", "SCL"],
+        _ => &[],
+    }
+}
+
+/// Parts whose pins a run follows cycle by cycle, which only works on AVR boards.
+pub(super) fn timed(kind: &str) -> bool {
+    !listens(kind).is_empty()
+}
+
+/// The lines of an I2C bus: data and clock. The parts on it only listen to the controller of the chip,
+/// which has its own pins.
+pub(super) const I2C: [&str; 2] = ["I2C data", "I2C clock"];
+
+/// What a terminal is on a bus. Several parts can share a pin for the same line of it.
+pub(super) fn bus_line(kind: &str, terminal: &str) -> Option<&'static str> {
+    match (kind, terminal) {
+        ("LED matrix", "CLK") => Some("SPI clock"),
+        ("LED matrix", "DIN") => Some("SPI data"),
+        (OLED | LCD, "SDA") => Some(I2C[0]),
+        (OLED | LCD, "SCL") => Some(I2C[1]),
+        _ => None,
+    }
+}
+
+/// The supply that a part needs, in volts, and its document.
+pub(super) fn supply_range(kind: &str) -> Option<([f64; 2], &'static str)> {
+    match kind {
+        "LED matrix" => Some(([4., 5.5], "MAX7219 datasheet 19-4452, electrical characteristics")),
+        OLED => Some(([3.3, 5.], "DFRobot DFR0650, a usual module with a regulator")),
+        LCD => Some(([4.5, 5.5], "Winstar WH1602A datasheet, electrical characteristics")),
+        _ => None,
+    }
 }
 
 /// Two terminals that touch when the part is on.

@@ -55,6 +55,23 @@ fn analog_examples_match_the_avr_board() {
         app.project.snapshot(board, true, None).unwrap();
         let info = app.project.check().unwrap().unwrap();
         assert_eq!(info["interactive"]["adc"]["mask"], 1);
+        // The display needs 5 V, so its example stays on an Uno for the others.
+        app.new_project("Matrix");
+        let low = embedded_lab::desktop::low_voltage(&embedded_lab::desktop::wiring_kind(board.id).unwrap());
+        assert_eq!(app.board(), if low { named("uno") } else { board });
+        let info = app.project.check().unwrap().unwrap();
+        assert_eq!(info["interactive"]["devices"]["MATRIX1"]["grid"], "1x4", "{board}: {}", info["issue"]);
+        // This one works everywhere, on other pins and with less voltage.
+        app.new_project("Sketch");
+        app.select_board(board).unwrap();
+        app.new_project("OLED");
+        assert_eq!(app.board(), board);
+        let info = app.project.check().unwrap().unwrap();
+        assert_eq!(info["interactive"]["devices"]["OLED1"]["oled"], "0x3C", "{board}: {}", info["issue"]);
+        app.new_project("LCD");
+        assert_eq!(app.board(), if low { named("uno") } else { board });
+        let info = app.project.check().unwrap().unwrap();
+        assert_eq!(info["interactive"]["devices"]["LCD1"]["lcd"], "0x27", "{board}: {}", info["issue"]);
     }
     app.new_project("Light");
     assert_eq!(app.board().id, "mega2560");

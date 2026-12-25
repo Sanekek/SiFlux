@@ -321,7 +321,7 @@ fn every_name_fits_at_every_width() {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 31);
+        assert_eq!(seen, 34);
     }
 }
 
@@ -382,5 +382,105 @@ fn the_converted_value_shows_in_full_above_its_field() {
         assert!(!shown.iter().any(|(text, ..)| text.starts_with("= ")));
         bench.press(Key::Enter);
         assert_eq!(bench.graph["properties"]["Speed"]["ohms"], 470);
+    }
+}
+
+#[test]
+fn an_led_matrix_has_a_size_and_an_order() {
+    let mut bench = Bench::new();
+    for (id, grid) in [("a", "1x4"), ("b", "2x4 snake")] {
+        bench.graph["parts"][id] = json!("LED matrix");
+        bench.graph["layout"][id] = json!([900, 600]);
+        bench.graph["properties"][id] = json!({"grid":grid});
+    }
+    bench.canvas = Canvas::load(&bench.graph).unwrap();
+    let select = |bench: &mut Bench, ids: &[&str]| {
+        bench.canvas.select(ids.iter().map(|id| id.to_string()).collect());
+        bench.frame(vec![]);
+        assert_eq!(bench.canvas.properties_height(SIDE), 82.);
+    };
+    let grid = |bench: &Bench, id: &str| bench.graph["properties"][id]["grid"].as_str().unwrap().to_owned();
+
+    // Another size keeps the order, and the terminals stay where they are.
+    select(&mut bench, &["b"]);
+    let pins = bench.canvas.diagram.parts["b"].pins.clone();
+    let tall = |bench: &Bench| {
+        let part = &bench.canvas.diagram.parts["b"];
+        (
+            (part.mid.y - part.bounds.top()) as i32,
+            (part.bounds.bottom() - part.mid.y) as i32,
+            part.bounds.width() as i32,
+        )
+    };
+    assert_eq!(tall(&bench), (150, 54, 450));
+    bench.canvas.change_field(&mut bench.graph, "LED matrix", "3x2");
+    assert_eq!((grid(&bench, "b").as_str(), tall(&bench)), ("3x2 snake", (246, 54, 258)));
+    bench.canvas.change_field(&mut bench.graph, "LED matrix", "8x8");
+    assert!(bench.canvas.error.contains("up to 32 modules"), "{}", bench.canvas.error);
+
+    // The buttons are beside each other at the right of the second row, and the last one opens a window.
+    let button = |bench: &Bench, i: usize| {
+        let y = bench.ctx.content_rect().bottom() - 82. + 10. + 28. + 6. + 14.;
+        pos2(if i == 4 { SIDE - 43. } else { SIDE - 203. + i as f32 * 36. }, y)
+    };
+    for (i, order) in ["3x2", "3x2 top", "3x2 snake", "3x2 snake top"].into_iter().enumerate() {
+        bench.click(button(&bench, i));
+        assert_eq!(grid(&bench, "b"), order);
+        assert_eq!(bench.canvas.diagram.parts["b"].pins, pins);
+    }
+    assert_eq!(tall(&bench), (54, 246, 258));
+    // Both change at once, and the next one from the library is alike.
+    select(&mut bench, &["a", "b"]);
+    bench.canvas.change_field(&mut bench.graph, "LED matrix", "2x2");
+    assert_eq!((grid(&bench, "a"), grid(&bench, "b")), ("2x2".into(), "2x2 snake top".into()));
+    assert_eq!(bench.canvas.shelf.value("LED matrix").unwrap(), json!({"grid":"2x2 snake top"}));
+
+    // One row has no regular order.
+    bench.canvas.change_field(&mut bench.graph, "LED matrix", "1x4");
+    select(&mut bench, &["b"]);
+    bench.click(button(&bench, 0));
+    assert_eq!(grid(&bench, "b"), "1x4");
+    let text = |bench: &mut Bench, label: &str| {
+        let shown = bench.frame(vec![]);
+        let found = shown.iter().find(|(text, ..)| text == label);
+        found.unwrap_or_else(|| panic!("No {label} in {shown:?}")).1.center()
+    };
+    let before = bench.graph.clone();
+    for (close, saved) in [("Cancel", "1x4"), ("Done", "1x5")] {
+        bench.click(button(&bench, 4));
+        assert!(bench.canvas.asks());
+        let more = text(&mut bench, "+");
+        bench.click(more);
+        // Keys belong to the window, not to the part behind it.
+        bench.press(Key::Delete);
+        let at = text(&mut bench, close);
+        bench.click(at);
+        assert!(!bench.canvas.asks());
+        assert_eq!(grid(&bench, "b"), saved);
+    }
+    bench.canvas.execute(&mut bench.graph, Command::Undo);
+    assert_eq!(bench.graph, before, "one step takes everything back");
+
+    // Escape leaves everything as it was. A map has no size, and its value opens the window.
+    bench.canvas.change_field(&mut bench.graph, "LED matrix", "1> . / . 0");
+    text(&mut bench, "Custom");
+    assert_eq!(bench.canvas.diagram.parts["b"].caption, "b  custom");
+    assert_eq!((bench.canvas.diagram.parts["b"].pins.clone(), tall(&bench)), (pins, (150, 54, 258)));
+    let value = bench.canvas.diagram.parts["b"].value.center();
+    bench.canvas.click(&mut bench.graph, value, true, false);
+    assert!(bench.canvas.asks() && bench.canvas.inline.is_none());
+    let before = bench.graph.clone();
+    bench.press(Key::Escape);
+    assert!(!bench.canvas.asks());
+    assert_eq!(bench.graph, before);
+    // A size makes it regular again.
+    bench.canvas.change_field(&mut bench.graph, "LED matrix", "2x2");
+    assert_eq!(grid(&bench, "b"), "2x2");
+    // A map or words are taken as they are, also on a matrix with another order.
+    for (typed, saved) in
+        [("2x2 snake", "2x2 snake"), ("3 2 / 1 0", "2x2"), ("2x2 snake top", "2x2 snake top"), ("1X4", "1x4")]
+    {
+        bench.canvas.change_field(&mut bench.graph, "LED matrix", typed);
+        assert_eq!(grid(&bench, "b"), saved, "{typed}");
     }
 }

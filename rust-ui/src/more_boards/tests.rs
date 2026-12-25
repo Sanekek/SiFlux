@@ -155,7 +155,7 @@ fn paste(app: &mut App, ctx: &Context, text: &str) {
 
 #[test]
 fn boards_come_from_a_link_once_the_user_trusts_it() {
-    let alone = Alone::new();
+    let _alone = Alone::new();
     let (fixture, mut app, ctx) = desktop();
     let root = tool_folder(&fixture);
     let web = Web::new();
@@ -237,12 +237,11 @@ fn boards_come_from_a_link_once_the_user_trusts_it() {
     dialog_click(&mut app, &ctx, "Forget link");
     assert!(settled(&mut app, &ctx).contains("Get Arduino’s list"));
     assert!(Store::new(&root).open().links.is_empty());
-    drop((fixture, alone));
 }
 
 #[test]
 fn the_search_finds_boards_makers_and_links() {
-    let alone = Alone::new();
+    let _alone = Alone::new();
     let (fixture, mut app, ctx) = desktop();
     let root = tool_folder(&fixture);
     let web = Web::new();
@@ -276,12 +275,11 @@ fn the_search_finds_boards_makers_and_links() {
     dialog_click(&mut app, &ctx, "Remove");
     settled(&mut app, &ctx);
     assert!(!root.join("added+broken+avr").exists());
-    drop((fixture, alone));
 }
 
 #[test]
 fn the_same_boards_from_another_link_say_what_they_replace() {
-    let alone = Alone::new();
+    let _alone = Alone::new();
     let (fixture, mut app, ctx) = desktop();
     let root = tool_folder(&fixture);
     let web = Web::new();
@@ -326,7 +324,6 @@ fn the_same_boards_from_another_link_say_what_they_replace() {
     }
     dialog_click(&mut app, &ctx, "Forget link");
     assert_eq!(store.open().links.len(), 1);
-    drop((fixture, alone));
 }
 
 #[test]
@@ -350,7 +347,7 @@ fn a_link_is_told_from_a_search() {
 
 #[test]
 fn without_a_compiler_the_window_leads_to_it() {
-    let alone = Alone::new();
+    let _alone = Alone::new();
     let (fixture, mut app, ctx) = desktop();
     let root = fixture.install_tools();
     fs::remove_file(root.join("ready")).unwrap();
@@ -359,7 +356,6 @@ fn without_a_compiler_the_window_leads_to_it() {
     assert!(text.contains("Install the Arduino compiler first"), "{text}");
     dialog_click(&mut app, &ctx, "Compiler setup");
     assert!(matches!(app.dialog, Some(Dialog::Setup(_))));
-    drop((fixture, alone));
 }
 
 fn wait(mut job: stage::Job<String>) -> Result<(), String> {

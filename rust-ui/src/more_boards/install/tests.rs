@@ -122,11 +122,13 @@ fn a_failed_installation_leaves_nothing() {
     let stopped = Shared::default();
     stopped.cancel();
     assert_eq!(fails(vec![core()], vec![tool(&lab.web)], &stopped), "Stopped");
-    {
-        let dir = platform::Dir::open(&lab.root).unwrap();
-        let _lock = dir.try_lock().unwrap();
-        assert!(fails(vec![core()], vec![tool(&lab.web)], &good).contains("in use"));
-    }
+    let dir = platform::Dir::open(&lab.root).unwrap();
+    let lock = dir.try_lock().unwrap();
+    let error = lab.install(vec![core()], vec![tool(&lab.web)], None, &good).unwrap_err().to_string();
+    assert!(error.contains("in use"), "{error}");
+    // Windows shows the lock as a file while it is held.
+    drop((lock, dir));
+    assert_eq!(lab.names(), before);
 }
 
 #[test]

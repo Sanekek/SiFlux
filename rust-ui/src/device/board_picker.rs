@@ -359,12 +359,7 @@ impl Picker {
             return None;
         }
         let mut clicked = None;
-        ui.spacing_mut().scroll = style::ScrollStyle::solid();
-        ui.spacing_mut().scroll.bar_width = 5.;
-        let widgets = &mut ui.visuals_mut().widgets;
-        widgets.inactive.bg_fill = rgb(0x48494c);
-        widgets.hovered.bg_fill = rgb(0x696b70);
-        widgets.active.bg_fill = rgb(0x85888e);
+        thin_scroll(ui);
         ScrollArea::vertical().id_salt("models").auto_shrink([false, false]).show(ui, |ui| {
             for (row, &(index, _)) in self.results.iter().enumerate() {
                 let model = &self.models[index];

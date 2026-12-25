@@ -12,6 +12,7 @@ mod device;
 mod editor;
 mod http;
 mod libraries;
+mod licenses;
 mod markdown;
 mod more_boards;
 mod project;

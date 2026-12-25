@@ -270,6 +270,39 @@ pub fn scroll_ends<R>(ui: &mut Ui, mut scroll: scroll_area::ScrollAreaOutput<R>,
     p.rect_stroke(Rect::from_min_size(at, size).shrink(0.5), 0., Stroke::new(1_f32, INK), StrokeKind::Inside);
 }
 
+/// A scroll bar for a list or text in a dialog.
+pub fn thin_scroll(ui: &mut Ui) {
+    ui.spacing_mut().scroll = style::ScrollStyle::solid();
+    ui.spacing_mut().scroll.bar_width = 5.;
+    let widgets = &mut ui.visuals_mut().widgets;
+    widgets.inactive.bg_fill = rgb(0x48494c);
+    widgets.hovered.bg_fill = rgb(0x696b70);
+    widgets.active.bg_fill = rgb(0x85888e);
+}
+/// Room for two lines in a list of which one entry is open.
+pub fn list_row(ui: &mut Ui, name: &str, selected: bool) -> (Rect, Response) {
+    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, name));
+    let p = ui.painter();
+    if selected || response.hovered() || response.has_focus() {
+        p.rect_filled(r, 2., if selected { rgb(0x313337) } else { rgb(0x292a2d) });
+    }
+    if selected {
+        let mark = Rect::from_center_size(r.left_center() + vec2(1., 0.), vec2(2., r.height()));
+        p.rect_filled(mark, 1., rgb(0xc9cbd0));
+    }
+    (r, response)
+}
+/// The two lines of a [`list_row`]. The second one leaves `room` at its end.
+pub fn list_labels(p: &Painter, r: Rect, name: &str, detail: &str, room: f32, selected: bool) {
+    let width = r.width() - 20.;
+    let at = r.left_top() + vec2(10., 14.);
+    let name = fit_label(p, name, &FontId::monospace(13.), width);
+    text(p, at, Align2::LEFT_CENTER, &name, 13., if selected { Color32::WHITE } else { INK });
+    let detail = fit_label(p, detail, &FontId::monospace(11.), width - room);
+    text(p, at + vec2(0., 17.), Align2::LEFT_CENTER, &detail, 11., MUTED);
+}
+
 /// Warnings, such as tools that run without a sandbox.
 pub const AMBER: Color32 = rgb(0xdfbf93);
 /// Healthy/ready indicators.

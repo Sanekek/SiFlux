@@ -12,7 +12,7 @@
 | MCP bridge | Offline tests, a scripted client against a running window | Claude Desktop or Cursor against a running window |
 | Uploads and serial | One Mega 2560, one classic ESP32, one ESP32-S3. See [bench status](hardware.md#bench-status) | Uno, Leonardo, Micro, small ESP32 boards, ESP8266, other boards. See [hardware](hardware.md) |
 | Measurement | | Compare D13 of the uploaded bytes with an external instrument |
-| Release | [License](decisions.md), [what works on which board](boards.md) | Third-party notices |
+| Release | [Licenses](decisions.md#licenses), [what works on which board](boards.md) | Downloads |
 
 ## Systems
 
@@ -47,8 +47,6 @@ Agreed on 2026-12-24, in this order. One pull request each.
    simulation, are done. Uploads with the tools that SiFlux already pins are missing.
 4. Uno R4, then Raspberry Pi Pico, with uploads but without simulation. They may
    follow the release, as both can already be added.
-
-Before the release: the license notices.
 
 ## AVR simulator
 

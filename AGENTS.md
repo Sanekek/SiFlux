@@ -11,8 +11,8 @@ everything. Windows and macOS lack a few features, see
 | --- | --- |
 | `src/` | Engine: `boards` (profiles and their families), `scoring` and `circuit` (verdicts), `design` (wiring), `live` (simulators, AVR debugger), `desktop` (API for the UI, `ports` for devices), `exercise` (repair sessions), `language` (code helper: clangd client), `library`, `process`, `platform` (files, locks, processes and build tools per system), `cli` |
 | `avr/` | AVR simulator, a library without dependencies. See [avr](docs/avr.md) before changing it |
-| `rust-ui/src/` | Desktop: `app`, `shell` (layout), `editor`, `canvas`, `run`, `project`, `libraries`, `more_boards`, `debugger`, `assistant`, `markdown` (assistant replies), `device`, `setup`, `tests` |
-| `tools/` | Pinned downloads, the ESP32 simulator installer and QEMU additions |
+| `rust-ui/src/` | Desktop: `app`, `shell` (layout), `editor`, `canvas`, `run`, `project`, `libraries`, `more_boards`, `debugger`, `assistant`, `markdown` (assistant replies), `device`, `setup`, `licenses`, `tests` |
+| `tools/` | Pinned downloads, the ESP32 simulator installer, QEMU additions and the license texts |
 | `tests/` | Rust and Python tests, `recorded/` simulator traces |
 | `fixtures/` | Sample sketches and circuits |
 | `docs/` | One guide per area. Read only the one you need |
@@ -31,7 +31,8 @@ report. It never overrides the checks or the safety rules below.
 - Commit, push or publish only when asked, here or in `AGENTS.local.md`.
 - Ask before using a physical device, sending prompts through someone's account
   or changing anything outside the repository. Nothing else needs approval.
-- Before adding a crate, check its license and that it builds on Rust 1.89.
+- Before adding a crate, check its license and that it builds on Rust 1.89. For
+  crates inside the program, `tools/licenses.py` refuses licenses that it does not know.
 - Fix a failing check or say it fails. Never weaken it to get a pass.
 
 ## Branches and pull requests
@@ -63,6 +64,7 @@ cargo test --workspace --offline
 | Compiler setup | `SIFLUX_TOOLS=/new/folder cargo test -p siflux installs_from_arduino -- --ignored` (downloads 75 MB), then the same with `installs_the_code_helper` (118 MB), `installs_for_esp8266` (114 MB) and, on Linux, `installs_for_esp32` (1.4 GB). `SIFLUX_ARCHIVES=/folder` takes the files from there |
 | Added boards | `SIFLUX_TOOLS=/folder/with/compiler cargo test -p siflux adds_boards_from_the_web -- --ignored` (2 min, downloads 110 MB). `SIFLUX_LINK` and `SIFLUX_BOARD` try others |
 | ESP32 simulator installer | `python3 tests/esp32_installer.py` |
+| `Cargo.lock` | `cargo fetch --locked`, then `python3 tools/licenses.py`. It updates the license texts |
 | Docs | `python3 tools/check_docs.py`. A test compares `docs/boards.md` with the profiles |
 
 `simulator.py` runs real compilers and simulators on a disposable copy of the

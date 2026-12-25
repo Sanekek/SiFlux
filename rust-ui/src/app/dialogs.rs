@@ -11,7 +11,7 @@ use crate::{
     device::{board_picker, ports, program, serial, upload},
     editor::{Editor, FONT_SIZES, TAB_WIDTHS},
     libraries::catalog,
-    more_boards,
+    licenses, more_boards,
     project::{Snapshot, picker, store},
     run::history,
     setup, theme,
@@ -23,6 +23,9 @@ pub enum Dialog {
     PasteCopy(String, String),
     Sample,
     Info(&'static str, &'static str),
+    /// What SiFlux is.
+    About(&'static str),
+    Licenses(licenses::Window),
     FileName {
         original: Option<String>,
         name: String,
@@ -109,6 +112,7 @@ impl Dialog {
                 | Self::Build(..)
                 | Self::Setup(_)
                 | Self::MoreBoards(_)
+                | Self::Licenses(_)
                 | Self::Board(_)
                 | Self::Ports(_)
                 | Self::SerialConnect(_)
@@ -162,6 +166,21 @@ impl App {
                 ui.label(*body);
                 return !ui.button("OK").clicked() && !ctx.input(|i| i.key_pressed(Key::Escape));
             }
+            Dialog::About(body) => {
+                ui.heading("About SiFlux");
+                ui.label(*body);
+                return ui
+                    .horizontal(|ui| {
+                        let closed = ui.button("OK").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
+                        let licenses = ui.button("Open-source licenses").clicked();
+                        if licenses {
+                            self.dialog = Some(Dialog::Licenses(licenses::Window::new()));
+                        }
+                        !closed && !licenses
+                    })
+                    .inner;
+            }
+            Dialog::Licenses(window) => return window.show(ui),
             Dialog::Sample => {
                 let prefix = self.board().family().pin_prefix();
                 let kind = embedded_lab::desktop::wiring_kind(self.board().id).unwrap_or_default();

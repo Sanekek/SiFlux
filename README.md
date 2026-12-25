@@ -68,6 +68,7 @@ of the GNU General Public License as published by the Free Software Foundation,
 either version 3 of the License, or (at your option) any later version. It comes
 without any warranty. See [LICENSE](LICENSE).
 
-The QEMU additions `tools/*.inc.c` are GPL-2.0-or-later, and the
-[assistant icons](rust-ui/assets/providers/LICENSE) are MIT. Tools, cores and
-libraries that SiFlux downloads keep [their own licenses](docs/decisions.md#licenses-to-review-before-any-release).
+The software inside SiFlux has [its own licenses](THIRD-PARTY-LICENSES.txt). **Help →
+About SiFlux → Open-source licenses** shows them too. The QEMU additions
+`tools/*.inc.c` are GPL-2.0-or-later. Tools, cores and libraries that SiFlux
+downloads keep [their own licenses](docs/decisions.md#licenses).

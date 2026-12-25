@@ -6,11 +6,11 @@
 | Editing, libraries, wiring | Yes | Drag latency on a crowded plan is unmeasured (goal: p95 at most 16.7 ms with 100 parts and 200 wires) |
 | AVR simulation | All 19 boards | |
 | ESP32 simulation | All 15 boards. S2 is a prototype | |
-| ESP8266 | Builds, wiring, circuit values and uploads for 3 boards | Uploads to a real board are untested. No simulator is planned |
+| ESP8266 | Builds, wiring, circuit values and uploads for 3 boards | No simulator is planned |
 | [Added boards](setup.md#more-boards) | Builds, code helper, saved programs and [uploads to many AVR boards](hardware.md#added-boards). Builds tried with Uno R4 WiFi, Pico, Teensy 4.1, Nucleo-64, Feather M0, CH32V003, Pro Micro and MiniCore | Uploads to other boards. No program has run on a real board. Tried on Linux only |
 | Assistant | [Five backends](assistant.md#verified-so-far) with live replies | The other backends, larger projects |
 | MCP bridge | Offline tests, a scripted client against a running window | Claude Desktop or Cursor against a running window |
-| Uploads and serial | One Mega 2560, one classic ESP32, one ESP32-S3. See [bench status](hardware.md#bench-status) | Uno, Leonardo, Micro, small ESP32 boards, ESP8266, other boards. See [hardware](hardware.md) |
+| Uploads and serial | One each of Uno, Nano, Mega 2560, NodeMCU, classic ESP32 and ESP32-S3. See [bench status](hardware.md#bench-status) | Leonardo, Micro, small ESP32 boards, D1 mini, other boards. See [hardware](hardware.md) |
 | Measurement | | Compare D13 of the uploaded bytes with an external instrument |
 | Release | [Licenses](decisions.md#licenses), [what works on which board](boards.md) | Downloads |
 
@@ -53,9 +53,10 @@ Agreed on 2026-12-24, in this order. One pull request each.
 
 [Our own simulator](avr.md) runs all AVR boards on every system. Next:
 
-1. Compare timing with a real board.
-2. Go back in time in the [debugger](avr.md#debugger), then virtual SPI and I2C
+1. Go back in time in the [debugger](avr.md#debugger), then virtual SPI and I2C
    devices.
+
+Its timing was [compared with a real Uno](bench-log.md).
 
 ## Our own ESP32 simulator (later)
 

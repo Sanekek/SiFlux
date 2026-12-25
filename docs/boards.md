@@ -31,7 +31,7 @@ install by hand.
 
 | Board | Versions | Clock | Real board |
 | --- | --- | --- | --- |
-| Arduino Uno | ATmega328P | 16 MHz | No |
+| Arduino Uno | ATmega328P | 16 MHz | Yes |
 | Arduino Nano | ATmega328P, ATmega328P (Old Bootloader), ATmega168 | 16 MHz | Yes, ATmega328P |
 | Arduino Mega | ATmega2560, ATmega1280 | 16 MHz | Yes, ATmega2560 |
 | Arduino Leonardo | ATmega32U4 | 16 MHz | No |

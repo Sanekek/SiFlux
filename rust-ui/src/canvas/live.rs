@@ -384,6 +384,7 @@ impl Canvas {
                 let rect = Rect::from_center_size(center, size);
                 if view.bounds.contains_rect(rect)
                     && !self.diagram.parts.values().any(|part| rect.intersects(view.rect(part.body()).expand(3.)))
+                    && !self.diagram.marks.values().any(|mark| rect.intersects(view.rect(mark.area)))
                     && !self.routes.paths.iter().any(|path| {
                         path.windows(2).any(|pair| {
                             rect.intersects(

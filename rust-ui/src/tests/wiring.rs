@@ -120,7 +120,7 @@ fn selecting_a_pin_highlights_connected_pins_without_rings() {
     let b = pin(&app, "uno.D3");
     let c = pin(&app, "uno.D4");
     let d = pin(&app, "uno.D5");
-    let tint = Color32::from_rgb(0xaf, 0xbd, 0xe2);
+    let tint = Color32::from_rgb(0xb0, 0xbf, 0xe7);
     let halo = tint.gamma_multiply(0.28);
     let circles = |at: Pos2| {
         fn walk(shape: &Shape, at: Pos2, out: &mut Vec<(f32, Color32, Stroke)>) {
@@ -556,4 +556,38 @@ fn a_searches_the_parts_only_while_they_are_open() {
         assert_eq!((app.panes.layout.left, app.panes.section), (open, section), "nothing opens or changes");
         assert_eq!(ctx.memory(|m| m.has_focus(search)), found);
     }
+}
+
+#[test]
+fn a_supply_is_a_symbol_with_a_menu_and_takes_no_wire() {
+    let (_fixture, mut app, ctx) = desktop();
+    let mut project = Project::new("Circuit");
+    project.graph = Some(json!({"version":2,"parts":{"uno":"Uno Rev3","a":"LED","b":"LED"},
+        "layout":{"uno":[0,0],"a":[300,0],"b":[300,160]},"wires":[["a.K","b.K"],["b.K","uno.GND"]]}));
+    app.replace(project, false).unwrap();
+    frame(&mut app, &ctx, vec![]);
+    frame(&mut app, &ctx, vec![]);
+    let wires = |app: &App| app.project.graph.as_ref().unwrap()["wires"].clone();
+    let pin = |app: &App, name: &str| app.canvas.test_pins[name];
+    // Beside the pin is its symbol. Only this LED leaves GND, though the other one was wired through it.
+    let scale = (pin(&app, "b.K").y - pin(&app, "a.K").y) / 160.;
+    let symbol = pin(&app, "b.K") + vec2(12., 14.) * scale;
+    let menu = right_click(&mut app, &ctx, symbol);
+    assert!(menu.contains("Disconnect from GND") && !menu.contains("Remove wires"), "{menu}");
+    dialog_click(&mut app, &ctx, "Disconnect from GND");
+    assert_eq!(wires(&app), json!([["a.K", "uno.GND"]]));
+    // A click on both pins brings it back.
+    frame(&mut app, &ctx, vec![]);
+    for name in ["b.K", "uno.GND"] {
+        let at = pin(&app, name);
+        click(&mut app, &ctx, at);
+    }
+    assert_eq!(wires(&app), json!([["a.K", "uno.GND"], ["b.K", "uno.GND"]]));
+    frame(&mut app, &ctx, vec![]);
+    let at = pin(&app, "uno.GND");
+    assert!(right_click(&mut app, &ctx, at).contains("Disconnect all from GND"));
+    dialog_click(&mut app, &ctx, "Disconnect all from GND");
+    assert_eq!(wires(&app), json!([]));
+    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
+    assert_eq!(wires(&app).as_array().unwrap().len(), 2);
 }

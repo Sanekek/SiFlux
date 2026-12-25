@@ -90,6 +90,21 @@ Shift+Alt+F work. It is clangd in its own process. Turn it off in Preferences.
 Without it, colors, brackets, folding, search and names from the sketch and
 Arduino still work, and errors appear after a build.
 
+## Wiring
+
+You choose which pins are connected, and SiFlux draws it. Click one pin and then
+another to connect them, or to disconnect them again.
+
+- **GND, 5V and 3V3** are symbols instead of wires. To put a pin on one, click the pin
+  and then that supply on the board. Point at a symbol to see all that share it. Where a
+  symbol has no room, a wire leads to the next one.
+- **Right-click** a symbol or its pin to disconnect only that pin, or the pin of the
+  board to disconnect all of them. If you remove a part, the others keep their supply. A
+  copy of a part gets the same supplies.
+- A short between two supplies shows all its wires.
+- **Colors:** GND is gray and supplies are red. A signal keeps its color behind a
+  resistor or fuse, but two pins of the board never share one.
+
 ## Code and wiring together
 
 **Alt+3** shows both. The side you clicked last gets the keys. Point at a pin in

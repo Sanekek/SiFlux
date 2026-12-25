@@ -57,9 +57,9 @@ impl Net {
             Self::Ground => rgb(0x939ca6),
             Self::Power => rgb(0xff5050),
             Self::Signal(i) => {
-                const PALETTE: [u32; 10] = [
-                    0x89b2d5, 0xd5b887, 0xb6a0d5, 0x88bf9c, 0xd39ab9, 0x80bfc3, 0xd5a187, 0xb3bf83, 0x989fd0,
-                    0xc9bba2,
+                const PALETTE: [u32; 16] = [
+                    0x8bb6db, 0xd5b887, 0xc48fd6, 0x88bf9c, 0xd39ab9, 0x80bfc3, 0xd5a187, 0xb3bf83, 0x918ddc,
+                    0xdcd890, 0xf5b9f5, 0x91e191, 0xa5f5d7, 0xf5f5c3, 0x7d7da5, 0xb97d7d,
                 ];
                 if let Some(&color) = PALETTE.get(i) {
                     return rgb(color);
@@ -71,6 +71,60 @@ impl Net {
             }
         }
     }
+}
+
+/// The pins of each supply and each signal. A signal goes on behind a resistor or fuse, but never from one
+/// board pin to another: what lies between two of them is a signal of its own.
+fn signals(info: &Value) -> Vec<Vec<&str>> {
+    let nets: Vec<Vec<&str>> = info["nets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|net| net.as_array().into_iter().flatten().filter_map(Value::as_str).collect())
+        .collect();
+    let supply: Vec<_> = nets.iter().map(|net| net.iter().any(|pin| WireColors::rail(pin).is_some())).collect();
+    let at: BTreeMap<&str, usize> = nets
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !supply[*i])
+        .flat_map(|(i, net)| net.iter().map(move |&p| (p, i)))
+        .collect();
+    let mut links = vec![vec![]; nets.len()];
+    for (id, part) in info["components"].as_object().into_iter().flatten() {
+        if matches!(part["kind"].as_str(), Some("Resistor" | "Fuse"))
+            && let (Some(&a), Some(&b)) = (at.get(&*format!("{id}.1")), at.get(&*format!("{id}.2")))
+        {
+            links[a].push(b);
+            links[b].push(a);
+        }
+    }
+    let board = |i: usize| !supply[i] && nets[i].iter().any(|pin| pin.starts_with("uno."));
+    let mut owner: Vec<_> = (0..nets.len()).map(|i| (supply[i] || board(i)).then_some(i)).collect();
+    let mut front: Vec<_> = (0..nets.len()).filter(|&i| board(i)).collect();
+    loop {
+        // All signals grow by one part at a time, so where two meet does not depend on their order.
+        while !front.is_empty() {
+            let mut reached = BTreeMap::<usize, BTreeSet<usize>>::new();
+            for &from in &front {
+                for &to in links[from].iter().filter(|&&to| owner[to].is_none()) {
+                    reached.entry(to).or_default().extend(owner[from]);
+                }
+            }
+            for (&net, from) in &reached {
+                owner[net] = if from.len() == 1 { from.first().copied() } else { Some(net) };
+            }
+            front = reached.into_keys().collect();
+        }
+        // Then the ones that no board pin reaches.
+        let Some(next) = owner.iter().position(Option::is_none) else { break };
+        owner[next] = Some(next);
+        front.push(next);
+    }
+    let mut groups = BTreeMap::<_, Vec<&str>>::new();
+    for (net, owner) in nets.iter().zip(owner) {
+        groups.entry(owner).or_default().extend(net);
+    }
+    groups.into_values().collect()
 }
 
 #[derive(Default)]
@@ -111,8 +165,12 @@ impl WireColors {
         let mut used = BTreeSet::new();
         let mut fresh = Vec::new();
         // Reserve surviving signals first so a new wire cannot recolor unrelated nets.
-        for net in info["nets"].as_array().into_iter().flatten() {
-            let pins = net.as_array().into_iter().flatten().filter_map(Value::as_str);
+        let mut signals = signals(info);
+        // When a signal splits, the board pin that had its color keeps it.
+        signals
+            .sort_by_key(|pins| !pins.iter().any(|pin| pin.starts_with("uno.") && self.pins.contains_key(*pin)));
+        for signal in signals {
+            let pins = signal.into_iter();
             let previous = pins
                 .clone()
                 .filter_map(|pin| {
@@ -306,6 +364,29 @@ impl Canvas {
                 }
             }
         }
+        let readable = z * p.ctx().pixels_per_point() >= 0.58;
+        for (pin, mark) in &diagram.marks {
+            let changed = overlay.is_some_and(|layer| layer.supplies.contains(pin));
+            if ghosts && !changed {
+                continue;
+            }
+            let mut color = self.colors.pins[pin].color();
+            if ghosts {
+                mark.draw(p, view, Stroke::new(4.8 * z, review::REMOVED));
+                mark.draw(p, view, Stroke::new(2. * z, PAPER));
+                color = color.gamma_multiply(0.2);
+            } else if changed {
+                mark.draw(p, view, Stroke::new(4.8 * z, review::ADDED));
+            } else if self.pending.as_ref() == Some(pin) {
+                mark.draw(p, view, Stroke::new(4. * z, color.gamma_multiply(0.35)));
+            }
+            let reached = strength > 0. && trace.pins.get(pin).is_some_and(|d| *d <= trace.radius);
+            let (color, width) = if reached { (bright(color), 2. + 1.2 * strength) } else { (dim(color), 2.) };
+            mark.draw(p, view, Stroke::new(width * z, color));
+            if readable {
+                mark.draw_name(p, view, color);
+            }
+        }
         if !ghosts {
             for (i, (pin, at)) in routes.branches.iter().enumerate() {
                 let color = shift_hue(self.colors.pins[pin].color(), HIGHLIGHT_HUE_SHIFT);
@@ -331,6 +412,21 @@ impl Canvas {
         }
         let p = &parts;
         let pending_net = self.pending.as_deref().and_then(|pin| self.colors.pins.get(pin).copied());
+        // One color can stand for more than one net.
+        let joined: BTreeSet<_> = self
+            .pending
+            .iter()
+            .flat_map(|pin| {
+                self.info["nets"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_array)
+                    .find(|net| net.iter().any(|end| end == pin))
+            })
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
         let pending_tint = self.pending.as_deref().map(|pin| {
             let base = pending_net.map(Net::color).unwrap_or_else(|| self.colors.preview(pin, None));
             shift_hue(base, HIGHLIGHT_HUE_SHIFT).lerp_to_gamma(Color32::WHITE, 0.32)
@@ -414,7 +510,6 @@ impl Canvas {
                     }
                 }
             }
-            let readable = z * p.ctx().pixels_per_point() >= 0.58;
             if !uno && (readable || live.is_some() && z >= 0.43) {
                 text(
                     p,
@@ -428,7 +523,7 @@ impl Canvas {
             for (name, (at, out)) in &part.pins {
                 let pt = view.point(*at);
                 let chosen = self.pending.as_ref() == Some(name);
-                let connected = !chosen && pending_net.is_some_and(|net| self.colors.pins.get(name) == Some(&net));
+                let connected = !chosen && joined.contains(name.as_str());
                 let added = compact && self.pin_accent.as_ref().is_some_and(|(pin, _)| pin == name);
                 let color = if kind == "Junction"
                     && !ghosts
@@ -477,11 +572,8 @@ impl Canvas {
                         -*out * 40.
                     } else if kind == symbol::OLED {
                         -*out * 34.
-                    } else if out.x == 0. {
-                        vec2(10. + 4. * label.len() as f32, 0.)
                     } else {
-                        // Names of four letters and more would run into the body.
-                        vec2(out.x * (4.2 * label.len() as f32 - 12.6).max(0.), -14.)
+                        geometry::name_shift(label, *out)
                     };
                     let small = uno && part.angle % 180 != 0
                         || matches!(kind, symbol::MATRIX | symbol::OLED | symbol::LCD);
@@ -561,7 +653,7 @@ fn dashed_wire_uses_the_start_and_snapped_pin_colors() {
     let view = View { bounds: Rect::EVERYTHING, z: 1., zero: Pos2::ZERO };
     for (start, pointer, expected) in [
         ("uno.5V", pos2(50., 50.), rgb(0xff5050)),
-        ("uno.D2", pos2(50., 50.), rgb(0x89b2d5)),
+        ("uno.D2", pos2(50., 50.), rgb(0x8bb6db)),
         ("uno.D2", pos2(90., 10.), rgb(0x939ca6)),
         ("uno.D2", pos2(10., 10.), rgb(0xff5050)),
     ] {
@@ -608,6 +700,55 @@ fn signal_colors_follow_branches_and_survive_unrelated_edits() {
 }
 
 #[test]
+fn a_signal_keeps_its_color_through_resistors_but_not_to_another_board_pin() {
+    let colors = |nets: Value, kinds: &[(&str, &str)]| {
+        let components: serde_json::Map<_, _> =
+            kinds.iter().map(|(id, kind)| ((*id).to_owned(), json!({"kind":kind}))).collect();
+        WireColors::default().updated(&json!({"nets":nets,"components":components}))
+    };
+    let c = colors(
+        json!([
+            ["led.A", "r.2"],
+            ["f.1", "r.1"],
+            ["f.2", "uno.D2"],
+            ["led.K", "uno.GND"],
+            ["c.1", "uno.D3"],
+            ["c.2", "x.A"]
+        ]),
+        &[("r", "Resistor"), ("f", "Fuse"), ("c", "Capacitor")],
+    );
+    assert_eq!(c.of("led.A"), c.of("uno.D2"));
+    assert_eq!(c.of("r.1"), c.of("uno.D2"));
+    assert_ne!(c.of("c.1"), c.of("c.2"));
+
+    // A pull-up keeps red on one side and the signal on the other.
+    let c = colors(json!([["r.1", "uno.5V"], ["r.2", "uno.D2"]]), &[("r", "Resistor")]);
+    assert_eq!(c.of("r.1"), Some(Net::Power.color()));
+    assert_ne!(c.of("r.2"), c.of("r.1"));
+
+    // Between two signals is a third one, whatever the names are.
+    for middle in ["a.1", "z.1"] {
+        let nets = json!([[middle, "r.2", "s.2"], ["r.1", "uno.D2"], ["s.1", "uno.D3"]]);
+        let c = colors(nets, &[("r", "Resistor"), ("s", "Resistor")]);
+        let [a, b, between] = ["uno.D2", "uno.D3", middle].map(|pin| c.of(pin).unwrap());
+        assert!(a != b && a != between && b != between);
+    }
+    let c = colors(json!([["r.1", "uno.D2"], ["r.2", "uno.D3"]]), &[("r", "Resistor")]);
+    assert_ne!(c.of("uno.D2"), c.of("uno.D3"));
+
+    // A second board pin on the far side takes no color from the first.
+    let before = colors(json!([["led.A", "r.2"], ["r.1", "uno.D2"]]), &[("r", "Resistor")]);
+    let after = before.updated(&json!({"nets":[["led.A", "r.2", "uno.D3"], ["r.1", "uno.D2"]],
+        "components":{"r":{"kind":"Resistor"}}}));
+    assert_eq!(before.of("uno.D2"), after.of("uno.D2"));
+    assert_ne!(after.of("uno.D2"), after.of("uno.D3"));
+
+    // No board pin at all.
+    let c = colors(json!([["r.1", "x.A"], ["r.2", "y.A"]]), &[("r", "Resistor")]);
+    assert_eq!(c.of("x.A"), c.of("y.A"));
+}
+
+#[test]
 fn signal_palette_stays_muted_and_distinct_through_the_wire_limit() {
     let mut seen = BTreeSet::from([Net::Power.color().to_array(), Net::Ground.color().to_array()]);
     for i in 0..256 {
@@ -616,6 +757,14 @@ fn signal_palette_stays_muted_and_distinct_through_the_wire_limit() {
         let low = r.min(g).min(b);
         let high = r.max(g).max(b);
         assert!(low >= 125 && high - low <= 80, "signal {i} is too dark or saturated");
+        // Ground is a gray with a difference of 19.
+        assert!(high - low >= 40, "signal {i} looks like ground");
         assert!(seen.insert(color.to_array()), "duplicate at {i}");
+    }
+    // As many signals as a small board has pins are easy to tell apart.
+    for (i, k) in (0..16).flat_map(|i| (0..i).map(move |k| (i, k))) {
+        let [a, b] = [i, k].map(|i| Net::Signal(i).color().to_array());
+        let apart: i32 = a.iter().zip(b).map(|(a, b)| (i32::from(*a) - i32::from(b)).pow(2)).sum();
+        assert!(apart >= 22 * 22, "signals {i} and {k} look alike");
     }
 }

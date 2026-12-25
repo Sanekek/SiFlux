@@ -9,6 +9,8 @@ pub(super) const REMOVED: Color32 = rgb(0xff8e97);
 pub(super) struct Overlay {
     pub removed: bool,
     pub wires: BTreeSet<usize>,
+    /// Pins that are on another supply than on the other side.
+    pub supplies: BTreeSet<String>,
     pub parts: BTreeMap<String, Color32>,
 }
 
@@ -36,19 +38,26 @@ pub struct Review {
 
 // describe sorts both endpoints and the wire list. Paths and wire indices can change
 // between snapshots even when the connection is identical.
-fn connections(side: &Diagram, other: &Diagram, touched: &mut Selection) -> BTreeSet<usize> {
-    let mut wires = BTreeSet::new();
+fn connections(side: &Canvas, other: &Canvas, touched: &mut Selection) -> Overlay {
+    let mut layer = Overlay::default();
+    let mut touch = |pin: &str| touched.extend(pin.split_once('.').map(|(id, _)| id.to_owned()));
+    let (side, rails) = (&side.diagram, supply::rails(&other.info));
+    let kept = |pin: &String| {
+        side.supplied.get(pin).is_some_and(|rail| rails.get(pin).is_some_and(|rails| rails.contains(rail)))
+    };
     for (i, pair) in side.wires.iter().enumerate() {
-        if other.wires.binary_search(pair).is_err() {
-            wires.insert(i);
-            for pin in pair {
-                if let Some((id, _)) = pin.split_once('.') {
-                    touched.insert(id.into());
-                }
-            }
+        // Another way to the same supply looks the same and changes nothing.
+        let moved = side.hidden.contains(&i) && pair.iter().all(kept);
+        if !moved && other.diagram.wires.binary_search(pair).is_err() {
+            layer.wires.insert(i);
+            pair.iter().filter(|pin| !kept(pin)).for_each(|pin| touch(pin));
         }
     }
-    wires
+    for pin in side.supplied.keys().filter(|pin| !kept(pin)) {
+        layer.supplies.insert(pin.clone());
+        touch(pin);
+    }
+    layer
 }
 
 impl Review {
@@ -56,13 +65,8 @@ impl Review {
         let before = base.graph.as_ref().map(Canvas::load).transpose()?.unwrap_or_default();
         let after = Canvas::load(next.graph.as_ref().ok_or("Missing proposed circuit")?)?;
         let mut touched = Selection::new();
-        let mut old = Overlay {
-            removed: true,
-            wires: connections(&before.diagram, &after.diagram, &mut touched),
-            ..Default::default()
-        };
-        let mut new =
-            Overlay { wires: connections(&after.diagram, &before.diagram, &mut touched), ..Default::default() };
+        let mut old = Overlay { removed: true, ..connections(&before, &after, &mut touched) };
+        let mut new = connections(&after, &before, &mut touched);
         for id in before.diagram.parts.keys() {
             if !after.diagram.parts.contains_key(id) {
                 old.parts.insert(id.clone(), REMOVED);
@@ -226,12 +230,7 @@ impl Review {
         let mut routing = false;
         for side in [&mut self.before, &mut self.after] {
             routing |= side.routes.advance(&side.diagram);
-            for part in side.diagram.parts.values() {
-                area = area.union(part.body());
-            }
-            for &point in side.routes.paths.iter().flatten() {
-                area.extend_with(point);
-            }
+            area = area.union(side.diagram.area(&side.routes));
         }
         let area = area.expand(30.);
         let fit = (bounds.width() / area.width()).min(bounds.height() / area.height()).min(1.4);
@@ -420,4 +419,35 @@ fn camera_survives_mode_changes_and_fit_resets_it() {
     assert_eq!(camera, (review.zoom, review.pan));
     click(&mut review, pos2(565., 20.));
     assert_eq!((1., Vec2::ZERO), (review.zoom, review.pan));
+}
+
+#[test]
+fn another_way_to_the_same_supply_is_no_change() {
+    let graph = |wires: Value| {
+        let mut project = crate::Project::new("Circuit");
+        project.graph = Some(json!({"version":2,"parts":{"uno":"Uno Rev3","a":"LED","b":"LED","c":"LED"},
+            "layout":{"uno":[0,0],"a":[300,0],"b":[300,140],"c":[300,280]},"wires":wires}));
+        project
+    };
+    let chain = graph(json!([["a.K", "b.K"], ["b.K", "uno.GND"]]));
+    let star = graph(json!([["a.K", "uno.GND"], ["b.K", "uno.GND"]]));
+    let more = graph(json!([["a.K", "b.K"], ["b.K", "c.K"], ["c.K", "uno.GND"]]));
+    let review = Review::new(&chain, &star, String::new()).unwrap();
+    for layer in [&review.old, &review.new] {
+        assert!(layer.parts.is_empty() && layer.supplies.is_empty() && layer.wires.is_empty());
+    }
+    let review = Review::new(&chain, &more, String::new()).unwrap();
+    assert_eq!(review.new.parts.keys().collect::<Vec<_>>(), ["c"]);
+    assert_eq!(review.new.supplies, BTreeSet::from(["c.K".to_owned()]));
+    let review = Review::new(&more, &chain, String::new()).unwrap();
+    assert_eq!(review.old.supplies, BTreeSet::from(["c.K".to_owned()]));
+
+    // A short shows its wires, so the one that causes it is the change.
+    let short = graph(json!([["a.K", "b.K"], ["b.K", "uno.GND"], ["b.K", "uno.5V"]]));
+    for (before, after) in [(&chain, &short), (&short, &chain)] {
+        let review = Review::new(before, after, String::new()).unwrap();
+        assert_eq!(review.old.wires.len() + review.new.wires.len(), 1);
+        assert!(!review.new.parts.contains_key("a"));
+        assert!(!review.new.supplies.contains("a.K") && !review.old.supplies.contains("a.K"));
+    }
 }

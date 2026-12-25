@@ -45,7 +45,7 @@ pub fn tall(kind: &str) -> bool {
 }
 pub const MATRIX: &str = "LED matrix";
 /// The side of a module, with its 8 × 8 LEDs.
-const MODULE: f32 = 96.;
+const MODULE: f32 = embedded_lab::desktop::SIDE as f32;
 /// How far the board of a module reaches beyond its LEDs.
 const RIM: f32 = 6.;
 /// The names of the terminals of an LED matrix.
@@ -54,12 +54,51 @@ const HEADER: Rect = Rect { min: pos2(-20., -MODULE / 2. - RIM), max: pos2(20., 
 /// The modules of an LED matrix, in the order of the data. The terminals are on the right, beside the
 /// first one.
 fn modules(grid: &Grid) -> impl Iterator<Item = Rect> {
-    let ((_, columns), first) = (grid.size(), grid.places()[0].row);
-    grid.places().iter().map(move |place| {
-        let right = HEADER.left() - f32::from(columns - 1 - place.column) * MODULE;
-        let middle = f32::from(place.row - first) * MODULE;
+    let places = grid.places();
+    let (last, first) = (places.iter().map(|place| place.x).max().unwrap_or_default(), places[0].y);
+    places.iter().map(move |place| {
+        let right = HEADER.left() - f32::from(last - place.x);
+        let middle = f32::from(place.y - first);
         Rect::from_center_size(pos2(right - MODULE / 2., middle), Vec2::splat(MODULE))
     })
+}
+
+/// The five wires of each cable between boards of an LED matrix that do not touch, as curves.
+fn cables(grid: &Grid) -> Vec<[Pos2; 4]> {
+    // A board with the middle of its input or output, the way out of it and the way along it.
+    let boards: Vec<_> = modules(grid).map(|module| module.expand(RIM)).zip(grid.places()).collect();
+    let end = |n: usize, side: f32| {
+        let (board, place) = boards[n];
+        let turned = |v: Vec2| rotate(v, u64::from(place.turns) * 90);
+        let way = turned(vec2(side, 0.));
+        (board, board.center() + way * board.width() / 2., way, turned(Vec2::Y))
+    };
+    let mut wires = vec![];
+    // The first cable comes from the terminals.
+    let mut last = (HEADER, HEADER.left_center(), -Vec2::X, Vec2::Y);
+    for n in 0..boards.len() {
+        let (a, from, out, down) = std::mem::replace(&mut last, end(n, -1.));
+        let (b, to, back, below) = end(n, 1.);
+        if a.intersects(b) {
+            continue;
+        }
+        if out.dot(to - from) < -1. || back.dot(from - to) < -1. {
+            // It leaves or arrives on the far side, so it runs straight behind both boards.
+            let (from, to) = (a.center(), b.center());
+            let across = (to - from).normalized().rot90();
+            wires.extend([-20., -10., 0., 10., 20.].map(|y| {
+                let (from, to) = (from + across * y, to + across * y);
+                [from, from, to, to]
+            }));
+        } else {
+            let reach = (from.distance(to) / 2.).min(MODULE * 0.6);
+            wires.extend([-40., -20., 0., 20., 40.].map(|y| {
+                let (from, to) = (from + down * y, to + below * y);
+                [from, from + out * reach, to + back * reach, to]
+            }));
+        }
+    }
+    wires
 }
 
 /// The body of an LED matrix and its leads.
@@ -340,10 +379,10 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
             }
             let Some(grid) = grid else { return };
             let place = |r: Rect| Rect::from_two_pos(point(r.left(), r.top()), point(r.right(), r.bottom()));
-            // Wires to a first module that is not at the edge.
-            let first = self::modules(&grid).next().unwrap_or(HEADER);
-            for y in [-40., -20., 0., 20., 40.] {
-                p.line_segment([point(HEADER.left(), y), point(first.right(), y)], Stroke::new(z, ink.color));
+            for wire in cables(&grid) {
+                let wire = wire.map(|at| point(at.x, at.y));
+                let look = Stroke::new(1.8 * z, rgb(0x33363b));
+                p.add(epaint::CubicBezierShape::from_points_stroke(wire, false, Color32::TRANSPARENT, look));
             }
             // One line goes around all boards that touch.
             let boards = || self::modules(&grid).map(|module| module.expand(RIM)).chain([HEADER]);
@@ -374,8 +413,9 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
                 }
                 // One row needs no numbers. Libraries count from zero.
                 if modules.is_empty() && several && z * p.ctx().pixels_per_point() >= 0.3 {
+                    let ink = rgb(0xc9ccd1).gamma_multiply(0.45);
                     let angle = (deg as f32 + f32::from(turns) * 90.).to_radians();
-                    turned_text(p, point(at.center().x, middle), &n.to_string(), 40. * z, rgb(0xc9ccd1), angle);
+                    turned_text(p, point(at.center().x, middle), &n.to_string(), 40. * z, ink, angle);
                 }
             }
         }
@@ -545,5 +585,31 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cables_connect_the_boards_that_do_not_touch() {
+        let cables = |grid: &str| cables(&grid.parse().unwrap());
+        for grid in ["1x4", "3x2 snake top", "1> . / 2 0"] {
+            assert!(cables(grid).is_empty(), "{grid}");
+        }
+        // Straight from the left of one board to the right of the next, in the middle of both.
+        let wires = cables("2 1 . 0");
+        assert_eq!(wires.len(), 5);
+        let [from, .., to] = wires[2];
+        assert_eq!((from, to), (pos2(-122., 0.), pos2(-206., 0.)));
+        // Only a small gap needs one too, but not the rims of two boards.
+        assert_eq!((cables("120,0 0,0").len(), cables("100,0 0,0").len()), (5, 0));
+        // The first module can be away from the terminals.
+        let wires = cables(". 1 / . . / 0 .");
+        assert_eq!(wires.len(), 10);
+        assert_eq!((wires[2][0], wires[2][3]), (pos2(-20., 0.), pos2(-110., 0.)));
+        // The next one arrives on the far side, so it comes from behind.
+        assert_eq!((wires[7][0], wires[7][3]), (pos2(-164., 0.), pos2(-68., -192.)));
     }
 }

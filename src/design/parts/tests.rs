@@ -307,6 +307,7 @@ fn led_matrices_share_clock_and_data_but_not_cs() {
         ("2×4 top snake", "2x4 snake top"),
         ("1x8 snake", "1x8"),
         (". 2> . / . 1 0", "2> . / 1 0"),
+        ("130,0 0,8v", "130,0 0,8v"),
     ] {
         graph["properties"] = json!({"a":{"grid":written}});
         assert_eq!(plan(&graph)["devices"]["a"]["grid"], grid);

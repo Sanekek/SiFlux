@@ -9,10 +9,10 @@ use crate::boards;
 pub use crate::boards::{Board, Choice, Family, Setting, added};
 pub use crate::design::{
     ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, Grid, Handle, Place,
-    Rows, Start, analog, analog_only, analog_range, board_pin, describe, esp_adc, esp_adc_capability, esp_adc_pin,
-    esp_gpio_direction, flash_pin, handle, load, low_voltage, own_pin_numbers, part_active, part_offset,
-    part_terminals, part_value, pin_name, pin_note, printed_name, project, simulated_serial, unit, wiring_board,
-    wiring_family, wiring_kind,
+    Rows, SIDE, Start, analog, analog_only, analog_range, board_pin, describe, esp_adc, esp_adc_capability,
+    esp_adc_pin, esp_gpio_direction, flash_pin, handle, load, low_voltage, own_pin_numbers, part_active,
+    part_offset, part_terminals, part_value, pin_name, pin_note, printed_name, project, simulated_serial, unit,
+    wiring_board, wiring_family, wiring_kind,
 };
 pub use crate::live::debug;
 pub use crate::live::esp32::qemu::{EspUartMode, board_uart_mode as esp_uart_mode};

@@ -5,7 +5,7 @@ pub mod load;
 mod parts;
 mod pins;
 mod proposal;
-pub use grid::{Grid, Place, Rows};
+pub use grid::{Grid, Place, Rows, SIDE};
 use parts::*;
 pub use parts::{Handle, Start, handle, part_active, unit};
 pub use pins::*;

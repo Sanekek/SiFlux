@@ -1089,7 +1089,7 @@ impl Canvas {
             let prop = property(comp["kind"].as_str().unwrap_or_default());
             let grid = value::grid(Some(&comp["value"])).filter(|grid| double && value && grid.rows().is_none());
             if let Some(grid) = grid {
-                self.arranger = Some(arrange::Arranger::new(&grid));
+                self.arranger = Some(arrange::Arranger::new(&grid, self.free));
             } else if double && id != "uno" && (part.name.contains(pt) || value && prop.is_some()) {
                 let text = if value { prop.map(|q| q.display(comp)).unwrap_or_default() } else { id.clone() };
                 self.inline = Some(Inline { id: id.clone(), text, value, focus: true });

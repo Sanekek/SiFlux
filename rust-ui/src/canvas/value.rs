@@ -124,8 +124,8 @@ impl Property {
             // A map would be too long.
             grid(Some(&component["value"])).map_or_else(String::new, |grid| match grid.size() {
                 _ if grid.rows().is_some() => grid.to_string(),
-                (rows, columns) if grid.full() => format!("{rows}x{columns} custom"),
-                _ => "custom".into(),
+                Some((rows, columns)) => format!("{rows}x{columns} custom"),
+                None => "custom".into(),
             })
         } else {
             value.as_u64().map(|n| self.format(n)).unwrap_or_default()

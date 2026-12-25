@@ -195,6 +195,12 @@ Rows are from top to bottom. A number is a module in the order of the data, from
 a dot is an empty place. After the number, `>`, `v` or `<` says that the top of the
 module points right, down or left.
 
+With **Free placement**, modules can also stand between the rows and columns. They still
+snap to each other when they are close, and never overlap. Such a shape is saved as a list
+in the order of the data, with x,y from the top left and 96 for the side of a module:
+`"300,0 192,24> 0,0"`. Dark lines on the canvas are the cables between modules that do not
+touch. They only show the order.
+
 Connect VCC to 5V, GND to GND, and CLK, CS and DIN to digital pins. Any three work
 with `shiftOut()`. For the SPI library, CLK goes to SCK and DIN to MOSI: D13 and D11
 on an Uno, D52 and D51 on a Mega. Several displays can share CLK and DIN, each with

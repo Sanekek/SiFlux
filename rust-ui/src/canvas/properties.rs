@@ -63,7 +63,7 @@ enum Chain {
 fn orders(ui: &mut Ui, row: Rect, grids: &[Grid]) -> Option<Chain> {
     const CUSTOM: f32 = 66.;
     let p = ui.painter().clone();
-    let several: Vec<_> = grids.iter().filter(|grid| grid.size().0 > 1 && grid.full()).collect();
+    let several: Vec<_> = grids.iter().filter(|grid| grid.size().is_some_and(|(rows, _)| rows > 1)).collect();
     let width = ((row.width() - CUSTOM) / 4. - 2.).min(34.);
     let start = row.right() - CUSTOM - if several.is_empty() { 0. } else { 4. * (width + 2.) };
     if start - row.left() > 44. {
@@ -365,14 +365,12 @@ impl Canvas {
             match orders(ui, row.translate(vec2(0., ROW + GAP)), &grids) {
                 Some(Chain::Rows { snake, top }) => {
                     self.change_grids(g, |old| match old.size() {
-                        (rows, columns) if old.full() => {
-                            Rows { rows: rows as u8, columns: columns as u8, snake, top }.into()
-                        }
-                        _ => old.clone(),
+                        Some((rows, columns)) => Rows { rows, columns, snake, top }.into(),
+                        None => old.clone(),
                     });
                     return;
                 }
-                Some(Chain::Custom) => self.arranger = Some(arrange::Arranger::new(first)),
+                Some(Chain::Custom) => self.arranger = Some(arrange::Arranger::new(first, self.free)),
                 None => {}
             }
         }

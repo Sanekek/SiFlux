@@ -1,15 +1,17 @@
 //! A window to place and turn the modules of an LED matrix one by one, as they are on the desk.
 use super::*;
-use embedded_lab::desktop::Place as Spot;
+use embedded_lab::desktop::{Place as Spot, SIDE};
 
 const VIEW: Vec2 = vec2(608., 320.);
 /// The most room for a module.
 const CELL: f32 = 64.;
 
 pub(super) struct Arranger {
-    /// In the order of the data. The rows and columns can start anywhere.
+    /// In the order of the data. They can start anywhere.
     places: Vec<Spot>,
-    /// The column and row in the middle of the view, and the room for a module there.
+    /// Modules can also stand between the rows and columns.
+    free: bool,
+    /// What is in the middle of the view, in modules, and the room for a module there.
     middle: Vec2,
     cell: f32,
     /// The module that the pointer holds, and where it took it.
@@ -26,13 +28,16 @@ fn input(turns: u8) -> Vec2 {
     rotate(Vec2::X, u64::from(turns) * 90)
 }
 
+/// The middle of a module, with 1 for its side.
 fn at(spot: &Spot) -> Vec2 {
-    vec2(spot.column.into(), spot.row.into())
+    vec2(spot.x.into(), spot.y.into()) / f32::from(SIDE)
 }
 
 impl Arranger {
-    pub(super) fn new(grid: &Grid) -> Self {
-        Self { places: grid.places().to_vec(), middle: Vec2::ZERO, cell: 0., drag: None }
+    pub(super) fn new(grid: &Grid, free: bool) -> Self {
+        let places = grid.places().to_vec();
+        let free = free || places.iter().any(|spot| spot.x % SIDE != 0 || spot.y % SIDE != 0);
+        Self { places, free, middle: Vec2::ZERO, cell: 0., drag: None }
     }
 
     fn change(&mut self, places: Vec<Spot>) {
@@ -41,15 +46,52 @@ impl Arranger {
         }
     }
 
-    /// Moves a module. One that is there already takes its place.
-    fn put(&mut self, n: usize, to: Vec2) {
-        let (row, column) = (to.y.round() as i16, to.x.round() as i16);
-        let mut places = self.places.clone();
-        let from = places[n];
-        if let Some(other) = places.iter_mut().find(|spot| (spot.row, spot.column) == (row, column)) {
-            (other.row, other.column) = (from.row, from.column);
+    /// Where a module goes that is moved to a place, and the one there that it swaps with.
+    fn target(&self, n: usize, to: Vec2) -> (Spot, Option<usize>) {
+        /// This close to another one, a free module stands in line with it or touches it.
+        const NEAR: u16 = 5;
+        let turns = self.places[n].turns;
+        let step = if self.free { 1 } else { SIDE };
+        let side = |v: f32| (v * f32::from(SIDE / step)).round() as i16 * step;
+        let mut wanted = Spot { x: side(to.x), y: side(to.y), turns };
+        let others = || self.places.iter().enumerate().filter(move |(m, _)| *m != n);
+        let away = |a: &Spot, b: &Spot| i32::from(a.x - b.x).pow(2) + i32::from(a.y - b.y).pow(2);
+        let quarter = i32::from(SIDE / 4);
+        if let Some((m, other)) = others().find(|(_, other)| away(other, &wanted) < quarter * quarter) {
+            return (Spot { turns, ..*other }, Some(m));
         }
-        (places[n].row, places[n].column) = (row, column);
+        let lines = |of: fn(&Spot) -> i16| -> Vec<i16> {
+            others().flat_map(|(_, other)| [of(other) - SIDE, of(other), of(other) + SIDE]).collect()
+        };
+        let (mut columns, mut rows) = (lines(|spot| spot.x), lines(|spot| spot.y));
+        for (v, lines) in [(&mut wanted.x, &columns), (&mut wanted.y, &rows)] {
+            let line = lines.iter().copied().min_by_key(|line| line.abs_diff(*v));
+            *v = line.filter(|line| self.free && line.abs_diff(*v) <= NEAR).unwrap_or(*v);
+        }
+        // Without enough room, it goes to the nearest place that has it.
+        columns.push(wanted.x);
+        rows.push(wanted.y);
+        let mut best: Option<(i32, Spot)> = None;
+        for &x in &columns {
+            for &y in &rows {
+                let place = Spot { x, y, turns };
+                let far = away(&place, &wanted);
+                if best.is_none_or(|(least, _)| far < least) && !others().any(|(_, other)| other.overlaps(&place))
+                {
+                    best = Some((far, place));
+                }
+            }
+        }
+        (best.map_or(self.places[n], |(_, place)| place), None)
+    }
+
+    fn put(&mut self, n: usize, to: Vec2) {
+        let (target, other) = self.target(n, to);
+        let mut places = self.places.clone();
+        if let Some(other) = other {
+            places[other] = Spot { turns: places[other].turns, ..places[n] };
+        }
+        places[n] = target;
         self.change(places);
     }
 
@@ -63,7 +105,7 @@ impl Arranger {
         let count = self.places.len();
         for step in near {
             let mut places = self.places.clone();
-            places.push(Spot { row: last.row + step.y as i16, column: last.column + step.x as i16, ..last });
+            places.push(Spot { x: last.x + step.x as i16 * SIDE, y: last.y + step.y as i16 * SIDE, ..last });
             self.change(places);
             if self.places.len() > count {
                 return;
@@ -109,6 +151,9 @@ impl Arranger {
                 if more.on_hover_text("Add a module at the end").clicked() {
                     self.add();
                 }
+                ui.add_space(12.);
+                ui.checkbox(&mut self.free, "Free placement")
+                    .on_hover_text("Modules can stand anywhere, not only in rows and columns.");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if dialog_button(ui, "Done", 84., true, INK).clicked() {
                         answer = Some(Answer::Done);
@@ -129,7 +174,7 @@ impl Arranger {
         p.rect(view, 3., FIELD, SEP, StrokeKind::Inside);
         let (middle, cell) = (self.middle, self.cell);
         let screen = |spot: Vec2| view.center() + (spot - middle) * cell;
-        let nearest = |at: Pos2| ((at - view.center()) / cell + middle).round();
+        let place = |at: Pos2| (at - view.center()) / cell + middle;
         let mut turn = None;
         let mut put = None;
         let mut looks = vec![];
@@ -148,12 +193,14 @@ impl Arranger {
             if let (Some((_, origin)), Some(pointer)) = (self.drag.filter(|(of, _)| *of == n), pointer) {
                 center = view.shrink(cell / 2.).clamp(center + (pointer - origin));
                 if res.drag_stopped() {
-                    put = Some((n, nearest(center)));
+                    put = Some((n, place(center)));
                 }
             }
             if res.has_focus() {
                 let arrows = EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() };
                 ui.memory_mut(|m| m.set_focus_lock_filter(res.id, arrows));
+                // One LED or a whole module.
+                let size = if self.free { 0.125 } else { 1. };
                 for (key, step) in [
                     (Key::ArrowLeft, -Vec2::X),
                     (Key::ArrowRight, Vec2::X),
@@ -161,7 +208,7 @@ impl Arranger {
                     (Key::ArrowDown, Vec2::Y),
                 ] {
                     if ui.input(|i| i.key_pressed(key)) {
-                        put = Some((n, at(spot) + step));
+                        put = Some((n, at(spot) + step * size));
                     }
                 }
             }
@@ -173,7 +220,7 @@ impl Arranger {
             res.on_hover_cursor(CursorIcon::Grab);
         }
         let held = self.drag.map(|(n, _)| n);
-        self.paint(&p, view, &looks, held.map(|n| screen(nearest(looks[n].0))));
+        self.paint(&p, view, &looks, held.map(|n| screen(at(&self.target(n, place(looks[n].0)).0))));
         if !ui.input(|i| i.pointer.any_down()) {
             self.drag = None;
         }
@@ -269,7 +316,8 @@ mod tests {
 
     impl Desk {
         fn new(grid: &str) -> Self {
-            let mut desk = Self { arranger: Arranger::new(&grid.parse().unwrap()), ctx: Context::default() };
+            let mut desk =
+                Self { arranger: Arranger::new(&grid.parse().unwrap(), false), ctx: Context::default() };
             desk.frame(vec![]);
             desk.frame(vec![]);
             desk
@@ -335,16 +383,44 @@ mod tests {
         assert_eq!(desk.grid(), "0 . . / 2 1 3");
         desk.drag(desk.place(0, 3), pos2(2000., desk.place(0, 3).y));
         let far = desk.arranger.places[3];
-        assert!(far.row == 0 && far.column > 4, "{far:?}");
+        assert!(far.y == 0 && far.x > 4 * SIDE, "{far:?}");
         // Everything is in view again, also the places around it.
         desk.frame(vec![]);
         for spot in &desk.arranger.places {
             let around = Rect::from_center_size(
-                desk.place(spot.row, spot.column),
+                desk.place(spot.y / SIDE, spot.x / SIDE),
                 Vec2::splat(3. * desk.arranger.cell - 0.1),
             );
             assert!(Rect::from_min_size(Pos2::ZERO, VIEW).contains_rect(around), "{spot:?}");
         }
+    }
+
+    #[test]
+    fn free_modules_stand_anywhere_but_not_on_each_other() {
+        let mut desk = Desk::new("1x2");
+        desk.arranger.free = true;
+        let shift = |desk: &Desk, x: f32, y: f32| vec2(x, y) * desk.arranger.cell / 96.;
+        // Module 1 is on the left.
+        let place = desk.place(0, 0);
+        desk.drag(place, place + shift(&desk, -30., 21.));
+        assert_eq!(desk.grid(), "126,0 0,21");
+        // Close enough it touches the other one, in line with it.
+        let place = place + shift(&desk, -30., 21.);
+        desk.drag(place, place + shift(&desk, 27., -18.));
+        assert_eq!(desk.grid(), "1x2");
+        // It cannot stand on the other one, only beside it.
+        let place = desk.place(0, 0);
+        desk.drag(place, place + shift(&desk, 40., 30.));
+        assert_eq!(desk.grid(), "96,0 0,30");
+        // Right on the other one, they swap.
+        let place = place + shift(&desk, 0., 30.);
+        desk.drag(place, desk.place(0, 1));
+        assert_eq!(desk.grid(), "0,30 96,0");
+        // Without free placement, what moves goes to the rows and columns.
+        desk.arranger.free = false;
+        desk.drag(place, place + shift(&desk, 0., 70.));
+        assert_eq!(desk.grid(), ". 1 / 0 .");
+        assert!(Arranger::new(&"0,0 100,0".parse().unwrap(), false).free);
     }
 
     #[test]
@@ -363,6 +439,9 @@ mod tests {
         desk.frame(vec![key(Key::Space, Modifiers::NONE)]);
         desk.frame(vec![]);
         assert_eq!(desk.grid(), "0v / . / 1>");
+        desk.arranger.free = true;
+        desk.frame(vec![key(Key::ArrowRight, Modifiers::NONE)]);
+        assert_eq!(desk.grid(), "0,0v 12,192>");
     }
 
     #[test]
@@ -376,11 +455,11 @@ mod tests {
             ("1 0 / 2v 3v", "1 0 . / 2v 3v 4v"),
             ("1x31", "1x32"),
         ] {
-            let mut arranger = Arranger::new(&start.parse().unwrap());
+            let mut arranger = Arranger::new(&start.parse().unwrap(), false);
             arranger.add();
             assert_eq!(Grid::new(arranger.places).unwrap(), next.parse().unwrap(), "{start}");
         }
-        let mut arranger = Arranger::new(&"0 1 / 3 2".parse().unwrap());
+        let mut arranger = Arranger::new(&"0 1 / 3 2".parse().unwrap(), false);
         for count in 5..=32 {
             arranger.add();
             assert_eq!(arranger.places.len(), count);
@@ -397,6 +476,6 @@ mod tests {
         desk.drag(desk.place(0, 31), desk.place(0, 32));
         assert_eq!(desk.grid(), "1x32");
         desk.drag(desk.place(0, 31), desk.place(-1, 31));
-        assert_eq!(desk.arranger.places[0], Spot { row: -1, column: 31, turns: 0 });
+        assert_eq!(desk.arranger.places[0], Spot { x: 31 * SIDE, y: -SIDE, turns: 0 });
     }
 }

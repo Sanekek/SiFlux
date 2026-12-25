@@ -12,6 +12,7 @@ enum Tool {
     Resume,
     Restart,
     Diff,
+    Highlight,
     Free,
     Fit,
 }
@@ -26,6 +27,7 @@ impl Tool {
             Self::Resume => ("Resume", "F5"),
             Self::Restart => ("Restart", ""),
             Self::Diff => ("Last circuit diff", ""),
+            Self::Highlight => ("Highlight connections", ""),
             Self::Free => ("Free placement", ""),
             Self::Fit => ("Reset view", ""),
         }
@@ -108,6 +110,14 @@ impl Tool {
                 line(vec![at(0., -6.5), at(0., 1.5)]);
                 line(vec![at(-4., 5.5), at(4., 5.5)]);
             }
+            Self::Highlight => {
+                // A bright wire between two dark pins.
+                line(vec![at(-5., 5.), at(-5., 0.), at(5., 0.), at(5., -5.)]);
+                for (x, y) in [(-5., 5.), (5., -5.)] {
+                    p.circle_filled(at(x, y), 2.4, color);
+                    p.circle_filled(at(x, -y), 1.2, color.gamma_multiply(0.6));
+                }
+            }
             Self::Free => {
                 // A part beside the grid dots, not on them.
                 for (x, y) in [(-6., -6.), (0., -6.), (6., -6.), (-6., 0.), (-6., 6.)] {
@@ -170,11 +180,12 @@ impl Canvas {
                 }
             }
         });
-        let right = from_right(area, if self.diff_available { 3. } else { 2. }, left);
+        let right = from_right(area, if self.diff_available { 4. } else { 3. }, left);
         tools(ui, right, "wiring-view-tools", |ui| {
             if self.diff_available && Tool::Diff.button(ui, true, None) {
                 self.show_diff = true;
             }
+            self.highlight_tool(ui);
             if Tool::Free.button(ui, !locked, Some(self.free)) {
                 self.free = !self.free;
             }
@@ -190,6 +201,15 @@ impl Canvas {
         below(ui)
     }
 
+    fn highlight_tool(&mut self, ui: &mut Ui) {
+        if Tool::Highlight.button(ui, true, Some(self.highlight)) {
+            self.highlight = !self.highlight;
+            if !self.highlight {
+                self.trace = trace::Trace::default();
+            }
+        }
+    }
+
     /// The same row during a run.
     fn live_toolbar(&mut self, ui: &mut Ui, contacts: &mut Contacts) -> Rect {
         self.begin_live(contacts);
@@ -203,7 +223,8 @@ impl Canvas {
                 contacts.restart = true;
             }
         });
-        tools(ui, from_right(area, 1., left), "live-view-tools", |ui| {
+        tools(ui, from_right(area, 2., left), "live-view-tools", |ui| {
+            self.highlight_tool(ui);
             if Tool::Fit.button(ui, true, None) {
                 self.live.auto_fit = true;
             }
@@ -225,13 +246,14 @@ impl Canvas {
             && cap.warning().is_none()
         {
             let enabled = g["esp_adc"].as_array().is_some_and(|pins| pins.contains(&json!(pin)));
-            let action = if enabled { "Use digital" } else { "Use ADC" };
+            let (action, short) = if enabled { ("Use digital", "Digital") } else { ("Use ADC", "ADC") };
             let label = format!("GPIO{pin}");
             let full = format!("{action} · {}", printed(&self.info, &label));
             ui.spacing_mut().button_padding.x = 6.;
             let font = TextStyle::Button.resolve(ui.style());
-            let width = ui.painter().layout_no_wrap(full.clone(), font, INK).size().x + 12.;
-            let label = if width <= ui.available_width() { full.as_str() } else { action };
+            let room = ui.available_width() - 12.;
+            let fits = |label: &str| ui.painter().layout_no_wrap(label.into(), font.clone(), INK).size().x <= room;
+            let label = [&full, action].into_iter().find(|label| fits(label)).unwrap_or(short);
             if ui.add(Button::new(label).wrap_mode(TextWrapMode::Extend)).on_hover_text(&full).clicked() {
                 self.edit(g, |_, next| {
                     let mut pins = next["esp_adc"].as_array().cloned().unwrap_or_default();

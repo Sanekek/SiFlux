@@ -517,11 +517,16 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
             // On whole pixels, or the soft edges of two fills would show where they overlap.
             let scale = p.ctx().pixels_per_point();
             let width = (ink.width * scale).round().max(1.) / scale;
+            // The inner fill has to cover the outer one completely, even when darkened.
+            let alpha = p.opacity();
+            let mut flat = p.clone();
+            flat.set_opacity(1.);
             for (inside, color) in [(0., ink.color), (width, rgb(0x1a1b1e))] {
+                let color = PAPER.lerp_to_gamma(color, alpha);
                 for board in boards() {
                     let board = place(board).expand(ink.width / 2.);
                     let [min, max] = [board.min, board.max].map(|at| (at * scale).round() / scale);
-                    p.rect_filled(Rect::from_min_max(min, max).shrink(inside), 0., color);
+                    flat.rect_filled(Rect::from_min_max(min, max).shrink(inside), 0., color);
                 }
             }
             let seam = Stroke::new(z, rgb(0x55585d));

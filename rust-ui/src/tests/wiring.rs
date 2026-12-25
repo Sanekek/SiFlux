@@ -49,13 +49,15 @@ fn circuit_tools_are_icons_with_hints_and_fit_beside_the_code() {
     });
     app.replace(Project::new("RGB"), false).unwrap();
     let shown = dialog_labels(&mut app, &ctx);
-    for name in ["Undo", "Redo", "Rotate", "Reset view", "Free placement", "Clear wires"] {
+    for name in ["Undo", "Redo", "Rotate", "Reset view", "Free placement", "Highlight connections", "Clear wires"]
+    {
         assert!(!shown.lines().any(|line| line == name), "{name} in {shown}");
     }
     let tool = |name: &str| ctx.read_response(Id::new(("circuit-tool", name))).unwrap();
     for (name, hint, enabled) in [
         ("Undo", "Undo · Ctrl+Z", false),
         ("Redo", "Redo · Ctrl+Shift+Z", false),
+        ("Highlight connections", "Highlight connections", true),
         ("Free placement", "Free placement", true),
         ("Reset view", "Reset view", true),
     ] {
@@ -70,6 +72,12 @@ fn circuit_tools_are_icons_with_hints_and_fit_beside_the_code() {
     assert!(!app.canvas.free);
     tool_click(&mut app, &ctx, "Free placement");
     assert!(app.canvas.free);
+    assert!(!app.canvas.highlight);
+    tool_click(&mut app, &ctx, "Highlight connections");
+    assert!(app.canvas.highlight);
+    app.replace(Project::new("Circuit"), false).unwrap();
+    assert!(app.canvas.highlight, "another project keeps the mode");
+    app.replace(Project::new("RGB"), false).unwrap();
 
     // The least width of the wiring, with every icon.
     let mut canvas = crate::canvas::Canvas::load(app.project.graph.as_ref().unwrap()).unwrap();
@@ -87,8 +95,27 @@ fn circuit_tools_are_icons_with_hints_and_fit_beside_the_code() {
         });
     }
     let mut right = 0.;
-    for name in ["Undo", "Redo", "Last circuit diff", "Free placement", "Reset view"] {
+    for name in ["Undo", "Redo", "Last circuit diff", "Highlight connections", "Free placement", "Reset view"] {
         let rect = narrow.read_response(Id::new(("circuit-tool", name))).unwrap().rect;
+        assert!(rect.left() >= right && area.contains_rect(rect), "{name} at {rect}");
+        right = rect.right();
+    }
+
+    // The highlight toggle is also present during a live run.
+    let live = Context::default();
+    theme::setup(&live);
+    let sample = embedded_lab::desktop::Sample { ready: true, ..Default::default() };
+    for _ in 0..2 {
+        let input = RawInput { screen_rect: Some(area), ..Default::default() };
+        let _ = live.run(input, |ctx| {
+            CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+                canvas.draw(ui, &mut graph, sample, true, &mut Default::default());
+            });
+        });
+    }
+    let mut right = 0.;
+    for name in ["Pause", "Restart", "Highlight connections", "Reset view"] {
+        let rect = live.read_response(Id::new(("circuit-tool", name))).unwrap().rect;
         assert!(rect.left() >= right && area.contains_rect(rect), "{name} at {rect}");
         right = rect.right();
     }

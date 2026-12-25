@@ -311,7 +311,7 @@ fn the_pin_mode_fits_between_the_icons_beside_the_code() {
             });
         });
     }
-    let (_, rect, clip) = crate::tests::text_shapes(output).find(|(text, ..)| text == "Use digital").unwrap();
+    let (_, rect, clip) = crate::tests::text_shapes(output).find(|(text, ..)| text == "Digital").unwrap();
     assert!(rect.height() < 20. && clip.contains_rect(rect), "{rect} in {clip}");
 }
 

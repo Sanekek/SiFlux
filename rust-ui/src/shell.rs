@@ -268,7 +268,7 @@ impl App {
                 canvas = crate::canvas::Canvas::load(&next)?;
             }
             canvas.standalone_only = self.project.standalone_only();
-            self.canvas = canvas;
+            self.canvas.replace(canvas);
             self.project.graph = Some(next);
             self.last_wiring = None;
             self.undo_review = None;

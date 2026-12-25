@@ -341,6 +341,7 @@ impl Canvas {
         let active = self.live.focus();
         for (index, item) in self.live.items.iter().enumerate() {
             let Some(part) = self.diagram.parts.get(&item.part) else { continue };
+            let p = &paint::darker(p, self.trace.shade_of(&item.part));
             let body = view.rect(part.body()).expand(5.);
             if active != Some(index) {
                 if item.adjustable() {

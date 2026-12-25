@@ -127,8 +127,9 @@ and saves the program as a file for all others.
 
 - **Trust.** Boards bring their own compilers and scripts. These run with all your
   rights when you build and while the code helper reads a sketch for such a board.
-  Uploads never run them. SiFlux cannot check what they do. Arduino signs its list. For a link, SiFlux asks
-  once whether you trust it. Every file has to match its checksum in the list.
+  Uploads never run them. SiFlux cannot check what they do. Arduino signs its list. For
+  a link, SiFlux asks once whether you trust it. Every file has to match its checksum in
+  the list.
 - **Going online.** Only when you open a link, add boards or press **Get Arduino's
   list** or **Update lists**. Links must start with `https://`.
 - **Place.** Each entry has its own folder, such as `added+rp2040+rp2040`, in the tool
@@ -144,8 +145,8 @@ and saves the program as a file for all others.
 
 ## AVR uploads
 
-Linux x86-64 only. Uploads to AVR boards, also added ones, need AVRDUDE 8.0.0-arduino1, which setup does not
-install. Unpack
+Linux x86-64 only. Uploads to AVR boards, also added ones, need AVRDUDE
+8.0.0-arduino1, which setup does not install. Unpack
 [Arduino's archive](https://downloads.arduino.cc/tools/avrdude_8.0-arduino.1_Linux_64bit.tar.gz)
 (SHA-256 `1d2edadb07e070fcd016e8c802e961e30bfa606c2db63625c930526e7044aaa6`) and
 copy its `bin`, `etc` and license into

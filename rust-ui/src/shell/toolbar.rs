@@ -195,9 +195,10 @@ impl App {
         let compact_run = self.project.graph.is_some() || r.width() < 1020.;
         let narrow = r.width() < 920.;
         let on_board = self.on_board;
+        let added = self.board().family() == Family::Added;
         let ctrl_h = 30.;
         let ctrl_y = r.center().y - ctrl_h / 2.;
-        let wide_primary = on_board && !compact_run;
+        let wide_primary = (on_board || added && !self.saves_program()) && !compact_run;
         let run_width = if wide_primary {
             154.
         } else if narrow {
@@ -403,7 +404,7 @@ impl App {
                 self.ask_build(ui.ctx(), false, None)
             }
         }
-        if on_board || self.board().family() == Family::Added {
+        if on_board || added {
             self.upload_primary(ui, &p, run, compact_run);
             return;
         }

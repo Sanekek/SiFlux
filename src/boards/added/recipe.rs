@@ -33,8 +33,10 @@ const PROTOCOLS: [(&str, Start); 4] = [
 pub(crate) const SPEEDS: [u32; 10] =
     [4800, 9600, 19200, 38400, 57600, 115_200, 230_400, 460_800, 500_000, 1_000_000];
 
-/// Deep enough for every board file, and an end for those that name themselves.
-const MAX_DEPTH: usize = 8;
+/// Enough for every board file, and an end for those that name themselves.
+const MAX_LOOKUPS: usize = 32;
+/// Longer than any value that counts here.
+const MAX_VALUE: usize = 256;
 
 /// The vendor and product number of a USB device.
 type Usb = (u16, u16);
@@ -125,15 +127,17 @@ impl<'a> Properties<'a> {
 
     /// None if it is not there or needs something that SiFlux does not know.
     fn get(&self, key: &str) -> Option<String> {
-        self.expand(key, 0)
+        let mut lookups = MAX_LOOKUPS;
+        self.expand(key, &mut lookups)
     }
 
-    fn expand(&self, key: &str, depth: usize) -> Option<String> {
-        let mut rest = *self.0.get(key).filter(|_| depth < MAX_DEPTH)?;
+    fn expand(&self, key: &str, lookups: &mut usize) -> Option<String> {
+        *lookups = lookups.checked_sub(1)?;
+        let mut rest = *self.0.get(key).filter(|value| value.len() <= MAX_VALUE)?;
         let mut text = String::new();
         while let Some((before, after)) = rest.split_once('{') {
             let (name, after) = after.split_once('}')?;
-            text = text + before + &self.expand(name, depth + 1)?;
+            text = text + before + &self.expand(name, lookups)?;
             rest = after;
         }
         Some(text + rest)

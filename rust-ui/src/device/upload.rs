@@ -160,7 +160,7 @@ impl App {
                 if after == After::Save {
                     // The build says itself what went wrong.
                     if !self.monitor.program.is_empty() {
-                        self.ask_program(ctx);
+                        self.show_program();
                     }
                     return;
                 }

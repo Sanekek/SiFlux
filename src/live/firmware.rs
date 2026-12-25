@@ -89,7 +89,7 @@ pub(crate) fn image(spec: &UploadSpec, hex: &[u8]) -> Result<Vec<u8>> {
                 let shift = if bytes[3] == 2 { 4 } else { 16 };
                 base = usize::from(u16::from_be_bytes([data[0], data[1]])) << shift;
                 if base != flash.len() || base == 0 || !base.is_multiple_of(65536) {
-                    return Err("Unexpected Mega HEX address extension".into());
+                    return Err("Unexpected HEX address extension".into());
                 }
                 extended = true;
             }

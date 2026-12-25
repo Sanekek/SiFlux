@@ -166,7 +166,10 @@ fn an_added_board_with_a_known_bootloader_uploads() {
     app.monitor.source = Some((app.project.clone(), app.board()));
     app.monitor.program = vec![ProgramFile { kind: "hex".into(), bytes: vec![1; 2000] }].into();
     app.upload = Some(upload::InlineUpload::Building(After::Save));
+    // The assistant may be at work by the time the build ends.
+    app.agent.verifying = true;
     app.poll_inline_upload(&ctx);
+    app.agent.verifying = false;
     let text = dialog_labels(&mut app, &ctx);
     assert!(text.contains("Save program") && text.contains("Upload puts the program on the board"), "{text}");
     app.dialog = None;

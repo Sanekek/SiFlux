@@ -20,7 +20,9 @@ use std::{
 use recipe::Recipe;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use recipe::SPEEDS;
-pub(crate) use recipe::{ports, upload_spec};
+#[cfg(target_os = "linux")]
+pub(crate) use recipe::ports;
+pub(crate) use recipe::upload_spec;
 
 /// Starts the names of their folders. No package has a plus in its name.
 const PREFIX: &str = "added+";

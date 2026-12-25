@@ -81,6 +81,16 @@ fn only_known_values_reach_an_upload() {
         added::load(&tools.root);
         assert_eq!(spec("maker:avr:red"), None, "{to}");
     }
+    // A short file can ask for a text without end.
+    let many = |name: &str| format!("{{upload.{name}}}").repeat(20);
+    let mut text = red.replace("speed=115200", &format!("speed={}", many("a")));
+    for (name, next) in [("a", "b"), ("b", "c"), ("c", "d"), ("d", "e"), ("e", "f"), ("f", "g")] {
+        text += &format!("red.upload.{name}={}\n", many(next));
+    }
+    tools.add("maker", "1", &[("boards.txt", &(text + "red.upload.g=1\n"))]).unwrap();
+    added::load(&tools.root);
+    let start = std::time::Instant::now();
+    assert!(spec("maker:avr:red").is_none() && start.elapsed().as_secs() < 1);
     // Arduino reads the local file last.
     let files = [("boards.txt", red), ("boards.local.txt", "red.upload.speed=57600\n")];
     tools.add("maker", "2", &files).unwrap();

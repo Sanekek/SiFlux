@@ -72,11 +72,13 @@ impl App {
             let snapshot = self.project.snapshot(self.board(), false, None);
             self.begin_snapshot(ctx, snapshot.map(|snapshot| Snapshot { after: After::Save, ..snapshot }));
         } else {
-            self.dialog = Some(Dialog::Program(Box::new(Saving::new(
-                self.monitor.program.clone(),
-                self.project.name.clone(),
-            ))));
+            self.show_program();
         }
+    }
+
+    pub(crate) fn show_program(&mut self) {
+        let saving = Saving::new(self.monitor.program.clone(), self.project.name.clone());
+        self.dialog = Some(Dialog::Program(Box::new(saving)));
     }
 
     /// Whether SiFlux cannot upload to the board, so that the user has to bring the file there.

@@ -29,7 +29,7 @@ Choose a USB port in the toolbar and press **Upload** (Ctrl+U).
 
 | Boards | Tool | Writes | Time limit |
 | --- | --- | --- | --- |
-| AVR, all 19 boards and many [added ones](#added-boards) | AVRDUDE 8.0.0-arduino1 | Application flash only | 120 s, and 1 s more per 1 KB |
+| AVR, all 19 boards and many [added ones](#added-boards) | AVRDUDE 8.0.0-arduino1 | Application flash only | 120 s, 1 s more per 1 KB, and the time on the cable |
 | ESP32, all 15 boards | esptool 5.3.1 | Bootloader, partitions, OTA data, application | 360 s, and 1 s more per 8 KB |
 | NodeMCU, D1 mini, generic ESP8266 | esptool 3.0, part of Arduino-ESP8266 | One file from the start of the flash | 360 s, and 1 s more per 8 KB |
 

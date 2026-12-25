@@ -78,12 +78,15 @@ pub(super) fn run(
     lease: Lease,
     progress: impl FnMut(Progress),
 ) -> Outcome {
-    let timeout = limit(&lease.payload);
+    let baud = live::firmware::upload_spec(lease.grant.review.board).map_or(1, |spec| spec.baud);
+    let timeout = limit(&lease.payload, baud);
     attempt(control, root, Path::new(SYS), lease, Backend::Installed, timeout, progress)
 }
 
-fn limit(payload: &Payload) -> Duration {
-    TIMEOUT + Duration::from_secs(payload.bytes() / BYTES_PER_SECOND)
+fn limit(payload: &Payload, baud: u32) -> Duration {
+    // Every byte goes there and back, with ten bits each.
+    let cable = 20 * payload.bytes() / u64::from(baud);
+    TIMEOUT + Duration::from_secs(payload.bytes() / BYTES_PER_SECOND + cable)
 }
 
 /// Whether AVRDUDE says that it compared the whole program. For Urboot it writes whole pages, clears the last one
@@ -918,10 +921,12 @@ printf 'Writing 256 bytes to flash\n256 bytes of flash verified\n' >&2
 
     #[test]
     fn a_full_mega_has_time_to_spare() {
-        let limit = |bytes| super::limit(&Payload::Avr { hex: vec![], flash: vec![0; bytes] });
+        let limit = |bytes, baud| super::limit(&Payload::Avr { hex: vec![], flash: vec![0; bytes] }, baud);
         // 251,506 bytes took 130 seconds on a real board.
-        assert!(limit(251_506) > Duration::from_secs(2 * 130));
-        assert_eq!(limit(2), TIMEOUT);
+        assert!(limit(251_506, 115_200) > Duration::from_secs(2 * 130));
+        assert_eq!(limit(2, 115_200), TIMEOUT);
+        // The cable alone needs this long at the lowest speed of an added board.
+        assert!(limit(253_952, 4800) > TIMEOUT + Duration::from_secs(253_952 * 20 / 4800));
     }
 
     #[test]

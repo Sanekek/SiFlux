@@ -104,6 +104,44 @@ space and goes to `esp8266` in the tool folder.
 On Linux, builds and uploads also need Python 3 from your system. SiFlux says so if
 it is missing. For Windows and macOS it is part of the download.
 
+## More boards
+
+**Tools → More boards** adds boards that SiFlux does not have itself. It needs the
+Arduino compiler above. These boards have no wiring, simulator or uploads here. You
+write and build the sketch, then [save the program](hardware.md#added-boards) for the
+board.
+
+1. Find the boards. **Get Arduino's list** has Uno R4, Zero, Due, Portenta and others.
+   For boards of someone else, paste the link that their maker gives for the "boards
+   manager" of the Arduino IDE, and press Enter.
+2. Select an entry, then **Add boards**. A link needs your trust once.
+3. **Choose a board…** opens the board list with the new boards.
+
+| Boards | Link |
+| --- | --- |
+| Raspberry Pi Pico, all RP2040 and RP2350 | `https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json` |
+| STM32 | `https://github.com/stm32duino/BoardManagerFiles/raw/main/package_stmicroelectronics_index.json` |
+| Teensy | `https://www.pjrc.com/teensy/package_teensy_index.json` |
+| Adafruit | `https://adafruit.github.io/arduino-board-index/package_adafruit_index.json` |
+| ATmega328, 168, 88, 48 and 8 without a board | `https://mcudude.github.io/MiniCore/package_MCUdude_MiniCore_index.json` |
+
+- **Trust.** Boards bring their own compilers and scripts. These run with all your
+  rights when you build and while the code helper reads a sketch for such a board.
+  SiFlux cannot check what they do. Arduino signs its list. For a link, SiFlux asks
+  once whether you trust it. Every file has to match its checksum in the list.
+- **Going online.** Only when you open a link, add boards or press **Get Arduino's
+  list** or **Update lists**. Links must start with `https://`.
+- **Place.** Each entry has its own folder, such as `added+rp2040+rp2040`, in the tool
+  folder. Lists and links are in `board-lists`. Nothing here changes the boards that
+  SiFlux brings.
+- **Other versions.** Choose one and press **Change version**. If a download fails,
+  the version that you had stays. Boards with the same names from another link replace
+  each other. SiFlux says so before.
+- **Remove…** deletes the files. Projects keep their board and build again once it is
+  back.
+- Some makers have no tools for your system. SiFlux then says so. Some boards need
+  Python 3 or other programs from your system for a build.
+
 ## AVR uploads
 
 Linux x86-64 only. Uploads need AVRDUDE 8.0.0-arduino1, which setup does not

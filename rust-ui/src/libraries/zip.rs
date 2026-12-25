@@ -20,7 +20,8 @@ const END: usize = 22;
 const HEADER: usize = 46;
 const LOCAL: usize = 30;
 const DAMAGED: &str = "The archive is damaged or not a .zip file.";
-const UNPACK: &str = "Unpack it and add the folder instead.";
+/// Only helps with libraries.
+pub const UNPACK: &str = "Unpack it and add the folder instead.";
 
 pub struct Entry {
     pub name: String,
@@ -28,6 +29,10 @@ pub struct Entry {
     encrypted: bool,
     /// A link, device or other entry that is not a plain file.
     special: bool,
+    /// A link, whose data is its target.
+    pub link: bool,
+    /// Whether the archive says that it can be started.
+    pub program: bool,
     method: u16,
     crc: u32,
     packed: u64,
@@ -130,12 +135,15 @@ pub fn entries(file: &impl Archive) -> Result<Vec<Entry>> {
         if rest[5] == 0 && !name.contains('/') {
             name = name.replace('\\', "/");
         }
-        let mode = u32_at(rest, 38) >> 16 & 0o170000;
+        let rights = u32_at(rest, 38) >> 16;
+        let mode = rights & 0o170000;
         out.push(Entry {
             name,
             raw,
             encrypted: u16_at(rest, 8) & 1 != 0,
             special: !matches!(mode, 0 | 0o100000 | 0o040000),
+            link: mode == 0o120000,
+            program: mode == 0o100000 && rights & 0o100 != 0,
             method: u16_at(rest, 10),
             crc: u32_at(rest, 16),
             packed: u32_at(rest, 20).into(),
@@ -148,6 +156,13 @@ pub fn entries(file: &impl Archive) -> Result<Vec<Entry>> {
 }
 
 pub fn read_entry(file: &impl Archive, entry: &Entry) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    copy_entry(file, entry, &mut bytes)?;
+    Ok(bytes)
+}
+
+/// Writes what an entry has, piece by piece. It is only good if this succeeds.
+pub fn copy_entry(file: &impl Archive, entry: &Entry, out: &mut dyn Write) -> Result<()> {
     let fail = |why: &str| -> Box<dyn std::error::Error> { format!("{}: {why}", entry.name).into() };
     let damaged = || fail("damaged in the archive");
     if entry.encrypted {
@@ -163,19 +178,27 @@ pub fn read_entry(file: &impl Archive, entry: &Entry) -> Result<Vec<u8>> {
     }
     let at = entry.at + local.len() as u64 + u64::from(u16_at(&local, 28));
     let packed = Section { file, at }.take(entry.packed);
-    let mut bytes = Vec::new();
-    // One byte past the stated size is enough to notice an entry that lies about it.
-    let read = match entry.method {
-        0 => { packed }.take(entry.size + 1).read_to_end(&mut bytes),
-        8 => DeflateDecoder::new(BufReader::new(packed)).take(entry.size + 1).read_to_end(&mut bytes),
+    let data: &mut dyn Read = match entry.method {
+        0 => &mut { packed },
+        8 => &mut DeflateDecoder::new(BufReader::new(packed)),
         _ => return Err(fail(&format!("this compression method is not supported. {UNPACK}"))),
     };
-    let mut crc = Crc::new();
-    crc.update(&bytes);
-    if read.is_err() || bytes.len() as u64 != entry.size || crc.sum() != entry.crc {
+    // One byte past the stated size is enough to notice an entry that lies about it.
+    let mut data = data.take(entry.size + 1);
+    let (mut crc, mut size, mut block) = (Crc::new(), 0, vec![0; 1 << 16]);
+    loop {
+        let n = data.read(&mut block).map_err(|_| damaged())?;
+        if n == 0 {
+            break;
+        }
+        crc.update(&block[..n]);
+        size += n as u64;
+        out.write_all(&block[..n])?;
+    }
+    if size != entry.size || crc.sum() != entry.crc {
         return Err(damaged());
     }
-    Ok(bytes)
+    Ok(())
 }
 
 fn hidden(path: &str) -> bool {
@@ -280,7 +303,7 @@ pub(crate) mod tests {
         data: Vec<u8>,
         flags: u16,
         method: u16,
-        mode: u32,
+        pub(crate) mode: u32,
         host: u8,
         size: Option<u32>,
         crc: Option<u32>,

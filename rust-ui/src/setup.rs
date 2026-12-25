@@ -1,7 +1,9 @@
 //! The window that shows, installs and removes the compilers and the code helper.
 mod installer;
-mod unpack;
-use installer::{Job, Part};
+pub(crate) mod stage;
+pub(crate) mod unpack;
+use installer::Part;
+use stage::Job;
 
 use crate::{
     Book, Result,
@@ -9,7 +11,7 @@ use crate::{
 };
 use eframe::egui::*;
 use embedded_lab::desktop::{
-    Family, check_host, language,
+    Family, added, check_host, language,
     packages::{self, Installed},
 };
 use std::{
@@ -47,8 +49,20 @@ pub fn tools() -> Result<PathBuf> {
     resolve(|name| env::var_os(name).filter(|p| !p.is_empty()).map(Into::into), env::home_dir())
 }
 
+/// Look for boards that the user added.
+pub fn load_added_boards() {
+    // Tests without a tool folder of their own must not find what this computer has.
+    #[cfg(test)]
+    if crate::tests::tools().is_none() {
+        return;
+    }
+    if let Ok(root) = tools() {
+        added::load(&root);
+    }
+}
+
 /// Say what is missing for a build. The engine checks the tools themselves.
-fn inspect(path: &Path) -> Result<()> {
+pub(crate) fn inspect(path: &Path) -> Result<()> {
     if !path.try_exists()? {
         return Err("SiFlux needs the Arduino compiler to build sketches and run them in the simulator.".into());
     }
@@ -83,7 +97,7 @@ fn is_absent(path: &Path) -> bool {
 impl State {
     fn of(part: Part, root: &Path) -> Self {
         const OTHER: &str = "These files are not from this version of SiFlux. Remove them, then install again.";
-        let Part::Compiler(family) = part else {
+        let Some(family) = part.family() else {
             return if language::is_installed(root) {
                 Self::Ready
             } else if is_absent(&root.join(language::FOLDER)) {
@@ -127,7 +141,7 @@ impl State {
 }
 
 /// A size for people to read.
-fn size(bytes: u64) -> String {
+pub(crate) fn size(bytes: u64) -> String {
     let megabytes = bytes / 1_000_000;
     if megabytes < 1000 { format!("{megabytes} MB") } else { format!("{:.1} GB", megabytes as f32 / 1000.) }
 }
@@ -141,7 +155,7 @@ pub struct Status {
     chosen: Part,
     /// Whether the user still has to confirm that the part goes away.
     removing: bool,
-    job: Option<Job>,
+    job: Option<Job<Part>>,
     /// Whether the user tried to close SiFlux during the job.
     leaving: bool,
     feedback: String,
@@ -163,7 +177,7 @@ impl Status {
     pub fn for_family(book: &Book, family: Family) -> Self {
         let mut status = Self::new(book);
         let base = matches!(status.states[0], State::Ready | State::Missing);
-        status.chosen = if base { Part::Compiler(family) } else { Part::BASE };
+        status.chosen = if base { Part::of(family) } else { Part::BASE };
         status
     }
 
@@ -198,7 +212,7 @@ impl Status {
 
     /// Whether the compiler for the boards of a family is there.
     pub fn ready(&self, family: Family) -> bool {
-        self.has(Part::BASE) && self.has(Part::Compiler(family))
+        self.has(Part::BASE) && self.has(Part::of(family))
     }
 
     /// The tool folder, if it has the code helper.
@@ -327,15 +341,7 @@ impl Status {
             let removed = job.removed.is_some();
             match job.poll() {
                 Ok(false) => {
-                    let received = job.received();
-                    if received > 0 {
-                        let done = received as f32 / job.size.max(1) as f32;
-                        let label = format!("{} of {}", size(received), size(job.size));
-                        ui.add(ProgressBar::new(done).corner_radius(2).text(label));
-                    } else {
-                        ui.spinner();
-                    }
-                    ui.label(job.message());
+                    job.show(ui);
                     if self.leaving {
                         let what = if removed { "Wait until this is done" } else { "Cancel the setup first" };
                         ui.colored_label(AMBER, format!("{what}, then close SiFlux."));
@@ -536,7 +542,10 @@ impl Status {
             if dialog_button(ui, "Remove", 85., true, INK).clicked() {
                 self.removing = false;
                 self.start(
-                    self.root.as_deref().ok_or("No tool folder".into()).and_then(|r| Job::remove(self.chosen, r)),
+                    self.root
+                        .as_deref()
+                        .ok_or("No tool folder".into())
+                        .and_then(|r| installer::remove(self.chosen, r)),
                 );
                 ui.ctx().request_repaint();
             } else if dialog_button(ui, "Keep", 65., false, MUTED).clicked() || escape {
@@ -557,7 +566,7 @@ impl Status {
                 }) {
                     self.feedback = "Enter an absolute folder path without ..".into();
                 } else {
-                    self.start(Job::install(missing, root, offline));
+                    self.start(installer::add(missing, root, offline));
                 }
                 ui.ctx().request_repaint();
                 return true;
@@ -571,7 +580,7 @@ impl Status {
         !close && !escape
     }
 
-    fn start(&mut self, job: Result<Job>) {
+    fn start(&mut self, job: Result<Job<Part>>) {
         self.leaving = false;
         match job {
             Ok(job) => self.job = Some(job),

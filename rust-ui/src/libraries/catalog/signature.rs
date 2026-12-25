@@ -97,7 +97,7 @@ fn parse(signature: &[u8]) -> Option<Parsed<'_>> {
 
 /// Verify `data` and return when it was signed, in Unix seconds. `data` is unchanged afterwards.
 pub fn verify(data: &mut Vec<u8>, signature: &[u8], modulus: &str) -> Result<u64> {
-    let bad = "The library catalog is not signed by Arduino. Nothing was changed.";
+    let bad = "The download is not signed by Arduino. Nothing was changed.";
     let n = bytes(modulus).ok_or(bad)?;
     let parsed = parse(signature).ok_or(bad)?;
     let algorithm = match parsed.digest {

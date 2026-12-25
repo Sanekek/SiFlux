@@ -361,8 +361,10 @@ impl App {
         if item(ui, "Build", "Ctrl+B", idle) {
             self.ask_build(ui.ctx(), false, None)
         }
-        if item(ui, "Upload…", "Ctrl+U", idle && self.agent.ready()) {
-            self.on_board = true;
+        let saves = self.saves_program();
+        let label = if saves { "Save program…" } else { "Upload…" };
+        if item(ui, label, "Ctrl+U", idle && self.agent.ready()) {
+            self.on_board |= !saves;
             self.ask_upload(ui.ctx())
         }
         if item(ui, "Run", "F5", idle && simulates) {
@@ -404,6 +406,9 @@ impl App {
         let idle = !self.monitor.busy();
         if item(ui, "Compiler setup…", "", true) {
             self.dialog = Some(Dialog::Setup(Box::new(crate::setup::Status::new(&self.book))));
+        }
+        if item(ui, "More boards…", "", true) {
+            crate::more_boards::open(self, ui.ctx());
         }
         if item(ui, "Run history…", "", idle) {
             self.dialog = Some(Dialog::History(crate::run::history::History::load(ui.ctx(), None)));

@@ -6,7 +6,7 @@ use crate::{
     theme::{self, *},
 };
 use eframe::egui::*;
-use embedded_lab::desktop::{Board, Family, Setting, all_boards, wiring_kind};
+use embedded_lab::desktop::{Board, Family, Setting, added::Platform, all_boards, wiring_kind};
 
 struct Model {
     name: &'static str,
@@ -46,7 +46,9 @@ impl Picker {
             if !families.contains(&p.family()) {
                 families.push(p.family());
             }
-            if let Some(model) = models.iter_mut().find(|m| m.name == p.name && m.family == p.family()) {
+            // Boards with one name are the same board, unless others made them.
+            let own = p.family() != Family::Added;
+            if let Some(model) = models.iter_mut().find(|m| own && m.name == p.name && m.family == p.family()) {
                 model.variants.push(p);
             } else {
                 models.push(Model { name: p.name, family: p.family(), variants: vec![p] });
@@ -73,6 +75,15 @@ impl Picker {
         picker
     }
 
+    /// Shows only the boards of one platform.
+    pub fn of(app: &App, platform: &Platform) -> Self {
+        let mut picker = Self::new(app);
+        picker.family = Some(Family::Added);
+        picker.query.clone_from(&platform.name);
+        picker.filter(app.board().id);
+        picker
+    }
+
     fn filter(&mut self, current: &str) {
         let terms: Vec<_> = self.query.split_whitespace().map(normalize).collect();
         self.results.clear();
@@ -81,7 +92,8 @@ impl Picker {
                 continue;
             }
             let matches = |p: &Board| {
-                let fields = [p.name, p.family().name(), p.processor, p.id].map(normalize);
+                let maker = p.platform().map_or("", |platform| &platform.name);
+                let fields = [p.name, p.family().name(), p.processor, p.id, maker].map(normalize);
                 terms.iter().all(|term| fields.iter().any(|s| s.contains(term)))
             };
             let mut hits = model.variants.iter().enumerate().filter(|(_, p)| matches(p));
@@ -119,7 +131,8 @@ impl Picker {
             return false;
         }
         let id = ui.make_persistent_id("board-search");
-        let mut reveal = self.focus;
+        // Its first pass only measures, and scrolling then would add to that of the next one.
+        let mut reveal = self.focus && !ui.is_sizing_pass();
         let mut step = 0;
         let mut apply = false;
         if ui.memory(|m| m.has_focus(id)) {
@@ -163,7 +176,19 @@ impl Picker {
         let height = (ui.ctx().content_rect().height() - 182.).clamp(200., 396.);
         let (_, body) = ui.allocate_space(vec2(ui.available_width(), height));
         let (left, right) = body.split_left_right_at_x(body.left() + 282.);
-        let mut list = pane(ui, left.shrink2(vec2(8., 9.)), "board-list");
+        let mut place = left.shrink2(vec2(8., 9.));
+        // An added board has no wiring.
+        if app.project.graph.is_none() {
+            let more = Rect::from_min_max(pos2(place.left(), place.bottom() - 32.), place.max);
+            let button = pane(ui, more, "more-boards")
+                .add_sized(more.size(), Button::new(RichText::new("More boards…").size(12.).color(MUTED)));
+            if button.clicked() {
+                crate::more_boards::open(app, ui.ctx());
+                return false;
+            }
+            place.max.y = more.top() - 8.;
+        }
+        let mut list = pane(ui, place, "board-list");
         if self.filters(&mut list) {
             self.filter(app.board().id);
             search.request_focus();
@@ -198,34 +223,41 @@ impl Picker {
             return;
         };
 
-        ScrollArea::vertical().id_salt("details").auto_shrink([false, true]).stick_to_bottom(true).show(
-            ui,
-            |ui| {
-                let model = &mut self.models[index];
-                let settings = model.variants[0].settings().next().is_some();
-                illustration::show(ui, model.variants[0], if settings { 96. } else { 123. });
-                ui.add_space(13.);
-                if settings {
-                    let before = model.variants[0];
-                    settings_of(ui, &mut model.variants[0]);
-                    if model.variants[0] != before {
-                        // Enter applies again.
-                        search.request_focus();
-                    }
-                } else {
-                    self.processors(ui, index, current, search);
+        let mut area = ScrollArea::vertical().id_salt("details");
+        let long = self.models[index].family == Family::Added && self.error.is_empty();
+        if long {
+            // These can have many settings. Each board starts with its name.
+            area = area.id_salt(("details", index));
+        }
+        area.auto_shrink([false, true]).stick_to_bottom(!long).show(ui, |ui| {
+            let model = &mut self.models[index];
+            let settings = model.variants[0].settings().next().is_some();
+            illustration::show(ui, model.variants[0], if settings { 96. } else { 123. });
+            ui.add_space(13.);
+            if settings {
+                let before = model.variants[0];
+                settings_of(ui, &mut model.variants[0]);
+                if model.variants[0] != before {
+                    // Enter applies again.
+                    search.request_focus();
                 }
-                if !self.error.is_empty() {
-                    ui.add_space(9.);
-                    ui.colored_label(Color32::LIGHT_RED, &self.error);
-                }
-            },
-        );
+            } else {
+                self.processors(ui, index, current, search);
+            }
+            if !self.error.is_empty() {
+                ui.add_space(9.);
+                ui.colored_label(Color32::LIGHT_RED, &self.error);
+            }
+        });
     }
 
     fn processors(&mut self, ui: &mut Ui, index: usize, current: &str, search: &Response) {
         let model = &self.models[index];
         ui.label(RichText::new(model.name).size(15.).color(INK));
+        if let Some(platform) = model.variants[0].platform() {
+            maker_of(ui, platform);
+            return;
+        }
         if model.variants.len() == 1 {
             ui.add_space(5.);
             ui.colored_label(MUTED, model.family.name());
@@ -350,6 +382,13 @@ impl Picker {
     }
 }
 
+/// Where the files for an added board come from.
+fn maker_of(ui: &mut Ui, platform: &Platform) {
+    ui.add_space(5.);
+    let from = format!("{} {}", platform.name, platform.version);
+    ui.add(Label::new(RichText::new(from).size(12.).color(MUTED)).wrap());
+}
+
 /// The name of a board that comes with different modules, and what the one of the user has.
 fn settings_of(ui: &mut Ui, board: &mut Board) {
     ui.horizontal(|ui| {
@@ -363,12 +402,25 @@ fn settings_of(ui: &mut Ui, board: &mut Board) {
             });
         }
     });
+    if let Some(platform) = board.platform() {
+        maker_of(ui, platform);
+        ui.add_space(4.);
+    }
     ui.add_space(6.);
+    let name = |ui: &Ui, setting: Setting| {
+        let name = WidgetText::from(RichText::new(setting.name()).monospace().size(12.).color(MUTED));
+        name.into_galley(ui, Some(TextWrapMode::Truncate), 150., FontId::monospace(12.))
+    };
+    let width = board.settings().map(|setting| name(ui, setting).size().x).fold(88., f32::max);
     for setting in board.settings() {
         ui.horizontal(|ui| {
             ui.spacing_mut().interact_size.y = 27.;
-            let (name, _) = ui.allocate_exact_size(vec2(88., 27.), Sense::hover());
-            text(ui.painter(), name.left_center(), Align2::LEFT_CENTER, setting.name(), 12., MUTED);
+            let name = name(ui, setting);
+            let (place, response) = ui.allocate_exact_size(vec2(width, 27.), Sense::hover());
+            if name.elided {
+                response.on_hover_text(setting.name());
+            }
+            ui.painter().galley(place.left_center() - vec2(0., name.size().y / 2.), name, MUTED);
             dropdown(ui, board, setting);
         });
         ui.add_space(4.);
@@ -378,7 +430,7 @@ fn settings_of(ui: &mut Ui, board: &mut Board) {
         ui.label(RichText::new(pins).size(11.).color(AMBER));
         ui.add_space(4.);
     }
-    if board.changed().next().is_some() {
+    if board.changed().next().is_some() && board.family() != Family::Added {
         let note = "For builds and uploads. The simulator keeps standard settings.";
         ui.label(RichText::new(note).size(11.).color(MUTED));
     }

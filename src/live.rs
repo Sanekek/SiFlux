@@ -3,6 +3,7 @@ use crate::{
     platform::{self, Dir, check_unlinked, create_dir},
     process,
 };
+mod added;
 mod avr;
 mod clock;
 mod cores;
@@ -17,7 +18,7 @@ pub fn can_simulate(board: &str) -> bool {
     boards::find(board).is_some_and(|found| match found.family() {
         Family::Avr => Target::for_profile(board).is_some(),
         Family::Esp32 => esp32::qemu::machine(board).is_some(),
-        Family::Esp8266 => false,
+        Family::Esp8266 | Family::Added => false,
     })
 }
 
@@ -32,7 +33,7 @@ pub fn check_pin(board: &str) -> Option<&'static str> {
         Family::Avr => Target::for_profile(board).map(|_| "D13"),
         // On most boards the 13 of a sketch is this one.
         Family::Esp32 => (crate::design::board_pin(board, "13")? == "GPIO13").then_some("GPIO13"),
-        Family::Esp8266 => None,
+        Family::Esp8266 | Family::Added => None,
     }
 }
 use ring::{
@@ -49,6 +50,7 @@ use std::{
 
 use crate::boards::{self, Board, Family, Header, Layout, Pins, UNO};
 
+pub use added::ProgramFile;
 pub(crate) mod esp32;
 pub(crate) mod esp8266;
 pub(crate) mod firmware;
@@ -122,7 +124,8 @@ pub fn check_host(family: Family) -> Result<()> {
         }
         // The tools for the other systems bring their own Python.
         Family::Esp8266 if cfg!(target_os = "linux") => platform::check_python()?,
-        Family::Esp8266 => {}
+        // The files of added boards say which systems they are for.
+        Family::Esp8266 | Family::Added => {}
     }
     if cfg!(all(target_os = "linux", not(target_arch = "x86_64"))) {
         return Err("Building on Linux needs an x86-64 processor for now.".into());
@@ -171,7 +174,11 @@ fn validate_root(root: PathBuf) -> Result<PathBuf> {
 
 /// Where Arduino CLI finds the core and the compiler for a board.
 pub(crate) fn data_root(root: &Path, board: Board) -> PathBuf {
-    packages::folder(board.family()).map_or_else(|| root.to_owned(), |folder| root.join(folder))
+    match board.pins {
+        Pins::Added(_) => board.platform().map(|platform| root.join(platform.folder())),
+        _ => packages::folder(board.family()).map(|folder| root.join(folder)),
+    }
+    .unwrap_or_else(|| root.to_owned())
 }
 
 /// Check the installed tools that a build for this board uses.
@@ -181,6 +188,7 @@ pub(crate) fn preflight(root: &Path, board: Board) -> Result<()> {
         Pins::Avr(layout) => layout.check_variant(root),
         Pins::Esp32(..) => esp32::preflight_esp(root, board),
         Pins::Esp8266(_) => esp8266::preflight(root, board),
+        Pins::Added(_) => added::preflight(root, board),
     }
 }
 
@@ -653,6 +661,7 @@ impl Tools {
             Pins::Avr(_) => self.avr(control, sketch, &dir, &run, hashes),
             Pins::Esp32(chip, _) => self.esp32(control, sketch, &dir, &run, hashes, chip),
             Pins::Esp8266(_) => esp8266::build(control, &self.root, &dir, sketch, &run, hashes),
+            Pins::Added(_) => added::build(control, &self.root, &dir, sketch, &run, hashes),
         }
     }
 

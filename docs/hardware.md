@@ -86,6 +86,19 @@ Some boards have no USB-UART chip on the port. The main chip answers itself.
 - After an upload the port of a Leonardo or Micro closes and opens again. Connect
   the Serial monitor once it is back.
 
+### Added boards
+
+SiFlux does not upload to [boards that you added](setup.md#more-boards). The toolbar
+has **Save file** (Ctrl+U) instead. It builds the sketch and offers every file that
+the build made, the usual one first.
+
+| File | How it gets on the board |
+| --- | --- |
+| `.uf2` | Start the board in upload mode, on a Pico by holding **BOOTSEL** while you connect it. Copy the file to the drive that appears |
+| `.hex`, `.bin`, `.dfu`, `.zip` | With the program that the maker of the board has for it |
+
+The Serial monitor works with these boards too, if they show up as a USB port.
+
 If SiFlux closes during an upload, the next start removes its temporary files
 and shows **Upload interrupted**. **Acknowledge** only clears that warning. Then
 refresh the ports, identify the board and upload a known-good build.

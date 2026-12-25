@@ -11,7 +11,7 @@ fn esp_circuit(board: &str, input: u8, output: u8) -> Value {
 
 #[test]
 fn esp_snapshots_validate_banks_rails_contacts_and_board_identity() {
-    for board in crate::boards::all().filter(|b| b.family() == Family::Esp32) {
+    for board in crate::boards::fixed().filter(|b| b.family() == Family::Esp32) {
         let (valid, outputs) = crate::design::esp_gpio(board.id).unwrap();
         let input = 63 - valid.leading_zeros() as u8;
         // Two more pins. GPIO0 has another number in a request, because 0 stands for no pin.
@@ -81,7 +81,8 @@ fn esp_wiring_c6() -> Result<()> {
 
 fn esp_wiring(chip: u16) -> Result<()> {
     let tools = live::esp_wiring_tools()?;
-    for board in crate::boards::all().filter(|b| matches!(b.pins, crate::boards::Pins::Esp32(n, _) if n == chip)) {
+    for board in crate::boards::fixed().filter(|b| matches!(b.pins, crate::boards::Pins::Esp32(n, _) if n == chip))
+    {
         // The last one can be an output, for the direction conflict.
         let pins = match chip {
             0 => [34, 33, 4],
@@ -188,7 +189,7 @@ void loop(){digitalWrite(42,!digitalRead(0));delay(1);}";
 
 #[test]
 fn live_plain_sketch_validation_and_requirements() {
-    for board in crate::boards::all().filter(|b| can_simulate(b.id)) {
+    for board in crate::boards::fixed().filter(|b| can_simulate(b.id)) {
         let live_req = json!({"board":board.id,"source":"void setup(){} void loop(){}","tabs":{},"simulate":true,"live":true});
         let req = simulator_requirement(&serde_json::to_vec(&live_req).unwrap()).unwrap();
         if board.family() == Family::Esp32 {

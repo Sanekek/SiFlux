@@ -1,6 +1,7 @@
 //! What a module can have more or less of: memory, flash, and where its Serial goes. Arduino calls them
-//! menus of a board. SiFlux only knows the values below, so nothing else reaches a build.
-use super::{Board, Family, find};
+//! menus of a board. SiFlux only knows the values below and those in the files of added boards, so nothing
+//! else reaches a build.
+use super::{Board, Family, Pins, added, find};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -12,6 +13,19 @@ pub enum Setting {
     FlashMode,
     AppSpace,
     Serial,
+    /// One of an added board.
+    Menu(&'static Menu),
+}
+
+/// A setting as the files of an added board describe it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Menu {
+    /// Its place among those of the board.
+    pub(super) slot: usize,
+    /// As Arduino writes it.
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) choices: Vec<Choice>,
 }
 
 /// One value of a setting.
@@ -26,10 +40,12 @@ pub struct Choice {
 
 /// The place of each value among those that its board has. Zero is what Arduino builds without settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Settings([u8; Setting::ALL.len()]);
+pub(super) struct Settings([u8; Settings::SLOTS]);
 
 impl Settings {
-    pub const STANDARD: Self = Self([0; Setting::ALL.len()]);
+    /// Boards that others made have up to 23 menus.
+    pub const SLOTS: usize = 32;
+    pub const STANDARD: Self = Self([0; Self::SLOTS]);
 }
 
 /// How flash is divided. The program always starts at 0x10000.
@@ -78,6 +94,17 @@ const LARGEST_IN_4_MB: &str = "huge_app";
 impl Setting {
     pub const ALL: [Self; 5] = [Self::Psram, Self::FlashSize, Self::FlashMode, Self::AppSpace, Self::Serial];
 
+    fn slot(self) -> usize {
+        match self {
+            Self::Psram => 0,
+            Self::FlashSize => 1,
+            Self::FlashMode => 2,
+            Self::AppSpace => 3,
+            Self::Serial => 4,
+            Self::Menu(menu) => menu.slot,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Psram => "PSRAM",
@@ -85,12 +112,14 @@ impl Setting {
             Self::FlashMode => "Flash mode",
             Self::AppSpace => "App space",
             Self::Serial => "Serial",
+            Self::Menu(menu) => &menu.name,
         }
     }
 
-    /// How to find the right value.
+    /// How to find the right value. Empty if nobody wrote it down.
     pub fn help(self) -> &'static str {
         match self {
+            Self::Menu(_) => "",
             Self::Psram => {
                 "Extra memory in the module. N16R8 on its cover means 16 MB of flash and 8 MB of PSRAM."
             }
@@ -111,11 +140,17 @@ impl Setting {
             Self::FlashMode => "FlashMode",
             Self::AppSpace => "PartitionScheme",
             Self::Serial => "CDCOnBoot",
+            Self::Menu(menu) => &menu.id,
         }
     }
 
     /// Every value that a board has, the standard one first.
-    fn values(self, board: &str) -> &'static [&'static str] {
+    fn values(self, board: &str) -> impl Iterator<Item = &'static str> {
+        let menu: &[Choice] = if let Self::Menu(menu) = self { &menu.choices } else { &[] };
+        self.known(board).iter().copied().chain(menu.iter().map(|choice| choice.id))
+    }
+
+    fn known(self, board: &str) -> &'static [&'static str] {
         match (self, board) {
             (Self::Psram, "esp32" | "esp32s2") => &["disabled", "enabled"],
             (Self::Psram, "esp32s3") => &["disabled", "enabled", "opi"],
@@ -164,6 +199,10 @@ impl Setting {
 
     fn choice(self, board: &str, id: &'static str) -> Choice {
         let (label, hint) = match (self, id) {
+            (Self::Menu(menu), id) => {
+                let known = menu.choices.iter().find(|choice| choice.id == id);
+                (known.map_or(id, |choice| choice.label), "")
+            }
             (Self::Psram, "disabled") => ("Off", ""),
             (Self::Psram, "enabled") if board == "esp32s3" => ("QSPI", "module ends in R2"),
             (Self::Psram, "enabled") => ("On", ""),
@@ -186,7 +225,7 @@ impl Setting {
 
 impl Board {
     fn value(self, setting: Setting) -> Option<&'static str> {
-        setting.values(self.id).get(usize::from(self.settings.0[setting as usize])).copied()
+        setting.values(self.id).nth(self.settings.0[setting.slot()].into())
     }
 
     /// Whether a module can have all of this at once, and Arduino a build for it.
@@ -208,13 +247,17 @@ impl Board {
 
     /// The settings that this board has.
     pub fn settings(self) -> impl Iterator<Item = Setting> {
-        Setting::ALL.into_iter().filter(move |setting| !setting.values(self.id).is_empty())
+        let menus: &[Menu] = if let Pins::Added(added) = self.pins { &added.menus } else { &[] };
+        let known = Setting::ALL.into_iter().filter(move |setting| !setting.known(self.id).is_empty());
+        known.chain(menus.iter().map(Setting::Menu))
     }
 
     /// The values that can be picked now, the standard one first.
     pub fn choices(self, setting: Setting) -> impl Iterator<Item = Choice> {
-        let values = setting.values(self.id).iter();
-        values.filter(move |id| self.with(setting, id).is_some()).map(move |id| setting.choice(self.id, id))
+        setting
+            .values(self.id)
+            .filter(move |id| self.with(setting, id).is_some())
+            .map(move |id| setting.choice(self.id, id))
     }
 
     pub fn chosen(self, setting: Setting) -> Option<Choice> {
@@ -223,7 +266,7 @@ impl Board {
 
     /// What differs from the standard settings.
     pub fn changed(self) -> impl Iterator<Item = (Setting, Choice)> {
-        let changed = Setting::ALL.into_iter().filter(move |setting| self.settings.0[*setting as usize] != 0);
+        let changed = self.settings().filter(move |setting| self.settings.0[setting.slot()] != 0);
         changed.filter_map(move |setting| Some((setting, self.chosen(setting)?)))
     }
 
@@ -234,8 +277,8 @@ impl Board {
     }
 
     fn set(mut self, setting: Setting, id: &str) -> Option<Self> {
-        let place = setting.values(self.id).iter().position(|value| *value == id)?;
-        self.settings.0[setting as usize] = place.try_into().ok()?;
+        let place = setting.values(self.id).position(|value| value == id)?;
+        self.settings.0[setting.slot()] = place.try_into().ok()?;
         Some(self)
     }
 
@@ -244,11 +287,20 @@ impl Board {
         let next = self.set(setting, id)?;
         let reset = |other: Setting| {
             let mut next = next;
-            next.settings.0[other as usize] = 0;
+            next.settings.0[other.slot()] = 0;
             next
         };
         let others = [Setting::FlashMode, Setting::AppSpace].into_iter().filter(|other| *other != setting);
         std::iter::once(next).chain(others.map(reset)).find(|board| board.fits())
+    }
+
+    /// The board with settings as Arduino writes them.
+    pub(super) fn with_all(mut self, settings: Option<&str>) -> Option<Self> {
+        for part in settings.iter().flat_map(|settings| settings.split(',')) {
+            let (menu, value) = part.split_once('=')?;
+            self = self.set(self.settings().find(|setting| setting.menu() == menu)?, value)?;
+        }
+        self.fits().then_some(self)
     }
 
     /// The same board without changed settings.
@@ -280,7 +332,7 @@ impl Board {
 
     pub(crate) fn space(self) -> Option<&'static Space> {
         match self.family() {
-            Family::Avr | Family::Esp8266 => None,
+            Family::Avr | Family::Esp8266 | Family::Added => None,
             Family::Esp32 => {
                 let id = self.value(Setting::AppSpace).unwrap_or(match self.id {
                     "xiao-s3" => "default_8MB",
@@ -325,17 +377,12 @@ impl std::str::FromStr for Board {
     type Err = &'static str;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let parse = || {
-            let (id, settings) = text.split_once(':').unwrap_or((text, ""));
-            let mut board = find(id)?;
-            for part in settings.split(',').filter(|_| text.contains(':')) {
-                let (menu, value) = part.split_once('=')?;
-                let setting = Setting::ALL.into_iter().find(|setting| setting.menu() == menu)?;
-                board = board.set(setting, value)?;
-            }
-            board.fits().then_some(board)
+        let known = || {
+            let (id, settings) = text.split_once(':').map_or((text, None), |(id, s)| (id, Some(s)));
+            find(id)?.with_all(settings)
         };
-        parse().ok_or("SiFlux does not know this board or one of its settings.")
+        let board = if added::is_id(text) { added::parse(text) } else { known() };
+        board.ok_or("SiFlux does not know this board or one of its settings.")
     }
 }
 

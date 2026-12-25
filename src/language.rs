@@ -386,21 +386,25 @@ impl Worker {
     fn open(&mut self) -> Result<Session> {
         let board = self.project.board.ok_or("No project yet")?;
         let folder = session::Folder::new()?;
-        let flags = match self.flags.get(&board.to_string()) {
+        // The files of an added board can change under its name.
+        let known = self.flags.get(&board.to_string()).filter(|_| board.family() != Family::Added);
+        let flags = match known {
             Some(flags) => flags.clone(),
             None => {
                 let flags = match &self.program.flags {
                     Some(flags) => flags.clone(),
                     None => flags::read(&self.control, &self.program.tools, board, folder.path())?,
                 };
-                self.flags.entry(board.to_string()).or_insert(Arc::new(flags)).clone()
+                let flags = Arc::new(flags);
+                self.flags.insert(board.to_string(), flags.clone());
+                flags
             }
         };
         self.runs += 1;
         let run = self.runs;
         let events = self.events.clone();
         let large = match board.family() {
-            Family::Esp32 | Family::Esp8266 => true,
+            Family::Esp32 | Family::Esp8266 | Family::Added => true,
             Family::Avr => false,
         };
         Session::start(

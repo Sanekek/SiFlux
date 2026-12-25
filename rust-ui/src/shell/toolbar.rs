@@ -403,7 +403,7 @@ impl App {
                 self.ask_build(ui.ctx(), false, None)
             }
         }
-        if on_board {
+        if on_board || self.saves_program() {
             self.upload_primary(ui, &p, run, compact_run);
             return;
         }
@@ -419,13 +419,15 @@ impl App {
             match simulates.then(|| self.board().family()) {
                 Some(Family::Esp32) => "Run in QEMU simulator · F5",
                 Some(Family::Avr) => "Run in the simulator · F5",
-                Some(Family::Esp8266) | None => "No simulator for this board · Build only",
+                Some(Family::Esp8266 | Family::Added) | None => "No simulator for this board · Build only",
             }
         };
         res.on_hover_text(tip);
     }
     /// The Upload primary that replaces Run while a USB board is the destination.
     pub(super) fn upload_primary(&mut self, ui: &mut Ui, p: &Painter, rect: Rect, compact: bool) {
+        // Added boards take a file that the user copies.
+        let saves = self.saves_program();
         let enabled = ui.is_enabled() && !self.monitor.busy() && !self.upload_busy() && self.agent.ready();
         let res = toolbar_action(
             ui,
@@ -433,11 +435,12 @@ impl App {
             rect,
             "upload",
             ToolbarKind::Upload,
-            "Upload",
-            (!compact).then_some("Ctrl+U"),
+            if saves { "Save file" } else { "Upload" },
+            (!compact && !saves).then_some("Ctrl+U"),
             enabled,
         );
         let tip = match &self.selected_port {
+            _ if saves => "Build and save the program for the board · Ctrl+U".into(),
             Some(port) if self.confirm_hardware => {
                 format!("Build and review upload to /dev/{} · Ctrl+U", port.tty)
             }

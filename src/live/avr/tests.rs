@@ -95,7 +95,7 @@ fn probe(plan: &Panel, code: &[u8]) -> std::result::Result<(serde_json::Value, C
 
 #[test]
 fn pin_maps_match_the_editor() {
-    for board in crate::boards::all() {
+    for board in crate::boards::fixed() {
         let Some(target) = Target::for_profile(board.id) else {
             assert!(crate::design::gpio_count(board.id).is_none());
             continue;

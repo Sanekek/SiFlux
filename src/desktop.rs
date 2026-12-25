@@ -6,7 +6,7 @@ pub mod capture;
 pub mod ports;
 pub mod serial;
 use crate::boards;
-pub use crate::boards::{Board, Choice, Family, Setting};
+pub use crate::boards::{Board, Choice, Family, Setting, added};
 pub use crate::design::{
     ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, Handle, Start,
     analog, analog_only, analog_range, board_pin, describe, esp_adc, esp_adc_capability, esp_adc_pin,
@@ -24,14 +24,14 @@ pub fn family(board: &str) -> Option<Family> {
 pub fn can_debug(board: &str) -> bool {
     match family(board) {
         Some(Family::Avr) => true,
-        Some(Family::Esp32 | Family::Esp8266) | None => false,
+        Some(Family::Esp32 | Family::Esp8266 | Family::Added) | None => false,
     }
 }
 /// Says why this computer cannot build for a board.
 pub fn check_build(board: &str) -> Result<()> {
     family(board).map_or(Ok(()), check_host)
 }
-pub use crate::live::{PROGRAMS, check_host, packages, tool};
+pub use crate::live::{PROGRAMS, ProgramFile, check_host, packages, tool};
 use crate::{Result, Trace, live, process::Control, score, summary};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -212,12 +212,12 @@ impl Sketch {
         let same = |name: &str| name.to_uppercase().to_lowercase();
         let mut names = BTreeSet::from(["blink.ino".to_owned()]);
         for name in sketch.tabs.keys() {
-            // Two cores read compiler flags from a header beside the sketch.
+            // Many cores read compiler flags from a header beside the sketch.
             let flags = match sketch.board.family() {
                 Family::Avr => false,
                 Family::Esp32 => same(name) == "build_opt.h",
                 // It has the name of the sketch. People who know it from the ESP32 use the other one.
-                Family::Esp8266 => {
+                Family::Esp8266 | Family::Added => {
                     same(name) == "build_opt.h" || !name.contains('/') && same(name).ends_with(".ino.globals.h")
                 }
             };
@@ -409,7 +409,7 @@ pub fn simulator_requirement(input: &[u8]) -> Result<Requirement> {
     let sketch = prepared(input)?.0;
     Ok(match (sketch.panel, sketch.board.family()) {
         // Boards without a simulator never have a panel.
-        (None, _) | (_, Family::Esp8266) => Requirement::None,
+        (None, _) | (_, Family::Esp8266 | Family::Added) => Requirement::None,
         (Some(_), Family::Avr) => Requirement::Avr,
         (Some(_), Family::Esp32) => Requirement::Esp,
     })
@@ -480,6 +480,7 @@ impl Operation {
     /// Only the desktop operator configuration may select a tool directory.
     pub fn run_with_tools(&self, snapshot: &[u8], tools: Option<&std::path::Path>) -> Value {
         let _ = self.take_firmware();
+        let _ = self.take_program();
         if snapshot.len() > MAX_SNAPSHOT || snapshot.first() != Some(&b'{') {
             return json!({"error":"Expected a bounded sketch snapshot"});
         }
@@ -495,6 +496,11 @@ impl Operation {
                 json!({"error":e.to_string(),"log":log,"stopped":self.build_progress().0 == 100})
             }
         }
+    }
+
+    /// The files that a build for an added board made, once. SiFlux cannot upload them.
+    pub fn take_program(&self) -> Vec<ProgramFile> {
+        self.0.program.lock().map(|mut files| std::mem::take(&mut *files)).unwrap_or_default()
     }
 
     pub fn cancel(&self) {

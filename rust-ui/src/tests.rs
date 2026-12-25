@@ -1,3 +1,4 @@
+mod added_boards;
 mod analog;
 mod assistant;
 mod boards;
@@ -41,7 +42,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        RwLock, RwLockReadGuard,
+        PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
         atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -69,14 +70,36 @@ pub(crate) fn tools() -> Option<PathBuf> {
     TOOLS.with_borrow(Clone::clone)
 }
 
-pub(crate) struct Fixture(PathBuf);
+/// Keeps all tests with a sketchbook away while it exists, for what they share in this process, such as added
+/// boards. Afterwards there are none.
+pub(crate) struct Alone(#[expect(dead_code)] RwLockWriteGuard<'static, ()>);
+
+impl Alone {
+    pub(crate) fn new() -> Self {
+        let guard = BOOKS.write().unwrap_or_else(PoisonError::into_inner);
+        BOOK_GUARD.with_borrow_mut(|state| {
+            assert_eq!(state.0, 0, "take it before the first sketchbook");
+            state.0 = 1;
+        });
+        Self(guard)
+    }
+}
+
+impl Drop for Alone {
+    fn drop(&mut self) {
+        embedded_lab::desktop::added::load(Path::new("nothing"));
+        BOOK_GUARD.with_borrow_mut(|state| state.0 = 0);
+    }
+}
+
+pub(crate) struct Fixture(pub(crate) PathBuf);
 
 impl Fixture {
     pub(crate) fn new() -> Self {
         BOOK_GUARD.with(|state| {
             let mut state = state.borrow_mut();
             if state.0 == 0 {
-                state.1 = Some(BOOKS.read().unwrap());
+                state.1 = Some(BOOKS.read().unwrap_or_else(PoisonError::into_inner));
             }
             state.0 += 1;
         });
@@ -109,7 +132,7 @@ impl Fixture {
         self.plain()
     }
     /// Pretend that every compiler is installed. Nothing can really run.
-    fn install_tools(&self) -> PathBuf {
+    pub(crate) fn install_tools(&self) -> PathBuf {
         let root = self.forget_tools();
         create_dir(&root).unwrap();
         for name in ["ready", "data/package_index.json"] {
@@ -197,7 +220,7 @@ pub(super) fn key(key: Key, modifiers: Modifiers) -> Event {
     Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
 }
 
-fn frame(app: &mut App, ctx: &Context, events: Vec<Event>) -> FullOutput {
+pub(super) fn frame(app: &mut App, ctx: &Context, events: Vec<Event>) -> FullOutput {
     let input = RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1362., 822.))),
         events,
@@ -272,7 +295,7 @@ fn tool_click(app: &mut App, ctx: &Context, name: &str) {
     click(app, ctx, tool.rect.center());
 }
 
-fn dialog_click(app: &mut App, ctx: &Context, label: &str) {
+pub(super) fn dialog_click(app: &mut App, ctx: &Context, label: &str) {
     frame(app, ctx, vec![]);
     let pos = text_shapes(frame(app, ctx, vec![]))
         .find_map(|(s, r, _)| (s == label).then(|| r.center()))

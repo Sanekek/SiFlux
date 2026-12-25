@@ -35,6 +35,7 @@ pub fn install_handlers() -> io::Result<()> {
 #[derive(Default)]
 pub struct Control {
     pub(crate) firmware: std::sync::Mutex<Option<crate::desktop::ports::upload::Firmware>>,
+    pub(crate) program: std::sync::Mutex<Vec<crate::live::ProgramFile>>,
     pub(crate) capture: std::sync::Mutex<crate::desktop::capture::Capture>,
     pub panel: std::sync::Mutex<(u128, crate::desktop::Sample)>,
     /// Slider positions of analog controls and distance sensors.

@@ -415,11 +415,12 @@ String page() { return String(millis()); }\n";
     std::thread::scope(|scope| {
         for lane in 0..3 {
             scope.spawn(move || {
-                for board in crate::boards::all().skip(lane).step_by(3) {
+                for board in crate::boards::fixed().skip(lane).step_by(3) {
                     let own = match board.family() {
                         Family::Avr => avr,
                         Family::Esp32 => esp,
                         Family::Esp8266 => esp8266,
+                        Family::Added => unreachable!(),
                     };
                     let mut lab = real(board.id, &[("Main.ino", own)]);
                     lab.show();
@@ -442,4 +443,21 @@ String page() { return String(millis()); }\n";
             });
         }
     });
+}
+
+/// Compilers of other makers know options that clangd does not.
+#[test]
+#[ignore = "host: a SIFLUX_TOOLS with clangd and the added boards in SIFLUX_BOARD"]
+fn good_sketches_have_no_errors_on_added_boards() {
+    crate::boards::added::load(Path::new(&std::env::var_os("SIFLUX_TOOLS").unwrap()));
+    let sketch = "#include <SPI.h>\n#include <Wire.h>\nvolatile int ticks;
+void setup() { Serial.begin(9600); Wire.begin(); SPI.begin(); attachInterrupt(digitalPinToInterrupt(2), wake, FALLING); }
+void loop() { Serial.println(F(\"µ\")); Serial.println(analogRead(A0)); }\nvoid wake() { ticks = ticks + 1; }\n";
+    for board in std::env::var("SIFLUX_BOARD").unwrap().split(' ') {
+        let mut lab = real(board, &[("Main.ino", sketch)]);
+        lab.show();
+        assert_eq!(lab.check("Main.ino"), [""; 0], "{board}");
+        lab.write("Main.ino", &sketch.replace("ticks + 1", "tocks + 1"));
+        assert_eq!(lab.check("Main.ino").len(), 1, "{board}");
+    }
 }

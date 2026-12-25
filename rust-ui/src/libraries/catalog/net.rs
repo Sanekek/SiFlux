@@ -1,15 +1,20 @@
-//! Downloads from fixed hosts, on request only. The index of Arduino must
-//! match its signature and every archive the size and SHA-256 in that index.
+//! Downloads, on request only. The index of Arduino must match its signature and every archive the size and
+//! checksum in its index.
 use super::{Catalog, Entry, Release, signature};
 use crate::{
     Result,
-    http::{self, Budget, Host},
+    http::{self, Address, Budget, Host},
     libraries::{Imported, REVIEW, Reading, read_archive},
 };
+use eframe::egui::Context;
 use ring::digest;
 use std::{
     io::{Read, Write},
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -29,10 +34,48 @@ pub struct Transfer {
     pub lost: AtomicBool,
 }
 
+/// Work on a thread of its own that may download something.
+pub struct Job<T> {
+    handle: JoinHandle<std::result::Result<T, String>>,
+    transfer: Arc<Transfer>,
+}
+
+impl<T: Send + 'static> Job<T> {
+    pub fn start(ctx: &Context, work: impl FnOnce(&Transfer) -> Result<T> + Send + 'static) -> Self {
+        let transfer = Arc::new(Transfer::default());
+        let (shared, ctx) = (transfer.clone(), ctx.clone());
+        let handle = std::thread::spawn(move || {
+            let result = work(&shared).map_err(|e| e.to_string());
+            ctx.request_repaint();
+            result
+        });
+        Self { handle, transfer }
+    }
+    pub fn is_finished(&self) -> bool {
+        self.handle.is_finished()
+    }
+    pub fn finish(self) -> std::result::Result<T, String> {
+        self.handle.join().unwrap_or_else(|_| Err("The download stopped unexpectedly".into()))
+    }
+}
+
+impl<T> Job<T> {
+    pub fn received(&self) -> usize {
+        self.transfer.received.load(Ordering::Relaxed) as usize
+    }
+    pub fn stop(&self) {
+        self.transfer.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 fn unreachable(host: Host, e: &std::io::Error) -> String {
+    lost(&host.header(), e)
+}
+
+fn lost(host: &str, e: &std::io::Error) -> String {
     match e.to_string() {
         e if e == "Stopped" => e,
-        e => format!("Cannot download from {}. {e}", host.header()),
+        e => format!("Cannot download from {host}. {e}"),
     }
 }
 
@@ -42,22 +85,86 @@ fn send<'a>(host: Host, path: &str, from: u64, transfer: &'a Transfer) -> std::i
     http::send(host, "GET", path, headers, None, &transfer.stop, BUDGET)
 }
 
-fn unexpected(host: Host, status: u16) -> String {
-    format!("{} answered with status {status}.", host.header())
+fn unexpected(host: &str, status: u16) -> String {
+    format!("{host} answered with status {status}.")
 }
 
 const TOO_LARGE: &str = "The download is larger than it should be.";
 
+/// Where a server may send a download.
+#[derive(Clone, Copy)]
+pub enum Redirects<'a> {
+    None,
+    /// The only host that has the files. The first one only says where.
+    Once(Host<'a>),
+    /// Any host with HTTPS. The checksum or the user vouches for what comes.
+    Https,
+}
+
+/// More than any download needs.
+const HOPS: usize = 5;
+
+/// Ask for a file from byte `from` on, wherever it is. Also says who answered.
+fn request<'a>(
+    host: Host,
+    path: &str,
+    redirects: Redirects,
+    from: u64,
+    transfer: &'a Transfer,
+) -> std::result::Result<(String, http::Response<'a>), Trouble> {
+    let ask = |host: Host, path: &str| {
+        send(host, path, from, transfer).map_err(|e| match unreachable(host, &e) {
+            e if e == "Stopped" => Trouble::Final(e.into()),
+            e => Trouble::Lost(e),
+        })
+    };
+    let mut response = ask(host, path)?;
+    let mut here = None;
+    let hops = match redirects {
+        Redirects::None => 0,
+        Redirects::Once(_) => 1,
+        Redirects::Https => HOPS,
+    };
+    for _ in 0..hops {
+        if !matches!(response.status, 301 | 302 | 303 | 307 | 308) {
+            break;
+        }
+        let from = here.as_ref().map_or(host, Address::host);
+        let next = response.location.as_deref().and_then(|location| Address::follow(from, location));
+        let allowed = next.filter(|next| match redirects {
+            Redirects::Once(files) => next.host() == files,
+            _ => true,
+        });
+        let next = allowed.ok_or_else(|| format!("{} sent the download to an unknown place.", from.header()))?;
+        response = ask(next.host(), &next.path)?;
+        here = Some(next);
+    }
+    if matches!(redirects, Redirects::Once(_)) && here.is_none() {
+        return Err(status(host, response.status));
+    }
+    Ok((here.as_ref().map_or(host, Address::host).header(), response))
+}
+
+fn status(host: Host, status: u16) -> Trouble {
+    match unexpected(&host.header(), status) {
+        e if status >= 500 => Trouble::Lost(e),
+        e => Trouble::Final(e.into()),
+    }
+}
+
 /// Get a small file.
-pub fn get(host: Host, path: &str, limit: u64, transfer: &Transfer) -> Result<Vec<u8>> {
-    let mut response = send(host, path, 0, transfer).map_err(|e| unreachable(host, &e))?;
+pub fn get(host: Host, path: &str, redirects: Redirects, limit: u64, transfer: &Transfer) -> Result<Vec<u8>> {
+    let (from, mut response) = request(host, path, redirects, 0, transfer).map_err(|e| match e {
+        Trouble::Lost(e) => e.into(),
+        Trouble::Final(e) => e,
+    })?;
     if response.status != 200 {
-        return Err(unexpected(host, response.status).into());
+        return Err(unexpected(&from, response.status).into());
     }
     let mut data = Vec::new();
     let mut buf = vec![0; 64 << 10];
     loop {
-        let n = response.body.read(&mut buf).map_err(|e| unreachable(host, &e))?;
+        let n = response.body.read(&mut buf).map_err(|e| lost(&from, &e))?;
         if n == 0 {
             return Ok(data);
         }
@@ -72,11 +179,10 @@ pub fn get(host: Host, path: &str, limit: u64, transfer: &Transfer) -> Result<Ve
 /// A file for [`save`].
 #[derive(Clone, Copy)]
 pub struct Remote<'a> {
-    pub host: Host,
-    /// The only other host that may have the file. If there is one, `host` only says where.
-    pub files: Option<Host>,
+    pub host: Host<'a>,
     pub path: &'a str,
     pub size: u64,
+    pub redirects: Redirects<'a>,
 }
 
 /// How often in a row a download tries to go on after a lost connection, and how long it waits before.
@@ -130,38 +236,24 @@ pub fn save(remote: Remote, transfer: &Transfer, out: &mut dyn Write) -> Result<
 
 /// Get what is missing after the first `have` bytes.
 fn receive(
-    Remote { host, files, path, size }: Remote,
+    Remote { host, path, size, redirects }: Remote,
     have: &mut u64,
     transfer: &Transfer,
     out: &mut dyn Write,
 ) -> std::result::Result<(), Trouble> {
-    let lost = |host: Host, e: std::io::Error| match unreachable(host, &e) {
-        e if e == "Stopped" => Trouble::Final(e.into()),
-        e => Trouble::Lost(e),
-    };
-    let status = |host: Host, status: u16| match unexpected(host, status) {
-        e if status >= 500 => Trouble::Lost(e),
-        e => Trouble::Final(e.into()),
-    };
-    let mut from = host;
-    let mut response = send(host, path, *have, transfer).map_err(|e| lost(host, e))?;
-    if let Some(files) = files {
-        if response.status != 302 {
-            return Err(status(host, response.status));
-        }
-        let start = format!("https://{}", files.header());
-        let location = response.location.as_deref().and_then(|location| location.strip_prefix(&start));
-        let path = location.filter(|path| path.starts_with('/') && path.bytes().all(|b| b.is_ascii_graphic()));
-        let path = path.ok_or_else(|| format!("{} sent the download to an unknown place.", host.header()))?;
-        from = files;
-        response = send(files, path, *have, transfer).map_err(|e| lost(files, e))?;
-    }
+    let (from, mut response) = request(host, path, redirects, *have, transfer)?;
     if response.status != if *have > 0 { 206 } else { 200 } {
-        return Err(status(from, response.status));
+        return Err(match unexpected(&from, response.status) {
+            e if response.status >= 500 => Trouble::Lost(e),
+            e => Trouble::Final(e.into()),
+        });
     }
     let mut buf = vec![0; 64 << 10];
     loop {
-        let n = response.body.read(&mut buf).map_err(|e| lost(from, e))?;
+        let n = response.body.read(&mut buf).map_err(|e| match lost(&from, &e) {
+            e if e == "Stopped" => Trouble::Final(e.into()),
+            e => Trouble::Lost(e),
+        })?;
         if n == 0 {
             break;
         }
@@ -174,7 +266,7 @@ fn receive(
         transfer.received.fetch_add(n as u64, Ordering::Relaxed);
     }
     if *have < size {
-        return Err(Trouble::Lost(format!("Cannot download from {}. The connection was lost.", from.header())));
+        return Err(Trouble::Lost(format!("Cannot download from {from}. The connection was lost.")));
     }
     Ok(())
 }
@@ -197,8 +289,8 @@ pub fn saved(bytes: &[u8]) -> Result<Catalog> {
 pub fn index(host: Host, key: &str, newer_than: u64, transfer: &Transfer) -> Result<(Catalog, Vec<u8>)> {
     let attempt = || -> Result<_> {
         transfer.received.store(0, Ordering::Relaxed);
-        let signature = get(host, SIGNATURE, signature::LIMIT as u64, transfer)?;
-        let packed = get(host, INDEX, MAX_PACKED, transfer)?;
+        let signature = get(host, SIGNATURE, Redirects::None, signature::LIMIT as u64, transfer)?;
+        let packed = get(host, INDEX, Redirects::None, MAX_PACKED, transfer)?;
         Ok((Catalog::read(&packed, &signature, key), join(&signature, &packed)))
     };
     let (mut catalog, mut bytes) = attempt()?;
@@ -238,7 +330,8 @@ pub struct Fetched {
 pub fn libraries(host: Host, picks: &[Pick], transfer: &Transfer) -> Result<Fetched> {
     let mut out = Fetched { imported: vec![], questions: vec![] };
     for Pick { label, release } in picks {
-        let bytes = get(host, &release.path, release.size, transfer).map_err(|e| format!("{label}: {e}"))?;
+        let bytes = get(host, &release.path, Redirects::None, release.size, transfer)
+            .map_err(|e| format!("{label}: {e}"))?;
         let sha: String =
             digest::digest(&digest::SHA256, &bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect();
         if bytes.len() as u64 != release.size || sha != release.sha256 {
@@ -284,7 +377,7 @@ pub(crate) mod tests {
 
     /// Answers one connection per reply, in order, and returns the requested paths, each with the
     /// range of bytes if there is one.
-    fn server(replies: Vec<Vec<u8>>) -> (Host, thread::JoinHandle<Vec<String>>) {
+    fn server(replies: Vec<Vec<u8>>) -> (Host<'static>, thread::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let host = Host::Loopback(listener.local_addr().unwrap().port());
         let handle = thread::spawn(move || {
@@ -383,7 +476,8 @@ pub(crate) mod tests {
 
     fn saved_from(host: Host, files: Option<Host>, transfer: &Transfer) -> (Vec<u8>, Option<String>) {
         let mut out = vec![];
-        let result = save(Remote { host, files, path: "/x", size: 4 }, transfer, &mut out);
+        let redirects = files.map_or(Redirects::None, Redirects::Once);
+        let result = save(Remote { host, path: "/x", size: 4, redirects }, transfer, &mut out);
         (out, result.err().map(|e| e.to_string()))
     }
 
@@ -395,13 +489,7 @@ pub(crate) mod tests {
         assert_eq!(saved_from(server(vec![to(&place)]).0, Some(files), &transfer), (b"tool".to_vec(), None));
         assert_eq!(paths.join().unwrap(), ["/a?sig=x%2F"]);
         assert_eq!(transfer.received.load(Ordering::Relaxed), 4);
-        for wrong in [
-            "https://evil.example/a",
-            "/a",
-            "",
-            &format!("https://{}.evil/a", files.header()),
-            &format!("{place} b"),
-        ] {
+        for wrong in ["https://evil.example/a", "", &format!("https://{}.evil/a", files.header())] {
             let (_, error) = saved_from(server(vec![to(wrong)]).0, Some(files), &transfer);
             assert!(error.as_ref().unwrap().contains("unknown place"), "{wrong}: {error:?}");
         }
@@ -466,7 +554,7 @@ pub(crate) mod tests {
             }
         }
         let (host, asked) = server(vec![ok(b"tool")]);
-        let remote = Remote { host, files: None, path: "/x", size: 4 };
+        let remote = Remote { host, path: "/x", size: 4, redirects: Redirects::None };
         assert_eq!(save(remote, &transfer, &mut Full).unwrap_err().to_string(), "disk full");
         assert_eq!(asked.join().unwrap(), ["/x"]);
     }

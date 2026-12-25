@@ -1,7 +1,7 @@
 //! The Libraries side panel: this project's libraries, then the catalog. A row opens in place.
 use super::{
     Catalog, Version, date, folded,
-    net::{self, Fetched, Pick, Transfer},
+    net::{self, Fetched, Job, Pick},
     signature,
 };
 use crate::{
@@ -12,12 +12,7 @@ use crate::{
 };
 use eframe::egui::*;
 use embedded_lab::{desktop::Board, library as engine};
-use std::{
-    collections::BTreeSet,
-    sync::{Arc, atomic::Ordering},
-    thread::JoinHandle,
-    time::Duration,
-};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 mod details;
 mod widgets;
@@ -55,36 +50,6 @@ const TOPICS: [&str; 8] = [
     "Timing",
     "Data Storage",
 ];
-
-struct Job<T> {
-    handle: JoinHandle<Result<T, String>>,
-    transfer: Arc<Transfer>,
-}
-
-impl<T: Send + 'static> Job<T> {
-    fn start(ctx: &Context, work: impl FnOnce(&Transfer) -> crate::Result<T> + Send + 'static) -> Self {
-        let transfer = Arc::new(Transfer::default());
-        let (shared, ctx) = (transfer.clone(), ctx.clone());
-        let handle = std::thread::spawn(move || {
-            let result = work(&shared).map_err(|e| e.to_string());
-            ctx.request_repaint();
-            result
-        });
-        Self { handle, transfer }
-    }
-    fn finish(self) -> Result<T, String> {
-        self.handle.join().unwrap_or_else(|_| Err("The download stopped unexpectedly".into()))
-    }
-}
-
-impl<T> Job<T> {
-    fn received(&self) -> usize {
-        self.transfer.received.load(Ordering::Relaxed) as usize
-    }
-    fn stop(&self) {
-        self.transfer.stop.store(true, Ordering::Relaxed);
-    }
-}
 
 struct Download {
     /// The library that was chosen, without the ones it needs.
@@ -192,7 +157,7 @@ enum State {
 }
 
 fn architecture(board: Board) -> &'static str {
-    board.family().architecture()
+    board.architecture()
 }
 
 /// Only plain web addresses are opened.
@@ -220,7 +185,7 @@ impl App {
 
     pub(crate) fn poll_catalog(&mut self, ctx: &Context) {
         let pane = &mut self.catalog;
-        if pane.index.as_ref().is_some_and(|(job, _)| job.handle.is_finished()) {
+        if pane.index.as_ref().is_some_and(|(job, _)| job.is_finished()) {
             let (job, _) = pane.index.take().expect("finished job");
             match job.finish() {
                 Ok((catalog, bytes)) => {
@@ -239,7 +204,7 @@ impl App {
             }
         }
         // A question waits until the user has closed whatever is open.
-        if self.dialog.is_none() && self.catalog.download.as_ref().is_some_and(|d| d.job.handle.is_finished()) {
+        if self.dialog.is_none() && self.catalog.download.as_ref().is_some_and(|d| d.job.is_finished()) {
             let download = self.catalog.download.take().expect("finished job");
             match download.job.finish() {
                 Ok(fetched) if fetched.questions.is_empty() => self.install_download(fetched.imported),

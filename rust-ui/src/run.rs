@@ -181,6 +181,8 @@ pub enum Destination {
 pub struct Monitor {
     pub destination: Destination,
     pub firmware: Option<Arc<embedded_lab::desktop::ports::upload::Firmware>>,
+    /// The files of a build for an added board, the best one first.
+    pub program: Arc<Vec<embedded_lab::desktop::ProgramFile>>,
     physical: Option<crate::device::serial::Physical>,
     pub connect_requested: bool,
     pub(crate) analyzer: analyzer::Analyzer,
@@ -456,6 +458,7 @@ impl Monitor {
                     if result["firmware"].is_object() && result.get("error").is_none() {
                         self.firmware = done.op.take_firmware().map(Arc::new);
                     }
+                    self.program = done.op.take_program().into();
                     self.finish(result)
                 }
             } else if let Some(run) = &w.debug

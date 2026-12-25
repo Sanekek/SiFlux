@@ -1,6 +1,6 @@
 //! Minimal HTTP/1.1 client. Plain HTTP only reaches this machine's loopback
-//! interface. Remote hosts are fixed provider names and always use TLS with
-//! the system's root certificates. No proxies or cookies, and redirects are only reported.
+//! interface. Remote hosts always use TLS with the system's root certificates. They are fixed names, or come
+//! from a list of boards that the user chose. No proxies or cookies, and redirects are only reported.
 use rustls::{ClientConfig, ClientConnection, StreamOwned, pki_types::ServerName};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -14,19 +14,76 @@ use std::{
 use zeroize::Zeroize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Host {
+pub enum Host<'a> {
     Loopback(u16),
-    /// A fixed provider host name and port, verified over TLS.
-    Https(&'static str, u16),
+    /// A host name and port, verified over TLS.
+    Https(&'a str, u16),
 }
 
-impl Host {
+impl Host<'_> {
     pub fn header(self) -> String {
         match self {
             Self::Loopback(port) => format!("127.0.0.1:{port}"),
             Self::Https(name, 443) => name.to_owned(),
             Self::Https(name, port) => format!("{name}:{port}"),
         }
+    }
+}
+
+/// A web address. Only those with HTTPS exist here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Address {
+    name: String,
+    port: u16,
+    /// With what follows the question mark.
+    pub path: String,
+}
+
+impl Address {
+    pub fn parse(url: &str) -> Option<Self> {
+        let rest = url.trim();
+        let start = rest.get(..8).filter(|start| start.eq_ignore_ascii_case("https://"))?;
+        let rest = rest[start.len()..].split('#').next()?;
+        let (host, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+        let (name, port) = match host.split_once(':') {
+            Some((name, port)) => (name, port.parse().ok().filter(|port| *port > 0)?),
+            None => (host, 443),
+        };
+        let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-');
+        if name.is_empty() || name.len() > 253 || !name.bytes().all(plain) || path.len() > 4096 {
+            return None;
+        }
+        let mut out = String::from(if path.starts_with('/') { "" } else { "/" });
+        for b in path.bytes() {
+            if b.is_ascii_control() || b == b'\\' {
+                return None;
+            }
+            if b.is_ascii_graphic() { out.push(b.into()) } else { out += &format!("%{b:02X}") }
+        }
+        Some(Self { name: name.to_ascii_lowercase(), port, path: out })
+    }
+
+    /// For people to read, and to open it again.
+    pub fn url(&self) -> String {
+        let port = if self.port == 443 { String::new() } else { format!(":{}", self.port) };
+        format!("https://{}{port}{}", self.name, self.path)
+    }
+
+    /// Where a redirect from here goes.
+    pub fn follow(host: Host, location: &str) -> Option<Self> {
+        if location.starts_with('/') && !location.starts_with("//") {
+            Self::parse(&format!("https://{}{location}", host.header()))
+        } else {
+            Self::parse(location)
+        }
+    }
+
+    pub fn host(&self) -> Host<'_> {
+        // Servers of the tests have no certificate.
+        if cfg!(test) && self.name == "127.0.0.1" {
+            return Host::Loopback(self.port);
+        }
+        Host::Https(&self.name, self.port)
     }
 }
 
@@ -122,7 +179,8 @@ fn connect(host: Host, budget: Budget) -> io::Result<Socket> {
         };
         tcp.set_read_timeout(Some(budget.connect))?;
         tcp.set_write_timeout(Some(budget.connect))?;
-        let server = ServerName::try_from(name).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let server =
+            ServerName::try_from(name.to_owned()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
         let mut conn = ClientConnection::new(config, server).map_err(io::Error::other)?;
         while conn.is_handshaking() {
             conn.complete_io(&mut tcp)?;
@@ -454,6 +512,53 @@ pub mod tests {
         let request = String::from_utf8(server.join().unwrap()).unwrap();
         assert!(request.starts_with("GET /x HTTP/1.1\r\nHost: 127.0.0.1:"));
         result
+    }
+
+    #[test]
+    fn only_plain_https_addresses_count() {
+        let read = |url: &str| Address::parse(url).map(|a| (a.host().header(), a.path));
+        let is =
+            |url: &str, host: &str, path: &str| assert_eq!(read(url), Some((host.into(), path.into())), "{url}");
+        is("https://example.org/a/b.json", "example.org", "/a/b.json");
+        is(" HTTPS://Example.org:8443 \n", "example.org:8443", "/");
+        is("https://example.org?x=1&y=%20#part", "example.org", "/?x=1&y=%20");
+        is("https://example.org/a b/µ", "example.org", "/a%20b/%C2%B5");
+        // What people read opens the same place again.
+        for (typed, url) in [
+            (" HTTPS://Example.org:443?x=1#part", "https://example.org/?x=1"),
+            ("https://example.org:8443/a b/%20", "https://example.org:8443/a%20b/%20"),
+        ] {
+            let address = Address::parse(typed).unwrap();
+            assert_eq!(address.url(), url);
+            assert_eq!(Address::parse(url), Some(address));
+        }
+        for odd in [
+            "",
+            "https://",
+            "http://example.org/",
+            "example.org/a",
+            "file:///etc/passwd",
+            "https://a@example.org/",
+            "https://exämple.org/",
+            "https://example.org:x/",
+            "https://example.org:0/",
+            "https://example.org:/",
+            "https://example.org/\r\nHost: x",
+            "https://example.org/a\\b",
+            "https:///a",
+            "µµµµhttps://",
+        ] {
+            assert_eq!(read(odd), None, "{odd}");
+        }
+        let long = format!("https://example.org/{}", "a".repeat(5000));
+        assert_eq!(read(&long), None);
+        let from = Address::parse("https://example.org:444/a").unwrap();
+        let follow = |to: &str| Address::follow(from.host(), to).map(|a| a.host().header() + &a.path);
+        assert_eq!(follow("/b").unwrap(), "example.org:444/b");
+        assert_eq!(follow("https://other.org/b?c").unwrap(), "other.org/b?c");
+        for odd in ["//other.org/b", "http://other.org/b", "b", "ftp://x/"] {
+            assert_eq!(follow(odd), None, "{odd}");
+        }
     }
 
     #[test]

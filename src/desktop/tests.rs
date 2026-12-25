@@ -305,7 +305,7 @@ fn the_debugger_needs_a_live_simulation_of_an_avr_board() {
 
 #[test]
 fn desktop_targets_enforce_simulation_capabilities() {
-    for profile in crate::boards::all().skip(1) {
+    for profile in crate::boards::fixed().skip(1) {
         let board = profile.id;
         let mut data = json!({"board":board,"source":"","tabs":{},"simulate":false});
         assert!(Sketch::parse(&serde_json::to_vec(&data).unwrap()).is_ok());
@@ -332,7 +332,7 @@ fn desktop_targets_enforce_simulation_capabilities() {
         data["probe"] = json!(0);
         assert_eq!(Sketch::parse(&serde_json::to_vec(&data).unwrap()).is_ok(), wiring_kind(board).is_some());
     }
-    for board in ["nano:cpu=atmega168", "--help", "arduino:avr:uno", ""] {
+    for board in ["nano:cpu=atmega168", "--help", "arduino:avr", "arduino:avr:uno --help", "a:../b:uno", ""] {
         let data = json!({"board":board,"source":"","tabs":{},"simulate":false});
         assert!(Sketch::parse(&serde_json::to_vec(&data).unwrap()).is_err());
     }

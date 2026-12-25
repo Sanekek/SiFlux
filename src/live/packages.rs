@@ -6,7 +6,8 @@ use std::sync::LazyLock;
 /// The folder of a family in the tool folder. The compiler for AVR boards has none of its own.
 pub fn folder(family: Family) -> Option<&'static str> {
     match family {
-        Family::Avr => None,
+        // Each of the added ones has its own.
+        Family::Avr | Family::Added => None,
         Family::Esp32 => Some("esp32"),
         Family::Esp8266 => Some("esp8266"),
     }
@@ -20,7 +21,7 @@ pub fn note(family: Family) -> &'static str {
     static ESP8266: LazyLock<String> =
         LazyLock::new(|| describe(include_str!("../../tools/esp8266-archives.json"), "data/packages/esp8266/"));
     match family {
-        Family::Avr => "",
+        Family::Avr | Family::Added => "",
         Family::Esp32 => &ESP32,
         Family::Esp8266 => &ESP8266,
     }
@@ -75,7 +76,7 @@ pub fn installed(root: &Path, family: Family) -> Installed {
 pub fn check_folder(root: &Path, family: Family) -> Result<()> {
     platform::check_tool_path(root)?;
     match family {
-        Family::Avr => {}
+        Family::Avr | Family::Added => {}
         Family::Esp8266 => platform::check_path_length(root, esp8266::LONGEST_PATH)?,
         // The build steps of the core put this path into shell commands.
         Family::Esp32 => {

@@ -30,8 +30,7 @@ const PROTOCOLS: [(&str, Start); 4] = [
 ];
 
 /// Every system can set these.
-pub(crate) const SPEEDS: [u32; 10] =
-    [4800, 9600, 19200, 38400, 57600, 115_200, 230_400, 460_800, 500_000, 1_000_000];
+const SPEEDS: [u32; 10] = [4800, 9600, 19200, 38400, 57600, 115_200, 230_400, 460_800, 500_000, 1_000_000];
 
 /// Enough for every board file, and an end for those that name themselves.
 const MAX_LOOKUPS: usize = 32;

@@ -140,6 +140,8 @@ refresh the ports, identify the board and upload a known-good build.
 
 - Read-only unless you allow sending. One pending send of 1–255 bytes.
 - The last 1 MiB is kept. Older bytes are counted as omitted.
+- What a USB-UART chip received before the monitor opened is dropped. It is old and
+  was often sent at another speed.
 - **RX exceeded baud rate** means more bytes arrived than the baud rate allows.
   A tested CP2102 repeated old records on open. Check record numbers before
   trusting counts, or let the sketch send only on request, as in the

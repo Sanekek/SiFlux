@@ -40,6 +40,16 @@ firmware, but cannot tell which module is on the board.
 There is no chip erase. A verified upload means the tool compared the flash. It
 is not an independent readback or a measurement.
 
+### AVR boards that do not answer
+
+SiFlux then says so and has written nothing.
+
+- **Nano:** many boards, mostly clones, have an older bootloader. Choose **ATmega328P
+  (Old Bootloader)** as the processor. If that one does not answer, choose
+  **ATmega328P**.
+- Take parts off RX and TX (D0 and D1). The upload uses these pins.
+- Check the board and its processor in the board chooser.
+
 ### ESP8266
 
 NodeMCU and D1 mini switch to upload mode by themselves. SiFlux then asks the chip

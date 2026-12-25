@@ -399,16 +399,15 @@ pub(crate) fn show_inline_banner(
         ui.set_width(ui.available_width().min(560.));
         ui.horizontal(|ui| {
             if let InlineUpload::Failed(reason) = state {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                     if ui.button("×").on_hover_text("Dismiss").clicked() {
                         action = InlineAction::Dismiss;
                     }
                     if ui.button("Change port").clicked() {
                         action = InlineAction::PickPort;
                     }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add(Label::new(RichText::new(reason.as_str()).color(Color32::LIGHT_RED)).truncate())
-                            .on_hover_text(reason.as_str());
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        ui.add(Label::new(RichText::new(reason.as_str()).color(Color32::LIGHT_RED)).wrap());
                     });
                 });
             }

@@ -51,6 +51,8 @@ jobs:
         run: |
           cargo build --release -p embedded-lab --locked --offline
           python3 tools/check_docs.py
+          cargo fetch --locked
+          python3 tools/licenses.py --check
           python3 tests/repair.py
           python3 tests/wiring.py
           python3 tests/esp32_installer.py

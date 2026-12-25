@@ -46,7 +46,16 @@ here.
 Declined or deferred: extending PICSimLab, AVR8js, a background daemon, a plugin
 interface, browser shells, bundled SDKs and full SPICE co-simulation.
 
-## Licenses to review before any release
+## Licenses
+
+[THIRD-PARTY-LICENSES.txt](../THIRD-PARTY-LICENSES.txt) has the texts for all software
+inside SiFlux on any system, and the About window shows them.
+`python3 tools/licenses.py` writes it after a change of `Cargo.lock`. It stops at a
+license that is not known to go together with the GPL, and at a package without a text.
+The part about Rust's own library is `tools/licenses/rust.txt`, made by hand from the
+`COPYRIGHT-library.html` of Rust 1.99.1. Compare it when a release uses another Rust.
+
+Users download the rest themselves, so SiFlux passes none of it on:
 
 | Component | License |
 | --- | --- |
@@ -57,12 +66,8 @@ interface, browser shells, bundled SDKs and full SPICE co-simulation.
 | pySerial, part of Arduino-ESP8266 | BSD-3-Clause |
 | AVR, Xtensa and RISC-V GCC | GPL with runtime exceptions |
 | clangd | Apache-2.0 with LLVM exceptions |
-| eframe, egui, serde, rustls, flate2, bzip2, rfd, gimli, unicode-segmentation | MIT, Apache-2.0 or ISC |
-| libbz2-rs-sys | bzip2-1.0.6 |
-| ring | Apache-2.0 and ISC |
-| Bundled egui fonts | OFL-1.1 and Ubuntu Font License |
-| [Assistant icons](../rust-ui/assets/providers/LICENSE) | MIT. The logos remain trademarks |
-| PyGObject, libportal, ALSA utils | LGPL and GPL. Host packages, not bundled |
+| PyGObject, libportal, ALSA utils | LGPL and GPL. Part of the system |
 
-Shipping any binary also needs corresponding source, build instructions and
-notices.
+The logos of the [assistant icons](../rust-ui/assets/providers/LICENSE) remain
+trademarks. Every download of SiFlux also needs `LICENSE`, `THIRD-PARTY-LICENSES.txt`
+and a link to the source code of exactly that version.

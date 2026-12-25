@@ -42,7 +42,7 @@ macro_rules! about {
             $assistant,
             "\n\nCopyright (C) 2026 Shtaruolis Oleksandr\n",
             "Free software under the GNU GPL, version 3 or later. You may share and change it under those terms. ",
-            "It comes without any warranty. See LICENSE in the source code or https://www.gnu.org/licenses/."
+            "It comes without any warranty."
         )
     };
 }
@@ -465,14 +465,11 @@ impl App {
             self.dialog = Some(Dialog::Info("Keyboard shortcuts", SHORTCUTS));
         }
         if item(ui, "About SiFlux", "", true) {
-            self.dialog = Some(Dialog::Info(
-                "About SiFlux",
-                if self.ai_disabled {
-                    about!("")
-                } else {
-                    about!(" Send shares the indicated context with the selected assistant.")
-                },
-            ));
+            self.dialog = Some(Dialog::About(if self.ai_disabled {
+                about!("")
+            } else {
+                about!(" Send shares the indicated context with the selected assistant.")
+            }));
         }
     }
 }

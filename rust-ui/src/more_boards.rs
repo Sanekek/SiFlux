@@ -499,12 +499,7 @@ impl Window {
             return;
         }
         let mut clicked = None;
-        ui.spacing_mut().scroll = style::ScrollStyle::solid();
-        ui.spacing_mut().scroll.bar_width = 5.;
-        let widgets = &mut ui.visuals_mut().widgets;
-        widgets.inactive.bg_fill = rgb(0x48494c);
-        widgets.hovered.bg_fill = rgb(0x696b70);
-        widgets.active.bg_fill = rgb(0x85888e);
+        thin_scroll(ui);
         ScrollArea::vertical().id_salt("rows").auto_shrink([false, false]).show(ui, |ui| {
             for (at, &index) in self.found.iter().enumerate() {
                 let row = &self.rows[index];
@@ -761,32 +756,19 @@ fn boards<'a>(ui: &mut Ui, names: impl Iterator<Item = &'a str>) {
 }
 
 fn platform_row(ui: &mut Ui, row: &Row, selected: bool) -> Response {
-    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::click());
-    response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, &row.name));
+    let (r, response) = list_row(ui, &row.name, selected);
     if !ui.is_rect_visible(r) {
         return response;
     }
     let p = ui.painter();
-    if selected || response.hovered() || response.has_focus() {
-        p.rect_filled(r, 2., if selected { rgb(0x313337) } else { rgb(0x292a2d) });
-    }
-    if selected {
-        let mark = Rect::from_center_size(r.left_center() + vec2(1., 0.), vec2(2., r.height()));
-        p.rect_filled(mark, 1., rgb(0xc9cbd0));
-    }
     let state = match (&row.installed, row.old) {
         (Some(Installed { platform: Some(_), .. }), _) => ("Added", GREEN),
         (Some(_), _) => ("Needs attention", AMBER),
         (None, true) => ("Old", MUTED),
         _ => ("", MUTED),
     };
-    let width = r.width() - 20.;
-    let at = r.left_top() + vec2(10., 14.);
-    let name = fit_label(p, &row.name, &FontId::monospace(13.), width);
-    text(p, at, Align2::LEFT_CENTER, &name, 13., if selected { Color32::WHITE } else { INK });
-    let state_width = state.0.chars().count() as f32 * 7.;
-    let maker = fit_label(p, &row.maker, &FontId::monospace(11.), width - state_width - 8.);
-    text(p, at + vec2(0., 17.), Align2::LEFT_CENTER, &maker, 11., MUTED);
+    let state_width = state.0.chars().count() as f32 * 7. + 8.;
+    list_labels(p, r, &row.name, &row.maker, state_width, selected);
     text(p, r.right_top() + vec2(-10., 31.), Align2::RIGHT_CENTER, state.0, 11., state.1);
     response
 }

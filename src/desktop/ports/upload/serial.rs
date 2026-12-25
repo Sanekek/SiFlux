@@ -2,6 +2,7 @@
 //! AVRDUDE gets a fresh pseudoterminal and never sees a reusable USB path.
 use super::{Device, SYS};
 use crate::Result;
+use crate::desktop::ports::monitor::BAUD_RATES;
 use std::{
     cell::Cell,
     fs::File,
@@ -21,8 +22,12 @@ fn check(rc: libc::c_int) -> io::Result<()> {
 /// The speed in which the ROM of an ESP8266 talks.
 const ESP8266_BOOT: u32 = 74_880;
 
-/// 8N1 without flow control or any change to the bytes.
+/// 8N1 without flow control or any change to the bytes. The speed is a number and never a constant such as
+/// `libc::B9600`, which has another value.
 pub(in crate::desktop::ports) fn raw_at(file: &File, baud: u32) -> io::Result<()> {
+    if !BAUD_RATES.contains(&baud) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("Unknown baud rate {baud}")));
+    }
     let fd = file.as_raw_fd();
     // SAFETY: TCGETS2 initializes the settings before the subsequent use.
     unsafe {
@@ -314,7 +319,7 @@ impl Relay {
 
     pub fn open(device: &Device, uno: bool, authorize: impl Fn() -> Result<()>) -> Result<Self> {
         let pty = pseudo()?;
-        let physical = open_device_tty(Path::new(SYS), device, true, libc::B115200, &authorize)?;
+        let physical = open_device_tty(Path::new(SYS), device, true, 115_200, &authorize)?;
         // Match the pinned Arduino/Wiring negative-logic USB auto-reset pulse.
         let fd = physical.as_raw_fd();
         let lines = libc::TIOCM_DTR | libc::TIOCM_RTS;
@@ -346,7 +351,7 @@ impl Relay {
         restarted: &Cell<bool>,
         authorize: impl Fn() -> Result<()>,
     ) -> Result<Self> {
-        let relay = Self::open_waiting(device, libc::B115200, &authorize)?;
+        let relay = Self::open_waiting(device, 115_200, &authorize)?;
         for (at, (line, asserted, pause)) in UPLOAD_MODE.into_iter().enumerate() {
             authorize()?;
             if at == RESET {
@@ -367,7 +372,7 @@ impl Relay {
     /// reset sequence of ESP chips (IO0 low while EN pulses low -> high).
     pub fn open_esp(device: &Device, esp8266: bool, authorize: impl Fn() -> Result<()>) -> Result<Self> {
         let pty = pseudo()?;
-        let physical = open_device_tty(Path::new(SYS), device, true, libc::B115200, &authorize)?;
+        let physical = open_device_tty(Path::new(SYS), device, true, 115_200, &authorize)?;
         let set_line = |line, asserted| set_line(&physical, line, asserted);
         // Classic esptool default-reset: DTR controls IO0, RTS controls EN (active low).
         set_line(libc::TIOCM_DTR, false)?;
@@ -619,9 +624,12 @@ pub(super) mod tests {
     #[test]
     fn a_port_takes_every_speed_and_passes_bytes_unchanged() -> Result<()> {
         let (mut board, port, _) = pseudo()?;
-        for &baud in crate::desktop::ports::monitor::BAUD_RATES {
+        for &baud in BAUD_RATES {
             raw_at(&port, baud)?;
             assert_eq!((speed(&port), speed(&board)), ((baud, baud), (baud, baud)));
+        }
+        for constant in [libc::B9600, libc::B115200] {
+            assert!(raw_at(&port, constant).is_err());
         }
         let every: Vec<u8> = (0..=255).collect();
         let mut got = [0; 256];

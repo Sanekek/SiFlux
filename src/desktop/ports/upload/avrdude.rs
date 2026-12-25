@@ -366,7 +366,10 @@ mod tests {
         tests::{Fake, HEX, IMAGE},
     };
     use super::*;
-    use crate::boards::added::{self, tests::Tools};
+    use crate::{
+        boards::added::{self, tests::Tools},
+        desktop::ports::monitor::BAUD_RATES,
+    };
     use std::os::unix::fs::symlink;
     use std::{
         fs::{self, DirBuilder},
@@ -891,6 +894,11 @@ printf 'Writing 256 bytes to flash\n256 bytes of flash verified\n' >&2
             assert!(matches!(&outcome, Outcome::NotStarted(e) if e.contains(advice)), "{outcome:?}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn linux_has_every_speed_of_an_added_board() {
+        assert!(added::SPEEDS.iter().all(|speed| BAUD_RATES.contains(speed)));
     }
 
     #[test]

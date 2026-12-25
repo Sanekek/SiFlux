@@ -264,7 +264,7 @@ fn attempt(
                         Relay::open_usb_jtag(device, &reset, authorize)?
                     } else {
                         serial::wait_until_open_is_allowed(device, authorize)?;
-                        Relay::open_waiting(device, libc::B115200, authorize)?
+                        Relay::open_waiting(device, 115_200, authorize)?
                     };
                     rom::prepare(relay.physical(), chip, rom::by_hand(board), authorize)?;
                     Ok(Some(relay))

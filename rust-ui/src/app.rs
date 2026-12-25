@@ -205,13 +205,26 @@ impl App {
         } else if let Err(e) = app.agent.keys.load(&app.book) {
             app.notice = format!("Saved API keys unavailable. {e}");
         }
-        let draft = app.book.draft()?;
+        let (draft, lost) = match app.book.draft() {
+            Ok(draft) => (draft, None),
+            Err(e) => {
+                let name = app.book.set_draft_aside()?;
+                let lost = format!(
+                    "Your unsaved work did not open. SiFlux kept it in the sketchbook folder as {name}. {e}"
+                );
+                eprintln!("{lost}");
+                (None, Some(lost))
+            }
+        };
         let session = app.book.session().unwrap_or_else(|e| {
             eprintln!("The last project is unknown. {e}");
             None
         });
         if let Err(e) = app.resume(session, draft) {
             app.notice = e.to_string();
+        }
+        if let Some(lost) = lost {
+            app.notice = lost;
         }
         Ok(app)
     }

@@ -54,6 +54,10 @@ pub fn problem<'a>(
     if diagnostic["code"] == "unused-includes" || diagnostic["code"] == "missing-includes" {
         return None;
     }
+    // Options of a compiler that clangd does not know say nothing about the code.
+    if diagnostic["code"].as_str().is_some_and(|code| code.starts_with("drv_")) {
+        return None;
+    }
     let (from, to) = range(&diagnostic["range"])?;
     let (from, to) = (unit.offset(from), unit.offset(to));
     let (file, range) = unit.origin(from..to.max(from)).or_else(|| unit.origin(from..from))?;
@@ -242,6 +246,7 @@ mod tests {
         .unwrap();
         assert_eq!(found.message, "pins.h, line 7: expected ';'");
         assert_eq!(read(json!({"range": place(0, 0, 1), "code": "unused-includes", "message": "x"})), None);
+        assert_eq!(read(json!({"range": place(0, 0, 1), "code": "drv_unknown", "message": "x"})), None);
         for broken in [json!({}), json!({"range": 1}), json!({"range": place(9, 9, 9), "message": ""})] {
             assert_eq!(read(broken), None);
         }

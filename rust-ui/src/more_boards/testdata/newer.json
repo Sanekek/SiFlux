@@ -1,0 +1,1 @@
+{"packages":[{"name":"maker","maintainer":"The Maker","platforms":[{"name":"Maker Boards","architecture":"avr","version":"2.0.0","url":"https://example.com/core.zip","archiveFileName":"core.zip","checksum":"SHA-256:0000000000000000000000000000000000000000000000000000000000000000","size":"100","boards":[{"name":"Rover"}],"toolsDependencies":[]}],"tools":[]}]}

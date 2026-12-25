@@ -1,5 +1,6 @@
-//! Fixed profiles for Arduino AVR 1.8.8, ESP32 3.3.12 and ESP8266 3.1.2. Only the short ID and settings that
-//! a board has cross the build request boundary.
+//! Fixed profiles for Arduino AVR 1.8.8, ESP32 3.3.12 and ESP8266 3.1.2, and the boards that the user added.
+//! Only the ID and settings that a board has cross the build request boundary.
+pub mod added;
 mod settings;
 use settings::Settings;
 pub use settings::{Choice, Setting};
@@ -11,6 +12,8 @@ pub enum Family {
     Avr,
     Esp32,
     Esp8266,
+    /// From a list that the user chose. SiFlux only builds for them.
+    Added,
 }
 
 impl Family {
@@ -19,22 +22,14 @@ impl Family {
             Self::Avr => "Arduino AVR",
             Self::Esp32 => "ESP32",
             Self::Esp8266 => "ESP8266",
-        }
-    }
-
-    /// What Arduino libraries call it when they list the boards they work with.
-    pub fn architecture(self) -> &'static str {
-        match self {
-            Self::Avr => "avr",
-            Self::Esp32 => "esp32",
-            Self::Esp8266 => "esp8266",
+            Self::Added => "Added",
         }
     }
 
     /// What stands before the number of a digital pin.
     pub fn pin_prefix(self) -> &'static str {
         match self {
-            Self::Avr => "D",
+            Self::Avr | Self::Added => "D",
             Self::Esp32 | Self::Esp8266 => "GPIO",
         }
     }
@@ -78,6 +73,8 @@ pub(crate) enum Pins {
     /// With the chip ID of its programs.
     Esp32(u16, Header),
     Esp8266(Carrier),
+    /// SiFlux does not know the pins of these.
+    Added(&'static added::Added),
 }
 
 /// One that SiFlux can build for, with the settings of the one that the user has.
@@ -100,6 +97,25 @@ impl Board {
             Pins::Avr(_) => Family::Avr,
             Pins::Esp32(..) => Family::Esp32,
             Pins::Esp8266(_) => Family::Esp8266,
+            Pins::Added(_) => Family::Added,
+        }
+    }
+
+    /// What Arduino libraries call it when they list the boards they work with.
+    pub fn architecture(self) -> &'static str {
+        match self.pins {
+            Pins::Avr(_) => "avr",
+            Pins::Esp32(..) => "esp32",
+            Pins::Esp8266(_) => "esp8266",
+            Pins::Added(added) => added.architecture,
+        }
+    }
+
+    /// Where an added board comes from. None for others, and while its files are not installed.
+    pub fn platform(self) -> Option<&'static added::Platform> {
+        match self.pins {
+            Pins::Added(added) => added.platform,
+            Pins::Avr(_) | Pins::Esp32(..) | Pins::Esp8266(_) => None,
         }
     }
 
@@ -134,9 +150,14 @@ const fn profile(
 pub(crate) const UNO: Board =
     profile("uno", "Arduino Uno", "", "arduino:avr:uno", 32256, Pins::Avr(Layout::Standard));
 
-/// Every board. Only this and [`find`] read the list.
-pub fn all() -> impl Iterator<Item = Board> {
+/// The boards that SiFlux knows by itself.
+pub fn fixed() -> impl Iterator<Item = Board> {
     BOARDS.iter().copied()
+}
+
+/// Every board, those that the user added last.
+pub fn all() -> impl Iterator<Item = Board> {
+    fixed().chain(added::boards().iter().copied())
 }
 
 pub fn find(id: &str) -> Option<Board> {

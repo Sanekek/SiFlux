@@ -47,11 +47,13 @@ impl Core {
         match board.family() {
             Family::Avr => {}
             Family::Esp8266 => parts = json!([parts, packages::note(Family::Esp8266)]),
-            Family::Esp32 => {
+            family @ (Family::Esp32 | Family::Added) => {
+                let platform = board.platform().map(|platform| platform.fingerprint());
+                let note = platform.unwrap_or_else(|| packages::note(family).into());
                 // Here the core sees the folder of the sketch, so a header there can replace one of its own.
                 let source = |name: &str| [".ino", ".c", ".cpp", ".S"].iter().any(|end| name.ends_with(end));
                 let headers: BTreeMap<_, _> = tabs.iter().filter(|(name, _)| !source(name)).collect();
-                parts = json!([parts, packages::note(Family::Esp32), headers]);
+                parts = json!([parts, note, headers]);
             }
         }
         Self { all: root.join("cores"), key: sha(parts.to_string().as_bytes()), given: None }

@@ -62,7 +62,7 @@ impl Api {
     }
 
     /// Fixed default address. Remote names are never taken from projects or settings.
-    pub fn host(self) -> Host {
+    pub fn host(self) -> Host<'static> {
         match self {
             Self::Ollama => Host::Loopback(11434),
             Self::LmStudio => Host::Loopback(1234),
@@ -568,7 +568,7 @@ pub(crate) fn unwrap_reply(text: &str) -> &str {
 
 pub struct Request<'a> {
     pub api: Api,
-    pub host: Host,
+    pub host: Host<'a>,
     pub key: Option<&'a str>,
     pub model: &'a str,
     pub effort: Option<&'a str>,

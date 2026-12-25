@@ -13,6 +13,7 @@ mod editor;
 mod http;
 mod libraries;
 mod markdown;
+mod more_boards;
 mod project;
 mod run;
 mod setup;

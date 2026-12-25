@@ -8,9 +8,10 @@ use crate::{
     App, Project,
     app::{preview, session},
     assistant::{keys, provider::Provider},
-    device::{board_picker, ports, serial, upload},
+    device::{board_picker, ports, program, serial, upload},
     editor::{Editor, FONT_SIZES, TAB_WIDTHS},
     libraries::catalog,
+    more_boards,
     project::{Snapshot, picker, store},
     run::history,
     setup, theme,
@@ -32,10 +33,12 @@ pub enum Dialog {
     Open(Box<picker::Picker>),
     Board(board_picker::Picker),
     Setup(Box<setup::Status>),
+    MoreBoards(Box<more_boards::Window>),
     History(history::History),
     Ports(ports::Ports),
     SerialConnect(Box<serial::Flow>),
     Upload(Box<upload::Flow>),
+    Program(Box<program::Saving>),
     InterruptedUpload(embedded_lab::desktop::ports::upload::Interrupted),
     /// Open a project instead of one with unsaved changes.
     Replace {
@@ -105,10 +108,12 @@ impl Dialog {
                 | Self::ExternalApps(_)
                 | Self::Build(..)
                 | Self::Setup(_)
+                | Self::MoreBoards(_)
                 | Self::Board(_)
                 | Self::Ports(_)
                 | Self::SerialConnect(_)
                 | Self::Upload(_)
+                | Self::Program(_)
                 | Self::InterruptedUpload(_)
         )
     }
@@ -218,6 +223,7 @@ impl App {
             }
             Dialog::SerialConnect(flow) => return flow.show(ui, self),
             Dialog::Upload(flow) => return flow.show(ui, self),
+            Dialog::Program(saving) => return saving.show(ui, self),
             Dialog::InterruptedUpload(attempt) => {
                 let width = 508.;
                 ui.set_width(width);
@@ -261,6 +267,7 @@ impl App {
                 }
                 return keep;
             }
+            Dialog::MoreBoards(window) => return window.show(ui, self),
             Dialog::Board(picker) => return picker.show(ui, self),
             Dialog::Open(picker) => return picker.show(ui, self),
             Dialog::Save(name, close_after) => {

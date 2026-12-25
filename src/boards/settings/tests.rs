@@ -1,5 +1,5 @@
 use super::*;
-use crate::boards::all;
+use crate::boards::fixed;
 
 fn board(text: &str) -> Board {
     text.parse().unwrap_or_else(|e| panic!("{text}: {e}"))
@@ -13,7 +13,7 @@ fn ids(board: Board, setting: Setting) -> Vec<&'static str> {
 pub(crate) fn combinations(board: Board) -> Vec<Board> {
     let mut found = vec![board];
     for setting in board.settings() {
-        let next = found.iter().flat_map(|b| setting.values(b.id).iter().filter_map(|id| b.set(setting, id)));
+        let next = found.iter().flat_map(|b| setting.values(b.id).filter_map(|id| b.set(setting, id)));
         found = next.collect();
     }
     found.retain(|board| board.fits());
@@ -23,7 +23,7 @@ pub(crate) fn combinations(board: Board) -> Vec<Board> {
 #[test]
 fn boards_only_have_the_settings_of_their_modules() {
     use Setting::*;
-    for board in all() {
+    for board in fixed() {
         let expected: &[Setting] = match board.id {
             "esp32" => &[Psram, FlashSize, FlashMode, AppSpace],
             "esp32s2" | "esp32s3" => &Setting::ALL,
@@ -49,7 +49,7 @@ fn boards_only_have_the_settings_of_their_modules() {
 #[test]
 fn every_combination_survives_being_written() {
     let mut count = 0;
-    for board in all().flat_map(combinations) {
+    for board in fixed().flat_map(combinations) {
         assert_eq!(board.to_string().parse(), Ok(board));
         let json = serde_json::to_string(&board).unwrap();
         assert_eq!(serde_json::from_str::<Board>(&json).unwrap(), board);
@@ -133,7 +133,7 @@ fn choices_go_with_the_other_settings() {
     let full = board("esp32s3:PSRAM=opi,FlashSize=32M,FlashMode=opi,PartitionScheme=app13M_data7M_32MB");
     assert_eq!(ids(full, Setting::Psram), ["disabled", "enabled", "opi"]);
     assert_eq!(ids(full, Setting::FlashSize), ["4M", "8M", "16M", "32M"]);
-    for board in all().flat_map(combinations) {
+    for board in fixed().flat_map(combinations) {
         for setting in board.settings() {
             for choice in board.choices(setting) {
                 let next = board.with(setting, choice.id).unwrap();
@@ -172,7 +172,7 @@ fn simulations_have_standard_memory_and_as_much_room_as_fits() {
     ] {
         assert_eq!(board(chosen).simulated().to_string(), simulated);
     }
-    for board in all().flat_map(combinations) {
+    for board in fixed().flat_map(combinations) {
         let simulated = board.simulated();
         let megabytes = board.standard().flash_megabytes();
         assert_eq!((simulated.simulated(), simulated.flash_megabytes()), (simulated, megabytes));
@@ -236,7 +236,7 @@ fn arduino_has_the_same_layouts_and_limits() {
     let menus =
         std::fs::read_to_string(root.join("esp32/data/packages/esp32/hardware/esp32/3.3.12/boards.txt")).unwrap();
     let menus: std::collections::HashMap<_, _> = menus.lines().filter_map(|line| line.split_once('=')).collect();
-    for board in all().filter(|board| board.family() == Family::Esp32) {
+    for board in fixed().filter(|board| board.family() == Family::Esp32) {
         let name = board.arduino.split(':').nth(2).unwrap();
         let standard = |key: &str| menus.get(format!("{name}.{key}").as_str()).copied();
         for board in std::iter::once(board).chain(combinations(board)) {
@@ -251,7 +251,7 @@ fn arduino_has_the_same_layouts_and_limits() {
             let key = format!("{name}.menu.{}", option.replace('=', "."));
             assert!(menus.contains_key(key.as_str()), "{key}");
         }
-        for (setting, choice) in board.settings().flat_map(|s| s.values(board.id).iter().map(move |id| (s, id))) {
+        for (setting, choice) in board.settings().flat_map(|s| s.values(board.id).map(move |id| (s, id))) {
             let key = format!("{name}.menu.{}.{choice}", setting.menu());
             assert!(menus.contains_key(key.as_str()), "{key}");
         }

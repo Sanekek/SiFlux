@@ -23,7 +23,7 @@ pub enum EspUartMode {
 pub(crate) fn machine(id: &str) -> Option<&'static str> {
     match crate::boards::find(id)?.pins {
         Pins::Esp32(chip, _) => chip_name(chip),
-        Pins::Avr(_) | Pins::Esp8266(_) => None,
+        Pins::Avr(_) | Pins::Esp8266(_) | Pins::Added(_) => None,
     }
 }
 
@@ -556,7 +556,7 @@ mod tests {
 
     #[test]
     fn selected_machine_and_observer_files() {
-        for board in crate::boards::all() {
+        for board in crate::boards::fixed() {
             let expected = match board.pins {
                 Pins::Esp32(0, _) => Some("esp32"),
                 Pins::Esp32(2, _) => Some("esp32s2"),

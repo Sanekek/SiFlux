@@ -97,7 +97,7 @@ fn series_links_cannot_hide_dead_ends_or_supply_shorts() {
 
 #[test]
 fn avr_profiles_validate_gpio_bounds_and_aliases() {
-    for board in crate::boards::all() {
+    for board in crate::boards::fixed() {
         let Some(count) = gpio_count(board.id) else {
             assert!(esp_gpio(board.id).is_some());
             continue;
@@ -497,7 +497,7 @@ fn two_pull_graph(kind: &str, pin: u8) -> Value {
 
 #[test]
 fn circuits_name_the_board_and_its_family() {
-    for board in crate::boards::all() {
+    for board in crate::boards::fixed() {
         let kind = wiring_kind(board.id).unwrap();
         assert_eq!(wiring_board(&kind), Some(board.id));
         assert_eq!(wiring_family(&kind), Some(board.family()));
@@ -510,7 +510,7 @@ fn circuits_name_the_board_and_its_family() {
 
 #[test]
 fn boards_without_a_simulator_have_no_plan_but_wiring_checks() {
-    let boards: Vec<_> = crate::boards::all().filter(|b| !can_simulate(b.id)).collect();
+    let boards: Vec<_> = crate::boards::fixed().filter(|b| !can_simulate(b.id)).collect();
     assert_eq!(boards.len(), 3);
     for board in boards {
         let kind = wiring_kind(board.id).unwrap();
@@ -535,7 +535,7 @@ fn boards_without_a_simulator_have_no_plan_but_wiring_checks() {
 
 #[test]
 fn all_profiles_validate_gpio_modes_conflicts_and_invalid_pins() {
-    for board in crate::boards::all().filter(|b| can_simulate(b.id)) {
+    for board in crate::boards::fixed().filter(|b| can_simulate(b.id)) {
         let kind = wiring_kind(board.id).unwrap();
         let pfx = prefix(&kind);
         let label = |pin: u8| format!("{pfx}{pin}");
@@ -662,7 +662,7 @@ fn all_profiles_validate_gpio_modes_conflicts_and_invalid_pins() {
 #[test]
 fn all_profiles_enforce_esp_input_only_and_external_pulls() {
     let mut checked = 0;
-    for board in crate::boards::all() {
+    for board in crate::boards::fixed() {
         let Some((valid, outputs)) = esp_gpio(board.id) else { continue };
         let kind = wiring_kind(board.id).unwrap();
         let pfx = prefix(&kind);
@@ -822,7 +822,7 @@ fn esp_adc_mapping_matches_headers_for_each_chip_family_and_profile() {
     assert_eq!(mapped("esp32s3"), S3_ADC);
     assert_eq!(mapped("esp32c3"), C3_ADC);
     assert_eq!(mapped("esp32c6"), C6_ADC);
-    assert_eq!(crate::boards::all().filter(|b| b.family() == crate::boards::Family::Esp32).count(), 15);
+    assert_eq!(crate::boards::fixed().filter(|b| b.family() == crate::boards::Family::Esp32).count(), 15);
     // Small boards have the channels of their chip at the pins that they have.
     for (board, chip, count) in [
         ("c3-supermini", C3_ADC, 6),
@@ -844,7 +844,7 @@ fn esp_adc_mapping_matches_headers_for_each_chip_family_and_profile() {
 
 #[test]
 fn esp_adc_pins_and_channels_are_unique_valid_and_bidirectional() {
-    for board in crate::boards::all() {
+    for board in crate::boards::fixed() {
         let Some((valid, outputs)) = esp_gpio(board.id) else { continue };
         let table = mapped(board.id);
         let mut pins = BTreeSet::new();
@@ -934,7 +934,7 @@ fn esp_adc_mapping_rejects_invalid_endpoints_and_pin_shorts() {
 
 #[test]
 fn esp_adc_pins_remain_digital_and_input_only_rules_still_apply() {
-    for board in crate::boards::all() {
+    for board in crate::boards::fixed() {
         let Some((_, outputs)) = esp_gpio(board.id) else { continue };
         let kind = wiring_kind(board.id).unwrap();
         for (pin, mapping) in (0..=63u8).filter_map(|pin| esp_adc(board.id, pin).map(|adc| (pin, adc))) {
@@ -993,7 +993,7 @@ fn esp_adc_capabilities_separate_physical_mapping_from_driver_availability() {
     assert_eq!(esp_adc_capability("esp32c3", 64), None);
     assert_eq!(esp_adc_capability("nano", 0), None);
     assert_eq!(esp_adc_capability("unknown", 0), None);
-    for board in crate::boards::all() {
+    for board in crate::boards::fixed() {
         let Some((valid, _)) = esp_gpio(board.id) else { continue };
         for pin in 0..=63u8 {
             let mapped = esp_adc(board.id, pin);
@@ -1057,7 +1057,7 @@ fn pins_of_a_sketch_have_the_names_of_the_wiring_editor() {
     ] {
         assert_eq!(board_pin(board, written).as_deref(), name, "{board} {written}");
     }
-    for board in crate::boards::all() {
+    for board in crate::boards::fixed() {
         let kind = wiring_kind(board.id).unwrap();
         let labels = super::pins::labels(&kind);
         for written in (0..90).map(|n| n.to_string()).chain((0..20).map(|n| format!("A{n}"))) {
@@ -1271,7 +1271,7 @@ fn esp_gpio_direction_reports_input_only_and_bidirectional_pins() {
     assert_eq!(esp_gpio_direction("esp32", 64), None);
     assert_eq!(esp_gpio_direction("uno", 2), None);
     assert_eq!(esp_gpio_direction("unknown", 2), None);
-    for board in crate::boards::all() {
+    for board in crate::boards::fixed() {
         let Some((valid, outputs)) = esp_gpio(board.id) else { continue };
         for pin in 0..=63u8 {
             let expected = (valid & (1u64 << pin) != 0).then_some(if outputs & (1u64 << pin) == 0 {

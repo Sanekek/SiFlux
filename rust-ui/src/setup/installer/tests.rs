@@ -3,6 +3,8 @@ use crate::{
     libraries::{archive, item},
     tests::{Fixture, desktop, dialog_labels},
 };
+use ring::digest;
+use std::{thread, time::Duration};
 
 fn sha(bytes: &[u8]) -> String {
     digest::digest(&digest::SHA256, bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect()
@@ -35,6 +37,10 @@ fn setup_part(part: Part, root: &Path, supply: &[(Archive, Vec<u8>)], shared: &S
     install(part, root, &pins, shared, |archive, out| {
         Ok(out.write_all(&supply.iter().find(|(a, _)| a.path == archive.path).unwrap().1)?)
     })
+}
+
+fn take_away(part: Part, root: &Path) -> Result<()> {
+    stage::remove(&part.target(root), &Shared::default())
 }
 
 fn names(folder: &Path) -> Vec<String> {
@@ -92,8 +98,8 @@ fn a_failed_or_cancelled_setup_leaves_nothing() {
     assert!(error.to_string() == "Cannot get data.zip. offline" && names(base.path()).is_empty());
 
     // A crash can leave the unfinished folder. The next setup clears it.
-    fs::create_dir(base.path().join(STAGE)).unwrap();
-    fs::write(base.path().join(STAGE).join("half"), "x").unwrap();
+    fs::create_dir(base.path().join(stage::STAGE)).unwrap();
+    fs::write(base.path().join(stage::STAGE).join("half"), "x").unwrap();
     setup(&root, &supply(), &good).unwrap();
     assert!(!root.join("half").exists() && names(base.path()) == ["Uno"]);
 }
@@ -134,7 +140,7 @@ fn the_code_helper_joins_a_complete_compiler() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_board_family_joins_the_compiler_and_leaves_again() {
-    const ESP32: Part = Part::Compiler(Family::Esp32);
+    const ESP32: Part = Part::Esp32;
     let base = Fixture::new();
     // The name of the fixture has letters that the shell commands of this core cannot take.
     let plain = env::temp_dir().canonicalize().unwrap().join(format!("siflux-esp32-{}", std::process::id()));
@@ -177,27 +183,27 @@ fn a_board_family_joins_the_compiler_and_leaves_again() {
     {
         let dir = Dir::open(&root).unwrap();
         let _lock = dir.try_lock().unwrap();
-        assert!(error(remove(ESP32, &root, &good)).contains("in use"));
+        assert!(error(take_away(ESP32, &root)).contains("in use"));
     }
-    let mut job = Job::remove(ESP32, &root).unwrap();
+    let mut job = remove(ESP32, &root).unwrap();
     assert_eq!(job.removed, Some(ESP32));
     while !job.poll().unwrap() {
         thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(names(&root), before);
-    assert_eq!(error(remove(ESP32, &root, &good)), "It is already gone.");
+    assert_eq!(error(take_away(ESP32, &root)), "It is already gone.");
     fs::create_dir(plain.join("mine")).unwrap();
     std::os::unix::fs::symlink(plain.join("mine"), &esp32).unwrap();
-    assert!(error(remove(ESP32, &root, &good)).contains("not a folder from SiFlux"));
+    assert!(error(take_away(ESP32, &root)).contains("not a folder from SiFlux"));
     assert!(esp32.is_symlink() && plain.join("mine").is_dir());
-    assert!(error(remove(Part::BASE, &root, &good)).contains("needs the Arduino compiler"));
+    assert!(remove(Part::BASE, &root).err().unwrap().to_string().contains("needs the Arduino compiler"));
     assert!(root.join("ready").is_file());
 
     // Without a compiler from SiFlux it could be the folder of someone else.
     fs::remove_file(&esp32).unwrap();
     fs::create_dir(&esp32).unwrap();
     fs::rename(root.join("ready"), root.join("other")).unwrap();
-    assert!(error(remove(ESP32, &root, &good)).contains("ready is missing") && esp32.exists());
+    assert!(error(take_away(ESP32, &root)).contains("ready is missing") && esp32.exists());
     assert!(matches!(
         State::all(Ok(&root)),
         [State::Broken(_), State::Unusable(_), State::Unusable(_), State::Unusable(_)]
@@ -207,10 +213,10 @@ fn a_board_family_joins_the_compiler_and_leaves_again() {
 
     // What the compiler brings has to be there before anything downloads.
     fs::remove_dir(&esp32).unwrap();
-    fs::remove_dir_all(root.join(BUILTIN)).unwrap();
+    fs::remove_dir_all(root.join("data/packages/builtin")).unwrap();
     let result = install(ESP32, &root, &[core[0].0.clone()], &good, |_, _| panic!("a download"));
     assert!(error(result).contains("Cannot copy the tools"));
-    assert!(!root.join(STAGE).exists());
+    assert!(!root.join(stage::STAGE).exists());
     fs::remove_dir_all(plain).unwrap();
 }
 
@@ -224,10 +230,10 @@ fn tools_that_stopped_working_can_still_be_removed() {
     fs::create_dir(root.join("esp32")).unwrap();
     fs::write(root.join("esp32").join(packages::NOTE), packages::note(Family::Esp32)).unwrap();
     let mut status = Status::inspect(Ok(root.clone()));
-    status.chosen = Part::Compiler(Family::Esp32);
+    status.chosen = Part::Esp32;
     assert!(matches!(status.state(status.chosen), State::Broken(why) if why.contains("only plain letters")));
     assert!(status.can_remove() && status.missing().is_empty() && !status.ready(Family::Esp32));
-    remove(status.chosen, &root, &Shared::default()).unwrap();
+    take_away(status.chosen, &root).unwrap();
     assert!(!root.join("esp32").exists() && root.join("ready").exists());
 }
 
@@ -365,7 +371,7 @@ fn every_system_has_pins_for_all_programs() {
 #[cfg(target_os = "linux")]
 #[test]
 fn esp32_needs_nine_archives() {
-    let part = Part::Compiler(Family::Esp32);
+    let part = Part::Esp32;
     assert_eq!(part.download_list().matches("https://github.com/espressif/").count(), 9);
     assert_eq!(size(part.download_size()), "1.4 GB");
     assert_eq!(size(Part::BASE.download_size()), "74 MB");
@@ -392,7 +398,7 @@ fn installs_the_code_helper() {
 #[ignore = "network: downloads the ESP32 compiler into a SIFLUX_TOOLS that has the Arduino compiler"]
 fn installs_for_esp32() {
     let root = PathBuf::from(env::var_os("SIFLUX_TOOLS").expect("set SIFLUX_TOOLS to a folder with the compiler"));
-    let part = Part::Compiler(Family::Esp32);
+    let part = Part::Esp32;
     really_install(part, &root);
     assert!(matches!(State::of(part, &root), State::Ready));
 }
@@ -401,14 +407,14 @@ fn installs_for_esp32() {
 #[ignore = "network: downloads the ESP8266 compiler into a SIFLUX_TOOLS that has the Arduino compiler"]
 fn installs_for_esp8266() {
     let root = PathBuf::from(env::var_os("SIFLUX_TOOLS").expect("set SIFLUX_TOOLS to a folder with the compiler"));
-    let part = Part::Compiler(Family::Esp8266);
+    let part = Part::Esp8266;
     really_install(part, &root);
     assert!(matches!(State::of(part, &root), State::Ready));
 }
 
 fn really_install(part: Part, root: &Path) {
     let folder = env::var_os("SIFLUX_ARCHIVES").map(PathBuf::from);
-    let mut job = Job::install(vec![part], root, folder.as_deref()).unwrap();
+    let mut job = add(vec![part], root, folder.as_deref()).unwrap();
     let mut last = String::new();
     while !job.poll().unwrap() {
         let message = job.message();
@@ -418,5 +424,6 @@ fn really_install(part: Part, root: &Path) {
         }
         thread::sleep(Duration::from_millis(50));
     }
-    assert!(folder.is_some() || job.received() == job.size);
+    let [received, size] = job.progress();
+    assert!(folder.is_some() || received == size);
 }

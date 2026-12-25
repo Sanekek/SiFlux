@@ -35,7 +35,7 @@ original libraries (`.siflux-libraries`), the library catalog
 | Ctrl+N, Ctrl+Alt+N, Ctrl+Shift+N | New sketch, circuit, RGB example |
 | Ctrl+O, Ctrl+S, Ctrl+Shift+S | Open, save, save a copy |
 | Ctrl+B, F5, Shift+F5 | Build, run live, run a fixed check |
-| Ctrl+U | Upload review |
+| Ctrl+U | Upload review. For an added board: build and save the program |
 | Ctrl+P, Ctrl+Shift+P | Go to a file, find a command. A few letters are enough: `mdr` finds `motor_driver.cpp` |
 | Alt+1, Alt+2, Alt+3 (Cmd on macOS) | Show code, wiring, both |
 | Ctrl+Tab, Ctrl+W | Switch tab, close tab |
@@ -80,7 +80,8 @@ Shift+Alt+F work. It is clangd in its own process. Turn it off in Preferences.
 - It checks with another compiler than the build, so the two can disagree.
   **Build** decides.
 - It reads projects before you trust them, but never runs them. It ignores
-  settings that a project brings along, and on Linux it has no network.
+  settings that a project brings along, and on Linux it has no network. It does start
+  the compiler of the board, to learn where its headers are.
 - Its memory comes on top of SiFlux: about 80 MB for an AVR sketch, 350 MB for ESP8266
   and 650 MB for ESP32. It ends after 10 minutes without typing and gives that back.
 
@@ -115,6 +116,9 @@ of the module: **N16R8** means 16 MB of flash and 8 MB of PSRAM.
 - ESP32-CAM and Nano ESP32 always have PSRAM. Nano ESP32, NodeMCU-32S, DOIT, ESP8266
   and AVR boards have no settings.
 - SuperMini, XIAO and Nano ESP32 always have Serial on their USB.
+
+**More boards…** below the list leads to [boards from Arduino's list or a
+link](setup.md#more-boards). They have the settings that their maker gave them.
 
 Every project remembers its board and settings in `siflux.json`. A circuit has a
 board of its own, which counts more. Without either, a project opens with the board

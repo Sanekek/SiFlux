@@ -78,7 +78,7 @@ pub(super) fn chip(kind: &str) -> Chip {
         }
         Some(Pins::Avr(Layout::Mega)) => AVR[1],
         Some(Pins::Avr(Layout::Leonardo | Layout::Micro)) => AVR[2],
-        Some(Pins::Avr(Layout::Standard | Layout::Eight)) | None => AVR[0],
+        Some(Pins::Avr(Layout::Standard | Layout::Eight) | Pins::Added(_)) | None => AVR[0],
     };
     // The datasheets promise output levels up to 20 mA at 5 V and 10 mA at 3 V.
     let recommended = if low_voltage(kind) { 0.01 } else { 0.02 };
@@ -112,7 +112,7 @@ pub fn reads_high(kind: &str, volts: f64) -> Option<bool> {
     // From the DC characteristics in the datasheets of the chips.
     let (low, high) = match wiring_family(kind) {
         Some(Family::Esp32 | Family::Esp8266) => (0.25, 0.75),
-        Some(Family::Avr) | None => (0.3, 0.6),
+        Some(Family::Avr | Family::Added) | None => (0.3, 0.6),
     };
     let share = volts / supply;
     if share >= high { Some(true) } else { (share <= low).then_some(false) }
@@ -123,7 +123,7 @@ pub(super) fn rail(kind: &str, pin: &str) -> Option<Limit> {
     let id = wiring_board(kind)?;
     let documented: &[&str] = match wiring_family(kind)? {
         Family::Avr => &["uno", "nano", "mega", "leonardo", "micro", "diecimila"],
-        Family::Esp32 | Family::Esp8266 => &[],
+        Family::Esp32 | Family::Esp8266 | Family::Added => &[],
     };
     if !documented.iter().any(|name| id.starts_with(name)) {
         return None;

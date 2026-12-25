@@ -181,7 +181,7 @@ fn check_failures(id: &str) {
     let root = std::path::PathBuf::from(std::env::var_os("SIFLUX_TOOLS").unwrap());
     let core = root.join("esp8266/data/packages/esp8266/hardware/esp8266/3.1.2");
     let menus = std::fs::read_to_string(core.join("boards.txt")).unwrap();
-    for board in crate::boards::all().filter(|board| board.family() == Family::Esp8266) {
+    for board in crate::boards::fixed().filter(|board| board.family() == Family::Esp8266) {
         let name = board.fqbn().rsplit(':').next().unwrap().to_owned();
         let menu = format!("{name}.menu.eesz.");
         // The first of a menu is what a build without settings gets.

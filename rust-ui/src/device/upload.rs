@@ -71,6 +71,10 @@ impl App {
         if self.monitor.busy() || self.upload_busy() || !self.agent.ready() || !self.finish_fields() {
             return;
         }
+        if self.saves_program() {
+            self.ask_program(ctx);
+            return;
+        }
         if self.monitor.release_physical() {
             self.notice = "Released serial monitor before upload.".into();
         }
@@ -151,6 +155,13 @@ impl App {
                 }
                 if self.stale() || self.monitor.source.is_none() {
                     self.notice = "Project or board changed. Start a new upload.".into();
+                    return;
+                }
+                if self.saves_program() {
+                    // The build says itself what went wrong.
+                    if !self.monitor.program.is_empty() {
+                        self.ask_program(ctx);
+                    }
                     return;
                 }
                 let Some(firmware) = self.monitor.firmware.clone() else {

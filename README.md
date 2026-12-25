@@ -7,6 +7,8 @@ wiring changes for you to review.
 
 - **Edit and build** multi-file sketches for 19 AVR, 15 ESP32 and 3 ESP8266 boards,
   with errors and completion while you type.
+- **Add more boards**, such as Raspberry Pi Pico, Uno R4 or STM32, from Arduino's list
+  or a link of their maker. SiFlux builds for them and saves the program as a file.
 - **See code and wiring together.** Point at a pin in one and it lights up in the
   other.
 - **Simulate** buttons, LEDs, serial and analog inputs for AVR and ESP32.
@@ -46,7 +48,7 @@ so only trust code you have read.
 | --- | --- |
 | [Desktop guide](docs/desktop.md) | Sketchbook, shortcuts, code helper, circuits, libraries |
 | [Simulation](docs/simulation.md) | Boards, wiring rules, analog, limits |
-| [Setup](docs/setup.md) | Toolchains, offline install, ESP32, ESP8266 |
+| [Setup](docs/setup.md) | Toolchains, offline install, ESP32, ESP8266, more boards |
 | [Assistant](docs/assistant.md) | Backends, privacy, MCP bridge |
 | [Physical boards](docs/hardware.md) | Uploads, serial monitor, recovery |
 | [Command line](docs/cli.md) | `embedded-lab`, scoring, repair sessions |

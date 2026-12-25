@@ -192,6 +192,8 @@ impl App {
             libraries: Default::default(),
             catalog: Default::default(),
         };
+        // Preferences and projects can name one of these.
+        setup::load_added_boards();
         if let Err(e) = app.restore_preferences() {
             app.ai_disabled = true;
             app.notice = format!("Preferences unavailable, AI disabled. {e}");
@@ -470,7 +472,22 @@ impl App {
     }
     /// Whether a setup still works. Closing SiFlux would throw away what it did.
     pub fn in_setup(&mut self) -> bool {
-        if let Some(Dialog::Setup(status)) = &mut self.dialog { status.stays_open() } else { false }
+        match &mut self.dialog {
+            Some(Dialog::Setup(status)) => status.stays_open(),
+            Some(Dialog::MoreBoards(window)) => window.stays_open(),
+            _ => false,
+        }
+    }
+    /// Boards were added or removed. Look up those that are in use again.
+    pub fn boards_changed(&mut self) {
+        let boards = [&mut self.project.board, &mut self.clean.board, &mut self.assumed_board];
+        for board in boards.into_iter().flatten().chain([&mut self.sketch_board]) {
+            if board.family() == Family::Added
+                && let Ok(now) = board.to_string().parse()
+            {
+                *board = now;
+            }
+        }
     }
     /// Whether the tools for a board are there. If not, this opens the setup.
     pub fn has_tools(&mut self, board: Board) -> Result<bool> {
@@ -520,7 +537,7 @@ impl App {
             return;
         }
         if idle && plain(Key::U) {
-            self.on_board = true;
+            self.on_board |= !self.saves_program();
             self.ask_upload(ctx);
             return;
         }

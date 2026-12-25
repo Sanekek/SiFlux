@@ -1,7 +1,7 @@
 //! Arduino's library catalog: the signed index, search, versions and
 //! dependencies. Nothing here touches the network; see `net`.
 pub(crate) mod net;
-mod signature;
+pub mod signature;
 mod view;
 
 use crate::Result;

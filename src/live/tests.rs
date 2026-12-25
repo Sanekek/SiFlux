@@ -4,7 +4,7 @@ use super::*;
 fn build_profiles() {
     let mut ids = std::collections::BTreeSet::new();
     let mut targets = std::collections::BTreeSet::new();
-    for board in crate::boards::all() {
+    for board in crate::boards::fixed() {
         assert!(ids.insert(board.id));
         assert!(targets.insert(board.fqbn()));
         assert_eq!(board.args(&[])[5..7], ["--fqbn".into(), board.fqbn()]);
@@ -12,6 +12,7 @@ fn build_profiles() {
             Family::Avr => "arduino:avr:",
             Family::Esp32 => "esp32:esp32:",
             Family::Esp8266 => "esp8266:esp8266:",
+            Family::Added => unreachable!(),
         };
         assert!(board.fqbn().starts_with(start));
         assert_eq!(

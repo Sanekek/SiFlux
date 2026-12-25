@@ -5,6 +5,7 @@ use crate::{
     theme::{self, INK, MUTED, TEAL, dialog_button, dialog_header, text},
 };
 use eframe::egui::*;
+use embedded_lab::desktop::Family;
 
 impl App {
     pub(super) fn build_dialog(&mut self, ui: &mut Ui, snapshot: &Snapshot, error: &mut Option<String>) -> bool {
@@ -44,7 +45,11 @@ impl App {
         } else {
             "Build only"
         };
-        let operation = if snapshot.for_upload { "Build for upload review" } else { operation };
+        let operation = match (snapshot.for_upload, snapshot.board.family()) {
+            (true, Family::Added) => "Build and save the program",
+            (true, _) => "Build for upload review",
+            _ => operation,
+        };
         ui.set_width(496.);
         ui.spacing_mut().item_spacing = vec2(8., 0.);
         let header = dialog_header(ui, 496., 41.);

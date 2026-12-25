@@ -125,7 +125,7 @@ impl App {
             // The newer compiler counts what is on screen, the older one bytes.
             let at = match board.family() {
                 Family::Esp32 => at_column(code, column - 1, 8),
-                Family::Avr | Family::Esp8266 => {
+                Family::Avr | Family::Esp8266 | Family::Added => {
                     (0..column.min(code.len() + 1)).rev().find(|at| code.is_char_boundary(*at)).unwrap_or_default()
                 }
             };

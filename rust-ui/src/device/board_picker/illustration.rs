@@ -20,7 +20,7 @@ pub(super) fn show(ui: &mut Ui, model: Board, height: f32) {
     }
     let id = model.id;
     let esp = match model.family() {
-        Family::Avr => false,
+        Family::Avr | Family::Added => false,
         Family::Esp32 | Family::Esp8266 => true,
     };
     let size = match id {
@@ -51,6 +51,16 @@ pub(super) fn show(ui: &mut Ui, model: Board, height: f32) {
         return;
     }
     p.rect(board, 3., PCB, Stroke::new(1_f32, EDGE), StrokeKind::Inside);
+    if model.family() == Family::Added {
+        // Its real shape is not known.
+        for j in 0..12 {
+            for y in [8., h - 8.] {
+                pad(at(9. + j as f32 * (w - 18.) / 11., y));
+            }
+        }
+        chip(&p, board.center(), 30.);
+        return;
+    }
     let wide = matches!(id, "uno" | "leonardo" | "mega2560" | "diecimila");
     let usb_width = if esp || id == "leonardo" {
         21.

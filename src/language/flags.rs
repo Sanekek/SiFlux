@@ -67,15 +67,22 @@ fn parse(output: &str, data: &Path, work: &Path) -> Result<Flags> {
         Ok(for_reading(args, &work.to_string_lossy()))
     };
     let mut bundled = Vec::new();
-    let libraries = Path::new(get("runtime.platform.path")?).join("libraries");
-    if libraries.is_dir() {
+    // A board can use the core of someone else, with its libraries.
+    let mut platforms = vec![get("runtime.platform.path")?, get("build.core.platform.path")?];
+    platforms.dedup();
+    for libraries in platforms.into_iter().map(|platform| Path::new(platform).join("libraries")) {
+        if !libraries.is_dir() {
+            continue;
+        }
+        let mut folders = Vec::new();
         for item in fs::read_dir(libraries)? {
             let folder = item?.path();
             let source = folder.join("src");
             let folder = if source.is_dir() { source } else { folder };
-            bundled.extend(folder.to_str().map(|folder| format!("-I{folder}")));
+            folders.extend(folder.to_str().map(|folder| format!("-I{folder}")));
         }
-        bundled.sort();
+        folders.sort();
+        bundled.extend(folders);
     }
     Ok(Flags { cpp: command("recipe.cpp.o.pattern")?, c: command("recipe.c.o.pattern")?, bundled })
 }
@@ -99,9 +106,10 @@ fn for_reading(args: Vec<String>, work: &str) -> Vec<String> {
 }
 
 /// GCC takes narrow values, attributes that Clang does not know, and a section that differs between the
-/// declaration and the function, as `IRAM_ATTR` makes it. Without the last one, Clang falls back to headers
-/// of this computer.
-const FOR_CLANG: [&str; 4] = ["-Wno-c++11-narrowing", "-Wno-unknown-attributes", "-Wno-section", "-nostdlibinc"];
+/// declaration and the function, as `IRAM_ATTR` makes it. Without `-nostdlibinc`, Clang falls back to headers
+/// of this computer. The headers of some boards have so many errors for Clang alone that it would stop there.
+const FOR_CLANG: [&str; 5] =
+    ["-Wno-c++11-narrowing", "-Wno-unknown-attributes", "-Wno-section", "-nostdlibinc", "-ferror-limit=0"];
 
 /// Split a command. Its quotes only count at the start of an argument, unlike those of a file with
 /// arguments, where a backslash also takes the meaning from the next sign.
@@ -152,7 +160,7 @@ mod tests {
     fn a_recipe_becomes_a_command_for_reading() {
         let base = std::env::temp_dir().join(live::new_id("flags µ").unwrap());
         let (data, work) = (base.join("data"), base.join("work"));
-        for folder in ["platform/libraries/Wire/src", "platform/libraries/EEPROM", "flags"] {
+        for folder in ["own/libraries/Wire/src", "own/libraries/EEPROM", "other/libraries/SPI", "flags"] {
             fs::create_dir_all(data.join(folder)).unwrap();
         }
         fs::write(data.join("flags/defines"), "-DVERSION=\\\"5\\\"").unwrap();
@@ -163,7 +171,7 @@ mod tests {
             )
         };
         let output = format!(
-            "build.core.path={d}/core\nbuild.variant.path={d}/variant\nruntime.platform.path={d}/platform\nrecipe.cpp.o.pattern={}\nrecipe.c.o.pattern={}\n",
+            "build.core.path={d}/core\nbuild.variant.path={d}/variant\nruntime.platform.path={d}/own\nbuild.core.platform.path={d}/other\nrecipe.cpp.o.pattern={}\nrecipe.c.o.pattern={}\n",
             recipe("g++"),
             recipe("gcc")
         );
@@ -178,7 +186,12 @@ mod tests {
         assert_eq!((flags.cpp, flags.c), (expected("g++"), expected("gcc")));
         // As paths, because Windows takes both slashes.
         let bundled: Vec<_> = flags.bundled.iter().map(|arg| Path::new(arg.strip_prefix("-I").unwrap())).collect();
-        assert_eq!(bundled, ["EEPROM", "Wire/src"].map(|name| data.join("platform/libraries").join(name)));
+        assert_eq!(
+            bundled,
+            ["own/libraries/EEPROM", "own/libraries/Wire/src", "other/libraries/SPI"].map(|name| data.join(name))
+        );
+        let same = parse(&output.replace(&format!("{d}/other"), &format!("{d}/own")), &data, &work).unwrap();
+        assert_eq!(same.bundled, flags.bundled[..2]);
         assert!(parse("", &data, &work).unwrap_err().to_string().contains("build.core.path"));
         fs::remove_dir_all(base).unwrap();
     }

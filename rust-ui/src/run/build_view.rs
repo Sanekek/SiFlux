@@ -276,9 +276,12 @@ fn show_idle(ui: &mut Ui, wiring: bool) {
     }
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 12.;
-        for (key, desc) in
-            [("Ctrl+B", "Build sketch"), ("F5", "Run simulator"), ("Ctrl+U", "Flash board"), ("Shift+F5", "Check")]
-        {
+        for (key, desc) in [
+            ("Ctrl+B", "Build sketch"),
+            ("F5", "Run live"),
+            ("Ctrl+U", "Program for the board"),
+            ("Shift+F5", "Check"),
+        ] {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.;
                 Frame::NONE

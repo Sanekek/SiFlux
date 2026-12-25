@@ -96,8 +96,8 @@ impl Devices {
                     centimeters: start.into(),
                     edge: None,
                 }),
-                Device::LedMatrix { clock, select, data, grid } => {
-                    matrices.push((id, Matrix::new([clock, select, data], grid.modules())));
+                Device::LedMatrix { clock, select, data, ref grid } => {
+                    matrices.push((id, Matrix::new([clock, select, data], grid.places().len())));
                 }
             }
         }

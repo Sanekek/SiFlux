@@ -65,7 +65,7 @@ impl Part {
         }
         let bounds = match kind {
             symbol::MATRIX => {
-                let r = symbol::matrix_bounds(grid(Some(&comp["value"])));
+                let r = symbol::matrix_bounds(grid(Some(&comp["value"])).as_ref());
                 Rect::from_two_pos(map(r.left(), r.top()), map(r.right(), r.bottom()))
             }
             _ if id == "uno" => Rect::from_two_pos(map(-79., -half), map(79., half)),

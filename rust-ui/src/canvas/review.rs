@@ -135,6 +135,8 @@ impl Review {
                     if old.is_empty() { "—" } else { &old },
                     if new.is_empty() { "—" } else { &new }
                 ));
+            } else if a["value"] != b["value"] {
+                details.push("modules rearranged".into());
             }
             let (old, new) = (start(a), start(b));
             if old != new {

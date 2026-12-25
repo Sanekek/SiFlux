@@ -713,7 +713,7 @@ impl eframe::App for App {
         self.poll_catalog(ctx);
         self.hear_helper();
         let free = self.dialog.is_none() && self.agent.pending.is_none() && self.palette.is_none();
-        if free && !self.canvas.choosing_pin() {
+        if free && !self.canvas.asks() {
             self.shortcuts(ctx);
         }
         self.layout(ctx);

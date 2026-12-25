@@ -5,7 +5,7 @@ pub mod load;
 mod parts;
 mod pins;
 mod proposal;
-pub use grid::Grid;
+pub use grid::{Grid, Place, Rows};
 use parts::*;
 pub use parts::{Handle, Start, handle, part_active, unit};
 pub use pins::*;
@@ -109,7 +109,8 @@ fn component(kind: &str) -> (&str, Option<Property>) {
         "DC motor" => ("DC motor", Some(Property::Ohms(30))),
         "Zener diode" => ("Zener diode", Some(Property::Millivolts(5100))),
         "LED matrix" => {
-            ("LED matrix", Some(Property::Grid(Grid { rows: 1, columns: 4, snake: false, top: false })))
+            let row = Rows { rows: 1, columns: 4, snake: false, top: false };
+            ("LED matrix", Some(Property::Grid(row.into())))
         }
         _ => (kind, None),
     }

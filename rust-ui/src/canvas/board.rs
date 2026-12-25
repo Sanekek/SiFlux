@@ -468,8 +468,9 @@ impl Canvas {
             && self.info["pin_aliases"] == other.info["pin_aliases"]
     }
 
-    pub(crate) fn choosing_pin(&self) -> bool {
-        self.picker.is_some()
+    /// Whether a dialog of the wiring is open.
+    pub(crate) fn asks(&self) -> bool {
+        self.picker.is_some() || self.arranger.is_some()
     }
 
     pub(super) fn pin_dialog(&mut self, ctx: &Context, g: &mut Value) {

@@ -170,10 +170,10 @@ start. The part is a grid of FC-16 modules: 8×8 red LEDs with a MAX7219 each.
 
 Its size is rows x columns, so `1x4` is the usual row of four and `2x4` two of them,
 with up to 32 modules. Data enters on the right, where the pins are, and runs to the
-left. With several rows, **Rows** says how the next one is connected, and the canvas
+left. With several rows, **Order** says how the next one is connected, and the canvas
 numbers the modules in the order of the data:
 
-| Rows | Next row | For example |
+| Order | Next row | For example |
 | --- | --- | --- |
 | Straight | Starts on the right again, all modules upright | MD_MAXPanel, `zigzag` in ESPHome |
 | Snake | Starts where the last one ends, upside down | MD_Parola with `PA_FLIP_UD` and `PA_FLIP_LR`, `snake` in ESPHome |
@@ -181,6 +181,19 @@ numbers the modules in the order of the data:
 Both start with the bottom row, as MD_Parola and MD_MAXPanel do, or with the top row.
 Some guides call straight rows zig-zag, after the wire from the end of a row to the
 start of the next.
+
+**Custom…** is for any other shape. Drag the modules to where they are on your desk and
+click those that are sideways or upside down. A run then shows the picture in this shape,
+so you can see whether your sketch has the order and the turns of your modules right. The
+pins stay on the right, beside module 0. A project saves such a shape as a map:
+
+```json
+"MATRIX1": {"grid": ". 4> . . / 3 2 1 0"}
+```
+
+Rows are from top to bottom. A number is a module in the order of the data, from 0, and
+a dot is an empty place. After the number, `>`, `v` or `<` says that the top of the
+module points right, down or left.
 
 Connect VCC to 5V, GND to GND, and CLK, CS and DIN to digital pins. Any three work
 with `shiftOut()`. For the SPI library, CLK goes to SCK and DIN to MOSI: D13 and D11

@@ -1,9 +1,10 @@
 use crate::{Result, run::Contacts, theme::*};
 use eframe::egui::*;
-use embedded_lab::desktop::{Family, Grid, Sample, Start};
+use embedded_lab::desktop::{Family, Grid, Rows, Sample, Start};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod arrange;
 mod board;
 mod buzzer;
 mod circuit;
@@ -99,6 +100,7 @@ pub struct Canvas {
     trace: trace::Trace,
     menu: Option<CanvasMenu>,
     picker: Option<board::Picker>,
+    arranger: Option<arrange::Arranger>,
     diagram: Diagram,
     routes: Routes,
     preview: Option<((Vec2, u64), Diagram, Routes)>,
@@ -435,7 +437,8 @@ impl Canvas {
             let corner = (center - offset).to_pos2();
             let mut slot = Rect::from_min_size(corner, vec2(146., 78.)).expand2(vec2(32., 28.));
             if kind == symbol::MATRIX {
-                slot = slot.union(symbol::matrix_bounds(value::grid(value)).translate(center).expand(28.));
+                slot =
+                    slot.union(symbol::matrix_bounds(value::grid(value).as_ref()).translate(center).expand(28.));
             }
             if self.diagram.parts.values().all(|p| !p.body().intersects(slot)) {
                 break;
@@ -583,13 +586,13 @@ impl Canvas {
         change(self, &mut next);
         self.commit(g, next);
     }
-    /// Another size of the selected LED matrices, or another order of their rows.
-    fn change_grids(&mut self, g: &mut Value, change: impl Fn(Grid) -> Grid) {
+    /// Another size of the selected LED matrices, or another order of their modules.
+    fn change_grids(&mut self, g: &mut Value, change: impl Fn(&Grid) -> Grid) {
         let mut last = None;
         self.edit(g, |canvas, next| {
             for id in &canvas.selected {
                 if let Some(old) = value::grid(Some(&canvas.info["components"][id]["value"])) {
-                    let new = json!({"grid":change(old)});
+                    let new = json!({"grid":change(&old)});
                     next["version"] = json!(2);
                     next["properties"][id] = new.clone();
                     last = Some(new);
@@ -600,12 +603,14 @@ impl Canvas {
             self.shelf.remember(symbol::MATRIX, last);
         }
     }
-    /// What was chosen or typed for the selected parts. The order of the rows of an LED matrix stays.
+    /// What was chosen or typed for the selected parts. Another size of an LED matrix keeps the order of
+    /// regular rows.
     fn change_field(&mut self, g: &mut Value, kind: &str, s: &str) {
-        match s.parse::<Grid>() {
-            Ok(new) if kind == symbol::MATRIX && new.to_string() == new.size() => {
-                self.change_grids(g, |old| Grid { rows: new.rows, columns: new.columns, ..old });
-            }
+        let size = s.parse::<Grid>().ok().and_then(|grid| grid.rows());
+        match size {
+            Some(new) if kind == symbol::MATRIX && !(new.snake || new.top) => self.change_grids(g, |old| {
+                old.rows().map_or(new, |old| Rows { rows: new.rows, columns: new.columns, ..old }).into()
+            }),
             _ => self.change_value(g, kind, s),
         }
     }
@@ -995,6 +1000,7 @@ impl Canvas {
         self.preview = None;
         self.placement = None;
         self.picker = None;
+        self.arranger = None;
         self.pending = None;
         self.error.clear();
     }
@@ -1081,7 +1087,10 @@ impl Canvas {
             let value = part.value.contains(pt);
             let comp = &self.info["components"][&id];
             let prop = property(comp["kind"].as_str().unwrap_or_default());
-            if double && id != "uno" && (part.name.contains(pt) || value && prop.is_some()) {
+            let grid = value::grid(Some(&comp["value"])).filter(|grid| double && value && grid.rows().is_none());
+            if let Some(grid) = grid {
+                self.arranger = Some(arrange::Arranger::new(&grid));
+            } else if double && id != "uno" && (part.name.contains(pt) || value && prop.is_some()) {
                 let text = if value { prop.map(|q| q.display(comp)).unwrap_or_default() } else { id.clone() };
                 self.inline = Some(Inline { id: id.clone(), text, value, focus: true });
                 selection.clear();
@@ -1279,7 +1288,7 @@ impl Canvas {
         let toggle = mods.ctrl || mods.shift;
         let space = ui.input(|i| i.key_down(Key::Space));
         let canceled = ui.input(|i| i.key_pressed(Key::Escape) || i.events.contains(&Event::WindowFocused(false)));
-        let editing = self.inline.is_some() || self.picker.is_some();
+        let editing = self.inline.is_some() || self.asks();
         if running {
             self.live_controls(ui, &response, &view, contacts);
         }
@@ -1464,6 +1473,7 @@ impl Canvas {
             self.edit_label(ui, g, view);
         }
         self.pin_dialog(ui.ctx(), g);
+        self.arrange_dialog(ui.ctx(), g);
         if response.clicked() || response.drag_stopped() || response.secondary_clicked() {
             ui.ctx().request_repaint();
         }

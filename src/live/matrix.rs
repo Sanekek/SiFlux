@@ -20,10 +20,14 @@ pub struct Module {
 }
 
 impl Module {
-    /// How it looks when it is turned by 180°.
-    pub fn turned(mut self) -> Self {
-        self.rows.reverse();
-        self.rows = self.rows.map(u8::reverse_bits);
+    /// How it looks after quarter turns clockwise.
+    pub fn turned(mut self, turns: u8) -> Self {
+        for _ in 0..turns % 4 {
+            // The lowest row becomes the column on the left.
+            let old = self.rows;
+            self.rows =
+                std::array::from_fn(|n| old.iter().rev().fold(0, |row, &from| row << 1 | from >> (7 - n) & 1));
+        }
         self
     }
 }

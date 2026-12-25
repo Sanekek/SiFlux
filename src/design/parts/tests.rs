@@ -302,7 +302,12 @@ const MATRIX: [&str; 5] =
 fn led_matrices_share_clock_and_data_but_not_cs() {
     let mut graph = circuit(&[("a", "LED matrix")], &MATRIX);
     assert_eq!(plan(&graph)["devices"], json!({"a":{"CLK":13,"CS":10,"DIN":11,"grid":"1x4"}}));
-    for (written, grid) in [("1x1", "1x1"), ("2×4 top snake", "2x4 snake top"), ("1x8 snake", "1x8")] {
+    for (written, grid) in [
+        ("1x1", "1x1"),
+        ("2×4 top snake", "2x4 snake top"),
+        ("1x8 snake", "1x8"),
+        (". 2> . / . 1 0", "2> . / 1 0"),
+    ] {
         graph["properties"] = json!({"a":{"grid":written}});
         assert_eq!(plan(&graph)["devices"]["a"]["grid"], grid);
         assert_eq!(check(&graph)["graph"]["properties"]["a"]["grid"], grid);

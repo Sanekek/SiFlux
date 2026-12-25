@@ -139,9 +139,18 @@ fn many_bright_leds_need_more_than_usb() {
 }
 
 #[test]
-fn a_turned_module_shows_everything_the_other_way_round() {
+fn a_turned_module_shows_everything_turned() {
+    // Two dots below the corner at the top left, and half of a row at the bottom right.
     let module = Module { rows: [0x80, 0xc0, 0, 0, 0, 0, 0, 0x0f], brightness: 0.5 };
-    let turned = module.turned();
-    assert_eq!(turned.rows, [0xf0, 0, 0, 0, 0, 0, 0x03, 0x01]);
-    assert_eq!(turned.turned(), module);
+    for (turns, rows) in [
+        (0, module.rows),
+        // The corner is at the top right, and the half row on the left.
+        (1, [0x03, 0x02, 0, 0, 0x80, 0x80, 0x80, 0x80]),
+        (2, [0xf0, 0, 0, 0, 0, 0, 0x03, 0x01]),
+        (3, [0x01, 0x01, 0x01, 0x01, 0, 0, 0x40, 0xc0]),
+        (4, module.rows),
+    ] {
+        assert_eq!(module.turned(turns), Module { rows, ..module }, "{turns}");
+        assert_eq!(module.turned(turns).turned(4 - turns), module);
+    }
 }

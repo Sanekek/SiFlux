@@ -121,7 +121,12 @@ impl Property {
                 .unwrap_or_default()
                 .to_owned()
         } else if self.key == "grid" {
-            value.as_str().unwrap_or_default().to_owned()
+            // A map would be too long.
+            grid(Some(&component["value"])).map_or_else(String::new, |grid| match grid.size() {
+                _ if grid.rows().is_some() => grid.to_string(),
+                (rows, columns) if grid.full() => format!("{rows}x{columns} custom"),
+                _ => "custom".into(),
+            })
         } else {
             value.as_u64().map(|n| self.format(n)).unwrap_or_default()
         }
@@ -163,7 +168,10 @@ fn exact_si_values_and_noneditable_hints() {
     for (s, grid) in [("1x4", "1x4"), (" 4 X 2 ", "4x2"), ("2×4 snake", "2x4 snake")] {
         assert_eq!(matrix.read(s).unwrap(), json!({"grid":grid}), "{s}");
     }
-    for s in ["4", "", "8x8", "0x1", "4 modules"] {
+    for (map, shown) in [("0 1", "1x2 custom"), ("1 . / . 0", "custom"), ("1 0", "1x2")] {
+        assert_eq!(matrix.display(&json!({"value":matrix.read(map).unwrap()})), shown);
+    }
+    for s in ["4", "", "8x8", "0x1", "4 modules", "0 0"] {
         assert!(matrix.read(s).is_err(), "{s}");
     }
     assert_eq!(property("Capacitor").unwrap().converted("2200").unwrap(), "2.2 nF");

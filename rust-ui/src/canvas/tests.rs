@@ -313,3 +313,27 @@ fn the_pin_mode_fits_between_the_icons_beside_the_code() {
     let (_, rect, clip) = crate::tests::text_shapes(output).find(|(text, ..)| text == "Use digital").unwrap();
     assert!(rect.height() < 20. && clip.contains_rect(rect), "{rect} in {clip}");
 }
+
+#[test]
+fn an_led_matrix_shows_each_module_where_it_stands() {
+    use embedded_lab::desktop::matrix::Module;
+    // Only the dot at the top left of every module is lit.
+    let module = Module { rows: [0x80, 0, 0, 0, 0, 0, 0, 0], brightness: 1. };
+    for (deg, first, others) in [
+        (0, pos2(390., 458.), [pos2(378., 362.), pos2(294., 638.)]),
+        // The whole part is turned too.
+        (180, pos2(610., 542.), [pos2(622., 638.), pos2(706., 362.)]),
+    ] {
+        let output = Context::default().run(RawInput::default(), |ctx| {
+            let p = ctx.layer_painter(LayerId::background());
+            let grid = "1> . / . 0 / 2< .".parse().ok();
+            let state = symbol::State { grid, modules: vec![module; 3], ..Default::default() };
+            symbol::draw(&p, pos2(500., 500.), symbol::MATRIX, 1., deg, state);
+        });
+        let lit = output.shapes.iter().filter_map(|shape| match &shape.shape {
+            Shape::Circle(circle) if circle.fill == rgb(0xff5548) => Some(circle.center),
+            _ => None,
+        });
+        assert_eq!(lit.collect::<Vec<_>>(), [&[first][..], &others].concat(), "{deg}");
+    }
+}

@@ -46,15 +46,26 @@ pub fn tall(kind: &str) -> bool {
 pub const MATRIX: &str = "LED matrix";
 /// The side of a module, with its 8 × 8 LEDs.
 const MODULE: f32 = 96.;
-/// Where the modules begin, left of the names of the terminals.
-const EDGE: f32 = -20.;
+/// How far the board of a module reaches beyond its LEDs.
+const RIM: f32 = 6.;
+/// The names of the terminals of an LED matrix.
+const HEADER: Rect = Rect { min: pos2(-20., -MODULE / 2. - RIM), max: pos2(20., MODULE / 2. + RIM) };
 
-/// The body of an LED matrix and its leads. The terminals are beside the row that gets the data first.
-pub fn matrix_bounds(grid: Option<Grid>) -> Rect {
+/// The modules of an LED matrix, in the order of the data. The terminals are on the right, beside the
+/// first one.
+fn modules(grid: &Grid) -> impl Iterator<Item = Rect> {
+    let ((_, columns), first) = (grid.size(), grid.places()[0].row);
+    grid.places().iter().map(move |place| {
+        let right = HEADER.left() - f32::from(columns - 1 - place.column) * MODULE;
+        let middle = f32::from(place.row - first) * MODULE;
+        Rect::from_center_size(pos2(right - MODULE / 2., middle), Vec2::splat(MODULE))
+    })
+}
+
+/// The body of an LED matrix and its leads.
+pub fn matrix_bounds(grid: Option<&Grid>) -> Rect {
     let Some(grid) = grid else { return Rect::ZERO };
-    let (left, more) = (EDGE - f32::from(grid.columns) * MODULE, f32::from(grid.rows - 1) * MODULE);
-    let (up, down) = if grid.top { (0., more) } else { (more, 0.) };
-    Rect::from_min_max(pos2(left, -60. - up), pos2(lead(MATRIX), 60. + down))
+    modules(grid).fold(HEADER.with_max_x(lead(MATRIX)), |all, module| all.union(module.expand(RIM)))
 }
 
 /// The side and height of a terminal of a tall part.
@@ -144,7 +155,7 @@ fn example(kind: &str, value: Option<&Value>) -> (State, f32) {
         return (state, 0.);
     }
     state.grid = "1x1".parse().ok();
-    let middle = matrix_bounds(state.grid).center().x;
+    let middle = matrix_bounds(state.grid.as_ref()).center().x;
     (state, middle)
 }
 /// A small drawing around `center`. `value` colors an LED.
@@ -174,6 +185,12 @@ pub fn labeled(p: &Painter, center: Pos2, kind: &str, value: Option<&Value>) {
         };
         text(p, at + shift, align, name, if tall { 10.5 } else { 12. }, rgb(0xbdc1c6));
     }
+}
+/// A text around `center`, turned clockwise.
+pub fn turned_text(p: &Painter, center: Pos2, text: &str, size: f32, ink: Color32, angle: f32) {
+    let galley = p.layout_no_wrap(text.to_owned(), FontId::monospace(size), ink);
+    let start = center - emath::Rot2::from_angle(angle) * galley.size() * 0.5;
+    p.add(epaint::TextShape::new(start, galley, ink).with_angle(angle));
 }
 pub fn draw(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, state: State) {
     paint(p, mid, kind, z, deg, lead(kind), state);
@@ -322,25 +339,30 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
                 line(20., y, span, y);
             }
             let Some(grid) = grid else { return };
-            let r = matrix_bounds(Some(grid)).with_max_x(20.);
-            let body = Rect::from_two_pos(point(r.left(), r.top()), point(r.right(), r.bottom()));
-            p.rect(body, 0., rgb(0x1a1b1e), ink, StrokeKind::Middle);
+            let place = |r: Rect| Rect::from_two_pos(point(r.left(), r.top()), point(r.right(), r.bottom()));
+            // Wires to a first module that is not at the edge.
+            let first = self::modules(&grid).next().unwrap_or(HEADER);
+            for y in [-40., -20., 0., 20., 40.] {
+                p.line_segment([point(HEADER.left(), y), point(first.right(), y)], Stroke::new(z, ink.color));
+            }
+            // One line goes around all boards that touch.
+            let boards = || self::modules(&grid).map(|module| module.expand(RIM)).chain([HEADER]);
+            for board in boards() {
+                p.rect_stroke(place(board), 0., ink, StrokeKind::Middle);
+            }
+            for board in boards() {
+                p.rect_filled(place(board).shrink(ink.width / 2.), 0., rgb(0x1a1b1e));
+            }
             let seam = Stroke::new(z, rgb(0x55585d));
-            for n in 0..grid.columns {
-                let x = EDGE - f32::from(n) * MODULE;
-                p.line_segment([point(x, r.top()), point(x, r.bottom())], seam);
+            for module in self::modules(&grid) {
+                p.rect_stroke(place(module), 0., seam, StrokeKind::Middle);
             }
-            for n in 1..grid.rows {
-                let y = r.top() + 12. + f32::from(n) * MODULE;
-                p.line_segment([point(r.left(), y), point(EDGE, y)], seam);
-            }
-            for (n, place) in grid.places().enumerate() {
-                let mut module = modules.get(n).copied().unwrap_or_default();
-                if place.turned {
-                    module = module.turned();
-                }
-                let right = EDGE - f32::from(place.column) * MODULE;
-                let middle = f32::from(place.row) * if grid.top { MODULE } else { -MODULE };
+            let several = grid.rows().is_none_or(|rows| rows.rows > 1);
+            for (n, (at, turns)) in
+                self::modules(&grid).zip(grid.places().iter().map(|place| place.turns)).enumerate()
+            {
+                let module = modules.get(n).copied().unwrap_or_default().turned(turns);
+                let (right, middle) = (at.right(), at.center().y);
                 for (y, row) in module.rows.iter().enumerate() {
                     for x in 0..8 {
                         let on = row >> x & 1 != 0;
@@ -350,14 +372,10 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
                         p.circle_filled(at, 4.6 * z, rgb(0x3a2a2c).lerp_to_gamma(rgb(0xff5548), share));
                     }
                 }
-                // The order matters with several rows. Libraries count from zero.
-                if modules.is_empty() && grid.rows > 1 && z * p.ctx().pixels_per_point() >= 0.3 {
-                    let ink = rgb(0xc9ccd1);
-                    let galley = p.layout_no_wrap(n.to_string(), FontId::monospace(40. * z), ink);
-                    let angle = (deg as f32 + if place.turned { 180. } else { 0. }).to_radians();
-                    let start =
-                        point(right - MODULE / 2., middle) - emath::Rot2::from_angle(angle) * galley.size() * 0.5;
-                    p.add(epaint::TextShape::new(start, galley, ink).with_angle(angle));
+                // One row needs no numbers. Libraries count from zero.
+                if modules.is_empty() && several && z * p.ctx().pixels_per_point() >= 0.3 {
+                    let angle = (deg as f32 + f32::from(turns) * 90.).to_radians();
+                    turned_text(p, point(at.center().x, middle), &n.to_string(), 40. * z, rgb(0xc9ccd1), angle);
                 }
             }
         }

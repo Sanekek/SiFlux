@@ -52,11 +52,23 @@ fn combo(ui: &mut Ui, r: Rect, shown: &str, options: &[&'static str]) -> Option<
     chosen
 }
 
-/// The ways to connect the rows of an LED matrix, side by side. Each is the path of the data.
-fn orders(ui: &mut Ui, row: Rect, grids: &[Grid]) -> Option<(bool, bool)> {
-    const WIDTH: f32 = 34.;
-    let left = row.left_center();
-    ui.painter().text(left, Align2::LEFT_CENTER, "Rows", FontId::monospace(12.), MUTED);
+/// What was chosen for the order of the modules of LED matrices.
+enum Chain {
+    Rows { snake: bool, top: bool },
+    Custom,
+}
+
+/// The ways to connect the modules of LED matrices, side by side. Regular ones are drawn as the path of the
+/// data. They only differ with several rows.
+fn orders(ui: &mut Ui, row: Rect, grids: &[Grid]) -> Option<Chain> {
+    const CUSTOM: f32 = 66.;
+    let p = ui.painter().clone();
+    let several: Vec<_> = grids.iter().filter(|grid| grid.size().0 > 1 && grid.full()).collect();
+    let width = ((row.width() - CUSTOM) / 4. - 2.).min(34.);
+    let start = row.right() - CUSTOM - if several.is_empty() { 0. } else { 4. * (width + 2.) };
+    if start - row.left() > 44. {
+        p.text(row.left_center(), Align2::LEFT_CENTER, "Order", FontId::monospace(12.), MUTED);
+    }
     let mut chosen = None;
     for (i, (snake, top, name, more)) in [
         (false, false, "Straight, up", "Every row starts on the right. The first is at the bottom."),
@@ -66,13 +78,14 @@ fn orders(ui: &mut Ui, row: Rect, grids: &[Grid]) -> Option<(bool, bool)> {
     ]
     .into_iter()
     .enumerate()
+    .filter(|_| !several.is_empty())
     {
-        let corner = pos2(row.right() - (4 - i) as f32 * (WIDTH + 2.), row.center().y - 13.);
-        let at = Rect::from_min_size(corner, vec2(WIDTH, 26.));
+        let corner = pos2(start + i as f32 * (width + 2.), row.center().y - 13.);
+        let at = Rect::from_min_size(corner, vec2(width, 26.));
         let res = ui.interact(at, ui.id().with(("order", i)), Sense::click());
-        let on = grids.iter().filter(|grid| grid.rows > 1).all(|grid| (grid.snake, grid.top) == (snake, top));
+        let is_on = |rows: Rows| (rows.snake, rows.top) == (snake, top);
+        let on = several.iter().all(|grid| grid.rows().is_some_and(is_on));
         res.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, ui.is_enabled(), on, name));
-        let p = ui.painter();
         if res.hovered() || res.has_focus() {
             p.rect_filled(at, 2., rgb(0x383a3d));
         }
@@ -97,8 +110,22 @@ fn orders(ui: &mut Ui, row: Rect, grids: &[Grid]) -> Option<(bool, bool)> {
         }
         let res = res.on_hover_cursor(CursorIcon::PointingHand);
         if res.on_hover_text(format!("{name}. {more}")).clicked() && !on {
-            chosen = Some((snake, top));
+            chosen = Some(Chain::Rows { snake, top });
         }
+    }
+    let at =
+        Rect::from_min_max(pos2(row.right() - CUSTOM, row.center().y - 13.), row.right_center() + vec2(0., 13.));
+    let on = grids.iter().all(|grid| grid.rows().is_none());
+    let res = ui.interact(at, ui.id().with("custom order"), Sense::click());
+    res.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, ui.is_enabled(), on, "Custom"));
+    let hot = res.hovered() || res.has_focus();
+    let edge = if on { Stroke::new(1_f32, INK) } else { BUTTON_BORDER };
+    p.rect(at, 2., if hot { rgb(0x383a3d) } else { Color32::TRANSPARENT }, edge, StrokeKind::Inside);
+    let ink = if on || hot { INK } else { MUTED };
+    text(&p, at.center(), Align2::CENTER_CENTER, "Custom…", 12., ink);
+    let res = res.on_hover_cursor(CursorIcon::PointingHand);
+    if res.on_hover_text("Place and turn every module, as they are on your desk.").clicked() {
+        chosen = Some(Chain::Custom);
     }
     chosen
 }
@@ -265,9 +292,12 @@ impl Canvas {
         let first = &self.info["components"][self.selected.first()?];
         let kind = first["kind"].as_str()?;
         let q = property(kind)?;
-        // The order of the rows has its own buttons.
+        // The order of the modules has its own buttons.
         let shown = |component: &Value| {
-            grid(Some(&component["value"])).map_or_else(|| q.display(component), |grid| grid.size())
+            grid(Some(&component["value"])).map_or_else(
+                || q.display(component),
+                |grid| grid.rows().map_or("Custom".into(), |size| format!("{}x{}", size.rows, size.columns)),
+            )
         };
         let mut same = true;
         for id in &self.selected {
@@ -279,11 +309,10 @@ impl Canvas {
         }
         Some((kind, if same { shown(first) } else { String::new() }))
     }
-    /// The selected LED matrices, if one of them has several rows.
-    fn orders(&self) -> Vec<Grid> {
+    /// What is selected, if it is only LED matrices.
+    fn grids(&self) -> Vec<Grid> {
         let grids = self.selected.iter().map(|id| grid(Some(&self.info["components"][id]["value"])));
-        let grids: Vec<_> = grids.collect::<Option<_>>().unwrap_or_default();
-        if grids.iter().any(|grid| grid.rows > 1) { grids } else { vec![] }
+        grids.collect::<Option<_>>().unwrap_or_default()
     }
     /// Where the selected parts start, if they are of one kind, and whether they all start alike.
     fn common_start(&self) -> Option<(&Value, Start, bool)> {
@@ -304,7 +333,7 @@ impl Canvas {
         let start = match self.common_start() {
             Some((_, Start::Level { .. }, _)) => 1. + f32::from(u8::from(width < LEVEL_WIDTH)),
             Some((component, ..)) => 1. + f32::from(u8::from(stacked(component, width))),
-            None if self.common().is_some() => f32::from(u8::from(!self.orders().is_empty())),
+            None if self.common().is_some() => f32::from(u8::from(!self.grids().is_empty())),
             None => return 0.,
         };
         20. + ROW + start * (ROW + GAP)
@@ -331,12 +360,21 @@ impl Canvas {
         text(&title, pos2(id.right() + 8., row.center().y), Align2::LEFT_CENTER, &kind, 13., MUTED);
 
         self.start_rows(ui, g, row.translate(vec2(0., ROW + GAP)));
-        let grids = self.orders();
-        if !grids.is_empty()
-            && let Some((snake, top)) = orders(ui, row.translate(vec2(0., ROW + GAP)), &grids)
-        {
-            self.change_grids(g, |old| Grid { snake, top, ..old });
-            return;
+        let grids = self.grids();
+        if let Some(first) = grids.first() {
+            match orders(ui, row.translate(vec2(0., ROW + GAP)), &grids) {
+                Some(Chain::Rows { snake, top }) => {
+                    self.change_grids(g, |old| match old.size() {
+                        (rows, columns) if old.full() => {
+                            Rows { rows: rows as u8, columns: columns as u8, snake, top }.into()
+                        }
+                        _ => old.clone(),
+                    });
+                    return;
+                }
+                Some(Chain::Custom) => self.arranger = Some(arrange::Arranger::new(first)),
+                None => {}
+            }
         }
         let (Some(shown), Some(q)) = (value, property(&kind)) else { return };
         let rect = row.with_min_x(row.right() - width);

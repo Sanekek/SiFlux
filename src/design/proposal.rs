@@ -580,6 +580,9 @@ mod tests {
         };
         let result = part("2x4 snake").unwrap();
         assert_eq!(result["design"]["graph"]["properties"]["m"]["grid"], "2x4 snake");
+        let result = part(". 4> . . / 3 2 1 0").unwrap();
+        assert_eq!(result["design"]["graph"]["properties"]["m"]["grid"], ". 4> . . / 3 2 1 0");
+        assert!(part("0 0").unwrap_err().to_string().contains("each once"));
         assert!(part("8").unwrap_err().to_string().contains("such as 1x4"));
     }
 

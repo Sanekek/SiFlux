@@ -15,10 +15,10 @@ fn devices() -> Devices {
 
 /// Hold a pin high from `at` for `length`, both in microseconds.
 fn pulse(devices: &mut Devices, pin: u8, at: u64, length: u64) {
-    devices.follow(at * RATE, 1 << pin);
+    devices.follow(at * RATE, 1 << pin, 0);
     // Another pin changes meanwhile.
-    devices.follow((at + length / 2) * RATE, 1 << pin | 1 << 13);
-    devices.follow((at + length) * RATE, 0);
+    devices.follow((at + length / 2) * RATE, 1 << pin | 1 << 13, 0);
+    devices.follow((at + length) * RATE, 0, 0);
 }
 
 #[test]
@@ -105,22 +105,25 @@ fn displays_on_one_bus_only_take_what_their_cs_ends() {
     let mut send = |all: &mut Devices, select: u8, outputs: u128, word: u16| {
         for high in [idle, idle & !(1 << select)] {
             cycle += 100;
-            all.follow(cycle, high);
+            all.follow(cycle, high, outputs & !high);
         }
         word.to_be_bytes().into_iter().for_each(|byte| all.spi(outputs, byte));
-        all.follow(cycle + 50, idle);
+        all.follow(cycle + 50, idle, outputs & !idle);
     };
     // Without the pins as outputs, the controller reaches nobody.
     send(&mut all, 10, outputs & !(1 << 11), 0x01ff);
-    assert_eq!(all.pictures()["a"].state, State::Silent);
+    assert_eq!(all.pictures(0)["a"].text(), State::Silent.text());
     for (select, row) in [(10, 0x0181), (9, 0x0142)] {
         for word in [0x0b07, 0x0c01, row] {
             send(&mut all, select, outputs, word);
         }
     }
-    let shown = all.pictures();
-    assert_eq!((shown["a"].modules[0].rows[0], shown["b"].modules[0].rows[0]), (0x81, 0x42));
-    assert_eq!(shown["c"].state, State::OtherPins([11, 13]));
-    assert_eq!(shown["c"].state.text(), "SPI sends on D11 and D13. Wire DIN and CLK there");
+    let shown = all.pictures(0);
+    let first = |id: &str| match &shown[id] {
+        Picture::Matrix(picture) => picture.modules[0].rows[0],
+        other => panic!("{other:?}"),
+    };
+    assert_eq!((first("a"), first("b")), (0x81, 0x42));
+    assert_eq!(shown["c"].text(), "SPI sends on D11 and D13. Wire DIN and CLK there");
     assert!(all.readings().is_empty() && !all.is_empty());
 }

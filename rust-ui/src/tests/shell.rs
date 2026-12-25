@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn headless_layout_all_views() {
     let (_fixture, mut app, ctx) = desktop();
-    let examples = ["Sketch", "Circuit", "Blink", "RGB", "Analog", "Light", "Matrix"];
+    let examples = ["Sketch", "Circuit", "Blink", "RGB", "Analog", "Light", "Matrix", "OLED"];
     for name in examples
         .into_iter()
         .chain(crate::project::GPIO_EXAMPLES.iter().map(|&(kind, _)| kind))

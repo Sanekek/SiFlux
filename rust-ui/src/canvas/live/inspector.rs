@@ -162,14 +162,17 @@ impl Row {
                         detail = "INPUT · driven by the sensor".into();
                     }
                 }
-                Channel::Display(pins) => {
-                    for (terminal, pin) in DISPLAY.into_iter().zip(pins) {
-                        if label == format!("{}{pin}", digital_prefix(info)) {
+                Channel::Display(names, pins) => {
+                    for (terminal, pin) in names.iter().zip(pins) {
+                        if label == digital_name(info, pin) {
                             devices.push(format!("{}.{terminal}", item.id));
                             number = pin as usize;
                             group = OUTPUT;
-                            mode = "Data".into();
-                            detail = "OUTPUT · display data".into();
+                            (mode, detail) = if names == I2C {
+                                ("I2C".into(), "I2C · Wire library".into())
+                            } else {
+                                ("Data".into(), "OUTPUT · display data".into())
+                            };
                         }
                     }
                 }
@@ -249,7 +252,7 @@ impl Row {
 
     /// Whether this is a pin of an item. Those of a device carry the name of their terminal.
     fn names(&self, item: &Item) -> bool {
-        let device = matches!(item.channel, Channel::Device(..) | Channel::Display(_));
+        let device = matches!(item.channel, Channel::Device(..) | Channel::Display(..));
         self.devices.iter().any(|name| *name == item.id || device && part(name) == item.id)
     }
 
@@ -258,15 +261,12 @@ impl Row {
             return (self.mode.clone(), DIM, false);
         }
         if let Some(item) = device
-            && let Channel::Display(_) = item.channel
+            && let Channel::Display(..) = item.channel
         {
-            let state = contacts.pictures.get(&item.id).map_or(matrix::State::Silent, |picture| picture.state);
-            return match state {
-                matrix::State::Silent => ("No data".into(), DIM, false),
-                matrix::State::ShutDown => ("Off".into(), DIM, false),
-                matrix::State::On(_) if state.good() == Some(true) => ("On".into(), TEAL, true),
-                _ => ("Check".into(), GOLD, false),
-            };
+            let picture = contacts.pictures.get(&item.id);
+            let good = picture.and_then(Picture::good);
+            let tone = good.map_or(DIM, |good| if good { TEAL } else { GOLD });
+            return (picture.map_or("No data", Picture::short).into(), tone, good == Some(true));
         }
         if let Some(item) = device
             && matches!(item.channel, Channel::Device(..))
@@ -810,7 +810,11 @@ impl Canvas {
                     .iter()
                     .enumerate()
                     .filter(|(_, item)| row.names(item))
-                    .min_by_key(|(_, item)| usize::from(item.slider().is_none()))
+                    // Of several displays on a pin, the one with a problem matters.
+                    .min_by_key(|(_, item)| {
+                        let good = contacts.pictures.get(&item.id).is_none_or(|p| p.good() != Some(false));
+                        (item.slider().is_none(), good)
+                    })
                     .map(|(idx, _)| idx)
             })
             .collect();
@@ -1538,10 +1542,17 @@ impl Canvas {
                         });
                         *pos = level.position(val);
                     }
-                    if matches!(self.live.items[idx].channel, Channel::Device(..) | Channel::Display(_)) {
-                        let tone = self.live.items[idx].tone(contacts);
-                        let status = self.live.items[idx].status(sample, contacts);
-                        ui.label(RichText::new(status).size(11.).color(tone));
+                    let row = &self.inspector.rows[i];
+                    let followed = |item: &&Item| {
+                        row.names(item) && matches!(item.channel, Channel::Device(..) | Channel::Display(..))
+                    };
+                    let several = self.live.items.iter().filter(followed).count() > 1;
+                    for item in self.live.items.iter().filter(followed) {
+                        let mut status = item.status(sample, contacts);
+                        if several {
+                            status = format!("{} · {status}", item.id);
+                        }
+                        ui.label(RichText::new(status).size(11.).color(item.tone(contacts)));
                     }
                 }
 

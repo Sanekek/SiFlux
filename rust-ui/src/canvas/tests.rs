@@ -315,8 +315,33 @@ fn the_pin_mode_fits_between_the_icons_beside_the_code() {
 }
 
 #[test]
+fn an_oled_display_turns_with_its_part() {
+    use embedded_lab::desktop::display::{Silence, oled};
+    for (deg, first) in [(0, pos2(404., 512.)), (90, pos2(488., 404.)), (180, pos2(596., 488.))] {
+        let output = Context::default().run(RawInput::default(), |ctx| {
+            let p = ctx.layer_painter(LayerId::background());
+            let state = oled::State::Silent(Silence::Unused);
+            let picture = oled::Picture { rows: Box::new([1; 64]), brightness: 1., state };
+            let screen = Some(symbol::Screen { id: Id::new("a"), picture });
+            let state = symbol::State { screen, ..Default::default() };
+            symbol::draw(&p, pos2(500., 500.), symbol::OLED, 1., deg, state);
+        });
+        let corners = output.shapes.iter().find_map(|shape| match &shape.shape {
+            Shape::Mesh(mesh) => Some(mesh.vertices.clone()),
+            _ => None,
+        });
+        // The picture starts at the top left of the glass, and the last column is lit.
+        assert_eq!(corners.unwrap()[0].pos, first, "{deg}");
+        let (_, dots) = output.textures_delta.set.iter().find(|(id, _)| *id != TextureId::default()).unwrap();
+        let ImageData::Color(image) = &dots.image;
+        let lit = image.pixels.iter().enumerate().filter(|(_, dot)| **dot == Color32::WHITE);
+        assert!(lit.clone().all(|(at, _)| at % 384 >= 381) && lit.count() == 3 * 192);
+    }
+}
+
+#[test]
 fn an_led_matrix_shows_each_module_where_it_stands() {
-    use embedded_lab::desktop::matrix::Module;
+    use embedded_lab::desktop::display::matrix::Module;
     // Only the dot at the top left of every module is lit.
     let module = Module { rows: [0x80, 0, 0, 0, 0, 0, 0, 0], brightness: 1. };
     for (deg, first, others) in [

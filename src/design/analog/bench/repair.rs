@@ -186,7 +186,7 @@ impl Bench {
             let pin = finding.subject.clone();
             let Some(to) = self.usual_place(&pin) else { continue };
             let mut graph = self.graph.clone();
-            graph.wires.push([pin.clone(), to.into()]);
+            graph.wires.push([pin.clone(), to.clone()]);
             let bytes = serde_json::to_vec(&graph).map_err(|e| e.to_string());
             let Ok(changed) = bytes.and_then(|bytes| Self::new(&bytes)) else { continue };
             let part = owner(&pin);
@@ -200,7 +200,7 @@ impl Bench {
                     safe(&block) && start.as_ref().is_none_or(safe)
                 });
             if good && Instant::now() < deadline {
-                let change = Change::Wire { from: pin, to: to.into() };
+                let change = Change::Wire { from: pin, to };
                 finding.fix = change.text(&graph.parts["uno"]);
                 finding.change = Some(change);
             }
@@ -208,7 +208,7 @@ impl Bench {
     }
 
     /// Where a loose terminal belongs, judged by its name and by what is on the other side.
-    fn usual_place(&self, pin: &str) -> Option<&'static str> {
+    fn usual_place(&self, pin: &str) -> Option<String> {
         let board = self.graph.parts["uno"].as_str();
         let (id, label) = pin.split_once('.')?;
         let kind = component(self.graph.parts.get(id)?).0;
@@ -221,6 +221,10 @@ impl Bench {
             // The module of a relay, a servo and an LED matrix need 5 V everywhere.
             ("Relay" | "Servo" | "LED matrix", "VCC") => "uno.5V",
             (_, "VCC") => supply,
+            (OLED, "SDA" | "SCL") => {
+                let [data, clock] = i2c_pins(board)?;
+                return Some(format!("uno.{}", if label == "SDA" { data.1 } else { clock.1 }));
+            }
             (_, "GND") | ("LED" | "RGB LED", "K") | ("Buzzer" | "Battery", "-") => "uno.GND",
             ("Potentiometer", "1" | "2") => {
                 let end = other(if label == "1" { "2" } else { "1" })?;
@@ -239,6 +243,6 @@ impl Bench {
             }
             _ => return None,
         };
-        labels(board).iter().any(|label| place.strip_prefix("uno.") == Some(label)).then_some(place)
+        labels(board).iter().any(|label| place.strip_prefix("uno.") == Some(label)).then(|| place.into())
     }
 }

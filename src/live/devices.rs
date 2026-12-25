@@ -1,15 +1,11 @@
 //! Parts that follow the pins of a run cycle by cycle: hobby servos, HC-SR04 distance sensors and
-//! LED matrix displays.
-use super::{
-    Result,
-    clock::Target,
-    matrix::{Matrix, Picture},
-};
+//! displays.
+use super::{Result, clock::Target, display::Picture, i2c::Bus, matrix::Matrix, oled::Oled};
 use crate::{
     design::{Handle, handle},
     desktop::{Device, Panel, Reading, Signal},
 };
-use siflux_avr::{Avr, Pin};
+use siflux_avr::{Avr, I2c, Pin};
 use std::collections::BTreeMap;
 
 /// Pulse lengths in microseconds that the Arduino Servo library sends for 0° and 180°.
@@ -74,12 +70,14 @@ pub(super) struct Devices {
     servos: Vec<Servo>,
     sensors: Vec<DistanceSensor>,
     matrices: Vec<(String, Matrix)>,
+    i2c: Bus,
 }
 
 impl Devices {
     pub fn new(target: Target, plan: &Panel) -> Self {
         let pins: Vec<_> = Pin::list(target.pins()).collect();
         let (mut servos, mut sensors, mut matrices) = (vec![], vec![], vec![]);
+        let mut i2c = Bus::default();
         for (id, device) in &plan.devices {
             let (id, pulse, signal) = (id.clone(), Pulse::default(), Signal::default());
             match *device {
@@ -99,16 +97,19 @@ impl Devices {
                 Device::LedMatrix { clock, select, data, ref grid } => {
                     matrices.push((id, Matrix::new([clock, select, data], grid.places().len())));
                 }
+                Device::Oled { clock, address, .. } => {
+                    i2c.add(id, address.0, clock, Oled::new(target.clock.hz()));
+                }
             }
         }
         let number =
             |pin: Pin| pins.iter().position(|other| *other == pin).expect("every board has SPI pins") as u8;
         let spi = target.chip.spi_outputs().map(number);
-        Self { rate: target.clock.hz() as f64 / 1e6, spi, servos, sensors, matrices }
+        Self { rate: target.clock.hz() as f64 / 1e6, spi, servos, sensors, matrices, i2c }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.servos.is_empty() && self.sensors.is_empty() && self.matrices.is_empty()
+        self.servos.is_empty() && self.sensors.is_empty() && self.matrices.is_empty() && self.i2c.is_empty()
     }
 
     fn cycles(&self, microseconds: f64) -> u64 {
@@ -135,12 +136,13 @@ impl Devices {
         self.sensors.iter().for_each(|sensor| avr.drive(sensor.echo, Some(false)));
     }
 
-    /// The sketch now drives these pins high.
-    pub fn follow(&mut self, cycle: u64, high: u128) {
+    /// The sketch now drives these pins high and those low.
+    pub fn follow(&mut self, cycle: u64, high: u128, low: u128) {
         let microseconds = |cycles: u64| cycles as f64 / self.rate;
         for (_, matrix) in &mut self.matrices {
             matrix.follow(high);
         }
+        self.i2c.follow(low);
         for servo in &mut self.servos {
             let Some(start) = servo.pulse.follow(cycle, high >> servo.pin & 1 != 0) else { continue };
             let length = microseconds(cycle - start);
@@ -176,6 +178,11 @@ impl Devices {
         }
     }
 
+    /// The I2C controller did something, and a part may answer.
+    pub fn i2c(&mut self, cycle: u64, action: I2c) -> Option<u8> {
+        self.i2c.act(cycle, action)
+    }
+
     /// The cycle at which a run has to return so that no echo is late.
     pub fn next(&self, cycle: u64) -> u64 {
         let look = cycle + self.cycles(LOOK);
@@ -203,8 +210,10 @@ impl Devices {
         }
     }
 
-    pub fn pictures(&self) -> BTreeMap<String, Picture> {
-        self.matrices.iter().map(|(id, matrix)| (id.clone(), matrix.picture())).collect()
+    /// What the displays show at this moment.
+    pub fn pictures(&mut self, cycle: u64) -> BTreeMap<String, Picture> {
+        let matrices = self.matrices.iter().map(|(id, matrix)| (id.clone(), Picture::Matrix(matrix.picture())));
+        matrices.chain(self.i2c.pictures(cycle)).collect()
     }
 
     pub fn readings(&self) -> BTreeMap<String, Reading> {

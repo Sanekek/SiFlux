@@ -53,6 +53,7 @@ pub(super) fn property(kind: &str, text: &str) -> crate::Result<Property> {
         "Fuse" => Property::Milliamps(number()?),
         "LED" => Property::Color(serde_json::from_value(json!(text))?),
         "LED matrix" => Property::Grid(text.parse()?),
+        OLED => Property::Address(text.parse()?),
         _ => return Err("This part has no editable value".into()),
     })
 }
@@ -584,6 +585,22 @@ mod tests {
         assert_eq!(result["design"]["graph"]["properties"]["m"]["grid"], ". 4> . . / 3 2 1 0");
         assert!(part("0 0").unwrap_err().to_string().contains("each once"));
         assert!(part("8").unwrap_err().to_string().contains("such as 1x4"));
+    }
+
+    #[test]
+    fn an_oled_display_has_its_address_as_text() {
+        let part = |value: &str| {
+            let mut delta = change();
+            let mut oled = delta["parts"][0].clone();
+            for (key, text) in [("id", "o"), ("kind", OLED), ("value", value)] {
+                oled[key] = json!(text);
+            }
+            delta["parts"].as_array_mut().unwrap().push(oled);
+            propose(&blank(), &delta)
+        };
+        assert_eq!(part("0x3d").unwrap()["design"]["graph"]["properties"]["o"]["address"], "0x3D");
+        assert!(part("0x27").is_err());
+        assert!(part("60").unwrap_err().to_string().contains("like 0x3C"));
     }
 
     #[test]

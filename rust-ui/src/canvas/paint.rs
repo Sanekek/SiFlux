@@ -1,5 +1,5 @@
 use super::*;
-use embedded_lab::desktop::Signal;
+use embedded_lab::desktop::{Signal, display::Picture};
 
 #[derive(Clone, Copy)]
 pub(super) struct View {
@@ -212,8 +212,15 @@ pub(super) fn symbol_state(info: &Value, id: &str, live: Option<Live>) -> symbol
     let reading = contacts.readings.get(id);
     let lit = lit || reading.is_some_and(|reading| matches!(reading.signal, Signal::Good(_)));
     let degrees = reading.map_or(90., |reading| reading.degrees);
-    let modules = contacts.pictures.get(id).map(|picture| picture.modules.clone()).unwrap_or_default();
-    symbol::State { lit, setting, colors, degrees, modules, ..idle }
+    let (mut modules, mut screen) = (vec![], None);
+    match contacts.pictures.get(id) {
+        Some(Picture::Matrix(picture)) => modules = picture.modules.clone(),
+        Some(Picture::Oled(picture)) => {
+            screen = Some(symbol::Screen { id: Id::new(("oled", id)), picture: picture.clone() });
+        }
+        None => (),
+    }
+    symbol::State { lit, setting, colors, degrees, modules, screen, ..idle }
 }
 
 impl Canvas {
@@ -465,13 +472,15 @@ impl Canvas {
                         -*out * if compact { 51. } else { 39. }
                     } else if kind == symbol::MATRIX {
                         -*out * 40.
+                    } else if kind == symbol::OLED {
+                        -*out * 34.
                     } else if out.x == 0. {
                         vec2(10. + 4. * label.len() as f32, 0.)
                     } else {
                         // Names of four letters and more would run into the body.
                         vec2(out.x * (4.2 * label.len() as f32 - 12.6).max(0.), -14.)
                     };
-                    let small = uno && part.angle % 180 != 0 || kind == symbol::MATRIX;
+                    let small = uno && part.angle % 180 != 0 || matches!(kind, symbol::MATRIX | symbol::OLED);
                     let size = if small { 12. } else { 14. };
                     let ink = if added {
                         TEAL

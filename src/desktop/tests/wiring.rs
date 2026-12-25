@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::display::Picture;
 use std::time::{Duration, Instant};
 
 pub(super) fn check_wiring(board: Board) -> Result<()> {
@@ -285,10 +286,7 @@ fn avr_led_matrix_mega() -> Result<()> {
 }
 
 /// Runs a sketch until its displays look right.
-fn wait_for_pictures(
-    request: &Value,
-    mut right: impl FnMut(&BTreeMap<String, matrix::Picture>) -> bool,
-) -> Result<()> {
+fn wait_for_pictures(request: &Value, mut right: impl FnMut(&BTreeMap<String, Picture>) -> bool) -> Result<()> {
     let op = Operation::default();
     std::thread::scope(|scope| {
         let run = scope.spawn(|| op.run(request.to_string().as_bytes()));
@@ -325,12 +323,12 @@ fn check_matrices(board: &str, [data, clock]: [u8; 2], hardware: bool) -> Result
     let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"live":true,"circuit":graph});
     wait_for_pictures(&request, |shown| {
         ["a", "b"].into_iter().enumerate().all(|(display, id)| {
-            let Some(picture) = shown.get(id) else { return false };
+            let Some(Picture::Matrix(picture)) = shown.get(id) else { return false };
             let [right, left] = &picture.modules[..] else { return false };
             left.rows == std::array::from_fn(|row| 0x80 >> row)
                 && right.rows == std::array::from_fn(|row| (display * 16 + row) as u8)
                 && (left.brightness, right.brightness) == (1. / 32., 31. / 32.)
-                && matches!(picture.state, matrix::State::On(_))
+                && matches!(picture.state, display::matrix::State::On(_))
         })
     })
 }
@@ -355,7 +353,7 @@ fn avr_led_matrix_example() -> Result<()> {
         let (mut entered, mut frames) = (None, 0);
         let mut last = None;
         wait_for_pictures(&request, |shown| {
-            let Some(picture) = shown.get("MATRIX1") else { return false };
+            let Some(Picture::Matrix(picture)) = shown.get("MATRIX1") else { return false };
             let rows: Vec<_> = picture.modules.iter().map(|module| module.rows).collect();
             if entered.is_some() && last.as_ref() != Some(&rows) {
                 frames += 1;
@@ -371,6 +369,131 @@ fn avr_led_matrix_example() -> Result<()> {
         eprintln!("{board}: {took:.2} s and {frames} pictures for 24 columns");
         assert!((0.96..2.).contains(&took), "{board} takes {took} s");
         assert!(frames >= 24, "{board} shows {frames} pictures");
+    }
+    Ok(())
+}
+
+/// The I2C pins of a board, and a display with this address on them.
+fn on_i2c(board: &str, displays: &[(&str, &str)]) -> Value {
+    let [data, clock] = if board == "uno" { ["uno.A4", "uno.A5"] } else { ["uno.D20", "uno.D21"] };
+    let mut graph = json!({"version":2,"layout":{"uno":[0,0]},"properties":{},"wires":[],
+        "parts":{"uno":crate::design::wiring_kind(board)}});
+    for (id, address) in displays {
+        graph["layout"][id] = json!([0, 0]);
+        graph["parts"][id] = json!("OLED display");
+        graph["properties"][id] = json!({"address":address});
+        for (terminal, pin) in [("SDA", data), ("SCL", clock), ("VCC", "uno.5V"), ("GND", "uno.GND")] {
+            graph["wires"].as_array_mut().unwrap().push(json!([format!("{id}.{terminal}"), pin]));
+        }
+    }
+    graph
+}
+
+/// Two displays with other pictures: a diagonal, and a frame around everything.
+const SCREENS: &str = "#include <Wire.h>
+void send(byte address, byte kind, const byte *values, byte count) {
+  Wire.beginTransmission(address); Wire.write(kind); Wire.write(values, count);
+  if (Wire.endTransmission() != 0) for (;;);
+}
+void setup() {
+  Wire.begin(); Wire.setClock(400000);
+  for (byte n = 0; n < 2; n++) {
+    byte address = 0x3C + n;
+    const byte setup[] = {0x8D, 0x14, 0x20, 0, 0xA1, 0xC8, 0xDA, 0x12, 0x81, n ? 0xFF : 0x3F, 0xAF};
+    send(address, 0x00, setup, sizeof(setup));
+    for (byte page = 0; page < 8; page++) {
+      for (byte column = 0; column < 128; column += 16) {
+        byte dots[16];
+        for (byte x = 0; x < 16; x++) {
+          byte at = column + x;
+          dots[x] = n == 0 ? (at / 8 == page ? 1 << at % 8 : 0)
+            : at == 0 || at == 127 ? 0xFF : page == 0 ? 0x01 : page == 7 ? 0x80 : 0;
+        }
+        send(address, 0x40, dots, 16);
+      }
+    }
+  }
+  Wire.requestFrom(0x3D, 1);
+  Serial.begin(9600); Serial.println(Wire.read());
+}
+void loop() {}";
+
+#[test]
+#[ignore = "simulator avr: two OLED displays on one bus"]
+fn avr_oled() -> Result<()> {
+    for board in ["uno", "mega2560"] {
+        let graph = on_i2c(board, &[("a", "0x3C"), ("b", "0x3D")]);
+        let request =
+            json!({"board":board,"source":SCREENS,"tabs":{},"simulate":true,"live":true,"circuit":graph});
+        wait_for_pictures(&request, |shown| {
+            let [Some(Picture::Oled(a)), Some(Picture::Oled(b))] = ["a", "b"].map(|id| shown.get(id)) else {
+                return false;
+            };
+            let edge = |line| if line == 0 || line == 63 { u128::MAX } else { 1 << 127 | 1 };
+            *a.rows == std::array::from_fn(|line| 1 << (127 - line))
+                && *b.rows == std::array::from_fn(edge)
+                && (a.brightness, b.brightness) == (0.25, 1.)
+                && [a.state, b.state] == [display::oled::State::On; 2]
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "simulator avr: a sketch with the wrong OLED address"]
+fn avr_oled_address() -> Result<()> {
+    let graph = on_i2c("uno", &[("a", "0x3D")]);
+    let request = json!({"board":"uno","source":SCREENS,"tabs":{},"simulate":true,"live":true,"circuit":graph});
+    let right = "The sketch calls 0x3C, this display is 0x3D";
+    wait_for_pictures(&request, |shown| shown.get("a").is_some_and(|picture| picture.text() == right))
+}
+
+#[test]
+#[ignore = "simulator avr: the OLED example"]
+fn avr_oled_example() -> Result<()> {
+    let circuit: Value = serde_json::from_str(include_str!("../../../fixtures/oled.json"))?;
+    let source = include_str!("../../../fixtures/oled.ino");
+    // Letters are twice as large as in the font, and 12 dots apart.
+    let written = |rows: &[u128; 64], [left, top]: [usize; 2], letters: &[[u8; 5]]| {
+        letters.iter().enumerate().all(|(n, columns)| {
+            (0..14).all(|y| {
+                (0..10).all(|x| {
+                    let dot = columns[x / 2] >> (y / 2) & 1;
+                    (rows[top + y] >> (127 - left - 12 * n - x) & 1) as u8 == dot
+                })
+            })
+        })
+    };
+    let hello = [
+        [0x7f, 0x08, 0x08, 0x08, 0x7f],
+        [0x7f, 0x49, 0x49, 0x49, 0x41],
+        [0x7f, 0x40, 0x40, 0x40, 0x40],
+        [0x7f, 0x40, 0x40, 0x40, 0x40],
+        [0x3e, 0x41, 0x41, 0x41, 0x3e],
+    ];
+    for board in ["uno", "mega2560"] {
+        let mut graph = circuit.clone();
+        graph["parts"]["uno"] = json!(crate::design::wiring_kind(board));
+        if board != "uno" {
+            graph["wires"][2][1] = json!("uno.D21");
+            graph["wires"][3][1] = json!("uno.D20");
+        }
+        let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"live":true,"circuit":graph});
+        let mut started = None;
+        wait_for_pictures(&request, |shown| {
+            let Some(Picture::Oled(picture)) = shown.get("OLED1") else { return false };
+            if picture.state != display::oled::State::On || !written(&picture.rows, [34, 8], &hello) {
+                return false;
+            }
+            let digit = |columns| written(&picture.rows, [28, 40], &[columns]);
+            if digit([0x3e, 0x51, 0x49, 0x45, 0x3e]) {
+                started.get_or_insert_with(Instant::now);
+            }
+            digit([0x42, 0x61, 0x51, 0x49, 0x46])
+        })?;
+        let took = started.ok_or("it never showed 0")?.elapsed().as_secs_f32();
+        eprintln!("{board}: {took:.2} s from 0 to 2");
+        assert!((1.9..2.4).contains(&took), "{board} takes {took} s");
     }
     Ok(())
 }

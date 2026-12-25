@@ -205,6 +205,7 @@ mod tests {
             (&[("s", "Slide switch")], &["uno.5V - s.1", "s.2 - uno.GND", "s.C - uno.D3"], Input(Drive::PullUp)),
             (&[("s", "Servo")], &["uno.D3 - s.SIG", "s.VCC - uno.5V", "s.GND - uno.GND"], Output),
             (&[("m", "LED matrix")], &["uno.D3 - m.CS", "m.VCC - uno.5V", "m.GND - uno.GND"], Output),
+            (&[("o", OLED)], &["uno.D3 - o.SCL", "o.VCC - uno.5V", "o.GND - uno.GND"], Output),
             (&SONAR, &["uno.D3 - d.TRIG", "uno.D4 - d.ECHO"], Output),
             (&SONAR, &["uno.D4 - d.TRIG", "uno.D3 - d.ECHO"], Input(Drive::Floating)),
             (&[("k", "Relay")], &["uno.D3 - k.IN", "k.VCC - uno.5V", "k.GND - uno.GND"], Output),

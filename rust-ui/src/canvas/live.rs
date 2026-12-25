@@ -1,6 +1,6 @@
 //! Transient simulation controls. Selection here never edits the saved graph.
 use super::*;
-use embedded_lab::desktop::{Signal, matrix};
+use embedded_lab::desktop::{Signal, display::Picture};
 
 mod inspector;
 pub(crate) use inspector::Inspector;
@@ -42,12 +42,18 @@ enum Channel {
     Output(u64),
     /// Follows the pulses on one pin and may answer on another.
     Device(u64, Option<u64>),
-    /// A display with CLK, CS and DIN on these pins.
-    Display([u64; 3]),
+    /// A display with these terminals on these pins.
+    Display(&'static [&'static str], [u64; 3]),
 }
 
-/// The terminals of a display that a sketch drives.
-const DISPLAY: [&str; 3] = ["CLK", "CS", "DIN"];
+/// The terminals of displays that a sketch drives.
+const SPI: &[&str] = &["CLK", "CS", "DIN"];
+const I2C: &[&str] = &["SDA", "SCL"];
+
+/// What a display does before anything arrived.
+fn picture_text(picture: Option<&Picture>) -> String {
+    picture.map_or_else(|| "No data yet".into(), Picture::text)
+}
 
 struct Item {
     /// The part, or a terminal of a part with several pins.
@@ -81,11 +87,14 @@ impl Item {
                     let echo = entry["ECHO"].as_u64();
                     let echoes = echo.map(|echo| format!(" · ECHO D{echo}")).unwrap_or_default();
                     (Channel::Device(pin, echo), format!("TRIG D{pin}{echoes}"))
-                } else if entry["grid"].is_string() {
-                    let pins = DISPLAY.map(|terminal| entry[terminal].as_u64().unwrap_or_default());
-                    let named: Vec<_> =
-                        DISPLAY.iter().zip(pins).map(|(name, pin)| format!("{name} D{pin}")).collect();
-                    (Channel::Display(pins), named.join(" · "))
+                } else if let Some(names) = [SPI, I2C].into_iter().find(|names| !entry[names[0]].is_null()) {
+                    let mut pins = [0; 3];
+                    let mut named = vec![];
+                    for (name, pin) in names.iter().zip(&mut pins) {
+                        *pin = entry[name].as_u64().unwrap_or_default();
+                        named.push(format!("{name} {}", super::digital_name(info, *pin)));
+                    }
+                    (Channel::Display(names, pins), named.join(" · "))
                 } else {
                     // Only name ADC pins on a shared net. A divider can have
                     // controls on other nets, so the plan's mask isn't enough.
@@ -128,7 +137,7 @@ impl Item {
     /// A part that a person can change.
     fn adjustable(&self) -> bool {
         match self.channel {
-            Channel::Output(_) | Channel::Display(_) => false,
+            Channel::Output(_) | Channel::Display(..) => false,
             Channel::Device(..) => self.level.is_some(),
             _ => true,
         }
@@ -172,9 +181,7 @@ impl Item {
                 .into();
             }
             Channel::Device(..) => return self.pulses(contacts),
-            Channel::Display(_) => {
-                return contacts.pictures.get(&self.id).map_or(matrix::State::Silent, |p| p.state).text();
-            }
+            Channel::Display(..) => return picture_text(contacts.pictures.get(&self.id)),
             Channel::Input(pin) => contacts.closed(pin) != self.reversed,
             Channel::Analog => {
                 let position = contacts.adc.get(&self.id).copied().unwrap_or_default();
@@ -203,7 +210,7 @@ impl Item {
 
     fn tone(&self, contacts: &Contacts) -> Color32 {
         if let Some(picture) = contacts.pictures.get(&self.id) {
-            return picture.state.good().map_or(INK, |good| if good { TEAL } else { GOLD });
+            return picture.good().map_or(INK, |good| if good { TEAL } else { GOLD });
         }
         match contacts.readings.get(&self.id).map(|reading| reading.signal) {
             Some(Signal::Good(_)) => TEAL,

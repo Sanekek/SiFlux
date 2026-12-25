@@ -71,7 +71,7 @@ impl Wiring<'_> {
                 break;
             }
             way.parts.extend(names);
-            way.load |= matches!(kind, "LED" | "RGB LED" | "Buzzer" | "DC motor" | "Servo" | "LED matrix")
+            way.load |= matches!(kind, "LED" | "RGB LED" | "Buzzer" | "DC motor" | "Servo" | "LED matrix" | OLED)
                 || kind == "Relay" && label == "IN";
             let Some([a, b]) = terminals(kind) else { break };
             let other = format!("{id}.{}", if *a == label { b } else { a });

@@ -154,9 +154,15 @@ fn digital_prefix(info: &Value) -> &'static str {
 fn printed<'a>(info: &'a Value, label: &'a str) -> &'a str {
     info["pin_names"][label].as_str().unwrap_or(label)
 }
-/// The same for the number of a digital pin.
+/// The same for the number of a digital pin. It is A4 instead of D18 if that is where the wire is.
 fn digital_name(info: &Value, pin: u64) -> String {
-    printed(info, &format!("{}{pin}", digital_prefix(info))).to_owned()
+    let label = format!("{}{pin}", digital_prefix(info));
+    let wired = |label: &str| {
+        let pin = format!("uno.{label}");
+        info["nets"].as_array().into_iter().flatten().filter_map(Value::as_array).flatten().any(|end| *end == *pin)
+    };
+    let alias = info["pin_aliases"][&label].as_str().filter(|alias| wired(alias) && !wired(&label));
+    alias.unwrap_or_else(|| printed(info, &label)).to_owned()
 }
 /// A terminal in a message, such as `led.A` or `uno.D1 (GPIO5)`.
 fn called(info: &Value, pin: &str) -> String {
@@ -272,6 +278,7 @@ fn prefix(kind: &str) -> &'static str {
         "Distance sensor" => "SONAR",
         "Servo" => "SERVO",
         symbol::MATRIX => "MATRIX",
+        symbol::OLED => "OLED",
         "Relay" => "K",
         "DC motor" => "M",
         "Battery" => "BT",
@@ -436,9 +443,8 @@ impl Canvas {
             );
             let corner = (center - offset).to_pos2();
             let mut slot = Rect::from_min_size(corner, vec2(146., 78.)).expand2(vec2(32., 28.));
-            if kind == symbol::MATRIX {
-                slot =
-                    slot.union(symbol::matrix_bounds(value::grid(value).as_ref()).translate(center).expand(28.));
+            if let Some(bounds) = symbol::display_bounds(kind, value) {
+                slot = slot.union(bounds.translate(center).expand(28.));
             }
             if self.diagram.parts.values().all(|p| !p.body().intersects(slot)) {
                 break;
@@ -736,6 +742,7 @@ impl Canvas {
             ("Distance sensor", "Drag the distance sensor to move what stands in front of it."),
             ("Servo", "Servos turn from 0 to 180° for pulses of 544 to 2400 µs."),
             (symbol::MATRIX, "LED matrix colors, brightness and current are estimates."),
+            (symbol::OLED, "OLED colors and brightness are estimates."),
             ("RGB LED", "RGB LED colors light up separately. PWM brightness is not shown."),
             ("Relay", "Relays switch at once. Loads show their steady state."),
             ("Capacitor", "Capacitors act as open circuits."),
@@ -811,8 +818,12 @@ impl Canvas {
             labels.push(format!("{id} {} OUTPUT{}", name(pin), adc_note(pin)));
         }
         for (id, pins) in self.panel()["devices"].as_object().into_iter().flatten() {
-            for terminal in ["SIG", "TRIG", "ECHO", "CLK", "CS", "DIN"] {
-                let mode = if terminal == "ECHO" { "INPUT" } else { "OUTPUT" };
+            for terminal in ["SIG", "TRIG", "ECHO", "CLK", "CS", "DIN", "SDA", "SCL"] {
+                let mode = match terminal {
+                    "ECHO" => "INPUT",
+                    "SDA" | "SCL" => "I2C",
+                    _ => "OUTPUT",
+                };
                 if let Some(pin) = pins[terminal].as_u64() {
                     labels.push(format!("{id} {terminal} {} {mode}", name(pin)));
                 }

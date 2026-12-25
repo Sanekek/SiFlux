@@ -33,6 +33,7 @@ const FIXTURES: &[(&str, &str, &[u8])] = fixtures! {
     "Light" => "avr-light",
     "Analog" => "analog",
     "Matrix" => "matrix",
+    "OLED" => "oled",
     "GPIO LED" => "gpio-led",
     "GPIO Pull-up" => "gpio-pullup",
     "GPIO Pull-down" => "gpio-pulldown",

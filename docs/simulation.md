@@ -219,6 +219,39 @@ its own CS.
 - In the Circuit tab a display is at rest: it shows the supply voltage without a
   current, and warns outside 4 to 5.5 V.
 
+### OLED displays
+
+AVR boards only. A run on an ESP32 says so and does not start. The part is the usual
+module of 128×64 dots with an SSD1306 on I2C, and text is upright with the pins above it.
+**Tools → OLED example** shows a text and counts seconds without an extra library.
+
+Connect VCC to 5V or 3V3, GND to GND, and SDA and SCL to the I2C pins of the board:
+
+| Board | SDA | SCL |
+| --- | --- | --- |
+| Uno, Nano, Pro, Mini, LilyPad and other small boards | A4 | A5 |
+| Mega 2560, Mega 1280 | D20 | D21 |
+| Leonardo, Micro | D2 | D3 |
+
+The module has its own pull-ups. More of them do no harm. Its address is 0x3C or 0x3D,
+as chosen in its properties. Boards that print 0x78 have 0x3C, and those with 0x7A have
+0x3D. Several displays can share the wires, each with its own address. Two with the same
+one show the same picture.
+
+- The canvas shows every dot. Contrast, inverse picture, the three ways to fill the
+  memory, start line, offset, flipping and scrolling work as in the datasheet.
+- The pin inspector says what the display does and names common mistakes: another
+  address, software I2C, never turned on, no charge pump, and a sketch for 128×32 dots.
+- The memory starts with noise, as no reset in the datasheet clears it. Clear the display
+  before you turn it on.
+- Sketches need the Wire library, or another one that uses the I2C hardware. In U8g2 that
+  is a constructor with `HW_I2C`. Tried with Adafruit SSD1306 2.5.18 and U8g2 2.36.19.
+- Colors and brightness on the screen are estimates, and so is the speed of scrolling. It
+  moves to the side that its command names while text is upright. No current is shown.
+- Displays with an SH1106, SPI or other sizes are not modeled.
+- In the Circuit tab a display is at rest: it shows the supply voltage without a
+  current, and warns outside 3.3 to 5 V.
+
 ### Relays, motors and RGB LEDs
 
 - A relay is a module with a driver: HIGH on IN connects COM to NO, otherwise COM
@@ -391,7 +424,7 @@ busiest signal loses its oldest ones first.
 
 - **AVR**: follows the datasheets but has not been compared with a board. On SPI
   there are only [LED matrices](#led-matrices), which send nothing back, and on I2C
-  there is nothing. The logic analyzer does not show what the SPI and I2C controllers
+  only [OLED displays](#oled-displays). The logic analyzer does not show what the SPI and I2C controllers
   send, only their pins at rest. **Not simulated** in the run view names other missing
   features a sketch used.
 - **ESP32**: virtual time does not predict hardware timing. Pin routing, Wi-Fi,

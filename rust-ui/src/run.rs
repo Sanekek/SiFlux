@@ -106,7 +106,7 @@ pub struct Contacts {
     /// What servos and distance sensors made of their pulses.
     pub readings: std::collections::BTreeMap<String, embedded_lab::desktop::Reading>,
     /// What the displays show.
-    pub pictures: std::collections::BTreeMap<String, embedded_lab::desktop::matrix::Picture>,
+    pub pictures: std::collections::BTreeMap<String, embedded_lab::desktop::display::Picture>,
     pub paused: bool,
     pub restart: bool,
     closed: u128,

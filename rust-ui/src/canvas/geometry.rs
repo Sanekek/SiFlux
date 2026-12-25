@@ -1,8 +1,5 @@
 //! Layout, hit tests and routing all operate in the same unscaled coordinates.
-use super::{
-    origin, rotate, symbol,
-    value::{grid, property},
-};
+use super::{origin, rotate, symbol, value::property};
 use crate::canvas::route::{self, Path, Port};
 use eframe::egui::*;
 use serde_json::Value;
@@ -63,22 +60,23 @@ impl Part {
             };
             pins.push((format!("{id}.{}", name.as_str().unwrap_or_default()), (at, rotate(direction, angle))));
         }
-        let bounds = match kind {
-            symbol::MATRIX => {
-                let r = symbol::matrix_bounds(grid(Some(&comp["value"])).as_ref());
-                Rect::from_two_pos(map(r.left(), r.top()), map(r.right(), r.bottom()))
-            }
-            _ if id == "uno" => Rect::from_two_pos(map(-79., -half), map(79., half)),
-            "Junction" => Rect::from_center_size(mid, Vec2::splat(20.)),
-            "Ground" => Rect::from_two_pos(map(-18., 0.), map(18., 21.)),
-            _ if symbol::tall(kind) => Rect::from_two_pos(map(-span, -60.), map(span, 54.)),
-            _ => {
-                let top = match kind {
-                    "Buzzer" => 37.,
-                    "LED" | "Photoresistor" | "Pushbutton" | "Limit switch" => 28.,
-                    _ => 23.,
-                };
-                Rect::from_two_pos(map(-span, -top), map(span, if labels.len() == 3 { 32. } else { 18. }))
+        let display = symbol::display_bounds(kind, Some(&comp["value"]));
+        let bounds = if let Some(r) = display {
+            Rect::from_two_pos(map(r.left(), r.top()), map(r.right(), r.bottom()))
+        } else {
+            match kind {
+                _ if id == "uno" => Rect::from_two_pos(map(-79., -half), map(79., half)),
+                "Junction" => Rect::from_center_size(mid, Vec2::splat(20.)),
+                "Ground" => Rect::from_two_pos(map(-18., 0.), map(18., 21.)),
+                _ if symbol::tall(kind) => Rect::from_two_pos(map(-span, -60.), map(span, 54.)),
+                _ => {
+                    let top = match kind {
+                        "Buzzer" => 37.,
+                        "LED" | "Photoresistor" | "Pushbutton" | "Limit switch" => 28.,
+                        _ => 23.,
+                    };
+                    Rect::from_two_pos(map(-span, -top), map(span, if labels.len() == 3 { 32. } else { 18. }))
+                }
             }
         };
         let mut part = Self {
@@ -105,9 +103,9 @@ impl Part {
         // keeps wire paths independent of display scale and zoom.
         const ADVANCE: f32 = 537. / 64.;
         let width = part.caption.chars().count() as f32 * ADVANCE + 4.;
-        // The terminals of a matrix are at one end of it.
-        let center = if kind == symbol::MATRIX { bounds.center() } else { mid };
-        let left = if angle.is_multiple_of(180) == (kind == "Ground") {
+        // The terminals of a display are at one end of it.
+        let center = if display.is_some() { bounds.center() } else { mid };
+        let left = if angle.is_multiple_of(180) == matches!(kind, "Ground" | symbol::OLED) {
             pos2(if angle == 270 { bounds.left() - width - 7. } else { bounds.right() + 7. }, center.y - 10.)
         } else {
             pos2(center.x - width / 2., if angle == 180 { bounds.bottom() + 4. } else { bounds.top() - 25. })

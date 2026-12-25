@@ -368,6 +368,83 @@ fn led_matrices_need_five_volts_and_an_avr_board() {
     assert!(esp.contains("ESP32 simulator has no exact pulses for an LED matrix"), "{esp}");
 }
 
+const OLED_WIRES: [&str; 4] = ["uno.A4 - a.SDA", "uno.A5 - a.SCL", "a.GND - uno.GND", "uno.5V - a.VCC"];
+
+/// The display on an Uno with one wire changed.
+fn oled(change: &str, wire: &str) -> Value {
+    let wires: Vec<_> = OLED_WIRES.iter().map(|w| if w.contains(change) { wire } else { *w }).collect();
+    circuit(&[("a", OLED)], &wires)
+}
+
+#[test]
+fn oled_displays_work_on_the_i2c_pins() {
+    let devices = |graph: &Value| plan(graph)["devices"].clone();
+    let mut graph = oled("none", "");
+    assert_eq!(devices(&graph), json!({"a":{"SCL":19,"SDA":18,"oled":"0x3C"}}));
+    assert!(plan(&graph)["adc"].is_null());
+    graph["properties"] = json!({"a":{"address":"0x3d"}});
+    assert_eq!(devices(&graph)["a"]["oled"], "0x3D");
+    assert_eq!(check(&graph)["graph"]["properties"]["a"]["address"], "0x3D");
+    for bad in [json!({"address":"0x78"}), json!({"address":60}), json!({"address":"60"}), json!({"grid":"1x1"})] {
+        graph["properties"] = json!({"a":bad});
+        assert!(describe(graph.to_string().as_bytes()).is_err(), "{bad}");
+    }
+    // The same pins by their other names, and the lower supply.
+    assert_eq!(devices(&oled("SDA", "uno.D18 - a.SDA"))["a"]["SDA"], 18);
+    assert_eq!(devices(&oled("VCC", "uno.3V3 - a.VCC"))["a"]["SDA"], 18);
+    for (board, [data, clock], numbers) in [
+        ("mega2560", ["D20", "D21"], [20, 21]),
+        ("leonardo", ["D2", "D3"], [2, 3]),
+        ("nano", ["A4", "A5"], [18, 19]),
+        ("pro328-8", ["A4", "A5"], [18, 19]),
+    ] {
+        let rail = if board == "pro328-8" { "3V3" } else { "5V" };
+        let wires = [format!("uno.{data} - a.SDA"), format!("uno.{clock} - a.SCL"), format!("uno.{rail} - a.VCC")];
+        let mut graph = circuit(&[("a", OLED)], &[&wires[0], &wires[1], &wires[2], OLED_WIRES[2]]);
+        graph["parts"]["uno"] = json!(wiring_kind(board));
+        let found = devices(&graph);
+        assert_eq!([&found["a"]["SDA"], &found["a"]["SCL"]], numbers, "{board}");
+    }
+}
+
+#[test]
+fn oled_displays_say_where_they_belong() {
+    let place = "I2C works on A4 (SDA) and A5 (SCL) of this board only. Fix: connect a.SDA to A4.";
+    for wrong in ["uno.D2 - a.SDA", "uno.A0 - a.SDA"] {
+        let text = issue(&oled("SDA", wrong));
+        assert!(text.contains(place), "{text}");
+    }
+    let swapped = circuit(&[("a", OLED)], &["uno.A5 - a.SDA", "uno.A4 - a.SCL", OLED_WIRES[2], OLED_WIRES[3]]);
+    assert!(issue(&swapped).contains(place));
+    let supply = issue(&oled("VCC", "uno.D7 - a.VCC"));
+    assert!(supply.contains("Wire a.VCC to a supply"), "{supply}");
+    let mut esp =
+        circuit(&[("a", OLED)], &["uno.GPIO21 - a.SDA", "uno.GPIO22 - a.SCL", "uno.3V3 - a.VCC", OLED_WIRES[2]]);
+    esp["parts"]["uno"] = json!(wiring_kind("esp32"));
+    let esp = issue(&esp);
+    assert!(esp.contains("ESP32 simulator has nothing on its I2C bus"), "{esp}");
+}
+
+#[test]
+fn an_i2c_bus_has_room_for_more() {
+    let with = |parts: &[(&str, &str)], wires: &[&str]| {
+        circuit(&[&[("a", OLED)], parts].concat(), &[&OLED_WIRES, wires].concat())
+    };
+    let second = ["a.SDA - b.SDA", "a.SCL - b.SCL", "uno.GND - b.GND", "a.VCC - b.VCC"];
+    let devices = plan(&with(&[("b", OLED)], &second))["devices"].clone();
+    assert_eq!(devices["a"], devices["b"]);
+    // Pull-ups as in many tutorials, to either supply.
+    let pulls = [("r", "Resistor"), ("s", "Resistor")];
+    let graph = with(&pulls, &["r.1 - a.SDA", "r.2 - uno.5V", "s.2 - a.SCL", "s.1 - uno.3V3"]);
+    assert_eq!(plan(&graph)["devices"]["a"]["SCL"], 19);
+    assert!(issue(&with(&pulls[..1], &["r.1 - a.SDA", "r.2 - uno.GND"])).contains("Unused resistor r"));
+    // Another analog input works beside it, but not on the same pin.
+    let knob = |pin: &str| with(&[("p", "Potentiometer")], &["p.1 - uno.5V", "p.2 - uno.GND", pin]);
+    assert_eq!(plan(&knob("p.W - uno.A0"))["adc"]["mask"], 1);
+    let shared = issue(&knob("p.W - uno.A4"));
+    assert!(shared.contains("A4 shared by"), "{shared}");
+}
+
 const RELAY: [&str; 3] = ["uno.5V - k.VCC", "uno.D7 - k.IN", "k.GND - uno.GND"];
 
 fn relay(parts: &[(&str, &str)], wires: &[&str]) -> Value {

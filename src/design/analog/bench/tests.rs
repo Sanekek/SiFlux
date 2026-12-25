@@ -947,6 +947,27 @@ fn an_led_matrix_says_which_supply_it_needs() {
 }
 
 #[test]
+fn an_oled_display_takes_both_supplies() {
+    const SIGNALS: [&str; 3] = ["uno.A4 - o.SDA", "uno.A5 - o.SCL", "o.GND - uno.GND"];
+    let wires = |more: &[&'static str]| [&SIGNALS[..], more].concat();
+    for supply in ["o.VCC - uno.5V", "o.VCC - uno.3V3"] {
+        let fine = check(&uno(&[("o", OLED)], &wires(&[supply]), json!({})));
+        assert!(fine.findings.is_empty() && fine.complete, "{supply} {:#?}", fine.findings);
+    }
+    let pulls = [("o", OLED), ("r", "Resistor")];
+    let fine = check(&uno(&pulls, &wires(&["o.VCC - uno.5V", "r.1 - uno.5V", "r.2 - o.SDA"]), json!({})));
+    assert!(fine.findings.is_empty(), "{:#?}", fine.findings);
+    let battery = [("o", OLED), ("b", "Battery")];
+    let strong = wires(&["o.VCC - b.+", "b.- - uno.GND"]);
+    let strong = check(&uno(&battery, &strong, json!({"b":{"millivolts":9000}})));
+    let found = find(&strong.findings, Problem::PartVoltage, "o");
+    assert!(found.text.contains("o gets 9 V, but works with 3.3 to 5 V"), "{}", found.text);
+    let loose = check(&uno(&[("o", OLED)], &wires(&["o.VCC - uno.5V"])[1..], json!({})));
+    let wire = Change::Wire { from: "o.SDA".into(), to: "uno.A4".into() };
+    assert_eq!(find(&loose.findings, Problem::Unwired, "o.SDA").change, Some(wire));
+}
+
+#[test]
 fn digital_inputs_are_only_certain_near_the_supplies() {
     for (board, supply, [low, high]) in [(UNO, 5., [1.5, 3.]), ("ESP esp32", 3.3, [0.825, 2.475])] {
         let read = |volts| reads_high(board, volts);

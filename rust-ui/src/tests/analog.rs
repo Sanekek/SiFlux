@@ -61,6 +61,13 @@ fn analog_examples_match_the_avr_board() {
         assert_eq!(app.board(), if low { named("uno") } else { board });
         let info = app.project.check().unwrap().unwrap();
         assert_eq!(info["interactive"]["devices"]["MATRIX1"]["grid"], "1x4", "{board}: {}", info["issue"]);
+        // This one works everywhere, on other pins and with less voltage.
+        app.new_project("Sketch");
+        app.select_board(board).unwrap();
+        app.new_project("OLED");
+        assert_eq!(app.board(), board);
+        let info = app.project.check().unwrap().unwrap();
+        assert_eq!(info["interactive"]["devices"]["OLED1"]["oled"], "0x3C", "{board}: {}", info["issue"]);
     }
     app.new_project("Light");
     assert_eq!(app.board().id, "mega2560");

@@ -23,6 +23,7 @@ pub(super) const PARTS: &[(&str, &[&str])] = &[
     ("Distance sensor", &["VCC", "TRIG", "ECHO", "GND"]),
     ("Servo", &["VCC", "SIG", "GND"]),
     ("LED matrix", &["CLK", "CS", "DIN", "GND", "VCC"]),
+    (OLED, &["GND", "VCC", "SCL", "SDA"]),
     ("Buzzer", &["+", "-"]),
     ("Relay", &["VCC", "IN", "GND", "NO", "COM", "NC"]),
     ("DC motor", &["+", "-"]),
@@ -36,6 +37,8 @@ pub(super) const PARTS: &[(&str, &[&str])] = &[
     ("Ground", &["GND"]),
     ("Junction", &["J"]),
 ];
+
+pub(super) const OLED: &str = "OLED display";
 
 pub(super) fn terminals(kind: &str) -> Option<&'static [&'static str]> {
     PARTS.iter().find(|part| part.0 == kind).map(|part| part.1)
@@ -65,6 +68,7 @@ pub(super) fn listens(kind: &str) -> &'static [&'static str] {
         "Servo" => &["SIG"],
         "Distance sensor" => &["TRIG"],
         "LED matrix" => &["CLK", "CS", "DIN"],
+        OLED => &["SDA", "SCL"],
         _ => &[],
     }
 }
@@ -74,18 +78,28 @@ pub(super) fn timed(kind: &str) -> bool {
     !listens(kind).is_empty()
 }
 
+/// The lines of an I2C bus: data and clock. The parts on it only listen to the controller of the chip,
+/// which has its own pins.
+pub(super) const I2C: [&str; 2] = ["I2C data", "I2C clock"];
+
 /// What a terminal is on a bus. Several parts can share a pin for the same line of it.
 pub(super) fn bus_line(kind: &str, terminal: &str) -> Option<&'static str> {
     match (kind, terminal) {
         ("LED matrix", "CLK") => Some("SPI clock"),
         ("LED matrix", "DIN") => Some("SPI data"),
+        (OLED, "SDA") => Some(I2C[0]),
+        (OLED, "SCL") => Some(I2C[1]),
         _ => None,
     }
 }
 
 /// The supply that a part needs, in volts, and its document.
 pub(super) fn supply_range(kind: &str) -> Option<([f64; 2], &'static str)> {
-    (kind == "LED matrix").then_some(([4., 5.5], "MAX7219 datasheet 19-4452, electrical characteristics"))
+    match kind {
+        "LED matrix" => Some(([4., 5.5], "MAX7219 datasheet 19-4452, electrical characteristics")),
+        OLED => Some(([3.3, 5.], "DFRobot DFR0650, a usual module with a regulator")),
+        _ => None,
+    }
 }
 
 /// Two terminals that touch when the part is on.

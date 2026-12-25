@@ -33,6 +33,7 @@ pub fn property(kind: &str) -> Option<Property> {
         }
         "Fuse" => ("milliamps", "Current rating", &["mA", "A"], &["100 mA", "250 mA", "500 mA", "1 A", "2 A"]),
         "LED matrix" => ("grid", "Modules", &[], &["1x1", "1x4", "1x8", "2x4", "4x2", "4x4"]),
+        super::symbol::OLED => ("address", "I2C address", &[], &["0x3C", "0x3D"]),
         "LED" => ("color", "Color", &[], &["Red", "Green", "Blue", "Amber", "White"]),
         _ => return None,
     };
@@ -93,6 +94,12 @@ impl Property {
                 .then(|| json!({"color":color}))
                 .ok_or_else(|| "Choose Red, Green, Blue, Amber or White.".into());
         }
+        if self.key == "address" {
+            let known = self.presets.iter().find(|p| p.eq_ignore_ascii_case(s.trim()));
+            return known.map(|address| json!({"address":address})).ok_or_else(|| {
+                "Use 0x3C or 0x3D. Boards that print 0x78 have 0x3C, and those with 0x7A have 0x3D.".into()
+            });
+        }
         if self.key == "grid" {
             return s.parse::<Grid>().map(|grid| json!({"grid":grid}));
         }
@@ -120,6 +127,8 @@ impl Property {
                 .copied()
                 .unwrap_or_default()
                 .to_owned()
+        } else if self.key == "address" {
+            value.as_str().unwrap_or_default().to_owned()
         } else if self.key == "grid" {
             // A map would be too long.
             grid(Some(&component["value"])).map_or_else(String::new, |grid| match grid.size() {
@@ -174,11 +183,15 @@ fn exact_si_values_and_noneditable_hints() {
     for s in ["4", "", "8x8", "0x1", "4 modules", "0 0"] {
         assert!(matrix.read(s).is_err(), "{s}");
     }
+    let oled = property("OLED display").unwrap();
+    assert_eq!(oled.read(" 0x3d ").unwrap(), json!({"address":"0x3D"}));
+    assert!(oled.read("0x78").unwrap_err().contains("have 0x3C"));
     assert_eq!(property("Capacitor").unwrap().converted("2200").unwrap(), "2.2 nF");
     assert_eq!(property("Inductor").unwrap().read("1.23uH").unwrap(), json!({"nanohenries":1230}));
     for kind in [
         "LED",
         "LED matrix",
+        "OLED display",
         "Resistor",
         "Capacitor",
         "Inductor",

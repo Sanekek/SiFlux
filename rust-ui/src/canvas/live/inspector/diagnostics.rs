@@ -86,7 +86,8 @@ pub(super) fn inspect(info: &Value, rows: &[Row]) -> Vec<Issue> {
 }
 
 pub(super) fn row_mismatch(row: &Row, sample: Sample, stale: bool) -> Option<&'static str> {
-    if !sample.ready || stale || !matches!(row.group, INPUT | OUTPUT) {
+    // The I2C controller drives its pins itself.
+    if !sample.ready || stale || !matches!(row.group, INPUT | OUTPUT) || row.mode == "I2C" {
         return None;
     }
     let is_output = sample.outputs & (1 << row.number) != 0;

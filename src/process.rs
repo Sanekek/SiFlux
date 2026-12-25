@@ -41,7 +41,7 @@ pub struct Control {
     /// Slider positions of analog controls and distance sensors.
     pub adc: std::sync::Mutex<std::collections::BTreeMap<String, u16>>,
     pub(crate) readings: std::sync::Mutex<std::collections::BTreeMap<String, crate::desktop::Reading>>,
-    pub(crate) pictures: std::sync::Mutex<std::collections::BTreeMap<String, crate::live::matrix::Picture>>,
+    pub(crate) pictures: std::sync::Mutex<std::collections::BTreeMap<String, crate::live::display::Picture>>,
     pub uart: std::sync::Mutex<(u64, Vec<u8>)>,
     /// Written while `uart` is locked.
     pub(crate) line_ends: std::sync::Mutex<crate::desktop::serial::LineEnds>,

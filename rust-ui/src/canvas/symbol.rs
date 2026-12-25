@@ -4,7 +4,10 @@ use crate::{
     theme::*,
 };
 use eframe::egui::*;
-use embedded_lab::desktop::{Grid, matrix::Module};
+use embedded_lab::desktop::{
+    Grid,
+    display::{matrix::Module, oled},
+};
 use serde_json::Value;
 
 pub fn offset(kind: &str) -> Vec2 {
@@ -23,6 +26,7 @@ pub fn lead(kind: &str) -> f32 {
 /// The height of the middle of a drawing above or below its terminals.
 fn middle(kind: &str) -> f32 {
     let (top, bottom) = match kind {
+        OLED => (-40., OLED_BOARD.max.y),
         _ if tall(kind) => (0., 0.),
         "LED" => (-26., 13.),
         "Pushbutton" => (-24., 3.),
@@ -39,9 +43,9 @@ fn middle(kind: &str) -> f32 {
     };
     (top + bottom) / 2.
 }
-/// Parts with rows of terminals on their sides.
+/// Large parts, most of them with rows of terminals on their sides.
 pub fn tall(kind: &str) -> bool {
-    row(kind, 0).is_some()
+    kind == OLED || row(kind, 0).is_some()
 }
 pub const MATRIX: &str = "LED matrix";
 /// The side of a module, with its 8 × 8 LEDs.
@@ -101,6 +105,60 @@ fn cables(grid: &Grid) -> Vec<[Pos2; 4]> {
     wires
 }
 
+pub const OLED: &str = "OLED display";
+/// The board of an OLED display. Its terminals are above it.
+const OLED_BOARD: Rect = Rect { min: pos2(-106., -20.), max: pos2(106., 116.) };
+/// The glass, with 1.5 units for each dot.
+const GLASS: Rect = Rect { min: pos2(-96., 12.), max: pos2(96., 108.) };
+
+/// The body of a display and its leads. Other parts have none.
+pub fn display_bounds(kind: &str, value: Option<&Value>) -> Option<Rect> {
+    match kind {
+        MATRIX => Some(matrix_bounds(grid(value).as_ref())),
+        OLED => Some(OLED_BOARD.with_min_y(-lead(OLED))),
+        _ => None,
+    }
+}
+
+/// What the dots of an OLED display show.
+pub struct Screen {
+    /// One for each part, so that a new picture replaces the old one.
+    pub id: Id,
+    pub picture: oled::Picture,
+}
+
+impl Screen {
+    /// The dots as white squares, which a mesh can tint and turn.
+    fn texture(&self, ctx: &Context) -> TextureId {
+        /// More than one texel for each dot, so that a dot keeps its edges in a large view.
+        const FINE: usize = 3;
+        type Kept = (std::sync::Arc<[u128; 64]>, TextureHandle);
+        let kept = ctx.data(|data| data.get_temp::<Kept>(self.id));
+        if let Some((rows, handle)) = &kept
+            && **rows == *self.picture.rows
+        {
+            return handle.id();
+        }
+        let size = [128 * FINE, 64 * FINE];
+        let dot = |x: usize, y: usize| self.picture.rows[y / FINE] >> (127 - x / FINE) & 1 != 0;
+        let dots = (0..size[1]).flat_map(|y| (0..size[0]).map(move |x| (x, y)));
+        let dots = dots.map(|(x, y)| if dot(x, y) { Color32::WHITE } else { Color32::TRANSPARENT }).collect();
+        let image = ColorImage::new(size, dots);
+        // Smaller copies keep thin lines visible when the view is far away.
+        let options = TextureOptions::LINEAR.with_mipmap_mode(Some(TextureFilter::Linear));
+        let handle = match kept {
+            Some((_, mut handle)) => {
+                handle.set(image, options);
+                handle
+            }
+            None => ctx.load_texture("oled", image, options),
+        };
+        let texture = handle.id();
+        ctx.data_mut(|data| data.insert_temp::<Kept>(self.id, (std::sync::Arc::new(*self.picture.rows), handle)));
+        texture
+    }
+}
+
 /// The body of an LED matrix and its leads.
 pub fn matrix_bounds(grid: Option<&Grid>) -> Rect {
     let Some(grid) = grid else { return Rect::ZERO };
@@ -127,6 +185,8 @@ pub fn terminal(kind: &str, index: usize, count: usize) -> (Vec2, Vec2) {
         (Vec2::ZERO, Vec2::ZERO)
     } else if kind == "Ground" {
         (Vec2::ZERO, -Vec2::Y)
+    } else if kind == OLED {
+        (vec2(index as f32 * 40. - 60., -span), -Vec2::Y)
     } else if let Some((side, row)) = row(kind, index) {
         (vec2(span * side, row), vec2(side, 0.))
     } else if count == 3 && index == 1 {
@@ -167,6 +227,8 @@ pub struct State {
     pub grid: Option<Grid>,
     /// What they show, in the order of the data. Without a run there is nothing.
     pub modules: Vec<Module>,
+    /// What an OLED display shows during a run.
+    pub screen: Option<Screen>,
 }
 impl State {
     /// A part with this value that does nothing.
@@ -184,6 +246,7 @@ impl Default for State {
             degrees: 90.,
             grid: None,
             modules: vec![],
+            screen: None,
         }
     }
 }
@@ -199,7 +262,11 @@ fn example(kind: &str, value: Option<&Value>) -> (State, f32) {
 }
 /// A small drawing around `center`. `value` colors an LED.
 pub fn icon(p: &Painter, center: Pos2, kind: &str, value: Option<&Value>) {
-    let z = if tall(kind) { 0.27 } else { 0.5 };
+    let z = match kind {
+        OLED => 0.2,
+        _ if tall(kind) => 0.27,
+        _ => 0.5,
+    };
     let (state, middle_x) = example(kind, value);
     let span = if matches!(kind, "Ground" | "Junction") { 0. } else { 46. };
     paint(p, center - vec2(middle_x, middle(kind)) * z, kind, z, 0, span, state);
@@ -218,6 +285,7 @@ pub fn labeled(p: &Painter, center: Pos2, kind: &str, value: Option<&Value>) {
         p.circle(at, 2.9 * z, PAPER, Stroke::new(1.4 * z, rgb(0xd3d6da)));
         let (align, shift) = match (kind, out.x) {
             ("Ground", _) => continue,
+            (OLED, _) => (Align2::CENTER_BOTTOM, vec2(0., -5.)),
             (_, 0.) => (Align2::LEFT_CENTER, vec2(7., 0.)),
             (_, x) if x < 0. => (Align2::RIGHT_CENTER, vec2(-7., 0.)),
             _ => (Align2::LEFT_CENTER, vec2(7., 0.)),
@@ -235,7 +303,7 @@ pub fn draw(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, state: State) 
     paint(p, mid, kind, z, deg, lead(kind), state);
 }
 fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state: State) {
-    let State { lit, tint, setting, colors, degrees, grid, modules } = state;
+    let State { lit, tint, setting, colors, degrees, grid, modules, screen } = state;
     let point = |x: f32, y: f32| mid + rotate(vec2(x, y), deg) * z;
     let highlight = lit
         && (matches!(
@@ -421,6 +489,31 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
                     let angle = (deg as f32 + f32::from(turns) * 90.).to_radians();
                     turned_text(p, point(at.center().x, middle), &n.to_string(), 40. * z, ink, angle);
                 }
+            }
+        }
+        OLED => {
+            for terminal in 0..4 {
+                let (at, _) = self::terminal(OLED, terminal, 4);
+                line(at.x, -span, at.x, OLED_BOARD.top());
+            }
+            let place = |r: Rect| Rect::from_two_pos(point(r.left(), r.top()), point(r.right(), r.bottom()));
+            p.rect(place(OLED_BOARD), 0., rgb(0x1a1b1e), ink, StrokeKind::Middle);
+            p.rect(place(GLASS.expand(4.)), 0., rgb(0x050608), Stroke::new(z, rgb(0x55585d)), StrokeKind::Middle);
+            if let Some(screen) = screen {
+                // Little current still gives a visible picture.
+                let share = 0.4 + 0.6 * screen.picture.brightness.powf(0.5);
+                let color = rgb(0xd6efff).gamma_multiply(share);
+                let mut mesh = Mesh::with_texture(screen.texture(p.ctx()));
+                for (pos, uv) in [
+                    (GLASS.left_top(), pos2(0., 0.)),
+                    (GLASS.right_top(), pos2(1., 0.)),
+                    (GLASS.right_bottom(), pos2(1., 1.)),
+                    (GLASS.left_bottom(), pos2(0., 1.)),
+                ] {
+                    mesh.vertices.push(epaint::Vertex { pos: point(pos.x, pos.y), uv, color });
+                }
+                mesh.indices = vec![0, 1, 2, 0, 2, 3];
+                p.add(Shape::mesh(mesh));
             }
         }
         "DC motor" => {

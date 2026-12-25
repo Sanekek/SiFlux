@@ -117,12 +117,20 @@ pub const GROUPS: &[(&str, &[Part])] = &[
     ),
     (
         "Displays",
-        &[part(
-            "LED matrix",
-            "Matrix",
-            "max7219 dot display 8x8 8x32 32x8 fc-16 text scroll",
-            "MAX7219 modules with 8×8 LEDs each, in one or more rows. The text is upright with the pins on the right.",
-        )],
+        &[
+            part(
+                "LED matrix",
+                "Matrix",
+                "max7219 dot display 8x8 8x32 32x8 fc-16 text scroll",
+                "MAX7219 modules with 8×8 LEDs each, in one or more rows. The text is upright with the pins on the right.",
+            ),
+            part(
+                "OLED display",
+                "OLED",
+                "ssd1306 i2c screen 128x64 0.96 inch graphic text",
+                "128×64 dots with an SSD1306 on I2C. SDA and SCL go to A4 and A5 on an Uno, and to 20 and 21 on a Mega.",
+            ),
+        ],
     ),
     (
         "Power",
@@ -137,7 +145,7 @@ pub const GROUPS: &[(&str, &[Part])] = &[
 
 /// Parts that only run on AVR boards.
 pub fn avr_only(kind: &str) -> bool {
-    matches!(kind, "Servo" | "Distance sensor" | "LED matrix")
+    matches!(kind, "Servo" | "Distance sensor" | "LED matrix" | "OLED display")
 }
 
 pub struct Found {
@@ -262,6 +270,7 @@ mod tests {
         // These are LEDs, not modules.
         assert_eq!(shown("8x8"), ["LED matrix"]);
         assert_eq!(shown("8x32 matrix"), ["LED matrix"]);
+        assert_eq!(shown("0x3d"), ["OLED display 0x3D"]);
         assert_eq!(shown("green led"), ["LED Green"]);
         assert_eq!(shown("BLUE"), ["LED Blue"]);
         for query in ["0k", "1.2.3", "10 parsecs", "led 10k", "99999999999999999999k", "relay red"] {
@@ -284,6 +293,8 @@ mod tests {
             ("btn", "Pushbutton"),
             ("max7219", "LED matrix"),
             ("matrix", "LED matrix"),
+            ("ssd1306", "OLED display"),
+            ("oled", "OLED display"),
             ("gnd", "Ground"),
             ("tor", "Resistor"),
         ] {

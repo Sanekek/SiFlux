@@ -8,16 +8,16 @@ pub mod serial;
 use crate::boards;
 pub use crate::boards::{Board, Choice, Family, Setting, added};
 pub use crate::design::{
-    ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, Grid, Handle, Place,
-    Rows, SIDE, Start, analog, analog_only, analog_range, board_pin, describe, esp_adc, esp_adc_capability,
-    esp_adc_pin, esp_gpio_direction, flash_pin, handle, load, low_voltage, own_pin_numbers, part_active,
-    part_offset, part_terminals, part_value, pin_name, pin_note, printed_name, project, simulated_serial, unit,
-    wiring_board, wiring_family, wiring_kind,
+    Address, ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, Grid,
+    Handle, Place, Rows, SIDE, Start, analog, analog_only, analog_range, board_pin, describe, esp_adc,
+    esp_adc_capability, esp_adc_pin, esp_gpio_direction, flash_pin, handle, i2c_pins, load, low_voltage,
+    own_pin_numbers, part_active, part_offset, part_terminals, part_value, pin_name, pin_note, printed_name,
+    project, simulated_serial, unit, wiring_board, wiring_family, wiring_kind,
 };
 pub use crate::live::debug;
+pub use crate::live::display;
 pub use crate::live::esp32::qemu::{EspUartMode, board_uart_mode as esp_uart_mode};
 pub use crate::live::history::{HistoryEntry, run_history};
-pub use crate::live::matrix;
 pub fn family(board: &str) -> Option<Family> {
     boards::find(board).map(Board::family)
 }
@@ -91,15 +91,25 @@ pub(crate) enum Device {
         data: u8,
         grid: crate::design::Grid,
     },
+    Oled {
+        #[serde(rename = "SDA")]
+        data: u8,
+        #[serde(rename = "SCL")]
+        clock: u8,
+        #[serde(rename = "oled")]
+        address: crate::design::Address,
+    },
 }
 
 impl Device {
-    /// The pins that the sketch drives, with their terminals.
+    /// The pins that the sketch drives, with their terminals. Those of the I2C controller show nothing of
+    /// what it sends.
     pub fn outputs(&self) -> Vec<(&'static str, u8)> {
         match *self {
             Self::DistanceSensor { trigger, .. } => vec![("TRIG", trigger)],
             Self::Servo { signal } => vec![("SIG", signal)],
             Self::LedMatrix { clock, select, data, .. } => vec![("CLK", clock), ("CS", select), ("DIN", data)],
+            Self::Oled { .. } => vec![],
         }
     }
 
@@ -107,7 +117,7 @@ impl Device {
     pub fn input(&self) -> Option<(&'static str, u8)> {
         match *self {
             Self::DistanceSensor { echo, .. } => Some(("ECHO", echo)),
-            Self::Servo { .. } | Self::LedMatrix { .. } => None,
+            Self::Servo { .. } | Self::LedMatrix { .. } | Self::Oled { .. } => None,
         }
     }
 }
@@ -560,7 +570,7 @@ impl Operation {
     }
 
     /// What the displays show. `None` while the simulator writes it.
-    pub fn pictures(&self) -> Option<BTreeMap<String, matrix::Picture>> {
+    pub fn pictures(&self) -> Option<BTreeMap<String, display::Picture>> {
         self.0.pictures.try_lock().ok().map(|pictures| pictures.clone())
     }
 

@@ -53,7 +53,7 @@ Agreed on 2026-12-24, in this order. One pull request each.
 
 [Our own simulator](avr.md) runs all AVR boards on every system. Next:
 
-1. Go back in time in the [debugger](avr.md#debugger), then OLED and
+1. Go back in time in the [debugger](avr.md#debugger), then
    character displays on I2C.
 
 Its timing was [compared with a real Uno](bench-log.md).

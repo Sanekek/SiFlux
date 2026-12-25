@@ -71,6 +71,41 @@ enum Property {
     Color(Color),
     /// The modules of a display.
     Grid(Grid),
+    /// Where a part answers on the I2C bus.
+    Address(Address),
+}
+
+/// An I2C address of 7 bits, written like `0x3C`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Address(pub u8);
+
+impl std::fmt::Display for Address {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "0x{:02X}", self.0)
+    }
+}
+
+impl From<Address> for String {
+    fn from(address: Address) -> Self {
+        address.to_string()
+    }
+}
+
+impl std::str::FromStr for Address {
+    type Err = String;
+    fn from_str(text: &str) -> Result<Self, String> {
+        let digits = text.trim().to_ascii_lowercase();
+        let number = digits.strip_prefix("0x").and_then(|digits| u8::from_str_radix(digits, 16).ok());
+        number.filter(|n| *n < 0x80).map(Self).ok_or_else(|| "Write an I2C address like 0x3C".into())
+    }
+}
+
+impl TryFrom<String> for Address {
+    type Error = String;
+    fn try_from(text: String) -> Result<Self, String> {
+        text.parse()
+    }
 }
 
 impl Property {
@@ -86,6 +121,7 @@ impl Property {
                 | (Self::Milliamps(1..=1_000_000_000), "Fuse")
                 | (Self::Color(_), "LED")
                 | (Self::Grid(_), "LED matrix")
+                | (Self::Address(Address(0x3c | 0x3d)), OLED)
         )
     }
 }
@@ -112,6 +148,7 @@ fn component(kind: &str) -> (&str, Option<Property>) {
             let row = Rows { rows: 1, columns: 4, snake: false, top: false };
             ("LED matrix", Some(Property::Grid(row.into())))
         }
+        OLED => (OLED, Some(Property::Address(Address(0x3c)))),
         _ => (kind, None),
     }
 }
@@ -411,6 +448,17 @@ impl Design {
         let mut digital = self.clone();
         let mut wires = nets.clone();
         let loads = load::Plan::partition(&mut digital, &mut wires)?;
+        // The usual I2C pins of many boards are analog inputs too.
+        let aliases = adc_pins(wiring_board(&self.parts["uno"]).unwrap_or_default());
+        for net in wires.iter_mut().filter(|net| net.iter().any(|pin| self.on_i2c(pin))) {
+            for (n, alias) in aliases.iter().enumerate() {
+                if let Some(digital) = alias
+                    && net.remove(&format!("uno.A{n}"))
+                {
+                    net.insert(format!("uno.D{digital}"));
+                }
+            }
+        }
         let adc = analog::adc::Plan::partition(&mut digital, &mut wires)?;
         let mut plan = digital.channels(&wires, adc)?;
         if let Some(loads) = loads {
@@ -418,6 +466,12 @@ impl Design {
             plan["loads"] = json!(loads);
         }
         Ok(plan)
+    }
+
+    /// Whether this is SDA or SCL of a part.
+    fn on_i2c(&self, pin: &str) -> bool {
+        let line = pin.split_once('.').and_then(|(id, label)| bus_line(component(self.parts.get(id)?).0, label));
+        line.is_some_and(|line| I2C.contains(&line))
     }
 
     fn channels(&self, nets: &Nets, adc: Option<analog::adc::Plan>) -> Result<Value, String> {
@@ -429,6 +483,11 @@ impl Design {
         for (id, part) in &self.parts {
             let kind = component(part).0;
             let matrix = kind == "LED matrix";
+            if kind == OLED && wiring_board(board_kind).and_then(esp_gpio).is_some() {
+                return Err(format!(
+                    "Board {board}, {id}: The ESP32 simulator has nothing on its I2C bus. Fix: choose an AVR board to simulate an {kind}, or build and test it on hardware."
+                ));
+            }
             if timed(kind) && wiring_board(board_kind).and_then(esp_gpio).is_some() {
                 let name = if matrix { "an LED matrix".into() } else { format!("a {}", kind.to_lowercase()) };
                 return Err(format!(
@@ -494,17 +553,26 @@ impl Design {
                     "Board {board}: Wire {pin} to {rail_label} or a separate {rating} battery positive. Fix: connect {pin} to {rail_label} (or a matching battery)."
                 ))
         };
+        // Some parts also work with the lower supply of a 5 V board.
+        let any_supply = |pin: &str| {
+            let rails = ["uno.5V", "uno.3V3"].into_iter().map(str::to_owned);
+            rails.chain(sources.iter().cloned()).find(|rail| same(pin, rail))
+        };
         let prefix = prefix(board_kind);
         let esp = wiring_board(board_kind).and_then(esp_gpio);
+        let i2c = i2c_pins(board_kind);
         let mut used = BTreeMap::new();
         let mut gpio = |signal: &str, id: &str, line: Option<&'static str>| -> Result<u8, String> {
             let pin = find_gpio(&nodes, prefix, signal).ok_or_else(|| format!(
                 "Board {board}: Wire {signal} to a digital pin. Fix: connect {signal} to a valid digital pin for this board ({choices})."
             ))?;
-            let name = pin_name(board_kind, &format!("uno.{prefix}{pin}"));
             if let Some((other, same)) = used.insert(pin, (id.to_owned(), line))
                 && (line.is_none() || line != same)
             {
+                // Next to a display, A4 is wired and not D18.
+                let shared = i2c.into_iter().flatten().find(|(n, _)| *n == pin && line.or(same).is_some());
+                let name = shared
+                    .map_or_else(|| pin_name(board_kind, &format!("uno.{prefix}{pin}")), |(_, name)| name.into());
                 return Err(format!(
                     "Board {board}, pin {name}: {name} shared by {other} and {id} · use separate pins. Fix: assign {other} and {id} different digital pins."
                 ));
@@ -554,18 +622,13 @@ impl Design {
                 let vcc = format!("{id}.VCC");
                 join(&mut expected, vcc.clone(), supply(&vcc)?);
             }
-            if kind == "Relay" {
+            if matches!(kind, "Relay" | OLED) {
                 let vcc = format!("{id}.VCC");
-                let rail = ["uno.5V", "uno.3V3"]
-                    .into_iter()
-                    .map(str::to_owned)
-                    .chain(sources.iter().cloned())
-                    .find(|rail| same(&vcc, rail))
-                    .ok_or_else(|| {
-                        format!(
-                            "Board {board}, relay {id}: Wire {vcc} to a supply. Fix: connect {vcc} to {rail_label} and {id}.GND to GND."
-                        )
-                    })?;
+                let rail = any_supply(&vcc).ok_or_else(|| {
+                    format!(
+                        "Board {board}, {id}: Wire {vcc} to a supply. Fix: connect {vcc} to {rail_label} and {id}.GND to GND."
+                    )
+                })?;
                 join(&mut expected, vcc, rail);
             }
             starts_closed ^= reversed;
@@ -618,6 +681,26 @@ impl Design {
                     "Board {board}, pin {pin_text}: Conflicting pull resistors {list} on {signal} · use one resistor per input. Fix: use INPUT and keep just one resistor from {signal} to {target}."
                 ));
             }
+            let line = bus_line(kind, signal_label);
+            if let Some(at) = I2C.iter().position(|i2c| Some(*i2c) == line)
+                && let Some(pins) = i2c
+            {
+                let (pin, name) = pins[at];
+                if !same(&signal, &format!("uno.{prefix}{pin}")) {
+                    let [(_, data), (_, clock)] = pins;
+                    return Err(format!(
+                        "Board {board}, {id}: I2C works on {data} (SDA) and {clock} (SCL) of this board only. Fix: connect {signal} to {name}."
+                    ));
+                }
+                for (r, near, far) in &attached {
+                    // More pull-ups than those on the module do no harm.
+                    if let Some(rail) = any_supply(far) {
+                        resistors.remove(r);
+                        join(&mut expected, near.clone(), signal.clone());
+                        join(&mut expected, far.clone(), rail);
+                    }
+                }
+            }
             // A part that is on a pin already leaves the resistor there to an LED.
             let wired = timed(kind) && find_gpio(&nodes, prefix, &signal).is_some();
             let resistor = attached.into_iter().next().filter(|_| !wired);
@@ -652,7 +735,7 @@ impl Design {
                     "Board {board}, output {id}: Wire {signal} through a series resistor to a digital pin. Fix: connect {signal} through one resistor to an output-capable pin ({outputs_choices})."
                 ));
             }
-            let pin = gpio(&signal, &key, bus_line(kind, signal_label))?;
+            let pin = gpio(&signal, &key, line)?;
             let pin_name = pin_name(board_kind, &format!("uno.{prefix}{pin}"));
             if let Some((_, outputs_mask)) = esp {
                 if !input && outputs_mask & (1 << pin) == 0 {
@@ -678,10 +761,10 @@ impl Design {
             join(&mut expected, signal, format!("uno.{prefix}{pin}"));
             if timed(kind) {
                 let device = devices.entry(id).or_default();
-                if let Some(Property::Grid(grid)) =
-                    self.properties.get(id).cloned().or_else(|| component(&self.parts[id]).1)
-                {
-                    device.insert("grid".into(), json!(grid));
+                match self.properties.get(id).cloned().or_else(|| component(&self.parts[id]).1) {
+                    Some(Property::Grid(grid)) => _ = device.insert("grid".into(), json!(grid)),
+                    Some(Property::Address(address)) => _ = device.insert("oled".into(), json!(address)),
+                    _ => (),
                 }
                 device.insert(signal_label.into(), json!(pin));
                 if let Some(Start::Level { start, .. }) = self.control(id) {
@@ -777,7 +860,7 @@ impl Design {
                 "Buzzer" => add(id.clone(), "+", "-", false),
                 "Relay" => add(id.clone(), "IN", "GND", false),
                 "Servo" => add(id.clone(), "SIG", "GND", false),
-                "LED matrix" => {
+                "LED matrix" | OLED => {
                     for signal in listens(kind) {
                         add(format!("{id}.{signal}"), signal, "GND", false);
                     }

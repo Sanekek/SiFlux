@@ -359,22 +359,25 @@ impl App {
     pub fn new_project(&mut self, kind: &str) {
         let mut project = Project::new_for(kind, Some(self.board().id));
         project.board = Some(self.board());
-        if matches!(kind, "Analog" | "Matrix")
+        if matches!(kind, "Analog" | "Matrix" | "OLED")
             && let Some(board) = embedded_lab::desktop::wiring_kind(self.board().id)
             && self.board().family() == Family::Avr
             && let Some(graph) = &mut project.graph
         {
             let low = embedded_lab::desktop::low_voltage(&board);
             // The matrix needs 5 V, so its example stays on an Uno.
-            if kind == "Analog" || !low {
+            if kind != "Matrix" || !low {
                 graph["parts"]["uno"] = board.as_str().into();
             }
-            if kind == "Analog" && low {
-                for wire in graph["wires"].as_array_mut().into_iter().flatten() {
-                    for pin in wire.as_array_mut().into_iter().flatten() {
-                        if pin == "uno.5V" {
-                            *pin = "uno.3V3".into();
-                        }
+            let supply = ("5V", if low { "3V3" } else { "5V" });
+            let bus = embedded_lab::desktop::i2c_pins(&board).filter(|_| kind == "OLED");
+            let bus = bus.map(|[data, clock]| [("A4", data.1), ("A5", clock.1)]);
+            let moves: Vec<_> =
+                (kind != "Matrix").then_some(supply).into_iter().chain(bus.into_iter().flatten()).collect();
+            for wire in graph["wires"].as_array_mut().into_iter().flatten() {
+                for pin in wire.as_array_mut().into_iter().flatten() {
+                    if let Some((_, to)) = moves.iter().find(|(from, _)| *pin == format!("uno.{from}")) {
+                        *pin = format!("uno.{to}").into();
                     }
                 }
             }

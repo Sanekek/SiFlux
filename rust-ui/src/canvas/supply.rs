@@ -11,18 +11,22 @@ const TEXT: f32 = 12.;
 /// No symbol goes further from its pin.
 const REACH: f32 = 64.;
 
-/// The supply of each pin that is on one. A net with two of them is a short, and its wires should show.
-pub(super) fn pins(info: &Value) -> BTreeMap<String, &'static str> {
+/// The supplies that each pin is connected to. More than one is a short.
+pub(super) fn rails(info: &Value) -> BTreeMap<String, Vec<&'static str>> {
     let mut found = BTreeMap::new();
     for net in info["nets"].as_array().into_iter().flatten() {
         let net: Vec<_> = net.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        let mut rails =
-            RAILS.into_iter().filter(|rail| net.iter().any(|pin| pin.strip_prefix("uno.") == Some(rail)));
-        if let (Some(rail), None) = (rails.next(), rails.next()) {
-            found.extend(net.into_iter().map(|pin| (pin.to_owned(), rail)));
+        let rails: Vec<_> = RAILS.into_iter().filter(|rail| net.iter().any(|pin| is_rail(pin, rail))).collect();
+        if !rails.is_empty() {
+            found.extend(net.into_iter().map(|pin| (pin.to_owned(), rails.clone())));
         }
     }
     found
+}
+
+/// Whether this is the pin of the board that gives the supply.
+fn is_rail(pin: &str, rail: &str) -> bool {
+    pin.strip_prefix("uno.") == Some(rail)
 }
 
 fn is_ground(parts: &Value, pin: &str) -> bool {
@@ -107,7 +111,9 @@ impl Mark {
 impl Diagram {
     /// Gives each pin on a supply its symbol, then hides the wires that these replace.
     pub(super) fn place_supplies(&mut self, info: &Value) {
-        self.supplied = pins(info);
+        // A net with two supplies is a short, and its wires should show.
+        let single = |(pin, rails): (_, Vec<_>)| (rails.len() == 1).then(|| (pin, rails[0]));
+        self.supplied = rails(info).into_iter().filter_map(single).collect();
         if self.supplied.is_empty() {
             return;
         }
@@ -179,7 +185,7 @@ impl Diagram {
         }
         // A pin without room keeps the shortest wire that leads to a symbol. The board has the name of its
         // own supply pins on it.
-        let named = |pin: &str| pin.starts_with("uno.") || of(pin, "Ground");
+        let named = |pin: &str| RAILS.iter().any(|rail| is_rail(pin, rail)) || of(pin, "Ground");
         let mut done: BTreeSet<&str> = self
             .supplied
             .keys()
@@ -212,22 +218,26 @@ impl Diagram {
     }
 }
 
-/// Wires each of these pins to its supply unless it gets there already.
+/// Wires each of these pins to its supply unless it gets there already. The user's own ground symbols may
+/// stay without a wire.
 fn attach<'a>(g: &mut Value, pins: impl Iterator<Item = (&'a str, &'static str)>) {
-    let mut nets: Vec<BTreeSet<String>> = vec![];
+    // Each pin points at another one of its net, and the last one at itself.
+    let (mut ids, mut next) = (BTreeMap::<String, usize>::new(), vec![]);
     let mut join = |a: &str, b: &str| {
-        let mut merged = BTreeSet::from([a.to_owned(), b.to_owned()]);
-        let mut known = false;
-        nets.retain(|net| {
-            let (one, other) = (net.contains(a), net.contains(b));
-            known |= one && other;
-            if one || other {
-                merged.extend(net.iter().cloned());
+        let [a, b] = [a, b].map(|pin| {
+            let mut at = ids.get(pin).copied().unwrap_or_else(|| {
+                ids.insert(pin.to_owned(), next.len());
+                next.push(next.len());
+                next.len() - 1
+            });
+            while next[at] != at {
+                next[at] = next[next[at]];
+                at = next[at];
             }
-            !(one || other)
+            at
         });
-        nets.push(merged);
-        known
+        next[a] = b;
+        a == b
     };
     for pair in g["wires"].as_array().into_iter().flatten() {
         if let (Some(a), Some(b)) = (pair[0].as_str(), pair[1].as_str()) {
@@ -241,6 +251,7 @@ fn attach<'a>(g: &mut Value, pins: impl Iterator<Item = (&'a str, &'static str)>
     for (pin, rail) in pins {
         let rail = format!("uno.{rail}");
         if pin != rail
+            && !is_ground(&g["parts"], pin)
             && !join(pin, &rail)
             && let Some(wires) = g["wires"].as_array_mut()
         {
@@ -268,7 +279,7 @@ impl Canvas {
     /// Removes the wires of a pin. On a supply only this pin leaves, and for the pin of the board all others do.
     pub(super) fn disconnect(&mut self, g: &mut Value, pin: &str) {
         let supply = self.diagram.supplied.get(pin).copied();
-        let all = supply.filter(|rail| pin.strip_prefix("uno.") == Some(rail));
+        let all = supply.filter(|rail| is_rail(pin, rail));
         self.edit(g, |canvas, next| {
             if let Some(wires) = next["wires"].as_array_mut() {
                 wires.retain(|pair| match all {
@@ -289,7 +300,7 @@ impl Canvas {
             && let Some(&rail) = supplied.get(a)
             && supplied.get(b) == Some(&rail)
         {
-            let source = |pin: &str| pin.strip_prefix("uno.") == Some(rail) || is_ground(&g["parts"], pin);
+            let source = |pin: &str| is_rail(pin, rail) || is_ground(&g["parts"], pin);
             match (source(a), source(b)) {
                 (false, true) => return self.disconnect(g, a),
                 (true, false) => return self.disconnect(g, b),

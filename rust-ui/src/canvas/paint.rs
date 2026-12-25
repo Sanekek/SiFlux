@@ -122,8 +122,7 @@ fn signals(info: &Value) -> Vec<Vec<&str>> {
     }
     let mut groups = BTreeMap::<_, Vec<&str>>::new();
     for (net, owner) in nets.iter().zip(owner) {
-        // Board pins come first and keep their color when a signal splits.
-        groups.entry((!owner.is_some_and(board), owner)).or_default().extend(net);
+        groups.entry(owner).or_default().extend(net);
     }
     groups.into_values().collect()
 }
@@ -166,7 +165,11 @@ impl WireColors {
         let mut used = BTreeSet::new();
         let mut fresh = Vec::new();
         // Reserve surviving signals first so a new wire cannot recolor unrelated nets.
-        for signal in signals(info) {
+        let mut signals = signals(info);
+        // When a signal splits, the board pin that had its color keeps it.
+        signals
+            .sort_by_key(|pins| !pins.iter().any(|pin| pin.starts_with("uno.") && self.pins.contains_key(*pin)));
+        for signal in signals {
             let pins = signal.into_iter();
             let previous = pins
                 .clone()
@@ -732,6 +735,13 @@ fn a_signal_keeps_its_color_through_resistors_but_not_to_another_board_pin() {
     }
     let c = colors(json!([["r.1", "uno.D2"], ["r.2", "uno.D3"]]), &[("r", "Resistor")]);
     assert_ne!(c.of("uno.D2"), c.of("uno.D3"));
+
+    // A second board pin on the far side takes no color from the first.
+    let before = colors(json!([["led.A", "r.2"], ["r.1", "uno.D2"]]), &[("r", "Resistor")]);
+    let after = before.updated(&json!({"nets":[["led.A", "r.2", "uno.D3"], ["r.1", "uno.D2"]],
+        "components":{"r":{"kind":"Resistor"}}}));
+    assert_eq!(before.of("uno.D2"), after.of("uno.D2"));
+    assert_ne!(after.of("uno.D2"), after.of("uno.D3"));
 
     // No board pin at all.
     let c = colors(json!([["r.1", "x.A"], ["r.2", "y.A"]]), &[("r", "Resistor")]);

@@ -187,6 +187,7 @@ impl Trace {
         for rail in supply::RAILS {
             let joined = |pin: &str| match d.marks.get(pin) {
                 Some(mark) => mark.rail == rail,
+                None if d.supplied.get(pin) == Some(&rail) && pin.strip_prefix("uno.") == Some(rail) => true,
                 None => rail == "GND" && ground(pin) && c.colors.is_ground(pin),
             };
             let joined: Vec<_> = ids.iter().filter(|(pin, _)| joined(pin)).map(|(_, &i)| i).collect();

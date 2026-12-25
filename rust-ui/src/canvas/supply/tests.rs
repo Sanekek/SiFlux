@@ -192,3 +192,64 @@ fn no_way_to_draw_a_symbol_goes_out_of_reach() {
         }
     }
 }
+
+#[test]
+fn a_crowded_board_pin_on_a_supply_shows_its_wire() {
+    let bare = json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[0,0]},
+        "wires":[["uno.D9","uno.5V"],["uno.D13","uno.3V3"]]});
+    let (canvas, _) = load(&bare.to_string());
+    let d = &canvas.diagram;
+    for pin in ["uno.D9", "uno.D13"] {
+        let wired = d
+            .wires
+            .iter()
+            .zip(&canvas.routes.paths)
+            .any(|(pair, path)| pair.contains(&pin.into()) && path.len() > 1);
+        assert!(d.marks.contains_key(pin) || wired, "{pin} looks unconnected");
+    }
+    // Only the supplies themselves have their name on the board.
+    let mut crowded = false;
+    for x in (100..260).step_by(10) {
+        for y in (0..120).step_by(20) {
+            let g = json!({"version":2,"parts":{"uno":"Uno Rev3","l":"LED"},"layout":{"uno":[0,0],"l":[x,y]},
+                "wires":[["uno.D2","uno.GND"],["l.K","uno.GND"],["l.A","uno.D3"]]});
+            let (canvas, _) = load(&g.to_string());
+            let d = &canvas.diagram;
+            for pin in ["uno.D2", "l.K"].into_iter().filter(|pin| !d.marks.contains_key(*pin)) {
+                crowded = true;
+                let shown = (0..d.wires.len()).any(|i| !d.hidden.contains(&i) && d.wires[i].contains(&pin.into()));
+                assert!(shown, "{pin} with the LED at {x}, {y}");
+            }
+        }
+    }
+    assert!(crowded);
+}
+
+#[test]
+fn a_ground_symbol_of_the_user_stays_as_it_is() {
+    let g = json!({"version":2,"parts":{"uno":"Uno Rev3","a":"LED","G":"Ground"},
+        "layout":{"uno":[0,0],"a":[300,0],"G":[300,140]},"wires":[["G.GND","a.K"]]});
+    let (mut canvas, mut g) = load(&g.to_string());
+    let before = g.clone();
+    canvas.connect(&mut g, "a.K", "G.GND");
+    assert_eq!(g["wires"], json!([]));
+    canvas.connect(&mut g, "a.K", "G.GND");
+    assert_eq!(g["wires"], before["wires"]);
+    canvas.select(Selection::from(["a".into()]));
+    canvas.execute(&mut g, Command::Delete);
+    assert_eq!(g["wires"], json!([]));
+}
+
+#[test]
+fn a_supply_pin_without_room_lights_up_too() {
+    let (mut canvas, _) = load(LEDS);
+    canvas.diagram.marks.remove("uno.GND");
+    let ctx = Context::default();
+    let mut trace = trace::Trace::default();
+    let at = canvas.diagram.marks["a.K"].area.center_bottom();
+    let _ =
+        ctx.run(RawInput { time: Some(0.), ..Default::default() }, |ctx| trace.update(ctx, &canvas, Some(at), 1.));
+    let _ =
+        ctx.run(RawInput { time: Some(1.), ..Default::default() }, |ctx| trace.update(ctx, &canvas, Some(at), 1.));
+    assert!(trace.pins.contains_key("uno.GND"));
+}

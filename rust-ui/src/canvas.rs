@@ -1032,7 +1032,7 @@ impl Canvas {
             ui.set_width(220.);
             if let Some(CanvasMenu::Pin(pin)) = &self.menu {
                 let supply = self.diagram.supplied.get(pin);
-                let wired = supply.is_some() || self.diagram.wires.iter().any(|pair| pair.contains(pin));
+                let wired = self.diagram.wires.iter().any(|pair| pair.contains(pin));
                 if g["version"] == 2
                     && let Some(name) = pin.strip_prefix("uno.")
                 {
@@ -1048,7 +1048,7 @@ impl Canvas {
                     Some(rail) => format!("Disconnect from {rail}"),
                     None => "Remove wires".into(),
                 };
-                if item(ui, &label, "", wired, 0.) {
+                if item(ui, &label, "", wired || supply.is_some(), 0.) {
                     let pin = pin.clone();
                     self.disconnect(g, &pin);
                 }

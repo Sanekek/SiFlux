@@ -77,7 +77,7 @@ explained in the [desktop guide](desktop.md#board-settings).
 
 | Board | Pins in the wiring | Real board |
 | --- | --- | --- |
-| NodeMCU 1.0 | [Printed names](simulation.md#esp8266-pins) | No |
+| NodeMCU 1.0 | [Printed names](simulation.md#esp8266-pins) | Yes |
 | LOLIN (WEMOS) D1 mini | Printed names | No |
 | Generic ESP8266 Module | GPIO numbers | No |
 

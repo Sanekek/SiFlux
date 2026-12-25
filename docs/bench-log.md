@@ -509,3 +509,23 @@ The last two runs had the fix for the speed. No board with a bootloader for 5760
 
 - Upload sketch, HEX SHA-256 `094c4cf7cd11a8e995ea56e1d7923b468987cdbfceb67567d8ab6b2e2573e275`
 - Echo sketch, HEX SHA-256 `a4438dcd689898b78a4b2e903512b6e8372dc552dfd65a2634dd976c967ccd60`
+
+**First uploads to an ESP8266 · 2026-12-25, Linux x86-64.** A NodeMCU with an ESP-12E
+module and an FT232R bridge (`0403:6001`, `ftdi_sio`) on USB 3-1, without wires. A
+temporary program used the review, upload and serial monitor of the Rust engine with
+Arduino-ESP8266 3.1.2 and its esptool 3.0 at 115200 baud:
+
+| Case | Result |
+|---|---|
+| [Echo sketch](../fixtures/bench/esp8266-echo.ino) | Verified 271,088 bytes in 20 s. `hello µ 123` came back. The chip reported 4 MB flash. The operator saw the two short flashes and the pause |
+| Upload with the board set to ESP32 | esptool 5.3.1 stopped before writing: "This chip is ESP8266, not ESP32" |
+| Upload with the board set to Uno | AVRDUDE got no answer and stopped after 51 s |
+| Cancel after 12 s of the next sketch | Uncertain. The next upload worked |
+| [Files sketch](../fixtures/bench/esp8266-files.ino) | Verified 828,080 bytes in 70 s. The sketch read its 512 KB of padding back without an error, and wrote and read a file |
+| Echo sketch with the settings of the generic module and the D1 mini | Verified in 20 s each. Serial worked both ways |
+
+Afterwards the board got its earlier 4 MB back, verified by esptool. The GUI was not
+used, and no D1 mini or bare module was tested.
+
+- Echo sketch, flash SHA-256 `f043a81b46c3466197b5fb7adc8f21d0f22658cd90297b09e79b6cee4a5b3028`
+- Files sketch, flash SHA-256 `694005bd92516cbe358c525e0756ef7c07d41263ce57c72289821a68629c6d51`

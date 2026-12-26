@@ -433,3 +433,30 @@ fn settings_need_a_new_build_but_no_new_trust() {
     app.select_board(named("esp32c3")).unwrap();
     assert!(!app.trusts());
 }
+
+#[test]
+fn windows_with_a_list_are_only_as_tall_as_they_need() {
+    let (_fixture, mut app, ctx) = desktop();
+    let height = |app: &mut App, screen: f32| {
+        for _ in 0..3 {
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1200., screen)));
+            let _ = ctx.run(RawInput { screen_rect, ..Default::default() }, |ctx| app.dialog(ctx));
+        }
+        ctx.memory(|m| m.area_rect(Id::new("confirm"))).unwrap().height()
+    };
+    let board = |app: &App| Some(Dialog::Board(board_picker::Picker::new(app)));
+    let licenses = || Some(Dialog::Licenses(crate::licenses::Window::new()));
+    app.dialog = board(&app);
+    let picker = height(&mut app, 1000.);
+    assert!((480. ..600.).contains(&picker), "{picker}");
+    // A taller one was there before.
+    app.dialog = licenses();
+    let tall = height(&mut app, 1000.);
+    assert!(tall > picker + 50., "{tall}");
+    app.dialog = board(&app);
+    assert_eq!(height(&mut app, 1000.), picker);
+    // The window of the app gets smaller.
+    app.dialog = licenses();
+    height(&mut app, 1000.);
+    assert!(height(&mut app, 600.) < tall - 100.);
+}

@@ -128,22 +128,27 @@ impl Plot {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.;
             if let Some(probe) = &mut self.probe {
-                ComboBox::from_id_salt("probe").width(170.).selected_text(probe.title(info)).show_ui(ui, |ui| {
-                    for option in &probes {
-                        choice_value(ui, probe, option.clone(), option.title(info));
-                    }
-                });
+                ComboBox::from_id_salt("probe")
+                    .icon(crate::theme::combo_arrow)
+                    .width(170.)
+                    .selected_text(probe.title(info))
+                    .show_ui(ui, |ui| {
+                        for option in &probes {
+                            choice_value(ui, probe, option.clone(), option.title(info));
+                        }
+                    });
             }
             let time = DragValue::new(&mut self.milliseconds).speed(0.1).range(0.000001..=60000.);
             changed |= ui.add(time.max_decimals(6).suffix(" ms")).on_hover_text("How long to look").changed();
-            ComboBox::from_id_salt("steps").width(100.).selected_text(format!("{} steps", self.steps)).show_ui(
-                ui,
-                |ui| {
+            ComboBox::from_id_salt("steps")
+                .icon(crate::theme::combo_arrow)
+                .width(100.)
+                .selected_text(format!("{} steps", self.steps))
+                .show_ui(ui, |ui| {
                     for steps in [128, 256, 512, 1024, 2048] {
                         changed |= choice_value(ui, &mut self.steps, steps, steps.to_string()).changed();
                     }
-                },
-            );
+                });
             if let Some((trace, at)) = self.sample()
                 && let Some(probe) = &self.probe
                 && let Some(values) = probe.values(trace)

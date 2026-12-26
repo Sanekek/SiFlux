@@ -129,12 +129,7 @@ impl Buzzer {
                 }
             }
         }
-        let at = options.center();
-        p.add(Shape::convex_polygon(
-            vec![at - vec2(4., 2.), at + vec2(4., -2.), at + vec2(0., 3.)],
-            color,
-            Stroke::NONE,
-        ));
+        paint_chevron_down(p, options.center(), color);
         Popup::from_toggle_button_response(&menu)
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .width(218.)

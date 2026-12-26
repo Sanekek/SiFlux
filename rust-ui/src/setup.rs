@@ -398,11 +398,15 @@ impl Status {
             ui.add(Label::new(&self.feedback).wrap());
         }
         ui.horizontal(|ui| {
-            let arrow = if self.details_open { "⌄" } else { "›" };
+            let arrow = Id::new("setup-details-arrow");
             let toggle = Button::new(RichText::new("Setup details").size(12.).color(MUTED))
-                .right_text(arrow)
-                .corner_radius(2);
-            if ui.add(toggle).clicked() {
+                .right_text(Atom::custom(arrow, vec2(9., 9.)))
+                .corner_radius(2)
+                .atom_ui(ui);
+            if let Some(place) = toggle.rect(arrow) {
+                crate::theme::paint_fold(ui.painter(), place.center(), self.details_open, MUTED);
+            }
+            if toggle.response.clicked() {
                 self.details_open = !self.details_open;
             }
             if self.offline && !missing.is_empty() {

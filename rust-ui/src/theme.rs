@@ -262,6 +262,12 @@ pub fn dialog_button(ui: &mut Ui, label: &str, width: f32, primary: bool, color:
     let button = Button::new(RichText::new(label).color(color)).corner_radius(2);
     ui.add_sized([width, 30.], button)
 }
+/// The buttons below a dialog, from the right. The row is as tall as they are, also if the dialog
+/// before was taller and left more room.
+pub fn dialog_footer<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
+    let size = vec2(ui.available_width(), 30.);
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), content).inner
+}
 pub fn gradient(p: &Painter, r: Rect, from: Color32, to: Color32) {
     let mut mesh = Mesh::default();
     for (point, color) in
@@ -591,6 +597,21 @@ pub fn paint_chevron_down(p: &Painter, center: Pos2, color: Color32) {
     let stroke = Stroke::new(1.4_f32, color);
     p.line_segment([center + vec2(-3.5, -1.5), center + vec2(0., 2.0)], stroke);
     p.line_segment([center + vec2(0., 2.0), center + vec2(3.5, -1.5)], stroke);
+}
+
+/// Points right while something is folded, and down while it is open.
+pub fn paint_fold(p: &Painter, center: Pos2, open: bool, color: Color32) {
+    if open {
+        paint_chevron_down(p, center, color);
+    } else {
+        let points = [vec2(-1.5, -3.5), vec2(2., 0.), vec2(-1.5, 3.5)].map(|d| center + d);
+        p.add(Shape::line(points.to_vec(), Stroke::new(1.4_f32, color)));
+    }
+}
+
+/// The arrow of every `ComboBox`.
+pub fn combo_arrow(ui: &Ui, rect: Rect, visuals: &style::WidgetVisuals, _open: bool) {
+    paint_chevron_down(ui.painter(), rect.center(), visuals.fg_stroke.color);
 }
 
 pub fn paint_checkmark(p: &Painter, center: Pos2, color: Color32) {

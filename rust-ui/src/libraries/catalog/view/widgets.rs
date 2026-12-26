@@ -190,13 +190,7 @@ pub(super) fn drawer_header(ui: &mut Ui, label: &str, summary: &str, open: bool)
     let p = ui.painter();
     p.hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1_f32, DIVIDER));
     let hot = res.hovered() || res.has_focus();
-    let tri = rect.left_center() + vec2(4., 1.);
-    let d = if open { vec2(0., 3.5) } else { vec2(3.5, 0.) };
-    p.add(Shape::convex_polygon(
-        vec![tri + d * 0.5, tri - d * 0.5 + d.rot90(), tri - d * 0.5 - d.rot90()],
-        if hot { INK } else { DIM },
-        Stroke::NONE,
-    ));
+    paint_fold(p, rect.left_center() + vec2(4., 1.), open, if hot { INK } else { MUTED });
     let label_color = if hot { INK } else { MUTED };
     let label_w = p
         .text(rect.left_center() + vec2(15., 1.), Align2::LEFT_CENTER, label, FontId::monospace(11.5), label_color)

@@ -151,6 +151,7 @@ impl App {
 
         ui.horizontal(|ui| {
             ComboBox::from_id_salt(("library-version", &entry.name))
+                .icon(crate::theme::combo_arrow)
                 .width(86.)
                 .height(300.)
                 .selected_text(

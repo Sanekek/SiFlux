@@ -157,11 +157,11 @@ fn changes_box(ui: &mut Ui, edit: Option<&Edit>, open: bool, actions: impl FnOnc
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(4., 4.);
                     if edit.is_some() {
-                        for label in [if open { "▾" } else { "▸" }, "Changes"] {
-                            toggled |=
-                                chat_footer_button(ui, label, ChatBtnStyle::Ghost, true, 22., None, false, None)
-                                    .clicked();
-                        }
+                        let (place, arrow) = ui.allocate_exact_size(vec2(13., 22.), Sense::click());
+                        paint_fold(ui.painter(), place.center(), open, MUTED);
+                        toggled |= arrow.on_hover_cursor(CursorIcon::PointingHand).clicked()
+                            | chat_footer_button(ui, "Changes", ChatBtnStyle::Ghost, true, 22., None, false, None)
+                                .clicked();
                     } else {
                         ui.strong("Applied changes");
                     }

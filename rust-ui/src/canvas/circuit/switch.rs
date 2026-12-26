@@ -104,8 +104,7 @@ pub(super) fn mode(
         return None;
     }
     let at = pos2(rect.right() - ARROW / 2., rect.center().y);
-    let corners = vec![at + vec2(-3.5, -2.), at + vec2(3.5, -2.), at + vec2(0., 2.5)];
-    p.add(Shape::convex_polygon(corners, ink, Stroke::NONE));
+    paint_chevron_down(p, at, ink);
     let mut chosen = None;
     Popup::menu(&response).show(|ui| {
         ui.set_min_width(96.);

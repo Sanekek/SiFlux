@@ -38,6 +38,9 @@ pub struct Preferences {
     /// Assistant backend id. Older files used Codex only.
     #[serde(default)]
     provider: String,
+    /// The backends whose API key is in the password store.
+    #[serde(default)]
+    remembered_keys: Vec<String>,
     /// The MCP bridge listens only after the user turned it on.
     #[serde(default)]
     bridge: bool,
@@ -108,6 +111,7 @@ impl App {
             model: self.agent.remembered_model(),
             effort: self.agent.effort.unwrap_or_default().into(),
             provider: self.agent.provider.id().into(),
+            remembered_keys: self.agent.keys.list(),
             chat_only: self.agent.chat_only,
             turbo: !self.ai_disabled && self.agent.turbo,
             dev: self.dev,
@@ -148,6 +152,7 @@ impl App {
         }
         let provider = Provider::from_id(&prefs.provider).unwrap_or_default();
         self.agent.provider = provider;
+        self.agent.keys.restore(&prefs.remembered_keys);
         self.agent.restore_model(prefs.model);
         self.agent.effort = LEVELS.iter().copied().find(|level| *level == prefs.effort);
         self.agent.chat_only = prefs.chat_only;

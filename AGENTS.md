@@ -67,6 +67,7 @@ cargo test --workspace --offline
 | Repair sessions or the CLI | `cargo build --release --workspace`, then `python3 tests/repair.py` and `tests/wiring.py` |
 | Compiler setup | `SIFLUX_TOOLS=/new/folder cargo test -p siflux installs_from_arduino -- --ignored` (downloads 75 MB), then the same with `installs_the_code_helper` (118 MB), `installs_for_esp8266` (114 MB) and, on Linux, `installs_for_esp32` (1.4 GB). `SIFLUX_ARCHIVES=/folder` takes the files from there |
 | Added boards | `SIFLUX_TOOLS=/folder/with/compiler cargo test -p siflux adds_boards_from_the_web -- --ignored` (2 min, downloads 110 MB). `SIFLUX_LINK` and `SIFLUX_BOARD` try others |
+| API keys (`assistant/keys/`) | `python3 tests/key_store.py` (Linux, needs GNOME Keyring). It uses a private keyring, never yours |
 | ESP32 simulator installer | `python3 tests/esp32_installer.py` |
 | `Cargo.lock` | `cargo fetch --locked`, then `python3 tools/licenses.py`. It updates the license texts |
 | Docs | `python3 tools/check_docs.py`. A test compares `docs/boards.md` with the profiles |

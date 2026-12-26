@@ -16,6 +16,7 @@ use crate::{
     App, Project, Result,
     assistant::{
         calculate::Circuit,
+        keys::State,
         provider::{Catalog, Choice, Model, Progress, Provider},
     },
     project::{Edit, store::chats::Build},
@@ -391,6 +392,7 @@ impl Agent {
     }
     /// Starts model detection when the panel first needs a list.
     pub fn ensure_models(&mut self, ctx: &Context) {
+        self.keys.ensure(self.provider, ctx);
         let key = self.keys.get(self.provider);
         self.catalog.ensure(self.provider, key, ctx);
     }
@@ -409,8 +411,19 @@ impl Agent {
     }
     /// Guidance while a backend offers no usable model.
     pub fn setup_hint(&self) -> Option<String> {
-        if self.provider.needs_key() && self.key().is_none() {
-            return Some(format!("Add your {} API key with the API key button above.", self.provider.label()));
+        if self.provider.needs_key() {
+            let label = self.provider.label();
+            match self.keys.state(self.provider) {
+                State::Missing => {
+                    return Some(format!("Add your {label} API key with the API key button above."));
+                }
+                State::Failed(error) => {
+                    return Some(format!("Your saved {label} key is not available. {error}"));
+                }
+                // The password store asks for its password in a window of its own.
+                State::Waiting => return None,
+                State::Session | State::Remembered => (),
+            }
         }
         if let Some(path) = self.provider.client().filter(|_| self.missing.contains(&self.provider)) {
             return Some(format!(
@@ -554,7 +567,11 @@ impl App {
         let label = agent.provider.label();
         let key = agent.key().cloned();
         if agent.provider.needs_key() && key.is_none() {
-            return Err(format!("Add your {label} API key first.").into());
+            return Err(match agent.keys.state(agent.provider) {
+                State::Waiting => format!("The password store has not opened your {label} key yet."),
+                _ => format!("Add your {label} API key first."),
+            }
+            .into());
         }
         let model = agent.choices().into_iter().nth(agent.model).ok_or_else(|| {
             if agent.catalog.loading() {
@@ -699,8 +716,24 @@ impl App {
         }
     }
 
+    fn poll_keys(&mut self, ctx: &Context) {
+        let news = self.agent.keys.poll(&self.book, ctx);
+        if news.changed {
+            self.save_key_list();
+        }
+        if let Some(notice) = news.notice {
+            self.notice = notice;
+        }
+    }
+    /// The next start only asks the password store for keys on this list.
+    pub fn save_key_list(&mut self) {
+        if let Err(e) = self.save_preferences() {
+            self.notice = format!("Preferences not saved. {e}");
+        }
+    }
     pub fn poll_agent(&mut self, ctx: &Context) {
         if !self.ai_disabled {
+            self.poll_keys(ctx);
             self.agent.poll_models(ctx);
         }
         if self.agent.verifying && !self.monitor.busy() {

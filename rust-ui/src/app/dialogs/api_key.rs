@@ -5,7 +5,10 @@ use super::{
 };
 use crate::{
     App, Result,
-    assistant::{keys::Secret, provider::Provider},
+    assistant::{
+        keys::{Secret, State},
+        provider::Provider,
+    },
     theme::{INK, MUTED, TEAL, dialog_button, dialog_footer, dialog_header, rgb, text},
 };
 use eframe::egui::*;
@@ -13,6 +16,14 @@ use eframe::egui::*;
 /// The text field. Its state goes when the window does, so that no copy of the key stays there.
 pub(super) const FIELD: &str = "api-key";
 const WIDTH: f32 = 408.;
+/// Where remembered keys go.
+const STORE: &str = if cfg!(windows) {
+    "the Windows Credential Manager"
+} else if cfg!(target_os = "macos") {
+    "your Keychain"
+} else {
+    "the password store of your desktop"
+};
 /// Room for the numbers of the steps.
 const NUMBERS: f32 = 22.;
 
@@ -61,7 +72,7 @@ impl App {
 
     fn api_key_steps(&mut self, ui: &mut Ui, state: &mut ApiKey) -> bool {
         let provider = state.provider;
-        let saved = self.agent.keys.get(provider).is_some();
+        let saved = self.agent.keys.state(provider) != State::Missing;
         ui.set_width(WIDTH - 28.);
         step(ui, "1", 30., |ui| {
             ui.horizontal(|ui| {
@@ -92,10 +103,20 @@ impl App {
                 below(ui, &state.error, true);
             }
             ui.add_space(12.);
-            ui.checkbox(&mut state.remember, "Remember, without encryption").on_hover_text(
-                "Saved in your sketchbook folder, where only your user account can read it. Otherwise SiFlux \
-                 forgets the key when it closes.",
-            );
+            let missing = self.agent.keys.available.clone().and_then(|known| known.err());
+            state.remember &= missing.is_none();
+            let remember = ui.add_enabled(missing.is_none(), Checkbox::new(&mut state.remember, "Remember"));
+            match missing {
+                Some(reason) => {
+                    remember.on_disabled_hover_text(&reason);
+                    below(ui, "No password store found.", false).on_hover_text(reason);
+                }
+                None => {
+                    remember.on_hover_text(format!(
+                        "Saved in {STORE}. Otherwise SiFlux forgets the key when it closes."
+                    ));
+                }
+            }
             field
         });
         ui.add_space(14.);
@@ -114,9 +135,9 @@ impl App {
             return false;
         }
         let done = if remove {
-            self.remove_api_key(provider)
+            self.remove_api_key(provider, ui.ctx())
         } else if save || field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-            self.save_api_key(state)
+            self.save_api_key(state, ui.ctx())
         } else {
             return true;
         };
@@ -127,23 +148,29 @@ impl App {
     }
 
     /// Without a new key only whether it is remembered changes.
-    fn save_api_key(&mut self, state: &ApiKey) -> Result<()> {
+    fn save_api_key(&mut self, state: &ApiKey, ctx: &Context) -> Result<()> {
         let old = self.agent.keys.get(state.provider).cloned();
+        if old.is_none() && state.key.trim().is_empty() && self.agent.keys.remembered(state.provider) {
+            // The key is still in the password store, and may stay there.
+            return if state.remember { Ok(()) } else { self.remove_api_key(state.provider, ctx) };
+        }
         let secret = match &old {
             _ if !state.key.trim().is_empty() => Secret::new(&state.key)?,
             Some(old) => old.clone(),
             None => return Err("Paste a key first.".into()),
         };
-        let changed = old.as_ref().map(Secret::expose) != Some(secret.expose());
-        self.agent.keys.set(state.provider, secret, state.remember, &self.book)?;
+        let changed = old.as_ref() != Some(&secret);
+        self.agent.keys.set(state.provider, secret, state.remember, &self.book, ctx)?;
+        self.save_key_list();
         if changed && self.agent.provider == state.provider {
             self.agent.catalog.reset();
         }
         Ok(())
     }
 
-    fn remove_api_key(&mut self, provider: Provider) -> Result<()> {
-        self.agent.keys.remove(provider, &self.book)?;
+    fn remove_api_key(&mut self, provider: Provider, ctx: &Context) -> Result<()> {
+        self.agent.keys.remove(provider, &self.book, ctx)?;
+        self.save_key_list();
         if self.agent.provider == provider {
             self.agent.catalog.reset();
         }

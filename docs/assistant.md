@@ -126,10 +126,29 @@ Values are calculated with ideal parts and never prove that a circuit is safe.
 Windows and macOS offer only the local servers and API services so far,
 starting with Anthropic. Command-line clients are separate packages. SiFlux
 launches only those fixed, root-owned binaries, never bundles one and never
-reads or handles their credentials. API keys stay in memory unless you tick
-**Remember, without encryption**, which stores them in
-`.rust-api-keys.json` (readable only by you) in the sketchbook. They go only to
-the listed HTTPS address.
+reads or handles their credentials.
+
+### API keys
+
+A key goes only to the listed HTTPS address. It stays in memory until SiFlux
+closes, unless you tick **Remember**. Then the password store of the system
+keeps it:
+
+| System | Store | Entry |
+| --- | --- | --- |
+| Linux | Secret Service, for example GNOME Keyring or KWallet | `application` is `siflux`, `provider` is the service |
+| Windows | Credential Manager | `SiFlux/` and the service |
+| macOS | Keychain | `SiFlux`, the account is the service |
+
+- The preferences only list which services have a remembered key. SiFlux reads a
+  key when you first use its service, so a locked store asks for its password
+  only then.
+- Without a password store **Remember** is off. Nothing falls back to a file.
+- Keys that an earlier version saved as plain text in `.rust-api-keys.json` move
+  to the password store at the next start. Copies in backups or a synced folder
+  stay, so replace a key that was in one.
+- Other programs of the same user can ask the store for the key as well. It
+  protects against copied files, not against malware in your account.
 
 | Limit | Codex | Other clients | Local servers | API services |
 | --- | --- | --- | --- | --- |

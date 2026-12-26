@@ -371,7 +371,7 @@ fn i2c_displays_name_the_pins_of_their_board() {
             ["O1.SDA","uno.A4"],["O1.SCL","uno.A5"],["O2.SDA","uno.A4"],["O2.SCL","uno.A5"]]});
     let mut b = Board::new(&graph.to_string());
     assert_eq!(b.canvas.live.items[1].detail, "SDA A4 · SCL A5 · 0x3D");
-    for text in ["O1.SDA, O2.SDA", "O1.SCL, O2.SCL", "O1  0x3C", "O2  0x3D", "No data"] {
+    for text in ["O1.SDA, O2.SDA", "O1.SCL, O2.SCL", "0x3C", "0x3D", "No data"] {
         b.label(text);
     }
     assert!(b.canvas.pin_plan().contains("O1 SDA A4 I2C"), "{}", b.canvas.pin_plan());

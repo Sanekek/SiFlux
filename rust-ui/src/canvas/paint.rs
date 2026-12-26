@@ -789,14 +789,24 @@ impl Canvas {
             }
             if !uno && (readable || live.is_some() && z >= 0.43) {
                 let font = FontId::monospace((14. * z).max(if live.is_some() { 10. } else { 0. }));
-                let mut words = text::LayoutJob::default();
                 let value = part.caption.strip_prefix(id.as_str()).filter(|_| readable).unwrap_or_default();
-                for (words_of, ink) in [(id.as_str(), name_ink), (value, detail_ink)] {
-                    words.append(words_of, 0., TextFormat::simple(font.clone(), dim_text(ink, part_shade)));
+                let write = |middle: Pos2, words: &[(&str, Color32)]| {
+                    let mut line = text::LayoutJob::default();
+                    for (text, ink) in words {
+                        let format = TextFormat::simple(font.clone(), dim_text(*ink, part_shade));
+                        line.append(text, 0., format);
+                    }
+                    let galley = bright_parts.layout_job(line);
+                    bright_parts.galley(view.point(middle) - galley.size() / 2., galley, name_ink);
+                };
+                if part.value.top() > part.name.top() {
+                    write(part.name.center(), &[(id, name_ink)]);
+                    if !value.is_empty() {
+                        write(part.value.center(), &[(value.trim_start(), detail_ink)]);
+                    }
+                } else {
+                    write(part.label.center(), &[(id, name_ink), (value, detail_ink)]);
                 }
-                let galley = bright_parts.layout_job(words);
-                let at = view.point(part.label.center()) - galley.size() / 2.;
-                bright_parts.galley(at, galley, name_ink);
             }
             // Up close, all pins have their names.
             let named = if explains_itself(kind) { ((z - 1.4) * 5.).clamp(0., 1.) } else { 1. };

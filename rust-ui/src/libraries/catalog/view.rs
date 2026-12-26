@@ -272,8 +272,7 @@ impl App {
     pub(crate) fn library_heading(&mut self, ui: &mut Ui, heading: Rect) {
         let at = heading.right_center() - vec2(21., 0.);
         let hint = "Add a library from a folder or .zip";
-        let (add, color) = icon(ui, at, "library-sources", hint, false);
-        cross(ui.painter(), at, vec2(5., 0.), Stroke::new(1.4_f32, color));
+        let add = plus_button(ui, at, 26., ui.id().with("library-sources"), "Add", hint);
         let mut action = None;
         Popup::menu(&add).frame(Frame::menu(ui.style())).width(230.).show(|ui| {
             action = libraries::add_menu(ui, !self.libraries.busy(), false);

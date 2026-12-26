@@ -72,9 +72,8 @@ impl App {
         Ok(paths.join("\n"))
     }
     pub(super) fn files(&mut self, ui: &mut Ui) {
-        let r = ui.max_rect();
         let p = ui.painter().clone();
-        let list = Rect::from_min_max(r.min, r.max - vec2(0., 30.));
+        let list = ui.max_rect();
         p.rect_filled(list, 0., FIELD);
         let root = Rect::from_min_size(list.min, vec2(list.width(), 30.));
         let rows = if self.panes.layout.collapsed {
@@ -256,9 +255,6 @@ impl App {
             if libraries.is_positive() {
                 self.library_tree(ui, libraries);
             }
-        }
-        if flat(ui, Rect::from_min_max(list.left_bottom(), r.max).shrink(3.), "+ New file", false).clicked() {
-            self.dialog = Some(Dialog::new_file())
         }
     }
 }

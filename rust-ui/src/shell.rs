@@ -422,6 +422,10 @@ impl App {
                 );
             }
         } else {
+            let at = heading.right_center() - vec2(21., 0.);
+            if plus_button(ui, at, 26., Id::new("new-file"), "New", "New file").clicked() {
+                self.dialog = Some(Dialog::new_file());
+            }
             self.files(&mut body)
         }
     }
@@ -536,15 +540,7 @@ impl App {
             return;
         }
         let center = pos2((strip.left() + x).min(strip.right()) + 15., bar.center().y);
-        let add = Rect::from_center_size(center, Vec2::splat(30.));
-        let new = ui.interact(add, Id::new("new-file-tab"), Sense::click()).on_hover_text("New file");
-        if new.hovered() || new.has_focus() {
-            ui.painter().rect(add, 2., rgb(0x292a2d), BUTTON_BORDER, StrokeKind::Inside);
-        }
-        for d in [vec2(6., 0.), vec2(0., 6.)] {
-            ui.painter().line_segment([center - d, center + d], Stroke::new(1.4_f32, MUTED));
-        }
-        if new.clicked() {
+        if plus_button(ui, center, 30., Id::new("new-file-tab"), "", "New file").clicked() {
             self.dialog = Some(Dialog::new_file())
         }
         if comparing {

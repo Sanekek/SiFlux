@@ -5,7 +5,11 @@ fn new_file_focus_validation_and_keyboard_actions() {
     let (_fixture, mut app, ctx) = desktop();
     ctx.style_mut(|s| s.animation_time = 0.);
     app.notice = "Unrelated setup notice".into();
-    app.dialog = Some(Dialog::new_file());
+    // The plus beside the title of the files.
+    frame(&mut app, &ctx, vec![]);
+    let plus = ctx.read_response(Id::new("new-file")).unwrap().rect;
+    assert!(plus.bottom() < 82. && plus.left() > 300., "{plus}");
+    click(&mut app, &ctx, plus.center());
     let title = dialog_labels(&mut app, &ctx);
     assert!(title.contains("New file") && !title.contains(".cpp or AGENTS.md"));
     let output = frame(&mut app, &ctx, vec![]);

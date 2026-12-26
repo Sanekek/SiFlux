@@ -193,6 +193,30 @@ pub fn paint_plus(p: &Painter, center: Pos2, size: f32, color: Color32) {
         p.rect_filled(middle.expand2(arms) / scale, 0., color);
     }
 }
+/// A square button with a plus, and a wider one if it has a label before that. The square and the lines
+/// have an odd or both an even number of pixels, so the plus is exactly in its middle.
+pub fn plus_button(ui: &Ui, center: Pos2, size: f32, id: Id, label: &str, hint: &str) -> Response {
+    let scale = ui.pixels_per_point();
+    let line = (1.4 * scale).round().max(1.);
+    let side = ((size * scale - line) / 2.).round() * 2. + line;
+    let square = Rect::from_min_size((center * scale - Vec2::splat(side / 2.)).round(), Vec2::splat(side)) / scale;
+    let p = ui.painter();
+    let label = p.layout_no_wrap(label.into(), FontId::monospace(12.), Color32::PLACEHOLDER);
+    let mut rect = square;
+    if !label.is_empty() {
+        rect.min.x -= label.size().x + 8.;
+    }
+    let res = ui.interact(rect, id, Sense::click());
+    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), hint));
+    let hot = res.hovered() || res.has_focus();
+    let color = if hot { Color32::WHITE } else { MUTED };
+    if hot {
+        p.rect(rect, 2., rgb(0x292a2d), BUTTON_BORDER, StrokeKind::Inside);
+    }
+    p.galley(pos2(rect.left() + 9., rect.center().y - label.size().y / 2.), label, color);
+    paint_plus(p, square.center(), 11., color);
+    res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(hint)
+}
 pub fn tab(ui: &mut Ui, x: f32, label: &str, width: f32, on: bool) -> Response {
     let r = Rect::from_min_size(ui.max_rect().min + vec2(x, 0.), vec2(width, 39.));
     let res = ui.interact(r, ui.id().with(label), Sense::click());

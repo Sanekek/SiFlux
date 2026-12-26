@@ -31,6 +31,31 @@ pub(super) struct Preview {
     pub held: Vec<(String, Part)>,
 }
 
+/// Takes parts smoothly to another landing place, so the eye can follow.
+#[derive(Default)]
+pub(super) struct Glide {
+    /// Where they land, and whether that is away from the pointer.
+    to: Option<(Vec2, bool)>,
+    /// How far they still are from there.
+    pub off: Vec2,
+}
+
+impl Glide {
+    fn follow(&mut self, to: Option<(Vec2, bool)>, dt: f32) {
+        // With the pointer they move at once.
+        if let (Some((from, aside)), Some((to, now_aside))) = (self.to, to)
+            && (aside || now_aside)
+        {
+            self.off += from - to;
+        }
+        self.to = to;
+        self.off *= if to.is_some() { (-dt / 0.03).exp() } else { 0. };
+        if self.off.length() < 0.5 {
+            self.off = Vec2::ZERO;
+        }
+    }
+}
+
 /// Some parts that move together, and what they must not stand on.
 struct Search {
     own: Vec<Areas>,
@@ -261,6 +286,18 @@ impl Canvas {
             (diagram, routes)
         };
         self.preview = Some(Preview { motion, landing, diagram, routes, held });
+    }
+
+    /// Moves what is dragged or placed on to where it lands.
+    pub(super) fn glide(&mut self, ctx: &Context) {
+        let dragged =
+            self.preview.as_ref().map(|shown| (shown.landing.unwrap_or_default(), !shown.held.is_empty()));
+        let placed =
+            self.placement.as_ref().and_then(|new| new.aim).and_then(|(at, to)| Some((to?, to != Some(at))));
+        self.glide.follow(dragged.or(placed), ctx.input(|i| i.stable_dt).min(0.05));
+        if self.glide.off != Vec2::ZERO {
+            crate::theme::request_animation_frame(ctx);
+        }
     }
 
     /// Drops the selected parts where the preview shows them.
@@ -663,6 +700,24 @@ mod tests {
         let shown = c.preview.as_ref().unwrap().diagram.parts.clone();
         c.drag(&mut g, start, true);
         assert!(shown == c.diagram.parts);
+    }
+
+    #[test]
+    fn a_landing_place_that_jumps_is_reached_soon_but_not_at_once() {
+        let mut glide = Glide::default();
+        let mut to = |x: f32, aside: bool| {
+            glide.follow(Some((vec2(x, 0.), aside)), 1. / 60.);
+            glide.off.x
+        };
+        // With the pointer, nothing lags.
+        assert_eq!([to(0., false), to(20., false), to(40., false)], [0.; 3]);
+        let first = to(140., true);
+        assert!((-90. ..-20.).contains(&first), "{first}");
+        assert!(to(140., true) > first);
+        assert!((0..12).any(|_| to(140., true) == 0.), "it takes less than a quarter of a second");
+        assert!(to(60., false) > 0., "also on the way back to the pointer");
+        glide.follow(None, 0.);
+        assert_eq!(glide.off, Vec2::ZERO);
     }
 
     #[test]

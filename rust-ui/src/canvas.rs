@@ -143,6 +143,7 @@ pub struct Canvas {
     over: Option<(Pos2, f32)>,
     /// The part under the pointer that a click selects.
     pointed: Option<String>,
+    glide: apart::Glide,
     reveal: bool,
     /// Whether all parts were in sight in the last frame.
     whole: bool,
@@ -1575,6 +1576,7 @@ impl Canvas {
             .over
             .filter(|(pt, _)| !locked && still && self.diagram.hit(*pt).is_none())
             .and_then(|(pt, _)| self.diagram.body(pt));
+        self.glide(ui.ctx());
         let hovered = self.render(
             &p,
             view,

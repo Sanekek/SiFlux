@@ -107,10 +107,11 @@ another to connect them, or to disconnect them again.
   Without a dot, wires only cross. When you move a part, its wires follow, and others move
   only to make room or if that makes the drawing clearly better.
 - **Parts never overlap.** Drop a part where there is no room, and it lands in the nearest
-  free place. A pale copy with a frame shows that place while you drag. A red frame means
-  that nothing is free nearby, and then the part stays where it was. Several selected parts
-  move as one. If a part grows, for example an LED matrix, the others make room. Older
-  circuits keep their overlaps until you move the parts.
+  free place. While you drag, the part already stands there, and a light outline of it
+  follows the pointer. A red outline means that nothing is free nearby, and then the part
+  stays where it was. Several selected parts move as one. If a part grows, for example
+  an LED matrix, the others make room. Older circuits keep their overlaps until you move
+  the parts.
 - **Tidy up circuit**, in the **Edit** menu, places all parts again: what belongs together
   stands together, each signal leads away from the board, and the groups follow the order
   of the pins. The board and the connections stay as they are. Undo brings back the old

@@ -429,22 +429,40 @@ fn explains_itself(kind: &str) -> bool {
     )
 }
 
-/// Dims what is below a part that is held over others.
-fn veil(p: &Painter, view: View, part: &geometry::Part) {
-    p.rect_filled(view.rect(part.body().expand(4.)), 4. * view.z, PAPER.gamma_multiply(0.8));
-}
-
 /// The place of a part that is selected or pointed at. Its name stays outside.
 fn frame(part: &geometry::Part) -> Rect {
     Rect::from_min_max(part.bounds.min - vec2(7., 4.), part.bounds.max + vec2(7., 6.))
 }
 
-/// Around the place where a part lands, or where it stays if there is no room.
-fn place_frame(p: &Painter, view: View, part: &geometry::Part, free: bool) {
-    let color = if free { SIM } else { review::REMOVED };
-    let edge = Stroke::new((1.5 * view.z).max(1.), color.gamma_multiply(0.8));
-    let r = view.rect(part.body().expand2(vec2(7., 5.)));
-    p.rect(r, 4. * view.z, color.gamma_multiply(0.1), edge, StrokeKind::Middle);
+/// The light copy of a part at the pointer that lands `far` from there, or nowhere.
+fn held_copy(p: &Painter, view: View, id: &str, part: &geometry::Part, far: Option<f32>) {
+    // Close by, the part itself is enough.
+    let opacity = far.map_or(0.95, |far| ((far - 30.) / 30.).clamp(0., 0.8));
+    if opacity == 0. {
+        return;
+    }
+    let mut p = p.clone();
+    p.multiply_opacity(opacity);
+    let (z, kind) = (view.z, part.kind.as_str());
+    let (ink, edge) = if far.is_some() { (SELECTED_INK, SELECTED) } else { (review::REMOVED, review::REMOVED) };
+    p.rect_stroke(
+        view.rect(frame(part)),
+        0.,
+        Stroke::new(z.max(1.), edge.gamma_multiply(0.55)),
+        StrokeKind::Middle,
+    );
+    if id == "uno" || symbol::display_bounds(kind, None).is_some() {
+        // These would cover what is below them.
+        let body =
+            if id == "uno" { part.bounds.shrink2(rotate(vec2(18., 0.), part.angle).abs()) } else { part.bounds };
+        p.rect_stroke(view.rect(body), 0., Stroke::new(1.6 * z, ink), StrokeKind::Middle);
+    } else if kind != "Junction" {
+        let state = symbol::State { ink, tint: ink, ..part.idle.to_state() };
+        symbol::draw(&p, view.point(part.mid), kind, z, part.angle, state);
+    }
+    for (_, (at, _)) in &part.pins {
+        p.circle_filled(view.point(*at), 3.6 * z, ink);
+    }
 }
 
 impl Canvas {
@@ -616,24 +634,37 @@ impl Canvas {
         let dim_text =
             |color: Color32, shade: f32| if shade > 0. { color.gamma_multiply(1. - DARK * shade) } else { color };
         let part_pad = if live.is_some() { 60_f32.max(20. / z) } else { 60. };
-        // While parts are held over others, those in the drawing show where they land.
-        let held = self.preview.as_ref().filter(|shown| !shown.held.is_empty());
-        let lands = |id: &String| held.is_some() && self.selected.contains(id);
-        let shown = diagram.parts.iter().map(|(id, part)| (id, part, lands(id), false));
-        let above = held.into_iter().flat_map(|shown| &shown.held).map(|(id, part)| (id, part, false, true));
-        let shown = shown.chain(above);
-        let mut faded = p.clone();
-        faded.set_opacity(0.45);
-        for (id, part, ghost, above) in shown {
+        // The part that is being placed stands where it lands.
+        let aim = self.placement.as_ref().and_then(|new| Some((new.aim?, new.part.as_ref()?)));
+        let placed = aim.and_then(|((_, landing), (id, _, part))| Some((id, tidy::shifted(part, landing?))));
+        let chosen = |id: &String| live.is_none() && aim.is_none() && self.selected.contains(id);
+        let copies = || {
+            if let Some(shown) = &self.preview {
+                let far = shown.landing.map(|landing| (landing - shown.motion.0).length());
+                shown.held.iter().for_each(|(id, part)| held_copy(p, view, id, part, far));
+            }
+            if let Some(((at, landing), (id, _, part))) = aim
+                && landing != Some(at)
+            {
+                let far = landing.map(|landing| (landing - at).length());
+                held_copy(p, view, id, &tidy::shifted(part, at), far);
+            }
+        };
+        // Selected parts are above all others, and copies between them.
+        let (above, below): (Vec<_>, Vec<_>) = diagram.parts.iter().partition(|(id, _)| chosen(id));
+        let above = above.into_iter().chain(placed.as_ref().map(|(id, part)| (*id, part)));
+        let above = above.map(|(id, part)| Some((id, part, true)));
+        let below = below.into_iter().map(|(id, part)| Some((id, part, false)));
+        for item in below.chain([None]).chain(above) {
+            let Some((id, part, selected)) = item else {
+                copies();
+                continue;
+            };
+            // On its way to another place.
+            let gliding = (selected && self.glide.off != Vec2::ZERO).then(|| tidy::shifted(part, self.glide.off));
+            let part = gliding.as_ref().unwrap_or(part);
             if !local_view.intersects(part.body().expand(part_pad)) {
                 continue;
-            }
-            let bright_parts = if ghost { &faded } else { bright_parts };
-            if above {
-                veil(p, view, part);
-            }
-            if ghost {
-                place_frame(p, view, part, held.is_some_and(|shown| shown.landing.is_some()));
             }
             let part_shade = trace.shade_of(id);
             let part_painter = darker(bright_parts, part_shade);
@@ -675,7 +706,6 @@ impl Canvas {
                 let edge = Stroke::new(1.6 * z, TEAL.gamma_multiply(0.7 * called));
                 p.rect(r, 4. * z, TEAL.gamma_multiply(0.1 * called), edge, StrokeKind::Middle);
             }
-            let selected = live.is_none() && !ghost && self.selected.contains(id);
             let pointed = self.pointed.as_ref() == Some(id);
             // How blue its lines and texts are.
             let blue = if selected {
@@ -867,37 +897,17 @@ impl Canvas {
             }
         }
         // Around all parts that move together, also those that are out of sight.
-        if live.is_none() && self.selected.len() > 1 && !matches!(self.gesture, Some(Gesture::Box { .. })) {
-            let areas = |parts: &mut dyn Iterator<Item = &geometry::Part>| {
-                parts.map(|part| frame(part).union(part.body())).fold(Rect::NOTHING, Rect::union)
-            };
-            let area = match held {
-                Some(shown) => areas(&mut shown.held.iter().map(|(_, part)| part)),
-                None => areas(&mut self.selected.iter().filter_map(|id| diagram.parts.get(id))),
-            };
+        if live.is_none()
+            && aim.is_none()
+            && self.selected.len() > 1
+            && !matches!(self.gesture, Some(Gesture::Box { .. }))
+        {
+            let parts = self.selected.iter().filter_map(|id| diagram.parts.get(id));
+            let area = parts.map(|part| frame(part).union(part.body())).fold(Rect::NOTHING, Rect::union);
             let edge = Stroke::new(z.max(1.), SELECTED.gamma_multiply(0.35));
-            p.rect_stroke(view.rect(area.expand(8.)), 0., edge, StrokeKind::Middle);
+            p.rect_stroke(view.rect(area.translate(self.glide.off).expand(8.)), 0., edge, StrokeKind::Middle);
         }
-        if let Some(placement) = &self.placement {
-            let draw = |at: Vec2, opacity: f32| {
-                let mut ghost = p.clone();
-                ghost.set_opacity(opacity);
-                let state = symbol::State::idle(placement.value.as_ref());
-                symbol::draw(&ghost, view.point(at.to_pos2()), &placement.kind, z, placement.angle, state);
-            };
-            if let Some((at, landing)) = placement.aim {
-                if landing != Some(at)
-                    && let Some((_, _, part)) = &placement.part
-                {
-                    veil(p, view, &tidy::shifted(part, at));
-                    place_frame(p, view, &tidy::shifted(part, landing.unwrap_or(at)), landing.is_some());
-                    if let Some(landing) = landing {
-                        draw(landing, 0.45);
-                    }
-                }
-                draw(at, 0.8);
-            }
-        } else if pointer.is_some() {
+        if self.placement.is_none() && pointer.is_some() {
             if let Some(area) = selecting {
                 p.rect_stroke(area, 0., Stroke::new(1_f32, SELECTING), StrokeKind::Middle);
             } else if hovered.is_some() && self.gesture.is_none() {
@@ -1201,4 +1211,63 @@ fn a_part_that_is_pointed_at_is_half_as_blue_as_a_selected_one() {
         (0..2).all(|i| plain[i] + 10 < pointed[i] && pointed[i] + 10 < selected[i]),
         "{plain:?} {pointed:?} {selected:?}"
     );
+}
+
+#[test]
+fn a_part_over_others_is_drawn_where_it_lands_with_a_light_copy_at_the_pointer() {
+    let g = json!({"version":2,"parts":{"uno":"Uno Rev3","R1":"Resistor"},
+        "layout":{"uno":[0,0],"R1":[500,40]},"wires":[]});
+    let mut c = Canvas::load(&g).unwrap();
+    let view = View { bounds: Rect::EVERYTHING, z: 1., zero: Pos2::ZERO };
+    // The names of resistors, the frames of selected parts and the frames of copies with their color.
+    let drawn = |c: &Canvas| {
+        let output = Context::default().run(RawInput::default(), |ctx| {
+            c.render(&ctx.debug_painter(), view, None, None, None);
+        });
+        let (mut names, mut frames, mut copies) = (vec![], vec![], vec![]);
+        for shape in output.shapes {
+            match shape.shape {
+                Shape::Text(text) if text.galley.text().starts_with('R') => {
+                    names.push(text.galley.text()[..2].to_owned())
+                }
+                Shape::Rect(r) if r.stroke.color == SELECTED => frames.push(r.rect),
+                Shape::Rect(r) if r.stroke.width == 1. && r.fill.a() == 0 => {
+                    copies.push((r.rect, r.stroke.color.r() > r.stroke.color.b()))
+                }
+                _ => {}
+            }
+        }
+        (names, frames, copies)
+    };
+    c.select(Selection::from(["R1".into()]));
+    let over = c.diagram.parts["uno"].mid - c.diagram.parts["R1"].mid;
+    c.preview_drag(&g, (over, 0));
+    let shown = c.preview.as_ref().unwrap();
+    let (lands, held) = (frame(&shown.diagram.parts["R1"]), frame(&shown.held[0].1));
+    assert_eq!(drawn(&c), (vec!["R1".into()], vec![lands], vec![(held, false)]));
+    // Without room it stays, and the copy is red.
+    let stays = frame(&c.diagram.parts["R1"]);
+    let shown = c.preview.as_mut().unwrap();
+    (shown.landing, shown.diagram) = (None, c.diagram.clone());
+    assert_eq!(drawn(&c), (vec!["R1".into()], vec![stays], vec![(held, true)]));
+
+    // A new part does the same, and only it looks selected.
+    c.preview = None;
+    let part = c.sample("Resistor", None, 0, "R2");
+    let (at, landing) = (c.diagram.parts["uno"].mid.to_vec2(), vec2(500., 300.));
+    let [lands, held] = [landing, at].map(|at| frame(&part.as_ref().unwrap().2).translate(at));
+    let new = Placement {
+        kind: "Resistor".into(),
+        value: None,
+        angle: 0,
+        drag: false,
+        slot: None,
+        last: None,
+        part,
+        aim: Some((at, Some(landing))),
+    };
+    c.placement = Some(new);
+    assert_eq!(drawn(&c), (vec!["R1".into(), "R2".into()], vec![lands], vec![(held, false)]));
+    c.placement.as_mut().unwrap().aim = Some((at, None));
+    assert_eq!(drawn(&c), (vec!["R1".into()], vec![], vec![(held, true)]));
 }

@@ -646,10 +646,10 @@ fn a_part_dropped_on_the_board_lands_beside_it_and_the_menu_tidies_up() {
     for step in 1..=4 {
         frame(&mut app, &ctx, vec![Event::PointerMoved(from.lerp(board, step as f32 / 4.))]);
     }
-    // The part is at the pointer, and a pale one where it lands.
+    // It already stands where it lands. The copy at the pointer has no name.
     let held = frame(&mut app, &ctx, vec![Event::PointerMoved(board)]);
     let names = crate::tests::text_shapes(held).filter(|(text, ..)| text.starts_with("R1 "));
-    assert_eq!(names.count(), 2);
+    assert_eq!(names.count(), 1);
     assert_eq!(places(&app), before);
     frame(&mut app, &ctx, vec![button(board, false)]);
     frame(&mut app, &ctx, vec![]);

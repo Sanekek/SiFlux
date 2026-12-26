@@ -62,6 +62,7 @@ cargo test --workspace --offline
 | Code helper | `python3 tests/simulator.py code` (1 min, needs the ESP32 and ESP8266 tools and the code helper) |
 | `avr/` | `python3 tests/avr.py` (30 s, needs the [simavr source](docs/avr.md#how-it-is-checked), takes a name filter) |
 | `wires/` | `cargo test -p siflux routing_report -- --ignored --nocapture` before and after (10 s). It scores the wires of 36 circuits and draws them if you [give it a folder](docs/design.md#wires) |
+| Tidying up (`canvas/neat.rs`) | `cargo test --release -p siflux tidy_report -- --ignored --nocapture` before and after (10 s). It compares 36 circuits, see [design](docs/design.md#places-of-parts) |
 | Guidance for assistants | [`placement_circuits`](docs/assistant.md#placing-parts) before and after. It uses an account, so ask first |
 | Repair sessions or the CLI | `cargo build --release --workspace`, then `python3 tests/repair.py` and `tests/wiring.py` |
 | Compiler setup | `SIFLUX_TOOLS=/new/folder cargo test -p siflux installs_from_arduino -- --ignored` (downloads 75 MB), then the same with `installs_the_code_helper` (118 MB), `installs_for_esp8266` (114 MB) and, on Linux, `installs_for_esp32` (1.4 GB). `SIFLUX_ARCHIVES=/folder` takes the files from there |

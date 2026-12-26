@@ -469,7 +469,7 @@ fn drag_preview_keeps_unaffected_wires_and_tracks_crossings() {
     canvas.gesture = Some(super::Gesture::Move { start, anchor: start, turns: 0 });
     canvas.select(super::Selection::from(["r1".into()]));
     canvas.drag(&mut g_drop, start + vec2(40., 0.), false);
-    let (_, d, preview) = canvas.preview.as_mut().unwrap();
+    let super::apart::Preview { diagram: d, routes: preview, .. } = canvas.preview.as_mut().unwrap();
     assert!(preview.is_preview());
     while preview.advance(d) {}
     let shown = preview.paths.clone();

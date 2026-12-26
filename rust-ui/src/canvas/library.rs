@@ -343,6 +343,8 @@ impl Canvas {
                 drag: taken.drag,
                 slot,
                 last: None,
+                part: None,
+                aim: None,
             });
             ui.ctx().request_repaint();
         }

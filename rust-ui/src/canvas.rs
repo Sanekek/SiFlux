@@ -4,6 +4,7 @@ use embedded_lab::desktop::{Family, Grid, Rows, Sample, Start};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod apart;
 mod arrange;
 mod board;
 mod buzzer;
@@ -17,6 +18,7 @@ pub(crate) use control::start_position;
 mod geometry;
 mod library;
 mod live;
+mod neat;
 use live::Live;
 mod paint;
 mod properties;
@@ -46,6 +48,8 @@ pub enum Command {
     Paste,
     Delete,
     SelectAll,
+    /// Places all parts anew.
+    Tidy,
 }
 enum CanvasMenu {
     Edit(Pos2),
@@ -73,6 +77,10 @@ struct Placement {
     slot: Option<Vec2>,
     /// Where the last one is, so a double click places only one.
     last: Option<Vec2>,
+    /// The part at zero, for this name and rotation.
+    part: Option<(String, u64, geometry::Part)>,
+    /// Where it is held, and where it lands from there if there is room.
+    aim: Option<(Vec2, Option<Vec2>)>,
 }
 struct Clipboard {
     parts: BTreeMap<String, CopiedPart>,
@@ -83,7 +91,6 @@ struct CopiedPart {
     kind: String,
     origin: Vec2,
     mid: Vec2,
-    body: Rect,
     label: Value,
     property: Value,
     control: Value,
@@ -108,7 +115,7 @@ pub struct Canvas {
     arranger: Option<arrange::Arranger>,
     diagram: Diagram,
     routes: Routes,
-    preview: Option<((Vec2, u64), Diagram, Routes)>,
+    preview: Option<apart::Preview>,
     pub free: bool,
     /// Pointing at something shows only what it is connected to.
     pub highlight: bool,
@@ -129,11 +136,16 @@ pub struct Canvas {
     shelf: library::Shelf,
     placement: Option<Placement>,
     copy: Option<Clipboard>,
+    tidying: Option<neat::Tidying>,
     /// Board pins that the code points at, by their names in the wiring.
     pub called: Vec<String>,
     /// Where the pointer was over the wiring in the last frame.
     over: Option<(Pos2, f32)>,
     reveal: bool,
+    /// Whether all parts were in sight in the last frame.
+    whole: bool,
+    /// Then they should be after this change too.
+    keep_whole: bool,
     reveal_pin: Option<(String, Rect)>,
     pin_accent: Option<(String, f64)>,
     pub command: Option<Command>,
@@ -311,6 +323,16 @@ pub fn rotate(v: Vec2, deg: u64) -> Vec2 {
 }
 
 impl Canvas {
+    #[cfg(test)]
+    pub fn whole(&self) -> bool {
+        self.whole
+    }
+    #[cfg(test)]
+    pub fn settle_tidy(&mut self, g: &mut Value) {
+        while self.tidying.is_some() {
+            self.tidied(g);
+        }
+    }
     /// Finishes time-sliced routing so tests do not depend on frame timing under load.
     #[cfg(test)]
     pub fn settle_routes(&mut self) {
@@ -378,7 +400,7 @@ impl Canvas {
             self.redo.clear();
         }
         let diagram = Diagram::new(g, &info);
-        if let Some((_, d, r)) = self.preview.take() {
+        if let Some(apart::Preview { diagram: d, routes: r, .. }) = self.preview.take() {
             if !r.is_preview() && d.parts == diagram.parts && d.wires == diagram.wires {
                 self.routes = r;
             } else if !self.routes.unchanged(&self.diagram, &diagram) {
@@ -399,20 +421,22 @@ impl Canvas {
         // Undo can empty the place of the last part.
         if let Some(mut held) = self.placement.take() {
             held.last = None;
+            held.aim = None;
             held.slot = held.slot.map(|_| self.slot(&held.kind, held.value.as_ref()));
             self.placement = Some(held);
         }
         self.field = None;
         self.level = None;
         self.inline = None;
+        self.tidying = None;
         self.pending = None;
         self.gesture = None;
         self.error.clear();
         Ok(())
     }
-    fn commit(&mut self, g: &mut Value, next: Value) {
+    fn commit(&mut self, g: &mut Value, mut next: Value) {
         if *g != next
-            && let Err(e) = self.apply(g, &next, true)
+            && let Err(e) = self.keep_apart(&mut next).and_then(|()| self.apply(g, &next, true))
         {
             self.error = e.to_string();
             self.selected.retain(|id| g["parts"].get(id).is_some());
@@ -435,7 +459,7 @@ impl Canvas {
         let id = next_id(g, kind);
         g["version"] = json!(2);
         g["parts"][&id] = json!(kind);
-        g["layout"][&id] = position(snap(at, self.free) - symbol::offset(kind));
+        g["layout"][&id] = position(at - symbol::offset(kind));
         if let Some(value) = value {
             g["properties"][&id] = value;
         }
@@ -471,23 +495,7 @@ impl Canvas {
         let Some(copy) = &self.copy else { return };
         let Some(first) = copy.parts.values().next() else { return };
         let anchor = first.mid;
-        let align = snap(at.map_or(anchor, |p| p.to_vec2()), self.free) - anchor;
-        let free = |delta: Vec2| {
-            copy.parts.values().all(|part| {
-                let at = part.origin + delta;
-                let area = part.body.translate(delta);
-                at.abs().max_elem() <= 4096.
-                    && self.diagram.parts.values().all(|p| !p.body().expand(12.).intersects(area))
-            })
-        };
-        let step = if self.free { 24 } else { 20 };
-        let shift = std::iter::once(align)
-            .chain((step..=288).step_by(step).flat_map(|i| {
-                [(0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (-1, 1), (1, -1), (-1, -1)]
-                    .map(|(x, y)| align + vec2(x as f32, y as f32) * i as f32)
-            }))
-            .find(|&v| free(v))
-            .unwrap_or_else(|| snap(anchor + vec2(36., 60.), self.free) - anchor);
+        let shift = snap(at.map_or(anchor, |p| p.to_vec2()), self.free) - anchor;
         let mut names = BTreeMap::new();
         g["version"] = json!(2);
         for (id, part) in &copy.parts {
@@ -539,6 +547,7 @@ impl Canvas {
             Command::Rotate => self.selected.iter().any(|id| self.info["components"][id]["kind"] != "Junction"),
             Command::Paste => self.copy.is_some(),
             Command::SelectAll => true,
+            Command::Tidy => self.diagram.parts.len() > 1 && self.tidying.is_none(),
         }
     }
     fn execute(&mut self, g: &mut Value, c: Command) {
@@ -555,7 +564,6 @@ impl Canvas {
                         kind: self.info["components"][id]["kind"].as_str().unwrap_or_default().into(),
                         origin: origin(g, id),
                         mid: part.mid.to_vec2(),
-                        body: part.body(),
                         label: g["parts"][id].clone(),
                         property: g["properties"][id].clone(),
                         control: g["controls"][id].clone(),
@@ -576,7 +584,10 @@ impl Canvas {
                 if let Some(old) = self.undo.pop_back() {
                     let current = g.clone();
                     match self.apply(g, &old, false) {
-                        Ok(()) => self.redo.push(current),
+                        Ok(()) => {
+                            self.redo.push(current);
+                            self.keep_whole = self.whole;
+                        }
                         Err(e) => {
                             self.undo.push_back(old);
                             self.error = e.to_string();
@@ -588,7 +599,10 @@ impl Canvas {
                 if let Some(next) = self.redo.pop() {
                     let current = g.clone();
                     match self.apply(g, &next, false) {
-                        Ok(()) => self.undo.push_back(current),
+                        Ok(()) => {
+                            self.undo.push_back(current);
+                            self.keep_whole = self.whole;
+                        }
                         Err(e) => {
                             self.redo.push(next);
                             self.error = e.to_string();
@@ -596,6 +610,14 @@ impl Canvas {
                     }
                 }
             }
+            Command::Tidy => match neat::Tidying::start(g) {
+                Ok(tidying) => {
+                    self.error.clear();
+                    self.pending = None;
+                    self.tidying = Some(tidying);
+                }
+                Err(e) => self.error = e.to_string(),
+            },
             Command::Rotate => self.edit(g, |canvas, next| canvas.turn(next, 1)),
             Command::Paste => self.edit(g, |canvas, next| canvas.paste(next, None)),
             Command::Cut | Command::Delete => self.edit(g, |canvas, next| {
@@ -605,6 +627,24 @@ impl Canvas {
                 }
                 canvas.keep_supplies(next, None);
             }),
+        }
+    }
+    /// Shows the tidy circuit when it is ready.
+    fn tidied(&mut self, g: &mut Value) {
+        if self.gesture.is_some() || self.inline.is_some() || self.asks() {
+            return;
+        }
+        let Some(result) = self.tidying.as_ref().and_then(neat::Tidying::take) else { return };
+        let same = self.tidying.take().is_some_and(|tidying| tidying.graph == *g);
+        match result {
+            Ok(Some(next)) if same => {
+                self.commit(g, next);
+                // The parts can be anywhere, so the view shows all of them.
+                self.zoom = 0.;
+            }
+            Ok(None) if same => self.error = "This circuit is tidy already.".into(),
+            Err(e) => self.error = e.into(),
+            _ => {}
         }
     }
     fn edit(&mut self, g: &mut Value, change: impl FnOnce(&mut Self, &mut Value)) {
@@ -889,8 +929,17 @@ impl Canvas {
             self.pan = (pos2(400., 205.) - scene.center()) * z;
         }
     }
+    /// Whether all parts are in sight.
+    fn shows_whole(&self, bounds: Rect) -> bool {
+        let z = (self.zoom * view_fit(bounds)).min(2.5);
+        let view = paint::View { bounds, z, zero: bounds.center() + self.pan - vec2(400., 205.) * z };
+        self.diagram.parts.values().all(|part| bounds.contains_rect(view.rect(part.body())))
+    }
     fn view(&mut self, ui: &Ui, bounds: Rect, res: &Response) -> paint::View {
         let fit = view_fit(bounds);
+        if std::mem::take(&mut self.keep_whole) && self.live.editor.is_none() && !self.shows_whole(bounds) {
+            self.zoom = 0.;
+        }
         if self.zoom == 0. {
             self.fit_scene(bounds, 1.1);
         }
@@ -958,6 +1007,7 @@ impl Canvas {
             self.live.auto_fit = false;
             self.pan = (center - at) * z;
         }
+        self.whole = self.shows_whole(bounds);
         paint::View { bounds, z, zero: bounds.center() + self.pan - center.to_vec2() * z }
     }
     /// The pins that one signal reaches from some others. It passes resistors and fuses, but no supply.
@@ -1066,6 +1116,7 @@ impl Canvas {
         self.gesture = None;
         self.preview = None;
         self.placement = None;
+        self.tidying = None;
         self.picker = None;
         self.arranger = None;
         self.pending = None;
@@ -1180,28 +1231,11 @@ impl Canvas {
                     snap(anchor.to_vec2() + offset, self.free) - anchor.to_vec2()
                 };
                 let motion = (delta, *turns);
-                if !stop && self.preview.as_ref().is_some_and(|p| p.0 == motion) {
-                    return;
-                }
-                let mut next = g.clone();
-                for id in &self.selected {
-                    next["layout"][id] = position(origin(g, id) + delta);
-                }
-                if *turns != 0 {
-                    self.turn(&mut next, *turns);
+                if self.preview.as_ref().is_none_or(|preview| preview.motion != motion) {
+                    self.preview_drag(g, motion);
                 }
                 if stop {
-                    self.commit(g, next);
-                    self.preview = None;
-                } else {
-                    let d = self.diagram.moved(&next, &self.info, &self.selected);
-                    let all = *turns == 0 && self.selected.len() == d.parts.len();
-                    let routes = if all && self.routes.done() {
-                        self.routes.shifted(delta)
-                    } else {
-                        self.routes.next(&self.diagram, &d, true)
-                    };
-                    self.preview = Some((motion, d, routes));
+                    self.drop_dragged(g);
                 }
             }
             Some(Gesture::Box { start, base }) => {
@@ -1221,12 +1255,15 @@ impl Canvas {
     /// Moves on with a part that follows the pointer, which is `over` this place in the drawing.
     fn placing(&mut self, ui: &Ui, g: &mut Value, response: &Response, over: Option<Vec2>, space: bool) {
         let Some(mut held) = self.placement.take() else { return };
+        let over = over.map(|at| snap(at, self.free));
+        let at = over.or(held.slot);
+        self.aim(g, &mut held, at);
         if held.drag {
             if !ui.input(|i| i.pointer.primary_released()) {
                 self.placement = Some(held);
             } else if let Some(at) = over {
                 response.request_focus();
-                self.place(g, &held, at);
+                self.place(g, &mut held, at);
             }
             return;
         }
@@ -1247,7 +1284,6 @@ impl Canvas {
                 _ => true,
             })
         });
-        let over = over.map(|at| snap(at, self.free));
         let at = if enter {
             over.filter(|at| held.last != Some(*at)).or(held.slot)
         } else {
@@ -1257,18 +1293,47 @@ impl Canvas {
             over.filter(|at| pressed && held.last != Some(*at))
         };
         if let Some(at) = at {
-            self.place(g, &held, at);
+            self.place(g, &mut held, at);
             if !self.error.is_empty() {
+                // Another place may have room.
+                self.placement = Some(held).filter(|held| matches!(held.aim, Some((_, None))));
                 return;
             }
             // Where Enter placed a part may be out of sight.
             self.reveal = over != Some(at);
             held.last = Some(at);
             held.slot = Some(self.slot(&held.kind, held.value.as_ref()));
+            let at = over.or(held.slot);
+            self.aim(g, &mut held, at);
         }
         self.placement = Some(held);
     }
-    fn place(&mut self, g: &mut Value, held: &Placement, at: Vec2) {
+    /// Finds where a part that is held here lands.
+    fn aim(&self, g: &Value, held: &mut Placement, at: Option<Vec2>) {
+        let name = next_id(g, &held.kind);
+        if held.part.as_ref().is_none_or(|(id, angle, _)| *id != name || *angle != held.angle) {
+            held.aim = None;
+            held.part = self.sample(&held.kind, held.value.as_ref(), held.angle, &name);
+        }
+        // Where the last one was placed, nothing happens.
+        let Some(at) = at.filter(|at| held.last != Some(*at)) else {
+            held.aim = None;
+            return;
+        };
+        if held.aim.is_none_or(|(old, _)| old != at) {
+            let last = held.aim.and_then(|(_, landing)| landing);
+            let part = held.part.as_ref().map(|(_, _, part)| part);
+            // Under the pointer, a place out of sight would be a surprise.
+            let far = held.slot == Some(at);
+            held.aim = Some((at, part.map_or(Some(at), |part| self.landing(part, at, last, far))));
+        }
+    }
+    fn place(&mut self, g: &mut Value, held: &mut Placement, at: Vec2) {
+        self.aim(g, held, Some(at));
+        let Some((_, Some(at))) = held.aim else {
+            self.error = apart::NO_ROOM.into();
+            return;
+        };
         self.edit(g, |canvas, next| canvas.add(next, &held.kind, held.value.clone(), at, held.angle));
         if let Some(value) = held.value.clone().filter(|_| self.error.is_empty()) {
             self.shelf.remember(&held.kind, value);
@@ -1344,6 +1409,7 @@ impl Canvas {
             return;
         }
         let response = ui.interact(bounds, ui.id().with("board"), Sense::click_and_drag());
+        self.tidied(g);
         let view = self.view(ui, bounds, &response);
         #[cfg(test)]
         {
@@ -1472,13 +1538,15 @@ impl Canvas {
         }
         let p = ui.painter().with_clip_rect(bounds.intersect(ui.clip_rect()));
         view.grid(&p);
-        let routing = if let Some((_, d, r)) = &mut self.preview {
-            r.advance(d)
+        let routing = if let Some(preview) = &mut self.preview {
+            preview.routes.advance(&preview.diagram)
         } else {
             self.routes.advance(&self.diagram)
         };
-        if routing {
-            view.routing(&p, self.preview.is_none() && self.routes.missing());
+        if routing || self.tidying.is_some() {
+            let missing = self.preview.is_none() && self.routes.missing();
+            let note = if self.tidying.is_some() { "Tidying up…" } else { "Routing…" };
+            view.routing(&p, (missing || self.tidying.is_some()).then_some(note));
         }
         if routing
             || panning

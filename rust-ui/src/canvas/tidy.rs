@@ -65,18 +65,18 @@ struct Plan<'a> {
 }
 
 /// Where no other part may be.
-fn areas(id: &str, part: &Part) -> [Rect; 2] {
+pub(super) fn areas(id: &str, part: &Part) -> [Rect; 2] {
     let room = if id == "uno" { rotate(vec2(STEP, -1.), part.angle).abs() } else { Vec2::ZERO };
     [part.bounds.shrink(1.).expand2(room), part.label.shrink(1.)]
 }
 
-fn covers(a: (&str, &Part), b: (&str, &Part)) -> bool {
+pub(super) fn covers(a: (&str, &Part), b: (&str, &Part)) -> bool {
     let (a, b) = (areas(a.0, a.1), areas(b.0, b.1));
     a.iter().any(|r| b.iter().any(|other| r.is_positive() && other.is_positive() && r.intersects(*other)))
 }
 
 /// What a wire between these ends costs: its length and its bends.
-fn cost((a, out_a): Port, (b, out_b): Port) -> f32 {
+pub(super) fn cost((a, out_a): Port, (b, out_b): Port) -> f32 {
     let (from, to) = (a + out_a * PITCH, b + out_b * PITCH);
     let way = to - from;
     let bend = |out: Vec2, way: Vec2| match out.dot(way) {
@@ -305,7 +305,7 @@ impl Plan<'_> {
     }
 }
 
-fn shifted(part: &Part, by: Vec2) -> Part {
+pub(super) fn shifted(part: &Part, by: Vec2) -> Part {
     let mut part = part.clone();
     part.mid += by;
     for area in [&mut part.bounds, &mut part.label, &mut part.name, &mut part.value] {

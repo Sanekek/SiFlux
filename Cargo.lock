@@ -2135,6 +2135,7 @@ dependencies = [
  "ruzstd",
  "serde",
  "serde_json",
+ "siflux-wires",
  "unicode-segmentation",
  "windows-sys 0.61.2",
  "zeroize",
@@ -2142,6 +2143,10 @@ dependencies = [
 
 [[package]]
 name = "siflux-avr"
+version = "0.1.0"
+
+[[package]]
+name = "siflux-wires"
 version = "0.1.0"
 
 [[package]]

@@ -28,7 +28,8 @@ mod tools;
 mod trace;
 pub use review::Review;
 mod value;
-use geometry::{Diagram, Routes};
+use geometry::Diagram;
+use route::Routes;
 use value::property;
 
 const GOLD: Color32 = rgb(0xf2cc93);
@@ -313,6 +314,10 @@ impl Canvas {
     pub fn settle_routes(&mut self) {
         while self.routes.advance(&self.diagram) {}
     }
+    #[cfg(test)]
+    pub fn routed(&self) -> bool {
+        self.routes.done()
+    }
     pub fn load(graph: &Value) -> Result<Self> {
         let info = embedded_lab::desktop::describe(&serde_json::to_vec(graph)?)?;
         Ok(Self::from_description(info))
@@ -375,10 +380,10 @@ impl Canvas {
             if !r.is_preview() && d.parts == diagram.parts && d.wires == diagram.wires {
                 self.routes = r;
             } else if !self.routes.unchanged(&self.diagram, &diagram) {
-                self.routes = r.moved(&diagram, None);
+                self.routes = r.next(&d, &diagram, false);
             }
         } else if !self.routes.unchanged(&self.diagram, &diagram) {
-            self.routes = Routes::new(&diagram);
+            self.routes = self.routes.next(&self.diagram, &diagram, false);
         }
         self.trace.changed();
         self.pin_accent = None;
@@ -1187,13 +1192,12 @@ impl Canvas {
                     self.commit(g, next);
                     self.preview = None;
                 } else {
-                    let (old_d, old_r) =
-                        self.preview.as_ref().map_or((&self.diagram, &self.routes), |(_, d, r)| (d, r));
                     let d = self.diagram.moved(&next, &self.info, &self.selected);
-                    let routes = if *turns == 0 && self.selected.len() == d.parts.len() {
-                        self.routes.moved(&d, Some(delta))
+                    let all = *turns == 0 && self.selected.len() == d.parts.len();
+                    let routes = if all && self.routes.done() {
+                        self.routes.shifted(delta)
                     } else {
-                        old_r.moved_preview(old_d, &d)
+                        self.routes.next(&self.diagram, &d, true)
                     };
                     self.preview = Some((motion, d, routes));
                 }
@@ -1472,7 +1476,7 @@ impl Canvas {
             self.routes.advance(&self.diagram)
         };
         if routing {
-            view.routing(&p);
+            view.routing(&p, self.preview.is_none() && self.routes.missing());
         }
         if routing
             || panning

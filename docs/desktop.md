@@ -102,6 +102,10 @@ another to connect them, or to disconnect them again.
   board to disconnect all of them. If you remove a part, the others keep their supply. A
   copy of a part gets the same supplies.
 - A short between two supplies shows all its wires.
+- **Wires** find their way by themselves: short, with few turns and crossings, and around
+  the parts. Pins that belong together share a line, and a dot shows where it splits.
+  Without a dot, wires only cross. When you move a part, its wires follow, and others move
+  only to make room or if that makes the drawing clearly better.
 - **Colors:** GND is gray and supplies are red. A signal keeps its color behind a
   resistor or fuse, but two pins of the board never share one.
 - **Highlight connections**, the icon with two joined pins at the right, is off at first.
@@ -265,7 +269,6 @@ check has no line times, so it is not drawn.
 
 ## Limits
 
-Crowded circuits can show overlapping wires, and dragging in very large plans
-is unmeasured. Hyprland with NVIDIA, standalone X11, IME input and screen readers
+Where parts overlap or almost touch, wires can still go over them. Hyprland with NVIDIA, standalone X11, IME input and screen readers
 are not qualified. The folder chooser needs the desktop portal, PyGObject and
 libportal 0.10 or newer; without them, type the path.

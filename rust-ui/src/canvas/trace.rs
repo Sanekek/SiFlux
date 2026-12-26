@@ -197,8 +197,9 @@ struct Wave {
     /// The parts that are marked because the code points at them.
     called: BTreeMap<String, Level>,
     wires: BTreeMap<[String; 2], Wire>,
-    /// The dots where the wires of a pin meet, and how far they are.
-    branches: BTreeMap<String, Vec<(Pos2, f32)>>,
+    /// The dots where wires meet, for the pin in [`Routes::branches`]: how far they are, and a pin that glows
+    /// like them.
+    branches: BTreeMap<String, Vec<(Pos2, f32, String)>>,
 }
 
 impl Wave {
@@ -342,11 +343,11 @@ impl Trace {
     pub fn glow_of_branch(&self, pin: &str, at: Pos2) -> f32 {
         let light = |wave: &Wave| {
             // It may have moved since.
-            let near = |a: &&(Pos2, f32), b: &&(Pos2, f32)| a.0.distance_sq(at).total_cmp(&b.0.distance_sq(at));
-            let (_, distance) = wave.branches.get(pin)?.iter().min_by(near)?;
+            let dots = wave.branches.get(pin)?.iter();
+            let (_, distance, like) = dots.min_by(|a, b| a.0.distance_sq(at).total_cmp(&b.0.distance_sq(at)))?;
             // The light does not come to every dot of a supply.
             distance.is_finite().then_some(())?;
-            Some(wave.pins.get(pin)?.glow.eased() * wave.arrived(*distance))
+            Some(wave.pins.get(like)?.glow.eased() * wave.arrived(*distance))
         };
         self.waves.iter().filter_map(light).fold(0., f32::max)
     }
@@ -560,25 +561,36 @@ impl Trace {
         let origin = branch + r.branches.len();
         let mut graph = vec![vec![]; origin + 1];
         let mut spans = Vec::with_capacity(d.wires.len());
-        for (i, (pair, path)) in d.wires.iter().zip(&r.paths).enumerate() {
-            if alone && !pair.iter().all(lit) {
+        let nets = d.joined();
+        let mut ends: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (&pin, net) in &nets {
+            ends.entry(net).or_default().extend(d.pins.get_key_value(pin).map(|(pin, (at, _))| (pin, *at)));
+        }
+        let mut like = vec![None; r.branches.len()];
+        for (pair, path) in d.wires.iter().zip(&r.paths) {
+            if !pair.iter().all(lit) {
                 spans.push(vec![]);
                 continue;
             }
             let mut a = ids[&pair[0]];
             let mut wire = vec![];
+            let net = nets.get(pair[0].as_str());
+            let ends = net.and_then(|net| ends.get(net)).map_or(&[][..], |ends| ends);
             for (k, s) in path.windows(2).enumerate() {
                 let rect = Rect::from_two_pos(s[0], s[1]);
-                let mut stops: Vec<_> = r
-                    .branches
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(j, (pin, at))| {
-                        (pair.contains(pin) && rect.contains(*at)).then_some((*at, branch + j))
-                    })
-                    .collect();
+                let mut stops = vec![];
+                for (j, (pin, at)) in r.branches.iter().enumerate() {
+                    if nets.get(pin.as_str()) == net && rect.contains(*at) {
+                        stops.push((*at, branch + j));
+                        like[j] = Some(&pair[0]);
+                    }
+                }
+                // It can also pass a pin that it does not end on.
+                for (pin, at) in ends.iter().filter(|(pin, at)| !pair.contains(pin) && rect.contains(*at)) {
+                    stops.push((*at, ids[*pin]));
+                }
                 if let Some((j, at)) = source
-                    && (i == j || pair.iter().any(|p| d.wires[j].contains(p)))
+                    && nets.get(d.wires[j][0].as_str()) == net
                     && rect.contains(at)
                 {
                     stops.push((at, origin));
@@ -593,10 +605,8 @@ impl Trace {
                 let mut from = s[0];
                 for (to, b) in stops.into_iter().chain([(s[1], end)]) {
                     let len = from.distance(to);
-                    if pair.iter().all(lit) {
-                        graph[a].push((b, len));
-                        graph[b].push((a, len));
-                    }
+                    graph[a].push((b, len));
+                    graph[b].push((a, len));
                     if len > 0. {
                         wire.push((from, to, a, b));
                     }
@@ -674,8 +684,8 @@ impl Trace {
             }
         }
         let mut branches = BTreeMap::<_, Vec<_>>::new();
-        for ((pin, at), distance) in r.branches.iter().zip(&distances[branch..origin]) {
-            branches.entry(pin.clone()).or_default().push((*at, *distance));
+        for (((pin, at), distance), like) in r.branches.iter().zip(&distances[branch..origin]).zip(like) {
+            branches.entry(pin.clone()).or_default().push((*at, *distance, like.unwrap_or(pin).clone()));
         }
         let mut called = BTreeMap::new();
         if let Target::Called(pins) = &target {
@@ -713,7 +723,7 @@ mod tests {
         let c = fixture();
         let at = |pt| Trace::build(&c, hit(&c, pt, 1.).unwrap(), pt);
         let t = Trace::build(&c, Target::Pin("b".into()), Pos2::ZERO);
-        assert_eq!(t.branches["a"], [(pos2(40., 0.), 60.)]);
+        assert_eq!(t.branches["a"], [(pos2(40., 0.), 60., "a".to_owned())]);
         assert_eq!(t.pins["c"].distance, 120.);
         assert!(!t.wires.contains_key(&c.diagram.wires[2]) && t.wires.len() == 2);
         let t = at(pos2(20., 1.));
@@ -1181,6 +1191,34 @@ mod tests {
             assert_eq!(t.called("key"), 1.);
         }
         assert_eq!((t.glow("uno.D2"), t.glow("uno.D3")), (0., 1.));
+    }
+
+    #[test]
+    fn light_goes_from_wire_to_wire_on_a_shared_line() {
+        // All three wires go along the middle, and the first and last have no pin in common.
+        let mut c = Canvas::default();
+        for (id, x, y) in [("a", 20., -20.), ("b", 80., -20.), ("c", 20., 20.), ("d", 80., 20.)] {
+            c.diagram.pins.insert(id.into(), (pos2(x, y), Vec2::ZERO));
+        }
+        let wires = [["a", "b"], ["b", "c"], ["c", "d"]];
+        c.diagram.wires = wires.map(|pair| pair.map(String::from)).to_vec();
+        let way = |pair: &[String; 2]| {
+            let [a, b] = [&pair[0], &pair[1]].map(|pin| c.diagram.pins[pin].0);
+            vec![a, pos2(a.x, 0.), pos2(b.x, 0.), b]
+        };
+        c.routes.paths = c.diagram.wires.iter().map(way).collect();
+        c.routes.branches = [20., 80.].map(|x| ("a".to_owned(), pos2(x, 0.))).to_vec();
+        c.info = json!({"nets": [["a", "b", "c", "d"]]});
+        let wave = Trace::build(&c, Target::Wire(2), pos2(50., 1.));
+        assert!(wave.pins.values().all(|pin| pin.distance == 50.) && wave.pins.len() == 4);
+        assert!(wave.branches["a"].iter().all(|(_, distance, _)| *distance == 30.));
+        // The light also gets on where a wire passes a junction, here in the middle of the first one.
+        c.diagram.pins.insert("j".into(), (pos2(50., 0.), Vec2::ZERO));
+        c.diagram.wires.push(["j".into(), "c".into()]);
+        c.info = json!({"nets": [["a", "b", "c", "d", "j"]]});
+        c.routes.paths.push(vec![pos2(50., 0.), pos2(20., 0.), pos2(20., 20.)]);
+        let wave = Trace::build(&c, Target::Pin("j".into()), Pos2::ZERO);
+        assert!(["a", "b", "c", "d"].iter().all(|pin| wave.pins[*pin].distance == 50.));
     }
 
     #[test]

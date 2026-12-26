@@ -18,6 +18,7 @@ rustls-native-certs = "0.8"
 ruzstd = "0.9"
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
+siflux-wires = { path = "../wires" }
 unicode-segmentation = "1"
 zeroize = "1"
 

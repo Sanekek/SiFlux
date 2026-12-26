@@ -19,11 +19,28 @@ pub(crate) struct Buzzer {
     level: Arc<AtomicU8>,
     task: Option<JoinHandle<io::Result<()>>>,
     error: Option<String>,
+    /// What unmuting brings back after the slider went down to 0.
+    kept: u8,
+    /// Scrolled less than one percent so far.
+    scrolled: f32,
+    /// The slider is shown, and when the pointer last agreed with that.
+    open: bool,
+    settled: f64,
 }
 
 impl Default for Buzzer {
     fn default() -> Self {
-        Self { volume: 25, muted: false, level: Arc::default(), task: None, error: None }
+        Self {
+            volume: 25,
+            muted: false,
+            level: Arc::default(),
+            task: None,
+            error: None,
+            kept: 25,
+            scrolled: 0.,
+            open: false,
+            settled: 0.,
+        }
     }
 }
 
@@ -83,31 +100,119 @@ impl Buzzer {
         }
     }
 
+    /// The speaker: a click mutes, and pointing at it shows the slider above it.
     pub fn control(&mut self, ui: &mut Ui, rect: Rect) {
-        let icon = Rect::from_min_size(rect.min, vec2(34., rect.height()));
-        let options = Rect::from_min_max(icon.right_top(), rect.max);
-        let toggle = ui.interact(icon, Id::new("circuit-mute"), Sense::click()).on_hover_text(if self.muted {
-            "Unmute circuit"
-        } else {
-            "Mute circuit"
-        });
-        if toggle.clicked() {
+        let mut speaker = ui.interact(rect, Id::new("circuit-mute"), Sense::click());
+        if let Some(error) = &self.error {
+            speaker = speaker.on_hover_text(format!("Audio unavailable · {error}\nClick to try again"));
+        }
+        if speaker.clicked() && self.error.take().is_none() {
             self.muted = !self.muted;
         }
-        let menu = ui.interact(options, Id::new("circuit-volume"), Sense::click()).on_hover_text(
-            if self.error.is_some() { "Audio unavailable · open to retry" } else { "Circuit volume" },
-        );
-        let p = ui.painter();
-        for response in [&toggle, &menu] {
-            if response.hovered() || response.has_focus() {
-                p.rect_filled(response.rect, 4., BORDER);
-            }
+        let hint = match (&self.error, self.muted) {
+            (Some(_), _) => "Retry audio",
+            (_, true) => "Unmute circuit",
+            (_, false) => "Mute circuit",
+        };
+        speaker.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, hint));
+
+        let mut wanted = speaker.contains_pointer() || speaker.has_focus();
+        if self.open && self.error.is_none() {
+            wanted |= self.slider(ui, rect);
         }
-        let c = icon.center();
+        if speaker.has_focus() {
+            let keys = EventFilter { vertical_arrows: true, ..Default::default() };
+            ui.memory_mut(|m| m.set_focus_lock_filter(speaker.id, keys));
+        }
+        if self.error.is_none() && wanted {
+            self.nudge(ui, speaker.has_focus());
+        }
+        self.settle(ui, wanted && self.error.is_none());
+
+        if speaker.hovered() || speaker.has_focus() || self.open {
+            ui.painter().rect_filled(rect, 3., rgb(0x2c2e33));
+        }
+        self.paint_speaker(ui.painter(), rect.center());
+    }
+
+    /// Opens or closes the slider, but not for a pointer that only passes by or leaves for a moment.
+    fn settle(&mut self, ui: &Ui, wanted: bool) {
+        let now = ui.input(|i| i.time);
+        if wanted == self.open {
+            self.settled = now;
+            return;
+        }
+        let left = self.settled + if wanted { 0.1 } else { 0.25 } - now;
+        if left > 0. {
+            ui.ctx().request_repaint_after(Duration::from_secs_f64(left));
+            return;
+        }
+        self.open = wanted;
+        self.settled = now;
+        self.kept = self.volume;
+        ui.ctx().request_repaint();
+    }
+
+    /// The mouse wheel, and the arrow keys while the speaker has the focus.
+    fn nudge(&mut self, ui: &Ui, focus: bool) {
+        // A notch of the wheel is 40 points, or 5 percent.
+        self.scrolled += ui.input(|i| i.smooth_scroll_delta.y) / 8.;
+        let mut by = self.scrolled.trunc();
+        self.scrolled -= by;
+        if focus {
+            let pressed = |key| ui.input(|i| i.num_presses(key)) as f32;
+            by += 5. * (pressed(Key::ArrowUp) - pressed(Key::ArrowDown));
+        }
+        if by != 0. {
+            self.slide(f32::from(self.volume()) + by);
+        }
+    }
+
+    fn slide(&mut self, to: f32) {
+        self.set_volume(to.round().clamp(0., 100.) as u8);
+        if self.muted {
+            self.volume = self.kept;
+        }
+    }
+
+    /// Draws the slider above the speaker. Returns whether it is in use.
+    fn slider(&mut self, ui: &Ui, speaker: Rect) -> bool {
+        let size = vec2(38., 132.);
+        let place = pos2(speaker.center().x - size.x / 2., speaker.top() - size.y);
+        let area = Area::new(Id::new("circuit-volume-box")).order(Order::Foreground).fixed_pos(place);
+        let shown = area.show(ui.ctx(), |ui| {
+            let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+            let slot = Rect::from_min_max(r.min + vec2(0., 28.), r.max);
+            let track = Rect::from_center_size(slot.center() - vec2(0., 3.), vec2(3., slot.height() - 18.));
+            let drag = ui.interact(slot, Id::new("circuit-volume"), Sense::click_and_drag());
+            if drag.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
+                self.kept = self.volume;
+            }
+            if let Some(at) = drag.interact_pointer_pos() {
+                self.slide((track.bottom() - at.y) / track.height() * 100.);
+            }
+            let value = self.volume();
+            drag.widget_info(|| WidgetInfo::slider(true, f64::from(value), "Circuit volume"));
+
+            let p = ui.painter();
+            p.add(ui.style().visuals.popup_shadow.as_shape(r, 4.));
+            p.rect(r, 4., HEADER, BUTTON_BORDER, StrokeKind::Inside);
+            text(p, pos2(r.center().x, r.top() + 16.), Align2::CENTER_CENTER, &format!("{value}%"), 11., INK);
+            let knob = pos2(track.center().x, track.bottom() - track.height() * f32::from(value) / 100.);
+            p.rect_filled(track, 1.5, rgb(0x3a3c41));
+            p.rect_filled(Rect::from_min_max(pos2(track.left(), knob.y), track.max), 1.5, SIM);
+            let lit = drag.hovered() || drag.is_pointer_button_down_on();
+            p.circle_filled(knob, if lit { 6. } else { 5. }, INK);
+            drag.is_pointer_button_down_on()
+        });
+        shown.inner || shown.response.contains_pointer()
+    }
+
+    fn paint_speaker(&self, p: &Painter, c: Pos2) {
         let color = if self.error.is_some() {
             GOLD
         } else if self.muted {
-            MUTED
+            DETAIL
         } else {
             INK
         };
@@ -129,33 +234,6 @@ impl Buzzer {
                 }
             }
         }
-        paint_chevron_down(p, options.center(), color);
-        Popup::from_toggle_button_response(&menu)
-            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-            .width(218.)
-            .show(|ui| {
-                ui.strong("Circuit volume");
-                let mut value = self.volume();
-                ui.spacing_mut().slider_width = 145.;
-                ui.visuals_mut().selection.bg_fill = rgb(0x88bdff);
-                if ui
-                    .add(
-                        Slider::new(&mut value, 0..=100)
-                            .suffix("%")
-                            .trailing_fill(true)
-                            .handle_shape(style::HandleShape::Circle),
-                    )
-                    .changed()
-                {
-                    self.set_volume(value);
-                }
-                if let Some(error) = &self.error {
-                    ui.colored_label(GOLD, format!("Audio unavailable · {error}"));
-                    if ui.button("Retry audio").clicked() {
-                        self.error = None;
-                    }
-                }
-            });
     }
 }
 

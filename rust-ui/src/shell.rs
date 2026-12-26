@@ -623,7 +623,7 @@ impl App {
         }
         let mut status = Rect::from_min_max(pos2(r.left() + 14., r.top()), output.left_bottom() - vec2(12., 0.));
         if self.project.graph.is_some() {
-            let volume = Rect::from_min_size(output.min - vec2(66., 0.), vec2(56., 30.));
+            let volume = Rect::from_min_size(output.min - vec2(42., 0.), vec2(34., 30.));
             self.sound.control(ui, volume);
             status.max.x = volume.left() - 14.;
         }

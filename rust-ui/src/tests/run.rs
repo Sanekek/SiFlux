@@ -78,13 +78,45 @@ fn live_circuit_master_volume_follows_output_pause_and_stop() {
     assert_eq!(app.sound.requested_gain(), 0);
     click(&mut app, &ctx, control("circuit-mute"));
     assert_eq!(app.sound.requested_gain(), 25);
-    click(&mut app, &ctx, control("circuit-volume"));
-    let output = frame(&mut app, &ctx, vec![]);
-    let pct = text_shapes(output).find(|(label, ..)| label == "25%").unwrap().1;
-    click(&mut app, &ctx, pct.left_center() - vec2(30., 0.));
+    // Pointing at the speaker shows the slider, not at once, and leaving hides it a moment later.
+    let speaker = control("circuit-mute");
+    let settle = |app: &mut App, at: Pos2| {
+        for _ in 0..25 {
+            frame(app, &ctx, vec![Event::PointerMoved(at)]);
+        }
+        text_shapes(frame(app, &ctx, vec![])).find(|(label, ..)| label.ends_with('%') && label != "50%")
+    };
+    let away = pos2(700., 400.);
+    settle(&mut app, away);
+    let output = frame(&mut app, &ctx, vec![Event::PointerMoved(speaker)]);
+    assert!(text_shapes(output).all(|(label, ..)| label != "25%"));
+    let pct = settle(&mut app, speaker).expect("the slider").1;
+    assert_eq!(pct.center().x.round(), speaker.x.round());
+    let track = ctx.read_response(Id::new("circuit-volume")).unwrap().rect;
+    // Down to 0 mutes, and a click brings back the volume from before.
+    let drag = |app: &mut App, from: Pos2, to: Pos2| {
+        frame(app, &ctx, vec![Event::PointerMoved(from), pointer(from, true)]);
+        for step in 1..=5 {
+            frame(app, &ctx, vec![Event::PointerMoved(from.lerp(to, step as f32 / 5.))]);
+        }
+        frame(app, &ctx, vec![pointer(to, false)]);
+    };
+    drag(&mut app, track.center(), track.center_bottom());
+    assert_eq!(app.sound.requested_gain(), 0);
+    click(&mut app, &ctx, speaker);
+    let back = app.sound.requested_gain();
+    assert_eq!(back, 25);
+    let wheel =
+        |y| Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0., y), modifiers: Modifiers::NONE };
+    frame(&mut app, &ctx, vec![Event::PointerMoved(speaker), wheel(2.)]);
+    settle(&mut app, speaker);
     let gain = app.sound.requested_gain();
-    assert!(gain > 50, "{gain}");
-    click(&mut app, &ctx, control("circuit-volume"));
+    assert!((back + 9..=back + 11).contains(&gain), "{back} {gain}");
+    // The slider stays while it is dragged, also outside of it.
+    drag(&mut app, track.center(), pos2(track.center().x + 200., track.top() - 50.));
+    assert_eq!(app.sound.requested_gain(), 100);
+    let gain = 100;
+    assert!(settle(&mut app, away).is_none());
     tool_click(&mut app, &ctx, "Pause");
     assert_eq!(app.sound.requested_gain(), 0);
     tool_click(&mut app, &ctx, "Pause");

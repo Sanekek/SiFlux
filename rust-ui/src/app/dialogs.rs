@@ -1,4 +1,5 @@
 //! Modal dialogs. `Dialog` holds what is open; `App::dialog` draws it.
+mod api_key;
 mod build;
 mod clash;
 mod close;
@@ -11,7 +12,6 @@ mod question;
 use crate::{
     App, Project,
     app::{preview, session},
-    assistant::{keys, provider::Provider},
     device::{board_picker, ports, program, serial, upload},
     editor::{Editor, FONT_SIZES, TAB_WIDTHS},
     libraries::{Finding, catalog},
@@ -20,6 +20,7 @@ use crate::{
     run::history,
     setup, theme,
 };
+pub use api_key::ApiKey;
 pub use close::{Switch, Then};
 use eframe::egui::*;
 pub use external::External;
@@ -74,20 +75,8 @@ pub enum Dialog {
         confirm_hardware: bool,
     },
     ExternalApps(External),
-    /// An MCP client asks to work with the open project.
-    BridgeAccess {
-        connection: u64,
-        client: String,
-        /// Shown again after the decision.
-        back: Option<Box<Dialog>>,
-    },
     Preview(Box<preview::Preview>),
-    ApiKey {
-        provider: Provider,
-        key: zeroize::Zeroizing<String>,
-        remember: bool,
-        error: String,
-    },
+    ApiKey(ApiKey),
 }
 
 impl Dialog {
@@ -123,6 +112,7 @@ impl Dialog {
                 | Self::PasteCopy(..)
                 | Self::Save(..)
                 | Self::ExternalApps(_)
+                | Self::ApiKey(_)
                 | Self::Build(..)
                 | Self::Setup(_)
                 | Self::MoreBoards(_)
@@ -153,11 +143,11 @@ impl App {
         };
         if modal.show(ctx, |ui| self.dialog_body(ui, &mut dialog)).inner {
             self.dialog = Some(dialog)
-        } else if matches!(dialog, Dialog::ApiKey { .. }) {
+        } else if matches!(dialog, Dialog::ApiKey(_)) {
             // Undo history in the text field state would otherwise keep key copies.
-            ctx.data_mut(|data| data.remove::<eframe::egui::text_edit::TextEditState>(Id::new("api-key")));
+            ctx.data_mut(|data| data.remove::<eframe::egui::text_edit::TextEditState>(Id::new(api_key::FIELD)));
         } else if self.dialog.is_none()
-            && let Dialog::ExternalApps(External { back, .. }) | Dialog::BridgeAccess { back, .. } = dialog
+            && let Dialog::ExternalApps(External { back, .. }) = dialog
         {
             self.dialog = back.map(|dialog| *dialog);
         }
@@ -305,30 +295,6 @@ impl App {
             Dialog::Open(picker) => return picker.show(ui, self),
             Dialog::Save(name, after) => return self.save_dialog(ui, name, after),
             Dialog::ExternalApps(state) => return self.external_dialog(ui, state),
-            Dialog::BridgeAccess { connection, client, .. } => {
-                let connection = *connection;
-                ui.heading("Allow external app?");
-                ui.add(
-                    Label::new(format!(
-                        "“{client}” (name reported by the app) asks to read “{}”: its board, firmware files and \
-                         wiring. Its AI provider receives that data. It can propose changes, which open here for \
-                         review. Nothing changes without your approval, and it cannot build, run or upload.",
-                        self.project.name
-                    ))
-                    .wrap(),
-                );
-                ui.label("Access lasts until the app disconnects or another project opens.");
-                ui.horizontal(|ui| {
-                    if ui.button("Allow").clicked() {
-                        self.decide_bridge(connection, true);
-                        keep = false;
-                    }
-                    if ui.button("Deny").clicked() {
-                        self.decide_bridge(connection, false);
-                        keep = false;
-                    }
-                });
-            }
             Dialog::Preferences { dev, ai_disabled, save_chats, confirm_hardware } => {
                 ui.heading("Preferences");
                 // A small window scrolls the choices and keeps the buttons in view.
@@ -416,76 +382,7 @@ impl App {
                     }
                 }
             }
-            Dialog::ApiKey { provider, key, remember, error } => {
-                let provider = *provider;
-                ui.heading(format!("{} API key", provider.label()));
-                ui.add(
-                    Label::new(format!(
-                        "Create a key at {}. SiFlux sends it only to {}",
-                        provider.key_page(),
-                        provider.destination()
-                    ))
-                    .wrap(),
-                );
-                let field = ui.add(
-                    TextEdit::singleline(&mut **key)
-                        .id(Id::new("api-key"))
-                        .password(true)
-                        .hint_text(if self.agent.key().is_some() { "Paste a new key" } else { "Paste key" })
-                        .char_limit(512)
-                        .desired_width(f32::INFINITY),
-                );
-                theme::field_hover(ui.painter(), field.rect, &field);
-                if field.changed() {
-                    error.clear();
-                }
-                ui.checkbox(remember, "Remember on this computer");
-                ui.add(
-                    Label::new(
-                        "Remembered keys are stored unencrypted in the private sketchbook (mode 0600). Otherwise the key is forgotten when SiFlux exits.",
-                    )
-                    .wrap(),
-                );
-                if !error.is_empty() {
-                    ui.colored_label(theme::rgb(0xf0b4b6), &*error);
-                }
-                ui.horizontal(|ui| {
-                    let existing = self.agent.keys.get(provider).cloned();
-                    if ui.button("Save").clicked() {
-                        let secret = if key.trim().is_empty() {
-                            existing.ok_or_else(|| "Paste a key first.".into())
-                        } else {
-                            keys::Secret::new(key)
-                        };
-                        let saved = secret.and_then(|secret| {
-                            let changed =
-                                self.agent.keys.get(provider).map(keys::Secret::expose) != Some(secret.expose());
-                            self.agent.keys.set(provider, secret, *remember, &self.book)?;
-                            Ok(changed)
-                        });
-                        match saved {
-                            Ok(changed) => {
-                                if changed && self.agent.provider == provider {
-                                    self.agent.catalog.reset();
-                                }
-                                keep = false;
-                            }
-                            Err(e) => *error = e.to_string(),
-                        }
-                    }
-                    if self.agent.keys.get(provider).is_some() && ui.button("Remove key").clicked() {
-                        match self.agent.keys.remove(provider, &self.book) {
-                            Ok(()) => {
-                                if self.agent.provider == provider {
-                                    self.agent.catalog.reset();
-                                }
-                                keep = false;
-                            }
-                            Err(e) => *error = e.to_string(),
-                        }
-                    }
-                });
-            }
+            Dialog::ApiKey(state) => return self.api_key_dialog(ui, state),
             Dialog::Clash(clash) => return self.clash_dialog(ui, clash),
             Dialog::Build(snapshot, error) => return self.build_dialog(ui, snapshot, error),
             Dialog::Proposal(reply) => {

@@ -1,8 +1,12 @@
 //! Windows that ask for a name: for a new, renamed or pasted file, and for a project to save.
-use super::{Then, icon::Icon};
+use super::{
+    Then,
+    icon::Icon,
+    question::{below, field},
+};
 use crate::{
     App,
-    theme::{self, INK, MUTED, dialog_button, dialog_footer, dialog_header, rgb, text},
+    theme::{INK, MUTED, dialog_button, dialog_footer, dialog_header, text},
 };
 use eframe::egui::{
     text::{CCursor, CCursorRange},
@@ -72,40 +76,12 @@ impl Window<'_> {
             state.cursor.set_char_range(Some(CCursorRange::two(start, end)));
             state.store(ui.ctx(), id);
         }
-        let background = ui.painter().add(Shape::Noop);
-        let field = ui.add(
-            TextEdit::singleline(&mut name.text)
-                .id(id)
-                .frame(false)
-                .hint_text(self.hint)
-                .desired_width(f32::INFINITY)
-                .margin(Margin::symmetric(10, 10))
-                .char_limit(256),
-        );
-        theme::field_hover(ui.painter(), field.rect, &field);
-        if opened.is_some() {
-            field.request_focus();
-        }
-        if field.changed() {
-            name.error.clear();
-        }
-        let border = if !name.error.is_empty() {
-            rgb(0xcf7976)
-        } else if field.has_focus() {
-            rgb(0x86898f)
-        } else {
-            rgb(0x67696e)
-        };
-        let stroke = Stroke::new(1_f32, border);
-        ui.painter()
-            .set(background, epaint::RectShape::new(field.rect, 2., theme::FIELD, stroke, StrokeKind::Inside));
-        let small = |text: &str, color| Label::new(RichText::new(text).size(12.).color(color));
+        let edit = TextEdit::singleline(&mut name.text).id(id).hint_text(self.hint).char_limit(256);
+        let field = field(ui, edit, opened.is_some(), &mut name.error);
         if !name.error.is_empty() {
-            ui.add_space(7.);
-            ui.add(small(&name.error, rgb(0xff9794)).wrap());
-        } else if let Some(below) = self.below {
-            ui.add_space(7.);
-            ui.add(small(&below(&name.text), rgb(0x8b9098)).truncate());
+            below(ui, &name.error, true);
+        } else if let Some(line) = self.below {
+            below(ui, &line(&name.text), false);
         }
         ui.add_space(12.);
         let (submit, cancel) = dialog_footer(ui, |ui| {

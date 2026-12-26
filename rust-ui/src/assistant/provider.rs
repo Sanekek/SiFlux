@@ -293,7 +293,7 @@ impl Provider {
         Self::ALL.iter().copied().find(|p| p.offered() && p.id() == id)
     }
 
-    fn api(self) -> Option<Api> {
+    pub fn api(self) -> Option<Api> {
         match self {
             Self::Codex | Self::ClaudeCode | Self::Antigravity | Self::OpenCode => None,
             Self::Ollama => Some(Api::Ollama),
@@ -345,13 +345,13 @@ impl Provider {
         self.api().is_some_and(Api::remote)
     }
 
-    /// Where to create a key, shown in the key dialog.
+    /// The web page where the user creates a key.
     pub fn key_page(self) -> &'static str {
         match self {
-            Self::Anthropic => "platform.claude.com → API keys",
-            Self::OpenAi => "platform.openai.com → API keys",
-            Self::Gemini => "aistudio.google.com → API keys",
-            Self::OpenRouter => "openrouter.ai → Keys",
+            Self::Anthropic => "https://platform.claude.com/settings/keys",
+            Self::OpenAi => "https://platform.openai.com/api-keys",
+            Self::Gemini => "https://aistudio.google.com/apikey",
+            Self::OpenRouter => "https://openrouter.ai/settings/keys",
             _ => "",
         }
     }

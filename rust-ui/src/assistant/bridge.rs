@@ -194,7 +194,7 @@ pub struct Bridge {
     /// Connections the user allowed, with the project they were allowed to read.
     pub approved: Vec<(u64, String)>,
     pub denied: Vec<u64>,
-    /// The connection the access dialog asks about.
+    /// The connection that the bar below the header asks about, until the user decides or it closes.
     pub asking: Option<u64>,
     pub parked: Vec<Call>,
     pub proposal: Option<Proposal>,
@@ -314,6 +314,12 @@ impl Bridge {
         self.approved.iter().any(|(id, name)| *id == connection && name == project)
     }
 
+    /// The connection that waits for the user, and the name it reported.
+    pub fn asks(&self) -> Option<(u64, &str)> {
+        let client = self.clients.iter().find(|(id, _)| Some(*id) == self.asking)?;
+        Some((client.0, &client.1))
+    }
+
     pub fn decide(&mut self, connection: u64, allow: bool, project: &str) -> Vec<Call> {
         self.asking = None;
         if allow {
@@ -394,24 +400,14 @@ impl crate::App {
             }
         }
         self.bridge.parked.retain(|call| !call.expired());
-        // A closed access dialog without a decision denies the connection.
         if let Some(connection) = self.bridge.asking
-            && !matches!(self.dialog, Some(crate::Dialog::BridgeAccess { .. }))
+            && self.bridge.allowed(connection, &self.project.name)
         {
-            self.decide_bridge(connection, false);
+            // The project that it may read is open again.
+            self.decide_bridge(connection, true);
         }
-        if self.bridge.asking.is_none()
-            && let Some(call) = self.bridge.parked.first()
-            // The user may still be in the window that explains how to connect.
-            && matches!(self.dialog, None | Some(crate::Dialog::ExternalApps(_)))
-        {
-            let back = match self.dialog.take() {
-                Some(crate::Dialog::ExternalApps(external)) => external.back,
-                _ => None,
-            };
-            self.bridge.asking = Some(call.connection);
-            let (connection, client) = (call.connection, call.client.clone());
-            self.dialog = Some(crate::Dialog::BridgeAccess { connection, client, back });
+        if self.bridge.asking.is_none() {
+            self.bridge.asking = self.bridge.parked.first().map(|call| call.connection);
         }
     }
 
@@ -436,7 +432,7 @@ impl crate::App {
             return call.fail("Access declined in SiFlux. Reconnect the MCP client to ask again.");
         }
         if !self.bridge.allowed(call.connection, &self.project.name) {
-            // Asked when no other dialog is open; see poll_bridge.
+            // One app after the other is asked about; see poll_bridge.
             return self.bridge.parked.push(call);
         }
         let result = match call.tool.as_str() {

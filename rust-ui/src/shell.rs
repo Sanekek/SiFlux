@@ -1,4 +1,5 @@
 //! Window layout: rail, sidebar, workspace, output and status bar.
+mod access;
 mod chat;
 mod files;
 mod menus;
@@ -829,6 +830,7 @@ impl App {
             }
             self.header(ui)
         });
+        self.access_bar(ctx);
         TopBottomPanel::bottom("status").exact_height(34.).frame(frame).show(ctx, |ui| self.status(ui));
         // Leave enough width for the names of the signals and some of their time.
         // Keep the same dock across tabs so switching views doesn't move the tabs.

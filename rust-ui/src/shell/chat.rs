@@ -1,6 +1,7 @@
 //! Assistant sidebar: conversation, composer and provider menus.
 use super::*;
 use crate::{
+    app::dialogs::ApiKey,
     assistant::provider::{LEVELS, Provider},
     project::{Edit, store::chats::Build},
 };
@@ -311,12 +312,7 @@ impl App {
         true
     }
     pub(super) fn open_api_key_dialog(&mut self, provider: Provider) {
-        self.dialog = Some(Dialog::ApiKey {
-            provider,
-            key: Default::default(),
-            remember: self.agent.keys.remembered(provider),
-            error: String::new(),
-        });
+        self.dialog = Some(Dialog::ApiKey(ApiKey::new(provider, self.agent.keys.remembered(provider))));
     }
     pub(super) fn provider_meta(&self, provider: Provider) -> (&'static str, Color32) {
         if provider.client().is_some() {

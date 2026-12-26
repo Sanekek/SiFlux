@@ -11,6 +11,7 @@ pub(super) enum Icon {
     RenameFile,
     Copy,
     Revert,
+    Key,
 }
 
 impl Icon {
@@ -56,6 +57,11 @@ impl Icon {
                 // Most of a circle around the middle, from the arrow to below it.
                 let turn = (0..=24).map(|i| (205. + 12.5 * i as f32).to_radians());
                 line(&turn.map(|a| (9. + 6. * a.cos(), 10. + 6. * a.sin())).collect::<Vec<_>>());
+            }
+            Self::Key => {
+                p.circle_stroke(at(5.5, 9.), 3.5, stroke);
+                line(&[(9., 9.), (16., 9.), (16., 12.5)]);
+                line(&[(12.8, 9.), (12.8, 11.5)]);
             }
             Self::Copy => {
                 outline(&[(6., 5.), (15., 5.), (15., 16.), (6., 16.)]);

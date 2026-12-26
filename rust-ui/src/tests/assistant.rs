@@ -1,5 +1,5 @@
 use super::*;
-use crate::project::Edit;
+use crate::{app::dialogs::ApiKey, project::Edit};
 
 #[test]
 fn chat_offsets_prompts_and_preserves_position_when_expanding_changes() {
@@ -173,7 +173,7 @@ fn external_apps_are_set_up_from_the_provider_menu_or_preferences() {
     assert!(shown.contains("Waiting for an app") && shown.contains("External apps on"), "{shown}");
     dialog_click(&mut app, &ctx, "Copy setup");
     assert!(dialog_labels(&mut app, &ctx).contains("Copied"));
-    // A client that connects meanwhile is asked about right away.
+    // The bar that asks is behind the window, so it has the buttons too.
     let ask = |app: &mut App, connection, name: &str| {
         let (call, answer) = Call::new(connection, name.into(), "get_project".into(), json!({}));
         app.bridge_call(call);
@@ -181,8 +181,14 @@ fn external_apps_are_set_up_from_the_provider_menu_or_preferences() {
         answer
     };
     let reply = ask(&mut app, 1, "Cursor 3");
-    dialog_click(&mut app, &ctx, "Allow");
-    assert!(reply.try_recv().unwrap()["ok"].is_object() && app.dialog.is_none());
+    dialog_click(&mut app, &ctx, "Close");
+    assert!(dialog_labels(&mut app, &ctx).contains("Cursor 3 needs permission to access your project."));
+    dialog_click(&mut app, &ctx, "External apps on");
+    let allow = text_shapes(frame(&mut app, &ctx, vec![])).filter(|(text, ..)| text == "Allow").last().unwrap().1;
+    click(&mut app, &ctx, allow.center());
+    assert!(reply.try_recv().unwrap()["ok"].is_object());
+    dialog_click(&mut app, &ctx, "Close");
+    assert!(!dialog_labels(&mut app, &ctx).contains("needs permission"));
     // The status bar leads back to the window, which names the client.
     dialog_click(&mut app, &ctx, "External apps on");
     let shown = dialog_labels(&mut app, &ctx);
@@ -206,9 +212,11 @@ fn external_apps_are_set_up_from_the_provider_menu_or_preferences() {
     assert!(draft(&app));
     dialog_click(&mut app, &ctx, "Set up…");
     let reply = ask(&mut app, 2, "Claude");
-    dialog_click(&mut app, &ctx, "Deny");
-    assert!(reply.try_recv().unwrap()["error"].is_string() && draft(&app));
+    dialog_click(&mut app, &ctx, "Back");
+    assert!(draft(&app) && reply.try_recv().is_err());
     app.dialog = None;
+    dialog_click(&mut app, &ctx, "Don’t allow");
+    assert!(reply.try_recv().unwrap()["error"].is_string());
     open(&mut app);
     let shown = dialog_labels(&mut app, &ctx);
     assert!(shown.contains("Declined"), "{shown}");
@@ -236,10 +244,10 @@ fn mcp_clients_need_access_and_every_change_is_reviewed() {
     let reply = call(&mut app, 1, "get_project", json!({}));
     assert!(reply.try_recv().is_err());
     app.poll_bridge(&ctx);
-    assert!(matches!(app.dialog, Some(Dialog::BridgeAccess { connection: 1, .. })));
+    assert_eq!(app.bridge.asks(), Some((1, "Test Client 1")));
     frame(&mut app, &ctx, vec![]);
     let shown = labels(frame(&mut app, &ctx, vec![]));
-    assert!(shown.contains("Test Client 1") && shown.contains("cannot build, run or upload"), "{shown}");
+    assert!(shown.contains("Test Client 1 needs permission to access your project."), "{shown}");
     let allow = find(frame(&mut app, &ctx, vec![]), "Allow");
     click(&mut app, &ctx, allow.center());
     let project = answer(reply)["ok"].clone();
@@ -297,14 +305,24 @@ fn mcp_clients_need_access_and_every_change_is_reviewed() {
     let reply = call(&mut app, 2, "get_project", json!({}));
     app.poll_bridge(&ctx);
     frame(&mut app, &ctx, vec![]);
-    let deny = find(frame(&mut app, &ctx, vec![]), "Deny");
+    let deny = find(frame(&mut app, &ctx, vec![]), "Don’t allow");
     click(&mut app, &ctx, deny.center());
     assert!(answer(reply)["error"].as_str().unwrap().contains("declined"));
     assert!(answer(call(&mut app, 2, "get_project", json!({})))["error"].as_str().unwrap().contains("declined"));
     // Disconnecting forgets the approval, and other projects need new approval.
     app.bridge.closed(1);
     assert!(call(&mut app, 1, "get_project", json!({})).try_recv().is_err());
+    app.poll_bridge(&ctx);
+    assert!(app.bridge.asks().is_some());
     app.bridge.closed(1);
+    assert!(app.bridge.asks().is_none(), "nobody waits for an answer any more");
+    // An answer after the call timed out counts for the next one.
+    drop(call(&mut app, 4, "get_project", json!({})));
+    app.poll_bridge(&ctx);
+    app.bridge.parked.clear();
+    app.poll_bridge(&ctx);
+    dialog_click(&mut app, &ctx, "Allow");
+    assert!(answer(call(&mut app, 4, "get_project", json!({})))["ok"].is_object());
     app.bridge.decide(3, true, "Other project");
     assert!(!app.bridge.allowed(3, &app.project.name));
     let _ = Bridged::Closed(0);
@@ -455,19 +473,19 @@ fn api_key_services_require_a_key_and_keep_it_out_of_preferences() {
     assert!(app.send_agent("hello", ctx.clone()).unwrap_err().to_string().contains("API key"));
     let button = find(frame(&mut app, &ctx, vec![]), "API key");
     click(&mut app, &ctx, button.center());
-    let Some(Dialog::ApiKey { key, remember, .. }) = &mut app.dialog else { panic!("key dialog") };
+    let Some(Dialog::ApiKey(ApiKey { key, remember, .. })) = &mut app.dialog else { panic!("key dialog") };
     key.push_str("bad key");
     *remember = true;
     let save = find(frame(&mut app, &ctx, vec![]), "Save");
     click(&mut app, &ctx, save.center());
     assert!(labels(frame(&mut app, &ctx, vec![])).contains("Paste the whole key"));
-    let Some(Dialog::ApiKey { key, .. }) = &mut app.dialog else { panic!("key dialog") };
+    // The field has the focus, so typing goes on right away and Enter saves.
+    let Some(Dialog::ApiKey(ApiKey { key, .. })) = &mut app.dialog else { panic!("key dialog") };
     key.clear();
-    key.push_str("sk-ant-test-key-1");
+    frame(&mut app, &ctx, vec![Event::Text("sk-ant-test-key-1".into())]);
     app.agent.catalog.scripted =
         Some(Ok(vec!["claude-haiku-5-5".into(), "claude-opus-5-5".into(), "claude-opus-5-6".into()]));
-    let save = find(frame(&mut app, &ctx, vec![]), "Save");
-    click(&mut app, &ctx, save.center());
+    frame(&mut app, &ctx, vec![super::key(Key::Enter, Modifiers::NONE)]);
     assert!(app.dialog.is_none());
     assert_eq!(app.agent.key().unwrap().expose(), "sk-ant-test-key-1");
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -524,7 +542,7 @@ fn chat_workbench_rail_groups_providers_filters_models_and_copies_replies() {
     assert_eq!(app.agent.provider, Provider::OpenRouter);
     let add_key = find(frame(&mut app, &ctx, vec![]), "Add API key…");
     click(&mut app, &ctx, add_key.center());
-    assert!(matches!(app.dialog, Some(Dialog::ApiKey { provider: Provider::OpenRouter, .. })));
+    assert!(matches!(app.dialog, Some(Dialog::ApiKey(ApiKey { provider: Provider::OpenRouter, .. }))));
     app.dialog = None;
 
     // Populate a large catalog and verify full model names, searchable filtering, and full-row clicks.

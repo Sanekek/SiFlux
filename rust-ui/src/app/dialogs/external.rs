@@ -136,7 +136,9 @@ impl App {
             .inner
     }
 
-    fn external_clients(&self, ui: &mut Ui) {
+    fn external_clients(&mut self, ui: &mut Ui) {
+        let asking = self.bridge.asks().map(|(connection, _)| connection);
+        let mut decided = None;
         for (connection, name) in &self.bridge.clients {
             let (access, color) = if self.bridge.allowed(*connection, &self.project.name) {
                 ("Allowed", GREEN)
@@ -147,12 +149,25 @@ impl App {
             };
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(access).size(12.).color(color));
+                    if asking == Some(*connection) {
+                        // The bar that asks is behind this window.
+                        for (label, allow) in [("Allow", true), ("Don’t allow", false)] {
+                            let (width, color) = if allow { (73., INK) } else { (102., MUTED) };
+                            if dialog_button(ui, label, width, allow, color).clicked() {
+                                decided = Some((*connection, allow));
+                            }
+                        }
+                    } else {
+                        ui.label(RichText::new(access).size(12.).color(color));
+                    }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.add(Label::new(name).truncate());
                     });
                 });
             });
+        }
+        if let Some((connection, allow)) = decided {
+            self.decide_bridge(connection, allow);
         }
         // A client names itself with its first request.
         match self.bridge.connections().saturating_sub(self.bridge.clients.len()) {

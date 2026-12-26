@@ -15,6 +15,11 @@ Use these suggestions flexibly. The user's direction comes first.
 - Keep everyday actions visible while lists scroll. Tuck advanced details away without hiding warnings or errors.
 - Check hover, selection, keyboard focus and narrow layouts where relevant.
 
+## Selected parts
+
+- Blue marks what is selected in a circuit: `SELECTED` and the colors beside it in the theme. Keep it for that. The frames are solid with square corners, because dashed ones stand for what goes away.
+- The texts of a selected part are blue too. A thin frame shows what a click would select, and one around several parts shows what moves together.
+
 ## Wires
 
 `PRICES` in [`wires/`](../wires/src/lib.rs) says what a turn, a crossing or a wire near a part costs in pixels of wire. Judge a change by numbers and by eye, on many circuits:

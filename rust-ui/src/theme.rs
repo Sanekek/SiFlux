@@ -16,6 +16,12 @@ pub const BUTTON_BORDER: Stroke = Stroke { width: 1., color: rgb(0x454649) };
 pub const SIM: Color32 = rgb(0x8fa8ff);
 /// The line below a search in use, darker than its [`SIM`] icon.
 const SEARCH_LINE: Color32 = rgb(0x7389d6);
+/// Around selected parts, inside of that, and for their texts.
+pub const SELECTED: Color32 = rgb(0x3d8bff);
+pub const SELECTED_FILL: Color32 = rgb(0x15539e);
+pub const SELECTED_INK: Color32 = rgb(0x7db5ff);
+/// Around the area that selects parts. It is paler than what it selects.
+pub const SELECTING: Color32 = rgb(0x8ab4f0);
 /// Accent for USB boards, selection and progress.
 pub const TEAL: Color32 = rgb(0x48d4be);
 /// Around a field that differs from its standard value. Only a little brighter than [`BUTTON_BORDER`].

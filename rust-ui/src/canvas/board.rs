@@ -252,7 +252,7 @@ fn title(kind: &str) -> &str {
     }
 }
 
-pub(super) fn draw(p: &Painter, view: paint::View, part: &geometry::Part, kind: &str) {
+pub(super) fn draw(p: &Painter, view: paint::View, part: &geometry::Part, kind: &str, ink: Color32) {
     let z = view.z;
     let half = symbol::offset(kind);
     let pt = |x, y| view.point(part.mid + rotate(vec2(x, y), part.angle));
@@ -266,9 +266,9 @@ pub(super) fn draw(p: &Painter, view: paint::View, part: &geometry::Part, kind: 
     let width = if vertical { header.height() } else { header.width() };
     let label = title(kind);
     let font = (14. * z).max(10.).min(width / (label.len() as f32 * 0.65 + 0.5));
-    let name = p.layout_no_wrap(label.into(), FontId::monospace(font), INK);
+    let name = p.layout_no_wrap(label.into(), FontId::monospace(font), ink);
     let origin = header.center() - emath::Rot2::from_angle(angle) * name.size() * 0.5;
-    p.add(epaint::TextShape::new(origin, name, INK).with_angle(angle));
+    p.add(epaint::TextShape::new(origin, name, ink).with_angle(angle));
 }
 
 pub(super) struct Picker {

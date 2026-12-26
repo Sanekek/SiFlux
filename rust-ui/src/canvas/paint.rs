@@ -407,6 +407,11 @@ fn veil(p: &Painter, view: View, part: &geometry::Part) {
     p.rect_filled(view.rect(part.body().expand(4.)), 4. * view.z, PAPER.gamma_multiply(0.8));
 }
 
+/// The place of a part that is selected or pointed at. Its name stays outside.
+fn frame(part: &geometry::Part) -> Rect {
+    Rect::from_min_max(part.bounds.min - vec2(7., 4.), part.bounds.max + vec2(7., 6.))
+}
+
 /// Around the place where a part lands, or where it stays if there is no room.
 fn place_frame(p: &Painter, view: View, part: &geometry::Part, free: bool) {
     let color = if free { SIM } else { review::REMOVED };
@@ -444,6 +449,14 @@ impl Canvas {
         let bright = |color: Color32| color.lerp_to_gamma(Color32::WHITE, 0.32);
         // From the dark to full light.
         let lit = |color: Color32, glow: f32| dim(color).lerp_to_gamma(bright(color), glow);
+        // Below everything, so what is selected stays clear.
+        let selecting = pointer.and_then(|pt| match self.gesture {
+            Some(Gesture::Box { start, .. }) => Some(view.rect(Rect::from_two_pos(start, pt))),
+            _ => None,
+        });
+        if let Some(area) = selecting {
+            p.rect_filled(area, 0., SELECTED_FILL.gamma_multiply(0.25));
+        }
         // Paint ordinary wires before highlights. The old layer only shows removals.
         for highlight in [false, true] {
             if ghosts && !highlight {
@@ -635,16 +648,14 @@ impl Canvas {
                 let edge = Stroke::new(1.6 * z, TEAL.gamma_multiply(0.7 * called));
                 p.rect(r, 4. * z, TEAL.gamma_multiply(0.1 * called), edge, StrokeKind::Middle);
             }
-            if live.is_none() && !ghost && self.selected.contains(id) {
-                let r =
-                    view.rect(Rect::from_min_max(part.bounds.min - vec2(7., 5.), part.bounds.max + vec2(7., 6.)));
-                p.rect_filled(r, 0., Color32::from_rgba_unmultiplied(159, 190, 212, 14));
-                p.extend(Shape::dashed_line(
-                    &[r.min, r.right_top(), r.max, r.left_bottom(), r.min],
-                    Stroke::new(z, rgb(0x8da8ba)),
-                    4. * z,
-                    2. * z,
-                ));
+            let selected = live.is_none() && !ghost && self.selected.contains(id);
+            if selected {
+                let edge = Stroke::new((1.5 * z).max(1.5), SELECTED);
+                let fill = SELECTED_FILL.gamma_multiply(0.4);
+                p.rect(view.rect(frame(part)), 0., fill, edge, StrokeKind::Middle);
+            } else if self.pointed.as_ref() == Some(id) {
+                let edge = Stroke::new(z.max(1.), SELECTED.gamma_multiply(0.55));
+                p.rect_stroke(view.rect(frame(part)), 0., edge, StrokeKind::Middle);
             }
             let mut state = if live.is_some() {
                 symbol_state(&self.info, id, live)
@@ -663,7 +674,7 @@ impl Canvas {
             let uno = id == "uno";
             let compact = uno && (diagram.compact || self.info["graph"]["version"] == 2);
             if compact {
-                board::draw(p, view, part, kind);
+                board::draw(p, view, part, kind, if selected { SELECTED_INK } else { INK });
             } else if kind != "Junction" {
                 symbol::draw(p, mid, if uno { "kit" } else { kind }, z, part.angle, state);
             }
@@ -697,7 +708,7 @@ impl Canvas {
                     Align2::CENTER_CENTER,
                     if readable { &part.caption } else { id },
                     (14. * z).max(if live.is_some() { 10. } else { 0. }),
-                    dim_text(rgb(0xedeef0), part_shade),
+                    dim_text(if selected { SELECTED_INK } else { rgb(0xedeef0) }, part_shade),
                 );
             }
             for (name, (at, out)) in &part.pins {
@@ -765,6 +776,8 @@ impl Canvas {
                     let ink = dim_text(
                         if added {
                             TEAL
+                        } else if selected {
+                            SELECTED_INK
                         } else if uno {
                             rgb(0xe3e5e8)
                         } else {
@@ -813,6 +826,18 @@ impl Canvas {
                 }
             }
         }
+        // Around all parts that move together, also those that are out of sight.
+        if live.is_none() && self.selected.len() > 1 && !matches!(self.gesture, Some(Gesture::Box { .. })) {
+            let areas = |parts: &mut dyn Iterator<Item = &geometry::Part>| {
+                parts.map(|part| frame(part).union(part.body())).fold(Rect::NOTHING, Rect::union)
+            };
+            let area = match held {
+                Some(shown) => areas(&mut shown.held.iter().map(|(_, part)| part)),
+                None => areas(&mut self.selected.iter().filter_map(|id| diagram.parts.get(id))),
+            };
+            let edge = Stroke::new(z.max(1.), SELECTED.gamma_multiply(0.6));
+            p.rect_stroke(view.rect(area.expand(8.)), 0., edge, StrokeKind::Middle);
+        }
         if let Some(placement) = &self.placement {
             let draw = |at: Vec2, opacity: f32| {
                 let mut ghost = p.clone();
@@ -832,15 +857,9 @@ impl Canvas {
                 }
                 draw(at, 0.8);
             }
-        } else if let Some(pt) = pointer {
-            if let Some(Gesture::Box { start, .. }) = self.gesture {
-                p.rect(
-                    view.rect(Rect::from_two_pos(start, pt)),
-                    0.,
-                    Color32::from_rgba_unmultiplied(115, 180, 225, 36),
-                    Stroke::new(1_f32, rgb(0x98cbe8)),
-                    StrokeKind::Middle,
-                );
+        } else if pointer.is_some() {
+            if let Some(area) = selecting {
+                p.rect_stroke(area, 0., Stroke::new(1_f32, SELECTING), StrokeKind::Middle);
             } else if hovered.is_some() && self.gesture.is_none() {
                 p.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
@@ -1017,4 +1036,67 @@ fn dot_grid_uses_one_cached_textured_quad_across_zooms() {
         let drift = (period - cells * grid).abs() / period;
         assert!(drift < 0.0025, "z={z} scale={scale}: drift={drift}");
     }
+}
+
+#[test]
+fn selected_parts_have_a_frame_each_and_one_around_them() {
+    let g = json!({"version":2,"parts":{"uno":"Uno Rev3","R1":"Resistor","R2":"Resistor","R3":"Resistor"},
+        "layout":{"uno":[0,0],"R1":[400,40],"R2":[400,2000],"R3":[600,40]},"wires":[]});
+    let mut c = Canvas::load(&g).unwrap();
+    // R2 is out of sight.
+    let view = View { bounds: Rect::from_min_size(Pos2::ZERO, vec2(900., 600.)), z: 1., zero: Pos2::ZERO };
+    let frames = |c: &Canvas| -> Vec<_> {
+        let output = Context::default().run(RawInput::default(), |ctx| {
+            c.render(&ctx.debug_painter(), view, None, None, None);
+        });
+        let shapes = output.shapes.into_iter().filter_map(|s| match s.shape {
+            Shape::Rect(r) if r.stroke.color == SELECTED || r.stroke.color == SELECTED.gamma_multiply(0.6) => {
+                Some(r)
+            }
+            _ => None,
+        });
+        shapes.map(|r| (r.rect, r.fill.a() > 0)).collect()
+    };
+    assert_eq!(frames(&c), []);
+    c.select(Selection::from(["R1".into()]));
+    assert_eq!(frames(&c), [(frame(&c.diagram.parts["R1"]), true)]);
+    c.select(Selection::from(["R1".into(), "R2".into()]));
+    let [one, (all, false)] = frames(&c)[..] else { panic!("{:?}", frames(&c)) };
+    assert_eq!(one, (frame(&c.diagram.parts["R1"]), true));
+    assert!(["R1", "R2"].iter().all(|id| all.contains_rect(c.diagram.parts[*id].body())));
+    // The area that selects them is enough while it is drawn.
+    c.gesture = Some(Gesture::Box { start: Pos2::ZERO, base: Selection::new() });
+    assert_eq!(frames(&c), [one]);
+}
+
+#[test]
+fn only_a_part_that_a_click_would_select_is_outlined() {
+    let g = json!({"version":2,"parts":{"uno":"Uno Rev3","R1":"Resistor"},
+        "layout":{"uno":[0,0],"R1":[400,40]},"wires":[]});
+    let mut c = Canvas::load(&g).unwrap();
+    let mut g = c.info["graph"].clone();
+    let ctx = Context::default();
+    let mut at = |c: &mut Canvas, pt: Pos2, locked: bool| {
+        for _ in 0..2 {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200., 800.))),
+                events: vec![Event::PointerMoved(pt)],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                CentralPanel::default()
+                    .show(ctx, |ui| c.draw(ui, &mut g, Default::default(), locked, &mut Default::default()));
+            });
+        }
+        c.pointed.clone()
+    };
+    at(&mut c, Pos2::ZERO, false);
+    let [left, right] = ["R1.1", "R1.2"].map(|pin| c.test_pins[pin]);
+    let middle = left + (right - left) / 2.;
+    assert_eq!(at(&mut c, middle, false).as_deref(), Some("R1"));
+    assert_eq!(at(&mut c, middle, true), None);
+    assert_eq!(at(&mut c, left, false), None, "it starts a wire");
+    assert_eq!(at(&mut c, middle + vec2(0., 150.), false), None);
+    c.pending = Some("uno.D2".into());
+    assert_eq!(at(&mut c, middle, false), None);
 }

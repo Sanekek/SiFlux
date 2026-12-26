@@ -141,6 +141,8 @@ pub struct Canvas {
     pub called: Vec<String>,
     /// Where the pointer was over the wiring in the last frame.
     over: Option<(Pos2, f32)>,
+    /// The part under the pointer that a click selects.
+    pointed: Option<String>,
     reveal: bool,
     /// Whether all parts were in sight in the last frame.
     whole: bool,
@@ -1568,6 +1570,11 @@ impl Canvas {
             self.trace = trace;
         }
         self.over = response.hover_pos().map(|pt| (view.local(pt), view.z));
+        let still = self.gesture.is_none() && self.pending.is_none() && self.placement.is_none();
+        self.pointed = self
+            .over
+            .filter(|(pt, _)| !locked && still && self.diagram.hit(*pt).is_none())
+            .and_then(|(pt, _)| self.diagram.body(pt));
         let hovered = self.render(
             &p,
             view,

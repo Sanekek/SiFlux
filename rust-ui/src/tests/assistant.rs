@@ -544,7 +544,7 @@ fn a_password_store_that_fails_is_explained() {
     use crate::assistant::provider::Provider;
     let (_fixture, mut app, ctx) = desktop();
     let store = Fake::of_this_test();
-    store.shelf().broken = Some("This desktop has no password store.");
+    (store.shelf().broken, store.shelf().absent) = (Some("This desktop has no password store."), true);
     let settle = |app: &mut App, done: &dyn Fn(&App) -> bool| {
         let deadline = Instant::now() + Duration::from_secs(20);
         while !done(app) {
@@ -554,25 +554,40 @@ fn a_password_store_that_fails_is_explained() {
     };
     app.agent.select(Provider::Anthropic);
     app.open_api_key_dialog(Provider::Anthropic, &ctx);
-    let Some(Dialog::ApiKey(ApiKey { remember, .. })) = &mut app.dialog else { panic!("key dialog") };
-    *remember = true;
-    settle(&mut app, &|app| app.agent.keys.available.is_some());
+    settle(&mut app, &|app| app.agent.keys.absent.is_some());
     let shown = dialog_labels(&mut app, &ctx);
     assert!(shown.contains("No password store found."), "{shown}");
+    dialog_click(&mut app, &ctx, "Remember");
     let Some(Dialog::ApiKey(ApiKey { remember, .. })) = &app.dialog else { panic!("key dialog") };
     assert!(!remember, "nothing promises to remember the key");
     app.dialog = None;
 
+    // A store that only fails for now does not turn into a removal.
+    (store.shelf().broken, store.shelf().absent) = (Some("It did not answer."), false);
+    store.shelf().keys.insert("anthropic".into(), "sk-ant-test-key-1".into());
+    app.agent.keys.restore(&["anthropic".into()], &[]);
+    app.open_api_key_dialog(Provider::Anthropic, &ctx);
+    settle(&mut app, &|app| app.agent.keys.absent.is_none());
+    dialog_click(&mut app, &ctx, "Save");
+    assert!(app.dialog.is_none() && app.agent.keys.remembered(Provider::Anthropic));
+    assert!(!store.shelf().calls.contains(&"delete".to_owned()));
+
+    // A keyring without a password is no protection, and the window says so.
+    (store.shelf().broken, store.shelf().plain) = (None, true);
+    app.open_api_key_dialog(Provider::Anthropic, &ctx);
+    settle(&mut app, &|app| app.agent.keys.plain);
+    let shown = dialog_labels(&mut app, &ctx);
+    assert!(shown.contains("Not encrypted: your keyring has no password."), "{shown}");
+    app.dialog = None;
+    store.shelf().broken = Some("It stayed locked.");
+
     // A key that the store does not hand over can be asked for again.
-    app.agent.keys.restore(&["anthropic".into()]);
+    app.agent.keys.restore(&["anthropic".into()], &[]);
     frame(&mut app, &ctx, vec![]);
     settle(&mut app, &|app| app.agent.setup_hint().is_some());
     let shown = labels(frame(&mut app, &ctx, vec![]));
     assert!(shown.contains("Your saved Anthropic key is not available."), "{shown}");
-    {
-        let mut shelf = store.shelf();
-        (shelf.broken, _) = (None, shelf.keys.insert("anthropic".into(), "sk-ant-test-key-1".into()));
-    }
+    store.shelf().broken = None;
     let again = text_shapes(frame(&mut app, &ctx, vec![])).find(|(text, ..)| text == "Try again").unwrap().1;
     click(&mut app, &ctx, again.center());
     settle(&mut app, &|app| app.agent.key().is_some());

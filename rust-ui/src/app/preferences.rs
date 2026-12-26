@@ -41,6 +41,9 @@ pub struct Preferences {
     /// The backends whose API key is in the password store.
     #[serde(default)]
     remembered_keys: Vec<String>,
+    /// The backends whose API key has to leave the password store and may still be there.
+    #[serde(default)]
+    leaving_keys: Vec<String>,
     /// The MCP bridge listens only after the user turned it on.
     #[serde(default)]
     bridge: bool,
@@ -100,6 +103,7 @@ impl App {
     }
 
     pub fn save_preferences(&self) -> Result<()> {
+        let [remembered_keys, leaving_keys] = self.agent.keys.lists();
         self.book.save_preferences(&Preferences {
             layout: self.panes.layout.clone(),
             inspector: self.panes.section == 1,
@@ -111,7 +115,8 @@ impl App {
             model: self.agent.remembered_model(),
             effort: self.agent.effort.unwrap_or_default().into(),
             provider: self.agent.provider.id().into(),
-            remembered_keys: self.agent.keys.list(),
+            remembered_keys,
+            leaving_keys,
             chat_only: self.agent.chat_only,
             turbo: !self.ai_disabled && self.agent.turbo,
             dev: self.dev,
@@ -152,7 +157,7 @@ impl App {
         }
         let provider = Provider::from_id(&prefs.provider).unwrap_or_default();
         self.agent.provider = provider;
-        self.agent.keys.restore(&prefs.remembered_keys);
+        self.agent.keys.restore(&prefs.remembered_keys, &prefs.leaving_keys);
         self.agent.restore_model(prefs.model);
         self.agent.effort = LEVELS.iter().copied().find(|level| *level == prefs.effort);
         self.agent.chat_only = prefs.chat_only;

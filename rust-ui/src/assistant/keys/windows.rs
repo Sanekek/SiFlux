@@ -1,5 +1,5 @@
 //! The Credential Manager of Windows, which encrypts entries for the user's account.
-use super::{Secret, Store};
+use super::{Found, Outcome, Secret, Store, Trouble};
 use std::{io, ptr, slice, sync::atomic::AtomicBool};
 use windows_sys::Win32::{
     Foundation::{ERROR_NOT_FOUND, FILETIME, GetLastError},
@@ -8,6 +8,8 @@ use windows_sys::Win32::{
     },
 };
 use zeroize::Zeroize;
+
+const DAMAGED: &str = "The password store has no whole key.";
 
 pub struct System;
 
@@ -20,7 +22,7 @@ fn target(account: &str) -> Vec<u16> {
 }
 
 /// Whether the call worked. An entry that does not exist is no error.
-fn found(worked: i32) -> Result<bool, String> {
+fn found(worked: i32) -> Outcome<bool> {
     if worked != 0 {
         return Ok(true);
     }
@@ -29,20 +31,26 @@ fn found(worked: i32) -> Result<bool, String> {
         ERROR_NOT_FOUND => Ok(false),
         code => {
             let error = io::Error::from_raw_os_error(code as i32);
-            Err(format!("The Windows Credential Manager reported an error. {error}"))
+            Err(Trouble::from(&*format!("The Windows Credential Manager reported an error. {error}")))
         }
     }
 }
 
 impl Store for System {
-    fn check(&self, _: &AtomicBool) -> Result<(), String> {
-        Ok(())
+    fn check(&self, account: &str, stop: &AtomicBool) -> Outcome<Found> {
+        // An entry that is damaged is there as well, and may have to go.
+        let saved = self
+            .read(account, stop)
+            .map_or_else(|e| if e.text == DAMAGED { Ok(true) } else { Err(e) }, |key| Ok(key.is_some()))?;
+        Ok(Found { saved, plain: false })
     }
 
-    fn read(&self, account: &str, _: &AtomicBool) -> Result<Option<Secret>, String> {
+    fn read(&self, account: &str, _: &AtomicBool) -> Outcome<Option<Secret>> {
         let mut entry = ptr::null_mut::<CREDENTIALW>();
+        // It outlives GetLastError, because freeing memory may set another error.
+        let target = target(account);
         // SAFETY: the name ends with a zero, and Windows sets `entry` when the call works.
-        if !found(unsafe { CredReadW(target(account).as_ptr(), CRED_TYPE_GENERIC, 0, &mut entry) })? {
+        if !found(unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut entry) })? {
             return Ok(None);
         }
         // SAFETY: Windows owns the entry with a blob of this size until CredFree. Nothing uses it afterwards.
@@ -58,10 +66,10 @@ impl Store for System {
             CredFree(entry.cast());
             key
         };
-        key.map(Some).ok_or_else(|| "The password store has no whole key.".into())
+        key.map(Some).ok_or(DAMAGED.into())
     }
 
-    fn write(&self, account: &str, label: &str, key: &Secret, _: &AtomicBool) -> Result<(), String> {
+    fn write(&self, account: &str, label: &str, key: &Secret, _: &AtomicBool) -> Outcome<()> {
         let (mut target, mut label, mut user) = (target(account), wide(label), wide("API key"));
         let blob = key.expose().as_bytes();
         let entry = CREDENTIALW {
@@ -82,8 +90,9 @@ impl Store for System {
         if found(unsafe { CredWriteW(&entry, 0) })? { Ok(()) } else { Err("Windows did not save the key.".into()) }
     }
 
-    fn delete(&self, account: &str, _: &AtomicBool) -> Result<(), String> {
+    fn delete(&self, account: &str, _: &AtomicBool) -> Outcome<()> {
+        let target = target(account);
         // SAFETY: the name ends with a zero.
-        found(unsafe { CredDeleteW(target(account).as_ptr(), CRED_TYPE_GENERIC, 0) }).map(|_| ())
+        found(unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) }).map(|_| ())
     }
 }

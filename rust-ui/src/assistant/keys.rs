@@ -1,7 +1,8 @@
 //! API keys the user enters for direct provider access. Keys stay in memory for the session
 //! unless the user asks to remember one. The password store of the system keeps those, and the
 //! preferences only list their providers. Keys are never written to files, prompts, logs or
-//! error messages.
+//! error messages. The lists change together with the first step of a task, so that a key that
+//! has to go is known also after a crash.
 #[cfg(target_os = "linux")]
 mod bus;
 #[cfg_attr(target_os = "linux", path = "keys/linux.rs")]
@@ -11,7 +12,11 @@ mod system;
 #[cfg(test)]
 pub mod tests;
 
-use crate::{Result, assistant::provider::Provider, project::store::Book};
+use crate::{
+    Result,
+    assistant::provider::Provider,
+    project::store::{Book, PLAIN_KEYS},
+};
 use eframe::egui::Context;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -51,40 +56,96 @@ impl Secret {
     }
 }
 
+/// Why the password store did not do something.
+#[derive(Clone, Debug)]
+struct Trouble {
+    text: String,
+    /// This computer has no password store.
+    absent: bool,
+}
+
+impl From<&str> for Trouble {
+    fn from(text: &str) -> Self {
+        Self { text: text.into(), absent: false }
+    }
+}
+
+type Outcome<T> = std::result::Result<T, Trouble>;
+
+/// What the password store has, without opening it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Found {
+    /// There is an entry for this key.
+    saved: bool,
+    /// The store does not encrypt, because it has no password.
+    plain: bool,
+}
+
 /// The password store of a system. Calls can take minutes while it asks the user for a password,
 /// so only the worker makes them. They end soon after `stop`.
 trait Store: Send + Sync {
-    /// Whether this computer has one.
-    fn check(&self, stop: &AtomicBool) -> std::result::Result<(), String>;
-    fn read(&self, account: &str, stop: &AtomicBool) -> std::result::Result<Option<Secret>, String>;
-    fn write(
-        &self,
-        account: &str,
-        label: &str,
-        key: &Secret,
-        stop: &AtomicBool,
-    ) -> std::result::Result<(), String>;
-    fn delete(&self, account: &str, stop: &AtomicBool) -> std::result::Result<(), String>;
+    fn check(&self, account: &str, stop: &AtomicBool) -> Outcome<Found>;
+    fn read(&self, account: &str, stop: &AtomicBool) -> Outcome<Option<Secret>>;
+    fn write(&self, account: &str, label: &str, key: &Secret, stop: &AtomicBool) -> Outcome<()>;
+    /// An entry that does not exist is no error.
+    fn delete(&self, account: &str, stop: &AtomicBool) -> Outcome<()>;
 }
 
 enum Task {
     Check,
-    Read(Provider),
-    Write(Provider, Secret),
-    Delete(Provider),
+    Read,
+    /// Whether an older key may be in the store.
+    Write(Secret, bool),
+    /// Writes a key from a plain file, unless the store has one.
+    Adopt(Secret),
+    Delete,
 }
 
 enum Done {
-    Checked(std::result::Result<(), String>),
-    Read(Provider, std::result::Result<Option<Secret>, String>),
-    Written(Provider, std::result::Result<(), String>),
-    Deleted(Provider, std::result::Result<(), String>),
+    Checked(Outcome<Found>),
+    Read(Outcome<Option<Secret>>),
+    Written(Outcome<()>, bool),
+    /// The key from the file, and the one that the store had.
+    Adopted(Secret, Outcome<Option<Secret>>),
+    Deleted(Outcome<()>),
 }
+
+impl Task {
+    fn run(self, provider: Provider, store: &dyn Store, stop: &AtomicBool) -> Done {
+        let id = provider.id();
+        let write = |key: &Secret| store.write(id, &format!("SiFlux: {} API key", provider.label()), key, stop);
+        match self {
+            Self::Check => Done::Checked(store.check(id, stop)),
+            Self::Read => Done::Read(store.read(id, stop)),
+            Self::Write(key, older) => Done::Written(write(&key), older),
+            Self::Adopt(key) => {
+                let result = store.read(id, stop).and_then(|own| match own {
+                    None => write(&key).map(|()| None),
+                    own => Ok(own),
+                });
+                Done::Adopted(key, result)
+            }
+            Self::Delete => Done::Deleted(store.delete(id, stop)),
+        }
+    }
+
+    fn fail(self, trouble: Trouble) -> Done {
+        match self {
+            Self::Check => Done::Checked(Err(trouble)),
+            Self::Read => Done::Read(Err(trouble)),
+            Self::Write(_, older) => Done::Written(Err(trouble), older),
+            Self::Adopt(key) => Done::Adopted(key, Err(trouble)),
+            Self::Delete => Done::Deleted(Err(trouble)),
+        }
+    }
+}
+
+type Order<T> = (u64, Provider, T);
 
 /// Does one task after the other, in the order of the user's choices.
 struct Worker {
-    tasks: Sender<(u64, Task)>,
-    done: Receiver<(u64, Done)>,
+    tasks: Sender<Order<Task>>,
+    done: Receiver<Order<Done>>,
     stop: Arc<AtomicBool>,
 }
 
@@ -96,22 +157,13 @@ impl Drop for Worker {
 
 impl Worker {
     fn start(store: Arc<dyn Store>, ctx: Context) -> std::io::Result<Self> {
-        let (tasks, orders) = mpsc::channel();
+        let (tasks, orders) = mpsc::channel::<Order<Task>>();
         let (send, done) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         thread::Builder::new().name("siflux-keys".into()).spawn(move || {
-            for (turn, task) in orders {
-                let result = match task {
-                    Task::Check => Done::Checked(store.check(&flag)),
-                    Task::Read(p) => Done::Read(p, store.read(p.id(), &flag)),
-                    Task::Write(p, key) => {
-                        let label = format!("SiFlux: {} API key", p.label());
-                        Done::Written(p, store.write(p.id(), &label, &key, &flag))
-                    }
-                    Task::Delete(p) => Done::Deleted(p, store.delete(p.id(), &flag)),
-                };
-                if send.send((turn, result)).is_err() {
+            for (turn, provider, task) in orders {
+                if send.send((turn, provider, task.run(provider, &*store, &flag))).is_err() {
                     return;
                 }
                 ctx.request_repaint();
@@ -137,24 +189,40 @@ pub enum State<'a> {
 #[derive(Default)]
 pub struct News {
     pub notice: Option<String>,
-    /// The list of remembered keys is another one now.
+    /// The lists for the preferences are others now.
     pub changed: bool,
+}
+
+impl News {
+    fn tell(&mut self, text: String) {
+        self.notice = Some(match self.notice.take() {
+            Some(before) => format!("{before} {text}"),
+            None => text,
+        });
+    }
 }
 
 pub struct Keys {
     store: Arc<dyn Store>,
     worker: Option<Worker>,
     session: BTreeMap<&'static str, Secret>,
+    /// The password store has these for the next start.
     remembered: BTreeSet<&'static str>,
+    /// These have to leave the password store and may still be there. Nothing uses them.
+    leaving: BTreeSet<&'static str>,
     failed: BTreeMap<&'static str, String>,
     /// The latest unfinished task for each provider. Results of older ones no longer matter.
     pending: BTreeMap<&'static str, u64>,
     turn: u64,
     /// Results of tasks that no worker took.
-    lost: Vec<(u64, Done)>,
-    /// Whether this computer has a password store, once that is known.
-    pub available: Option<std::result::Result<(), String>>,
-    adopted: bool,
+    lost: Vec<Order<Done>>,
+    /// What to tell the user about the plain file of earlier versions.
+    worry: Option<String>,
+    /// Why this computer has no password store.
+    pub absent: Option<String>,
+    /// The password store does not encrypt, because it has no password.
+    pub plain: bool,
+    started: bool,
 }
 
 impl Default for Keys {
@@ -168,14 +236,25 @@ impl Default for Keys {
             worker: None,
             session: BTreeMap::new(),
             remembered: BTreeSet::new(),
+            leaving: BTreeSet::new(),
             failed: BTreeMap::new(),
             pending: BTreeMap::new(),
             turn: 0,
             lost: vec![],
-            available: None,
-            adopted: false,
+            worry: None,
+            absent: None,
+            plain: false,
+            started: false,
         }
     }
+}
+
+fn known(list: &[String]) -> BTreeSet<&'static str> {
+    list.iter().filter_map(|id| Provider::from_id(id)).filter(|p| p.needs_key()).map(Provider::id).collect()
+}
+
+fn names(list: &BTreeSet<&'static str>) -> Vec<String> {
+    list.iter().map(|id| (*id).to_owned()).collect()
 }
 
 impl Keys {
@@ -185,6 +264,11 @@ impl Keys {
 
     pub fn remembered(&self, provider: Provider) -> bool {
         self.remembered.contains(provider.id())
+    }
+
+    /// Whether there is a key anywhere that the user can remove.
+    pub fn removable(&self, provider: Provider) -> bool {
+        self.state(provider) != State::Missing || self.leaving.contains(provider.id())
     }
 
     pub fn state(&self, provider: Provider) -> State<'_> {
@@ -198,55 +282,45 @@ impl Keys {
         }
     }
 
-    /// The providers whose keys are in the password store, for the preferences.
-    pub fn list(&self) -> Vec<String> {
-        self.remembered.iter().map(|id| (*id).to_owned()).collect()
+    /// For the preferences: whose keys are in the password store, and whose have to leave it.
+    pub fn lists(&self) -> [Vec<String>; 2] {
+        [names(&self.remembered), names(&self.leaving)]
     }
 
-    pub fn restore(&mut self, list: &[String]) {
-        let known = list.iter().filter_map(|id| Provider::from_id(id)).filter(|p| p.needs_key());
-        self.remembered = known.map(Provider::id).collect();
+    pub fn restore(&mut self, remembered: &[String], leaving: &[String]) {
+        self.leaving = known(leaving);
+        self.remembered = &known(remembered) - &self.leaving;
     }
 
-    fn order(&mut self, task: Task, ctx: &Context) {
+    fn order(&mut self, provider: Provider, task: Task, ctx: &Context) {
         self.turn += 1;
-        let provider = match &task {
-            Task::Check => None,
-            Task::Read(p) | Task::Write(p, _) | Task::Delete(p) => Some(*p),
-        };
         if self.worker.is_none() {
             self.worker = Worker::start(self.store.clone(), ctx.clone()).ok();
         }
-        if let Some(provider) = provider {
+        if !matches!(task, Task::Check) {
             self.pending.insert(provider.id(), self.turn);
         }
         let lost = match &self.worker {
-            Some(worker) => worker.tasks.send((self.turn, task)).err().map(|error| error.0.1),
+            Some(worker) => worker.tasks.send((self.turn, provider, task)).err().map(|error| error.0.2),
             None => Some(task),
         };
         if let Some(task) = lost {
             // The system is out of threads or the worker crashed. The next task starts another.
             self.worker = None;
-            let error = Err("SiFlux could not reach the password store.".to_owned());
-            let result = match task {
-                Task::Check => return,
-                Task::Read(p) => Done::Read(p, error.map(|()| None)),
-                Task::Write(p, _) => Done::Written(p, error),
-                Task::Delete(p) => Done::Deleted(p, error),
-            };
-            self.lost.push((self.turn, result));
+            let trouble = "SiFlux could not reach the password store.".into();
+            self.lost.push((self.turn, provider, task.fail(trouble)));
         }
     }
 
-    /// Asks whether this computer has a password store.
-    pub fn check(&mut self, ctx: &Context) {
-        self.order(Task::Check, ctx);
+    /// Looks whether this computer has a password store, and whether this key is in it.
+    pub fn check(&mut self, provider: Provider, ctx: &Context) {
+        self.order(provider, Task::Check, ctx);
     }
 
     /// Fetches a remembered key when it is first needed. The store may then ask for its password.
     pub fn ensure(&mut self, provider: Provider, ctx: &Context) {
         if self.state(provider) == State::Waiting && !self.pending.contains_key(provider.id()) {
-            self.order(Task::Read(provider), ctx);
+            self.order(provider, Task::Read, ctx);
         }
     }
 
@@ -255,49 +329,55 @@ impl Keys {
         self.ensure(provider, ctx);
     }
 
+    fn forget_plain(&mut self, id: &str, book: &Book) {
+        if let Err(e) = book.forget_plain_key(id) {
+            self.worry = Some(format!("{PLAIN_KEYS} in your sketchbook may still have a key as plain text. {e}"));
+        }
+    }
+
     /// Uses a key from now on, and puts it in the password store when `remember` is set.
-    pub fn set(
-        &mut self,
-        provider: Provider,
-        key: Secret,
-        remember: bool,
-        book: &Book,
-        ctx: &Context,
-    ) -> Result<()> {
+    pub fn set(&mut self, provider: Provider, key: Secret, remember: bool, book: &Book, ctx: &Context) {
         let id = provider.id();
-        book.forget_plain_key(id)?;
         self.failed.remove(id);
         let same = self.session.get(id) == Some(&key);
         self.session.insert(id, key.clone());
-        if remember {
-            if !self.remembered.insert(id) && same {
-                return Ok(());
-            }
-            self.order(Task::Write(provider, key), ctx);
-        } else if self.remembered.remove(id) {
-            self.order(Task::Delete(provider), ctx);
+        if !remember {
+            return self.discard(provider, book, ctx);
         }
-        Ok(())
+        self.forget_plain(id, book);
+        let older = self.leaving.remove(id);
+        let known = !self.remembered.insert(id);
+        if !(known && same) {
+            self.order(provider, Task::Write(key, older || known), ctx);
+        }
     }
 
-    pub fn remove(&mut self, provider: Provider, book: &Book, ctx: &Context) -> Result<()> {
+    pub fn remove(&mut self, provider: Provider, book: &Book, ctx: &Context) {
+        self.failed.remove(provider.id());
+        self.session.remove(provider.id());
+        self.discard(provider, book, ctx);
+    }
+
+    /// Takes a key out of the password store, also if the preferences know nothing of it.
+    fn discard(&mut self, provider: Provider, book: &Book, ctx: &Context) {
         let id = provider.id();
-        book.forget_plain_key(id)?;
-        self.failed.remove(id);
-        self.session.remove(id);
+        self.forget_plain(id, book);
         if self.remembered.remove(id) {
-            self.order(Task::Delete(provider), ctx);
+            self.leaving.insert(id);
         }
-        Ok(())
+        self.order(provider, Task::Delete, ctx);
     }
 
     /// Takes over what the password store answered.
     pub fn poll(&mut self, book: &Book, ctx: &Context) -> News {
         let mut news = News::default();
-        if !std::mem::replace(&mut self.adopted, true)
-            && let Err(e) = self.adopt(book, ctx, &mut news)
-        {
-            news.notice = Some(format!("Saved API keys unavailable. {e}"));
+        if !std::mem::replace(&mut self.started, true) {
+            for provider in self.leaving.clone().into_iter().filter_map(Provider::from_id) {
+                self.order(provider, Task::Delete, ctx);
+            }
+            if let Err(e) = self.adopt(book, ctx) {
+                news.tell(format!("SiFlux cannot read the API keys in {PLAIN_KEYS} of your sketchbook. {e}"));
+            }
         }
         for done in std::mem::take(&mut self.lost) {
             self.take(done, book, &mut news);
@@ -305,74 +385,106 @@ impl Keys {
         while let Some(done) = self.worker.as_ref().and_then(|worker| worker.done.try_recv().ok()) {
             self.take(done, book, &mut news);
         }
+        if let Some(worry) = self.worry.take() {
+            news.tell(worry);
+        }
         news
     }
 
     /// Moves keys that are still in a plain file of the sketchbook into the password store.
-    fn adopt(&mut self, book: &Book, ctx: &Context, news: &mut News) -> Result<()> {
+    fn adopt(&mut self, book: &Book, ctx: &Context) -> Result<()> {
+        book.clear_plain_keys()?;
         for (id, key) in book.plain_keys()? {
-            let provider = Provider::from_id(&id).filter(|p| p.needs_key());
+            let provider = Provider::from_id(&id).filter(|p| p.needs_key() && !self.leaving.contains(p.id()));
             let (Some(provider), Ok(key)) = (provider, Secret::new(&key)) else {
-                book.forget_plain_key(&id)?;
+                self.forget_plain(&id, book);
                 continue;
             };
-            self.session.insert(provider.id(), key.clone());
             self.remembered.insert(provider.id());
-            self.order(Task::Write(provider, key), ctx);
-            news.changed = true;
+            self.order(provider, Task::Adopt(key), ctx);
         }
         Ok(())
     }
 
-    fn take(&mut self, (turn, done): (u64, Done), book: &Book, news: &mut News) {
-        let provider = match &done {
-            Done::Checked(result) => {
-                self.available = Some(result.clone());
-                return;
-            }
-            Done::Read(p, _) | Done::Written(p, _) | Done::Deleted(p, _) => *p,
-        };
+    fn take(&mut self, (turn, provider, done): Order<Done>, book: &Book, news: &mut News) {
         let (id, label) = (provider.id(), provider.label());
+        if let Done::Checked(result) = done {
+            self.absent = result.as_ref().err().filter(|e| e.absent).map(|e| e.text.clone());
+            let Ok(found) = result else { return };
+            self.plain = found.plain;
+            // Another version of SiFlux or another sketchbook may have saved it.
+            let unknown = !self.pending.contains_key(id) && !self.leaving.contains(id);
+            if found.saved && unknown && self.remembered.insert(id) {
+                news.changed = true;
+            }
+            return;
+        }
         if self.pending.get(id) != Some(&turn) {
             return;
         }
         self.pending.remove(id);
+        let before = self.lists();
         match done {
-            Done::Read(_, Ok(Some(key))) => {
+            Done::Checked(_) => (),
+            Done::Read(Ok(Some(key))) => {
                 self.session.insert(id, key);
             }
-            Done::Read(_, Ok(None)) => {
+            Done::Read(Ok(None)) => {
                 self.remembered.remove(id);
+                news.tell(format!("The password store has no {label} key. Add it again."));
+            }
+            Done::Read(Err(e)) => {
+                self.failed.insert(id, e.text);
+            }
+            Done::Written(Ok(()), _) => (),
+            Done::Written(Err(e), older) => {
+                self.remembered.remove(id);
+                // An older key must not come back, and a write without an answer may have worked.
+                if older || !e.absent {
+                    self.leaving.insert(id);
+                }
+                news.tell(format!(
+                    "The {label} key works until you close SiFlux, but it is not saved. {}",
+                    e.text
+                ));
+            }
+            Done::Adopted(key, Ok(own)) => {
+                self.forget_plain(id, book);
                 news.changed = true;
-                news.notice = Some(format!("The password store has no {label} key. Add it again."));
+                news.tell(match &own {
+                    Some(own) if *own != key => format!(
+                        "SiFlux deleted an old {label} key from a plain file and uses the one in the password store."
+                    ),
+                    _ => format!("Your {label} key moved from a plain file to the password store."),
+                });
+                self.session.insert(id, own.unwrap_or(key));
             }
-            Done::Read(_, Err(e)) => {
-                self.failed.insert(id, e);
+            Done::Adopted(key, Err(e)) => {
+                self.remembered.remove(id);
+                self.session.insert(id, key);
+                news.tell(format!(
+                    "The {label} key is still plain text in {PLAIN_KEYS} of your sketchbook. {}",
+                    e.text
+                ));
             }
-            Done::Written(_, Ok(())) => {
-                if let Err(e) = book.forget_plain_key(id) {
-                    news.notice = Some(format!("The {label} key is still in a plain file as well. {e}"));
+            Done::Deleted(Ok(())) => {
+                self.leaving.remove(id);
+            }
+            Done::Deleted(Err(e)) => {
+                // Without a store there is only something left if there was one before.
+                if !e.absent {
+                    self.leaving.insert(id);
+                }
+                if self.leaving.contains(id) {
+                    news.tell(format!(
+                        "The {label} key is still in the password store, but SiFlux no longer uses it. It tries \
+                         again to remove it at the next start. {}",
+                        e.text
+                    ));
                 }
             }
-            Done::Written(_, Err(e)) => {
-                self.remembered.remove(id);
-                news.changed = true;
-                let plain = book.plain_keys().is_ok_and(|keys| keys.contains_key(id));
-                news.notice = Some(if plain {
-                    format!("The {label} key is still in a plain file of your sketchbook. {e}")
-                } else {
-                    format!("The {label} key works until you close SiFlux, but it is not saved. {e}")
-                });
-            }
-            Done::Deleted(_, Ok(())) | Done::Checked(_) => (),
-            Done::Deleted(_, Err(e)) => {
-                self.remembered.insert(id);
-                news.changed = true;
-                news.notice = Some(format!("The {label} key is still in the password store. {e}"));
-                // It must not come back into use by itself.
-                self.failed.insert(id, e);
-            }
         }
+        news.changed |= self.lists() != before;
     }
 
     /// Gives the password store a moment for what the user just decided, before SiFlux closes.
@@ -385,8 +497,6 @@ impl Keys {
         {
             self.take(done, book, &mut news);
         }
-        // What did not finish is a key that may still be there, also if it should go.
-        self.remembered.extend(self.pending.keys());
         if let Some(notice) = news.notice {
             eprintln!("{notice}");
         }

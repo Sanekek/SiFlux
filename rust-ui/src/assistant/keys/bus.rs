@@ -4,6 +4,7 @@ use std::{
     env,
     io::{ErrorKind, Read, Write},
     os::{
+        fd::AsRawFd,
         linux::net::SocketAddrExt,
         unix::{
             ffi::{OsStrExt, OsStringExt},
@@ -19,6 +20,7 @@ use zeroize::Zeroizing;
 /// The bus itself allows more, but no answer of a password store about our own keys comes close.
 const MAX_MESSAGE: usize = 1 << 20;
 const PATIENCE: Duration = Duration::from_secs(20);
+/// The bus itself. No other program can send under this name, nor under the address of another.
 const DAEMON: &str = "org.freedesktop.DBus";
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -277,6 +279,23 @@ fn unescape(text: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The user that runs the other end.
+fn owner(stream: &UnixStream) -> Option<libc::uid_t> {
+    let mut peer = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut size = size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: the socket is open, and both pointers are to values of the size that is given.
+    let code = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut peer).cast(),
+            &raw mut size,
+        )
+    };
+    (code == 0 && size as usize == size_of::<libc::ucred>()).then_some(peer.uid)
+}
+
 pub struct Bus<'a> {
     stream: UnixStream,
     stop: &'a AtomicBool,
@@ -299,7 +318,12 @@ impl<'a> Bus<'a> {
         }
         let mut bus = Self { stream, stop, serial: 0, signals: vec![] };
         // SAFETY: geteuid only returns a number.
-        let user = unsafe { libc::geteuid() }.to_string();
+        let user = unsafe { libc::geteuid() };
+        // An address that is no longer in use can belong to somebody else by now.
+        if owner(&bus.stream) != Some(user) {
+            return Err(Error::NoBus);
+        }
+        let user = user.to_string();
         let user: String = user.bytes().map(|digit| format!("{digit:02x}")).collect();
         bus.send(format!("\0AUTH EXTERNAL {user}\r\n").as_bytes())?;
         let (mut line, end) = (vec![], Instant::now() + PATIENCE);
@@ -351,7 +375,8 @@ impl<'a> Bus<'a> {
         Message::read(|buffer| self.fill(buffer, end))
     }
 
-    /// Calls a method and waits for its answer.
+    /// Calls a method and waits for its answer. `to` has to be an address and not a name: only then
+    /// does the bus vouch that the answer comes from there.
     pub fn call(
         &mut self,
         (to, path): (&str, &str),
@@ -378,6 +403,7 @@ impl<'a> Bus<'a> {
         loop {
             let message = self.receive(end)?;
             match message.kind {
+                ANSWER | FAILURE if message.from != to => (),
                 ANSWER if message.answers == self.serial => return Ok(message),
                 FAILURE if message.answers == self.serial => {
                     let text = message.body("s").and_then(|mut body| Ok(body.text()?.to_owned()));
@@ -392,6 +418,23 @@ impl<'a> Bus<'a> {
     /// Asks the bus itself.
     pub fn daemon(&mut self, member: &str, signature: &str, body: impl FnOnce(&mut Writer)) -> Result<Message> {
         self.call((DAEMON, "/org/freedesktop/DBus"), (DAEMON, member), signature, body)
+    }
+
+    /// The address of the program with this name. It starts if it is installed and does not run yet.
+    pub fn find(&mut self, name: &str) -> Result<Option<String>> {
+        let named = |out: &mut Writer| {
+            out.text(name);
+        };
+        if self.daemon("NameHasOwner", "s", named)?.body("b")?.number()? == 0 {
+            let names = self.daemon("ListActivatableNames", "", |_| ())?.body("as")?.texts()?;
+            if !names.iter().any(|installed| installed == name) {
+                return Ok(None);
+            }
+            self.daemon("StartServiceByName", "su", |out| {
+                out.text(name).number(0);
+            })?;
+        }
+        Ok(Some(self.daemon("GetNameOwner", "s", named)?.body("s")?.text()?.to_owned()))
     }
 
     /// Waits until a signal comes that `wanted` accepts.

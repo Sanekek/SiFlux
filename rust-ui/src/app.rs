@@ -233,6 +233,7 @@ impl App {
         if !self.finish_fields() {
             return;
         }
+        self.agent.keys.finish(&self.book);
         let saved =
             self.book.recoverable(self.dirty().then_some(&self.project)).and_then(|()| self.save_preferences());
         let saved = saved.and_then(|()| self.save_session());

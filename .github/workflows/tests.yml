@@ -46,6 +46,16 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Tests without a display, tools or hardware
         run: cargo test --workspace --locked --offline
+      # The runner is thrown away afterwards, and so is its password store.
+      - name: API keys in a real password store
+        timeout-minutes: 5
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get install --yes --no-install-recommends gnome-keyring dbus-daemon dbus-bin
+            python3 tests/key_store.py
+          else
+            cargo test -p siflux --locked --offline the_password_store_of_the_system -- --ignored
+          fi
       - name: Protocol, installer and documentation tests
         if: runner.os == 'Linux'
         run: |

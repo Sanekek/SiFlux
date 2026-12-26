@@ -31,13 +31,15 @@ pub struct ApiKey {
     pub provider: Provider,
     pub key: zeroize::Zeroizing<String>,
     pub remember: bool,
+    /// Whether the password store had the key when this last looked.
+    known: bool,
     error: String,
     opened: bool,
 }
 
 impl ApiKey {
     pub fn new(provider: Provider, remember: bool) -> Self {
-        Self { provider, key: Default::default(), remember, error: String::new(), opened: true }
+        Self { provider, key: Default::default(), remember, known: remember, error: String::new(), opened: true }
     }
 }
 
@@ -73,6 +75,7 @@ impl App {
     fn api_key_steps(&mut self, ui: &mut Ui, state: &mut ApiKey) -> bool {
         let provider = state.provider;
         let saved = self.agent.keys.state(provider) != State::Missing;
+        let removable = self.agent.keys.removable(provider);
         ui.set_width(WIDTH - 28.);
         step(ui, "1", 30., |ui| {
             ui.horizontal(|ui| {
@@ -103,18 +106,25 @@ impl App {
                 below(ui, &state.error, true);
             }
             ui.add_space(12.);
-            let missing = self.agent.keys.available.clone().and_then(|known| known.err());
-            state.remember &= missing.is_none();
-            let remember = ui.add_enabled(missing.is_none(), Checkbox::new(&mut state.remember, "Remember"));
-            match missing {
-                Some(reason) => {
-                    remember.on_disabled_hover_text(&reason);
-                    below(ui, "No password store found.", false).on_hover_text(reason);
-                }
-                None => {
-                    remember.on_hover_text(format!(
-                        "Saved in {STORE}. Otherwise SiFlux forgets the key when it closes."
-                    ));
+            // A key that the preferences did not know of may turn up while the window is open.
+            let known = self.agent.keys.remembered(provider);
+            state.remember |= known && !std::mem::replace(&mut state.known, known);
+            let absent = self.agent.keys.absent.clone();
+            // The tick stays as it was, in case that the store is only away for now.
+            let mut off = false;
+            let tick = if absent.is_some() { &mut off } else { &mut state.remember };
+            let remember = ui.add_enabled(absent.is_none(), Checkbox::new(tick, "Remember"));
+            if let Some(reason) = absent {
+                remember.on_disabled_hover_text(&reason);
+                below(ui, "No password store found.", false).on_hover_text(reason);
+            } else {
+                remember
+                    .on_hover_text(format!("Saved in {STORE}. Otherwise SiFlux forgets the key when it closes."));
+                if self.agent.keys.plain {
+                    below(ui, "Not encrypted: your keyring has no password.", false).on_hover_text(
+                        "Anyone with a copy of your files can read what it has. Give the keyring a password, for \
+                         example in the app Passwords and Keys.",
+                    );
                 }
             }
             field
@@ -123,7 +133,7 @@ impl App {
         let (save, cancel, remove) = dialog_footer(ui, |ui| {
             let save = dialog_button(ui, "Save", 73., true, INK).clicked();
             let cancel = dialog_button(ui, "Cancel", 73., false, MUTED).clicked();
-            let remove = saved
+            let remove = removable
                 && ui
                     .with_layout(Layout::left_to_right(Align::Center), |ui| {
                         dialog_button(ui, "Remove key", 102., false, rgb(0xd8b3ae)).clicked()
@@ -135,7 +145,8 @@ impl App {
             return false;
         }
         let done = if remove {
-            self.remove_api_key(provider, ui.ctx())
+            self.remove_api_key(provider, ui.ctx());
+            Ok(())
         } else if save || field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
             self.save_api_key(state, ui.ctx())
         } else {
@@ -149,31 +160,37 @@ impl App {
 
     /// Without a new key only whether it is remembered changes.
     fn save_api_key(&mut self, state: &ApiKey, ctx: &Context) -> Result<()> {
-        let old = self.agent.keys.get(state.provider).cloned();
-        if old.is_none() && state.key.trim().is_empty() && self.agent.keys.remembered(state.provider) {
-            // The key is still in the password store, and may stay there.
-            return if state.remember { Ok(()) } else { self.remove_api_key(state.provider, ctx) };
-        }
+        let provider = state.provider;
+        let absent = self.agent.keys.absent.is_some();
+        let old = self.agent.keys.get(provider).cloned();
         let secret = match &old {
             _ if !state.key.trim().is_empty() => Secret::new(&state.key)?,
+            // Nothing can change without a password store.
+            Some(_) if absent => return Ok(()),
             Some(old) => old.clone(),
+            // The key is still in the password store.
+            None if self.agent.keys.remembered(provider) => {
+                if !state.remember && !absent {
+                    self.remove_api_key(provider, ctx);
+                }
+                return Ok(());
+            }
             None => return Err("Paste a key first.".into()),
         };
         let changed = old.as_ref() != Some(&secret);
-        self.agent.keys.set(state.provider, secret, state.remember, &self.book, ctx)?;
+        self.agent.keys.set(provider, secret, state.remember && !absent, &self.book, ctx);
         self.save_key_list();
-        if changed && self.agent.provider == state.provider {
+        if changed && self.agent.provider == provider {
             self.agent.catalog.reset();
         }
         Ok(())
     }
 
-    fn remove_api_key(&mut self, provider: Provider, ctx: &Context) -> Result<()> {
-        self.agent.keys.remove(provider, &self.book, ctx)?;
+    fn remove_api_key(&mut self, provider: Provider, ctx: &Context) {
+        self.agent.keys.remove(provider, &self.book, ctx);
         self.save_key_list();
         if self.agent.provider == provider {
             self.agent.catalog.reset();
         }
-        Ok(())
     }
 }

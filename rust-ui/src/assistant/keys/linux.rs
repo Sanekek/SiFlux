@@ -1,10 +1,10 @@
 //! The password store of a Linux desktop: GNOME Keyring, KWallet, KeePassXC and others that
 //! offer the Secret Service of freedesktop.org.
 use super::{
-    Secret, Store,
+    Found, Outcome, Secret, Store, Trouble,
     bus::{Bus, Error, Message, Reader, Writer},
 };
-use std::{sync::atomic::AtomicBool, time::Duration};
+use std::{env, fs::File, io::Read, path::PathBuf, sync::atomic::AtomicBool, time::Duration};
 use zeroize::Zeroizing;
 
 const NAME: &str = "org.freedesktop.secrets";
@@ -23,32 +23,28 @@ type Result<T> = std::result::Result<T, Error>;
 pub struct System;
 
 impl Store for System {
-    fn check(&self, stop: &AtomicBool) -> std::result::Result<(), String> {
-        Bus::connect(stop).and_then(|mut bus| exists(&mut bus)).map_err(explain)
+    fn check(&self, account: &str, stop: &AtomicBool) -> Outcome<Found> {
+        Vault::open(stop).and_then(|mut vault| vault.check(account)).map_err(explain)
     }
-    fn read(&self, account: &str, stop: &AtomicBool) -> std::result::Result<Option<Secret>, String> {
+    fn read(&self, account: &str, stop: &AtomicBool) -> Outcome<Option<Secret>> {
         let key = Vault::open(stop).and_then(|mut vault| vault.read(account)).map_err(explain)?;
-        key.map(|key| Secret::new(&key).map_err(|_| "The password store has no whole key.".to_owned())).transpose()
+        key.map(|key| Secret::new(&key).map_err(|_| Trouble::from("The password store has no whole key.")))
+            .transpose()
     }
-    fn write(
-        &self,
-        account: &str,
-        label: &str,
-        key: &Secret,
-        stop: &AtomicBool,
-    ) -> std::result::Result<(), String> {
+    fn write(&self, account: &str, label: &str, key: &Secret, stop: &AtomicBool) -> Outcome<()> {
         Vault::open(stop).and_then(|mut vault| vault.write(account, label, key.expose())).map_err(explain)
     }
-    fn delete(&self, account: &str, stop: &AtomicBool) -> std::result::Result<(), String> {
+    fn delete(&self, account: &str, stop: &AtomicBool) -> Outcome<()> {
         Vault::open(stop).and_then(|mut vault| vault.delete(account)).map_err(explain)
     }
 }
 
 /// What a person can do about it.
-fn explain(error: Error) -> String {
-    match error {
+fn explain(error: Error) -> Trouble {
+    let text = match error {
         Error::NoBus => {
-            "This desktop has no password store. Install GNOME Keyring or KWallet, then sign in again.".into()
+            let text = "This desktop has no password store. Install GNOME Keyring or KWallet, then sign in again.";
+            return Trouble { text: text.into(), absent: true };
         }
         Error::Refused(name, _) if name == LOCKED => "The password store stayed locked.".into(),
         Error::Refused(name, text) => {
@@ -58,22 +54,38 @@ fn explain(error: Error) -> String {
         Error::TimedOut => "The password store did not answer.".into(),
         Error::Stopped => "SiFlux closed before the password store answered.".into(),
         Error::Broken => "The password store gave an answer that SiFlux does not understand.".into(),
+    };
+    Trouble { text, absent: false }
+}
+
+/// The file of a collection, if GNOME Keyring has it.
+fn file(collection: &str) -> Option<PathBuf> {
+    let mut name = Vec::new();
+    let mut rest = collection.strip_prefix("/org/freedesktop/secrets/collection/")?.bytes();
+    while let Some(byte) = rest.next() {
+        // `_5f` stands for a character that a path on the bus cannot have.
+        name.push(if byte == b'_' {
+            let mut digit = || char::from(rest.next()?).to_digit(16);
+            (digit()? * 16 + digit()?) as u8
+        } else {
+            byte
+        });
     }
+    let name = String::from_utf8(name).ok().filter(|name| !name.contains(['/', '\0']))?;
+    let set = |key| env::var_os(key).filter(|value| !value.is_empty()).map(PathBuf::from);
+    let data = set("XDG_DATA_HOME").or_else(|| Some(set("HOME")?.join(".local/share")))?;
+    Some(data.join("keyrings").join(format!("{name}.keyring")))
+}
+
+/// GNOME Keyring writes a keyring without a password as plain text. Its first bytes tell, and
+/// nothing after them is read.
+fn is_plain(collection: &str) -> bool {
+    let mut start = [0; 9];
+    let read = file(collection).and_then(|path| File::open(path).ok()?.read_exact(&mut start).ok());
+    read.is_some() && &start == b"[keyring]"
 }
 
 const LOCKED: &str = "org.freedesktop.Secret.Error.IsLocked";
-
-/// Fails if no program offers a store. One that is not running yet starts with the first call.
-fn exists(bus: &mut Bus) -> Result<()> {
-    let owned = bus.daemon("NameHasOwner", "s", |out| {
-        out.text(NAME);
-    })?;
-    if owned.body("b")?.number()? != 0 {
-        return Ok(());
-    }
-    let names = bus.daemon("ListActivatableNames", "", |_| ())?.body("as")?.texts()?;
-    if names.iter().any(|name| name == NAME) { Ok(()) } else { Err(Error::NoBus) }
-}
 
 /// What the entry of a key is found by. Every program can read it, also while the store is locked.
 fn attributes(out: &mut Writer, account: &str) {
@@ -86,7 +98,7 @@ fn attributes(out: &mut Writer, account: &str) {
 
 struct Vault<'a> {
     bus: Bus<'a>,
-    /// The store's own address on the bus.
+    /// The store's address on the bus, which no other program can take over.
     owner: String,
     session: String,
 }
@@ -97,9 +109,9 @@ impl<'a> Vault<'a> {
     }
 
     fn enter(mut bus: Bus<'a>) -> Result<Self> {
-        exists(&mut bus)?;
+        let owner = bus.find(NAME)?.ok_or(Error::NoBus)?;
         // Keys pass the bus as they are. Only this user can listen there, and could ask the store as well.
-        let answer = bus.call((NAME, ROOT), (SERVICE, "OpenSession"), "sv", |out| {
+        let answer = bus.call((&owner, ROOT), (SERVICE, "OpenSession"), "sv", |out| {
             out.text("plain").signature("s").text("");
         })?;
         let mut body = answer.body("vo")?;
@@ -108,7 +120,7 @@ impl<'a> Vault<'a> {
         }
         body.text()?;
         let session = body.text()?.to_owned();
-        Ok(Self { bus, owner: answer.from, session })
+        Ok(Self { bus, owner, session })
     }
 
     fn call(
@@ -118,7 +130,7 @@ impl<'a> Vault<'a> {
         signature: &str,
         body: impl FnOnce(&mut Writer),
     ) -> Result<Message> {
-        self.bus.call((NAME, path), method, signature, body)
+        self.bus.call((&self.owner, path), method, signature, body)
     }
 
     /// Lets the store ask for its password, and waits. Returns what it then answers.
@@ -126,7 +138,8 @@ impl<'a> Vault<'a> {
         if prompt == NOTHING {
             return Ok(None);
         }
-        let rule = format!("type='signal',sender='{NAME}',interface='{PROMPT}',member='Completed'");
+        let owner = &self.owner;
+        let rule = format!("type='signal',sender='{owner}',interface='{PROMPT}',member='Completed'");
         self.bus.daemon("AddMatch", "s", |out| {
             out.text(&rule);
         })?;
@@ -160,11 +173,23 @@ impl<'a> Vault<'a> {
         self.ask(body.text()?).map(|_| ())
     }
 
-    /// The entries for this key, opened.
-    fn find(&mut self, account: &str) -> Result<Vec<String>> {
+    /// The open and the locked entries for this key.
+    fn search(&mut self, account: &str) -> Result<(Vec<String>, Vec<String>)> {
         let answer = self.call(ROOT, (SERVICE, "SearchItems"), "a{ss}", |out| attributes(out, account))?;
         let mut body = answer.body("aoao")?;
-        let (mut open, locked) = (body.texts()?, body.texts()?);
+        Ok((body.texts()?, body.texts()?))
+    }
+
+    /// Looks without opening anything, so nobody is asked for a password.
+    fn check(&mut self, account: &str) -> Result<Found> {
+        let (open, locked) = self.search(account)?;
+        let saved = !open.is_empty() || !locked.is_empty();
+        Ok(Found { saved, plain: is_plain(&self.default()?) })
+    }
+
+    /// The entries for this key, opened.
+    fn find(&mut self, account: &str) -> Result<Vec<String>> {
+        let (mut open, locked) = self.search(account)?;
         self.unlock(&locked)?;
         open.extend(locked);
         Ok(open)
@@ -183,14 +208,18 @@ impl<'a> Vault<'a> {
         Ok(Some(Zeroizing::new(key.to_owned())))
     }
 
-    /// Where new entries go. A user who never saved a password may have no such place yet.
-    fn collection(&mut self) -> Result<String> {
+    fn default(&mut self) -> Result<String> {
         let answer = self.call(ROOT, (SERVICE, "ReadAlias"), "s", |out| {
             out.text("default");
         })?;
-        let path = answer.body("o")?.text()?;
+        Ok(answer.body("o")?.text()?.to_owned())
+    }
+
+    /// Where new entries go. A user who never saved a password may have no such place yet.
+    fn collection(&mut self) -> Result<String> {
+        let path = self.default()?;
         if path != NOTHING {
-            return Ok(path.to_owned());
+            return Ok(path);
         }
         let answer = self.call(ROOT, (SERVICE, "CreateCollection"), "a{sv}s", |out| {
             out.array(8, |out| {

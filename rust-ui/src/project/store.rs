@@ -52,7 +52,8 @@ pub const CHANGED: &str = "Files changed on disk. Save again to choose a version
 const STORE: &str = ".siflux-libraries";
 const CATALOG: &str = ".siflux-catalog";
 const SESSION: &str = ".rust-session.json";
-const PLAIN_KEYS: &str = ".rust-api-keys.json";
+pub const PLAIN_KEYS: &str = ".rust-api-keys.json";
+const PLAIN_KEYS_STAGING: &str = ".rust-api-keys.tmp";
 const DRAFT: &str = ".rust-draft";
 /// Holds new files until they are complete.
 const STAGE: &str = ".siflux-stage";
@@ -690,20 +691,31 @@ impl Book {
     pub fn plain_keys(&self) -> Result<std::collections::BTreeMap<String, String>> {
         Ok(self.read_json(PLAIN_KEYS, 8192)?.unwrap_or_default())
     }
+    /// Deletes what a write of that file left when it was interrupted.
+    pub fn clear_plain_keys(&self) -> Result<()> {
+        match fs::remove_file(self.0.join(PLAIN_KEYS_STAGING)) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
     /// Takes one of them out of the file. The last one takes the file along.
     pub fn forget_plain_key(&self, id: &str) -> Result<()> {
         let path = self.0.join(PLAIN_KEYS);
         if path.symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound) {
             return Ok(());
         }
-        // Nothing in a damaged file is of use any more.
-        let mut keys = self.plain_keys().unwrap_or_default();
+        let mut keys = match self.plain_keys() {
+            // Nothing in a damaged file is of use any more.
+            Err(e) if e.is::<serde_json::Error>() => Default::default(),
+            // A link or a file that others can write may have keys that nobody saved elsewhere.
+            keys => keys?,
+        };
         keys.remove(id);
         if keys.is_empty() {
             fs::remove_file(&path)?;
         } else {
             let bytes = zeroize::Zeroizing::new(serde_json::to_vec(&keys)?);
-            self.replace_record(".rust-api-keys.tmp", &path, &bytes)?;
+            self.replace_record(PLAIN_KEYS_STAGING, &path, &bytes)?;
         }
         self.0.sync()?;
         Ok(())

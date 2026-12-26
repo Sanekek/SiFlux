@@ -732,8 +732,8 @@ impl App {
         }
     }
     pub fn poll_agent(&mut self, ctx: &Context) {
+        self.poll_keys(ctx);
         if !self.ai_disabled {
-            self.poll_keys(ctx);
             self.agent.poll_models(ctx);
         }
         if self.agent.verifying && !self.monitor.busy() {

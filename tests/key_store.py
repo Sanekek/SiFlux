@@ -13,9 +13,13 @@ from pathlib import Path
 
 BASE = Path(__file__).resolve().parents[1]
 TEST = "the_password_store_of_the_system_keeps_a_key"
-# The daemon gets a password that opens its new keyring, so it never asks for one.
+# With --unlock the daemon creates a keyring with this password, so it never asks for one.
 SESSION = """
-printf test | gnome-keyring-daemon --unlock --components=secrets --foreground >/dev/null 2>&1 &
+if [ -n "$OPEN" ]; then
+    gnome-keyring-daemon --components=secrets --foreground >/dev/null 2>&1 &
+else
+    printf test | gnome-keyring-daemon --unlock --components=secrets --foreground >/dev/null 2>&1 &
+fi
 for _ in $(seq 100); do
     dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.NameHasOwner \
         string:org.freedesktop.secrets | grep -q true && break
@@ -26,6 +30,8 @@ result=$?
 kill $!
 exit $result
 """
+# A keyring without a password, as some systems set it up.
+OPEN_KEYRING = "[keyring]\ndisplay-name=Default keyring\nctime=0\nmtime=0\nlock-on-idle=false\nlock-after=false\n"
 
 
 def binary():
@@ -39,16 +45,35 @@ def main():
     if missing:
         sys.exit(f"Install these programs first: {', '.join(missing)}")
     test = [str(binary()), TEST, "--ignored", "--nocapture"]
-    with tempfile.TemporaryDirectory() as home:
-        # Nothing of the real session gets through, also not the folder where the real daemon listens.
-        clean = {"HOME": home, "XDG_RUNTIME_DIR": home, "PATH": os.environ["PATH"], "LANG": "C.UTF-8"}
-        run = subprocess.run(["dbus-run-session", "--", "bash", "-c", SESSION, "bash", *test], env=clean, cwd=home,
-                             capture_output=True, text=True, timeout=60)
-        print(run.stdout, run.stderr, sep="")
-        if run.returncode or "1 passed" not in run.stdout:
-            sys.exit("The key did not survive.")
-        if not list(Path(home).rglob("*.keyring")):
-            sys.exit("The test did not use the private keyring.")
+    for is_open in (False, True):
+        with tempfile.TemporaryDirectory() as home:
+            check(Path(home), is_open, test)
+    print("The key was saved, found, read and deleted. SiFlux knows which keyring does not encrypt.")
+
+
+def check(home, is_open, test):
+    # Nothing of the real session gets through, also not the folder where the real daemon listens.
+    clean = {"HOME": str(home), "XDG_RUNTIME_DIR": str(home), "PATH": os.environ["PATH"], "LANG": "C.UTF-8"}
+    keyrings = home / ".local/share/keyrings"
+    if is_open:
+        clean["OPEN"] = "1"
+        keyrings.mkdir(parents=True, mode=0o700)
+        (keyrings / "Default_keyring.keyring").write_text(OPEN_KEYRING)
+        (keyrings / "default").write_text("Default_keyring")
+    # The test runs this while the key is saved.
+    hook = home / "hook"
+    hook.write_text(f"#!/bin/sh\ncp -r '{keyrings}' '{home}/saved'\n")
+    hook.chmod(0o700)
+    clean["SIFLUX_KEY_HOOK"] = str(hook)
+    run = subprocess.run(["dbus-run-session", "--", "bash", "-c", SESSION, "bash", *test], env=clean, cwd=home,
+                         capture_output=True, text=True, timeout=60)
+    if run.returncode or "1 passed" not in run.stdout:
+        sys.exit(f"{run.stdout}{run.stderr}The key did not survive.")
+    files = [path.read_bytes() for path in (home / "saved").glob("*.keyring")]
+    if not files or any(b"k" * 512 in data for data in files) != is_open:
+        sys.exit("The keyring files are not what this test expects.")
+    if f"plain: {str(is_open).lower()}" not in run.stdout:
+        sys.exit("SiFlux is wrong about whether the keyring encrypts.")
 
 
 if __name__ == "__main__":

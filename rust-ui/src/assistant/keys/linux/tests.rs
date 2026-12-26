@@ -18,6 +18,8 @@ struct Desk {
     dismisses: bool,
     /// There is no default collection yet.
     fresh: bool,
+    /// Another program answers before the store does.
+    forged: bool,
     key: Option<Vec<u8>>,
     /// What was called, without the names of the interfaces.
     calls: Vec<String>,
@@ -50,6 +52,15 @@ fn serve(stream: UnixStream, mut desk: Desk) -> Desk {
             "NameHasOwner" => {
                 body.number(0);
                 "b"
+            }
+            "StartServiceByName" => {
+                assert_eq!(call.body("su").unwrap().text().unwrap(), NAME);
+                body.number(1);
+                "u"
+            }
+            "GetNameOwner" => {
+                body.text(":1.9");
+                "s"
             }
             "ListActivatableNames" => {
                 body.array(4, |out| {
@@ -135,13 +146,41 @@ fn serve(stream: UnixStream, mut desk: Desk) -> Desk {
             other => panic!("unexpected {other}"),
         };
         serial += 1;
-        let from = if call.to == NAME { ":1.9" } else { "org.freedesktop.DBus" };
+        let from = if call.interface == "org.freedesktop.DBus" { "org.freedesktop.DBus" } else { ":1.9" };
+        assert_eq!(call.to, from, "names can change hands, addresses cannot");
         let mut answer =
             Message { kind: ANSWER, serial, answers: call.serial, from: from.into(), ..Default::default() };
         if error.is_empty() {
             (answer.signature, answer.body) = (signature.into(), body.0);
         } else {
             (answer.kind, answer.error) = (FAILURE, error.into());
+        }
+        if desk.forged {
+            let mut lie = Writer::default();
+            let signature = match &*call.member {
+                "OpenSession" => {
+                    lie.signature("s").text("").text("/session/66");
+                    "vo"
+                }
+                "GetSecret" => {
+                    lie.text("/session/1").bytes(b"").bytes(b"sk-of-somebody").text("text/plain");
+                    "(oayays)"
+                }
+                _ => "",
+            };
+            for (kind, error) in [(ANSWER, ""), (FAILURE, LOCKED)] {
+                let forged = Message {
+                    kind,
+                    serial: 666,
+                    answers: call.serial,
+                    from: ":1.66".into(),
+                    error: error.into(),
+                    signature: signature.into(),
+                    body: Zeroizing::new(lie.0.to_vec()),
+                    ..Default::default()
+                };
+                output.write_all(&forged.encode().0).unwrap();
+            }
         }
         output.write_all(&answer.encode().0).unwrap();
         if let Some(result) = then {
@@ -197,8 +236,10 @@ fn a_key_is_written_read_and_deleted() {
     let (result, desk) = visit(desk, |vault| vault.write("openai", "SiFlux: OpenAI API key", "sk-key-1"));
     result.unwrap();
     assert_eq!(desk.key.as_deref(), Some(&b"sk-key-1"[..]));
-    let (result, desk) = visit(desk, |vault| vault.read("openai"));
+    // Only the store itself is believed.
+    let (result, mut desk) = visit(Desk { forged: true, ..desk }, |vault| vault.read("openai"));
     assert_eq!(result.unwrap().unwrap().as_str(), "sk-key-1");
+    desk.forged = false;
     let (result, desk) = visit(desk, |vault| vault.delete("openai"));
     result.unwrap();
     assert!(desk.key.is_none() && !desk.calls.iter().any(|call| call == "Prompt"), "{:?}", desk.calls);
@@ -207,6 +248,9 @@ fn a_key_is_written_read_and_deleted() {
 #[test]
 fn a_locked_store_asks_for_its_password_first() {
     let locked = Desk { locked: true, key: Some(b"sk-key-1".to_vec()), ..Desk::default() };
+    let (result, desk) = visit(locked.clone(), |vault| vault.check("openai"));
+    assert_eq!(result.unwrap(), Found { saved: true, plain: false });
+    assert!(!desk.calls.iter().any(|call| call == "Unlock"), "looking opens nothing");
     let (result, _) = visit(locked.clone(), |vault| vault.read("openai"));
     assert_eq!(result.unwrap().unwrap().as_str(), "sk-key-1");
     let (result, desk) = visit(locked.clone(), |vault| vault.write("openai", "label", "sk-key-2"));
@@ -218,7 +262,8 @@ fn a_locked_store_asks_for_its_password_first() {
         visit(closed.clone(), |vault| vault.write("openai", "label", "sk-key-2")),
         visit(closed, |vault| vault.delete("openai")),
     ] {
-        assert_eq!(explain(desk.0.unwrap_err()), "The password store stayed locked.");
+        let trouble = explain(desk.0.unwrap_err());
+        assert_eq!((&*trouble.text, trouble.absent), ("The password store stayed locked.", false));
         assert_eq!(desk.1.key.as_deref(), Some(&b"sk-key-1"[..]));
     }
 }
@@ -230,7 +275,8 @@ fn a_new_store_and_none_at_all() {
     result.unwrap();
     assert_eq!(desk.key.as_deref(), Some(&b"sk-key-1"[..]));
     let (result, desk) = visit(Desk { none: true, ..Desk::default() }, |vault| vault.read("openai"));
-    assert!(explain(result.unwrap_err()).contains("Install GNOME Keyring or KWallet"));
+    let trouble = explain(result.unwrap_err());
+    assert!(trouble.absent && trouble.text.contains("Install GNOME Keyring or KWallet"));
     assert!(!desk.calls.iter().any(|call| call == "OpenSession"));
 }
 
@@ -244,4 +290,16 @@ fn a_store_that_never_answers_does_not_keep_siflux_open() {
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(waiting.join().unwrap(), Err(Error::Stopped));
     });
+}
+
+#[test]
+fn the_file_of_a_keyring_is_found_from_its_path() {
+    let name = |path: &str| Some(file(path)?.file_name()?.to_str()?.to_owned());
+    let start = "/org/freedesktop/secrets/collection/";
+    assert_eq!(name(&format!("{start}Default_5fkeyring")).unwrap(), "Default_keyring.keyring");
+    assert_eq!(name(&format!("{start}login")).unwrap(), "login.keyring");
+    for bad in ["/", "/other/login", &format!("{start}_2e_2e_2fx"), &format!("{start}a_5"), &format!("{start}_zz")]
+    {
+        assert!(file(bad).is_none(), "{bad}");
+    }
 }

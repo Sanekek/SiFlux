@@ -484,3 +484,32 @@ fn an_led_matrix_has_a_size_and_an_order() {
         assert_eq!(grid(&bench, "b"), saved, "{typed}");
     }
 }
+
+#[test]
+fn offscreen_library_parts_skip_painting_while_keeping_layout_and_search() {
+    let mut bench = Bench::new();
+    // A short viewport fits only the top categories; Power parts sit below the fold.
+    let short = Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 260.)));
+    let out = bench.ctx.run(RawInput { screen_rect: short, ..Default::default() }, |ctx| {
+        SidePanel::left("side")
+            .exact_width(bench.side)
+            .frame(Frame::NONE)
+            .show(ctx, |ui| bench.canvas.tools(ui, &mut bench.graph));
+    });
+    let painted: Vec<_> = text_shapes(out).map(|(text, ..)| text).collect();
+    assert!(painted.iter().any(|t| t == "Resistor"), "visible part paints");
+    assert!(
+        !painted.iter().any(|t| t == "Battery" || t == "Matrix"),
+        "offscreen parts skip painting: {painted:?}"
+    );
+    // Switching category invalidates the search cache and shows Power parts at the top.
+    bench.canvas.shelf.group = Some(GROUPS.len() - 1);
+    let out = bench.ctx.run(RawInput { screen_rect: short, ..Default::default() }, |ctx| {
+        SidePanel::left("side")
+            .exact_width(bench.side)
+            .frame(Frame::NONE)
+            .show(ctx, |ui| bench.canvas.tools(ui, &mut bench.graph));
+    });
+    let painted: Vec<_> = text_shapes(out).map(|(text, ..)| text).collect();
+    assert!(painted.iter().any(|t| t == "Battery"), "category switch updates cache: {painted:?}");
+}

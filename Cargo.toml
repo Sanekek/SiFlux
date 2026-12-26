@@ -63,3 +63,25 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.crc32fast]
 opt-level = 3
+
+# Keep `cargo run` responsive without slowing incremental rebuilds of workspace crates.
+[profile.dev.package.egui]
+opt-level = 2
+[profile.dev.package.epaint]
+opt-level = 2
+[profile.dev.package.egui_glow]
+opt-level = 2
+[profile.dev.package.emath]
+opt-level = 2
+[profile.dev.package.ecolor]
+opt-level = 2
+[profile.dev.package.ab_glyph]
+opt-level = 2
+[profile.dev.package.ab_glyph_rasterizer]
+opt-level = 2
+[profile.dev.package.ttf-parser]
+opt-level = 2
+[profile.dev.package.owned_ttf_parser]
+opt-level = 2
+[profile.dev.package.serde_json]
+opt-level = 2

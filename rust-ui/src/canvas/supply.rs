@@ -3,6 +3,7 @@
 //! Only the drawing is automatic. The circuit still lists which pins are connected, so edits here keep
 //! the pins on a supply that only reached it through a wire nobody could see.
 use super::{geometry::Diagram, paint::View, route::PITCH, *};
+use std::collections::HashMap;
 
 pub(super) const RAILS: [&str; 3] = ["5V", "3V3", "GND"];
 /// Free space between a symbol and a wire that passes it.
@@ -114,67 +115,137 @@ impl Diagram {
         // A net with two supplies is a short, and its wires should show.
         let single = |(pin, rails): (_, Vec<_>)| (rails.len() == 1).then(|| (pin, rails[0]));
         self.supplied = rails(info).into_iter().filter_map(single).collect();
+        self.place_supplies_known(info);
+    }
+
+    /// Places supply symbols using `self.supplied` (already populated from topology).
+    pub(super) fn place_supplies_known(&mut self, info: &Value) {
         if self.supplied.is_empty() {
             return;
         }
-        let kind = |id: &str| info["components"][id]["kind"].as_str().unwrap_or_default();
+        const CELL: f32 = 2. * REACH;
+        let cell_range = |r: Rect| {
+            (
+                (r.min.x / CELL).floor() as i32..=(r.max.x / CELL).floor() as i32,
+                (r.min.y / CELL).floor() as i32..=(r.max.y / CELL).floor() as i32,
+            )
+        };
+        let insert = |grid: &mut HashMap<(i32, i32), Vec<usize>>, r: Rect, idx: usize| {
+            let (xs, ys) = cell_range(r);
+            for cx in xs {
+                for cy in ys.clone() {
+                    grid.entry((cx, cy)).or_default().push(idx);
+                }
+            }
+        };
+
+        let kind = |id: &str| {
+            self.parts
+                .get(id)
+                .map(|part| part.kind.as_str())
+                .filter(|k| !k.is_empty())
+                .unwrap_or_else(|| info["components"][id]["kind"].as_str().unwrap_or_default())
+        };
         let wired: BTreeSet<&str> = self.wires.iter().flatten().map(String::as_str).collect();
         // Bodies, captions and symbols, the names of pins, and the pins with the start of their wires.
         let (mut taken, mut names, mut lanes) = (vec![], vec![], vec![]);
+        let mut taken_grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+        let mut names_grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+        let mut lanes_grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
         for (id, part) in &self.parts {
+            let part_kind = kind(id);
             // A pin is on the edge of its own part.
-            if kind(id) != "Junction" {
-                taken.push(part.bounds.shrink(1.));
+            if part_kind != "Junction" {
+                let r = part.bounds.shrink(1.);
+                insert(&mut taken_grid, r, taken.len());
+                taken.push(r);
             }
             if part.label.is_positive() {
-                taken.push(part.label.expand(2.));
+                let r = part.label.expand(2.);
+                insert(&mut taken_grid, r, taken.len());
+                taken.push(r);
             }
             for (pin, (at, out)) in &part.pins {
                 let label = pin.split('.').next_back().unwrap_or_default();
-                let inside = matches!(kind(id), symbol::MATRIX | symbol::OLED | symbol::LCD) || id == "uno";
-                if !inside && !matches!(kind(id), "Junction" | "Ground") {
+                let inside = matches!(part_kind, symbol::MATRIX | symbol::OLED | symbol::LCD) || id == "uno";
+                if !inside && !matches!(part_kind, "Junction" | "Ground") {
                     let size = vec2(8.4 * label.len() as f32, 14.);
-                    names.push(Rect::from_center_size(*at + geometry::name_shift(label, *out), size));
+                    let r = Rect::from_center_size(*at + geometry::name_shift(label, *out), size);
+                    insert(&mut names_grid, r, names.len());
+                    names.push(r);
                 }
                 let steps = match (wired.contains(pin.as_str()), self.supplied.contains_key(pin)) {
                     (false, _) => 0_f32,
                     (_, true) => 1.,
                     _ => 3.,
                 };
-                lanes.push((pin, *at, *out * PITCH, steps));
+                let step = *out * PITCH;
+                let r = Rect::from_two_pos(*at, *at + step * steps).expand(CLEAR + 0.5);
+                insert(&mut lanes_grid, r, lanes.len());
+                lanes.push((pin.as_str(), *at, step, steps, r));
             }
         }
         // Junctions have the most ways out, so they come last.
         let of = |pin: &str, name: &str| pin.split_once('.').is_some_and(|(id, _)| kind(id) == name);
         let mut order: Vec<_> =
-            self.supplied.iter().map(|(pin, rail)| (of(pin, "Junction"), pin, *rail)).collect();
+            self.supplied.iter().map(|(pin, rail)| (of(pin, "Junction"), pin.clone(), *rail)).collect();
         order.sort_unstable();
+        let mut taken_near = vec![];
+        let mut names_near = vec![];
+        let mut lanes_near = vec![];
         for (_, pin, rail) in order {
-            let Some(&(at, out)) = self.pins.get(pin).filter(|_| !of(pin, "Ground")) else { continue };
+            let Some(&(at, out)) = self.pins.get(&pin).filter(|_| !of(&pin, "Ground")) else { continue };
             let near = Rect::from_center_size(at, Vec2::splat(2. * REACH));
-            let taken_near: Vec<_> = taken.iter().filter(|r| near.intersects(**r)).copied().collect();
-            let names: Vec<_> = names.iter().filter(|r| near.intersects(**r)).collect();
-            let lanes: Vec<_> = lanes
-                .iter()
-                .filter(|(other, at, step, steps)| {
-                    *other != pin
-                        && near.intersects(Rect::from_two_pos(*at, *at + *step * *steps).expand(CLEAR + 0.5))
-                })
-                .collect();
+            let (xs, ys) = cell_range(near);
+            taken_near.clear();
+            names_near.clear();
+            lanes_near.clear();
+            for cx in xs {
+                for cy in ys.clone() {
+                    if let Some(bucket) = taken_grid.get(&(cx, cy)) {
+                        for &i in bucket {
+                            let r = taken[i];
+                            if near.intersects(r) {
+                                taken_near.push(r);
+                            }
+                        }
+                    }
+                    if let Some(bucket) = names_grid.get(&(cx, cy)) {
+                        for &i in bucket {
+                            let r = names[i];
+                            if near.intersects(r) {
+                                names_near.push(r);
+                            }
+                        }
+                    }
+                    if let Some(bucket) = lanes_grid.get(&(cx, cy)) {
+                        for &i in bucket {
+                            let lane = lanes[i];
+                            if lane.0 != pin && near.intersects(lane.4) {
+                                lanes_near.push(lane);
+                            }
+                        }
+                    }
+                }
+            }
             let free = |mark: &Mark, most: f32| {
                 let clear = |r: &Rect| !mark.covers.iter().any(|part| r.intersects(*part));
                 let head = mark.covers[mark.covers.len() - 1];
                 taken_near.iter().all(clear)
-                    && names.iter().all(|r| !r.intersects(head))
-                    && lanes.iter().all(|(_, at, step, steps)| {
-                        clear(&Rect::from_two_pos(*at, *at + *step * steps.min(most)).expand(CLEAR + 0.5))
+                    && names_near.iter().all(|r| !r.intersects(head))
+                    && lanes_near.iter().all(|&(_, at, step, steps, _)| {
+                        clear(&Rect::from_two_pos(at, at + step * steps.min(most)).expand(CLEAR + 0.5))
                     })
             };
             let choices = Mark::choices(rail, at, out);
             // Wires like room to turn behind the symbols of their neighbors, but can do with less.
             if let Some(mark) = [3., 1.].iter().find_map(|&most| choices.iter().find(|mark| free(mark, most))) {
-                taken.extend(mark.covers.iter().map(|part| part.expand(3.)));
-                self.marks.insert(pin.clone(), mark.clone());
+                for part in &mark.covers {
+                    let r = part.expand(3.);
+                    insert(&mut taken_grid, r, taken.len());
+                    taken.push(r);
+                }
+                self.marks.insert(pin, mark.clone());
             }
         }
         for part in self.parts.values() {

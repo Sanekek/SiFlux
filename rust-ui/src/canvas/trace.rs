@@ -25,9 +25,18 @@ impl Target {
     }
 }
 
+fn part_kind<'a>(c: &'a Canvas, id: &str) -> &'a str {
+    c.diagram
+        .parts
+        .get(id)
+        .map(|part| part.kind.as_str())
+        .filter(|k| !k.is_empty())
+        .unwrap_or_else(|| c.info["components"][id]["kind"].as_str().unwrap_or_default())
+}
+
 fn part_target(c: &Canvas, id: String) -> Target {
     // These stand for the place that their only pin is wired to.
-    let node = matches!(c.info["components"][&id]["kind"].as_str(), Some("Ground" | "Junction"));
+    let node = matches!(part_kind(c, &id), "Ground" | "Junction");
     match c.diagram.parts.get(&id).and_then(|part| part.pins.first()) {
         Some((pin, _)) if node => Target::Pin(pin.clone()),
         _ => Target::Parts(vec![id]),
@@ -45,16 +54,18 @@ fn hit(c: &Canvas, pt: Pos2, z: f32) -> Option<Target> {
     if let Some(pin) = d.mark_at(pt) {
         return Some(Target::Pin(pin.to_owned()));
     }
+    let tol = (5. / z).clamp(3., 8.);
     // Reverse paint order breaks ties at a crossing.
     c.routes
         .paths
         .iter()
         .enumerate()
         .rev()
+        .filter(|(i, _)| c.routes.bounds.get(*i).is_none_or(|b| !b.is_finite() || b.expand(tol).contains(pt)))
         .flat_map(|(i, path)| {
             path.windows(2).map(move |s| (i, Rect::from_two_pos(s[0], s[1]).distance_to_pos(pt)))
         })
-        .filter(|(_, dist)| *dist <= (5. / z).clamp(3., 8.))
+        .filter(|(_, dist)| *dist <= tol)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(i, _)| Target::Wire(i))
 }
@@ -89,9 +100,7 @@ fn reach(c: &Canvas, target: &Target) -> BTreeSet<String> {
     // A signal ends at a supply, but a resistor or fuse between them shows which one.
     let ends: Vec<_> = found.iter().filter_map(|pin| c.passed(pin)).filter(|end| !found.contains(end)).collect();
     // Where a supply pin has no room for a symbol, follow its drawn wires to the next symbol or rail.
-    let kind = |pin: &str| {
-        pin.split_once('.').and_then(|(id, _)| c.info["components"][id]["kind"].as_str()).unwrap_or_default()
-    };
+    let kind = |pin: &str| pin.split_once('.').map(|(id, _)| part_kind(c, id)).unwrap_or_default();
     let named = |pin: &str| {
         supply::RAILS.iter().any(|rail| pin.strip_prefix("uno.") == Some(*rail)) || kind(pin) == "Ground"
     };
@@ -114,9 +123,13 @@ fn reach(c: &Canvas, target: &Target) -> BTreeSet<String> {
         if matches!(target, Target::Parts(_)) {
             follow_supply(pin, &mut found);
         } else {
-            let nets = c.info["nets"].as_array().into_iter().flatten().filter_map(Value::as_array);
-            let net = nets.into_iter().find(|net| net.iter().any(|end| *end == *pin));
-            found.extend(net.into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
+            if let Some(&idx) = d.pin_net.get(&pin) {
+                found.extend(d.nets[idx].iter().cloned());
+            } else {
+                let nets = c.info["nets"].as_array().into_iter().flatten().filter_map(Value::as_array);
+                let net = nets.into_iter().find(|net| net.iter().any(|end| *end == *pin));
+                found.extend(net.into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
+            }
             found.insert(pin);
         }
     }
@@ -223,7 +236,7 @@ impl Trace {
             if age < hold {
                 ctx.request_repaint_after(Duration::from_secs_f32(hold - age));
             } else if !kept && left > 0. && (strength > 0. || shade > 0.) {
-                ctx.request_repaint();
+                crate::theme::request_animation_frame(ctx);
             } else if self.target.is_some() && age < delay {
                 ctx.request_repaint_after(Duration::from_secs_f32(delay - age));
             }
@@ -244,7 +257,7 @@ impl Trace {
                 if target.alone() { self.strength.max(self.shaded) } else { self.shaded * (1. - self.strength) };
             self.radius = self.extent * t;
             if t < 1. {
-                ctx.request_repaint();
+                crate::theme::request_animation_frame(ctx);
             }
         }
     }
@@ -278,15 +291,18 @@ impl Trace {
         };
         // The engine joins wired ground parts even without a drawn line.
         let ground = |pin: &str| {
-            pin == "uno.GND"
-                || pin.split_once('.').is_some_and(|(id, _)| c.info["components"][id]["kind"] == "Ground")
+            pin == "uno.GND" || pin.split_once('.').is_some_and(|(id, _)| part_kind(c, id) == "Ground")
         };
         let ids: BTreeMap<_, _> = d.pins.keys().enumerate().map(|(i, p)| (p, i)).collect();
         let branch = ids.len();
         let origin = branch + r.branches.len();
         let mut graph = vec![vec![]; origin + 1];
-        let mut spans = vec![];
+        let mut spans = Vec::with_capacity(d.wires.len());
         for (i, (pair, path)) in d.wires.iter().zip(&r.paths).enumerate() {
+            if alone && !pair.iter().all(lit) {
+                spans.push(vec![]);
+                continue;
+            }
             let mut a = ids[&pair[0]];
             let mut wire = vec![];
             for (k, s) in path.windows(2).enumerate() {

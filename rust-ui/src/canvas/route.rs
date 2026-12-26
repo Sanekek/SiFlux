@@ -15,20 +15,20 @@ fn distance(v: Vec2) -> f64 {
     (v.x.abs() + v.y.abs()) as f64
 }
 
-fn finish(lines: &mut Vec<f32>, a: f32, b: f32) {
+fn finish(lines: &mut Vec<f32>, a: f32, b: f32, limit: usize) {
     let (lo, hi) = (a.min(b), a.max(b));
     let mid = (a + b) / 2.;
     lines.extend([lo, hi, mid, lo - PITCH, hi + PITCH]);
     lines.sort_unstable_by(f32::total_cmp);
     lines.dedup();
     let n = lines.len();
-    if n > 80 {
+    if n > limit {
         // Retain the outside bypasses, terminals and middle track.
         lines[1..n - 1].sort_by_key(|&v| {
             if v == lo || v == hi || v == mid { 0 } else { (lo - v).max(v - hi).max(0.).to_bits() + 1 }
         });
-        lines[79] = lines[n - 1];
-        lines.truncate(80);
+        lines[limit - 1] = lines[n - 1];
+        lines.truncate(limit);
         lines.sort_unstable_by(f32::total_cmp);
     }
 }
@@ -39,9 +39,20 @@ struct Edge {
     penalty: f64,
     crossing: f64,
 }
-struct Grid {
+/// Reusable buffers for `path_with` so consecutive wire searches avoid reallocating the grid.
+#[derive(Default)]
+pub struct Scratch {
     axes: [Vec<f32>; 2],
     edges: Vec<Edge>,
+    states: Vec<(f64, u32)>,
+    queue: BinaryHeap<Reverse<(u64, u32)>>,
+    hx: Vec<f64>,
+    hy: Vec<f64>,
+}
+
+struct Grid<'a> {
+    axes: &'a [Vec<f32>; 2],
+    edges: &'a mut [Edge],
 }
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Track {
@@ -50,7 +61,7 @@ enum Track {
     Previous,
 }
 
-impl Grid {
+impl Grid<'_> {
     fn index(&self, p: Pos2) -> usize {
         2 * (self.axes[0].partition_point(|&x| x < p.x)
             + self.axes[0].len() * self.axes[1].partition_point(|&y| y < p.y))
@@ -64,6 +75,13 @@ impl Grid {
     fn visit(&mut self, area: Rect, axis: usize, mut f: impl FnMut(&mut Edge, f32, f32, f32)) {
         let along = &self.axes[axis];
         let across = &self.axes[1 - axis];
+        if area.max[1 - axis] <= across[0]
+            || area.min[1 - axis] >= across[across.len() - 1]
+            || area.max[axis] <= along[0]
+            || area.min[axis] >= along[along.len() - 1]
+        {
+            return;
+        }
         let first = along.partition_point(|&x| x <= area.min[axis]).saturating_sub(1);
         let last = along.partition_point(|&x| x < area.max[axis]).min(along.len() - 1);
         let top = across.partition_point(|&x| x <= area.min[1 - axis]);
@@ -123,71 +141,130 @@ impl Grid {
             }
         }
     }
-    fn search(&self, (start, from): Port, (end, to): Port) -> Path {
+    fn search(
+        &self,
+        (start, from): Port,
+        (end, to): Port,
+        states: &mut Vec<(f64, u32)>,
+        queue: &mut BinaryHeap<Reverse<(u64, u32)>>,
+        hx_dist: &mut Vec<f64>,
+        hy_dist: &mut Vec<f64>,
+    ) -> Path {
+        let xs = &self.axes[0];
+        let ys = &self.axes[1];
+        let w = xs.len();
+        let h_len = ys.len();
         let source = self.index(start);
         let target = self.index(end);
+        let mid = start.lerp(end, 0.5);
+
+        hx_dist.clear();
+        hx_dist.extend(xs.iter().map(|&x| (x - end.x).abs() as f64));
+        hy_dist.clear();
+        hy_dist.extend(ys.iter().map(|&y| (y - end.y).abs() as f64));
+
         // One state for each incoming axis, since a turn has its own cost.
-        let mut states = vec![(f64::INFINITY, None); self.edges.len()];
-        let mut queue = BinaryHeap::new();
-        let priority = |node: usize, cost: f64| {
-            // Non-negative finite f64 values have the same order as their bits.
-            Reverse(((cost + REUSE * distance(self.point(node) - end)).to_bits(), node))
-        };
+        states.clear();
+        states.resize(self.edges.len(), (f64::INFINITY, u32::MAX));
+        queue.clear();
+
+        let src_cell = source >> 1;
+        let src_h = REUSE * (hx_dist[src_cell % w] + hy_dist[src_cell / w]);
         for axis in 0..2 {
             if from == Vec2::ZERO || from[axis] != 0. {
-                states[source + axis].0 = 0.;
-                queue.push(priority(source + axis, 0.));
+                let node = source + axis;
+                states[node].0 = 0.;
+                queue.push(Reverse((src_h.to_bits(), node as u32)));
             }
         }
+
         let mut best = f64::INFINITY;
-        let mut finish = None;
-        while let Some(Reverse((estimate, node))) = queue.pop() {
+        let mut finish = u32::MAX;
+        let step_y = 2 * w;
+        while let Some(Reverse((estimate, node_u32))) = queue.pop() {
             if f64::from_bits(estimate) >= best {
                 break;
             }
-            let here = self.point(node);
+            let node = node_u32 as usize;
             let cost = states[node].0;
-            if estimate > priority(node, cost).0.0 {
+            let base = node & !1;
+            let cell = base >> 1;
+            let ix = cell % w;
+            let iy = cell / w;
+            let h_here = REUSE * (hx_dist[ix] + hy_dist[iy]);
+            if estimate > (cost + h_here).to_bits() {
                 continue;
             }
-            let base = node & !1;
             if base == target {
-                let total = cost + if to == Vec2::ZERO || to[node % 2] != 0. { 0. } else { BEND };
+                let total = cost + if to == Vec2::ZERO || to[node & 1] != 0. { 0. } else { BEND };
                 if total < best {
                     best = total;
-                    finish = Some(node);
+                    finish = node_u32;
                 }
                 continue;
             }
-            for axis in 0..2 {
-                let step = if axis == 0 { 2 } else { 2 * self.axes[0].len() };
-                let count = self.axes[axis].len();
-                let at = base / step % count;
-                for forward in [false, true] {
-                    if (!forward && at == 0) || (forward && at + 1 == count) {
-                        continue;
+            let hx = xs[ix];
+            let hy = ys[iy];
+            let in_axis = node & 1;
+            let turn_cost = BEND + 0.001 * ((hx - mid.x).abs() + (hy - mid.y).abs()) as f64;
+            let at_source = base == source;
+
+            // Horizontal moves (axis 0)
+            let turn_x = if in_axis == 0 { 0. } else { turn_cost };
+            let hy_d = hy_dist[iy];
+            for forward in [false, true] {
+                if (!forward && ix == 0) || (forward && ix + 1 == w) {
+                    continue;
+                }
+                let nx = if forward { ix + 1 } else { ix - 1 };
+                let next = if forward { base + 2 } else { base - 2 };
+                let dx = xs[nx] - hx;
+                if (at_source && dx * from.x < 0.) || (next == target && dx * to.x > 0.) {
+                    continue;
+                }
+                let edge = self.edges[base.min(next)];
+                let value =
+                    cost + turn_x + edge.cost + edge.crossing + (edge.rate + edge.penalty) * (dx.abs() as f64);
+                let next_node = next;
+                if value < states[next_node].0 {
+                    let est = value + REUSE * (hx_dist[nx] + hy_d);
+                    states[next_node] = (value, node_u32);
+                    if est < best {
+                        queue.push(Reverse((est.to_bits(), next_node as u32)));
                     }
-                    let next = if forward { base + step } else { base - step };
-                    let edge = self.edges[base.min(next) + axis];
-                    let delta = self.point(next) - here;
-                    if (base == source && delta.dot(from) < 0.) || (next == target && delta.dot(to) > 0.) {
-                        continue;
-                    }
-                    let turn =
-                        if node % 2 == axis { 0. } else { BEND + 0.001 * distance(here - start.lerp(end, 0.5)) };
-                    let value =
-                        cost + turn + edge.cost + edge.crossing + (edge.rate + edge.penalty) * distance(delta);
-                    if value < states[next + axis].0 {
-                        states[next + axis] = (value, Some(node));
-                        queue.push(priority(next + axis, value));
+                }
+            }
+
+            // Vertical moves (axis 1)
+            let turn_y = if in_axis == 1 { 0. } else { turn_cost };
+            let hx_d = hx_dist[ix];
+            for forward in [false, true] {
+                if (!forward && iy == 0) || (forward && iy + 1 == h_len) {
+                    continue;
+                }
+                let ny = if forward { iy + 1 } else { iy - 1 };
+                let next = if forward { base + step_y } else { base - step_y };
+                let dy = ys[ny] - hy;
+                if (at_source && dy * from.y < 0.) || (next == target && dy * to.y > 0.) {
+                    continue;
+                }
+                let edge = self.edges[base.min(next) + 1];
+                let value =
+                    cost + turn_y + edge.cost + edge.crossing + (edge.rate + edge.penalty) * (dy.abs() as f64);
+                let next_node = next + 1;
+                if value < states[next_node].0 {
+                    let est = value + REUSE * (hx_d + hy_dist[ny]);
+                    states[next_node] = (value, node_u32);
+                    if est < best {
+                        queue.push(Reverse((est.to_bits(), next_node as u32)));
                     }
                 }
             }
         }
         let mut path = Path::new();
-        while let Some(node) = finish {
-            path.push(self.point(node));
-            finish = states[node].1;
+        while finish != u32::MAX {
+            path.push(self.point(finish as usize));
+            finish = states[finish as usize].1;
         }
         path.reverse();
         path
@@ -195,13 +272,30 @@ impl Grid {
 }
 
 /// The way around `obstacles`. Wires turn at the sides of `outlines`, which are few to keep the search small.
+#[cfg(test)]
 pub fn path(
+    a: Port,
+    b: Port,
+    obstacles: &[Rect],
+    outlines: &[Rect],
+    tracks: &[(&[Pos2], bool)],
+    previous: &[Pos2],
+) -> Path {
+    let mut scratch = Scratch::default();
+    path_with(a, b, obstacles, outlines, tracks, previous, 80, &mut scratch)
+}
+
+/// Like [`path`], reusing temporary grid and heap allocations across consecutive searches.
+#[allow(clippy::too_many_arguments)]
+pub fn path_with(
     (p, dp): Port,
     (q, dq): Port,
     obstacles: &[Rect],
     outlines: &[Rect],
     tracks: &[(&[Pos2], bool)],
     previous: &[Pos2],
+    limit: usize,
+    scratch: &mut Scratch,
 ) -> Path {
     let gap = q - p;
     if distance(gap) < 2. * f64::from(PITCH) && dp == -dq && gap.dot(dp) as f64 == distance(gap) {
@@ -209,29 +303,29 @@ pub fn path(
     }
     let start = p + dp * PITCH;
     let end = q + dq * PITCH;
-    let mut axes = [vec![], vec![]];
+    scratch.axes[0].clear();
+    scratch.axes[1].clear();
     for rect in outlines {
-        for (axis, lines) in axes.iter_mut().enumerate() {
-            lines.extend([rect.min[axis], rect.max[axis]]);
-        }
+        scratch.axes[0].extend([rect.min.x, rect.max.x]);
+        scratch.axes[1].extend([rect.min.y, rect.max.y]);
     }
     for &(wire, shared) in tracks {
         for point in wire {
-            for axis in 0..2 {
-                if shared {
-                    axes[axis].push(point[axis]);
-                }
-                axes[axis].extend([point[axis] - PITCH, point[axis] + PITCH]);
+            if shared {
+                scratch.axes[0].push(point.x);
+                scratch.axes[1].push(point.y);
             }
+            scratch.axes[0].extend([point.x - PITCH, point.x + PITCH]);
+            scratch.axes[1].extend([point.y - PITCH, point.y + PITCH]);
         }
     }
     for axis in 0..2 {
-        finish(&mut axes[axis], start[axis], end[axis]);
+        finish(&mut scratch.axes[axis], start[axis], end[axis], limit);
     }
-    let mut grid = Grid {
-        edges: vec![Edge { cost: 0., rate: 1., penalty: 0., crossing: 0. }; 2 * axes[0].len() * axes[1].len()],
-        axes,
-    };
+    let edge_count = 2 * scratch.axes[0].len() * scratch.axes[1].len();
+    scratch.edges.clear();
+    scratch.edges.resize(edge_count, Edge { cost: 0., rate: 1., penalty: 0., crossing: 0. });
+    let mut grid = Grid { axes: &scratch.axes, edges: &mut scratch.edges };
     for &rect in obstacles {
         for axis in 0..2 {
             grid.visit(rect, axis, |e, _, _, _| e.cost = 1e9);
@@ -265,7 +359,14 @@ pub fn path(
             }
         }
     }
-    let points = grid.search((start, dp), (end, dq));
+    let points = grid.search(
+        (start, dp),
+        (end, dq),
+        &mut scratch.states,
+        &mut scratch.queue,
+        &mut scratch.hx,
+        &mut scratch.hy,
+    );
     simplify([p].into_iter().chain(points).chain([q]))
 }
 

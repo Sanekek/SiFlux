@@ -56,9 +56,7 @@ fn desktop() -> eframe::Result {
     let opts = eframe::NativeOptions {
         // Hidden workspaces can withhold frame callbacks while the UI
         // thread needs to answer compositor pings. Match winit's selection.
-        vsync: !["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
-            .iter()
-            .any(|key| std::env::var(key).is_ok_and(|value| !value.is_empty())),
+        vsync: !theme::wayland_no_vsync(),
         viewport: ViewportBuilder::default()
             .with_app_id("siflux")
             .with_inner_size(app.panes.layout.window)

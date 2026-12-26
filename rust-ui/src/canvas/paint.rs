@@ -99,7 +99,7 @@ impl View {
         let center = self.zero;
         let z = self.z;
         p.rect_filled(bounds, 0., PAPER);
-        let grid = 20. * z * (3. / (20. * z)).ceil();
+        let grid = GRID * z * (3. / (GRID * z)).ceil();
         let scale = p.ctx().pixels_per_point();
         if grid * scale <= 512. && bounds.is_finite() {
             let (texture, period) = grid_tile(p.ctx(), grid, scale);
@@ -1096,7 +1096,7 @@ fn dot_grid_uses_one_cached_textured_quad_across_zooms() {
 
     // Fractional zoom/DPI combinations map texels 1:1 to physical pixels with negligible spacing drift.
     for (z, scale) in [(1.076_f32, 1.25_f32), (1. / 1.12, 1.5), (0.524, 1.0), (0.151, 1.0), (0.322, 1.5)] {
-        let grid = 20. * z * (3. / (20. * z)).ceil();
+        let grid = GRID * z * (3. / (GRID * z)).ceil();
         let (_, period) = grid_tile(&ctx, grid, scale);
         let px = period * scale;
         assert!((px - px.round()).abs() < 1e-3, "z={z} scale={scale}: non-integer tile {px}");

@@ -212,7 +212,7 @@ fn group_drag_preview_cancel_and_one_step_undo() {
     assert_eq!(g, original);
     let preview = &c.preview.as_ref().unwrap().diagram;
     assert_eq!(preview.parts["r1"].mid, pos2(800., 120.));
-    assert_eq!(preview.parts["r2"].mid, pos2(800., 250.));
+    assert_eq!(preview.parts["r2"].mid, pos2(800., 260.));
     assert_eq!(preview.parts["r1"].angle, 90);
     c.cancel();
     assert!(c.preview.is_none() && c.undo.is_empty());

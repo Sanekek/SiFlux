@@ -1,7 +1,7 @@
 {
   "version": 2,
   "parts": {"uno":"AVR mega2560","LDR1":"Photoresistor","R1":"Resistor"},
-  "layout": {"uno":[325,32],"LDR1":[68,120],"R1":[68,280]},
+  "layout": {"uno":[320,30],"LDR1":[67,64],"R1":[67,184]},
   "properties": {"LDR1":{"ohms":10000},"R1":{"ohms":10000}},
   "wires": [
     ["uno.5V","LDR1.1"],["LDR1.2","uno.A15"],

@@ -286,22 +286,22 @@ fn rgb_reference() {
     // Compact Uno in fixtures/multi.json, successive elbow coordinates along alternating axes.
     // Symbols replace the wires without a path.
     let expected: &[Option<&[f32]>] = &[
-        Some(&[41., 136., 167., 416.]),
-        Some(&[41., 136.]),
+        Some(&[48., 108., 174., 420.]),
+        Some(&[48., 108., 174., 100.]),
         None,
         None,
-        Some(&[150., 162.]),
+        Some(&[157., 120.]),
         Some(&[]),
         None,
-        Some(&[19., 20., 432., 84.]),
+        Some(&[48., 234.5, 191., 160.]),
         None,
-        Some(&[613., 244., 451., 216.]),
+        Some(&[610., 248., 448., 220.]),
         None,
         None,
-        Some(&[447.5, 136.]),
+        Some(&[447., 120.]),
         Some(&[]),
-        Some(&[555., 110.]),
-        Some(&[208., 188.]),
+        Some(&[552., 108., 433.5, 100.]),
+        Some(&[208., 140.]),
         None,
     ];
     assert_eq!(canvas.routes.paths.len(), expected.len());
@@ -320,7 +320,7 @@ fn rgb_reference() {
         points.push(canvas.diagram.pins[b].0);
         assert_eq!(canvas.routes.paths[i], points, "{a} to {b}");
     }
-    assert_eq!(canvas.routes.branches, [("a.A".to_owned(), pos2(167., 136.))]);
+    assert_eq!(canvas.routes.branches, [("a.A".to_owned(), pos2(174., 108.))]);
 }
 
 #[test]
@@ -358,7 +358,7 @@ fn rgb_crossings_are_straight_and_clear_of_bends() {
             assert!(count <= 1, "{pair:?} and {:?} cross twice", d.wires[j]);
         }
     }
-    assert_eq!(crossings.len(), 2);
+    assert_eq!(crossings.len(), 4);
 }
 
 #[test]

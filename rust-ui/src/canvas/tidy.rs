@@ -1,5 +1,6 @@
 //! Corrects where an assistant put new parts: off other parts, and with their pins to what they are wired to.
 use super::{
+    GRID,
     geometry::{Diagram, Part},
     origin, rotate, symbol,
 };
@@ -8,8 +9,6 @@ use eframe::egui::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Parts move in these steps, so they stay on the grid.
-const STEP: f32 = 20.;
 /// How many steps a part may go to each side.
 const REACH: i32 = 60;
 /// Senseless circuits with more new parts stay as they are.
@@ -66,7 +65,7 @@ struct Plan<'a> {
 
 /// Where no other part may be.
 pub(super) fn areas(id: &str, part: &Part) -> [Rect; 2] {
-    let room = if id == "uno" { rotate(vec2(STEP, -1.), part.angle).abs() } else { Vec2::ZERO };
+    let room = if id == "uno" { rotate(vec2(GRID, -1.), part.angle).abs() } else { Vec2::ZERO };
     [part.bounds.shrink(1.).expand2(room), part.label.shrink(1.)]
 }
 
@@ -269,14 +268,14 @@ impl Plan<'_> {
         let mut work = self.work;
         // From near to far. The wires cannot save more than they cost now, so the search can end early.
         for way in 0..=2 * REACH {
-            let far = way as f32 * STEP;
+            let far = way as f32 * GRID;
             if work == 0 || far - stay >= best.map_or(most, |(cost, _)| cost) {
                 break;
             }
             for x in -way.min(REACH)..=way.min(REACH) {
                 let y = way - x.abs();
                 for y in if y == 0 { vec![0] } else { vec![y, -y] } {
-                    let shift = vec2(x as f32, y as f32) * STEP;
+                    let shift = vec2(x as f32, y as f32) * GRID;
                     if y.abs() > REACH
                         || own.iter().any(|(_, part)| (part.mid.to_vec2() + shift).abs().max_elem() > FAR)
                     {
@@ -324,7 +323,7 @@ mod tests {
     use super::*;
 
     fn graph(parts: Value, layout: Value, wires: Value) -> Value {
-        let mut graph = json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[61,37]},"wires":wires});
+        let mut graph = json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[60,30]},"wires":wires});
         for (key, values) in [("parts", parts), ("layout", layout)] {
             for (id, value) in values.as_object().unwrap() {
                 graph[key][id] = value.clone();

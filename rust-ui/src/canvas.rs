@@ -239,8 +239,10 @@ fn input_mode(v: &Value) -> (&'static str, &'static str) {
 fn driven_high(sample: Sample, pin: u64) -> bool {
     sample.levels & sample.outputs & (1 << pin) != 0
 }
+/// Between the points of the grid.
+const GRID: f32 = 20.;
 fn snap(p: Vec2, free: bool) -> Vec2 {
-    if free { p.round() } else { (p / 20.).round() * 20. }
+    if free { p.round() } else { (p / GRID).round() * GRID }
 }
 fn origin(g: &Value, id: &str) -> Vec2 {
     let l = &g["layout"][id];
@@ -340,6 +342,14 @@ impl Canvas {
     #[cfg(test)]
     pub fn settle_routes(&mut self) {
         while self.routes.advance(&self.diagram) {}
+    }
+    #[cfg(test)]
+    pub fn pin_at(&self, pin: &str) -> Pos2 {
+        self.diagram.pins[pin].0
+    }
+    #[cfg(test)]
+    pub fn board_size(&self) -> Vec2 {
+        self.diagram.parts["uno"].bounds.size()
     }
     #[cfg(test)]
     pub fn routed(&self) -> bool {

@@ -2,7 +2,8 @@
 use super::{supply::RAILS, *};
 
 pub(super) type Slots = BTreeMap<String, i8>;
-const PITCH: f32 = 26.;
+/// Between two pins. With the middle of the board on the grid, all its pins are.
+const PITCH: f32 = GRID;
 const MIN_ROWS: usize = 5;
 
 pub(super) fn visible(g: &Value, info: &Value) -> BTreeSet<String> {
@@ -39,8 +40,12 @@ pub(super) fn order(info: &Value, name: &str) -> (usize, u8) {
     (if name.starts_with('A') { 2 } else { 1 }, number)
 }
 
-fn pin_y(row: usize, half: Vec2) -> f32 {
-    54. - half.y + row as f32 * PITCH
+fn pin_y(row: usize) -> f32 {
+    (row as f32 - 2.) * PITCH
+}
+
+fn bottom(rows: usize) -> f32 {
+    pin_y(rows - 1) + 22.
 }
 
 // Compare orthogonal distances in board coordinates. A lead on the far side
@@ -114,11 +119,11 @@ fn arrange(
             }
         }
     }
-    let bottom = half.y + (rows - MIN_ROWS) as f32 * PITCH + crate::canvas::route::PITCH;
+    let bottom = bottom(rows) + crate::canvas::route::PITCH;
     let mut blocked = vec![[false; 2]; rows];
     for (row, exits) in blocked.iter_mut().enumerate() {
         for (col, side) in [-1., 1.].into_iter().enumerate() {
-            let pt = mid + rotate(vec2(side * half.x, pin_y(row, half)), angle);
+            let pt = mid + rotate(vec2(side * half.x, pin_y(row)), angle);
             let end = pt + rotate(vec2(side * crate::canvas::route::PITCH, 0.), angle);
             let lead = Rect::from_two_pos(pt, end).expand(6.);
             exits[col] = diagram.parts.iter().any(|(id, part)| id != "uno" && lead.intersects(part.body()));
@@ -150,7 +155,7 @@ fn arrange(
                 if blocked[row][col] {
                     cost += if peers[i].is_empty() { PITCH } else { 10_000. };
                 }
-                let y = pin_y(row, half);
+                let y = pin_y(row);
                 for &peer in &peers[i] {
                     cost += distance(f32::from(side), y, peer, half, bottom);
                 }
@@ -167,10 +172,10 @@ fn arrange(
         }
         for &(p, q) in &jumpers {
             let (s, t) = (slots[p], slots[q]);
-            let y = pin_y(s.unsigned_abs() as usize - 1, half);
+            let y = pin_y(s.unsigned_abs() as usize - 1);
             let peer = vec2(
                 f32::from(t.signum()) * (half.x + crate::canvas::route::PITCH),
-                pin_y(t.unsigned_abs() as usize - 1, half),
+                pin_y(t.unsigned_abs() as usize - 1),
             );
             cost += distance(f32::from(s.signum()), y, peer, half, bottom);
         }
@@ -197,12 +202,12 @@ pub(super) fn geometry(
 fn layout(slots: Slots, mid: Pos2, angle: u64, half: Vec2) -> (Rect, Vec<(String, crate::canvas::route::Port)>) {
     let rows = slots.values().map(|v| v.unsigned_abs() as usize).max().unwrap_or_default().max(MIN_ROWS);
     let at = |x, y| mid + rotate(vec2(x, y), angle);
-    let bounds = Rect::from_two_pos(at(-half.x, -half.y), at(half.x, half.y + (rows - MIN_ROWS) as f32 * PITCH));
+    let bounds = Rect::from_two_pos(at(-half.x, -half.y), at(half.x, bottom(rows)));
     let pins = slots
         .into_iter()
         .map(|(name, row)| {
             let side = f32::from(row.signum());
-            let pt = at(side * half.x, pin_y(row.unsigned_abs() as usize - 1, half));
+            let pt = at(side * half.x, pin_y(row.unsigned_abs() as usize - 1));
             (format!("uno.{name}"), (pt, rotate(vec2(side, 0.), angle)))
         })
         .collect();
@@ -491,7 +496,7 @@ mod tests {
             let mut g = json!({"version":2,"parts":{"uno":kind},"layout":{"uno":[0,0]},"wires":[]});
             let mut canvas = Canvas::load(&g).unwrap();
             let before = canvas.diagram.clone();
-            assert_eq!(before.parts["uno"].bounds.size(), vec2(200., 180.));
+            assert_eq!(before.parts["uno"].bounds.size(), vec2(200., 152.));
             assert_eq!(before.pins.len(), if embedded_lab::desktop::low_voltage(&kind) { 2 } else { 3 });
             let names = canvas.info["pins"]["uno"]
                 .as_array()
@@ -506,7 +511,7 @@ mod tests {
                 canvas.set_pin_visible(&mut g, name, true);
                 assert!(canvas.error.is_empty(), "{}", canvas.error);
                 let count = canvas.diagram.pins.len();
-                assert_eq!(canvas.diagram.parts["uno"].bounds.height(), if count <= 10 { 180. } else { 206. });
+                assert_eq!(canvas.diagram.parts["uno"].bounds.height(), if count <= 10 { 152. } else { 172. });
             }
             let mut sorted = names.clone();
             sorted.sort_by_key(|n| order(&canvas.info, n));
@@ -516,7 +521,7 @@ mod tests {
                 (p.x as i32, p.y as i32)
             });
             assert_eq!(displayed, sorted);
-            assert_eq!(canvas.diagram.parts["uno"].bounds.height(), 206.);
+            assert_eq!(canvas.diagram.parts["uno"].bounds.height(), 172.);
             assert_eq!(canvas.diagram.pins, Canvas::load(&g).unwrap().diagram.pins);
             canvas.execute(&mut g, Command::Undo);
             assert_eq!(canvas.diagram.parts["uno"].bounds, before.parts["uno"].bounds);
@@ -524,9 +529,23 @@ mod tests {
     }
 
     #[test]
+    fn the_pins_are_on_the_grid_if_the_board_is() {
+        for angle in [0, 90, 180, 270] {
+            let g = json!({"version":2,"parts":{"uno":"AVR mega2560"},"layout":{"uno":[60,30]},"wires":[],
+                "rotations":{"uno":angle},"board_slots":{"D2":1,"D3":2,"D4":3,"D5":4,"D6":5,"D7":6,
+                "D8":7,"D9":8,"A0":9,"5V":10,"3V3":11,"GND":12}});
+            let canvas = Canvas::load(&g).unwrap();
+            assert_eq!(canvas.diagram.pins.len(), 12);
+            for (pin, (at, _)) in &canvas.diagram.pins {
+                assert_eq!(snap(at.to_vec2(), false), at.to_vec2(), "{pin} at {angle}°");
+            }
+        }
+    }
+
+    #[test]
     fn a_growing_board_pushes_parts_away_and_keeps_an_unplaced_alias() {
         let mut g = json!({"version":2,"parts":{"uno":"AVR mega2560","j":"Junction"},
-            "layout":{"uno":[0,0],"j":[65,190]},"board_slots":{"A0":1,"D3":2,"D4":3,"D5":4,"D6":5,"D7":6,"D8":7,"D9":8,"D10":9,"D11":10},
+            "layout":{"uno":[0,0],"j":[65,158]},"board_slots":{"A0":1,"D3":2,"D4":3,"D5":4,"D6":5,"D7":6,"D8":7,"D9":8,"D10":9,"D11":10},
             "wires":[["uno.D54","j.J"]]});
         let mut canvas = Canvas::load(&g).unwrap();
         assert!(!canvas.diagram.pins.contains_key("uno.A0"));
@@ -550,15 +569,15 @@ mod tests {
             "board_slots":{"D10":-80,"D2":4,"D5":-7,"D1":51,"D53":1,"D9":3,"A15":2,"A7":-3,"A0":-2,"GND":-4,"5V":-1}});
         let old = Canvas::load(&g).unwrap();
         let pins = &old.diagram.pins;
-        assert_eq!(old.diagram.parts["uno"].bounds.height(), 206.);
+        assert_eq!(old.diagram.parts["uno"].bounds.height(), 172.);
         let rank = |pin: &str| {
             let pt = pins[&format!("uno.{pin}")].0;
             (pt.x as i32, pt.y as i32)
         };
         assert!(["D1", "D2", "D5", "D9", "D10", "D53"].map(rank).is_sorted());
         assert!(["A0", "A7", "A15"].map(rank).is_sorted());
-        assert_eq!(rank("5V").1, 54);
-        assert_eq!(rank("GND").1, 184);
+        assert_eq!(rank("5V").1, 50);
+        assert_eq!(rank("GND").1, 150);
         g["board_slots"] = json!({});
         let mut fresh = Canvas::load(&g).unwrap();
         for name in ["D53", "D1", "A7", "D5", "A0", "D2", "D10", "D9", "5V", "GND", "A15"] {
@@ -566,7 +585,7 @@ mod tests {
         }
         assert_eq!(&fresh.diagram.pins, pins);
         fresh.set_pin_visible(&mut g, "D2", false);
-        assert_eq!(fresh.diagram.parts["uno"].bounds.height(), 180.);
+        assert_eq!(fresh.diagram.parts["uno"].bounds.height(), 152.);
         fresh.execute(&mut g, Command::Undo);
         assert_eq!(&fresh.diagram.pins, pins);
     }
@@ -600,13 +619,13 @@ mod tests {
     #[test]
     fn opposing_peers_get_direct_exits_and_avoid_an_obstruction() {
         let mut g = json!({"version":2,"parts":{"uno":"AVR mega2560","l":"Junction","r":"Junction"},
-            "layout":{"uno":[0,0],"l":[-227,21],"r":[373,21]},"board_slots":{},
+            "layout":{"uno":[0,0],"l":[-227,17],"r":[373,17]},"board_slots":{},
             "wires":[["l.J","uno.D1"],["r.J","uno.D10"]]});
         let mut canvas = Canvas::load(&g).unwrap();
         while canvas.routes.advance(&canvas.diagram) {}
         assert!(canvas.routes.paths.iter().all(|p| p.len() == 2));
         g["parts"]["block"] = json!("Junction");
-        g["layout"]["block"] = json!([192, 21]);
+        g["layout"]["block"] = json!([192, 17]);
         g["wires"] = json!([["r.J", "uno.D10"]]);
         let mut canvas = Canvas::load(&g).unwrap();
         assert_eq!(canvas.diagram.pins["uno.D10"].1, -Vec2::X);

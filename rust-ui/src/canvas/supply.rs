@@ -82,7 +82,7 @@ impl Mark {
     /// room to the pin and its name, or a little less if there is no more.
     fn choices(rail: &'static str, at: Pos2, out: Vec2) -> Vec<Self> {
         let down = if rail == "GND" { Vec2::Y } else { -Vec2::Y };
-        let (side, tight) = if rail == "GND" { (18., 12.) } else { (25., 18.) };
+        let (side, tight) = if rail == "GND" { (18., 12.) } else { (25., 16.) };
         let ways = if out == Vec2::ZERO {
             vec![(down, 10.), (Vec2::X, 12.), (-Vec2::X, 12.), (-down, 10.), (down, 24.), (-down, 24.)]
         } else if out.x == 0. {
@@ -243,7 +243,10 @@ impl Diagram {
                         clear(&Rect::from_two_pos(at, at + step * steps.min(most)).expand(CLEAR + 0.5))
                     })
             };
-            let choices = Mark::choices(rail, at, out);
+            // 5V above 3V3 on the board leaves it the room.
+            let below = self.supplied.get("uno.3V3").and_then(|_| self.pins.get("uno.3V3"));
+            let close = pin == "uno.5V" && below.is_some_and(|(other, _)| (*other - at).length() < GRID + 1.);
+            let choices = &Mark::choices(rail, at, out)[usize::from(close)..];
             // Wires like room to turn behind the symbols of their neighbors, but can do with less.
             if let Some(mark) = [3., 1.].iter().find_map(|&most| choices.iter().find(|mark| free(mark, most))) {
                 for part in &mark.covers {

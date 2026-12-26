@@ -198,7 +198,7 @@ fn assistant() -> Option<(Provider, Choice)> {
 fn start(example: &str) -> Project {
     let mut project = Project::new(if example.is_empty() { "Circuit" } else { example });
     if example.is_empty() {
-        project.graph = Some(json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[61,37]},"wires":[]}));
+        project.graph = Some(json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[60,30]},"wires":[]}));
     }
     project
 }
@@ -252,13 +252,13 @@ fn flaws(graph: &Value, needs: &[(&str, usize)]) -> Vec<String> {
 #[test]
 fn instructions_fit_the_drawing() {
     let graph = json!({"version":2,"parts":{"uno":"Uno Rev3","SW1":"Pushbutton","R1":"Resistor","LED1":"LED"},
-        "layout":{"uno":[61,37],"SW1":[-165,71],"R1":[361,21],"LED1":[531,21]},
+        "layout":{"uno":[60,30],"SW1":[-173,64],"R1":[367,24],"LED1":[547,24]},
         "properties":{"R1":{"ohms":330},"LED1":{"color":"red"}},
         "wires":[["SW1.B","uno.D2"],["SW1.A","uno.GND"],["uno.D8","R1.1"],["R1.2","LED1.A"],["LED1.K","uno.GND"]]});
     let mut project = Project::new("Circuit");
     project.graph = Some(graph.clone());
     let guidance = super::context(&project, named("uno")).unwrap().1;
-    for text in ["Pushbutton SW1 at -165,71", "Resistor R1 at 361,21", "LED1 at 531,21", "x+73, y+56"] {
+    for text in ["Pushbutton SW1 at -173,64", "Resistor R1 at 367,24", "LED1 at 547,24", "x+73, y+56"] {
         assert!(guidance.contains(text), "{text}");
     }
     let middle = embedded_lab::desktop::part_offset;
@@ -270,4 +270,11 @@ fn instructions_fit_the_drawing() {
     }
     assert_eq!(middle("Potentiometer"), [73, 42]);
     assert!(flaws(&graph, &[]).is_empty());
+    let canvas = crate::canvas::Canvas::load(&graph).unwrap();
+    assert_eq!(canvas.board_size(), eframe::egui::vec2(200., 152.));
+    // Level pins have straight wires.
+    for [pin, other] in [["uno.D2", "SW1.B"], ["uno.D8", "R1.1"], ["R1.2", "LED1.A"]] {
+        assert_eq!(canvas.pin_at(pin).y, canvas.pin_at(other).y, "{pin} and {other}");
+    }
+    assert_eq!([canvas.pin_at("uno.D8").y, canvas.pin_at("uno.D2").y], [30. + 50., 30. + 90.]);
 }

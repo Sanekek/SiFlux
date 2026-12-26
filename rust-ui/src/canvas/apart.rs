@@ -7,13 +7,12 @@ use super::{
 
 /// Between two parts, so that a wire fits through.
 const GAP: f32 = 12.;
-const STEP: f32 = 20.;
 /// How many steps the search goes to each side.
 const REACH: i32 = 31;
 /// Another side has to be this much closer before the place jumps there.
 const HOLD: f32 = 40.;
 /// Up to here a place is on the same side as the last one.
-const NEAR: f32 = 3. * STEP;
+const NEAR: f32 = 3. * GRID;
 /// What a project allows for the corner of a part.
 const EDGE: f32 = 4096.;
 
@@ -133,7 +132,7 @@ impl Search {
         if self.free(Vec2::ZERO) {
             return Some(Vec2::ZERO);
         }
-        let steps = if far { &[STEP, 4. * STEP, 16. * STEP][..] } else { &[STEP] };
+        let steps = if far { &[GRID, 4. * GRID, 16. * GRID][..] } else { &[GRID] };
         let mut by = steps.iter().find_map(|step| self.grid(*step, last))?;
         if free {
             // Without the grid it goes right up to the others.
@@ -167,8 +166,8 @@ fn range(corners: impl Iterator<Item = Vec2>) -> Rect {
 /// The same way, or a shorter one if parts with these corners would leave the drawing.
 pub(super) fn inside(corners: impl Iterator<Item = Vec2>, way: Vec2) -> Vec2 {
     let over = way - range(corners).clamp(way.to_pos2()).to_vec2();
-    way - vec2(over.x.signum() * (over.x.abs() / STEP).ceil(), over.y.signum() * (over.y.abs() / STEP).ceil())
-        * STEP
+    way - vec2(over.x.signum() * (over.x.abs() / GRID).ceil(), over.y.signum() * (over.y.abs() / GRID).ceil())
+        * GRID
 }
 
 fn shift(g: &mut Value, id: &str, by: Vec2) {
@@ -458,13 +457,13 @@ mod tests {
         let (mut c, mut g) = canvas(&[("R1", "Resistor", [400, 60])]);
         let (original, board) = (g.clone(), c.diagram.parts["uno"].clone());
         hold(&mut c, "R1");
-        c.drag(&mut g, board.mid + vec2(60., 10.), false);
+        c.drag(&mut g, board.mid + vec2(80., -10.), false);
         let shown = c.preview.as_ref().unwrap();
         let ghost = shown.diagram.parts["R1"].mid;
-        assert!(shown.held[0].1.mid.distance(board.mid + vec2(60., 10.)) < 15., "it is at the pointer");
+        assert!(shown.held[0].1.mid.distance(board.mid + vec2(80., -10.)) < 15., "it is at the pointer");
         assert!(ghost.x > board.bounds.right() && ghost.x < board.bounds.right() + 100., "{ghost}");
         assert_eq!(g, original);
-        c.drag(&mut g, board.mid + vec2(60., 10.), true);
+        c.drag(&mut g, board.mid + vec2(80., -10.), true);
         assert_eq!(c.diagram.parts["R1"].mid, ghost);
         assert_eq!((stacked(&c), c.undo.len()), (vec![], 1));
         c.execute(&mut g, Command::Undo);

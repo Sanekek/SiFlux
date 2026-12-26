@@ -114,8 +114,9 @@ another to connect them, or to disconnect them again.
   the parts.
 - **Tidy up circuit**, in the **Edit** menu, places all parts again: what belongs together
   stands together, each signal leads away from the board, and the groups follow the order
-  of the pins. The board and the connections stay as they are. Undo brings back the old
-  places in one step.
+  of the pins. Where it fits, parts stand level with their pin, so the wire is straight.
+  The connections stay as they are, and the board moves at most to the next point of the
+  grid. Undo brings back the old places in one step.
 - **Colors:** GND is gray, 5V is red and 3V3 is a darker red. Signals are darker than
   the parts. A signal keeps its color behind a resistor or fuse, but two pins of the
   board never share one.

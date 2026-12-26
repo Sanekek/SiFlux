@@ -44,4 +44,5 @@ This prints the score of each circuit (lower is better) and puts a picture of it
 
 - Every edit goes through [`apart.rs`](../rust-ui/src/canvas/apart.rs), so none can put a part on another one. New ways to edit a circuit need no check of their own.
 - A dragged or new part is always drawn where it lands, with its name and wires. Where the pointer is, only a light outline without a name shows it, and only if that is somewhere else. The landing place must not jump between two sides that are about as close.
+- The middle of a part snaps to the grid of 20, and the pins of a board and of nearly all parts are whole steps from there. So a part can be level with any pin, and the wire between them is straight. Keep new symbols that way.
 - [`neat.rs`](../rust-ui/src/canvas/neat.rs) tidies up a whole circuit. It compares many arrangements by a guess and the best few by the score of their real wires. After a change, look at the pictures of `tidy_report`. It takes the same settings as `routing_report` and draws each circuit before (`-1`) and after (`-2`).

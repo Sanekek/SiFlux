@@ -732,7 +732,7 @@ impl Canvas {
             }
             let line = |color: Color32| color.lerp_to_gamma(SELECTED_SYMBOL, blue);
             let name_ink = NAME.lerp_to_gamma(SELECTED_INK, blue);
-            let pin_ink = PIN.lerp_to_gamma(SELECTED_INK.lerp_to_gamma(PAPER, 0.14), blue);
+            let pin_ink = PIN.lerp_to_gamma(SELECTED_INK.lerp_to_gamma(PAPER, 0.22), blue);
             let detail_ink = DETAIL.lerp_to_gamma(SELECTED_INK.lerp_to_gamma(PAPER, 0.25), blue);
             if selected {
                 let edge = Stroke::new((1.5 * z).max(1.5), SELECTED);
@@ -860,8 +860,7 @@ impl Canvas {
                     } else {
                         geometry::name_shift(label, *out)
                     };
-                    let small = uno && part.angle % 180 != 0
-                        || matches!(kind, symbol::MATRIX | symbol::OLED | symbol::LCD);
+                    let small = uno || matches!(kind, symbol::MATRIX | symbol::OLED | symbol::LCD);
                     let size = if small { 12. } else { 14. };
                     let ink = dim_text(
                         if added {
@@ -878,13 +877,13 @@ impl Canvas {
                         && compact
                     {
                         let angle = if part.angle % 180 == 0 { 0. } else { -std::f32::consts::FRAC_PI_2 };
-                        let size = (14. * z).max(9.).min(24. * z);
+                        let size = (12. * z).max(9.).min(24. * z);
                         let name = diagram.pin_names.get(label).map(String::as_str).unwrap_or(label);
                         let mut words = text::LayoutJob::default();
                         words.append(name, 0., TextFormat::simple(FontId::monospace(size), ink));
                         if name != label {
                             // Sketches and examples use either name. Both must fit inside the board.
-                            let small = FontId::monospace(size * if name.len() > 2 { 0.6 } else { 0.7 });
+                            let small = FontId::monospace(size * if name.len() > 2 { 0.7 } else { 0.8 });
                             let format = TextFormat {
                                 valign: Align::Center,
                                 ..TextFormat::simple(small, ink.gamma_multiply(0.6))

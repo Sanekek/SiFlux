@@ -16,8 +16,10 @@ pub const BUTTON_BORDER: Stroke = Stroke { width: 1., color: rgb(0x454649) };
 pub const SIM: Color32 = rgb(0x8fa8ff);
 /// The line below a search in use, darker than its [`SIM`] icon.
 const SEARCH_LINE: Color32 = rgb(0x7389d6);
-/// The texts of a circuit: what a part or pin of the board is called, and the rest, which is less important.
+/// The texts of a circuit: what a part or a supply of the board is called, the other pins of the board, and the
+/// rest, which is less important.
 pub const NAME: Color32 = rgb(0xcbced3);
+pub const PIN: Color32 = rgb(0xaeb2b9);
 pub const DETAIL: Color32 = rgb(0x8b9098);
 /// Around selected parts, inside of that, for their texts and for their symbols, which are almost white.
 pub const SELECTED: Color32 = rgb(0x3d8bff);

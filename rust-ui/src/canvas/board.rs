@@ -5,6 +5,10 @@ pub(super) type Slots = BTreeMap<String, i8>;
 /// Between two pins. With the middle of the board on the grid, all its pins are.
 const PITCH: f32 = GRID;
 const MIN_ROWS: usize = 5;
+/// The top of the board and the ends of its pins, from the point that it turns around.
+const TOP: f32 = -90.;
+const LEFT: f32 = -100.;
+const RIGHT: f32 = 80.;
 
 pub(super) fn visible(g: &Value, info: &Value) -> BTreeSet<String> {
     // The keys of old manual placements still express which unused pins to show.
@@ -44,19 +48,24 @@ fn pin_y(row: usize) -> f32 {
     (row as f32 - 2.) * PITCH
 }
 
+/// Where the pins of this side end.
+fn edge(side: f32) -> f32 {
+    if side < 0. { LEFT } else { RIGHT }
+}
+
 fn bottom(rows: usize) -> f32 {
     pin_y(rows - 1) + 22.
 }
 
 // Compare orthogonal distances in board coordinates. A lead on the far side
 // must clear the top or bottom before it can come back around the body.
-fn distance(side: f32, y: f32, peer: Vec2, half: Vec2, bottom: f32) -> f32 {
-    let x = half.x + crate::canvas::route::PITCH;
+fn distance(side: f32, y: f32, peer: Vec2, bottom: f32) -> f32 {
+    let x = edge(side).abs() + crate::canvas::route::PITCH;
     let dx = side * peer.x - x;
     let dy = if dx >= 0. {
         (peer.y - y).abs()
     } else {
-        let top = -half.y - crate::canvas::route::PITCH;
+        let top = TOP - crate::canvas::route::PITCH;
         (y - top + (peer.y - top).abs()).min(bottom - y + (peer.y - bottom).abs())
     };
     dx.abs() + dy
@@ -84,15 +93,7 @@ fn splits([supplies, digital, analog, ground]: [usize; 4], rows: usize) -> Vec<[
     choices
 }
 
-fn arrange(
-    names: &BTreeSet<String>,
-    g: &Value,
-    info: &Value,
-    diagram: &Diagram,
-    mid: Pos2,
-    angle: u64,
-    half: Vec2,
-) -> Slots {
+fn arrange(names: &BTreeSet<String>, g: &Value, info: &Value, diagram: &Diagram, mid: Pos2, angle: u64) -> Slots {
     let rows = names.len().div_ceil(2).max(MIN_ROWS);
     let mut groups = [vec![], vec![], vec![], vec![]];
     let mut pins: Vec<_> = names.iter().map(String::as_str).collect();
@@ -123,7 +124,7 @@ fn arrange(
     let mut blocked = vec![[false; 2]; rows];
     for (row, exits) in blocked.iter_mut().enumerate() {
         for (col, side) in [-1., 1.].into_iter().enumerate() {
-            let pt = mid + rotate(vec2(side * half.x, pin_y(row)), angle);
+            let pt = mid + rotate(vec2(edge(side), pin_y(row)), angle);
             let end = pt + rotate(vec2(side * crate::canvas::route::PITCH, 0.), angle);
             let lead = Rect::from_two_pos(pt, end).expand(6.);
             exits[col] = diagram.parts.iter().any(|(id, part)| id != "uno" && lead.intersects(part.body()));
@@ -157,11 +158,11 @@ fn arrange(
                 }
                 let y = pin_y(row);
                 for &peer in &peers[i] {
-                    cost += distance(f32::from(side), y, peer, half, bottom);
+                    cost += distance(f32::from(side), y, peer, bottom);
                 }
                 // Reversed destinations on the same edge tend to cross.
                 if let [peer] = peers[i].as_slice()
-                    && peer.x * f32::from(side) > half.x
+                    && peer.x * f32::from(side) > edge(f32::from(side)).abs()
                 {
                     if last.is_some_and(|prev| prev > peer.y) {
                         cost += PITCH;
@@ -174,10 +175,10 @@ fn arrange(
             let (s, t) = (slots[p], slots[q]);
             let y = pin_y(s.unsigned_abs() as usize - 1);
             let peer = vec2(
-                f32::from(t.signum()) * (half.x + crate::canvas::route::PITCH),
+                edge(f32::from(t.signum())) + f32::from(t.signum()) * crate::canvas::route::PITCH,
                 pin_y(t.unsigned_abs() as usize - 1),
             );
-            cost += distance(f32::from(s.signum()), y, peer, half, bottom);
+            cost += distance(f32::from(s.signum()), y, peer, bottom);
         }
         if cost < best {
             best = cost;
@@ -194,20 +195,19 @@ pub(super) fn geometry(
     mid: Pos2,
     angle: u64,
 ) -> (Rect, Vec<(String, crate::canvas::route::Port)>) {
-    let half = symbol::offset(g["parts"]["uno"].as_str().unwrap_or_default());
-    let slots = arrange(&visible(g, info), g, info, diagram, mid, angle, half);
-    layout(slots, mid, angle, half)
+    let slots = arrange(&visible(g, info), g, info, diagram, mid, angle);
+    layout(slots, mid, angle)
 }
 
-fn layout(slots: Slots, mid: Pos2, angle: u64, half: Vec2) -> (Rect, Vec<(String, crate::canvas::route::Port)>) {
+fn layout(slots: Slots, mid: Pos2, angle: u64) -> (Rect, Vec<(String, crate::canvas::route::Port)>) {
     let rows = slots.values().map(|v| v.unsigned_abs() as usize).max().unwrap_or_default().max(MIN_ROWS);
     let at = |x, y| mid + rotate(vec2(x, y), angle);
-    let bounds = Rect::from_two_pos(at(-half.x, -half.y), at(half.x, bottom(rows)));
+    let bounds = Rect::from_two_pos(at(LEFT, TOP), at(RIGHT, bottom(rows)));
     let pins = slots
         .into_iter()
         .map(|(name, row)| {
             let side = f32::from(row.signum());
-            let pt = at(side * half.x, pin_y(row.unsigned_abs() as usize - 1));
+            let pt = at(edge(side), pin_y(row.unsigned_abs() as usize - 1));
             (format!("uno.{name}"), (pt, rotate(vec2(side, 0.), angle)))
         })
         .collect();
@@ -261,12 +261,11 @@ pub(super) fn draw(p: &Painter, view: paint::View, part: &geometry::Part, kind: 
     let ink = NAME.lerp_to_gamma(SELECTED_INK, blue);
     let line = rgb(0xa5afb8).lerp_to_gamma(SELECTED_SYMBOL, blue);
     let z = view.z;
-    let half = symbol::offset(kind);
     let pt = |x, y| view.point(part.mid + rotate(vec2(x, y), part.angle));
     let inset = rotate(vec2(18., 0.), part.angle).abs();
     let body = view.rect(part.bounds.shrink2(inset));
     p.rect(body, 0., rgb(0x1d1f22), Stroke::new(1.5 * z, line), StrokeKind::Middle);
-    let header = Rect::from_two_pos(pt(-half.x + 19., 1. - half.y), pt(half.x - 19., 37. - half.y));
+    let header = Rect::from_two_pos(pt(LEFT + 19., TOP + 1.), pt(RIGHT - 19., TOP + 37.));
     p.rect_filled(header, 0., rgb(0x2b2f34));
     let vertical = !part.angle.is_multiple_of(180);
     let angle = if vertical { -std::f32::consts::FRAC_PI_2 } else { 0. };
@@ -430,8 +429,7 @@ impl Picker {
 impl Canvas {
     pub(super) fn arrange_pins(&self, names: &BTreeSet<String>, g: &Value) -> Slots {
         let board = &self.diagram.parts["uno"];
-        let half = symbol::offset(g["parts"]["uno"].as_str().unwrap_or_default());
-        arrange(names, g, &self.info, &self.diagram, board.mid, board.angle, half)
+        arrange(names, g, &self.info, &self.diagram, board.mid, board.angle)
     }
 
     pub(super) fn set_pin_visible(&mut self, g: &mut Value, name: &str, show: bool) {
@@ -496,7 +494,7 @@ mod tests {
             let mut g = json!({"version":2,"parts":{"uno":kind},"layout":{"uno":[0,0]},"wires":[]});
             let mut canvas = Canvas::load(&g).unwrap();
             let before = canvas.diagram.clone();
-            assert_eq!(before.parts["uno"].bounds.size(), vec2(200., 152.));
+            assert_eq!(before.parts["uno"].bounds.size(), vec2(180., 152.));
             assert_eq!(before.pins.len(), if embedded_lab::desktop::low_voltage(&kind) { 2 } else { 3 });
             let names = canvas.info["pins"]["uno"]
                 .as_array()

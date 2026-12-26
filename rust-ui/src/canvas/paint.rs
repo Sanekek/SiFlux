@@ -732,6 +732,7 @@ impl Canvas {
             }
             let line = |color: Color32| color.lerp_to_gamma(SELECTED_SYMBOL, blue);
             let name_ink = NAME.lerp_to_gamma(SELECTED_INK, blue);
+            let pin_ink = PIN.lerp_to_gamma(SELECTED_INK.lerp_to_gamma(PAPER, 0.14), blue);
             let detail_ink = DETAIL.lerp_to_gamma(SELECTED_INK.lerp_to_gamma(PAPER, 0.25), blue);
             if selected {
                 let edge = Stroke::new((1.5 * z).max(1.5), SELECTED);
@@ -866,7 +867,7 @@ impl Canvas {
                         if added {
                             TEAL
                         } else if uno {
-                            name_ink
+                            if supply::RAILS.contains(&label) { name_ink } else { pin_ink }
                         } else {
                             detail_ink
                         },
@@ -1191,6 +1192,25 @@ fn pin_names_that_the_symbol_explains_show_only_up_close() {
     };
     assert_eq!(shown(1.1), [false, false, false, false, true, true]);
     assert_eq!(shown(1.7), [true; 6]);
+}
+
+#[test]
+fn supplies_of_the_board_are_brighter_than_its_other_pins() {
+    let g = json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[0,0]},"wires":[],
+        "board_slots":{"5V":1,"3V3":2,"GND":3,"D2":4,"A0":5}});
+    let c = Canvas::load(&g).unwrap();
+    let output = Context::default().run(RawInput::default(), |ctx| {
+        let view = View { bounds: Rect::EVERYTHING, z: 1., zero: Pos2::ZERO };
+        c.render(&ctx.debug_painter(), view, None, None, None);
+    });
+    let shown = |name: &str| {
+        let mut texts = output.shapes.iter().filter_map(|s| match &s.shape {
+            Shape::Text(text) if text.galley.text() == name => Some(text.galley.job.sections[0].format.color),
+            _ => None,
+        });
+        texts.next()
+    };
+    assert_eq!(["5V", "3V3", "GND", "D2", "A0"].map(shown), [NAME, NAME, NAME, PIN, PIN].map(Some));
 }
 
 #[test]

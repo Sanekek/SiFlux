@@ -148,13 +148,6 @@ pub enum Signal {
     Bad(f32),
 }
 
-impl Panel {
-    /// The panel command that leaves every contact as it starts.
-    pub fn initial(&self) -> u128 {
-        self.inputs.values().filter(|c| c.closed).fold(0, |mask, c| mask | 1 << (c.pin + 2))
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Sketch {
@@ -170,16 +163,9 @@ pub(crate) struct Sketch {
     /// Build with debug information, so that the live simulation can stop at lines.
     #[serde(default)]
     pub debug: bool,
-    pub probe: Option<u8>,
     pub circuit: Option<Value>,
     #[serde(skip)]
     pub panel: Option<Panel>,
-}
-
-// Probe 0 historically means observe without a pulse.
-pub const PULSE_D0: u8 = u8::MAX;
-pub(crate) fn probe_pin(n: u8) -> u8 {
-    if n == PULSE_D0 { 0 } else { n }
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -197,8 +183,6 @@ pub use crate::live::{can_check, can_simulate, check_pin};
 impl Sketch {
     pub(crate) fn parse(input: &[u8]) -> Result<Self> {
         let mut sketch: Sketch = serde_json::from_slice(input)?;
-        let count = crate::design::gpio_count(sketch.board.id);
-        let esp = crate::design::chip_gpio(sketch.board.id);
         if let Some(graph) = &sketch.circuit {
             let profile = if graph["version"] == 1 {
                 Some("uno")
@@ -212,8 +196,8 @@ impl Sketch {
         if sketch.simulate && !can_simulate(sketch.board.id) {
             return Err(crate::live::NO_SIMULATOR.into());
         }
-        if sketch.live && (!sketch.simulate || sketch.probe.is_some()) {
-            return Err("live simulation requires simulation without pin sampling".into());
+        if sketch.live && !sketch.simulate {
+            return Err("A live run needs the simulator. Set simulate to true.".into());
         }
         if sketch.debug && !sketch.live {
             return Err("The debugger needs a live simulation. Use Run.".into());
@@ -225,17 +209,6 @@ impl Sketch {
         }
         if sketch.debug && sketch.circuit.as_ref().is_some_and(|c| c["version"] == 1) {
             return Err("The fixed button kit cannot stop at lines. Remove the breakpoints to run it.".into());
-        }
-        if let Some(pin) = sketch.probe
-            && (!sketch.simulate
-                || pin != 0
-                    && !match esp {
-                        Some((valid, _)) => probe_pin(pin) < 64 && valid & (1 << probe_pin(pin)) != 0,
-                        None => probe_pin(pin) < count.unwrap_or_default(),
-                    }
-                || sketch.circuit.as_ref().is_some_and(|c| c["version"] != 2))
-        {
-            return Err("pin sampling requires a plain sketch or custom simulation".into());
         }
         // Some file systems do not tell these apart: `K`, `k` and the Kelvin sign, or `s` and the long one.
         let same = |name: &str| name.to_uppercase().to_lowercase();
@@ -454,17 +427,12 @@ fn prepared(input: &[u8]) -> Result<(Sketch, Option<crate::circuit::Graph>)> {
                 graph.normalize()?;
                 return Ok((sketch, Some(graph)));
             }
-            None if sketch.probe.is_some() || sketch.live => sketch.panel = Some(Panel::default()),
+            None if sketch.live => sketch.panel = Some(Panel::default()),
             None if !can_check(sketch.board.id, false) => {
                 return Err("The check of a sketch without wiring watches GPIO13, which is not pin 13 of this board. Add wiring, or use Run.".into());
             }
             None => (),
         }
-    }
-    if let Some(pin @ 1..) = sketch.probe
-        && !sketch.panel.as_ref().is_some_and(|p| p.inputs.values().any(|c| c.pin == probe_pin(pin)))
-    {
-        return Err("choose a wired digital contact for the pin test".into());
     }
     Ok((sketch, None))
 }

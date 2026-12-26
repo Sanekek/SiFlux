@@ -474,11 +474,11 @@ impl App {
             self.report(r)
         }
     }
-    pub fn ask_build(&mut self, ctx: &Context, simulate: bool, probe: Option<u8>) {
+    pub fn ask_build(&mut self, ctx: &Context, simulate: bool) {
         if !self.finish_fields() {
             return;
         }
-        let snapshot = self.project.snapshot(self.board(), simulate, probe);
+        let snapshot = self.project.snapshot(self.board(), simulate);
         self.begin_snapshot(ctx, snapshot);
     }
     pub fn run_live(&mut self, ctx: &Context, debug: Option<Launch>) {
@@ -601,7 +601,7 @@ impl App {
             self.go_along(back)
         } else if idle && ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F5)) {
             self.use_simulator();
-            self.ask_build(ctx, true, None)
+            self.ask_build(ctx, true)
         } else if idle && ctx.input(|i| i.key_pressed(Key::F5)) {
             self.use_simulator();
             self.ask_build_live(ctx)
@@ -624,7 +624,7 @@ impl App {
                 self.ask_debug(ctx, Some(step));
             }
         } else if idle && plain(Key::B) {
-            self.ask_build(ctx, false, None)
+            self.ask_build(ctx, false)
         } else if ctx.input(|i| i.key_pressed(Key::Escape))
             && !Popup::is_any_open(ctx)
             && !self.agent.usage.is_open()
@@ -690,7 +690,7 @@ impl eframe::App for App {
             } else if self.monitor.live_plain {
                 self.ask_build_live(ctx);
             } else {
-                self.ask_build(ctx, true, None);
+                self.ask_build(ctx, true);
             }
         }
         if running && !self.monitor.busy() {

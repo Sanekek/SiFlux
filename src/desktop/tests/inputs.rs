@@ -62,23 +62,13 @@ fn firmware_esp_adc_c6() -> Result<()> {
 }
 
 fn firmware_esp_adc(board: Board) -> Result<()> {
-    let tools = live::esp_wiring_tools()?;
     let (graph, a, b) = esp_divider(board.id);
     let [a, b] = [a, b].map(|pin| written(board.id, pin));
     let source = format!(
         "void setup(){{Serial.begin(115200);int x=analogRead({a});int y=analogRead({b});Serial.printf(\"ADC=%d,%d!\\n\",x,y);}} void loop(){{delay(10);}}"
     );
-    let (sketch, _) = prepared(&serde_json::to_vec(
-        &json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"probe":0,"circuit":graph}),
-    )?)?;
-    let control = Control { diagnostics: Some(Default::default()), ..Default::default() };
-    let result = tools.desktop(&control, &sketch);
-    eprintln!("{} {}", board.id, control.diagnostics.unwrap().into_inner().unwrap());
-    let result = result?;
-    let uart: Vec<u8> = serde_json::from_value(result["probe"]["uart"].clone())?;
-    let uart = String::from_utf8_lossy(&uart);
-    eprintln!("{} {} {uart}", board.id, result["run"]);
-    assert!(uart.contains(if board.id == "esp32s2" { "ADC=4096,2048!" } else { "ADC=2048,1024!" }));
+    let request = json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"circuit":graph});
+    play(&request, 0, 0, &[], if board.id == "esp32s2" { "ADC=4096,2048!" } else { "ADC=2048,1024!" });
     Ok(())
 }
 
@@ -119,21 +109,15 @@ fn esp_adc_selection_and_bounds() -> Result<()> {
 #[test]
 #[ignore = "simulator esp32: ADC wiring faults"]
 fn esp_adc_failures() -> Result<()> {
-    let tools = live::esp_wiring_tools()?;
     let (graph, _, _) = esp_divider("esp32s3");
     for (body, reason) in [
         ("pinMode(1,OUTPUT);", "ADC input configured as output"),
         ("analogRead(2);", "ADC1 channel 1 is not connected"),
     ] {
         let source = format!("void setup(){{{body}}} void loop(){{delay(1);}}");
-        let (sketch, _) = prepared(&serde_json::to_vec(
-            &json!({"board":"esp32s3","source":source,"tabs":{},"simulate":true,"probe":0,"circuit":graph}),
-        )?)?;
-        let control = Control { diagnostics: Some(Default::default()), ..Default::default() };
-        let result = tools.desktop(&control, &sketch);
-        let log = control.diagnostics.unwrap().into_inner().unwrap();
-        eprintln!("{log}");
-        assert!(result.is_err() && log.contains(reason), "{result:?}");
+        let request = json!({"board":"esp32s3","source":source,"tabs":{},"simulate":true,"circuit":graph});
+        let error = failure(&request);
+        assert!(error.contains(reason), "{error}");
     }
     Ok(())
 }
@@ -236,30 +220,21 @@ fn avr_adc_plans() {
 }
 
 pub(super) fn firmware_avr_adc(board: Board) -> Result<()> {
-    let tools = live::wiring_test_tools()?;
     let (graph, count, reference) = adc_graph(board);
     let serial = if matches!(board.id, "leonardo" | "micro") { "Serial1" } else { "Serial" };
     let source = format!(
         "void setup(){{{serial}.begin(9600);for(int i=0;i<{count};i++){serial}.println(analogRead(A0+i));}} void loop(){{}}"
     );
-    let (sketch, _) = prepared(&serde_json::to_vec(
-        &json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"probe":0,"circuit":graph}),
-    )?)?;
-    let control = Control { diagnostics: Some(Default::default()), ..Default::default() };
-    let result = tools.desktop(&control, &sketch);
-    eprintln!("{} {}", board.id, control.diagnostics.unwrap().into_inner().unwrap());
-    let result = result?;
     let expected: String =
         (1..=count as u32).map(|i| format!("{}\r\n", (200 * i * 1024 / reference).min(1023))).collect();
-    assert_eq!(result["probe"]["uart"], json!(expected.as_bytes()), "{} {:?}", board.id, result["probe"]["uart"]);
-    eprintln!("{} verified {count} inputs at {reference} mV {}", board.id, result["run"]);
+    let request = json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"circuit":graph});
+    assert_eq!(play(&request, 0, 0, &[], &expected).1, expected, "{}", board.id);
     Ok(())
 }
 
 #[test]
 #[ignore = "simulator avr: ADC examples and faults"]
 fn firmware_adc_examples() -> Result<()> {
-    let tools = live::wiring_test_tools()?;
     for (board, code, reason) in [
         ("mega2560", "pinMode(69, OUTPUT);", "high-impedance"),
         ("micro", "pinMode(12, INPUT_PULLUP);", "high-impedance"),
@@ -272,13 +247,11 @@ fn firmware_adc_examples() -> Result<()> {
         };
         let graph = json!({"version":2,"parts":{"uno":wiring_kind(board)},"layout":{"uno":[0,0]},"wires":[[format!("uno.A{pin}"),"uno.GND"]]});
         let source = format!("void setup(){{{code}}} void loop(){{}}");
-        let (sketch, _) = prepared(&serde_json::to_vec(
-            &json!({"board":board,"source":source,"tabs":{},"simulate":true,"probe":0,"circuit":graph}),
-        )?)?;
-        let control = Control { diagnostics: Some(Default::default()), ..Default::default() };
-        let result = tools.desktop(&control, &sketch);
-        assert!(result.as_ref().is_err_and(|e| e.to_string().contains(reason)), "{board} {result:?}");
+        let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"circuit":graph});
+        let error = failure(&request);
+        assert!(error.contains(reason), "{board} {error}");
     }
+    let tools = live::wiring_test_tools()?;
     for (board, id) in [("mega2560", "LDR1"), ("leonardo", "RV1"), ("fio", "RV1")] {
         let (source, bytes) = if id == "LDR1" {
             (include_str!("../../../fixtures/avr-light.ino"), include_str!("../../../fixtures/avr-light.json"))
@@ -407,8 +380,6 @@ fn esp_boards(chip: u16) -> impl Iterator<Item = Board> {
 
 pub(super) fn firmware_input_modes(board: Board) -> Result<()> {
     let esp = crate::design::esp_gpio(board.id).is_some();
-    let tools = if esp { live::esp_wiring_tools()? } else { live::wiring_test_tools()? };
-    let prefix = if esp { "GPIO" } else { "D" };
     let mode = if esp { "INPUT_PULLDOWN" } else { "INPUT" };
     let mut cases = vec![("INPUT_PULLUP", mode, None)];
     if matches!(board.id, "uno" | "esp32") {
@@ -427,31 +398,16 @@ pub(super) fn firmware_input_modes(board: Board) -> Result<()> {
         let source = format!(
             "void setup() {{pinMode({a},{up});pinMode({b},{down});pinMode({lamp},OUTPUT);}}\nvoid loop() {{digitalWrite({lamp},digitalRead({a}) && digitalRead({b}));delay(1);}}"
         );
-        let (sketch, _) = prepared(&serde_json::to_vec(
-            &json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"probe":pins[1],"circuit":mixed(board.id,!esp)}),
-        )?)?;
-        let control = Control { diagnostics: Some(Default::default()), ..Default::default() };
-        let result = tools.desktop(&control, &sketch);
-        let log = control.diagnostics.unwrap().into_inner().unwrap();
-        eprintln!("{} {up} {down} {log}", board.id);
+        let request =
+            json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"circuit":mixed(board.id,!esp)});
         if let Some(reason) = expected {
-            let error = result.err().map(|e| e.to_string()).unwrap_or_default();
-            assert!(error.contains(reason) || log.contains(reason), "{error}");
+            let error = failure(&request);
+            assert!(error.contains(reason), "{error}");
             continue;
         }
-        let value = result?;
-        eprintln!("{}", value["run"]);
-        for pin in pins {
-            let states = value["probe"]["pins"][format!("{prefix}{pin}")]["samples"].as_array().unwrap();
-            eprintln!("{prefix}{pin} {states:?}");
-            let levels = states.iter().filter(|s| s[1] == (pin == pins[2])).map(|s| s[2] == true);
-            let levels = levels.collect::<Vec<_>>();
-            if pin == pins[0] {
-                assert_eq!(levels.last(), Some(&true));
-            } else {
-                assert!(levels.ends_with(&[false, true, false]), "{states:?}");
-            }
-        }
+        let [up, down, lamp] = pins.map(|pin| bits([pin]));
+        let steps = [(0, up), (down, up | down | lamp), (0, up)];
+        play(&request, up | down | lamp, lamp, &steps, "");
     }
     Ok(())
 }

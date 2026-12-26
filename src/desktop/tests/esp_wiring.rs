@@ -1,6 +1,5 @@
 use super::*;
 use crate::design::tests::{usable, written};
-use std::time::{Duration, Instant};
 fn esp_circuit(board: &str, input: u8, output: u8) -> Value {
     json!({"version":2,"parts":{"uno":wiring_kind(board),"sw":"Pushbutton","led":"LED","r":"Resistor","pull":"Resistor"},
     "layout":{"uno":[0,0],"sw":[300,0],"led":[300,100],"r":[300,200],"pull":[300,300]},
@@ -14,21 +13,13 @@ fn esp_snapshots_validate_banks_rails_contacts_and_board_identity() {
     for board in crate::boards::fixed().filter(|b| b.family() == Family::Esp32) {
         let (valid, outputs) = crate::design::esp_gpio(board.id).unwrap();
         let input = 63 - valid.leading_zeros() as u8;
-        // Two more pins. GPIO0 has another number in a request, because 0 stands for no pin.
         let [low, other] = usable(board.id, [0, 4]);
-        let numbered = |pin| if pin == 0 { PULSE_D0 } else { pin };
-        let graph = esp_circuit(board.id, input, low);
-        let mut request =
-            json!({"board":board.id,"source":"","tabs":{},"simulate":true,"probe":input,"circuit":graph});
+        let mut request = json!({"board":board.id,"source":"","tabs":{},"simulate":true,"circuit":esp_circuit(board.id, input, low)});
         let check = |v: &Value| simulator_requirement(v.to_string().as_bytes());
         assert_eq!(check(&request).unwrap(), Requirement::Esp);
-        request["probe"] = json!(numbered(low));
-        assert!(check(&request).is_err());
-        request["probe"] = json!(0);
         request["circuit"] = esp_circuit(board.id, low, input);
         assert_eq!(check(&request).is_ok(), outputs & (1 << input) != 0);
         request["circuit"] = esp_circuit(board.id, low, other);
-        request["probe"] = json!(numbered(low));
         assert_eq!(check(&request).unwrap(), Requirement::Esp);
         request["circuit"]["wires"][3][1] = json!("uno.5V");
         assert!(check(&request).is_err());
@@ -38,7 +29,7 @@ fn esp_snapshots_validate_banks_rails_contacts_and_board_identity() {
             request["circuit"][key].as_object_mut().unwrap().remove("pull");
         }
         assert_eq!(check(&request).unwrap(), Requirement::Esp);
-        request["circuit"] = graph;
+        request["circuit"] = esp_circuit(board.id, input, low);
         request["board"] = json!("uno");
         assert!(check(&request).is_err());
     }
@@ -80,7 +71,6 @@ fn esp_wiring_c6() -> Result<()> {
 }
 
 fn esp_wiring(chip: u16) -> Result<()> {
-    let tools = live::esp_wiring_tools()?;
     for board in crate::boards::fixed().filter(|b| matches!(b.pins, crate::boards::Pins::Esp32(n, _) if n == chip))
     {
         // The last one can be an output, for the direction conflict.
@@ -101,34 +91,15 @@ fn esp_wiring(chip: u16) -> Result<()> {
             let source = format!(
                 "void setup() {{ pinMode({read},{mode}); pinMode({write},OUTPUT); Serial.begin(115200); Serial.println(\"ESP contact\"); }}\nvoid loop() {{ digitalWrite({write},!digitalRead({read})); delay(1); }}"
             );
-            // 0 only observes.
-            let probe = if contact == 0 { crate::desktop::PULSE_D0 } else { contact };
-            let (sketch, _) = prepared(&serde_json::to_vec(
-                &json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"probe":probe,"circuit":circuit}),
-            )?)?;
-            let control = Control { diagnostics: Some(Default::default()), ..Default::default() };
-            let result = tools.desktop(&control, &sketch);
-            let log = control.diagnostics.unwrap().into_inner().unwrap();
-            eprintln!("{} {mode} {log}", board.id);
+            let request = json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"circuit":circuit});
             if mode == "OUTPUT" {
-                assert!(result.is_err() && log.contains(&format!("Driver conflict on GPIO{both}")), "{result:?}");
+                let error = failure(&request);
+                assert!(error.contains(&format!("Driver conflict on GPIO{both}")), "{} {error}", board.id);
                 continue;
             }
-            let value = result?;
-            let probe = &value["probe"];
-            let uart: Vec<u8> = serde_json::from_value(probe["uart"].clone())?;
-            eprintln!("{} {}", value["run"], String::from_utf8_lossy(&uart));
-            assert!(String::from_utf8_lossy(&uart).contains("ESP contact"));
-            assert_eq!(
-                probe["pins"].as_object().unwrap().len(),
-                crate::design::chip_gpio(board.id).unwrap().0.count_ones() as usize
-            );
-            for (pin, driven) in [(input, false), (output, true)] {
-                let states = probe["pins"][format!("GPIO{pin}")]["samples"].as_array().unwrap();
-                eprintln!("GPIO{pin} {states:?}");
-                let levels = states.iter().filter(|v| v[1] == driven).map(|v| v[2] == true).collect::<Vec<_>>();
-                assert!(levels.ends_with(&[!driven, driven, !driven]), "{states:?}");
-            }
+            let (contact, lamp) = (bits([input]), bits([output]));
+            let steps = [(0, contact), (contact, lamp), (0, contact)];
+            play(&request, contact | lamp, lamp, &steps, "ESP contact");
         }
     }
     Ok(())
@@ -198,13 +169,8 @@ fn live_plain_sketch_validation_and_requirements() {
             assert_eq!(req, Requirement::Avr, "{}", board.id);
         }
     }
-    // Reject live without simulate or combined with probe.
-    for bad in [
-        json!({"board":"esp32","source":"","tabs":{},"simulate":false,"live":true}),
-        json!({"board":"esp32","source":"","tabs":{},"simulate":true,"live":true,"probe":0}),
-    ] {
-        assert!(Sketch::parse(&serde_json::to_vec(&bad).unwrap()).is_err(), "{bad}");
-    }
+    let bad = json!({"board":"esp32","source":"","tabs":{},"simulate":false,"live":true});
+    assert!(Sketch::parse(bad.to_string().as_bytes()).is_err());
 }
 
 #[test]

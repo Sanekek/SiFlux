@@ -270,10 +270,9 @@ pub(super) fn run(
 ) -> Result<()> {
     let machine = machine(sketch.board.id).ok_or("Unsupported ESP board")?;
     let panel = sketch.panel.is_some();
-    let live_interactive = panel && sketch.probe.is_none();
     let mode = uart_mode(machine);
-    let bidirectional = live_interactive && mode != EspUartMode::TxOnly;
-    let seconds = if live_interactive { 300 } else { 30 };
+    let bidirectional = panel && mode != EspUartMode::TxOnly;
+    let seconds = if panel { 300 } else { 30 };
     let deadline = Instant::now() + Duration::from_secs(seconds);
     if preflight(root, machine, panel)? != pins {
         return Err("ESP simulator changed during build".into());
@@ -296,7 +295,7 @@ pub(super) fn run(
         "none",
         "-no-reboot",
         "-icount",
-        if live_interactive { "shift=3,sleep=on" } else { "shift=3,sleep=off" },
+        if panel { "shift=3,sleep=on" } else { "shift=3,sleep=off" },
     ]);
     if machine == "esp32s2" {
         // The S2 prototype loads both files directly from the private working directory.
@@ -374,10 +373,7 @@ pub(super) fn run(
             file.write_all_at(&external.to_le_bytes(), 40)?;
             file.write_all_at(&high.to_le_bytes(), 48)?;
             file.write_all_at(&inputs.to_le_bytes(), 0)?;
-            let first = match sketch.probe {
-                Some(_) => plan.initial(),
-                None => control.panel.lock().map_err(|_| "Panel unavailable")?.0,
-            };
+            let first = control.panel.lock().map_err(|_| "Panel unavailable")?.0;
             file.write_all_at(&encode(first), 8)?;
             write_json(dir, "circuit.json", &json!(sketch.circuit))?;
             result["circuit_sha256"] =
@@ -389,13 +385,13 @@ pub(super) fn run(
             };
             result["interactive"] = json!({"backend":"Espressif QEMU 9.2.2-20261109 · GPIO registers","machine":machine,
                 "s2_prototype":machine=="esp32s2","plan":plan,"observer":pins,"icount_shift":3,
-                "icount_sleep":live_interactive,"uart_rx":bidirectional,"uart_mode":uart_mode_label,
+                "icount_sleep":true,"uart_rx":bidirectional,"uart_mode":uart_mode_label,
                 "coverage":if bidirectional {
                     "GPIO OUT/ENABLE, digital pulls, wired contacts and live bidirectional UART0. Unbiased unwired inputs read low. No pad routing, peripheral signals or electrical verdict."
                 } else {
                     "GPIO OUT/ENABLE, digital pulls, wired contacts and UART0 TX capture. Unbiased unwired inputs read low. No pad routing, peripheral signals or electrical verdict."
                 },
-                "step_ns":10000000,"first_sample_ns":1000000000,"controls_recorded":sketch.probe.is_some()});
+                "step_ns":10000000,"first_sample_ns":1000000000,"controls_recorded":false});
             if plan.adc.is_some() {
                 result["interactive"]["backend"] =
                     json!("Espressif QEMU 9.2.2-20261109 · GPIO and SAR ADC registers");
@@ -416,18 +412,12 @@ pub(super) fn run(
                 plan,
                 "Espressif QEMU 9.2.2-20261109",
                 sketch.board.id,
-                sketch.probe.is_some(),
                 None,
             )?;
-            let mut probe = crate::probe::Probe::default();
             let mut tx_pump = UartTxPump::default();
             let started = Instant::now();
             let on_stdout = |chunk: &[u8]| push_uart_tail(control, chunk, started.elapsed());
-            super::super::set_build_progress(
-                control,
-                100,
-                if live_interactive { "Simulation running" } else { "Checking pin…" },
-            );
+            super::super::set_build_progress(control, 100, "Simulation running");
             let logs = process::run_with_io(
                 control,
                 root,
@@ -436,7 +426,7 @@ pub(super) fn run(
                 &args,
                 deadline,
                 bidirectional,
-                live_interactive.then_some(&on_stdout as process::ChunkCallback<'_>),
+                &on_stdout,
                 |stdin| {
                     let mut bytes = [0; 16];
                     file.read_exact_at(&mut bytes, 16)?;
@@ -448,18 +438,11 @@ pub(super) fn run(
                         levels: (levels & valid).into(),
                         outputs: (direction & outputs).into(),
                     };
-                    let command = match sketch.probe {
-                        // The pulse turns the contact to its other side.
-                        Some(pin) => match probe.tick(start.elapsed().as_millis() as u64, sample, pin) {
-                            1 => 1,
-                            pulse => pulse ^ plan.initial(),
-                        },
-                        None => {
-                            let mut state =
-                                control.panel.lock().map_err(|_| std::io::Error::other("Panel unavailable"))?;
-                            state.1 = sample;
-                            state.0
-                        }
+                    let command = {
+                        let mut state =
+                            control.panel.lock().map_err(|_| std::io::Error::other("Panel unavailable"))?;
+                        state.1 = sample;
+                        state.0
                     };
                     recorder.poll(sample, command)?;
                     file.write_all_at(&encode(command), 8)?;
@@ -489,20 +472,11 @@ pub(super) fn run(
                 return Err("ESP simulation stopped before panel completion".into());
             }
             let uart = &logs[0].bytes;
-            let total = (uart.len() + logs[0].discarded_bytes) as u64;
             fs::write(dir.join("uart.bin"), uart)?;
             result["interactive"]["uart_sha256"] = json!(sha(uart));
             result["interactive"]["logs"] = json!(logs);
             result["interactive"]["simulation_ms"] = json!(start.elapsed().as_millis());
-            if let Some(pin) = sketch.probe {
-                let labels = (0u8..64).filter(|n| valid & (1u64 << n) != 0).map(|n| (n, format!("GPIO{n}")));
-                result["probe"] = probe.report(labels, pin, total, &uart[..uart.len().min(4096)])?;
-                write_json(dir, "samples.json", &probe.raw())?;
-                result["samples_sha256"] = json!(sha(&read(&dir.join("samples.json"), 65536)?));
-                write_json(dir, "probe.json", result)?;
-            } else {
-                write_json(dir, "observation.json", result)?;
-            }
+            write_json(dir, "observation.json", result)?;
             control.check(deadline)?;
             return Ok(());
         }

@@ -11,7 +11,7 @@ fn dirty_switch_and_build_stay_pending() {
     assert!(matches!(app.dialog, Some(Dialog::Replace(..))));
     assert!(app.project.graph.is_none());
     app.dialog = None;
-    app.ask_build(&Context::default(), true, None);
+    app.ask_build(&Context::default(), true);
     assert!(matches!(app.dialog, Some(Dialog::Build(..))));
     assert!(!app.monitor.busy());
 }
@@ -96,7 +96,7 @@ fn f5_requests_approval_for_the_selected_supported_profile() {
 fn a_build_asks_for_what_its_board_needs() {
     let (fixture, mut app, ctx) = desktop();
     let asked = |app: &mut App| {
-        app.ask_build(&ctx, false, None);
+        app.ask_build(&ctx, false);
         dialog_labels(app, &ctx)
     };
     app.select_board(named("esp32")).unwrap();
@@ -154,7 +154,7 @@ fn build_prompt_shows_local_errors_and_blocks_execution_if_trust_fails() {
     let (fixture, mut app, ctx) = desktop();
     app.project.files.insert("motor.h".into(), String::new());
     app.notice = "Unrelated board error".into();
-    let snapshot = app.project.snapshot(named("uno"), false, None).unwrap();
+    let snapshot = app.project.snapshot(named("uno"), false).unwrap();
     app.dialog = Some(Dialog::Build(snapshot, None));
     let labels = dialog_labels(&mut app, &ctx);
     assert_eq!(labels.matches("Unrelated board error").count(), 1);
@@ -180,7 +180,7 @@ fn build_prompt_shows_local_errors_and_blocks_execution_if_trust_fails() {
 #[test]
 fn simulation_prompt_identifies_the_run_and_cancels_without_trust() {
     let (_fixture, mut app, ctx) = desktop();
-    let snapshot = app.project.snapshot(named("uno"), true, None).unwrap();
+    let snapshot = app.project.snapshot(named("uno"), true).unwrap();
     app.dialog = Some(Dialog::Build(snapshot, None));
     let labels = dialog_labels(&mut app, &ctx);
     for expected in ["Build and simulate", "Trust and run", "Run once"] {
@@ -194,7 +194,7 @@ fn simulation_prompt_identifies_the_run_and_cancels_without_trust() {
 fn approval_bound_to_exact_board_and_inputs() {
     let fixture = Fixture::new();
     let mut app = fixture.app();
-    let snapshot = app.project.snapshot(named("uno"), false, None).unwrap();
+    let snapshot = app.project.snapshot(named("uno"), false).unwrap();
     assert!(app.matches_snapshot(&snapshot));
     app.project.files.get_mut("AGENTS.md").unwrap().push(' ');
     assert!(!app.matches_snapshot(&snapshot));
@@ -243,13 +243,13 @@ fn a_board_without_a_simulator_builds_and_says_why_it_cannot_run() {
 
     // Without the tools, a build leads to the setup for this family.
     fixture.forget_tools();
-    app.ask_build(&ctx, false, None);
+    app.ask_build(&ctx, false);
     if embedded_lab::desktop::check_build("nodemcu").is_ok() {
         let text = dialog_labels(&mut app, &ctx);
         assert!(text.contains("Install for ESP8266"), "{text}");
         app.dialog = None;
         fixture.install_tools();
-        app.ask_build(&ctx, false, None);
+        app.ask_build(&ctx, false);
         assert!(matches!(app.dialog, Some(Dialog::Build(..))));
     }
 }
@@ -284,7 +284,7 @@ fn esp32_live_simulation_menu_shortcut_and_trust_labels() {
     ] {
         app.select_board(named(board)).unwrap();
         let snap = app.project.snapshot_live(app.board(), None).unwrap();
-        assert!(snap.live && snap.simulate && !snap.probing);
+        assert!(snap.live && snap.simulate);
         assert_eq!(snap.requirement, embedded_lab::desktop::Requirement::Esp);
         menu_click(&mut app, &ctx, "Project", "Run");
         let text = dialog_labels(&mut app, &ctx);

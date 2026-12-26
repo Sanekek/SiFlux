@@ -13,7 +13,6 @@ mod process;
 
 mod design;
 pub mod desktop;
-mod probe;
 mod scoring;
 pub use scoring::*;
 /// Every run manifest records which scorer judged it.

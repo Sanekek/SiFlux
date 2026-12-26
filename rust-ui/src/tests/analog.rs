@@ -6,7 +6,7 @@ fn live_analog_window() {
     assert!(std::env::var_os("SIFLUX_TOOLS").is_some());
     let (_fixture, mut app, ctx) = desktop();
     app.new_project("Analog");
-    let snapshot = app.project.snapshot(named("uno"), true, None).unwrap();
+    let snapshot = app.project.snapshot(named("uno"), true).unwrap();
     app.start_build(&ctx, snapshot);
     let until = Instant::now() + Duration::from_secs(60);
     let wait = |app: &mut App, high: bool| {
@@ -52,7 +52,7 @@ fn analog_examples_match_the_avr_board() {
         app.select_board(board).unwrap();
         app.new_project("Analog");
         assert_eq!(app.board(), board);
-        app.project.snapshot(board, true, None).unwrap();
+        app.project.snapshot(board, true).unwrap();
         let info = app.project.check().unwrap().unwrap();
         assert_eq!(info["interactive"]["adc"]["mask"], 1);
         // The display needs 5 V, so its example stays on an Uno for the others.
@@ -75,7 +75,7 @@ fn analog_examples_match_the_avr_board() {
     }
     app.new_project("Light");
     assert_eq!(app.board().id, "mega2560");
-    app.project.snapshot(named("mega2560"), true, None).unwrap();
+    app.project.snapshot(named("mega2560"), true).unwrap();
     assert_eq!(app.project.check().unwrap().unwrap()["interactive"]["adc"]["mask"], 1 << 15);
 }
 
@@ -131,10 +131,10 @@ fn esp_analog_examples_follow_every_profile_and_solve_standalone() {
                 assert!((v - 1.65).abs() < 1e-4, "{board} {key}: {v}");
             }
             assert_eq!(
-                project.snapshot(named(board), true, None).unwrap().requirement,
+                project.snapshot(named(board), true).unwrap().requirement,
                 embedded_lab::desktop::Requirement::Esp
             );
-            assert!(!project.snapshot(named(board), false, None).unwrap().simulate, "{board} {key}");
+            assert!(!project.snapshot(named(board), false).unwrap().simulate, "{board} {key}");
             if !checked_save {
                 checked_save = true;
                 project.rename("EspExample0").unwrap();
@@ -293,24 +293,6 @@ fn standalone_esp_analog_rejects_every_live_ui_path_and_keeps_build_analog() {
 
     app.notice.clear();
     menu_click(&mut app, &ctx, "Project", "Run & Check");
-    frame(&mut app, &ctx, vec![]);
-    assert_eq!(app.notice, limit);
-    assert!(app.dialog.is_none() && !app.monitor.busy());
-
-    menu_click(&mut app, &ctx, "Project", "Sample pins and UART…");
-    assert!(matches!(app.dialog, Some(Dialog::Sample)));
-    let sample = dialog_labels(&mut app, &ctx);
-    assert!(sample.contains(limit), "{sample}");
-    dialog_click(&mut app, &ctx, "Observe only");
-    frame(&mut app, &ctx, vec![]);
-    assert_eq!(app.notice, limit);
-    assert!(app.dialog.is_none() && !app.monitor.busy());
-
-    app.notice.clear();
-    app.dialog = Some(Dialog::Sample);
-    let sample = dialog_labels(&mut app, &ctx);
-    assert!(sample.contains("Pulse RV1 · GPIO0"), "{sample}");
-    dialog_click(&mut app, &ctx, "Pulse RV1 · GPIO0");
     frame(&mut app, &ctx, vec![]);
     assert_eq!(app.notice, limit);
     assert!(app.dialog.is_none() && !app.monitor.busy());

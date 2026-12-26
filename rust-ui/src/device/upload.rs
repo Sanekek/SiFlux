@@ -99,7 +99,7 @@ impl App {
             self.start_device_check(ctx, port, firmware);
             return;
         }
-        let snapshot = self.project.snapshot(self.board(), false, None);
+        let snapshot = self.project.snapshot(self.board(), false);
         self.begin_snapshot(ctx, snapshot.map(|snapshot| Snapshot { after: After::Upload, ..snapshot }));
     }
 

@@ -29,7 +29,6 @@ use name::Name;
 pub enum Dialog {
     /// The name and the text of the copy.
     PasteCopy(Name, String),
-    Sample,
     Info(&'static str, &'static str),
     /// What SiFlux is.
     About(&'static str),
@@ -207,30 +206,6 @@ impl App {
                     .inner;
             }
             Dialog::Licenses(window) => return window.show(ui),
-            Dialog::Sample => {
-                let prefix = self.board().family().pin_prefix();
-                let kind = embedded_lab::desktop::wiring_kind(self.board().id).unwrap_or_default();
-                let name = |pin| embedded_lab::desktop::pin_name(&kind, &format!("uno.{prefix}{pin}"));
-                ui.heading("Sample pins and UART");
-                if self.project.standalone_only() {
-                    ui.add(Label::new(crate::project::ESP_ADC_SIMULATION_LIMIT).wrap());
-                }
-                ui.label("Observe all pins or pulse a single wired contact during simulation.");
-                let mut choice = ui.button("Observe only").clicked().then_some(0);
-                ScrollArea::vertical().max_height(300.).show(ui, |ui| {
-                    for (id, input) in self.canvas.panel()["inputs"].as_object().into_iter().flatten() {
-                        if let Some(n) = input["pin"].as_u64()
-                            && ui.button(format!("Pulse {id} · {}", name(n))).clicked()
-                        {
-                            choice = Some(if n == 0 { embedded_lab::desktop::PULSE_D0 } else { n as u8 })
-                        }
-                    }
-                });
-                if let Some(pin) = choice {
-                    self.ask_build(&ctx, true, Some(pin));
-                    return false;
-                }
-            }
             Dialog::PasteCopy(name, text) => return self.paste_dialog(ui, name, text),
             Dialog::FileName { original, name } => {
                 return self.file_name_dialog(ui, original.as_deref(), name);

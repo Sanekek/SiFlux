@@ -9,8 +9,6 @@ use std::time::Instant;
 const WAITING: usize = 65_536;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Signal {
-    /// Unassigned GPIO in a pin probe. Inputs may float.
-    Level(u8),
     Input(u8),
     Output(u8),
     Analog(usize),
@@ -82,10 +80,8 @@ impl<'a> Recorder<'a> {
         plan: &Panel,
         backend: &str,
         board: &str,
-        probe: bool,
         hz: Option<u64>,
     ) -> io::Result<Self> {
-        let esp = crate::design::chip_gpio(board);
         let prefix = crate::boards::find(board).map_or("D", |board| board.family().pin_prefix());
         // As printed on the board, like everywhere else.
         let kind = crate::design::wiring_kind(board).unwrap_or_default();
@@ -121,26 +117,11 @@ impl<'a> Recorder<'a> {
                 add(pin, part, Signal::Analog(i));
             }
         }
-        if probe {
-            let mask = esp.map_or_else(
-                || (1u128 << crate::design::gpio_count(board).unwrap_or(0)) - 1,
-                |(valid, _)| u128::from(valid),
-            );
-            for n in 0..128 {
-                if mask & (1u128 << n) != 0 {
-                    let pin = named(format!("{prefix}{n}"));
-                    if !channels.iter().any(|channel| channel.pin == pin) {
-                        channels.push(Channel { pin, part: String::new(), signal: Signal::Level(n) });
-                    }
-                }
-            }
-        }
         // What the sketch reads comes before what it drives.
         channels.sort_by_key(|channel| match channel.signal {
             Signal::Input(n) => (0, n),
             Signal::Analog(i) => (1, i as u8),
             Signal::Output(n) => (2, n),
-            Signal::Level(n) => (3, n),
         });
         let open = !channels.is_empty();
         *control.capture.lock().map_err(|_| io::Error::other("Capture unavailable"))? = Capture {
@@ -217,7 +198,7 @@ mod tests {
         let op = Operation::default();
         let mut panel = Panel::default();
         panel.outputs.insert("rgb.R".into(), 13);
-        let mut r = Recorder::new(&op.0, &panel, "test", "uno", true, None)?;
+        let mut r = Recorder::new(&op.0, &panel, "test", "uno", None)?;
         let sample = Sample { ready: true, ..Default::default() };
         let now = Instant::now();
         r.poll(Sample::default(), 0)?;
@@ -229,9 +210,8 @@ mod tests {
         r.poll_at(sample, now + std::time::Duration::from_millis(80))?;
         let c = op.take_capture().unwrap();
         assert!(c.host && c.hz == 1_000_000);
-        assert_eq!(c.channels.len(), 20);
-        let first: Vec<_> = c.channels.iter().map(|c| (&*c.pin, &*c.part, c.signal)).take(2).collect();
-        assert_eq!(first, [("D13", "rgb.R", Signal::Output(13)), ("D0", "", Signal::Level(0))]);
+        let channels: Vec<_> = c.channels.iter().map(|c| (&*c.pin, &*c.part, c.signal)).collect();
+        assert_eq!(channels, [("D13", "rgb.R", Signal::Output(13))]);
         assert_eq!(
             c.points.iter().map(|p| (p.tick, p.gap)).collect::<Vec<_>>(),
             [(0, false), (10000, true), (80000, true)]
@@ -243,10 +223,10 @@ mod tests {
     #[test]
     fn the_newest_points_stay_when_the_desktop_takes_none() -> crate::Result<()> {
         let op = Operation::default();
-        assert!(!Recorder::new(&op.0, &Panel::default(), "test", "uno", false, Some(1))?.is_open());
+        assert!(!Recorder::new(&op.0, &Panel::default(), "test", "uno", Some(1))?.is_open());
         let mut panel = Panel::default();
         panel.outputs.insert("red".into(), 69);
-        let mut r = Recorder::new(&op.0, &panel, "test", "mega2560", false, Some(16_000_000))?;
+        let mut r = Recorder::new(&op.0, &panel, "test", "mega2560", Some(16_000_000))?;
         let point = |tick| Point { tick, sample: Sample { levels: 1 << 69, ..Default::default() }, gap: false };
         r.append([])?;
         assert!(r.is_open() && op.take_capture().is_none());

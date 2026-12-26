@@ -654,7 +654,7 @@ impl App {
         if !self.finish_fields() || base != self.project || board != self.board() {
             return Err("Snapshot changed. Build request expired.".into());
         }
-        let snapshot = base.snapshot(board, simulate, None)?;
+        let snapshot = base.snapshot(board, simulate)?;
         if !self.has_tools(board)? {
             // The request waits until the user has installed them.
             self.agent.build = Some((base, board, simulate));

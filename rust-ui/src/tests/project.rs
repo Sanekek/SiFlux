@@ -183,22 +183,16 @@ fn refuses_links_oversize_and_group_write() {
 }
 
 #[test]
-fn snapshots_exclude_instructions_and_validate_board_and_contacts() {
+fn snapshots_exclude_instructions_and_validate_the_board() {
     let p = Project::new("RGB");
-    let snapshot = p.snapshot(named("uno"), true, Some(3)).unwrap();
+    let snapshot = p.snapshot(named("uno"), true).unwrap();
     let request: Value = serde_json::from_slice(&snapshot.bytes).unwrap();
     assert!(request["tabs"].get("AGENTS.md").is_none());
     assert_eq!(request["circuit"]["version"], 2);
-    assert!(p.snapshot(named("uno"), true, Some(4)).is_err());
-    assert!(p.snapshot(named("nano"), true, None).is_err());
-    assert!(p.snapshot(named("nano"), false, None).is_ok());
+    assert!(p.snapshot(named("nano"), true).is_err());
+    assert!(p.snapshot(named("nano"), false).is_ok());
     let uno = Project::new("Circuit");
-    assert_eq!(
-        uno.snapshot(named("uno"), true, None).unwrap().requirement,
-        embedded_lab::desktop::Requirement::Avr
-    );
-    assert!(uno.snapshot(named("uno"), true, Some(3)).is_err());
-    assert!(Project::new("Sketch").snapshot(named("uno"), true, Some(5)).is_err());
+    assert_eq!(uno.snapshot(named("uno"), true).unwrap().requirement, embedded_lab::desktop::Requirement::Avr);
 }
 
 #[test]
@@ -278,7 +272,7 @@ fn bundled_gpio_examples_validate_and_round_trip() {
         let round = embedded_lab::desktop::describe(&serde_json::to_vec(&graph).unwrap()).unwrap();
         assert_eq!(round["graph"], graph, "{key}");
         assert_eq!(round["interactive"], plan, "{key}");
-        let snapshot = project.snapshot(named(board), true, None).unwrap();
+        let snapshot = project.snapshot(named(board), true).unwrap();
         assert_eq!(snapshot.board.id, board, "{key}");
         let encoded = serde_json::to_string(&project).unwrap();
         assert_eq!(serde_json::from_str::<Project>(&encoded).unwrap(), project, "{key}");
@@ -320,7 +314,7 @@ fn every_board_profile_project_round_trips() {
         let encoded = serde_json::to_string(&project).unwrap();
         let decoded: Project = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, project, "{board}");
-        assert_eq!(decoded.snapshot(board, simulates, None).unwrap().board, board, "{board}");
+        assert_eq!(decoded.snapshot(board, simulates).unwrap().board, board, "{board}");
     }
 }
 

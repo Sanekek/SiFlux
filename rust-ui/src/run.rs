@@ -256,7 +256,7 @@ impl Monitor {
             ctx.request_repaint();
             result
         })?;
-        let interactive = !snapshot.probing && snapshot.requirement != embedded_lab::desktop::Requirement::None;
+        let interactive = snapshot.requirement != embedded_lab::desktop::Requirement::None;
         let live_plain = snapshot.live && snapshot.project.graph.is_none();
         let open = match self.tab {
             tab @ (2 | PLOTTER) if interactive || live_plain => Some(tab),
@@ -388,16 +388,14 @@ impl Monitor {
         }
         // Only a failure opens the output by itself. The user may have closed it during the run.
         self.show |= self.analyzer.failed && !self.cancelled;
-        if value["error"].is_string() || value["probe"].is_object() {
+        if value["error"].is_string() {
             self.tab = 0;
         } else if value["measurement"].is_object() {
             self.tab = 1;
         }
-        let uart =
-            if value["probe"].is_object() { &value["probe"]["uart"] } else { &value["measurement"]["uart"] };
-        if let Some(bytes) = uart.as_array() {
+        if let Some(bytes) = value["measurement"]["uart"].as_array() {
             self.uart.1 = bytes.iter().filter_map(|v| v.as_u64().map(|n| n as u8)).collect();
-            self.uart.0 = value["probe"]["uart_total"].as_u64().unwrap_or(bytes.len() as u64);
+            self.uart.0 = bytes.len() as u64;
         }
         if self.physical.is_none() {
             self.plotter.feed(self.uart.0, &self.uart.1, vec![]);
@@ -923,7 +921,6 @@ fn high_and_uart_pins_do_not_overlap_panel_controls() {
 fn only_a_failure_opens_the_closed_output() {
     let mut monitor = Monitor::initial(true);
     for (cancelled, result, opens) in [
-        (false, json!({"probe":{}}), false),
         (false, json!({"measurement":{}}), false),
         (true, json!({"error":"cancelled"}), false),
         (false, json!({"error":"Build failed"}), true),

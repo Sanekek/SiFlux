@@ -429,10 +429,8 @@ impl App {
                 if stale {
                     inspector.colored_label(AMBER, "Previous snapshot");
                 }
-                inspector.strong("Sampled GPIO");
-                inspector.label(
-                    "Pins that never changed stand below the signals. Click one to show it. Unwired inputs may float.",
-                );
+                inspector.strong("Recorded pins");
+                inspector.label("Pins that never changed stand below the signals. Click one to show it.");
             } else {
                 inspector.strong("No circuit");
                 inspector.label(

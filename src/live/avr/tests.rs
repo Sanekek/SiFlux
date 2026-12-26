@@ -77,20 +77,43 @@ fn button_panel(active_high: bool, pull: bool) -> Panel {
     )
 }
 
-fn session<'a>(control: &'a Control, plan: &'a Panel, probe: Option<u8>) -> Session<'a> {
-    Session { control, board: "uno", target: UNO, plan, feed: None, probe, deadline: soon() }
+fn session<'a>(control: &'a Control, plan: &'a Panel) -> Session<'a> {
+    Session { control, board: "uno", target: UNO, plan, feed: None, deadline: soon() }
 }
 
-/// A pin test of D2, or what stopped it.
-fn probe(plan: &Panel, code: &[u8]) -> std::result::Result<(serde_json::Value, Capture), String> {
+/// Why a run stops by itself.
+fn failure(plan: &Panel, code: &[u8]) -> String {
     let control = Control::default();
-    let mut recorder = Recorder::new(&control, plan, "test", "uno", true, Some(HZ)).unwrap();
-    let contact = plan.inputs.values().next().map_or(0, |c| c.pin);
-    let probe =
-        session(&control, plan, Some(contact)).run(code, None, &mut recorder).map_err(|e| e.to_string())?;
-    let report = probe.report((0..20).map(|n| (n, format!("D{n}"))), contact, 0, &[]).unwrap();
-    let capture = control.capture.lock().unwrap().clone();
-    Ok((report, capture))
+    let mut recorder = Recorder::new(&control, plan, "test", "uno", Some(HZ)).unwrap();
+    session(&control, plan).run(code, None, &mut recorder).unwrap_err().to_string()
+}
+
+/// Sets the closed contacts, each time until the watched pins have the high levels that belong to
+/// them. The run lasts long enough for mistakes that only count after a while, such as a floating
+/// input. Returns what was recorded.
+fn play(plan: &Panel, code: &[u8], watched: u128, steps: &[(u128, u128)]) -> Capture {
+    let control = Control::default();
+    control.panel.lock().unwrap().0 = steps[0].0 << 2;
+    thread::scope(|scope| {
+        let run = scope.spawn(|| {
+            let mut recorder = Recorder::new(&control, plan, "test", "uno", Some(HZ)).unwrap();
+            session(&control, plan).run(code, None, &mut recorder).map_err(|e| e.to_string())
+        });
+        for &(closed, high) in steps {
+            control.panel.lock().unwrap().0 = closed << 2;
+            wait("the levels", || {
+                let sample = control.panel.lock().unwrap().1;
+                run.is_finished() || sample.ready && sample.levels & watched == high
+            });
+        }
+        wait("a fifth of a simulated second", || {
+            run.is_finished()
+                || control.capture.lock().unwrap().points.last().is_some_and(|point| point.tick >= HZ / 5)
+        });
+        control.panel.lock().unwrap().0 = 1;
+        run.join().unwrap().unwrap();
+    });
+    control.capture.into_inner().unwrap()
 }
 
 #[test]
@@ -162,47 +185,40 @@ fn the_button_kit_judges_the_answer_of_the_led() {
 }
 
 #[test]
-fn a_pin_test_presses_the_button_and_records_exact_cycles() {
+fn a_press_and_its_answer_are_recorded_to_the_cycle() {
+    let (d2, led) = (1 << 2, 1 << 13);
     for active_high in [false, true] {
         let pull = if active_high { cbi(PORTD, 2) } else { sbi(PORTD, 2) };
-        let (report, capture) =
-            probe(&button_panel(active_high, active_high), &flash(&[&[pull], FOLLOW])).unwrap();
-        let levels = |pin: &str| -> Vec<bool> {
-            report["pins"][pin]["samples"].as_array().unwrap().iter().map(|s| s[2] == true).collect()
-        };
-        assert_eq!(levels("D2"), [!active_high, active_high, !active_high], "{report}");
-        assert_eq!(levels("D13"), [active_high, !active_high, active_high], "{report}");
+        let (open, closed) = if active_high { (led, d2) } else { (d2, led) };
+        let steps = [(0, open), (d2, closed), (0, open)];
+        let capture = play(&button_panel(active_high, active_high), &flash(&[&[pull], FOLLOW]), d2 | led, &steps);
         assert!(!capture.host && capture.hz == HZ);
         assert!(capture.points.windows(2).all(|p| p[0].tick < p[1].tick));
         assert_eq!(capture.points[0].tick, 0);
-        let edge = |pin: u8, from: usize| {
-            let level = |p: &Point| p.sample.levels >> pin & 1;
-            (from + 1..capture.points.len()).find(|&i| level(&capture.points[i]) != level(&capture.points[i - 1]))
+        // The last two changes are the press and the release. The sketch needs a few cycles to answer.
+        let edges = |pin: u128| -> Vec<u64> {
+            let changed =
+                capture.points.windows(2).filter(|p| (p[0].sample.levels ^ p[1].sample.levels) & pin != 0);
+            let edges: Vec<_> = changed.map(|p| p[1].tick).collect();
+            edges[edges.len() - 2..].to_vec()
         };
-        // The first second passes before the press, and the sketch needs a few cycles to answer.
-        let after = capture.points.iter().position(|p| p.tick > HZ / 2).unwrap();
-        let (press, answer) = (edge(2, after).unwrap(), edge(13, after).unwrap());
-        let (press, answer) = (capture.points[press].tick, capture.points[answer].tick);
-        assert!((HZ..HZ + HZ / 20).contains(&press), "{press}");
-        assert!((1..20).contains(&(answer - press)), "{press} {answer}");
+        for (contact, answer) in edges(d2).into_iter().zip(edges(led)) {
+            assert!((1..20).contains(&(answer - contact)), "{contact} {answer}");
+        }
         assert_eq!(capture.channels[0].signal, Signal::Input(2));
     }
 }
 
 #[test]
-fn a_pin_test_starts_from_the_saved_state_and_leaves_sensors_alone() {
-    let sensor = |high: bool, closed: bool| {
-        panel(json!({"outputs":{"led":13},"inputs":{"sw":{"pin":2,"toggle":true,"pull":true,"driven":true,
-            "active_high":high,"closed":closed}}}))
-    };
-    for (high, closed) in [(false, false), (false, true), (true, false), (true, true)] {
+fn a_sensor_drives_its_pin_against_the_internal_pull_up() {
+    let (d2, led) = (1 << 2, 1 << 13);
+    for (high, start) in [(false, false), (false, true), (true, false), (true, true)] {
+        let sensor = panel(json!({"outputs":{"led":13},"inputs":{"sw":{"pin":2,"toggle":true,"pull":true,
+            "driven":true,"active_high":high}}}));
         // A sensor drives the pin, so the internal pull-up cannot fight a pull-down resistor.
-        let pull = if closed { sbi(PORTD, 2) } else { cbi(PORTD, 2) };
-        let (report, _) = probe(&sensor(high, closed), &flash(&[&[pull], FOLLOW])).unwrap();
-        let samples = report["pins"]["D2"]["samples"].as_array().unwrap();
-        let levels: Vec<_> = samples.iter().map(|s| s[2] == true).collect();
-        let start = high == closed;
-        assert_eq!(levels, [start, !start, start], "{high} {closed}: {report}");
+        let pull = if start { sbi(PORTD, 2) } else { cbi(PORTD, 2) };
+        let step = |closed: bool| (if closed { d2 } else { 0 }, if closed == high { d2 } else { led });
+        play(&sensor, &flash(&[&[pull], FOLLOW]), d2 | led, &[step(start), step(!start), step(start)]);
     }
 }
 
@@ -224,13 +240,13 @@ fn wiring_mistakes_stop_the_run_with_a_reason() {
             "A3 has no wire. Wired analog inputs: A0.",
         ),
     ] {
-        let error = probe(plan, &flash(&[code])).err().unwrap_or_default();
+        let error = failure(plan, &flash(&[code]));
         assert!(error.contains(reason), "{reason}: {error}");
     }
     // The pull-up may come late, but not for long.
     let mut late = vec![ldi(0); 100];
     late.extend([sbi(PORTD, 2), STAY]);
-    probe(&pulled, &flash(&[&late])).unwrap();
+    play(&pulled, &flash(&[&late]), 1 << 2, &[(0, 1 << 2)]);
 }
 
 /// Do something in the running session until it works.
@@ -251,8 +267,8 @@ fn a_live_run_follows_the_panel_in_real_time_and_echoes_serial() {
     let code = flash(&[echo]);
     thread::scope(|scope| {
         let run = scope.spawn(|| {
-            let mut recorder = Recorder::new(&control, &plan, "test", "uno", false, Some(HZ)).unwrap();
-            session(&control, &plan, None).run(&code, None, &mut recorder).map(|_| ()).map_err(|e| e.to_string())
+            let mut recorder = Recorder::new(&control, &plan, "test", "uno", Some(HZ)).unwrap();
+            session(&control, &plan).run(&code, None, &mut recorder).map_err(|e| e.to_string())
         });
         wait("the receiver", || matches!(*control.uart_input.lock().unwrap(), UartInput::Ready));
         for text in [b"hello".as_slice(), b"\r\n"] {
@@ -279,8 +295,8 @@ fn a_live_run_follows_the_panel_in_real_time_and_echoes_serial() {
     };
     thread::scope(|scope| {
         let run = scope.spawn(|| {
-            let mut recorder = Recorder::new(&control, &plan, "test", "uno", false, Some(HZ)).unwrap();
-            session(&control, &plan, None).run(&code, None, &mut recorder).map(|_| ()).map_err(|e| e.to_string())
+            let mut recorder = Recorder::new(&control, &plan, "test", "uno", Some(HZ)).unwrap();
+            session(&control, &plan).run(&code, None, &mut recorder).map_err(|e| e.to_string())
         });
         let (d2, led) = (1 << 2, 1 << 13);
         for (command, levels) in [(0, d2), (d2 << 2, led), (0, d2)] {
@@ -310,10 +326,10 @@ fn a_debugged_run_stops_steps_and_shows_the_crash() {
     );
     let code = flash(ELF);
     let start = |control: &Control, seconds: f32| {
-        let mut recorder = Recorder::new(control, &plan, "test", "uno", false, Some(HZ)).unwrap();
+        let mut recorder = Recorder::new(control, &plan, "test", "uno", Some(HZ)).unwrap();
         let deadline = Instant::now() + Duration::from_secs_f32(seconds);
-        let session = Session { deadline, ..session(control, &plan, None) };
-        session.run(&code, Some(ELF), &mut recorder).map(|_| ()).map_err(|e| e.to_string())
+        let session = Session { deadline, ..session(control, &plan) };
+        session.run(&code, Some(ELF), &mut recorder).map_err(|e| e.to_string())
     };
     let line = |control: &Control| {
         let stop = control.debug.state().stop.clone()?;
@@ -405,9 +421,9 @@ fn voltages_follow_the_controls() {
     thread::scope(|scope| {
         let run = scope.spawn(|| {
             let feed = Some((config, Feed::new(&graph, config).unwrap()));
-            let mut recorder = Recorder::new(&control, &plan, "test", "uno", false, Some(HZ)).unwrap();
-            let session = Session { feed, ..session(&control, &plan, None) };
-            session.run(&code, None, &mut recorder).map(|_| ()).map_err(|e| e.to_string())
+            let mut recorder = Recorder::new(&control, &plan, "test", "uno", Some(HZ)).unwrap();
+            let session = Session { feed, ..session(&control, &plan) };
+            session.run(&code, None, &mut recorder).map_err(|e| e.to_string())
         });
         for (wiper, code, mv) in [(500, 128, 2500), (1000, 255, 5000), (0, 0, 0)] {
             control.adc.lock().unwrap().insert("RV1".into(), wiper);
@@ -442,8 +458,8 @@ fn a_servo_and_a_distance_sensor_follow_the_pins() {
 
     let control = Control::default();
     let run = |control: &Control| {
-        let mut recorder = Recorder::new(control, &plan, "test", "uno", false, Some(HZ)).unwrap();
-        session(control, &plan, None).run(&code, None, &mut recorder).map(|_| ()).map_err(|e| e.to_string())
+        let mut recorder = Recorder::new(control, &plan, "test", "uno", Some(HZ)).unwrap();
+        session(control, &plan).run(&code, None, &mut recorder).map_err(|e| e.to_string())
     };
     thread::scope(|scope| {
         let task = scope.spawn(|| run(&control));
@@ -503,7 +519,7 @@ fn a_servo_and_a_distance_sensor_follow_the_pins() {
 #[test]
 fn an_echo_pin_must_stay_an_input() {
     let plan = panel(json!({"inputs":{},"outputs":{},"devices":{"eye":{"TRIG":7,"ECHO":8,"start":100}}}));
-    let error = probe(&plan, &flash(&[&[sbi(DDRB, 0), STAY]])).err().unwrap();
+    let error = failure(&plan, &flash(&[&[sbi(DDRB, 0), STAY]]));
     assert!(error.starts_with("Driver conflict on D8."), "{error}");
 }
 

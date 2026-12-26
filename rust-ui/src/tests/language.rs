@@ -172,6 +172,22 @@ fn edits_of_the_code_helper_are_the_users_own_and_fit_the_text() {
 }
 
 #[test]
+fn an_edit_that_copies_a_library_says_so() {
+    let (_fixture, mut app, ctx) = desktop();
+    let project = super::libraries::with_servo(&app.book);
+    app.replace(project, false).unwrap();
+    app.open_line("libraries/Servo/src/Servo.h".into(), 1);
+    for (text, notice) in [("// one\n", "This project now has its own copy of Servo."), ("// two\n", "Formatted")]
+    {
+        frame(&mut app, &ctx, vec![]);
+        app.editor.asks.push(Ask::Format);
+        let places = edits(&app, &[(0..0, text)]);
+        answer(&mut app, Answer::Edits(places));
+        assert_eq!((app.notice.as_str(), app.says_copied()), (notice, notice != "Formatted"));
+    }
+}
+
+#[test]
 fn one_fix_is_made_at_once_and_more_are_offered() {
     let (_fixture, mut app, ctx) = open(CODE, "led");
     let main = app.active.clone();

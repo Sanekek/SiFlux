@@ -10,7 +10,7 @@ use crate::{
 };
 use eframe::egui::*;
 
-/// The text field. Its state is removed with the window, so that no copy of the key stays there.
+/// The text field. Its state goes when the window does, so that no copy of the key stays there.
 pub(super) const FIELD: &str = "api-key";
 const WIDTH: f32 = 408.;
 /// Room for the numbers of the steps.

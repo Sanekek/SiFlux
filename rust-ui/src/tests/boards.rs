@@ -285,7 +285,7 @@ fn every_saved_project_brings_its_board_back() {
     // Its files change outside while it is open.
     fs::write(fixture.root().join("Small/siflux.json"), r#"{"schema":1,"board":"esp32c3:CDCOnBoot=cdc"}"#)
         .unwrap();
-    assert!(app.look_at_disk(false));
+    assert!(app.look_at_disk(None));
     assert_eq!((app.board(), app.dirty()), (named("esp32c3:CDCOnBoot=cdc"), false));
     assert!(app.notice.contains("the board"), "{}", app.notice);
 }
@@ -365,7 +365,7 @@ fn wiring_and_the_first_save_keep_the_settings_from_before() {
 
     // Without the file, the project keeps what it had. A new file counts.
     fs::remove_file(&file).unwrap();
-    assert!(app.look_at_disk(false));
+    assert!(app.look_at_disk(None));
     assert_eq!((app.board(), app.dirty()), (named(BIG), false));
     app.select_board(named("esp32c6")).unwrap();
     assert!(app.dirty());
@@ -374,7 +374,7 @@ fn wiring_and_the_first_save_keep_the_settings_from_before() {
     fs::remove_file(&file).unwrap();
     app.replace(app.book.open("Old").unwrap(), true).unwrap();
     fs::write(&file, r#"{"schema":1,"board":"nano"}"#).unwrap();
-    assert!(app.look_at_disk(false));
+    assert!(app.look_at_disk(None));
     assert_eq!((app.board(), app.dirty()), (named("nano"), false));
 }
 

@@ -77,6 +77,10 @@ impl App {
             self.dialog = Some(Dialog::save(&self.project, after));
             return None;
         }
+        if !self.look_at_disk(Some(after.clone())) {
+            // Either the user chooses a version first, or the folder cannot be read.
+            return self.dialog.is_none().then(|| self.notice.clone());
+        }
         if let Err(e) = self.save(None) {
             self.notice = e.to_string();
             return Some(self.notice.clone());

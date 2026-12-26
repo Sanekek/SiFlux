@@ -185,10 +185,19 @@ fn another_project_opens_with_or_without_the_changes_saved() {
     app.new_project("Circuit");
     assert!(dialog_labels(&mut app, &ctx).contains("Save changes before starting a new circuit?"));
     fs::write(fixture.root().join("Valid/Valid.ino"), "// changed on disk").unwrap();
+    let (folder, away) = (fixture.root().join("Valid"), fixture.root().join("Away"));
+    fs::rename(&folder, &away).unwrap();
     dialog_click(&mut app, &ctx, "Save and start");
-    assert!(dialog_labels(&mut app, &ctx).contains("Files changed on disk") && app.project == edited);
-    fs::write(fixture.root().join("Valid/Valid.ino"), &app.clean.files["Valid.ino"]).unwrap();
+    assert!(dialog_labels(&mut app, &ctx).contains("Valid cannot be read any more") && app.project == edited);
+    fs::rename(&away, &folder).unwrap();
+    // It goes on after the choice between two versions, and not without one.
     dialog_click(&mut app, &ctx, "Save and start");
+    dialog_click(&mut app, &ctx, "Cancel");
+    assert!(app.dialog.is_none() && app.project == edited);
+    app.new_project("Circuit");
+    dialog_click(&mut app, &ctx, "Save and start");
+    assert!(matches!(app.dialog, Some(Dialog::Clash(_))));
+    dialog_click(&mut app, &ctx, "Keep mine");
     assert!(app.dialog.is_none() && app.project.graph.is_some() && !app.saved);
     assert!(app.book.open("Valid").unwrap().same_work(&edited));
 
@@ -209,17 +218,31 @@ fn close_dialog_save_failure_stays_open_and_keeps_recovery_option() {
     let (fixture, mut app, ctx) = desktop();
     app.save(Some("Blink")).unwrap();
     edit_draft(&mut app);
-    fs::write(fixture.root().join("Blink/Blink.ino"), "// changed on disk").unwrap();
+    fs::rename(fixture.root().join("Blink"), fixture.root().join("Away")).unwrap();
     app.dialog = Some(Dialog::Close(None));
     dialog_click(&mut app, &ctx, "Save and quit");
     assert!(!app.closing);
-    assert!(app.notice.contains("Files changed on disk"));
+    assert!(app.notice.contains("Blink cannot be read any more"));
     app.notice = "Ready".into();
-    assert!(dialog_labels(&mut app, &ctx).contains("Files changed on disk"));
+    assert!(dialog_labels(&mut app, &ctx).contains("Blink cannot be read any more"));
     dialog_click(&mut app, &ctx, "Don’t save");
     assert!(app.closing);
     assert!(app.dialog.is_none());
     assert_eq!(app.book.draft().unwrap(), Some(app.project.clone()));
+}
+
+#[test]
+fn quitting_goes_on_after_a_choice_between_two_versions() {
+    let (fixture, mut app, ctx) = desktop();
+    app.save(Some("Blink")).unwrap();
+    edit_draft(&mut app);
+    fs::write(fixture.root().join("Blink/Blink.ino"), "// changed on disk").unwrap();
+    app.dialog = Some(Dialog::Close(None));
+    dialog_click(&mut app, &ctx, "Save and quit");
+    assert!(!app.closing && matches!(app.dialog, Some(Dialog::Clash(_))));
+    dialog_click(&mut app, &ctx, "Use disk version");
+    assert!(app.closing && app.dialog.is_none());
+    assert_eq!(app.book.open("Blink").unwrap().files["Blink.ino"], "// changed on disk");
 }
 
 #[test]

@@ -47,6 +47,11 @@ impl App {
         self.editor.notice.is_empty() && self.undo.as_ref().is_some_and(|undo| undo.notice == self.notice)
     }
 
+    /// Whether the status bar says that a library was made editable.
+    pub fn says_copied(&self) -> bool {
+        self.can_undo() && self.undo.as_ref().is_some_and(|undo| matches!(undo.what, What::Copy(..)))
+    }
+
     pub fn remove_file(&mut self, name: &str) {
         if !self.project.is_free(name) {
             return;
@@ -88,26 +93,35 @@ impl App {
             }
             return;
         }
-        match self.bring_back(undo.what) {
-            Ok(name) => self.notice = format!("Restored {name}."),
+        let name = match self.bring_back(&undo.what) {
+            Ok(name) => name,
             Err(e) => {
+                // Nothing else has it any more, so it can be tried again.
                 self.notice = e.to_string();
+                self.undo = Some(Undo { notice: self.notice.clone(), ..undo });
                 return;
             }
-        }
+        };
+        self.notice = format!("Restored {name}.");
+        // Meanwhile another file may have taken the name.
+        let renamed = |tab: String| match &undo.what {
+            What::File(..) => name.clone(),
+            _ => tab,
+        };
         for (at, tab) in undo.tabs.closed {
-            self.panes.tabs.insert(at.min(self.panes.tabs.len()), tab);
+            self.panes.tabs.insert(at.min(self.panes.tabs.len()), renamed(tab));
         }
         self.panes.clear_selection();
         if let Some(active) = undo.tabs.active {
-            self.active = active;
+            self.active = renamed(active);
         }
     }
 
-    fn bring_back(&mut self, what: What) -> Result<String> {
+    fn bring_back(&mut self, what: &What) -> Result<String> {
         match what {
             What::File(name, text) => {
-                self.project = self.project.with_copy(&name, &text)?;
+                let name = self.project.name_for_copy(name);
+                self.project = self.project.with_copy(&name, text)?;
                 self.edited_here();
                 Ok(name)
             }
@@ -116,14 +130,14 @@ impl App {
                 let place = libraries.binary_search_by(|l| l.dir.cmp(&library.dir));
                 let Err(at) = place else { return Err(taken(&library.name)) };
                 let (name, dir) = (library.name.clone(), library.dir.clone());
-                libraries.insert(at, library);
-                if expanded {
+                libraries.insert(at, library.clone());
+                if *expanded {
                     self.libraries.expanded.insert(dir);
                 }
                 self.edited();
                 Ok(name)
             }
-            What::Copy(name, _) => Ok(name),
+            What::Copy(name, _) => Ok(name.clone()),
         }
     }
 }

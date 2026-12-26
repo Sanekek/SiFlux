@@ -129,6 +129,13 @@ impl Dialog {
 
 impl App {
     pub fn dialog(&mut self, ctx: &Context) {
+        self.show_dialog(ctx);
+        if !matches!(self.dialog, Some(Dialog::ApiKey(_))) {
+            // The undo history of the field would otherwise keep copies of the key.
+            ctx.data_mut(|data| data.remove::<text_edit::TextEditState>(Id::new(api_key::FIELD)));
+        }
+    }
+    fn show_dialog(&mut self, ctx: &Context) {
         let Some(mut dialog) = self.dialog.take() else {
             return;
         };
@@ -143,9 +150,6 @@ impl App {
         };
         if modal.show(ctx, |ui| self.dialog_body(ui, &mut dialog)).inner {
             self.dialog = Some(dialog)
-        } else if matches!(dialog, Dialog::ApiKey(_)) {
-            // Undo history in the text field state would otherwise keep key copies.
-            ctx.data_mut(|data| data.remove::<eframe::egui::text_edit::TextEditState>(Id::new(api_key::FIELD)));
         } else if self.dialog.is_none()
             && let Dialog::ExternalApps(External { back, .. }) = dialog
         {

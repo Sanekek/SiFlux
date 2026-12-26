@@ -12,7 +12,7 @@ fn servo() -> crate::libraries::Imported {
     imported("Servo", files, 0).unwrap()
 }
 
-fn with_servo(book: &Book) -> Project {
+pub(super) fn with_servo(book: &Book) -> Project {
     let mut project = Project::new("Sketch");
     project.rename("Arm").unwrap();
     let library = servo().library;

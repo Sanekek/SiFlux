@@ -1,6 +1,6 @@
 //! What goes on around typing: changes that other programs make to a saved project, the project that was
 //! open last, and trust that lasts while only the user edits.
-use super::dialogs::Dialog;
+use super::dialogs::{Dialog, Then};
 use crate::{
     App, Result,
     editor::text::{Caret, Carets},
@@ -38,8 +38,8 @@ impl Vouch {
 pub struct Clash {
     pub disk: Project,
     pub names: Vec<String>,
-    /// Save once the user decided.
-    pub save: bool,
+    /// Save once the user decided, and go on with this.
+    pub save: Option<Then>,
     stamp: u64,
 }
 
@@ -153,7 +153,7 @@ impl App {
         let disk = self.book.open(&self.project.name).map_err(read)?;
         let (next, names) = self.merged(&disk, false);
         if !names.is_empty() {
-            return Ok(Some(Clash { disk, names, save: false, stamp }));
+            return Ok(Some(Clash { disk, names, save: None, stamp }));
         }
         self.take_disk(disk, next, stamp)?;
         Ok(None)
@@ -192,7 +192,7 @@ impl App {
         Ok(())
     }
     /// Look for changes from other programs. Says whether the project can be saved now.
-    pub(crate) fn look_at_disk(&mut self, save: bool) -> bool {
+    pub(crate) fn look_at_disk(&mut self, save: Option<Then>) -> bool {
         match self.follow_disk() {
             Ok(None) => return true,
             Ok(Some(clash)) => {
@@ -206,7 +206,7 @@ impl App {
     pub(crate) fn settle(&mut self, clash: &Clash, take_disk: bool) -> Result<()> {
         let (next, _) = self.merged(&clash.disk, take_disk);
         self.take_disk(clash.disk.clone(), next, clash.stamp)?;
-        if clash.save && self.dirty() { self.save(None) } else { Ok(()) }
+        if clash.save.is_some() && self.dirty() { self.save(None) } else { Ok(()) }
     }
 
     /// Remember where the user is. A project without a folder leaves nothing to open again.

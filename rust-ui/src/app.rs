@@ -343,6 +343,7 @@ impl App {
         let board = p.board;
         self.install(p)?;
         self.first_panel();
+        self.bridge.approved.clear();
         // A download belongs to the project it was started in.
         self.catalog.cancel();
         self.last_wiring = None;
@@ -468,7 +469,7 @@ impl App {
         }
         if copy || !self.saved {
             self.dialog = Some(Dialog::save(&self.project, Then::Stay));
-        } else if self.look_at_disk(true) {
+        } else if self.look_at_disk(Some(Then::Stay)) {
             let r = self.save(None);
             self.report(r)
         }
@@ -712,7 +713,7 @@ impl eframe::App for App {
         self.disk_due |= ctx.input(|i| i.events.contains(&Event::WindowFocused(true)));
         if self.disk_due && self.dialog.is_none() && self.agent.pending.is_none() && !self.closing {
             self.disk_due = false;
-            self.look_at_disk(false);
+            self.look_at_disk(None);
         }
         self.poll_upload_recovery();
         self.poll_agent(ctx);

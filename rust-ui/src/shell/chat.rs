@@ -311,7 +311,7 @@ impl App {
         }
         true
     }
-    pub(super) fn open_api_key_dialog(&mut self, provider: Provider) {
+    pub(crate) fn open_api_key_dialog(&mut self, provider: Provider) {
         self.dialog = Some(Dialog::ApiKey(ApiKey::new(provider, self.agent.keys.remembered(provider))));
     }
     pub(super) fn provider_meta(&self, provider: Provider) -> (&'static str, Color32) {

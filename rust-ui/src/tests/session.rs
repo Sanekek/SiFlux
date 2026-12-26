@@ -5,7 +5,7 @@ use crate::editor::Typed;
 fn come_back(app: &mut App, ctx: &Context) {
     app.disk_due = true;
     if app.dialog.is_none() {
-        app.look_at_disk(false);
+        app.look_at_disk(None);
     }
     frame(app, ctx, vec![]);
 }
@@ -168,7 +168,7 @@ fn trust_lasts_while_only_the_user_edits() {
 
     // Something else changed the project, even if the user goes on typing.
     fs::write(dir.with_file_name("Second").join("other.h"), "outside").unwrap();
-    app.look_at_disk(false);
+    app.look_at_disk(None);
     assert_eq!(app.project.files["other.h"], "outside");
     assert!(!app.trusts());
     type_at_end(&mut app, "// two");

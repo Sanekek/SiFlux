@@ -140,7 +140,7 @@ impl App {
         let asking = self.bridge.asks().map(|(connection, _)| connection);
         let mut decided = None;
         for (connection, name) in &self.bridge.clients {
-            let (access, color) = if self.bridge.allowed(*connection, &self.project.name) {
+            let (access, color) = if self.bridge.allowed(*connection) {
                 ("Allowed", GREEN)
             } else if self.bridge.denied.contains(connection) {
                 ("Declined", MUTED)

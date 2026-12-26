@@ -266,10 +266,24 @@ fn a_removed_file_comes_back_where_it_was() {
 
     // What has the name now stays.
     app.project = project.clone();
+    app.active = "extra.h".into();
     app.remove_file("extra.h");
     app.project.files.insert("EXTRA.h".into(), "new".into());
     dialog_click(&mut app, &ctx, "Undo");
-    assert!(app.notice.contains("extra.h already exists") && app.project.files["EXTRA.h"] == "new");
+    assert_eq!(app.notice, "Restored extra_copy.h.");
+    assert!(app.active == "extra_copy.h" && app.panes.tabs.contains(&app.active));
+    assert!(app.project.files["EXTRA.h"] == "new" && app.project.files["extra_copy.h"] == "original µ");
+
+    // If it does not fit any more, it can be brought back later.
+    app.project = project.clone();
+    app.remove_file("extra.h");
+    let fits = app.project.clone();
+    app.project.files.insert("bad name?.h".into(), String::new());
+    dialog_click(&mut app, &ctx, "Undo");
+    assert!(shown(&mut app) && !app.project.files.contains_key("extra.h"), "{}", app.notice);
+    app.project = fits;
+    dialog_click(&mut app, &ctx, "Undo");
+    assert_eq!(app.project.files["extra.h"], "original µ");
 
     // Another project never gets it, and the main file stays.
     app.project = project;

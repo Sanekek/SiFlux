@@ -30,8 +30,10 @@ impl App {
             )
         });
         if mine || disk {
-            let result = self.settle(clash, disk);
-            self.report(result);
+            match (self.settle(clash, disk), &clash.save) {
+                (Ok(()), Some(after)) => self.after_save(ui.ctx(), after.clone()),
+                (result, _) => self.report(result),
+            }
         }
         !(mine || disk || cancel || escape)
     }

@@ -323,8 +323,8 @@ fn mcp_clients_need_access_and_every_change_is_reviewed() {
     app.poll_bridge(&ctx);
     dialog_click(&mut app, &ctx, "Allow");
     assert!(answer(call(&mut app, 4, "get_project", json!({})))["ok"].is_object());
-    app.bridge.decide(3, true, "Other project");
-    assert!(!app.bridge.allowed(3, &app.project.name));
+    app.replace(Project::new("Sketch"), false).unwrap();
+    assert!(call(&mut app, 4, "get_project", json!({})).try_recv().is_err(), "also with the same name");
     let _ = Bridged::Closed(0);
 }
 
@@ -520,6 +520,31 @@ fn api_key_services_require_a_key_and_keep_it_out_of_preferences() {
     let remove = find(frame(&mut app, &ctx, vec![]), "Remove key");
     click(&mut app, &ctx, remove.center());
     assert!(app.dialog.is_none() && app.agent.key().is_none() && !keys.exists());
+}
+
+#[test]
+fn a_typed_key_is_gone_with_its_window() {
+    use crate::assistant::provider::Provider;
+    let (_fixture, mut app, ctx) = desktop();
+    let typed = |app: &App| match &app.dialog {
+        Some(Dialog::ApiKey(ApiKey { key, .. })) => key.to_string(),
+        _ => panic!("key dialog"),
+    };
+    app.open_api_key_dialog(Provider::Anthropic);
+    dialog_labels(&mut app, &ctx);
+    frame(&mut app, &ctx, vec![Event::Text("sk-ant-one".into())]);
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(typed(&app), "sk-ant-one");
+    // As when the title bar closes SiFlux.
+    app.dialog = Some(Dialog::Close(None));
+    dialog_click(&mut app, &ctx, "Cancel");
+    app.open_api_key_dialog(Provider::OpenAi);
+    dialog_labels(&mut app, &ctx);
+    frame(&mut app, &ctx, vec![Event::Text("x".into())]);
+    for _ in 0..3 {
+        frame(&mut app, &ctx, vec![super::key(Key::Z, Modifiers::COMMAND)]);
+    }
+    assert!(!typed(&app).contains("ant"), "{}", typed(&app));
 }
 
 #[test]
@@ -812,7 +837,7 @@ fn mcp_clients_calculate_without_a_review() {
     let (_fixture, mut app, _ctx) = desktop();
     app.replace(dim_circuit(), false).unwrap();
     let base = app.project.clone();
-    app.bridge.approved.push((1, base.name.clone()));
+    app.bridge.approved.push(1);
     let call = |app: &mut App, tool: &str, arguments: Value| {
         let (call, answer) = Call::new(1, "Test".into(), tool.into(), arguments);
         app.bridge_call(call);

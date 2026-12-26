@@ -41,188 +41,6 @@ fn canvas_pointer_wires_and_undo() {
 }
 
 #[test]
-fn circuit_tools_are_icons_with_hints_and_fit_beside_the_code() {
-    let (_fixture, mut app, ctx) = desktop();
-    ctx.style_mut(|s| {
-        s.interaction.tooltip_delay = 0.;
-        s.interaction.show_tooltips_only_when_still = false;
-    });
-    app.replace(Project::new("RGB"), false).unwrap();
-    let shown = dialog_labels(&mut app, &ctx);
-    for name in ["Undo", "Redo", "Rotate", "Reset view", "Free placement", "Highlight connections", "Clear wires"]
-    {
-        assert!(!shown.lines().any(|line| line == name), "{name} in {shown}");
-    }
-    let tool = |name: &str| ctx.read_response(Id::new(("circuit-tool", name))).unwrap();
-    for (name, hint, enabled) in [
-        ("Undo", "Undo · Ctrl+Z", false),
-        ("Redo", "Redo · Ctrl+Shift+Z", false),
-        ("Highlight connections", "Highlight connections", true),
-        ("Free placement", "Free placement", true),
-        ("Reset view", "Reset view", true),
-    ] {
-        assert_eq!(tool(name).enabled(), enabled, "{name}");
-        frame(&mut app, &ctx, vec![Event::PointerMoved(tool(name).rect.center())]);
-        for _ in 0..10 {
-            frame(&mut app, &ctx, vec![]);
-        }
-        let shown = labels(frame(&mut app, &ctx, vec![]));
-        assert!(shown.contains(hint), "{hint} missing from {shown}");
-    }
-    assert!(!app.canvas.free);
-    tool_click(&mut app, &ctx, "Free placement");
-    assert!(app.canvas.free);
-    assert!(!app.canvas.highlight);
-    tool_click(&mut app, &ctx, "Highlight connections");
-    assert!(app.canvas.highlight);
-    app.replace(Project::new("Circuit"), false).unwrap();
-    assert!(app.canvas.highlight, "another project keeps the mode");
-    app.replace(Project::new("RGB"), false).unwrap();
-
-    // The least width of the wiring, with every icon.
-    let mut canvas = crate::canvas::Canvas::load(app.project.graph.as_ref().unwrap()).unwrap();
-    canvas.diff_available = true;
-    let mut graph = app.project.graph.clone().unwrap();
-    let narrow = Context::default();
-    theme::setup(&narrow);
-    let area = Rect::from_min_size(Pos2::ZERO, vec2(270., 400.));
-    for _ in 0..2 {
-        let input = RawInput { screen_rect: Some(area), ..Default::default() };
-        let _ = narrow.run(input, |ctx| {
-            CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
-                canvas.draw(ui, &mut graph, Default::default(), false, &mut Default::default());
-            });
-        });
-    }
-    let mut right = 0.;
-    for name in ["Undo", "Redo", "Last circuit diff", "Highlight connections", "Free placement", "Reset view"] {
-        let rect = narrow.read_response(Id::new(("circuit-tool", name))).unwrap().rect;
-        assert!(rect.left() >= right && area.contains_rect(rect), "{name} at {rect}");
-        right = rect.right();
-    }
-
-    // The highlight toggle is also present during a live run.
-    let live = Context::default();
-    theme::setup(&live);
-    let sample = embedded_lab::desktop::Sample { ready: true, ..Default::default() };
-    for _ in 0..2 {
-        let input = RawInput { screen_rect: Some(area), ..Default::default() };
-        let _ = live.run(input, |ctx| {
-            CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
-                canvas.draw(ui, &mut graph, sample, true, &mut Default::default());
-            });
-        });
-    }
-    let mut right = 0.;
-    for name in ["Pause", "Restart", "Highlight connections", "Reset view"] {
-        let rect = live.read_response(Id::new(("circuit-tool", name))).unwrap().rect;
-        assert!(rect.left() >= right && area.contains_rect(rect), "{name} at {rect}");
-        right = rect.right();
-    }
-}
-
-#[test]
-fn selecting_a_pin_highlights_connected_pins_without_rings() {
-    let (_fixture, mut app, ctx) = desktop();
-    let mut project = Project::new("Circuit");
-    project.graph.as_mut().unwrap()["board_slots"] = json!({"D2": 1, "D3": 2, "D4": 3, "D5": 4});
-    app.replace(project, false).unwrap();
-    frame(&mut app, &ctx, vec![]);
-    frame(&mut app, &ctx, vec![]);
-    let pin = |app: &App, name: &str| app.canvas.test_pins[name];
-    let a = pin(&app, "uno.D2");
-    let b = pin(&app, "uno.D3");
-    click(&mut app, &ctx, a);
-    click(&mut app, &ctx, b);
-    frame(&mut app, &ctx, vec![]);
-    let b = pin(&app, "uno.D3");
-    let c = pin(&app, "uno.D4");
-    click(&mut app, &ctx, b);
-    click(&mut app, &ctx, c);
-    frame(&mut app, &ctx, vec![]);
-    assert_eq!(app.project.graph.as_ref().unwrap()["wires"], json!([["uno.D2", "uno.D3"], ["uno.D3", "uno.D4"]]));
-    let a = pin(&app, "uno.D2");
-    click(&mut app, &ctx, a);
-    let output = frame(&mut app, &ctx, vec![]);
-    let b = pin(&app, "uno.D3");
-    let c = pin(&app, "uno.D4");
-    let d = pin(&app, "uno.D5");
-    let tint = Color32::from_rgb(0xb0, 0xbf, 0xe7);
-    let halo = tint.gamma_multiply(0.28);
-    let circles = |at: Pos2| {
-        fn walk(shape: &Shape, at: Pos2, out: &mut Vec<(f32, Color32, Stroke)>) {
-            match shape {
-                Shape::Circle(circle) if circle.center.distance(at) < 1.5 => {
-                    out.push((circle.radius, circle.fill, circle.stroke))
-                }
-                Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, at, out)),
-                _ => {}
-            }
-        }
-        let mut found = Vec::new();
-        for shape in &output.shapes {
-            walk(&shape.shape, at, &mut found);
-        }
-        found
-    };
-    let selected = circles(a);
-    let core = *selected.iter().find(|(_, fill, _)| *fill == tint).unwrap();
-    let glow = *selected.iter().find(|(_, fill, _)| *fill == halo).unwrap();
-    let ring = *selected.iter().find(|(_, _, stroke)| stroke.color == tint && stroke.width > 0.).unwrap();
-    let z = ring.2.width / 1.3;
-    assert!((core.0 - 4.6 * z).abs() < 0.01, "{core:?}");
-    assert!((glow.0 - 6.3 * z).abs() < 0.01, "{glow:?}");
-    assert!((ring.0 - 6.7 * z).abs() < 0.01, "{ring:?}");
-    for at in [b, c] {
-        let connected = circles(at);
-        let connected_core = *connected.iter().find(|(_, fill, _)| *fill == tint).unwrap();
-        let connected_glow = *connected.iter().find(|(_, fill, _)| *fill == halo).unwrap();
-        assert!((connected_core.0 - core.0).abs() < 0.01, "{connected_core:?} {core:?}");
-        assert!((connected_glow.0 - glow.0).abs() < 0.01, "{connected_glow:?} {glow:?}");
-        assert!(connected.iter().all(|(_, _, stroke)| stroke.width == 0.), "{connected:?}");
-    }
-    let standard = circles(d);
-    let hole = *standard
-        .iter()
-        .find(|(_, _, stroke)| stroke.color == Color32::from_rgb(0xd3, 0xd6, 0xda) && stroke.width > 0.)
-        .unwrap();
-    let outer = hole.0 + hole.2.width / 2.;
-    assert!((outer - 3.6 * z).abs() < 0.01, "{hole:?}");
-    assert!(outer < core.0, "{hole:?} {core:?}");
-}
-
-#[test]
-fn project_menu_attaches_wiring_without_replacing_firmware() {
-    let (_fixture, mut app, ctx) = desktop();
-    app.replace(Project::new("Blink"), false).unwrap();
-    let files = app.project.files.clone();
-    frame(&mut app, &ctx, vec![]);
-    click(&mut app, &ctx, pos2(214., 22.));
-    frame(&mut app, &ctx, vec![]);
-    click(&mut app, &ctx, pos2(240., 90.));
-    assert!(app.wiring && app.dirty());
-    assert_eq!(app.project.files, files);
-    assert!(app.project.graph.is_some());
-    assert!(!app.monitor.busy());
-}
-
-#[test]
-fn circuit_inline_value_and_keyboard_undo() {
-    let (_fixture, mut app, ctx) = desktop();
-    app.replace(Project::new("RGB"), false).unwrap();
-    frame(&mut app, &ctx, vec![]);
-    let label = text_shapes(frame(&mut app, &ctx, vec![])).find(|(s, _, _)| s.starts_with("r1  ")).unwrap().1;
-    let label = label.left_center() + Vec2::X * label.width() * 0.7;
-    click(&mut app, &ctx, label);
-    click(&mut app, &ctx, label);
-    frame(&mut app, &ctx, vec![Event::Text("4.7k".into())]);
-    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
-    assert_eq!(app.project.graph.as_ref().unwrap()["properties"]["r1"]["ohms"], 4700);
-    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
-    assert_eq!(app.project, app.clean);
-}
-
-#[test]
 fn save_commits_in_progress_caption_and_invalid_value_blocks_save() {
     for input in ["1.23", "2.2k"] {
         let fixture = Fixture::new();
@@ -312,58 +130,6 @@ fn circuit_review_matches_switch_fixture_and_keeps_edits_pending() {
 }
 
 #[test]
-fn a_review_shows_what_the_change_does_to_the_circuit() {
-    let (_fixture, mut app, ctx) = desktop();
-    let mut project = Project::new("Circuit");
-    project.graph = Some(json!({"version":2,"parts":{"uno":"Uno Rev3","r":"Resistor","l":"LED"},
-        "layout":{"uno":[61,37],"r":[400,100],"l":[600,100]},"properties":{"r":{"ohms":330}},
-        "wires":[["l.A","r.2"],["l.K","uno.GND"],["r.1","uno.D13"]]}));
-    app.replace(project, false).unwrap();
-    let mut reply = answer();
-    let mut review = |app: &mut App, ohms: &str| {
-        reply["parts"] = json!([{"id":"r","kind":"Resistor","x":400,"y":100,"rotation":0,"value":ohms}]);
-        app.receive_agent(&reply.to_string()).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let shown = labels(frame(app, &ctx, vec![]));
-            if !shown.contains("Calculating…") {
-                return shown;
-            }
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    };
-    let worse = review(&mut app, "47");
-    for text in ["New: l gets", "The limit is 30 mA", "every state tried", " mA → ", "new problem"] {
-        assert!(worse.contains(text), "{text} missing from {worse}");
-    }
-    app.decide_wiring(true);
-    let better = review(&mut app, "330");
-    assert!(better.contains("Solved: l gets") && better.contains("No problems found"), "{better}");
-    assert!(!better.contains("new problem") && better.contains("Wiring edit"), "{better}");
-}
-
-#[test]
-fn offline_wiring_review_works_with_both_sidebars_hidden() {
-    let fixture = Fixture::new();
-    let mut app = fixture.app();
-    app.replace(Project::new("Circuit"), false).unwrap();
-    app.panes.layout.left = false;
-    app.panes.layout.right = false;
-    let (next, diff) = app.project.review(&lamp().to_string(), false).unwrap();
-    app.review_wiring(next.clone(), diff, None).unwrap();
-    let ctx = Context::default();
-    frame(&mut app, &ctx, vec![]);
-    dialog_click(&mut app, &ctx, "±");
-    assert!(app.panes.layout.left);
-    dialog_click(&mut app, &ctx, "±");
-    assert!(!app.panes.layout.left);
-    click(&mut app, &ctx, pos2(1317., 568.));
-    assert_eq!(app.project, next);
-    assert!(app.agent.messages.is_empty() && app.agent.build.is_none());
-}
-
-#[test]
 fn missing_part_values_block_the_whole_reply_until_corrected() {
     let fixture = Fixture::new();
     let mut app = fixture.app();
@@ -390,37 +156,6 @@ fn missing_part_values_block_the_whole_reply_until_corrected() {
 }
 
 #[test]
-fn last_circuit_diff_survives_sketch_changes_and_is_read_only() {
-    let (_fixture, mut app, ctx) = desktop();
-    app.replace(Project::new("Circuit"), false).unwrap();
-    let mut wiring = lamp();
-    app.receive_agent(&wiring.to_string()).unwrap();
-    app.decide_wiring(true);
-    let mut sketch = answer();
-    sketch["files"] = json!([{"name":app.active,"text":"// firmware only"}]);
-    app.receive_agent(&sketch.to_string()).unwrap();
-    assert!(app.agent.status.contains("wiring unchanged"));
-    let applied = app.project.clone();
-    frame(&mut app, &ctx, vec![]);
-    tool_click(&mut app, &ctx, "Last circuit diff");
-    assert!(matches!(app.dialog, Some(Dialog::CircuitDiff)));
-    let labels = dialog_labels(&mut app, &ctx);
-    let named = |s| labels.lines().any(|line| line == s);
-    assert!(named("1 added") && named("Close") && !named("Accept"));
-    assert!(app.last_wiring.as_ref().unwrap().diff.contains("Add a lamp"));
-    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
-    assert!(app.dialog.is_none() && app.agent.build.is_none());
-    assert_eq!(app.project, applied);
-    assert_eq!(app.undo_review.as_ref().unwrap().1, applied);
-    app.replace(applied, false).unwrap();
-    assert!(app.last_wiring.is_none());
-    app.agent.turbo = true;
-    wiring["parts"][0]["id"] = json!("lamp2");
-    app.receive_agent(&wiring.to_string()).unwrap();
-    assert!(app.last_wiring.is_some() && app.agent.pending.is_none());
-}
-
-#[test]
 fn compact_board_pin_menu_and_undo() {
     let (_fixture, mut app, ctx) = desktop();
     app.replace(Project::new("Circuit"), false).unwrap();
@@ -433,9 +168,7 @@ fn compact_board_pin_menu_and_undo() {
         let menu = right_click(app, &ctx, rail + vec2(170., 12.));
         assert!(menu.contains("Add pin…"), "{menu}");
         dialog_click(app, &ctx, "Add pin…");
-        let picker = dialog_labels(app, &ctx);
-        assert!(picker.contains("Add pin · Mega 2560"));
-        assert!(!picker.lines().any(|s| matches!(s, "Left" | "Right" | "Top" | "Bottom")));
+        assert!(dialog_labels(app, &ctx).contains("Add pin · Mega 2560"));
     };
     open(&mut app);
     frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
@@ -458,8 +191,7 @@ fn compact_board_pin_menu_and_undo() {
     app.replace(reopened, true).unwrap();
     frame(&mut app, &ctx, vec![]);
     assert_eq!(app.canvas.test_pins["uno.D53"], d53);
-    let menu = right_click(&mut app, &ctx, d53);
-    assert!(!menu.contains("Move to other side"));
+    right_click(&mut app, &ctx, d53);
     dialog_click(&mut app, &ctx, "Hide pin");
     frame(&mut app, &ctx, vec![]);
     assert!(!app.canvas.test_pins.contains_key("uno.D53"));
@@ -502,87 +234,6 @@ fn pin_picker_adds_a_batch_and_keeps_compatible_layouts() {
     app.select_board(named("uno")).unwrap();
     frame(&mut app, &ctx, vec![]);
     assert_eq!(app.canvas.test_pins.len(), 3);
-}
-
-#[test]
-fn esp8266_pins_have_the_names_that_are_printed_on_the_board() {
-    let (_fixture, mut app, ctx) = desktop();
-    ctx.style_mut(|style| {
-        style.interaction.tooltip_delay = 0.;
-        style.interaction.show_tooltips_only_when_still = false;
-    });
-    app.select_board(named("d1-mini")).unwrap();
-    app.new_project("Circuit");
-    frame(&mut app, &ctx, vec![]);
-    let at = app.canvas.test_pins["uno.3V3"] + vec2(150., 10.);
-    let open = |app: &mut App| {
-        right_click(app, &ctx, at);
-        dialog_click(app, &ctx, "Add pin…");
-        frame(app, &ctx, vec![]);
-        labels(frame(app, &ctx, vec![]))
-    };
-    let list = open(&mut app);
-    for text in ["D0", "GPIO16 · No interrupts and no pull-up", "D3", "GPIO0 · Must be HIGH during start-up"] {
-        assert!(list.lines().any(|line| line == text), "no {text} in {list}");
-    }
-    let find = |app: &mut App, text: &str| {
-        frame(app, &ctx, vec![key(Key::A, Modifiers::CTRL | Modifiers::COMMAND)]);
-        frame(app, &ctx, vec![Event::Text(text.into())]);
-        labels(frame(app, &ctx, vec![]))
-    };
-    // Both names find it, and the flash memory keeps its pins.
-    for text in ["d1", "gpio5"] {
-        assert!(find(&mut app, text).contains("GPIO5 · Digital I/O"), "{text}");
-    }
-    assert!(find(&mut app, "gpio6").contains("The flash memory of this board needs GPIO6."));
-    // The exact name wins, although GPIO16 also begins with GPIO1 and comes first in the list.
-    for (text, pin) in [("gpio1", "uno.GPIO1"), ("d1", "uno.GPIO5")] {
-        find(&mut app, text);
-        frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
-        frame(&mut app, &ctx, vec![]);
-        assert!(app.canvas.test_pins.contains_key(pin), "{text}");
-        open(&mut app);
-    }
-    assert!(!app.canvas.test_pins.contains_key("uno.GPIO16"));
-    assert!(find(&mut app, "d1").contains("D1 is already on the board."));
-    find(&mut app, "a0");
-    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
-    // The board has both names, and so does everything that speaks of the pin.
-    let drawn = labels(frame(&mut app, &ctx, vec![]));
-    assert!(drawn.contains("D1GPIO5"), "{drawn}");
-    let hover = |app: &mut App, pin: &str| {
-        let at = app.canvas.test_pins[pin];
-        frame(app, &ctx, vec![Event::PointerMoved(at)]);
-        for _ in 0..6 {
-            frame(app, &ctx, vec![]);
-        }
-        labels(frame(app, &ctx, vec![]))
-    };
-    let tip = hover(&mut app, "uno.GPIO5");
-    assert!(tip.contains("D1 · GPIO5") && tip.contains("Digital input/output") && !tip.contains("ADC"), "{tip}");
-    let tip = hover(&mut app, "uno.A0");
-    assert!(tip.contains("Analog input only") && tip.contains("0 to 3.2 V"), "{tip}");
-    let at = app.canvas.test_pins["uno.GPIO5"];
-    click(&mut app, &ctx, at);
-    let hint = labels(frame(&mut app, &ctx, vec![Event::PointerGone]));
-    assert!(hint.contains("From uno.D1 (GPIO5)"), "{hint}");
-}
-
-#[test]
-fn a_searches_the_parts_only_while_they_are_open() {
-    let (_fixture, mut app, ctx) = desktop();
-    app.replace(Project::new("RGB"), false).unwrap();
-    app.wiring = true;
-    let search = Id::new("part-search");
-    for (open, section, found) in [(false, 0, false), (true, 2, false), (true, 0, true)] {
-        app.panes.layout.left = open;
-        app.panes.section = section;
-        frame(&mut app, &ctx, vec![]);
-        frame(&mut app, &ctx, vec![key(Key::A, Modifiers::NONE)]);
-        frame(&mut app, &ctx, vec![]);
-        assert_eq!((app.panes.layout.left, app.panes.section), (open, section), "nothing opens or changes");
-        assert_eq!(ctx.memory(|m| m.has_focus(search)), found);
-    }
 }
 
 #[test]

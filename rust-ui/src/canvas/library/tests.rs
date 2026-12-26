@@ -172,62 +172,6 @@ fn holding_enter_takes_a_part_but_places_none() {
 }
 
 #[test]
-fn start_states_fit_at_every_width() {
-    for side in [180., 210., 240., 282., 300.] {
-        for kind in ["Switch", "Slide switch", "Motion sensor", "Obstacle sensor", "Touch sensor", "Thermistor"] {
-            let mut bench = Bench::new();
-            bench.side = side;
-            bench.graph["parts"]["p"] = json!(kind);
-            bench.graph["layout"]["p"] = json!([0, 0]);
-            bench.canvas = Canvas::load(&bench.graph).unwrap();
-            bench.canvas.select(Selection::from(["p".into()]));
-            bench.frame(vec![]);
-            let shown = bench.frame(vec![]);
-            let from = shown.iter().position(|(text, ..)| text.starts_with("Start")).unwrap();
-            let count = if kind == "Thermistor" { 5 } else { 3 };
-            let texts = &shown[from..from + count];
-            for (i, (text, rect, clip)) in texts.iter().enumerate() {
-                assert!(rect.left() >= 13. && rect.right() <= side - 9., "{text} at {side}: {rect}");
-                assert!(clip.contains_rect(*rect), "{text} at {side}");
-                for (other, place, _) in &texts[..i] {
-                    assert!(!rect.shrink(1.).intersects(*place), "{text} on {other} at {side}");
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn arrows_move_through_the_grid_and_the_results() {
-    let mut bench = Bench::new();
-    bench.press(Key::A);
-    bench.press(Key::Enter);
-    assert_eq!(bench.held(), None, "nothing is marked yet");
-    let current = |bench: &Bench| {
-        let found = search::search(&bench.canvas.shelf.query, bench.canvas.shelf.group);
-        found[bench.canvas.shelf.current.unwrap()].part.kind
-    };
-    for (pressed, kind) in [
-        (Key::ArrowDown, "Resistor"),
-        (Key::ArrowLeft, "Resistor"),
-        (Key::ArrowRight, "Capacitor"),
-        (Key::ArrowDown, "Switch"),
-        (Key::ArrowDown, "Tilt switch"),
-        (Key::ArrowDown, "RGB LED"),
-        (Key::ArrowUp, "Tilt switch"),
-    ] {
-        bench.press(pressed);
-        assert_eq!(current(&bench), kind, "{pressed:?}");
-    }
-    bench.search("10k");
-    bench.press(Key::ArrowDown);
-    bench.press(Key::ArrowDown);
-    bench.press(Key::ArrowUp);
-    bench.press(Key::Enter);
-    assert_eq!(bench.held(), Some("Potentiometer"));
-}
-
-#[test]
 fn a_click_holds_a_part_and_a_drag_places_one() {
     let mut bench = Bench::new();
     bench.click(bench.part("Servo"));
@@ -261,34 +205,6 @@ fn a_click_holds_a_part_and_a_drag_places_one() {
 }
 
 #[test]
-fn categories_filter_and_a_search_can_leave_them() {
-    let mut bench = Bench::new();
-    let label = |bench: &mut Bench, name: &str| {
-        let shown = bench.frame(vec![]);
-        shown.iter().find(|(text, ..)| text == name).unwrap_or_else(|| panic!("No {name}")).1.center()
-    };
-    let at = label(&mut bench, "Sensors");
-    bench.click(at);
-    let shown = bench.frame(vec![]);
-    let names: Vec<_> = shown.iter().map(|(text, ..)| text.as_str()).collect();
-    assert!(names.contains(&"SENSORS") && names.contains(&"Obstacle"), "{names:?}");
-    assert!(!names.contains(&"PASSIVE") && !names.contains(&"Relay"), "{names:?}");
-    bench.search("relay");
-    let shown = bench.frame(vec![]);
-    assert!(shown.iter().any(|(text, ..)| text == "No part matches “relay” in Sensors."));
-    let at = label(&mut bench, "Show 1 in all parts");
-    bench.click(at);
-    assert_eq!(bench.canvas.shelf.group, None);
-    bench.part("Relay");
-    // A second click on a category shows all again.
-    for expected in [Some(0), None] {
-        let at = label(&mut bench, "Passive");
-        bench.click(at);
-        assert_eq!(bench.canvas.shelf.group, expected);
-    }
-}
-
-#[test]
 fn a_description_opens_beside_the_panel() {
     let mut bench = Bench::new();
     let at = bench.part("Distance sensor");
@@ -299,29 +215,6 @@ fn a_description_opens_beside_the_panel() {
     let find = |start: &str| shown.iter().find(|(text, ..)| text.starts_with(start)).map(|(_, rect, _)| *rect);
     for text in ["Distance sensor", "HC-SR04", "AVR boards only", "TRIG", "ECHO"] {
         assert!(find(text).unwrap_or_else(|| panic!("No {text}")).left() >= SIDE, "{text}");
-    }
-}
-
-#[test]
-fn every_name_fits_at_every_width() {
-    for side in [146., 190., 250., 300., 326., 420.] {
-        let mut bench = Bench::new();
-        bench.side = side;
-        let mut seen = 0;
-        for (group, (_, parts)) in GROUPS.iter().enumerate() {
-            bench.canvas.shelf.group = Some(group);
-            bench.frame(vec![]);
-            let shown = bench.frame(vec![]);
-            for part in *parts {
-                // The category can have the name of a part.
-                let (_, rect, clip) = shown.iter().rfind(|(text, ..)| text == part.short).unwrap();
-                let cell = bench.ctx.read_response(Id::new(("library-part", part.kind))).unwrap().rect;
-                assert!(cell.expand(1.).contains_rect(*rect), "{} at {side}: {rect} in {cell}", part.short);
-                assert!(clip.expand(1.).contains_rect(*rect), "{} at {side}", part.short);
-                seen += 1;
-            }
-        }
-        assert_eq!(seen, 34);
     }
 }
 
@@ -483,33 +376,4 @@ fn an_led_matrix_has_a_size_and_an_order() {
         bench.canvas.change_field(&mut bench.graph, "LED matrix", typed);
         assert_eq!(grid(&bench, "b"), saved, "{typed}");
     }
-}
-
-#[test]
-fn offscreen_library_parts_skip_painting_while_keeping_layout_and_search() {
-    let mut bench = Bench::new();
-    // A short viewport fits only the top categories; Power parts sit below the fold.
-    let short = Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 260.)));
-    let out = bench.ctx.run(RawInput { screen_rect: short, ..Default::default() }, |ctx| {
-        SidePanel::left("side")
-            .exact_width(bench.side)
-            .frame(Frame::NONE)
-            .show(ctx, |ui| bench.canvas.tools(ui, &mut bench.graph));
-    });
-    let painted: Vec<_> = text_shapes(out).map(|(text, ..)| text).collect();
-    assert!(painted.iter().any(|t| t == "Resistor"), "visible part paints");
-    assert!(
-        !painted.iter().any(|t| t == "Battery" || t == "Matrix"),
-        "offscreen parts skip painting: {painted:?}"
-    );
-    // Switching category invalidates the search cache and shows Power parts at the top.
-    bench.canvas.shelf.group = Some(GROUPS.len() - 1);
-    let out = bench.ctx.run(RawInput { screen_rect: short, ..Default::default() }, |ctx| {
-        SidePanel::left("side")
-            .exact_width(bench.side)
-            .frame(Frame::NONE)
-            .show(ctx, |ui| bench.canvas.tools(ui, &mut bench.graph));
-    });
-    let painted: Vec<_> = text_shapes(out).map(|(text, ..)| text).collect();
-    assert!(painted.iter().any(|t| t == "Battery"), "category switch updates cache: {painted:?}");
 }

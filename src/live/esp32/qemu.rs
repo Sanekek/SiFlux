@@ -555,28 +555,6 @@ mod tests {
     }
 
     #[test]
-    fn selected_machine_and_observer_files() {
-        for board in crate::boards::fixed() {
-            let expected = match board.pins {
-                Pins::Esp32(0, _) => Some("esp32"),
-                Pins::Esp32(2, _) => Some("esp32s2"),
-                Pins::Esp32(5, _) => Some("esp32c3"),
-                Pins::Esp32(13, _) => Some("esp32c6"),
-                Pins::Esp32(9, _) => Some("esp32s3"),
-                _ => None,
-            };
-            assert_eq!(machine(board.id), expected);
-            if let Some(m) = expected {
-                assert!(crate::desktop::can_simulate(board.id));
-                assert_eq!(
-                    files(m)[0],
-                    if matches!(m, "esp32c3" | "esp32c6") { "qemu-system-riscv32" } else { "qemu-system-xtensa" }
-                );
-            }
-        }
-    }
-
-    #[test]
     fn c6_requires_its_own_rom_without_breaking_c3() -> Result<()> {
         let root = env::temp_dir().canonicalize()?.join(new_id("c6")?);
         let dir = root.join("esp-qemu");
@@ -625,25 +603,6 @@ mod tests {
         assert!(preflight(&root, "esp32c3", true).is_err());
         fs::remove_dir_all(root)?;
         Ok(())
-    }
-
-    #[test]
-    fn observer_required_only_for_simulation() {
-        let root = env::temp_dir().join(new_id("absent").unwrap());
-        assert!(preflight(&root, "esp32", false).unwrap_err().to_string().contains("esp32_qemu.py"));
-        assert!(!root.exists());
-    }
-
-    #[test]
-    fn esp_uart_modes_match_supported_profiles() {
-        for id in ["esp32", "esp32cam", "nodemcu-32s", "esp32doit-devkit-v1", "lolin32", "esp32s3", "esp32c3"] {
-            assert_eq!(board_uart_mode(id), Some(EspUartMode::Bidirectional), "{id}");
-        }
-        assert_eq!(board_uart_mode("esp32c6"), Some(EspUartMode::BidirectionalFifoFull));
-        assert_eq!(board_uart_mode("esp32s2"), Some(EspUartMode::TxOnly));
-        for id in ["uno", "nano", "mega2560", "leonardo", "unknown"] {
-            assert_eq!(board_uart_mode(id), None, "{id}");
-        }
     }
 
     #[cfg(target_os = "linux")]

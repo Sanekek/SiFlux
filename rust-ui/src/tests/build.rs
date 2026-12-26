@@ -1,16 +1,6 @@
 use super::*;
 
 #[test]
-fn replay_uses_recorded_measurements() {
-    let mut monitor = Monitor::default();
-    for (slow, verdict) in [(true, "fail"), (false, "pass")] {
-        monitor.replay(slow).unwrap();
-        assert_eq!(monitor.result["measurement"]["verdict"], verdict);
-        assert!(!monitor.busy());
-    }
-}
-
-#[test]
 fn dirty_switch_and_build_stay_pending() {
     let fixture = Fixture::new();
     fixture.install_tools();

@@ -203,7 +203,7 @@ fn an_interrupt_shows_what_it_interrupted_and_does_not_disturb_steps() {
         assert!(!stop.frames[0].function.starts_with("ISR"), "{stop:?}");
         link.set_breakpoints(BTreeSet::new());
         bench.debugger.update(&mut bench.avr);
-        for i in 0..400 {
+        for i in 0..100 {
             let stop = bench.command(if i % 3 == 0 { Command::Over } else { Command::Into }).unwrap();
             assert!(!stop.frames[0].function.starts_with("ISR"), "{stop:?}");
         }

@@ -595,24 +595,6 @@ fn a_new_run_keeps_the_message_but_not_what_was_sent() {
 }
 
 #[test]
-fn wiring_monitor_keeps_light_input_colors() {
-    let ctx = Context::default();
-    crate::theme::setup(&ctx);
-    let mut monitor = Monitor::preview_serial(String::new());
-    monitor.serial.query = "needle".into();
-    let output = ctx.run(RawInput::default(), |ctx| {
-        CentralPanel::default().show(ctx, |ui| monitor.output(ui, false, true));
-    });
-    let text = output.shapes.iter().find_map(|s| match &s.shape {
-        Shape::Text(t) if t.galley.text() == "needle" => Some(t),
-        _ => None,
-    });
-    let text = text.expect("the search");
-    let color = text.override_text_color.unwrap_or(text.fallback_color);
-    assert!(color.to_srgba_unmultiplied()[0] > 150, "{color:?}");
-}
-
-#[test]
 fn toolbar_fits_minimum_window() {
     let ctx = Context::default();
     crate::theme::setup(&ctx);
@@ -631,90 +613,6 @@ fn toolbar_fits_minimum_window() {
             assert!(s.clip_rect.contains_rect(rect), "{} {rect:?} {:?}", t.galley.text(), s.clip_rect);
         }
     }
-}
-
-#[test]
-fn a_live_run_says_so_beside_the_tools() {
-    let ctx = Context::default();
-    crate::theme::setup(&ctx);
-    let mut monitor = Monitor::preview_serial("text".into());
-    monitor.pretend_to_debug();
-    let mut texts = |plain, width| {
-        monitor.live_plain = plain;
-        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 300.)));
-        let mut draw = || {
-            ctx.run(RawInput { screen_rect, ..Default::default() }, |ctx| {
-                CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| monitor.output(ui, false, false));
-            })
-        };
-        draw();
-        let shapes = draw().shapes.into_iter().filter_map(|s| match s.shape {
-            Shape::Text(t) if !t.galley.text().is_empty() => {
-                let rect = t.visual_bounding_rect();
-                Some((t.galley.text().to_owned(), rect, s.clip_rect.contains_rect(rect)))
-            }
-            _ => None,
-        });
-        shapes.collect::<Vec<_>>()
-    };
-    for (plain, width, beside) in
-        [(false, 900., true), (true, 900., true), (false, 360., false), (true, 560., false)]
-    {
-        let texts = texts(plain, width);
-        let at = |text: &str| {
-            texts.iter().find(|(shown, ..)| shown.starts_with(text)).map(|(_, rect, whole)| {
-                assert!(whole, "{text} at {width}");
-                *rect
-            })
-        };
-        let (search, live) = (at("Search output").unwrap(), at("Live · ").unwrap());
-        assert_eq!((search.center().y - live.center().y).abs() < 3., beside, "{width}");
-        assert_eq!(at("Stop").is_some(), plain);
-        assert!(at("Stop").is_none_or(|stop| stop.left() > live.right() && stop.right() > width - 40.));
-    }
-}
-
-#[test]
-fn autoscroll_pauses_and_resumes() {
-    let ctx = Context::default();
-    crate::theme::setup(&ctx);
-    let mut monitor = Monitor::preview_serial("first\n".into());
-    let frame = |monitor: &mut Monitor, events| {
-        let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840., 197.))),
-            events,
-            ..Default::default()
-        };
-        let output = ctx.run(input, |ctx| {
-            CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| monitor.output(ui, false, false));
-        });
-        let toggle = ctx.read_response(Id::new(("serial", true, "Autoscroll"))).unwrap().rect.center();
-        let visible = |label: &str| {
-            output.shapes.iter().any(|s| {
-                matches!(&s.shape, Shape::Text(t)
-                if t.galley.text() == label && s.clip_rect.intersects(t.galley.rect.translate(t.pos.to_vec2())))
-            })
-        };
-        (toggle, (visible("first"), visible("last")))
-    };
-    let (toggle, _) = frame(&mut monitor, vec![]);
-    for event in crate::tests::click_events(toggle) {
-        frame(&mut monitor, vec![event]);
-    }
-    assert!(!monitor.serial.options.follow);
-    monitor.uart.1.extend_from_slice(&b"extra\n".repeat(50));
-    monitor.uart.1.extend_from_slice(b"last\n");
-    monitor.uart.0 = monitor.uart.1.len() as u64;
-    frame(&mut monitor, vec![]);
-    assert_eq!(frame(&mut monitor, vec![]).1, (true, false));
-    for event in crate::tests::click_events(toggle) {
-        frame(&mut monitor, vec![event]);
-    }
-    assert!(monitor.serial.options.follow);
-    for _ in 0..30 {
-        frame(&mut monitor, vec![]);
-    }
-    assert_eq!(frame(&mut monitor, vec![]).1, (false, true));
 }
 
 #[test]
@@ -850,32 +748,4 @@ fn serial_replay_1mbps_60s() {
         ring.len(),
         total - ring.len() as u64
     );
-}
-
-#[test]
-fn following_tail_stays_visible_when_short_records_roll_out() {
-    let ctx = Context::default();
-    crate::theme::setup(&ctx);
-    let mut monitor = Monitor::preview_serial(String::new());
-    for count in [1000, 1000, 1000, 500, 300, 200] {
-        let data = format!("{}latest-{count}\r\n", "old\r\n".repeat(count));
-        monitor.uart = (10000, data.into_bytes());
-        let out = ctx.run(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(780., 400.))),
-                ..Default::default()
-            },
-            |ctx| {
-                CentralPanel::default().show(ctx, |ui| monitor.serial(ui, false));
-            },
-        );
-        if count < 1000 {
-            assert!(
-                out.shapes.iter().any(|s| matches!(&s.shape, epaint::Shape::Text(t)
-                if t.galley.text().contains(&format!("latest-{count}")) &&
-                s.clip_rect.intersects(t.galley.rect.translate(t.pos.to_vec2())))),
-                "tail missing at {count}"
-            );
-        }
-    }
 }

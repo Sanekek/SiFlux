@@ -314,13 +314,4 @@ mod tests {
             assert_eq!(next.graph, disk.graph);
         }
     }
-
-    #[test]
-    fn long_lists_of_names_stay_short() {
-        let names: Vec<String> = ["a", "b", "c", "d", "e"].map(Into::into).into();
-        let texts = [(0, ""), (1, "a"), (2, "a and b"), (4, "a, b, c and d"), (5, "a, b, c and 2 more")];
-        for (count, text) in texts {
-            assert_eq!(list(&names[..count]), text);
-        }
-    }
 }

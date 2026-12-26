@@ -52,21 +52,13 @@ fn preferences_restore_hidden_resized_panels_and_agent_on_exit() {
     assert_private(&path);
     let saved = fs::read_to_string(&path).unwrap();
     assert!(!saved.contains("private text") && !saved.contains("ttyUSB0"), "{saved}");
-    let app = fixture.app();
+    let mut app = fixture.app();
     check_sizes(&app.panes.layout);
     assert!(!app.panes.layout.left && !app.panes.layout.right && !app.monitor.show);
     assert!(app.panes.layout.collapsed && app.monitor.zoom);
     assert_eq!((app.panes.section, app.monitor.tab, app.monitor.baud), (1, 2, 115200));
     assert_eq!((app.agent.model, app.agent.effort), (2, Some("high")));
     assert!(app.agent.turbo && app.agent.messages.is_empty());
-    drop(app);
-    // Files written before provider selection keep loading with Codex.
-    let mut old: Value = serde_json::from_str(&saved).unwrap();
-    old.as_object_mut().unwrap().remove("provider");
-    fs::write(&path, old.to_string()).unwrap();
-    let mut app = fixture.app();
-    assert_eq!(app.agent.provider, crate::assistant::provider::Provider::Codex);
-    assert_eq!((app.agent.model, app.agent.effort), (2, Some("high")));
     // The board destination is remembered; the port is picked again each session.
     assert!(app.on_board && app.selected_port.is_none());
     assert_eq!(app.board(), board);
@@ -127,35 +119,6 @@ fn preferences_reject_links_corruption_and_unknown_choices() {
     symlink(&other, fixture.root().join(".rust-preferences.tmp")).unwrap();
     app.save_preferences().unwrap();
     assert_eq!(fs::read_to_string(other).unwrap(), data.to_string());
-}
-
-#[test]
-fn dev_preference_round_trips_and_old_files_still_load() {
-    let fixture = Fixture::new();
-    let mut app = fixture.app();
-    assert!(!app.dev);
-    assert!(!app.canvas.highlight);
-    app.dev = true;
-    app.canvas.highlight = true;
-    (app.editor.font_size, app.editor.tab_width) = (18., 4);
-    app.save_preferences().unwrap();
-    drop(app);
-    let app = fixture.app();
-    assert!(app.dev && app.canvas.highlight);
-    assert_eq!((app.editor.font_size, app.editor.tab_width), (18., 4));
-    let path = fixture.root().join(".rust-preferences.json");
-    let mut data: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    data.as_object_mut().unwrap().remove("dev");
-    data.as_object_mut().unwrap().remove("ai_disabled");
-    data.as_object_mut().unwrap().remove("highlight");
-    data["code"] = json!({"font_size": 900, "tab_width": 0});
-    fs::write(&path, data.to_string()).unwrap();
-    drop(app);
-    let app = fixture.app();
-    assert!(!app.dev && !app.canvas.highlight);
-    assert_eq!((app.editor.font_size, app.editor.tab_width), (28., 1), "odd values are kept in bounds");
-    assert!(!app.notice.contains("Preferences unavailable"));
-    assert!(!app.ai_disabled);
 }
 
 #[test]

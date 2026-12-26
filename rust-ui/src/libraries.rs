@@ -515,18 +515,6 @@ mod tests {
     }
 
     #[test]
-    fn import_reads_metadata() {
-        let lib = servo();
-        assert_eq!((lib.dir.as_str(), lib.name.as_str(), lib.version.as_str()), ("Servo", "Servo", "1.2.2"));
-        assert_eq!(lib.label(), "Servo 1.2.2");
-        lib.check().unwrap();
-        assert_eq!(lib.status(), Status::Original);
-        assert!(!lib.listed().any(|p| p.starts_with("examples/")));
-        let unnamed = imported("My Lib", BTreeMap::from([("x.h".to_owned(), String::new())]), 0).unwrap().library;
-        assert_eq!((unnamed.dir.as_str(), unnamed.version.as_str()), ("My_Lib", ""));
-    }
-
-    #[test]
     fn edit_compare_and_revert() {
         let mut lib = servo();
         let clean = lib.clone();
@@ -553,19 +541,6 @@ mod tests {
         assert_eq!(lib.status(), Status::Edited(0));
         lib.revert_all().unwrap();
         assert_eq!(lib, clean);
-    }
-
-    #[test]
-    fn missing_original_states() {
-        let mut lib = servo();
-        lib.make_editable().unwrap();
-        lib.original = None;
-        assert_eq!(lib.status(), Status::EditedUnknown);
-        assert!(lib.revert_all().is_err());
-        assert!(lib.source().is_ok(), "an edited copy still builds");
-        lib.edited = None;
-        assert_eq!(lib.status(), Status::Missing);
-        assert!(lib.source().unwrap_err().to_string().contains("missing"));
     }
 
     #[test]

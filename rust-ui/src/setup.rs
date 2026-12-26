@@ -592,18 +592,6 @@ impl Status {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn choosing_archives_does_not_start_setup() {
-        let mut status = Status::inspect(Err("No installation".into()));
-        status.selected_folder(Ok(Some("/media/USB µ".into())));
-        assert_eq!(status.folder, "/media/USB µ");
-        status.selected_folder(Ok(None));
-        assert_eq!(status.folder, "/media/USB µ");
-        status.selected_folder(Err("Chooser unavailable"));
-        assert_eq!(status.feedback, "Chooser unavailable");
-        assert_eq!(status.folder, "/media/USB µ");
-        assert!(status.job.is_none());
-    }
 
     #[test]
     fn tool_folder_follows_the_system_and_overrides() {

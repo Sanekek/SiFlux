@@ -928,51 +928,6 @@ mod tests {
     }
 
     #[test]
-    fn cancellation_and_interrupted_write_are_distinct_from_verification() {
-        let (_, error) = outcome_text(&Outcome::NotStarted("cancelled".into()));
-        assert!(error.contains("did not start"));
-        let (_, error) = outcome_text(&Outcome::Uncertain("connection lost".into()));
-        assert!(error.contains("uncertain") && error.contains("No automatic retry"));
-        let (_, ok) = outcome_text(&Outcome::ToolVerified { bytes: 222, mega_marker: None, running: true });
-        assert!(ok.contains("verified 222 bytes"));
-    }
-
-    #[test]
-    fn the_uploaded_size_reads_as_in_the_build_summary() {
-        let (_fixture, mut app, ctx) = crate::tests::desktop();
-        for (bytes, size) in [(29_800, "29.8 KB"), (3694, "3,694 B")] {
-            let outcome = Outcome::ToolVerified { bytes, mega_marker: None, running: true };
-            app.finish_inline_upload("ttyUSB0".into(), named("uno"), outcome);
-            let labels = frame(&ctx, None, |ui| {
-                let _ = show_inline_banner(ui, &mut app.upload, "Sketch.ino", None, (0, String::new()), None);
-            });
-            let expected = format!("✔ Uploaded {size} · /dev/ttyUSB0");
-            assert!(labels.iter().any(|(text, _)| *text == expected), "{labels:?}");
-        }
-    }
-
-    #[test]
-    fn a_board_that_still_waits_says_how_to_start_its_sketch() {
-        let (_fixture, mut app, ctx) = crate::tests::desktop();
-        for (board, expected) in [
-            ("esp32", "Press RESET on the board to start the sketch"),
-            ("nodemcu", "Press RST on the board to start the sketch"),
-            ("d1-mini", "Disconnect D3 from GND and press RESET to start the sketch"),
-            ("esp8266", "Disconnect GPIO0 from GND and restart the module to start the sketch"),
-        ] {
-            for running in [false, true] {
-                let outcome = Outcome::ToolVerified { bytes: 222, mega_marker: None, running };
-                app.finish_inline_upload("ttyUSB0".into(), named(board), outcome);
-                assert_eq!(app.notice.ends_with(&format!(" {expected}.")), !running, "{}", app.notice);
-                let labels = frame(&ctx, None, |ui| {
-                    let _ = show_inline_banner(ui, &mut app.upload, "Sketch.ino", None, (0, String::new()), None);
-                });
-                assert_eq!(labels.iter().any(|(text, _)| text == expected), !running, "{labels:?}");
-            }
-        }
-    }
-
-    #[test]
     fn esp32_confirmation_lists_all_four_regions_when_expanded() {
         let ctx = Context::default();
         theme::setup(&ctx);

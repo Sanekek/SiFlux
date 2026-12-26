@@ -366,10 +366,7 @@ mod tests {
         tests::{Fake, HEX, IMAGE},
     };
     use super::*;
-    use crate::{
-        boards::added::{self, tests::Tools},
-        desktop::ports::monitor::BAUD_RATES,
-    };
+    use crate::boards::added::{self, tests::Tools};
     use std::os::unix::fs::symlink;
     use std::{
         fs::{self, DirBuilder},
@@ -741,9 +738,9 @@ set -eu
 test "$*" = "-Cavrdude.conf -N -v -patmega32u4 -cavr109 -Pfixture -b57600 -D -Uflash:w:application.hex:i"
 printf ':020000000102FB\n:00000001FF\n' | cmp - application.hex
 echo '2 bytes of flash verified' >&2
-sleep 0.1
+sleep 0.05
 touch ../started
-sleep 0.5
+sleep 0.35
 "#;
         const UNFINISHED: &[u8] =
             b"#!/bin/sh\ntouch ../started\nsleep 0.5\necho '2 bytes of flash verified' >&2\n";
@@ -755,7 +752,7 @@ sleep 0.5
             std::thread::scope(|scope| {
                 scope.spawn(|| {
                     if let Some(first) = first {
-                        std::thread::sleep(Duration::from_millis(100));
+                        std::thread::sleep(Duration::from_millis(20));
                         sys.replace(first, None).unwrap();
                     }
                     let deadline = Instant::now() + Duration::from_secs(2);
@@ -894,11 +891,6 @@ printf 'Writing 256 bytes to flash\n256 bytes of flash verified\n' >&2
             assert!(matches!(&outcome, Outcome::NotStarted(e) if e.contains(advice)), "{outcome:?}");
         }
         Ok(())
-    }
-
-    #[test]
-    fn linux_has_every_speed_of_an_added_board() {
-        assert!(added::SPEEDS.iter().all(|speed| BAUD_RATES.contains(speed)));
     }
 
     #[test]

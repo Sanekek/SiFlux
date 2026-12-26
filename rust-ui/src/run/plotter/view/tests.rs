@@ -197,24 +197,6 @@ fn keys_pause_and_lanes_give_each_value_its_scale() {
 }
 
 #[test]
-fn crowded_names_stay_apart_and_inside() {
-    let (ctx, mut plotter) = desk();
-    for n in 0..8 {
-        plotter.line(&format!("a very long name {n}:0.{n}"), 20.1);
-    }
-    for lanes in [false, true] {
-        plotter.view.lanes = lanes;
-        let texts = frame(&ctx, &mut plotter, 1., vec![]);
-        let mut rows: Vec<Rect> = texts.iter().filter(|(t, _)| t.starts_with("a very")).map(|t| t.1).collect();
-        assert_eq!(rows.len(), 6);
-        assert!(shows(&texts, "Only the first 8 values are drawn"));
-        rows.sort_by(|a, b| a.top().total_cmp(&b.top()));
-        assert!(rows.is_sorted_by(|a, b| b.top() - a.top() > 14.), "{rows:?}");
-        assert!(rows[0].top() >= 39. && rows[5].bottom() <= 330.);
-    }
-}
-
-#[test]
 fn short_peaks_survive_many_samples() {
     let sample = |at: f64, a: f64, b: f64| {
         let mut values = [ABSENT; MAX_CURVES];

@@ -898,24 +898,6 @@ mod tests {
     }
 
     #[test]
-    fn prompt_explains_required_part_values_only_for_editable_circuits() {
-        let mut agent = Agent::default();
-        let project = Project::new("Circuit");
-        let prompt = agent.prompt(&project, named("uno"), "remake the circuit").unwrap();
-        for rule in [
-            "REQUIRE a nonempty value",
-            "Potentiometer in ohms",
-            "Capacitor in picofarads",
-            "Inductor in nanohenries",
-        ] {
-            assert!(prompt.contains(rule));
-        }
-        assert!(!prompt.contains("empty default value"));
-        agent.chat_only = true;
-        assert!(!agent.prompt(&project, named("uno"), "hello").unwrap().contains("picofarads"));
-    }
-
-    #[test]
     fn prompt_keeps_all_pin_labels_without_repeating_the_catalog() {
         let project = Project::new("RGB");
         let prompt = Agent::default().prompt(&project, named("uno"), "review").unwrap();

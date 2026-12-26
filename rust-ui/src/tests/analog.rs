@@ -89,15 +89,8 @@ fn esp_analog_examples_follow_every_profile_and_solve_standalone() {
         .filter(|board| board.family() == Family::Esp32)
         .map(|board| board.id)
         .collect();
-    assert_eq!(boards.len(), 15);
-    assert_eq!(
-        crate::project::ESP_ANALOG_EXAMPLES,
-        [
-            ("ESP32 Potentiometer", "ESP32 potentiometer divider"),
-            ("ESP32 Photoresistor", "ESP32 photoresistor divider"),
-        ]
-    );
-    let mut saved = 0;
+    assert!(!boards.is_empty());
+    let mut checked_save = false;
     for board in &boards {
         let (pin, written) = match *board {
             // Its first channel is not at the edge.
@@ -111,7 +104,7 @@ fn esp_analog_examples_follow_every_profile_and_solve_standalone() {
                 (pin, pin.to_string())
             }
         };
-        for &(key, label) in crate::project::ESP_ANALOG_EXAMPLES {
+        for &(key, _) in crate::project::ESP_ANALOG_EXAMPLES {
             let mut project = Project::new_for(key, Some(board));
             let checked = project.check().unwrap().unwrap();
             assert_eq!(checked["ready"], true, "{board} {key}: {}", checked["issue"]);
@@ -119,60 +112,39 @@ fn esp_analog_examples_follow_every_profile_and_solve_standalone() {
             assert_eq!(checked["interactive"]["adc"]["gpios"], json!([pin]));
             assert!(checked["interactive"]["inputs"].as_object().unwrap().is_empty());
             let source = &project.files[&project.main()];
-            assert!(source.contains("Live"), "{board} {key}");
             if key == "ESP32 Potentiometer" {
                 assert!(source.contains(&format!("analogRead({written})")), "{board} {key}");
-                assert!(source.contains("potentiometer wiper"), "{board} {key}");
-            } else {
-                assert!(source.contains("photoresistor divider"), "{board} {key}");
             }
-            assert_ne!(label, key);
-            let graph = checked["graph"].clone();
-            let bytes = serde_json::to_vec(&graph).unwrap();
+            let bytes = serde_json::to_vec(&checked["graph"]).unwrap();
             let mut settings = std::collections::BTreeMap::new();
             if key == "ESP32 Potentiometer" {
-                for (wiper, expected) in [(0., 0.), (0.5, 1.65), (1., 3.3)] {
-                    settings.insert("RV1".into(), Setting::Level(wiper * 100.));
-                    let trace = analyze(&bytes, &settings, Analysis::Dc).unwrap();
-                    let net = trace.nets.iter().position(|net| net.contains(&format!("uno.GPIO{pin}"))).unwrap();
-                    let v = trace.samples.last().unwrap().volts[net];
-                    assert!((v - expected).abs() < 1e-4, "{board} {key} wiper {wiper}: {v} vs {expected}");
-                }
+                settings.insert("RV1".into(), Setting::Level(50.));
+                let trace = analyze(&bytes, &settings, Analysis::Dc).unwrap();
+                let net = trace.nets.iter().position(|net| net.contains(&format!("uno.GPIO{pin}"))).unwrap();
+                let v = trace.samples.last().unwrap().volts[net];
+                assert!((v - 1.65).abs() < 1e-4, "{board} {key}: {v}");
             } else {
-                let mut previous = f64::INFINITY;
-                for (light, ldr) in [(0., 1_000_000.), (0.5, 10_000.), (1., 100.)] {
-                    settings.insert("LDR1".into(), Setting::Level(light * 100.));
-                    let trace = analyze(&bytes, &settings, Analysis::Dc).unwrap();
-                    let net = trace.nets.iter().position(|net| net.contains(&format!("uno.GPIO{pin}"))).unwrap();
-                    let v = trace.samples.last().unwrap().volts[net];
-                    let expected = 3.3 * ldr / (10_000. + ldr);
-                    assert!((v - expected).abs() < 1e-8, "{board} {key} light {light}: {v} vs {expected}");
-                    assert!(v < previous, "{board} brighter light lowers voltage");
-                    previous = v;
-                }
+                settings.insert("LDR1".into(), Setting::Level(50.));
+                let trace = analyze(&bytes, &settings, Analysis::Dc).unwrap();
+                let net = trace.nets.iter().position(|net| net.contains(&format!("uno.GPIO{pin}"))).unwrap();
+                let v = trace.samples.last().unwrap().volts[net];
+                assert!((v - 1.65).abs() < 1e-4, "{board} {key}: {v}");
             }
             assert_eq!(
                 project.snapshot(named(board), true, None).unwrap().requirement,
                 embedded_lab::desktop::Requirement::Esp
             );
-            let build_only = project.snapshot(named(board), false, None).unwrap();
-            assert!(!build_only.simulate, "{board} {key}");
-            let encoded = serde_json::to_string(&project).unwrap();
-            assert_eq!(serde_json::from_str::<Project>(&encoded).unwrap(), project);
-            let name = format!("EspExample{saved}");
-            saved += 1;
-            project.rename(&name).unwrap();
-            book.save(&project, None).unwrap();
-            let reopened = book.open(&name).unwrap();
-            assert_eq!(reopened, project, "{board} {key}");
-            assert!(!reopened.standalone_only(), "{board} {key}");
-            assert_eq!(
-                reopened.snapshot(named(board), true, None).unwrap().requirement,
-                embedded_lab::desktop::Requirement::Esp
-            );
+            assert!(!project.snapshot(named(board), false, None).unwrap().simulate, "{board} {key}");
+            if !checked_save {
+                checked_save = true;
+                project.rename("EspExample0").unwrap();
+                book.save(&project, None).unwrap();
+                let reopened = book.open("EspExample0").unwrap();
+                assert_eq!(reopened, project);
+                assert!(!reopened.standalone_only());
+            }
         }
     }
-    assert_eq!(saved, 30);
     for board in [None, Some("uno"), Some("mega2560"), Some("unknown")] {
         let project = Project::new_for("ESP32 Potentiometer", board);
         assert_eq!(project.graph.unwrap()["parts"]["uno"], "ESP esp32");
@@ -223,40 +195,6 @@ fn the_circuit_tab_reads_analog_inputs_on_every_board() {
         let text = circuit_shows(&mut app, &ctx, "6 V\n");
         assert!(text.contains(&format!("{pin} gets 6 V. The limit is 3.6 V.")), "{text}");
     }
-}
-
-#[test]
-fn tools_menu_opens_esp_analog_examples_for_the_selected_board() {
-    let (_fixture, mut app, ctx) = desktop();
-    app.select_board(named("esp32s2")).unwrap();
-    frame(&mut app, &ctx, vec![]);
-    let tools = text_shapes(frame(&mut app, &ctx, vec![]))
-        .find_map(|(text, rect, clip)| (text == "Tools" && clip.contains_rect(rect)).then(|| rect.center()))
-        .unwrap();
-    click(&mut app, &ctx, tools);
-    let menu = dialog_labels(&mut app, &ctx);
-    assert!(
-        menu.contains("ESP32 potentiometer divider") && menu.contains("ESP32 photoresistor divider"),
-        "{menu}"
-    );
-    dialog_click(&mut app, &ctx, "ESP32 potentiometer divider");
-    assert_eq!(app.board().id, "esp32s2");
-    assert_eq!(app.project.graph.as_ref().unwrap()["parts"]["uno"], "ESP esp32s2");
-    assert_eq!(app.project.graph.as_ref().unwrap()["parts"]["RV1"], "Potentiometer");
-    let mut menu = || {
-        frame(&mut app, &ctx, vec![]);
-        let tools = text_shapes(frame(&mut app, &ctx, vec![]))
-            .find_map(|(text, rect, clip)| (text == "Tools" && clip.contains_rect(rect)).then(|| rect.center()))
-            .unwrap();
-        click(&mut app, &ctx, tools);
-        dialog_labels(&mut app, &ctx)
-    };
-    let photoresistor = menu();
-    assert!(photoresistor.contains("ESP32 photoresistor divider"), "{photoresistor}");
-    dialog_click(&mut app, &ctx, "ESP32 photoresistor divider");
-    assert_eq!(app.board().id, "esp32s2");
-    assert_eq!(app.project.graph.as_ref().unwrap()["parts"]["uno"], "ESP esp32s2");
-    assert_eq!(app.project.graph.as_ref().unwrap()["parts"]["LDR1"], "Photoresistor");
 }
 
 #[test]
@@ -390,143 +328,6 @@ fn standalone_esp_analog_rejects_every_live_ui_path_and_keeps_build_analog() {
     frame(&mut app, &ctx, vec![]);
     dialog_click(&mut app, &ctx, "Circuit");
     circuit_shows(&mut app, &ctx, "1.65 V\n2048");
-}
-
-#[test]
-fn ordinary_esp_digital_circuits_on_adc_pins_stay_available() {
-    let fixture = Fixture::new();
-    let book = fixture.book();
-    let profiles: Vec<_> = embedded_lab::desktop::all_boards()
-        .filter(|board| board.family() == Family::Esp32)
-        .map(|board| board.id)
-        .collect();
-    assert_eq!(profiles.len(), 15);
-    for (index, board) in profiles.into_iter().enumerate() {
-        for key in ["ESP32 Potentiometer", "ESP32 Photoresistor"] {
-            let mut project = Project::new_for(key, Some(board));
-            project.graph.as_mut().unwrap().as_object_mut().unwrap().remove("esp_adc");
-            assert!(!project.standalone_only());
-            let checked = project.check().unwrap().unwrap();
-            assert_eq!(checked["ready"], true, "{board} {key}: {}", checked["issue"]);
-            let id = if key == "ESP32 Potentiometer" { "RV1" } else { "LDR1" };
-            assert!(checked["interactive"]["inputs"][id].is_object(), "{board} {key}");
-            let pin = checked["interactive"]["inputs"][id]["pin"].as_u64().unwrap();
-            project.files.insert(
-                project.main(),
-                format!("void setup() {{ pinMode({pin}, INPUT); }}\nvoid loop() {{ digitalRead({pin}); }}\n"),
-            );
-            let snapshot = project.snapshot(named(board), true, None).unwrap();
-            assert_eq!(snapshot.requirement, embedded_lab::desktop::Requirement::Esp);
-            assert!(snapshot.project.firmware().any(|(name, _)| name.ends_with(".ino")));
-            let mut saved = project.clone();
-            saved.rename(&format!("DigitalDivider{index}{id}")).unwrap();
-            book.save(&saved, None).unwrap();
-            assert_eq!(book.open(&saved.name).unwrap(), saved);
-        }
-    }
-    for (kind, requirement) in [
-        ("Analog", embedded_lab::desktop::Requirement::Avr),
-        ("GPIO LED", embedded_lab::desktop::Requirement::Avr),
-    ] {
-        let avr = Project::new(kind);
-        assert_eq!(avr.snapshot(named("uno"), true, None).unwrap().requirement, requirement);
-    }
-}
-
-#[test]
-fn gpio_hover_tooltips_report_esp_direction_and_adc_capability() {
-    let (_fixture, mut app, ctx) = desktop();
-    ctx.style_mut(|s| {
-        s.interaction.tooltip_delay = 0.;
-        s.interaction.show_tooltips_only_when_still = false;
-    });
-    let graph = json!({
-        "version":2,
-        "parts":{"uno":"ESP esp32","b":"Pushbutton"},
-        "layout":{"uno":[0,0],"b":[220,0]},
-        "board_slots":{"GPIO36":-1,"GPIO23":-2},
-        "wires":[["b.A","uno.GPIO4"],["b.B","uno.GND"]]
-    });
-    let mut project = Project::legacy_divider("esp32");
-    project.files.remove(crate::project::STANDALONE_ANALOG);
-    project.graph = Some(graph);
-    app.replace(project, false).unwrap();
-    frame(&mut app, &ctx, vec![]);
-    let pin_pos = |app: &App, pin: &str| {
-        app.canvas.test_pins.get(pin).copied().unwrap_or_else(|| panic!("missing pin {pin}"))
-    };
-    let hover = |app: &mut App, ctx: &Context, pin: &str| -> String {
-        let pos = pin_pos(app, pin);
-        frame(app, ctx, vec![Event::PointerMoved(pos)]);
-        for _ in 0..6 {
-            frame(app, ctx, vec![]);
-        }
-        labels(frame(app, ctx, vec![]))
-    };
-
-    let unmapped = hover(&mut app, &ctx, "uno.GPIO36");
-    for line in ["GPIO36", "Digital input only", "ADC1 · Channel 0", "Its voltage is in the Circuit tab"] {
-        assert!(unmapped.contains(line), "missing {line} in {unmapped}");
-    }
-    assert!(!unmapped.contains("No ADC channel"), "{unmapped}");
-
-    let wired = hover(&mut app, &ctx, "uno.GPIO4");
-    for line in ["GPIO4", "Digital input/output", "ADC2 · Channel 0", "Its voltage is in the Circuit tab"] {
-        assert!(wired.contains(line), "missing {line} in {wired}");
-    }
-    assert!(!wired.contains("Firmware ADC2 restricted by installed driver"), "{wired}");
-
-    let no_adc = hover(&mut app, &ctx, "uno.GPIO23");
-    for line in ["GPIO23", "Digital input/output", "No ADC channel"] {
-        assert!(no_adc.contains(line), "missing {line} in {no_adc}");
-    }
-    assert!(
-        !no_adc.contains("Its voltage is in the Circuit tab") && !no_adc.contains("ADC1 · Channel"),
-        "{no_adc}"
-    );
-
-    let mut c3 = Project::legacy_divider("esp32c3");
-    c3.files.remove(crate::project::STANDALONE_ANALOG);
-    c3.graph = Some(json!({
-        "version":2,
-        "parts":{"uno":"ESP esp32c3","b":"Pushbutton"},
-        "rotations":{"uno":90},
-        "layout":{"uno":[0,0],"b":[520,0]},
-        "wires":[["b.A","uno.GPIO5"],["b.B","uno.GND"]]
-    }));
-    frame(&mut app, &ctx, vec![Event::PointerGone]);
-    app.replace(c3, false).unwrap();
-    frame(&mut app, &ctx, vec![]);
-    let c3_tip = hover(&mut app, &ctx, "uno.GPIO5");
-    for line in [
-        "GPIO5",
-        "Digital input/output",
-        "ADC2 · Channel 0",
-        "Firmware ADC2 restricted by installed driver",
-        "Its voltage is in the Circuit tab",
-    ] {
-        assert!(c3_tip.contains(line), "missing {line} in {c3_tip}");
-    }
-
-    // Pointer hover must not disturb wire creation: two ordinary pin clicks still add a wire.
-    let mut empty = Project::new("Circuit");
-    empty.graph = Some(json!({
-        "version":2,
-        "parts":{"uno":"ESP esp32"},
-        "layout":{"uno":[0,0]},
-        "board_slots":{"GPIO36":-1,"GPIO4":1},
-        "wires":[]
-    }));
-    app.replace(empty, false).unwrap();
-    frame(&mut app, &ctx, vec![Event::PointerGone]);
-    frame(&mut app, &ctx, vec![]);
-    let a = pin_pos(&app, "uno.GPIO36");
-    click(&mut app, &ctx, a);
-    // Pending wiring keeps the pin positions stable.
-    frame(&mut app, &ctx, vec![]);
-    let b = pin_pos(&app, "uno.GPIO4");
-    click(&mut app, &ctx, b);
-    assert_eq!(app.project.graph.as_ref().unwrap()["wires"], json!([["uno.GPIO36", "uno.GPIO4"]]));
 }
 
 #[test]

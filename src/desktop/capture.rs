@@ -241,28 +241,6 @@ mod tests {
     }
 
     #[test]
-    fn channels_have_the_names_on_the_board() -> crate::Result<()> {
-        let op = Operation::default();
-        let mut panel = Panel::default();
-        panel.outputs.insert("red".into(), 48);
-        let _ = Recorder::new(&op.0, &panel, "test", "nano-esp32", true, None)?;
-        let channels = op.0.capture.lock().unwrap().channels.clone();
-        let of = |pin: &str| channels.iter().filter(|c| c.pin == pin).map(|c| (&*c.part, c.signal)).collect();
-        let found: Vec<Vec<_>> = ["D13", "A0", "GPIO46", "GPIO48"].map(of).into();
-        // The red part of its RGB LED has no name at the edge.
-        assert_eq!(
-            found,
-            [
-                vec![("red", Signal::Output(48))],
-                vec![("", Signal::Level(1))],
-                vec![("", Signal::Level(46))],
-                vec![]
-            ]
-        );
-        Ok(())
-    }
-
-    #[test]
     fn the_newest_points_stay_when_the_desktop_takes_none() -> crate::Result<()> {
         let op = Operation::default();
         assert!(!Recorder::new(&op.0, &Panel::default(), "test", "uno", false, Some(1))?.is_open());

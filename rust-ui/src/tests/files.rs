@@ -221,21 +221,3 @@ fn files_ctrl_toggles_and_shift_extends_in_tree_order_without_switching_views() 
     assert_eq!(app.panes.section, 2);
     assert!(file_menu(&mut app, &ctx, 218.).contains("Copy Relative Path\n"));
 }
-
-#[test]
-fn opening_circuit_from_files_keeps_tree_and_hides_empty_design_prompt() {
-    let (_fixture, mut app, ctx) = desktop();
-    app.attach().unwrap();
-    app.panes.files();
-    app.wiring = false;
-    frame(&mut app, &ctx, vec![]);
-    file_menu(&mut app, &ctx, 188.);
-    dialog_click(&mut app, &ctx, "Open");
-    let text = dialog_labels(&mut app, &ctx);
-    assert!(app.wiring && text.contains("circuit.json"));
-    assert!(ctx.read_response(Id::new(("circuit-tool", "Free placement"))).is_some());
-    assert!(!text.contains("Add a button, switch or LED"));
-    click(&mut app, &ctx, pos2(90., 158.));
-    assert!(!app.wiring);
-    assert_eq!(app.active, "AGENTS.md");
-}

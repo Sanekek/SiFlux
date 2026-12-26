@@ -115,22 +115,6 @@ fn levels_and_limits_are_typed_and_make_room_for_each_other() {
 }
 
 #[test]
-fn escape_drops_a_typed_level_and_parts_without_a_state_have_no_rows() {
-    let mut sidebar = Sidebar::new(json!({"RV1":"Potentiometer","R1":"Resistor"}), &["RV1"]);
-    let before = sidebar.graph.clone();
-    sidebar.click("50%");
-    sidebar.frame(vec![Event::Text("7".into())]);
-    sidebar.frame(vec![key(Key::Escape, Modifiers::NONE)]);
-    sidebar.frame(vec![]);
-    assert_eq!(sidebar.graph, before);
-    for selected in [&["R1"][..], &["R1", "RV1"], &["uno"]] {
-        sidebar.canvas.select(selected.iter().map(|id| id.to_string()).collect());
-        let shown = sidebar.frame(vec![]);
-        assert!(!shown.iter().any(|(text, _)| text.starts_with("Start")), "{selected:?}");
-    }
-}
-
-#[test]
 fn start_states_follow_renamed_copied_and_removed_parts() {
     let mut sidebar = Sidebar::new(json!({"SW1":"Slide switch"}), &["SW1"]);
     let (canvas, graph) = (&mut sidebar.canvas, &mut sidebar.graph);

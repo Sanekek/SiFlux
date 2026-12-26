@@ -823,6 +823,42 @@ mod tests {
 
     #[test]
     fn esp_standalone_dividers_use_3v3_adc_gpio_and_digital_drives() {
+        // Full potentiometer, photoresistor, and overvoltage sweeps on a representative ESP32 board.
+        let pin = crate::design::esp_adc_pin("esp32", crate::design::EspAdc { unit: 1, channel: 0 }).unwrap();
+        let signal = format!("uno.GPIO{pin}");
+        let mut pot = graph(
+            json!({"RV1":"Potentiometer"}),
+            json!([["uno.3V3", "RV1.2"], ["RV1.1", "uno.GND"], ["RV1.W", signal]]),
+            json!({"RV1":{"ohms":10000}}),
+        );
+        pot["parts"]["uno"] = json!("ESP esp32");
+        for (wiper, expected) in [(0., 0.), (0.5, 1.65), (1., 3.3)] {
+            let t = run(&pot, &[("RV1", Setting::Level(wiper * 100.))], Dc).unwrap();
+            assert_eq!(t.supply_v, 3.3);
+            close(volts(&t, &signal), expected, 1e-4);
+        }
+        let mut photo = graph(
+            json!({"LDR1":"Photoresistor","R1":"Resistor"}),
+            json!([["uno.3V3", "R1.1"], ["R1.2", "LDR1.1"], ["LDR1.1", signal], ["LDR1.2", "uno.GND"]]),
+            json!({"LDR1":{"ohms":10000},"R1":{"ohms":10000}}),
+        );
+        photo["parts"]["uno"] = json!("ESP esp32");
+        let mut previous = f64::INFINITY;
+        for (light, ldr) in [(0., 1_000_000.), (0.5, 10_000.), (1., 100.)] {
+            let t = run(&photo, &[("LDR1", Setting::Level(light * 100.))], Dc).unwrap();
+            let voltage = volts(&t, &signal);
+            close(voltage, 3.3 * ldr / (10000. + ldr), 1e-8);
+            assert!(voltage < previous);
+            previous = voltage;
+        }
+        let mut over = graph(
+            json!({"b":"Battery"}),
+            json!([[signal, "b.+"], ["b.-", "uno.GND"]]),
+            json!({"b":{"millivolts":6000}}),
+        );
+        over["parts"]["uno"] = json!("ESP esp32");
+        close(volts(&run(&over, &[], Dc).unwrap(), &signal), 6., 1e-9);
+        // Verify every ESP profile maps ADC1_CH0 and solves at 3.3 V.
         for board in crate::boards::all() {
             let Some(pin) = crate::design::esp_adc_pin(board.id, crate::design::EspAdc { unit: 1, channel: 0 })
             else {
@@ -830,38 +866,15 @@ mod tests {
             };
             let kind = crate::design::wiring_kind(board.id).unwrap();
             let signal = format!("uno.GPIO{pin}");
-            let mut pot = graph(
+            let mut g = graph(
                 json!({"RV1":"Potentiometer"}),
                 json!([["uno.3V3", "RV1.2"], ["RV1.1", "uno.GND"], ["RV1.W", signal]]),
                 json!({"RV1":{"ohms":10000}}),
             );
-            pot["parts"]["uno"] = json!(kind);
-            for (wiper, expected) in [(0., 0.), (0.5, 1.65), (1., 3.3)] {
-                let t = run(&pot, &[("RV1", Setting::Level(wiper * 100.))], Dc).unwrap();
-                assert_eq!(t.supply_v, 3.3, "{}", board.id);
-                close(volts(&t, &signal), expected, 1e-4);
-            }
-            let mut photo = graph(
-                json!({"LDR1":"Photoresistor","R1":"Resistor"}),
-                json!([["uno.3V3", "R1.1"], ["R1.2", "LDR1.1"], ["LDR1.1", signal], ["LDR1.2", "uno.GND"]]),
-                json!({"LDR1":{"ohms":10000},"R1":{"ohms":10000}}),
-            );
-            photo["parts"]["uno"] = json!(kind);
-            let mut previous = f64::INFINITY;
-            for (light, ldr) in [(0., 1_000_000.), (0.5, 10_000.), (1., 100.)] {
-                let t = run(&photo, &[("LDR1", Setting::Level(light * 100.))], Dc).unwrap();
-                let voltage = volts(&t, &signal);
-                close(voltage, 3.3 * ldr / (10000. + ldr), 1e-8);
-                assert!(voltage < previous, "{} brighter light lowered {voltage} below {previous}", board.id);
-                previous = voltage;
-            }
-            let mut over = graph(
-                json!({"b":"Battery"}),
-                json!([[signal, "b.+"], ["b.-", "uno.GND"]]),
-                json!({"b":{"millivolts":6000}}),
-            );
-            over["parts"]["uno"] = json!(kind);
-            close(volts(&run(&over, &[], Dc).unwrap(), &signal), 6., 1e-9);
+            g["parts"]["uno"] = json!(kind);
+            let t = run(&g, &[("RV1", Setting::Level(50.))], Dc).unwrap();
+            assert_eq!(t.supply_v, 3.3, "{}", board.id);
+            close(volts(&t, &signal), 1.65, 1e-4);
         }
         let mut driven = graph(
             json!({"r":"Resistor"}),

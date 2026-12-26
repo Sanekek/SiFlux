@@ -246,11 +246,6 @@ impl Watch {
     pub fn new() -> Self {
         Self { shown: None, scan: None, due: Instant::now() }
     }
-    /// A fixed list that never rescans, for tests.
-    #[cfg(test)]
-    pub fn fixed(scan: Scan) -> Self {
-        Self { shown: Some(scan), scan: None, due: Instant::now() + Duration::from_secs(3600) }
-    }
     /// Rescans on the next frame, keeping the current list until the scan finishes.
     pub fn rescan_now(&mut self) {
         self.due = Instant::now();

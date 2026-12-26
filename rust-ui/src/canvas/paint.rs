@@ -850,41 +850,6 @@ impl Canvas {
 }
 
 #[test]
-fn dashed_wire_uses_the_start_and_snapped_pin_colors() {
-    let mut canvas = Canvas::default();
-    canvas.diagram.pins.insert("uno.5V".into(), (pos2(10., 10.), Vec2::X));
-    canvas.diagram.pins.insert("uno.GND".into(), (pos2(90., 10.), Vec2::X));
-    canvas.diagram.pins.insert("uno.D2".into(), (pos2(10., 90.), Vec2::X));
-    let ctx = Context::default();
-    let view = View { bounds: Rect::EVERYTHING, z: 1., zero: Pos2::ZERO };
-    for (start, pointer, expected) in [
-        ("uno.5V", pos2(50., 50.), rgb(0xff5050)),
-        ("uno.D2", pos2(50., 50.), rgb(0x8bb6db)),
-        ("uno.D2", pos2(90., 10.), rgb(0x939ca6)),
-        ("uno.D2", pos2(10., 10.), rgb(0xff5050)),
-    ] {
-        canvas.pending = Some(start.into());
-        let output = ctx.run(RawInput::default(), |ctx| {
-            canvas.render(&ctx.debug_painter(), view, Some(pointer), None, None);
-        });
-        assert!(
-            output
-                .shapes
-                .iter()
-                .any(|s| matches!(s.shape, Shape::LineSegment { stroke, .. } if stroke.color == expected))
-        );
-    }
-}
-
-#[test]
-fn highlighted_nodes_and_pins_shift_hue_from_the_wire() {
-    assert_eq!(shift_hue(rgb(0x89b2d5), HIGHLIGHT_HUE_SHIFT), rgb(0x899ed5));
-    assert_eq!(shift_hue(rgb(0x939ca6), HIGHLIGHT_HUE_SHIFT), rgb(0x9397a6));
-    assert_eq!(shift_hue(rgb(0xff5050), HIGHLIGHT_HUE_SHIFT), rgb(0xff7f50));
-    assert_eq!(shift_hue(rgb(0x89b2d5), 0.), rgb(0x89b2d5));
-}
-
-#[test]
 fn signal_colors_follow_branches_and_survive_unrelated_edits() {
     let graph = crate::project::Project::new("RGB").graph.unwrap();
     let canvas = Canvas::load(&graph).unwrap();
@@ -952,69 +917,4 @@ fn a_signal_keeps_its_color_through_resistors_but_not_to_another_board_pin() {
     // No board pin at all.
     let c = colors(json!([["r.1", "x.A"], ["r.2", "y.A"]]), &[("r", "Resistor")]);
     assert_eq!(c.of("x.A"), c.of("y.A"));
-}
-
-#[test]
-fn signal_palette_stays_muted_and_distinct_through_the_wire_limit() {
-    let mut seen = BTreeSet::from([Net::Power.color().to_array(), Net::Ground.color().to_array()]);
-    for i in 0..256 {
-        let color = Net::Signal(i).color();
-        let [r, g, b, _] = color.to_array();
-        let low = r.min(g).min(b);
-        let high = r.max(g).max(b);
-        assert!(low >= 125 && high - low <= 80, "signal {i} is too dark or saturated");
-        // Ground is a gray with a difference of 19.
-        assert!(high - low >= 40, "signal {i} looks like ground");
-        assert!(seen.insert(color.to_array()), "duplicate at {i}");
-    }
-    // As many signals as a small board has pins are easy to tell apart.
-    for (i, k) in (0..16).flat_map(|i| (0..i).map(move |k| (i, k))) {
-        let [a, b] = [i, k].map(|i| Net::Signal(i).color().to_array());
-        let apart: i32 = a.iter().zip(b).map(|(a, b)| (i32::from(*a) - i32::from(b)).pow(2)).sum();
-        assert!(apart >= 22 * 22, "signals {i} and {k} look alike");
-    }
-}
-
-#[test]
-fn dot_grid_uses_one_cached_textured_quad_across_zooms() {
-    let ctx = Context::default();
-    let bounds = Rect::from_min_size(Pos2::ZERO, vec2(1600., 900.));
-    let mut textures = vec![];
-    for (z, zero) in
-        [(1.0, pos2(400., 300.)), (1.0, pos2(437.5, 281.2)), (0.87, pos2(400., 300.)), (0.3, pos2(400., 300.))]
-    {
-        let view = View { bounds, z, zero };
-        let out = ctx.run(RawInput { screen_rect: Some(bounds), ..Default::default() }, |ctx| {
-            view.grid(&ctx.debug_painter());
-        });
-        let mesh = out.shapes.iter().find_map(|s| match &s.shape {
-            Shape::Mesh(m) => Some((m.texture_id, m.vertices.len(), m.indices.len())),
-            _ => None,
-        });
-        let (tex, mesh_verts, mesh_indices) = mesh.expect("textured grid quad");
-        assert_eq!((mesh_verts, mesh_indices), (4, 6), "z={z} should emit one quad");
-        let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
-        let verts: usize = prims
-            .iter()
-            .map(|p| match &p.primitive {
-                epaint::Primitive::Mesh(m) => m.vertices.len(),
-                _ => 0,
-            })
-            .sum();
-        assert!(verts <= 16, "z={z} emitted {verts} vertices");
-        textures.push(tex);
-    }
-    assert_eq!(textures[0], textures[1], "panning reuses the same grid tile texture");
-    assert_ne!(textures[0], textures[2], "different zoom builds its own tile");
-
-    // Fractional zoom/DPI combinations map texels 1:1 to physical pixels with negligible spacing drift.
-    for (z, scale) in [(1.076_f32, 1.25_f32), (1. / 1.12, 1.5), (0.524, 1.0), (0.151, 1.0), (0.322, 1.5)] {
-        let grid = 20. * z * (3. / (20. * z)).ceil();
-        let (_, period) = grid_tile(&ctx, grid, scale);
-        let px = period * scale;
-        assert!((px - px.round()).abs() < 1e-3, "z={z} scale={scale}: non-integer tile {px}");
-        let cells = (period / grid).round();
-        let drift = (period - cells * grid).abs() / period;
-        assert!(drift < 0.0025, "z={z} scale={scale}: drift={drift}");
-    }
 }

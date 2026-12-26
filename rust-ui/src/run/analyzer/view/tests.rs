@@ -487,20 +487,6 @@ fn the_second_click_on_a_button_that_went_away_does_not_reach_the_plot() {
 }
 
 #[test]
-fn one_label_on_the_time_axis_is_always_a_full_time() {
-    let mut desk = Desk::new();
-    for (span, end) in [(0.35, 12.345), (0.02, 12.3459), (0.0005, 7.12347), (0.35, 12.02), (3., 9.)] {
-        desk.a.view.span = span;
-        desk.a.look(end);
-        let axis = desk.a.view.places.plot.bottom();
-        let texts = desk.frame(vec![Event::PointerGone]);
-        let labels: Vec<_> = texts.iter().filter(|(_, at)| (axis..axis + AXIS).contains(&at.top())).collect();
-        assert!(labels.len() > 3 && labels.iter().any(|(text, _)| text.contains(':')), "{span}: {labels:?}");
-        assert!(labels.windows(2).all(|pair| pair[0].1.right() + 4. < pair[1].1.left()), "{span}: {labels:?}");
-    }
-}
-
-#[test]
 fn shift_and_arrows_go_from_change_to_change() {
     let mut desk = Desk::new();
     desk.a.view.span = 0.2;

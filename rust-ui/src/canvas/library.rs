@@ -20,6 +20,11 @@ pub(super) struct Shelf {
     places: Vec<Rect>,
     /// The last value of each kind of part. The next one starts with it.
     values: BTreeMap<String, Value>,
+    /// Cached search results for `(cached_query, cached_group)`.
+    cached_query: String,
+    cached_group: Option<usize>,
+    cached_found: Vec<Found>,
+    cache_valid: bool,
 }
 
 /// A part to place.
@@ -117,7 +122,13 @@ impl Shelf {
         ui.painter().hline(r.x_range(), top, SEP);
 
         let query = self.query.trim().to_owned();
-        let found = search::search(&query, self.group);
+        if !self.cache_valid || self.cached_query != query || self.cached_group != self.group {
+            self.cached_found = search::search(&query, self.group);
+            self.cached_query.clone_from(&query);
+            self.cached_group = self.group;
+            self.cache_valid = true;
+        }
+        let found = &self.cached_found;
         if changed {
             self.current = (!query.is_empty() && !found.is_empty()).then_some(0);
         } else if step != Vec2::ZERO && !found.is_empty() {
@@ -134,14 +145,19 @@ impl Shelf {
         if changed {
             area = area.vertical_scroll_offset(0.);
         }
+        let mut next_group = self.group;
+        let mut next_current = self.current;
+        let mut places = Vec::with_capacity(found.len());
         area.show(&mut list, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             if found.is_empty() {
-                self.nothing(ui, &query);
+                if self.nothing_panel(ui, &query) {
+                    next_group = None;
+                    next_current = Some(0);
+                }
                 return;
             }
             let marked = self.current.filter(|_| search.has_focus());
-            let mut places = Vec::with_capacity(found.len());
             let mut add = |ui: &mut Ui, found: &Found, size: Vec2| {
                 let mark = marked == Some(places.len());
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -155,22 +171,25 @@ impl Shelf {
             };
             if !query.is_empty() {
                 ui.add_space(6.);
-                for found in &found {
+                for found in found {
                     add(ui, found, vec2(ui.available_width(), 30.));
                 }
-                self.places = places;
                 return;
             }
             let columns = ((ui.available_width() - 16.) / 66.).floor().max(2.);
             let size = vec2((ui.available_width() - 16.) / columns, 55.);
-            for (name, parts) in search::GROUPS {
-                let shown: Vec<_> = found.iter().filter(|f| parts.iter().any(|p| p.kind == f.part.kind)).collect();
-                if shown.is_empty() {
+            let mut offset = 0usize;
+            for (gi, (name, parts)) in search::GROUPS.iter().enumerate() {
+                if self.group.is_some_and(|group| group != gi) {
                     continue;
                 }
+                let shown = &found[offset..offset + parts.len()];
+                offset += parts.len();
                 let (title, _) = ui.allocate_exact_size(vec2(ui.available_width(), 23.), Sense::hover());
-                let at = title.left_bottom() + vec2(14., -8.);
-                text(ui.painter(), at, Align2::LEFT_CENTER, &name.to_uppercase(), 11., DIM);
+                if ui.is_rect_visible(title) {
+                    let at = title.left_bottom() + vec2(14., -8.);
+                    text(ui.painter(), at, Align2::LEFT_CENTER, &name.to_uppercase(), 11., DIM);
+                }
                 for row in shown.chunks(columns as usize) {
                     ui.horizontal(|ui| {
                         ui.add_space(8.);
@@ -181,30 +200,40 @@ impl Shelf {
                 }
             }
             ui.add_space(8.);
-            self.places = places;
         });
+        self.group = next_group;
+        self.current = next_current;
+        self.places = places;
         taken
     }
 
-    fn nothing(&mut self, ui: &mut Ui, query: &str) {
+    fn nothing_panel(&self, ui: &mut Ui, query: &str) -> bool {
+        let mut reset = false;
         Frame::NONE.inner_margin(14.).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.;
             let place = self.group.map_or(String::new(), |i| format!(" in {}", search::GROUPS[i].0));
             ui.add(Label::new(RichText::new(format!("No part matches “{query}”{place}.")).color(MUTED)).wrap());
             let others = if self.group.is_some() { search::search(query, None).len() } else { 0 };
             if others > 0 && ui.button(format!("Show {others} in all parts")).clicked() {
-                self.group = None;
-                self.current = Some(0);
+                reset = true;
             }
         });
+        reset
     }
 
     /// Draws one part and tells whether it is taken, and whether by dragging it.
     fn part(&self, ui: &Ui, r: Rect, found: &Found, row: bool, mark: bool, look: &Look) -> Option<bool> {
         let part = found.part;
-        let value = found.value.clone().or_else(|| self.value(part.kind));
         let res = ui.interact(r, Id::new(("library-part", part.kind)), Sense::click_and_drag());
         res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), part.kind));
+        if !ui.is_rect_visible(r) {
+            if res.has_focus() {
+                ui.scroll_to_rect(r, None);
+            }
+            return res.clicked().then_some(false);
+        }
+        let value =
+            (row || part.kind == "LED").then(|| found.value.clone().or_else(|| self.value(part.kind))).flatten();
         let held = look.held == Some(part.kind);
         let hot = ui.is_enabled() && (res.hovered() || res.has_focus());
         let fill = if held {
@@ -253,23 +282,29 @@ impl Shelf {
         }
         let res = res.on_hover_cursor(CursorIcon::PointingHand);
         if look.held.is_none() {
-            describe(&res, part, value.as_ref(), look);
+            describe(
+                &res,
+                part,
+                || value.clone().or_else(|| found.value.clone()).or_else(|| self.value(part.kind)),
+                look,
+            );
         }
         if res.drag_started_by(PointerButton::Primary) { Some(true) } else { res.clicked().then_some(false) }
     }
 }
 
 /// Says beside the panel what a part does.
-fn describe(res: &Response, part: &Part, value: Option<&Value>, look: &Look) {
+fn describe(res: &Response, part: &Part, value: impl FnOnce() -> Option<Value>, look: &Look) {
     let mut tip = Tooltip::for_enabled(res);
     let beside = Rect::from_x_y_ranges(look.sides, res.rect.y_range());
     tip.popup = tip.popup.anchor(beside).align(RectAlign::RIGHT).align_alternatives(&[RectAlign::LEFT]).gap(6.);
     tip.show(|ui| {
+        let value = value();
         ui.set_width(214.);
         ui.spacing_mut().item_spacing.y = 5.;
         let (picture, _) = ui.allocate_exact_size(vec2(214., 92.), Sense::hover());
         ui.painter().rect_filled(picture, 2., PAPER);
-        symbol::labeled(ui.painter(), picture.center(), part.kind, value);
+        symbol::labeled(ui.painter(), picture.center(), part.kind, value.as_ref());
         ui.label(RichText::new(part.kind).color(Color32::WHITE));
         ui.add(Label::new(RichText::new(part.about).size(12.).color(MUTED)).wrap());
         if search::avr_only(part.kind) {

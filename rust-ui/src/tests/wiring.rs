@@ -618,3 +618,230 @@ fn a_supply_is_a_symbol_with_a_menu_and_takes_no_wire() {
     frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
     assert_eq!(wires(&app).as_array().unwrap().len(), 2);
 }
+
+fn benchmark_graph(branches: usize) -> Value {
+    let mut parts = serde_json::Map::new();
+    let mut layout = serde_json::Map::new();
+    let mut wires = vec![];
+    parts.insert("uno".into(), json!("Uno Rev3"));
+    layout.insert("uno".into(), json!([0, 0]));
+    let pins = ["D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12", "A0", "A1"];
+    for i in 0..branches {
+        let col = (i % 8) as i32;
+        let row = (i / 8) as i32;
+        let (x, y) = (260 + col * 140, -240 + row * 180);
+        let (r, led) = (format!("R{}", i + 1), format!("L{}", i + 1));
+        parts.insert(r.clone(), json!("Resistor"));
+        parts.insert(led.clone(), json!("LED"));
+        layout.insert(r.clone(), json!([x, y]));
+        layout.insert(led.clone(), json!([x, y - 80]));
+        let pin = format!("uno.{}", pins[i % pins.len()]);
+        wires.push(json!([pin, format!("{r}.1")]));
+        wires.push(json!([format!("{r}.2"), format!("{led}.A")]));
+        wires.push(json!([format!("{led}.K"), "uno.GND"]));
+    }
+    json!({"version": 2, "parts": parts, "layout": layout, "wires": wires})
+}
+
+/// Full wiring frame cost (layout + tessellation + vertex count) at 1920x1080.
+#[test]
+#[ignore = "benchmark: release mode"]
+fn wiring_render_benchmark() {
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(1920., 1080.));
+    let run_bench = |label: &str, branches: usize| {
+        let (_fixture, mut app, ctx) = desktop();
+        let mut project = Project::new("Circuit");
+        project.graph = Some(benchmark_graph(branches));
+        app.replace(project, false).unwrap();
+        app.wiring = true;
+        app.panes.layout.left = true;
+        app.panes.section = 0; // Parts sidebar open
+        app.panes.layout.right = false;
+        app.monitor.show = false;
+        app.canvas.highlight = true;
+
+        let step = |app: &mut App, time: f64, events: Vec<Event>| {
+            let t0 = Instant::now();
+            let out = ctx.run(
+                RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() },
+                |ctx| app.layout(ctx),
+            );
+            let t1 = Instant::now();
+            let shapes = out.shapes.len();
+            let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
+            let t2 = Instant::now();
+            let verts: usize = prims
+                .iter()
+                .map(|p| match &p.primitive {
+                    epaint::Primitive::Mesh(m) => m.vertices.len(),
+                    _ => 0,
+                })
+                .sum();
+            ((t1 - t0).as_secs_f64() * 1000., (t2 - t1).as_secs_f64() * 1000., shapes, verts)
+        };
+
+        // Finish initial routing and warm up fonts.
+        let mut t = 0.0;
+        for _ in 0..200 {
+            t += 0.016;
+            let out = ctx
+                .run(RawInput { screen_rect: Some(screen), time: Some(t), ..Default::default() }, |ctx| {
+                    app.layout(ctx)
+                });
+            let routing = labels(out).contains("Routing…");
+            if !routing && t > 0.1 {
+                break;
+            }
+        }
+
+        let r1 = app.canvas.test_pins["R1.1"];
+        let r2 = app.canvas.test_pins["R2.1"];
+        // Hover R1 until highlight wave completes.
+        for _ in 0..30 {
+            t += 0.016;
+            step(&mut app, t, vec![Event::PointerMoved(r1)]);
+        }
+
+        fn measure(
+            ctx: &Context,
+            screen: Rect,
+            app: &mut App,
+            t: &mut f64,
+            title: &str,
+            n: usize,
+            mut ev: impl FnMut(usize) -> Vec<Event>,
+        ) {
+            let mut totals = vec![];
+            let mut runs = vec![];
+            let mut tesses = vec![];
+            let (mut shapes, mut verts) = (0, 0);
+            for i in 0..n {
+                *t += 0.016;
+                let t0 = Instant::now();
+                let out = ctx.run(
+                    RawInput { screen_rect: Some(screen), time: Some(*t), events: ev(i), ..Default::default() },
+                    |ctx| app.layout(ctx),
+                );
+                let t1 = Instant::now();
+                let s = out.shapes.len();
+                let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
+                let t2 = Instant::now();
+                let v: usize = prims
+                    .iter()
+                    .map(|p| match &p.primitive {
+                        epaint::Primitive::Mesh(m) => m.vertices.len(),
+                        _ => 0,
+                    })
+                    .sum();
+                let (r, te) = ((t1 - t0).as_secs_f64() * 1000., (t2 - t1).as_secs_f64() * 1000.);
+                runs.push(r);
+                tesses.push(te);
+                totals.push(r + te);
+                (shapes, verts) = (s, v);
+            }
+            totals.sort_by(f64::total_cmp);
+            runs.sort_by(f64::total_cmp);
+            tesses.sort_by(f64::total_cmp);
+            let med = totals.len() / 2;
+            let p95 = (totals.len() * 95 / 100).min(totals.len() - 1);
+            eprintln!(
+                "{title:<37} med={:6.2}ms (run {:5.2} + tess {:5.2}) p95={:6.2}ms shapes={:<4} verts={}",
+                totals[med], runs[med], tesses[med], totals[p95], shapes, verts
+            );
+        }
+
+        measure(&ctx, screen, &mut app, &mut t, &format!("{label} | hover steady"), 30, |_| {
+            vec![Event::PointerMoved(r1)]
+        });
+        measure(&ctx, screen, &mut app, &mut t, &format!("{label} | hover switch+wave"), 40, |i| {
+            vec![Event::PointerMoved(if (i / 15) % 2 == 0 { r2 } else { r1 })]
+        });
+
+        // Zoom way out (~0.3x) to stress grid + view.
+        let center = pos2(1100., 540.);
+        for _ in 0..10 {
+            t += 0.016;
+            step(
+                &mut app,
+                t,
+                vec![
+                    Event::PointerMoved(center),
+                    Event::MouseWheel {
+                        unit: MouseWheelUnit::Line,
+                        delta: vec2(0., -3.),
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        measure(&ctx, screen, &mut app, &mut t, &format!("{label} | zoomed out"), 25, |_| {
+            vec![Event::PointerMoved(center)]
+        });
+
+        // Reset view and test dragging a part.
+        app.canvas.highlight = false;
+        let reset = ctx.read_response(Id::new(("circuit-tool", "Reset view"))).unwrap().rect.center();
+        t += 0.016;
+        step(
+            &mut app,
+            t,
+            vec![
+                Event::PointerMoved(reset),
+                Event::PointerButton {
+                    pos: reset,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        t += 0.016;
+        step(
+            &mut app,
+            t,
+            vec![Event::PointerButton {
+                pos: reset,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        t += 0.016;
+        step(&mut app, t, vec![]);
+
+        let a = app.canvas.test_pins["R1.1"];
+        let b = app.canvas.test_pins["R1.2"];
+        let body = a.lerp(b, 0.5);
+        t += 0.016;
+        step(
+            &mut app,
+            t,
+            vec![
+                Event::PointerMoved(body),
+                Event::PointerButton {
+                    pos: body,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        measure(&ctx, screen, &mut app, &mut t, &format!("{label} | drag part"), 20, |i| {
+            vec![Event::PointerMoved(body + vec2((i as f32 + 1.) * 12., 0.))]
+        });
+        t += 0.016;
+        step(
+            &mut app,
+            t,
+            vec![Event::PointerButton {
+                pos: body + vec2(240., 0.),
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+    };
+
+    run_bench("medium (23p)", 11);
+    run_bench("large  (97p)", 48);
+}

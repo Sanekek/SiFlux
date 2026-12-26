@@ -371,11 +371,12 @@ impl Canvas {
             self.redo.clear();
         }
         let diagram = Diagram::new(g, &info);
-        if let Some((_, d, r)) = self.preview.take()
-            && d.parts == diagram.parts
-            && d.wires == diagram.wires
-        {
-            self.routes = r;
+        if let Some((_, d, r)) = self.preview.take() {
+            if !r.is_preview() && d.parts == diagram.parts && d.wires == diagram.wires {
+                self.routes = r;
+            } else if !self.routes.unchanged(&self.diagram, &diagram) {
+                self.routes = r.moved(&diagram, None);
+            }
         } else if !self.routes.unchanged(&self.diagram, &diagram) {
             self.routes = Routes::new(&diagram);
         }
@@ -954,15 +955,35 @@ impl Canvas {
     }
     /// The pins that one signal reaches from some others. It passes resistors and fuses, but no supply.
     fn signal(&self, from: Vec<String>) -> BTreeSet<String> {
+        let supply = |pin: &str| matches!(pin, "uno.GND" | "uno.5V" | "uno.3V3");
+        let mut found = BTreeSet::new();
+        let mut left = from;
+        if !self.diagram.nets.is_empty() {
+            while let Some(pin) = left.pop() {
+                if found.contains(&pin) {
+                    continue;
+                }
+                let Some(&idx) = self.diagram.pin_net.get(&pin) else {
+                    found.insert(pin);
+                    continue;
+                };
+                let net = &self.diagram.nets[idx];
+                if net.iter().any(|p| supply(p)) {
+                    continue;
+                }
+                for pin in net {
+                    found.insert(pin.clone());
+                    left.extend(self.passed(pin));
+                }
+            }
+            return found;
+        }
         let nets: Vec<Vec<&str>> = self.info["nets"]
             .as_array()
             .into_iter()
             .flatten()
             .map(|net| net.as_array().into_iter().flatten().filter_map(Value::as_str).collect())
             .collect();
-        let supply = |pin: &str| matches!(pin, "uno.GND" | "uno.5V" | "uno.3V3");
-        let mut found = BTreeSet::new();
-        let mut left = from;
         while let Some(pin) = left.pop() {
             let net = nets.iter().find(|net| net.contains(&pin.as_str()));
             if found.contains(&pin) || net.is_some_and(|net| net.iter().any(|pin| supply(pin))) {
@@ -983,8 +1004,14 @@ impl Canvas {
     /// The other end of the resistor or fuse with this pin.
     fn passed(&self, pin: &str) -> Option<String> {
         let (id, end) = pin.split_once('.')?;
-        matches!(self.info["components"][id]["kind"].as_str(), Some("Resistor" | "Fuse"))
-            .then(|| format!("{id}.{}", if end == "1" { "2" } else { "1" }))
+        let kind = self
+            .diagram
+            .parts
+            .get(id)
+            .map(|part| part.kind.as_str())
+            .filter(|k| !k.is_empty())
+            .or_else(|| self.info["components"][id]["kind"].as_str());
+        matches!(kind, Some("Resistor" | "Fuse")).then(|| format!("{id}.{}", if end == "1" { "2" } else { "1" }))
     }
 
     /// Shows another circuit in the same way.
@@ -1160,13 +1187,13 @@ impl Canvas {
                     self.commit(g, next);
                     self.preview = None;
                 } else {
-                    let d = Diagram::new(&next, &self.info);
-
-                    let old = self.preview.as_ref().map_or(&self.routes, |(_, _, routes)| routes);
+                    let (old_d, old_r) =
+                        self.preview.as_ref().map_or((&self.diagram, &self.routes), |(_, d, r)| (d, r));
+                    let d = self.diagram.moved(&next, &self.info, &self.selected);
                     let routes = if *turns == 0 && self.selected.len() == d.parts.len() {
                         self.routes.moved(&d, Some(delta))
                     } else {
-                        old.moved(&d, None)
+                        old_r.moved_preview(old_d, &d)
                     };
                     self.preview = Some((motion, d, routes));
                 }

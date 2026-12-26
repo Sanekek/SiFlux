@@ -1,5 +1,5 @@
 //! Layout, hit tests and routing all operate in the same unscaled coordinates.
-use super::{origin, rotate, supply, symbol, value::property};
+use super::{control, origin, rotate, supply, symbol, value::property};
 use crate::canvas::route::{self, Path, Port};
 use eframe::egui::*;
 use serde_json::Value;
@@ -10,6 +10,8 @@ use std::{
 
 #[derive(Clone, PartialEq)]
 pub struct Part {
+    pub kind: String,
+    pub idle: symbol::IdleState,
     pub mid: Pos2,
     pub angle: u64,
     pub bounds: Rect,
@@ -33,6 +35,15 @@ impl Part {
         let labels = info["pins"][id].as_array().map_or(&[][..], Vec::as_slice);
         let kit = id == "uno" && labels.len() == 5;
         let half = if kit { 107. } else { symbol::offset(kind).y };
+        let idle_base = symbol::State::idle(Some(&comp["value"]));
+        let level = control::Level::of(comp);
+        let saved = !info["graph"]["controls"][id].is_null();
+        let idle = symbol::IdleState {
+            lit: level.is_none() && control::start_position(comp) != 0,
+            tint: idle_base.tint,
+            setting: level.filter(|_| saved).map(|level| level.share(level.start.into())),
+            grid: idle_base.grid,
+        };
 
         let mid = (origin(g, id) + if kit { vec2(79., half) } else { symbol::offset(kind) }).to_pos2();
         let map = |x, y| mid + rotate(vec2(x, y), angle);
@@ -41,6 +52,8 @@ impl Part {
         if id == "uno" && !kit {
             let (bounds, pins) = super::board::geometry(g, info, diagram, mid, angle);
             return Self {
+                kind: kind.to_owned(),
+                idle,
                 mid,
                 angle,
                 bounds,
@@ -80,6 +93,8 @@ impl Part {
             }
         };
         let mut part = Self {
+            kind: kind.to_owned(),
+            idle,
             mid,
             angle,
             bounds,
@@ -133,6 +148,13 @@ pub struct Diagram {
     pub parts: BTreeMap<String, Part>,
     pub pins: BTreeMap<String, Port>,
     pub wires: Vec<[String; 2]>,
+    /// Whether the board uses the compact v2 layout.
+    pub compact: bool,
+    /// Board pin printed names that differ from their canonical label.
+    pub pin_names: BTreeMap<String, String>,
+    /// Parsed nets from `info["nets"]` and reverse index from pin to net index.
+    pub nets: Vec<Vec<String>>,
+    pub pin_net: BTreeMap<String, usize>,
     /// Pins on GND, 5 V or 3.3 V.
     pub(super) supplied: BTreeMap<String, &'static str>,
     /// The symbols on those pins.
@@ -147,7 +169,23 @@ pub struct Diagram {
 // indices are local to this wire order and are rebuilt on topology edits.
 impl Diagram {
     pub fn new(g: &Value, info: &Value) -> Self {
-        let mut diagram = Self::default();
+        let mut diagram = Self { compact: info["graph"]["version"] == 2, ..Self::default() };
+        if let Some(names) = info["pin_names"].as_object() {
+            for (k, v) in names {
+                if let Some(name) = v.as_str() {
+                    diagram.pin_names.insert(k.clone(), name.to_owned());
+                }
+            }
+        }
+        for net in info["nets"].as_array().into_iter().flatten() {
+            let pins: Vec<String> =
+                net.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+            let idx = diagram.nets.len();
+            for pin in &pins {
+                diagram.pin_net.insert(pin.clone(), idx);
+            }
+            diagram.nets.push(pins);
+        }
         // Place the board last so automatic placement can see actual terminal exits and labels.
         let ids = g["parts"].as_object().into_iter().flat_map(|m| m.keys());
         for id in ids.clone().filter(|id| *id != "uno").chain(ids.filter(|id| *id == "uno")) {
@@ -161,6 +199,34 @@ impl Diagram {
             }
         }
         diagram.place_supplies(info);
+        diagram
+    }
+
+    /// Rebuilds only the moved parts and supply symbols during a live drag preview, reusing untouched parts and topology.
+    pub fn moved(&self, g: &Value, info: &Value, moved: &BTreeSet<String>) -> Self {
+        let mut diagram = Self {
+            compact: self.compact,
+            pin_names: self.pin_names.clone(),
+            nets: self.nets.clone(),
+            pin_net: self.pin_net.clone(),
+            wires: self.wires.clone(),
+            supplied: self.supplied.clone(),
+            ..Self::default()
+        };
+        let ids = g["parts"].as_object().into_iter().flat_map(|m| m.keys());
+        for id in ids.clone().filter(|id| *id != "uno").chain(ids.filter(|id| *id == "uno")) {
+            let part = if id != "uno"
+                && !moved.contains(id)
+                && let Some(prev) = self.parts.get(id)
+            {
+                prev.clone()
+            } else {
+                Part::new(g, info, id, &diagram)
+            };
+            diagram.pins.extend(part.pins.iter().cloned());
+            diagram.parts.insert(id.clone(), part);
+        }
+        diagram.place_supplies_known(info);
         diagram
     }
     /// Everything that is drawn.
@@ -185,13 +251,51 @@ impl Diagram {
 pub struct Routes {
     pub paths: Vec<Path>,
     pub branches: Vec<(String, Pos2)>,
+    /// Bounding box of each routed wire path (for fast viewport culling and hit-testing).
+    pub bounds: Vec<Rect>,
+    /// Whether each wire intersects any other wire (used to skip crossing-gap halos when clear).
+    pub crosses: Vec<bool>,
     order: Vec<usize>,
     previous: Vec<Path>,
     done: usize,
     // Ranks in the first pass, ordered shortest wire first.
     retry: BTreeSet<usize>,
+    /// Live drag preview skips background wire retries; dropping runs full canonical routing.
+    preview: bool,
 }
+
+/// Static obstacles shared across all wire routes within a single `advance` call.
+struct RouteObstacles<'a> {
+    parts: Vec<(&'a str, bool, Vec<Rect>)>,
+    marks: Vec<(&'a str, Vec<Rect>)>,
+    outlines: Vec<Rect>,
+}
+
+impl<'a> RouteObstacles<'a> {
+    fn new(d: &'a Diagram) -> Self {
+        let mut parts = Vec::with_capacity(d.parts.len());
+        let mut all_part_obs: Vec<Rect> = Vec::with_capacity(d.parts.len() * 2);
+        for (id, part) in &d.parts {
+            let free_single = part.pins.len() == 1 && part.pins[0].1.1 == Vec2::ZERO;
+            let obs: Vec<Rect> = part.obstacles().collect();
+            all_part_obs.extend(obs.iter().copied());
+            parts.push((id.as_str(), free_single, obs));
+        }
+        let mut marks = Vec::with_capacity(d.marks.len());
+        for (pin, mark) in &d.marks {
+            marks.push((pin.as_str(), mark.covers.iter().map(|r| r.expand(supply::CLEAR)).collect()));
+        }
+        let mut outlines = Vec::with_capacity(all_part_obs.len() + d.outlines.len());
+        outlines.extend(all_part_obs);
+        outlines.extend(&d.outlines);
+        Self { parts, marks, outlines }
+    }
+}
+
 impl Routes {
+    pub fn is_preview(&self) -> bool {
+        self.preview
+    }
     pub fn new(d: &Diagram) -> Self {
         let mut order: Vec<_> = (0..d.wires.len()).filter(|i| !d.hidden.contains(i)).collect();
         order.sort_by_cached_key(|&i| {
@@ -213,11 +317,147 @@ impl Routes {
             for (_, at) in &mut shifted.branches {
                 *at += delta;
             }
+            for rect in &mut shifted.bounds {
+                if rect.is_finite() {
+                    *rect = rect.translate(delta);
+                }
+            }
             return shifted;
         }
         let mut next = Self::new(d);
         next.previous.clone_from(&self.paths);
         next
+    }
+    /// Keeps unaffected wires intact during a live drag preview, re-routing only wires whose endpoints,
+    /// visibility, shared trunks, or obstacle clearance changed.
+    pub fn moved_preview(&self, old: &Diagram, d: &Diagram) -> Self {
+        if old.wires != d.wires || self.paths.len() != d.wires.len() {
+            return self.moved(d, None);
+        }
+        let mut changed_obs = vec![];
+        for (id, part) in &d.parts {
+            if old.parts.get(id) != Some(part) {
+                changed_obs.extend(part.obstacles());
+            }
+        }
+        for (pin, mark) in &d.marks {
+            if old.marks.get(pin) != Some(mark) {
+                changed_obs.extend(mark.covers.iter().map(|r| r.expand(supply::CLEAR)));
+            }
+        }
+        let hits_changed = |path: &[Pos2]| {
+            path.windows(2).any(|edge| {
+                let run = Rect::from_two_pos(edge[0], edge[1]);
+                changed_obs.iter().any(|r| r.shrink(0.001).intersects(run))
+            })
+        };
+        let mut dirty = vec![false; d.wires.len()];
+        let mut dirty_pins = BTreeSet::<&str>::new();
+        for (i, [a, b]) in d.wires.iter().enumerate() {
+            let now_hidden = d.hidden.contains(&i);
+            let was_hidden = old.hidden.contains(&i);
+            if now_hidden != was_hidden {
+                dirty[i] = true;
+                dirty_pins.insert(a.as_str());
+                dirty_pins.insert(b.as_str());
+                continue;
+            }
+            if now_hidden {
+                continue;
+            }
+            if self.paths[i].len() < 2
+                || old.pins.get(a) != d.pins.get(a)
+                || old.pins.get(b) != d.pins.get(b)
+                || hits_changed(&self.paths[i])
+            {
+                dirty[i] = true;
+                dirty_pins.insert(a.as_str());
+                dirty_pins.insert(b.as_str());
+            }
+        }
+        // Any wire sharing a pin with a dirty wire joins it so shared trunks and branch dots stay exact.
+        loop {
+            let mut grew = false;
+            for (i, [a, b]) in d.wires.iter().enumerate() {
+                if !dirty[i]
+                    && !d.hidden.contains(&i)
+                    && (dirty_pins.contains(a.as_str()) || dirty_pins.contains(b.as_str()))
+                {
+                    dirty[i] = true;
+                    dirty_pins.insert(a.as_str());
+                    dirty_pins.insert(b.as_str());
+                    grew = true;
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        let mut paths = vec![vec![]; d.wires.len()];
+        let mut order = Vec::with_capacity(d.wires.len());
+        let mut todo = vec![];
+        for i in 0..d.wires.len() {
+            if d.hidden.contains(&i) {
+                continue;
+            }
+            if dirty[i] {
+                todo.push(i);
+            } else {
+                paths[i].clone_from(&self.paths[i]);
+                order.push(i);
+            }
+        }
+        let done = order.len();
+        todo.sort_by_cached_key(|&i| {
+            let [a, b] = &d.wires[i];
+            let gap = (d.pins[a].0 - d.pins[b].0).abs();
+            (gap.x + gap.y).to_bits()
+        });
+        order.extend(todo);
+        let branches =
+            self.branches.iter().filter(|(pin, _)| !dirty_pins.contains(pin.as_str())).cloned().collect();
+        let mut next = Self {
+            paths,
+            branches,
+            bounds: vec![],
+            crosses: vec![],
+            order,
+            previous: self.paths.clone(),
+            done,
+            retry: BTreeSet::new(),
+            preview: true,
+        };
+        if next.done == next.order.len() {
+            next.finish_meta(d);
+        }
+        next
+    }
+    fn finish_meta(&mut self, d: &Diagram) {
+        self.bounds = self
+            .paths
+            .iter()
+            .map(|path| if path.len() < 2 { Rect::NOTHING } else { Rect::from_points(path) })
+            .collect();
+        let mut crosses = vec![false; self.paths.len()];
+        for i in 0..self.paths.len() {
+            if self.paths[i].len() < 2 {
+                continue;
+            }
+            let bi = self.bounds[i];
+            for j in (i + 1)..self.paths.len() {
+                if self.paths[j].len() < 2 || !bi.intersects(self.bounds[j]) {
+                    continue;
+                }
+                if d.wires[i].iter().any(|p| d.wires[j].contains(p)) {
+                    continue;
+                }
+                if route::intersections(&self.paths[i], &self.paths[j]) > 0 {
+                    crosses[i] = true;
+                    crosses[j] = true;
+                }
+            }
+        }
+        self.crosses = crosses;
     }
     pub fn unchanged(&self, old: &Diagram, d: &Diagram) -> bool {
         old.wires == d.wires
@@ -232,21 +472,37 @@ impl Routes {
                 })
             })
     }
-    fn route(&self, d: &Diagram, i: usize) -> Path {
+    fn route(&self, d: &Diagram, cache: &RouteObstacles<'_>, scratch: &mut route::Scratch, i: usize) -> Path {
         let pair = &d.wires[i];
-        let mut obstacles: Vec<_> = d
-            .parts
-            .iter()
-            .flat_map(|(id, part)| {
-                let own = part.pins.len() == 1
-                    && part.pins[0].1.1 == Vec2::ZERO
-                    && pair.iter().any(|p| p.split_once('.').is_some_and(|(k, _)| k == id));
-                part.obstacles().skip(usize::from(own))
-            })
-            .collect();
-        let outlines: Vec<_> = obstacles.iter().chain(&d.outlines).copied().collect();
-        let marks = d.marks.iter().filter(|(pin, _)| !pair.contains(pin));
-        obstacles.extend(marks.flat_map(|(_, mark)| mark.covers.iter().map(|r| r.expand(supply::CLEAR))));
+        let mut own_skip = false;
+        for &(id, free_single, _) in &cache.parts {
+            if free_single && pair.iter().any(|p| p.split_once('.').is_some_and(|(k, _)| k == id)) {
+                own_skip = true;
+                break;
+            }
+        }
+        let mut obstacles = Vec::with_capacity(cache.outlines.len() + cache.marks.len() * 3);
+        let mut outlines_buf;
+        let outlines: &[Rect] = if own_skip {
+            for (id, free_single, obs) in &cache.parts {
+                let own = *free_single && pair.iter().any(|p| p.split_once('.').is_some_and(|(k, _)| k == *id));
+                obstacles.extend(obs.iter().skip(usize::from(own)).copied());
+            }
+            outlines_buf = Vec::with_capacity(obstacles.len() + d.outlines.len());
+            outlines_buf.extend(&obstacles);
+            outlines_buf.extend(&d.outlines);
+            &outlines_buf
+        } else {
+            for (_, _, obs) in &cache.parts {
+                obstacles.extend(obs.iter().copied());
+            }
+            &cache.outlines
+        };
+        for (pin, covers) in &cache.marks {
+            if !pair.iter().any(|p| p == pin) {
+                obstacles.extend(covers.iter().copied());
+            }
+        }
         // Later wires have fixed pin exits too. Keep the first route
         // from taking the only lane out of an unrelated terminal.
         let leads: Vec<_> = self.order[self.done..]
@@ -266,19 +522,21 @@ impl Routes {
             .map(|&j| (self.paths[j].as_slice(), d.wires[j].iter().any(|pin| pair.contains(pin))))
             .chain(leads.iter().map(|lead| (lead.as_slice(), false)))
             .collect();
-        route::path(
+        route::path_with(
             d.pins[&pair[0]],
             d.pins[&pair[1]],
             &obstacles,
-            &outlines,
+            outlines,
             &tracks,
             self.previous.get(i).map(Vec::as_slice).unwrap_or_default(),
+            if self.preview { 32 } else { 80 },
+            scratch,
         )
     }
 
-    fn add_wire(&mut self, d: &Diagram, i: usize) {
+    fn add_wire(&mut self, d: &Diagram, cache: &RouteObstacles<'_>, scratch: &mut route::Scratch, i: usize) {
         let pair = &d.wires[i];
-        let mut path = self.route(d, i);
+        let mut path = self.route(d, cache, scratch, i);
         // Start at each endpoint in turn. Two reversals restore pair order.
         for pin in pair {
             let tree = self.order[..self.done].iter().filter_map(|&j| {
@@ -296,7 +554,7 @@ impl Routes {
                 {
                     self.branches.push((pin.clone(), pt));
                 }
-            } else if route::intersections(&self.paths[i], &self.paths[j]) != 0 {
+            } else if !self.preview && route::intersections(&self.paths[i], &self.paths[j]) != 0 {
                 self.retry.insert(rank);
             }
         }
@@ -305,7 +563,7 @@ impl Routes {
 
     // Give earlier wires one chance to move around later ones. Keep shared
     // trunks fixed so existing branches remain attached.
-    fn reconsider(&mut self, d: &Diagram, i: usize) {
+    fn reconsider(&mut self, d: &Diagram, cache: &RouteObstacles<'_>, scratch: &mut route::Scratch, i: usize) {
         if d.wires.iter().enumerate().any(|(j, pair)| i != j && pair.iter().any(|pin| d.wires[i].contains(pin))) {
             return;
         }
@@ -319,7 +577,7 @@ impl Routes {
         };
         let before = conflicts(&self.paths[i]);
         if before != 0 {
-            let candidate = self.route(d, i);
+            let candidate = self.route(d, cache, scratch, i);
             if conflicts(&candidate) < before {
                 self.paths[i] = candidate;
             }
@@ -328,20 +586,30 @@ impl Routes {
 
     // Yield between searches so a large plan cannot monopolize a frame.
     pub fn advance(&mut self, d: &Diagram) -> bool {
+        if self.done >= self.order.len() && self.retry.is_empty() {
+            if self.bounds.len() != self.paths.len() {
+                self.finish_meta(d);
+            }
+            return false;
+        }
+        let cache = RouteObstacles::new(d);
+        let mut scratch = route::Scratch::default();
+        let budget = Duration::from_millis(if self.preview { 4 } else { 8 });
         let start = Instant::now();
         while self.done < self.order.len() || !self.retry.is_empty() {
             if let Some(&i) = self.order.get(self.done) {
-                self.add_wire(d, i);
+                self.add_wire(d, &cache, &mut scratch, i);
             } else if let Some(rank) = self.retry.pop_first() {
-                self.reconsider(d, self.order[rank]);
+                self.reconsider(d, &cache, &mut scratch, self.order[rank]);
             }
-            if start.elapsed() > Duration::from_millis(8) {
+            if start.elapsed() > budget {
                 break;
             }
         }
         let pending = self.done < self.order.len() || !self.retry.is_empty();
         if !pending {
             self.previous.clear();
+            self.finish_meta(d);
         }
         pending
     }
@@ -502,4 +770,46 @@ fn board_pin_targets_are_distinct_and_inside_the_rotated_board() {
             }
         }
     }
+}
+
+#[test]
+fn drag_preview_keeps_unaffected_wires_and_tracks_crossings() {
+    let g = serde_json::json!({"version":2,
+        "parts":{"uno":"Uno Rev3","r1":"Resistor","a":"LED","r2":"Resistor","b":"LED"},
+        "layout":{"uno":[0,0],"r1":[300,-120],"a":[460,-120],"r2":[300,120],"b":[460,120]},
+        "wires":[["uno.D2","r1.1"],["r1.2","a.A"],["a.K","uno.GND"],["uno.D3","r2.1"],["r2.2","b.A"],["b.K","uno.GND"]]});
+    let mut canvas = super::Canvas::load(&g).unwrap();
+    while canvas.routes.advance(&canvas.diagram) {}
+    assert_eq!(canvas.routes.crosses.len(), canvas.diagram.wires.len());
+    assert!(canvas.routes.crosses.iter().all(|&c| !c), "parallel non-crossing wires need no crossing halo");
+
+    let untouched = canvas.diagram.wires.iter().position(|w| w.contains(&"r2.2".into())).unwrap();
+    let before = canvas.routes.paths[untouched].clone();
+    let mut moved_g = g.clone();
+    moved_g["layout"]["r1"] = serde_json::json!([340, -120]);
+    let next_d = canvas.diagram.moved(&moved_g, &canvas.info, &BTreeSet::from(["r1".into()]));
+    let mut preview = canvas.routes.moved_preview(&canvas.diagram, &next_d);
+    assert_eq!(preview.paths[untouched], before, "unaffected wire stays routed immediately");
+    while preview.advance(&next_d) {}
+    assert_eq!(preview.paths[untouched], before);
+    let moved_wire = next_d.wires.iter().position(|w| w.contains(&"r1.1".into())).unwrap();
+    let [a, b] = &next_d.wires[moved_wire];
+    assert_eq!(
+        (preview.paths[moved_wire].first().copied(), preview.paths[moved_wire].last().copied()),
+        (Some(next_d.pins[a].0), Some(next_d.pins[b].0))
+    );
+    assert!(preview.is_preview());
+
+    // Dropping a dragged part replaces preview routes with canonical full routes.
+    let mut g_drop = g.clone();
+    let start = canvas.diagram.parts["r1"].mid;
+    canvas.gesture = Some(super::Gesture::Move { start, anchor: start, turns: 0 });
+    canvas.select(super::Selection::from(["r1".into()]));
+    canvas.drag(&mut g_drop, start + vec2(40., 0.), false);
+    assert!(canvas.preview.as_ref().unwrap().2.is_preview());
+    canvas.drag(&mut g_drop, start + vec2(40., 0.), true);
+    assert!(canvas.preview.is_none());
+    assert!(!canvas.routes.is_preview(), "dropping must switch back to canonical routing");
+    while canvas.routes.advance(&canvas.diagram) {}
+    assert!(!canvas.routes.is_preview());
 }

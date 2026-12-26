@@ -7,6 +7,76 @@ pub(super) struct View {
     pub z: f32,
     pub zero: Pos2,
 }
+#[derive(Clone)]
+struct GridTile {
+    key: (u32, u32),
+    texture: TextureHandle,
+    period: f32,
+}
+
+/// Builds and caches a tiny repeating dot-grid texture for `(grid, scale)`.
+/// Choosing a cell multiple whose physical pixel size minimizes relative rounding error, then using
+/// `period = size / scale`, guarantees a strict 1:1 texel-to-physical-pixel ratio (never dropping
+/// or doubling 1 px dots) while keeping grid alignment tight across the viewport using one quad.
+fn grid_tile(ctx: &Context, grid: f32, scale: f32) -> (TextureId, f32) {
+    let key = (grid.to_bits(), scale.to_bits());
+    let id = Id::new("canvas-grid-tiles");
+    let cached = ctx.data_mut(|d| {
+        let tiles = d.get_temp_mut_or_default::<Vec<GridTile>>(id);
+        let pos = tiles.iter().position(|tile| tile.key == key)?;
+        let tile = tiles.remove(pos);
+        let res = (tile.texture.id(), tile.period);
+        tiles.push(tile);
+        Some(res)
+    });
+    if let Some(hit) = cached {
+        return hit;
+    }
+    let step = grid * scale;
+    let max_cells = (512. / step).floor().clamp(1., 64.) as usize;
+    let mut best = (1usize, f32::INFINITY);
+    for cells in 1..=max_cells {
+        let exact = cells as f32 * step;
+        let rel = (exact - exact.round()).abs() / exact;
+        if rel < best.1 {
+            best = (cells, rel);
+            if rel < 0.0005 {
+                break;
+            }
+        }
+    }
+    let cells = best.0;
+    let size = (cells as f32 * step).round().max(1.) as usize;
+    let mut pixels = vec![Color32::TRANSPARENT; size * size];
+    let dot = rgb(0x43464b);
+    for cy in 0..cells {
+        let py = ((cy as f32 * size as f32) / cells as f32).floor() as usize;
+        let row = py.min(size - 1) * size;
+        for cx in 0..cells {
+            let px = ((cx as f32 * size as f32) / cells as f32).floor() as usize;
+            pixels[row + px.min(size - 1)] = dot;
+        }
+    }
+    let image = ColorImage::new([size, size], pixels);
+    let options = TextureOptions {
+        magnification: TextureFilter::Nearest,
+        minification: TextureFilter::Nearest,
+        wrap_mode: TextureWrapMode::Repeat,
+        mipmap_mode: None,
+    };
+    let texture = ctx.load_texture(format!("canvas-grid-{}-{}", key.0, key.1), image, options);
+    let period = size as f32 / scale;
+    let tid = texture.id();
+    ctx.data_mut(|d| {
+        let tiles = d.get_temp_mut_or_default::<Vec<GridTile>>(id);
+        if tiles.len() >= 4 {
+            tiles.remove(0);
+        }
+        tiles.push(GridTile { key, texture, period });
+    });
+    (tid, period)
+}
+
 impl View {
     pub fn point(self, p: Pos2) -> Pos2 {
         self.zero + p.to_vec2() * self.z
@@ -19,7 +89,7 @@ impl View {
     }
     pub(super) fn routing(self, p: &Painter) {
         text(p, self.bounds.right_top() + vec2(-10., 8.), Align2::RIGHT_TOP, "Routing…", 12., MUTED);
-        p.ctx().request_repaint();
+        crate::theme::request_animation_frame(p.ctx());
     }
     pub(super) fn grid(self, p: &Painter) {
         let bounds = self.bounds;
@@ -27,9 +97,24 @@ impl View {
         let z = self.z;
         p.rect_filled(bounds, 0., PAPER);
         let grid = 20. * z * (3. / (20. * z)).ceil();
-        // One mesh keeps single-pixel grid dots crisp even when zoomed out.
-        let mut dots = Mesh::default();
         let scale = p.ctx().pixels_per_point();
+        if grid * scale <= 512. && bounds.is_finite() {
+            let (texture, period) = grid_tile(p.ctx(), grid, scale);
+            let origin = pos2((center.x * scale).floor() / scale, (center.y * scale).floor() / scale);
+            let shift =
+                vec2(((bounds.left() - origin.x) / period).floor(), ((bounds.top() - origin.y) / period).floor());
+            let uv = Rect::from_min_max(
+                pos2((bounds.left() - origin.x) / period - shift.x, (bounds.top() - origin.y) / period - shift.y),
+                pos2(
+                    (bounds.right() - origin.x) / period - shift.x,
+                    (bounds.bottom() - origin.y) / period - shift.y,
+                ),
+            );
+            p.image(texture, bounds, uv, Color32::WHITE);
+            return;
+        }
+        // Fallback for extreme zoom or unbounded test rectangles.
+        let mut dots = Mesh::default();
         let mut x = bounds.left() + (center.x - bounds.left()).rem_euclid(grid);
         while x < bounds.right() {
             let mut y = bounds.top() + (center.y - bounds.top()).rem_euclid(grid);
@@ -306,6 +391,11 @@ impl Canvas {
 
         let (diagram, routes) =
             if let Some((_, d, r)) = &self.preview { (d, r) } else { (&self.diagram, &self.routes) };
+        let local_view = if view.bounds.is_finite() {
+            Rect::from_min_max(view.local(view.bounds.min), view.local(view.bounds.max))
+        } else {
+            Rect::EVERYTHING
+        };
         let hovered = pointer.and_then(|pt| diagram.hit(pt));
         let ghosts = overlay.is_some_and(|layer| layer.removed);
         let trace = &self.trace;
@@ -324,9 +414,17 @@ impl Canvas {
                 if path.len() < 2 || highlight != (pending || changed || spans.is_some()) {
                     continue;
                 }
+                if let Some(&wire_box) = routes.bounds.get(index)
+                    && wire_box.is_finite()
+                    && !local_view.intersects(wire_box.expand(12.))
+                {
+                    continue;
+                }
                 let points: Vec<_> = path.iter().map(|&pt| view.point(pt)).collect();
                 let mut color = self.colors.pins[&pair[0]].color();
-                p.add(Shape::line(points.clone(), Stroke::new(crate::canvas::route::CROSSING_GAP * z, PAPER)));
+                if overlay.is_some() || routes.crosses.get(index).copied().unwrap_or(true) {
+                    p.add(Shape::line(points.clone(), Stroke::new(crate::canvas::route::CROSSING_GAP * z, PAPER)));
+                }
                 if ghosts {
                     p.add(Shape::line(points.clone(), Stroke::new(4.8 * z, review::REMOVED)));
                     p.add(Shape::line(points.clone(), Stroke::new(2. * z, PAPER)));
@@ -375,6 +473,9 @@ impl Canvas {
         }
         let readable = z * p.ctx().pixels_per_point() >= 0.58;
         for (pin, mark) in &diagram.marks {
+            if !local_view.intersects(mark.area.expand(24.)) {
+                continue;
+            }
             let changed = overlay.is_some_and(|layer| layer.supplies.contains(pin));
             if ghosts && !changed {
                 continue;
@@ -397,7 +498,11 @@ impl Canvas {
             }
         }
         if !ghosts {
+            let branch_view = local_view.expand(12.);
             for (i, (pin, at)) in routes.branches.iter().enumerate() {
+                if !branch_view.contains(*at) {
+                    continue;
+                }
                 let color = shift_hue(self.colors.pins[pin].color(), HIGHLIGHT_HUE_SHIFT);
                 let reached = strength > 0. && trace.branches.get(i).is_some_and(|d| *d <= trace.radius);
                 p.circle_filled(view.point(*at), 3.8 * z, if reached { bright(color) } else { dim(color) });
@@ -442,8 +547,16 @@ impl Canvas {
         });
         let bright_parts = p;
         let dark_parts = darker(p, trace.shade);
+        let dark_alpha = 1. - DARK * trace.shade;
+        let dim_text =
+            |color: Color32, shaded: bool| if shaded { color.gamma_multiply(dark_alpha) } else { color };
+        let part_pad = if live.is_some() { 60_f32.max(20. / z) } else { 60. };
         for (id, part) in &diagram.parts {
-            let p = if trace.shade_of(id) > 0. { &dark_parts } else { bright_parts };
+            if !local_view.intersects(part.body().expand(part_pad)) {
+                continue;
+            }
+            let part_shaded = trace.shade_of(id) > 0.;
+            let p = if part_shaded { &dark_parts } else { bright_parts };
             if let Some(layer) = overlay {
                 if let Some(&accent) = layer.parts.get(id) {
                     let pad = if ghosts { vec2(14., 11.) } else { vec2(10., 7.) };
@@ -469,8 +582,11 @@ impl Canvas {
                     continue;
                 }
             }
-            let comp = &self.info["components"][id];
-            let kind = comp["kind"].as_str().unwrap_or_default();
+            let kind = if part.kind.is_empty() {
+                self.info["components"][id]["kind"].as_str().unwrap_or_default()
+            } else {
+                part.kind.as_str()
+            };
             let mid = view.point(part.mid);
             if overlay.is_none() && kind != "Junction" && trace.calls(id) {
                 let r = view.rect(part.body().expand2(vec2(8., 6.)));
@@ -488,25 +604,34 @@ impl Canvas {
                     2. * z,
                 ));
             }
-            let mut state = symbol_state(&self.info, id, live);
+            let mut state = if live.is_some() {
+                symbol_state(&self.info, id, live)
+            } else if !part.kind.is_empty() {
+                part.idle.to_state()
+            } else {
+                symbol_state(&self.info, id, None)
+            };
             let calculated = live.is_none() && overlay.is_none();
-            if calculated && let Some(shown) = self.circuit.state(id, comp) {
+            if calculated
+                && self.circuit.open
+                && let Some(shown) = self.circuit.state(id, &self.info["components"][id])
+            {
                 state = symbol::State { tint: state.tint, grid: state.grid, ..shown };
             }
             let uno = id == "uno";
-            let compact = uno && self.info["graph"]["version"] == 2;
+            let compact = uno && (diagram.compact || self.info["graph"]["version"] == 2);
             if compact {
                 board::draw(p, view, part, kind);
             } else if kind != "Junction" {
                 symbol::draw(p, mid, if uno { "kit" } else { kind }, z, part.angle, state);
             }
-            if calculated {
+            if calculated && self.circuit.open {
                 for (area, name) in std::iter::once((part.body().expand2(vec2(9., 7.)), id))
                     .filter(|_| !uno && kind != "Junction")
                     .chain(part.pins.iter().filter(|_| uno).map(|(pin, (at, out))| {
                         // A board pin lies between its label and the start of its wire.
                         let label = pin.strip_prefix("uno.").unwrap_or(pin);
-                        let name = printed(&self.info, label);
+                        let name = diagram.pin_names.get(label).map(String::as_str).unwrap_or(label);
                         let small = if name == label { 0. } else { 0.5 + 0.7 * label.len() as f32 };
                         let reach = 56. + 4.2 * (name.len() as f32 + small);
                         let (label, end) = (*at - *out * reach.max(74.), *at + *out * 8.);
@@ -525,17 +650,18 @@ impl Canvas {
             }
             if !uno && (readable || live.is_some() && z >= 0.43) {
                 text(
-                    p,
+                    bright_parts,
                     view.point(part.label.center()),
                     Align2::CENTER_CENTER,
                     if readable { &part.caption } else { id },
                     (14. * z).max(if live.is_some() { 10. } else { 0. }),
-                    rgb(0xedeef0),
+                    dim_text(rgb(0xedeef0), part_shaded),
                 );
             }
             for (name, (at, out)) in &part.pins {
                 // The pins of the board show which of them are meant.
-                let p = if uno && !trace.pins.contains_key(name) { &dark_parts } else { p };
+                let pin_shaded = part_shaded || (uno && !trace.pins.contains_key(name));
+                let p = if pin_shaded { &dark_parts } else { bright_parts };
                 let pt = view.point(*at);
                 let chosen = self.pending.as_ref() == Some(name);
                 let connected = !chosen && joined.contains(name.as_str());
@@ -593,20 +719,23 @@ impl Canvas {
                     let small = uno && part.angle % 180 != 0
                         || matches!(kind, symbol::MATRIX | symbol::OLED | symbol::LCD);
                     let size = if small { 12. } else { 14. };
-                    let ink = if added {
-                        TEAL
-                    } else if uno {
-                        rgb(0xe3e5e8)
-                    } else {
-                        rgb(0xbdc1c6)
-                    };
+                    let ink = dim_text(
+                        if added {
+                            TEAL
+                        } else if uno {
+                            rgb(0xe3e5e8)
+                        } else {
+                            rgb(0xbdc1c6)
+                        },
+                        pin_shaded,
+                    );
                     // Long GPIO names need to follow a quarter-turned board.
                     if let Some(label) = name.strip_prefix("uno.")
                         && compact
                     {
                         let angle = if part.angle % 180 == 0 { 0. } else { -std::f32::consts::FRAC_PI_2 };
                         let size = (14. * z).max(9.).min(24. * z);
-                        let name = printed(&self.info, label);
+                        let name = diagram.pin_names.get(label).map(String::as_str).unwrap_or(label);
                         let mut words = text::LayoutJob::default();
                         words.append(name, 0., TextFormat::simple(FontId::monospace(size), ink));
                         if name != label {
@@ -618,18 +747,25 @@ impl Canvas {
                             };
                             words.append(label, 3. * z, format);
                         }
-                        let galley = p.layout_job(words);
+                        let galley = bright_parts.layout_job(words);
                         let start = pt + shift * z - emath::Rot2::from_angle(angle) * galley.size() * 0.5;
-                        p.add(epaint::TextShape::new(start, galley, ink).with_angle(angle));
+                        bright_parts.add(epaint::TextShape::new(start, galley, ink).with_angle(angle));
                         continue;
                     }
                     let size = (size * z).max(if live.is_some() && uno { 9. } else { 0. });
                     let ink = ink.gamma_multiply(0.804);
                     if matches!(kind, symbol::MATRIX | symbol::LCD) && out.x == 0. {
                         // Side by side, these names have no room.
-                        symbol::turned_text(p, pt + shift * z, label, size, ink, -std::f32::consts::FRAC_PI_2);
+                        symbol::turned_text(
+                            bright_parts,
+                            pt + shift * z,
+                            label,
+                            size,
+                            ink,
+                            -std::f32::consts::FRAC_PI_2,
+                        );
                     } else {
-                        text(p, pt + shift * z, Align2::CENTER_CENTER, label, size, ink);
+                        text(bright_parts, pt + shift * z, Align2::CENTER_CENTER, label, size, ink);
                     }
                 }
             }
@@ -781,5 +917,49 @@ fn signal_palette_stays_muted_and_distinct_through_the_wire_limit() {
         let [a, b] = [i, k].map(|i| Net::Signal(i).color().to_array());
         let apart: i32 = a.iter().zip(b).map(|(a, b)| (i32::from(*a) - i32::from(b)).pow(2)).sum();
         assert!(apart >= 22 * 22, "signals {i} and {k} look alike");
+    }
+}
+
+#[test]
+fn dot_grid_uses_one_cached_textured_quad_across_zooms() {
+    let ctx = Context::default();
+    let bounds = Rect::from_min_size(Pos2::ZERO, vec2(1600., 900.));
+    let mut textures = vec![];
+    for (z, zero) in
+        [(1.0, pos2(400., 300.)), (1.0, pos2(437.5, 281.2)), (0.87, pos2(400., 300.)), (0.3, pos2(400., 300.))]
+    {
+        let view = View { bounds, z, zero };
+        let out = ctx.run(RawInput { screen_rect: Some(bounds), ..Default::default() }, |ctx| {
+            view.grid(&ctx.debug_painter());
+        });
+        let mesh = out.shapes.iter().find_map(|s| match &s.shape {
+            Shape::Mesh(m) => Some((m.texture_id, m.vertices.len(), m.indices.len())),
+            _ => None,
+        });
+        let (tex, mesh_verts, mesh_indices) = mesh.expect("textured grid quad");
+        assert_eq!((mesh_verts, mesh_indices), (4, 6), "z={z} should emit one quad");
+        let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
+        let verts: usize = prims
+            .iter()
+            .map(|p| match &p.primitive {
+                epaint::Primitive::Mesh(m) => m.vertices.len(),
+                _ => 0,
+            })
+            .sum();
+        assert!(verts <= 16, "z={z} emitted {verts} vertices");
+        textures.push(tex);
+    }
+    assert_eq!(textures[0], textures[1], "panning reuses the same grid tile texture");
+    assert_ne!(textures[0], textures[2], "different zoom builds its own tile");
+
+    // Fractional zoom/DPI combinations map texels 1:1 to physical pixels with negligible spacing drift.
+    for (z, scale) in [(1.076_f32, 1.25_f32), (1. / 1.12, 1.5), (0.524, 1.0), (0.151, 1.0), (0.322, 1.5)] {
+        let grid = 20. * z * (3. / (20. * z)).ceil();
+        let (_, period) = grid_tile(&ctx, grid, scale);
+        let px = period * scale;
+        assert!((px - px.round()).abs() < 1e-3, "z={z} scale={scale}: non-integer tile {px}");
+        let cells = (period / grid).round();
+        let drift = (period - cells * grid).abs() / period;
+        assert!(drift < 0.0025, "z={z} scale={scale}: drift={drift}");
     }
 }

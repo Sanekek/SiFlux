@@ -303,15 +303,47 @@ impl Default for State {
         }
     }
 }
+/// The static appearance of a part when no simulation is running.
+#[derive(Clone, PartialEq)]
+pub struct IdleState {
+    pub lit: bool,
+    pub tint: Color32,
+    pub setting: Option<f32>,
+    pub grid: Option<Grid>,
+}
+
+impl Default for IdleState {
+    fn default() -> Self {
+        Self { lit: false, tint: rgb(0xeb9388), setting: None, grid: None }
+    }
+}
+
+impl IdleState {
+    pub fn to_state(&self) -> State {
+        State {
+            lit: self.lit,
+            tint: self.tint,
+            setting: self.setting,
+            grid: self.grid.clone(),
+            ..Default::default()
+        }
+    }
+}
+
 /// A part in the library. One module stands for an LED matrix of any size.
 fn example(kind: &str, value: Option<&Value>) -> (State, f32) {
     let mut state = State::idle(value);
     if kind != MATRIX {
         return (state, display_bounds(kind, None).map_or(0., |bounds| bounds.center().x));
     }
-    state.grid = "1x1".parse().ok();
-    let middle = matrix_bounds(state.grid.as_ref()).center().x;
-    (state, middle)
+    static ONE: std::sync::OnceLock<(Grid, f32)> = std::sync::OnceLock::new();
+    let (grid, middle) = ONE.get_or_init(|| {
+        let grid: Grid = "1x1".parse().unwrap();
+        let middle = matrix_bounds(Some(&grid)).center().x;
+        (grid, middle)
+    });
+    state.grid = Some(grid.clone());
+    (state, *middle)
 }
 /// A small drawing around `center`. `value` colors an LED.
 pub fn icon(p: &Painter, center: Pos2, kind: &str, value: Option<&Value>) {
@@ -534,6 +566,8 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
                 p.rect_stroke(place(module), 0., seam, StrokeKind::Middle);
             }
             let several = grid.rows().is_none_or(|rows| rows.rows > 1);
+            let dot_r = 4.6 * z;
+            let mut small_dots = (dot_r <= 2.0).then(Mesh::default);
             for (n, (at, turns)) in
                 self::modules(&grid).zip(grid.places().iter().map(|place| place.turns)).enumerate()
             {
@@ -545,14 +579,26 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
                         // An LED looks half as bright with far less than half of the time.
                         let share = if on { 0.4 + 0.6 * module.brightness.powf(0.5) } else { 0. };
                         let at = point(right - 6. - x as f32 * 12., middle + y as f32 * 12. - 42.);
-                        p.circle_filled(at, 4.6 * z, rgb(0x3a2a2c).lerp_to_gamma(rgb(0xff5548), share));
+                        let color = rgb(0x3a2a2c).lerp_to_gamma(rgb(0xff5548), share);
+                        if let Some(mesh) = &mut small_dots {
+                            mesh.add_colored_rect(Rect::from_center_size(at, Vec2::splat(dot_r * 1.8)), color);
+                        } else {
+                            p.circle_filled(at, dot_r, color);
+                        }
                     }
                 }
-                // One row needs no numbers. Libraries count from zero.
-                if modules.is_empty() && several && z * p.ctx().pixels_per_point() >= 0.3 {
-                    let ink = rgb(0xc9ccd1).gamma_multiply(0.22);
+            }
+            if let Some(mesh) = small_dots {
+                p.add(mesh);
+            }
+            // One row needs no numbers. Libraries count from zero.
+            if modules.is_empty() && several && z * p.ctx().pixels_per_point() >= 0.3 {
+                let ink = rgb(0xc9ccd1).gamma_multiply(0.22);
+                for (n, (at, turns)) in
+                    self::modules(&grid).zip(grid.places().iter().map(|place| place.turns)).enumerate()
+                {
                     let angle = (deg as f32 + f32::from(turns) * 90.).to_radians();
-                    turned_text(p, point(at.center().x, middle), &n.to_string(), 40. * z, ink, angle);
+                    turned_text(p, point(at.center().x, at.center().y), &n.to_string(), 40. * z, ink, angle);
                 }
             }
         }

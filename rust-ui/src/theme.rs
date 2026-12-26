@@ -119,6 +119,26 @@ pub fn pane(ui: &mut Ui, r: Rect, id: &str) -> Ui {
 pub fn text(p: &Painter, at: Pos2, align: Align2, s: &str, size: f32, color: Color32) {
     p.text(at, align, s, FontId::monospace(size), color);
 }
+
+/// Whether the Wayland window runs without vsync so hidden workspaces never stall it.
+pub fn wayland_no_vsync() -> bool {
+    static WAYLAND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WAYLAND.get_or_init(|| {
+        !cfg!(test)
+            && ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+                .iter()
+                .any(|key| std::env::var(key).is_ok_and(|value| !value.is_empty()))
+    })
+}
+
+/// Requests the next animation frame without spinning at hundreds of FPS when vsync is off.
+pub fn request_animation_frame(ctx: &Context) {
+    if wayland_no_vsync() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(8));
+    } else {
+        ctx.request_repaint();
+    }
+}
 pub fn flat(ui: &mut Ui, r: Rect, label: &str, on: bool) -> Response {
     let res = ui.interact(r, ui.id().with(label), Sense::click());
     let fill = if on || res.hovered() || res.has_focus() { rgb(0x343639) } else { rgb(0x222326) };

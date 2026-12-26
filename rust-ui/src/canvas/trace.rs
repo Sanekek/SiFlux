@@ -792,6 +792,33 @@ mod tests {
     }
 
     #[test]
+    fn parts_in_the_dark_are_darker_but_solid() {
+        let mut c = leds();
+        c.trace = settled(&c, Some(c.diagram.parts["a"].mid));
+        let view = paint::View { bounds: Rect::EVERYTHING, z: 1., zero: Pos2::ZERO };
+        let output = Context::default().run(RawInput::default(), |ctx| {
+            c.render(&ctx.debug_painter(), view, None, None, None);
+        });
+        let mut inks = BTreeMap::new();
+        for shape in output.shapes {
+            match shape.shape {
+                Shape::Text(text) => {
+                    inks.insert(text.galley.text().to_owned(), text.fallback_color);
+                }
+                Shape::LineSegment { stroke, .. } => assert_eq!(stroke.color.a(), 255),
+                Shape::Circle(dot) if dot.fill != Color32::TRANSPARENT && dot.radius < 4. => {
+                    assert_eq!(dot.fill.a(), 255)
+                }
+                _ => {}
+            }
+        }
+        assert_eq!((inks["a"], inks["D2"]), (NAME, PIN));
+        for (name, light) in [("b", NAME), ("D3", PIN)] {
+            assert!(inks[name].is_opaque() && inks[name].r() < light.r() / 3, "{name} {:?}", inks[name]);
+        }
+    }
+
+    #[test]
     fn a_part_a_pin_and_a_wire_show_only_what_they_are_connected_to() {
         let c = leds();
         let own = |parts: &[&str], pins: &[&str]| {

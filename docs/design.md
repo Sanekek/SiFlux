@@ -21,7 +21,7 @@ Use these suggestions flexibly. The user's direction comes first.
 - `NAME` is for what a part is called and for 5V, 3V3 and GND on the board. The other pins of the board have the darker `PIN`, and values and the pins of parts the even darker `DETAIL`. All are darker than the symbols.
 - Above or below a part, its name and value share a line. Beside it, the value is below the name, and both keep to the side of the part.
 - Write nothing that the drawing shows already, such as the color of an LED.
-- A part without any wire is darker until someone turns to it. Darken its colors and keep them solid, because lines show through each other in a transparent part.
+- A part without any wire is darker until someone turns to it, and so is what the highlight mode leaves out. Darken the colors with `Dark` and keep them solid, because lines show through each other in a transparent part.
 
 ## Selected parts
 

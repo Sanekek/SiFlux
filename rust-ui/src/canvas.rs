@@ -1628,7 +1628,9 @@ impl Canvas {
                 }
             });
         }
-        self.pin_outline(&paint::darker(&p, self.trace.shade()), view);
+        let shaded = paint::Dark::of(&p, self.trace.shade());
+        self.pin_outline(&p, view);
+        drop(shaded);
         if running {
             self.live_overlay(&p, view, sample, contacts);
         } else {

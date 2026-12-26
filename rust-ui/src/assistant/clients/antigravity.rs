@@ -258,8 +258,8 @@ struct Turn<'a> {
     resume: Option<&'a str>,
     model: Option<&'a str>,
     effort: Option<&'a str>,
-    /// Sent once per conversation, before the first message.
-    intro: &'a str,
+    /// Sent once per conversation, before the first message. A turn without it cannot start one.
+    intro: Option<&'a str>,
     /// What changed outside the conversation since its last turn.
     note: &'a str,
     request: &'a str,
@@ -301,7 +301,8 @@ fn exchange(input: impl Read, output: impl Write, turn: &Turn<'_>, report: Repor
     let id = match session {
         Some(id) => id,
         None => {
-            prompt = format!("{}\n\n{}", turn.intro, turn.request);
+            let intro = turn.intro.ok_or_else(|| io::Error::other("Antigravity lost the conversation."))?;
+            prompt = format!("{intro}\n\n{}", turn.request);
             let new = client.start(turn.cwd)?;
             new["sessionId"].as_str().ok_or_else(|| invalid(NAME))?.to_owned()
         }
@@ -338,8 +339,28 @@ fn left(path: &Path) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+/// Whether SiFlux asks to correct the wiring of the last reply. Such a request has no project.
+fn corrects(data: &Value) -> bool {
+    !data["mistakes"].is_null()
+}
+
 /// Refreshes the private copy. Returns the shared files that differ from what the client last saw.
 fn stage(prompt: &str, data: &Value, project: &Path, history: bool) -> Result<Vec<String>> {
+    if corrects(data) {
+        if !fs::symlink_metadata(project)?.is_dir() {
+            return Err("The private copy is gone.".into());
+        }
+        // The code of the last reply stays. The next turn names what became of it.
+        match fs::remove_file(project.join(CHANGES)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
+        // Whatever is there may be a link by now, so it is replaced and never written through.
+        let _ = fs::remove_file(project.join(CONTEXT));
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(project.join(CONTEXT))?;
+        file.write_all(&serde_json::to_vec_pretty(data)?)?;
+        return Ok(vec![]);
+    }
     let shared = || data["project"]["files"].as_object().into_iter().flatten();
     let changed = shared()
         .filter(|(name, _)| plain(name))
@@ -365,8 +386,13 @@ fn stage(prompt: &str, data: &Value, project: &Path, history: bool) -> Result<Ve
 }
 
 /// What the user asked, or after a calculation the note that its results are there. The private copy
-/// is fresh by then, without the edits that only described what to calculate.
-fn task(data: &Value) -> String {
+/// is fresh by then, without the edits that only described what to calculate. A correction explains itself.
+fn task(guidance: &str, data: &Value) -> String {
+    if corrects(data) {
+        return format!(
+            "{guidance}\nThis data is in {CONTEXT} now. Write only what changes in proposed to a new {CHANGES}, in the same form as before, and leave all other files as they are. Your last message is the summary."
+        );
+    }
     let request = data["request"].as_str().unwrap_or_default();
     if data["calculations"].is_null() {
         return request.into();
@@ -426,13 +452,15 @@ fn collect(data: &Value, project: &Path, text: &str) -> Result<String> {
             reply["action"] = json!("build");
         }
         reply["files"] = json!(edits);
-        if let Some(changes) = left(&project.join(CHANGES)) {
-            let changes: Map<String, Value> = serde_json::from_str(&changes)
-                .map_err(|_| "Antigravity wrote an invalid wiring change. Nothing applied. Send again.")?;
-            for field in ["action", "parts", "remove", "disconnect", "connect", "commands", "calculate"] {
-                if let Some(value) = changes.get(field) {
-                    reply[field] = value.clone();
-                }
+    }
+    if (corrects(data) || data["project"]["files"].is_object())
+        && let Some(changes) = left(&project.join(CHANGES))
+    {
+        let changes: Map<String, Value> = serde_json::from_str(&changes)
+            .map_err(|_| "Antigravity wrote an invalid wiring change. Nothing applied. Send again.")?;
+        for field in ["action", "parts", "remove", "disconnect", "connect", "commands", "calculate"] {
+            if let Some(value) = changes.get(field) {
+                reply[field] = value.clone();
             }
         }
     }
@@ -491,13 +519,14 @@ pub fn request(
     } else {
         format!("(Changed in SiFlux since your last turn: {}.)\n", changed.join(", "))
     };
-    let request = task(&data);
+    let request = task(guidance, &data);
     let turn = Turn {
         cwd: project.to_str().ok_or("Unsupported temporary directory")?,
         resume: id.as_deref(),
         model,
         effort,
-        intro: &intro,
+        // A conversation that starts with a correction would never learn about the project.
+        intro: (!corrects(&data)).then_some(intro.as_str()),
         note: &note,
         request: &request,
     };
@@ -584,7 +613,7 @@ mod tests {
             resume,
             model: Some("gemini-helium"),
             effort: Some("low"),
-            intro: "INTRO",
+            intro: Some("INTRO"),
             note: "NOTE ",
             request: "Blink faster",
         }
@@ -656,6 +685,8 @@ mod tests {
         let (result, _, sent) = play(&turn(Some("gone")), &lines);
         assert_eq!(result.unwrap()["session"], "s-1");
         assert!(sent[6]["params"]["prompt"][0]["text"].as_str().unwrap().starts_with("INTRO"));
+        let (result, _, sent) = play(&Turn { intro: None, ..turn(Some("gone")) }, &lines);
+        assert!(result.unwrap_err().to_string().contains("lost") && sent.len() == 2);
     }
 
     #[test]
@@ -746,13 +777,52 @@ mod tests {
             let reply: Value = serde_json::from_str(&collect(&data, &project, "Checking.")?)?;
             assert_eq!(reply["calculate"], json!([{"states":[{"id":"uno.D13","state":"low"}]}]));
             let mut after = data.clone();
-            assert_eq!(task(&after), "x");
+            assert_eq!(task("", &after), "x");
             after["calculations"] = json!({"done":[],"left":1});
             stage(&format!("guidance\n{after}"), &after, &project, false)?;
             assert!(left(&project.join(CONTEXT)).unwrap().contains("calculations"));
-            assert!(task(&after).contains(CONTEXT) && task(&after).ends_with("request: x"));
+            assert!(task("", &after).contains(CONTEXT) && task("", &after).ends_with("request: x"));
             fs::write(project.join(CHANGES), "nope")?;
             assert!(collect(&data, &project, "Done.").is_err());
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_correction_keeps_the_copy_and_returns_only_wiring() {
+        let data = json!({"request":"x","project":{"name":"P","files":{"P.ino":"void setup() {}\n"}}});
+        let prompt = format!("guidance\n{data}");
+        let fix = json!({"request":"x","mistakes":[{"error":"R1 has no wire."}],"proposed":{"parts":[]}});
+        sandbox::workspace(|work| {
+            let project = work.join("project");
+            fs::create_dir(&project)?;
+            stage(&prompt, &data, &project, true)?;
+            fs::write(project.join("P.ino"), "void loop() {}\n")?;
+            fs::write(project.join(CHANGES), r#"{"parts":[{"id":"R1"}]}"#)?;
+            // A link in place of the context is replaced, not followed.
+            let outside = work.join("outside");
+            fs::write(&outside, "mine")?;
+            fs::remove_file(project.join(CONTEXT))?;
+            crate::tests::symlink(&outside, project.join(CONTEXT))?;
+            assert!(stage(&format!("fix it\n{fix}"), &fix, &project, false)?.is_empty());
+            assert_eq!(fs::read_to_string(&outside)?, "mine");
+            assert_eq!(serde_json::from_str::<Value>(&left(&project.join(CONTEXT)).unwrap())?, fix);
+            assert!(!project.join(CHANGES).exists(), "the old wiring is no correction");
+            assert!(project.join("P.ino").exists());
+            let task = task("fix it", &fix);
+            assert!(task.starts_with("fix it\n") && task.contains(CONTEXT) && task.contains(CHANGES), "{task}");
+            assert!(collect(&fix, &project, "").is_err());
+            fs::write(project.join(CHANGES), r#"{"connect":[{"a":"uno.D8","b":"R1.1"}]}"#)?;
+            let reply: Value = serde_json::from_str(&collect(&fix, &project, "Connected R1.")?)?;
+            assert_eq!(reply["connect"], json!([{"a":"uno.D8","b":"R1.1"}]));
+            assert_eq!(
+                (&reply["summary"], &reply["files"], &reply["parts"]),
+                (&json!("Connected R1."), &json!([]), &json!([]))
+            );
+            // The code was not accepted yet, so the next turn starts without it and says so.
+            assert_eq!(stage(&prompt, &data, &project, false)?, ["P.ino"]);
             Ok(())
         })
         .unwrap();

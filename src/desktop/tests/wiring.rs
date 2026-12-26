@@ -287,23 +287,49 @@ fn avr_led_matrix_mega() -> Result<()> {
 
 /// Runs a sketch until its displays look right.
 fn wait_for_pictures(request: &Value, mut right: impl FnMut(&BTreeMap<String, Picture>) -> bool) -> Result<()> {
+    watch_pictures(request, |shown, _| Ok(right(shown)))
+}
+
+/// Runs a sketch and looks at its displays until `done`. It also gets the simulated seconds of the look before
+/// and of this one. What is new came between them, however long this computer was busy with something else.
+fn watch_pictures(
+    request: &Value,
+    mut done: impl FnMut(&BTreeMap<String, Picture>, [f64; 2]) -> std::result::Result<bool, String>,
+) -> Result<()> {
     let op = Operation::default();
+    let mut seconds = 0.;
+    // The recording of the pins has a point for every hundredth of a simulated second.
+    let mut clock = || {
+        if let Some((capture, tick)) =
+            op.take_capture().and_then(|c| c.points.last().map(|p| p.tick).map(|t| (c, t)))
+        {
+            seconds = tick as f64 / capture.hz as f64;
+        }
+        seconds
+    };
     std::thread::scope(|scope| {
         let run = scope.spawn(|| op.run(request.to_string().as_bytes()));
         let deadline = Instant::now() + Duration::from_secs(60);
-        let mut shown = op.pictures().unwrap_or_default();
-        while !right(&shown) {
-            if Instant::now() > deadline || run.is_finished() {
+        let mut before = 0.;
+        loop {
+            let start = clock();
+            let shown = op.pictures();
+            let looked = shown.as_ref().map_or(Ok(false), |shown| done(shown, [before, clock()]));
+            let late = Instant::now() > deadline || run.is_finished();
+            if looked != Ok(false) || late {
                 op.cancel();
                 let result = run.join().unwrap();
-                return Err(format!("{} shows {shown:?}, {result}", request["board"]).into());
+                return match looked {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(format!("{} shows {shown:?}, {result}", request["board"]).into()),
+                    Err(error) => Err(format!("{} {error} and shows {shown:?}", request["board"]).into()),
+                };
+            }
+            if shown.is_some() {
+                before = start;
             }
             std::thread::sleep(Duration::from_millis(2));
-            shown = op.pictures().unwrap_or(shown);
         }
-        op.cancel();
-        run.join().unwrap();
-        Ok(())
     })
 }
 
@@ -333,9 +359,22 @@ fn check_matrices(board: &str, [data, clock]: [u8; 2], hardware: bool) -> Result
     })
 }
 
-/// The dots of a letter in the font of the example, by row.
-fn letter(columns: [u8; 5]) -> [u8; 8] {
-    std::array::from_fn(|row| columns.iter().fold(0, |dots, column| dots << 1 | column >> row & 1) << 3)
+/// What the example shows from each column of its text on, by row with the first module in the lowest bits.
+/// The text comes in from the right and leaves on the left.
+fn scrolled_text() -> Vec<[u32; 8]> {
+    const H: [u8; 5] = [0x7f, 0x08, 0x08, 0x08, 0x7f];
+    const E: [u8; 5] = [0x7f, 0x49, 0x49, 0x49, 0x41];
+    const L: [u8; 5] = [0x7f, 0x40, 0x40, 0x40, 0x40];
+    const O: [u8; 5] = [0x3e, 0x41, 0x41, 0x41, 0x3e];
+    const W: [u8; 5] = [0x3f, 0x40, 0x38, 0x40, 0x3f];
+    const R: [u8; 5] = [0x7f, 0x09, 0x19, 0x29, 0x46];
+    const D: [u8; 5] = [0x7f, 0x41, 0x41, 0x22, 0x1c];
+    let letters = [H, E, L, L, O, [0; 5], W, O, R, L, D];
+    let mut columns = vec![0; 32];
+    columns.extend(letters.iter().flat_map(|letter| letter.iter().copied().chain([0])));
+    columns.extend([0; 32]);
+    let row = |shown: &[u8], row: usize| shown.iter().fold(0, |dots, c| dots << 1 | u32::from(c >> row & 1));
+    columns.windows(32).map(|shown| std::array::from_fn(|y| row(shown, y))).collect()
 }
 
 #[test]
@@ -343,34 +382,65 @@ fn letter(columns: [u8; 5]) -> [u8; 8] {
 fn avr_led_matrix_example() -> Result<()> {
     let circuit: Value = serde_json::from_str(include_str!("../../../fixtures/matrix.json"))?;
     let source = include_str!("../../../fixtures/matrix.ino");
-    let h = letter([0x7f, 0x08, 0x08, 0x08, 0x7f]);
-    let e = letter([0x7f, 0x49, 0x49, 0x49, 0x41]);
+    let text = scrolled_text();
     for board in ["uno", "mega2560"] {
         let mut graph = circuit.clone();
         graph["parts"]["uno"] = json!(crate::design::wiring_kind(board));
         let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"live":true,"circuit":graph});
-        // The text comes in from the right and leaves on the left, one dot at a time.
-        let (mut entered, mut frames) = (None, 0);
-        let mut last = None;
-        wait_for_pictures(&request, |shown| {
-            let Some(Picture::Matrix(picture)) = shown.get("MATRIX1") else { return false };
-            let rows: Vec<_> = picture.modules.iter().map(|module| module.rows).collect();
-            if entered.is_some() && last.as_ref() != Some(&rows) {
-                frames += 1;
+        // The first and the last picture of this pass, as the column and when it was there.
+        let mut pass: Option<[(usize, [f64; 2]); 2]> = None;
+        watch_pictures(&request, |shown, time| {
+            let Some(Picture::Matrix(picture)) = shown.get("MATRIX1") else { return Ok(false) };
+            let rows: [u32; 8] = std::array::from_fn(|y| {
+                picture.modules.iter().rev().fold(0, |dots, module| dots << 8 | u32::from(module.rows[y]))
+            });
+            // Between two passes there is no text.
+            if rows == [0; 8] {
+                return Ok(false);
             }
-            last = Some(rows.clone());
-            if entered.is_none() && rows[0] == std::array::from_fn(|row| h[row] | e[row] >> 6) {
-                entered = Some(Instant::now());
+            let Some(column) = text.iter().position(|dots| *dots == rows) else {
+                // The rows change one after the other, from the top.
+                let half = |two: &[[u32; 8]]| (1..8).any(|n| rows[..n] == two[1][..n] && rows[n..] == two[0][n..]);
+                return if text.windows(2).any(half) { Ok(false) } else { Err("is not the text".into()) };
+            };
+            let [first, last] = *pass.insert(match pass {
+                Some([first, last]) if last.0 <= column => [first, (column, time)],
+                _ => [(column, time); 2],
+            });
+            let columns = (last.0 - first.0) as f64;
+            // Until the last letter is there, at the right edge.
+            if columns < 24. || last.0 < 66 {
+                return Ok(false);
             }
-            rows[3] == std::array::from_fn(|row| h[row] | e[row] >> 6)
+            // Each picture stays for one column. It takes 40 ms and the time to draw.
+            let least = (last.1[0] - first.1[1]) / (columns + 1.);
+            let most = (last.1[1] - first.1[0]) / (columns - 1.);
+            eprintln!("{board}: {least:.4} to {most:.4} s for each of {columns} columns");
+            if least < 0.06 && most > 0.04 {
+                Ok(true)
+            } else {
+                Err(format!("takes {least} to {most} s for a column"))
+            }
         })?;
-        // 24 columns of 40 ms, and the time to draw them.
-        let took = entered.unwrap().elapsed().as_secs_f32();
-        eprintln!("{board}: {took:.2} s and {frames} pictures for 24 columns");
-        assert!((0.96..2.).contains(&took), "{board} takes {took} s");
-        assert!(frames >= 24, "{board} shows {frames} pictures");
     }
     Ok(())
+}
+
+/// Adds an LED, because pins that only have I2C displays are not recorded and give no time.
+fn add_clock(graph: &mut Value) {
+    for (id, kind) in [("r9", "Resistor"), ("led9", "LED")] {
+        (graph["parts"][id], graph["layout"][id]) = (json!(kind), json!([0, 0]));
+    }
+    let wires = graph["wires"].as_array_mut().unwrap();
+    wires.extend([json!(["r9.1", "uno.D7"]), json!(["r9.2", "led9.A"]), json!(["led9.K", "uno.GND"])]);
+}
+
+/// Whether an example that counts seconds took two from its 0 to its 2.
+fn two_seconds(start: Option<[f64; 2]>, end: [f64; 2]) -> std::result::Result<bool, String> {
+    let start = start.ok_or("never showed 0")?;
+    let (least, most) = (end[0] - start[1], end[1] - start[0]);
+    eprintln!("{least:.3} to {most:.3} s from 0 to 2");
+    if least < 2.1 && most > 1.9 { Ok(true) } else { Err(format!("takes {least} to {most} s from 0 to 2")) }
 }
 
 /// The I2C pins of a board, and displays of these kinds and addresses on them.
@@ -478,22 +548,20 @@ fn avr_oled_example() -> Result<()> {
             graph["wires"][2][1] = json!("uno.D21");
             graph["wires"][3][1] = json!("uno.D20");
         }
+        add_clock(&mut graph);
         let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"live":true,"circuit":graph});
         let mut started = None;
-        wait_for_pictures(&request, |shown| {
-            let Some(Picture::Oled(picture)) = shown.get("OLED1") else { return false };
+        watch_pictures(&request, |shown, time| {
+            let Some(Picture::Oled(picture)) = shown.get("OLED1") else { return Ok(false) };
             if picture.state != display::oled::State::On || !written(&picture.rows, [34, 8], &hello) {
-                return false;
+                return Ok(false);
             }
             let digit = |columns| written(&picture.rows, [28, 40], &[columns]);
             if digit([0x3e, 0x51, 0x49, 0x45, 0x3e]) {
-                started.get_or_insert_with(Instant::now);
+                started.get_or_insert(time);
             }
-            digit([0x42, 0x61, 0x51, 0x49, 0x46])
+            if digit([0x42, 0x61, 0x51, 0x49, 0x46]) { two_seconds(started, time) } else { Ok(false) }
         })?;
-        let took = started.ok_or("it never showed 0")?.elapsed().as_secs_f32();
-        eprintln!("{board}: {took:.2} s from 0 to 2");
-        assert!((1.9..2.4).contains(&took), "{board} takes {took} s");
     }
     Ok(())
 }
@@ -590,22 +658,20 @@ fn avr_lcd_example() -> Result<()> {
             graph["wires"][2][1] = json!("uno.D20");
             graph["wires"][3][1] = json!("uno.D21");
         }
+        add_clock(&mut graph);
         let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"live":true,"circuit":graph});
         let mut started = None;
-        wait_for_pictures(&request, |shown| {
-            let Some(Picture::Lcd(picture)) = shown.get("LCD1") else { return false };
+        watch_pictures(&request, |shown, time| {
+            let Some(Picture::Lcd(picture)) = shown.get("LCD1") else { return Ok(false) };
             let [first, second] = &*picture.characters;
             if picture.state != display::lcd::State::On || letters(first) != "    HELLO ♥" {
-                return false;
+                return Ok(false);
             }
             if letters(second) == "    0 SEC" {
-                started.get_or_insert_with(Instant::now);
+                started.get_or_insert(time);
             }
-            letters(second) == "    2 SEC"
+            if letters(second) == "    2 SEC" { two_seconds(started, time) } else { Ok(false) }
         })?;
-        let took = started.ok_or("it never showed 0")?.elapsed().as_secs_f32();
-        eprintln!("{board}: {took:.2} s from 0 to 2");
-        assert!((1.9..2.4).contains(&took), "{board} takes {took} s");
     }
     Ok(())
 }

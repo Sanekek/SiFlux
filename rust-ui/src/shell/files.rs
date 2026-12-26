@@ -96,11 +96,12 @@ impl App {
         if blank.is_positive() {
             folder = folder.union(ui.interact(blank, ui.id().with("blank"), Sense::click()));
         }
+        let project = &self.project;
         let paste = |ui: &mut Ui, clipboard: &Option<FileClipboard>, dialog: &mut Option<Dialog>| {
             if let Some(file) = clipboard
                 && item(ui, "Paste As…", "", true, 0.)
             {
-                *dialog = Some(file.paste());
+                *dialog = Some(file.paste(project));
             }
         };
         folder.context_menu(|ui| {
@@ -142,6 +143,7 @@ impl App {
                 .collect();
             let modifiers = ui.input(|input| input.modifiers);
             let mut target = None;
+            let mut remove = None;
             let id = ui.id();
             let area = Rect::from_min_size(root.left_bottom(), vec2(root.width(), files_height));
             let mut inner = pane(ui, area, "file-rows");
@@ -224,8 +226,8 @@ impl App {
                             if item(ui, "Rename…", "", true, 0.) {
                                 self.dialog = Some(Dialog::rename_file(key));
                             }
-                            if item(ui, "Delete…", "", true, 0.) {
-                                self.dialog = Some(Dialog::Delete(key.into()));
+                            if item(ui, "Delete", "", true, 0.) {
+                                remove = Some(key.to_owned());
                             }
                         }
                     });
@@ -234,7 +236,9 @@ impl App {
                     }
                 }
             });
-            if let Some((index, menu_open)) = target {
+            if let Some(name) = remove {
+                self.remove_file(&name);
+            } else if let Some((index, menu_open)) = target {
                 if !menu_open && (modifiers.ctrl || modifiers.shift) {
                     let selection = self.panes.selection.get_or_insert_with(|| FileSelection {
                         active: current.into(),

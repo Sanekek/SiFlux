@@ -34,7 +34,7 @@ fn new_file_focus_validation_and_keyboard_actions() {
     dialog_labels(&mut app, &ctx);
     frame(&mut app, &ctx, vec![Event::Text("motor.h".into())]);
     dialog_click(&mut app, &ctx, "Create");
-    assert!(dialog_labels(&mut app, &ctx).contains("File exists"));
+    assert!(dialog_labels(&mut app, &ctx).contains("motor.h already exists. Choose another name."));
     frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
     assert!(app.dialog.is_none());
 }

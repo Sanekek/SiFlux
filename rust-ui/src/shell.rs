@@ -209,6 +209,23 @@ impl Panes {
     }
 }
 
+/// A text in the status bar that does something, underlined if it is blue. Returns whether it was clicked.
+fn link(ui: &Ui, p: &Painter, at: Pos2, text: &str, color: Color32, hint: &str) -> bool {
+    let label = p.layout_no_wrap(text.to_owned(), FontId::monospace(12.), color);
+    let rect = Rect::from_min_size(at, label.size());
+    let link = ui
+        .interact(rect.expand2(vec2(6., 7.)), ui.id().with(text), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(hint);
+    let hot = link.hovered() || link.has_focus();
+    let color = if hot { INK } else { color };
+    if color != MUTED {
+        p.hline(rect.x_range(), rect.bottom(), Stroke::new(1_f32, color));
+    }
+    p.galley_with_override_text_color(at, label, color);
+    link.clicked()
+}
+
 impl App {
     pub fn quit(&mut self, ctx: &Context) {
         if self.in_setup() {
@@ -630,12 +647,23 @@ impl App {
         let p = ui.painter().with_clip_rect(status);
         let small = |line: &str, color| p.layout_no_wrap(line.to_owned(), FontId::monospace(12.), color);
         let line = if self.editor.notice.is_empty() { &self.notice } else { &self.editor.notice };
-        let notice = small(line, MUTED);
-        let width = notice.size().x;
-        p.galley(status.left_center() - vec2(0., notice.size().y / 2.), notice, MUTED);
         ui.interact(status, ui.id().with("status"), Sense::hover()).on_hover_text(line);
+        let undo = self.can_undo_removal().then(|| small("Undo", SIM));
+        let beside = undo.as_ref().map_or(0., |label| label.size().x + 12.);
+        let font = FontId::monospace(12.);
+        let line = if undo.is_some() { &fit_label(&p, line, &font, status.width() - beside) } else { line };
+        let notice = small(line, MUTED);
+        let width = notice.size().x + beside;
+        let at = status.left_center() - vec2(0., notice.size().y / 2.);
+        p.galley(at, notice, MUTED);
+        if let Some(label) = undo
+            && link(ui, &p, at + vec2(width - label.size().x, 0.), "Undo", SIM, "Bring the file back")
+        {
+            self.undo_removal();
+        }
         const GAP: f32 = 50.;
-        let external = self.bridge.listening().then(|| small("External apps on", MUTED));
+        const EXTERNAL: &str = "External apps on";
+        let external = self.bridge.listening().then(|| small(EXTERNAL, MUTED));
         let taken = width + external.as_ref().map_or(0., |label| label.size().x + GAP);
         let shown = self.view();
         let mut facts: Vec<_> = self.language.status().map(|status| status.to_string()).into_iter().collect();
@@ -650,24 +678,15 @@ impl App {
             let at = status.right_center() - info.size() * vec2(1., 0.5);
             p.galley(at, info, MUTED);
             if let Some(label) = external {
-                let rect = Rect::from_min_size(at - vec2(label.size().x + GAP, 0.), label.size());
-                let link = ui
-                    .interact(rect.expand2(vec2(6., 7.)), ui.id().with("external-apps"), Sense::click())
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text("See connected apps or turn this off");
-                let hot = link.hovered() || link.has_focus();
-                p.galley_with_override_text_color(rect.min, label, if hot { INK } else { MUTED });
-                if hot {
-                    p.hline(rect.x_range(), rect.bottom(), Stroke::new(1_f32, INK));
-                }
+                let from = at - vec2(label.size().x + GAP, 0.);
                 p.text(
-                    rect.right_center() + vec2(GAP / 2., 0.),
+                    pos2(at.x - GAP / 2., status.center().y),
                     Align2::CENTER_CENTER,
                     "·",
                     FontId::monospace(12.),
                     MUTED,
                 );
-                if link.clicked() {
+                if link(ui, &p, from, EXTERNAL, MUTED, "See connected apps or turn this off") {
                     self.dialog = Some(Dialog::ExternalApps(Default::default()));
                 }
             }

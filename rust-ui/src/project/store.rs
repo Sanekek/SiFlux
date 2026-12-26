@@ -555,7 +555,10 @@ impl Book {
             Ok(dir.sync()?)
         })();
         let result = staged.and_then(|()| match base {
-            None => Ok(self.0.rename_new(STAGE, &p.name)?),
+            None => self.0.rename_new(STAGE, &p.name).map_err(|e| match e.kind() {
+                ErrorKind::AlreadyExists => super::taken(&p.name),
+                _ => e.into(),
+            }),
             Some(old) => {
                 let dir = open(&self.0.join(&p.name))?;
                 if &load(&dir, &p.name)? != old {

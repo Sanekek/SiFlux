@@ -1,8 +1,10 @@
 //! Modal dialogs. `Dialog` holds what is open; `App::dialog` draws it.
 mod build;
+mod clash;
 mod close;
 mod external;
-mod file_name;
+mod icon;
+mod name;
 mod question;
 
 use crate::{
@@ -20,9 +22,11 @@ use crate::{
 pub use close::{Switch, Then};
 use eframe::egui::*;
 pub use external::External;
+use name::Name;
 
 pub enum Dialog {
-    PasteCopy(String, String),
+    /// The name and the text of the copy.
+    PasteCopy(Name, String),
     Sample,
     Info(&'static str, &'static str),
     /// What SiFlux is.
@@ -30,12 +34,10 @@ pub enum Dialog {
     Licenses(licenses::Window),
     FileName {
         original: Option<String>,
-        name: String,
-        error: String,
-        focus: bool,
+        name: Name,
     },
     /// Choose a name, save, and go on.
-    Save(String, Then),
+    Save(Name, Then),
     Open(Box<picker::Picker>),
     Board(board_picker::Picker),
     Setup(Box<setup::Status>),
@@ -55,7 +57,6 @@ pub enum Dialog {
     Proposal(String),
     CircuitDiff,
     Review(Project, Project, String),
-    Delete(String),
     /// Typing into an original library file: make it editable first.
     EditLibrary {
         key: String,
@@ -96,16 +97,24 @@ pub enum Dialog {
 
 impl Dialog {
     pub fn new_file() -> Self {
-        Self::FileName { original: None, name: String::new(), error: String::new(), focus: true }
+        Self::FileName { original: None, name: Name::at_end(String::new()) }
     }
     pub fn rename_file(name: &str) -> Self {
-        Self::FileName { original: Some(name.into()), name: name.into(), error: String::new(), focus: true }
+        Self::FileName { original: Some(name.into()), name: Name::at_end(name.into()) }
+    }
+    pub fn paste_copy(project: &Project, name: &str, text: &str) -> Self {
+        Self::PasteCopy(Name::stem(project.name_for_copy(name)), text.into())
+    }
+    pub fn save(project: &Project, after: Then) -> Self {
+        Self::Save(Name::all(project.name.clone()), after)
     }
     /// Dialogs that paint their own title bar and choose their own width.
     fn draws_header(&self) -> bool {
         matches!(
             self,
             Self::FileName { .. }
+                | Self::PasteCopy(..)
+                | Self::Save(..)
                 | Self::ExternalApps(_)
                 | Self::Build(..)
                 | Self::Setup(_)
@@ -130,7 +139,7 @@ impl App {
             || Frame::popup(&ctx.style()).inner_margin(0).corner_radius(4).fill(theme::PANEL).stroke(theme::SEP);
         let mut modal = Modal::new(Id::new("confirm"));
         modal = match &dialog {
-            Dialog::Close(_) | Dialog::Replace(..) => modal.frame(popup().inner_margin(16)),
+            Dialog::Close(_) | Dialog::Replace(..) | Dialog::Clash(_) => modal.frame(popup().inner_margin(16)),
             Dialog::Open(_) => modal.frame(Frame::popup(&ctx.style()).inner_margin(20).corner_radius(3)),
             _ if dialog.draws_header() => modal.frame(popup()),
             _ => modal,
@@ -149,7 +158,9 @@ impl App {
     fn dialog_body(&mut self, ui: &mut Ui, dialog: &mut Dialog) -> bool {
         let ctx = ui.ctx().clone();
         let mut keep = true;
-        if !matches!(dialog, Dialog::Close(_) | Dialog::Replace(..) | Dialog::Open(_)) && !dialog.draws_header() {
+        if !matches!(dialog, Dialog::Close(_) | Dialog::Replace(..) | Dialog::Clash(_) | Dialog::Open(_))
+            && !dialog.draws_header()
+        {
             ui.set_width(510.);
         }
         match dialog {
@@ -204,27 +215,9 @@ impl App {
                     return false;
                 }
             }
-            Dialog::PasteCopy(name, text) => {
-                ui.heading("Paste file as");
-                ui.label("New file name");
-                let field = ui.text_edit_singleline(name);
-                theme::field_hover(ui.painter(), field.rect, &field);
-                if ui.button("Paste").clicked() {
-                    match self.project.with_copy(name, text) {
-                        Err(e) => self.notice = e.to_string(),
-                        Ok(next) => {
-                            self.project = next;
-                            self.panes.clear_selection();
-                            self.active.clone_from(name);
-                            self.wiring = false;
-                            self.edited_here();
-                            keep = false;
-                        }
-                    }
-                }
-            }
-            Dialog::FileName { original, name, error, focus } => {
-                return self.file_name_dialog(ui, original.as_deref(), name, error, focus);
+            Dialog::PasteCopy(name, text) => return self.paste_dialog(ui, name, text),
+            Dialog::FileName { original, name } => {
+                return self.file_name_dialog(ui, original.as_deref(), name);
             }
             Dialog::History(history) => return history.show(ui),
             Dialog::Ports(ports) => {
@@ -288,48 +281,7 @@ impl App {
             Dialog::MoreBoards(window) => return window.show(ui, self),
             Dialog::Board(picker) => return picker.show(ui, self),
             Dialog::Open(picker) => return picker.show(ui, self),
-            Dialog::Save(name, after) => {
-                let staying = matches!(after, Then::Stay);
-                ui.heading(if staying { "Save a new sketch" } else { "Save project" });
-                if let Some(note) = after.save_note() {
-                    ui.label(note);
-                }
-                let field = ui.text_edit_singleline(name);
-                theme::field_hover(ui.painter(), field.rect, &field);
-                let entered = field.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter));
-                if !entered && ctx.memory(|m| m.focused().is_none()) {
-                    // The whole name is selected, so typing replaces it.
-                    let mut state = text_edit::TextEditState::load(&ctx, field.id).unwrap_or_default();
-                    let end = text::CCursor::new(name.chars().count());
-                    state.cursor.set_char_range(Some(text::CCursorRange::two(text::CCursor::new(0), end)));
-                    state.store(&ctx, field.id);
-                    field.request_focus();
-                }
-                if ui.button(after.save_label()).clicked() || entered {
-                    match self.save(Some(name)) {
-                        Ok(()) => {
-                            self.after_save(&ctx, after.clone());
-                            keep = false;
-                        }
-                        Err(e) => self.notice = e.to_string(),
-                    }
-                }
-            }
-            Dialog::Delete(name) => {
-                ui.heading(format!("Remove {name}?"));
-                ui.label("Saving will remove this file from disk.");
-                if ui.button("Remove").clicked() {
-                    self.panes.clear_selection();
-                    self.clear_cut(name);
-                    self.project.files.remove(name);
-                    self.panes.tabs.retain(|tab| tab != name);
-                    self.edited_here();
-                    if self.active == *name {
-                        self.active = self.project.main();
-                    }
-                    keep = false;
-                }
-            }
+            Dialog::Save(name, after) => return self.save_dialog(ui, name, after),
             Dialog::ExternalApps(state) => return self.external_dialog(ui, state),
             Dialog::BridgeAccess { connection, client, .. } => {
                 let connection = *connection;
@@ -512,28 +464,7 @@ impl App {
                     }
                 });
             }
-            Dialog::Clash(clash) => {
-                ui.heading("Files changed outside SiFlux");
-                ui.add(
-                    Label::new(format!("Changed both here and on disk: {}.", session::list(&clash.names))).wrap(),
-                );
-                ui.label("Other changes from disk are taken over either way.");
-                let mut choice = None;
-                ui.horizontal(|ui| {
-                    if ui.button("Keep mine").on_hover_text("Saving then replaces what is on disk").clicked() {
-                        choice = Some(false);
-                    }
-                    let theirs = ui.button("Use the version on disk");
-                    if theirs.on_hover_text("Your changes to these files are undone").clicked() {
-                        choice = Some(true);
-                    }
-                });
-                if let Some(take_disk) = choice {
-                    let result = self.settle(clash, take_disk);
-                    self.report(result);
-                    return false;
-                }
-            }
+            Dialog::Clash(clash) => return self.clash_dialog(ui, clash),
             Dialog::Build(snapshot, error) => return self.build_dialog(ui, snapshot, error),
             Dialog::Proposal(reply) => {
                 ui.heading("Local project proposal");

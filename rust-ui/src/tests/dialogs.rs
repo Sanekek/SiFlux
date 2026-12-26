@@ -221,3 +221,33 @@ fn close_dialog_save_failure_stays_open_and_keeps_recovery_option() {
     assert!(app.dialog.is_none());
     assert_eq!(app.book.draft().unwrap(), Some(app.project.clone()));
 }
+
+#[test]
+fn saving_shows_the_place_and_says_when_a_name_is_taken() {
+    let (_fixture, mut app, ctx) = desktop();
+    save_sketch(&app.book, "Lamp");
+    app.project.files.insert("second.ino".into(), "// second".into());
+    let project = app.project.clone();
+    app.ask_save(false);
+    assert!(dialog_labels(&mut app, &ctx).contains("Sketchbook / Untitled / Untitled.ino"));
+    for (name, error) in [
+        ("Lamp", "Lamp already exists. Choose another name."),
+        // Another file of the sketch has the name that the main one would get.
+        ("second", "second.ino already exists. Choose another name."),
+        ("a/b", "Use 1–63 letters"),
+    ] {
+        // The name is selected at first, and selected here again.
+        frame(&mut app, &ctx, vec![key(Key::A, Modifiers::COMMAND), Event::Text(name.into())]);
+        let shown = dialog_labels(&mut app, &ctx);
+        assert!(shown.contains(&format!("Sketchbook / {name} / {name}.ino")), "{shown}");
+        frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+        let shown = dialog_labels(&mut app, &ctx);
+        assert!(shown.contains(error) && !shown.contains("Sketchbook /"), "{shown}");
+        assert!(app.project.same_work(&project) && !app.saved);
+    }
+    frame(&mut app, &ctx, vec![key(Key::A, Modifiers::COMMAND), Event::Text("Lamp-2.ino".into())]);
+    assert!(dialog_labels(&mut app, &ctx).contains("Sketchbook / Lamp-2 / Lamp-2.ino"));
+    dialog_click(&mut app, &ctx, "Save");
+    assert!(app.dialog.is_none() && app.saved && app.project.name == "Lamp-2");
+    assert_eq!(app.book.open("Lamp-2").unwrap().files["second.ino"], "// second");
+}

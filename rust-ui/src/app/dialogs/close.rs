@@ -1,7 +1,8 @@
 //! Unsaved changes: before quitting, and before another project opens.
 use super::{
     Dialog,
-    question::{Answer, Icon, failure, note, question, save_buttons},
+    icon::Icon,
+    question::{Answer, failure, note, question, save_buttons},
 };
 use crate::{
     App, Project,
@@ -40,20 +41,13 @@ pub enum Then {
 }
 
 impl Then {
-    /// The button that saves, and what to know before a name is chosen.
+    /// The button that saves.
     pub(super) fn save_label(&self) -> &'static str {
         match self {
-            Self::Stay => "Save copy",
+            Self::Stay => "Save",
             Self::Quit => "Save and quit",
             Self::Switch(to) if to.blank => "Save and start",
             Self::Switch(_) => "Save and open",
-        }
-    }
-    pub(super) fn save_note(&self) -> Option<String> {
-        match self {
-            Self::Stay => None,
-            Self::Quit => Some("Choose a name, save the project and quit SiFlux.".into()),
-            Self::Switch(to) => Some(format!("Choose a name and save the project before {}.", to.doing())),
         }
     }
 }
@@ -80,7 +74,7 @@ impl App {
             return Some(self.notice.clone());
         }
         if !self.saved {
-            self.dialog = Some(Dialog::Save(self.project.name.clone(), after));
+            self.dialog = Some(Dialog::save(&self.project, after));
             return None;
         }
         if let Err(e) = self.save(None) {

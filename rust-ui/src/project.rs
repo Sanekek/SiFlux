@@ -117,6 +117,11 @@ pub fn check_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// The error for a name that is in use.
+pub fn taken(name: &str) -> Box<dyn std::error::Error> {
+    format!("{name} already exists. Choose another name.").into()
+}
+
 /// Instructions for assistants.
 pub const AGENTS: &str = "AGENTS.md";
 /// Preserve the simulation restriction on previously saved standalone examples.
@@ -171,7 +176,9 @@ impl Project {
         check_name(name)?;
         let code = self.files.remove(&self.main()).ok_or("Missing main sketch")?;
         self.name = name.into();
-        self.files.insert(self.main(), code);
+        if self.files.insert(self.main(), code).is_some() {
+            return Err(taken(&self.main()));
+        }
         Ok(())
     }
     /// Files that the user can rename and delete. A sketch cannot do without its main file.
@@ -195,10 +202,26 @@ impl Project {
         self.clone().insert_file(name, text.into())
     }
 
+    /// A free name for a copy of a file, `sensors_copy.h` for example.
+    pub fn name_for_copy(&self, name: &str) -> String {
+        let file = name.rfind('/').map_or(0, |slash| slash + 1);
+        let dot = name[file..].rfind('.').map_or(name.len(), |dot| file + dot);
+        let (stem, ending) = name.split_at(dot);
+        let numbered = (2_usize..).map(|n| format!("{stem}_copy{n}{ending}"));
+        let mut names = [name.to_owned(), format!("{stem}_copy{ending}")].into_iter().chain(numbered);
+        names.find(|name| !self.has_name(name)).unwrap_or_default()
+    }
+
+    /// Some systems do not tell upper and lower case apart.
+    fn has_name(&self, name: &str) -> bool {
+        self.files.keys().any(|file| file.eq_ignore_ascii_case(name))
+    }
+
     fn insert_file(mut self, name: &str, text: String) -> Result<Self> {
-        if self.files.insert(name.into(), text).is_some() {
-            return Err("File exists".into());
+        if self.has_name(name) {
+            return Err(taken(name));
         }
+        self.files.insert(name.into(), text);
         self.check()?;
         Ok(self)
     }

@@ -24,6 +24,9 @@ original libraries (`.siflux-libraries`), the library catalog
 - **Other programs.** When you come back to the window, SiFlux takes over files
   that changed on disk. If you changed the same file too, it asks which version
   to keep.
+- **Deleted files.** A file that you delete leaves the project at once and the disk
+  when you save. **Undo** in the status bar brings it back while the message about
+  it is there.
 - **Next start.** The last project opens again with its tabs and carets. Edits
   that you had not saved are still there, because a recovery draft is written
   700 ms after the last one. If the draft cannot be opened, for example after

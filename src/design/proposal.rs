@@ -34,12 +34,39 @@ struct Wire {
 }
 
 impl Wire {
-    /// Its ends as the wiring of this board calls them.
-    fn pair(self, board: &str) -> [String; 2] {
-        let mut pair = [self.a, self.b].map(|pin| wiring_name(board, pin));
+    /// Its ends as the wiring of these parts calls them.
+    fn pair(self, parts: &BTreeMap<String, String>) -> [String; 2] {
+        let mut pair = [self.a, self.b].map(|pin| wiring_pin(parts, pin));
         pair.sort();
         pair
     }
+}
+
+/// What a proposal gets that changes nothing.
+pub const UNCHANGED: &str = "The proposed wiring is unchanged";
+
+/// A pin as an assistant wrote it, as the wiring of these parts (kinds by ID) calls it.
+pub fn wiring_pin(parts: &BTreeMap<String, String>, pin: String) -> String {
+    let board = parts.get("uno").map(String::as_str).unwrap_or_default();
+    wiring_name(board, full_name(parts, pin))
+}
+
+/// The pin that an assistant means with `D2` or `Uno.D2`, or with `Relay.IN` if there is one relay. A name
+/// that could mean several parts stays as it is and is refused.
+fn full_name(parts: &BTreeMap<String, String>, pin: String) -> String {
+    let Some((start, label)) = pin.split_once('.') else {
+        return if parts.contains_key(&pin) { pin } else { format!("uno.{pin}") };
+    };
+    if parts.contains_key(start) {
+        return pin;
+    }
+    let same = |name: &str| name.eq_ignore_ascii_case(start);
+    let one = |means: &dyn Fn(&str, &str) -> bool| {
+        let mut ids = parts.iter().filter(|(id, kind)| means(id, kind)).map(|(id, _)| id);
+        ids.next().filter(|_| ids.next().is_none())
+    };
+    let id = one(&|id, _| same(id)).or_else(|| one(&|_, kind| same(component(kind).0)));
+    id.map_or_else(|| pin.clone(), |id| format!("{id}.{label}"))
 }
 
 /// The value of a part from its decimal text, in the unit of its kind.
@@ -394,11 +421,10 @@ fn apply(free: bool, graph: Value, reply: Proposal) -> crate::Result<Value> {
     if old.version == 1 && (!parts.is_empty() || !remove.is_empty()) {
         return Err("The button kit permits wire edits only".into());
     }
-    let board = old.parts.get("uno").map(String::as_str).unwrap_or_default();
     let mut next = old.clone();
     let mut touched = BTreeSet::new();
     for wire in disconnect {
-        let pair = wire.pair(board);
+        let pair = wire.pair(&old.parts);
         let index = next.wires.binary_search(&pair).map_err(|_| "Wire to disconnect is missing")?;
         next.wires.remove(index);
     }
@@ -415,17 +441,26 @@ fn apply(free: bool, graph: Value, reply: Proposal) -> crate::Result<Value> {
         touched.insert(id);
     }
     for part in parts {
+        // The board stays as it is.
+        if part.id == "uno" && next.parts.get("uno") == Some(&part.kind) {
+            continue;
+        }
         if !touched.insert(part.id.clone()) {
-            return Err("Specify each changed part once".into());
+            return Err(format!(
+                "{} is listed more than once. Fix: list each part once, either in parts or in remove.",
+                part.id
+            )
+            .into());
         }
         part.apply(&mut next, free)?;
     }
-    next.wires.extend(connect.into_iter().map(|wire| wire.pair(board)));
+    let wires: Vec<_> = connect.into_iter().map(|wire| wire.pair(&next.parts)).collect();
+    next.wires.extend(wires);
     let checked = describe(&serde_json::to_vec(&next)?)?;
     let normalized: Design = Design::deserialize(&checked["graph"])?;
     let changes = diff(&old, &normalized);
     if changes.is_empty() {
-        return Err("The proposed wiring is unchanged".into());
+        return Err(UNCHANGED.into());
     }
     answer["changes"] = json!(changes);
     answer["design"] = checked;
@@ -633,6 +668,42 @@ mod tests {
         assert!(deleted["design"]["graph"]["rotations"].is_null());
         assert!(deleted["changes"].as_str().unwrap().contains("- lamp.K ↔ uno.GND"));
         assert_eq!(deleted["design"]["ready"], false);
+    }
+
+    #[test]
+    fn slips_in_names_are_corrected_only_if_one_part_fits() {
+        let part =
+            |id: &str, kind: &str, y: i32| json!({"id":id,"kind":kind,"x":400,"y":y,"rotation":0,"value":""});
+        let wire = |a: &str, b: &str| json!({"a":a,"b":b});
+        let reply = |parts: Value, connect: Value| {
+            json!({"summary":"x","sketch":"","parts":parts,"remove":[],
+            "disconnect":[],"connect":connect})
+        };
+        let parts = json!([part("RLY1", "Relay", 0), part("R1", "Resistor", 200), part("R2", "Resistor", 400)]);
+        let connect = json!([
+            wire("5V", "Relay.VCC"),
+            wire("Uno.GND", "rly1.GND"),
+            wire("relay.IN", "D7"),
+            wire("R1.1", "UNO.A0")
+        ]);
+        let added = propose(&blank(), &reply(parts.clone(), connect)).unwrap();
+        let graph = &added["design"]["graph"];
+        assert_eq!(
+            graph["wires"],
+            json!([["R1.1", "uno.A0"], ["RLY1.GND", "uno.GND"], ["RLY1.IN", "uno.D7"], ["RLY1.VCC", "uno.5V"]])
+        );
+        let mut less = reply(json!([]), json!([]));
+        less["disconnect"] = json!([wire("D7", "Relay.IN")]);
+        assert_eq!(propose(graph, &less).unwrap()["design"]["graph"]["wires"].as_array().unwrap().len(), 3);
+        for (a, b, says) in [
+            ("Resistor.1", "uno.D2", "part Resistor is not in the design"),
+            ("R1.A", "uno.D2", "R1 has the pins 1, 2"),
+            ("R1", "uno.D2", "R1 needs a pin"),
+            ("D77", "R1.1", "D77 is not available"),
+        ] {
+            let error = propose(&blank(), &reply(parts.clone(), json!([wire(a, b)]))).unwrap_err().to_string();
+            assert!(error.contains(says), "{a}: {error}");
+        }
     }
 
     #[test]

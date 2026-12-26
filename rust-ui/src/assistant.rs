@@ -4,6 +4,7 @@ pub mod bridge;
 pub mod calculate;
 pub mod chats;
 pub mod clients;
+mod correct;
 pub mod keys;
 pub mod mcp;
 #[cfg(test)]
@@ -565,6 +566,8 @@ impl App {
             project: self.project.clone(),
             free: self.canvas.free,
             rounds: if agent.calculates() { calculate::ROUNDS } else { 0 },
+            // Antigravity gets its tasks as files, not as a prompt of ours.
+            corrects: agent.calculates() && agent.provider != Provider::Antigravity,
         });
         let choice = Choice { effort: agent.level(&model), name: model.id, key, session: agent.session.clone() };
         let prompt = agent.prompt(&self.project, board, text)?;
@@ -1076,7 +1079,7 @@ mod tests {
             Do not propose the change.";
         let prompt = Agent::default().prompt(&project, named("uno"), question).unwrap();
         let (mut requests, mut last) = (0, String::new());
-        let circuit = Circuit { project: project.clone(), free: false, rounds: calculate::ROUNDS };
+        let circuit = Circuit { project: project.clone(), free: false, rounds: calculate::ROUNDS, corrects: true };
         let reply = calculate::converse(Some(circuit), prompt, &stop, &|_| {}, |prompt, calculate| {
             requests += 1;
             last = prompt.into();

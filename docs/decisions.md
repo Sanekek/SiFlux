@@ -17,6 +17,7 @@ here.
 | Ways of the wires | Our own search in `wires/` that prices length, turns and crossings for the whole drawing, not wire by wire | One wire at a time blocks the next ones. General libraries for graphs also move the parts, which belong to the user |
 | Limits of parts | Only numbers with a document, typical parts by name | A made-up limit is worse than none |
 | Calculations for assistants | Asked for in the reply, at most two extra requests per message, can be turned off | Works with every backend without giving it tools, and costs stay predictable |
+| Mistakes of assistants | SiFlux moves and turns new parts itself, and asks once more only for wiring that is refused or has an error | Another full request for looks would cost more than it improves |
 | Debugger | Reads the compiler's debug information with gimli, inside the app | GDB is GPL, bigger, and would need a protocol and another process |
 | Debugger builds | A separate, less optimized build only for runs that use the debugger | Normal runs and uploads stay the same program |
 | ESP32 simulation | Espressif QEMU in its own process, until [our own](roadmap.md#our-own-esp32-simulator-later) | Several chips and two CPU families are too much to rebuild for now. Contains crashes, keeps GPL code unlinked |

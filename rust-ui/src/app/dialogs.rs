@@ -393,10 +393,15 @@ impl App {
                         .wrap(),
                     );
                     let mut calculates = self.agent.calculates();
-                    ui.checkbox(&mut calculates, "Let the assistant calculate circuits before it answers")
+                    ui.checkbox(&mut calculates, "Let a message about a circuit take more than one request")
                         .on_hover_text("Calculated values of the open circuit are sent either way.");
                     self.agent.set_calculates(calculates);
-                    ui.label("Up to two more requests per message, at your plan or API costs.");
+                    ui.add(
+                        Label::new(
+                            "Up to two more so the assistant can calculate before it answers, and one more to correct a mistake in its wiring, at your plan or API costs.",
+                        )
+                        .wrap(),
+                    );
                 });
                 ui.horizontal(|ui| {
                     let (status, color) = self.external_apps_status();

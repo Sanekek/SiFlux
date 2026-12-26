@@ -52,6 +52,36 @@ It prints wiring mistakes and saves the circuits for
 [`routing_report`](design.md#wires), which scores and draws them. Replies differ from one time to the
 next, so use `SIFLUX_RUNS=2` or more. Tune with the usual requests, and judge with `SIFLUX_ONLY=new`.
 
+### What SiFlux corrects itself
+
+Every proposal goes through these before you see it, also those of external apps. They cost no request.
+
+- **Places**: new parts that are on others, or too close to the pins of the board, move to the next free place.
+  Parts that are wired in a row move together. A new part turns if that makes its wires much shorter, but
+  displays stay upright. Parts that were there before, and all wires, stay as they are. So does a proposal
+  with more than 300 new parts ([`tidy.rs`](../rust-ui/src/canvas/tidy.rs)).
+- **Names of pins**: `D2` and `Uno.D2` mean `uno.D2`, and `Relay.IN` is the relay if there is only one. A name
+  that fits several parts is refused.
+
+### One request for a real mistake
+
+SiFlux checks the wiring of the last reply. It asks for a correction if the wiring would be refused, if new parts
+have no wire, or if the [circuit check](simulation.md#circuit-check) finds a new error, such as a short circuit or
+an LED without a resistor ([`correct.rs`](../rust-ui/src/assistant/correct.rs)). How a circuit looks is no reason.
+
+- It asks once per message. The request has your message, the proposed wiring, the mistakes and the pins of
+  the parts, but no history. The proposed code is only in it if new parts have no wire at all, because it says
+  which pins they belong to. Without code it is about 3 KB.
+- The answer has only what changes, and its summary is added to the reply. It counts only if it leaves fewer
+  mistakes, keeps every new part and connection, leaves your own parts and wires alone and fits the pins in the
+  proposed code. Otherwise the first reply stays as it was.
+- There is no request for more than 200 changes, or if the code would have to change too.
+- Antigravity gets no such request, because it receives its tasks as files. External apps see the error and can
+  try again themselves.
+
+`placement_replies` runs these checks on the replies that `placement_circuits` saved, without any request, and
+saves what it would send. With `SIFLUX_ASSISTANT=claude` or `codex` it does send that, so ask first.
+
 ## Calculated circuits
 
 Assistants get numbers from the [circuit check](simulation.md#circuit-check)
@@ -68,7 +98,7 @@ instead of estimating them.
   **Accept**.
 
 One message causes at most two such extra requests. **Edit → Preferences… → Let
-the assistant calculate circuits before it answers** turns them off. The last
+a message about a circuit take more than one request** turns them off, and the one for a mistake too. The last
 request offers no calculation, and a reply that still asks for one is refused.
 Values are calculated with ideal parts and never prove that a circuit is safe.
 

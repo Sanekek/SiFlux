@@ -158,6 +158,21 @@ pub fn flat(ui: &mut Ui, r: Rect, label: &str, on: bool) -> Response {
     text(ui.painter(), r.center(), Align2::CENTER_CENTER, label, 13., INK);
     res
 }
+/// An option that is on or off by itself. It is blue while on, so that pointing at one that is off never
+/// looks the same.
+pub fn toggle(ui: &mut Ui, r: Rect, label: &str, on: bool) -> Response {
+    let res = ui.interact(r, ui.id().with(label), Sense::click());
+    let lit = res.hovered() || res.has_focus();
+    let (fill, border, ink) = match (on, lit) {
+        (true, false) => (rgb(0x26324f), rgb(0x5a72ad), SIM),
+        (true, true) => (rgb(0x2e3c5e), SIM, SIM),
+        (false, false) => (Color32::TRANSPARENT, BORDER, MUTED),
+        (false, true) => (rgb(0x28292d), BUTTON_BORDER.color, INK),
+    };
+    ui.painter().rect(r, 2., fill, Stroke::new(1_f32, border), StrokeKind::Inside);
+    text(ui.painter(), r.center(), Align2::CENTER_CENTER, label, 13., ink);
+    res
+}
 /// One of a few options side by side or in a list. The chosen one is only a little brighter.
 pub fn choice<'a>(on: bool, label: impl IntoAtoms<'a>) -> Button<'a> {
     let button = Button::selectable(on, label);

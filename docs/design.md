@@ -13,6 +13,7 @@ Use these suggestions flexibly. The user's direction comes first.
 - Follow nearby controls and the [shared theme](../rust-ui/src/theme.rs). Adapt references to SiFlux's compact spacing, monospace text, tiny corner radii and subtle transitions.
 - Give text buttons quiet outlines. Dense choices like baud presets can stay unboxed.
 - Keep everyday actions visible while lists scroll. Tuck advanced details away without hiding warnings or errors.
+- An option that is on or off by itself, such as “Match case”, is a `toggle`: blue while on, dim while off. A slightly lighter gray alone does not show it.
 - Check hover, selection, keyboard focus and narrow layouts where relevant.
 
 ## Texts of a circuit

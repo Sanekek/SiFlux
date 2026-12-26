@@ -479,7 +479,7 @@ impl Search {
                 continue;
             }
             let r = Rect::from_min_size(pos2(x, row.top()), vec2(width, row.height()));
-            let button = flat(ui, r, label, *on).on_hover_text(hover);
+            let button = toggle(ui, r, label, *on).on_hover_text(hover);
             button.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, *on, hover));
             if button.clicked() {
                 *on = !*on;

@@ -253,6 +253,7 @@ impl App {
             }
             None => {
                 self.install(draft)?;
+                self.first_panel();
                 self.clean.files.clear();
                 self.chats.draft_recovered(&self.book, &self.project)
             }
@@ -280,6 +281,7 @@ impl App {
             self.panes.tabs = tabs;
         }
         self.wiring = session.wiring && self.project.graph.is_some();
+        self.first_panel();
     }
 }
 

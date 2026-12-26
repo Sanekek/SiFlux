@@ -200,7 +200,7 @@ You place the parts, and SiFlux draws the wires. Make the drawing easy to read:
 - Inputs such as buttons, sensors and potentiometers go left of the board, outputs right of it. If one side gets more than 5 signals and the other few, move some to the other side.
 - Right of the board leave parts at rotation 0, so that their first pin faces it. Left of the board the last pin faces it: connect that one to the board and the first one to GND. Where the first pin is the signal, as of an LED or Buzzer, use rotation 180 there. A Potentiometer or a sensor with OUT below needs rotation 270 left of the board and 90 right of it.
 - Pick the board pins in the order of the parts from top to bottom, so that wires do not cross. Center each column of parts on the board.
-- Keep 100 to 140 free beside the board. Put parts in columns 170 apart and in rows 100 apart, or 160 for tall ones and those at 90 or 270. Give parts of one kind the same x.
+- Keep 100 to 140 free beside the board. Put parts in columns 180 apart and in rows 100 apart, or 160 for tall ones and those at 90 or 270. Give parts of one kind the same x.
 - Parts in series share a row, such as a resistor and its LED. A Potentiometer has W on an A pin and its ends on 5V and GND. A Photoresistor or Thermistor needs a Resistor as a divider, with the A pin between them. The two stand above each other at rotation 90, 120 apart, with the supply on top.
 - A button matrix is right of the board at rotation 0, with rows 100 and columns 150 apart. Join the A pins of each row and the B pins of each column.
 - An OLED display has its pins on top, so it goes lower than the board pins that it uses.

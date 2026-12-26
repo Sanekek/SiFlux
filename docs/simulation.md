@@ -108,8 +108,8 @@ may be used by flash, PSRAM, USB or a camera, or missing from the header.
 
 ### Start states
 
-Every part that you can change during a run has a start state. Select it
-and set it below **Parts**: open or closed, clear or detecting, or a level with a
+Every part that you can change during a run has a start state. Open
+**Parts**, select the part and set it below the list: open or closed, clear or detecting, or a level with a
 minimum and a maximum. Live runs, pin samples and the Circuit tab begin there, and
 **Restart** goes back to it. The circuit file keeps only states that differ from
 the usual open, 50%, 25 °C or 50 cm.

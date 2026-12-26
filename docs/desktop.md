@@ -32,9 +32,9 @@ original libraries (`.siflux-libraries`), the library catalog
 
 ## Panels
 
-The side panel changes only when you ask for it, with two exceptions. The start of a
-simulation opens the pin inspector, and the debugger opens when it starts or stops
-at a line. Your panel comes back after the run. A run that fails opens the output.
+A project opens with its parts or files in the side panel. After that the panel
+changes only when you ask for it, with two exceptions. The start of a simulation
+opens the pin inspector, and the debugger opens when it starts or stops at a line. Your panel comes back after the run. A run that fails opens the output.
 
 ## Shortcuts
 

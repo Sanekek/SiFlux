@@ -900,7 +900,11 @@ impl Canvas {
                             };
                             words.append(label, 3. * z, format);
                         }
-                        let galley = bright_parts.layout_job(words);
+                        let mut galley = bright_parts.layout_job(words);
+                        // Far away, both names would run into those on the other side of the board.
+                        if name != label && galley.size().x > 78. * z {
+                            galley = bright_parts.layout_no_wrap(name.to_owned(), FontId::monospace(size), ink);
+                        }
                         let start = pt + shift * z - emath::Rot2::from_angle(angle) * galley.size() * 0.5;
                         bright_parts.add(epaint::TextShape::new(start, galley, ink).with_angle(angle));
                         continue;
@@ -1249,4 +1253,40 @@ fn a_part_without_any_wire_is_dim_until_someone_turns_to_it() {
     c.pending = None;
     c.select(Selection::from(["R1".into()]));
     assert_eq!(names(&c)["R1"].0, 1.);
+}
+
+#[test]
+fn both_names_of_board_pins_have_room_at_every_zoom() {
+    let g = json!({"version":2,"parts":{"uno":"ESP nodemcu"},"layout":{"uno":[0,0]},"wires":[],
+        "board_slots":{"GPIO16":1,"GPIO5":2,"GPIO4":3,"GPIO14":-1,"GPIO12":-2,"GPIO13":-3}});
+    let c = Canvas::load(&g).unwrap();
+    let mut both = vec![];
+    // Further away, no pin has a name.
+    for zoom in 22..80 {
+        let z = zoom as f32 / 50.;
+        let view = View { bounds: Rect::EVERYTHING, z, zero: Pos2::ZERO };
+        let output = Context::default().run(RawInput::default(), |ctx| {
+            c.render(&ctx.debug_painter(), view, None, None, None);
+        });
+        let names: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text().contains("GPIO") || t.galley.text().starts_with('D') => {
+                    Some((t.galley.text().to_owned(), t.visual_bounding_rect()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(names.len() >= 6, "{names:?}");
+        for (i, (name, area)) in names.iter().enumerate() {
+            for (other, rect) in &names[..i] {
+                // Names in rows below each other may touch, those beside each other must not.
+                let beside = (area.center().y - rect.center().y).abs() < 2.;
+                assert!(!beside || !area.intersects(*rect), "{name} and {other} at {z}");
+            }
+        }
+        both.push(names.iter().all(|(name, _)| name.contains("GPIO")));
+    }
+    assert!(!both[0] && both[8..].iter().all(|both| *both), "{both:?}");
 }

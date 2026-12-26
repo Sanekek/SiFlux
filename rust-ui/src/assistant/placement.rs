@@ -1,0 +1,205 @@
+//! Asks an assistant for circuits, to see how well it places the parts.
+use super::{Agent, provider::*};
+use crate::{Project, tests::named};
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Instant,
+};
+
+/// The name, the example that it changes or none, the text and the parts.
+type Request = (&'static str, &'static str, &'static str, &'static [(&'static str, usize)]);
+
+/// What to ask for, and what the circuit needs at least. The ones that start with "new" are not for tuning.
+const REQUESTS: &[Request] = &[
+    (
+        "traffic",
+        "",
+        "Build a traffic light with a red, an amber and a green LED, and a button for pedestrians.",
+        &[("LED", 3), ("Resistor", 3), ("Pushbutton", 1)],
+    ),
+    ("keypad", "", "Build a 4x4 keypad from 16 single pushbuttons in rows and columns.", &[("Pushbutton", 16)]),
+    (
+        "motor",
+        "",
+        "A relay should switch a DC motor with its own 6 V battery when a distance sensor sees something close. \
+         Protect the relay contacts with a diode at the motor.",
+        &[("Relay", 1), ("DC motor", 1), ("Battery", 1), ("Distance sensor", 1), ("Diode", 1)],
+    ),
+    (
+        "night",
+        "",
+        "Build a night light: a white LED that goes on when a photoresistor gets dark, with a potentiometer for \
+         the threshold.",
+        &[("LED", 1), ("Resistor", 2), ("Photoresistor", 1), ("Potentiometer", 1)],
+    ),
+    (
+        "weather",
+        "",
+        "Show the temperature of a thermistor on an OLED display, with a button that switches between °C and °F.",
+        &[("Thermistor", 1), ("Resistor", 1), ("OLED display", 1), ("Pushbutton", 1)],
+    ),
+    (
+        "mixer",
+        "",
+        "Mix the color of an RGB LED with three potentiometers.",
+        &[("RGB LED", 1), ("Resistor", 3), ("Potentiometer", 3)],
+    ),
+    ("running", "", "Build a running light with 8 LEDs.", &[("LED", 8), ("Resistor", 8)]),
+    (
+        "alarm",
+        "",
+        "Build an alarm: a motion sensor, a buzzer, a red and a green LED, and a switch that turns it on.",
+        &[("Motion sensor", 1), ("Buzzer", 1), ("LED", 2), ("Resistor", 2), ("Switch", 1)],
+    ),
+    (
+        "gate",
+        "",
+        "Build a gate with a servo, an LCD display for its state, a potentiometer for the speed, two buttons for \
+         open and close, and two limit switches.",
+        &[("Servo", 1), ("LCD display", 1), ("Potentiometer", 1), ("Pushbutton", 2), ("Limit switch", 2)],
+    ),
+    (
+        "extend",
+        "RGB",
+        "Add a buzzer and a photoresistor with its divider to this circuit.",
+        &[("Buzzer", 1), ("Photoresistor", 1)],
+    ),
+    ("new-dice", "", "Build an electronic dice with 7 LEDs and a button.", &[("LED", 7), ("Pushbutton", 1)]),
+    (
+        "new-plant",
+        "",
+        "Water a plant: a moisture sensor, a relay that switches a pump motor with its own battery, a red LED for \
+         an empty tank and a limit switch in the tank.",
+        &[("Moisture sensor", 1), ("Relay", 1), ("DC motor", 1), ("Battery", 1), ("LED", 1), ("Limit switch", 1)],
+    ),
+    (
+        "new-parking",
+        "",
+        "Build a parking helper with a distance sensor, a buzzer and a green, an amber and a red LED.",
+        &[("Distance sensor", 1), ("Buzzer", 1), ("LED", 3), ("Resistor", 3)],
+    ),
+    (
+        "new-simon",
+        "",
+        "Build a Simon game with four LEDs in different colors, a button for each of them and a buzzer.",
+        &[("LED", 4), ("Resistor", 4), ("Pushbutton", 4), ("Buzzer", 1)],
+    ),
+    (
+        "new-extend",
+        "Analog",
+        "Add two LEDs that show if the value is low or high, and an OLED display for the value.",
+        &[("LED", 2), ("Resistor", 2), ("OLED display", 1)],
+    ),
+];
+
+/// Saves the circuits in the `in` of the folder `SIFLUX_ROUTES`, where `routing_report` scores and draws them.
+/// `SIFLUX_ASSISTANT` can be `codex`, `SIFLUX_ONLY` picks requests by the starts of their names, and
+/// `SIFLUX_RUNS` asks each one more than once.
+#[test]
+#[ignore = "account: Claude Code or Codex with 10 requests"]
+fn placement_circuits() {
+    let folder = PathBuf::from(std::env::var_os("SIFLUX_ROUTES").expect("SIFLUX_ROUTES")).join("in");
+    std::fs::create_dir_all(&folder).unwrap();
+    let codex = std::env::var("SIFLUX_ASSISTANT").is_ok_and(|name| name == "codex");
+    let provider = if codex { Provider::Codex } else { Provider::ClaudeCode };
+    let model = provider.builtin().remove(0).id;
+    let only = std::env::var("SIFLUX_ONLY").ok();
+    let picked = |name: &str| match &only {
+        Some(only) => only.split(',').any(|start| name.starts_with(start)),
+        None => !name.starts_with("new"),
+    };
+    let runs: usize = std::env::var("SIFLUX_RUNS").map_or(1, |runs| runs.parse().unwrap());
+    let all: Vec<_> =
+        (1..=runs).flat_map(|run| REQUESTS.iter().filter(|r| picked(r.0)).map(move |r| (run, r))).collect();
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some((run, (name, example, text, needs))) = all.get(next.fetch_add(1, Ordering::Relaxed))
+                {
+                    let mut project = Project::new(if example.is_empty() { "Circuit" } else { example });
+                    if example.is_empty() {
+                        project.graph = Some(
+                            json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[61,37]},"wires":[]}),
+                        );
+                    }
+                    let text = format!("{text} Only the wiring, leave the code as it is.");
+                    let mut agent = Agent::default();
+                    agent.provider = provider;
+                    agent.set_calculates(false);
+                    let prompt = agent.prompt(&project, named("uno"), &text).unwrap();
+                    let choice = Choice { effort: None, name: model.clone(), key: None, session: Arc::default() };
+                    let start = Instant::now();
+                    let reply = provider.request(&prompt, &choice, false, &AtomicBool::default(), &|_| {});
+                    let seconds = start.elapsed().as_secs();
+                    let graph = reply.and_then(|reply| {
+                        std::fs::write(folder.with_file_name(format!("{name}-{run}.reply")), &reply)?;
+                        let edit = project.response(&reply, false, true)?.edit.ok_or("No edit")?;
+                        Ok(edit.0.graph.unwrap_or_default())
+                    });
+                    match graph {
+                        Ok(graph) => {
+                            std::fs::write(folder.join(format!("{name}-{run}.json")), graph.to_string()).unwrap();
+                            println!("{name}-{run} {seconds} s {}", flaws(&graph, needs).join("; "));
+                        }
+                        Err(error) => println!("{name}-{run} {seconds} s refused: {error}"),
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// Missing parts, pins without a wire and what the circuit check finds.
+fn flaws(graph: &Value, needs: &[(&str, usize)]) -> Vec<String> {
+    let parts = graph["parts"].as_object().unwrap();
+    let count = |kind: &str| parts.values().filter(|value| *value == kind).count();
+    let missing = needs.iter().filter(|(kind, least)| count(kind) < *least);
+    let mut flaws: Vec<_> = missing.map(|(kind, least)| format!("{kind} {} of {least}", count(kind))).collect();
+    let loose = parts.keys().filter(|id| {
+        let of = |pin: &Value| pin.as_str().unwrap().split_once('.').unwrap().0 == *id;
+        !graph["wires"].as_array().unwrap().iter().flat_map(|wire| wire.as_array().unwrap()).any(of)
+    });
+    flaws.extend(loose.map(|id| format!("{id} has no wire")));
+    match super::calculate::report(graph, &[]) {
+        Ok(report) => flaws.extend(
+            report["check"]["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|finding| finding["severity"] != "note")
+                .map(|finding| format!("{} {}", finding["severity"], finding["text"])),
+        ),
+        Err(error) => flaws.push(error.to_string()),
+    }
+    flaws
+}
+
+/// The numbers and the example in the instructions have to fit the parts as they are drawn.
+#[test]
+fn instructions_fit_the_drawing() {
+    let graph = json!({"version":2,"parts":{"uno":"Uno Rev3","SW1":"Pushbutton","R1":"Resistor","LED1":"LED"},
+        "layout":{"uno":[61,37],"SW1":[-165,71],"R1":[361,21],"LED1":[531,21]},
+        "properties":{"R1":{"ohms":330},"LED1":{"color":"red"}},
+        "wires":[["SW1.B","uno.D2"],["SW1.A","uno.GND"],["uno.D8","R1.1"],["R1.2","LED1.A"],["LED1.K","uno.GND"]]});
+    let mut project = Project::new("Circuit");
+    project.graph = Some(graph.clone());
+    let guidance = super::context(&project, named("uno")).unwrap().1;
+    for text in ["Pushbutton SW1 at -165,71", "Resistor R1 at 361,21", "LED1 at 531,21", "x+73, y+56"] {
+        assert!(guidance.contains(text), "{text}");
+    }
+    let middle = embedded_lab::desktop::part_offset;
+    for kind in ["Resistor", "LED", "Pushbutton", "Buzzer", "Motion sensor", "Thermistor", "OLED display"] {
+        assert_eq!(middle(kind), [73, 56], "{kind}");
+    }
+    for kind in ["RGB LED", "Relay", "Servo", "Distance sensor", "LCD display"] {
+        assert_eq!(middle(kind), [73, 76], "{kind}");
+    }
+    assert_eq!(middle("Potentiometer"), [73, 42]);
+    assert!(flaws(&graph, &[]).is_empty());
+}

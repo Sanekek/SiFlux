@@ -6,6 +6,8 @@ pub mod chats;
 pub mod clients;
 pub mod keys;
 pub mod mcp;
+#[cfg(test)]
+mod placement;
 pub mod provider;
 pub mod usage;
 
@@ -139,7 +141,7 @@ pub struct Agent {
 /// The project data every assistant receives, and wiring guidance for it.
 pub(crate) fn context(project: &Project, board: Board) -> Result<(serde_json::Value, &'static str)> {
     let mut data = json!({});
-    let mut wiring = "";
+    let mut wiring = "This project has no wiring. Change only its files.";
     let design = project.check()?;
     let standalone = project.standalone_only();
     let mut visible = project.clone();
@@ -188,7 +190,21 @@ pub(crate) fn context(project: &Project, board: Board) -> Result<(serde_json::Va
         wiring = if design["graph"]["version"] == 1 {
             "The button kit allows wire edits only. Use id.pin endpoints."
         } else {
-            r#"Use wiring deltas with library kinds, id.pin endpoints, integer coordinates and 1–64 ASCII letters or digits per ID. Find pins by kind in library or by ID in pins. Leave room for labels.
+            r#"Change the wiring with parts, remove, connect and disconnect. That also works if there is only a board yet. Use library kinds, integer coordinates and 1–64 ASCII letters or digits per ID. List each part once and never the board. connect needs every wire of the new parts. Wires go from id.pin to id.pin with the ID of a part, never its kind, and the pins exactly as library lists them by kind, or pins by ID. The board always has the ID uno: write uno.D2, uno.A0, uno.5V and uno.GND.
+You place the parts, and SiFlux draws the wires. Make the drawing easy to read:
+- x grows to the right and y down. The middle of a part is at x+73, y+56 (Potentiometer y+42, RGB LED, Relay, Servo, Distance sensor and LCD display y+76). Most parts are 80 wide and 50 high with the first pin on the left end and the last one on the right end. A third pin is below the middle. RGB LED, Relay, Servo and Distance sensor are 80 wide and 120 high with three pins on the left and the others on the right.
+- Each part shows its ID and value, 8 wide per character. Keep IDs short, such as R1, LED1 or SW1.
+- The board covers x to x+200 and y to y+180 or more. Its pins move to the side of the parts that they go to: D pins by number from the top, then A pins. Each side has room for half of the pins in use, with 5V, 3V3 and GND.
+- Inputs such as buttons, sensors and potentiometers go left of the board, outputs right of it. If one side gets more than 5 signals and the other few, move some to the other side.
+- Right of the board leave parts at rotation 0, so that their first pin faces it. Left of the board the last pin faces it: connect that one to the board and the first one to GND. Where the first pin is the signal, as of an LED or Buzzer, use rotation 180 there. A Potentiometer or a sensor with OUT below needs rotation 270 left of the board and 90 right of it.
+- Pick the board pins in the order of the parts from top to bottom, so that wires do not cross. Center each column of parts on the board.
+- Keep 100 to 140 free beside the board. Put parts in columns 170 apart and in rows 100 apart, or 160 for tall ones and those at 90 or 270. Give parts of one kind the same x.
+- Parts in series share a row, such as a resistor and its LED. A Potentiometer has W on an A pin and its ends on 5V and GND. A Photoresistor or Thermistor needs a Resistor as a divider, with the A pin between them. The two stand above each other at rotation 90, 120 apart, with the supply on top.
+- A button matrix is right of the board at rotation 0, with rows 100 and columns 150 apart. Join the A pins of each row and the B pins of each column.
+- An OLED display has its pins on top, so it goes lower than the board pins that it uses.
+- SiFlux draws a symbol at each pin on 5V, 3V3 or GND instead of a wire. Connect these pins straight to uno and add no Ground or Junction parts for them.
+- Leave the parts that are there in their places, and put new ones where there is room.
+Example with the board at 61,37: Pushbutton SW1 at -165,71 with SW1.B to uno.D2 and SW1.A to uno.GND. Resistor R1 at 361,21 and LED LED1 at 531,21 with uno.D8 to R1.1, R1.2 to LED1.A and LED1.K to uno.GND. The next LED is 100 lower on uno.D9. All at rotation 0.
 Numeric part values are decimal strings from 1 to 1000000000 without suffixes. New parts of these kinds REQUIRE a nonempty value:
 Potentiometer in ohms (e.g. "10000"), Capacitor in picofarads (e.g. "100000"), Inductor in nanohenries (e.g. "10000").
 Resistor, Photoresistor, Thermistor (at 25 °C) and DC motor use ohms, Battery and Zener diode millivolts, Fuse milliamps. LED uses red, green, blue, amber or white, LED matrix its grid as text, OLED display and LCD display their I2C address.
@@ -199,7 +215,7 @@ Distance sensor is an HC-SR04 and Servo a hobby servo. Wire VCC and GND the same
 LED matrix is a grid of MAX7219 modules of the type FC-16 with 8 × 8 LEDs each, wired as one part. Its value is rows x columns with up to 32 modules: "1x4" is a row of four. Data enters on the right and runs left. Every further row starts on the right again and is above the last one. Add " snake" if every second row is upside down and runs back, and " top" if the first row is at the top: "2x4 snake top". Any other shape is a map from the top with " / " between its rows, such as ". 4> . . / 3 2 1 0": a module is its number in the order of the data from 0, a dot is an empty place, and > v or < after a number means that the module is turned and its top points right, down or left. Modules between those rows and columns are a list of x,y in the order of the data instead, from the top left with 96 for the side of a module: "300,0 192,24> 0,0". Wire VCC to 5V, GND to GND, and CLK, CS and DIN straight to D pins, or CLK and DIN to SCK and MOSI for hardware SPI. Several can share CLK and DIN, each with its own CS. Its terminals are on the right of all columns, beside module 0. Its body has 96 per column to the left of them and 96 per row. It runs in simulation on AVR boards with 5 V only.
 OLED display has 128 × 64 dots, an SSD1306 and I2C. Its value is its address, "0x3C" unless it is "0x3D". Wire VCC to 5V or 3V3, GND to GND, and SDA and SCL straight to the I2C pins of the board: A4 and A5 on an Uno or Nano, D20 and D21 on a Mega, D2 and D3 on a Leonardo or Micro. Several share both wires, each with its own address. It has its own pull-ups. Its body is 212 wide and 136 high below its terminals. It runs in simulation on AVR boards only, with the Wire library or others that use the I2C hardware.
 LCD display is an LCD1602: two lines of 16 characters, an HD44780 behind a PCF8574 on I2C. Its value is its address, "0x27" unless it is "0x3F". Wire VCC to 5V, GND to GND, and SDA and SCL to the same I2C pins as an OLED display, with which it shares them. In sketches use LiquidCrystal_I2C with init() and backlight(), or Wire. Its terminals are on the left, and its body is 304 wide and 148 high to the right of them. It runs in simulation on AVR boards with 5 V only.
-A pin cannot power a DC motor. Switch it with Relay contacts COM and NO, and keep board pins off those contacts. An RGB LED needs one resistor per color and K on GND."#
+A pin cannot power a DC motor. Switch it with Relay contacts COM and NO, and keep board pins off those contacts. Every LED needs its own resistor in series, 220 to 1000 ohms, and an RGB LED one per color and K on GND."#
         };
     }
     Ok((data, wiring))
@@ -473,9 +489,9 @@ impl Agent {
             }
             let standalone = project.standalone_only();
             if standalone {
-                "For requested changes return full replacements of changed existing firmware files only. AGENTS.md is read-only guidance. Only edit wiring when a graph is present. Request build for firmware changes. This saved example is standalone only. Do not request check."
+                "For requested changes return full replacements of changed existing firmware files only. AGENTS.md is read-only guidance. Request build for firmware changes. This saved example is standalone only. Do not request check."
             } else {
-                "For requested changes return full replacements of changed existing firmware files only. AGENTS.md is read-only guidance. Only edit wiring when a graph is present. Request build for firmware changes or check for simulation when can_run_check is true."
+                "For requested changes return full replacements of changed existing firmware files only. AGENTS.md is read-only guidance. Request build for firmware changes or check for simulation when can_run_check is true."
             }
         };
         let prompt = |data: &Value| {

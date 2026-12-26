@@ -379,7 +379,7 @@ impl Question {
 
 /// Editing rules for external clients. Proposals are reviewed, never run.
 const RULES: &str = "Propose full replacements of changed existing firmware files only. AGENTS.md is read-only \
-    guidance. Only edit wiring when project.graph is present. Use empty arrays for unused fields, contact 0 and \
+    guidance. Use empty arrays for unused fields, contact 0 and \
     action none. Use analyze_circuit for voltages, currents and limits instead of estimating them, also before you \
     propose wiring. Builds, simulations and uploads stay with the user in SiFlux.";
 

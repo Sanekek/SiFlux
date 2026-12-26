@@ -37,6 +37,21 @@ Assistants cannot build, run, upload, open ports, delete files, add libraries
 or use a shell. One request runs at a time, with a 1 MiB prompt and a 256 KiB
 reply. Old exchanges are left out when the history no longer fits.
 
+## Placing parts
+
+An assistant picks the place of every part, and SiFlux draws the wires. The guidance in
+`context` in [`assistant.rs`](../rust-ui/src/assistant.rs) tells every backend and MCP client
+how large parts are, where their pins are and what makes a circuit easy to read. After a change, compare
+circuits of the old and the new text with `placement_circuits`. It sends real requests, so ask first:
+
+```sh
+SIFLUX_ROUTES=/tmp/circuits cargo test -p siflux placement_circuits -- --ignored --nocapture
+```
+
+It prints wiring mistakes and saves the circuits for
+[`routing_report`](design.md#wires), which scores and draws them. Replies differ from one time to the
+next, so use `SIFLUX_RUNS=2` or more. Tune with the usual requests, and judge with `SIFLUX_ONLY=new`.
+
 ## Calculated circuits
 
 Assistants get numbers from the [circuit check](simulation.md#circuit-check)

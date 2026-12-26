@@ -252,8 +252,9 @@ fn title(kind: &str) -> &str {
     }
 }
 
-pub(super) fn draw(p: &Painter, view: paint::View, part: &geometry::Part, kind: &str, selected: bool) {
-    let (ink, line) = if selected { (SELECTED_INK, SELECTED_SYMBOL) } else { (INK, rgb(0xa5afb8)) };
+pub(super) fn draw(p: &Painter, view: paint::View, part: &geometry::Part, kind: &str, blue: f32) {
+    let ink = INK.lerp_to_gamma(SELECTED_INK, blue);
+    let line = rgb(0xa5afb8).lerp_to_gamma(SELECTED_SYMBOL, blue);
     let z = view.z;
     let half = symbol::offset(kind);
     let pt = |x, y| view.point(part.mid + rotate(vec2(x, y), part.angle));

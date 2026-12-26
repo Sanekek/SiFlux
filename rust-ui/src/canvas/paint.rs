@@ -676,11 +676,22 @@ impl Canvas {
                 p.rect(r, 4. * z, TEAL.gamma_multiply(0.1 * called), edge, StrokeKind::Middle);
             }
             let selected = live.is_none() && !ghost && self.selected.contains(id);
+            let pointed = self.pointed.as_ref() == Some(id);
+            // How blue its lines and texts are.
+            let blue = if selected {
+                1.
+            } else if pointed {
+                0.5
+            } else {
+                0.
+            };
+            let line = |color: Color32| color.lerp_to_gamma(SELECTED_SYMBOL, blue);
+            let words = |color: Color32| color.lerp_to_gamma(SELECTED_INK, blue);
             if selected {
                 let edge = Stroke::new((1.5 * z).max(1.5), SELECTED);
                 let fill = SELECTED_FILL.gamma_multiply(0.4);
                 p.rect(view.rect(frame(part)), 0., fill, edge, StrokeKind::Middle);
-            } else if self.pointed.as_ref() == Some(id) {
+            } else if pointed {
                 let edge = Stroke::new(z.max(1.), SELECTED.gamma_multiply(0.55));
                 p.rect_stroke(view.rect(frame(part)), 0., edge, StrokeKind::Middle);
             }
@@ -698,13 +709,11 @@ impl Canvas {
             {
                 state = symbol::State { tint: state.tint, grid: state.grid, ..shown };
             }
-            if selected {
-                state.ink = SELECTED_SYMBOL;
-            }
+            state.ink = line(state.ink);
             let uno = id == "uno";
             let compact = uno && (diagram.compact || self.info["graph"]["version"] == 2);
             if compact {
-                board::draw(p, view, part, kind, selected);
+                board::draw(p, view, part, kind, blue);
             } else if kind != "Junction" {
                 symbol::draw(p, mid, if uno { "kit" } else { kind }, z, part.angle, state);
             }
@@ -738,7 +747,7 @@ impl Canvas {
                     Align2::CENTER_CENTER,
                     if readable { &part.caption } else { id },
                     (14. * z).max(if live.is_some() { 10. } else { 0. }),
-                    dim_text(if selected { SELECTED_INK } else { rgb(0xedeef0) }, part_shade),
+                    dim_text(words(rgb(0xedeef0)), part_shade),
                 );
             }
             // Up close, all pins have their names.
@@ -757,16 +766,11 @@ impl Canvas {
                     && let Some(net) = self.colors.pins.get(name)
                 {
                     net.color()
-                } else if selected {
-                    SELECTED_SYMBOL
                 } else {
-                    rgb(0xd3d6da)
+                    line(rgb(0xd3d6da))
                 };
                 if uno {
-                    p.line_segment(
-                        [pt, pt - *out * 18. * z],
-                        Stroke::new(2. * z, if selected { SELECTED_SYMBOL } else { rgb(0xdadddf) }),
-                    );
+                    p.line_segment([pt, pt - *out * 18. * z], Stroke::new(2. * z, line(rgb(0xdadddf))));
                 }
                 if chosen || !ghosts && self.colors.pins.contains_key(name) {
                     p.circle_filled(pt, 3.6 * z, color);
@@ -814,12 +818,10 @@ impl Canvas {
                     let ink = dim_text(
                         if added {
                             TEAL
-                        } else if selected {
-                            SELECTED_INK
                         } else if uno {
-                            rgb(0xe3e5e8)
+                            words(rgb(0xe3e5e8))
                         } else {
-                            rgb(0xbdc1c6)
+                            words(rgb(0xbdc1c6))
                         },
                         pin_shade,
                     );
@@ -1162,4 +1164,41 @@ fn pin_names_that_the_symbol_explains_show_only_up_close() {
     };
     assert_eq!(shown(1.1), [false, false, false, false, true, true]);
     assert_eq!(shown(1.7), [true; 6]);
+}
+
+#[test]
+fn a_part_that_is_pointed_at_is_half_as_blue_as_a_selected_one() {
+    let g = json!({"version":2,"parts":{"uno":"Uno Rev3","R1":"Resistor"},
+        "layout":{"uno":[0,0],"R1":[400,40]},"wires":[]});
+    let mut c = Canvas::load(&g).unwrap();
+    // More blue than red, in the name of the part and in its body.
+    let blue = |c: &Canvas| {
+        let view = View { bounds: Rect::EVERYTHING, z: 1., zero: Pos2::ZERO };
+        let output = Context::default().run(RawInput::default(), |ctx| {
+            c.render(&ctx.debug_painter(), view, None, None, None);
+        });
+        let more = |color: Color32| i32::from(color.b()) - i32::from(color.r());
+        let (mut name, mut body) = (0, 0);
+        for shape in output.shapes {
+            match shape.shape {
+                Shape::Text(text) if text.galley.text().starts_with("R1") => {
+                    name = more(text.galley.job.sections[0].format.color)
+                }
+                Shape::Rect(r) if r.rect.center() == c.diagram.parts["R1"].mid && r.stroke.width > 2. => {
+                    body = more(r.stroke.color)
+                }
+                _ => {}
+            }
+        }
+        [name, body]
+    };
+    let plain = blue(&c);
+    c.pointed = Some("R1".into());
+    let pointed = blue(&c);
+    c.select(Selection::from(["R1".into()]));
+    let selected = blue(&c);
+    assert!(
+        (0..2).all(|i| plain[i] + 10 < pointed[i] && pointed[i] + 10 < selected[i]),
+        "{plain:?} {pointed:?} {selected:?}"
+    );
 }

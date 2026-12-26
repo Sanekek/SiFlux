@@ -144,7 +144,7 @@ enum Net {
 impl Net {
     fn color(self) -> Color32 {
         match self {
-            Self::Ground => rgb(0x939ca6),
+            Self::Ground => rgb(0x70767d),
             Self::Power => rgb(0xff5050),
             Self::LowPower => rgb(0xc94444),
             Self::Signal(i) => {
@@ -884,7 +884,7 @@ fn dashed_wire_uses_the_start_and_snapped_pin_colors() {
     for (start, pointer, expected) in [
         ("uno.5V", pos2(50., 50.), rgb(0xff5050)),
         ("uno.D2", pos2(50., 50.), rgb(0x5d88a6)),
-        ("uno.D2", pos2(90., 10.), rgb(0x939ca6)),
+        ("uno.D2", pos2(90., 10.), rgb(0x70767d)),
         ("uno.D2", pos2(10., 10.), rgb(0xff5050)),
     ] {
         canvas.pending = Some(start.into());
@@ -916,7 +916,7 @@ fn signal_colors_follow_branches_and_survive_unrelated_edits() {
     let color = |pin| colors.preview(pin, None);
     assert_eq!(color("uno.D2"), color("pull.2"));
     assert_ne!(color("uno.D2"), color("uno.D3"));
-    assert_eq!(color("a.B"), rgb(0x939ca6));
+    assert_eq!(color("a.B"), rgb(0x70767d));
     assert_eq!(color("pull.1"), rgb(0xff5050));
 
     let first = WireColors::default().updated(&json!({"nets":[["z.1", "uno.D3"]]}));
@@ -988,7 +988,7 @@ fn signal_palette_stays_muted_and_distinct_through_the_wire_limit() {
         let high = r.max(g).max(b);
         assert!(low >= 70 && high - low <= 80, "signal {i} is too dark or saturated");
         assert!(high <= 170, "signal {i} is as bright as a part");
-        // Ground is a gray with a difference of 19.
+        // Ground is a gray with a difference of 13.
         assert!(high - low >= 35, "signal {i} looks like ground");
         assert!(seen.insert(color.to_array()), "duplicate at {i}");
     }

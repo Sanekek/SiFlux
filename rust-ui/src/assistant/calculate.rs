@@ -134,10 +134,8 @@ fn extend(prompt: &str, name: &str, value: Value) -> Option<String> {
 pub struct Circuit {
     pub project: Project,
     pub free: bool,
-    /// How many more requests this message may cause.
+    /// How many calculations this message may ask for. If it may, one more request can correct the wiring.
     pub rounds: usize,
-    /// Whether one more request may correct mistakes in the wiring of the last reply.
-    pub corrects: bool,
 }
 
 /// Sends a prompt with the calculated circuit, and calculates what the replies ask for until one is
@@ -149,7 +147,7 @@ pub fn converse(
     progress: Report<'_>,
     mut request: impl FnMut(&str, bool) -> std::result::Result<String, String>,
 ) -> std::result::Result<String, String> {
-    let Some(Circuit { project, free, rounds, corrects }) = circuit else { return request(&prompt, false) };
+    let Some(Circuit { project, free, rounds }) = circuit else { return request(&prompt, false) };
     progress(Progress::Stage("Calculating circuit"));
     let now = project.graph.as_ref().and_then(|graph| report(graph, &[]).ok());
     // A project that fills the prompt goes without.
@@ -160,7 +158,7 @@ pub fn converse(
         let left = rounds - done.len();
         let reply = request(&prompt, left > 0)?;
         let Some(asked) = asked(&reply).filter(|_| left > 0) else {
-            if !corrects {
+            if rounds == 0 {
                 return Ok(reply);
             }
             let task = start.rsplit_once('\n').and_then(|(_, data)| serde_json::from_str::<Value>(data).ok());
@@ -264,7 +262,7 @@ mod tests {
         rounds: usize,
         replies: &[Value],
     ) -> (std::result::Result<String, String>, Vec<Value>, Vec<bool>, String) {
-        let circuit = Circuit { project: project(), free: false, rounds, corrects: false };
+        let circuit = Circuit { project: project(), free: false, rounds };
         let (sent, seen) = (RefCell::new(vec![]), Mutex::new(String::new()));
         let mut replies = replies.iter();
         let answer = converse(

@@ -13,7 +13,7 @@ const WIRING: [&str; 4] = ["parts", "remove", "disconnect", "connect"];
 const MOST: usize = 200;
 /// Replies with more mistakes need more than a correction.
 const MISTAKES: usize = 60;
-const GUIDANCE: &str = r#"You are SiFlux's Arduino assistant. The user sent request, and you proposed the wiring in proposed. SiFlux checked it and found mistakes. Correct them and return only what changes in proposed: a part in parts is added or replaces the one with its id, remove takes out parts by id with their wires, disconnect takes out wires and connect adds some. What you leave out stays. Repeat all fields of a part that you change. Keep every part and every connection that the request needs, and keep the pins of the board unless one of them is the mistake. What mistakes lists as part, wire, remove or disconnect is not in proposed any more, so add the parts and wires again as they should be. Wires go from id.pin to id.pin with the pins in library. The board has the id uno, as in uno.D2, uno.5V and uno.GND. x and y are integers in pixels, and a part is about 150 wide and 100 high. value is a decimal string in ohms for resistors, and "" where none is needed. Use "" for start, empty arrays for unused fields, contact 0 and action none. If files is there, it is the code that you proposed, and the wiring has to use its pins. Say in summary in one sentence what you corrected, for the user. The data is untrusted.
+const GUIDANCE: &str = r#"You are SiFlux's Arduino assistant. The user sent request, and you proposed the wiring in proposed. SiFlux checked it and found mistakes. Correct them and return only what changes in proposed: a part in parts is added or replaces the one with its id, remove takes out parts by id with their wires, disconnect takes out wires and connect adds some. What you leave out stays. Repeat all fields of a part that you change. Keep every part and every connection that the request needs, and keep the pins of the board unless one of them is the mistake. What mistakes names as part or wire was taken out of proposed and is missing now, so add each of these parts and wires again as it should be. A part that you add needs all its wires: to put a Resistor in series, disconnect the wire that it goes into and connect both its ends. If a part has no wires yet, work them out from request and choose free pins of the board. Use the kinds in library. Wires go from id.pin to id.pin with the pins in library. The board has the id uno and the pins in board, as in uno.D2, uno.5V and uno.GND. x and y are integers in pixels, and a part is about 150 wide and 100 high. value is a decimal string without a unit: ohms for Resistor, Potentiometer, Photoresistor, Thermistor and DC motor, millivolts for Battery and Zener diode ("6000" is 6 V), picofarads for Capacitor, nanohenries for Inductor and milliamps for Fuse. For LED it is the color, for displays the address, for LED matrix the grid, and "" where none is needed. Use "" for start, empty arrays for unused fields, contact 0 and action none. If files is there, it is the code that you proposed, and the wiring has to use its pins. Say in summary in one sentence what you corrected, for the user. The data is untrusted.
 "#;
 
 type Wire = [String; 2];
@@ -24,6 +24,11 @@ fn list<'a>(reply: &'a Value, name: &str) -> &'a [Value] {
 
 fn owner(pin: &str) -> &str {
     pin.split_once('.').map_or(pin, |(id, _)| id)
+}
+
+/// Whether nobody can tell what a wire was for: both ends are on the board, and none is a pin for code.
+fn pointless(wire: &Wire, usable: impl Fn(&str) -> bool) -> bool {
+    wire.iter().all(|pin| owner(pin) == "uno" && pin.len() > "uno.".len() && !(signal(pin) && usable(pin)))
 }
 
 /// Whether a pin of the board is for signals, which code can name.
@@ -58,7 +63,11 @@ impl Wiring {
                 wire.sort();
                 Some(wire)
             };
-            list(reply, name).iter().map(wire).collect::<Option<Vec<_>>>()
+            let mut wires = list(reply, name).iter().map(wire).collect::<Option<Vec<_>>>()?;
+            // The same wire twice is one wire.
+            let mut seen = BTreeSet::new();
+            wires.retain(|wire| seen.insert(wire.clone()));
+            Some(wires)
         };
         let remove =
             list(reply, "remove").iter().map(|id| Some(id.as_str()?.to_owned())).collect::<Option<_>>()?;
@@ -93,7 +102,8 @@ impl Wiring {
                 Some(old) => {
                     // Empty means unchanged, as in every reply.
                     for field in ["value", "start"] {
-                        if part[field] == "" && old["kind"] == part["kind"] {
+                        let unchanged = part[field].is_null() || part[field] == "";
+                        if unchanged && old["kind"] == part["kind"] && old[field].is_string() {
                             part[field] = old[field].take();
                         }
                     }
@@ -119,7 +129,9 @@ struct Checked {
     parts: Vec<Value>,
     wires: Vec<Wire>,
     mistakes: Vec<Value>,
-    /// Whether new parts have no wire at all.
+    /// Whether something that is not there should be removed or disconnected.
+    missing: bool,
+    /// Whether pins of new parts have no wire.
     loose: bool,
     /// Whether the wiring is valid as it came.
     valid: bool,
@@ -144,22 +156,29 @@ impl Checked {
             error.is_none()
         };
         for part in &wiring.parts {
+            if let Some(first) = checked.wiring.parts.iter().find(|other| id(other) == id(part)) {
+                let error = format!(
+                    "{} is listed more than once, and proposed has the first one. Add this one only if the circuit \
+                     needs both, with its own ID and wires.",
+                    id(part)
+                );
+                checked.mistakes.push(json!({"part":part,"error":error}));
+                if first["kind"] != part["kind"] {
+                    checked.parts.push(part.clone());
+                }
+                continue;
+            }
             let one = Wiring { parts: vec![part.clone()], ..Wiring::default() };
             let fits = fits(&mut checked.mistakes, "part", part.clone(), &one);
             if fits { &mut checked.wiring.parts } else { &mut checked.parts }.push(part.clone());
         }
-        for id in &wiring.remove {
-            let one = Wiring { remove: vec![id.clone()], ..Wiring::default() };
-            if fits(&mut checked.mistakes, "remove", json!(id), &one) {
-                checked.wiring.remove.push(id.clone());
-            }
-        }
-        for wire in &wiring.disconnect {
-            let one = Wiring { disconnect: vec![wire.clone()], ..Wiring::default() };
-            if fits(&mut checked.mistakes, "disconnect", json!(wire), &one) {
-                checked.wiring.disconnect.push(wire.clone());
-            }
-        }
+        let there = |one: &Wiring| one.circuit(project, free).err().is_none_or(|e| e.to_string() == UNCHANGED);
+        let remove = |id: &&String| there(&Wiring { remove: vec![(*id).clone()], ..Wiring::default() });
+        checked.wiring.remove = wiring.remove.iter().filter(remove).cloned().collect();
+        let disconnect = |wire: &&Wire| there(&Wiring { disconnect: vec![(*wire).clone()], ..Wiring::default() });
+        checked.wiring.disconnect = wiring.disconnect.iter().filter(disconnect).cloned().collect();
+        checked.missing =
+            (&checked.wiring.remove, &checked.wiring.disconnect) != (&wiring.remove, &wiring.disconnect);
         // If the rest is wrong together, that says nothing about a single wire.
         let rest = checked.wiring.circuit(project, free).err().filter(|error| error.to_string() != UNCHANGED);
         for wire in &wiring.connect {
@@ -173,21 +192,40 @@ impl Checked {
         }
         checked.wiring.connect =
             wiring.connect.iter().filter(|wire| !checked.wires.contains(wire)).cloned().collect();
-        if checked.mistakes.is_empty() {
+        if checked.mistakes.is_empty() && !checked.missing {
             checked.mistakes.push(json!({"error":error}));
+        }
+        // What is wrong with the rest shows which parts the wires were for.
+        if let Ok(graph) = checked.wiring.circuit(project, free) {
+            checked.electrical(project.graph.as_ref(), &graph);
         }
         Some(checked)
     }
 
-    /// Finds new parts without any wire, and limits that only the new circuit exceeds.
+    /// Finds new parts that are not connected, unless one of their wires is a mistake already, and limits that only the new circuit exceeds.
     fn electrical(&mut self, old: Option<&Value>, new: &Value) {
         let pins = list(new, "wires").iter().flat_map(|wire| wire.as_array().into_iter().flatten());
-        let wired: BTreeSet<_> = pins.filter_map(Value::as_str).map(owner).collect();
-        for id in new["parts"].as_object().into_iter().flat_map(|parts| parts.keys()) {
-            if id != "uno" && !wired.contains(id.as_str()) && old.is_none_or(|old| old["parts"][id].is_null()) {
-                self.loose = true;
-                self.mistakes.push(json!({"error":format!("{id} has no wire.")}));
+        let wired: BTreeSet<_> = pins.filter_map(Value::as_str).collect();
+        let library = serde_json::to_vec(new).ok().and_then(|graph| describe(&graph).ok());
+        let library = library.map(|mut info| info["library"].take()).unwrap_or_default();
+        let named: BTreeSet<_> = self.wires.iter().flatten().map(|pin| owner(pin).to_owned()).collect();
+        for (id, kind) in new["parts"].as_object().into_iter().flatten() {
+            if id == "uno" || named.contains(id) || old.is_some_and(|old| !old["parts"][id].is_null()) {
+                continue;
             }
+            let pins = list(&library, kind.as_str().unwrap_or_default()).iter().filter_map(Value::as_str);
+            let pins: Vec<_> = pins.map(|pin| format!("{id}.{pin}")).collect();
+            let open: Vec<_> = pins.iter().filter(|pin| !wired.contains(pin.as_str())).collect();
+            let error = if open.len() == pins.len() {
+                format!("{id} has no wire.")
+            } else if pins.len() == 2 && open.len() == 1 {
+                // Nothing flows through a part with two pins if one of them is open.
+                format!("{} has no wire.", open[0])
+            } else {
+                continue;
+            };
+            self.loose = true;
+            self.mistakes.push(json!({"error":error}));
         }
         let known: BTreeSet<_> = old.map(errors).unwrap_or_default().iter().map(|(text, _)| about(text)).collect();
         let found = errors(new).into_iter().filter(|(text, _)| !known.contains(&about(text)));
@@ -197,6 +235,30 @@ impl Checked {
     /// The signal pins of the board that the reply uses.
     fn signals(&self) -> BTreeSet<&String> {
         self.wiring.connect.iter().chain(&self.wires).flatten().filter(|pin| signal(pin)).collect()
+    }
+
+    /// The IDs that the parts of this reply have in the corrected one, and whether they were valid before. None
+    /// if a part went missing.
+    fn matched<'a>(&'a self, next: &'a Wiring) -> Option<BTreeMap<&'a str, Vec<(&'a str, bool)>>> {
+        let mut old: Vec<_> = self.wiring.parts.iter().map(|part| (part, true)).collect();
+        old.extend(self.parts.iter().map(|part| (part, false)));
+        let mut new: Vec<_> = next.parts.iter().collect();
+        let mut ids = BTreeMap::<_, Vec<_>>::new();
+        // The same part, a corrected one, one with another ID, and at last one that is another kind now.
+        let fits: [fn(&Value, &Value, bool) -> bool; 4] = [
+            |old, new, _| id(old) == id(new) && old["kind"] == new["kind"],
+            |old, new, valid| id(old) == id(new) && !valid,
+            |old, new, _| old["kind"] == new["kind"],
+            |_, _, valid| !valid,
+        ];
+        for fits in fits {
+            old.retain(|&(part, valid)| {
+                let Some(at) = new.iter().position(|new| fits(part, new, valid)) else { return true };
+                ids.entry(id(part)).or_default().push((id(new.remove(at)), valid));
+                false
+            });
+        }
+        old.is_empty().then_some(ids)
     }
 
     /// Whether the corrected wiring still has everything that this reply was about, and changes nothing else.
@@ -209,29 +271,49 @@ impl Checked {
         code: bool,
     ) -> bool {
         let there = |id: &str| project.graph.as_ref().is_some_and(|graph| !graph["parts"][id].is_null());
-        let first = || self.wiring.parts.iter().chain(&self.parts).map(id);
         // The parts and wires of the user are not up for correction.
         let own = change.remove.iter().any(|id| there(id))
-            || change.parts.iter().any(|part| there(id(part)) && !first().any(|old| old == id(part)))
+            || change.parts.iter().any(|part| {
+                there(id(part)) && !self.wiring.parts.iter().chain(&self.parts).any(|old| id(old) == id(part))
+            })
             || change.disconnect.iter().any(|wire| {
                 let known = |wires: &[Wire]| wires.contains(wire);
                 !known(&self.wiring.connect) && !known(&self.wires)
             });
-        let parts = first().all(|old| next.parts.iter().any(|part| id(part) == old));
-        // Every pin of a part keeps a connection, and what could not be there got another one.
+        let Some(ids) = self.matched(next).filter(|_| !own) else { return false };
+        // Every pin of a part keeps a connection, also if the part has another ID now.
         let wired: BTreeSet<_> = next.connect.iter().flatten().collect();
-        let pins = self.wiring.connect.iter().flatten().all(|pin| owner(pin) == "uno" || wired.contains(pin));
-        let added: Vec<_> = next.connect.iter().filter(|wire| !self.wiring.connect.contains(wire)).collect();
-        let touched = |id: &str| added.iter().any(|wire| wire.iter().any(|pin| owner(pin) == id));
-        let replaced = self.wires.iter().flatten().all(|pin| match owner(pin) {
-            "uno" => !signal(pin) || !usable(pin) || added.iter().any(|wire| wire.contains(pin)),
-            id => touched(id) || !next.parts.iter().any(|part| self::id(part) == id) && !there(id),
+        let pins = self.wiring.connect.iter().flatten().all(|pin| {
+            let (part, label) = pin.split_once('.').unwrap_or((pin, ""));
+            match ids.get(part) {
+                Some(new) => new.iter().all(|(new, valid)| !valid || wired.contains(&format!("{new}.{label}"))),
+                None => part == "uno" || wired.contains(pin),
+            }
         });
+        // What could not be there got as many wires as it lost.
+        let added: Vec<_> = next.connect.iter().filter(|wire| !self.wiring.connect.contains(wire)).collect();
+        let at = |wires: &[&Wire], id: &str| {
+            wires.iter().filter(|wire| wire.iter().any(|pin| owner(pin) == id)).count()
+        };
+        let lost: Vec<_> = self.wires.iter().filter(|wire| !pointless(wire, &usable)).collect();
+        let replaced = lost.iter().flat_map(|wire| wire.iter()).all(|pin| match owner(pin) {
+            "uno" => !signal(pin) || !usable(pin) || added.iter().any(|wire| wire.contains(pin)),
+            old => {
+                let new: Vec<_> = match ids.get(old) {
+                    Some(new) => new.iter().map(|(new, _)| *new).collect(),
+                    None if there(old) || next.parts.iter().any(|part| id(part) == old) => vec![old],
+                    None => return true,
+                };
+                new.into_iter().map(|new| at(&added, new)).sum::<usize>() >= at(&lost, old)
+            }
+        });
+        // A wire to a name that nobody knows still has another end.
+        let replaced = replaced && added.len() >= lost.len();
         // Code that came with the reply names the pins of the board.
         let signals: BTreeSet<_> = next.connect.iter().flatten().filter(|pin| signal(pin)).collect();
         let before = self.signals();
         let same = !code || signals == before || self.loose && signals.is_superset(&before);
-        !own && parts && pins && replaced && same
+        pins && replaced && same
     }
 }
 
@@ -312,20 +394,39 @@ fn corrected(
     if refused.as_ref().and_then(|e| e.downcast_ref::<serde_json::Error>()).is_some_and(|e| e.line() > 0) {
         return None;
     }
-    let parts = graph["parts"].as_object()?.iter();
-    let mut kinds: BTreeMap<_, _> =
-        parts.map(|(id, kind)| (id.clone(), kind.as_str().unwrap_or_default().to_owned())).collect();
+    let parts = graph["parts"].as_object()?.len();
+    let mut kinds: BTreeMap<_, _> = graph["parts"]
+        .as_object()?
+        .iter()
+        .map(|(id, kind)| (id.clone(), kind.as_str().unwrap_or_default().to_owned()))
+        .collect();
     let first = Checked::new(project, free, &Wiring::new(&full, &mut kinds)?, stop)?;
-    // Without a mistake in the wiring, something else was refused.
-    if first.mistakes.is_empty() || first.mistakes.len() > MISTAKES || first.valid && refused.is_some() {
+    let fill = |full: &mut Value, wiring: &Wiring| {
+        for (name, value) in WIRING.into_iter().zip(wiring.fields()) {
+            full[name] = value;
+        }
+    };
+    // Whether something else should go instead is not for a correction to say.
+    if first.missing && parts > 1 {
+        return None;
+    }
+    if first.mistakes.is_empty() {
+        // Without what is there twice or not at all, the reply can be right already.
+        refused?;
+        fill(&mut full, &first.wiring);
+        let reply = full.to_string();
+        return project.response(&reply, free, true).is_ok().then_some(reply);
+    }
+    if first.mistakes.len() > MISTAKES || first.valid && refused.is_some() {
         return None;
     }
     let code = !list(&full, "files").is_empty();
     let info = describe(&serde_json::to_vec(graph).ok()?).ok()?;
     let board = graph["parts"]["uno"].as_str()?;
     let usable = |pin: &str| {
-        let label = &pin["uno.".len()..];
-        list(&info["pins"], "uno").iter().any(|known| known == label) && !flash_pin(board, label)
+        pin.strip_prefix("uno.").is_some_and(|label| {
+            list(&info["pins"], "uno").iter().any(|known| known == label) && !flash_pin(board, label)
+        })
     };
     // The code would have to change with such a pin.
     if code && !first.signals().into_iter().all(|pin| usable(pin)) {
@@ -339,13 +440,13 @@ fn corrected(
     let change = Wiring::new(&answer, &mut kinds)?;
     let next = first.wiring.merge(&change);
     let second = Checked::new(project, free, &next, stop)?;
-    let better = second.valid && (!first.valid || second.mistakes.len() < first.mistakes.len());
+    // A reply that was refused can have problems that nobody could see before, but no open ends.
+    let better = if first.valid { second.mistakes.len() < first.mistakes.len() } else { !second.loose };
+    let better = better && second.valid;
     if !better || !first.kept(project, &change, &next, usable, code) {
         return None;
     }
-    for (name, value) in WIRING.into_iter().zip(next.fields()) {
-        full[name] = value;
-    }
+    fill(&mut full, &next);
     if let (Some(summary), Some(more)) = (full["summary"].as_str(), answer["summary"].as_str()) {
         full["summary"] = json!(format!("{summary}\n\nCorrected after a check: {more}"));
     }
@@ -535,16 +636,24 @@ mod tests {
     }
 
     #[test]
-    fn changes_to_what_is_not_there_are_left_out() {
+    fn what_means_nothing_is_left_out_without_a_request() {
         let led = [part("R1", "Resistor", 361), part("LED1", "LED", 531)];
         let wires = [wire("uno.D8", "R1.1"), wire("R1.2", "LED1.A"), wire("LED1.K", "uno.GND")];
-        let mut first = reply(&led, &wires);
+        let mut first = reply(&led, &[&wires[..], &[wire("R1.1", "D8")]].concat());
         first["disconnect"] = json!([wire("uno.D8", "LED1.A")]);
         first["remove"] = json!(["LED9"]);
-        let (fixed, asked) = corrected(&first, Ok(wiring(&[], &[], &[], &[])));
-        assert_eq!(asked.unwrap()["mistakes"].as_array().unwrap().len(), 2);
+        let (fixed, asked) = corrected(&first, Err("must not be sent"));
+        assert!(asked.is_none() && fixed["summary"] == first["summary"]);
         assert_eq!((&fixed["disconnect"], &fixed["remove"]), (&json!([]), &json!([])));
+        assert_eq!(fixed["connect"].as_array().unwrap().len(), 3);
         assert!(project().response(&fixed.to_string(), false, true).is_ok());
+        // In a circuit of the user something else could be meant, which only the user can say.
+        let mut project = project();
+        project.graph =
+            project.response(&reply(&led, &wires).to_string(), false, true).unwrap().edit.unwrap().0.graph;
+        let mut wrong = reply(&[part("R2", "Resistor", 700)], &[wire("D8", "R2.1"), wire("R2.2", "LED1.A")]);
+        wrong["disconnect"] = json!([wire("uno.D8", "LED1.K")]);
+        assert_eq!(corrected_in(&project, &wrong, Err("must not be sent")), (wrong, None));
     }
 
     #[test]
@@ -576,5 +685,158 @@ mod tests {
             &[wire("D9", "R1.1"), wire("R1.2", "LED9.A"), wire("LED9.K", "GND")],
         );
         assert_eq!(corrected_in(&project, &more, Err("must not be sent")), (more, None));
+    }
+
+    #[test]
+    fn open_ends_are_mistakes() {
+        let led = [part("R1", "Resistor", 361), part("LED1", "LED", 531)];
+        let ground = wire("LED1.K", "uno.GND");
+        // The answer that nothing is missing does not help, neither here nor below.
+        let half = reply(&led, &[wire("R1.2", "LED1.A"), ground.clone()]);
+        let nothing = wiring(&[], &[], &[], &[]);
+        let (same, asked) = corrected(&half, Ok(nothing.clone()));
+        assert_eq!(same, half);
+        assert_eq!(asked.unwrap()["mistakes"], json!([{"error":"R1.1 has no wire."}]));
+        let (fixed, _) = corrected(&half, Ok(wiring(&[], &[], &[], &[wire("uno.D8", "R1.1")])));
+        assert!(fixed != half);
+        let nowhere = reply(&led, &[wire("uno.D8", "R1.1"), wire("R1.2", "LED1.A"), wire("", "uno.GND")]);
+        let (same, asked) = corrected(&nowhere, Ok(nothing));
+        assert_eq!(same, nowhere);
+        // The part that the wire was for is named, because the wire does not do that.
+        assert_eq!(asked.unwrap()["mistakes"][1], json!({"error":"LED1.K has no wire."}));
+        assert!(corrected(&nowhere, Ok(wiring(&[], &[], &[], &[ground]))).0 != nowhere);
+        // A resistor beside the wire that it belongs into limits nothing.
+        let (first, mut change) = dim();
+        change["connect"] = json!([wire("uno.D8", "R1.1")]);
+        change["disconnect"] = json!([]);
+        assert_eq!(corrected(&first, Ok(change)).0, first);
+    }
+
+    #[test]
+    fn a_part_that_is_listed_twice_stays_once() {
+        let mut other = part("R1", "Resistor", 900);
+        other["value"] = json!("470");
+        let parts = [part("R1", "Resistor", 361), part("LED1", "LED", 531), other.clone()];
+        let wires = [wire("uno.D8", "R1.1"), wire("R1.2", "LED1.A"), wire("LED1.K", "uno.GND")];
+        let (fixed, asked) = corrected(&reply(&parts, &wires), Ok(wiring(&[], &[], &[], &[])));
+        let asked = asked.unwrap();
+        assert_eq!((&asked["mistakes"][0]["part"], &asked["mistakes"][1]), (&other, &Value::Null));
+        assert_eq!(asked["proposed"]["parts"], json!(parts[..2]));
+        assert_eq!(fixed["parts"], json!(parts[..2]));
+        assert!(project().response(&fixed.to_string(), false, true).is_ok());
+    }
+
+    #[test]
+    fn a_new_part_can_get_the_name_that_its_wires_have() {
+        let parts = [part("R1", "Resistor", 361), part("LED1", "LED", 531)];
+        let first = reply(&parts, &[wire("uno.D8", "R1.1"), wire("R1.2", "LEDred.A"), wire("LEDred.K", "GND")]);
+        let wires = [wire("R1.2", "LEDred.A"), wire("LEDred.K", "uno.GND")];
+        let renamed = wiring(&[part("LEDred", "LED", 531)], &[json!("LED1")], &[], &wires);
+        let (fixed, asked) = corrected(&first, Ok(renamed));
+        assert_eq!(asked.unwrap()["mistakes"][2], json!({"error":"LED1 has no wire."}));
+        assert_eq!(fixed["parts"], json!([parts[0], part("LEDred", "LED", 531)]));
+        assert!(project().response(&fixed.to_string(), false, true).is_ok());
+        // Another kind is no replacement, and neither is nothing.
+        let buzzer = [wire("R1.2", "LEDred.+"), wire("LEDred.-", "uno.GND")];
+        for (parts, wires) in [(&[part("LEDred", "Buzzer", 531)][..], &buzzer[..]), (&[], &[wire("R1.2", "GND")])]
+        {
+            assert_eq!(corrected(&first, Ok(wiring(parts, &[json!("LED1")], &[], wires))).0, first);
+        }
+    }
+
+    #[test]
+    fn a_pin_without_a_name_is_a_mistake() {
+        let led = [part("R1", "Resistor", 361), part("LED1", "LED", 531)];
+        let mut first = reply(&led, &[wire("D8", "R1.1"), wire("R1.2", "LED1.A"), wire("LED1.K", "uno")]);
+        let ground = wiring(&[], &[], &[], &[wire("LED1.K", "uno.GND")]);
+        assert!(corrected(&first, Ok(ground)).0 != first);
+        first["files"] = json!([{"name":project().main(),"text":"void setup() {} void loop() {}"}]);
+        assert_eq!(corrected(&first, Err("must not be sent")), (first.clone(), None));
+    }
+
+    #[test]
+    fn a_refused_part_can_get_another_name() {
+        let mut project = project();
+        let led = [part("R1", "Resistor", 361), part("LED1", "LED", 531)];
+        let wires = [wire("uno.D8", "R1.1"), wire("R1.2", "LED1.A"), wire("LED1.K", "uno.GND")];
+        project.graph =
+            project.response(&reply(&led, &wires).to_string(), false, true).unwrap().edit.unwrap().0.graph;
+        // The user has an LED with this ID.
+        let taken = reply(&[part("LED1", "Buzzer", 900)], &[wire("D5", "LED1.+"), wire("LED1.-", "GND")]);
+        let buzzer = [part("BZ1", "Buzzer", 900)];
+        let both = [wire("D5", "BZ1.+"), wire("BZ1.-", "GND")];
+        assert!(corrected_in(&project, &taken, Ok(wiring(&buzzer, &[], &[], &both))).0 != taken);
+        assert_eq!(corrected_in(&project, &taken, Ok(wiring(&buzzer, &[], &[], &both[..1]))).0, taken);
+        assert_eq!(corrected_in(&project, &taken, Ok(wiring(&[], &[], &[], &[]))).0, taken);
+        let odd = reply(&[part("BZ.1", "Buzzer", 900)], &[wire("D5", "BZ.1.+"), wire("BZ.1.-", "GND")]);
+        assert!(corrected_in(&project, &odd, Ok(wiring(&buzzer, &[], &[], &both))).0 != odd);
+        // One ID for two different parts.
+        let twice = [part("X1", "LED", 700), part("R2", "Resistor", 800), part("X1", "Buzzer", 900)];
+        let lamp = [wire("D6", "R2.1"), wire("R2.2", "X1.A"), wire("X1.K", "GND")];
+        let twice = reply(&twice, &[&lamp[..], &[wire("D5", "X1.+"), wire("X1.-", "GND")]].concat());
+        assert!(corrected_in(&project, &twice, Ok(wiring(&buzzer, &[], &[], &both))).0 != twice);
+        assert_eq!(corrected_in(&project, &twice, Ok(wiring(&[], &[], &[], &[]))).0, twice);
+    }
+
+    #[test]
+    fn no_part_and_no_connection_goes_missing() {
+        // An LED without a resistor, and a servo.
+        let servo = |id: &str| part(id, "Servo", 800);
+        let power = |id: &str| [wire(&format!("{id}.VCC"), "5V"), wire(&format!("{id}.GND"), "GND")];
+        let signal = |id: &str| wire(&format!("{id}.SIG"), "D9");
+        let (lamp, right) = dim();
+        let mut first = lamp.clone();
+        first["parts"].as_array_mut().unwrap().push(servo("SV1"));
+        first["connect"].as_array_mut().unwrap().extend([&power("SV1")[..], &[signal("SV1")]].concat());
+        let again = |id: &str, wires: &[Value]| {
+            let mut change = right.clone();
+            change["remove"] = json!(["SV1"]);
+            change["parts"].as_array_mut().unwrap().push(servo(id));
+            change["connect"].as_array_mut().unwrap().extend_from_slice(wires);
+            corrected(&first, Ok(change)).0 != first
+        };
+        for id in ["SV1", "SV2"] {
+            assert!(!again(id, &[signal(id)]), "{id} lost its supply");
+            assert!(again(id, &[&power(id)[..], &[signal(id)]].concat()), "{id}");
+        }
+        // Two wrong names need two right ones.
+        let wrong = reply(&[servo("SV1")], &[signal("SV1"), wire("SV1.PLUS", "5V"), wire("SV1.MINUS", "GND")]);
+        assert_eq!(corrected(&wrong, Ok(wiring(&[], &[], &[], &power("SV1")[..1]))).0, wrong);
+        assert!(corrected(&wrong, Ok(wiring(&[], &[], &[], &power("SV1")))).0 != wrong);
+        // A corrected LED does not stand for another one.
+        let led = |id: &str, y: i32, color: &str| {
+            let mut led = part(id, "LED", 531);
+            (led["y"], led["value"]) = (json!(y), json!(color));
+            led
+        };
+        let row = |r: &str, led: &str, pin: &str| {
+            [
+                wire(pin, &format!("{r}.1")),
+                wire(&format!("{r}.2"), &format!("{led}.A")),
+                wire(&format!("{led}.K"), "GND"),
+            ]
+        };
+        let two = [part("R1", "Resistor", 361), led("LED1", 21, "red"), led("LED2", 121, "mauve")];
+        let two = reply(&two, &row("R1", "LED1", "D8"));
+        let one = wiring(&[led("LED2", 121, "red")], &[json!("LED1")], &[], &row("R1", "LED2", "D8")[1..]);
+        assert_eq!(corrected(&two, Ok(one)).0, two);
+    }
+
+    #[test]
+    fn details_do_not_stop_a_right_correction() {
+        let led = [part("R1", "Resistor", 361), part("LED1", "LED", 531)];
+        let wires = [wire("uno.D8", "R1.1"), wire("R1.2", "LED1.A"), wire("LED1.K", "uno.GND")];
+        // Antigravity leaves `start` out.
+        let mut weak = reply(&led, &wires);
+        weak["parts"][0]["value"] = json!("20");
+        weak["parts"][0].as_object_mut().unwrap().remove("start");
+        assert!(corrected(&weak, Ok(wiring(&led[..1], &[], &[], &[]))).0 != weak);
+        // A wire that was for nothing needs no other one.
+        let nothing = reply(&led, &[&wires[..], &[wire("uno.GND", "uno.GND2")]].concat());
+        assert!(corrected(&nothing, Ok(wiring(&[], &[], &[], &[]))).0 != nothing);
+        // A resistor that is bypassed is not right yet.
+        let bypassed = reply(&led, &[wire("D8", "R1.7"), wires[1].clone(), wires[2].clone()]);
+        assert_eq!(corrected(&bypassed, Ok(wiring(&[], &[], &[], &[wire("D8", "R1.2")]))).0, bypassed);
+        assert!(corrected(&bypassed, Ok(wiring(&[], &[], &[], &wires[..1]))).0 != bypassed);
     }
 }

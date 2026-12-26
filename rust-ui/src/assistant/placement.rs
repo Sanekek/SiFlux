@@ -149,7 +149,8 @@ fn placement_circuits() {
 }
 
 /// Checks the replies that `placement_circuits` saved in `SIFLUX_ROUTES` again, and saves the requests that
-/// would correct them. They are only sent if `SIFLUX_ASSISTANT` names who gets them.
+/// would correct them. They are only sent if `SIFLUX_ASSISTANT` names who gets them. Otherwise it uses the
+/// correction from the last time, if there is one.
 #[test]
 #[ignore = "host: replies of placement_circuits"]
 fn placement_replies() {
@@ -166,10 +167,14 @@ fn placement_replies() {
                 super::correct::correct(&project, false, &json!(text), reply, &AtomicBool::default(), |prompt| {
                     asked = format!("asked with {} bytes; ", prompt.len());
                     std::fs::write(file("prompt"), prompt).unwrap();
-                    let (provider, choice) = assistant().ok_or("Not sent")?;
-                    let answer = provider.request(prompt, &choice, false, &AtomicBool::default(), &|_| {});
-                    let answer = answer.map_err(|error| error.to_string())?;
-                    std::fs::write(file("correction"), &answer).unwrap();
+                    let answer = if let Some((provider, choice)) = assistant() {
+                        let answer = provider.request(prompt, &choice, false, &AtomicBool::default(), &|_| {});
+                        let answer = answer.map_err(|error| error.to_string())?;
+                        std::fs::write(file("correction"), &answer).unwrap();
+                        answer
+                    } else {
+                        std::fs::read_to_string(file("correction")).map_err(|_| "Not sent")?
+                    };
                     asked += &format!("got {} bytes; ", answer.len());
                     Ok(answer)
                 });

@@ -65,22 +65,28 @@ Every proposal goes through these before you see it, also those of external apps
 
 ### One request for a real mistake
 
-SiFlux checks the wiring of the last reply. It asks for a correction if the wiring would be refused, if new parts
-have no wire, or if the [circuit check](simulation.md#circuit-check) finds a new error, such as a short circuit or
-an LED without a resistor ([`correct.rs`](../rust-ui/src/assistant/correct.rs)). How a circuit looks is no reason.
+SiFlux checks the wiring of the last reply. It asks for a correction if the wiring would be refused, if a new part
+has no wire or one with two pins has an open end, or if the [circuit check](simulation.md#circuit-check) finds a
+new error, such as a short circuit or an LED without a resistor
+([`correct.rs`](../rust-ui/src/assistant/correct.rs)). How a circuit looks is no reason.
 
 - It asks once per message. The request has your message, the proposed wiring, the mistakes and the pins of
-  the parts, but no history. The proposed code is only in it if new parts have no wire at all, because it says
-  which pins they belong to. Without code it is about 3 KB.
+  the parts, but no history. The proposed code is only in it if new parts have open pins, because it says
+  which pins of the board they belong to. Without code it is about 3 KB.
 - The answer has only what changes, and its summary is added to the reply. It counts only if it leaves fewer
-  mistakes, keeps every new part and connection, leaves your own parts and wires alone and fits the pins in the
-  proposed code. Otherwise the first reply stays as it was.
-- There is no request for more than 200 changes, or if the code would have to change too.
-- Antigravity gets no such request, because it receives its tasks as files. External apps see the error and can
-  try again themselves.
+  mistakes or makes a refused reply usable, keeps every new part and connection (a part can get another ID),
+  leaves your own parts and wires alone and fits the pins in the proposed code. Otherwise the first reply stays as it was.
+- There is no request for more than 200 changes, if the code would have to change too, or if the reply takes away
+  something that your circuit does not have.
+- A wire that is listed twice, and in an empty circuit also such a removal, is left out without a request.
+- Antigravity gets it as the next message of its own conversation. Its private copy keeps the code that it
+  edited, and only the wiring of its answer counts.
+- External apps see the error and can try again themselves.
 
 `placement_replies` runs these checks on the replies that `placement_circuits` saved, without any request, and
-saves what it would send. With `SIFLUX_ASSISTANT=claude` or `codex` it does send that, so ask first.
+saves what it would send. With `SIFLUX_ASSISTANT=claude` or `codex` it does send that, so ask first. Without
+it, corrections from the last time are judged again. A usable circuit can still be the wrong one, so read the
+corrections too.
 
 ## Calculated circuits
 
@@ -236,7 +242,8 @@ two clients, 2 MiB requests, 4 MiB answers, 170 s per call. MCP versions
 All backends have offline tests with scripted replies. Live, validated project
 edits have run on Codex, Claude Code (plan), OpenCode (`big-pickle`),
 Antigravity and Ollama (`qwen3.5:4b`). The same Ollama model also asked for a
-calculation and used its result. A keyed Gemini reply was confirmed by the user.
+calculation and used its result. Codex corrected mistakes of the kinds that it makes itself, and Antigravity a
+missing wire. A keyed Gemini reply was confirmed by the user.
 Still open: calculations with the other backends, LM Studio, keyed Anthropic,
 OpenAI and OpenRouter replies, an API-billed Claude Code reply, larger projects,
 and Claude Desktop or Cursor against a running window.

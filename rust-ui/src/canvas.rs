@@ -102,7 +102,6 @@ pub struct Canvas {
     circuit: circuit::Circuit,
     live: live::State,
     inspector: live::Inspector,
-    pub show_inspector: bool,
     pub inspector_visible: bool,
     pub diff_available: bool,
     pub show_diff: bool,

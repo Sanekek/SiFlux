@@ -416,7 +416,8 @@ The inspector lists expected pin modes while you design, and during a run puts
 live controls and pin states in one compact list: drag an analog bar horizontally
 to adjust a sensor or potentiometer, click an input button to latch or toggle it,
 and click any pin to inspect its wiring net, exact ADC code or open it in the
-logic analyzer. Power rails, internal nets and unwired pins stay tucked at the
+logic analyzer. While it is open, a click on a part or wire in the circuit shows its
+pin there. Only the start of a run opens it by itself. Power rails, internal nets and unwired pins stay tucked at the
 bottom unless opened or searched. Its wiring checks are advice and never change
 whether a run is allowed.
 

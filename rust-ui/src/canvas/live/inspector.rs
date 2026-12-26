@@ -654,29 +654,28 @@ impl Canvas {
     }
 
     pub(in crate::canvas) fn inspect_at(&mut self, pt: Pos2, z: f32, running: bool) {
+        // A click never opens the inspector: the user may be at work on something else.
+        if !running && !self.inspector_visible {
+            self.inspector.clear();
+            self.live.selected = None;
+            return;
+        }
         if let Some(pin) = self.diagram.hit(pt) {
-            if running || self.inspector_visible {
-                self.inspector.reveal(
-                    self.inspector
-                        .rows
-                        .iter()
-                        .position(|r| r.pin == pin)
-                        .or_else(|| self.inspector.rows.iter().position(|r| r.ends.contains(&pin))),
-                );
-            }
+            self.inspector.reveal(
+                self.inspector
+                    .rows
+                    .iter()
+                    .position(|r| r.pin == pin)
+                    .or_else(|| self.inspector.rows.iter().position(|r| r.ends.contains(&pin))),
+            );
         } else if let Some(id) = self.diagram.body(pt) {
             if id == "uno" {
                 return;
             }
-            let label = self.diagram.parts[&id].label.contains(pt);
-            if label || self.inspector_visible {
-                self.inspector.reveal_part(&id);
-                self.show_inspector = label && self.inspector.selected.is_some();
-            }
+            self.inspector.reveal_part(&id);
         } else if let Some(end) = trace::wire_at(self, pt, z) {
             let index = self.inspector.rows.iter().position(|r| r.ends.iter().any(|p| p == end));
             self.inspector.reveal(index);
-            self.show_inspector = index.is_some();
         } else {
             self.inspector.clear();
             self.live.selected = None;

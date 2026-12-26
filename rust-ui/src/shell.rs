@@ -785,10 +785,6 @@ impl App {
         if self.wiring_shown() && std::mem::take(&mut self.canvas.show_library) && self.panes.section != 1 {
             self.panes.section = 0;
         }
-        if std::mem::take(&mut self.canvas.show_inspector) {
-            self.panes.section = 1;
-            self.panes.layout.left = true;
-        }
         let size = ctx.content_rect().size();
         if size.x >= 840.
             && size.y >= 550.

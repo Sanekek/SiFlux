@@ -87,8 +87,11 @@ impl View {
     pub fn rect(self, r: Rect) -> Rect {
         Rect::from_min_max(self.point(r.min), self.point(r.max))
     }
-    pub(super) fn routing(self, p: &Painter) {
-        text(p, self.bounds.right_top() + vec2(-10., 8.), Align2::RIGHT_TOP, "Routing…", 12., MUTED);
+    /// Comes back for more of the wires. It says so if some are `missing`, not if they only get better.
+    pub(super) fn routing(self, p: &Painter, missing: bool) {
+        if missing {
+            text(p, self.bounds.right_top() + vec2(-10., 8.), Align2::RIGHT_TOP, "Routing…", 12., MUTED);
+        }
         crate::theme::request_animation_frame(p.ctx());
     }
     pub(super) fn grid(self, p: &Painter) {

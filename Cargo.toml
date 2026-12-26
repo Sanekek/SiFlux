@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "avr", "rust-ui"]
+members = [".", "avr", "rust-ui", "wires"]
 # A plain `cargo run` or `cargo build` is the desktop. Use --workspace for everything.
 default-members = ["rust-ui"]
 resolver = "3"
@@ -54,6 +54,10 @@ debug = 0
 
 # Simulated seconds are hundreds of millions of steps. Unoptimized tests would crawl.
 [profile.dev.package.siflux-avr]
+opt-level = 3
+
+# Wires are laid while the user waits.
+[profile.dev.package.siflux-wires]
 opt-level = 3
 
 # The same goes for unpacking the compilers.

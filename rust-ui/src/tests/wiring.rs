@@ -682,16 +682,9 @@ fn wiring_render_benchmark() {
 
         // Finish initial routing and warm up fonts.
         let mut t = 0.0;
-        for _ in 0..200 {
+        while t < 0.1 || !app.canvas.routed() {
             t += 0.016;
-            let out = ctx
-                .run(RawInput { screen_rect: Some(screen), time: Some(t), ..Default::default() }, |ctx| {
-                    app.layout(ctx)
-                });
-            let routing = labels(out).contains("Routing…");
-            if !routing && t > 0.1 {
-                break;
-            }
+            step(&mut app, t, vec![]);
         }
 
         let r1 = app.canvas.test_pins["R1.1"];

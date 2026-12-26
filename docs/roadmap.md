@@ -3,7 +3,7 @@
 | Area | Works | Missing |
 | --- | --- | --- |
 | Code editor | Yes, with the [code helper](desktop.md#code-helper) for every board | Compare its errors with those of real builds on more libraries |
-| Editing, libraries, wiring | Yes | Drag latency on a crowded plan is unmeasured (goal: p95 at most 16.7 ms with 100 parts and 200 wires) |
+| Editing, libraries, wiring | Yes | Drag latency with 100 parts and 200 wires on a slower computer (goal: p95 at most 16.7 ms). `wiring_render_benchmark` measures it |
 | AVR simulation | All 19 boards | |
 | ESP32 simulation | All 15 boards. S2 is a prototype | |
 | ESP8266 | Builds, wiring, circuit values and uploads for 3 boards | No simulator is planned |

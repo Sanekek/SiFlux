@@ -6,7 +6,7 @@ here.
 | Topic | Decision | Reason |
 | --- | --- | --- |
 | Frontend | Rust with eframe 0.33.3 | One language, small binary, fits Rust 1.89 |
-| Packages | One Cargo workspace. Engine, AVR simulator and desktop are separate packages | One lockfile and build folder, and the CLI builds without window-system crates |
+| Packages | One Cargo workspace. Engine, AVR simulator, wire search and desktop are separate packages | One lockfile and build folder, and the CLI builds without window-system crates |
 | Systems | One `platform` module. Missing features are stand-in files that explain themselves | The compiler proves nothing half-works, and each port replaces one file |
 | Verdicts | Scored only from pin traces | Firmware can claim anything over UART |
 | Scorer tests | Recorded simulator traces must keep their verdicts | The scorer can change, its answers may not |
@@ -14,6 +14,7 @@ here.
 | Circuit check | Solves each group of parts between the supplies on its own, in every state | Tries all states of most circuits in milliseconds, and one loose end spoils nothing else |
 | Circuit values | A tab below the wiring that is always up to date, not a window to open | Problems show while you wire, and the drawing stays clean |
 | Drawing of the wiring | Automatic, without a manual mode. The file lists connected pins, not paths or symbols | Paths by hand break when a part moves, and two ways to draw are twice the work |
+| Ways of the wires | Our own search in `wires/` that prices length, turns and crossings for the whole drawing, not wire by wire | One wire at a time blocks the next ones. General libraries for graphs also move the parts, which belong to the user |
 | Limits of parts | Only numbers with a document, typical parts by name | A made-up limit is worse than none |
 | Calculations for assistants | Asked for in the reply, at most two extra requests per message, can be turned off | Works with every backend without giving it tools, and costs stay predictable |
 | Debugger | Reads the compiler's debug information with gimli, inside the app | GDB is GPL, bigger, and would need a protocol and another process |

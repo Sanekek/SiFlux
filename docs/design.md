@@ -14,3 +14,18 @@ Use these suggestions flexibly. The user's direction comes first.
 - Give text buttons quiet outlines. Dense choices like baud presets can stay unboxed.
 - Keep everyday actions visible while lists scroll. Tuck advanced details away without hiding warnings or errors.
 - Check hover, selection, keyboard focus and narrow layouts where relevant.
+
+## Wires
+
+`PRICES` in [`wires/`](../wires/src/lib.rs) says what a turn, a crossing or a wire near a part costs in pixels of wire. Judge a change by numbers and by eye, on many circuits:
+
+```sh
+mkdir -p /tmp/wires/in /tmp/wires/out
+SIFLUX_ROUTES=/tmp/wires cargo test -p siflux routing_report -- --ignored --nocapture
+```
+
+This prints the score of each circuit (lower is better) and puts a picture of it in `out`. Projects or circuits in `in` count too. `SIFLUX_ONLY=keypad,bus` picks some, and `SIFLUX_SEED=100` makes others that nobody has tuned for.
+
+- Two nets never touch, and no wire covers a part that leaves room for it.
+- A part that moves takes its own wires along and leaves the others where they are.
+- While a part is dragged, a frame has 16 ms for everything. The search runs on its own thread, and a frame waits up to 8 ms for it. After that the old wires stretch until the new ones are there.

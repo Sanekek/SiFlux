@@ -165,15 +165,11 @@ impl Diagram {
                 insert(&mut taken_grid, r, taken.len());
                 taken.push(r);
             }
+            for r in part.names() {
+                insert(&mut names_grid, r, names.len());
+                names.push(r);
+            }
             for (pin, (at, out)) in &part.pins {
-                let label = pin.split('.').next_back().unwrap_or_default();
-                let inside = matches!(part_kind, symbol::MATRIX | symbol::OLED | symbol::LCD) || id == "uno";
-                if !inside && !matches!(part_kind, "Junction" | "Ground") {
-                    let size = vec2(8.4 * label.len() as f32, 14.);
-                    let r = Rect::from_center_size(*at + geometry::name_shift(label, *out), size);
-                    insert(&mut names_grid, r, names.len());
-                    names.push(r);
-                }
                 let steps = match (wired.contains(pin.as_str()), self.supplied.contains_key(pin)) {
                     (false, _) => 0_f32,
                     (_, true) => 1.,

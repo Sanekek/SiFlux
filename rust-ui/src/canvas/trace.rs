@@ -11,7 +11,7 @@ const LEAVE: f64 = 0.18;
 /// Seconds of the way along the wires.
 const REVEAL: f32 = 0.32;
 /// Seconds that a pin takes to light up after the light arrives.
-const ARRIVE: f32 = 0.08;
+const ARRIVE: f32 = 0.12;
 /// Seconds to full light, and back.
 const GLOW: [f32; 2] = [0.14, 0.22];
 /// Seconds to full darkness, and back.
@@ -32,11 +32,6 @@ enum Target {
 impl Target {
     fn alone(&self) -> bool {
         matches!(self, Self::Pin(_) | Self::Parts(_) | Self::Wire(_))
-    }
-
-    fn calls(&self, part: &str) -> bool {
-        let Self::Called(pins) = self else { return false };
-        part != "uno" && pins.iter().any(|pin| pin.split_once('.').is_some_and(|(id, _)| id == part))
     }
 }
 
@@ -196,7 +191,10 @@ struct Wave {
     extent: f32,
     glow: Level,
     pins: BTreeMap<String, Pin>,
+    /// How much each part is kept from the dark.
     parts: BTreeMap<String, Level>,
+    /// The parts that are marked because the code points at them.
+    called: BTreeMap<String, Level>,
     wires: BTreeMap<[String; 2], Wire>,
     /// The dots where the wires of a pin meet, and how far they are.
     branches: BTreeMap<String, Vec<(Pos2, f32)>>,
@@ -245,10 +243,55 @@ pub(super) struct Span {
     pub end: f32,
 }
 
-/// The light on a wire: all of it, or the parts that it has reached so far.
-pub(super) struct Light<'a> {
+/// The light on a wire, as the lines that it has reached so far.
+pub(super) struct Light {
     pub glow: f32,
-    pub spans: Option<(&'a [Span], f32)>,
+    pub lines: Vec<[Pos2; 2]>,
+}
+
+impl Wire {
+    /// The lit lines on this path when the light has gone so far.
+    fn lines(&self, path: &[Pos2], radius: f32) -> Vec<[Pos2; 2]> {
+        let mut lines = vec![];
+        for span in &self.spans {
+            let len = span.a.distance(span.b);
+            let (left, right) = ((radius - span.start).max(0.), (radius - span.end).max(0.));
+            if left + right >= len {
+                lines.push([span.a, span.b]);
+            } else {
+                lines.extend((left > 0.).then(|| [span.a, span.a.lerp(span.b, left / len)]));
+                lines.extend((right > 0.).then(|| [span.b.lerp(span.a, right / len), span.b]));
+            }
+        }
+        if self.path == path {
+            return lines;
+        }
+        // The wire moved meanwhile. The same shares of its new way are lit.
+        let length = |path: &[Pos2]| path.windows(2).map(|s| s[0].distance(s[1])).sum::<f32>();
+        let scale = length(path) / length(&self.path).max(f32::EPSILON);
+        let mut start = 0.;
+        let mut shares = vec![];
+        for s in self.path.windows(2) {
+            let on = Rect::from_two_pos(s[0], s[1]).expand(0.01);
+            for [a, b] in lines.iter().filter(|[a, b]| on.contains(*a) && on.contains(*b)) {
+                let (a, b) = (start + s[0].distance(*a), start + s[0].distance(*b));
+                shares.push([a.min(b) * scale, a.max(b) * scale]);
+            }
+            start += s[0].distance(s[1]);
+        }
+        let (mut start, mut moved) = (0., vec![]);
+        for s in path.windows(2) {
+            let len = s[0].distance(s[1]);
+            for [from, to] in &shares {
+                let (from, to) = ((from - start).max(0.), (to - start).min(len));
+                if to > from {
+                    moved.push([s[0].lerp(s[1], from / len), s[0].lerp(s[1], to / len)]);
+                }
+            }
+            start += len;
+        }
+        moved
+    }
 }
 
 impl Trace {
@@ -259,13 +302,13 @@ impl Trace {
     /// Whether the code points at something that this part is wired to.
     #[cfg(test)]
     pub fn calls(&self, part: &str) -> bool {
-        self.current().is_some_and(|wave| wave.target.calls(part))
+        self.current().is_some_and(|wave| wave.called.contains_key(part))
     }
 
     /// How much this part is marked because the code points at it.
     pub fn called(&self, part: &str) -> f32 {
-        let waves = self.waves.iter().filter(|wave| wave.target.calls(part));
-        waves.map(|wave| wave.glow.eased()).fold(0., f32::max)
+        let levels = self.waves.iter().filter_map(|wave| wave.called.get(part));
+        levels.map(|level| level.eased()).fold(0., f32::max)
     }
 
     pub fn shade(&self) -> f32 {
@@ -300,27 +343,23 @@ impl Trace {
             // It may have moved since.
             let near = |a: &&(Pos2, f32), b: &&(Pos2, f32)| a.0.distance_sq(at).total_cmp(&b.0.distance_sq(at));
             let (_, distance) = wave.branches.get(pin)?.iter().min_by(near)?;
+            // The light does not come to every dot of a supply.
+            distance.is_finite().then_some(())?;
             Some(wave.pins.get(pin)?.glow.eased() * wave.arrived(*distance))
         };
         self.waves.iter().filter_map(light).fold(0., f32::max)
     }
 
     /// The lights on this wire, the brightest last.
-    pub fn lights(&self, pair: &[String; 2], path: &[Pos2]) -> Vec<Light<'_>> {
+    pub fn lights(&self, pair: &[String; 2], path: &[Pos2]) -> Vec<Light> {
         let wires = self.waves.iter().filter_map(|wave| Some((wave, wave.wires.get(pair)?)));
-        let mut lights: Vec<_> = wires
+        let lit = wires.filter(|(_, wire)| wire.glow.0 > 0.);
+        let mut lights: Vec<_> = lit
             .map(|(wave, wire)| {
-                let glow = wire.glow.eased();
-                if wave.age >= REVEAL {
-                    Light { glow, spans: None }
-                } else if wire.path == path {
-                    Light { glow, spans: Some((&wire.spans, wave.radius())) }
-                } else {
-                    // It moved meanwhile, so the way along it is gone.
-                    Light { glow: glow * wave.way(), spans: None }
-                }
+                // Rounding must not leave a gap where two lights meet.
+                let radius = if wave.age >= REVEAL { f32::INFINITY } else { wave.radius() };
+                Light { glow: wire.glow.eased(), lines: wire.lines(path, radius) }
             })
-            .filter(|light| light.glow > 0.)
             .collect();
         lights.sort_by(|a, b| a.glow.total_cmp(&b.glow));
         lights
@@ -443,6 +482,10 @@ impl Trace {
                 let kept = ahead.is_some_and(|wave| wave.parts.contains_key(name));
                 more |= cover.step(kept || !alone, dt, GLOW) && alone;
             }
+            for (name, level) in &mut wave.called {
+                let kept = ahead.is_some_and(|wave| wave.called.contains_key(name));
+                more |= level.step(kept, dt, GLOW) && !kept;
+            }
             for (pair, wire) in &mut wave.wires {
                 let kept = ahead.is_some_and(|wave| wave.wires.contains_key(pair));
                 more |= wire.glow.step(kept, dt, GLOW) && !kept;
@@ -452,7 +495,10 @@ impl Trace {
             wave.age += dt;
             wave.glow.step(true, dt, GLOW);
             wave.wires.values_mut().for_each(|wire| _ = wire.glow.step(true, dt, GLOW));
-            wave.parts.values_mut().for_each(|cover| _ = cover.step(true, dt, GLOW));
+            wave.parts
+                .values_mut()
+                .chain(wave.called.values_mut())
+                .for_each(|level| _ = level.step(true, dt, GLOW));
             for pin in wave.pins.values_mut() {
                 pin.glow.step(true, dt, GLOW);
                 pin.cover.step(true, dt, GLOW);
@@ -466,6 +512,7 @@ impl Trace {
                 || wave.glow.0 > 0.
                 || wave.pins.values().any(|pin| pin.glow.0 > 0. || dark && pin.cover.0 > 0.)
                 || wave.wires.values().any(|wire| wire.glow.0 > 0.)
+                || wave.called.values().any(|level| level.0 > 0.)
                 || dark && wave.parts.values().any(|cover| cover.0 > 0.)
         });
         more
@@ -620,11 +667,15 @@ impl Trace {
         }
         let mut branches = BTreeMap::<_, Vec<_>>::new();
         for ((pin, at), distance) in r.branches.iter().zip(&distances[branch..origin]) {
-            if distance.is_finite() {
-                branches.entry(pin.clone()).or_default().push((*at, *distance));
-            }
+            branches.entry(pin.clone()).or_default().push((*at, *distance));
         }
-        Wave { target, stale: false, age: 0., extent, glow: Level(0.), pins, parts, wires, branches }
+        let mut called = BTreeMap::new();
+        if let Target::Called(pins) = &target {
+            let ids =
+                pins.iter().filter_map(|pin| pin.split_once('.')).map(|(id, _)| id).filter(|id| *id != "uno");
+            called.extend(ids.map(|id| (id.to_owned(), Level(0.))));
+        }
+        Wave { target, stale: false, age: 0., extent, glow: Level(0.), pins, parts, called, wires, branches }
     }
 }
 
@@ -905,24 +956,31 @@ mod tests {
             all.push((format!("branch {i}"), t.glow_of_branch(pin, *at)));
         }
         for (pair, path) in c.diagram.wires.iter().zip(&c.routes.paths) {
-            // Light at a few places on each wire, so its way along the wire counts too.
             let lights = t.lights(pair, path);
+            let glow = lights.last().map_or(0., |light| light.glow);
+            all.push((format!("wire {pair:?}"), glow));
+            // At a few places, so the way of the light counts too.
             for (k, s) in path.windows(2).enumerate() {
                 let light = lights.iter().filter(|light| light.reaches(s[0].lerp(s[1], 0.5)));
-                all.push((format!("wire {pair:?} {k}"), light.map(|light| light.glow).fold(0., f32::max)));
+                all.push((format!("place {pair:?} {k}"), light.map(|light| light.glow).fold(0., f32::max)));
             }
         }
         all
     }
 
-    impl Light<'_> {
+    impl Light {
         fn reaches(&self, at: Pos2) -> bool {
-            let Some((spans, radius)) = self.spans else { return true };
-            spans.iter().any(|span| {
-                let on = Rect::from_two_pos(span.a, span.b).distance_to_pos(at) < 0.1;
-                on && (span.start + span.a.distance(at)).min(span.end + span.b.distance(at)) <= radius
-            })
+            self.lines.iter().any(|[a, b]| Rect::from_two_pos(*a, *b).distance_to_pos(at) < 0.1)
         }
+
+        fn length(&self) -> f32 {
+            self.lines.iter().map(|[a, b]| a.distance(*b)).sum()
+        }
+    }
+
+    fn rest(t: &mut Trace, time: f64) {
+        let input = RawInput { time: Some(time), ..Default::default() };
+        let _ = Context::default().run(input, |ctx| t.rest(ctx));
     }
 
     #[test]
@@ -945,20 +1003,34 @@ mod tests {
         for step in 0..600 {
             let pt = places[random(places.len())];
             match random(20) {
-                0 => c.called = vec!["D3".into()],
+                0 | 5 => c.called = vec!["D3".into()],
+                4 => c.called = vec!["D4".into(), "D3".into()],
                 1 => c.called.clear(),
                 2 => c.highlight = false,
                 3 => t.changed(),
                 _ => c.highlight = true,
             }
+            let busy = random(10) == 0;
             for _ in 0..1 + random(60) {
                 // Some frames are late.
-                time += FRAME * if random(12) == 0 { 3. } else { 1. };
-                frame(&mut t, &c, time, pt);
+                let dt = FRAME * if random(12) == 0 { 3. } else { 1. };
+                time += dt;
+                if busy {
+                    rest(&mut t, time)
+                } else {
+                    frame(&mut t, &c, time, pt)
+                }
                 let after = lights(&t, &c);
                 for ((name, was), (_, now)) in before.iter().zip(&after) {
                     // The front of the light is an edge that runs along a wire. It may only switch light on.
-                    let limit = if name.starts_with("wire") && now > was { 1. } else { 0.45 };
+                    if name.starts_with("place") && now > was {
+                        continue;
+                    }
+                    // The steepest part of the way up or down.
+                    // A pin comes up with its wave and as the light arrives.
+                    let pin = name.starts_with("glow") || name.starts_with("branch");
+                    let seconds = if pin { ARRIVE / 1.3 } else { GLOW[0] };
+                    let limit = 1.5 * dt as f32 / seconds + 0.02;
                     assert!((now - was).abs() <= limit, "step {step}, {name} from {was} to {now}");
                 }
                 before = after;
@@ -1004,7 +1076,8 @@ mod tests {
                 assert_eq!((t.glow("a.A"), t.glow("uno.D2")), (1., 1.));
                 let i = c.diagram.wires.iter().position(|pair| pair.contains(&"a.A".into())).unwrap();
                 let lights = t.lights(&c.diagram.wires[i], &c.routes.paths[i]);
-                assert!(lights.iter().any(|light| light.glow == 1. && light.spans.is_none()));
+                let full = c.routes.paths[i].windows(2).map(|s| s[0].distance(s[1])).sum::<f32>();
+                assert!(lights.iter().any(|light| light.glow == 1. && (light.length() - full).abs() < 0.1));
             }
         }
     }
@@ -1064,6 +1137,85 @@ mod tests {
     }
 
     #[test]
+    fn a_wire_that_moves_keeps_the_same_share_of_its_light() {
+        let mut c = leds();
+        let (mut t, mut time) = (Trace::default(), 0.);
+        stay(&mut t, &c, &mut time, ENTER + 0.1, Some(c.diagram.parts["r"].mid));
+        let i = c.diagram.wires.iter().position(|pair| pair.contains(&"uno.D2".into())).unwrap();
+        let share = |t: &Trace, c: &Canvas| {
+            let path = &c.routes.paths[i];
+            let light = t.lights(&c.diagram.wires[i], path).pop().unwrap();
+            light.length() / path.windows(2).map(|s| s[0].distance(s[1])).sum::<f32>()
+        };
+        let before = share(&t, &c);
+        assert!((0.05..0.95).contains(&before), "{before}");
+        for pt in &mut c.routes.paths[i] {
+            pt.x += 13.;
+        }
+        let end = *c.routes.paths[i].last().unwrap();
+        c.routes.paths[i].push(end + vec2(0., 60.));
+        assert!((share(&t, &c) - before).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_part_stays_marked_when_the_code_points_at_its_other_pin() {
+        let mut c = circuit(&json!({"version":2,"parts":{"uno":"Uno Rev3","key":"Pushbutton"},
+            "layout":{"uno":[0,0],"key":[300,0]},"wires":[["key.A","uno.D2"],["key.B","uno.D3"]]}));
+        c.called = vec!["D2".into()];
+        let (mut t, mut time) = (Trace::default(), 0.);
+        stay(&mut t, &c, &mut time, 1., None);
+        c.called = vec!["D3".into()];
+        for _ in 0..144 {
+            stay(&mut t, &c, &mut time, FRAME, None);
+            assert_eq!(t.called("key"), 1.);
+        }
+        assert_eq!((t.glow("uno.D2"), t.glow("uno.D3")), (0., 1.));
+    }
+
+    #[test]
+    fn a_dot_that_the_light_does_not_reach_stays_dark() {
+        let mut c = fixture();
+        c.routes.branches.push(("a".into(), pos2(300., 300.)));
+        c.highlight = true;
+        let t = settled(&c, Some(c.diagram.pins["b"].0));
+        assert_eq!((t.glow_of_branch("a", pos2(40., 0.)), t.glow_of_branch("a", pos2(300., 300.))), (1., 0.));
+    }
+
+    #[test]
+    fn a_wire_comes_up_over_others_softly() {
+        let mut c = leds();
+        // How much of each line covers what is below it.
+        let lines = |c: &Canvas| {
+            let view = paint::View { bounds: Rect::EVERYTHING, z: 1., zero: Pos2::ZERO };
+            let output = Context::default().run(RawInput::default(), |ctx| {
+                c.render(&ctx.debug_painter(), view, None, None, None);
+            });
+            let alpha = |s: &epaint::ClippedShape| match &s.shape {
+                Shape::LineSegment { stroke, .. } => Some(stroke.color.a()),
+                Shape::Path(path) => match path.stroke.color {
+                    epaint::ColorMode::Solid(color) => Some(color.a()),
+                    epaint::ColorMode::UV(_) => None,
+                },
+                _ => None,
+            };
+            output.shapes.iter().filter_map(alpha).collect::<Vec<_>>()
+        };
+        c.routes.crosses = vec![true; c.diagram.wires.len()];
+        let solid = |lines: &[u8]| lines.iter().filter(|alpha| **alpha > 60).count();
+        let before = solid(&lines(&c));
+        let (mut t, mut time) = (Trace::default(), 0.);
+        // The first frame that shows any light.
+        while !t.waves.first().is_some_and(|wave| wave.glow.eased() > 0.) {
+            assert!(time < 1.);
+            stay(&mut t, &c, &mut time, FRAME, Some(c.diagram.parts["r"].mid));
+        }
+        c.trace = t;
+        let first = lines(&c);
+        assert_eq!(solid(&first), before);
+        assert!(first.len() > before);
+    }
+
+    #[test]
     fn dragging_and_changes_let_the_light_fade() {
         let mut c = leds();
         let mut time = 0.;
@@ -1079,8 +1231,7 @@ mod tests {
         let mut shade = t.shade();
         for _ in 0..144 {
             time += FRAME;
-            let input = RawInput { time: Some(time), ..Default::default() };
-            let _ = Context::default().run(input, |ctx| t.rest(ctx));
+            rest(&mut t, time);
             assert!(shade - t.shade() < 0.06 && t.shade() <= shade);
             shade = t.shade();
         }

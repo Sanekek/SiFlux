@@ -296,6 +296,27 @@ pub(super) fn darker(p: &Painter, shade: f32) -> Painter {
     p
 }
 
+/// Draws the lit lines of one wire.
+fn lit_lines(p: &Painter, lines: &[[Pos2; 2]], stroke: Stroke) {
+    for line in lines {
+        p.line_segment(*line, stroke);
+    }
+    // They meet with butt caps; fill the outer notch at turns.
+    let ends = || {
+        lines
+            .iter()
+            .filter(|[a, b]| a != b)
+            .flat_map(|&[a, b]| [(a, (b - a).normalized()), (b, (a - b).normalized())])
+    };
+    for (i, (at, dir)) in ends().enumerate() {
+        for (other, other_dir) in ends().take(i) {
+            if at.distance(other) < 0.01 && dir.dot(other_dir) > -0.999 {
+                p.rect_filled(Rect::from_center_size(at, Vec2::splat(stroke.width)), 0., stroke.color);
+            }
+        }
+    }
+}
+
 fn shift_hue(color: Color32, degrees: f32) -> Color32 {
     let [r, g, b, a] = color.to_srgba_unmultiplied();
     let (r, g, b) = (r as f32 / 255., g as f32 / 255., b as f32 / 255.);
@@ -429,58 +450,33 @@ impl Canvas {
                 }
                 let points: Vec<_> = path.iter().map(|&pt| view.point(pt)).collect();
                 let mut color = self.colors.pins[&pair[0]].color();
-                if overlay.is_some() || routes.crosses.get(index).copied().unwrap_or(true) {
-                    let glow = lights.last().filter(|_| !marked).map_or(1., |light| light.glow);
-                    let gap = Stroke::new(crate::canvas::route::CROSSING_GAP * z, PAPER.gamma_multiply(glow));
-                    p.add(Shape::line(points.clone(), gap));
+                let crosses = overlay.is_some() || routes.crosses.get(index).copied().unwrap_or(true);
+                let gap = crate::canvas::route::CROSSING_GAP * z;
+                if !highlight || marked {
+                    if crosses {
+                        p.add(Shape::line(points.clone(), Stroke::new(gap, PAPER)));
+                    }
+                    if ghosts {
+                        p.add(Shape::line(points.clone(), Stroke::new(4.8 * z, review::REMOVED)));
+                        p.add(Shape::line(points.clone(), Stroke::new(2. * z, PAPER)));
+                        color = color.gamma_multiply(0.2);
+                    } else if changed {
+                        p.add(Shape::line(points.clone(), Stroke::new(4.8 * z, review::ADDED)));
+                    } else if pending {
+                        p.add(Shape::line(points.clone(), Stroke::new(4. * z, color.gamma_multiply(0.35))));
+                    }
+                    p.add(Shape::line(points, Stroke::new(2. * z, dim(color))));
                 }
-                if ghosts {
-                    p.add(Shape::line(points.clone(), Stroke::new(4.8 * z, review::REMOVED)));
-                    p.add(Shape::line(points.clone(), Stroke::new(2. * z, PAPER)));
-                    color = color.gamma_multiply(0.2);
-                } else if changed {
-                    p.add(Shape::line(points.clone(), Stroke::new(4.8 * z, review::ADDED)));
-                } else if pending {
-                    p.add(Shape::line(points.clone(), Stroke::new(4. * z, color.gamma_multiply(0.35))));
-                }
-                p.add(Shape::line(points.clone(), Stroke::new(2. * z, dim(color))));
                 for light in lights {
-                    let stroke = Stroke::new((2. + 1.2 * light.glow) * z, lit(color, light.glow));
-                    let Some((spans, radius)) = light.spans else {
-                        p.add(Shape::line(points.clone(), stroke));
-                        continue;
-                    };
-                    let mut ends = Vec::new();
-                    for span in spans {
-                        let len = span.a.distance(span.b);
-                        let left = (radius - span.start).max(0.);
-                        let right = (radius - span.end).max(0.);
-                        let a = view.point(span.a);
-                        let b = view.point(span.b);
-                        if left + right >= len {
-                            p.line_segment([a, b], stroke);
-                            ends.push((a, (b - a) / len));
-                            ends.push((b, (a - b) / len));
-                        } else {
-                            if left > 0. {
-                                p.line_segment([a, a.lerp(b, left / len)], stroke);
-                                ends.push((a, (b - a) / len));
-                            }
-                            if right > 0. {
-                                p.line_segment([b, b.lerp(a, right / len)], stroke);
-                                ends.push((b, (a - b) / len));
-                            }
-                        }
+                    // It first comes up over the wires that it crosses, then the gaps beside it open.
+                    let up = (light.glow * 4.).min(1.);
+                    let open = ((light.glow - 0.25) * 2.).clamp(0., 1.);
+                    let lines: Vec<_> = light.lines.iter().map(|line| line.map(|at| view.point(at))).collect();
+                    if crosses && open > 0. {
+                        lit_lines(p, &lines, Stroke::new(gap, PAPER.gamma_multiply(open)));
                     }
-                    // Spans meet with butt caps; fill the outer notch at turns.
-                    for (i, &(at, dir)) in ends.iter().enumerate() {
-                        for &(other, other_dir) in &ends[..i] {
-                            if at.distance(other) < 0.01 && dir.dot(other_dir) > -0.999 {
-                                let square = Rect::from_center_size(at, Vec2::splat(stroke.width));
-                                p.rect_filled(square, 0., stroke.color);
-                            }
-                        }
-                    }
+                    let color = lit(color, light.glow).gamma_multiply(up);
+                    lit_lines(p, &lines, Stroke::new((2. + 1.2 * light.glow) * z, color));
                 }
             }
         }

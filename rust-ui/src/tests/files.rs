@@ -275,7 +275,7 @@ fn a_removed_file_comes_back_where_it_was() {
     app.project = project;
     app.remove_file("extra.h");
     app.replace(Project::new("Sketch"), false).unwrap();
-    assert!(app.removed.is_none());
+    assert!(app.undo.is_none());
     app.remove_file("Untitled.ino");
     assert!(app.project.files.contains_key("Untitled.ino"));
 }

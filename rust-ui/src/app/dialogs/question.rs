@@ -1,6 +1,6 @@
 //! What windows that ask something have in common.
 use super::icon::Icon;
-use crate::theme::{INK, MUTED, dialog_button, dialog_footer, fit_label, rgb};
+use crate::theme::{FIELD, INK, MUTED, SEP, dialog_button, dialog_footer, fit_label, rgb};
 use eframe::egui::*;
 
 /// The title with its icon, and below it what there is to know.
@@ -13,6 +13,22 @@ pub(super) fn question(ui: &mut Ui, icon: Icon, title: &str, body: impl FnOnce(&
         ui.label(RichText::new(title).size(14.).color(INK));
     });
     Frame::NONE.inner_margin(Margin { left: 27, ..Default::default() }).show(ui, body);
+}
+
+/// Rows in a frame. Many of them scroll.
+pub(super) fn list<T>(ui: &mut Ui, items: &[T], mut show: impl FnMut(&mut Ui, &T)) {
+    Frame::NONE.fill(FIELD).stroke(SEP).corner_radius(3).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.;
+        ScrollArea::vertical().max_height(220.).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for (row, item) in items.iter().enumerate() {
+                if row > 0 {
+                    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), SEP);
+                }
+                Frame::NONE.inner_margin(Margin::symmetric(11, 6)).show(ui, |ui| show(ui, item));
+            }
+        });
+    });
 }
 
 /// One paragraph of a question.

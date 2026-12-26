@@ -4,6 +4,7 @@ mod clash;
 mod close;
 mod external;
 mod icon;
+mod library;
 mod name;
 mod question;
 
@@ -13,7 +14,7 @@ use crate::{
     assistant::{keys, provider::Provider},
     device::{board_picker, ports, program, serial, upload},
     editor::{Editor, FONT_SIZES, TAB_WIDTHS},
-    libraries::catalog,
+    libraries::{Finding, catalog},
     licenses, more_boards,
     project::{Snapshot, picker, store},
     run::history,
@@ -57,18 +58,12 @@ pub enum Dialog {
     Proposal(String),
     CircuitDiff,
     Review(Project, Project, String),
-    /// Typing into an original library file: make it editable first.
-    EditLibrary {
-        key: String,
-        text: String,
-        quiet: bool,
-    },
-    RemoveLibrary(String),
-    RevertLibrary(String),
+    /// A library, its changed files and how much changed in each.
+    RevertLibrary(String, Vec<(String, String)>),
     /// A library folder or archive that needs a look before it is added.
     ConfirmLibrary {
         path: std::path::PathBuf,
-        questions: Vec<String>,
+        findings: Vec<Finding>,
     },
     /// Verified catalog downloads that need a look before they are added.
     ConfirmDownload(catalog::Fetched),
@@ -108,6 +103,18 @@ impl Dialog {
     pub fn save(project: &Project, after: Then) -> Self {
         Self::Save(Name::all(project.name.clone()), after)
     }
+    /// Questions, which choose their own width.
+    fn asks(&self) -> bool {
+        matches!(
+            self,
+            Self::Close(_)
+                | Self::Replace(..)
+                | Self::Clash(_)
+                | Self::RevertLibrary(..)
+                | Self::ConfirmLibrary { .. }
+                | Self::ConfirmDownload(_)
+        )
+    }
     /// Dialogs that paint their own title bar and choose their own width.
     fn draws_header(&self) -> bool {
         matches!(
@@ -139,7 +146,7 @@ impl App {
             || Frame::popup(&ctx.style()).inner_margin(0).corner_radius(4).fill(theme::PANEL).stroke(theme::SEP);
         let mut modal = Modal::new(Id::new("confirm"));
         modal = match &dialog {
-            Dialog::Close(_) | Dialog::Replace(..) | Dialog::Clash(_) => modal.frame(popup().inner_margin(16)),
+            _ if dialog.asks() => modal.frame(popup().inner_margin(16)),
             Dialog::Open(_) => modal.frame(Frame::popup(&ctx.style()).inner_margin(20).corner_radius(3)),
             _ if dialog.draws_header() => modal.frame(popup()),
             _ => modal,
@@ -158,19 +165,34 @@ impl App {
     fn dialog_body(&mut self, ui: &mut Ui, dialog: &mut Dialog) -> bool {
         let ctx = ui.ctx().clone();
         let mut keep = true;
-        if !matches!(dialog, Dialog::Close(_) | Dialog::Replace(..) | Dialog::Clash(_) | Dialog::Open(_))
-            && !dialog.draws_header()
-        {
+        if !dialog.asks() && !matches!(dialog, Dialog::Open(_)) && !dialog.draws_header() {
             ui.set_width(510.);
         }
         match dialog {
             Dialog::Close(error) => return self.close_dialog(ui, &ctx, error),
             Dialog::Replace(to, error) => return self.switch_dialog(ui, to, error),
-            Dialog::EditLibrary { .. }
-            | Dialog::RemoveLibrary(_)
-            | Dialog::RevertLibrary(_)
-            | Dialog::ConfirmDownload(_)
-            | Dialog::ConfirmLibrary { .. } => return self.library_dialog(ui, dialog),
+            Dialog::RevertLibrary(dir, changes) => return self.revert_dialog(ui, dir, changes),
+            Dialog::ConfirmLibrary { path, findings } => {
+                let name =
+                    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into());
+                let answer = library::unusual(ui, &format!("{name} is unusual for a library"), findings);
+                if answer == Some(true) {
+                    self.read_library(&ctx, path.clone(), true);
+                }
+                return answer.is_none();
+            }
+            Dialog::ConfirmDownload(fetched) => {
+                let name = fetched.imported.first().map_or("This", |i| &i.library.name);
+                let title = match fetched.imported.len() {
+                    ..=1 => format!("{name} is unusual for a library"),
+                    _ => format!("Check {name} and the libraries it needs"),
+                };
+                let answer = library::unusual(ui, &title, &fetched.findings);
+                if answer == Some(true) {
+                    self.install_download(std::mem::take(&mut fetched.imported));
+                }
+                return answer.is_none();
+            }
             Dialog::Info(title, body) => {
                 ui.heading(*title);
                 ui.label(*body);

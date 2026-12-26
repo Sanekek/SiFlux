@@ -41,6 +41,15 @@ pub fn tab_label(key: &str) -> String {
     }
 }
 
+/// Whether a tab shows a file or a comparison of a library.
+pub fn is_tab_of(tab: &str, dir: &str) -> bool {
+    tab.strip_prefix(COMPARE)
+        .unwrap_or(tab)
+        .strip_prefix(PREFIX)
+        .and_then(|rest| rest.strip_prefix(dir))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 /// A comparison tab stays open while its library has an editable copy and an original.
 pub fn valid(project: &crate::Project, key: &str) -> bool {
     target(key)
@@ -215,7 +224,7 @@ impl App {
         };
         let (rows, patch) = (view.rows.clone(), view.patch.clone());
         let (added, removed, files, widest) = (view.added, view.removed, view.files, view.widest);
-        let label = self.library_name(&dir);
+        let label = self.project.library(&dir).map_or_else(|| dir.to_owned(), super::Library::label);
 
         // Toolbar: what is compared, totals and actions.
         let bar = Rect::from_min_size(area.min, vec2(area.width(), 38.));
@@ -240,7 +249,7 @@ impl App {
             }
         } else if button(ui, "Revert all…", 104., false) {
             let dir = dir.clone();
-            action = Some(Box::new(move |app| app.dialog = Some(crate::Dialog::RevertLibrary(dir))));
+            action = Some(Box::new(move |app| app.ask_revert(&dir)));
         }
         if button(ui, "Copy patch", 96., false) {
             ui.ctx().copy_text((*patch).clone());

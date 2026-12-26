@@ -80,6 +80,12 @@ pub enum Side {
     Added,
 }
 
+/// How many lines changed. One that was replaced counts once.
+pub fn changed(lines: &[Line]) -> usize {
+    let blocks = lines.split(|line| line.side == Side::Same).map(counts);
+    blocks.map(|(added, removed)| added.max(removed)).sum()
+}
+
 /// One displayed line. Numbers count from 1. `text` excludes the line ending.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Line<'a> {

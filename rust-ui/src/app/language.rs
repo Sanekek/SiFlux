@@ -314,10 +314,14 @@ impl App {
     fn apply_edits(&mut self, edits: Edits) -> Option<usize> {
         let mut changes = Vec::new();
         for (file, edits) in edits {
-            let read_only = split_key(&file)
-                .is_some_and(|(dir, _)| self.project.library(dir).is_none_or(|library| library.edited.is_none()));
-            if read_only {
-                self.notice = "This library is read-only. Choose Edit for this project first.".into();
+            // A change to the file that is shown makes a copy, like typing there.
+            let original = file != self.active
+                && split_key(&file).is_some_and(|(dir, _)| {
+                    self.project.library(dir).is_none_or(|library| library.edited.is_none())
+                });
+            if original {
+                self.notice =
+                    "This also changes an original library. Choose Edit for this project there first.".into();
                 return None;
             }
             let text = self.project.text(&file)?.clone();

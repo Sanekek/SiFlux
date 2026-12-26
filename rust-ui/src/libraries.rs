@@ -6,7 +6,7 @@ pub mod compare;
 mod view;
 pub(crate) mod zip;
 
-use crate::Result;
+use crate::{Result, project::diff};
 use embedded_lab::{
     library::{self as engine, Kind},
     platform::{Dir, open_file},
@@ -19,7 +19,7 @@ use std::{
     sync::Arc,
 };
 
-pub use compare::{COMPARE, tab_label};
+pub use compare::{COMPARE, is_tab_of, tab_label};
 pub use view::Pane;
 pub(crate) use view::{Action, FROM_CATALOG, FROM_FOLDER, FROM_ZIP, add_menu};
 pub(crate) use zip::read_archive;
@@ -115,6 +115,19 @@ impl Library {
         out.extend(edited.keys().filter(|p| !original.contains_key(*p)).map(|p| (p.clone(), Change::Added)));
         out.sort();
         out
+    }
+    /// The changed files, and how much changed in each.
+    pub fn amounts(&self) -> Vec<(String, String)> {
+        let (Some(edited), Some(original)) = (&self.edited, &self.original) else { return vec![] };
+        let amount = |path: &str, change| match change {
+            Change::Added => "new file".into(),
+            Change::Removed => "deleted".into(),
+            Change::Modified => match diff::changed(&diff::lines(&original[path], &edited[path])) {
+                1 => "1 line".into(),
+                n => format!("{n} lines"),
+            },
+        };
+        self.changes().into_iter().map(|(path, change)| (path.clone(), amount(&path, change))).collect()
     }
     pub fn status(&self) -> Status {
         match (&self.edited, &self.original) {
@@ -298,14 +311,20 @@ pub fn imported(folder_name: &str, files: BTreeMap<String, String>, skipped: usi
     Ok(Imported { library: Library { dir, name, version, base, edited: None, original }, skipped, warnings })
 }
 
-/// Starts every question about an include. The trust prompt shows the same ones before a build.
-pub(crate) const REVIEW: &str = "Review before building: ";
+/// Something about a library that the user should look at before it is kept.
+#[derive(Debug, PartialEq)]
+pub struct Finding {
+    pub what: String,
+    pub means: &'static str,
+    /// It is about an include. The trust prompt shows the same ones before a build.
+    pub include: bool,
+}
 
-/// Result of reading a folder or archive: a library, or questions the user answers once before it is kept.
+/// Result of reading a folder or archive: a library, or what to ask about once before it is kept.
 #[derive(Debug)]
 pub enum Reading {
     Ready(Imported),
-    Confirm(Vec<String>),
+    Confirm(Vec<Finding>),
 }
 
 pub(crate) fn size(bytes: usize) -> String {
@@ -455,49 +474,53 @@ pub fn read_folder(path: &Path, force: bool) -> Result<Reading> {
     let mut w = Walk::new(force);
     walk(&dir, "", 0, &mut w)?;
     if w.visited > MANY_ENTRIES && !force {
-        return Ok(Reading::Confirm(vec![format!(
-            "This folder has more than {MANY_ENTRIES} entries. Make sure you chose the library itself, not a parent folder."
-        )]));
+        return Ok(Reading::Confirm(vec![Finding {
+            what: format!("More than {MANY_ENTRIES} files and folders"),
+            means: "Check that you chose the library itself, not a folder around it.",
+            include: false,
+        }]));
     }
     finish(&folder_name, w)
 }
 
 /// Validate what was read and collect everything the user should look at first.
 fn finish(folder_name: &str, w: Walk) -> Result<Reading> {
-    let mut questions = Vec::new();
+    let mut findings = Vec::new();
+    let mut find = |what: String, means| findings.push(Finding { what, means, include: false });
     let total: usize = w.files.values().map(String::len).sum();
     let mut large: Vec<_> = w.files.iter().filter(|(_, t)| t.len() > engine::LARGE_FILE).collect();
     large.sort_by_key(|(_, t)| std::cmp::Reverse(t.len()));
-    if let Some((path, text)) = large.first() {
-        let more = match large.len() - 1 {
-            0 => String::new(),
-            n => format!(" and {n} more"),
-        };
-        questions.push(format!(
-            "{path} is {}{more}. Very large files make saving slower and may be slow to open in the editor.",
-            size(text.len())
-        ));
+    match large[..] {
+        [] => {}
+        [(path, text)] => {
+            find(format!("{path} is {}", size(text.len())), "Saving and opening it can be slow.");
+        }
+        [(path, text), ref more @ ..] => find(
+            format!("{path} is {}, and {} more are large", size(text.len()), more.len()),
+            "Saving and opening them can be slow.",
+        ),
     }
     if total > engine::LARGE_LIBRARY {
-        questions
-            .push(format!("The library has {} of text. Each project that edits it keeps a copy.", size(total)));
+        find(format!("{} of text", size(total)), "Each project that edits it keeps a copy.");
     }
     if w.files.len() > engine::MANY_FILES {
-        questions.push(format!("The library has {} files.", w.files.len()));
+        find(format!("{} files", w.files.len()), "Check that you chose the library itself.");
     }
-    if let Some(first) = w.converted.first() {
-        let (subject, them) = match w.converted.len() - 1 {
-            0 => (format!("{first} is"), "it"),
-            1 => (format!("{first} and 1 more file are"), "them"),
-            n => (format!("{first} and {n} more files are"), "them"),
-        };
-        questions.push(format!(
-            "{subject} not UTF-8. SiFlux will read {them} as Latin-1 and save {them} as UTF-8, which changes non-ASCII bytes in string literals."
-        ));
+    match &w.converted[..] {
+        [] => {}
+        [path] => find(format!("{path} is not UTF-8"), "Special characters in its texts can change."),
+        [path, more @ ..] => find(
+            format!("{path} and {} more are not UTF-8", more.len()),
+            "Special characters in their texts can change.",
+        ),
     }
     let imported = imported(folder_name, w.files, w.skipped)?;
-    questions.extend(imported.warnings.iter().map(|w| format!("{REVIEW}{w}")));
-    if questions.is_empty() || w.force { Ok(Reading::Ready(imported)) } else { Ok(Reading::Confirm(questions)) }
+    findings.extend(imported.warnings.iter().map(|what| Finding {
+        what: what.clone(),
+        means: "SiFlux shows it again before the first build.",
+        include: true,
+    }));
+    if findings.is_empty() || w.force { Ok(Reading::Ready(imported)) } else { Ok(Reading::Confirm(findings)) }
 }
 
 #[cfg(test)]
@@ -579,7 +602,7 @@ mod tests {
             Reading::Confirm(questions) => panic!("unexpected questions {questions:?}"),
         };
         let questions = |path: &Path| match read_folder(path, false).unwrap() {
-            Reading::Confirm(questions) => questions.join("\n"),
+            Reading::Confirm(findings) => findings.into_iter().map(|f| f.what).collect::<Vec<_>>().join("\n"),
             Reading::Ready(_) => panic!("expected questions"),
         };
         let read = ready(&root.join("Servo-1.2.2"), false);
@@ -603,11 +626,11 @@ mod tests {
 
         // Unusual content asks once, and the answer keeps everything.
         fs::write(lib.join("src/latin1.h"), [b'/', b'/', 0xa9, b'\n']).unwrap();
-        assert!(questions(&lib).contains("src/latin1.h is not UTF-8. SiFlux will read it as Latin-1"));
+        assert!(questions(&lib).contains("src/latin1.h is not UTF-8"));
         assert_eq!(ready(&lib, true).library.files().unwrap()["src/latin1.h"].as_str(), "//©\n");
         fs::remove_file(lib.join("src/latin1.h")).unwrap();
         fs::write(lib.join("src/leak.cpp"), "#include \"/etc/passwd\"\n").unwrap();
-        assert!(questions(&lib).contains("Review before building: src/leak.cpp: includes the absolute path"));
+        assert!(questions(&lib).contains("src/leak.cpp: includes the absolute path"));
         assert_eq!(ready(&lib, true).warnings.len(), 1);
         fs::remove_file(lib.join("src/leak.cpp")).unwrap();
         fs::write(lib.join("src/fonts.c"), "x".repeat(engine::LARGE_FILE + 1)).unwrap();

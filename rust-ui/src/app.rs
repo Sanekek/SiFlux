@@ -6,6 +6,7 @@ pub mod pins;
 pub mod preferences;
 pub mod preview;
 pub mod session;
+pub mod undo;
 
 use crate::{
     Result,
@@ -86,20 +87,6 @@ impl FileClipboard {
     }
 }
 
-/// A file that can come back, and where it was open.
-pub struct Removed {
-    name: String,
-    text: String,
-    tab: Option<usize>,
-    active: bool,
-}
-
-impl Removed {
-    fn notice(&self) -> String {
-        format!("Removed {}.", self.name)
-    }
-}
-
 pub struct App {
     pub panes: shell::Panes,
     pub agent: Agent,
@@ -147,8 +134,7 @@ pub struct App {
     pub confirm_hardware: bool,
     pub restart: bool,
     pub undo_review: Option<(Project, Project)>,
-    /// The file that was removed last.
-    pub removed: Option<Removed>,
+    pub undo: Option<undo::Undo>,
     pub palette: Option<shell::palette::Palette>,
     pub last_wiring: Option<Box<canvas::Review>>,
     pub bridge: Bridge,
@@ -202,7 +188,7 @@ impl App {
             restart: false,
 
             undo_review: None,
-            removed: None,
+            undo: None,
             palette: None,
             last_wiring: None,
             bridge: Default::default(),
@@ -290,49 +276,6 @@ impl App {
         let result = result.and_then(|()| self.save_session());
         self.report(result);
     }
-    /// Takes a file out of the project. The status bar says so and offers to undo it.
-    pub fn remove_file(&mut self, name: &str) {
-        if !self.project.is_free(name) {
-            return;
-        }
-        let Some(text) = self.project.files.remove(name) else { return };
-        let tab = self.panes.tabs.iter().position(|tab| tab == name);
-        self.panes.tabs.retain(|tab| tab != name);
-        self.panes.clear_selection();
-        self.clear_cut(name);
-        let active = self.active == name;
-        if active {
-            self.active = self.project.main();
-        }
-        self.edited_here();
-        let removed = Removed { name: name.into(), text, tab, active };
-        self.editor.notice.clear();
-        self.notice = removed.notice();
-        self.removed = Some(removed);
-    }
-    /// While the status bar still says that the file is gone.
-    pub fn can_undo_removal(&self) -> bool {
-        self.editor.notice.is_empty() && self.removed.as_ref().is_some_and(|file| file.notice() == self.notice)
-    }
-    pub fn undo_removal(&mut self) {
-        let Some(file) = self.removed.take() else { return };
-        match self.project.with_copy(&file.name, &file.text) {
-            Ok(project) => self.project = project,
-            Err(e) => {
-                self.notice = e.to_string();
-                return;
-            }
-        }
-        if let Some(at) = file.tab {
-            self.panes.tabs.insert(at.min(self.panes.tabs.len()), file.name.clone());
-        }
-        self.panes.clear_selection();
-        self.notice = format!("Restored {}.", file.name);
-        if file.active {
-            self.active = file.name;
-        }
-        self.edited_here();
-    }
     pub fn clear_cut(&mut self, name: &str) {
         if matches!(&self.file_clipboard, Some(FileClipboard::Cut(old)) if old == name) {
             self.file_clipboard = None;
@@ -383,7 +326,7 @@ impl App {
         self.project = p;
         self.edited();
         self.undo_review = None;
-        self.removed = None;
+        self.undo = None;
         Ok(())
     }
     /// Shows the side panel that fits a project that was just opened.

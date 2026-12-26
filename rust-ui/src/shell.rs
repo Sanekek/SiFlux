@@ -569,7 +569,7 @@ impl App {
             let body = self.changes_bar(ui, body);
             let mut source = pane(ui, body, "source");
             let tab = self.active.clone();
-            if let Some(typed) = self.code(&mut source, &tab, false) {
+            if let Some(typed) = self.code(&mut source, &tab) {
                 self.typed(&tab, typed);
             }
             if self.monitor.sample.ready && self.stale() {
@@ -648,7 +648,7 @@ impl App {
         let small = |line: &str, color| p.layout_no_wrap(line.to_owned(), FontId::monospace(12.), color);
         let line = if self.editor.notice.is_empty() { &self.notice } else { &self.editor.notice };
         ui.interact(status, ui.id().with("status"), Sense::hover()).on_hover_text(line);
-        let undo = self.can_undo_removal().then(|| small("Undo", SIM));
+        let undo = self.can_undo().then(|| small("Undo", SIM));
         let beside = undo.as_ref().map_or(0., |label| label.size().x + 12.);
         let font = FontId::monospace(12.);
         let line = if undo.is_some() { &fit_label(&p, line, &font, status.width() - beside) } else { line };
@@ -657,9 +657,9 @@ impl App {
         let at = status.left_center() - vec2(0., notice.size().y / 2.);
         p.galley(at, notice, MUTED);
         if let Some(label) = undo
-            && link(ui, &p, at + vec2(width - label.size().x, 0.), "Undo", SIM, "Bring the file back")
+            && link(ui, &p, at + vec2(width - label.size().x, 0.), "Undo", SIM, "Undo this")
         {
-            self.undo_removal();
+            self.undo();
         }
         const GAP: f32 = 50.;
         const EXTERNAL: &str = "External apps on";

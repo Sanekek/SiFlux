@@ -104,7 +104,7 @@ impl App {
                 }
                 let dir = l.dir.clone();
                 if matches!(status, Status::Edited(_)) && item(ui, "Revert all to original…", "", true, 0.) {
-                    *action = Some(Box::new(move |app, _| app.dialog = Some(Dialog::RevertLibrary(dir))));
+                    *action = Some(Box::new(move |app, _| app.ask_revert(&dir)));
                 }
                 if item(ui, "Copy name and version", "", true, 0.) {
                     let label = l.label();
@@ -113,8 +113,8 @@ impl App {
                 }
                 separator(ui);
                 let dir = l.dir.clone();
-                if item(ui, "Remove from project…", "", true, 0.) {
-                    *action = Some(Box::new(move |app, _| app.dialog = Some(Dialog::RemoveLibrary(dir))));
+                if item(ui, "Remove from project", "", true, 0.) {
+                    *action = Some(Box::new(move |app, _| app.remove_library(&dir)));
                 }
             });
         });

@@ -7,7 +7,7 @@ use crate::{
     theme::*,
 };
 use eframe::egui::*;
-use std::{collections::BTreeSet, path::PathBuf, sync::Arc, thread::JoinHandle};
+use std::{collections::BTreeSet, path::PathBuf, thread::JoinHandle};
 
 const ROW: f32 = 30.;
 pub(crate) const FROM_CATALOG: &str = "Add library…";
@@ -24,10 +24,8 @@ pub(crate) type Action = Box<dyn FnOnce(&mut App, &Context)>;
 pub struct Pane {
     chooser: Option<folder::Request>,
     job: Option<JoinHandle<Result<(PathBuf, Reading), String>>>,
-    expanded: BTreeSet<String>,
+    pub(crate) expanded: BTreeSet<String>,
     collapsed: bool,
-    /// Skip the confirmation when typing into an original library file.
-    pub quiet_edits: bool,
     /// Bumped on every project edit so cached comparisons know to rebuild.
     pub revision: u64,
     pub(crate) compare: Option<compare::View>,
@@ -66,21 +64,6 @@ fn file_glyph(p: &Painter, center: Pos2, color: Color32) {
     ));
 }
 
-fn lock_glyph(p: &Painter, center: Pos2) {
-    let stroke = Stroke::new(1.1_f32, MUTED);
-    let body = Rect::from_center_size(center + vec2(0., 2.), vec2(8., 6.));
-    p.rect_stroke(body, 1., stroke, StrokeKind::Inside);
-    p.add(Shape::line(
-        vec![
-            body.left_top() + vec2(1.5, 0.),
-            center + vec2(-2.5, -3.5),
-            center + vec2(2.5, -3.5),
-            body.right_top() - vec2(1.5, 0.),
-        ],
-        stroke,
-    ));
-}
-
 fn status_text(status: Status) -> (String, Color32) {
     match status {
         Status::Original => ("Original".into(), MUTED),
@@ -89,17 +72,6 @@ fn status_text(status: Status) -> (String, Color32) {
         Status::EditedUnknown => ("Edited".into(), AMBER),
         Status::Missing => ("Missing".into(), rgb(0xf0b4b6)),
     }
-}
-
-fn question_list(ui: &mut Ui, questions: &[String]) {
-    ScrollArea::vertical().max_height(220.).auto_shrink([false, true]).show(ui, |ui| {
-        for question in questions {
-            ui.horizontal_top(|ui| {
-                ui.label(RichText::new("•").color(AMBER));
-                ui.add(Label::new(RichText::new(question).color(INK)).wrap());
-            });
-        }
-    });
 }
 
 /// Where a library can come from. The Libraries panel is itself the catalog, so it leaves that out.
@@ -169,9 +141,9 @@ impl App {
             let result = job.join().unwrap_or_else(|_| Err("Library import stopped unexpectedly".into()));
             let added = result.map_err(Into::into).and_then(|(path, reading)| match reading {
                 Reading::Ready(imported) => self.install_library(imported),
-                Reading::Confirm(questions) => {
+                Reading::Confirm(findings) => {
                     self.notice.clear();
-                    self.dialog = Some(Dialog::ConfirmLibrary { path, questions });
+                    self.dialog = Some(Dialog::ConfirmLibrary { path, findings });
                     Ok(())
                 }
             });
@@ -266,18 +238,22 @@ impl App {
     }
 
     pub(crate) fn make_editable(&mut self, dir: &str) {
-        let Some(library) = self.project.library_mut(dir) else { return };
-        match library.make_editable() {
-            Ok(true) => {
-                self.notice = format!(
-                    "{} is now editable in this project. Other projects keep the original.",
-                    library.label()
-                );
-                self.edited();
-            }
-            Ok(false) => {}
-            Err(e) => self.notice = e.to_string(),
+        if self.copy_library(dir) {
+            self.library_copied(dir);
         }
+    }
+
+    /// Gives the project its own copy of a library, unless it has one.
+    pub(crate) fn copy_library(&mut self, dir: &str) -> bool {
+        let Some(library) = self.project.library_mut(dir) else { return false };
+        let copied = library.make_editable();
+        if matches!(copied, Ok(true)) {
+            self.edited();
+        }
+        copied.unwrap_or_else(|e| {
+            self.notice = e.to_string();
+            false
+        })
     }
 
     pub(crate) fn revert_file(&mut self, dir: &str, path: &str) {
@@ -362,7 +338,7 @@ impl App {
                         text(&p, y + vec2(56., 0.), Align2::LEFT_CENTER, &name, 13., rgb(0xc7c9cc));
                         text(&p, rect.right_center() - vec2(10., 0.), Align2::RIGHT_CENTER, &status, 11., color);
                         let res = res.on_hover_text(match library.status() {
-                            Status::Original => "Original, read-only. Shared with other projects.",
+                            Status::Original => "Original. Shared with other projects.",
                             Status::Edited(_) => "Editable copy kept in this project",
                             Status::EditedUnknown => {
                                 "Editable copy kept in this project. The original is not in this sketchbook."
@@ -400,7 +376,7 @@ impl App {
                             if item(ui, "Revert all to original…", "", edited, 0.) {
                                 let dir = dir.clone();
                                 action =
-                                    Some(Box::new(move |app, _| app.dialog = Some(Dialog::RevertLibrary(dir))));
+                                    Some(Box::new(move |app, _| app.ask_revert(&dir)));
                             }
                             separator(ui);
                             if item(ui, "Show in Libraries", "", true, 0.) {
@@ -410,10 +386,10 @@ impl App {
                             if item(ui, "Copy name and version", "", true, 0.) {
                                 ui.ctx().copy_text(label.clone());
                             }
-                            if item(ui, "Remove from project…", "", true, 0.) {
+                            if item(ui, "Remove from project", "", true, 0.) {
                                 let dir = dir.clone();
                                 action =
-                                    Some(Box::new(move |app, _| app.dialog = Some(Dialog::RemoveLibrary(dir))));
+                                    Some(Box::new(move |app, _| app.remove_library(&dir)));
                             }
                         });
                     }
@@ -421,11 +397,7 @@ impl App {
                         let Some(library) = self.project.library(dir) else { continue };
                         let editable = library.edited.is_some();
                         let changed = library.file_changed(path);
-                        if editable {
-                            file_glyph(&p, y + vec2(76., 0.), INK);
-                        } else {
-                            lock_glyph(&p, y + vec2(76., 0.));
-                        }
+                        file_glyph(&p, y + vec2(76., 0.), if editable { INK } else { MUTED });
                         let room = rect.width() - 90. - 18.;
                         let label = fit_label(&p, path, &FontId::monospace(12.), room);
                         let color = if selected {
@@ -483,7 +455,7 @@ impl App {
         let p = ui.painter();
         p.rect_filled(banner, 0., rgb(0x1c1d20));
         p.hline(banner.x_range(), banner.bottom() - 0.5, SEP);
-        let state = if editable { "Edited for this project" } else { "Original · read-only" };
+        let state = if editable { "Edited for this project" } else { "Original" };
         let mut x = banner.right() - 8.;
         let mut button = |ui: &mut Ui, label: &str, width: f32, enabled: bool| {
             let r = Rect::from_min_size(pos2(x - width, banner.top() + 5.), vec2(width, 24.));
@@ -520,39 +492,19 @@ impl App {
             }
             return;
         }
-        let Some(typed) = self.code(&mut source, &active, !editable) else { return };
-        if editable {
-            self.typed(&active, typed);
-        } else if self.libraries.quiet_edits {
-            self.apply_library_edit(&active, typed.text);
+        let Some(typed) = self.code(&mut source, &active) else { return };
+        self.typed(&active, typed);
+    }
+
+    /// Reverts a library, but first shows what gets lost, if anything.
+    pub(crate) fn ask_revert(&mut self, dir: &str) {
+        let Some(library) = self.project.library(dir) else { return };
+        let changes = library.amounts();
+        if changes.is_empty() {
+            self.revert_library(dir);
         } else {
-            self.dialog = Some(Dialog::EditLibrary { key: active.clone(), text: typed.text, quiet: false });
+            self.dialog = Some(Dialog::RevertLibrary(dir.into(), changes));
         }
-    }
-
-    /// Make the library editable and apply a pending edit from a read-only tab.
-    pub(crate) fn apply_library_edit(&mut self, tab: &str, text: String) {
-        let Some((dir, path)) = split_key(tab) else { return };
-        self.make_editable(dir);
-        if let Some(files) = self.project.library_mut(dir).and_then(|l| l.edited.as_mut()) {
-            files.insert(path.into(), Arc::new(text));
-            self.edited();
-        }
-    }
-
-    pub(crate) fn remove_library(&mut self, dir: &str) {
-        let Some(at) = self.project.libraries.iter().position(|l| l.dir == dir) else { return };
-        let library = self.project.libraries.remove(at);
-        let prefix = key(dir, "");
-        let whole = compare::compare_key(dir, None);
-        let ours = |tab: &str| tab.starts_with(&prefix) || tab == whole || tab.starts_with(&format!("{whole}/"));
-        self.panes.tabs.retain(|tab| !ours(tab));
-        if ours(&self.active) {
-            self.active = self.project.main();
-        }
-        self.libraries.expanded.remove(dir);
-        self.edited();
-        self.notice = format!("Removed {} from this project. Save to apply.", library.label());
     }
 
     pub(crate) fn revert_library(&mut self, dir: &str) {
@@ -564,102 +516,5 @@ impl App {
             }
             Err(e) => self.notice = e.to_string(),
         }
-    }
-
-    /// Body of a library dialog. Returns false once it should close.
-    pub(crate) fn library_dialog(&mut self, ui: &mut Ui, dialog: &mut Dialog) -> bool {
-        let ctx = ui.ctx().clone();
-        ui.set_width(460.);
-        ui.spacing_mut().item_spacing = vec2(8., 10.);
-        let heading = |ui: &mut Ui, text: String| {
-            ui.label(RichText::new(text).size(16.).color(INK));
-        };
-        let body = |ui: &mut Ui, text: &str| {
-            ui.add(Label::new(RichText::new(text).color(rgb(0xb4b7bb))).wrap());
-        };
-        let primary = match dialog {
-            Dialog::EditLibrary { key, quiet, .. } => {
-                let dir = split_key(key).map_or("", |(dir, _)| dir);
-                heading(ui, format!("Edit {} for this project?", self.library_name(dir)));
-                body(
-                    ui,
-                    "SiFlux keeps an editable copy in this project. Other projects keep the original, and you can compare or revert at any time.",
-                );
-                ui.checkbox(quiet, "Don’t ask again until SiFlux restarts");
-                "Make editable"
-            }
-            Dialog::RemoveLibrary(dir) => {
-                let edited = self.project.library(dir).is_some_and(|l| l.edited.is_some());
-                heading(ui, format!("Remove {}?", self.library_name(dir)));
-                body(
-                    ui,
-                    if edited {
-                        "Saving removes the library and your edited copy from this project. The original stays available to other projects."
-                    } else {
-                        "Saving removes the library from this project. Other projects are unaffected."
-                    },
-                );
-                "Remove"
-            }
-            Dialog::RevertLibrary(dir) => {
-                heading(ui, format!("Revert {} to the original?", self.library_name(dir)));
-                body(ui, "This discards every change in this project’s copy. Undo is not available after saving.");
-                "Revert all"
-            }
-            Dialog::ConfirmLibrary { path, questions } => {
-                let name =
-                    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into());
-                heading(ui, format!("Add {name} anyway?"));
-                body(ui, "This is unusual for a library. Check that it is the one you meant to add.");
-                question_list(ui, questions);
-                "Add anyway"
-            }
-            Dialog::ConfirmDownload(fetched) => {
-                let name = fetched.imported.first().map(|i| i.library.label()).unwrap_or_default();
-                heading(ui, format!("Add {name} anyway?"));
-                body(ui, "The download matches Arduino’s catalog, but something in it needs a look.");
-                question_list(ui, &fetched.questions);
-                "Add anyway"
-            }
-            _ => return false,
-        };
-        ui.add_space(4.);
-        let (mut confirm, mut cancel) = (false, false);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            confirm = dialog_button(ui, primary, 120., true, INK).clicked();
-            cancel = dialog_button(ui, "Cancel", 88., false, INK).clicked();
-        });
-        if cancel || ctx.input(|i| i.key_pressed(Key::Escape)) {
-            return false;
-        }
-        if !confirm {
-            return true;
-        }
-        match dialog {
-            Dialog::EditLibrary { key, text, quiet } => {
-                self.libraries.quiet_edits = *quiet;
-                let (key, text) = (key.clone(), std::mem::take(text));
-                self.apply_library_edit(&key, text);
-            }
-            Dialog::RemoveLibrary(dir) => {
-                let dir = dir.clone();
-                self.remove_library(&dir);
-            }
-            Dialog::RevertLibrary(dir) => {
-                let dir = dir.clone();
-                self.revert_library(&dir);
-            }
-            Dialog::ConfirmDownload(fetched) => {
-                let imported = std::mem::take(&mut fetched.imported);
-                self.install_download(imported);
-            }
-            Dialog::ConfirmLibrary { path, .. } => self.read_library(&ctx, path.clone(), true),
-            _ => {}
-        }
-        false
-    }
-
-    pub(crate) fn library_name(&self, dir: &str) -> String {
-        self.project.library(dir).map_or_else(|| dir.to_owned(), super::Library::label)
     }
 }

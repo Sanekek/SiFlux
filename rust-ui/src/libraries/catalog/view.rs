@@ -203,7 +203,7 @@ impl App {
         if self.dialog.is_none() && self.catalog.download.as_ref().is_some_and(|d| d.job.is_finished()) {
             let download = self.catalog.download.take().expect("finished job");
             match download.job.finish() {
-                Ok(fetched) if fetched.questions.is_empty() => self.install_download(fetched.imported),
+                Ok(fetched) if fetched.findings.is_empty() => self.install_download(fetched.imported),
                 Ok(fetched) => self.dialog = Some(Dialog::ConfirmDownload(fetched)),
                 Err(e) if e == "Stopped" => {}
                 Err(e) => self.notice = format!("Could not add the library. {e}"),

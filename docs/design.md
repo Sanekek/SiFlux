@@ -13,6 +13,7 @@ Use these suggestions flexibly. The user's direction comes first.
 - Follow nearby controls and the [shared theme](../rust-ui/src/theme.rs). Adapt references to SiFlux's compact spacing, monospace text, tiny corner radii and subtle transitions.
 - Give text buttons quiet outlines. Dense choices like baud presets can stay unboxed.
 - Keep everyday actions visible while lists scroll. Tuck advanced details away without hiding warnings or errors.
+- An option that is on or off by itself, such as “Match case”, is a `toggle`: blue while on, dim while off. A slightly lighter gray alone does not show it.
 - Check hover, selection, keyboard focus and narrow layouts where relevant.
 
 ## Texts of a circuit
@@ -20,6 +21,7 @@ Use these suggestions flexibly. The user's direction comes first.
 - `NAME` is for what a part is called and for 5V, 3V3 and GND on the board. The other pins of the board have the darker `PIN`, and values and the pins of parts the even darker `DETAIL`. All are darker than the symbols.
 - Above or below a part, its name and value share a line. Beside it, the value is below the name, and both keep to the side of the part.
 - Write nothing that the drawing shows already, such as the color of an LED.
+- A part without any wire is darker until someone turns to it, and so is what the highlight mode leaves out. Darken the colors with `Dark` and keep them solid, because lines show through each other in a transparent part.
 
 ## Selected parts
 

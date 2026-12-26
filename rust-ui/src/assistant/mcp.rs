@@ -79,10 +79,13 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
-/// Plain client names for the access prompt.
+/// What to call a client in SiFlux: the title it gives itself, or else its name.
 fn named(info: &Value) -> String {
-    let part = |key: &str| info[key].as_str().unwrap_or_default().chars().take(48).collect::<String>();
-    format!("{} {}", part("name"), part("version")).trim().to_owned()
+    let part = |key: &str| info[key].as_str().map(str::trim).filter(|name| !name.is_empty());
+    match part("title").or(part("name")).unwrap_or_default() {
+        "claude-ai" => "Claude Desktop".into(),
+        name => name.chars().take(48).collect(),
+    }
 }
 
 #[derive(Default)]
@@ -216,6 +219,16 @@ mod tests {
     }
 
     #[test]
+    fn clients_are_called_what_they_call_themselves() {
+        let name = |info: Value| named(&info);
+        assert_eq!(name(json!({"name":"cursor-vscode","title":"Cursor","version":"3"})), "Cursor");
+        assert_eq!(name(json!({"name":"codex-mcp-client","title":" ","version":"1"})), "codex-mcp-client");
+        assert_eq!(name(json!({"name":"claude-ai","version":"0.1.0"})), "Claude Desktop");
+        assert_eq!(name(json!({"name":"x".repeat(90)})).len(), 48);
+        assert_eq!(name(json!({"name":7})), "");
+    }
+
+    #[test]
     fn initialize_lists_tools_and_forwards_calls() {
         let mut server = Server::new(Script::default());
         let init = server
@@ -230,7 +243,7 @@ mod tests {
         assert_eq!(init["result"]["capabilities"], json!({"tools":{}}));
         let newer = server.handle(&request(2, "initialize", json!({"protocolVersion":"2099-01-01"}))).unwrap();
         assert_eq!(newer["result"]["protocolVersion"], LATEST);
-        server.client = "Claude Desktop 1.0".into();
+        server.client = "Claude Desktop".into();
         assert!(server.handle(&json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
         let list = server.handle(&request(3, "tools/list", json!({}))).unwrap();
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 4);
@@ -245,8 +258,8 @@ mod tests {
         assert_eq!(
             server.link.0,
             [
-                ("Claude Desktop 1.0".into(), "get_project".into(), json!({})),
-                ("Claude Desktop 1.0".into(), "review_status".into(), json!({"proposal":9}))
+                ("Claude Desktop".into(), "get_project".into(), json!({})),
+                ("Claude Desktop".into(), "review_status".into(), json!({"proposal":9}))
             ]
         );
     }
@@ -308,7 +321,7 @@ mod tests {
         let found = server.handle(&request(1, "server/discover", json!({"_meta":meta}))).unwrap();
         assert_eq!(found["result"]["resultType"], "complete");
         server.handle(&request(2, "tools/call", json!({"name":"get_project","_meta":meta}))).unwrap();
-        assert_eq!(server.link.0[0].0, "Cursor 3");
+        assert_eq!(server.link.0[0].0, "Cursor");
         let old = server.handle(&request(3, "ping", json!({"_meta":{VERSION:"2025-01-01"}}))).unwrap();
         assert_eq!(old["error"]["code"], -32022);
     }

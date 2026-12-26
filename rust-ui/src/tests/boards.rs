@@ -285,7 +285,7 @@ fn every_saved_project_brings_its_board_back() {
     // Its files change outside while it is open.
     fs::write(fixture.root().join("Small/siflux.json"), r#"{"schema":1,"board":"esp32c3:CDCOnBoot=cdc"}"#)
         .unwrap();
-    assert!(app.look_at_disk(false));
+    assert!(app.look_at_disk(None));
     assert_eq!((app.board(), app.dirty()), (named("esp32c3:CDCOnBoot=cdc"), false));
     assert!(app.notice.contains("the board"), "{}", app.notice);
 }
@@ -365,7 +365,7 @@ fn wiring_and_the_first_save_keep_the_settings_from_before() {
 
     // Without the file, the project keeps what it had. A new file counts.
     fs::remove_file(&file).unwrap();
-    assert!(app.look_at_disk(false));
+    assert!(app.look_at_disk(None));
     assert_eq!((app.board(), app.dirty()), (named(BIG), false));
     app.select_board(named("esp32c6")).unwrap();
     assert!(app.dirty());
@@ -374,7 +374,7 @@ fn wiring_and_the_first_save_keep_the_settings_from_before() {
     fs::remove_file(&file).unwrap();
     app.replace(app.book.open("Old").unwrap(), true).unwrap();
     fs::write(&file, r#"{"schema":1,"board":"nano"}"#).unwrap();
-    assert!(app.look_at_disk(false));
+    assert!(app.look_at_disk(None));
     assert_eq!((app.board(), app.dirty()), (named("nano"), false));
 }
 
@@ -432,4 +432,31 @@ fn settings_need_a_new_build_but_no_new_trust() {
     }
     app.select_board(named("esp32c3")).unwrap();
     assert!(!app.trusts());
+}
+
+#[test]
+fn windows_with_a_list_are_only_as_tall_as_they_need() {
+    let (_fixture, mut app, ctx) = desktop();
+    let height = |app: &mut App, screen: f32| {
+        for _ in 0..3 {
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1200., screen)));
+            let _ = ctx.run(RawInput { screen_rect, ..Default::default() }, |ctx| app.dialog(ctx));
+        }
+        ctx.memory(|m| m.area_rect(Id::new("confirm"))).unwrap().height()
+    };
+    let board = |app: &App| Some(Dialog::Board(board_picker::Picker::new(app)));
+    let licenses = || Some(Dialog::Licenses(crate::licenses::Window::new()));
+    app.dialog = board(&app);
+    let picker = height(&mut app, 1000.);
+    assert!((480. ..600.).contains(&picker), "{picker}");
+    // A taller one was there before.
+    app.dialog = licenses();
+    let tall = height(&mut app, 1000.);
+    assert!(tall > picker + 50., "{tall}");
+    app.dialog = board(&app);
+    assert_eq!(height(&mut app, 1000.), picker);
+    // The window of the app gets smaller.
+    app.dialog = licenses();
+    height(&mut app, 1000.);
+    assert!(height(&mut app, 600.) < tall - 100.);
 }

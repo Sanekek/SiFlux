@@ -62,7 +62,7 @@ pub(super) fn sidebar_rail(ui: &mut Ui, panes: &mut Panes, reviewing: bool) {
             } else if selected || hot {
                 Color32::WHITE
             } else {
-                MUTED
+                ICON
             },
         );
         let at = |x, y| slot.center() + vec2(x, y);

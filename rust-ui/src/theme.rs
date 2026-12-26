@@ -9,6 +9,8 @@ pub const HEADER: Color32 = rgb(0x1e1f22);
 pub const PAPER: Color32 = rgb(0x131416);
 pub const INK: Color32 = rgb(0xe0e1e3);
 pub const MUTED: Color32 = rgb(0xadafb4);
+/// An icon without a frame that is not in use: a closed panel, the speaker.
+pub const ICON: Color32 = rgb(0x85888e);
 pub const BORDER: Color32 = rgb(0x38393c);
 pub const FIELD: Color32 = rgb(0x151618);
 pub const BUTTON_BORDER: Stroke = Stroke { width: 1., color: rgb(0x454649) };
@@ -158,6 +160,21 @@ pub fn flat(ui: &mut Ui, r: Rect, label: &str, on: bool) -> Response {
     text(ui.painter(), r.center(), Align2::CENTER_CENTER, label, 13., INK);
     res
 }
+/// An option that is on or off by itself. It is blue while on, so that pointing at one that is off never
+/// looks the same.
+pub fn toggle(ui: &mut Ui, r: Rect, label: &str, on: bool) -> Response {
+    let res = ui.interact(r, ui.id().with(label), Sense::click());
+    let lit = res.hovered() || res.has_focus();
+    let (fill, border, ink) = match (on, lit) {
+        (true, false) => (rgb(0x26324f), rgb(0x5a72ad), SIM),
+        (true, true) => (rgb(0x2e3c5e), SIM, SIM),
+        (false, false) => (Color32::TRANSPARENT, BORDER, MUTED),
+        (false, true) => (rgb(0x28292d), BUTTON_BORDER.color, INK),
+    };
+    ui.painter().rect(r, 2., fill, Stroke::new(1_f32, border), StrokeKind::Inside);
+    text(ui.painter(), r.center(), Align2::CENTER_CENTER, label, 13., ink);
+    res
+}
 /// One of a few options side by side or in a list. The chosen one is only a little brighter.
 pub fn choice<'a>(on: bool, label: impl IntoAtoms<'a>) -> Button<'a> {
     let button = Button::selectable(on, label);
@@ -192,6 +209,30 @@ pub fn paint_plus(p: &Painter, center: Pos2, size: f32, color: Color32) {
     for arms in [vec2(arm, 0.), vec2(0., arm)] {
         p.rect_filled(middle.expand2(arms) / scale, 0., color);
     }
+}
+/// A square button with a plus, and a wider one if it has a label before that. The square and the lines
+/// have an odd or both an even number of pixels, so the plus is exactly in its middle.
+pub fn plus_button(ui: &Ui, center: Pos2, size: f32, id: Id, label: &str, hint: &str) -> Response {
+    let scale = ui.pixels_per_point();
+    let line = (1.4 * scale).round().max(1.);
+    let side = ((size * scale - line) / 2.).round() * 2. + line;
+    let square = Rect::from_min_size((center * scale - Vec2::splat(side / 2.)).round(), Vec2::splat(side)) / scale;
+    let p = ui.painter();
+    let label = p.layout_no_wrap(label.into(), FontId::monospace(12.), Color32::PLACEHOLDER);
+    let mut rect = square;
+    if !label.is_empty() {
+        rect.min.x -= label.size().x + 8.;
+    }
+    let res = ui.interact(rect, id, Sense::click());
+    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), hint));
+    let hot = res.hovered() || res.has_focus();
+    let color = if hot { Color32::WHITE } else { MUTED };
+    if hot {
+        p.rect(rect, 2., rgb(0x292a2d), BUTTON_BORDER, StrokeKind::Inside);
+    }
+    p.galley(pos2(rect.left() + 9., rect.center().y - label.size().y / 2.), label, color);
+    paint_plus(p, square.center(), 11., color);
+    res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(hint)
 }
 pub fn tab(ui: &mut Ui, x: f32, label: &str, width: f32, on: bool) -> Response {
     let r = Rect::from_min_size(ui.max_rect().min + vec2(x, 0.), vec2(width, 39.));
@@ -237,6 +278,12 @@ pub fn dialog_button(ui: &mut Ui, label: &str, width: f32, primary: bool, color:
     widgets.hovered.expansion = 0.;
     let button = Button::new(RichText::new(label).color(color)).corner_radius(2);
     ui.add_sized([width, 30.], button)
+}
+/// The buttons below a dialog, from the right. The row is as tall as they are, also if the dialog
+/// before was taller and left more room.
+pub fn dialog_footer<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
+    let size = vec2(ui.available_width(), 30.);
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), content).inner
 }
 pub fn gradient(p: &Painter, r: Rect, from: Color32, to: Color32) {
     let mut mesh = Mesh::default();
@@ -567,6 +614,21 @@ pub fn paint_chevron_down(p: &Painter, center: Pos2, color: Color32) {
     let stroke = Stroke::new(1.4_f32, color);
     p.line_segment([center + vec2(-3.5, -1.5), center + vec2(0., 2.0)], stroke);
     p.line_segment([center + vec2(0., 2.0), center + vec2(3.5, -1.5)], stroke);
+}
+
+/// Points right while something is folded, and down while it is open.
+pub fn paint_fold(p: &Painter, center: Pos2, open: bool, color: Color32) {
+    if open {
+        paint_chevron_down(p, center, color);
+    } else {
+        let points = [vec2(-1.5, -3.5), vec2(2., 0.), vec2(-1.5, 3.5)].map(|d| center + d);
+        p.add(Shape::line(points.to_vec(), Stroke::new(1.4_f32, color)));
+    }
+}
+
+/// The arrow of every `ComboBox`.
+pub fn combo_arrow(ui: &Ui, rect: Rect, visuals: &style::WidgetVisuals, _open: bool) {
+    paint_chevron_down(ui.painter(), rect.center(), visuals.fg_stroke.color);
 }
 
 pub fn paint_checkmark(p: &Painter, center: Pos2, color: Color32) {

@@ -405,7 +405,7 @@ impl App {
         }
         separator(ui);
         if self.project.is_free(&self.active) && item(ui, "Delete active file", "", source) {
-            self.dialog = Some(Dialog::Delete(self.active.clone()))
+            self.remove_file(&self.active.clone());
         }
     }
     fn tools_menu(&mut self, ui: &mut Ui, item: MenuItem) {

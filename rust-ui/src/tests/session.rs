@@ -5,7 +5,7 @@ use crate::editor::Typed;
 fn come_back(app: &mut App, ctx: &Context) {
     app.disk_due = true;
     if app.dialog.is_none() {
-        app.look_at_disk(false);
+        app.look_at_disk(None);
     }
     frame(app, ctx, vec![]);
 }
@@ -71,7 +71,9 @@ fn the_user_decides_when_both_sides_changed() {
         app.ask_save(false);
         assert_eq!(fs::read_to_string(dir.join("Traffic.ino")).unwrap(), "// disk");
         let labels = dialog_labels(&mut app, &ctx);
-        assert!(labels.contains("Changed both here and on disk: Traffic.ino."), "{labels}");
+        assert!(labels.contains("These files changed here and on disk"), "{labels}");
+        let count = |name| labels.lines().filter(|s| *s == name).count();
+        assert!(count("extra.h") < count("Traffic.ino"), "only the one that needs a decision is listed: {labels}");
         if keep {
             // Closing the question changes nothing and it comes back.
             frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
@@ -79,7 +81,7 @@ fn the_user_decides_when_both_sides_changed() {
             assert!(app.save(None).unwrap_err().to_string().contains("Files changed on disk"));
             app.ask_save(false);
         }
-        dialog_click(&mut app, &ctx, if keep { "Keep mine" } else { "Use the version on disk" });
+        dialog_click(&mut app, &ctx, if keep { "Keep mine" } else { "Use disk version" });
         let expected = if keep { mine.as_str() } else { "// disk" };
         assert!(app.dialog.is_none());
         assert_eq!(app.project.files["Traffic.ino"], expected);
@@ -116,7 +118,7 @@ fn the_last_project_opens_again_with_unsaved_changes() {
     assert_eq!(app.project.files["extra.h"], "extraµ");
     // Without a draft the project opens as it is on disk.
     app.choose(app.book.open("Traffic").unwrap(), true);
-    dialog_click(&mut app, &context(), "Discard and continue");
+    dialog_click(&mut app, &context(), "Don’t save");
     drop(app);
     let mut app = fixture.app();
     assert_eq!((app.saved, app.dirty(), app.project.name.as_str()), (true, false, "Traffic"));
@@ -150,7 +152,7 @@ fn trust_lasts_while_only_the_user_edits() {
     type_at_end(&mut app, "// one");
     app.dialog = Some(Dialog::rename_file("extra.h"));
     if let Some(Dialog::FileName { name, .. }) = &mut app.dialog {
-        *name = "other.h".into();
+        name.text = "other.h".into();
     }
     dialog_click(&mut app, &ctx, "Rename");
     assert!(app.trusts() && !app.book.trusted(&app.project, named("uno")));
@@ -166,7 +168,7 @@ fn trust_lasts_while_only_the_user_edits() {
 
     // Something else changed the project, even if the user goes on typing.
     fs::write(dir.with_file_name("Second").join("other.h"), "outside").unwrap();
-    app.look_at_disk(false);
+    app.look_at_disk(None);
     assert_eq!(app.project.files["other.h"], "outside");
     assert!(!app.trusts());
     type_at_end(&mut app, "// two");

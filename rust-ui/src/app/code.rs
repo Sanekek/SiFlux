@@ -39,12 +39,12 @@ impl Trail {
 
 impl App {
     /// The editor of a tab. Returns its new text when the user changed it.
-    pub(crate) fn code(&mut self, ui: &mut Ui, tab: &str, locked: bool) -> Option<Typed> {
+    pub(crate) fn code(&mut self, ui: &mut Ui, tab: &str) -> Option<Typed> {
         let pins = self.lit_pins(tab);
         let text = self.project.text(tab)?;
         let file = debugger::file(&self.project, tab);
         let others = self.project.firmware().filter(|(name, _)| *name != tab).map(|(_, text)| text.as_str());
-        let marks = Marks { debugger: &self.debugger, file: file.clone(), locked, others: others.collect(), pins };
+        let marks = Marks { debugger: &self.debugger, file: file.clone(), others: others.collect(), pins };
         let typed = self.editor.edit(ui, tab, text, &marks);
         self.click_breakpoint(file.as_deref());
         self.call_pins(ui.ctx(), tab);
@@ -59,9 +59,14 @@ impl App {
         }
         match split_key(tab) {
             Some((dir, path)) => {
+                // Other projects keep the original.
+                let copied = self.copy_library(dir);
                 let files = self.project.library_mut(dir).and_then(|library| library.edited.as_mut());
                 let Some(text) = files.and_then(|files| files.get_mut(path)) else { return };
                 *Arc::make_mut(text) = typed.text;
+                if copied {
+                    self.library_copied(dir);
+                }
             }
             None => {
                 self.project.files.insert(tab.into(), typed.text);

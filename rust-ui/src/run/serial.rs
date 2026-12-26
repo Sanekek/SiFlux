@@ -13,6 +13,7 @@ const BAUD_RATES: &[u32] = &[
 fn baud_picker(ui: &mut Ui, baud: &mut u32, draft: &mut String, physical: bool) {
     let supported = |rate: u32| !physical || embedded_lab::desktop::ports::monitor::is_supported_baud(rate);
     ComboBox::from_id_salt("serial-baud")
+        .icon(crate::theme::combo_arrow)
         .width(114.)
         .height(360.)
         .selected_text(format!("{baud} baud"))

@@ -1,4 +1,5 @@
 //! Window layout: rail, sidebar, workspace, output and status bar.
+mod access;
 mod chat;
 mod files;
 mod menus;
@@ -207,6 +208,23 @@ impl Panes {
         self.layout.left = true;
         self.section = DEBUGGER;
     }
+}
+
+/// A text in the status bar that does something, underlined if it is blue. Returns whether it was clicked.
+fn link(ui: &Ui, p: &Painter, at: Pos2, text: &str, color: Color32, hint: &str) -> bool {
+    let label = p.layout_no_wrap(text.to_owned(), FontId::monospace(12.), color);
+    let rect = Rect::from_min_size(at, label.size());
+    let link = ui
+        .interact(rect.expand2(vec2(6., 7.)), ui.id().with(text), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(hint);
+    let hot = link.hovered() || link.has_focus();
+    let color = if hot { INK } else { color };
+    if color != MUTED {
+        p.hline(rect.x_range(), rect.bottom(), Stroke::new(1_f32, color));
+    }
+    p.galley_with_override_text_color(at, label, color);
+    link.clicked()
 }
 
 impl App {
@@ -422,6 +440,10 @@ impl App {
                 );
             }
         } else {
+            let at = heading.right_center() - vec2(21., 0.);
+            if plus_button(ui, at, 26., Id::new("new-file"), "New", "New file").clicked() {
+                self.dialog = Some(Dialog::new_file());
+            }
             self.files(&mut body)
         }
     }
@@ -536,15 +558,7 @@ impl App {
             return;
         }
         let center = pos2((strip.left() + x).min(strip.right()) + 15., bar.center().y);
-        let add = Rect::from_center_size(center, Vec2::splat(30.));
-        let new = ui.interact(add, Id::new("new-file-tab"), Sense::click()).on_hover_text("New file");
-        if new.hovered() || new.has_focus() {
-            ui.painter().rect(add, 2., rgb(0x292a2d), BUTTON_BORDER, StrokeKind::Inside);
-        }
-        for d in [vec2(6., 0.), vec2(0., 6.)] {
-            ui.painter().line_segment([center - d, center + d], Stroke::new(1.4_f32, MUTED));
-        }
-        if new.clicked() {
+        if plus_button(ui, center, 30., Id::new("new-file-tab"), "", "New file").clicked() {
             self.dialog = Some(Dialog::new_file())
         }
         if comparing {
@@ -556,7 +570,7 @@ impl App {
             let body = self.changes_bar(ui, body);
             let mut source = pane(ui, body, "source");
             let tab = self.active.clone();
-            if let Some(typed) = self.code(&mut source, &tab, false) {
+            if let Some(typed) = self.code(&mut source, &tab) {
                 self.typed(&tab, typed);
             }
             if self.monitor.sample.ready && self.stale() {
@@ -627,45 +641,53 @@ impl App {
         }
         let mut status = Rect::from_min_max(pos2(r.left() + 14., r.top()), output.left_bottom() - vec2(12., 0.));
         if self.project.graph.is_some() {
-            let volume = Rect::from_min_size(output.min - vec2(66., 0.), vec2(56., 30.));
+            let volume = Rect::from_min_size(output.min - vec2(42., 0.), vec2(34., 30.));
             self.sound.control(ui, volume);
             status.max.x = volume.left() - 14.;
         }
         let p = ui.painter().with_clip_rect(status);
         let small = |line: &str, color| p.layout_no_wrap(line.to_owned(), FontId::monospace(12.), color);
         let line = if self.editor.notice.is_empty() { &self.notice } else { &self.editor.notice };
-        let notice = small(line, MUTED);
-        let width = notice.size().x;
-        p.galley(status.left_center() - vec2(0., notice.size().y / 2.), notice, MUTED);
         ui.interact(status, ui.id().with("status"), Sense::hover()).on_hover_text(line);
+        let undo = self.can_undo().then(|| small("Undo", SIM));
+        let beside = undo.as_ref().map_or(0., |label| label.size().x + 12.);
+        let font = FontId::monospace(12.);
+        let line = if undo.is_some() { &fit_label(&p, line, &font, status.width() - beside) } else { line };
+        let notice = small(line, MUTED);
+        let width = notice.size().x + beside;
+        let at = status.left_center() - vec2(0., notice.size().y / 2.);
+        p.galley(at, notice, MUTED);
+        if let Some(label) = undo
+            && link(ui, &p, at + vec2(width - label.size().x, 0.), "Undo", SIM, "Undo this")
+        {
+            self.undo();
+        }
         const GAP: f32 = 50.;
-        let external = self.bridge.listening().then(|| small("External apps on", MUTED));
+        const EXTERNAL: &str = "External apps on";
+        let external = self.bridge.listening().then(|| small(EXTERNAL, MUTED));
         let taken = width + external.as_ref().map_or(0., |label| label.size().x + GAP);
-        if status.width() > taken + 300. {
-            let (line, col) = (self.editor.line + 1, self.editor.column + 1);
-            let helper = self.language.status().map_or(String::new(), |status| format!("{status}   ·   "));
-            let info = small(&format!("{helper}Local   ·   Ln {line}, Col {col}   ·   UTF-8"), MUTED);
+        let shown = self.view();
+        let mut facts: Vec<_> = self.language.status().map(|status| status.to_string()).into_iter().collect();
+        if shown != View::Code {
+            facts.push(self.canvas.extent());
+        }
+        if shown != View::Wiring {
+            facts.push(format!("Ln {}, Col {}", self.editor.line + 1, self.editor.column + 1));
+        }
+        let info = small(&facts.join("   ·   "), MUTED);
+        if status.width() > taken + info.size().x + GAP {
             let at = status.right_center() - info.size() * vec2(1., 0.5);
             p.galley(at, info, MUTED);
             if let Some(label) = external {
-                let rect = Rect::from_min_size(at - vec2(label.size().x + GAP, 0.), label.size());
-                let link = ui
-                    .interact(rect.expand2(vec2(6., 7.)), ui.id().with("external-apps"), Sense::click())
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text("See connected apps or turn this off");
-                let hot = link.hovered() || link.has_focus();
-                p.galley_with_override_text_color(rect.min, label, if hot { INK } else { MUTED });
-                if hot {
-                    p.hline(rect.x_range(), rect.bottom(), Stroke::new(1_f32, INK));
-                }
+                let from = at - vec2(label.size().x + GAP, 0.);
                 p.text(
-                    rect.right_center() + vec2(GAP / 2., 0.),
+                    pos2(at.x - GAP / 2., status.center().y),
                     Align2::CENTER_CENTER,
                     "·",
                     FontId::monospace(12.),
                     MUTED,
                 );
-                if link.clicked() {
+                if link(ui, &p, from, EXTERNAL, MUTED, "See connected apps or turn this off") {
                     self.dialog = Some(Dialog::ExternalApps(Default::default()));
                 }
             }
@@ -808,6 +830,7 @@ impl App {
             }
             self.header(ui)
         });
+        self.access_bar(ctx);
         TopBottomPanel::bottom("status").exact_height(34.).frame(frame).show(ctx, |ui| self.status(ui));
         // Leave enough width for the names of the signals and some of their time.
         // Keep the same dock across tabs so switching views doesn't move the tabs.

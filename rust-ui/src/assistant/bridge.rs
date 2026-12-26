@@ -141,30 +141,38 @@ fn client_name(value: &Value) -> String {
     if name.is_empty() { "An MCP client".into() } else { name }
 }
 
-fn serve(mut stream: Stream, connection: u64, events: Sender<Event>, ctx: Context) -> io::Result<()> {
-    let mut reader = BufReader::new(stream.try_clone()?);
-    while let Some(line) = read_line(&mut reader, REQUEST)? {
-        let request: Value = match serde_json::from_slice(&line) {
-            Ok(request) => request,
-            Err(_) => {
-                write_line(&mut stream, &json!({"error":"Malformed bridge request"}))?;
-                continue;
-            }
-        };
-        let (Some(tool), true) = (request["tool"].as_str(), request["arguments"].is_object()) else {
-            write_line(&mut stream, &json!({"error":"Malformed bridge request"}))?;
-            continue;
-        };
-        let (call, answer) =
-            Call::new(connection, client_name(&request["client"]), tool.into(), request["arguments"].clone());
-        if events.send(Event::Call(call)).is_err() {
-            break;
-        }
-        ctx.request_repaint();
+/// Sends the answers in the order of the requests, each as soon as it is there.
+fn answer(mut stream: Stream, answers: Receiver<Receiver<Value>>) -> io::Result<()> {
+    for answer in answers {
         let answer = answer.recv_timeout(WAIT).unwrap_or_else(
             |_| json!({"error":"SiFlux did not answer in time. Check the SiFlux window and try again."}),
         );
         write_line(&mut stream, &answer)?;
+    }
+    Ok(())
+}
+
+/// Reads requests until the client is gone, also while one of them waits for the user.
+fn serve(stream: Stream, connection: u64, events: Sender<Event>, ctx: Context) -> io::Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let (answers, waiting) = mpsc::sync_channel(1);
+    thread::Builder::new().name("siflux-bridge-answer".into()).spawn(move || answer(stream, waiting))?;
+    while let Some(line) = read_line(&mut reader, REQUEST)? {
+        let request: Value = serde_json::from_slice(&line).unwrap_or_default();
+        let (Some(tool), true) = (request["tool"].as_str(), request["arguments"].is_object()) else {
+            let (reply, answer) = mpsc::sync_channel(1);
+            let _ = reply.send(json!({"error":"Malformed bridge request"}));
+            if answers.send(answer).is_err() {
+                break;
+            }
+            continue;
+        };
+        let (call, answer) =
+            Call::new(connection, client_name(&request["client"]), tool.into(), request["arguments"].clone());
+        if answers.send(answer).is_err() || events.send(Event::Call(call)).is_err() {
+            break;
+        }
+        ctx.request_repaint();
     }
     Ok(())
 }
@@ -191,10 +199,10 @@ pub struct Bridge {
     events: Option<Receiver<Event>>,
     /// Connections that made a request, with the names they reported.
     pub clients: Vec<(u64, String)>,
-    /// Connections the user allowed, with the project they were allowed to read.
-    pub approved: Vec<(u64, String)>,
+    /// Connections the user allowed. Another project needs a new answer.
+    pub approved: Vec<u64>,
     pub denied: Vec<u64>,
-    /// The connection the access dialog asks about.
+    /// The connection that the bar below the header asks about, until the user decides or it closes.
     pub asking: Option<u64>,
     pub parked: Vec<Call>,
     pub proposal: Option<Proposal>,
@@ -310,15 +318,20 @@ impl Bridge {
         self.events.as_ref()?.try_recv().ok()
     }
 
-    pub fn allowed(&self, connection: u64, project: &str) -> bool {
-        self.approved.iter().any(|(id, name)| *id == connection && name == project)
+    pub fn allowed(&self, connection: u64) -> bool {
+        self.approved.contains(&connection)
     }
 
-    pub fn decide(&mut self, connection: u64, allow: bool, project: &str) -> Vec<Call> {
+    /// The connection that waits for the user, and the name it reported.
+    pub fn asks(&self) -> Option<(u64, &str)> {
+        let client = self.clients.iter().find(|(id, _)| Some(*id) == self.asking)?;
+        Some((client.0, &client.1))
+    }
+
+    pub fn decide(&mut self, connection: u64, allow: bool) -> Vec<Call> {
         self.asking = None;
         if allow {
-            self.approved.retain(|(id, _)| *id != connection);
-            self.approved.push((connection, project.into()));
+            self.approved.push(connection);
         } else {
             self.denied.push(connection);
         }
@@ -329,7 +342,7 @@ impl Bridge {
 
     pub fn closed(&mut self, connection: u64) {
         self.clients.retain(|(id, _)| *id != connection);
-        self.approved.retain(|(id, _)| *id != connection);
+        self.approved.retain(|id| *id != connection);
         self.denied.retain(|id| *id != connection);
         self.parked.retain(|c| c.connection != connection);
         if self.asking == Some(connection) {
@@ -394,30 +407,13 @@ impl crate::App {
             }
         }
         self.bridge.parked.retain(|call| !call.expired());
-        // A closed access dialog without a decision denies the connection.
-        if let Some(connection) = self.bridge.asking
-            && !matches!(self.dialog, Some(crate::Dialog::BridgeAccess { .. }))
-        {
-            self.decide_bridge(connection, false);
-        }
-        if self.bridge.asking.is_none()
-            && let Some(call) = self.bridge.parked.first()
-            // The user may still be in the window that explains how to connect.
-            && matches!(self.dialog, None | Some(crate::Dialog::ExternalApps(_)))
-        {
-            let back = match self.dialog.take() {
-                Some(crate::Dialog::ExternalApps(external)) => external.back,
-                _ => None,
-            };
-            self.bridge.asking = Some(call.connection);
-            let (connection, client) = (call.connection, call.client.clone());
-            self.dialog = Some(crate::Dialog::BridgeAccess { connection, client, back });
+        if self.bridge.asking.is_none() {
+            self.bridge.asking = self.bridge.parked.first().map(|call| call.connection);
         }
     }
 
     pub fn decide_bridge(&mut self, connection: u64, allow: bool) {
-        let name = self.project.name.clone();
-        for call in self.bridge.decide(connection, allow, &name) {
+        for call in self.bridge.decide(connection, allow) {
             if allow {
                 self.bridge_call(call);
             } else {
@@ -435,8 +431,8 @@ impl crate::App {
         if self.bridge.denied.contains(&call.connection) {
             return call.fail("Access declined in SiFlux. Reconnect the MCP client to ask again.");
         }
-        if !self.bridge.allowed(call.connection, &self.project.name) {
-            // Asked when no other dialog is open; see poll_bridge.
+        if !self.bridge.allowed(call.connection) {
+            // One app after the other is asked about; see poll_bridge.
             return self.bridge.parked.push(call);
         }
         let result = match call.tool.as_str() {
@@ -627,6 +623,13 @@ mod tests {
         let mut reader = BufReader::new(client.try_clone().unwrap());
         let line = read_line(&mut reader, RESPONSE).unwrap().unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&line).unwrap(), json!({"ok":{"revision":"r"}}));
+        // A client that leaves while its request waits is noticed at once.
+        write_line(&mut connect(), &json!({"tool":"get_project","arguments":{}})).unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !matches!(bridge.next(), Some(Event::Closed(3))) {
+            assert!(Instant::now() < until, "nobody noticed");
+            thread::sleep(Duration::from_millis(5));
+        }
         client.write_all(b"not json\n").unwrap();
         let line = read_line(&mut reader, RESPONSE).unwrap().unwrap();
         assert!(String::from_utf8_lossy(&line).contains("Malformed"));

@@ -127,7 +127,7 @@ Windows and macOS offer only the local servers and API services so far,
 starting with Anthropic. Command-line clients are separate packages. SiFlux
 launches only those fixed, root-owned binaries, never bundles one and never
 reads or handles their credentials. API keys stay in memory unless you tick
-**Remember on this computer**, which stores them unencrypted in
+**Remember, without encryption**, which stores them in
 `.rust-api-keys.json` (readable only by you) in the sketchbook. They go only to
 the listed HTTPS address.
 
@@ -218,8 +218,11 @@ propose changes. The chat stays in that app.
    **Let external apps connect**. **Edit → Preferences…** leads there too.
 2. Use **Copy setup** and add the entry to the app's MCP settings. It
    runs `siflux mcp` over stdio, so keep the binary at that path.
-3. Approve the app in SiFlux on its first call. Access lasts until it
-   disconnects or another project opens.
+3. Choose **Allow** in the bar that appears at the top of SiFlux on the app's
+   first call. Access lasts until it disconnects or another project opens.
+
+The bar stays until you decide. If the call timed out meanwhile, ask the app
+again. The app chooses its own name, so its icon there proves nothing.
 
 The window lists the apps that made a request. While external apps may connect,
 the status bar says so and opens the same window.

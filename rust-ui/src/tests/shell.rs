@@ -5,7 +5,11 @@ fn new_file_focus_validation_and_keyboard_actions() {
     let (_fixture, mut app, ctx) = desktop();
     ctx.style_mut(|s| s.animation_time = 0.);
     app.notice = "Unrelated setup notice".into();
-    app.dialog = Some(Dialog::new_file());
+    // The plus beside the title of the files.
+    frame(&mut app, &ctx, vec![]);
+    let plus = ctx.read_response(Id::new("new-file")).unwrap().rect;
+    assert!(plus.bottom() < 82. && plus.left() > 300., "{plus}");
+    click(&mut app, &ctx, plus.center());
     let title = dialog_labels(&mut app, &ctx);
     assert!(title.contains("New file") && !title.contains(".cpp or AGENTS.md"));
     let output = frame(&mut app, &ctx, vec![]);
@@ -30,7 +34,7 @@ fn new_file_focus_validation_and_keyboard_actions() {
     dialog_labels(&mut app, &ctx);
     frame(&mut app, &ctx, vec![Event::Text("motor.h".into())]);
     dialog_click(&mut app, &ctx, "Create");
-    assert!(dialog_labels(&mut app, &ctx).contains("File exists"));
+    assert!(dialog_labels(&mut app, &ctx).contains("motor.h already exists. Choose another name."));
     frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
     assert!(app.dialog.is_none());
 }
@@ -315,4 +319,21 @@ fn a_pin_lights_up_in_code_and_wiring() {
     assert_eq!(app.canvas.called, ["GPIO5"]);
     assert_eq!(app.canvas.lit_parts(), ["b"]);
     assert_eq!(lit(&mut app), ["D1"]);
+}
+
+#[test]
+fn the_status_bar_describes_what_is_shown() {
+    use crate::shell::view_switch::View;
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("Circuit");
+    let graph = app.project.graph.as_ref().unwrap();
+    let size = (graph["parts"].as_object().unwrap().len() - 1, graph["wires"].as_array().unwrap().len());
+    let circuit = format!("{} parts   ·   {} wires", size.0, size.1);
+    for (view, wiring, code) in [(View::Code, false, true), (View::Wiring, true, false), (View::Both, true, true)]
+    {
+        app.open_view(view);
+        frame(&mut app, &ctx, vec![]);
+        let labels = dialog_labels(&mut app, &ctx);
+        assert_eq!((labels.contains(&circuit), labels.contains("Ln 1, Col 1")), (wiring, code), "{labels}");
+    }
 }

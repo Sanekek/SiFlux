@@ -6,6 +6,7 @@ pub mod pins;
 pub mod preferences;
 pub mod preview;
 pub mod session;
+pub mod undo;
 
 use crate::{
     Result,
@@ -22,7 +23,7 @@ use crate::{
     run::{CIRCUIT, Monitor, PLOTTER},
     setup, shell,
 };
-use dialogs::Dialog;
+use dialogs::{Dialog, Switch, Then};
 use eframe::egui::*;
 use embedded_lab::desktop::{Board, Family, debug::Command as Step};
 use std::time::{Duration, Instant};
@@ -78,10 +79,10 @@ pub enum FileClipboard {
 }
 
 impl FileClipboard {
-    pub fn paste(&self) -> Dialog {
+    pub fn paste(&self, project: &Project) -> Dialog {
         match self {
             Self::Cut(name) => Dialog::rename_file(name),
-            Self::Copy(name, text) => Dialog::PasteCopy(name.clone(), text.clone()),
+            Self::Copy(name, text) => Dialog::paste_copy(project, name, text),
         }
     }
 }
@@ -133,6 +134,7 @@ pub struct App {
     pub confirm_hardware: bool,
     pub restart: bool,
     pub undo_review: Option<(Project, Project)>,
+    pub undo: Option<undo::Undo>,
     pub palette: Option<shell::palette::Palette>,
     pub last_wiring: Option<Box<canvas::Review>>,
     pub bridge: Bridge,
@@ -186,6 +188,7 @@ impl App {
             restart: false,
 
             undo_review: None,
+            undo: None,
             palette: None,
             last_wiring: None,
             bridge: Default::default(),
@@ -323,6 +326,7 @@ impl App {
         self.project = p;
         self.edited();
         self.undo_review = None;
+        self.undo = None;
         Ok(())
     }
     /// Shows the side panel that fits a project that was just opened.
@@ -339,6 +343,7 @@ impl App {
         let board = p.board;
         self.install(p)?;
         self.first_panel();
+        self.bridge.approved.clear();
         // A download belongs to the project it was started in.
         self.catalog.cancel();
         self.last_wiring = None;
@@ -402,17 +407,16 @@ impl App {
         self.ask_switch(p, saved, false);
     }
     fn ask_switch(&mut self, project: Project, saved: bool, blank: bool) {
-        if self.dirty() {
-            self.dialog = Some(Dialog::Replace { project, saved, blank })
-        } else {
-            self.switch(project, saved, blank)
-        }
+        let to = Switch { project, saved, blank };
+        if self.dirty() { self.dialog = Some(Dialog::Replace(to, None)) } else { self.switch(to) }
     }
     /// Opens a project. A new, blank one also clears the chats of unsaved projects.
-    fn switch(&mut self, project: Project, saved: bool, blank: bool) {
-        if let Err(e) = self.replace(project, saved) {
+    fn switch(&mut self, to: Switch) {
+        if let Err(e) = self.replace(to.project, to.saved) {
             self.notice = e.to_string();
-        } else if blank && let Err(e) = self.book.clear_unsaved_chats() {
+        } else if to.blank
+            && let Err(e) = self.book.clear_unsaved_chats()
+        {
             self.notice = format!("Some earlier chats could not be deleted. {e}");
         }
     }
@@ -464,8 +468,8 @@ impl App {
             return;
         }
         if copy || !self.saved {
-            self.dialog = Some(Dialog::Save(self.project.name.clone(), false));
-        } else if self.look_at_disk(true) {
+            self.dialog = Some(Dialog::save(&self.project, Then::Stay));
+        } else if self.look_at_disk(Some(Then::Stay)) {
             let r = self.save(None);
             self.report(r)
         }
@@ -709,7 +713,7 @@ impl eframe::App for App {
         self.disk_due |= ctx.input(|i| i.events.contains(&Event::WindowFocused(true)));
         if self.disk_due && self.dialog.is_none() && self.agent.pending.is_none() && !self.closing {
             self.disk_due = false;
-            self.look_at_disk(false);
+            self.look_at_disk(None);
         }
         self.poll_upload_recovery();
         self.poll_agent(ctx);

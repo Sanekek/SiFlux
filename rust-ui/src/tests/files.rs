@@ -67,28 +67,26 @@ fn background_menu_follows_the_current_circuit_selection() {
 }
 
 #[test]
-fn files_menu_targets_the_clicked_row_and_confirms_removal() {
+fn files_menu_targets_the_clicked_row() {
     let (_fixture, mut app, ctx) = desktop();
     app.project.files.insert("extra.h".into(), "original".into());
     app.active = "AGENTS.md".into();
     frame(&mut app, &ctx, vec![]);
     let menu = file_menu(&mut app, &ctx, 188.);
-    assert!(menu.contains("Rename…") && menu.contains("Delete…"), "{menu}");
+    assert!(menu.contains("Rename…") && menu.lines().any(|s| s == "Delete"), "{menu}");
     dialog_click(&mut app, &ctx, "Rename…");
     let Some(Dialog::FileName { original: Some(old), name, .. }) = &mut app.dialog else {
         panic!("missing rename")
     };
     assert_eq!(old, "extra.h");
-    *name = "new.h".into();
+    name.text = "new.h".into();
     dialog_click(&mut app, &ctx, "Rename");
     assert_eq!(app.project.files["new.h"], "original");
     assert!(!app.project.files.contains_key("extra.h"));
     assert_eq!(app.active, "AGENTS.md");
     file_menu(&mut app, &ctx, 188.);
-    dialog_click(&mut app, &ctx, "Delete…");
-    assert_eq!(app.project.files["new.h"], "original");
-    dialog_click(&mut app, &ctx, "Remove");
-    assert!(!app.project.files.contains_key("new.h"));
+    dialog_click(&mut app, &ctx, "Delete");
+    assert!(app.dialog.is_none() && !app.project.files.contains_key("new.h"));
     assert_eq!(app.active, "AGENTS.md");
     assert!(app.draft_due.is_some());
 }
@@ -100,7 +98,7 @@ fn files_menu_protects_special_files_and_opens_without_selecting_on_right_click(
     for y in [128., 158.] {
         let menu = file_menu(&mut app, &ctx, y);
         assert!(menu.contains("Copy Relative Path") && menu.contains("New file…"));
-        assert!(!menu.contains("Rename…") && !menu.contains("Delete…"));
+        assert!(!menu.contains("Rename…") && !menu.contains("Delete"));
         assert_eq!(app.active, "Untitled.ino");
         dialog_click(&mut app, &ctx, "Open");
     }
@@ -148,7 +146,7 @@ fn select_file(app: &mut App, ctx: &Context, y: f32, modifiers: Modifiers) {
 
 fn copied_names(app: &mut App, ctx: &Context, y: f32) -> String {
     let menu = file_menu(app, ctx, y);
-    assert!(!menu.contains("Delete…"), "{menu}");
+    assert!(!menu.contains("Delete"), "{menu}");
     clipboard_click(app, ctx, "Copy Relative Path")
 }
 
@@ -168,10 +166,15 @@ fn files_copy_paths_and_paste_snapshot_without_overwriting() {
     app.project.files.insert("extra.h".into(), "edited".into());
     file_menu(&mut app, &ctx, 250.);
     dialog_click(&mut app, &ctx, "Paste As…");
+    let shown = dialog_labels(&mut app, &ctx);
+    assert!(shown.lines().any(|s| s == "extra_copy.h"), "{shown}");
+    // Only the name is selected, and typing keeps the ending.
+    frame(&mut app, &ctx, vec![Event::Text("EXTRA".into())]);
     dialog_click(&mut app, &ctx, "Paste");
     assert_eq!(app.project.files["extra.h"], "edited");
+    assert!(dialog_labels(&mut app, &ctx).contains("EXTRA.h already exists. Choose another name."));
     let Some(Dialog::PasteCopy(name, _)) = &mut app.dialog else { panic!("missing paste") };
-    *name = "duplicate.h".into();
+    name.text = "duplicate.h".into();
     dialog_click(&mut app, &ctx, "Paste");
     assert_eq!(app.active, "duplicate.h");
     assert_eq!(app.project.files["duplicate.h"], "original");
@@ -191,7 +194,7 @@ fn files_cut_waits_for_confirmed_destination() {
     assert_eq!(app.project.files["extra.h"], "original");
     let Some(Dialog::FileName { original: Some(old), name, .. }) = &mut app.dialog else { panic!("missing move") };
     assert_eq!(old, "extra.h");
-    *name = "moved.h".into();
+    name.text = "moved.h".into();
     dialog_click(&mut app, &ctx, "Rename");
     assert_eq!(app.project.files["moved.h"], "original");
     assert!(!app.project.files.contains_key("extra.h"));
@@ -220,4 +223,73 @@ fn files_ctrl_toggles_and_shift_extends_in_tree_order_without_switching_views() 
     assert!(app.wiring);
     assert_eq!(app.panes.section, 2);
     assert!(file_menu(&mut app, &ctx, 218.).contains("Copy Relative Path\n"));
+}
+
+#[test]
+fn copies_get_a_free_name() {
+    let mut project = Project::new("");
+    for (name, copy) in [
+        ("sensors.h", "sensors_copy.h"),
+        ("Sensors.H", "Sensors_copy2.H"),
+        ("src/v1.2/pump.cpp", "src/v1.2/pump_copy.cpp"),
+        ("README", "README_copy"),
+    ] {
+        assert_eq!(project.name_for_copy(name), if name == "Sensors.H" { copy } else { name });
+        project.files.insert(name.to_lowercase(), String::new());
+        assert_eq!(project.name_for_copy(name), copy);
+        project.files.insert(copy.into(), String::new());
+    }
+}
+
+#[test]
+fn a_removed_file_comes_back_where_it_was() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.project.files.insert("extra.h".into(), "original µ".into());
+    app.save(Some("Example")).unwrap();
+    app.panes.tabs = vec!["Example.ino".into(), "extra.h".into(), "AGENTS.md".into()];
+    app.active = "extra.h".into();
+    let (project, tabs) = (app.project.clone(), app.panes.tabs.clone());
+    app.remove_file("extra.h");
+    assert!(app.dirty() && app.active == "Example.ino" && app.panes.tabs == ["Example.ino", "AGENTS.md"]);
+    assert!(dialog_labels(&mut app, &ctx).contains("Removed extra.h."));
+    dialog_click(&mut app, &ctx, "Undo");
+    assert!(app.project == project && !app.dirty());
+    assert!(app.active == "extra.h" && app.panes.tabs == tabs);
+    let shown = |app: &mut App| dialog_labels(app, &ctx).lines().any(|s| s == "Undo");
+    assert!(!shown(&mut app));
+
+    // Another message takes its place, also the one that it is saved.
+    app.remove_file("extra.h");
+    assert!(shown(&mut app));
+    app.ask_save(false);
+    assert!(!shown(&mut app) && !app.dirty());
+
+    // What has the name now stays.
+    app.project = project.clone();
+    app.active = "extra.h".into();
+    app.remove_file("extra.h");
+    app.project.files.insert("EXTRA.h".into(), "new".into());
+    dialog_click(&mut app, &ctx, "Undo");
+    assert_eq!(app.notice, "Restored extra_copy.h.");
+    assert!(app.active == "extra_copy.h" && app.panes.tabs.contains(&app.active));
+    assert!(app.project.files["EXTRA.h"] == "new" && app.project.files["extra_copy.h"] == "original µ");
+
+    // If it does not fit any more, it can be brought back later.
+    app.project = project.clone();
+    app.remove_file("extra.h");
+    let fits = app.project.clone();
+    app.project.files.insert("bad name?.h".into(), String::new());
+    dialog_click(&mut app, &ctx, "Undo");
+    assert!(shown(&mut app) && !app.project.files.contains_key("extra.h"), "{}", app.notice);
+    app.project = fits;
+    dialog_click(&mut app, &ctx, "Undo");
+    assert_eq!(app.project.files["extra.h"], "original µ");
+
+    // Another project never gets it, and the main file stays.
+    app.project = project;
+    app.remove_file("extra.h");
+    app.replace(Project::new("Sketch"), false).unwrap();
+    assert!(app.undo.is_none());
+    app.remove_file("Untitled.ino");
+    assert!(app.project.files.contains_key("Untitled.ino"));
 }

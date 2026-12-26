@@ -571,7 +571,7 @@ impl Window {
             ui.horizontal(|ui| {
                 ui.spacing_mut().interact_size.y = 27.;
                 quiet(ui, "Version");
-                ComboBox::from_id_salt("version")
+                ComboBox::from_id_salt("version").icon(crate::theme::combo_arrow)
                     .width(ui.available_width())
                     .height(300.)
                     .truncate()
@@ -638,7 +638,7 @@ impl Window {
         let is_link = self.lists.links.iter().any(|link| link.url == source);
         let replaces = self.rival().is_some();
         Frame::NONE.inner_margin(Margin::symmetric(14, 13)).show(ui, |ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| match self.question {
+            dialog_footer(ui, |ui| match self.question {
                 Question::Trust => {
                     if dialog_button(ui, "Trust and add", 130., true, INK).clicked() {
                         self.allow();

@@ -1,6 +1,7 @@
 //! Assistant sidebar: conversation, composer and provider menus.
 use super::*;
 use crate::{
+    app::dialogs::ApiKey,
     assistant::provider::{LEVELS, Provider},
     project::{Edit, store::chats::Build},
 };
@@ -157,11 +158,11 @@ fn changes_box(ui: &mut Ui, edit: Option<&Edit>, open: bool, actions: impl FnOnc
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(4., 4.);
                     if edit.is_some() {
-                        for label in [if open { "▾" } else { "▸" }, "Changes"] {
-                            toggled |=
-                                chat_footer_button(ui, label, ChatBtnStyle::Ghost, true, 22., None, false, None)
-                                    .clicked();
-                        }
+                        let (place, arrow) = ui.allocate_exact_size(vec2(13., 22.), Sense::click());
+                        paint_fold(ui.painter(), place.center(), open, MUTED);
+                        toggled |= arrow.on_hover_cursor(CursorIcon::PointingHand).clicked()
+                            | chat_footer_button(ui, "Changes", ChatBtnStyle::Ghost, true, 22., None, false, None)
+                                .clicked();
                     } else {
                         ui.strong("Applied changes");
                     }
@@ -310,13 +311,8 @@ impl App {
         }
         true
     }
-    pub(super) fn open_api_key_dialog(&mut self, provider: Provider) {
-        self.dialog = Some(Dialog::ApiKey {
-            provider,
-            key: Default::default(),
-            remember: self.agent.keys.remembered(provider),
-            error: String::new(),
-        });
+    pub(crate) fn open_api_key_dialog(&mut self, provider: Provider) {
+        self.dialog = Some(Dialog::ApiKey(ApiKey::new(provider, self.agent.keys.remembered(provider))));
     }
     pub(super) fn provider_meta(&self, provider: Provider) -> (&'static str, Color32) {
         if provider.client().is_some() {

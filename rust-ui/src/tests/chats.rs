@@ -192,8 +192,8 @@ fn new_sketch_and_circuit_clear_unsaved_chats_only() {
         app.project.files.insert("extra.h".into(), "// draft".into());
         app.new_project(kind);
         assert_eq!(titles(&app.book, UNSAVED).len(), 2);
-        assert!(dialog_labels(&mut app, &ctx).contains("Chats from unsaved projects are deleted too."));
-        dialog_click(&mut app, &ctx, "Discard and continue");
+        assert!(dialog_labels(&mut app, &ctx).contains("This also deletes chats of unsaved projects"));
+        dialog_click(&mut app, &ctx, "Don’t save");
         assert_eq!(titles(&app.book, UNSAVED), ["pinned"]);
         assert!(app.agent.messages.is_empty() && app.notice == "Ready", "{}", app.notice);
         app.book.delete_chat(UNSAVED, app.book.chats(UNSAVED).unwrap().entries[0].id).unwrap();

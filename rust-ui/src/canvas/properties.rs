@@ -26,11 +26,7 @@ fn combo(ui: &mut Ui, r: Rect, shown: &str, options: &[&'static str]) -> Option<
     if button.hovered() || button.has_focus() {
         p.rect_filled(button.rect.shrink(1.), 2., rgb(0x383a3d));
     }
-    p.add(Shape::convex_polygon(
-        vec![arrow - vec2(4., 2.), arrow + vec2(4., -2.), arrow + vec2(0., 2.)],
-        rgb(0x929498),
-        Stroke::NONE,
-    ));
+    paint_chevron_down(p, arrow, MUTED);
     let mut chosen = None;
     Popup::menu(&button).anchor(r).width(r.width()).frame(Frame::NONE.fill(FIELD).stroke(SEP)).show(|ui| {
         ui.set_width(r.width() - 2.);

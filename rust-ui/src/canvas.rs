@@ -1021,6 +1021,12 @@ impl Canvas {
         self.whole = self.shows_whole(bounds);
         paint::View { bounds, z, zero: bounds.center() + self.pan - center.to_vec2() * z }
     }
+    /// How big the circuit is, without the board and the dots that join wires.
+    pub fn extent(&self) -> String {
+        let count = |n: usize, what| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+        let parts = self.diagram.parts.iter().filter(|(id, part)| *id != "uno" && part.kind != "Junction");
+        format!("{}   ·   {}", count(parts.count(), "part"), count(self.diagram.wires.len(), "wire"))
+    }
     /// The pins that one signal reaches from some others. It passes resistors and fuses, but no supply.
     fn signal(&self, from: Vec<String>) -> BTreeSet<String> {
         let supply = |pin: &str| matches!(pin, "uno.GND" | "uno.5V" | "uno.3V3");
@@ -1622,7 +1628,9 @@ impl Canvas {
                 }
             });
         }
-        self.pin_outline(&paint::darker(&p, self.trace.shade()), view);
+        let shaded = paint::Dark::of(&p, self.trace.shade());
+        self.pin_outline(&p, view);
+        drop(shaded);
         if running {
             self.live_overlay(&p, view, sample, contacts);
         } else {

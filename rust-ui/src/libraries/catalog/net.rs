@@ -4,7 +4,7 @@ use super::{Catalog, Entry, Release, signature};
 use crate::{
     Result,
     http::{self, Address, Budget, Host},
-    libraries::{Imported, REVIEW, Reading, read_archive},
+    libraries::{Finding, Imported, Reading, read_archive},
 };
 use eframe::egui::Context;
 use ring::digest;
@@ -323,12 +323,12 @@ impl Pick {
 #[derive(Debug)]
 pub struct Fetched {
     pub imported: Vec<Imported>,
-    pub questions: Vec<String>,
+    pub findings: Vec<Finding>,
 }
 
 /// Download, check and read every pick. One failure adds nothing.
 pub fn libraries(host: Host, picks: &[Pick], transfer: &Transfer) -> Result<Fetched> {
-    let mut out = Fetched { imported: vec![], questions: vec![] };
+    let mut out = Fetched { imported: vec![], findings: vec![] };
     for Pick { label, release } in picks {
         let bytes = get(host, &release.path, Redirects::None, release.size, transfer)
             .map_err(|e| format!("{label}: {e}"))?;
@@ -342,11 +342,13 @@ pub fn libraries(host: Host, picks: &[Pick], transfer: &Transfer) -> Result<Fetc
         let read = |force| read_archive(&bytes, label, force).map_err(|e| format!("{label}: {e}"));
         let imported = match read(false)? {
             Reading::Ready(imported) => imported,
-            Reading::Confirm(questions) => {
-                let named = |q| if picks.len() > 1 { format!("{label}: {q}") } else { q };
+            Reading::Confirm(findings) => {
+                let named = |f: Finding| match picks.len() {
+                    ..=1 => f,
+                    _ => Finding { what: format!("{label}: {}", f.what), ..f },
+                };
                 // Adding runs nothing, and the trust prompt lists these includes before the first build.
-                let questions = questions.into_iter().filter(|q| !q.starts_with(REVIEW));
-                out.questions.extend(questions.map(named));
+                out.findings.extend(findings.into_iter().filter(|f| !f.include).map(named));
                 match read(true)? {
                     Reading::Ready(imported) => imported,
                     Reading::Confirm(_) => return Err(format!("{label}: cannot be read").into()),
@@ -454,9 +456,9 @@ pub(crate) mod tests {
         assert_eq!(paths.join().unwrap(), ["/libraries/A.zip", "/libraries/B.zip"]);
         let labels: Vec<_> = fetched.imported.iter().map(|i| i.library.label()).collect();
         assert_eq!(labels, ["A 1.0.0", "B-1.0.0"]);
-        assert_eq!(fetched.questions.len(), 1, "includes are left to the trust prompt");
+        assert_eq!(fetched.findings.len(), 1, "includes are left to the trust prompt");
         assert_eq!(fetched.imported[0].warnings.len(), 1);
-        assert!(fetched.questions[0].starts_with("B 1.0.0: b.h is not UTF-8"), "{:?}", fetched.questions);
+        assert!(fetched.findings[0].what == "B 1.0.0: b.h is not UTF-8", "{:?}", fetched.findings);
 
         let refused = |reply: Vec<u8>| {
             let (host, _server) = server(vec![reply]);
@@ -574,7 +576,7 @@ pub(crate) mod tests {
                 Ok(f) => {
                     let l = &f.imported[0].library;
                     let same = l.name == entry.name && l.version == entry.releases[entry.newest()].version;
-                    println!("{} · same={same} · {:?}", l.label(), f.questions);
+                    println!("{} · same={same} · {:?}", l.label(), f.findings);
                 }
                 Err(e) => {
                     failed += 1;

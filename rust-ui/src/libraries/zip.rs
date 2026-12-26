@@ -474,7 +474,7 @@ pub(crate) mod tests {
             "",
         );
         let Reading::Confirm(questions) = temp.read(&bytes, false).unwrap() else { panic!("no questions") };
-        let questions = questions.join("\n");
+        let questions = questions.into_iter().map(|f| f.what).collect::<Vec<_>>().join("\n");
         for part in
             ["src/latin1.h is not UTF-8", "src/leak.cpp: includes the absolute path", "src/fonts.c is 4.0 MB"]
         {

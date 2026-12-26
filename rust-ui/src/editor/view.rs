@@ -34,8 +34,6 @@ pub struct Marks<'a> {
     pub debugger: &'a Debugger,
     /// The file as the debugger names it, if the sketch can stop in it.
     pub file: Option<String>,
-    /// Edits are only offered, and do not change the text yet.
-    pub locked: bool,
     /// Other files of the sketch, whose names are offered too.
     pub others: Vec<&'a str>,
     /// Places that mean a pin which is pointed at, here or in the wiring.
@@ -483,13 +481,9 @@ impl Editor {
             let queued = std::mem::take(&mut self.queued);
             for event in queued.into_iter().chain(ui.input(|i| i.filtered_events(&filter))) {
                 let done = self.event(ui, page, marks, &keys, event, height);
-                match self.finish(page, marks, done, now) {
-                    Some(new) if marks.locked => return Some(new),
-                    Some(new) => {
-                        let own = typed.as_ref().is_none_or(|t| t.own) && new.own;
-                        typed = Some(Typed { own, ..new });
-                    }
-                    None => {}
+                if let Some(new) = self.finish(page, marks, done, now) {
+                    let own = typed.as_ref().is_none_or(|t| t.own) && new.own;
+                    typed = Some(Typed { own, ..new });
                 }
                 follow |= self.moved_at == now;
             }
@@ -519,15 +513,12 @@ impl Editor {
             ui.ctx().request_repaint();
         }
         self.tips(ui, page, marks, &response, origin, height, &font, now);
-        self.menu(ui, page, marks, &response);
+        self.menu(ui, page, &response);
         if self.assist.show(ui, caret, id)
             && let Some(done) = self.accept(page)
         {
             let new = self.finish(page, marks, done, now);
             response.request_focus();
-            if marks.locked && new.is_some() {
-                return new;
-            }
             typed = new.or(typed);
         }
         if let Some((at, name)) = self.assist.ask_name(ui, caret, id) {
@@ -539,7 +530,7 @@ impl Editor {
         typed
     }
 
-    /// Do what an event asked for. A locked file only says how it would read.
+    /// Do what an event asked for.
     fn finish(&mut self, page: &mut Page, marks: &Marks, done: Done, now: f64) -> Option<Typed> {
         let (change, kind, closers) = match done {
             Done::Nothing => return None,
@@ -555,9 +546,6 @@ impl Editor {
         }
         self.moved_at = now;
         let changed = !change.splices.is_empty();
-        if changed && marks.locked {
-            return Some(Typed { text: super::text::apply(&page.text, &change.splices), own: true });
-        }
         page.commit(change, kind, true, now);
         page.set_closers(closers);
         self.follow_typing(page, marks, changed.then_some(kind));
@@ -721,7 +709,7 @@ impl Editor {
         match keys.act(page, key, modifiers) {
             Act::Change(change, kind) => Done::Change(change, kind, Vec::new()),
             Act::Select(carets) => Done::Change(Change { splices: Vec::new(), carets }, Kind::Command, Vec::new()),
-            Act::Undo(back) if !marks.locked => {
+            Act::Undo(back) => {
                 self.assist.close();
                 page.undo(back).map_or(Done::Nothing, Done::Undone)
             }
@@ -750,7 +738,7 @@ impl Editor {
                 self.assist.rename = Some(super::assist::Rename { at, name, focus: true });
                 Done::Nothing
             }
-            Act::Undo(_) | Act::None => Done::Nothing,
+            Act::None => Done::Nothing,
         }
     }
 
@@ -1136,7 +1124,7 @@ impl Editor {
         });
     }
 
-    fn menu(&mut self, ui: &Ui, page: &Page, marks: &Marks, response: &Response) {
+    fn menu(&mut self, ui: &Ui, page: &Page, response: &Response) {
         let head = page.carets.main().head;
         response.context_menu(|ui| {
             ui.set_width(250.);
@@ -1166,23 +1154,21 @@ impl Editor {
                     self.asks.push(ask);
                 }
             }
-            if !marks.locked {
-                if item(ui, "Rename…", "F2", named.is_some(), 158.) {
-                    self.press(Key::F2, Modifiers::NONE);
-                }
-                let line = page.lines.range(&page.text, page.lines.of(head));
-                let here = |p: &Problem| p.range.start <= line.end && line.start <= p.range.end;
-                let fixable = page.problems.iter().any(|p| p.fix.is_some() && here(p));
-                if item(ui, "Fix problem…", "Ctrl+.", fixable, 158.) {
-                    self.press(Key::Period, Modifiers::COMMAND);
-                }
-                separator(ui);
-                if item(ui, "Toggle comment", "Ctrl+/", true, 158.) {
-                    self.press(Key::Slash, Modifiers::COMMAND);
-                }
-                if item(ui, "Format file", "Shift+Alt+F", true, 158.) {
-                    self.asks.push(Ask::Format);
-                }
+            if item(ui, "Rename…", "F2", named.is_some(), 158.) {
+                self.press(Key::F2, Modifiers::NONE);
+            }
+            let line = page.lines.range(&page.text, page.lines.of(head));
+            let here = |p: &Problem| p.range.start <= line.end && line.start <= p.range.end;
+            let fixable = page.problems.iter().any(|p| p.fix.is_some() && here(p));
+            if item(ui, "Fix problem…", "Ctrl+.", fixable, 158.) {
+                self.press(Key::Period, Modifiers::COMMAND);
+            }
+            separator(ui);
+            if item(ui, "Toggle comment", "Ctrl+/", true, 158.) {
+                self.press(Key::Slash, Modifiers::COMMAND);
+            }
+            if item(ui, "Format file", "Shift+Alt+F", true, 158.) {
+                self.asks.push(Ask::Format);
             }
         });
         let _ = ui;

@@ -88,12 +88,9 @@ impl Window {
         p.hline(body.x_range(), body.bottom() - 0.5, SEP);
         self.list(&mut pane(ui, left.shrink2(vec2(8., 9.)), "software"), moved);
         self.texts(&mut pane(ui, right.shrink2(vec2(14., 12.)), "texts"));
-        let closed = Frame::NONE.inner_margin(Margin::symmetric(14, 13)).show(ui, |ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                dialog_button(ui, "Close", 74., true, INK).clicked()
-            })
-            .inner
-        });
+        let closed = Frame::NONE
+            .inner_margin(Margin::symmetric(14, 13))
+            .show(ui, |ui| dialog_footer(ui, |ui| dialog_button(ui, "Close", 74., true, INK).clicked()));
         !closed.inner && !ui.input(|i| i.key_pressed(Key::Escape))
     }
 

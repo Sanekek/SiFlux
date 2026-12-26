@@ -12,7 +12,7 @@ fn servo() -> crate::libraries::Imported {
     imported("Servo", files, 0).unwrap()
 }
 
-fn with_servo(book: &Book) -> Project {
+pub(super) fn with_servo(book: &Book) -> Project {
     let mut project = Project::new("Sketch");
     project.rename("Arm").unwrap();
     let library = servo().library;
@@ -152,7 +152,7 @@ fn drafts_restore_edited_libraries() {
 }
 
 #[test]
-fn typing_in_an_original_file_asks_then_edits_this_project_only() {
+fn typing_in_an_original_file_edits_this_project_only() {
     let (_fixture, mut app, ctx) = desktop();
     ctx.style_mut(|s| s.animation_time = 0.);
     app.install_library(servo()).unwrap();
@@ -166,19 +166,42 @@ fn typing_in_an_original_file_asks_then_edits_this_project_only() {
     app.open_library_file("Servo", "src/Servo.h");
     let tab = app.active.clone();
     let view = dialog_labels(&mut app, &ctx);
-    assert!(view.contains("Original · read-only") && view.contains("Edit for this project"), "{view}");
+    assert!(view.contains("Servo 1.2.2 · Original") && view.contains("Edit for this project"), "{view}");
     assert!(view.contains("Servo/src/Servo.h"), "the tab shows the library path");
 
     let editor = ctx.read_response(Id::new(("source", app.editor.session, tab.as_str()))).unwrap().rect;
     click(&mut app, &ctx, editor.left_top() + vec2(4., 6.));
     frame(&mut app, &ctx, vec![key(Key::Home, Modifiers::NONE)]);
+    assert_eq!(app.project.libraries[0].status(), Status::Original, "looking around changes nothing");
+    let original = app.project.text(&tab).unwrap().clone();
+    let undo = |app: &mut App| dialog_labels(app, &ctx).lines().any(|s| s == "Undo");
+    frame(&mut app, &ctx, vec![Event::Text("/".into())]);
+    assert_eq!(app.notice, "This project now has its own copy of Servo.");
+    assert_eq!(app.project.libraries[0].status(), Status::Edited(1));
+    assert!(undo(&mut app));
+    dialog_click(&mut app, &ctx, "Undo");
+    assert_eq!(app.project.libraries[0].status(), Status::Original);
+    assert!(!undo(&mut app) && app.dialog.is_none());
+
+    // The caret goes on after what was typed, and Ctrl+Z takes it back as in any other file.
+    click(&mut app, &ctx, editor.left_top() + vec2(4., 6.));
+    frame(&mut app, &ctx, vec![key(Key::Home, Modifiers::NONE)]);
+    for letter in ["#", "#", " "] {
+        frame(&mut app, &ctx, vec![Event::Text(letter.into())]);
+    }
+    assert_eq!(app.project.text(&tab).unwrap(), &format!("## {original}"));
+    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::COMMAND)]);
+    assert_eq!(app.project.text(&tab).unwrap(), &original);
     frame(&mut app, &ctx, vec![Event::Text("// ".into())]);
-    assert!(matches!(app.dialog, Some(Dialog::EditLibrary { .. })), "editing an original asks first");
-    assert_eq!(app.project.libraries[0].status(), Status::Original, "nothing changes before confirming");
-    dialog_click(&mut app, &ctx, "Make editable");
-    let library = &app.project.libraries[0];
-    assert_eq!(library.status(), Status::Edited(1));
     assert!(app.project.text(&tab).unwrap().starts_with("// "), "{:?}", app.project.text(&tab));
+
+    // By now Undo would lose more than one step, so it shows what.
+    dialog_click(&mut app, &ctx, "Undo");
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("Undo all your changes to Servo?") && view.contains("1 line"), "{view}");
+    dialog_click(&mut app, &ctx, "Cancel");
+    assert!(app.dialog.is_none() && undo(&mut app));
+    assert_eq!(app.project.libraries[0].status(), Status::Edited(1));
     let view = dialog_labels(&mut app, &ctx);
     assert!(view.contains("Edited · 1") && view.contains("Compare with original"), "{view}");
 
@@ -210,8 +233,31 @@ fn typing_in_an_original_file_asks_then_edits_this_project_only() {
     assert_eq!(app.project.libraries[0].status(), Status::Edited(0));
     assert!(dialog_labels(&mut app, &ctx).contains("No differences from the original."));
 
-    app.revert_library("Servo");
+    // Nothing gets lost, so nothing is asked.
+    app.ask_revert("Servo");
+    assert!(app.dialog.is_none());
     assert_eq!(app.project.libraries[0].status(), Status::Original);
+
+    app.active.clone_from(&tab);
+    frame(&mut app, &ctx, vec![Event::Text("// ".into())]);
+    edit(&mut app.project, "src/new.h", "// new");
+    app.ask_revert("Servo");
+    let view = dialog_labels(&mut app, &ctx);
+    assert!(view.contains("src/new.h") && view.contains("new file"), "{view}");
+    dialog_click(&mut app, &ctx, "Revert all");
+    assert!(app.dialog.is_none());
+    assert_eq!(app.project.libraries[0].status(), Status::Original);
+
+    // A removed library comes back with its changes and tabs.
+    edit(&mut app.project, "src/Servo.h", "// mine");
+    app.open_compare("Servo", None);
+    frame(&mut app, &ctx, vec![]);
+    let (project, tabs, active) = (app.project.clone(), app.panes.tabs.clone(), app.active.clone());
+    app.remove_library("Servo");
+    assert!(app.project.libraries.is_empty() && app.dialog.is_none());
+    dialog_click(&mut app, &ctx, "Undo");
+    assert_eq!((&app.panes.tabs, &app.active), (&tabs, &active));
+    assert!(app.project == project);
     app.remove_library("Servo");
     assert!(app.project.libraries.is_empty() && !app.panes.tabs.contains(&tab));
     assert!(!app.panes.tabs.iter().any(|t| t.starts_with("compare:")), "{:?}", app.panes.tabs);
@@ -241,13 +287,11 @@ fn unusual_folders_ask_once_and_add_anyway() {
         panic!("library read did not finish");
     };
     settle(&mut app);
-    let Some(Dialog::ConfirmLibrary { questions, .. }) = &app.dialog else {
-        panic!("no question: {}", app.notice)
-    };
-    assert!(questions.iter().any(|q| q.contains("src/fonts.c is 4.0 MB")), "{questions:?}");
-    assert!(questions.iter().any(|q| q.contains("leaves the library")), "{questions:?}");
+    let Some(Dialog::ConfirmLibrary { findings, .. }) = &app.dialog else { panic!("no question: {}", app.notice) };
+    assert!(findings.iter().any(|f| f.what == "src/fonts.c is 4.0 MB"), "{findings:?}");
+    assert!(findings.iter().any(|f| f.what.contains("leaves the library")), "{findings:?}");
     let view = dialog_labels(&mut app, &ctx);
-    assert!(view.contains("Add Fonts anyway?") && view.contains("Cancel"), "{view}");
+    assert!(view.contains("Fonts is unusual for a library") && view.contains("Cancel"), "{view}");
     assert!(!view.contains("Reading library"), "status text stays out of dialogs: {view}");
     assert!(app.project.libraries.is_empty(), "nothing is added before confirming");
 
@@ -289,7 +333,7 @@ fn zip_archives_ask_once_and_add_anyway() {
     app.read_library(&ctx, zip.clone(), false);
     settle(&mut app);
     let view = dialog_labels(&mut app, &ctx);
-    assert!(view.contains("Add Tiny-1.0.zip anyway?") && view.contains("not UTF-8"), "{view}");
+    assert!(view.contains("Tiny-1.0.zip is unusual for a library") && view.contains("not UTF-8"), "{view}");
     assert!(app.project.libraries.is_empty(), "nothing is added before confirming");
     dialog_click(&mut app, &ctx, "Add anyway");
     settle(&mut app);

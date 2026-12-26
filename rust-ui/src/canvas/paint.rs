@@ -296,14 +296,48 @@ impl WireColors {
 const HIGHLIGHT_HUE_SHIFT: f32 = 16.;
 /// What the highlight mode takes from the light of all that is not connected.
 const DARK: f32 = 0.86;
-/// How much a part without a wire shows.
-const LOOSE: f32 = 0.45;
+/// How bright a part without a wire is.
+const LOOSE: f32 = 0.62;
 
-/// A painter for things that are in the dark by this share.
-pub(super) fn darker(p: &Painter, shade: f32) -> Painter {
-    let mut p = p.clone();
-    p.multiply_opacity(1. - DARK * shade);
-    p
+/// A color with less light on the paper. Unlike a transparent one, it hides what is behind it just as well.
+fn dulled(color: Color32, light: f32) -> Color32 {
+    PAPER.gamma_multiply(f32::from(color.a()) / 255.).lerp_to_gamma(color, light)
+}
+
+/// Everything painted while this exists loses light when it goes away.
+pub(super) struct Dark {
+    painter: Painter,
+    from: layers::ShapeIdx,
+    light: f32,
+}
+
+impl Dark {
+    fn new(p: &Painter, light: f32) -> Option<Self> {
+        let from = || p.ctx().graphics_mut(|layers| layers.entry(p.layer_id()).next_idx());
+        (light < 1.).then(|| Self { painter: p.clone(), from: from(), light })
+    }
+    /// For things that the highlight mode keeps in the dark by this share.
+    pub fn of(p: &Painter, shade: f32) -> Option<Self> {
+        Self::new(p, 1. - DARK * shade)
+    }
+}
+
+impl Drop for Dark {
+    fn drop(&mut self) {
+        let light = self.light;
+        self.painter.ctx().graphics_mut(|layers| {
+            let shapes = layers.entry(self.painter.layer_id());
+            for n in self.from.0..shapes.next_idx().0 {
+                shapes.mutate_shape(layers::ShapeIdx(n), |shape| {
+                    epaint::shape_transform::adjust_colors(&mut shape.shape, move |color| {
+                        if *color != Color32::PLACEHOLDER {
+                            *color = dulled(*color, light);
+                        }
+                    });
+                });
+            }
+        });
+    }
 }
 
 /// Draws the lit lines of one wire.
@@ -632,9 +666,6 @@ impl Canvas {
             let base = pending_net.map(Net::color).unwrap_or_else(|| self.colors.preview(pin, None));
             shift_hue(base, HIGHLIGHT_HUE_SHIFT).lerp_to_gamma(Color32::WHITE, 0.32)
         });
-        let bright_parts = p;
-        let dim_text =
-            |color: Color32, shade: f32| if shade > 0. { color.gamma_multiply(1. - DARK * shade) } else { color };
         let part_pad = if live.is_some() { 60_f32.max(20. / z) } else { 60. };
         // The part that is being placed stands where it lands.
         let aim = self.placement.as_ref().and_then(|new| Some((new.aim?, new.part.as_ref()?)));
@@ -684,15 +715,9 @@ impl Canvas {
                     .pins
                     .iter()
                     .any(|(pin, _)| self.colors.pins.contains_key(pin) || self.pending.as_ref() == Some(pin));
-            let faint = loose.then(|| {
-                let mut p = bright_parts.clone();
-                p.multiply_opacity(LOOSE + (1. - LOOSE) * blue);
-                p
-            });
-            let bright_parts = faint.as_ref().unwrap_or(bright_parts);
+            let _background = loose.then(|| Dark::new(p, LOOSE + (1. - LOOSE) * blue));
             let part_shade = trace.shade_of(id);
-            let part_painter = darker(bright_parts, part_shade);
-            let p = &part_painter;
+            let shaded = Dark::of(p, part_shade);
             if let Some(layer) = overlay {
                 if let Some(&accent) = layer.parts.get(id) {
                     let pad = if ghosts { vec2(14., 11.) } else { vec2(10., 7.) };
@@ -764,6 +789,8 @@ impl Canvas {
             } else if kind != "Junction" {
                 symbol::draw(p, mid, if uno { "kit" } else { kind }, z, part.angle, state);
             }
+            // The pins of the board show which of them are meant, so each has its own light.
+            let _shaded = shaded.filter(|_| !uno);
             if calculated && self.circuit.open {
                 for (area, name) in std::iter::once((part.body().expand2(vec2(9., 7.)), id))
                     .filter(|_| !uno && kind != "Junction")
@@ -781,7 +808,7 @@ impl Canvas {
                     }))
                 {
                     if let Some((color, focus)) = self.circuit.frame(name) {
-                        let p = &if uno { darker(bright_parts, trace.shade_of_pin(name)) } else { p.clone() };
+                        let _shaded = uno.then(|| Dark::of(p, trace.shade_of_pin(name)));
                         let edge = Stroke::new(if focus { 2. } else { 1.4 } * z, color);
                         p.rect(view.rect(area), 4. * z, color.gamma_multiply(0.07), edge, StrokeKind::Middle);
                     }
@@ -793,11 +820,11 @@ impl Canvas {
                 let write = |middle: Pos2, words: &[(&str, Color32)]| {
                     let mut line = text::LayoutJob::default();
                     for (text, ink) in words {
-                        let format = TextFormat::simple(font.clone(), dim_text(*ink, part_shade));
+                        let format = TextFormat::simple(font.clone(), *ink);
                         line.append(text, 0., format);
                     }
-                    let galley = bright_parts.layout_job(line);
-                    bright_parts.galley(view.point(middle) - galley.size() / 2., galley, name_ink);
+                    let galley = p.layout_job(line);
+                    p.galley(view.point(middle) - galley.size() / 2., galley, name_ink);
                 };
                 if part.value.top() > part.name.top() {
                     write(part.name.center(), &[(id, name_ink)]);
@@ -811,10 +838,7 @@ impl Canvas {
             // Up close, all pins have their names.
             let named = if explains_itself(kind) { ((z - 1.4) * 5.).clamp(0., 1.) } else { 1. };
             for (name, (at, out)) in &part.pins {
-                // The pins of the board show which of them are meant.
-                let pin_shade = if uno { part_shade.max(trace.shade_of_pin(name)) } else { part_shade };
-                let pin_painter = uno.then(|| darker(bright_parts, pin_shade));
-                let p = pin_painter.as_ref().unwrap_or(&part_painter);
+                let _shaded = uno.then(|| Dark::of(p, part_shade.max(trace.shade_of_pin(name))));
                 let pt = view.point(*at);
                 let chosen = self.pending.as_ref() == Some(name);
                 let connected = !chosen && joined.contains(name.as_str());
@@ -872,16 +896,13 @@ impl Canvas {
                     };
                     let small = uno || matches!(kind, symbol::MATRIX | symbol::OLED | symbol::LCD);
                     let size = if small { 12. } else { 14. };
-                    let ink = dim_text(
-                        if added {
-                            TEAL
-                        } else if uno {
-                            if supply::RAILS.contains(&label) { name_ink } else { pin_ink }
-                        } else {
-                            detail_ink
-                        },
-                        pin_shade,
-                    );
+                    let ink = if added {
+                        TEAL
+                    } else if uno {
+                        if supply::RAILS.contains(&label) { name_ink } else { pin_ink }
+                    } else {
+                        detail_ink
+                    };
                     // Long GPIO names need to follow a quarter-turned board.
                     if let Some(label) = name.strip_prefix("uno.")
                         && compact
@@ -900,29 +921,22 @@ impl Canvas {
                             };
                             words.append(label, 3. * z, format);
                         }
-                        let mut galley = bright_parts.layout_job(words);
+                        let mut galley = p.layout_job(words);
                         // Far away, both names would run into those on the other side of the board.
                         if name != label && galley.size().x > 78. * z {
-                            galley = bright_parts.layout_no_wrap(name.to_owned(), FontId::monospace(size), ink);
+                            galley = p.layout_no_wrap(name.to_owned(), FontId::monospace(size), ink);
                         }
                         let start = pt + shift * z - emath::Rot2::from_angle(angle) * galley.size() * 0.5;
-                        bright_parts.add(epaint::TextShape::new(start, galley, ink).with_angle(angle));
+                        p.add(epaint::TextShape::new(start, galley, ink).with_angle(angle));
                         continue;
                     }
                     let size = (size * z).max(if live.is_some() && uno { 9. } else { 0. });
                     let ink = ink.gamma_multiply(named);
                     if matches!(kind, symbol::MATRIX | symbol::LCD) && out.x == 0. {
                         // Side by side, these names have no room.
-                        symbol::turned_text(
-                            bright_parts,
-                            pt + shift * z,
-                            label,
-                            size,
-                            ink,
-                            -std::f32::consts::FRAC_PI_2,
-                        );
+                        symbol::turned_text(p, pt + shift * z, label, size, ink, -std::f32::consts::FRAC_PI_2);
                     } else {
-                        text(bright_parts, pt + shift * z, Align2::CENTER_CENTER, label, size, ink);
+                        text(p, pt + shift * z, Align2::CENTER_CENTER, label, size, ink);
                     }
                 }
             }
@@ -1226,7 +1240,7 @@ fn a_part_without_any_wire_is_dim_until_someone_turns_to_it() {
     let g = json!({"version":2,"parts":{"uno":"Uno Rev3","R1":"Resistor","R2":"Resistor"},
         "layout":{"uno":[0,0],"R1":[400,40],"R2":[400,200]},"wires":[["uno.D2","R2.1"]]});
     let mut c = Canvas::load(&g).unwrap();
-    // How strong the names are, and the colors of a name and a value.
+    // The color of each name, and those of a name and a value before they are dimmed.
     let names = |c: &Canvas| {
         let view = View { bounds: Rect::EVERYTHING, z: 1., zero: Pos2::ZERO };
         let output = Context::default().run(RawInput::default(), |ctx| {
@@ -1235,24 +1249,29 @@ fn a_part_without_any_wire_is_dim_until_someone_turns_to_it() {
         let texts = output.shapes.into_iter().filter_map(|s| match s.shape {
             Shape::Text(text) if text.galley.text().starts_with('R') => {
                 let colors: Vec<_> = text.galley.job.sections.iter().map(|part| part.format.color).collect();
-                let strength = f32::from(text.fallback_color.a()) / 255.;
-                Some((text.galley.text()[..2].to_owned(), (strength, colors)))
+                Some((text.galley.text()[..2].to_owned(), (text.fallback_color, colors)))
+            }
+            // Nothing shows through the rings of the pins.
+            Shape::Circle(ring) if c.pending.is_none() => {
+                assert_eq!((ring.fill.a(), ring.stroke.color.a() % 255), (255, 0));
+                None
             }
             _ => None,
         });
         texts.collect::<BTreeMap<_, _>>()
     };
     let shown = names(&c);
-    assert!((shown["R1"].0 - LOOSE).abs() < 0.01);
-    assert_eq!(shown["R2"], (1., vec![NAME, DETAIL]), "one wire is enough");
+    assert_eq!(shown["R1"].0, dulled(NAME, LOOSE));
+    assert_eq!(shown["R2"], (NAME, vec![NAME, DETAIL]), "one wire is enough");
     c.pointed = Some("R1".into());
-    assert!((LOOSE + 0.1..0.9).contains(&names(&c)["R1"].0));
+    let half = NAME.lerp_to_gamma(SELECTED_INK, 0.5);
+    assert_eq!(names(&c)["R1"].0, dulled(half, (LOOSE + 1.) / 2.));
     c.pointed = None;
     c.pending = Some("R1.2".into());
-    assert_eq!(names(&c)["R1"].0, 1.);
+    assert_eq!(names(&c)["R1"].0, NAME);
     c.pending = None;
     c.select(Selection::from(["R1".into()]));
-    assert_eq!(names(&c)["R1"].0, 1.);
+    assert_eq!(names(&c)["R1"].0, SELECTED_INK);
 }
 
 #[test]

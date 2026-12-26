@@ -203,7 +203,7 @@ impl App {
         if self.dialog.is_none() && self.catalog.download.as_ref().is_some_and(|d| d.job.is_finished()) {
             let download = self.catalog.download.take().expect("finished job");
             match download.job.finish() {
-                Ok(fetched) if fetched.questions.is_empty() => self.install_download(fetched.imported),
+                Ok(fetched) if fetched.findings.is_empty() => self.install_download(fetched.imported),
                 Ok(fetched) => self.dialog = Some(Dialog::ConfirmDownload(fetched)),
                 Err(e) if e == "Stopped" => {}
                 Err(e) => self.notice = format!("Could not add the library. {e}"),
@@ -272,8 +272,7 @@ impl App {
     pub(crate) fn library_heading(&mut self, ui: &mut Ui, heading: Rect) {
         let at = heading.right_center() - vec2(21., 0.);
         let hint = "Add a library from a folder or .zip";
-        let (add, color) = icon(ui, at, "library-sources", hint, false);
-        cross(ui.painter(), at, vec2(5., 0.), Stroke::new(1.4_f32, color));
+        let add = plus_button(ui, at, 26., ui.id().with("library-sources"), "Add", hint);
         let mut action = None;
         Popup::menu(&add).frame(Frame::menu(ui.style())).width(230.).show(|ui| {
             action = libraries::add_menu(ui, !self.libraries.busy(), false);

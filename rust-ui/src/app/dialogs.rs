@@ -1,26 +1,34 @@
 //! Modal dialogs. `Dialog` holds what is open; `App::dialog` draws it.
+mod api_key;
 mod build;
+mod clash;
 mod close;
 mod external;
-mod file_name;
+mod icon;
+mod library;
+mod name;
+mod question;
 
 use crate::{
     App, Project,
     app::{preview, session},
-    assistant::{keys, provider::Provider},
     device::{board_picker, ports, program, serial, upload},
     editor::{Editor, FONT_SIZES, TAB_WIDTHS},
-    libraries::catalog,
+    libraries::{Finding, catalog},
     licenses, more_boards,
     project::{Snapshot, picker, store},
     run::history,
     setup, theme,
 };
+pub use api_key::ApiKey;
+pub use close::{Switch, Then};
 use eframe::egui::*;
 pub use external::External;
+use name::Name;
 
 pub enum Dialog {
-    PasteCopy(String, String),
+    /// The name and the text of the copy.
+    PasteCopy(Name, String),
     Sample,
     Info(&'static str, &'static str),
     /// What SiFlux is.
@@ -28,11 +36,10 @@ pub enum Dialog {
     Licenses(licenses::Window),
     FileName {
         original: Option<String>,
-        name: String,
-        error: String,
-        focus: bool,
+        name: Name,
     },
-    Save(String, bool),
+    /// Choose a name, save, and go on.
+    Save(Name, Then),
     Open(Box<picker::Picker>),
     Board(board_picker::Picker),
     Setup(Box<setup::Status>),
@@ -43,13 +50,8 @@ pub enum Dialog {
     Upload(Box<upload::Flow>),
     Program(Box<program::Saving>),
     InterruptedUpload(embedded_lab::desktop::ports::upload::Interrupted),
-    /// Open a project instead of one with unsaved changes.
-    Replace {
-        project: Project,
-        saved: bool,
-        /// A new sketch or circuit, which also clears the chats of unsaved projects.
-        blank: bool,
-    },
+    /// Open a project instead of one with unsaved changes, and what went wrong.
+    Replace(Switch, Option<String>),
     Close(Option<String>),
     /// Another program changed what the user changed too.
     Clash(Box<session::Clash>),
@@ -57,19 +59,12 @@ pub enum Dialog {
     Proposal(String),
     CircuitDiff,
     Review(Project, Project, String),
-    Delete(String),
-    /// Typing into an original library file: make it editable first.
-    EditLibrary {
-        key: String,
-        text: String,
-        quiet: bool,
-    },
-    RemoveLibrary(String),
-    RevertLibrary(String),
+    /// A library, its changed files and how much changed in each.
+    RevertLibrary(String, Vec<(String, String)>),
     /// A library folder or archive that needs a look before it is added.
     ConfirmLibrary {
         path: std::path::PathBuf,
-        questions: Vec<String>,
+        findings: Vec<Finding>,
     },
     /// Verified catalog downloads that need a look before they are added.
     ConfirmDownload(catalog::Fetched),
@@ -80,35 +75,44 @@ pub enum Dialog {
         confirm_hardware: bool,
     },
     ExternalApps(External),
-    /// An MCP client asks to work with the open project.
-    BridgeAccess {
-        connection: u64,
-        client: String,
-        /// Shown again after the decision.
-        back: Option<Box<Dialog>>,
-    },
     Preview(Box<preview::Preview>),
-    ApiKey {
-        provider: Provider,
-        key: zeroize::Zeroizing<String>,
-        remember: bool,
-        error: String,
-    },
+    ApiKey(ApiKey),
 }
 
 impl Dialog {
     pub fn new_file() -> Self {
-        Self::FileName { original: None, name: String::new(), error: String::new(), focus: true }
+        Self::FileName { original: None, name: Name::at_end(String::new()) }
     }
     pub fn rename_file(name: &str) -> Self {
-        Self::FileName { original: Some(name.into()), name: name.into(), error: String::new(), focus: true }
+        Self::FileName { original: Some(name.into()), name: Name::at_end(name.into()) }
+    }
+    pub fn paste_copy(project: &Project, name: &str, text: &str) -> Self {
+        Self::PasteCopy(Name::stem(project.name_for_copy(name)), text.into())
+    }
+    pub fn save(project: &Project, after: Then) -> Self {
+        Self::Save(Name::all(project.name.clone()), after)
+    }
+    /// Questions, which choose their own width.
+    fn asks(&self) -> bool {
+        matches!(
+            self,
+            Self::Close(_)
+                | Self::Replace(..)
+                | Self::Clash(_)
+                | Self::RevertLibrary(..)
+                | Self::ConfirmLibrary { .. }
+                | Self::ConfirmDownload(_)
+        )
     }
     /// Dialogs that paint their own title bar and choose their own width.
     fn draws_header(&self) -> bool {
         matches!(
             self,
             Self::FileName { .. }
+                | Self::PasteCopy(..)
+                | Self::Save(..)
                 | Self::ExternalApps(_)
+                | Self::ApiKey(_)
                 | Self::Build(..)
                 | Self::Setup(_)
                 | Self::MoreBoards(_)
@@ -125,6 +129,13 @@ impl Dialog {
 
 impl App {
     pub fn dialog(&mut self, ctx: &Context) {
+        self.show_dialog(ctx);
+        if !matches!(self.dialog, Some(Dialog::ApiKey(_))) {
+            // The undo history of the field would otherwise keep copies of the key.
+            ctx.data_mut(|data| data.remove::<text_edit::TextEditState>(Id::new(api_key::FIELD)));
+        }
+    }
+    fn show_dialog(&mut self, ctx: &Context) {
         let Some(mut dialog) = self.dialog.take() else {
             return;
         };
@@ -132,18 +143,15 @@ impl App {
             || Frame::popup(&ctx.style()).inner_margin(0).corner_radius(4).fill(theme::PANEL).stroke(theme::SEP);
         let mut modal = Modal::new(Id::new("confirm"));
         modal = match &dialog {
-            Dialog::Close(_) => modal.frame(popup().inner_margin(16)),
+            _ if dialog.asks() => modal.frame(popup().inner_margin(16)),
             Dialog::Open(_) => modal.frame(Frame::popup(&ctx.style()).inner_margin(20).corner_radius(3)),
             _ if dialog.draws_header() => modal.frame(popup()),
             _ => modal,
         };
         if modal.show(ctx, |ui| self.dialog_body(ui, &mut dialog)).inner {
             self.dialog = Some(dialog)
-        } else if matches!(dialog, Dialog::ApiKey { .. }) {
-            // Undo history in the text field state would otherwise keep key copies.
-            ctx.data_mut(|data| data.remove::<eframe::egui::text_edit::TextEditState>(Id::new("api-key")));
         } else if self.dialog.is_none()
-            && let Dialog::ExternalApps(External { back, .. }) | Dialog::BridgeAccess { back, .. } = dialog
+            && let Dialog::ExternalApps(External { back, .. }) = dialog
         {
             self.dialog = back.map(|dialog| *dialog);
         }
@@ -151,16 +159,34 @@ impl App {
     fn dialog_body(&mut self, ui: &mut Ui, dialog: &mut Dialog) -> bool {
         let ctx = ui.ctx().clone();
         let mut keep = true;
-        if !matches!(dialog, Dialog::Close(_) | Dialog::Open(_)) && !dialog.draws_header() {
+        if !dialog.asks() && !matches!(dialog, Dialog::Open(_)) && !dialog.draws_header() {
             ui.set_width(510.);
         }
         match dialog {
             Dialog::Close(error) => return self.close_dialog(ui, &ctx, error),
-            Dialog::EditLibrary { .. }
-            | Dialog::RemoveLibrary(_)
-            | Dialog::RevertLibrary(_)
-            | Dialog::ConfirmDownload(_)
-            | Dialog::ConfirmLibrary { .. } => return self.library_dialog(ui, dialog),
+            Dialog::Replace(to, error) => return self.switch_dialog(ui, to, error),
+            Dialog::RevertLibrary(dir, changes) => return self.revert_dialog(ui, dir, changes),
+            Dialog::ConfirmLibrary { path, findings } => {
+                let name =
+                    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into());
+                let answer = library::unusual(ui, &format!("{name} is unusual for a library"), findings);
+                if answer == Some(true) {
+                    self.read_library(&ctx, path.clone(), true);
+                }
+                return answer.is_none();
+            }
+            Dialog::ConfirmDownload(fetched) => {
+                let name = fetched.imported.first().map_or("This", |i| &i.library.name);
+                let title = match fetched.imported.len() {
+                    ..=1 => format!("{name} is unusual for a library"),
+                    _ => format!("Check {name} and the libraries it needs"),
+                };
+                let answer = library::unusual(ui, &title, &fetched.findings);
+                if answer == Some(true) {
+                    self.install_download(std::mem::take(&mut fetched.imported));
+                }
+                return answer.is_none();
+            }
             Dialog::Info(title, body) => {
                 ui.heading(*title);
                 ui.label(*body);
@@ -205,27 +231,9 @@ impl App {
                     return false;
                 }
             }
-            Dialog::PasteCopy(name, text) => {
-                ui.heading("Paste file as");
-                ui.label("New file name");
-                let field = ui.text_edit_singleline(name);
-                theme::field_hover(ui.painter(), field.rect, &field);
-                if ui.button("Paste").clicked() {
-                    match self.project.with_copy(name, text) {
-                        Err(e) => self.notice = e.to_string(),
-                        Ok(next) => {
-                            self.project = next;
-                            self.panes.clear_selection();
-                            self.active.clone_from(name);
-                            self.wiring = false;
-                            self.edited_here();
-                            keep = false;
-                        }
-                    }
-                }
-            }
-            Dialog::FileName { original, name, error, focus } => {
-                return self.file_name_dialog(ui, original.as_deref(), name, error, focus);
+            Dialog::PasteCopy(name, text) => return self.paste_dialog(ui, name, text),
+            Dialog::FileName { original, name } => {
+                return self.file_name_dialog(ui, original.as_deref(), name);
             }
             Dialog::History(history) => return history.show(ui),
             Dialog::Ports(ports) => {
@@ -289,76 +297,8 @@ impl App {
             Dialog::MoreBoards(window) => return window.show(ui, self),
             Dialog::Board(picker) => return picker.show(ui, self),
             Dialog::Open(picker) => return picker.show(ui, self),
-            Dialog::Save(name, close_after) => {
-                ui.heading(if *close_after { "Save project" } else { "Save a new sketch" });
-                if *close_after {
-                    ui.label("Choose a name, save the project and quit SiFlux.");
-                }
-                let field = ui.text_edit_singleline(name);
-                theme::field_hover(ui.painter(), field.rect, &field);
-                let entered = field.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter));
-                if !entered && ctx.memory(|m| m.focused().is_none()) {
-                    // The whole name is selected, so typing replaces it.
-                    let mut state = text_edit::TextEditState::load(&ctx, field.id).unwrap_or_default();
-                    let end = text::CCursor::new(name.chars().count());
-                    state.cursor.set_char_range(Some(text::CCursorRange::two(text::CCursor::new(0), end)));
-                    state.store(&ctx, field.id);
-                    field.request_focus();
-                }
-                let label = if *close_after { "Save and quit" } else { "Save copy" };
-                if ui.button(label).clicked() || entered {
-                    match self.save(Some(name)) {
-                        Ok(()) => {
-                            if *close_after {
-                                self.closing = true;
-                                ctx.send_viewport_cmd(ViewportCommand::Close);
-                            }
-                            keep = false;
-                        }
-                        Err(e) => self.notice = e.to_string(),
-                    }
-                }
-            }
-            Dialog::Delete(name) => {
-                ui.heading(format!("Remove {name}?"));
-                ui.label("Saving will remove this file from disk.");
-                if ui.button("Remove").clicked() {
-                    self.panes.clear_selection();
-                    self.clear_cut(name);
-                    self.project.files.remove(name);
-                    self.panes.tabs.retain(|tab| tab != name);
-                    self.edited_here();
-                    if self.active == *name {
-                        self.active = self.project.main();
-                    }
-                    keep = false;
-                }
-            }
+            Dialog::Save(name, after) => return self.save_dialog(ui, name, after),
             Dialog::ExternalApps(state) => return self.external_dialog(ui, state),
-            Dialog::BridgeAccess { connection, client, .. } => {
-                let connection = *connection;
-                ui.heading("Allow external app?");
-                ui.add(
-                    Label::new(format!(
-                        "“{client}” (name reported by the app) asks to read “{}”: its board, firmware files and \
-                         wiring. Its AI provider receives that data. It can propose changes, which open here for \
-                         review. Nothing changes without your approval, and it cannot build, run or upload.",
-                        self.project.name
-                    ))
-                    .wrap(),
-                );
-                ui.label("Access lasts until the app disconnects or another project opens.");
-                ui.horizontal(|ui| {
-                    if ui.button("Allow").clicked() {
-                        self.decide_bridge(connection, true);
-                        keep = false;
-                    }
-                    if ui.button("Deny").clicked() {
-                        self.decide_bridge(connection, false);
-                        keep = false;
-                    }
-                });
-            }
             Dialog::Preferences { dev, ai_disabled, save_chats, confirm_hardware } => {
                 ui.heading("Preferences");
                 // A small window scrolls the choices and keeps the buttons in view.
@@ -446,108 +386,8 @@ impl App {
                     }
                 }
             }
-            Dialog::ApiKey { provider, key, remember, error } => {
-                let provider = *provider;
-                ui.heading(format!("{} API key", provider.label()));
-                ui.add(
-                    Label::new(format!(
-                        "Create a key at {}. SiFlux sends it only to {}",
-                        provider.key_page(),
-                        provider.destination()
-                    ))
-                    .wrap(),
-                );
-                let field = ui.add(
-                    TextEdit::singleline(&mut **key)
-                        .id(Id::new("api-key"))
-                        .password(true)
-                        .hint_text(if self.agent.key().is_some() { "Paste a new key" } else { "Paste key" })
-                        .char_limit(512)
-                        .desired_width(f32::INFINITY),
-                );
-                theme::field_hover(ui.painter(), field.rect, &field);
-                if field.changed() {
-                    error.clear();
-                }
-                ui.checkbox(remember, "Remember on this computer");
-                ui.add(
-                    Label::new(
-                        "Remembered keys are stored unencrypted in the private sketchbook (mode 0600). Otherwise the key is forgotten when SiFlux exits.",
-                    )
-                    .wrap(),
-                );
-                if !error.is_empty() {
-                    ui.colored_label(theme::rgb(0xf0b4b6), &*error);
-                }
-                ui.horizontal(|ui| {
-                    let existing = self.agent.keys.get(provider).cloned();
-                    if ui.button("Save").clicked() {
-                        let secret = if key.trim().is_empty() {
-                            existing.ok_or_else(|| "Paste a key first.".into())
-                        } else {
-                            keys::Secret::new(key)
-                        };
-                        let saved = secret.and_then(|secret| {
-                            let changed =
-                                self.agent.keys.get(provider).map(keys::Secret::expose) != Some(secret.expose());
-                            self.agent.keys.set(provider, secret, *remember, &self.book)?;
-                            Ok(changed)
-                        });
-                        match saved {
-                            Ok(changed) => {
-                                if changed && self.agent.provider == provider {
-                                    self.agent.catalog.reset();
-                                }
-                                keep = false;
-                            }
-                            Err(e) => *error = e.to_string(),
-                        }
-                    }
-                    if self.agent.keys.get(provider).is_some() && ui.button("Remove key").clicked() {
-                        match self.agent.keys.remove(provider, &self.book) {
-                            Ok(()) => {
-                                if self.agent.provider == provider {
-                                    self.agent.catalog.reset();
-                                }
-                                keep = false;
-                            }
-                            Err(e) => *error = e.to_string(),
-                        }
-                    }
-                });
-            }
-            Dialog::Replace { project, saved, blank } => {
-                ui.heading("Discard unsaved changes?");
-                if *blank && !self.ai_disabled {
-                    ui.label("Chats from unsaved projects are deleted too. Pinned chats stay.");
-                }
-                if ui.button("Discard and continue").clicked() {
-                    self.switch(project.clone(), *saved, *blank);
-                    keep = false;
-                }
-            }
-            Dialog::Clash(clash) => {
-                ui.heading("Files changed outside SiFlux");
-                ui.add(
-                    Label::new(format!("Changed both here and on disk: {}.", session::list(&clash.names))).wrap(),
-                );
-                ui.label("Other changes from disk are taken over either way.");
-                let mut choice = None;
-                ui.horizontal(|ui| {
-                    if ui.button("Keep mine").on_hover_text("Saving then replaces what is on disk").clicked() {
-                        choice = Some(false);
-                    }
-                    let theirs = ui.button("Use the version on disk");
-                    if theirs.on_hover_text("Your changes to these files are undone").clicked() {
-                        choice = Some(true);
-                    }
-                });
-                if let Some(take_disk) = choice {
-                    let result = self.settle(clash, take_disk);
-                    self.report(result);
-                    return false;
-                }
-            }
+            Dialog::ApiKey(state) => return self.api_key_dialog(ui, state),
+            Dialog::Clash(clash) => return self.clash_dialog(ui, clash),
             Dialog::Build(snapshot, error) => return self.build_dialog(ui, snapshot, error),
             Dialog::Proposal(reply) => {
                 ui.heading("Local project proposal");

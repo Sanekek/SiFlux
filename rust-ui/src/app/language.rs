@@ -273,12 +273,12 @@ impl App {
                 if let Some(count) = self.apply_edits(edits) {
                     let files = if files == 1 { "1 file".into() } else { format!("{files} files") };
                     let places = if count == 1 { "1 place".into() } else { format!("{count} places") };
-                    self.notice = format!("Renamed to {name} in {places} in {files}");
+                    self.did(format!("Renamed to {name} in {places} in {files}"));
                 }
             }
             (Ask::Format, Answer::Edits(edits)) => {
                 if let Some(count) = self.apply_edits(edits) {
-                    self.notice = if count == 0 { "The layout is fine already" } else { "Formatted" }.into();
+                    self.did(if count == 0 { "The layout is fine already" } else { "Formatted" }.into());
                 }
             }
             (Ask::Fix { at }, Answer::Fixes(mut fixes)) => match fixes.len() {
@@ -305,7 +305,14 @@ impl App {
 
     fn apply_fix(&mut self, fix: &Fix) {
         if self.apply_edits(fix.edits.clone()).is_some() {
-            self.notice = format!("Done: {}", fix.title);
+            self.did(format!("Done: {}", fix.title));
+        }
+    }
+
+    /// Says what the edits did, unless they made a library editable. That matters more.
+    fn did(&mut self, done: String) {
+        if !self.says_copied() {
+            self.notice = done;
         }
     }
 
@@ -314,10 +321,14 @@ impl App {
     fn apply_edits(&mut self, edits: Edits) -> Option<usize> {
         let mut changes = Vec::new();
         for (file, edits) in edits {
-            let read_only = split_key(&file)
-                .is_some_and(|(dir, _)| self.project.library(dir).is_none_or(|library| library.edited.is_none()));
-            if read_only {
-                self.notice = "This library is read-only. Choose Edit for this project first.".into();
+            // A change to the file that is shown makes a copy, like typing there.
+            let original = file != self.active
+                && split_key(&file).is_some_and(|(dir, _)| {
+                    self.project.library(dir).is_none_or(|library| library.edited.is_none())
+                });
+            if original {
+                self.notice =
+                    "This also changes an original library. Choose Edit for this project there first.".into();
                 return None;
             }
             let text = self.project.text(&file)?.clone();
@@ -328,6 +339,8 @@ impl App {
             }
             changes.push((file, text, splices));
         }
+        // An older message must not stand for what happens now.
+        self.notice.clear();
         let mut count = 0;
         for (file, text, splices) in changes.into_iter().filter(|(.., splices)| !splices.is_empty()) {
             count += splices.len();

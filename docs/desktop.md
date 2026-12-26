@@ -24,6 +24,9 @@ original libraries (`.siflux-libraries`), the library catalog
 - **Other programs.** When you come back to the window, SiFlux takes over files
   that changed on disk. If you changed the same file too, it asks which version
   to keep.
+- **Removed files and libraries.** They leave the project at once and the disk when
+  you save. **Undo** in the status bar brings them back while the message about it
+  is there.
 - **Next start.** The last project opens again with its tabs and carets. Edits
   that you had not saved are still there, because a recovery draft is written
   700 ms after the last one. If the draft cannot be opened, for example after
@@ -227,7 +230,7 @@ previous version.
 ## Libraries
 
 - Add a library from a folder, a `.zip` or the Arduino catalog. Originals are
-  shared and read-only, keyed by a digest of their contents. Editing one makes
+  shared and never change, keyed by a digest of their contents. Typing in one makes
   a copy in `libraries/<folder>/` for this project only.
 - `siflux.lock` records folder, name, version and digest. Libraries in
   `~/Arduino/libraries` are never used, so a project always builds the same way.

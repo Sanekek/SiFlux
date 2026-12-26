@@ -549,15 +549,17 @@ fn confirmation(ui: &mut Ui, target: &ConfirmTarget<'_>, checked: &mut bool, det
     }
 
     let toggle_label = format!(
-        "{} Firmware & USB details ({mcu}, SHA-256{})",
-        if *details { "▾" } else { "▸" },
+        "Firmware & USB details ({mcu}, SHA-256{})",
         if esp { format!(", {} regions", regions.len()) } else { String::new() }
     );
-    if ui
-        .add(Button::new(RichText::new(toggle_label).color(MUTED).size(11.5)).frame(false))
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .clicked()
-    {
+    let toggle = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.;
+        let (place, arrow) = ui.allocate_exact_size(vec2(9., 18.), Sense::click());
+        crate::theme::paint_fold(ui.painter(), place.center(), *details, MUTED);
+        let label = Button::new(RichText::new(toggle_label).color(MUTED).size(11.5)).frame(false);
+        arrow.union(ui.add(label)).on_hover_cursor(CursorIcon::PointingHand)
+    });
+    if toggle.inner.clicked() {
         *details = !*details;
     }
 

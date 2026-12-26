@@ -338,7 +338,7 @@ impl App {
             12.,
             if ready && target_enabled { INK } else { MUTED },
         );
-        text(&p, port_rect.right_center() - vec2(9., 0.), Align2::CENTER_CENTER, "▾", 11., MUTED);
+        paint_chevron_down(&p, port_rect.right_center() - vec2(10., 0.), MUTED);
         // A thin accent under the header names the destination from anywhere in the window.
         let accent = if on_board { TEAL } else { SIM };
         p.hline(r.x_range(), r.bottom() - 1., Stroke::new(2_f32, accent.gamma_multiply(0.45)));

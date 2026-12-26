@@ -533,6 +533,7 @@ impl Flow {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Baud rate").color(MUTED));
                             ComboBox::from_id_salt("physical-serial-baud")
+                                .icon(crate::theme::combo_arrow)
                                 .width(120.)
                                 .selected_text(format!("{baud} baud"))
                                 .show_ui(ui, |ui| {

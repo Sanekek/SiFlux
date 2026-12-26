@@ -284,7 +284,7 @@ impl Picker {
         let settings = selected.is_some_and(|p| p.id == app.board().id);
         let mut cancel = false;
         Frame::NONE.inner_margin(Margin::symmetric(14, 13)).show(ui, |ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            dialog_footer(ui, |ui| {
                 apply |= ui
                     .add_enabled_ui(selected.is_some(), |ui| {
                         let label = match (same, settings) {
@@ -445,6 +445,7 @@ fn dropdown(ui: &mut Ui, board: &mut Board, setting: Setting) {
         hint => format!("{} · {hint}", choice.label),
     };
     let response = ComboBox::from_id_salt(("board-setting", board.id, setting.name()))
+        .icon(crate::theme::combo_arrow)
         .width(ui.available_width())
         .height(300.)
         .truncate()

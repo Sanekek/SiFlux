@@ -637,10 +637,16 @@ impl App {
         const GAP: f32 = 50.;
         let external = self.bridge.listening().then(|| small("External apps on", MUTED));
         let taken = width + external.as_ref().map_or(0., |label| label.size().x + GAP);
-        if status.width() > taken + 300. {
-            let (line, col) = (self.editor.line + 1, self.editor.column + 1);
-            let helper = self.language.status().map_or(String::new(), |status| format!("{status}   ·   "));
-            let info = small(&format!("{helper}Local   ·   Ln {line}, Col {col}   ·   UTF-8"), MUTED);
+        let shown = self.view();
+        let mut facts: Vec<_> = self.language.status().map(|status| status.to_string()).into_iter().collect();
+        if shown != View::Code {
+            facts.push(self.canvas.extent());
+        }
+        if shown != View::Wiring {
+            facts.push(format!("Ln {}, Col {}", self.editor.line + 1, self.editor.column + 1));
+        }
+        let info = small(&facts.join("   ·   "), MUTED);
+        if status.width() > taken + info.size().x + GAP {
             let at = status.right_center() - info.size() * vec2(1., 0.5);
             p.galley(at, info, MUTED);
             if let Some(label) = external {

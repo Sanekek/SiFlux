@@ -320,3 +320,20 @@ fn a_pin_lights_up_in_code_and_wiring() {
     assert_eq!(app.canvas.lit_parts(), ["b"]);
     assert_eq!(lit(&mut app), ["D1"]);
 }
+
+#[test]
+fn the_status_bar_describes_what_is_shown() {
+    use crate::shell::view_switch::View;
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("Circuit");
+    let graph = app.project.graph.as_ref().unwrap();
+    let size = (graph["parts"].as_object().unwrap().len() - 1, graph["wires"].as_array().unwrap().len());
+    let circuit = format!("{} parts   ·   {} wires", size.0, size.1);
+    for (view, wiring, code) in [(View::Code, false, true), (View::Wiring, true, false), (View::Both, true, true)]
+    {
+        app.open_view(view);
+        frame(&mut app, &ctx, vec![]);
+        let labels = dialog_labels(&mut app, &ctx);
+        assert_eq!((labels.contains(&circuit), labels.contains("Ln 1, Col 1")), (wiring, code), "{labels}");
+    }
+}

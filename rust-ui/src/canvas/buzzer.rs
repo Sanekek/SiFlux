@@ -129,10 +129,11 @@ impl Buzzer {
         }
         self.settle(ui, wanted && self.error.is_none());
 
-        if speaker.hovered() || speaker.has_focus() || self.open {
+        let lit = speaker.hovered() || speaker.has_focus() || self.open;
+        if lit {
             ui.painter().rect_filled(rect, 3., rgb(0x2c2e33));
         }
-        self.paint_speaker(ui.painter(), rect.center());
+        self.paint_speaker(ui.painter(), rect.center(), lit);
     }
 
     /// Opens or closes the slider, but not for a pointer that only passes by or leaves for a moment.
@@ -208,13 +209,13 @@ impl Buzzer {
         shown.inner || shown.response.contains_pointer()
     }
 
-    fn paint_speaker(&self, p: &Painter, c: Pos2) {
+    fn paint_speaker(&self, p: &Painter, c: Pos2, lit: bool) {
         let color = if self.error.is_some() {
             GOLD
-        } else if self.muted {
-            DETAIL
-        } else {
+        } else if lit && !self.muted {
             INK
+        } else {
+            ICON
         };
         let pen = Stroke::new(1.6_f32, color);
         p.rect_filled(Rect::from_center_size(c - vec2(6., 0.), vec2(6., 7.)), 1., color);

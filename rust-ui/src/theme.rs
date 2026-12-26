@@ -9,6 +9,8 @@ pub const HEADER: Color32 = rgb(0x1e1f22);
 pub const PAPER: Color32 = rgb(0x131416);
 pub const INK: Color32 = rgb(0xe0e1e3);
 pub const MUTED: Color32 = rgb(0xadafb4);
+/// An icon without a frame that is not in use: a closed panel, the speaker.
+pub const ICON: Color32 = rgb(0x85888e);
 pub const BORDER: Color32 = rgb(0x38393c);
 pub const FIELD: Color32 = rgb(0x151618);
 pub const BUTTON_BORDER: Stroke = Stroke { width: 1., color: rgb(0x454649) };

@@ -1800,9 +1800,11 @@ mod tests {
         assert!(!row.ends.iter().any(|p| p == "red.A"));
         assert_eq!(row.devices, ["red"]);
         let mut trace = trace::Trace::default();
-        trace.update(&Context::default(), &canvas, None, 1.);
-        assert!(trace.pins.contains_key("r1.1"));
-        assert!(!trace.pins.contains_key("red.A"));
+        for step in 0..100 {
+            let input = RawInput { time: Some(f64::from(step) / 100.), ..Default::default() };
+            let _ = Context::default().run(input, |ctx| trace.update(ctx, &canvas, None, 1.));
+        }
+        assert_eq!((trace.glow("r1.1"), trace.glow("red.A")), (1., 0.));
         assert!(canvas.clear_inspection());
         assert!(canvas.inspection_seed().is_none());
     }

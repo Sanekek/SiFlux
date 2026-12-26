@@ -399,9 +399,11 @@ impl Canvas {
         let hovered = pointer.and_then(|pt| diagram.hit(pt));
         let ghosts = overlay.is_some_and(|layer| layer.removed);
         let trace = &self.trace;
-        let strength = trace.strength;
-        let dim = |color: Color32| color.lerp_to_gamma(PAPER, (0.45 * strength).max(DARK * trace.shade));
-        let bright = |color: Color32| color.lerp_to_gamma(Color32::WHITE, 0.32 * strength);
+        let dimmed = (0.45 * trace.veil()).max(DARK * trace.shade());
+        let dim = |color: Color32| color.lerp_to_gamma(PAPER, dimmed);
+        let bright = |color: Color32| color.lerp_to_gamma(Color32::WHITE, 0.32);
+        // From the dark to full light.
+        let lit = |color: Color32, glow: f32| dim(color).lerp_to_gamma(bright(color), glow);
         // Paint ordinary wires before highlights. The old layer only shows removals.
         for highlight in [false, true] {
             if ghosts && !highlight {
@@ -410,8 +412,13 @@ impl Canvas {
             for (index, (pair, path)) in diagram.wires.iter().zip(&routes.paths).enumerate() {
                 let changed = overlay.is_some_and(|layer| layer.wires.contains(&index));
                 let pending = self.pending.as_ref().is_some_and(|pin| pair.contains(pin));
-                let spans = trace.wires.get(index).filter(|s| strength > 0. && !s.is_empty());
-                if path.len() < 2 || highlight != (pending || changed || spans.is_some()) {
+                let marked = pending || changed;
+                // A wire that lights up is below and above the others, so it can come up softly.
+                if path.len() < 2 || marked && !highlight {
+                    continue;
+                }
+                let lights = if highlight { trace.lights(pair, path) } else { vec![] };
+                if highlight && !marked && lights.is_empty() {
                     continue;
                 }
                 if let Some(&wire_box) = routes.bounds.get(index)
@@ -423,7 +430,9 @@ impl Canvas {
                 let points: Vec<_> = path.iter().map(|&pt| view.point(pt)).collect();
                 let mut color = self.colors.pins[&pair[0]].color();
                 if overlay.is_some() || routes.crosses.get(index).copied().unwrap_or(true) {
-                    p.add(Shape::line(points.clone(), Stroke::new(crate::canvas::route::CROSSING_GAP * z, PAPER)));
+                    let glow = lights.last().filter(|_| !marked).map_or(1., |light| light.glow);
+                    let gap = Stroke::new(crate::canvas::route::CROSSING_GAP * z, PAPER.gamma_multiply(glow));
+                    p.add(Shape::line(points.clone(), gap));
                 }
                 if ghosts {
                     p.add(Shape::line(points.clone(), Stroke::new(4.8 * z, review::REMOVED)));
@@ -434,14 +443,18 @@ impl Canvas {
                 } else if pending {
                     p.add(Shape::line(points.clone(), Stroke::new(4. * z, color.gamma_multiply(0.35))));
                 }
-                p.add(Shape::line(points, Stroke::new(2. * z, dim(color))));
-                if let Some(spans) = spans {
-                    let stroke = Stroke::new((2. + 1.2 * strength) * z, bright(color));
+                p.add(Shape::line(points.clone(), Stroke::new(2. * z, dim(color))));
+                for light in lights {
+                    let stroke = Stroke::new((2. + 1.2 * light.glow) * z, lit(color, light.glow));
+                    let Some((spans, radius)) = light.spans else {
+                        p.add(Shape::line(points.clone(), stroke));
+                        continue;
+                    };
                     let mut ends = Vec::new();
                     for span in spans {
                         let len = span.a.distance(span.b);
-                        let left = (trace.radius - span.start).max(0.);
-                        let right = (trace.radius - span.end).max(0.);
+                        let left = (radius - span.start).max(0.);
+                        let right = (radius - span.end).max(0.);
                         let a = view.point(span.a);
                         let b = view.point(span.b);
                         if left + right >= len {
@@ -490,22 +503,21 @@ impl Canvas {
             } else if self.pending.as_ref() == Some(pin) {
                 mark.draw(p, view, Stroke::new(4. * z, color.gamma_multiply(0.35)));
             }
-            let reached = strength > 0. && trace.pins.get(pin).is_some_and(|d| *d <= trace.radius);
-            let (color, width) = if reached { (bright(color), 2. + 1.2 * strength) } else { (dim(color), 2.) };
-            mark.draw(p, view, Stroke::new(width * z, color));
+            let glow = trace.glow(pin);
+            let color = lit(color, glow);
+            mark.draw(p, view, Stroke::new((2. + 1.2 * glow) * z, color));
             if readable {
                 mark.draw_name(p, view, color);
             }
         }
         if !ghosts {
             let branch_view = local_view.expand(12.);
-            for (i, (pin, at)) in routes.branches.iter().enumerate() {
+            for (pin, at) in &routes.branches {
                 if !branch_view.contains(*at) {
                     continue;
                 }
                 let color = shift_hue(self.colors.pins[pin].color(), HIGHLIGHT_HUE_SHIFT);
-                let reached = strength > 0. && trace.branches.get(i).is_some_and(|d| *d <= trace.radius);
-                p.circle_filled(view.point(*at), 3.8 * z, if reached { bright(color) } else { dim(color) });
+                p.circle_filled(view.point(*at), 3.8 * z, lit(color, trace.glow_of_branch(pin, *at)));
             }
             if let Some(id) = self.pending.as_deref()
                 && let Some(start) = diagram.pins.get(id)
@@ -546,17 +558,16 @@ impl Canvas {
             shift_hue(base, HIGHLIGHT_HUE_SHIFT).lerp_to_gamma(Color32::WHITE, 0.32)
         });
         let bright_parts = p;
-        let dark_parts = darker(p, trace.shade);
-        let dark_alpha = 1. - DARK * trace.shade;
         let dim_text =
-            |color: Color32, shaded: bool| if shaded { color.gamma_multiply(dark_alpha) } else { color };
+            |color: Color32, shade: f32| if shade > 0. { color.gamma_multiply(1. - DARK * shade) } else { color };
         let part_pad = if live.is_some() { 60_f32.max(20. / z) } else { 60. };
         for (id, part) in &diagram.parts {
             if !local_view.intersects(part.body().expand(part_pad)) {
                 continue;
             }
-            let part_shaded = trace.shade_of(id) > 0.;
-            let p = if part_shaded { &dark_parts } else { bright_parts };
+            let part_shade = trace.shade_of(id);
+            let part_painter = darker(bright_parts, part_shade);
+            let p = &part_painter;
             if let Some(layer) = overlay {
                 if let Some(&accent) = layer.parts.get(id) {
                     let pad = if ghosts { vec2(14., 11.) } else { vec2(10., 7.) };
@@ -588,10 +599,11 @@ impl Canvas {
                 part.kind.as_str()
             };
             let mid = view.point(part.mid);
-            if overlay.is_none() && kind != "Junction" && trace.calls(id) {
+            let called = trace.called(id);
+            if overlay.is_none() && kind != "Junction" && called > 0. {
                 let r = view.rect(part.body().expand2(vec2(8., 6.)));
-                let edge = Stroke::new(1.6 * z, TEAL.gamma_multiply(0.7 * strength));
-                p.rect(r, 4. * z, TEAL.gamma_multiply(0.1 * strength), edge, StrokeKind::Middle);
+                let edge = Stroke::new(1.6 * z, TEAL.gamma_multiply(0.7 * called));
+                p.rect(r, 4. * z, TEAL.gamma_multiply(0.1 * called), edge, StrokeKind::Middle);
             }
             if live.is_none() && self.selected.contains(id) {
                 let r =
@@ -642,7 +654,7 @@ impl Canvas {
                     }))
                 {
                     if let Some((color, focus)) = self.circuit.frame(name) {
-                        let p = if uno && !trace.pins.contains_key(name) { &dark_parts } else { p };
+                        let p = &if uno { darker(bright_parts, trace.shade_of_pin(name)) } else { p.clone() };
                         let edge = Stroke::new(if focus { 2. } else { 1.4 } * z, color);
                         p.rect(view.rect(area), 4. * z, color.gamma_multiply(0.07), edge, StrokeKind::Middle);
                     }
@@ -655,13 +667,14 @@ impl Canvas {
                     Align2::CENTER_CENTER,
                     if readable { &part.caption } else { id },
                     (14. * z).max(if live.is_some() { 10. } else { 0. }),
-                    dim_text(rgb(0xedeef0), part_shaded),
+                    dim_text(rgb(0xedeef0), part_shade),
                 );
             }
             for (name, (at, out)) in &part.pins {
                 // The pins of the board show which of them are meant.
-                let pin_shaded = part_shaded || (uno && !trace.pins.contains_key(name));
-                let p = if pin_shaded { &dark_parts } else { bright_parts };
+                let pin_shade = if uno { part_shade.max(trace.shade_of_pin(name)) } else { part_shade };
+                let pin_painter = uno.then(|| darker(bright_parts, pin_shade));
+                let p = pin_painter.as_ref().unwrap_or(&part_painter);
                 let pt = view.point(*at);
                 let chosen = self.pending.as_ref() == Some(name);
                 let connected = !chosen && joined.contains(name.as_str());
@@ -682,13 +695,13 @@ impl Canvas {
                 } else {
                     p.circle(pt, 2.9 * z, PAPER, Stroke::new(1.4 * z, color));
                 }
-                if strength > 0.
-                    && trace.pins.get(name).is_some_and(|d| *d <= trace.radius)
+                let glow = trace.glow(name);
+                if glow > 0.
                     && let Some(net) = self.colors.pins.get(name)
                 {
                     let tint = bright(shift_hue(net.color(), HIGHLIGHT_HUE_SHIFT));
-                    p.circle_filled(pt, 6.3 * z, tint.gamma_multiply(0.28 * strength));
-                    p.circle_filled(pt, (3.6 + strength) * z, color.lerp_to_gamma(tint, strength));
+                    p.circle_filled(pt, 6.3 * z, tint.gamma_multiply(0.28 * glow));
+                    p.circle_filled(pt, (3.6 + glow) * z, color.lerp_to_gamma(tint, glow));
                 }
                 if (chosen || connected)
                     && let Some(tint) = pending_tint
@@ -727,7 +740,7 @@ impl Canvas {
                         } else {
                             rgb(0xbdc1c6)
                         },
-                        pin_shaded,
+                        pin_shade,
                     );
                     // Long GPIO names need to follow a quarter-turned board.
                     if let Some(label) = name.strip_prefix("uno.")

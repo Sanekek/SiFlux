@@ -204,9 +204,6 @@ impl Canvas {
     fn highlight_tool(&mut self, ui: &mut Ui) {
         if Tool::Highlight.button(ui, true, Some(self.highlight)) {
             self.highlight = !self.highlight;
-            if !self.highlight {
-                self.trace = trace::Trace::default();
-            }
         }
     }
 

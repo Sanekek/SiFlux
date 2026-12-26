@@ -136,6 +136,8 @@ impl View {
 enum Net {
     Ground,
     Power,
+    /// 3.3 V
+    LowPower,
     Signal(usize),
 }
 
@@ -144,17 +146,19 @@ impl Net {
         match self {
             Self::Ground => rgb(0x939ca6),
             Self::Power => rgb(0xff5050),
+            Self::LowPower => rgb(0xc94444),
             Self::Signal(i) => {
+                // Darker than parts and their texts, so those stand out.
                 const PALETTE: [u32; 16] = [
-                    0x8bb6db, 0xd5b887, 0xc48fd6, 0x88bf9c, 0xd39ab9, 0x80bfc3, 0xd5a187, 0xb3bf83, 0x918ddc,
-                    0xdcd890, 0xf5b9f5, 0x91e191, 0xa5f5d7, 0xf5f5c3, 0x7d7da5, 0xb97d7d,
+                    0x5d88a6, 0xa7875a, 0x875c92, 0x4a7257, 0xa15e7c, 0x4c7478, 0x7e6348, 0x82906c, 0x6064a2,
+                    0x8f904e, 0xa480a3, 0x5d915e, 0x60988b, 0x9e8a7a, 0x636687, 0x956464,
                 ];
                 if let Some(&color) = PALETTE.get(i) {
                     return rgb(color);
                 }
                 // Spread larger plans across the hue wheel, leaving red for power.
                 let hue = (36 + 2 * (i * 53 % 137)) as f32 / 360.;
-                let (saturation, value) = if i.is_multiple_of(2) { (0.57, 0.62) } else { (0.46, 0.49) };
+                let (saturation, value) = if i.is_multiple_of(2) { (0.57, 0.3) } else { (0.5, 0.25) };
                 ecolor::Hsva::new(hue, saturation, value, 1.).into()
             }
         }
@@ -234,7 +238,8 @@ impl WireColors {
     fn rail(pin: &str) -> Option<Net> {
         match pin {
             "uno.GND" => Some(Net::Ground),
-            "uno.5V" | "uno.3V3" => Some(Net::Power),
+            "uno.5V" => Some(Net::Power),
+            "uno.3V3" => Some(Net::LowPower),
             _ => None,
         }
     }
@@ -878,7 +883,7 @@ fn dashed_wire_uses_the_start_and_snapped_pin_colors() {
     let view = View { bounds: Rect::EVERYTHING, z: 1., zero: Pos2::ZERO };
     for (start, pointer, expected) in [
         ("uno.5V", pos2(50., 50.), rgb(0xff5050)),
-        ("uno.D2", pos2(50., 50.), rgb(0x8bb6db)),
+        ("uno.D2", pos2(50., 50.), rgb(0x5d88a6)),
         ("uno.D2", pos2(90., 10.), rgb(0x939ca6)),
         ("uno.D2", pos2(10., 10.), rgb(0xff5050)),
     ] {
@@ -975,15 +980,16 @@ fn a_signal_keeps_its_color_through_resistors_but_not_to_another_board_pin() {
 
 #[test]
 fn signal_palette_stays_muted_and_distinct_through_the_wire_limit() {
-    let mut seen = BTreeSet::from([Net::Power.color().to_array(), Net::Ground.color().to_array()]);
+    let mut seen = BTreeSet::from([Net::Power, Net::LowPower, Net::Ground].map(|net| net.color().to_array()));
     for i in 0..256 {
         let color = Net::Signal(i).color();
         let [r, g, b, _] = color.to_array();
         let low = r.min(g).min(b);
         let high = r.max(g).max(b);
-        assert!(low >= 125 && high - low <= 80, "signal {i} is too dark or saturated");
+        assert!(low >= 70 && high - low <= 80, "signal {i} is too dark or saturated");
+        assert!(high <= 170, "signal {i} is as bright as a part");
         // Ground is a gray with a difference of 19.
-        assert!(high - low >= 40, "signal {i} looks like ground");
+        assert!(high - low >= 35, "signal {i} looks like ground");
         assert!(seen.insert(color.to_array()), "duplicate at {i}");
     }
     // As many signals as a small board has pins are easy to tell apart.

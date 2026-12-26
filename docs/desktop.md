@@ -115,8 +115,9 @@ another to connect them, or to disconnect them again.
   stands together, each signal leads away from the board, and the groups follow the order
   of the pins. The board and the connections stay as they are. Undo brings back the old
   places in one step.
-- **Colors:** GND is gray and supplies are red. A signal keeps its color behind a
-  resistor or fuse, but two pins of the board never share one.
+- **Colors:** GND is gray, 5V is red and 3V3 is a darker red. Signals are darker than
+  the parts. A signal keeps its color behind a resistor or fuse, but two pins of the
+  board never share one.
 - **Highlight connections**, the icon with two joined pins at the right, is off at first.
   Turn it on and point at a part, pin or wire: what it is connected to stays bright, also
   behind a resistor or fuse, and all the rest goes dark. A part shows only its own supply

@@ -147,7 +147,7 @@ fn selecting_a_pin_highlights_connected_pins_without_rings() {
     let b = pin(&app, "uno.D3");
     let c = pin(&app, "uno.D4");
     let d = pin(&app, "uno.D5");
-    let tint = Color32::from_rgb(0xb0, 0xbf, 0xe7);
+    let tint = Color32::from_rgb(0x91, 0xa1, 0xc2);
     let halo = tint.gamma_multiply(0.28);
     let circles = |at: Pos2| {
         fn walk(shape: &Shape, at: Pos2, out: &mut Vec<(f32, Color32, Stroke)>) {

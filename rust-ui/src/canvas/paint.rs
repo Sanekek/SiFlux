@@ -698,10 +698,13 @@ impl Canvas {
             {
                 state = symbol::State { tint: state.tint, grid: state.grid, ..shown };
             }
+            if selected {
+                state.ink = SELECTED_SYMBOL;
+            }
             let uno = id == "uno";
             let compact = uno && (diagram.compact || self.info["graph"]["version"] == 2);
             if compact {
-                board::draw(p, view, part, kind, if selected { SELECTED_INK } else { INK });
+                board::draw(p, view, part, kind, selected);
             } else if kind != "Junction" {
                 symbol::draw(p, mid, if uno { "kit" } else { kind }, z, part.angle, state);
             }
@@ -754,11 +757,16 @@ impl Canvas {
                     && let Some(net) = self.colors.pins.get(name)
                 {
                     net.color()
+                } else if selected {
+                    SELECTED_SYMBOL
                 } else {
                     rgb(0xd3d6da)
                 };
                 if uno {
-                    p.line_segment([pt, pt - *out * 18. * z], Stroke::new(2. * z, rgb(0xdadddf)));
+                    p.line_segment(
+                        [pt, pt - *out * 18. * z],
+                        Stroke::new(2. * z, if selected { SELECTED_SYMBOL } else { rgb(0xdadddf) }),
+                    );
                 }
                 if chosen || !ghosts && self.colors.pins.contains_key(name) {
                     p.circle_filled(pt, 3.6 * z, color);
@@ -865,7 +873,7 @@ impl Canvas {
                 Some(shown) => areas(&mut shown.held.iter().map(|(_, part)| part)),
                 None => areas(&mut self.selected.iter().filter_map(|id| diagram.parts.get(id))),
             };
-            let edge = Stroke::new(z.max(1.), SELECTED.gamma_multiply(0.6));
+            let edge = Stroke::new(z.max(1.), SELECTED.gamma_multiply(0.35));
             p.rect_stroke(view.rect(area.expand(8.)), 0., edge, StrokeKind::Middle);
         }
         if let Some(placement) = &self.placement {
@@ -1081,7 +1089,7 @@ fn selected_parts_have_a_frame_each_and_one_around_them() {
             c.render(&ctx.debug_painter(), view, None, None, None);
         });
         let shapes = output.shapes.into_iter().filter_map(|s| match s.shape {
-            Shape::Rect(r) if r.stroke.color == SELECTED || r.stroke.color == SELECTED.gamma_multiply(0.6) => {
+            Shape::Rect(r) if r.stroke.color == SELECTED || r.stroke.color == SELECTED.gamma_multiply(0.35) => {
                 Some(r)
             }
             _ => None,

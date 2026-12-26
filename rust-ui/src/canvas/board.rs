@@ -252,13 +252,14 @@ fn title(kind: &str) -> &str {
     }
 }
 
-pub(super) fn draw(p: &Painter, view: paint::View, part: &geometry::Part, kind: &str, ink: Color32) {
+pub(super) fn draw(p: &Painter, view: paint::View, part: &geometry::Part, kind: &str, selected: bool) {
+    let (ink, line) = if selected { (SELECTED_INK, SELECTED_SYMBOL) } else { (INK, rgb(0xa5afb8)) };
     let z = view.z;
     let half = symbol::offset(kind);
     let pt = |x, y| view.point(part.mid + rotate(vec2(x, y), part.angle));
     let inset = rotate(vec2(18., 0.), part.angle).abs();
     let body = view.rect(part.bounds.shrink2(inset));
-    p.rect(body, 0., rgb(0x1d1f22), Stroke::new(1.5 * z, rgb(0xa5afb8)), StrokeKind::Middle);
+    p.rect(body, 0., rgb(0x1d1f22), Stroke::new(1.5 * z, line), StrokeKind::Middle);
     let header = Rect::from_two_pos(pt(-half.x + 19., 1. - half.y), pt(half.x - 19., 37. - half.y));
     p.rect_filled(header, 0., rgb(0x2b2f34));
     let vertical = !part.angle.is_multiple_of(180);

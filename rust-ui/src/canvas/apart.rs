@@ -139,21 +139,52 @@ fn range(corners: impl Iterator<Item = Vec2>) -> Rect {
     })
 }
 
+/// The same way, or a shorter one if parts with these corners would leave the drawing.
+pub(super) fn inside(corners: impl Iterator<Item = Vec2>, way: Vec2) -> Vec2 {
+    let over = way - range(corners).clamp(way.to_pos2()).to_vec2();
+    way - vec2(over.x.signum() * (over.x.abs() / STEP).ceil(), over.y.signum() * (over.y.abs() / STEP).ceil())
+        * STEP
+}
+
 fn shift(g: &mut Value, id: &str, by: Vec2) {
     g["layout"][id] = position(origin(g, id) + by);
 }
 
 impl Canvas {
-    /// The way of these parts to a free place among all others.
-    fn way(&self, g: &Value, d: &Diagram, ids: &Selection, last: Option<Vec2>, far: bool) -> Option<Vec2> {
-        let (own, others): (Vec<_>, Vec<_>) = d.parts.iter().partition(|(id, _)| ids.contains(*id));
-        let of = |parts: Vec<(&String, &Part)>| parts.into_iter().map(|(id, part)| areas(id, part)).collect();
-        let range = range(ids.iter().map(|id| origin(g, id)));
-        Search { own: of(own), others: of(others), range }.nearest(last, self.free, far)
+    /// The board of the first circuits gets another size with most edits. This is what it needs then.
+    fn next_board(&self) -> Option<Areas> {
+        let mut g = self.info["graph"].clone();
+        if g["version"] != 1 {
+            return None;
+        }
+        g["version"] = json!(2);
+        let info = embedded_lab::desktop::describe(&serde_json::to_vec(&g).ok()?).ok()?;
+        let d = Diagram::new(&info["graph"], &info);
+        Some(areas("uno", d.parts.get("uno")?))
     }
 
-    /// Moves turned parts off each other. Those that were on each other before may stay so.
-    fn untangle(&self, g: &mut Value, d: &mut Diagram, ids: &Selection) {
+    /// The way of these parts to a free place among all others, which can have some more areas.
+    fn way(
+        &self,
+        g: &Value,
+        d: &Diagram,
+        ids: &Selection,
+        more: Option<Areas>,
+        last: Option<Vec2>,
+        far: bool,
+    ) -> Option<Vec2> {
+        let (own, others): (Vec<_>, Vec<_>) = d.parts.iter().partition(|(id, _)| ids.contains(*id));
+        let of =
+            |parts: Vec<(&String, &Part)>| parts.into_iter().map(|(id, part)| areas(id, part)).collect::<Vec<_>>();
+        let range = range(ids.iter().map(|id| origin(g, id)));
+        Search { own: of(own), others: of(others).into_iter().chain(more).collect(), range }
+            .nearest(last, self.free, far)
+    }
+
+    /// Moves turned parts off each other. Those that were on each other before may stay so. Returns whether any
+    /// moved. Then only the parts of the diagram are right.
+    fn untangle(&self, g: &mut Value, d: &mut Diagram, ids: &Selection) -> bool {
+        let mut any = false;
         let mut done: Vec<&String> = vec![];
         for id in ids {
             let part = &d.parts[id];
@@ -168,10 +199,12 @@ impl Canvas {
                     shift(g, id, by);
                     let part = tidy::shifted(part, by);
                     d.parts.insert(id.clone(), part);
+                    any = true;
                 }
             }
             done.push(id);
         }
+        any
     }
 
     /// Whether these two were on each other before.
@@ -192,13 +225,15 @@ impl Canvas {
             self.turn(&mut next, turns);
         }
         let mut wish = self.diagram.moved(&next, &self.info, &self.selected);
-        if turns != 0 {
-            self.untangle(&mut next, &mut wish, &self.selected);
+        if turns != 0 && self.untangle(&mut next, &mut wish, &self.selected) {
+            wish = self.diagram.moved(&next, &self.info, &self.selected);
         }
         // What was on others before can stay there, but not go to other ones.
         let still = delta == Vec2::ZERO && turns == 0;
         let last = old.as_ref().and_then(|old| old.landing).map(|last| last - delta);
-        let way = if still { Some(Vec2::ZERO) } else { self.way(&next, &wish, &self.selected, last, false) };
+        let board = if turns != 0 && !self.selected.contains("uno") { self.next_board() } else { None };
+        let way =
+            if still { Some(Vec2::ZERO) } else { self.way(&next, &wish, &self.selected, board, last, false) };
         let landing = way.map(|by| delta + by);
         let held = if way == Some(Vec2::ZERO) {
             vec![]
@@ -241,7 +276,9 @@ impl Canvas {
             let part = &preview.diagram.parts[id];
             shift(&mut next, id, part.mid - self.diagram.parts[id].mid);
         }
-        self.turn(&mut next, preview.motion.1);
+        if preview.motion.1 != 0 {
+            self.turn(&mut next, preview.motion.1);
+        }
         self.commit(g, next);
         self.preview = None;
     }
@@ -269,7 +306,8 @@ impl Canvas {
     /// Where a new part lands that is held here. `part` stands at zero.
     pub(super) fn landing(&self, part: &Part, at: Vec2, last: Option<Vec2>, far: bool) -> Option<Vec2> {
         let own = areas("", part).map(|r| if r.is_positive() { r.translate(at) } else { r });
-        let others = self.diagram.parts.iter().map(|(id, part)| areas(id, part)).collect();
+        let others =
+            self.diagram.parts.iter().map(|(id, part)| areas(id, part)).chain(self.next_board()).collect();
         let range = range([at - symbol::offset(&part.kind)].into_iter());
         let search = Search { own: vec![own], others, range };
         search.nearest(last.map(|last| last - at), self.free, far).map(|by| at + by)
@@ -277,47 +315,56 @@ impl Canvas {
 
     /// Makes room in an edit: new, moved and turned parts go to the nearest free place together, and those
     /// around a part that got bigger give way. What was on each other before can stay so.
-    pub(super) fn keep_apart(&self, next: &mut Value) -> Result<()> {
+    pub(super) fn keep_apart(&self, g: &Value, next: &mut Value) -> Result<()> {
         let info = embedded_lab::desktop::describe(&serde_json::to_vec(next)?)?;
         let mut d = Diagram::new(&info["graph"], &info);
         let old = &self.diagram.parts;
         // A part with a new name is still the same.
         let before = |id: &String, part: &Part| {
-            old.get(id).or_else(|| {
-                old.iter().find(|(id, old)| !d.parts.contains_key(*id) && old.mid == part.mid).map(|(_, old)| old)
-            })
+            old.get_key_value(id)
+                .or_else(|| old.iter().find(|(id, old)| !d.parts.contains_key(*id) && old.mid == part.mid))
         };
-        let (mut moved, mut turned, mut bigger) = (Selection::new(), false, vec![]);
+        let (mut moved, mut turned) = (Selection::new(), false);
+        // What the others needed before, and which of them need more now.
+        let (mut was, mut bigger) = (BTreeMap::new(), vec![]);
         for (id, part) in &d.parts {
             match before(id, part) {
-                Some(old) if old.mid == part.mid && old.angle == part.angle => {
-                    let [now, was] = [part, old].map(|part| areas(id, part));
-                    if (0..2).any(|i| now[i].is_positive() && !was[i].contains_rect(now[i])) {
-                        bigger.push((id.clone(), was));
+                Some((name, old)) if origin(g, name) == origin(next, id) && old.angle == part.angle => {
+                    let [now, old] = [part, old].map(|part| areas(id, part));
+                    if (0..2).any(|i| now[i].is_positive() && !old[i].contains_rect(now[i])) {
+                        bigger.push(id.clone());
                     }
+                    was.insert(id.clone(), old);
                 }
                 old => {
-                    turned |= old.is_some_and(|old| old.angle != part.angle);
+                    turned |= old.is_some_and(|(_, old)| old.angle != part.angle);
                     moved.insert(id.clone());
                 }
             }
+        }
+        // Junctions do not turn, but they go along with what is selected.
+        if moved.iter().any(|id| self.selected.contains(id)) {
+            moved.extend(self.selected.iter().filter(|id| d.parts.contains_key(*id)).cloned());
+            was.retain(|id, _| !moved.contains(id));
+            bigger.retain(|id| !moved.contains(id));
         }
         if !moved.is_empty() && moved.len() < d.parts.len() || turned {
             if turned {
                 self.untangle(next, &mut d, &moved);
             }
-            let by = self.way(next, &d, &moved, None, true).ok_or(NO_ROOM)?;
+            let by = self.way(next, &d, &moved, None, None, true).ok_or(NO_ROOM)?;
             for id in moved.iter().filter(|_| by != Vec2::ZERO) {
                 shift(next, id, by);
                 let part = tidy::shifted(&d.parts[id], by);
                 d.parts.insert(id.clone(), part);
             }
         }
-        for (id, was) in bigger {
+        for id in bigger {
             let hit = |d: &Diagram, other: &str| {
                 let area = areas(other, &d.parts[other]);
                 let now = areas(&id, &d.parts[&id]);
-                [0., GAP].iter().any(|gap| near(&now, &area, *gap) && !near(&was, &area, *gap))
+                let old = was.get(other).unwrap_or(&area);
+                [0., GAP].iter().any(|gap| near(&now, &area, *gap) && !near(&was[&id], old, *gap))
             };
             // The board stays where it is.
             let mut leave: Vec<_> =
@@ -329,7 +376,7 @@ impl Canvas {
                 if other != id && !hit(&d, &other) {
                     continue;
                 }
-                let by = self.way(next, &d, &Selection::from([other.clone()]), None, true).ok_or(NO_ROOM)?;
+                let by = self.way(next, &d, &Selection::from([other.clone()]), None, None, true).ok_or(NO_ROOM)?;
                 shift(next, &other, by);
                 let part = tidy::shifted(&d.parts[&other], by);
                 d.parts.insert(other, part);
@@ -540,6 +587,125 @@ mod tests {
             assert!(c.diagram.parts == shown, "round {round}");
             let inside: Vec<_> = stacked(&c);
             assert!(inside.is_empty(), "round {round}: {inside:?}");
+        }
+    }
+
+    fn first_example() -> (Canvas, Value) {
+        let g: Value = serde_json::from_str(include_str!("../../../fixtures/button.json")).unwrap();
+        assert_eq!(g["version"], 1);
+        (Canvas::load(&g).unwrap(), g)
+    }
+
+    #[test]
+    fn the_first_circuits_change_only_with_an_edit_that_needs_it() {
+        let (mut c, _) = first_example();
+        let mut g = c.info["graph"].clone();
+        let before = g.clone();
+        let start = hold(&mut c, "led");
+        c.drag(&mut g, start + vec2(30., 0.), false);
+        c.drag(&mut g, start, true);
+        assert_eq!((&g, c.undo.len()), (&before, 0));
+        // Their board gets another size with the first bigger edit, but it stays where it is.
+        g["layout"]["sw"] = json!([240, 154]);
+        c = Canvas::load(&g).unwrap();
+        let corner = g["layout"]["uno"].clone();
+        let mut held = Placement {
+            kind: "LED".into(),
+            value: None,
+            angle: 0,
+            drag: false,
+            slot: None,
+            last: None,
+            part: None,
+            aim: None,
+        };
+        let over = c.diagram.parts["uno"].mid.to_vec2();
+        c.aim(&g, &mut held, Some(over));
+        let landing = held.aim.unwrap().1;
+        c.place(&mut g, &mut held, over);
+        assert_eq!((c.error.as_str(), &g["version"], &g["layout"]["uno"]), ("", &json!(2), &corner));
+        assert_eq!(Some(c.diagram.parts["D1"].mid.to_vec2()), landing);
+        assert!(stacked(&c).is_empty(), "{:?}", stacked(&c));
+    }
+
+    #[test]
+    fn parts_that_grow_together_come_apart() {
+        let (mut c, mut g) = canvas(&[("SENSORR1", "Resistor", [400, 40]), ("SENSORR2", "Resistor", [540, 40])]);
+        c.select(Selection::from(["SENSORR1".into(), "SENSORR2".into()]));
+        c.change_value(&mut g, "Resistor", "1");
+        let mut c = Canvas::load(&g).unwrap();
+        c.select(Selection::from(["SENSORR1".into(), "SENSORR2".into()]));
+        c.change_value(&mut g, "Resistor", "123.456k");
+        assert_eq!(c.error, "");
+        assert!(stacked(&c).is_empty(), "{:?}", stacked(&c));
+    }
+
+    #[test]
+    fn a_turned_group_shows_its_wires_and_lands_where_it_shows() {
+        let (_, mut g) = canvas(&[("R1", "Resistor", [400, 40]), ("R2", "Resistor", [400, 120])]);
+        g["wires"] = json!([["uno.D2", "R1.1"], ["uno.D3", "R2.1"], ["R2.2", "uno.GND"]]);
+        let mut c = Canvas::load(&g).unwrap();
+        c.select(Selection::from(["R1".into(), "R2".into()]));
+        let start = hold(&mut c, "R1");
+        c.gesture = Some(Gesture::Move { start, anchor: start, turns: 1 });
+        c.drag(&mut g, start + vec2(100., 0.), false);
+        let shown = c.preview.as_ref().unwrap().diagram.clone();
+        assert!(shown.parts.values().flat_map(|part| &part.pins).all(|(pin, port)| shown.pins[pin] == *port));
+        c.drag(&mut g, start + vec2(100., 0.), true);
+        assert!(shown.pins == c.diagram.pins && shown.marks == c.diagram.marks);
+
+        // A junction does not turn, but it is one of them.
+        let (mut c, mut g) = canvas(&[("R1", "Resistor", [400, 60]), ("J1", "Junction", [440, 80])]);
+        c.select(Selection::from(["R1".into(), "J1".into()]));
+        let start = hold(&mut c, "R1");
+        c.gesture = Some(Gesture::Move { start, anchor: start, turns: 1 });
+        c.drag(&mut g, start, false);
+        let shown = c.preview.as_ref().unwrap().diagram.parts.clone();
+        c.drag(&mut g, start, true);
+        assert!(shown == c.diagram.parts);
+    }
+
+    #[test]
+    fn a_copy_at_the_edge_stays_in_the_drawing() {
+        let (mut c, mut g) = canvas(&[("R1", "Resistor", [400, 60])]);
+        c.select(Selection::from(["R1".into()]));
+        c.execute(&mut g, Command::Copy);
+        for at in [pos2(4190., 300.), pos2(-9000., 9000.)] {
+            c.edit(&mut g, |canvas, next| canvas.paste(next, Some(at)));
+            assert_eq!(c.error, "");
+            let mid = c.diagram.parts[c.selected.first().unwrap()].mid.to_vec2();
+            assert_eq!(snap(mid, false), mid);
+            assert!(mid.abs().max_elem() > EDGE - 200., "{mid:?}");
+        }
+        assert_eq!(c.diagram.parts.len(), 4);
+    }
+
+    #[test]
+    fn parts_land_where_they_show_in_many_circuits() {
+        for (n, (name, g)) in super::super::route::quality::circuits(7).into_iter().enumerate() {
+            let mut c = Canvas::load(&g).unwrap();
+            let mut g = c.info["graph"].clone();
+            let ids: Vec<_> = c.diagram.parts.keys().cloned().collect();
+            let own = |pairs: Vec<(&str, &str)>| -> std::collections::BTreeSet<_> {
+                pairs.into_iter().map(|(a, b)| (a.to_owned(), b.to_owned())).collect()
+            };
+            for i in 0..6 {
+                let step = n * 7 + i * 5;
+                let held = &ids[step % ids.len()];
+                c.select((0..=i % 3).map(|k| ids[(step + k * 2) % ids.len()].clone()).collect());
+                let before = own(stacked(&c));
+                let start = hold(&mut c, held);
+                c.gesture = Some(Gesture::Move { start, anchor: start, turns: step as u64 % 4 });
+                let to = c.diagram.parts[&ids[(step + 3) % ids.len()]].mid + vec2(13., -8.) * i as f32;
+                c.drag(&mut g, to, false);
+                let shown = c.preview.as_ref().map(|shown| (shown.landing, shown.diagram.clone()));
+                c.drag(&mut g, to, true);
+                let Some((Some(_), shown)) = shown else { continue };
+                assert_eq!(c.error, "", "{name} {i}");
+                assert!(shown.parts == c.diagram.parts, "{name} {i}: {:?}", c.selected);
+                assert!(shown.pins == c.diagram.pins, "{name} {i}: {:?}", c.selected);
+                assert!(own(stacked(&c)).is_subset(&before), "{name} {i}: {:?}", c.selected);
+            }
         }
     }
 }

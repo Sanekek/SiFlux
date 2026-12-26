@@ -436,7 +436,7 @@ impl Canvas {
     }
     fn commit(&mut self, g: &mut Value, mut next: Value) {
         if *g != next
-            && let Err(e) = self.keep_apart(&mut next).and_then(|()| self.apply(g, &next, true))
+            && let Err(e) = self.keep_apart(g, &mut next).and_then(|()| self.apply(g, &next, true))
         {
             self.error = e.to_string();
             self.selected.retain(|id| g["parts"].get(id).is_some());
@@ -496,6 +496,7 @@ impl Canvas {
         let Some(first) = copy.parts.values().next() else { return };
         let anchor = first.mid;
         let shift = snap(at.map_or(anchor, |p| p.to_vec2()), self.free) - anchor;
+        let shift = apart::inside(copy.parts.values().map(|part| part.origin), shift);
         let mut names = BTreeMap::new();
         g["version"] = json!(2);
         for (id, part) in &copy.parts {
@@ -1409,7 +1410,10 @@ impl Canvas {
             return;
         }
         let response = ui.interact(bounds, ui.id().with("board"), Sense::click_and_drag());
-        self.tidied(g);
+        let canceled = ui.input(|i| i.key_pressed(Key::Escape) || i.events.contains(&Event::WindowFocused(false)));
+        if !locked && !canceled {
+            self.tidied(g);
+        }
         let view = self.view(ui, bounds, &response);
         #[cfg(test)]
         {
@@ -1421,7 +1425,6 @@ impl Canvas {
         let mods = ui.input(|i| i.modifiers);
         let toggle = mods.ctrl || mods.shift;
         let space = ui.input(|i| i.key_down(Key::Space));
-        let canceled = ui.input(|i| i.key_pressed(Key::Escape) || i.events.contains(&Event::WindowFocused(false)));
         let editing = self.inline.is_some() || self.asks();
         if running {
             self.live_controls(ui, &response, &view, contacts);

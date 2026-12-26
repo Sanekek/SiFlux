@@ -119,14 +119,23 @@ fn neat(info: &Value, wanted: &dyn Fn() -> bool) -> Answer {
             if !wanted() {
                 return Ok(None);
             }
-            let Some(g) = plan.place(&groups, &sides, columns) else { continue };
+            // With few groups, more columns change nothing.
+            let Some((used, g)) = plan.place(&groups, &sides, columns) else { continue };
+            if used < columns && columns > least {
+                break;
+            }
             found.push((guess(&Diagram::new(&g, info)), g));
         }
     }
     found.sort_by(|a, b| a.0.total_cmp(&b.0));
     found.truncate(LAID);
     if found.is_empty() {
-        return Err("There is no room beside the board. Move it to the middle first.");
+        let far = origin(&info["graph"], "uno").abs().max_elem() > 1000.;
+        return Err(if far {
+            "There is no room beside the board. Move it to the middle first."
+        } else {
+            "This circuit is too big to tidy up."
+        });
     }
     // The circuit as it is goes last, so it only stays if it is better.
     let all = found.into_iter().map(|(_, g)| (Diagram::new(&g, info), Some(g)));
@@ -472,8 +481,8 @@ impl<'a> Plan<'a> {
         form
     }
 
-    /// The circuit with the groups on these sides, in this many columns on each.
-    fn place(&self, groups: &[Group], sides: &[usize], count: usize) -> Option<Value> {
+    /// The circuit with the groups on these sides, in up to this many columns on each, and how many it has.
+    fn place(&self, groups: &[Group], sides: &[usize], count: usize) -> Option<(usize, Value)> {
         let board = &self.diagram.parts["uno"];
         let mut g = self.info["graph"].clone();
         g["rotations"] = json!({});
@@ -531,7 +540,7 @@ impl<'a> Plan<'a> {
             g.as_object_mut()?.remove("rotations");
         }
         let fits = g["layout"].as_object()?.keys().all(|id| origin(&g, id).abs().max_elem() <= 4096.);
-        (used == count && fits).then_some(g)
+        fits.then_some((used, g))
     }
 }
 
@@ -648,6 +657,41 @@ mod tests {
         c.execute(&mut g, Command::Tidy);
         c.cancel();
         assert!(c.tidying.is_none() && c.undo.len() == 1);
+    }
+
+    #[test]
+    fn a_run_ends_tidying_even_if_it_is_ready() {
+        let mut g = crate::project::Project::new("RGB").graph.unwrap();
+        let mut c = Canvas::load(&g).unwrap();
+        let before = c.info["graph"].clone();
+        g.clone_from(&before);
+        c.execute(&mut g, Command::Tidy);
+        let work = c.tidying.take().unwrap();
+        let (send, result) = channel();
+        send.send(work.result.recv().unwrap()).unwrap();
+        c.tidying = Some(Tidying { result, ..work });
+        let _ = Context::default().run(RawInput::default(), |ctx| {
+            CentralPanel::default()
+                .show(ctx, |ui| c.draw(ui, &mut g, Default::default(), true, &mut Default::default()));
+        });
+        assert!(c.tidying.is_none() && c.undo.is_empty());
+        assert_eq!(g, before);
+    }
+
+    #[test]
+    fn many_parts_on_one_pin_are_tidied_or_too_many() {
+        for (count, error) in [(60, false), (200, true)] {
+            let mut g = json!({"version":2,"parts":{"uno":"Uno Rev3","B":"Battery"},
+                "layout":{"uno":[0,0],"B":[300,0]},"wires":[]});
+            for i in 0..count {
+                let id = format!("R{i}");
+                (g["parts"][&id], g["layout"][&id]) = (json!("Resistor"), json!([600 + i % 7 * 9, i * 7]));
+                g["wires"].as_array_mut().unwrap().push(json!(["B.+", format!("{id}.1")]));
+            }
+            let c = tidy(&mut g);
+            assert_eq!(c.error.contains("too big"), error, "{count}: {}", c.error);
+            assert_eq!(stacked(&c.diagram), error, "{count}");
+        }
     }
 
     /// Prints how much better each circuit gets. `SIFLUX_ONLY`, `SIFLUX_SEED` and `SIFLUX_ROUTES` work as for the

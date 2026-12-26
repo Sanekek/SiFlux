@@ -3,6 +3,7 @@ mod build;
 mod close;
 mod external;
 mod file_name;
+mod question;
 
 use crate::{
     App, Project,
@@ -16,6 +17,7 @@ use crate::{
     run::history,
     setup, theme,
 };
+pub use close::{Switch, Then};
 use eframe::egui::*;
 pub use external::External;
 
@@ -32,7 +34,8 @@ pub enum Dialog {
         error: String,
         focus: bool,
     },
-    Save(String, bool),
+    /// Choose a name, save, and go on.
+    Save(String, Then),
     Open(Box<picker::Picker>),
     Board(board_picker::Picker),
     Setup(Box<setup::Status>),
@@ -43,13 +46,8 @@ pub enum Dialog {
     Upload(Box<upload::Flow>),
     Program(Box<program::Saving>),
     InterruptedUpload(embedded_lab::desktop::ports::upload::Interrupted),
-    /// Open a project instead of one with unsaved changes.
-    Replace {
-        project: Project,
-        saved: bool,
-        /// A new sketch or circuit, which also clears the chats of unsaved projects.
-        blank: bool,
-    },
+    /// Open a project instead of one with unsaved changes, and what went wrong.
+    Replace(Switch, Option<String>),
     Close(Option<String>),
     /// Another program changed what the user changed too.
     Clash(Box<session::Clash>),
@@ -132,7 +130,7 @@ impl App {
             || Frame::popup(&ctx.style()).inner_margin(0).corner_radius(4).fill(theme::PANEL).stroke(theme::SEP);
         let mut modal = Modal::new(Id::new("confirm"));
         modal = match &dialog {
-            Dialog::Close(_) => modal.frame(popup().inner_margin(16)),
+            Dialog::Close(_) | Dialog::Replace(..) => modal.frame(popup().inner_margin(16)),
             Dialog::Open(_) => modal.frame(Frame::popup(&ctx.style()).inner_margin(20).corner_radius(3)),
             _ if dialog.draws_header() => modal.frame(popup()),
             _ => modal,
@@ -151,11 +149,12 @@ impl App {
     fn dialog_body(&mut self, ui: &mut Ui, dialog: &mut Dialog) -> bool {
         let ctx = ui.ctx().clone();
         let mut keep = true;
-        if !matches!(dialog, Dialog::Close(_) | Dialog::Open(_)) && !dialog.draws_header() {
+        if !matches!(dialog, Dialog::Close(_) | Dialog::Replace(..) | Dialog::Open(_)) && !dialog.draws_header() {
             ui.set_width(510.);
         }
         match dialog {
             Dialog::Close(error) => return self.close_dialog(ui, &ctx, error),
+            Dialog::Replace(to, error) => return self.switch_dialog(ui, to, error),
             Dialog::EditLibrary { .. }
             | Dialog::RemoveLibrary(_)
             | Dialog::RevertLibrary(_)
@@ -289,10 +288,11 @@ impl App {
             Dialog::MoreBoards(window) => return window.show(ui, self),
             Dialog::Board(picker) => return picker.show(ui, self),
             Dialog::Open(picker) => return picker.show(ui, self),
-            Dialog::Save(name, close_after) => {
-                ui.heading(if *close_after { "Save project" } else { "Save a new sketch" });
-                if *close_after {
-                    ui.label("Choose a name, save the project and quit SiFlux.");
+            Dialog::Save(name, after) => {
+                let staying = matches!(after, Then::Stay);
+                ui.heading(if staying { "Save a new sketch" } else { "Save project" });
+                if let Some(note) = after.save_note() {
+                    ui.label(note);
                 }
                 let field = ui.text_edit_singleline(name);
                 theme::field_hover(ui.painter(), field.rect, &field);
@@ -305,14 +305,10 @@ impl App {
                     state.store(&ctx, field.id);
                     field.request_focus();
                 }
-                let label = if *close_after { "Save and quit" } else { "Save copy" };
-                if ui.button(label).clicked() || entered {
+                if ui.button(after.save_label()).clicked() || entered {
                     match self.save(Some(name)) {
                         Ok(()) => {
-                            if *close_after {
-                                self.closing = true;
-                                ctx.send_viewport_cmd(ViewportCommand::Close);
-                            }
+                            self.after_save(&ctx, after.clone());
                             keep = false;
                         }
                         Err(e) => self.notice = e.to_string(),
@@ -515,16 +511,6 @@ impl App {
                         }
                     }
                 });
-            }
-            Dialog::Replace { project, saved, blank } => {
-                ui.heading("Discard unsaved changes?");
-                if *blank && !self.ai_disabled {
-                    ui.label("Chats from unsaved projects are deleted too. Pinned chats stay.");
-                }
-                if ui.button("Discard and continue").clicked() {
-                    self.switch(project.clone(), *saved, *blank);
-                    keep = false;
-                }
             }
             Dialog::Clash(clash) => {
                 ui.heading("Files changed outside SiFlux");

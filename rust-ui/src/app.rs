@@ -22,7 +22,7 @@ use crate::{
     run::{CIRCUIT, Monitor, PLOTTER},
     setup, shell,
 };
-use dialogs::Dialog;
+use dialogs::{Dialog, Switch, Then};
 use eframe::egui::*;
 use embedded_lab::desktop::{Board, Family, debug::Command as Step};
 use std::time::{Duration, Instant};
@@ -402,17 +402,16 @@ impl App {
         self.ask_switch(p, saved, false);
     }
     fn ask_switch(&mut self, project: Project, saved: bool, blank: bool) {
-        if self.dirty() {
-            self.dialog = Some(Dialog::Replace { project, saved, blank })
-        } else {
-            self.switch(project, saved, blank)
-        }
+        let to = Switch { project, saved, blank };
+        if self.dirty() { self.dialog = Some(Dialog::Replace(to, None)) } else { self.switch(to) }
     }
     /// Opens a project. A new, blank one also clears the chats of unsaved projects.
-    fn switch(&mut self, project: Project, saved: bool, blank: bool) {
-        if let Err(e) = self.replace(project, saved) {
+    fn switch(&mut self, to: Switch) {
+        if let Err(e) = self.replace(to.project, to.saved) {
             self.notice = e.to_string();
-        } else if blank && let Err(e) = self.book.clear_unsaved_chats() {
+        } else if to.blank
+            && let Err(e) = self.book.clear_unsaved_chats()
+        {
             self.notice = format!("Some earlier chats could not be deleted. {e}");
         }
     }
@@ -464,7 +463,7 @@ impl App {
             return;
         }
         if copy || !self.saved {
-            self.dialog = Some(Dialog::Save(self.project.name.clone(), false));
+            self.dialog = Some(Dialog::Save(self.project.name.clone(), Then::Stay));
         } else if self.look_at_disk(true) {
             let r = self.save(None);
             self.report(r)

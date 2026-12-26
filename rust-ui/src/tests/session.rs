@@ -116,7 +116,7 @@ fn the_last_project_opens_again_with_unsaved_changes() {
     assert_eq!(app.project.files["extra.h"], "extraµ");
     // Without a draft the project opens as it is on disk.
     app.choose(app.book.open("Traffic").unwrap(), true);
-    dialog_click(&mut app, &context(), "Discard and continue");
+    dialog_click(&mut app, &context(), "Don’t save");
     drop(app);
     let mut app = fixture.app();
     assert_eq!((app.saved, app.dirty(), app.project.name.as_str()), (true, false, "Traffic"));

@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::dialogs::Then;
 
 #[test]
 fn dirty_switch_and_build_stay_pending() {
@@ -7,7 +8,7 @@ fn dirty_switch_and_build_stay_pending() {
     let mut app = fixture.app();
     edit_draft(&mut app);
     app.choose(Project::new("RGB"), false);
-    assert!(matches!(app.dialog, Some(Dialog::Replace { .. })));
+    assert!(matches!(app.dialog, Some(Dialog::Replace(..))));
     assert!(app.project.graph.is_none());
     app.dialog = None;
     app.ask_build(&Context::default(), true, None);
@@ -29,7 +30,7 @@ fn shortcut_modifiers_select_the_requested_project_or_save_mode() {
     assert_eq!(press(Modifiers::CTRL | Modifiers::ALT, Key::N), new("Circuit"));
     assert_eq!(press(Modifiers::CTRL, Key::N), new("Sketch"));
     press(shift, Key::S);
-    assert!(matches!(app.dialog, Some(Dialog::Save(_, false))));
+    assert!(matches!(app.dialog, Some(Dialog::Save(_, Then::Stay))));
 }
 
 #[test]

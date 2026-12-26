@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::dialogs::Then;
 
 #[test]
 fn picker_filters_scrolls_and_opens_from_the_keyboard() {
@@ -57,7 +58,7 @@ fn picker_empty_filter_cancel_and_read_failure_preserve_edits() {
     assert!(matches!(app.dialog, Some(Dialog::Open(_))));
     dialog_click(&mut app, &ctx, "Open");
     assert!(
-        matches!(app.dialog, Some(Dialog::Replace { ref project, saved: true, blank: false }) if project.name == "Valid")
+        matches!(app.dialog, Some(Dialog::Replace(ref to, _)) if to.saved && !to.blank && to.project.name == "Valid")
     );
     dialog_click(&mut app, &ctx, "Cancel");
     assert!(app.dialog.is_none() && app.project == draft);
@@ -153,12 +154,54 @@ fn close_dialog_save_new_project_asks_for_name_then_quits() {
     app.dialog = Some(Dialog::Close(None));
     dialog_click(&mut app, &ctx, "Save and quit");
     assert!(!app.closing);
-    assert!(matches!(app.dialog, Some(Dialog::Save(_, true))));
+    assert!(matches!(app.dialog, Some(Dialog::Save(_, Then::Quit))));
     dialog_click(&mut app, &ctx, "Save and quit");
     assert!(app.closing);
     assert!(app.dialog.is_none());
     assert_eq!(app.book.open("Untitled").unwrap(), app.project);
     assert!(app.book.draft().unwrap().is_none());
+}
+
+#[test]
+fn another_project_opens_with_or_without_the_changes_saved() {
+    let (fixture, mut app, ctx) = desktop();
+    save_sketch(&app.book, "Valid");
+    let valid = app.book.open("Valid").unwrap();
+    edit_draft(&mut app);
+    let draft = app.project.clone();
+    app.choose(valid.clone(), true);
+    let shown = dialog_labels(&mut app, &ctx);
+    assert!(shown.contains("Save changes before opening Valid?") && !shown.contains("chats"), "{shown}");
+    // It has no name yet.
+    dialog_click(&mut app, &ctx, "Save and open");
+    assert!(matches!(app.dialog, Some(Dialog::Save(_, Then::Switch(_)))) && app.project == draft);
+    dialog_click(&mut app, &ctx, "Save and open");
+    assert!(app.dialog.is_none() && app.project.name == "Valid" && !app.dirty());
+    assert!(app.book.open("Untitled").unwrap().same_work(&draft));
+
+    // With a name it is saved at once, unless that fails.
+    edit_draft(&mut app);
+    let edited = app.project.clone();
+    app.new_project("Circuit");
+    assert!(dialog_labels(&mut app, &ctx).contains("Save changes before starting a new circuit?"));
+    fs::write(fixture.root().join("Valid/Valid.ino"), "// changed on disk").unwrap();
+    dialog_click(&mut app, &ctx, "Save and start");
+    assert!(dialog_labels(&mut app, &ctx).contains("Files changed on disk") && app.project == edited);
+    fs::write(fixture.root().join("Valid/Valid.ino"), &app.clean.files["Valid.ino"]).unwrap();
+    dialog_click(&mut app, &ctx, "Save and start");
+    assert!(app.dialog.is_none() && app.project.graph.is_some() && !app.saved);
+    assert!(app.book.open("Valid").unwrap().same_work(&edited));
+
+    // The project that is open already keeps what was just saved.
+    app.choose(app.book.open("Valid").unwrap(), true);
+    app.project.files.insert("more.h".into(), "// more".into());
+    app.choose(app.book.open("Valid").unwrap(), true);
+    dialog_click(&mut app, &ctx, "Save and open");
+    assert!(app.project.files.contains_key("more.h") && !app.dirty() && app.saved);
+    app.project.files.insert("lost.h".into(), "// lost".into());
+    app.choose(app.book.open("Valid").unwrap(), true);
+    dialog_click(&mut app, &ctx, "Don’t save");
+    assert!(!app.project.files.contains_key("lost.h") && !app.dirty());
 }
 
 #[test]

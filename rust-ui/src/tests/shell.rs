@@ -216,15 +216,44 @@ fn sidebar_icons_toggle_and_keep_their_positions_in_source_view() {
     assert_eq!(app.panes.layout.left_width, width);
     sidebar_click(&mut app, &ctx, "Parts");
     assert!(dialog_labels(&mut app, &ctx).lines().any(|s| s == "Parts"));
+    // In the code, the same panel stays open and says where parts can be used.
     app.wiring = false;
-    assert!(dialog_labels(&mut app, &ctx).contains("+ New file"));
+    assert!(dialog_labels(&mut app, &ctx).contains("Switch to Wiring to add parts."));
     assert_eq!(files(), position);
     sidebar_click(&mut app, &ctx, "Parts");
-    assert!(dialog_labels(&mut app, &ctx).contains("+ New file"));
-    sidebar_click(&mut app, &ctx, "Files");
     assert!(!app.panes.layout.left);
+    sidebar_click(&mut app, &ctx, "Parts");
+    app.project.graph = None;
+    let text = dialog_labels(&mut app, &ctx);
+    assert!(text.contains("Only for the circuit") && text.contains("Add wiring to sketch"), "{text}");
     sidebar_click(&mut app, &ctx, "Pin inspector");
     assert!(dialog_labels(&mut app, &ctx).contains("Pin inspector"));
+}
+
+#[test]
+fn the_side_panel_changes_only_when_asked() {
+    use crate::shell::view_switch::View;
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("RGB");
+    frame(&mut app, &ctx, vec![]);
+    app.canvas.settle_routes();
+    for section in [2, crate::shell::LIBRARIES] {
+        (app.panes.layout.left, app.panes.section) = (true, section);
+        frame(&mut app, &ctx, vec![]);
+        let pins = &app.canvas.test_pins;
+        let part = pins["r1.1"].lerp(pins["r1.2"], 0.5);
+        click(&mut app, &ctx, part);
+        frame(&mut app, &ctx, vec![]);
+        assert!(app.canvas.enabled(crate::canvas::Command::Copy), "the part is selected");
+        for view in [View::Code, View::Both, View::Wiring] {
+            app.open_view(view);
+            frame(&mut app, &ctx, vec![]);
+            assert_eq!((app.panes.layout.left, app.panes.section), (true, section));
+        }
+        app.cycle(false);
+        assert_eq!(app.panes.section, section);
+        app.open_view(View::Wiring);
+    }
 }
 
 #[test]
@@ -468,7 +497,7 @@ fn code_and_wiring_switch_from_the_top_row_and_the_keyboard() {
     let (code, wiring) = (slot("Code").unwrap(), slot("Wiring").unwrap());
     assert!(app.wiring && code.right() <= wiring.left() && code.top() < 60.);
     click(&mut app, &ctx, code.center());
-    assert!(!app.wiring && app.panes.section == 2);
+    assert!(!app.wiring && app.panes.section == 0, "the side panel stays");
     let shown = frame(&mut app, &ctx, vec![]);
     let tab = text_shapes(shown).filter(|(text, ..)| *text == app.active).map(|(_, rect, _)| rect.left());
     assert!(tab.fold(f32::MIN, f32::max) > wiring.right(), "file tabs start after the switch");
@@ -560,7 +589,7 @@ fn code_and_wiring_stand_side_by_side() {
     assert!(saved["both"] == true && saved["wiring_width"].is_number());
 
     app.open_view(View::Wiring);
-    assert!(app.view() == View::Wiring && app.panes.section == 0);
+    assert_eq!(app.view(), View::Wiring);
     app.open_view(View::Both);
     app.open_view(View::Code);
     assert_eq!(app.view(), View::Code);

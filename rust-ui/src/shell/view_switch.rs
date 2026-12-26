@@ -101,19 +101,6 @@ impl App {
     pub fn wiring_shown(&self) -> bool {
         self.view() != View::Code
     }
-    /// Shows the wiring or the code, with the side panel that belongs to it.
-    fn show_wiring(&mut self, wiring: bool) {
-        self.wiring = wiring;
-        self.panes.section = if self.monitor.debugging() {
-            DEBUGGER
-        } else if self.monitor.sample.ready {
-            1
-        } else if wiring {
-            0
-        } else {
-            2
-        };
-    }
     pub fn open_view(&mut self, view: View) {
         if self.project.graph.is_none() {
             if view != View::Code {
@@ -127,7 +114,7 @@ impl App {
         if view != View::Both {
             panes.layout.left |= std::mem::take(&mut panes.made_room);
             if view != shown {
-                self.show_wiring(view == View::Wiring);
+                self.wiring = view == View::Wiring;
             }
             return;
         }

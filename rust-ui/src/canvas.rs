@@ -152,7 +152,6 @@ pub struct Canvas {
     pin_accent: Option<(String, f64)>,
     pub command: Option<Command>,
     pasted: bool,
-    pub show_library: bool,
     /// Whether the library was drawn beside the wiring in this frame.
     library_shown: bool,
     /// Puts the keys in the search of the library.
@@ -461,7 +460,6 @@ impl Canvas {
             self.selected = ids;
             self.field = None;
             self.level = None;
-            self.show_library = !self.selected.is_empty();
         }
         self.circuit.select();
         self.error.clear();

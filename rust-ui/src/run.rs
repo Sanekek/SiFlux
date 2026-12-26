@@ -377,6 +377,7 @@ impl Monitor {
         let m = replay(slow)?;
         self.reset_run();
         self.finish(json!({"measurement":m}));
+        self.show = true;
         Ok(())
     }
     fn finish(&mut self, mut value: Value) {
@@ -385,7 +386,8 @@ impl Monitor {
         if value["measurement"].is_object() {
             self.analyzer.measurement(&value["measurement"]);
         }
-        self.show = true;
+        // Only a failure opens the output by itself. The user may have closed it during the run.
+        self.show |= self.analyzer.failed && !self.cancelled;
         if value["error"].is_string() || value["probe"].is_object() {
             self.tab = 0;
         } else if value["measurement"].is_object() {
@@ -911,6 +913,14 @@ fn failures_reveal_build_output() {
     assert!(monitor.show);
     assert_eq!(monitor.tab, 0);
     assert!(monitor.data.contains("All runs kept"));
+    // Whoever closed the output during the run keeps it closed, also after ending the run.
+    monitor.show = false;
+    monitor.finish(json!({"probe":{}}));
+    monitor.finish(json!({"measurement":{}}));
+    assert!(!monitor.show);
+    monitor.cancelled = true;
+    monitor.finish(json!({"error":"cancelled"}));
+    assert!(!monitor.show);
 }
 
 #[test]

@@ -30,6 +30,12 @@ original libraries (`.siflux-libraries`), the library catalog
   going back to an older SiFlux, it is kept in the sketchbook folder as
   `Unreadable draft 1.json`.
 
+## Panels
+
+The side panel changes only when you ask for it, with two exceptions. The start of a
+simulation opens the pin inspector, and the debugger opens when it starts or stops
+at a line. Your panel comes back after the run. A run that fails opens the output.
+
 ## Shortcuts
 
 | Keys | Action |
@@ -198,7 +204,8 @@ Works with AVR boards in the simulator, on every system.
 
 **Parts** shows the whole library by category. Point at a part to read what it
 does. Drag it onto the wiring to place one, or click it and then place one with
-every click until **Esc**. **R** turns it.
+every click until **Esc**. **R** turns it. In the code view, the panel says that it
+is only for the circuit.
 
 The search knows names, other words such as `ldr` or `endstop`, and values. Press
 **A**, type `10k`, `100n` or `green led`, and **Enter** takes the marked result

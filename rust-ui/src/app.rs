@@ -687,9 +687,6 @@ impl eframe::App for App {
         }
         if running && !self.monitor.busy() {
             self.mark_build();
-            if self.monitor.result["measurement"].is_object() {
-                self.panes.section = 1;
-            }
         }
         let mut close = !self.closing && ctx.input(|i| i.viewport().close_requested());
         if close && self.stop_active_upload() {

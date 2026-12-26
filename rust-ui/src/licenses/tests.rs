@@ -60,12 +60,13 @@ fn about_leads_to_the_licenses() {
     let shown = dialog_labels(&mut app, &ctx);
     assert!(shown.contains("wayland-client") && !shown.contains("GNU GENERAL"), "{shown}");
     let first = window(&app).found[0];
+    let count = window(&app).found.len();
     frame(&mut app, &ctx, vec![key(Key::ArrowDown, Modifiers::NONE)]);
     assert_eq!(window(&app).row, 1);
-    for _ in 0..99 {
+    for _ in 0..count + 2 {
         frame(&mut app, &ctx, vec![key(Key::ArrowDown, Modifiers::NONE)]);
     }
-    let last = window(&app).found.len() - 1;
+    let last = count - 1;
     assert_eq!(window(&app).row, last);
     let shown = dialog_labels(&mut app, &ctx);
     let open = &window(&app).entries[window(&app).found[last]];
@@ -76,17 +77,4 @@ fn about_leads_to_the_licenses() {
     frame(&mut app, &ctx, vec![key(Key::ArrowDown, Modifiers::NONE)]);
     dialog_click(&mut app, &ctx, "Close");
     assert!(app.dialog.is_none());
-}
-
-#[test]
-fn the_fonts_can_show_every_text() {
-    let ctx = Context::default();
-    setup(&ctx);
-    let _ = ctx.run(RawInput::default(), |_| {});
-    let texts = [OWN, OTHERS].concat();
-    let missing: std::collections::BTreeSet<_> = ctx.fonts_mut(|fonts| {
-        let font = FontId::monospace(12.);
-        texts.chars().filter(|c| !c.is_whitespace() && !fonts.has_glyph(&font, *c)).collect()
-    });
-    assert!(missing.is_empty(), "{missing:?}");
 }

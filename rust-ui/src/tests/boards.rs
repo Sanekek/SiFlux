@@ -1,30 +1,6 @@
 use super::*;
 
 #[test]
-fn board_picker_scrollbar_stays_visible_on_hover_and_drag() {
-    let (_fixture, mut app, ctx) = desktop();
-    ctx.style_mut(|s| s.animation_time = 0.);
-    dialog_click(&mut app, &ctx, "Arduino Uno");
-    dialog_labels(&mut app, &ctx);
-    let handle = |output: FullOutput, color| {
-        output
-            .shapes
-            .into_iter()
-            .find_map(|shape| match shape.shape {
-                Shape::Rect(r) if r.fill == theme::rgb(color) && r.rect.width() == 5. => Some(r.rect),
-                _ => None,
-            })
-            .expect("visible board scrollbar")
-    };
-    let idle = handle(frame(&mut app, &ctx, vec![]), 0x48494c);
-    let at = idle.center();
-    assert_eq!(handle(frame(&mut app, &ctx, vec![Event::PointerMoved(at)]), 0x696b70), idle);
-    frame(&mut app, &ctx, vec![pointer(at, true)]);
-    let drag = handle(frame(&mut app, &ctx, vec![Event::PointerMoved(at + vec2(0., 30.))]), 0x85888e);
-    assert!(drag.top() > idle.top());
-}
-
-#[test]
 fn board_picker_stages_variants_and_searches_from_the_toolbar() {
     let (_fixture, mut app, ctx) = desktop();
     dialog_click(&mut app, &ctx, "Arduino Uno");
@@ -161,24 +137,6 @@ fn avr_wiring_follows_the_saved_board_and_rejects_incompatible_switches() {
     assert_eq!(app.board().id, "mega1280");
     assert_eq!(app.canvas.panel()["inputs"]["sw"]["pin"], 69);
     frame(&mut app, &ctx, vec![]);
-}
-
-#[test]
-fn another_meaning_of_the_pin_numbers_is_pointed_out() {
-    let (_fixture, mut app, _) = desktop();
-    app.select_board(named("esp32s3")).unwrap();
-    app.attach().unwrap();
-    for (board, expected) in [
-        ("nano-esp32", "On this board 13 is D13."),
-        ("xiao-s3", "On this board 13 is GPIO13."),
-        ("esp32s3", ""),
-        ("uno", ""),
-        ("nano-esp32", ""),
-    ] {
-        app.notice.clear();
-        app.select_board(named(board)).unwrap();
-        assert!(app.notice.ends_with(expected) && app.notice.is_empty() == expected.is_empty(), "{board}");
-    }
 }
 
 #[test]

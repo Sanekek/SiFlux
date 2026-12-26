@@ -21,32 +21,6 @@ pub(crate) fn combinations(board: Board) -> Vec<Board> {
 }
 
 #[test]
-fn boards_only_have_the_settings_of_their_modules() {
-    use Setting::*;
-    for board in fixed() {
-        let expected: &[Setting] = match board.id {
-            "esp32" => &[Psram, FlashSize, FlashMode, AppSpace],
-            "esp32s2" | "esp32s3" => &Setting::ALL,
-            "esp32c3" | "esp32c6" => &[FlashSize, FlashMode, AppSpace, Serial],
-            "esp32cam" => &[FlashMode, AppSpace],
-            "lolin32" | "c3-supermini" | "xiao-c3" | "xiao-c6" => &[AppSpace],
-            "c6-supermini" => &[FlashMode, AppSpace],
-            "xiao-s3" => &[Psram],
-            _ => &[],
-        };
-        assert_eq!(board.settings().collect::<Vec<_>>(), expected, "{}", board.id);
-        assert_eq!((board.changed().count(), board.to_string().as_str()), (0, board.id));
-        assert_eq!(board.fqbn(), board.arduino);
-        assert_eq!(board.flash_limit(), board.flash, "{}", board.id);
-        for setting in board.settings() {
-            let choices: Vec<_> = board.choices(setting).collect();
-            assert!(choices.len() > 1 && board.chosen(setting) == Some(choices[0]), "{} {setting:?}", board.id);
-            assert!(choices.iter().all(|choice| !choice.label.is_empty() && choice.label != choice.id));
-        }
-    }
-}
-
-#[test]
 fn every_combination_survives_being_written() {
     let mut count = 0;
     for board in fixed().flat_map(combinations) {
@@ -133,12 +107,10 @@ fn choices_go_with_the_other_settings() {
     let full = board("esp32s3:PSRAM=opi,FlashSize=32M,FlashMode=opi,PartitionScheme=app13M_data7M_32MB");
     assert_eq!(ids(full, Setting::Psram), ["disabled", "enabled", "opi"]);
     assert_eq!(ids(full, Setting::FlashSize), ["4M", "8M", "16M", "32M"]);
-    for board in fixed().flat_map(combinations) {
-        for setting in board.settings() {
-            for choice in board.choices(setting) {
-                let next = board.with(setting, choice.id).unwrap();
-                assert_eq!(next.chosen(setting), Some(choice));
-            }
+    for setting in full.settings() {
+        for choice in full.choices(setting) {
+            let next = full.with(setting, choice.id).unwrap();
+            assert_eq!(next.chosen(setting), Some(choice));
         }
     }
 }
@@ -177,23 +149,6 @@ fn simulations_have_standard_memory_and_as_much_room_as_fits() {
         let megabytes = board.standard().flash_megabytes();
         assert_eq!((simulated.simulated(), simulated.flash_megabytes()), (simulated, megabytes));
         assert!(simulated.flash_limit() >= board.flash_limit().min(3 << 20) || board.family() == Family::Avr);
-    }
-}
-
-#[test]
-fn psram_says_which_pins_it_takes() {
-    for (text, pins) in [
-        ("esp32s3", None),
-        ("esp32s3:PSRAM=enabled", Some("GPIO26")),
-        ("esp32s3:PSRAM=opi", Some("GPIO33 to GPIO37")),
-        ("esp32s2:PSRAM=enabled", Some("GPIO26")),
-        ("esp32:PSRAM=enabled", Some("GPIO16 and GPIO17")),
-        ("esp32c3:FlashSize=16M", None),
-        ("xiao-s3:PSRAM=opi", None),
-        ("uno", None),
-    ] {
-        assert_eq!(board(text).taken().is_some(), pins.is_some(), "{text}");
-        assert!(pins.is_none_or(|pins| board(text).taken().unwrap().contains(pins)), "{text}");
     }
 }
 

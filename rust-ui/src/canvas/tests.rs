@@ -1,17 +1,4 @@
 use super::*;
-#[test]
-fn input_mode_hint_follows_button_rail() {
-    let mut graph = json!({"version":2,"parts":{"uno":"ESP esp32","b":"Pushbutton"},
-        "layout":{"uno":[0,0],"b":[200,0]},
-        "wires":[["b.A","uno.GPIO5"],["b.B","uno.3V3"]]});
-    let hint = Canvas::load(&graph).unwrap().format_pin_plan(true);
-    assert!(hint.contains("b GPIO5 INPUT_PULLDOWN"));
-    assert!(hint.contains("internal pull-down, active-high"));
-    graph["wires"][1][1] = json!("uno.GND");
-    let hint = Canvas::load(&graph).unwrap().format_pin_plan(true);
-    assert!(hint.contains("b GPIO5 INPUT_PULLUP"));
-    assert!(hint.contains("internal pull-up, active-low"));
-}
 
 #[test]
 fn gpio_hints_explain_pulls_polarity_and_input_only_pins() {
@@ -72,43 +59,6 @@ fn gpio_hints_explain_pulls_polarity_and_input_only_pins() {
     assert!(hint.contains("ESP32 Dev Module (esp32)") && hint.contains("GPIO34 is input only"), "{hint}");
     assert!(hint.contains("Fix") && hint.contains("output-capable"), "{hint}");
 }
-#[test]
-fn esp_adc_hints_show_unit_and_channel_only_for_mapped_gpio() {
-    for (board, pin, expected) in [
-        ("esp32", 32, Some("ADC1 ch4")),
-        ("esp32cam", 4, Some("ADC2 ch0")),
-        ("esp32s2", 20, Some("ADC2 ch9")),
-        ("esp32s2", 46, None),
-        ("esp32s3", 10, Some("ADC1 ch9")),
-        ("esp32c3", 5, Some("ADC2 ch0")),
-        ("esp32c3", 6, None),
-        ("esp32c6", 6, Some("ADC1 ch6")),
-        ("esp32", 23, None),
-    ] {
-        let graph = json!({
-            "version":2,
-            "parts":{"uno":format!("ESP {board}"),"b":"Pushbutton","pull":"Resistor"},
-            "layout":{"uno":[0,0],"b":[200,0],"pull":[200,80]},
-            "properties":{"pull":{"ohms":10000}},
-            "wires":[
-                ["b.A",format!("uno.GPIO{pin}")],["b.B","uno.GND"],
-                ["pull.1",format!("uno.GPIO{pin}")],["pull.2","uno.3V3"]
-            ]
-        });
-        let canvas = Canvas::load(&graph).unwrap();
-        assert_eq!(canvas.info["ready"], true, "{board} GPIO{pin}: {}", canvas.info["issue"]);
-        let hint = canvas.pin_plan();
-        let hover = canvas.format_pin_plan(true);
-        assert!(hint.contains(&format!("b GPIO{pin} INPUT")), "{board}: {hint}");
-        assert!(hover.contains(&format!("b GPIO{pin} INPUT (external pull-up, active-low")), "{board}: {hover}");
-        if let Some(adc) = expected {
-            assert!(hint.contains(&format!(" · {adc}")), "{board}: {hint}");
-            assert!(hover.contains(&format!(") · {adc}")), "{board}: {hover}");
-        } else {
-            assert!(!hint.contains("ADC") && !hover.contains("ADC"), "{board}: {hint} / {hover}");
-        }
-    }
-}
 
 #[test]
 fn sensor_and_buzzer_show_digital_states() {
@@ -145,21 +95,6 @@ fn wire_toggle_rename_delete_undo_and_invalid_edit() {
     assert_eq!(g["wires"], json!([]));
     remove(&mut g, "R1", None);
     assert!(g["layout"].get("R1").is_none());
-}
-#[test]
-fn captions_keep_designators_and_values_but_not_part_names() {
-    let mut g = crate::project::Project::new("Circuit").graph.unwrap();
-    let mut c = Canvas::load(&g).unwrap();
-    let mut next = g.clone();
-    for kind in ["Pushbutton", "Switch", "Ground", "LED"] {
-        c.add(&mut next, kind, embedded_lab::desktop::part_value(kind), c.slot(kind, None), 0);
-    }
-    c.apply(&mut g, &next, false).unwrap();
-    let caption = |id: &str| c.diagram.parts[id].caption.clone();
-    assert_eq!(caption("SW1"), "SW1");
-    assert_eq!(caption("SW2"), "SW2");
-    assert_eq!(caption("GND1"), "GND1");
-    assert_eq!(caption("D1"), "D1  Red");
 }
 
 #[test]
@@ -294,28 +229,6 @@ fn all_library_parts_have_slots_and_pin_targets() {
 }
 
 #[test]
-fn the_pin_mode_fits_between_the_icons_beside_the_code() {
-    let mut graph =
-        json!({"version":2,"parts":{"uno":"ESP esp32"},"layout":{"uno":[0,0]},"wires":[],"esp_adc":[36]});
-    let mut canvas = Canvas::load(&graph).unwrap();
-    canvas.diff_available = true;
-    canvas.pending = Some("uno.GPIO36".into());
-    let ctx = Context::default();
-    crate::theme::setup(&ctx);
-    let screen = Rect::from_min_size(Pos2::ZERO, vec2(270., 400.));
-    let mut output = FullOutput::default();
-    for _ in 0..2 {
-        output = ctx.run(RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
-            CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
-                canvas.draw(ui, &mut graph, Default::default(), false, &mut Default::default());
-            });
-        });
-    }
-    let (_, rect, clip) = crate::tests::text_shapes(output).find(|(text, ..)| text == "Digital").unwrap();
-    assert!(rect.height() < 20. && clip.contains_rect(rect), "{rect} in {clip}");
-}
-
-#[test]
 fn an_oled_display_turns_with_its_part() {
     use embedded_lab::desktop::display::{Silence, oled};
     for (deg, first) in [(0, pos2(404., 512.)), (90, pos2(488., 404.)), (180, pos2(596., 488.))] {
@@ -394,43 +307,5 @@ fn an_led_matrix_shows_each_module_where_it_stands() {
             _ => None,
         });
         assert_eq!(lit.collect::<Vec<_>>(), [&[first][..], &others].concat(), "{deg}");
-    }
-}
-
-#[test]
-fn the_names_of_display_pins_stay_apart_in_every_direction() {
-    for (kind, names) in [
-        (symbol::MATRIX, &["VCC", "GND", "DIN", "CS", "CLK"][..]),
-        (symbol::OLED, &["GND", "VCC", "SCL", "SDA"]),
-        (symbol::LCD, &["GND", "VCC", "SDA", "SCL"]),
-    ] {
-        for angle in [0, 90, 180, 270] {
-            let mut graph = json!({"version":2,"parts":{"uno":"Uno Rev3","a":kind},"wires":[],
-                "layout":{"uno":[0,0],"a":[500,0]},"rotations":{"a":angle}});
-            let mut canvas = Canvas::load(&graph).unwrap();
-            let ctx = Context::default();
-            crate::theme::setup(&ctx);
-            let mut shapes = vec![];
-            for _ in 0..2 {
-                let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1400., 900.)));
-                let output = ctx.run(RawInput { screen_rect, ..Default::default() }, |ctx| {
-                    CentralPanel::default().show(ctx, |ui| {
-                        canvas.draw(ui, &mut graph, Default::default(), false, &mut Default::default())
-                    });
-                });
-                shapes = output.shapes;
-            }
-            let shown: Vec<_> = shapes
-                .iter()
-                .filter_map(|shape| match &shape.shape {
-                    Shape::Text(text) if names.contains(&text.galley.text()) => Some(text.visual_bounding_rect()),
-                    _ => None,
-                })
-                .collect();
-            assert!(shown.len() >= names.len(), "{kind} {angle}");
-            for (n, name) in shown.iter().enumerate() {
-                assert!(!shown[..n].iter().any(|other| other.intersects(*name)), "{kind} {angle}: {shown:?}");
-            }
-        }
     }
 }

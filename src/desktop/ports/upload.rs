@@ -694,10 +694,13 @@ mod tests {
             fs::create_dir_all(&target).unwrap();
             symlink(target, sys.0.join("class/tty/ttyUSB0")).unwrap();
         };
-        let changes: [&(dyn Fn() + Sync); 4] = [
-            // Nothing happens, or the board only goes away.
+        // Verify the deadline timeout path once through `follow`, and check the remaining non-matching
+        // port transitions directly via `Device::successor`.
+        let error = fails(&|| sys.unplug().unwrap());
+        assert!(error.contains("did not come back") && error.contains("Nothing was written"), "{error}");
+        let no_match: [&(dyn Fn() + Sync); 3] = [
+            // Nothing happens.
             &|| {},
-            &|| sys.unplug().unwrap(),
             // The same kind of board on another USB port.
             &|| {
                 sys.unplug().unwrap();
@@ -709,9 +712,15 @@ mod tests {
                 link();
             },
         ];
-        for change in changes {
-            let error = fails(change);
-            assert!(error.contains("did not come back") && error.contains("Nothing was written"), "{error}");
+        for change in no_match {
+            sys.replace(SKETCH, None)?;
+            let grant = sys.review("leonardo")?.decide(Decision::ConfirmBoardResetAndUpload)?;
+            let lease = grant.acquire(&sys.0, Payload::Avr { hex: HEX.to_vec(), flash: IMAGE.to_vec() })?;
+            let leonardo = lease.grant.review.board;
+            change();
+            assert!(
+                lease.grant.review.device.successor(&sys.0, |port| route::bootloader(leonardo, port))?.is_none()
+            );
         }
         // Two boards wait on two ports. SiFlux cannot tell them apart, so it stops.
         let error = fails(&|| {

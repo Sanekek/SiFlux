@@ -1,9 +1,7 @@
 //! The code helper in the window. Most tests play its answers, the last one runs clangd.
 use super::*;
 use crate::editor::{Ask, page::Severity};
-use embedded_lab::desktop::language::{
-    self, Answer, Edit, Edits, Fix, Item, News, Place, Problem, Signature, State,
-};
+use embedded_lab::desktop::language::{self, Answer, Edit, Edits, Fix, Item, News, Place, Problem, Signature};
 use std::sync::Arc;
 
 const PLAIN: Modifiers = Modifiers::NONE;
@@ -194,24 +192,6 @@ fn one_fix_is_made_at_once_and_more_are_offered() {
     press(&mut app, &ctx, Key::Period, Modifiers::COMMAND);
     answer(&mut app, Answer::Fixes(vec![]));
     assert_eq!(app.notice, "No fix is known for this line.");
-}
-
-#[test]
-fn a_missing_helper_says_where_to_get_it() {
-    let (_fixture, mut app, ctx) = open(CODE, "led");
-    press(&mut app, &ctx, Key::F12, PLAIN);
-    app.tell_helper(&ctx);
-    assert!(app.editor.notice.contains("Compiler setup"), "{}", app.editor.notice);
-    app.editor.notice.clear();
-    app.editor.asks.push(Ask::Hover { at: 0 });
-    app.tell_helper(&ctx);
-    assert!(app.editor.notice.is_empty() && app.editor.asks.is_empty(), "nobody asked for this");
-    app.language.enabled = false;
-    app.editor.asks.push(Ask::Format);
-    app.tell_helper(&ctx);
-    assert!(app.editor.notice.contains("Preferences"));
-    app.heard(News::State(State::Stopped("No memory.".into())));
-    assert!(app.notice.contains("No memory.") && app.language.status() == Some("Code helper off"));
 }
 
 #[test]

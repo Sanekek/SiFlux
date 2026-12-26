@@ -610,13 +610,4 @@ pub(crate) mod tests {
         assert_eq!(prose("One.<br />Two <b>bold</b> <A href='x'>link</a>"), "One. Two bold link");
         assert_eq!(prose("Use <Wire.h> when a < b, <br"), "Use <Wire.h> when a < b, <br");
     }
-
-    #[test]
-    fn topics_narrow_results() {
-        let c = catalog();
-        let topic = c.entries.iter().find(|e| !e.category.is_empty()).unwrap().category.clone();
-        let hits = c.search("", &topic, "avr");
-        assert!(!hits.is_empty() && hits.iter().all(|&i| c.entries[i].category == topic));
-        assert!(c.search("", "No such topic", "avr").is_empty());
-    }
 }

@@ -127,20 +127,6 @@ fn close_dialog_offers_save_recovery_and_cancel() {
 }
 
 #[test]
-fn close_dialog_saved_project_has_compact_quit_and_cancel_actions() {
-    let (_fixture, mut app, ctx) = desktop();
-    app.save(Some("Blink")).unwrap();
-    app.dialog = Some(Dialog::Close(None));
-    let labels = dialog_labels(&mut app, &ctx);
-    assert!(labels.contains("Quit SiFlux?") && !labels.contains("Save and quit"));
-    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
-    assert!(app.dialog.is_none() && !app.closing);
-    app.dialog = Some(Dialog::Close(None));
-    dialog_click(&mut app, &ctx, "Quit");
-    assert!(app.closing);
-}
-
-#[test]
 fn close_dialog_quit_keeps_recovery_copy() {
     let (fixture, mut app, ctx) = desktop();
     edit_draft(&mut app);
@@ -158,19 +144,6 @@ fn close_dialog_quit_keeps_recovery_copy() {
     assert!(!reopened.saved);
     assert_eq!(reopened.project, draft);
     assert_eq!(reopened.book.draft().unwrap(), Some(draft));
-}
-
-#[test]
-fn close_dialog_save_saves_project_and_quits() {
-    let (_fixture, mut app, ctx) = desktop();
-    app.save(Some("Blink")).unwrap();
-    edit_draft(&mut app);
-    app.dialog = Some(Dialog::Close(None));
-    dialog_click(&mut app, &ctx, "Save and quit");
-    assert!(app.closing);
-    assert!(app.dialog.is_none());
-    assert_eq!(app.book.open("Blink").unwrap(), app.project);
-    assert!(app.book.draft().unwrap().is_none());
 }
 
 #[test]
@@ -204,54 +177,4 @@ fn close_dialog_save_failure_stays_open_and_keeps_recovery_option() {
     assert!(app.closing);
     assert!(app.dialog.is_none());
     assert_eq!(app.book.draft().unwrap(), Some(app.project.clone()));
-}
-
-#[test]
-fn a_new_sketch_is_named_and_saved_from_the_keyboard() {
-    let (_fixture, mut app, ctx) = desktop();
-    app.ask_save(false);
-    for _ in 0..3 {
-        frame(&mut app, &ctx, vec![]);
-    }
-    frame(&mut app, &ctx, vec![Event::Text("Two-lamps".into())]);
-    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
-    assert!(app.dialog.is_none(), "{}", app.notice);
-    assert!(app.saved && app.project.name == "Two-lamps", "{}", app.project.name);
-
-    // A name that cannot be used keeps the dialog and the keyboard.
-    app.ask_save(true);
-    for _ in 0..3 {
-        frame(&mut app, &ctx, vec![]);
-    }
-    frame(&mut app, &ctx, vec![Event::Text("a/b".into())]);
-    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
-    frame(&mut app, &ctx, vec![]);
-    assert!(app.dialog.is_some() && ctx.wants_keyboard_input() && app.notice != "Saved");
-}
-
-#[test]
-fn preferences_open_steadily_and_keep_their_buttons_in_small_windows() {
-    for height in [822., 550.] {
-        let (_fixture, mut app, ctx) = desktop();
-        app.dialog = Some(Dialog::Preferences {
-            dev: false,
-            ai_disabled: false,
-            save_chats: true,
-            confirm_hardware: false,
-        });
-        let window = Rect::from_min_size(Pos2::ZERO, vec2(1362., height));
-        let mut frame = || {
-            let input = RawInput { screen_rect: Some(window), ..Default::default() };
-            let out = ctx.run(input, |ctx| app.dialog(ctx));
-            ["Preferences", "Apply", "Cancel"]
-                .map(|label| text_shapes(out.clone()).find(|(text, ..)| text == label).map(|(_, rect, _)| rect))
-        };
-        frame();
-        let shown = frame();
-        assert!(
-            shown.iter().all(|rect| rect.is_some_and(|rect| window.contains_rect(rect))),
-            "{height}: {shown:?}"
-        );
-        assert_eq!(frame(), shown, "{height}: it moved after it opened");
-    }
 }

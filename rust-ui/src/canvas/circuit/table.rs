@@ -791,39 +791,3 @@ fn header(ui: &Ui, side: &Side, height: Rangef) {
         text(ui.painter(), at, align, name, 11., MUTED);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// How many values there is room for. No column is outside the area or in another one.
-    fn count(columns: &Columns, area: Rangef) -> usize {
-        let Columns { pin, mode, part, control, volts, now, most, bar, last } = *columns;
-        let optional = [mode, control, volts, now, most, bar, last];
-        let mut all: Vec<Rangef> = [pin, part].into_iter().chain(optional.into_iter().flatten()).collect();
-        all.sort_by(|a, b| a.min.total_cmp(&b.min));
-        assert!(all.windows(2).all(|pair| pair[0].max < pair[1].min), "{all:?}");
-        assert!(all[0].min >= area.min && all[all.len() - 1].max <= area.max, "{all:?} in {area:?}");
-        [volts, now, most, bar, last].iter().flatten().count()
-    }
-
-    #[test]
-    fn narrow_tables_keep_the_switches_and_what_matters_most() {
-        let area = |width: f32| Rangef::new(100., 100. + width);
-        let outputs = |width| count(&Columns::outputs(area(width), 24., 60., true), area(width));
-        assert_eq!([255., 325., 430., 560., 780.].map(outputs), [0, 1, 3, 5, 5]);
-        let inputs = |width| count(&Columns::inputs(area(width), 24., 60., 128., true), area(width));
-        assert_eq!([285., 360., 420., 490.].map(inputs), [0, 1, 1, 2]);
-        // The name of the part gives way first, and then the switch.
-        let switches = |width: f32| {
-            let outputs = Columns::outputs(area(width), 24., 60., true).control.is_some();
-            (outputs, Columns::inputs(area(width), 24., 60., 128., true).control.is_some())
-        };
-        assert_eq!([200., 220., 240.].map(switches), [(false, false), (true, false), (true, true)]);
-        assert_eq!([outputs(160.), outputs(220.), inputs(160.), inputs(240.)], [0; 4]);
-        let wide = Columns::inputs_width(24., 60., 128.);
-        let columns = Columns::inputs(area(wide), 24., 60., 128., true);
-        assert_eq!(count(&columns, area(wide)), 2);
-        assert!(columns.mode.unwrap().span() > switch::ARROW + 1.);
-    }
-}

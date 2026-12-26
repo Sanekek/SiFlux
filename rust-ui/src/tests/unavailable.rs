@@ -1,6 +1,7 @@
 //! Windows and macOS, where ESP32, boards and command-line assistants do not work yet.
 //! Every way in must say so and leave the project alone.
 use super::*;
+use crate::device::ports;
 
 const WHY: &str = "needs Linux for now";
 

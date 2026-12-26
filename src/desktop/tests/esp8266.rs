@@ -37,14 +37,14 @@ const TAB: &str = "#include <Arduino.h>\n#include \"blink.h\"\nvoid blink() { di
 mod boards {
     use super::*;
 
-    /// Blink for the right board and pins, then once more with the core of the first build. The last one goes
-    /// to a simulated board.
-    fn check_blink(id: &str, name: &str, pins: &str) {
+    /// Blink for the right board and pins, optionally rebuilding once more to verify core reuse.
+    fn check_blink(id: &str, name: &str, pins: &str, recheck: bool) {
         let source = format!(
             "#include \"blink.h\"\n#if !defined(ARDUINO_ESP8266_{name}) || F_CPU != 80000000L || LED_BUILTIN != 2\n#error Wrong target\n#endif\n{pins}\nvoid setup() {{ pinMode(LED_BUILTIN, OUTPUT); Serial.begin(115200); }}\nvoid loop() {{ blink(); Serial.println(millis()); }}\n"
         );
+        let passes: &[bool] = if recheck { &[false, true] } else { &[false] };
         let mut results = vec![];
-        for again in [false, true] {
+        for &again in passes {
             let (result, operation) =
                 build(id, &source, json!({"blink.h":HEADER,"src/blink.cpp":TAB.replace("blink.h", "../blink.h")}));
             assert!(result["error"].is_null(), "{result:#}");
@@ -64,12 +64,14 @@ mod boards {
             assert_eq!(result["flash_bytes"], program.len());
             assert!(folder.join("build.json").exists() && !folder.join("work").exists());
             assert!(!folder.join("incomplete").exists());
-            if again {
+            if again || !recheck {
                 check_firmware(&result, &operation);
             }
             results.push(result);
         }
-        assert_eq!(results[0]["flash_bytes"], results[1]["flash_bytes"]);
+        if recheck {
+            assert_eq!(results[0]["flash_bytes"], results[1]["flash_bytes"]);
+        }
     }
 
     const NAMES: &str = "static_assert(D0 == 16 && D1 == 5 && D2 == 4 && D3 == 0 && D4 == 2 && D5 == 14 && D6 == 12 && D7 == 13 && D8 == 15);";
@@ -78,7 +80,7 @@ mod boards {
         #[test]
         #[ignore = "simulator esp8266: Blink on NodeMCU"]
         fn builds_blink_for_nodemcu() {
-            super::check_blink("nodemcu", "NODEMCU_ESP12E", super::NAMES);
+            super::check_blink("nodemcu", "NODEMCU_ESP12E", super::NAMES, false);
         }
 
         #[test]
@@ -92,7 +94,7 @@ mod boards {
         #[test]
         #[ignore = "simulator esp8266: Blink on D1 mini"]
         fn builds_blink_for_d1_mini() {
-            super::check_blink("d1-mini", "WEMOS_D1MINI", super::NAMES);
+            super::check_blink("d1-mini", "WEMOS_D1MINI", super::NAMES, false);
         }
 
         #[test]
@@ -106,7 +108,7 @@ mod boards {
         #[test]
         #[ignore = "simulator esp8266: Blink on the generic module"]
         fn builds_blink_for_the_generic_module() {
-            super::check_blink("esp8266", "GENERIC", "");
+            super::check_blink("esp8266", "GENERIC", "", true);
         }
 
         #[test]

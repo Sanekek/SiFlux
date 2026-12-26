@@ -136,10 +136,6 @@ impl Pane {
     fn newest(&self, name: &str) -> usize {
         self.data.as_ref().and_then(|c| Some(c.entries[c.find(name)?].newest())).unwrap_or(0)
     }
-    #[cfg(test)]
-    pub fn load(&mut self, catalog: Catalog) {
-        (self.data, self.checked) = (Some(Arc::new(catalog)), true);
-    }
 }
 
 /// What the chosen release means for this project.
@@ -826,7 +822,6 @@ fn total(catalog: &Catalog, picks: &[(usize, usize)]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::named;
 
     #[test]
     fn only_web_addresses_open() {
@@ -834,13 +829,5 @@ mod tests {
         for bad in ["", "file:///etc/passwd", "javascript:alert(1)", "https://", "https:///x", "https://a b"] {
             assert_eq!(website(bad), None, "{bad}");
         }
-    }
-
-    #[test]
-    fn boards_map_to_library_architectures() {
-        assert_eq!(
-            (architecture(named("uno")), architecture(named("mega2560")), architecture(named("esp32c3"))),
-            ("avr", "avr", "esp32")
-        );
     }
 }

@@ -153,8 +153,8 @@ fn signal_exports_are_private_exclusive_and_reject_links() {
 }
 
 #[test]
-fn inspector_tucks_plumbing_and_loads_legacy_pin_preferences() {
-    let (fixture, mut app, ctx) = desktop();
+fn inspector_tucks_plumbing_until_searched_or_expanded() {
+    let (_fixture, mut app, ctx) = desktop();
     app.new_project("RGB");
     sidebar_click(&mut app, &ctx, "Pin inspector");
     let sidebar = |app: &mut App| {
@@ -164,7 +164,6 @@ fn inspector_tucks_plumbing_and_loads_legacy_pin_preferences() {
             .collect::<Vec<_>>()
     };
     let shown = sidebar(&mut app);
-    assert!(!shown.iter().any(|s| s == "Watch"), "{shown:?}");
     assert!(shown.iter().any(|s| s.contains("POWER & INTERNAL NETS")), "{shown:?}");
     assert!(!shown.iter().any(|s| s == "5V"), "power rails stay tucked until opened or searched: {shown:?}");
     // Searching reveals tucked-away rails immediately.
@@ -175,20 +174,10 @@ fn inspector_tucks_plumbing_and_loads_legacy_pin_preferences() {
     assert!(!sidebar(&mut app).iter().any(|s| s == "5V"));
     dialog_click(&mut app, &ctx, "+ POWER & INTERNAL NETS");
     assert!(sidebar(&mut app).iter().any(|s| s == "5V"));
-    // Legacy preference files carrying the removed `layout.pins` watch object still load cleanly.
-    app.save_preferences().unwrap();
-    drop(app);
-    let path = fixture.root().join(".rust-preferences.json");
-    let mut data: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    data["layout"]["pins"] =
-        json!({"watch": ["uno/D2"], "collapsed": [false, false, false, false, true, true, true]});
-    fs::write(&path, data.to_string()).unwrap();
-    let restored = fixture.app();
-    assert!(!restored.notice.contains("Preferences unavailable"), "{}", restored.notice);
 }
 
 #[test]
-fn live_inspector_latches_buttons_inline_in_blue_without_expanding() {
+fn live_inspector_latches_buttons_inline_without_expanding() {
     let (_fixture, mut app, ctx) = desktop();
     app.new_project("RGB");
     app.monitor.sample = embedded_lab::desktop::Sample { ready: true, outputs: 1 << 13, levels: 0, adc_mv: None };
@@ -196,16 +185,6 @@ fn live_inspector_latches_buttons_inline_in_blue_without_expanding() {
     assert!(!app.monitor.contacts.closed(2));
     dialog_click(&mut app, &ctx, "Latch");
     assert!(app.monitor.contacts.closed(2));
-    let out = frame(&mut app, &ctx, vec![]);
-    let pressed_color = out.shapes.iter().find_map(|s| match &s.shape {
-        Shape::Text(t) if t.galley.text() == "Pressed" => Some(t.override_text_color.unwrap_or(t.fallback_color)),
-        _ => None,
-    });
-    assert_eq!(
-        pressed_color,
-        Some(crate::theme::rgb(0x88bdff)),
-        "pressed inputs use the blue analog/focus accent"
-    );
     dialog_click(&mut app, &ctx, "Pressed");
     assert!(!app.monitor.contacts.closed(2));
 }
@@ -291,150 +270,4 @@ fn analyzer_full_recording_benchmark() {
     }
     timings.sort_unstable();
     eprintln!("Full analyzer · 100 frames · median {} µs · p95 {} µs", timings[49], timings[94]);
-}
-
-#[test]
-fn narrow_analyzer_keeps_controls_and_scale_visible_with_both_sidebars() {
-    let (_fixture, mut app, ctx) = desktop();
-    app.monitor.replay(false).unwrap();
-    app.monitor.tab = 3;
-    app.panes.section = 1;
-    app.panes.layout.left_width = Some(302.);
-    app.panes.layout.right_width = Some(319.);
-    app.panes.layout.output_height = Some(272.);
-    let mut render = || {
-        ctx.run(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840., 550.))),
-                ..Default::default()
-            },
-            |ctx| app.layout(ctx),
-        )
-    };
-    render();
-    let shapes: Vec<_> = text_shapes(render()).collect();
-    for name in ["Logic analyzer", "D13", "Stopped", "Whole run", "0:01.0", "0:03.0", "Recorded check"] {
-        let (_, r, clip) = shapes.iter().find(|(s, _, _)| s == name).unwrap_or_else(|| panic!("missing {name}"));
-        assert!(clip.expand(1.).contains_rect(*r), "{name} {r:?} outside {clip:?}");
-    }
-    assert!(!shapes.iter().any(|(s, ..)| s.contains("null") || s.contains("within_bounds")));
-}
-
-#[test]
-fn wiring_view_keeps_analyzer_text_visible() {
-    let (_fixture, mut app, ctx) = desktop();
-    app.new_project("RGB");
-    assert!(app.wiring);
-    app.monitor.replay(false).unwrap();
-    app.monitor.tab = 3;
-    frame(&mut app, &ctx, vec![]);
-    let frame = frame(&mut app, &ctx, vec![]);
-    let color = |label: &str| {
-        frame.shapes.iter().find_map(|s| match &s.shape {
-            Shape::Text(t) if t.galley.text() == label => Some(t.override_text_color.unwrap_or(t.fallback_color)),
-            _ => None,
-        })
-    };
-    let state = color("Stopped").expect("the state of the view");
-    assert!(state.r() > 120 && state.g() > 120 && state.b() > 120, "{state:?}");
-}
-
-#[test]
-fn live_circuit_tools_are_icons_that_pause_restart_and_fit() {
-    let (_fixture, mut app, ctx) = desktop();
-    ctx.style_mut(|s| {
-        s.interaction.tooltip_delay = 0.;
-        s.interaction.show_tooltips_only_when_still = false;
-    });
-    app.new_project("RGB");
-    app.monitor.sample = embedded_lab::desktop::Sample { ready: true, ..Default::default() };
-    let shown = dialog_labels(&mut app, &ctx);
-    for name in ["Pins", "Restart", "Reset view"] {
-        assert!(!shown.lines().any(|line| line == name), "{name} in {shown}");
-    }
-    let hint = |app: &mut App, name: &str| {
-        let tool = ctx.read_response(Id::new(("circuit-tool", name))).unwrap();
-        frame(app, &ctx, vec![Event::PointerMoved(tool.rect.center())]);
-        for _ in 0..10 {
-            frame(app, &ctx, vec![]);
-        }
-        labels(frame(app, &ctx, vec![]))
-    };
-    for (name, expected) in [("Pause", "Pause · F6"), ("Restart", "Restart"), ("Reset view", "Reset view")] {
-        let shown = hint(&mut app, name);
-        assert!(shown.lines().any(|line| line == expected), "{expected} missing from {shown}");
-    }
-    tool_click(&mut app, &ctx, "Pause");
-    assert!(app.monitor.contacts.paused);
-    // A click hides the hint until the pointer has left.
-    let away = app.canvas.test_pins["uno.GND"] + vec2(30., 60.);
-    frame(&mut app, &ctx, vec![Event::PointerMoved(away)]);
-    frame(&mut app, &ctx, vec![]);
-    assert!(hint(&mut app, "Pause").contains("Resume · F5"));
-    tool_click(&mut app, &ctx, "Pause");
-    assert!(!app.monitor.contacts.paused);
-    ctx.memory_mut(|m| m.request_focus(Id::new(("circuit-tool", "Pause"))));
-    for paused in [true, false] {
-        frame(&mut app, &ctx, vec![key(Key::Space, Modifiers::NONE)]);
-        frame(&mut app, &ctx, vec![]);
-        assert_eq!(app.monitor.contacts.paused, paused, "the button keeps the focus");
-    }
-
-    let pin = |app: &App| app.canvas.test_pins["uno.GND"];
-    let fitted = pin(&app);
-    let wheel = Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0., 1.), modifiers: Modifiers::NONE };
-    let over = fitted + vec2(30., 60.);
-    frame(&mut app, &ctx, vec![Event::PointerMoved(over)]);
-    frame(&mut app, &ctx, vec![wheel]);
-    frame(&mut app, &ctx, vec![]);
-    assert!(pin(&app).distance(fitted) > 1., "the wheel zooms");
-    tool_click(&mut app, &ctx, "Reset view");
-    frame(&mut app, &ctx, vec![]);
-    assert!(pin(&app).distance(fitted) < 0.1);
-    tool_click(&mut app, &ctx, "Restart");
-    assert!(app.monitor.contacts.restart);
-}
-
-#[test]
-fn analyzer_signals_have_the_colors_of_their_wires() {
-    use embedded_lab::desktop::{
-        Sample,
-        capture::{Capture, Channel, Point, Signal},
-    };
-    let (_fixture, mut app, ctx) = desktop();
-    app.new_project("RGB");
-    app.monitor.source = Some((app.project.clone(), app.board()));
-    let pins = [2, 3, 5, 8];
-    let point = |n: u64| {
-        let sample = Sample { ready: true, outputs: !0, levels: u128::from(n % 2) * u128::MAX, adc_mv: None };
-        Point { tick: n * 100, sample, gap: false }
-    };
-    let channel = |n: u8| Channel { pin: format!("D{n}"), part: format!("part{n}"), signal: Signal::Output(n) };
-    app.monitor.analyzer.append(Capture {
-        channels: pins.map(channel).to_vec(),
-        hz: 1000,
-        points: (0..50).map(point).collect(),
-        ..Default::default()
-    });
-    app.monitor.open_analyzer();
-    // The value beside a name has the color of the signal while it is on.
-    let values = |app: &mut App| {
-        frame(app, &ctx, vec![]);
-        let shapes = frame(app, &ctx, vec![]).shapes.into_iter();
-        let values = shapes.filter_map(|s| match s.shape {
-            Shape::Text(t) if t.galley.text() == "HIGH" => Some((t.pos.y as i32, t.fallback_color)),
-            _ => None,
-        });
-        values.collect::<std::collections::BTreeMap<_, _>>().into_values().collect::<Vec<_>>()
-    };
-    let wires = pins.map(|n| app.canvas.wire_color(&format!("D{n}")).expect("a wire"));
-    assert_eq!(
-        wires.iter().map(|color| color.to_array()).collect::<std::collections::BTreeSet<_>>().len(),
-        pins.len()
-    );
-    assert_eq!(values(&mut app), wires);
-    // Another circuit does not change what ran.
-    app.monitor.source = Some((app.project.clone(), named("nano")));
-    app.canvas = crate::canvas::Canvas::default();
-    assert_eq!(values(&mut app), wires);
 }

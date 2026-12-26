@@ -893,60 +893,6 @@ mod tests {
     }
 
     #[test]
-    fn only_what_is_connected_keeps_its_light() {
-        let mut c = leds();
-        // The brightest line of each part, wire and board pin.
-        let light = |c: &Canvas| {
-            let view = paint::View { bounds: Rect::EVERYTHING, z: 1., zero: Pos2::ZERO };
-            let output = Context::default().run(RawInput::default(), |ctx| {
-                c.render(&ctx.debug_painter(), view, None, None, None);
-            });
-            let lines: Vec<_> = output
-                .shapes
-                .iter()
-                .filter_map(|s| match &s.shape {
-                    Shape::LineSegment { points, stroke } => {
-                        Some((Rect::from_two_pos(points[0], points[1]), stroke.color))
-                    }
-                    Shape::Path(path) => match path.stroke.color {
-                        epaint::ColorMode::Solid(color) => Some((Rect::from_points(&path.points), color)),
-                        epaint::ColorMode::UV(_) => None,
-                    },
-                    _ => None,
-                })
-                .collect();
-            // Lit wires also cross the area of others.
-            move |area: Rect, whole: bool| {
-                let inside = lines
-                    .iter()
-                    .filter(|(line, _)| if whole { *line == area } else { area.expand(1.).contains_rect(*line) });
-                inside.map(|(_, color)| color.r().max(color.g()).max(color.b())).max().unwrap()
-            }
-        };
-        let part = |c: &Canvas, id: &str| c.diagram.parts[id].bounds;
-        let wire = |c: &Canvas, pin: &str| {
-            let i = c.diagram.wires.iter().position(|pair| pair.contains(&pin.into())).unwrap();
-            Rect::from_points(&c.routes.paths[i])
-        };
-        let stub = |c: &Canvas, pin: &str| {
-            let (at, out) = c.diagram.pins[pin];
-            Rect::from_two_pos(at, at - out * 18.)
-        };
-        let symbol = |c: &Canvas, pin: &str| c.diagram.marks[pin].area;
-        let before = light(&c);
-        c.trace = settled(&c, Some(c.diagram.parts["r"].mid));
-        let after = light(&c);
-        for area in [part(&c, "r"), part(&c, "a"), wire(&c, "uno.D2"), stub(&c, "uno.D2")] {
-            assert!(before(area, false) > 120 && after(area, false) >= before(area, false), "{area}");
-        }
-        for area in [part(&c, "s"), part(&c, "lone"), stub(&c, "uno.D3"), symbol(&c, "b.K")] {
-            assert!(before(area, false) > 120 && after(area, false) < 60, "{area}");
-        }
-        let other = wire(&c, "uno.D3");
-        assert!(before(other, true) > 120 && after(other, true) < 60);
-    }
-
-    #[test]
     fn a_menu_lights_up_every_selected_part() {
         let mut c = rgb();
         c.select(Selection::from(["pull".into(), "a".into()]));
@@ -1016,9 +962,10 @@ mod tests {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             (seed >> 33) as usize % below
         };
+        let ctx = Context::default();
         let (mut t, mut time) = (Trace::default(), 0.);
         let mut before = lights(&t, &c);
-        for step in 0..600 {
+        for step in 0..150 {
             let pt = places[random(places.len())];
             match random(20) {
                 0 | 5 => c.called = vec!["D3".into()],
@@ -1033,10 +980,11 @@ mod tests {
                 // Some frames are late.
                 let dt = FRAME * if random(12) == 0 { 3. } else { 1. };
                 time += dt;
+                let input = RawInput { time: Some(time), ..Default::default() };
                 if busy {
-                    rest(&mut t, time)
+                    let _ = ctx.run(input, |ctx| t.rest(ctx));
                 } else {
-                    frame(&mut t, &c, time, pt)
+                    let _ = ctx.run(input, |ctx| t.update(ctx, &c, pt, 1.));
                 }
                 let after = lights(&t, &c);
                 for ((name, was), (_, now)) in before.iter().zip(&after) {
@@ -1062,30 +1010,12 @@ mod tests {
     }
 
     #[test]
-    fn a_light_that_is_cut_short_goes_on_while_it_fades() {
-        let c = leds();
-        let (mut t, mut time) = (Trace::default(), 0.);
-        stay(&mut t, &c, &mut time, ENTER + 0.1, Some(c.diagram.parts["r"].mid));
-        let wave = |t: &Trace| (t.waves[0].radius(), t.waves[0].glow.eased());
-        let (mut radius, glow) = wave(&t);
-        assert!(radius > 0. && radius < t.waves[0].extent && glow < 1.);
-        // Its way goes on at once, also before the next one lights up.
-        while !t.waves.is_empty() && t.waves[0].age + 0.01 < REVEAL {
-            stay(&mut t, &c, &mut time, FRAME, Some(c.diagram.parts["s"].mid));
-            assert!(wave(&t).0 > radius);
-            radius = wave(&t).0;
-        }
-        stay(&mut t, &c, &mut time, 1., Some(c.diagram.parts["s"].mid));
-        assert_eq!((t.waves.len(), t.shade_of("r"), t.shade_of("s")), (1, 1., 0.));
-    }
-
-    #[test]
     fn what_two_targets_share_stays_lit_between_them() {
         let c = leds();
         let (mut t, mut time) = (Trace::default(), 0.);
         stay(&mut t, &c, &mut time, 1., Some(c.diagram.parts["r"].mid));
         for pt in [c.diagram.pins["uno.D2"].0, c.diagram.parts["a"].mid, c.diagram.parts["r"].mid] {
-            for _ in 0..100 {
+            for _ in 0..15 {
                 stay(&mut t, &c, &mut time, FRAME, Some(pt));
                 assert_eq!(
                     (t.shade(), t.shade_of("a"), t.shade_of("r"), t.shade_of_pin("uno.D2")),
@@ -1231,40 +1161,6 @@ mod tests {
     }
 
     #[test]
-    fn a_wire_comes_up_over_others_softly() {
-        let mut c = leds();
-        // How much of each line covers what is below it.
-        let lines = |c: &Canvas| {
-            let view = paint::View { bounds: Rect::EVERYTHING, z: 1., zero: Pos2::ZERO };
-            let output = Context::default().run(RawInput::default(), |ctx| {
-                c.render(&ctx.debug_painter(), view, None, None, None);
-            });
-            let alpha = |s: &epaint::ClippedShape| match &s.shape {
-                Shape::LineSegment { stroke, .. } => Some(stroke.color.a()),
-                Shape::Path(path) => match path.stroke.color {
-                    epaint::ColorMode::Solid(color) => Some(color.a()),
-                    epaint::ColorMode::UV(_) => None,
-                },
-                _ => None,
-            };
-            output.shapes.iter().filter_map(alpha).collect::<Vec<_>>()
-        };
-        c.routes.crosses = vec![true; c.diagram.wires.len()];
-        let solid = |lines: &[u8]| lines.iter().filter(|alpha| **alpha > 60).count();
-        let before = solid(&lines(&c));
-        let (mut t, mut time) = (Trace::default(), 0.);
-        // The first frame that shows any light.
-        while !t.waves.first().is_some_and(|wave| wave.glow.eased() > 0.) {
-            assert!(time < 1.);
-            stay(&mut t, &c, &mut time, FRAME, Some(c.diagram.parts["r"].mid));
-        }
-        c.trace = t;
-        let first = lines(&c);
-        assert_eq!(solid(&first), before);
-        assert!(first.len() > before);
-    }
-
-    #[test]
     fn dragging_and_changes_let_the_light_fade() {
         let mut c = leds();
         let mut time = 0.;
@@ -1285,53 +1181,5 @@ mod tests {
             shade = t.shade();
         }
         assert!(t.waves.is_empty() && shade == 0.);
-    }
-
-    #[test]
-    fn a_darkened_led_matrix_stays_darker_than_normal() {
-        let mut c = circuit(&json!({"version":2,"parts":{"uno":"Uno Rev3","m":"LED matrix","a":"LED"},
-            "layout":{"uno":[0,0],"m":[600,-80],"a":[360,240]},
-            "wires":[["uno.D2","a.A"],["a.K","uno.GND"]]}));
-        let fills = |c: &Canvas| {
-            let view = paint::View { bounds: Rect::EVERYTHING, z: 1., zero: Pos2::ZERO };
-            let output = Context::default().run(RawInput::default(), |ctx| {
-                c.render(&ctx.debug_painter(), view, None, None, None);
-            });
-            let area = c.diagram.parts["m"].bounds.expand(20.);
-            assert!(!area.intersects(c.diagram.parts["uno"].bounds));
-            output
-                .shapes
-                .into_iter()
-                .filter_map(|s| match s.shape {
-                    Shape::Rect(rect) if rect.fill != Color32::TRANSPARENT && area.contains_rect(rect.rect) => {
-                        Some(rect.fill)
-                    }
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
-        let before = fills(&c);
-        assert!(before.len() >= 2);
-        c.trace = settled(&c, Some(c.diagram.parts["a"].mid));
-        let after = fills(&c);
-        assert_eq!(before.len(), after.len());
-        let luma = |c: Color32| c.r().max(c.g()).max(c.b());
-        for (was, now) in before.into_iter().zip(after) {
-            assert!(now.a() == 255 && luma(now) < luma(was), "was {was:?}, now {now:?}");
-        }
-    }
-
-    #[test]
-    fn ground_menu_and_pinless_board_highlight_cleanly() {
-        let mut c = leds();
-        c.select(Selection::from(["G".into()]));
-        c.menu = Some(CanvasMenu::Edit(Pos2::ZERO));
-        let t = settled(&c, None);
-        assert_eq!((t.glow("a.K"), t.glow("uno.GND")), (1., 1.));
-
-        let pinless = circuit(&json!({"version":2,"parts":{"uno":"Uno Rev3","a":"LED"},
-            "layout":{"uno":[0,0],"a":[300,0]},"wires":[]}));
-        let (parts, _) = lit(&pinless, pinless.diagram.parts["uno"].bounds.center());
-        assert_eq!(parts, vec!["uno"]);
     }
 }

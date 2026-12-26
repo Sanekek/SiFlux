@@ -18,8 +18,6 @@ use std::{
 };
 
 use recipe::Recipe;
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) use recipe::SPEEDS;
 #[cfg(target_os = "linux")]
 pub(crate) use recipe::ports;
 pub(crate) use recipe::upload_spec;

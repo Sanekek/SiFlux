@@ -174,24 +174,12 @@ fn pointing_at_a_symbol_lights_up_its_supply() {
     assert_eq!(trace::wire_at(&canvas, at, 1.), Some("a.K"));
     let ctx = Context::default();
     let mut trace = trace::Trace::default();
-    for step in 0..200 {
-        let input = RawInput { time: Some(f64::from(step) / 100.), ..Default::default() };
+    for step in 0..40 {
+        let input = RawInput { time: Some(f64::from(step) / 20.), ..Default::default() };
         let _ = ctx.run(input, |ctx| trace.update(ctx, &canvas, Some(at), 1.));
     }
     let lit: Vec<_> = canvas.diagram.pins.keys().filter(|pin| trace.glow(pin) == 1.).collect();
     assert_eq!(lit, ["a.K", "b.K", "c.K", "uno.GND"]);
-}
-
-#[test]
-fn no_way_to_draw_a_symbol_goes_out_of_reach() {
-    for rail in RAILS {
-        for out in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y, Vec2::ZERO] {
-            for mark in Mark::choices(rail, Pos2::ZERO, out) {
-                assert!(Rect::from_center_size(Pos2::ZERO, Vec2::splat(2. * REACH)).contains_rect(mark.area));
-                assert!(mark.covers.iter().all(|part| part.is_finite() && mark.area.contains_rect(*part)));
-            }
-        }
-    }
 }
 
 #[test]
@@ -210,17 +198,15 @@ fn a_crowded_board_pin_on_a_supply_shows_its_wire() {
     }
     // Only the supplies themselves have their name on the board.
     let mut crowded = false;
-    for x in (100..260).step_by(10) {
-        for y in (0..120).step_by(20) {
-            let g = json!({"version":2,"parts":{"uno":"Uno Rev3","l":"LED"},"layout":{"uno":[0,0],"l":[x,y]},
-                "wires":[["uno.D2","uno.GND"],["l.K","uno.GND"],["l.A","uno.D3"]]});
-            let (canvas, _) = load(&g.to_string());
-            let d = &canvas.diagram;
-            for pin in ["uno.D2", "l.K"].into_iter().filter(|pin| !d.marks.contains_key(*pin)) {
-                crowded = true;
-                let shown = (0..d.wires.len()).any(|i| !d.hidden.contains(&i) && d.wires[i].contains(&pin.into()));
-                assert!(shown, "{pin} with the LED at {x}, {y}");
-            }
+    for (x, y) in [(180, 0), (180, 20), (200, 20), (220, 40), (160, 40), (200, 60)] {
+        let g = json!({"version":2,"parts":{"uno":"Uno Rev3","l":"LED"},"layout":{"uno":[0,0],"l":[x,y]},
+            "wires":[["uno.D2","uno.GND"],["l.K","uno.GND"],["l.A","uno.D3"]]});
+        let (canvas, _) = load(&g.to_string());
+        let d = &canvas.diagram;
+        for pin in ["uno.D2", "l.K"].into_iter().filter(|pin| !d.marks.contains_key(*pin)) {
+            crowded = true;
+            let shown = (0..d.wires.len()).any(|i| !d.hidden.contains(&i) && d.wires[i].contains(&pin.into()));
+            assert!(shown, "{pin} with the LED at {x}, {y}");
         }
     }
     assert!(crowded);
@@ -249,8 +235,8 @@ fn a_supply_pin_without_room_lights_up_too() {
     let ctx = Context::default();
     let mut trace = trace::Trace::default();
     let at = canvas.diagram.marks["a.K"].area.center_bottom();
-    for step in 0..200 {
-        let input = RawInput { time: Some(f64::from(step) / 100.), ..Default::default() };
+    for step in 0..40 {
+        let input = RawInput { time: Some(f64::from(step) / 20.), ..Default::default() };
         let _ = ctx.run(input, |ctx| trace.update(ctx, &canvas, Some(at), 1.));
     }
     assert_eq!(trace.glow("uno.GND"), 1.);

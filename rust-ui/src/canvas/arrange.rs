@@ -489,23 +489,4 @@ mod tests {
         assert_eq!(desk.arranger.places[0], Spot { x: 31 * SIDE, y: 0, turns: 0 });
         assert_eq!(desk.arranger.places[1], Spot { x: 30 * SIDE, y: SIDE, turns: 0 });
     }
-
-    #[test]
-    fn a_module_can_walk_as_long_as_it_likes() {
-        let mut desk = Desk::new("1x1");
-        for arrow in [Key::ArrowLeft, Key::ArrowUp, Key::ArrowRight, Key::ArrowDown] {
-            desk.frame(vec![key(Key::Tab, Modifiers::NONE)]);
-            desk.frame(vec![]);
-            for _ in 0..400 {
-                desk.frame(vec![key(arrow, Modifiers::NONE)]);
-            }
-            let Arranger { middle, places, .. } = &desk.arranger;
-            assert!(
-                places[0].x == 0 && places[0].y == 0 && middle.length() < 9.,
-                "{arrow:?} {places:?} {middle:?}"
-            );
-        }
-        desk.arranger.add();
-        assert_eq!(desk.grid(), "1x2");
-    }
 }

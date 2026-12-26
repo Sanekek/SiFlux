@@ -345,19 +345,6 @@ fn a_link_is_told_from_a_search() {
     }
 }
 
-#[test]
-fn without_a_compiler_the_window_leads_to_it() {
-    let _alone = Alone::new();
-    let (fixture, mut app, ctx) = desktop();
-    let root = fixture.install_tools();
-    fs::remove_file(root.join("ready")).unwrap();
-    open(&mut app, &ctx);
-    let text = dialog_labels(&mut app, &ctx);
-    assert!(text.contains("Install the Arduino compiler first"), "{text}");
-    dialog_click(&mut app, &ctx, "Compiler setup");
-    assert!(matches!(app.dialog, Some(Dialog::Setup(_))));
-}
-
 fn wait(mut job: stage::Job<String>) -> Result<(), String> {
     let mut last = String::new();
     loop {

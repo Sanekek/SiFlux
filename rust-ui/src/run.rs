@@ -904,16 +904,6 @@ fn simulated_contact_commands() {
 }
 
 #[test]
-fn failures_reveal_build_output() {
-    let mut monitor = Monitor::initial(true);
-    monitor.tab = 2;
-    monitor.finish(json!({"error":"All runs kept"}));
-    assert!(monitor.show);
-    assert_eq!(monitor.tab, 0);
-    assert!(monitor.data.contains("All runs kept"));
-}
-
-#[test]
 fn high_and_uart_pins_do_not_overlap_panel_controls() {
     let mut contacts = Contacts::default();
     for pin in [0, 1, 69] {

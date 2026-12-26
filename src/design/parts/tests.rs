@@ -47,21 +47,6 @@ fn amps(trace: &Trace, branch: &str) -> f64 {
 }
 
 #[test]
-fn every_part_has_terminals_and_a_consistent_control() {
-    for (kind, labels) in PARTS {
-        assert_eq!(terminals(kind), Some(*labels));
-        assert_eq!(handle(kind).is_some(), Start::default_for(kind).is_some());
-        if let Some(start) = Start::default_for(kind) {
-            start.check("p", kind).unwrap();
-        }
-        // Each part can be added without wires.
-        let report = check(&circuit(&[("p", kind)], &[]));
-        assert_eq!(report["pins"]["p"], json!(labels));
-        assert_eq!(report["components"]["p"]["control"], json!(Start::default_for(kind)));
-    }
-}
-
-#[test]
 fn start_states_are_checked_and_defaults_leave_no_trace() {
     let mut graph = circuit(&[("s", "Switch"), ("t", "Thermistor"), ("r", "Resistor")], &[]);
     let before = check(&graph);

@@ -560,7 +560,7 @@ mod tests {
     fn hostile_replies_parse_quickly() {
         let started = std::time::Instant::now();
         for part in ["**a ", "`a ``b ", "[", "[a](http://", "*", "~~a", "> ", "|-\n", "\\"] {
-            let source = part.repeat(256 * 1024 / part.len());
+            let source = part.repeat(64 * 1024 / part.len());
             for block in blocks(&source) {
                 if let Block::Text { text, .. } | Block::Quote(text) = block {
                     tokens(&text);

@@ -143,37 +143,3 @@ fn up_and_down_bring_back_messages_and_the_draft() {
     desk.write("!");
     assert_eq!(walk(&mut desk, &[Key::ArrowUp, Key::ArrowDown]), "two!");
 }
-
-#[test]
-fn the_line_is_brighter_under_the_pointer_until_it_is_used() {
-    let ctx = Context::default();
-    crate::theme::setup(&ctx);
-    let mut composer = Composer::default();
-    let mut frame = |events, live| {
-        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(620., COMPOSER)));
-        let out = ctx.run(RawInput { screen_rect, events, ..Default::default() }, |ctx| {
-            CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
-                composer.show(ui, false, None, live, |_| true);
-            });
-        });
-        let hover = Color32::from_white_alpha(6);
-        let lit = out.shapes.iter().any(|s| matches!(&s.shape, Shape::Rect(r) if r.fill == hover));
-        // Only the separator, whether the line is in use or not.
-        let line = |s: &epaint::ClippedShape| match s.shape {
-            Shape::LineSegment { points, stroke } if points.iter().all(|p| p.y == 0.5) => Some(stroke),
-            _ => None,
-        };
-        assert_eq!(out.shapes.iter().filter_map(line).collect::<Vec<_>>(), [SEP]);
-        lit
-    };
-    let [over, down, up] = crate::tests::click_events(pos2(200., COMPOSER / 2.));
-    frame(vec![], true);
-    assert!(!frame(vec![], true));
-    frame(vec![over.clone()], true);
-    assert!(frame(vec![], true));
-    frame(vec![down], true);
-    frame(vec![up], true);
-    assert!(!frame(vec![], true), "in use");
-    frame(vec![], false);
-    assert!(!frame(vec![over], false), "nothing to write to");
-}

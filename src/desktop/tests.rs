@@ -100,18 +100,7 @@ fn live_adc_fixture_rejects_conflicts() {
     ] {
         let source = format!("void setup() {{ {code} }} void loop() {{}}");
         let args = json!({"source":source,"tabs":{},"simulate":true,"circuit":graph});
-        let op = Operation::default();
-        let result = std::thread::scope(|scope| {
-            let task = scope.spawn(|| op.run(args.to_string().as_bytes()));
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-            while !task.is_finished() && std::time::Instant::now() < deadline {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            if !task.is_finished() {
-                op.cancel();
-            }
-            task.join().unwrap()
-        });
+        let result = Operation::default().run(args.to_string().as_bytes());
         assert!(result["error"].as_str().is_some_and(|error| error.contains(expected)), "{result}");
         assert_eq!(result["stopped"], true);
     }

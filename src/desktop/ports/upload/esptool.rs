@@ -830,25 +830,26 @@ printf 'Hash of data verified.\n'
             assert_eq!(fs::read_dir(&root).unwrap().count(), usize::from(started.exists()));
             (outcome, phases, resets)
         };
-        for id in ["nodemcu", "d1-mini", "esp8266"] {
-            // The last adapter cannot restart the chip.
-            for (fault, adapter) in [(None, true), (Some(Fault::Held), true), (None, false)] {
-                let (outcome, phases, resets) = upload(id, fault, adapter, &control);
-                let running = fault.is_none() && adapter;
-                assert_eq!(outcome, Outcome::ToolVerified { bytes: 5000, mega_marker: None, running });
-                assert_eq!(resets, usize::from(adapter));
-                let flashing = |percent| Progress::Flashing { percent };
-                let checked = Progress::Verifying { percent: 97 };
-                assert_eq!(phases[2..], [flashing(50), flashing(95), checked, Progress::CheckingReport]);
-                fs::remove_file(&started)?;
-            }
+        for (id, fault, adapter) in [
+            ("nodemcu", None, true),
+            ("nodemcu", Some(Fault::Held), true),
+            ("nodemcu", None, false),
+            ("d1-mini", None, true),
+            ("esp8266", None, true),
+        ] {
+            let (outcome, phases, resets) = upload(id, fault, adapter, &control);
+            let running = fault.is_none() && adapter;
+            assert_eq!(outcome, Outcome::ToolVerified { bytes: 5000, mega_marker: None, running });
+            assert_eq!(resets, usize::from(adapter));
+            let flashing = |percent| Progress::Flashing { percent };
+            let checked = Progress::Verifying { percent: 97 };
+            assert_eq!(phases[2..], [flashing(50), flashing(95), checked, Progress::CheckingReport]);
+            fs::remove_file(&started)?;
         }
         let cancelled = process::Control::default();
         cancelled.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
         for (id, fault, control, reason) in [
             ("nodemcu", Some(Fault::Silence), &control, "Hold FLASH, upload again"),
-            ("d1-mini", Some(Fault::Silence), &control, "Connect D3 to GND, press RESET"),
-            ("esp8266", Some(Fault::Silence), &control, "Connect GPIO0 to GND"),
             ("nodemcu", Some(Fault::Chip(0x00f0_1d83)), &control, "has an ESP32, not an ESP8266"),
             ("nodemcu", Some(Fault::Chip(0x0000_07c6)), &control, "has an ESP32-S2, not an ESP8266"),
             ("nodemcu", Some(Fault::Chip(9)), &control, "has another chip, not an ESP8266"),

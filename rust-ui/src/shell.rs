@@ -181,10 +181,6 @@ impl Panes {
     pub fn draft(&self) -> &str {
         &self.draft
     }
-    #[cfg(test)]
-    pub fn set_draft(&mut self, text: &str) {
-        self.draft = text.into();
-    }
     pub fn reset_draft(&mut self) {
         self.draft.clear();
         self.model_search.clear();

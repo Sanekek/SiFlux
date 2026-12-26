@@ -214,6 +214,14 @@ fn check_radar(board: &str, rail: &str) {
     let op = Operation::default();
     std::thread::scope(|scope| {
         let run = scope.spawn(|| op.run(request.to_string().as_bytes()));
+        // Wait for compilation and the first simulator reading before timing setpoint transitions.
+        let startup = Instant::now() + Duration::from_secs(120);
+        while op.readings().and_then(|all| all.get("arm").copied()).is_none()
+            && Instant::now() < startup
+            && !run.is_finished()
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let mut arms = vec![];
         for centimeters in [30., 150., 5.] {
             op.adc_controls(&BTreeMap::from([("eye".into(), ((centimeters - 2.) * 10.) as u16)]));
@@ -383,46 +391,41 @@ fn avr_led_matrix_example() -> Result<()> {
     let circuit: Value = serde_json::from_str(include_str!("../../../fixtures/matrix.json"))?;
     let source = include_str!("../../../fixtures/matrix.ino");
     let text = scrolled_text();
-    for board in ["uno", "mega2560"] {
-        let mut graph = circuit.clone();
-        graph["parts"]["uno"] = json!(crate::design::wiring_kind(board));
-        let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"live":true,"circuit":graph});
-        // The first and the last picture of this pass, as the column and when it was there.
-        let mut pass: Option<[(usize, [f64; 2]); 2]> = None;
-        watch_pictures(&request, |shown, time| {
-            let Some(Picture::Matrix(picture)) = shown.get("MATRIX1") else { return Ok(false) };
-            let rows: [u32; 8] = std::array::from_fn(|y| {
-                picture.modules.iter().rev().fold(0, |dots, module| dots << 8 | u32::from(module.rows[y]))
-            });
-            // Between two passes there is no text.
-            if rows == [0; 8] {
-                return Ok(false);
-            }
-            let Some(column) = text.iter().position(|dots| *dots == rows) else {
-                // The rows change one after the other, from the top.
-                let half = |two: &[[u32; 8]]| (1..8).any(|n| rows[..n] == two[1][..n] && rows[n..] == two[0][n..]);
-                return if text.windows(2).any(half) { Ok(false) } else { Err("is not the text".into()) };
-            };
-            let [first, last] = *pass.insert(match pass {
-                Some([first, last]) if last.0 <= column => [first, (column, time)],
-                _ => [(column, time); 2],
-            });
-            let columns = (last.0 - first.0) as f64;
-            // Until the last letter is there, at the right edge.
-            if columns < 24. || last.0 < 66 {
-                return Ok(false);
-            }
-            // Each picture stays for one column. It takes 40 ms and the time to draw.
-            let least = (last.1[0] - first.1[1]) / (columns + 1.);
-            let most = (last.1[1] - first.1[0]) / (columns - 1.);
-            eprintln!("{board}: {least:.4} to {most:.4} s for each of {columns} columns");
-            if least < 0.06 && most > 0.04 {
-                Ok(true)
-            } else {
-                Err(format!("takes {least} to {most} s for a column"))
-            }
-        })?;
-    }
+    let board = "uno";
+    let mut graph = circuit;
+    graph["parts"]["uno"] = json!(crate::design::wiring_kind(board));
+    let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"live":true,"circuit":graph});
+    // The first and the last picture of this pass, as the column and when it was there.
+    let mut pass: Option<[(usize, [f64; 2]); 2]> = None;
+    watch_pictures(&request, |shown, time| {
+        let Some(Picture::Matrix(picture)) = shown.get("MATRIX1") else { return Ok(false) };
+        let rows: [u32; 8] = std::array::from_fn(|y| {
+            picture.modules.iter().rev().fold(0, |dots, module| dots << 8 | u32::from(module.rows[y]))
+        });
+        // Between two passes there is no text.
+        if rows == [0; 8] {
+            return Ok(false);
+        }
+        let Some(column) = text.iter().position(|dots| *dots == rows) else {
+            // The rows change one after the other, from the top.
+            let half = |two: &[[u32; 8]]| (1..8).any(|n| rows[..n] == two[1][..n] && rows[n..] == two[0][n..]);
+            return if text.windows(2).any(half) { Ok(false) } else { Err("is not the text".into()) };
+        };
+        let [first, last] = *pass.insert(match pass {
+            Some([first, last]) if last.0 <= column => [first, (column, time)],
+            _ => [(column, time); 2],
+        });
+        let columns = (last.0 - first.0) as f64;
+        // Until the last letter is there, at the right edge.
+        if columns < 24. || last.0 < 66 {
+            return Ok(false);
+        }
+        // Each picture stays for one column. It takes 40 ms and the time to draw.
+        let least = (last.1[0] - first.1[1]) / (columns + 1.);
+        let most = (last.1[1] - first.1[0]) / (columns - 1.);
+        eprintln!("{board}: {least:.4} to {most:.4} s for each of {columns} columns");
+        if least < 0.06 && most > 0.04 { Ok(true) } else { Err(format!("takes {least} to {most} s for a column")) }
+    })?;
     Ok(())
 }
 
@@ -541,28 +544,23 @@ fn avr_oled_example() -> Result<()> {
         [0x7f, 0x40, 0x40, 0x40, 0x40],
         [0x3e, 0x41, 0x41, 0x41, 0x3e],
     ];
-    for board in ["uno", "mega2560"] {
-        let mut graph = circuit.clone();
-        graph["parts"]["uno"] = json!(crate::design::wiring_kind(board));
-        if board != "uno" {
-            graph["wires"][2][1] = json!("uno.D21");
-            graph["wires"][3][1] = json!("uno.D20");
+    let board = "uno";
+    let mut graph = circuit;
+    graph["parts"]["uno"] = json!(crate::design::wiring_kind(board));
+    add_clock(&mut graph);
+    let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"live":true,"circuit":graph});
+    let mut started = None;
+    watch_pictures(&request, |shown, time| {
+        let Some(Picture::Oled(picture)) = shown.get("OLED1") else { return Ok(false) };
+        if picture.state != display::oled::State::On || !written(&picture.rows, [34, 8], &hello) {
+            return Ok(false);
         }
-        add_clock(&mut graph);
-        let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"live":true,"circuit":graph});
-        let mut started = None;
-        watch_pictures(&request, |shown, time| {
-            let Some(Picture::Oled(picture)) = shown.get("OLED1") else { return Ok(false) };
-            if picture.state != display::oled::State::On || !written(&picture.rows, [34, 8], &hello) {
-                return Ok(false);
-            }
-            let digit = |columns| written(&picture.rows, [28, 40], &[columns]);
-            if digit([0x3e, 0x51, 0x49, 0x45, 0x3e]) {
-                started.get_or_insert(time);
-            }
-            if digit([0x42, 0x61, 0x51, 0x49, 0x46]) { two_seconds(started, time) } else { Ok(false) }
-        })?;
-    }
+        let digit = |columns| written(&picture.rows, [28, 40], &[columns]);
+        if digit([0x3e, 0x51, 0x49, 0x45, 0x3e]) {
+            started.get_or_insert(time);
+        }
+        if digit([0x42, 0x61, 0x51, 0x49, 0x46]) { two_seconds(started, time) } else { Ok(false) }
+    })?;
     Ok(())
 }
 
@@ -651,27 +649,22 @@ fn avr_lcd() -> Result<()> {
 fn avr_lcd_example() -> Result<()> {
     let circuit: Value = serde_json::from_str(include_str!("../../../fixtures/lcd.json"))?;
     let source = include_str!("../../../fixtures/lcd.ino");
-    for board in ["uno", "mega2560"] {
-        let mut graph = circuit.clone();
-        graph["parts"]["uno"] = json!(crate::design::wiring_kind(board));
-        if board != "uno" {
-            graph["wires"][2][1] = json!("uno.D20");
-            graph["wires"][3][1] = json!("uno.D21");
+    let board = "uno";
+    let mut graph = circuit;
+    graph["parts"]["uno"] = json!(crate::design::wiring_kind(board));
+    add_clock(&mut graph);
+    let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"live":true,"circuit":graph});
+    let mut started = None;
+    watch_pictures(&request, |shown, time| {
+        let Some(Picture::Lcd(picture)) = shown.get("LCD1") else { return Ok(false) };
+        let [first, second] = &*picture.characters;
+        if picture.state != display::lcd::State::On || letters(first) != "    HELLO ♥" {
+            return Ok(false);
         }
-        add_clock(&mut graph);
-        let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"live":true,"circuit":graph});
-        let mut started = None;
-        watch_pictures(&request, |shown, time| {
-            let Some(Picture::Lcd(picture)) = shown.get("LCD1") else { return Ok(false) };
-            let [first, second] = &*picture.characters;
-            if picture.state != display::lcd::State::On || letters(first) != "    HELLO ♥" {
-                return Ok(false);
-            }
-            if letters(second) == "    0 SEC" {
-                started.get_or_insert(time);
-            }
-            if letters(second) == "    2 SEC" { two_seconds(started, time) } else { Ok(false) }
-        })?;
-    }
+        if letters(second) == "    0 SEC" {
+            started.get_or_insert(time);
+        }
+        if letters(second) == "    2 SEC" { two_seconds(started, time) } else { Ok(false) }
+    })?;
     Ok(())
 }

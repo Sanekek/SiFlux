@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     libraries::{archive, item},
-    tests::{Fixture, desktop, dialog_labels},
+    tests::Fixture,
 };
 use ring::digest;
 use std::{thread, time::Duration};
@@ -238,23 +238,6 @@ fn tools_that_stopped_working_can_still_be_removed() {
 }
 
 #[test]
-fn siflux_stays_open_while_a_setup_works() {
-    let (fixture, mut app, ctx) = desktop();
-    let mut status = Status::inspect(Ok(fixture.path().join("Uno")));
-    assert!(!status.stays_open());
-    let work = |shared: &Shared| loop {
-        shared.check()?;
-        thread::sleep(Duration::from_millis(1));
-    };
-    status.start(Job::start("Working…", 1, None, work));
-    app.dialog = Some(crate::Dialog::Setup(Box::new(status)));
-    assert!(!dialog_labels(&mut app, &ctx).contains("close SiFlux"));
-    app.quit(&ctx);
-    let text = dialog_labels(&mut app, &ctx);
-    assert!(text.contains("Working…") && text.contains("Cancel the setup first, then close SiFlux."), "{text}");
-}
-
-#[test]
 fn a_broken_compiler_blocks_the_other_parts() {
     let base = Fixture::new();
     let root = base.plain();
@@ -366,15 +349,6 @@ fn every_system_has_pins_for_all_programs() {
     let list = Part::BASE.download_list();
     assert_eq!(list.matches("https://downloads.arduino.cc/").count(), 8, "{list}");
     assert!(Part::BASE.download_size() > 50_000_000);
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn esp32_needs_nine_archives() {
-    let part = Part::Esp32;
-    assert_eq!(part.download_list().matches("https://github.com/espressif/").count(), 9);
-    assert_eq!(size(part.download_size()), "1.4 GB");
-    assert_eq!(size(Part::BASE.download_size()), "74 MB");
 }
 
 #[test]

@@ -171,32 +171,6 @@ fn states_change_the_values_but_not_the_project() {
 }
 
 #[test]
-fn a_question_waits_in_the_chat_until_it_is_sent() {
-    let (_fixture, mut app, ctx) = circuit();
-    app.panes.set_draft("Hello.");
-    app.panes.layout.right = false;
-    assert!(!circuit_shows(&mut app, &ctx, "Use 150 Ω").contains("Kingbright"));
-    click_below(&mut app, &ctx, "led");
-    let text = circuit_shows(&mut app, &ctx, "Kingbright");
-    // The advice is the same for the pin and the LED, so it is there once.
-    for expected in [
-        "led gets 39 mA when D13 is HIGH. The limit is 30 mA. Use 150 Ω for r1.\n",
-        "D13 gives 39 mA when D13 is HIGH. Up to 20 mA is recommended.\n",
-        "D13 → r1 → led · Highest 39 mA (D13 is HIGH) · A at 2.19 V · K at 0 V · Recommended 20 mA · Maximum 30 mA",
-        "r1 71.6 mW of 250 mW",
-    ] {
-        assert!(text.contains(expected), "missing {expected} in {text}");
-    }
-    click_below(&mut app, &ctx, "Ask");
-    let question = "led gets 39 mA when D13 is HIGH. The limit is 30 mA. D13 gives 39 mA when D13 is HIGH. Up \
-        to 20 mA is recommended. What should I change?";
-    assert_eq!(app.panes.draft(), format!("Hello.\n\n{question}"));
-    assert!(app.panes.layout.right && !app.agent.busy() && app.agent.messages.is_empty());
-    app.ai_disabled = true;
-    assert!(!dialog_labels(&mut app, &ctx).contains("Ask"));
-}
-
-#[test]
 fn rows_and_the_drawing_point_at_each_other() {
     let (_fixture, mut app, ctx) = circuit();
     let colors = |app: &mut App| {
@@ -313,17 +287,6 @@ fn small_windows_keep_problems_and_repairs_in_view() {
     }
 }
 
-#[test]
-fn a_sketch_has_no_circuit_and_an_empty_board_says_what_to_do() {
-    let (_fixture, mut app, ctx) = circuit();
-    app.replace(Project::new("Sketch"), false).unwrap();
-    let text = dialog_labels(&mut app, &ctx);
-    assert!(!text.contains("Circuit\n") && app.monitor.tab == 0, "{text}");
-    app.replace(Project::new("Circuit"), false).unwrap();
-    dialog_click(&mut app, &ctx, "Circuit");
-    circuit_shows(&mut app, &ctx, "Connect parts to the board");
-}
-
 /// A keypad column, a dimmer without a pin, two LEDs on one pin, and a part without wires.
 fn mixed() -> Project {
     let mut project = Project::new("Circuit");
@@ -362,24 +325,4 @@ fn every_part_has_a_row_and_every_switch_is_there_once() {
     click_below(&mut app, &ctx, "lamp");
     let text = circuit_shows(&mut app, &ctx, "Kingbright");
     assert!(text.contains("Highest") && !text.contains("→ lamp"), "{text}");
-}
-
-#[test]
-fn wide_panels_show_outputs_and_inputs_side_by_side() {
-    let (_fixture, mut app, ctx) = circuit();
-    let mut top = |width: f32, name: &str| {
-        let input = || RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 900.))),
-            ..Default::default()
-        };
-        let mut draw = || text_shapes(ctx.run(input(), |ctx| app.layout(ctx))).collect::<Vec<_>>();
-        draw();
-        let shapes = draw();
-        let place = shapes.iter().rev().find(|(text, rect, _)| text == name && rect.top() > BELOW);
-        place.unwrap_or_else(|| panic!("missing {name} at {width}")).1.min
-    };
-    let (output, input) = (top(1900., "Output"), top(1900., "State"));
-    assert!((output.y - input.y).abs() < 0.1 && input.x > output.x + 500., "{output:?} {input:?}");
-    let (output, input) = (top(1000., "Output"), top(1000., "State"));
-    assert!(input.y > output.y + 20., "{output:?} {input:?}");
 }

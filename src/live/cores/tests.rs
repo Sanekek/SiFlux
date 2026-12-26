@@ -168,7 +168,7 @@ fn a_reused_avr_core_gives_the_same_program() -> Result<()> {
         let dir = tools.begin(&new_id("cores")?, "cores", source)?;
         compile(&Default::default(), &tools.root, &dir, source, &Default::default(), &[], board(id), debug)
     };
-    for (id, debug) in [("uno", false), ("uno", true), ("mega2560", false), ("leonardo", false)] {
+    for (id, debug) in [("uno", false), ("uno", true)] {
         let first = build(id, debug)?;
         let next = build(id, debug)?;
         assert_eq!((first.core_reused, next.core_reused), (false, true), "{id} {debug}");

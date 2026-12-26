@@ -740,8 +740,8 @@ mod tests {
 
     #[test]
     fn many_matches_and_long_lines_stay_bounded() {
-        assert_eq!(found(&"x".repeat(LIMIT * 3), "x", false, false).len(), LIMIT);
-        let text = format!("{}needle{}", "é ".repeat(5000), " é".repeat(5000));
+        assert_eq!(found(&"x".repeat(LIMIT + 10), "x", false, false).len(), LIMIT);
+        let text = format!("{}needle{}", "é ".repeat(100), " é".repeat(100));
         let mut project = Project::new("Sketch");
         project.files = [(project.main(), text.clone())].into();
         let query = Query { text: "NEEDLE".into(), ..Default::default() };

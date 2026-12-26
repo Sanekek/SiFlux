@@ -25,8 +25,7 @@ mod wiring;
 
 use crate::{
     App, Book, Dialog, Project,
-    app::{self, preview},
-    device::{board_picker, ports, upload},
+    device::{board_picker, upload},
     run::Monitor,
     setup, theme,
 };
@@ -311,13 +310,6 @@ fn save_sketch(book: &Book, name: &str) {
 
 fn answer() -> Value {
     json!({"summary":"Hello!","files":[],"parts":[],"remove":[],"connect":[],"disconnect":[],"action":"none","contact":0})
-}
-
-fn lamp() -> Value {
-    let mut reply = answer();
-    reply["summary"] = json!("Add a lamp");
-    reply["parts"] = json!([{"id":"lamp","kind":"LED","value":"blue","x":520,"y":60,"rotation":90}]);
-    reply
 }
 
 fn finish_reply(app: &mut App, ctx: &Context) {

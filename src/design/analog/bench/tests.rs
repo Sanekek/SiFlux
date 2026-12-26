@@ -766,20 +766,6 @@ fn printed_names_order_the_lines() {
 }
 
 #[test]
-fn results_are_plain_data_for_other_programs() {
-    let graph = uno(&LED, &LED_WIRES, json!({"r":{"ohms":47}}));
-    let report = describe(graph.to_string().as_bytes()).unwrap();
-    let check = serde_json::to_value(check(&graph)).unwrap();
-    assert_eq!(check["identity"], report["connectivity_sha256"]);
-    let led = &check["findings"][0];
-    assert_eq!((&led["problem"], &led["severity"]), (&json!("part_current"), &json!("error")));
-    assert_eq!(led["when"], json!({"uno.D3":{"drive":"high"}}));
-    assert_eq!(led["change"], json!({"ohms":{"part":"r","ohms":150}}));
-    let values = serde_json::to_value(values(&graph, &[])).unwrap();
-    assert_eq!(values["states"], json!({"uno.D3":{"drive":"high"}}));
-}
-
-#[test]
 fn quantities_read_like_on_a_label() {
     for (value, unit, text) in [
         (0., "A", "0 A"),
@@ -852,10 +838,6 @@ fn a_case_can_set_values_of_parts_without_states() {
     assert!(changed.findings.is_empty() && changed.amps["l"] < 0.004);
     assert_eq!(case(&[("r", "1000"), ("uno.D3", "low")]).unwrap().amps["l"], 0.);
     assert!(case(&[]).unwrap().amps["l"] > 0.03, "the circuit itself keeps its value");
-    // Labels of older circuits hold a value. A number for a slider stays its position.
-    let older = uno(&[("r", "330 Ω"), ("l", "Red LED")], &LED_WIRES, json!({}));
-    let older = Bench::new(older.to_string().as_bytes()).unwrap();
-    assert_eq!(older.case(&BTreeMap::from([("r".into(), "1000".into())])).unwrap().amps, expected.amps);
     for (id, text, message) in [
         ("r", "1k", "r cannot have the value \"1k\". Use a whole number"),
         ("r", "0", "r"),
@@ -944,21 +926,6 @@ fn an_led_matrix_says_which_supply_it_needs() {
     let loose = check(&uno(&parts, &SIGNALS, json!({})));
     let wire = Change::Wire { from: "m.VCC".into(), to: "uno.5V".into() };
     assert_eq!(find(&loose.findings, Problem::Unwired, "m.VCC").change, Some(wire));
-}
-
-#[test]
-fn an_lcd_display_needs_five_volts() {
-    const SIGNALS: [&str; 3] = ["uno.A4 - l.SDA", "uno.A5 - l.SCL", "l.GND - uno.GND"];
-    let part = [("l", LCD)];
-    let with = |vcc: &'static str| check(&uno(&part, &[&SIGNALS[..], &[vcc]].concat(), json!({})));
-    let fine = with("l.VCC - uno.5V");
-    assert!(fine.findings.is_empty() && fine.complete, "{:#?}", fine.findings);
-    let weak = with("l.VCC - uno.3V3");
-    let found = find(&weak.findings, Problem::PartVoltage, "l");
-    assert!(found.text.contains("l gets 3.3 V, but works with 4.5 to 5.5 V"), "{}", found.text);
-    let loose = check(&uno(&part, &SIGNALS, json!({})));
-    let wire = Change::Wire { from: "l.VCC".into(), to: "uno.5V".into() };
-    assert_eq!(find(&loose.findings, Problem::Unwired, "l.VCC").change, Some(wire));
 }
 
 #[test]

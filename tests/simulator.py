@@ -58,6 +58,9 @@ def grouped(found):
     for binary, folder, name in sorted(found, key=lambda test: (test[1], test[2]), reverse=True):
         board = name.rpartition("::")[0] if "::boards::" in name else None
         groups.setdefault((folder, board or name), []).append((binary, folder, name))
+    # Run tests that expect build failures last within a board group so a passing build warms the core cache first.
+    for group in groups.values():
+        group.sort(key=lambda test: ("does_not_build" in test[2], test[2]))
     # The boards take about equally long. They come last, so that no slow test runs alone at the end.
     return sorted(groups.values(), key=lambda group: "::boards::" in group[0][2])
 

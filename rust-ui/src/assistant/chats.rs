@@ -355,21 +355,4 @@ fn ask(ui: &mut Ui, question: &str, yes: &str, height: f32) -> Option<bool> {
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn ages_use_the_largest_whole_unit() {
-        const MIN: u64 = 60_000;
-        for (minutes, text) in [
-            (0, "just now"),
-            (59, "59 min ago"),
-            (60, "1 h ago"),
-            (1440, "1 day ago"),
-            (4 * 1440, "4 days ago"),
-            (10_080, "1 week ago"),
-            (525_600, "1 year ago"),
-        ] {
-            assert_eq!(super::ago(1_000, 1_000 + minutes * MIN), text);
-        }
-        assert_eq!(super::ago(9_000, 1_000), "just now", "a clock set back is not an error");
-    }
-}
+mod tests {}

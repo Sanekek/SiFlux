@@ -906,24 +906,6 @@ fn simulated_contact_commands() {
 }
 
 #[test]
-fn failures_reveal_build_output() {
-    let mut monitor = Monitor::initial(true);
-    monitor.tab = 2;
-    monitor.finish(json!({"error":"All runs kept"}));
-    assert!(monitor.show);
-    assert_eq!(monitor.tab, 0);
-    assert!(monitor.data.contains("All runs kept"));
-    // Whoever closed the output during the run keeps it closed, also after ending the run.
-    monitor.show = false;
-    monitor.finish(json!({"probe":{}}));
-    monitor.finish(json!({"measurement":{}}));
-    assert!(!monitor.show);
-    monitor.cancelled = true;
-    monitor.finish(json!({"error":"cancelled"}));
-    assert!(!monitor.show);
-}
-
-#[test]
 fn high_and_uart_pins_do_not_overlap_panel_controls() {
     let mut contacts = Contacts::default();
     for pin in [0, 1, 69] {
@@ -935,4 +917,19 @@ fn high_and_uart_pins_do_not_overlap_panel_controls() {
     assert_eq!(contacts.command(), (1u128 << 71) | 14);
     contacts.stop = true;
     assert_eq!(contacts.command(), 1);
+}
+
+#[test]
+fn only_a_failure_opens_the_closed_output() {
+    let mut monitor = Monitor::initial(true);
+    for (cancelled, result, opens) in [
+        (false, json!({"probe":{}}), false),
+        (false, json!({"measurement":{}}), false),
+        (true, json!({"error":"cancelled"}), false),
+        (false, json!({"error":"Build failed"}), true),
+    ] {
+        (monitor.show, monitor.cancelled) = (false, cancelled);
+        monitor.finish(result);
+        assert_eq!(monitor.show, opens, "{}", monitor.data);
+    }
 }

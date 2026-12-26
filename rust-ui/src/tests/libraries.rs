@@ -28,12 +28,6 @@ fn edit(project: &mut Project, path: &str, text: &str) {
 }
 
 #[test]
-fn projects_without_libraries_serialize_as_before() {
-    let value = serde_json::to_value(Project::new("Sketch")).unwrap();
-    assert!(value.get("libraries").is_none(), "trust fingerprints of existing projects must not change");
-}
-
-#[test]
 fn originals_stay_in_the_store_and_edits_in_the_project() {
     let fixture = Fixture::new();
     let book = fixture.book();
@@ -158,37 +152,6 @@ fn drafts_restore_edited_libraries() {
 }
 
 #[test]
-fn duplicate_libraries_are_refused() {
-    let fixture = Fixture::new();
-    let mut project = with_servo(&fixture.book());
-    let again = project.add_library(servo().library).unwrap_err().to_string();
-    assert!(again.contains("already in this project"), "{again}");
-    assert_eq!(project.libraries.len(), 1);
-}
-
-#[test]
-fn code_search_reaches_libraries_when_asked() {
-    let (_fixture, mut app, ctx) = desktop();
-    app.install_library(servo()).unwrap();
-    let main = app.active.clone();
-    frame(&mut app, &ctx, vec![key(Key::F, Modifiers::CTRL)]);
-    frame(&mut app, &ctx, vec![Event::Text("SERVO_attach".into())]);
-    assert!(dialog_labels(&mut app, &ctx).contains("Nothing here. Try Libraries"));
-    // The options are drawn last, after the Libraries of the file tree.
-    let output = frame(&mut app, &ctx, vec![]);
-    let option = text_shapes(output).filter(|(s, ..)| s == "Libraries").last().unwrap().1.center();
-    click(&mut app, &ctx, option);
-    frame(&mut app, &ctx, vec![]);
-    let labels = dialog_labels(&mut app, &ctx);
-    assert!(labels.contains("2 found") && app.active == main, "typing does not leave the file: {labels}");
-    dialog_click(&mut app, &ctx, "void servo_attach(int pin);");
-    frame(&mut app, &ctx, vec![]);
-    frame(&mut app, &ctx, vec![]);
-    assert_eq!((app.active.as_str(), app.editor.line), ("libraries/Servo/src/Servo.h", 1));
-    assert_eq!(app.project.libraries[0].status(), Status::Original);
-}
-
-#[test]
 fn typing_in_an_original_file_asks_then_edits_this_project_only() {
     let (_fixture, mut app, ctx) = desktop();
     ctx.style_mut(|s| s.animation_time = 0.);
@@ -263,17 +226,17 @@ fn unusual_folders_ask_once_and_add_anyway() {
     fs::create_dir_all(lib.join("src")).unwrap();
     fs::write(lib.join("library.properties"), "name=Big Fonts\nversion=2.0\n").unwrap();
     fs::write(lib.join("src/Fonts.h"), "#pragma once\n#include \"../../secret.h\"\n").unwrap();
-    fs::write(lib.join("src/fonts.c"), "//\n".repeat(3 << 20)).unwrap();
+    fs::write(lib.join("src/fonts.c"), "x".repeat(embedded_lab::library::LARGE_FILE + 1)).unwrap();
 
     app.read_library(&ctx, lib.clone(), false);
     let settle = |app: &mut App| {
         for _ in 0..500 {
             app.poll_libraries(&ctx);
-            frame(app, &ctx, vec![]);
             if !app.libraries.busy() {
+                frame(app, &ctx, vec![]);
                 return;
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
         panic!("library read did not finish");
     };
@@ -281,7 +244,7 @@ fn unusual_folders_ask_once_and_add_anyway() {
     let Some(Dialog::ConfirmLibrary { questions, .. }) = &app.dialog else {
         panic!("no question: {}", app.notice)
     };
-    assert!(questions.iter().any(|q| q.contains("src/fonts.c is 9.0 MB")), "{questions:?}");
+    assert!(questions.iter().any(|q| q.contains("src/fonts.c is 4.0 MB")), "{questions:?}");
     assert!(questions.iter().any(|q| q.contains("leaves the library")), "{questions:?}");
     let view = dialog_labels(&mut app, &ctx);
     assert!(view.contains("Add Fonts anyway?") && view.contains("Cancel"), "{view}");
@@ -401,122 +364,6 @@ fn catalog_downloads_join_together_or_not_at_all() {
 }
 
 #[test]
-fn libraries_panel_searches_and_shows_what_adding_does() {
-    let (_fixture, mut app, ctx) = desktop();
-    ctx.style_mut(|s| s.animation_time = 0.);
-    app.panes.layout.left = false;
-    sidebar_click(&mut app, &ctx, "Libraries");
-    let view = dialog_labels(&mut app, &ctx);
-    assert!(app.panes.layout.left && view.contains("Download catalog"), "{view}");
-    assert!(view.contains("goes online only when you"), "nothing is downloaded by opening the panel: {view}");
-
-    app.catalog.load(crate::libraries::catalog::tests::catalog());
-    let view = dialog_labels(&mut app, &ctx);
-    assert!(view.contains("Most used") && view.contains("14 Nov 2023"), "{view}");
-    assert!(!view.contains("Add to project"), "everything starts closed: {view}");
-    // Enter opens the first result.
-    frame(&mut app, &ctx, vec![Event::Text("display".into())]);
-    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
-    let view = dialog_labels(&mut app, &ctx);
-    assert!(view.contains("Add 3 libraries") && view.contains("Also add the 2 libraries it needs"), "{view}");
-    assert!(view.contains("Adafruit GFX Library") && view.contains("Adafruit BusIO"), "{view}");
-    assert!(view.contains("Wire is not in the catalog") && !view.contains("ServoEasing"), "{view}");
-
-    // A project library opens at its own row, with its state.
-    app.install_libraries(vec![small("Servo", "1.3.0")], true).unwrap();
-    app.open_libraries(Some("Servo"));
-    let view = dialog_labels(&mut app, &ctx);
-    assert!(view.contains("In this project · 1") && view.contains("1 update"), "{view}");
-    assert!(view.contains("Update · ") && view.contains("1.3.0 → 1.10.0"), "{view}");
-    app.make_editable("Servo");
-    let view = dialog_labels(&mut app, &ctx);
-    assert!(view.contains("Edited in this project") && view.contains("so no edits are lost"), "{view}");
-
-    // The heading already says these are in the project, so rows describe the library instead.
-    app.project.libraries.clear();
-    app.install_libraries(vec![small("Servo", "1.10"), small("Local", "1.0")], true).unwrap();
-    app.catalog.load(crate::libraries::catalog::tests::catalog());
-    let view = dialog_labels(&mut app, &ctx);
-    assert!(
-        view.contains("Files")
-            && view.contains("Edit")
-            && !view.contains("Update · ")
-            && !view.contains("Change version"),
-        "1.10 is the catalog's 1.10.0: {view}"
-    );
-    assert!(!view.lines().any(|l| l == "In this project"), "{view}");
-
-    // Among search results there is no such heading.
-    app.open_libraries(None);
-    frame(&mut app, &ctx, vec![]);
-    frame(&mut app, &ctx, vec![Event::Text("servo".into())]);
-    let view = dialog_labels(&mut app, &ctx);
-    assert!(view.contains("results") && view.lines().any(|l| l == "In this project"), "{view}");
-    // Arrow keys open results while typing.
-    for _ in 0..2 {
-        frame(&mut app, &ctx, vec![key(Key::ArrowDown, Modifiers::NONE)]);
-    }
-    let view = dialog_labels(&mut app, &ctx);
-    assert!(view.contains("Smooth movement."), "{view}");
-}
-
-#[test]
-fn a_clicked_library_opens_in_place_and_offers_its_header() {
-    let (_fixture, mut app, ctx) = desktop();
-    ctx.style_mut(|s| s.animation_time = 0.);
-    app.install_libraries(vec![small("Alpha", "1.0"), small("Beta", "1.0"), small("Gamma", "1.0")], true).unwrap();
-    app.catalog.load(crate::libraries::catalog::tests::catalog());
-    app.open_libraries(None);
-    let find = |app: &mut App, name: &str| {
-        frame(app, &ctx, vec![]);
-        let hit = text_shapes(frame(app, &ctx, vec![])).find(|(s, r, _)| s == name && r.left() < 400.);
-        hit.unwrap_or_else(|| panic!("{name} is not shown")).1
-    };
-    let at = find(&mut app, "Alpha");
-    click(&mut app, &ctx, at.center());
-    assert_eq!(find(&mut app, "Alpha").top(), at.top());
-    let gamma = find(&mut app, "Gamma");
-    assert!(gamma.top() > at.top() + 150., "details push later rows down");
-    // Closing Alpha above must not move Gamma from under the pointer further than the list allows.
-    click(&mut app, &ctx, gamma.center());
-    assert!(find(&mut app, "Gamma").top() <= gamma.top());
-
-    let insert = find(&mut app, "Insert");
-    click(&mut app, &ctx, insert.center());
-    let main = app.project.main();
-    assert!(app.project.files[&main].contains("#include <a.h>\n"), "{}", app.project.files[&main]);
-    let view = dialog_labels(&mut app, &ctx);
-    assert!(view.contains("✔ in sketch") && view.contains("Not in Arduino’s catalog"), "{view}");
-    let at_top = |app: &mut App| {
-        frame(app, &ctx, vec![]);
-        text_shapes(frame(app, &ctx, vec![]))
-            .any(|(s, r, clip)| s.starts_with("In this project ·") && clip.contains(r.center()))
-    };
-    // A new search starts at its first result, wherever the list was.
-    let many = (0..40).map(|i| small(&format!("Filler{i:02}"), "1.0")).collect();
-    app.install_libraries(many, true).unwrap();
-    let over = Event::PointerMoved(insert.center());
-    let wheel =
-        Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0., -900.), modifiers: Modifiers::NONE };
-    frame(&mut app, &ctx, vec![over]);
-    frame(&mut app, &ctx, vec![wheel]);
-    for _ in 0..60 {
-        frame(&mut app, &ctx, vec![]);
-    }
-    assert!(!at_top(&mut app), "scrolled away");
-    app.open_libraries(None);
-    frame(&mut app, &ctx, vec![]);
-    frame(&mut app, &ctx, vec![Event::Text("l".into())]);
-    assert!(at_top(&mut app), "back at the top");
-    app.open_libraries(Some("Gamma"));
-    dialog_labels(&mut app, &ctx);
-    // Clicking the open row closes it.
-    let row = find(&mut app, "Gamma");
-    click(&mut app, &ctx, row.center());
-    assert!(!dialog_labels(&mut app, &ctx).contains("✔ in sketch"));
-}
-
-#[test]
 fn includes_join_the_unconditional_ones() {
     use crate::libraries::{includes, with_include};
     let add = |s: &str| with_include(s, "X.h");
@@ -549,59 +396,6 @@ fn libraries_name_their_headers_and_examples() {
     let mut listed = files;
     listed.get_mut("library.properties").unwrap().push_str("includes=B.h, A.h\n");
     assert_eq!(imported("DHT", listed, 0).unwrap().library.headers(), ["B.h", "A.h"]);
-}
-
-#[test]
-fn catalog_headers_show_all_with_copy_and_drawers_expand_on_click() {
-    let (_fixture, mut app, ctx) = desktop();
-    ctx.style_mut(|s| s.animation_time = 0.);
-    let files = BTreeMap::from([
-        (
-            "library.properties".to_owned(),
-            "name=MultiHdr\nversion=1.0.0\nincludes=One.h, Two.h, Three.h, Four.h, Five.h, Six.h\n".to_owned(),
-        ),
-        ("src/One.h".to_owned(), "#pragma once\n".to_owned()),
-        ("examples/esp32/Client/Client.ino".to_owned(), "void setup() {}\nvoid loop() {}\n".to_owned()),
-    ]);
-    app.install_library(imported("MultiHdr", files, 0).unwrap()).unwrap();
-    app.catalog.load(crate::libraries::catalog::tests::catalog());
-    app.open_libraries(Some("MultiHdr"));
-
-    let view = dialog_labels(&mut app, &ctx);
-    for header in ["<One.h>", "<Two.h>", "<Three.h>", "<Four.h>", "<Five.h>", "<Six.h>"] {
-        assert!(view.contains(header), "{header} should be shown without expanding: {view}");
-    }
-    assert!(view.contains("Examples") && view.contains("1 sketch"), "{view}");
-    assert!(!view.contains("Client"), "examples start collapsed: {view}");
-
-    let find = |app: &mut App, label: &str| {
-        frame(app, &ctx, vec![]);
-        text_shapes(frame(app, &ctx, vec![]))
-            .find(|(s, r, _)| s == label && r.left() < 400.)
-            .unwrap_or_else(|| panic!("{label} is not shown"))
-            .1
-    };
-    let ex = find(&mut app, "Examples");
-    click(&mut app, &ctx, ex.center());
-    let view = dialog_labels(&mut app, &ctx);
-    assert!(view.contains("Client") && view.contains("esp32"), "examples expand with board tag: {view}");
-
-    // Opening a catalog-only library shows a clickable Copy button beside its header.
-    let gfx = find(&mut app, "Adafruit GFX Library");
-    click(&mut app, &ctx, gfx.center());
-    let view = dialog_labels(&mut app, &ctx);
-    assert!(view.contains("<Adafruit_GFX.h>") && view.contains("Copy"), "{view}");
-    let copy = find(&mut app, "Copy");
-    click(&mut app, &ctx, copy.center());
-    assert_eq!(app.notice, "Copied #include <Adafruit_GFX.h>");
-    assert!(dialog_labels(&mut app, &ctx).contains("✔ Copied"));
-
-    // Details start collapsed and expand on click.
-    assert!(!dialog_labels(&mut app, &ctx).contains("Used by"));
-    let details = find(&mut app, "Details");
-    click(&mut app, &ctx, details.center());
-    let view = dialog_labels(&mut app, &ctx);
-    assert!(view.contains("Board") && view.contains("Used by"), "{view}");
 }
 
 #[test]

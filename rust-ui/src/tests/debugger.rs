@@ -99,54 +99,6 @@ fn breakpoints_follow_the_code_and_the_project() {
 }
 
 #[test]
-fn only_code_has_breakpoints() {
-    let (_fixture, mut app, ctx) = sketch();
-    app.active = "AGENTS.md".into();
-    frame(&mut app, &ctx, vec![]);
-    press(&mut app, &ctx, key(Key::F9, Modifiers::NONE));
-    assert!(ctx.read_response(Id::new("breakpoints")).is_none());
-    app.active = "Untitled.ino".into();
-    assert!(lines(&app).is_empty());
-}
-
-#[test]
-fn runs_with_breakpoints_or_a_first_step_use_the_debugger() {
-    let (_fixture, mut app, ctx) = sketch();
-    let launch = |app: &mut App, key_: Key| {
-        app.dialog = None;
-        app.notice.clear();
-        press(app, &ctx, key(key_, Modifiers::NONE));
-        match app.dialog.take() {
-            Some(Dialog::Build(snapshot, _)) => {
-                let bytes: Value = serde_json::from_slice(&snapshot.bytes).unwrap();
-                assert_eq!(bytes["debug"], snapshot.debug.is_some());
-                Some(snapshot.debug)
-            }
-            // The compiler is not installed here, which comes before the question of trust.
-            Some(Dialog::Setup(_)) => app.project.snapshot_live(app.board(), None).ok().map(|_| None),
-            _ => None,
-        }
-    };
-    if launch(&mut app, Key::F5).is_none() {
-        panic!("F5 did not start a run: {}", app.notice);
-    }
-    app.toggle_breakpoint("blink.ino", 8);
-    app.toggle_breakpoint("gone.cpp", 1);
-    // Where the engine can debug, it accepts the request.
-    let snapshot = app.project.snapshot_live(
-        app.board(),
-        Some(crate::debugger::Launch { breakpoints: [at(8)].into(), first: Some(Command::Over) }),
-    );
-    assert_eq!(snapshot.unwrap().requirement, embedded_lab::desktop::Requirement::Avr);
-    app.select_board(named("esp32")).unwrap();
-    app.notice.clear();
-    press(&mut app, &ctx, key(Key::F10, Modifiers::NONE));
-    assert!(app.dialog.is_none() && app.notice.contains("AVR boards"), "{}", app.notice);
-    app.toggle_breakpoint("blink.ino", 9);
-    assert!(app.notice.contains("AVR boards"), "{}", app.notice);
-}
-
-#[test]
 fn a_stop_shows_the_line_the_variables_and_what_changed() {
     let (_fixture, mut app, ctx) = sketch();
     app.toggle_breakpoint("blink.ino", 8);

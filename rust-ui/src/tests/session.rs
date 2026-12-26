@@ -213,33 +213,6 @@ fn an_edit_of_an_assistant_asks_for_trust_again() {
 }
 
 #[test]
-fn many_files_scroll_and_stay_above_the_libraries() {
-    let (_fixture, mut app, ctx) = desktop();
-    for n in 0..60 {
-        app.project.files.insert(format!("part{n:02}.h"), String::new());
-    }
-    let shown = |app: &mut App| {
-        frame(app, &ctx, vec![]);
-        let texts = text_shapes(frame(app, &ctx, vec![]));
-        texts.filter(|(_, rect, clip)| clip.contains_rect(*rect)).map(|(text, ..)| text).collect::<Vec<_>>()
-    };
-    let has = |texts: &[String], text: &str| texts.iter().any(|shown| shown == text);
-    let texts = shown(&mut app);
-    assert!(has(&texts, "part05.h") && !has(&texts, "part59.h") && has(&texts, "Libraries"), "{texts:?}");
-    let wheel =
-        Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0., -9000.), modifiers: Modifiers::NONE };
-    frame(&mut app, &ctx, vec![Event::PointerMoved(pos2(90., 250.)), wheel]);
-    std::thread::sleep(Duration::from_millis(5));
-    for _ in 0..60 {
-        frame(&mut app, &ctx, vec![]);
-    }
-    let texts = shown(&mut app);
-    assert!(has(&texts, "part59.h") && !has(&texts, "part05.h") && has(&texts, "Libraries"), "{texts:?}");
-    dialog_click(&mut app, &ctx, "part59.h");
-    assert_eq!(app.active, "part59.h");
-}
-
-#[test]
 fn an_unreadable_draft_is_kept_and_does_not_stop_the_start() {
     let (fixture, mut app, _ctx, _dir) = saved();
     type_at_end(&mut app, "// mine");

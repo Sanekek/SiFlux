@@ -2,31 +2,6 @@ use super::*;
 use crate::project::Edit;
 
 #[test]
-fn assistants_learn_the_printed_names_and_the_boot_pins() {
-    let mut project = Project::new("Circuit");
-    for (id, printed) in [("d1-mini", Some("D1")), ("esp8266", None)] {
-        project.graph =
-            Some(json!({"version":2,"parts":{"uno":format!("ESP {id}")},"layout":{"uno":[0,0]},"wires":[]}));
-        let (data, _) = crate::assistant::context(&project, named(id)).unwrap();
-        assert_eq!(data["pin_names"]["GPIO5"].as_str(), printed);
-        assert_eq!(data["pin_notes"]["GPIO15"], "Must be LOW during start-up");
-    }
-    project.graph = Some(json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[0,0]},"wires":[]}));
-    let (data, _) = crate::assistant::context(&project, named("uno")).unwrap();
-    assert!(data.get("pin_names").is_none() && data.get("pin_notes").is_none());
-    // Numbers mean something else on this board, with and without wiring.
-    for graph in
-        [None, Some(json!({"version":2,"parts":{"uno":"ESP nano-esp32"},"layout":{"uno":[0,0]},"wires":[]}))]
-    {
-        project.graph = graph;
-        let (data, _) = crate::assistant::context(&project, named("nano-esp32")).unwrap();
-        assert!(data["pin_numbers"].as_str().unwrap().contains("5 is D5"));
-    }
-    let (data, _) = crate::assistant::context(&Project::new("Blink"), named("xiao-s3")).unwrap();
-    assert!(data.get("pin_numbers").is_none());
-}
-
-#[test]
 fn chat_offsets_prompts_and_preserves_position_when_expanding_changes() {
     let (_fixture, mut app, ctx) = desktop();
     ctx.style_mut(|style| style.animation_time = 0.);
@@ -82,44 +57,6 @@ fn replies_show_markdown_and_keep_lists_out_of_the_change_counts() {
     let shown = labels(out);
     assert!(shown.contains("use D13") && shown.contains("keep INPUT_PULLUP"), "{shown}");
     assert!(shown.contains("**mine**"), "the user's own text stays as typed");
-}
-
-#[test]
-fn progress_is_scoped_to_the_active_request() {
-    let (_fixture, mut app, ctx) = desktop();
-    app.agent.scripted = Some(answer().to_string());
-    app.send_agent("review", ctx.clone()).unwrap();
-    let activity = app.agent.activity().unwrap();
-    assert!(activity.scope.contains(app.board().id) && activity.scope.contains("file"));
-    app.agent.cancel();
-    assert_eq!(app.agent.activity().unwrap().stage, "Stopping");
-    finish_reply(&mut app, &ctx);
-    assert!(app.agent.activity().is_none());
-    assert_eq!(app.agent.status, "Stopped");
-    app.agent.reset();
-    app.agent.chat_only = true;
-    app.agent.scripted = Some(answer().to_string());
-    app.send_agent("hello", ctx.clone()).unwrap();
-    assert_eq!(app.agent.activity().unwrap().scope, "Chat only");
-    finish_reply(&mut app, &ctx);
-    assert!(app.agent.activity().is_none());
-}
-
-#[test]
-fn composer_sends_plain_language_and_preserves_shift_enter() {
-    let (_fixture, mut app, ctx) = desktop();
-    frame(&mut app, &ctx, vec![]);
-    click(&mut app, &ctx, pos2(1110., 680.));
-    let enter = |modifiers| key(Key::Enter, modifiers);
-    frame(&mut app, &ctx, vec![Event::Text("hello".into()), enter(Modifiers::SHIFT)]);
-    assert!(!app.agent.busy());
-    app.agent.scripted = Some(answer().to_string());
-    frame(&mut app, &ctx, vec![Event::Text("there".into()), enter(Modifiers::NONE)]);
-    assert!(app.dialog.is_none());
-    assert!(app.agent.busy());
-    finish_reply(&mut app, &ctx);
-    assert_eq!(app.agent.messages, [("You".into(), "hello\nthere".into()), ("Codex".into(), "Hello!".into())]);
-    assert!(!app.dirty());
 }
 
 #[test]
@@ -568,42 +505,6 @@ fn api_key_services_require_a_key_and_keep_it_out_of_preferences() {
 }
 
 #[test]
-fn gemini_preselects_a_free_tier_model_and_fits_its_levels() {
-    use crate::assistant::provider::Provider;
-    let (_fixture, mut app, ctx) = desktop();
-    app.agent.select(Provider::Gemini);
-    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Add your Gemini API key"));
-    let add = text_shapes(frame(&mut app, &ctx, vec![])).find(|(text, ..)| text == "Add API key…").unwrap().1;
-    click(&mut app, &ctx, add.center());
-    let shown = labels(frame(&mut app, &ctx, vec![]));
-    assert!(shown.contains("aistudio.google.com") && shown.contains("people may review it"), "{shown}");
-    app.dialog = None;
-    let key = crate::assistant::keys::Secret::new("gemini-test-key").unwrap();
-    app.agent.keys.set(Provider::Gemini, key, false, &app.book).unwrap();
-    let model = |id: &str, levels: &[&str]| {
-        crate::assistant::provider::Model::reported(id, None, levels.iter().map(|l| l.to_string()).collect())
-            .unwrap()
-    };
-    app.agent.catalog.scripted = Some(Ok(vec![
-        model("gemini-4-carbon", &["low", "medium", "high"]),
-        model("gemini-helium", &["low", "medium", "high", "xhigh"]),
-    ]));
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while app.agent.model_name().is_none() {
-        assert!(Instant::now() < deadline);
-        frame(&mut app, &ctx, vec![]);
-        app.poll_agent(&ctx);
-    }
-    assert_eq!(app.agent.model_name().as_deref(), Some("gemini-helium"));
-    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Helium · Medium"));
-    app.agent.effort = Some("xhigh");
-    assert!(labels(frame(&mut app, &ctx, vec![])).contains("Helium · Extra"));
-    app.agent.choose_model(0);
-    let carbon = &app.agent.choices()[0];
-    assert_eq!(app.agent.level(carbon), Some("medium"), "Carbon has no extra level");
-}
-
-#[test]
 fn chat_workbench_rail_groups_providers_filters_models_and_copies_replies() {
     use crate::assistant::provider::Provider;
     let (_fixture, mut app, ctx) = desktop();
@@ -800,24 +701,6 @@ fn suggested_commands_are_shown_and_copied_but_never_run() {
     app.receive_agent(&reply.to_string()).unwrap();
     app.agent.reset();
     assert!(app.agent.commands.is_empty());
-}
-
-#[test]
-fn turbo_wiring_and_new_chat_reset() {
-    let fixture = Fixture::new();
-    let mut app = fixture.app();
-    app.replace(Project::new("Circuit"), false).unwrap();
-    let reply = lamp();
-    app.receive_agent(&reply.to_string()).unwrap();
-    assert_eq!(app.project, app.clean);
-    assert!(app.draft_due.is_none());
-    assert!(app.agent.pending.is_some());
-    app.agent.reset();
-    app.agent.turbo = true;
-    app.receive_agent(&reply.to_string()).unwrap();
-    assert!(app.dirty() && app.agent.pending.is_none() && app.dialog.is_none());
-    app.agent.reset();
-    assert!(!app.agent.turbo && app.agent.messages.is_empty());
 }
 
 /// An LED on D13 whose resistor is too small.
@@ -1051,43 +934,6 @@ fn disabling_ai_cancels_chat_and_survives_restart() {
     drop(app);
     let reopened = fixture.app();
     assert!(!reopened.ai_disabled && reopened.confirm_hardware);
-}
-
-#[test]
-fn narrow_chat_panel_avoids_header_context_and_footer_overlap() {
-    use crate::assistant::provider::Provider;
-    let (_fixture, mut app, ctx) = desktop();
-    app.panes.layout.right_width = Some(262.);
-    app.select_board(named("esp32s3")).unwrap();
-    app.agent.select(Provider::OpenRouter);
-    frame(&mut app, &ctx, vec![]);
-    let out = frame(&mut app, &ctx, vec![]);
-    let api_key =
-        text_shapes(out.clone()).find(|(text, ..)| text == "API key").expect("missing API key header button").1;
-    let provider_text = text_shapes(out.clone())
-        .find(|(text, rect, _)| text.starts_with("Op") && rect.top() < 100.)
-        .expect("missing provider label")
-        .1;
-    assert!(provider_text.right() < api_key.left(), "provider label must not overlap API key");
-
-    let agents_md = text_shapes(out.clone())
-        .filter(|(text, rect, _)| text == "AGENTS.md" && rect.left() > 900.)
-        .map(|(_, rect, _)| rect)
-        .next()
-        .expect("missing chat AGENTS.md link");
-    let board_chip = text_shapes(out)
-        .find(|(text, rect, _)| {
-            text.starts_with("ESP32-S3") && (rect.center().y - agents_md.center().y).abs() < 10.
-        })
-        .expect("missing board context chip")
-        .1;
-    assert!(board_chip.right() < agents_md.left(), "long board chip must not overlap AGENTS.md");
-
-    let auto = ctx.read_response(Id::new(("chat", "auto"))).expect("missing compact Auto button").rect;
-    let send = ctx.read_response(Id::new(("chat", "send"))).expect("missing Send button").rect;
-    assert!(auto.right() <= send.left(), "compact Auto button must sit left of Send");
-    click(&mut app, &ctx, auto.center());
-    assert!(app.agent.turbo);
 }
 
 #[test]

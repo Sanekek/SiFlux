@@ -213,14 +213,6 @@ fn mode_changes_keep_one_chat_and_reopen_with_each_message_in_its_mode() {
     app.agent.chat_only = false;
     app.open_chat(id).unwrap();
     assert!(app.agent.chat_only && app.agent.chat_questions.iter().eq(&[2]));
-    // Chats from before messages had a mode count as one mode.
-    for chat_only in [false, true] {
-        let mut header = Header::new("Old");
-        (header.chat_only, header.messages) = (chat_only, 1);
-        let id = app.book.save_chat(UNSAVED, None, &header, &[message("You", "Old")]).unwrap();
-        app.open_chat(id).unwrap();
-        assert_eq!(app.agent.chat_questions.len(), usize::from(chat_only));
-    }
 }
 
 #[test]

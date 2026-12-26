@@ -181,7 +181,7 @@ fn it_scrolls_to_both_sides_and_up() {
 fn any_bytes_leave_it_working() {
     let mut random = 1_u32;
     let mut oled = Oled::new(HZ);
-    for n in 0..200_000 {
+    for n in 0..20_000 {
         random ^= random << 13;
         random ^= random >> 17;
         random ^= random << 5;

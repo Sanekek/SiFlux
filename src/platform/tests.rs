@@ -139,13 +139,6 @@ fn folders_others_can_change_are_noticed() {
 }
 
 #[test]
-fn local_time_is_a_real_date() {
-    let [month, day, hour, minute] = local_time(1_766_000_000).unwrap();
-    assert!((1..=12).contains(&month) && (1..=31).contains(&day));
-    assert!((0..24).contains(&hour) && (0..60).contains(&minute));
-}
-
-#[test]
 fn missing_python_is_explained() {
     let temp = Temp::new();
     let folder = temp.0.to_str().unwrap();

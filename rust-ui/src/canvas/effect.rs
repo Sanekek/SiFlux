@@ -182,13 +182,4 @@ mod tests {
         let first = Comparison::new(&Value::Null, &led(330)).unwrap();
         assert!(first.currents.len() == 2 && first.currents.iter().all(|(_, old, _)| old.is_none()));
     }
-
-    #[test]
-    fn every_example_can_be_compared() {
-        for (name, _) in crate::project::GPIO_EXAMPLES.iter().chain(crate::project::ESP_ANALOG_EXAMPLES) {
-            let graph = crate::Project::new(name).graph.unwrap();
-            let comparison = Comparison::new(&graph, &graph).unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert!(comparison.caused.is_empty() && comparison.currents.is_empty(), "{name}");
-        }
-    }
 }

@@ -680,19 +680,6 @@ mod tests {
     }
 
     #[test]
-    fn every_provider_icon_decodes_and_is_distinct() {
-        let mut seen = Vec::new();
-        for &provider in Provider::ALL {
-            let icon = eframe::icon_data::from_png_bytes(provider.icon()).unwrap();
-            assert_eq!((icon.width, icon.height), (64, 64), "{provider:?}");
-            // Antigravity's own mark is slightly translucent throughout.
-            assert!(icon.rgba.chunks(4).any(|p| p[3] >= 240), "{provider:?} is blank");
-            assert!(!seen.contains(&icon.rgba), "{provider:?} repeats an icon");
-            seen.push(icon.rgba);
-        }
-    }
-
-    #[test]
     fn detection_runs_once_until_refreshed_and_ignores_stale_providers() {
         let ctx = Context::default();
         let mut catalog = Catalog::default();

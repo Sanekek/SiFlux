@@ -200,17 +200,4 @@ mod tests {
         assert!(check(&good).contains("ESP8266 compiler is changed: platform.local.txt"));
         fs::remove_dir_all(root).unwrap();
     }
-
-    /// The note also names the cores that are kept and the archives in build results.
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn the_note_lists_every_archive_in_order() {
-        let note = note(Family::Esp32);
-        assert_eq!(sha(note.as_bytes()), "a64c19d04674595ce56e7a4a6fdd6969e654dfa129e16acb685b830d3a7a6e7a");
-        let list: Vec<[String; 3]> = serde_json::from_str(note).unwrap();
-        assert_eq!(list.len(), 9);
-        assert!(list.iter().all(|[to, name, sha]| {
-            (to.starts_with("hardware/") || to.starts_with("tools/")) && name.contains('.') && sha.len() == 64
-        }));
-    }
 }

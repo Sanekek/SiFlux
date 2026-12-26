@@ -1099,7 +1099,6 @@ impl Analyzer {
                 Signal::Output(_) => "The sketch drives this pin",
                 Signal::Input(_) => "The sketch reads this pin",
                 Signal::Analog(_) => "The voltage on this pin, from 0 to 5 V",
-                Signal::Level(_) => "Nothing is wired to this pin. An input without a pull-up may float",
             };
             let digital = !track.is_analog();
             menu(&button, RectAlign::BOTTOM_START, 190., |ui| {

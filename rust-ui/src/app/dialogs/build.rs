@@ -33,8 +33,6 @@ impl App {
             } else {
                 "Simulate GPIO & bidirectional UART in QEMU"
             }
-        } else if snapshot.probing {
-            "Build and sample GPIO / UART"
         } else if snapshot.simulate && snapshot.board.id == "esp32s2" {
             "Check GPIO13 in the experimental S2 prototype (S3 CPU model, limited peripherals)"
         } else if snapshot.simulate && embedded_lab::desktop::check_pin(snapshot.board.id) == Some("GPIO13") {
@@ -164,7 +162,7 @@ impl App {
                     ui.add(Label::new(RichText::new(message).color(Color32::LIGHT_RED)).wrap());
                 }
                 ui.add_space(16.);
-                let (remember, once) = if snapshot.simulate || snapshot.probing {
+                let (remember, once) = if snapshot.simulate {
                     ("Trust and run", "Run once")
                 } else {
                     ("Trust and build", "Build once")

@@ -10,7 +10,6 @@ real timing or a working board.
 | --- | --- | --- |
 | Live run (F5) | [Our simulator](avr.md), controls, LEDs, UART, ADC | QEMU, controls, LEDs, UART0, ADC |
 | Fixed check (Shift+F5) | D13 for four virtual seconds | GPIO13 after a 500 ms boot allowance |
-| Sample pins and UART | Three virtual seconds | Three seconds, host-timed |
 | [Circuit tab](#circuit-tab) | Built-in solver, no firmware | Same |
 
 Without wiring, the fixed check needs a board on which pin 13 of a sketch is GPIO13.
@@ -110,7 +109,7 @@ may be used by flash, PSRAM, USB or a camera, or missing from the header.
 
 Every part that you can change during a run has a start state. Open
 **Parts**, select the part and set it below the list: open or closed, clear or detecting, or a level with a
-minimum and a maximum. Live runs, pin samples and the Circuit tab begin there, and
+minimum and a maximum. Live runs and the Circuit tab begin there, and
 **Restart** goes back to it. The circuit file keeps only states that differ from
 the usual open, 50%, 25 °C or 50 cm.
 

@@ -47,7 +47,6 @@ pub struct Snapshot {
     pub board: Board,
     pub simulate: bool,
     pub live: bool,
-    pub probing: bool,
     pub after: After,
     /// Build for the debugger and start it like this.
     pub debug: Option<Launch>,
@@ -357,20 +356,13 @@ impl Project {
     pub fn shared_files(&self) -> impl Iterator<Item = (&String, &String)> {
         self.files.iter().filter(|(name, _)| *name == AGENTS || desktop::is_source(name))
     }
-    pub fn snapshot(&self, board: Board, simulate: bool, probe: Option<u8>) -> Result<Snapshot> {
-        self.snapshot_with(board, simulate, false, probe, None)
+    pub fn snapshot(&self, board: Board, simulate: bool) -> Result<Snapshot> {
+        self.snapshot_with(board, simulate, false, None)
     }
     pub fn snapshot_live(&self, board: Board, debug: Option<Launch>) -> Result<Snapshot> {
-        self.snapshot_with(board, true, true, None, debug)
+        self.snapshot_with(board, true, true, debug)
     }
-    fn snapshot_with(
-        &self,
-        board: Board,
-        simulate: bool,
-        live: bool,
-        probe: Option<u8>,
-        debug: Option<Launch>,
-    ) -> Result<Snapshot> {
+    fn snapshot_with(&self, board: Board, simulate: bool, live: bool, debug: Option<Launch>) -> Result<Snapshot> {
         self.check()?;
         if simulate && self.standalone_only() {
             return Err(ESP_ADC_SIMULATION_LIMIT.into());
@@ -385,7 +377,7 @@ impl Project {
             })
             .collect();
         let bytes = serde_json::to_vec(&json!({
-            "board":board, "simulate":simulate, "live":live, "probe":probe, "debug":debug.is_some(),
+            "board":board, "simulate":simulate, "live":live, "debug":debug.is_some(),
             "source":self.files[&main], "tabs":tabs, "libraries":libraries,
             "circuit":if simulate { self.graph.as_ref() } else { None }
         }))?;
@@ -395,7 +387,6 @@ impl Project {
             board,
             simulate,
             live,
-            probing: probe.is_some(),
             after: After::Nothing,
             debug,
             requirement,

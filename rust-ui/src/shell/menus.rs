@@ -358,11 +358,8 @@ impl App {
             }
         }
         let simulates = embedded_lab::desktop::can_simulate(self.board().id);
-        if item(ui, "Sample pins and UART…", "", idle && simulates) {
-            self.dialog = Some(Dialog::Sample)
-        }
         if item(ui, "Build", "Ctrl+B", idle) {
-            self.ask_build(ui.ctx(), false, None)
+            self.ask_build(ui.ctx(), false)
         }
         let uploads = !self.saves_program();
         if uploads && item(ui, "Upload…", "Ctrl+U", idle && self.agent.ready()) {
@@ -379,7 +376,7 @@ impl App {
         }
         if item(ui, "Run & Check", "Shift+F5", idle && simulates) {
             self.use_simulator();
-            self.ask_build(ui.ctx(), true, None)
+            self.ask_build(ui.ctx(), true)
         }
         separator(ui);
         let live = self.monitor.sample.ready;

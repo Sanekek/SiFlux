@@ -753,7 +753,7 @@ impl Tools {
         Ok(result)
     }
 
-    /// Run a sketch with its circuit until the panel stops it, or as a pin test.
+    /// Run a sketch with its circuit until the panel stops it.
     fn interact(
         &self,
         control: &process::Control,
@@ -780,26 +780,14 @@ impl Tools {
             _ => None,
         };
         write_json(dir, "build.json", result)?;
-        let testing = sketch.probe.is_some();
-        set_build_progress(control, 100, if testing { "Checking pin…" } else { "Simulation running" });
-        let mut recorder = Recorder::new(control, plan, &target.backend(), board, testing, Some(hz))?;
-        let deadline = Instant::now() + Duration::from_secs(if testing { 30 } else { 300 });
-        let session = avr::Session { control, board, target, plan, feed, probe: sketch.probe, deadline };
-        let probe = session.run(&build.flash, build.elf.as_deref(), &mut recorder)?;
+        set_build_progress(control, 100, "Simulation running");
+        let mut recorder = Recorder::new(control, plan, &target.backend(), board, Some(hz))?;
+        let deadline = Instant::now() + Duration::from_secs(300);
+        let session = avr::Session { control, board, target, plan, feed, deadline };
+        session.run(&build.flash, build.elf.as_deref(), &mut recorder)?;
         let unmodeled = control.unmodeled.lock().map_err(|_| "The simulation panel is unavailable")?.clone();
         if !unmodeled.is_empty() {
             result["not_simulated"] = json!(unmodeled);
-        }
-        if let Some(pin) = sketch.probe {
-            let uart = control.uart.lock().map_err(|_| "UART unavailable")?;
-            let tail = &uart.1[uart.1.len().saturating_sub(avr::TAIL)..];
-            let count = crate::design::gpio_count(board).ok_or("Missing GPIO map")?;
-            result["probe"] = probe.report((0..count).map(|n| (n, format!("D{n}"))), pin, uart.0, tail)?;
-            write_json(dir, "samples.json", &probe.raw())?;
-            result["samples_sha256"] = json!(sha(&read(&dir.join("samples.json"), 65536)?));
-            result["circuit_sha256"] =
-                json!(sha(&read(&dir.join("circuit.json"), crate::design::MAX_CIRCUIT as u64)?));
-            write_json(dir, "probe.json", result)?;
         }
         Ok(())
     }

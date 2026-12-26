@@ -126,11 +126,8 @@ fn avr_wiring_follows_the_saved_board_and_rejects_incompatible_switches() {
     assert!(app.select_board(named("esp32")).is_err());
     assert_eq!(app.project, p);
     assert_eq!(app.board().id, "mega1280");
-    assert_eq!(
-        p.snapshot(named("mega1280"), true, Some(69)).unwrap().requirement,
-        embedded_lab::desktop::Requirement::Avr
-    );
-    assert!(p.snapshot(named("mega2560"), true, None).is_err());
+    assert_eq!(p.snapshot(named("mega1280"), true).unwrap().requirement, embedded_lab::desktop::Requirement::Avr);
+    assert!(p.snapshot(named("mega2560"), true).is_err());
     app.book.save(&p, None).unwrap();
     app.replace(Project::new("Sketch"), false).unwrap();
     app.replace(app.book.open(&p.name).unwrap(), true).unwrap();
@@ -152,12 +149,7 @@ fn esp_wiring_retains_chip_and_gpio_names() {
     assert!(app.select_board(named("esp32s2")).is_err());
     assert!(app.select_board(named("mega2560")).is_err());
     let p = app.project.clone();
-    for probe in [Some(0), None] {
-        assert_eq!(
-            p.snapshot(named("esp32s3"), true, probe).unwrap().requirement,
-            embedded_lab::desktop::Requirement::Esp
-        );
-    }
+    assert_eq!(p.snapshot(named("esp32s3"), true).unwrap().requirement, embedded_lab::desktop::Requirement::Esp);
     app.book.save(&p, None).unwrap();
     app.replace(Project::new("Sketch"), false).unwrap();
     app.replace(app.book.open(&p.name).unwrap(), true).unwrap();
@@ -419,12 +411,11 @@ fn settings_need_a_new_build_but_no_new_trust() {
     assert!(app.trusts() && !app.stale());
     app.select_board(named(BIG)).unwrap();
     assert!(app.trusts() && app.stale());
-    let request: Value =
-        serde_json::from_slice(&app.project.snapshot(app.board(), false, None).unwrap().bytes).unwrap();
+    let request: Value = serde_json::from_slice(&app.project.snapshot(app.board(), false).unwrap().bytes).unwrap();
     assert_eq!(request["board"], BIG);
     // The approval names what is built, and says that a run leaves the settings out.
     for (simulate, note) in [(false, "Flash size 16 MB"), (true, "simulator keeps the standard")] {
-        let snapshot = app.project.snapshot(app.board(), simulate, None).unwrap();
+        let snapshot = app.project.snapshot(app.board(), simulate).unwrap();
         app.dialog = Some(Dialog::Build(snapshot, None));
         let labels = dialog_labels(&mut app, &ctx);
         assert!(labels.contains(note), "{labels}");

@@ -238,10 +238,10 @@ pub(crate) fn run_with_io(
     args: &[&str],
     deadline: Instant,
     pipe_stdin: bool,
-    on_stdout: Option<ChunkCallback<'_>>,
+    on_stdout: ChunkCallback<'_>,
     tick: impl FnMut(Option<&mut std::process::ChildStdin>) -> io::Result<()>,
 ) -> io::Result<[Log; 2]> {
-    run_inner(control, root, work, program, args, deadline, PAUSE, pipe_stdin, on_stdout, None, tick)
+    run_inner(control, root, work, program, args, deadline, PAUSE, pipe_stdin, Some(on_stdout), None, tick)
 }
 
 #[allow(clippy::too_many_arguments)]

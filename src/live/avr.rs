@@ -1,4 +1,4 @@
-//! Runs AVR firmware in the simulator: fixed checks, pin tests and live circuits.
+//! Runs AVR firmware in the simulator: fixed checks and live circuits.
 use super::{
     clock::Target,
     debug::{Debugger, Reason},
@@ -15,7 +15,6 @@ use crate::{
         capture::{Point, Recorder},
         serial::LineEnd,
     },
-    probe::Probe,
     process::Control,
 };
 use siflux_avr::{Avr, Host, I2c, Pin, Pins, Stop, Supply};
@@ -25,7 +24,7 @@ use std::{
 };
 
 /// Serial text that a check keeps.
-pub(super) const TAIL: usize = 4096;
+const TAIL: usize = 4096;
 /// Serial text that waits for the panel, which may be hidden and not ask for a while.
 const PANEL_TAIL: usize = 65_536;
 /// Looks at the controls per simulated second.
@@ -182,8 +181,8 @@ struct Bench {
     row: usize,
     started: u64,
 
-    /// Pins whose changes are recorded, or none.
-    recorded: Option<u128>,
+    /// Whether changes of the wired pins are recorded.
+    recorded: bool,
     points: Vec<Point>,
     serial: Vec<u8>,
     /// Where lines end in `serial` and when.
@@ -230,7 +229,7 @@ impl Bench {
             rows: vec![],
             row: 0,
             started: 0,
-            recorded: None,
+            recorded: false,
             points: vec![],
             serial: vec![],
             lines: vec![],
@@ -250,7 +249,7 @@ impl Bench {
     }
 
     fn add_point(&mut self, tick: u64) {
-        if self.recorded.is_none() {
+        if !self.recorded {
             return;
         }
         let point = Point { tick, sample: self.sample(), gap: false };
@@ -342,9 +341,7 @@ impl Host for Bench {
             }
         }
         self.devices.follow(cycle, self.levels & self.outputs, self.outputs & !self.levels);
-        if let Some(mask) = self.recorded
-            && ((before.0 ^ self.levels) | (before.1 ^ self.outputs)) & mask != 0
-        {
+        if self.recorded && ((before.0 ^ self.levels) | (before.1 ^ self.outputs)) & self.wired != 0 {
             self.add_point(cycle);
         }
         let driven = self.contacts & self.outputs;
@@ -464,8 +461,6 @@ pub(super) struct Session<'a> {
     pub target: Target,
     pub plan: &'a Panel,
     pub feed: Option<(&'a Plan, Feed)>,
-    /// Pulse this contact in a three-second test instead of following the panel.
-    pub probe: Option<u8>,
     pub deadline: Instant,
 }
 
@@ -515,9 +510,9 @@ impl Session<'_> {
         }
     }
 
-    /// Run until the panel or the test says stop. Returns what the test saw. With the ELF file of
-    /// the same build, the debugger can stop the sketch meanwhile.
-    pub fn run(mut self, flash: &[u8], elf: Option<&[u8]>, recorder: &mut Recorder) -> Result<Probe> {
+    /// Run until the panel says stop. With the ELF file of the same build, the debugger can stop the
+    /// sketch meanwhile.
+    pub fn run(mut self, flash: &[u8], elf: Option<&[u8]>, recorder: &mut Recorder) -> Result<()> {
         let Self { control, target, .. } = self;
         let mut avr = start(target, flash)?;
         let mut debugger = elf.map(|elf| Debugger::new(elf, &control.debug, &mut avr)).transpose()?;
@@ -525,34 +520,20 @@ impl Session<'_> {
             avr.set_supply(Supply { vcc: plan.reference_mv.into(), aref: None });
         }
         let mut bench = Bench::new(target, self.board, self.plan);
-        if recorder.is_open() {
-            bench.recorded = Some(if self.probe.is_some() { u128::MAX } else { bench.wired });
-        }
+        bench.recorded = recorder.is_open();
         let contacts: Vec<(u8, Pin)> = (0..)
             .zip(Pin::list(target.pins()))
             .filter(|(n, _)| self.plan.inputs.values().any(|contact| contact.pin == *n))
             .collect();
         bench.devices.connect(&mut avr);
         let block = target.clock.hz() / RATE;
-        let mut probe = Probe::default();
         let mut sample = Sample::default();
         let mut position = None;
         let mut pace = Pace(Instant::now());
         'run: loop {
             control.check(self.deadline)?;
-            let command = match self.probe {
-                Some(contact) => {
-                    // The pulse turns the contact to its other side.
-                    match probe.tick(avr.cycle() * 1000 / target.clock.hz(), sample, contact) {
-                        1 => 1,
-                        pulse => pulse ^ self.plan.initial(),
-                    }
-                }
-                None => {
-                    self.publish(sample, avr.cycle(), &mut bench)?;
-                    lock(&control.panel)?.0
-                }
-            };
+            self.publish(sample, avr.cycle(), &mut bench)?;
+            let command = lock(&control.panel)?.0;
             if command & 1 != 0 {
                 break;
             }
@@ -578,9 +559,7 @@ impl Session<'_> {
                     avr.drive(pin, Some(closed == (bench.active_high >> n & 1 != 0)));
                 }
             }
-            if self.probe.is_none() {
-                receive(&mut avr, target.uart(), control)?;
-            }
+            receive(&mut avr, target.uart(), control)?;
             bench.begin(avr.cycle(), rows);
             let end = avr.cycle() + block;
             let mut pause = debugger.as_mut().is_some_and(|d| d.poll(&mut avr));
@@ -620,13 +599,11 @@ impl Session<'_> {
             }
             result.map_err(stopped)?;
             sample = bench.sample();
-            if self.probe.is_none() {
-                pace.wait();
-            }
+            pace.wait();
         }
         bench.add_point(avr.cycle());
         recorder.append(bench.points)?;
-        Ok(probe)
+        Ok(())
     }
 }
 

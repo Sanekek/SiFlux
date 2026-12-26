@@ -69,7 +69,7 @@ impl App {
             return;
         }
         if self.monitor.program.is_empty() || self.monitor.source.is_none() || self.stale() {
-            let snapshot = self.project.snapshot(self.board(), false, None);
+            let snapshot = self.project.snapshot(self.board(), false);
             self.begin_snapshot(ctx, snapshot.map(|snapshot| Snapshot { after: After::Save, ..snapshot }));
         } else {
             self.show_program();

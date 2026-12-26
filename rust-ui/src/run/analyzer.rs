@@ -56,7 +56,6 @@ impl Track {
         let color = match channel.signal {
             Signal::Output(_) => TEAL,
             Signal::Input(_) | Signal::Analog(_) => SIM,
-            Signal::Level(_) => MUTED,
         };
         Self { channel, color, changes: VecDeque::new(), rest: None, known: None, moved: false }
     }
@@ -126,7 +125,7 @@ fn value(signal: Signal, sample: &Sample) -> Option<u16> {
     match signal {
         Signal::Analog(i) => sample.adc_mv.map(|mv| mv[i]),
         Signal::Output(n) if sample.outputs & (1 << n) == 0 => None,
-        Signal::Level(n) | Signal::Input(n) | Signal::Output(n) => Some((sample.levels >> n & 1) as u16),
+        Signal::Input(n) | Signal::Output(n) => Some((sample.levels >> n & 1) as u16),
     }
 }
 

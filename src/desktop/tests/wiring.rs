@@ -3,7 +3,6 @@ use crate::desktop::display::Picture;
 use std::time::{Duration, Instant};
 
 pub(super) fn check_wiring(board: Board) -> Result<()> {
-    let tools = live::wiring_test_tools()?;
     let count = crate::design::gpio_count(board.id).unwrap();
     let input = count - 1;
     let output = count - 2;
@@ -15,33 +14,22 @@ pub(super) fn check_wiring(board: Board) -> Result<()> {
         let source = format!(
             "void setup() {{ pinMode({input},{mode}); pinMode({output},OUTPUT); {serial}.begin(9600); {serial}.write('W'); }}\nvoid loop() {{ digitalWrite({output},!digitalRead({input})); }}"
         );
-        let (sketch, _) = prepared(&serde_json::to_vec(
-            &json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"probe":input,"circuit":graph}),
-        )?)?;
-        let result = tools.desktop(&Control::default(), &sketch);
+        let request = json!({"board":board.id,"source":source,"tabs":{},"simulate":true,"circuit":graph});
         if mode == "OUTPUT" {
-            assert!(result.is_err_and(|e| e.to_string().contains("Driver conflict")), "{}", board.id);
+            assert!(failure(&request).contains("Driver conflict"), "{}", board.id);
             continue;
         }
-        let value = result?;
+        let (contact, lamp) = (bits([input]), bits([output]));
+        let steps = [(0, contact), (contact, lamp), (0, contact)];
+        let (value, serial) = play(&request, contact | lamp, lamp, &steps, "W");
+        assert_eq!(serial, "W", "{}", board.id);
         // Arduino's code for the 32U4 always starts USB.
-        let missing =
-            if serial == "Serial1" { json!(["USB, which Serial uses on this chip"]) } else { Value::Null };
+        let missing = if board.id == "leonardo" || board.id == "micro" {
+            json!(["USB, which Serial uses on this chip"])
+        } else {
+            Value::Null
+        };
         assert_eq!(value["not_simulated"], missing, "{}", board.id);
-        let probe = &value["probe"];
-        eprintln!(
-            "{} {} {}",
-            value["run"],
-            probe["pins"][format!("D{input}")],
-            probe["pins"][format!("D{output}")]
-        );
-        assert_eq!(probe["uart"], json!([87]));
-        assert_eq!(probe["pins"].as_object().unwrap().len(), count as usize);
-        for (pin, driven) in [(input, false), (output, true)] {
-            let states = probe["pins"][format!("D{pin}")]["samples"].as_array().unwrap();
-            let levels = states.iter().filter(|v| v[1] == driven).map(|v| v[2] == true).collect::<Vec<_>>();
-            assert!(levels.ends_with(&[!driven, driven, !driven]), "{states:?}");
-        }
     }
     Ok(())
 }
@@ -146,23 +134,12 @@ pub(super) fn check_start_states(
 ) -> Result<()> {
     let graph = start_states(prefix, rail, board, pins, lamp);
     let source = start_sketch(pins, lamp, baud);
-    let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"probe":pins[0],"circuit":graph});
-    let result = Operation::default().run(&serde_json::to_vec(&request)?);
-    assert!(result["error"].is_null(), "{result}");
-    let probe = &result["probe"];
-    let uart: Vec<u8> = serde_json::from_value(probe["uart"].clone())?;
-    let text = String::from_utf8_lossy(&uart);
-    assert!(text.contains(&format!("{first} start")), "{board}: {text}");
-    // The pin test turns the switch off and back on.
-    for (pin, driven, levels) in [
-        (pins[0], false, [false, true, false]),
-        (lamp, true, [true, false, true]),
-        (lamp + 1, true, [false, true, false]),
-    ] {
-        let samples = probe["pins"][format!("{prefix}{pin}")]["samples"].as_array().unwrap();
-        let seen: Vec<_> = samples.iter().filter(|s| s[1] == driven).map(|s| s[2] == true).collect();
-        assert!(seen.ends_with(&levels), "{board} {prefix}{pin}: {samples:?}");
-    }
+    let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"circuit":graph});
+    let start = bits(validated_panel(&graph)?.inputs.values().filter(|c| c.closed).map(|c| c.pin));
+    let [switch, follows, opposes] = [pins[0], lamp + 1, lamp].map(|pin| bits([pin]));
+    // The switch goes off and back on.
+    let steps = [(start, opposes), (start ^ switch, switch | follows), (start, opposes)];
+    play(&request, switch | follows | opposes, follows | opposes, &steps, &format!("{first} start"));
     Ok(())
 }
 

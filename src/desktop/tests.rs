@@ -6,6 +6,62 @@ mod inputs;
 mod wiring;
 
 use super::*;
+use std::time::{Duration, Instant};
+
+/// A mask with these pins.
+fn bits(pins: impl IntoIterator<Item = u8>) -> u128 {
+    pins.into_iter().fold(0, |mask, pin| mask | 1 << pin)
+}
+
+/// Runs a sketch and works its contacts like a person. Each step holds the closed contacts and the
+/// levels of the `watched` pins that must follow. The sketch drives those in `driven` and only reads
+/// the others. Returns the result, and the serial text once it has all of `text`. The run lasts long
+/// enough for mistakes that only count after a while, such as a floating input.
+fn play(request: &Value, watched: u128, driven: u128, steps: &[(u128, u128)], text: &str) -> (Value, String) {
+    let op = Operation::default();
+    op.panel(steps.first().map_or(0, |step| step.0) << 2);
+    std::thread::scope(|scope| {
+        let run = scope.spawn(|| op.run(request.to_string().as_bytes()));
+        let end = Instant::now() + Duration::from_secs(180);
+        let wait = |what: &str, done: &mut dyn FnMut() -> bool| {
+            while !done() && !run.is_finished() {
+                if Instant::now() > end {
+                    op.cancel();
+                    panic!("{what} never came");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        for &(closed, high) in steps {
+            wait(&format!("{high:x} for contacts {closed:x}"), &mut || {
+                let sample = op.panel(closed << 2);
+                sample.ready && sample.outputs & watched == driven && sample.levels & watched == high
+            });
+        }
+        let mut serial = String::new();
+        wait(text, &mut || {
+            serial = op.uart(0).map(|(_, bytes)| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
+            serial.contains(text)
+        });
+        wait("a fifth of a simulated second", &mut || {
+            let capture = op.0.capture.lock().unwrap();
+            let exact = !capture.host && !capture.channels.is_empty();
+            !exact || capture.points.last().is_some_and(|point| point.tick >= capture.hz / 5)
+        });
+        assert!(!run.is_finished(), "the run ended early: {}", run.join().unwrap());
+        op.panel(1);
+        let result = run.join().unwrap();
+        assert!(result["error"].is_null(), "{result}");
+        (result, serial)
+    })
+}
+
+/// Why a run stops by itself.
+fn failure(request: &Value) -> String {
+    let result = Operation::default().run(request.to_string().as_bytes());
+    assert!(result["error"].is_string() && result["stopped"] == true, "{result}");
+    result.to_string()
+}
 
 #[test]
 fn serial_messages_require_a_ready_running_receiver() {
@@ -121,16 +177,18 @@ fn live_adc_fixture_channels_and_gpio() {
             .extend([json!([format!("{id}.+"), format!("uno.A{i}")]), json!([format!("{id}.-"), "uno.GND"])]);
     }
     let source = "void setup(){Serial.begin(9600);for(int i=0;i<6;i++)Serial.println(analogRead(A0+i));analogReference(INTERNAL);Serial.println(analogRead(A0));} void loop(){}";
-    let args = json!({"source":source,"tabs":{},"simulate":true,"probe":0,"circuit":graph});
-    let result = Operation::default().run(args.to_string().as_bytes());
     let supply = (0..6).map(|i| (500 + i * 800) * 1024 / 5000);
     // The last conversion compares with the internal 1.1 V instead.
     let expected: String = supply.chain([500 * 1024 / 1100]).map(|n| format!("{n}\r\n")).collect();
-    assert_eq!(result["probe"]["uart"], json!(expected.as_bytes()), "{result}");
+    let args = json!({"source":source,"tabs":{},"simulate":true,"circuit":graph});
+    assert_eq!(play(&args, 0, 0, &[], &expected).1, expected);
     let digital: Value = serde_json::from_slice(include_bytes!("../../fixtures/multi.json")).unwrap();
-    let args = json!({"source":include_str!("../../fixtures/multi.ino"),"tabs":{},"simulate":true,"probe":3,"circuit":digital});
-    let result = Operation::default().run(args.to_string().as_bytes());
-    assert_eq!(result["probe"]["uart"], json!(b"RGB 000\r\nRGB 010\r\nRGB 000\r\n"), "{result}");
+    let args =
+        json!({"source":include_str!("../../fixtures/multi.ino"),"tabs":{},"simulate":true,"circuit":digital});
+    let (rgb, open) = (bits([13, 12, 5]), bits([2, 3, 8]));
+    let steps = [(0, open), (bits([3]), bits([2, 8, 12])), (0, open)];
+    let text = "RGB 000\r\nRGB 010\r\nRGB 000\r\n";
+    assert_eq!(play(&args, rgb | open, rgb, &steps, text).1, text);
 }
 
 /// The debugger tests of the engine use a small program without the Arduino core. This one checks
@@ -318,8 +376,6 @@ fn desktop_targets_enforce_simulation_capabilities() {
             assert!(validate(&serde_json::to_vec(&data).unwrap()).is_ok(), "{board}");
             data["live"] = json!(false);
         }
-        data["probe"] = json!(0);
-        assert_eq!(Sketch::parse(&serde_json::to_vec(&data).unwrap()).is_ok(), wiring_kind(board).is_some());
     }
     for board in ["nano:cpu=atmega168", "--help", "arduino:avr", "arduino:avr:uno --help", "a:../b:uno", ""] {
         let data = json!({"board":board,"source":"","tabs":{},"simulate":false});
@@ -496,14 +552,6 @@ fn recipe_inputs_are_rejected_before_tool_access() {
 
 #[test]
 fn reject_non_source_inputs_before_tool_access() {
-    for (pin, simulate) in [(20, true), (70, true), (0, false)] {
-        let data = json!({"source":"","tabs":{},"simulate":simulate,"probe":pin});
-        assert!(Sketch::parse(data.to_string().as_bytes()).is_err());
-    }
-    let unwired = br#"{"source":"","tabs":{},"simulate":true,"probe":2}"#;
-    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        assert!(request(&Control::default(), unwired).unwrap_err().to_string().contains("wired"));
-    }
     let bad = [
         "../x.h",
         "bad\\path.cpp",

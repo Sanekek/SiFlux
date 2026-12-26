@@ -401,7 +401,7 @@ impl App {
             let build_enabled = ui.is_enabled() && !self.upload_busy();
             let build_res = toolbar_secondary(ui, &p, build, "build", "Build", !narrow, build_enabled);
             if build_res.on_hover_text("Build project · Ctrl+B").clicked() && build_enabled {
-                self.ask_build(ui.ctx(), false, None)
+                self.ask_build(ui.ctx(), false)
             }
         }
         if on_board || added {

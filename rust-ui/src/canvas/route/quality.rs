@@ -1,5 +1,8 @@
 //! How readable the routed wires are, on many different circuits.
-use super::super::{Canvas, geometry::Diagram};
+use super::super::{
+    Canvas,
+    geometry::{Diagram, Part},
+};
 use super::{PITCH, Routes};
 use eframe::egui::*;
 use serde_json::{Value, json};
@@ -346,6 +349,9 @@ pub struct Score {
     pub tight: f32,
     /// Wires that are longer than half more than they need to be.
     pub detours: usize,
+    /// Pairs of parts that are on each other or on a caption. That is up to whoever places them, so it is not in
+    /// the total.
+    pub stacked: usize,
 }
 
 impl Score {
@@ -440,6 +446,12 @@ pub fn score(d: &Diagram, routes: &Routes) -> Score {
             }
         }
     }
+    let parts: Vec<_> = d.parts.values().collect();
+    let on = |a: &Part, b: &Part| {
+        let of = |part: &Part| [part.bounds, part.label].map(|r| r.shrink(1.));
+        of(a).iter().any(|r| of(b).iter().any(|other| r.is_positive() && r.intersects(*other)))
+    };
+    s.stacked = (0..parts.len()).map(|i| parts[..i].iter().filter(|part| on(parts[i], part)).count()).sum();
     s.bends = bends.len();
     s.dots = routes.branches.len();
     s
@@ -656,10 +668,10 @@ fn routing_report() {
         }
         (c.diagram.parts.len(), score(&c.diagram, &c.routes), all, frame)
     });
-    println!("circuit parts total crossings touches covered bends dots length tight detours ms frame");
+    println!("circuit parts total crossings touches covered bends dots length tight detours stacked ms frame");
     for (name, (parts, s, all, frame)) in results {
         println!(
-            "{name} {parts} {:.0} {} {} {} {} {} {:.0} {:.0} {} {all:.1} {frame:.1}",
+            "{name} {parts} {:.0} {} {} {} {} {} {:.0} {:.0} {} {} {all:.1} {frame:.1}",
             s.total(),
             s.crossings,
             s.touches,
@@ -668,7 +680,8 @@ fn routing_report() {
             s.dots,
             s.length,
             s.tight,
-            s.detours
+            s.detours,
+            s.stacked
         );
     }
 }

@@ -3,7 +3,7 @@ use super::{Agent, provider::*};
 use crate::{Project, tests::named};
 use serde_json::{Value, json};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -122,12 +122,7 @@ fn placement_circuits() {
             scope.spawn(|| {
                 while let Some((run, (name, example, text, needs))) = all.get(next.fetch_add(1, Ordering::Relaxed))
                 {
-                    let mut project = Project::new(if example.is_empty() { "Circuit" } else { example });
-                    if example.is_empty() {
-                        project.graph = Some(
-                            json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[61,37]},"wires":[]}),
-                        );
-                    }
+                    let project = start(example);
                     let text = format!("{text} Only the wiring, leave the code as it is.");
                     let mut agent = Agent::default();
                     agent.provider = provider;
@@ -137,22 +132,89 @@ fn placement_circuits() {
                     let start = Instant::now();
                     let reply = provider.request(&prompt, &choice, false, &AtomicBool::default(), &|_| {});
                     let seconds = start.elapsed().as_secs();
-                    let graph = reply.and_then(|reply| {
-                        std::fs::write(folder.with_file_name(format!("{name}-{run}.reply")), &reply)?;
-                        let edit = project.response(&reply, false, true)?.edit.ok_or("No edit")?;
-                        Ok(edit.0.graph.unwrap_or_default())
-                    });
-                    match graph {
-                        Ok(graph) => {
-                            std::fs::write(folder.join(format!("{name}-{run}.json")), graph.to_string()).unwrap();
-                            println!("{name}-{run} {seconds} s {}", flaws(&graph, needs).join("; "));
+                    match reply {
+                        Ok(reply) => {
+                            std::fs::write(folder.with_file_name(format!("{name}-{run}.reply")), &reply).unwrap();
+                            println!(
+                                "{name}-{run} {seconds} s {}",
+                                judge(&folder, name, *run, &project, &reply, needs)
+                            );
                         }
-                        Err(error) => println!("{name}-{run} {seconds} s refused: {error}"),
+                        Err(error) => println!("{name}-{run} {seconds} s failed: {error}"),
                     }
                 }
             });
         }
     });
+}
+
+/// Checks the replies that `placement_circuits` saved in `SIFLUX_ROUTES` again, and saves the requests that
+/// would correct them. They are only sent if `SIFLUX_ASSISTANT` names who gets them.
+#[test]
+#[ignore = "host: replies of placement_circuits"]
+fn placement_replies() {
+    let folder = PathBuf::from(std::env::var_os("SIFLUX_ROUTES").expect("SIFLUX_ROUTES")).join("in");
+    std::fs::create_dir_all(&folder).unwrap();
+    for (name, example, text, needs) in REQUESTS {
+        for run in 1..10 {
+            let file = |end: &str| folder.with_file_name(format!("{name}-{run}.{end}"));
+            let Ok(reply) = std::fs::read_to_string(file("reply")) else { continue };
+            let project = start(example);
+            let mut asked = String::new();
+            let start = Instant::now();
+            let reply = super::correct::correct(&project, false, &json!(text), reply, |prompt| {
+                asked = format!("asked with {} bytes; ", prompt.len());
+                std::fs::write(file("prompt"), prompt).unwrap();
+                let (provider, choice) = assistant().ok_or("Not sent")?;
+                let answer = provider.request(prompt, &choice, false, &AtomicBool::default(), &|_| {});
+                let answer = answer.map_err(|error| error.to_string())?;
+                std::fs::write(file("correction"), &answer).unwrap();
+                asked += &format!("got {} bytes; ", answer.len());
+                Ok(answer)
+            });
+            let checked = start.elapsed().as_millis();
+            let result = judge(&folder, name, run, &project, &reply, needs);
+            println!("{name}-{run} {} ms {checked} ms {asked}{result}", start.elapsed().as_millis() - checked);
+        }
+    }
+}
+
+/// Who gets the requests: `SIFLUX_ASSISTANT` is `codex` or `claude`.
+fn assistant() -> Option<(Provider, Choice)> {
+    let provider = match std::env::var("SIFLUX_ASSISTANT").ok()?.as_str() {
+        "codex" => Provider::Codex,
+        _ => Provider::ClaudeCode,
+    };
+    let name = provider.builtin().remove(0).id;
+    Some((provider, Choice { effort: None, name, key: None, session: Arc::default() }))
+}
+
+fn start(example: &str) -> Project {
+    let mut project = Project::new(if example.is_empty() { "Circuit" } else { example });
+    if example.is_empty() {
+        project.graph = Some(json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[61,37]},"wires":[]}));
+    }
+    project
+}
+
+/// Saves the circuit of a reply and says what is wrong with it.
+fn judge(
+    folder: &Path,
+    name: &str,
+    run: usize,
+    project: &Project,
+    reply: &str,
+    needs: &[(&str, usize)],
+) -> String {
+    let edit = project.response(reply, false, true).and_then(|reply| reply.edit.ok_or_else(|| "No edit".into()));
+    match edit {
+        Ok((next, _)) => {
+            let graph = next.graph.unwrap_or_default();
+            std::fs::write(folder.join(format!("{name}-{run}.json")), graph.to_string()).unwrap();
+            flaws(&graph, needs).join("; ")
+        }
+        Err(error) => format!("refused: {error}"),
+    }
 }
 
 /// Missing parts, pins without a wire and what the circuit check finds.

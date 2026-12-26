@@ -866,7 +866,7 @@ fn the_assistant_calculates_first_and_its_question_never_applies() {
     // Turned off in Preferences, each message is one request.
     app.dialog =
         Some(Dialog::Preferences { dev: false, ai_disabled: false, save_chats: true, confirm_hardware: false });
-    dialog_click(&mut app, &ctx, "Let the assistant calculate circuits before it answers");
+    dialog_click(&mut app, &ctx, "Let a message about a circuit take more than one request");
     dialog_click(&mut app, &ctx, "Apply");
     assert!(!app.agent.calculates());
     app.agent.scripted = Some(format!("{question}\n{fix}"));
@@ -875,6 +875,34 @@ fn the_assistant_calculates_first_and_its_question_never_applies() {
     assert!(app.agent.status.contains("No more calculations"), "{}", app.agent.status);
     drop(app);
     assert!(!fixture.app().agent.calculates(), "the choice is remembered");
+}
+
+#[test]
+fn a_mistake_in_the_wiring_is_corrected_with_one_request() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.replace(dim_circuit(), false).unwrap();
+    app.agent.turbo = true;
+    let base = app.project.clone();
+    let mut first = answer();
+    first["parts"] = json!([{"id":"BZ1","kind":"Buzzer","x":400,"y":300,"rotation":0,"value":"","start":""}]);
+    first["connect"] = json!([{"a":"BZ1.1","b":"uno.D5"}, {"a":"BZ1.-","b":"uno.GND"}]);
+    let mut change = answer();
+    change["summary"] = json!("Connected +");
+    change["connect"] = json!([{"a":"BZ1.+","b":"uno.D5"}]);
+    // Without another request the reply is refused as it came.
+    app.agent.set_calculates(false);
+    app.agent.scripted = Some(format!("{first}\n{change}"));
+    app.send_agent("Add a buzzer", ctx.clone()).unwrap();
+    finish_reply(&mut app, &ctx);
+    assert!(app.agent.status.contains("BZ1 has the pins +, -"), "{}", app.agent.status);
+    assert_eq!(app.project, base);
+    app.agent.set_calculates(true);
+    app.agent.scripted = Some(format!("{first}\n{change}"));
+    app.send_agent("Add a buzzer", ctx.clone()).unwrap();
+    finish_reply(&mut app, &ctx);
+    let wires = &app.project.graph.as_ref().unwrap()["wires"];
+    assert!(wires.as_array().unwrap().contains(&json!(["BZ1.+", "uno.D5"])), "{wires}");
+    assert_eq!(app.agent.messages.last().unwrap().1, "Hello!");
 }
 
 #[test]

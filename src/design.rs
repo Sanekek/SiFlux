@@ -1026,22 +1026,30 @@ impl Design {
                 );
             }
             for pin in wire.iter() {
-                let (id, label) = pin.split_once('.').ok_or("Missing pin")?;
+                let (id, label) = pin
+                    .split_once('.')
+                    .ok_or_else(|| format!("{pin} needs a pin. Fix: write it as {pin}.pin."))?;
                 let Some(available) = pins.get(id) else {
                     return Err(format!(
                         "Unknown pin {pin} on {board} · part {id} is not in the design. Fix: add or reconnect the part before wiring {pin}."
                     ).into());
                 };
                 if !available.contains(&label) {
-                    let hint = if id == "uno" { choices.as_str() } else { "a valid terminal label for that part" };
-                    if id == "uno" && flash_pin(&self.parts["uno"], label) {
+                    if id != "uno" {
                         return Err(format!(
-                            "The flash memory of {board} needs {label}. Fix: use another pin ({hint})."
+                            "Unknown pin {pin} · {id} has the pins {}. Fix: use one of them.",
+                            available.join(", ")
+                        )
+                        .into());
+                    }
+                    if flash_pin(&self.parts["uno"], label) {
+                        return Err(format!(
+                            "The flash memory of {board} needs {label}. Fix: use another pin ({choices})."
                         )
                         .into());
                     }
                     return Err(format!(
-                        "Unknown pin {pin} on {board} · {label} is not available on this board. Fix: use a valid pin ({hint})."
+                        "Unknown pin {pin} on {board} · {label} is not available on this board. Fix: use a valid pin ({choices})."
                     ).into());
                 }
                 endpoints.remove(pin);

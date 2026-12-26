@@ -35,7 +35,7 @@ impl Part {
             Rect::from_center_size(*at + name_shift(label, *out), vec2(8.4 * label.len() as f32, 14.))
         })
     }
-    fn new(g: &Value, info: &Value, id: &str, diagram: &Diagram) -> Self {
+    pub(super) fn new(g: &Value, info: &Value, id: &str, diagram: &Diagram) -> Self {
         let comp = &info["components"][id];
         let kind = comp["kind"].as_str().unwrap_or_default();
         let angle = g["rotations"][id].as_u64().unwrap_or_default();

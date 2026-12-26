@@ -405,8 +405,28 @@ impl Project {
         let graph = graph.ok_or("This project has no circuit to calculate")?;
         Ok((graph, serde_json::from_value(checked["calculate"].take())?))
     }
+    /// The same reply with better places for its new parts, if some are on others or turned the wrong way.
+    fn tidied(&self, reply: &str, design: &Value) -> Result<Option<String>> {
+        let old = self.graph.as_ref().map(|graph| &graph["parts"]);
+        let parts = design["graph"]["parts"].as_object().into_iter().flat_map(|parts| parts.keys());
+        let new = parts.map(String::as_str).filter(|id| old.is_none_or(|old| old[*id].is_null())).collect();
+        let places = crate::canvas::tidy(design, &new);
+        if places.is_empty() {
+            return Ok(None);
+        }
+        let mut reply: Value = serde_json::from_str(reply)?;
+        for part in reply["parts"].as_array_mut().into_iter().flatten() {
+            if let Some(([x, y], angle)) = part["id"].as_str().and_then(|id| places.get(id)) {
+                (part["x"], part["y"], part["rotation"]) = (json!(x), json!(y), json!(angle));
+            }
+        }
+        Ok(Some(reply.to_string()))
+    }
     pub fn response(&self, reply: &str, free: bool, agent: bool) -> Result<Reply> {
         let mut checked = self.checked(reply, free, agent, false)?;
+        if let Some(tidy) = self.tidied(reply, &checked["design"])? {
+            checked = self.checked(&tidy, free, agent, false)?;
+        }
         let mut response = Reply {
             summary: serde_json::from_value(checked["summary"].take())?,
             action: serde_json::from_value(checked["action"].take())?,

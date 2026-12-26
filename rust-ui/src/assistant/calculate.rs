@@ -1,6 +1,9 @@
 //! Calculated voltages, currents and exceeded limits for assistants. Replies can ask what a
 //! circuit would do before they propose it. Nothing here changes the project.
-use super::provider::{Progress, Report};
+use super::{
+    correct::correct,
+    provider::{Progress, Report},
+};
 use crate::{Project, Result};
 use embedded_lab::desktop::{
     analog::{Bench, Finding, Severity, Values},
@@ -133,6 +136,8 @@ pub struct Circuit {
     pub free: bool,
     /// How many more requests this message may cause.
     pub rounds: usize,
+    /// Whether one more request may correct mistakes in the wiring of the last reply.
+    pub corrects: bool,
 }
 
 /// Sends a prompt with the calculated circuit, and calculates what the replies ask for until one is
@@ -144,7 +149,7 @@ pub fn converse(
     progress: Report<'_>,
     mut request: impl FnMut(&str, bool) -> std::result::Result<String, String>,
 ) -> std::result::Result<String, String> {
-    let Some(Circuit { project, free, rounds }) = circuit else { return request(&prompt, false) };
+    let Some(Circuit { project, free, rounds, corrects }) = circuit else { return request(&prompt, false) };
     progress(Progress::Stage("Calculating circuit"));
     let now = project.graph.as_ref().and_then(|graph| report(graph, &[]).ok());
     // A project that fills the prompt goes without.
@@ -154,7 +159,18 @@ pub fn converse(
     loop {
         let left = rounds - done.len();
         let reply = request(&prompt, left > 0)?;
-        let Some(asked) = asked(&reply).filter(|_| left > 0) else { return Ok(reply) };
+        let Some(asked) = asked(&reply).filter(|_| left > 0) else {
+            if !corrects {
+                return Ok(reply);
+            }
+            let task = start.rsplit_once('\n').and_then(|(_, data)| serde_json::from_str::<Value>(data).ok());
+            let task = task.map(|mut data| data["request"].take()).unwrap_or_default();
+            let reply = correct(&project, free, &task, reply, |prompt| {
+                progress(Progress::Commentary("Correcting a mistake in the wiring"));
+                request(prompt, false)
+            });
+            return if stop.load(Ordering::Relaxed) { Err("Stopped".into()) } else { Ok(reply) };
+        };
         if stop.load(Ordering::Relaxed) {
             return Err("Stopped".into());
         }
@@ -248,7 +264,7 @@ mod tests {
         rounds: usize,
         replies: &[Value],
     ) -> (std::result::Result<String, String>, Vec<Value>, Vec<bool>, String) {
-        let circuit = Circuit { project: project(), free: false, rounds };
+        let circuit = Circuit { project: project(), free: false, rounds, corrects: false };
         let (sent, seen) = (RefCell::new(vec![]), Mutex::new(String::new()));
         let mut replies = replies.iter();
         let answer = converse(

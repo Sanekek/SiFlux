@@ -175,6 +175,7 @@ impl App {
                     let message = format!("Upload did not start. {reason}");
                     self.notice.clone_from(&message);
                     self.upload = Some(InlineUpload::Failed(message));
+                    self.monitor.show = true;
                     return;
                 };
                 if let Some(port) = self.selected_port.clone() {

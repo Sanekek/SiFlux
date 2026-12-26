@@ -183,6 +183,19 @@ fn pointing_at_a_symbol_lights_up_its_supply() {
 }
 
 #[test]
+fn both_supplies_of_a_board_stand_upright_beside_each_other() {
+    let (canvas, _) = load(
+        r#"{"version":2,"parts":{"uno":"Uno Rev3","a":"Resistor","b":"Resistor"},
+        "layout":{"uno":[0,0],"a":[400,-100],"b":[400,100]},"wires":[["a.1","uno.5V"],["b.1","uno.3V3"]]}"#,
+    );
+    let [high, low] = ["uno.5V", "uno.3V3"].map(|pin| &canvas.diagram.marks[pin]);
+    assert_eq!([high.dir, low.dir], [-Vec2::Y; 2]);
+    let pin = canvas.diagram.pins["uno.3V3"];
+    // Four steps away a wire can pass.
+    assert!(low.area.expand(CLEAR).distance_to_pos(pin.0 + pin.1 * 4. * PITCH) > 0.);
+}
+
+#[test]
 fn a_crowded_board_pin_on_a_supply_shows_its_wire() {
     let bare = json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[0,0]},
         "wires":[["uno.D9","uno.5V"],["uno.D13","uno.3V3"]]});

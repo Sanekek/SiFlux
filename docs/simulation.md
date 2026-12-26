@@ -108,8 +108,8 @@ may be used by flash, PSRAM, USB or a camera, or missing from the header.
 
 ### Start states
 
-Every part that you can change during a run has a start state. Select it
-and set it below **Parts**: open or closed, clear or detecting, or a level with a
+Every part that you can change during a run has a start state. Open
+**Parts**, select the part and set it below the list: open or closed, clear or detecting, or a level with a
 minimum and a maximum. Live runs, pin samples and the Circuit tab begin there, and
 **Restart** goes back to it. The circuit file keeps only states that differ from
 the usual open, 50%, 25 °C or 50 cm.
@@ -416,7 +416,8 @@ The inspector lists expected pin modes while you design, and during a run puts
 live controls and pin states in one compact list: drag an analog bar horizontally
 to adjust a sensor or potentiometer, click an input button to latch or toggle it,
 and click any pin to inspect its wiring net, exact ADC code or open it in the
-logic analyzer. Power rails, internal nets and unwired pins stay tucked at the
+logic analyzer. While it is open, a click on a part or wire in the circuit shows its
+pin there. Only the start of a run opens it by itself. Power rails, internal nets and unwired pins stay tucked at the
 bottom unless opened or searched. Its wiring checks are advice and never change
 whether a run is allowed.
 

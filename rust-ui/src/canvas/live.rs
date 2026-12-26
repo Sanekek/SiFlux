@@ -286,9 +286,6 @@ impl Canvas {
                 if pressed && (response.is_pointer_button_down_on() || response.clicked()) {
                     state.selected = Some(index);
                     self.inspector.reveal_part(&id);
-                    if !symbol {
-                        self.show_inspector = true;
-                    }
                     if symbol && item.slider().is_some() {
                         state.drag = Some((index, pt, contacts.adc.get(&id).copied().unwrap_or_default()));
                     } else if symbol {

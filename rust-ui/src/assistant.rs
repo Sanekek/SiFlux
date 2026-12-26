@@ -194,18 +194,19 @@ pub(crate) fn context(project: &Project, board: Board) -> Result<(serde_json::Va
             r#"Change the wiring with parts, remove, connect and disconnect. That also works if there is only a board yet. Use library kinds, integer coordinates and 1–64 ASCII letters or digits per ID. List each part once and never the board. connect needs every wire of the new parts. Wires go from id.pin to id.pin with the ID of a part, never its kind, and the pins exactly as library lists them by kind, or pins by ID. The board always has the ID uno: write uno.D2, uno.A0, uno.5V and uno.GND.
 You place the parts, and SiFlux draws the wires. Make the drawing easy to read:
 - x grows to the right and y down. The middle of a part is at x+73, y+56 (Potentiometer y+42, RGB LED, Relay, Servo, Distance sensor and LCD display y+76). Most parts are 80 wide and 50 high with the first pin on the left end and the last one on the right end. A third pin is below the middle. RGB LED, Relay, Servo and Distance sensor are 80 wide and 120 high with three pins on the left and the others on the right.
-- Each part shows its ID and value, 8 wide per character. Keep IDs short, such as R1, LED1 or SW1.
-- The board covers x to x+200 and y to y+180 or more. Its pins move to the side of the parts that they go to: D pins by number from the top, then A pins. Each side has room for half of the pins in use, with 5V, 3V3 and GND.
+- Each part shows its ID and value, 8 wide per character. An LED shows its color in the drawing.
+- Number the IDs of new parts by kind, such as R1, LED1 or SW1. Use a short name instead only if the user asks for it, or if parts of one kind have different jobs that the drawing does not show, such as LEDs Pass and Fail. The color of an LED or the pin of a button is no reason for a name. Leave the IDs of the parts that are there.
+- The board covers x to x+180 and y to y+152 or more. Its pins are on both sides, 20 apart from y+50 down. They move to the side of the parts that they go to: D pins by number from the top, then A pins. Each side has room for half of the pins in use, with 5V, 3V3 and GND. Where it fits, put the pin of a part level with its board pin, so that the wire is straight.
 - Inputs such as buttons, sensors and potentiometers go left of the board, outputs right of it. If one side gets more than 5 signals and the other few, move some to the other side.
 - Right of the board leave parts at rotation 0, so that their first pin faces it. Left of the board the last pin faces it: connect that one to the board and the first one to GND. Where the first pin is the signal, as of an LED or Buzzer, use rotation 180 there. A Potentiometer or a sensor with OUT below needs rotation 270 left of the board and 90 right of it.
 - Pick the board pins in the order of the parts from top to bottom, so that wires do not cross. Center each column of parts on the board.
-- Keep 100 to 140 free beside the board. Put parts in columns 170 apart and in rows 100 apart, or 160 for tall ones and those at 90 or 270. Give parts of one kind the same x.
+- Keep 100 to 140 free beside the board. Put parts in columns 180 apart and in rows 100 apart, or 160 for tall ones and those at 90 or 270. Give parts of one kind the same x.
 - Parts in series share a row, such as a resistor and its LED. A Potentiometer has W on an A pin and its ends on 5V and GND. A Photoresistor or Thermistor needs a Resistor as a divider, with the A pin between them. The two stand above each other at rotation 90, 120 apart, with the supply on top.
 - A button matrix is right of the board at rotation 0, with rows 100 and columns 150 apart. Join the A pins of each row and the B pins of each column.
 - An OLED display has its pins on top, so it goes lower than the board pins that it uses.
 - SiFlux draws a symbol at each pin on 5V, 3V3 or GND instead of a wire. Connect these pins straight to uno and add no Ground or Junction parts for them.
 - Leave the parts that are there in their places, and put new ones where there is room.
-Example with the board at 61,37: Pushbutton SW1 at -165,71 with SW1.B to uno.D2 and SW1.A to uno.GND. Resistor R1 at 361,21 and LED LED1 at 531,21 with uno.D8 to R1.1, R1.2 to LED1.A and LED1.K to uno.GND. The next LED is 100 lower on uno.D9. All at rotation 0.
+Example with the board at 60,30: Pushbutton SW1 at -173,64 with SW1.B to uno.D2 and SW1.A to uno.GND. Resistor R1 at 347,24 and LED LED1 at 527,24 with uno.D8 to R1.1, R1.2 to LED1.A and LED1.K to uno.GND. The next LED is 100 lower on uno.D9. All at rotation 0.
 Numeric part values are decimal strings from 1 to 1000000000 without suffixes. New parts of these kinds REQUIRE a nonempty value:
 Potentiometer in ohms (e.g. "10000"), Capacitor in picofarads (e.g. "100000"), Inductor in nanohenries (e.g. "10000").
 Resistor, Photoresistor, Thermistor (at 25 °C) and DC motor use ohms, Battery and Zener diode millivolts, Fuse milliamps. LED uses red, green, blue, amber or white, LED matrix its grid as text, OLED display and LCD display their I2C address.
@@ -1053,7 +1054,7 @@ mod tests {
             .unwrap_or_else(|_| api::models(Api::Ollama, host, None, &stop).unwrap()[0].id.clone());
         let mut project = Project::new("Circuit");
         project.graph = Some(json!({"version":2,"parts":{"uno":"Uno Rev3","r":"Resistor","l":"LED"},
-            "layout":{"uno":[61,37],"r":[400,100],"l":[600,100]},"properties":{"r":{"ohms":47}},
+            "layout":{"uno":[60,30],"r":[400,100],"l":[600,100]},"properties":{"r":{"ohms":47}},
             "wires":[["l.A","r.2"],["l.K","uno.GND"],["r.1","uno.D13"]]}));
         let question = "How many mA would the LED l get if r were 1000 ohms instead? Calculate it, then answer. \
             Do not propose the change.";
@@ -1133,7 +1134,7 @@ mod tests {
         agent.provider = Provider::Antigravity;
         agent.set_calculates(false);
         let mut project = Project::new("Blink");
-        project.graph = Some(json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[61,37]},"wires":[]}));
+        project.graph = Some(json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[60,30]},"wires":[]}));
         let send = |prompt: &str| {
             crate::assistant::clients::antigravity::request(prompt, None, None, &slot, &stop, &|_| {}).unwrap()
         };

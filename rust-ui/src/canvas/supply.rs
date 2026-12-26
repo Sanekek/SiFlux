@@ -78,16 +78,26 @@ impl Mark {
         if rail == "GND" { &[(0., 10.), (4.5, 6.5), (9., 3.)] } else { &[(0., 8.)] }
     }
 
-    /// Ways to draw it at a pin, the best one first: ground hangs down and a supply stands up.
+    /// Ways to draw it at a pin, the best one first: ground hangs down and a supply stands up. They leave some
+    /// room to the pin and its name, or a little less if there is no more.
     fn choices(rail: &'static str, at: Pos2, out: Vec2) -> Vec<Self> {
         let down = if rail == "GND" { Vec2::Y } else { -Vec2::Y };
-        let side = if rail == "GND" { 12. } else { 18. };
+        let (side, tight) = if rail == "GND" { (18., 12.) } else { (25., 16.) };
         let ways = if out == Vec2::ZERO {
             vec![(down, 10.), (Vec2::X, 12.), (-Vec2::X, 12.), (-down, 10.), (down, 24.), (-down, 24.)]
         } else if out.x == 0. {
-            vec![(out, 9.), (out, 22.), (Vec2::X, 12.), (-Vec2::X, 12.)]
+            vec![(out, 12.), (out, 9.), (out, 22.), (Vec2::X, 12.), (-Vec2::X, 12.)]
         } else {
-            vec![(down, side), (down, side + 14.), (out, 9.), (out, 22.), (down, side + 28.), (-down, side)]
+            vec![
+                (down, side),
+                (down, tight),
+                (down, tight + 14.),
+                (out, 15.),
+                (out, 9.),
+                (out, 22.),
+                (down, tight + 28.),
+                (-down, tight),
+            ]
         };
         ways.into_iter().map(|(dir, reach)| Self::new(rail, at, out, dir, reach)).collect()
     }
@@ -233,7 +243,10 @@ impl Diagram {
                         clear(&Rect::from_two_pos(at, at + step * steps.min(most)).expand(CLEAR + 0.5))
                     })
             };
-            let choices = Mark::choices(rail, at, out);
+            // 5V above 3V3 on the board leaves it the room.
+            let below = self.supplied.get("uno.3V3").and_then(|_| self.pins.get("uno.3V3"));
+            let close = pin == "uno.5V" && below.is_some_and(|(other, _)| (*other - at).length() < GRID + 1.);
+            let choices = &Mark::choices(rail, at, out)[usize::from(close)..];
             // Wires like room to turn behind the symbols of their neighbors, but can do with less.
             if let Some(mark) = [3., 1.].iter().find_map(|&most| choices.iter().find(|mark| free(mark, most))) {
                 for part in &mark.covers {

@@ -7,13 +7,12 @@ use super::{
 
 /// Between two parts, so that a wire fits through.
 const GAP: f32 = 12.;
-const STEP: f32 = 20.;
 /// How many steps the search goes to each side.
 const REACH: i32 = 31;
 /// Another side has to be this much closer before the place jumps there.
 const HOLD: f32 = 40.;
 /// Up to here a place is on the same side as the last one.
-const NEAR: f32 = 3. * STEP;
+const NEAR: f32 = 3. * GRID;
 /// What a project allows for the corner of a part.
 const EDGE: f32 = 4096.;
 
@@ -29,6 +28,31 @@ pub(super) struct Preview {
     pub routes: Routes,
     /// The dragged parts at the pointer if they land elsewhere.
     pub held: Vec<(String, Part)>,
+}
+
+/// Takes parts smoothly to another landing place, so the eye can follow.
+#[derive(Default)]
+pub(super) struct Glide {
+    /// Where they land, and whether that is away from the pointer.
+    to: Option<(Vec2, bool)>,
+    /// How far they still are from there.
+    pub off: Vec2,
+}
+
+impl Glide {
+    fn follow(&mut self, to: Option<(Vec2, bool)>, dt: f32) {
+        // With the pointer they move at once.
+        if let (Some((from, aside)), Some((to, now_aside))) = (self.to, to)
+            && (aside || now_aside)
+        {
+            self.off += from - to;
+        }
+        self.to = to;
+        self.off *= if to.is_some() { (-dt / 0.03).exp() } else { 0. };
+        if self.off.length() < 0.5 {
+            self.off = Vec2::ZERO;
+        }
+    }
 }
 
 /// Some parts that move together, and what they must not stand on.
@@ -108,7 +132,7 @@ impl Search {
         if self.free(Vec2::ZERO) {
             return Some(Vec2::ZERO);
         }
-        let steps = if far { &[STEP, 4. * STEP, 16. * STEP][..] } else { &[STEP] };
+        let steps = if far { &[GRID, 4. * GRID, 16. * GRID][..] } else { &[GRID] };
         let mut by = steps.iter().find_map(|step| self.grid(*step, last))?;
         if free {
             // Without the grid it goes right up to the others.
@@ -142,8 +166,8 @@ fn range(corners: impl Iterator<Item = Vec2>) -> Rect {
 /// The same way, or a shorter one if parts with these corners would leave the drawing.
 pub(super) fn inside(corners: impl Iterator<Item = Vec2>, way: Vec2) -> Vec2 {
     let over = way - range(corners).clamp(way.to_pos2()).to_vec2();
-    way - vec2(over.x.signum() * (over.x.abs() / STEP).ceil(), over.y.signum() * (over.y.abs() / STEP).ceil())
-        * STEP
+    way - vec2(over.x.signum() * (over.x.abs() / GRID).ceil(), over.y.signum() * (over.y.abs() / GRID).ceil())
+        * GRID
 }
 
 fn shift(g: &mut Value, id: &str, by: Vec2) {
@@ -261,6 +285,18 @@ impl Canvas {
             (diagram, routes)
         };
         self.preview = Some(Preview { motion, landing, diagram, routes, held });
+    }
+
+    /// Moves what is dragged or placed on to where it lands.
+    pub(super) fn glide(&mut self, ctx: &Context) {
+        let dragged =
+            self.preview.as_ref().map(|shown| (shown.landing.unwrap_or_default(), !shown.held.is_empty()));
+        let placed =
+            self.placement.as_ref().and_then(|new| new.aim).and_then(|(at, to)| Some((to?, to != Some(at))));
+        self.glide.follow(dragged.or(placed), ctx.input(|i| i.stable_dt).min(0.05));
+        if self.glide.off != Vec2::ZERO {
+            crate::theme::request_animation_frame(ctx);
+        }
     }
 
     /// Drops the selected parts where the preview shows them.
@@ -421,13 +457,13 @@ mod tests {
         let (mut c, mut g) = canvas(&[("R1", "Resistor", [400, 60])]);
         let (original, board) = (g.clone(), c.diagram.parts["uno"].clone());
         hold(&mut c, "R1");
-        c.drag(&mut g, board.mid + vec2(60., 10.), false);
+        c.drag(&mut g, board.mid + vec2(80., -10.), false);
         let shown = c.preview.as_ref().unwrap();
         let ghost = shown.diagram.parts["R1"].mid;
-        assert!(shown.held[0].1.mid.distance(board.mid + vec2(60., 10.)) < 15., "it is at the pointer");
+        assert!(shown.held[0].1.mid.distance(board.mid + vec2(80., -10.)) < 15., "it is at the pointer");
         assert!(ghost.x > board.bounds.right() && ghost.x < board.bounds.right() + 100., "{ghost}");
         assert_eq!(g, original);
-        c.drag(&mut g, board.mid + vec2(60., 10.), true);
+        c.drag(&mut g, board.mid + vec2(80., -10.), true);
         assert_eq!(c.diagram.parts["R1"].mid, ghost);
         assert_eq!((stacked(&c), c.undo.len()), (vec![], 1));
         c.execute(&mut g, Command::Undo);
@@ -663,6 +699,24 @@ mod tests {
         let shown = c.preview.as_ref().unwrap().diagram.parts.clone();
         c.drag(&mut g, start, true);
         assert!(shown == c.diagram.parts);
+    }
+
+    #[test]
+    fn a_landing_place_that_jumps_is_reached_soon_but_not_at_once() {
+        let mut glide = Glide::default();
+        let mut to = |x: f32, aside: bool| {
+            glide.follow(Some((vec2(x, 0.), aside)), 1. / 60.);
+            glide.off.x
+        };
+        // With the pointer, nothing lags.
+        assert_eq!([to(0., false), to(20., false), to(40., false)], [0.; 3]);
+        let first = to(140., true);
+        assert!((-90. ..-20.).contains(&first), "{first}");
+        assert!(to(140., true) > first);
+        assert!((0..12).any(|_| to(140., true) == 0.), "it takes less than a quarter of a second");
+        assert!(to(60., false) > 0., "also on the way back to the pointer");
+        glide.follow(None, 0.);
+        assert_eq!(glide.off, Vec2::ZERO);
     }
 
     #[test]

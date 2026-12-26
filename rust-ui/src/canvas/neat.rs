@@ -12,7 +12,6 @@ use std::sync::{
     mpsc::{Receiver, TryRecvError, channel},
 };
 
-const STEP: f32 = 20.;
 /// Between two parts of a group, with their captions and symbols.
 const BESIDE: f32 = 14.;
 /// Between two groups, so that wires fit through.
@@ -51,6 +50,17 @@ struct Group {
     forms: [Form; 2],
     /// The side that its displays need, as they stay upright.
     side: Option<usize>,
+}
+
+/// Where the groups go.
+#[derive(Clone)]
+struct Arrangement {
+    /// The side of each group.
+    sides: Vec<usize>,
+    /// The most columns on each side.
+    columns: usize,
+    /// How far each side is above or below the middle of the board.
+    lift: [f32; 2],
 }
 
 /// What a part needs around its middle, turned in this way.
@@ -108,23 +118,30 @@ impl Tidying {
 }
 
 /// Places the parts of a circuit anew.
-fn neat(info: &Value, wanted: &dyn Fn() -> bool) -> Answer {
+fn neat(old: &Value, wanted: &dyn Fn() -> bool) -> Answer {
+    let now = Diagram::new(&old["graph"], old);
+    // The board goes to the grid first, so that parts can be right beside its pins.
+    let mid = now.parts["uno"].mid.to_vec2();
+    let mut info = old.clone();
+    info["graph"]["layout"]["uno"] = position(origin(&old["graph"], "uno") + snap(mid, false) - mid);
+    let info = &info;
     let plan = Plan::new(info);
     let groups = plan.groups();
     let height: f32 = groups.iter().map(|group| group.forms[1].room.height() + BETWEEN).sum();
     let least = (height / 2. / HIGH).ceil().max(1.) as usize;
-    let mut found: Vec<(f32, Value)> = vec![];
+    let mut found: Vec<(f32, Arrangement)> = vec![];
     for sides in sides(&groups) {
         for columns in least..least + 3 {
             if !wanted() {
                 return Ok(None);
             }
+            let all = Arrangement { sides: sides.clone(), columns, lift: [0.; 2] };
             // With few groups, more columns change nothing.
-            let Some((used, g)) = plan.place(&groups, &sides, columns) else { continue };
+            let Some((used, g)) = plan.place(&groups, &all) else { continue };
             if used < columns && columns > least {
                 break;
             }
-            found.push((guess(&Diagram::new(&g, info)), g));
+            found.push((guess(&Diagram::new(&g, info)), all));
         }
     }
     found.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -137,10 +154,27 @@ fn neat(info: &Value, wanted: &dyn Fn() -> bool) -> Answer {
             "This circuit is too big to tidy up."
         });
     }
+    // A little higher or lower, more parts may be right beside their pins.
+    for (least, best) in &mut found {
+        for side in 0..2 {
+            for by in [-3., -2., -1., 1., 2., 3.] {
+                let mut other = best.clone();
+                other.lift[side] = by * GRID;
+                let Some((_, g)) = plan.place(&groups, &other) else { continue };
+                let cost = guess(&Diagram::new(&g, info));
+                if cost < *least {
+                    (*least, *best) = (cost, other);
+                }
+            }
+        }
+    }
     // The circuit as it is goes last, so it only stays if it is better.
-    let all = found.into_iter().map(|(_, g)| (Diagram::new(&g, info), Some(g)));
-    let old = (!stacked(&plan.diagram)).then(|| (Diagram::new(&info["graph"], info), None));
-    let mut all: Vec<_> = all.chain(old).map(|(d, g)| (Routes::new(&d), d, g)).collect();
+    let all = found
+        .iter()
+        .filter_map(|(_, all)| plan.place(&groups, all))
+        .map(|(_, g)| (Diagram::new(&g, info), Some(g)));
+    let now = (!stacked(&now)).then_some((now, None));
+    let mut all: Vec<_> = all.chain(now).map(|(d, g)| (Routes::new(&d), d, g)).collect();
     while all.iter_mut().fold(false, |more, (routes, d, _)| routes.advance(d) | more) {
         if !wanted() {
             return Ok(None);
@@ -148,7 +182,7 @@ fn neat(info: &Value, wanted: &dyn Fn() -> bool) -> Answer {
     }
     let price = |(routes, d, _): &(Routes, Diagram, _)| score(d, routes).total() + spread(d);
     let best = all.into_iter().map(|all| (price(&all), all.2)).min_by(|a, b| a.0.total_cmp(&b.0));
-    let same = |g: &Value| ["layout", "rotations"].iter().all(|key| g[key] == info["graph"][key]);
+    let same = |g: &Value| ["layout", "rotations"].iter().all(|key| g[key] == old["graph"][key]);
     Ok(best.and_then(|(_, g)| g).filter(|g| !same(g)))
 }
 
@@ -218,8 +252,8 @@ fn settle(wish: &[f32], gaps: &[f32]) -> Vec<f32> {
     let base = blocks.iter().flat_map(|&(at, count)| std::iter::repeat_n(at, count));
     let mut last = f32::NEG_INFINITY;
     let on_grid = base.zip(&offsets).zip(gaps).map(|((base, offset), gap)| {
-        let at = ((base + offset) / STEP).round() * STEP;
-        last = if at < last + gap { ((last + gap) / STEP).ceil() * STEP } else { at };
+        let at = ((base + offset) / GRID).round() * GRID;
+        last = if at < last + gap { ((last + gap) / GRID).ceil() * GRID } else { at };
         last
     });
     on_grid.collect()
@@ -471,7 +505,7 @@ impl<'a> Plan<'a> {
                 column.iter().map(|id| ends(shape(id).room)[0] - ends(shape(id).bounds)[0]).fold(0., f32::min);
             let start = edge + lanes - front;
             for id in column {
-                let x = ((start - ends(shape(id).bounds)[0]) / STEP).ceil() * STEP;
+                let x = ((start - ends(shape(id).bounds)[0]) / GRID).ceil() * GRID;
                 edge = edge.max(x + ends(shape(id).room)[1]);
                 let at = vec2(away * x, y[id]);
                 form.room = form.room.union(shape(id).room.translate(at));
@@ -481,8 +515,9 @@ impl<'a> Plan<'a> {
         form
     }
 
-    /// The circuit with the groups on these sides, in up to this many columns on each, and how many it has.
-    fn place(&self, groups: &[Group], sides: &[usize], count: usize) -> Option<(usize, Value)> {
+    /// The circuit in this arrangement, and how many columns it has.
+    fn place(&self, groups: &[Group], all: &Arrangement) -> Option<(usize, Value)> {
+        let &Arrangement { ref sides, columns: count, lift } = all;
         let board = &self.diagram.parts["uno"];
         let mut g = self.info["graph"].clone();
         g["rotations"] = json!({});
@@ -490,7 +525,7 @@ impl<'a> Plan<'a> {
             g["rotations"]["uno"] = json!(board.angle);
         }
         let mut used = 1;
-        for side in 0..2 {
+        for (side, lift) in lift.iter().enumerate() {
             let all: Vec<_> =
                 groups.iter().zip(sides).filter(|(_, at)| **at == side).map(|(group, _)| group).collect();
             let height = |group: &Group| group.forms[side].room.height() + BETWEEN;
@@ -513,9 +548,9 @@ impl<'a> Plan<'a> {
             used = used.max(columns.len());
             let away = if side == 0 { -1. } else { 1. };
             let wires: usize = columns.iter().flat_map(|(_, groups)| groups).map(|group| group.pins).sum();
-            let mut edge = board.bounds.width() / 2. + 40. + PITCH * wires.min(10) as f32 / 2.;
+            let mut edge = board.bounds.width() / 2. + 36. + PITCH * wires.min(10) as f32 * 0.7;
             for (height, groups) in columns {
-                let mut y = board.bounds.center().y - (height - BETWEEN) / 2.;
+                let mut y = board.bounds.center().y - (height - BETWEEN) / 2. + lift;
                 let mut next = edge;
                 for group in groups {
                     let form = &group.forms[side];
@@ -558,7 +593,8 @@ mod tests {
     #[test]
     fn usual_circuits_get_easier_to_read_and_stay_the_same_circuits() {
         let mut all = quality::circuits(0);
-        all.retain(|(name, _)| !name.starts_with("mixed10") && !name.ends_with("around"));
+        // The one with only a matrix is tidy from the start.
+        all.retain(|(name, _)| !name.starts_with("mixed10") && !name.ends_with("around") && name != "matrix");
         let totals = quality::each(&all, |name, mut before| {
             before.settle_routes();
             let old = before.info["graph"].clone();
@@ -568,10 +604,11 @@ mod tests {
             c.settle_routes();
             assert!(!stacked(&c.diagram), "{name}");
             assert_eq!((&g["parts"], &g["wires"]), (&old["parts"], &old["wires"]), "{name}");
-            assert_eq!(g["layout"]["uno"], old["layout"]["uno"], "{name}");
+            let by = origin(&g, "uno") - origin(&old, "uno");
+            assert!(by.abs().max_elem() <= GRID / 2., "{name}: the board stays about where it is");
             for (id, part) in &c.diagram.parts {
                 let mid = part.mid.to_vec2();
-                assert!(id == "uno" || snap(mid, false) == mid, "{name}: {id} is on the grid");
+                assert!(snap(mid, false) == mid, "{name}: {id} is on the grid");
                 let display = matches!(part.kind.as_str(), symbol::MATRIX | symbol::OLED | symbol::LCD);
                 assert!(!display || part.angle == 0, "{name}: {id} is upright");
             }
@@ -603,6 +640,17 @@ mod tests {
         assert!(way.is_sorted(), "{way:?}");
         assert_eq!(at("R1.2").y, at("LED1.A").y);
         assert!(at("R2.2").y < at("SW1.A").y, "the pull-up is above the button");
+    }
+
+    #[test]
+    fn a_part_goes_level_with_its_pin_also_if_the_board_was_off_the_grid() {
+        let mut g = json!({"version":2,"parts":{"uno":"Uno Rev3","R1":"Resistor","LED1":"LED"},
+            "layout":{"uno":[7,-4],"R1":[37,411],"LED1":[-301,-200]},
+            "wires":[["uno.D9","R1.1"],["R1.2","LED1.A"],["LED1.K","uno.GND"]]});
+        let mut c = tidy(&mut g);
+        c.settle_routes();
+        assert_eq!(g["layout"]["uno"], json!([0, -10]));
+        assert!(c.routes.paths.iter().all(|path| path.len() <= 2), "{:?}", c.routes.paths);
     }
 
     #[test]

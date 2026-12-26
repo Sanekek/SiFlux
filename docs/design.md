@@ -15,6 +15,17 @@ Use these suggestions flexibly. The user's direction comes first.
 - Keep everyday actions visible while lists scroll. Tuck advanced details away without hiding warnings or errors.
 - Check hover, selection, keyboard focus and narrow layouts where relevant.
 
+## Texts of a circuit
+
+- `NAME` is for what a part is called and for 5V, 3V3 and GND on the board. The other pins of the board have the darker `PIN`, and values and the pins of parts the even darker `DETAIL`. All are darker than the symbols.
+- Above or below a part, its name and value share a line. Beside it, the value is below the name, and both keep to the side of the part.
+- Write nothing that the drawing shows already, such as the color of an LED.
+
+## Selected parts
+
+- Blue marks what is selected in a circuit: `SELECTED` and the colors beside it in the theme. Keep it for that. The frames are solid with square corners, because dashed ones stand for what goes away.
+- The texts of a selected part are blue too, and its symbol has a slight blue tint. A thin frame and half of that blue show what a click would select, and one around several parts shows what moves together.
+
 ## Wires
 
 `PRICES` in [`wires/`](../wires/src/lib.rs) says what a turn, a crossing or a wire near a part costs in pixels of wire. Judge a change by numbers and by eye, on many circuits:
@@ -33,5 +44,6 @@ This prints the score of each circuit (lower is better) and puts a picture of it
 ## Places of parts
 
 - Every edit goes through [`apart.rs`](../rust-ui/src/canvas/apart.rs), so none can put a part on another one. New ways to edit a circuit need no check of their own.
-- A drag shows where the parts land before they do. That place must not jump between two sides that are about as close.
+- A dragged or new part is always drawn where it lands, with its name and wires. Where the pointer is, only a light outline without a name shows it, and only if that is somewhere else. The landing place must not jump between two sides that are about as close.
+- The middle of a part snaps to the grid of 20, and the pins of a board and of nearly all parts are whole steps from there. So a part can be level with any pin, and the wire between them is straight. Keep new symbols that way.
 - [`neat.rs`](../rust-ui/src/canvas/neat.rs) tidies up a whole circuit. It compares many arrangements by a guess and the best few by the score of their real wires. After a change, look at the pictures of `tidy_report`. It takes the same settings as `routing_report` and draws each circuit before (`-1`) and after (`-2`).

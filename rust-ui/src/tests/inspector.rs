@@ -38,6 +38,47 @@ fn inspector_filters_the_design_and_marks_replay_separately() {
 }
 
 #[test]
+fn a_click_in_the_circuit_never_opens_the_inspector() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.new_project("RGB");
+    let label = |app: &mut App| {
+        app.canvas.settle_routes();
+        let side = if app.panes.layout.left { 350. } else { 0. };
+        let mut texts = text_shapes(frame(app, &ctx, vec![]));
+        texts.find(|(s, r, _)| s == "b" && r.left() > side).unwrap().1.center()
+    };
+    for running in [false, true] {
+        app.monitor.sample.ready = running;
+        frame(&mut app, &ctx, vec![]);
+        // Closed, and with another panel in its place. A run opens it once, at its start.
+        for (open, section) in [(false, 1), (true, 2)] {
+            (app.panes.layout.left, app.panes.section) = (open, section);
+            let name = label(&mut app);
+            let pin = |pin: &str| app.canvas.test_pins[pin];
+            let step = (pin("r1.2").x - pin("r1.1").x) / 80.;
+            let wire = pin("r1.2").lerp(pin("red.A"), 0.5);
+            // A ground symbol is beside its pin, and one for 5 V stands above it.
+            let ground = pin("red.K") + vec2(18., 12.) * step;
+            let power = pin("uno.5V") + vec2(-15., -16.) * step;
+            for at in [name, wire, ground, power] {
+                click(&mut app, &ctx, at);
+                frame(&mut app, &ctx, vec![]);
+                assert_eq!(app.panes.layout.left, open, "{at} while running: {running}");
+                assert_ne!((open, app.panes.section), (true, 1), "{at} while running: {running}");
+            }
+        }
+    }
+    // Where it is open, a click still shows the part there.
+    app.monitor.sample.ready = false;
+    frame(&mut app, &ctx, vec![]);
+    (app.panes.layout.left, app.panes.section) = (true, 1);
+    frame(&mut app, &ctx, vec![]);
+    let at = label(&mut app);
+    click(&mut app, &ctx, at);
+    assert!(dialog_labels(&mut app, &ctx).contains("INPUT_PULLUP"));
+}
+
+#[test]
 fn live_inspector_switches_views_and_preserves_contact_state_on_inspection() {
     let (_fixture, mut app, ctx) = desktop();
     app.new_project("RGB");

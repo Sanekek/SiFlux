@@ -96,7 +96,6 @@ fn wire_toggle_rename_delete_undo_and_invalid_edit() {
     remove(&mut g, "R1", None);
     assert!(g["layout"].get("R1").is_none());
 }
-
 #[test]
 fn redo_repeats_what_undo_took_back_until_the_next_change() {
     let (mut c, mut g) = setup();
@@ -146,7 +145,7 @@ fn group_drag_preview_cancel_and_one_step_undo() {
     assert_eq!(g, original);
     let preview = &c.preview.as_ref().unwrap().diagram;
     assert_eq!(preview.parts["r1"].mid, pos2(800., 120.));
-    assert_eq!(preview.parts["r2"].mid, pos2(800., 250.));
+    assert_eq!(preview.parts["r2"].mid, pos2(800., 260.));
     assert_eq!(preview.parts["r1"].angle, 90);
     c.cancel();
     assert!(c.preview.is_none() && c.undo.is_empty());
@@ -173,7 +172,7 @@ fn editing_legacy_labels_and_copying_a_connected_group() {
     assert_eq!(g, saved);
     c.select(Selection::from(["red".into()]));
     c.change_value(&mut g, "LED", "Green");
-    assert_eq!(c.diagram.parts["red"].caption, "red  Green");
+    assert_eq!(c.info["components"]["red"]["value"]["color"], "green");
     c.select(Selection::from(["r1".into(), "red".into(), "uno".into()]));
     c.execute(&mut g, Command::Rotate);
     let before = g.clone();

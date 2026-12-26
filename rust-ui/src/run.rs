@@ -377,6 +377,7 @@ impl Monitor {
         let m = replay(slow)?;
         self.reset_run();
         self.finish(json!({"measurement":m}));
+        self.show = true;
         Ok(())
     }
     fn finish(&mut self, mut value: Value) {
@@ -385,7 +386,8 @@ impl Monitor {
         if value["measurement"].is_object() {
             self.analyzer.measurement(&value["measurement"]);
         }
-        self.show = true;
+        // Only a failure opens the output by itself. The user may have closed it during the run.
+        self.show |= self.analyzer.failed && !self.cancelled;
         if value["error"].is_string() || value["probe"].is_object() {
             self.tab = 0;
         } else if value["measurement"].is_object() {
@@ -915,4 +917,19 @@ fn high_and_uart_pins_do_not_overlap_panel_controls() {
     assert_eq!(contacts.command(), (1u128 << 71) | 14);
     contacts.stop = true;
     assert_eq!(contacts.command(), 1);
+}
+
+#[test]
+fn only_a_failure_opens_the_closed_output() {
+    let mut monitor = Monitor::initial(true);
+    for (cancelled, result, opens) in [
+        (false, json!({"probe":{}}), false),
+        (false, json!({"measurement":{}}), false),
+        (true, json!({"error":"cancelled"}), false),
+        (false, json!({"error":"Build failed"}), true),
+    ] {
+        (monitor.show, monitor.cancelled) = (false, cancelled);
+        monitor.finish(result);
+        assert_eq!(monitor.show, opens, "{}", monitor.data);
+    }
 }

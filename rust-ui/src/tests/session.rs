@@ -235,3 +235,26 @@ fn an_unreadable_draft_is_kept_and_does_not_stop_the_start() {
     }
     assert_eq!(fixture.app().notice, "Ready");
 }
+
+#[test]
+fn a_project_opens_with_a_fitting_panel_and_keeps_the_one_in_use() {
+    let (fixture, mut app, ctx) = desktop();
+    app.new_project("RGB");
+    assert_eq!((app.wiring, app.panes.section), (true, 0));
+    app.save(Some("Lights")).unwrap();
+    app.wiring = false;
+    app.save_session().unwrap();
+    drop(app);
+    let mut app = fixture.app();
+    assert_eq!((app.wiring, app.panes.section), (false, 2), "its code opens with the files");
+
+    // Another program changes the circuit.
+    app.panes.section = crate::shell::LIBRARIES;
+    let file = fixture.root().join("Lights").join("circuit.json");
+    let mut graph: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    graph["layout"]["r1"] = json!([1000, 1000]);
+    fs::write(&file, graph.to_string()).unwrap();
+    come_back(&mut app, &ctx);
+    assert_eq!(app.project.graph.as_ref().unwrap()["layout"]["r1"], json!([1000, 1000]));
+    assert_eq!(app.panes.section, crate::shell::LIBRARIES);
+}

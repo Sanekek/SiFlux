@@ -459,7 +459,7 @@ mod tests {
 
     fn project() -> Project {
         let mut project = Project::new("Circuit");
-        project.graph = Some(json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[61,37]},"wires":[]}));
+        project.graph = Some(json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[60,30]},"wires":[]}));
         project
     }
 

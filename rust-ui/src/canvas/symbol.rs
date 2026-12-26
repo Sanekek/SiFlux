@@ -270,6 +270,8 @@ pub struct State {
     /// Shines, sounds, turns or detects. A contact is closed.
     pub lit: bool,
     pub tint: Color32,
+    /// For its lines.
+    pub ink: Color32,
     /// From 0 at the lowest level to 1 at the highest.
     pub setting: Option<f32>,
     /// Which of red, green and blue shine.
@@ -294,6 +296,7 @@ impl Default for State {
         Self {
             lit: false,
             tint: rgb(0xeb9388),
+            ink: rgb(0xe1e3e6),
             setting: None,
             colors: [false; 3],
             degrees: 90.,
@@ -393,14 +396,14 @@ pub fn draw(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, state: State) 
     paint(p, mid, kind, z, deg, lead(kind), state);
 }
 fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state: State) {
-    let State { lit, tint, setting, colors, degrees, grid, modules, screen } = state;
+    let State { lit, tint, ink, setting, colors, degrees, grid, modules, screen } = state;
     let point = |x: f32, y: f32| mid + rotate(vec2(x, y), deg) * z;
     let highlight = lit
         && (matches!(
             kind,
             "Buzzer" | "Potentiometer" | "Photoresistor" | "Thermistor" | "Relay" | "DC motor" | "Servo"
         ) || kind.ends_with(" sensor"));
-    let ink = Stroke::new(2.2 * z, if highlight { rgb(0x48d4be) } else { rgb(0xe1e3e6) });
+    let ink = Stroke::new(2.2 * z, if highlight { rgb(0x48d4be) } else { ink });
     let line = |x, y, u, v| {
         p.line_segment([point(x, y), point(u, v)], ink);
     };

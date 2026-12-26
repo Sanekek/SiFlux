@@ -115,27 +115,45 @@ impl Part {
             return part;
         }
         // Labels show the reference designator and any value, never the
-        // descriptive part name: SW1, GND1, R1 220 Ω, LED1 Red.
+        // descriptive part name: SW1, GND1, R1 220 Ω. An LED itself shows its color.
         let caption = match kind {
-            "Junction" => String::new(),
+            "Junction" | "LED" => String::new(),
             _ => property(kind).map(|q| q.display(comp)).unwrap_or_default(),
         };
         part.caption = if caption.is_empty() { id.into() } else { format!("{id}  {caption}") };
         // A 14 px monospace advance, in 1/64 px. Using a stable metric
         // keeps wire paths independent of display scale and zoom.
         const ADVANCE: f32 = 537. / 64.;
-        let width = part.caption.chars().count() as f32 * ADVANCE + 4.;
+        let width = |text: &str| text.chars().count() as f32 * ADVANCE;
         // The terminals of a display are at one end of it.
         let center = if display.is_some() { bounds.center() } else { mid };
-        let left = if angle.is_multiple_of(180) == matches!(kind, "Ground" | symbol::OLED) {
-            pos2(if angle == 270 { bounds.left() - width - 7. } else { bounds.right() + 7. }, center.y - 10.)
+        if angle.is_multiple_of(180) == matches!(kind, "Ground" | symbol::OLED) {
+            // Beside the part, the value is below the name, and both start or end at the part.
+            const LINE: f32 = 17.;
+            let left = angle == 270;
+            // These are thinner than their bounds.
+            let thin = if matches!(kind, "Resistor" | "Potentiometer" | "Fuse" | "Inductor") { 8. } else { 0. };
+            let start = if left { bounds.left() + thin - 6. } else { bounds.right() - thin + 6. };
+            let line = |text: &str, top: f32| {
+                let min = pos2(if left { start - width(text) } else { start }, center.y + top);
+                Rect::from_min_size(min, vec2(width(text), LINE))
+            };
+            part.name = line(id, if caption.is_empty() { -LINE / 2. } else { -LINE });
+            part.label = part.name;
+            if !caption.is_empty() {
+                part.value = line(&caption, 0.);
+                part.label = part.label.union(part.value);
+            }
+            part.label = part.label.expand2(vec2(2., 2.));
         } else {
-            pos2(center.x - width / 2., if angle == 180 { bounds.bottom() + 4. } else { bounds.top() - 25. })
-        };
-        part.label = Rect::from_min_size(left, vec2(width, 21.));
-        part.name = Rect::from_min_size(left + vec2(2., 0.), vec2(id.len() as f32 * ADVANCE, 21.));
-        if !caption.is_empty() {
-            part.value = Rect::from_min_max(part.name.right_top(), part.label.max - vec2(2., 0.));
+            let width = width(&part.caption) + 4.;
+            let top = if angle == 180 { bounds.bottom() + 4. } else { bounds.top() - 25. };
+            part.label = Rect::from_min_size(pos2(center.x - width / 2., top), vec2(width, 21.));
+            let left = part.label.min + vec2(2., 0.);
+            part.name = Rect::from_min_size(left, vec2(id.len() as f32 * ADVANCE, 21.));
+            if !caption.is_empty() {
+                part.value = Rect::from_min_max(part.name.right_top(), part.label.max - vec2(2., 0.));
+            }
         }
         part
     }
@@ -278,6 +296,29 @@ impl Diagram {
 }
 
 #[test]
+fn a_value_is_below_the_name_beside_a_part_and_after_it_above_one() {
+    for angle in [0, 90, 180, 270] {
+        let g = serde_json::json!({"version":2,"parts":{"uno":"Uno Rev3","R1":"Resistor","LED1":"LED"},
+            "layout":{"uno":[0,0],"R1":[400,40],"LED1":[700,40]},"rotations":{"R1":angle,"LED1":angle},"wires":[]});
+        let canvas = super::Canvas::load(&g).unwrap();
+        let part = &canvas.diagram.parts["R1"];
+        assert!(part.label.contains_rect(part.name) && part.label.contains_rect(part.value));
+        assert!(!part.name.shrink(0.1).intersects(part.value));
+        if angle % 180 == 0 {
+            assert_eq!(part.name.top(), part.value.top());
+        } else {
+            assert_eq!(part.name.bottom(), part.value.top());
+            assert_eq!(part.value.top(), part.mid.y);
+            let edges = |r: Rect| if angle == 90 { r.left() } else { r.right() };
+            assert_eq!(edges(part.name), edges(part.value));
+            assert_eq!(angle == 90, part.name.left() > part.mid.x);
+            assert!(part.names().all(|name| !name.intersects(part.label)));
+            assert_eq!(canvas.diagram.parts["LED1"].name.center().y, part.mid.y, "one line is in the middle");
+        }
+    }
+}
+
+#[test]
 fn rgb_reference() {
     let graph = crate::project::Project::new("RGB").graph.unwrap();
     let mut canvas = super::Canvas::load(&graph).unwrap();
@@ -286,22 +327,22 @@ fn rgb_reference() {
     // Compact Uno in fixtures/multi.json, successive elbow coordinates along alternating axes.
     // Symbols replace the wires without a path.
     let expected: &[Option<&[f32]>] = &[
-        Some(&[41., 136., 161., 416.]),
-        Some(&[41., 136.]),
+        Some(&[48., 108., 174., 420.]),
+        Some(&[48., 108., 174., 100.]),
         None,
         None,
-        Some(&[147., 162.]),
+        Some(&[157., 120.]),
         Some(&[]),
         None,
-        Some(&[25., 20., 432., 84.]),
+        Some(&[48., 234.5, 191., 160.]),
         None,
-        Some(&[613., 244., 451., 216.]),
+        Some(&[610., 248., 448., 220.]),
         None,
         None,
-        Some(&[447.5, 136.]),
+        Some(&[440.5, 120.]),
         Some(&[]),
-        Some(&[555., 110.]),
-        Some(&[208., 188.]),
+        Some(&[552., 108., 420.5, 100.]),
+        Some(&[208., 140.]),
         None,
     ];
     assert_eq!(canvas.routes.paths.len(), expected.len());
@@ -320,7 +361,7 @@ fn rgb_reference() {
         points.push(canvas.diagram.pins[b].0);
         assert_eq!(canvas.routes.paths[i], points, "{a} to {b}");
     }
-    assert_eq!(canvas.routes.branches, [("a.A".to_owned(), pos2(161., 136.))]);
+    assert_eq!(canvas.routes.branches, [("a.A".to_owned(), pos2(174., 108.))]);
 }
 
 #[test]
@@ -358,7 +399,7 @@ fn rgb_crossings_are_straight_and_clear_of_bends() {
             assert!(count <= 1, "{pair:?} and {:?} cross twice", d.wires[j]);
         }
     }
-    assert_eq!(crossings.len(), 2);
+    assert_eq!(crossings.len(), 4);
 }
 
 #[test]

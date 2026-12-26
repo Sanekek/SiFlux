@@ -102,7 +102,6 @@ pub struct Canvas {
     circuit: circuit::Circuit,
     live: live::State,
     inspector: live::Inspector,
-    pub show_inspector: bool,
     pub inspector_visible: bool,
     pub diff_available: bool,
     pub show_diff: bool,
@@ -141,6 +140,9 @@ pub struct Canvas {
     pub called: Vec<String>,
     /// Where the pointer was over the wiring in the last frame.
     over: Option<(Pos2, f32)>,
+    /// The part under the pointer that a click selects.
+    pointed: Option<String>,
+    glide: apart::Glide,
     reveal: bool,
     /// Whether all parts were in sight in the last frame.
     whole: bool,
@@ -150,7 +152,6 @@ pub struct Canvas {
     pin_accent: Option<(String, f64)>,
     pub command: Option<Command>,
     pasted: bool,
-    pub show_library: bool,
     /// Whether the library was drawn beside the wiring in this frame.
     library_shown: bool,
     /// Puts the keys in the search of the library.
@@ -236,8 +237,10 @@ fn input_mode(v: &Value) -> (&'static str, &'static str) {
 fn driven_high(sample: Sample, pin: u64) -> bool {
     sample.levels & sample.outputs & (1 << pin) != 0
 }
+/// Between the points of the grid.
+const GRID: f32 = 20.;
 fn snap(p: Vec2, free: bool) -> Vec2 {
-    if free { p.round() } else { (p / 20.).round() * 20. }
+    if free { p.round() } else { (p / GRID).round() * GRID }
 }
 fn origin(g: &Value, id: &str) -> Vec2 {
     let l = &g["layout"][id];
@@ -337,6 +340,14 @@ impl Canvas {
     #[cfg(test)]
     pub fn settle_routes(&mut self) {
         while self.routes.advance(&self.diagram) {}
+    }
+    #[cfg(test)]
+    pub fn pin_at(&self, pin: &str) -> Pos2 {
+        self.diagram.pins[pin].0
+    }
+    #[cfg(test)]
+    pub fn board_size(&self) -> Vec2 {
+        self.diagram.parts["uno"].bounds.size()
     }
     #[cfg(test)]
     pub fn routed(&self) -> bool {
@@ -449,7 +460,6 @@ impl Canvas {
             self.selected = ids;
             self.field = None;
             self.level = None;
-            self.show_library = !self.selected.is_empty();
         }
         self.circuit.select();
         self.error.clear();
@@ -1568,6 +1578,12 @@ impl Canvas {
             self.trace = trace;
         }
         self.over = response.hover_pos().map(|pt| (view.local(pt), view.z));
+        let still = self.gesture.is_none() && self.pending.is_none() && self.placement.is_none();
+        self.pointed = self
+            .over
+            .filter(|(pt, _)| !locked && still && self.diagram.hit(*pt).is_none())
+            .and_then(|(pt, _)| self.diagram.body(pt));
+        self.glide(ui.ctx());
         let hovered = self.render(
             &p,
             view,

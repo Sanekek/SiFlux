@@ -99,7 +99,7 @@ impl View {
         let center = self.zero;
         let z = self.z;
         p.rect_filled(bounds, 0., PAPER);
-        let grid = 20. * z * (3. / (20. * z)).ceil();
+        let grid = GRID * z * (3. / (GRID * z)).ceil();
         let scale = p.ctx().pixels_per_point();
         if grid * scale <= 512. && bounds.is_finite() {
             let (texture, period) = grid_tile(p.ctx(), grid, scale);
@@ -136,25 +136,29 @@ impl View {
 enum Net {
     Ground,
     Power,
+    /// 3.3 V
+    LowPower,
     Signal(usize),
 }
 
 impl Net {
     fn color(self) -> Color32 {
         match self {
-            Self::Ground => rgb(0x939ca6),
+            Self::Ground => rgb(0x70767d),
             Self::Power => rgb(0xff5050),
+            Self::LowPower => rgb(0xc94444),
             Self::Signal(i) => {
+                // Darker than parts and their texts, so those stand out.
                 const PALETTE: [u32; 16] = [
-                    0x8bb6db, 0xd5b887, 0xc48fd6, 0x88bf9c, 0xd39ab9, 0x80bfc3, 0xd5a187, 0xb3bf83, 0x918ddc,
-                    0xdcd890, 0xf5b9f5, 0x91e191, 0xa5f5d7, 0xf5f5c3, 0x7d7da5, 0xb97d7d,
+                    0x5d88a6, 0xa7875a, 0x875c92, 0x4a7257, 0xa15e7c, 0x4c7478, 0x7e6348, 0x82906c, 0x6064a2,
+                    0x8f904e, 0xa480a3, 0x5d915e, 0x60988b, 0x9e8a7a, 0x636687, 0x956464,
                 ];
                 if let Some(&color) = PALETTE.get(i) {
                     return rgb(color);
                 }
                 // Spread larger plans across the hue wheel, leaving red for power.
                 let hue = (36 + 2 * (i * 53 % 137)) as f32 / 360.;
-                let (saturation, value) = if i.is_multiple_of(2) { (0.57, 0.62) } else { (0.46, 0.49) };
+                let (saturation, value) = if i.is_multiple_of(2) { (0.57, 0.3) } else { (0.5, 0.25) };
                 ecolor::Hsva::new(hue, saturation, value, 1.).into()
             }
         }
@@ -234,7 +238,8 @@ impl WireColors {
     fn rail(pin: &str) -> Option<Net> {
         match pin {
             "uno.GND" => Some(Net::Ground),
-            "uno.5V" | "uno.3V3" => Some(Net::Power),
+            "uno.5V" => Some(Net::Power),
+            "uno.3V3" => Some(Net::LowPower),
             _ => None,
         }
     }
@@ -291,6 +296,8 @@ impl WireColors {
 const HIGHLIGHT_HUE_SHIFT: f32 = 16.;
 /// What the highlight mode takes from the light of all that is not connected.
 const DARK: f32 = 0.86;
+/// How much a part without a wire shows.
+const LOOSE: f32 = 0.45;
 
 /// A painter for things that are in the dark by this share.
 pub(super) fn darker(p: &Painter, shade: f32) -> Painter {
@@ -402,17 +409,62 @@ pub(super) fn symbol_state(info: &Value, id: &str, live: Option<Live>) -> symbol
     symbol::State { lit, setting, colors, degrees, modules, screen, ..idle }
 }
 
-/// Dims what is below a part that is held over others.
-fn veil(p: &Painter, view: View, part: &geometry::Part) {
-    p.rect_filled(view.rect(part.body().expand(4.)), 4. * view.z, PAPER.gamma_multiply(0.8));
+/// Whether the symbol itself shows which pin is which, or both pins do the same.
+fn explains_itself(kind: &str) -> bool {
+    matches!(
+        kind,
+        "Resistor"
+            | "Capacitor"
+            | "Inductor"
+            | "Photoresistor"
+            | "Thermistor"
+            | "Fuse"
+            | "Pushbutton"
+            | "Switch"
+            | "Limit switch"
+            | "Reed switch"
+            | "Tilt switch"
+            | "LED"
+            | "Diode"
+            | "Schottky diode"
+            | "Zener diode"
+    )
 }
 
-/// Around the place where a part lands, or where it stays if there is no room.
-fn place_frame(p: &Painter, view: View, part: &geometry::Part, free: bool) {
-    let color = if free { SIM } else { review::REMOVED };
-    let edge = Stroke::new((1.5 * view.z).max(1.), color.gamma_multiply(0.8));
-    let r = view.rect(part.body().expand2(vec2(7., 5.)));
-    p.rect(r, 4. * view.z, color.gamma_multiply(0.1), edge, StrokeKind::Middle);
+/// The place of a part that is selected or pointed at. Its name stays outside.
+fn frame(part: &geometry::Part) -> Rect {
+    Rect::from_min_max(part.bounds.min - vec2(7., 4.), part.bounds.max + vec2(7., 6.))
+}
+
+/// The light copy of a part at the pointer that lands `far` from there, or nowhere.
+fn held_copy(p: &Painter, view: View, id: &str, part: &geometry::Part, far: Option<f32>) {
+    // Close by, the part itself is enough.
+    let opacity = far.map_or(0.95, |far| ((far - 30.) / 30.).clamp(0., 0.8));
+    if opacity == 0. {
+        return;
+    }
+    let mut p = p.clone();
+    p.multiply_opacity(opacity);
+    let (z, kind) = (view.z, part.kind.as_str());
+    let (ink, edge) = if far.is_some() { (SELECTED_INK, SELECTED) } else { (review::REMOVED, review::REMOVED) };
+    p.rect_stroke(
+        view.rect(frame(part)),
+        0.,
+        Stroke::new(z.max(1.), edge.gamma_multiply(0.55)),
+        StrokeKind::Middle,
+    );
+    if id == "uno" || symbol::display_bounds(kind, None).is_some() {
+        // These would cover what is below them.
+        let body =
+            if id == "uno" { part.bounds.shrink2(rotate(vec2(18., 0.), part.angle).abs()) } else { part.bounds };
+        p.rect_stroke(view.rect(body), 0., Stroke::new(1.6 * z, ink), StrokeKind::Middle);
+    } else if kind != "Junction" {
+        let state = symbol::State { ink, tint: ink, ..part.idle.to_state() };
+        symbol::draw(&p, view.point(part.mid), kind, z, part.angle, state);
+    }
+    for (_, (at, _)) in &part.pins {
+        p.circle_filled(view.point(*at), 3.6 * z, ink);
+    }
 }
 
 impl Canvas {
@@ -444,6 +496,14 @@ impl Canvas {
         let bright = |color: Color32| color.lerp_to_gamma(Color32::WHITE, 0.32);
         // From the dark to full light.
         let lit = |color: Color32, glow: f32| dim(color).lerp_to_gamma(bright(color), glow);
+        // Below everything, so what is selected stays clear.
+        let selecting = pointer.and_then(|pt| match self.gesture {
+            Some(Gesture::Box { start, .. }) => Some(view.rect(Rect::from_two_pos(start, pt))),
+            _ => None,
+        });
+        if let Some(area) = selecting {
+            p.rect_filled(area, 0., SELECTED_FILL.gamma_multiply(0.25));
+        }
         // Paint ordinary wires before highlights. The old layer only shows removals.
         for highlight in [false, true] {
             if ghosts && !highlight {
@@ -576,25 +636,60 @@ impl Canvas {
         let dim_text =
             |color: Color32, shade: f32| if shade > 0. { color.gamma_multiply(1. - DARK * shade) } else { color };
         let part_pad = if live.is_some() { 60_f32.max(20. / z) } else { 60. };
-        // While parts are held over others, those in the drawing show where they land.
-        let held = self.preview.as_ref().filter(|shown| !shown.held.is_empty());
-        let lands = |id: &String| held.is_some() && self.selected.contains(id);
-        let shown = diagram.parts.iter().map(|(id, part)| (id, part, lands(id), false));
-        let above = held.into_iter().flat_map(|shown| &shown.held).map(|(id, part)| (id, part, false, true));
-        let shown = shown.chain(above);
-        let mut faded = p.clone();
-        faded.set_opacity(0.45);
-        for (id, part, ghost, above) in shown {
+        // The part that is being placed stands where it lands.
+        let aim = self.placement.as_ref().and_then(|new| Some((new.aim?, new.part.as_ref()?)));
+        let placed = aim.and_then(|((_, landing), (id, _, part))| Some((id, tidy::shifted(part, landing?))));
+        let chosen = |id: &String| live.is_none() && aim.is_none() && self.selected.contains(id);
+        let copies = || {
+            if let Some(shown) = &self.preview {
+                let far = shown.landing.map(|landing| (landing - shown.motion.0).length());
+                shown.held.iter().for_each(|(id, part)| held_copy(p, view, id, part, far));
+            }
+            if let Some(((at, landing), (id, _, part))) = aim
+                && landing != Some(at)
+            {
+                let far = landing.map(|landing| (landing - at).length());
+                held_copy(p, view, id, &tidy::shifted(part, at), far);
+            }
+        };
+        // Selected parts are above all others, and copies between them.
+        let (above, below): (Vec<_>, Vec<_>) = diagram.parts.iter().partition(|(id, _)| chosen(id));
+        let above = above.into_iter().chain(placed.as_ref().map(|(id, part)| (*id, part)));
+        let above = above.map(|(id, part)| Some((id, part, true)));
+        let below = below.into_iter().map(|(id, part)| Some((id, part, false)));
+        for item in below.chain([None]).chain(above) {
+            let Some((id, part, selected)) = item else {
+                copies();
+                continue;
+            };
+            // On its way to another place.
+            let gliding = (selected && self.glide.off != Vec2::ZERO).then(|| tidy::shifted(part, self.glide.off));
+            let part = gliding.as_ref().unwrap_or(part);
             if !local_view.intersects(part.body().expand(part_pad)) {
                 continue;
             }
-            let bright_parts = if ghost { &faded } else { bright_parts };
-            if above {
-                veil(p, view, part);
-            }
-            if ghost {
-                place_frame(p, view, part, held.is_some_and(|shown| shown.landing.is_some()));
-            }
+            let pointed = self.pointed.as_ref() == Some(id);
+            // How blue its lines and texts are.
+            let blue = if selected {
+                1.
+            } else if pointed {
+                0.5
+            } else {
+                0.
+            };
+            // Parts without any wire stay in the background until someone turns to them.
+            let loose = id != "uno"
+                && overlay.is_none()
+                && !part
+                    .pins
+                    .iter()
+                    .any(|(pin, _)| self.colors.pins.contains_key(pin) || self.pending.as_ref() == Some(pin));
+            let faint = loose.then(|| {
+                let mut p = bright_parts.clone();
+                p.multiply_opacity(LOOSE + (1. - LOOSE) * blue);
+                p
+            });
+            let bright_parts = faint.as_ref().unwrap_or(bright_parts);
             let part_shade = trace.shade_of(id);
             let part_painter = darker(bright_parts, part_shade);
             let p = &part_painter;
@@ -635,16 +730,17 @@ impl Canvas {
                 let edge = Stroke::new(1.6 * z, TEAL.gamma_multiply(0.7 * called));
                 p.rect(r, 4. * z, TEAL.gamma_multiply(0.1 * called), edge, StrokeKind::Middle);
             }
-            if live.is_none() && !ghost && self.selected.contains(id) {
-                let r =
-                    view.rect(Rect::from_min_max(part.bounds.min - vec2(7., 5.), part.bounds.max + vec2(7., 6.)));
-                p.rect_filled(r, 0., Color32::from_rgba_unmultiplied(159, 190, 212, 14));
-                p.extend(Shape::dashed_line(
-                    &[r.min, r.right_top(), r.max, r.left_bottom(), r.min],
-                    Stroke::new(z, rgb(0x8da8ba)),
-                    4. * z,
-                    2. * z,
-                ));
+            let line = |color: Color32| color.lerp_to_gamma(SELECTED_SYMBOL, blue);
+            let name_ink = NAME.lerp_to_gamma(SELECTED_INK, blue);
+            let pin_ink = PIN.lerp_to_gamma(SELECTED_INK.lerp_to_gamma(PAPER, 0.22), blue);
+            let detail_ink = DETAIL.lerp_to_gamma(SELECTED_INK.lerp_to_gamma(PAPER, 0.25), blue);
+            if selected {
+                let edge = Stroke::new((1.5 * z).max(1.5), SELECTED);
+                let fill = SELECTED_FILL.gamma_multiply(0.4);
+                p.rect(view.rect(frame(part)), 0., fill, edge, StrokeKind::Middle);
+            } else if pointed {
+                let edge = Stroke::new(z.max(1.), SELECTED.gamma_multiply(0.55));
+                p.rect_stroke(view.rect(frame(part)), 0., edge, StrokeKind::Middle);
             }
             let mut state = if live.is_some() {
                 symbol_state(&self.info, id, live)
@@ -660,10 +756,11 @@ impl Canvas {
             {
                 state = symbol::State { tint: state.tint, grid: state.grid, ..shown };
             }
+            state.ink = line(state.ink);
             let uno = id == "uno";
             let compact = uno && (diagram.compact || self.info["graph"]["version"] == 2);
             if compact {
-                board::draw(p, view, part, kind);
+                board::draw(p, view, part, kind, blue);
             } else if kind != "Junction" {
                 symbol::draw(p, mid, if uno { "kit" } else { kind }, z, part.angle, state);
             }
@@ -691,15 +788,28 @@ impl Canvas {
                 }
             }
             if !uno && (readable || live.is_some() && z >= 0.43) {
-                text(
-                    bright_parts,
-                    view.point(part.label.center()),
-                    Align2::CENTER_CENTER,
-                    if readable { &part.caption } else { id },
-                    (14. * z).max(if live.is_some() { 10. } else { 0. }),
-                    dim_text(rgb(0xedeef0), part_shade),
-                );
+                let font = FontId::monospace((14. * z).max(if live.is_some() { 10. } else { 0. }));
+                let value = part.caption.strip_prefix(id.as_str()).filter(|_| readable).unwrap_or_default();
+                let write = |middle: Pos2, words: &[(&str, Color32)]| {
+                    let mut line = text::LayoutJob::default();
+                    for (text, ink) in words {
+                        let format = TextFormat::simple(font.clone(), dim_text(*ink, part_shade));
+                        line.append(text, 0., format);
+                    }
+                    let galley = bright_parts.layout_job(line);
+                    bright_parts.galley(view.point(middle) - galley.size() / 2., galley, name_ink);
+                };
+                if part.value.top() > part.name.top() {
+                    write(part.name.center(), &[(id, name_ink)]);
+                    if !value.is_empty() {
+                        write(part.value.center(), &[(value.trim_start(), detail_ink)]);
+                    }
+                } else {
+                    write(part.label.center(), &[(id, name_ink), (value, detail_ink)]);
+                }
             }
+            // Up close, all pins have their names.
+            let named = if explains_itself(kind) { ((z - 1.4) * 5.).clamp(0., 1.) } else { 1. };
             for (name, (at, out)) in &part.pins {
                 // The pins of the board show which of them are meant.
                 let pin_shade = if uno { part_shade.max(trace.shade_of_pin(name)) } else { part_shade };
@@ -715,10 +825,10 @@ impl Canvas {
                 {
                     net.color()
                 } else {
-                    rgb(0xd3d6da)
+                    line(rgb(0xd3d6da))
                 };
                 if uno {
-                    p.line_segment([pt, pt - *out * 18. * z], Stroke::new(2. * z, rgb(0xdadddf)));
+                    p.line_segment([pt, pt - *out * 18. * z], Stroke::new(2. * z, line(rgb(0xdadddf))));
                 }
                 if chosen || !ghosts && self.colors.pins.contains_key(name) {
                     p.circle_filled(pt, 3.6 * z, color);
@@ -748,6 +858,7 @@ impl Canvas {
                 }
                 if (readable || (live.is_some() || compact) && uno && z >= 0.43)
                     && !matches!(kind, "Ground" | "Junction")
+                    && named > 0.
                 {
                     let label = name.split('.').next_back().unwrap_or_default();
                     let shift = if uno {
@@ -759,16 +870,15 @@ impl Canvas {
                     } else {
                         geometry::name_shift(label, *out)
                     };
-                    let small = uno && part.angle % 180 != 0
-                        || matches!(kind, symbol::MATRIX | symbol::OLED | symbol::LCD);
+                    let small = uno || matches!(kind, symbol::MATRIX | symbol::OLED | symbol::LCD);
                     let size = if small { 12. } else { 14. };
                     let ink = dim_text(
                         if added {
                             TEAL
                         } else if uno {
-                            rgb(0xe3e5e8)
+                            if supply::RAILS.contains(&label) { name_ink } else { pin_ink }
                         } else {
-                            rgb(0xbdc1c6)
+                            detail_ink
                         },
                         pin_shade,
                     );
@@ -777,26 +887,30 @@ impl Canvas {
                         && compact
                     {
                         let angle = if part.angle % 180 == 0 { 0. } else { -std::f32::consts::FRAC_PI_2 };
-                        let size = (14. * z).max(9.).min(24. * z);
+                        let size = (12. * z).max(9.).min(24. * z);
                         let name = diagram.pin_names.get(label).map(String::as_str).unwrap_or(label);
                         let mut words = text::LayoutJob::default();
                         words.append(name, 0., TextFormat::simple(FontId::monospace(size), ink));
                         if name != label {
                             // Sketches and examples use either name. Both must fit inside the board.
-                            let small = FontId::monospace(size * if name.len() > 2 { 0.6 } else { 0.7 });
+                            let small = FontId::monospace(size * if name.len() > 2 { 0.7 } else { 0.8 });
                             let format = TextFormat {
                                 valign: Align::Center,
                                 ..TextFormat::simple(small, ink.gamma_multiply(0.6))
                             };
                             words.append(label, 3. * z, format);
                         }
-                        let galley = bright_parts.layout_job(words);
+                        let mut galley = bright_parts.layout_job(words);
+                        // Far away, both names would run into those on the other side of the board.
+                        if name != label && galley.size().x > 78. * z {
+                            galley = bright_parts.layout_no_wrap(name.to_owned(), FontId::monospace(size), ink);
+                        }
                         let start = pt + shift * z - emath::Rot2::from_angle(angle) * galley.size() * 0.5;
                         bright_parts.add(epaint::TextShape::new(start, galley, ink).with_angle(angle));
                         continue;
                     }
                     let size = (size * z).max(if live.is_some() && uno { 9. } else { 0. });
-                    let ink = ink.gamma_multiply(0.804);
+                    let ink = ink.gamma_multiply(named);
                     if matches!(kind, symbol::MATRIX | symbol::LCD) && out.x == 0. {
                         // Side by side, these names have no room.
                         symbol::turned_text(
@@ -813,34 +927,20 @@ impl Canvas {
                 }
             }
         }
-        if let Some(placement) = &self.placement {
-            let draw = |at: Vec2, opacity: f32| {
-                let mut ghost = p.clone();
-                ghost.set_opacity(opacity);
-                let state = symbol::State::idle(placement.value.as_ref());
-                symbol::draw(&ghost, view.point(at.to_pos2()), &placement.kind, z, placement.angle, state);
-            };
-            if let Some((at, landing)) = placement.aim {
-                if landing != Some(at)
-                    && let Some((_, _, part)) = &placement.part
-                {
-                    veil(p, view, &tidy::shifted(part, at));
-                    place_frame(p, view, &tidy::shifted(part, landing.unwrap_or(at)), landing.is_some());
-                    if let Some(landing) = landing {
-                        draw(landing, 0.45);
-                    }
-                }
-                draw(at, 0.8);
-            }
-        } else if let Some(pt) = pointer {
-            if let Some(Gesture::Box { start, .. }) = self.gesture {
-                p.rect(
-                    view.rect(Rect::from_two_pos(start, pt)),
-                    0.,
-                    Color32::from_rgba_unmultiplied(115, 180, 225, 36),
-                    Stroke::new(1_f32, rgb(0x98cbe8)),
-                    StrokeKind::Middle,
-                );
+        // Around all parts that move together, also those that are out of sight.
+        if live.is_none()
+            && aim.is_none()
+            && self.selected.len() > 1
+            && !matches!(self.gesture, Some(Gesture::Box { .. }))
+        {
+            let parts = self.selected.iter().filter_map(|id| diagram.parts.get(id));
+            let area = parts.map(|part| frame(part).union(part.body())).fold(Rect::NOTHING, Rect::union);
+            let edge = Stroke::new(z.max(1.), SELECTED.gamma_multiply(0.35));
+            p.rect_stroke(view.rect(area.translate(self.glide.off).expand(8.)), 0., edge, StrokeKind::Middle);
+        }
+        if self.placement.is_none() && pointer.is_some() {
+            if let Some(area) = selecting {
+                p.rect_stroke(area, 0., Stroke::new(1_f32, SELECTING), StrokeKind::Middle);
             } else if hovered.is_some() && self.gesture.is_none() {
                 p.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
@@ -857,7 +957,7 @@ fn signal_colors_follow_branches_and_survive_unrelated_edits() {
     let color = |pin| colors.preview(pin, None);
     assert_eq!(color("uno.D2"), color("pull.2"));
     assert_ne!(color("uno.D2"), color("uno.D3"));
-    assert_eq!(color("a.B"), rgb(0x939ca6));
+    assert_eq!(color("a.B"), rgb(0x70767d));
     assert_eq!(color("pull.1"), rgb(0xff5050));
 
     let first = WireColors::default().updated(&json!({"nets":[["z.1", "uno.D3"]]}));
@@ -917,4 +1017,276 @@ fn a_signal_keeps_its_color_through_resistors_but_not_to_another_board_pin() {
     // No board pin at all.
     let c = colors(json!([["r.1", "x.A"], ["r.2", "y.A"]]), &[("r", "Resistor")]);
     assert_eq!(c.of("x.A"), c.of("y.A"));
+}
+
+#[test]
+fn selected_parts_have_a_frame_each_and_one_around_them() {
+    let g = json!({"version":2,"parts":{"uno":"Uno Rev3","R1":"Resistor","R2":"Resistor","R3":"Resistor"},
+        "layout":{"uno":[0,0],"R1":[400,40],"R2":[400,2000],"R3":[600,40]},"wires":[]});
+    let mut c = Canvas::load(&g).unwrap();
+    // R2 is out of sight.
+    let view = View { bounds: Rect::from_min_size(Pos2::ZERO, vec2(900., 600.)), z: 1., zero: Pos2::ZERO };
+    let frames = |c: &Canvas| -> Vec<_> {
+        let output = Context::default().run(RawInput::default(), |ctx| {
+            c.render(&ctx.debug_painter(), view, None, None, None);
+        });
+        let shapes = output.shapes.into_iter().filter_map(|s| match s.shape {
+            Shape::Rect(r) if r.stroke.color == SELECTED || r.stroke.color == SELECTED.gamma_multiply(0.35) => {
+                Some(r)
+            }
+            _ => None,
+        });
+        shapes.map(|r| (r.rect, r.fill.a() > 0)).collect()
+    };
+    assert_eq!(frames(&c), []);
+    c.select(Selection::from(["R1".into()]));
+    assert_eq!(frames(&c), [(frame(&c.diagram.parts["R1"]), true)]);
+    c.select(Selection::from(["R1".into(), "R2".into()]));
+    let [one, (all, false)] = frames(&c)[..] else { panic!("{:?}", frames(&c)) };
+    assert_eq!(one, (frame(&c.diagram.parts["R1"]), true));
+    assert!(["R1", "R2"].iter().all(|id| all.contains_rect(c.diagram.parts[*id].body())));
+    // The area that selects them is enough while it is drawn.
+    c.gesture = Some(Gesture::Box { start: Pos2::ZERO, base: Selection::new() });
+    assert_eq!(frames(&c), [one]);
+}
+
+#[test]
+fn only_a_part_that_a_click_would_select_is_outlined() {
+    let g = json!({"version":2,"parts":{"uno":"Uno Rev3","R1":"Resistor"},
+        "layout":{"uno":[0,0],"R1":[400,40]},"wires":[]});
+    let mut c = Canvas::load(&g).unwrap();
+    let mut g = c.info["graph"].clone();
+    let ctx = Context::default();
+    let mut at = |c: &mut Canvas, pt: Pos2, locked: bool| {
+        for _ in 0..2 {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200., 800.))),
+                events: vec![Event::PointerMoved(pt)],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                CentralPanel::default()
+                    .show(ctx, |ui| c.draw(ui, &mut g, Default::default(), locked, &mut Default::default()));
+            });
+        }
+        c.pointed.clone()
+    };
+    at(&mut c, Pos2::ZERO, false);
+    let [left, right] = ["R1.1", "R1.2"].map(|pin| c.test_pins[pin]);
+    let middle = left + (right - left) / 2.;
+    assert_eq!(at(&mut c, middle, false).as_deref(), Some("R1"));
+    assert_eq!(at(&mut c, middle, true), None);
+    assert_eq!(at(&mut c, left, false), None, "it starts a wire");
+    assert_eq!(at(&mut c, middle + vec2(0., 150.), false), None);
+    c.pending = Some("uno.D2".into());
+    assert_eq!(at(&mut c, middle, false), None);
+}
+
+#[test]
+fn pin_names_that_the_symbol_explains_show_only_up_close() {
+    let g = json!({"version":2,"parts":{"uno":"Uno Rev3","d":"LED","r":"Resistor","b":"Battery","m":"LED matrix"},
+        "layout":{"uno":[0,0],"d":[400,40],"r":[400,200],"b":[400,360],"m":[700,40]},"wires":[]});
+    let c = Canvas::load(&g).unwrap();
+    let shown = |z: f32| {
+        let view = View { bounds: Rect::EVERYTHING, z, zero: Pos2::ZERO };
+        let output = Context::default().run(RawInput::default(), |ctx| {
+            c.render(&ctx.debug_painter(), view, None, None, None);
+        });
+        let texts: BTreeSet<_> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        ["A", "K", "1", "2", "+", "DIN"].map(|name| texts.contains(name))
+    };
+    assert_eq!(shown(1.1), [false, false, false, false, true, true]);
+    assert_eq!(shown(1.7), [true; 6]);
+}
+
+#[test]
+fn supplies_of_the_board_are_brighter_than_its_other_pins() {
+    let g = json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[0,0]},"wires":[],
+        "board_slots":{"5V":1,"3V3":2,"GND":3,"D2":4,"A0":5}});
+    let c = Canvas::load(&g).unwrap();
+    let output = Context::default().run(RawInput::default(), |ctx| {
+        let view = View { bounds: Rect::EVERYTHING, z: 1., zero: Pos2::ZERO };
+        c.render(&ctx.debug_painter(), view, None, None, None);
+    });
+    let shown = |name: &str| {
+        let mut texts = output.shapes.iter().filter_map(|s| match &s.shape {
+            Shape::Text(text) if text.galley.text() == name => Some(text.galley.job.sections[0].format.color),
+            _ => None,
+        });
+        texts.next()
+    };
+    assert_eq!(["5V", "3V3", "GND", "D2", "A0"].map(shown), [NAME, NAME, NAME, PIN, PIN].map(Some));
+}
+
+#[test]
+fn a_part_that_is_pointed_at_is_half_as_blue_as_a_selected_one() {
+    let g = json!({"version":2,"parts":{"uno":"Uno Rev3","R1":"Resistor"},
+        "layout":{"uno":[0,0],"R1":[400,40]},"wires":[]});
+    let mut c = Canvas::load(&g).unwrap();
+    // More blue than red, in the name of the part and in its body.
+    let blue = |c: &Canvas| {
+        let view = View { bounds: Rect::EVERYTHING, z: 1., zero: Pos2::ZERO };
+        let output = Context::default().run(RawInput::default(), |ctx| {
+            c.render(&ctx.debug_painter(), view, None, None, None);
+        });
+        let more = |color: Color32| i32::from(color.b()) - i32::from(color.r());
+        let (mut name, mut body) = (0, 0);
+        for shape in output.shapes {
+            match shape.shape {
+                Shape::Text(text) if text.galley.text().starts_with("R1") => {
+                    name = more(text.galley.job.sections[0].format.color)
+                }
+                Shape::Rect(r) if r.rect.center() == c.diagram.parts["R1"].mid && r.stroke.width > 2. => {
+                    body = more(r.stroke.color)
+                }
+                _ => {}
+            }
+        }
+        [name, body]
+    };
+    let plain = blue(&c);
+    c.pointed = Some("R1".into());
+    let pointed = blue(&c);
+    c.select(Selection::from(["R1".into()]));
+    let selected = blue(&c);
+    assert!(
+        (0..2).all(|i| plain[i] + 10 < pointed[i] && pointed[i] + 10 < selected[i]),
+        "{plain:?} {pointed:?} {selected:?}"
+    );
+}
+
+#[test]
+fn a_part_over_others_is_drawn_where_it_lands_with_a_light_copy_at_the_pointer() {
+    let g = json!({"version":2,"parts":{"uno":"Uno Rev3","R1":"Resistor"},
+        "layout":{"uno":[0,0],"R1":[500,40]},"wires":[]});
+    let mut c = Canvas::load(&g).unwrap();
+    let view = View { bounds: Rect::EVERYTHING, z: 1., zero: Pos2::ZERO };
+    // The names of resistors, the frames of selected parts and the frames of copies with their color.
+    let drawn = |c: &Canvas| {
+        let output = Context::default().run(RawInput::default(), |ctx| {
+            c.render(&ctx.debug_painter(), view, None, None, None);
+        });
+        let (mut names, mut frames, mut copies) = (vec![], vec![], vec![]);
+        for shape in output.shapes {
+            match shape.shape {
+                Shape::Text(text) if text.galley.text().starts_with('R') => {
+                    names.push(text.galley.text()[..2].to_owned())
+                }
+                Shape::Rect(r) if r.stroke.color == SELECTED => frames.push(r.rect),
+                Shape::Rect(r) if r.stroke.width == 1. && r.fill.a() == 0 => {
+                    copies.push((r.rect, r.stroke.color.r() > r.stroke.color.b()))
+                }
+                _ => {}
+            }
+        }
+        (names, frames, copies)
+    };
+    c.select(Selection::from(["R1".into()]));
+    let over = c.diagram.parts["uno"].mid - c.diagram.parts["R1"].mid;
+    c.preview_drag(&g, (over, 0));
+    let shown = c.preview.as_ref().unwrap();
+    let (lands, held) = (frame(&shown.diagram.parts["R1"]), frame(&shown.held[0].1));
+    assert_eq!(drawn(&c), (vec!["R1".into()], vec![lands], vec![(held, false)]));
+    // Without room it stays, and the copy is red.
+    let stays = frame(&c.diagram.parts["R1"]);
+    let shown = c.preview.as_mut().unwrap();
+    (shown.landing, shown.diagram) = (None, c.diagram.clone());
+    assert_eq!(drawn(&c), (vec!["R1".into()], vec![stays], vec![(held, true)]));
+
+    // A new part does the same, and only it looks selected.
+    c.preview = None;
+    let part = c.sample("Resistor", None, 0, "R2");
+    let (at, landing) = (c.diagram.parts["uno"].mid.to_vec2(), vec2(500., 300.));
+    let [lands, held] = [landing, at].map(|at| frame(&part.as_ref().unwrap().2).translate(at));
+    let new = Placement {
+        kind: "Resistor".into(),
+        value: None,
+        angle: 0,
+        drag: false,
+        slot: None,
+        last: None,
+        part,
+        aim: Some((at, Some(landing))),
+    };
+    c.placement = Some(new);
+    assert_eq!(drawn(&c), (vec!["R1".into(), "R2".into()], vec![lands], vec![(held, false)]));
+    c.placement.as_mut().unwrap().aim = Some((at, None));
+    assert_eq!(drawn(&c), (vec!["R1".into()], vec![], vec![(held, true)]));
+}
+
+#[test]
+fn a_part_without_any_wire_is_dim_until_someone_turns_to_it() {
+    let g = json!({"version":2,"parts":{"uno":"Uno Rev3","R1":"Resistor","R2":"Resistor"},
+        "layout":{"uno":[0,0],"R1":[400,40],"R2":[400,200]},"wires":[["uno.D2","R2.1"]]});
+    let mut c = Canvas::load(&g).unwrap();
+    // How strong the names are, and the colors of a name and a value.
+    let names = |c: &Canvas| {
+        let view = View { bounds: Rect::EVERYTHING, z: 1., zero: Pos2::ZERO };
+        let output = Context::default().run(RawInput::default(), |ctx| {
+            c.render(&ctx.debug_painter(), view, None, None, None);
+        });
+        let texts = output.shapes.into_iter().filter_map(|s| match s.shape {
+            Shape::Text(text) if text.galley.text().starts_with('R') => {
+                let colors: Vec<_> = text.galley.job.sections.iter().map(|part| part.format.color).collect();
+                let strength = f32::from(text.fallback_color.a()) / 255.;
+                Some((text.galley.text()[..2].to_owned(), (strength, colors)))
+            }
+            _ => None,
+        });
+        texts.collect::<BTreeMap<_, _>>()
+    };
+    let shown = names(&c);
+    assert!((shown["R1"].0 - LOOSE).abs() < 0.01);
+    assert_eq!(shown["R2"], (1., vec![NAME, DETAIL]), "one wire is enough");
+    c.pointed = Some("R1".into());
+    assert!((LOOSE + 0.1..0.9).contains(&names(&c)["R1"].0));
+    c.pointed = None;
+    c.pending = Some("R1.2".into());
+    assert_eq!(names(&c)["R1"].0, 1.);
+    c.pending = None;
+    c.select(Selection::from(["R1".into()]));
+    assert_eq!(names(&c)["R1"].0, 1.);
+}
+
+#[test]
+fn both_names_of_board_pins_have_room_at_every_zoom() {
+    let g = json!({"version":2,"parts":{"uno":"ESP nodemcu"},"layout":{"uno":[0,0]},"wires":[],
+        "board_slots":{"GPIO16":1,"GPIO5":2,"GPIO4":3,"GPIO14":-1,"GPIO12":-2,"GPIO13":-3}});
+    let c = Canvas::load(&g).unwrap();
+    let mut both = vec![];
+    // Further away, no pin has a name.
+    for zoom in 22..80 {
+        let z = zoom as f32 / 50.;
+        let view = View { bounds: Rect::EVERYTHING, z, zero: Pos2::ZERO };
+        let output = Context::default().run(RawInput::default(), |ctx| {
+            c.render(&ctx.debug_painter(), view, None, None, None);
+        });
+        let names: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text().contains("GPIO") || t.galley.text().starts_with('D') => {
+                    Some((t.galley.text().to_owned(), t.visual_bounding_rect()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(names.len() >= 6, "{names:?}");
+        for (i, (name, area)) in names.iter().enumerate() {
+            for (other, rect) in &names[..i] {
+                // Names in rows below each other may touch, those beside each other must not.
+                let beside = (area.center().y - rect.center().y).abs() < 2.;
+                assert!(!beside || !area.intersects(*rect), "{name} and {other} at {z}");
+            }
+        }
+        both.push(names.iter().all(|(name, _)| name.contains("GPIO")));
+    }
+    assert!(!both[0] && both[8..].iter().all(|both| *both), "{both:?}");
 }

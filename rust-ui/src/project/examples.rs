@@ -96,7 +96,7 @@ pub fn source(example: &str, board: Option<&str>) -> (String, Option<Value>) {
         "Blink" => (BLINK.into(), None),
         "Circuit" => (
             EMPTY.into(),
-            Some(json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[61,37]},"wires":[]})),
+            Some(json!({"version":2,"parts":{"uno":"Uno Rev3"},"layout":{"uno":[60,30]},"wires":[]})),
         ),
         _ => (EMPTY.into(), None),
     }
@@ -112,14 +112,14 @@ fn esp_analog(example: &str, board: &str) -> Option<(Value, String)> {
     let (parts, layout, properties, wires, description) = match example {
         "ESP32 Potentiometer" => (
             json!({"uno":kind,"RV1":"Potentiometer"}),
-            json!({"uno":[321,37],"RV1":[167,78]}),
+            json!({"uno":[320,30],"RV1":[167,78]}),
             json!({"RV1":{"ohms":10000}}),
             json!([["uno.3V3", "RV1.2"], ["RV1.1", "uno.GND"], ["RV1.W", format!("uno.GPIO{pin}")]]),
             "potentiometer wiper",
         ),
         "ESP32 Photoresistor" => (
             json!({"uno":kind,"LDR1":"Photoresistor","R1":"Resistor"}),
-            json!({"uno":[325,32],"LDR1":[68,120],"R1":[68,280]}),
+            json!({"uno":[320,30],"LDR1":[67,124],"R1":[67,284]}),
             json!({"LDR1":{"ohms":10000},"R1":{"ohms":10000}}),
             json!([
                 ["uno.3V3", "R1.1"],

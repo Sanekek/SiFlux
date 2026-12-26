@@ -1,7 +1,7 @@
 {
   "version": 2,
   "parts": {"uno":"Uno Rev3","MATRIX1":"LED matrix"},
-  "layout": {"uno":[600,37],"MATRIX1":[371,75]},
+  "layout": {"uno":[600,30],"MATRIX1":[367,44]},
   "properties": {"MATRIX1":{"grid":"1x4"}},
   "wires": [
     ["MATRIX1.CLK","uno.D13"],["MATRIX1.CS","uno.D10"],["MATRIX1.DIN","uno.D11"],

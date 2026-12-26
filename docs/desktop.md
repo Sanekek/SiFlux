@@ -30,6 +30,12 @@ original libraries (`.siflux-libraries`), the library catalog
   going back to an older SiFlux, it is kept in the sketchbook folder as
   `Unreadable draft 1.json`.
 
+## Panels
+
+A project opens with its parts or files in the side panel. After that the panel
+changes only when you ask for it, with two exceptions. The start of a simulation
+opens the pin inspector, and the debugger opens when it starts or stops at a line. Your panel comes back after the run. A run that fails opens the output.
+
 ## Shortcuts
 
 | Keys | Action |
@@ -107,16 +113,23 @@ another to connect them, or to disconnect them again.
   Without a dot, wires only cross. When you move a part, its wires follow, and others move
   only to make room or if that makes the drawing clearly better.
 - **Parts never overlap.** Drop a part where there is no room, and it lands in the nearest
-  free place. A pale copy with a frame shows that place while you drag. A red frame means
-  that nothing is free nearby, and then the part stays where it was. Several selected parts
-  move as one. If a part grows, for example an LED matrix, the others make room. Older
-  circuits keep their overlaps until you move the parts.
+  free place. While you drag, the part already stands there, and a light outline of it
+  follows the pointer. A red outline means that nothing is free nearby, and then the part
+  stays where it was. Several selected parts move as one. If a part grows, for example
+  an LED matrix, the others make room. Older circuits keep their overlaps until you move
+  the parts.
 - **Tidy up circuit**, in the **Edit** menu, places all parts again: what belongs together
   stands together, each signal leads away from the board, and the groups follow the order
-  of the pins. The board and the connections stay as they are. Undo brings back the old
-  places in one step.
-- **Colors:** GND is gray and supplies are red. A signal keeps its color behind a
-  resistor or fuse, but two pins of the board never share one.
+  of the pins. Where it fits, parts stand level with their pin, so the wire is straight.
+  The connections stay as they are, and the board moves at most to the next point of the
+  grid. Undo brings back the old places in one step.
+- **Colors:** GND is gray, 5V is red and 3V3 is a darker red. Signals are darker than
+  the parts. A signal keeps its color behind a resistor or fuse, but two pins of the
+  board never share one.
+- **Pin names** of a part whose symbol already explains them, such as a resistor, LED or
+  button, appear only when you zoom in close. All other parts always show them.
+- **Dim parts** have no wire yet. They light up when you point at them, select them or
+  start a wire from them.
 - **Highlight connections**, the icon with two joined pins at the right, is off at first.
   Turn it on and point at a part, pin or wire: what it is connected to stays bright, also
   behind a resistor or fuse, and all the rest goes dark. A part shows only its own supply
@@ -191,7 +204,8 @@ Works with AVR boards in the simulator, on every system.
 
 **Parts** shows the whole library by category. Point at a part to read what it
 does. Drag it onto the wiring to place one, or click it and then place one with
-every click until **Esc**. **R** turns it.
+every click until **Esc**. **R** turns it. In the code view, the panel says that it
+is only for the circuit.
 
 The search knows names, other words such as `ldr` or `endstop`, and values. Press
 **A**, type `10k`, `100n` or `green led`, and **Enter** takes the marked result

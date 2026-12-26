@@ -20,16 +20,13 @@ pub(super) fn rail_outline(corners: &[Pos2], stroke: Stroke) -> Shape {
     Shape::closed_line(path, stroke)
 }
 
-pub(super) fn sidebar_rail(ui: &mut Ui, panes: &mut Panes, parts: bool, reviewing: bool) {
+pub(super) fn sidebar_rail(ui: &mut Ui, panes: &mut Panes, reviewing: bool) {
     let rail = ui.max_rect();
     let p = ui.painter();
     p.vline(rail.right() - 0.5, rail.y_range(), SEP);
-    if !parts && panes.section == 0 && !reviewing {
-        panes.section = 2;
-    }
     let buttons = std::array::from_fn::<_, { SECTIONS.len() }, _>(|index| {
         let slot = Rect::from_min_size(rail.min + vec2(0., 3. + index as f32 * RAIL), Vec2::splat(RAIL));
-        let enabled = !reviewing && (index != 0 || parts);
+        let enabled = !reviewing;
         let sense = if enabled { Sense::click() } else { Sense::hover() };
         let res = ui.interact(slot, Id::new(("sidebar", SECTIONS[index])), sense);
         if enabled && res.clicked() {
@@ -121,11 +118,7 @@ pub(super) fn sidebar_rail(ui: &mut Ui, panes: &mut Panes, parts: bool, reviewin
         if enabled {
             res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name);
         } else {
-            res.on_hover_text(if reviewing {
-                "Finish reviewing changes first"
-            } else {
-                "Parts · Available while editing wiring"
-            });
+            res.on_hover_text("Finish reviewing changes first");
         }
     }
     if reviewing {

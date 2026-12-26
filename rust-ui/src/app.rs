@@ -311,13 +311,8 @@ impl App {
         self.file_clipboard = None;
         self.active = p.main();
         self.wiring = p.graph.is_some();
-        if self.wiring {
-            self.panes.section = 0;
-        } else {
+        if !self.wiring {
             self.sketch_board = p.board.unwrap_or(self.sketch_board);
-            if self.panes.section == 0 {
-                self.panes.section = 2;
-            }
         }
         self.panes.clear_selection();
         self.panes.tabs = vec![self.active.clone()];
@@ -330,11 +325,20 @@ impl App {
         self.undo_review = None;
         Ok(())
     }
+    /// Shows the side panel that fits a project that was just opened.
+    fn first_panel(&mut self) {
+        if self.project.graph.is_some() && (self.wiring || self.panes.layout.both) {
+            self.panes.section = 0;
+        } else if self.panes.section == 0 {
+            self.panes.section = 2;
+        }
+    }
     pub fn replace(&mut self, p: Project, saved: bool) -> Result<()> {
         self.editor.reset();
         self.trail = Default::default();
         let board = p.board;
         self.install(p)?;
+        self.first_panel();
         // A download belongs to the project it was started in.
         self.catalog.cancel();
         self.last_wiring = None;
@@ -687,9 +691,6 @@ impl eframe::App for App {
         }
         if running && !self.monitor.busy() {
             self.mark_build();
-            if self.monitor.result["measurement"].is_object() {
-                self.panes.section = 1;
-            }
         }
         let mut close = !self.closing && ctx.input(|i| i.viewport().close_requested());
         if close && self.stop_active_upload() {

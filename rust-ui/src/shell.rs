@@ -233,9 +233,6 @@ impl App {
         let i = tabs.iter().position(|id| *id == self.active).unwrap_or_default();
         self.active = tabs[(i + if back { tabs.len() - 1 } else { 1 }) % tabs.len()].clone();
         self.wiring = false;
-        if self.panes.section == 0 && !self.wiring_shown() {
-            self.panes.files()
-        }
     }
     pub(crate) fn select_board(&mut self, board: Board) -> crate::Result<()> {
         if !self.finish_fields() {
@@ -355,12 +352,23 @@ impl App {
             return;
         }
         let mut body = pane(ui, area, "side");
-        if self.panes.section == 0
-            && self.wiring_shown()
-            && let Some(g) = &mut self.project.graph
-        {
-            let mut lib = pane(&mut body, area, "library");
-            lib.add_enabled_ui(!self.monitor.busy(), |ui| self.canvas.tools(ui, g));
+        if self.panes.section == 0 {
+            let shown = self.wiring_shown();
+            match &mut self.project.graph {
+                Some(g) if shown => {
+                    let mut lib = pane(&mut body, area, "library");
+                    lib.add_enabled_ui(!self.monitor.busy(), |ui| self.canvas.tools(ui, g));
+                }
+                graph => {
+                    let mut note = pane(&mut body, area.shrink(9.), "no-library");
+                    note.strong("Only for the circuit");
+                    note.label(if graph.is_some() {
+                        "Switch to Wiring to add parts."
+                    } else {
+                        "This sketch has none yet. Use Project → Add wiring to sketch to start one."
+                    });
+                }
+            }
         } else if self.panes.section == 1 {
             let mut inspector = pane(&mut body, area.shrink(9.), "inspector");
             let stale = self.stale();
@@ -775,15 +783,8 @@ impl App {
         } else {
             if let Some((open, section)) = self.panes.before_live.take() {
                 self.panes.layout.left = open;
-                self.panes.section = if !self.wiring_shown() && section == 0 { 2 } else { section };
+                self.panes.section = section;
             }
-        }
-        if self.wiring_shown() && std::mem::take(&mut self.canvas.show_library) && self.panes.section != 1 {
-            self.panes.section = 0;
-        }
-        if std::mem::take(&mut self.canvas.show_inspector) {
-            self.panes.section = 1;
-            self.panes.layout.left = true;
         }
         let size = ctx.content_rect().size();
         if size.x >= 840.
@@ -811,7 +812,6 @@ impl App {
         // Leave enough width for the names of the signals and some of their time.
         // Keep the same dock across tabs so switching views doesn't move the tabs.
         let layout = &self.panes.layout;
-        let parts = self.wiring_shown() && !self.monitor.sample.ready && self.project.graph.is_some();
         let min_left = 180. + RAIL;
         let left_width = if layout.left { layout.left_width.unwrap_or(side + 2.).max(min_left) } else { RAIL };
         let right_width =
@@ -831,7 +831,7 @@ impl App {
                 }
                 let shown = |panes: &Panes| panes.layout.left && panes.section == LIBRARIES;
                 let before = shown(&self.panes);
-                sidebar_rail(ui, &mut self.panes, parts, reviewing);
+                sidebar_rail(ui, &mut self.panes, reviewing);
                 if !before && shown(&self.panes) {
                     self.open_libraries(None);
                 }

@@ -29,3 +29,9 @@ This prints the score of each circuit (lower is better) and puts a picture of it
 - Two nets never touch, and no wire covers a part that leaves room for it.
 - A part that moves takes its own wires along and leaves the others where they are.
 - While a part is dragged, a frame has 16 ms for everything. The search runs on its own thread, and a frame waits up to 8 ms for it. After that the old wires stretch until the new ones are there.
+
+## Places of parts
+
+- Every edit goes through [`apart.rs`](../rust-ui/src/canvas/apart.rs), so none can put a part on another one. New ways to edit a circuit need no check of their own.
+- A drag shows where the parts land before they do. That place must not jump between two sides that are about as close.
+- [`neat.rs`](../rust-ui/src/canvas/neat.rs) tidies up a whole circuit. It compares many arrangements by a guess and the best few by the score of their real wires. After a change, look at the pictures of `tidy_report`. It takes the same settings as `routing_report` and draws each circuit before (`-1`) and after (`-2`).

@@ -12,7 +12,8 @@ use std::{
 };
 
 #[cfg(test)]
-mod quality;
+pub mod quality;
+pub mod score;
 
 pub const PITCH: f32 = siflux_wires::PITCH;
 /// A gap this wide is cut in the lower wire at a crossing.

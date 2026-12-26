@@ -29,7 +29,7 @@ pub(super) fn visible(g: &Value, info: &Value) -> BTreeSet<String> {
     names
 }
 
-fn order(info: &Value, name: &str) -> (usize, u8) {
+pub(super) fn order(info: &Value, name: &str) -> (usize, u8) {
     if let Some(i) = RAILS.iter().position(|&rail| name == rail) {
         return (0, i as u8);
     }
@@ -438,21 +438,8 @@ impl Canvas {
         } else {
             names.remove(name);
         }
+        next["board_slots"] = json!(self.arrange_pins(&names, &next));
         let board = &self.diagram.parts["uno"];
-        let half = symbol::offset(g["parts"]["uno"].as_str().unwrap_or_default());
-        let map = self.arrange_pins(&names, &next);
-        next["board_slots"] = json!(map);
-        let (bounds, _) = layout(map, board.mid, board.angle, half);
-        // Check the newly covered area, even when a label already touches the board.
-        if !board.bounds.contains_rect(bounds)
-            && self.diagram.parts.iter().any(|(id, part)| {
-                let overlap = bounds.intersect(part.body());
-                id != "uno" && overlap.is_positive() && !board.bounds.contains_rect(overlap)
-            })
-        {
-            self.error = "Move the board or make room for another row before adding this pin.".into();
-            return;
-        }
         // Shift-add batches share the original camera until the picker closes.
         let previous = self.reveal_pin.as_ref().map_or(board.bounds, |(_, bounds)| *bounds);
         self.commit(g, next);
@@ -535,20 +522,21 @@ mod tests {
     }
 
     #[test]
-    fn blocked_growth_and_unplaced_alias_wiring() {
+    fn a_growing_board_pushes_parts_away_and_keeps_an_unplaced_alias() {
         let mut g = json!({"version":2,"parts":{"uno":"AVR mega2560","j":"Junction"},
-            "layout":{"uno":[0,0],"j":[65,185]},"board_slots":{"A0":1,"D3":2,"D4":3,"D5":4,"D6":5,"D7":6,"D8":7,"D9":8,"D10":9,"D11":10},
+            "layout":{"uno":[0,0],"j":[65,190]},"board_slots":{"A0":1,"D3":2,"D4":3,"D5":4,"D6":5,"D7":6,"D8":7,"D9":8,"D10":9,"D11":10},
             "wires":[["uno.D54","j.J"]]});
         let mut canvas = Canvas::load(&g).unwrap();
         assert!(!canvas.diagram.pins.contains_key("uno.A0"));
 
-        let original = g.clone();
-        canvas.set_pin_visible(&mut g, "D53", true);
-        assert_eq!(g, original);
-        assert!(canvas.error.contains("make room"));
-        canvas.set_pin_visible(&mut g, "D9", false);
+        let before = canvas.diagram.parts.clone();
         canvas.set_pin_visible(&mut g, "D53", true);
         assert!(canvas.error.is_empty());
+        let now = &canvas.diagram.parts;
+        assert!(
+            now["uno"].bounds.intersects(before["j"].body()) && !now["uno"].bounds.intersects(now["j"].body())
+        );
+        assert_eq!(now["uno"].mid, before["uno"].mid);
         assert!(g["board_slots"]["D54"].is_number());
         assert!(g["board_slots"]["A0"].is_null());
         assert_eq!(g["wires"], json!([["j.J", "uno.D54"]]));
@@ -597,7 +585,7 @@ mod tests {
             canvas.gesture = Some(Gesture::Move { start, anchor: start, turns: 0 });
             let end = start + axis * 560.;
             canvas.drag(&mut g, end, false);
-            let preview = canvas.preview.as_ref().unwrap().1.pins.clone();
+            let preview = canvas.preview.as_ref().unwrap().diagram.pins.clone();
             assert_eq!(preview["uno.GPIO10"].1, axis);
             canvas.drag(&mut g, end, true);
             assert_eq!(canvas.diagram.pins, preview);

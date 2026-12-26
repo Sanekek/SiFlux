@@ -88,9 +88,9 @@ impl View {
         Rect::from_min_max(self.point(r.min), self.point(r.max))
     }
     /// Comes back for more of the wires. It says so if some are `missing`, not if they only get better.
-    pub(super) fn routing(self, p: &Painter, missing: bool) {
-        if missing {
-            text(p, self.bounds.right_top() + vec2(-10., 8.), Align2::RIGHT_TOP, "Routing…", 12., MUTED);
+    pub(super) fn routing(self, p: &Painter, note: Option<&str>) {
+        if let Some(note) = note {
+            text(p, self.bounds.right_top() + vec2(-10., 8.), Align2::RIGHT_TOP, note, 12., MUTED);
         }
         crate::theme::request_animation_frame(p.ctx());
     }
@@ -402,6 +402,19 @@ pub(super) fn symbol_state(info: &Value, id: &str, live: Option<Live>) -> symbol
     symbol::State { lit, setting, colors, degrees, modules, screen, ..idle }
 }
 
+/// Dims what is below a part that is held over others.
+fn veil(p: &Painter, view: View, part: &geometry::Part) {
+    p.rect_filled(view.rect(part.body().expand(4.)), 4. * view.z, PAPER.gamma_multiply(0.8));
+}
+
+/// Around the place where a part lands, or where it stays if there is no room.
+fn place_frame(p: &Painter, view: View, part: &geometry::Part, free: bool) {
+    let color = if free { SIM } else { review::REMOVED };
+    let edge = Stroke::new((1.5 * view.z).max(1.), color.gamma_multiply(0.8));
+    let r = view.rect(part.body().expand2(vec2(7., 5.)));
+    p.rect(r, 4. * view.z, color.gamma_multiply(0.1), edge, StrokeKind::Middle);
+}
+
 impl Canvas {
     pub(super) fn render(
         &self,
@@ -413,8 +426,11 @@ impl Canvas {
     ) -> Option<String> {
         let z = view.z;
 
-        let (diagram, routes) =
-            if let Some((_, d, r)) = &self.preview { (d, r) } else { (&self.diagram, &self.routes) };
+        let (diagram, routes) = if let Some(shown) = &self.preview {
+            (&shown.diagram, &shown.routes)
+        } else {
+            (&self.diagram, &self.routes)
+        };
         let local_view = if view.bounds.is_finite() {
             Rect::from_min_max(view.local(view.bounds.min), view.local(view.bounds.max))
         } else {
@@ -560,9 +576,24 @@ impl Canvas {
         let dim_text =
             |color: Color32, shade: f32| if shade > 0. { color.gamma_multiply(1. - DARK * shade) } else { color };
         let part_pad = if live.is_some() { 60_f32.max(20. / z) } else { 60. };
-        for (id, part) in &diagram.parts {
+        // While parts are held over others, those in the drawing show where they land.
+        let held = self.preview.as_ref().filter(|shown| !shown.held.is_empty());
+        let lands = |id: &String| held.is_some() && self.selected.contains(id);
+        let shown = diagram.parts.iter().map(|(id, part)| (id, part, lands(id), false));
+        let above = held.into_iter().flat_map(|shown| &shown.held).map(|(id, part)| (id, part, false, true));
+        let shown = shown.chain(above);
+        let mut faded = p.clone();
+        faded.set_opacity(0.45);
+        for (id, part, ghost, above) in shown {
             if !local_view.intersects(part.body().expand(part_pad)) {
                 continue;
+            }
+            let bright_parts = if ghost { &faded } else { bright_parts };
+            if above {
+                veil(p, view, part);
+            }
+            if ghost {
+                place_frame(p, view, part, held.is_some_and(|shown| shown.landing.is_some()));
             }
             let part_shade = trace.shade_of(id);
             let part_painter = darker(bright_parts, part_shade);
@@ -604,7 +635,7 @@ impl Canvas {
                 let edge = Stroke::new(1.6 * z, TEAL.gamma_multiply(0.7 * called));
                 p.rect(r, 4. * z, TEAL.gamma_multiply(0.1 * called), edge, StrokeKind::Middle);
             }
-            if live.is_none() && self.selected.contains(id) {
+            if live.is_none() && !ghost && self.selected.contains(id) {
                 let r =
                     view.rect(Rect::from_min_max(part.bounds.min - vec2(7., 5.), part.bounds.max + vec2(7., 6.)));
                 p.rect_filled(r, 0., Color32::from_rgba_unmultiplied(159, 190, 212, 14));
@@ -782,13 +813,25 @@ impl Canvas {
                 }
             }
         }
-        if let Some(placement) = &self.placement
-            && let Some(at) = pointer.map(|pt| snap(pt.to_vec2(), self.free)).or(placement.slot)
-        {
-            let mut ghost = p.clone();
-            ghost.set_opacity(0.8);
-            let state = symbol::State::idle(placement.value.as_ref());
-            symbol::draw(&ghost, view.point(at.to_pos2()), &placement.kind, z, placement.angle, state);
+        if let Some(placement) = &self.placement {
+            let draw = |at: Vec2, opacity: f32| {
+                let mut ghost = p.clone();
+                ghost.set_opacity(opacity);
+                let state = symbol::State::idle(placement.value.as_ref());
+                symbol::draw(&ghost, view.point(at.to_pos2()), &placement.kind, z, placement.angle, state);
+            };
+            if let Some((at, landing)) = placement.aim {
+                if landing != Some(at)
+                    && let Some((_, _, part)) = &placement.part
+                {
+                    veil(p, view, &tidy::shifted(part, at));
+                    place_frame(p, view, &tidy::shifted(part, landing.unwrap_or(at)), landing.is_some());
+                    if let Some(landing) = landing {
+                        draw(landing, 0.45);
+                    }
+                }
+                draw(at, 0.8);
+            }
         } else if let Some(pt) = pointer {
             if let Some(Gesture::Box { start, .. }) = self.gesture {
                 p.rect(

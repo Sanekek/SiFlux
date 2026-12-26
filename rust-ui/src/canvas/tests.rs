@@ -166,7 +166,7 @@ fn captions_keep_designators_and_values_but_not_part_names() {
 fn redo_repeats_what_undo_took_back_until_the_next_change() {
     let (mut c, mut g) = setup();
     let mut states = vec![g.clone()];
-    for x in [600, 640, 680] {
+    for x in [800, 840, 880] {
         c.edit(&mut g, |_, next| next["layout"]["r1"] = json!([x, 40]));
         states.push(g.clone());
     }
@@ -186,7 +186,7 @@ fn redo_repeats_what_undo_took_back_until_the_next_change() {
     // A rejected change keeps both histories. A new one ends Redo.
     c.edit(&mut g, |_, next| next["wires"] = json!([["r1.9", "uno.GND"]]));
     assert!(!c.error.is_empty() && c.enabled(Command::Redo));
-    c.edit(&mut g, |_, next| next["layout"]["r1"] = json!([500, 40]));
+    c.edit(&mut g, |_, next| next["layout"]["r1"] = json!([780, 40]));
     assert!(!c.enabled(Command::Redo));
     c.execute(&mut g, Command::Undo);
     assert_eq!(g, states[2]);
@@ -204,14 +204,14 @@ fn group_drag_preview_cancel_and_one_step_undo() {
     c.drag(&mut g, pos2(564., 238.), true);
     assert_eq!(c.selected, Selection::from(["r1".into(), "r2".into()]));
     let start = c.diagram.parts["r1"].mid;
-    let end = start + vec2(42., 31.);
+    let end = start + vec2(302., 31.);
     let gesture = || Gesture::Move { start, anchor: start, turns: 1 };
     c.gesture = Some(gesture());
     c.drag(&mut g, end, false);
     assert_eq!(g, original);
-    let preview = &c.preview.as_ref().unwrap().1;
-    assert_eq!(preview.parts["r1"].mid, pos2(540., 120.));
-    assert_eq!(preview.parts["r2"].mid, pos2(540., 250.));
+    let preview = &c.preview.as_ref().unwrap().diagram;
+    assert_eq!(preview.parts["r1"].mid, pos2(800., 120.));
+    assert_eq!(preview.parts["r2"].mid, pos2(800., 250.));
     assert_eq!(preview.parts["r1"].angle, 90);
     c.cancel();
     assert!(c.preview.is_none() && c.undo.is_empty());
@@ -222,7 +222,7 @@ fn group_drag_preview_cancel_and_one_step_undo() {
     c.gesture = Some(gesture());
     c.drag(&mut g, end, true);
     assert_eq!(g["rotations"]["r2"], 90);
-    assert_eq!(g["layout"]["r1"], json!([467, 64]));
+    assert_eq!(g["layout"]["r1"], json!([727, 64]));
     assert_eq!(c.undo.len(), 1);
     c.execute(&mut g, Command::Undo);
     assert_eq!(g, original);

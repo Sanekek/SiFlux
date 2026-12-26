@@ -228,6 +228,9 @@ impl App {
                 }
             }
         }
+        if item(ui, "Tidy up circuit", "", self.wiring && idle && self.canvas.enabled(Command::Tidy)) {
+            self.canvas.command = Some(Command::Tidy);
+        }
         separator(ui);
         let active = !self.active.is_empty();
         if item(ui, "Find in sketch", "Ctrl+F", active) {

@@ -619,6 +619,62 @@ fn a_supply_is_a_symbol_with_a_menu_and_takes_no_wire() {
     assert_eq!(wires(&app).as_array().unwrap().len(), 2);
 }
 
+#[test]
+fn a_part_dropped_on_the_board_lands_beside_it_and_the_menu_tidies_up() {
+    let (_fixture, mut app, ctx) = desktop();
+    let mut project = Project::new("Circuit");
+    project.graph = Some(json!({"version":2,"parts":{"uno":"Uno Rev3","R1":"Resistor","LED1":"LED"},
+        "layout":{"uno":[0,0],"R1":[400,300],"LED1":[-300,-100]},
+        "wires":[["uno.D9","R1.1"],["R1.2","LED1.A"],["LED1.K","uno.GND"]]}));
+    app.replace(project, false).unwrap();
+    app.wiring = true;
+    for _ in 0..3 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    // The first edit also sorts the wires.
+    let places = |app: &App| app.project.graph.as_ref().unwrap()["layout"].clone();
+    let before = places(&app);
+    let middle = |app: &App, a: &str, b: &str| app.canvas.test_pins[a].lerp(app.canvas.test_pins[b], 0.5);
+    let button = |pos: Pos2, pressed: bool| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let (from, board) = (middle(&app, "R1.1", "R1.2"), middle(&app, "uno.5V", "uno.D9"));
+    frame(&mut app, &ctx, vec![Event::PointerMoved(from), button(from, true)]);
+    for step in 1..=4 {
+        frame(&mut app, &ctx, vec![Event::PointerMoved(from.lerp(board, step as f32 / 4.))]);
+    }
+    // The part is at the pointer, and a pale one where it lands.
+    let held = frame(&mut app, &ctx, vec![Event::PointerMoved(board)]);
+    let names = crate::tests::text_shapes(held).filter(|(text, ..)| text.starts_with("R1 "));
+    assert_eq!(names.count(), 2);
+    assert_eq!(places(&app), before);
+    frame(&mut app, &ctx, vec![button(board, false)]);
+    frame(&mut app, &ctx, vec![]);
+    let landed = middle(&app, "R1.1", "R1.2");
+    assert_ne!(places(&app), before);
+    assert!(landed.distance(board) > 60., "{landed} beside {board}");
+
+    let dropped = places(&app);
+    dialog_click(&mut app, &ctx, "Edit");
+    dialog_click(&mut app, &ctx, "Tidy up circuit");
+    let end = Instant::now() + Duration::from_secs(20);
+    while places(&app) == dropped && Instant::now() < end {
+        frame(&mut app, &ctx, vec![]);
+    }
+    frame(&mut app, &ctx, vec![]);
+    let y = |pin: &str| app.canvas.test_pins[pin].y;
+    assert_eq!(y("R1.2"), y("LED1.A"));
+    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
+    assert_eq!(places(&app), dropped);
+    frame(&mut app, &ctx, vec![]);
+    assert!(app.canvas.whole(), "all parts stay in sight");
+    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
+    assert_eq!(places(&app), before);
+}
+
 fn benchmark_graph(branches: usize) -> Value {
     let mut parts = serde_json::Map::new();
     let mut layout = serde_json::Map::new();

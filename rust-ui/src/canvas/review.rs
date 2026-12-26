@@ -265,7 +265,8 @@ impl Review {
             Mode::Diff => {}
         }
         if routing {
-            view.routing(&p, self.before.routes.missing() || self.after.routes.missing());
+            let missing = self.before.routes.missing() || self.after.routes.missing();
+            view.routing(&p, missing.then_some("Routing…"));
         }
     }
 

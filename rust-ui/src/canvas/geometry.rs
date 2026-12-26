@@ -115,9 +115,9 @@ impl Part {
             return part;
         }
         // Labels show the reference designator and any value, never the
-        // descriptive part name: SW1, GND1, R1 220 Ω, LED1 Red.
+        // descriptive part name: SW1, GND1, R1 220 Ω. An LED itself shows its color.
         let caption = match kind {
-            "Junction" => String::new(),
+            "Junction" | "LED" => String::new(),
             _ => property(kind).map(|q| q.display(comp)).unwrap_or_default(),
         };
         part.caption = if caption.is_empty() { id.into() } else { format!("{id}  {caption}") };
@@ -286,14 +286,14 @@ fn rgb_reference() {
     // Compact Uno in fixtures/multi.json, successive elbow coordinates along alternating axes.
     // Symbols replace the wires without a path.
     let expected: &[Option<&[f32]>] = &[
-        Some(&[41., 136., 161., 416.]),
+        Some(&[41., 136., 167., 416.]),
         Some(&[41., 136.]),
         None,
         None,
-        Some(&[147., 162.]),
+        Some(&[150., 162.]),
         Some(&[]),
         None,
-        Some(&[25., 20., 432., 84.]),
+        Some(&[19., 20., 432., 84.]),
         None,
         Some(&[613., 244., 451., 216.]),
         None,
@@ -320,7 +320,7 @@ fn rgb_reference() {
         points.push(canvas.diagram.pins[b].0);
         assert_eq!(canvas.routes.paths[i], points, "{a} to {b}");
     }
-    assert_eq!(canvas.routes.branches, [("a.A".to_owned(), pos2(161., 136.))]);
+    assert_eq!(canvas.routes.branches, [("a.A".to_owned(), pos2(167., 136.))]);
 }
 
 #[test]

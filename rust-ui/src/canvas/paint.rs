@@ -296,6 +296,8 @@ impl WireColors {
 const HIGHLIGHT_HUE_SHIFT: f32 = 16.;
 /// What the highlight mode takes from the light of all that is not connected.
 const DARK: f32 = 0.86;
+/// How much a part without a wire shows.
+const LOOSE: f32 = 0.45;
 
 /// A painter for things that are in the dark by this share.
 pub(super) fn darker(p: &Painter, shade: f32) -> Painter {
@@ -666,6 +668,28 @@ impl Canvas {
             if !local_view.intersects(part.body().expand(part_pad)) {
                 continue;
             }
+            let pointed = self.pointed.as_ref() == Some(id);
+            // How blue its lines and texts are.
+            let blue = if selected {
+                1.
+            } else if pointed {
+                0.5
+            } else {
+                0.
+            };
+            // Parts without any wire stay in the background until someone turns to them.
+            let loose = id != "uno"
+                && overlay.is_none()
+                && !part
+                    .pins
+                    .iter()
+                    .any(|(pin, _)| self.colors.pins.contains_key(pin) || self.pending.as_ref() == Some(pin));
+            let faint = loose.then(|| {
+                let mut p = bright_parts.clone();
+                p.multiply_opacity(LOOSE + (1. - LOOSE) * blue);
+                p
+            });
+            let bright_parts = faint.as_ref().unwrap_or(bright_parts);
             let part_shade = trace.shade_of(id);
             let part_painter = darker(bright_parts, part_shade);
             let p = &part_painter;
@@ -706,17 +730,9 @@ impl Canvas {
                 let edge = Stroke::new(1.6 * z, TEAL.gamma_multiply(0.7 * called));
                 p.rect(r, 4. * z, TEAL.gamma_multiply(0.1 * called), edge, StrokeKind::Middle);
             }
-            let pointed = self.pointed.as_ref() == Some(id);
-            // How blue its lines and texts are.
-            let blue = if selected {
-                1.
-            } else if pointed {
-                0.5
-            } else {
-                0.
-            };
             let line = |color: Color32| color.lerp_to_gamma(SELECTED_SYMBOL, blue);
-            let words = |color: Color32| color.lerp_to_gamma(SELECTED_INK, blue);
+            let name_ink = NAME.lerp_to_gamma(SELECTED_INK, blue);
+            let detail_ink = DETAIL.lerp_to_gamma(SELECTED_INK.lerp_to_gamma(PAPER, 0.25), blue);
             if selected {
                 let edge = Stroke::new((1.5 * z).max(1.5), SELECTED);
                 let fill = SELECTED_FILL.gamma_multiply(0.4);
@@ -771,14 +787,15 @@ impl Canvas {
                 }
             }
             if !uno && (readable || live.is_some() && z >= 0.43) {
-                text(
-                    bright_parts,
-                    view.point(part.label.center()),
-                    Align2::CENTER_CENTER,
-                    if readable { &part.caption } else { id },
-                    (14. * z).max(if live.is_some() { 10. } else { 0. }),
-                    dim_text(words(rgb(0xedeef0)), part_shade),
-                );
+                let font = FontId::monospace((14. * z).max(if live.is_some() { 10. } else { 0. }));
+                let mut words = text::LayoutJob::default();
+                let value = part.caption.strip_prefix(id.as_str()).filter(|_| readable).unwrap_or_default();
+                for (words_of, ink) in [(id.as_str(), name_ink), (value, detail_ink)] {
+                    words.append(words_of, 0., TextFormat::simple(font.clone(), dim_text(ink, part_shade)));
+                }
+                let galley = bright_parts.layout_job(words);
+                let at = view.point(part.label.center()) - galley.size() / 2.;
+                bright_parts.galley(at, galley, name_ink);
             }
             // Up close, all pins have their names.
             let named = if explains_itself(kind) { ((z - 1.4) * 5.).clamp(0., 1.) } else { 1. };
@@ -849,9 +866,9 @@ impl Canvas {
                         if added {
                             TEAL
                         } else if uno {
-                            words(rgb(0xe3e5e8))
+                            name_ink
                         } else {
-                            words(rgb(0xbdc1c6))
+                            detail_ink
                         },
                         pin_shade,
                     );
@@ -879,7 +896,7 @@ impl Canvas {
                         continue;
                     }
                     let size = (size * z).max(if live.is_some() && uno { 9. } else { 0. });
-                    let ink = ink.gamma_multiply(0.804 * named);
+                    let ink = ink.gamma_multiply(named);
                     if matches!(kind, symbol::MATRIX | symbol::LCD) && out.x == 0. {
                         // Side by side, these names have no room.
                         symbol::turned_text(
@@ -1270,4 +1287,38 @@ fn a_part_over_others_is_drawn_where_it_lands_with_a_light_copy_at_the_pointer()
     assert_eq!(drawn(&c), (vec!["R1".into(), "R2".into()], vec![lands], vec![(held, false)]));
     c.placement.as_mut().unwrap().aim = Some((at, None));
     assert_eq!(drawn(&c), (vec!["R1".into()], vec![], vec![(held, true)]));
+}
+
+#[test]
+fn a_part_without_any_wire_is_dim_until_someone_turns_to_it() {
+    let g = json!({"version":2,"parts":{"uno":"Uno Rev3","R1":"Resistor","R2":"Resistor"},
+        "layout":{"uno":[0,0],"R1":[400,40],"R2":[400,200]},"wires":[["uno.D2","R2.1"]]});
+    let mut c = Canvas::load(&g).unwrap();
+    // How strong the names are, and the colors of a name and a value.
+    let names = |c: &Canvas| {
+        let view = View { bounds: Rect::EVERYTHING, z: 1., zero: Pos2::ZERO };
+        let output = Context::default().run(RawInput::default(), |ctx| {
+            c.render(&ctx.debug_painter(), view, None, None, None);
+        });
+        let texts = output.shapes.into_iter().filter_map(|s| match s.shape {
+            Shape::Text(text) if text.galley.text().starts_with('R') => {
+                let colors: Vec<_> = text.galley.job.sections.iter().map(|part| part.format.color).collect();
+                let strength = f32::from(text.fallback_color.a()) / 255.;
+                Some((text.galley.text()[..2].to_owned(), (strength, colors)))
+            }
+            _ => None,
+        });
+        texts.collect::<BTreeMap<_, _>>()
+    };
+    let shown = names(&c);
+    assert!((shown["R1"].0 - LOOSE).abs() < 0.01);
+    assert_eq!(shown["R2"], (1., vec![NAME, DETAIL]), "one wire is enough");
+    c.pointed = Some("R1".into());
+    assert!((LOOSE + 0.1..0.9).contains(&names(&c)["R1"].0));
+    c.pointed = None;
+    c.pending = Some("R1.2".into());
+    assert_eq!(names(&c)["R1"].0, 1.);
+    c.pending = None;
+    c.select(Selection::from(["R1".into()]));
+    assert_eq!(names(&c)["R1"].0, 1.);
 }

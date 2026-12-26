@@ -151,7 +151,7 @@ fn captions_keep_designators_and_values_but_not_part_names() {
     let mut g = crate::project::Project::new("Circuit").graph.unwrap();
     let mut c = Canvas::load(&g).unwrap();
     let mut next = g.clone();
-    for kind in ["Pushbutton", "Switch", "Ground", "LED"] {
+    for kind in ["Pushbutton", "Switch", "Ground", "LED", "Resistor"] {
         c.add(&mut next, kind, embedded_lab::desktop::part_value(kind), c.slot(kind, None), 0);
     }
     c.apply(&mut g, &next, false).unwrap();
@@ -159,7 +159,8 @@ fn captions_keep_designators_and_values_but_not_part_names() {
     assert_eq!(caption("SW1"), "SW1");
     assert_eq!(caption("SW2"), "SW2");
     assert_eq!(caption("GND1"), "GND1");
-    assert_eq!(caption("D1"), "D1  Red");
+    assert_eq!(caption("D1"), "D1", "it shows its color");
+    assert_eq!(caption("R1"), "R1  330 Ω");
 }
 
 #[test]
@@ -238,7 +239,7 @@ fn editing_legacy_labels_and_copying_a_connected_group() {
     assert_eq!(g, saved);
     c.select(Selection::from(["red".into()]));
     c.change_value(&mut g, "LED", "Green");
-    assert_eq!(c.diagram.parts["red"].caption, "red  Green");
+    assert_eq!(c.info["components"]["red"]["value"]["color"], "green");
     c.select(Selection::from(["r1".into(), "red".into(), "uno".into()]));
     c.execute(&mut g, Command::Rotate);
     let before = g.clone();

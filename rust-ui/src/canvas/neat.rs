@@ -558,7 +558,8 @@ mod tests {
     #[test]
     fn usual_circuits_get_easier_to_read_and_stay_the_same_circuits() {
         let mut all = quality::circuits(0);
-        all.retain(|(name, _)| !name.starts_with("mixed10") && !name.ends_with("around"));
+        // The one with only a matrix is tidy from the start.
+        all.retain(|(name, _)| !name.starts_with("mixed10") && !name.ends_with("around") && name != "matrix");
         let totals = quality::each(&all, |name, mut before| {
             before.settle_routes();
             let old = before.info["graph"].clone();

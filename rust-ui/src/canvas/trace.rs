@@ -939,9 +939,12 @@ mod tests {
         for area in [part(&c, "r"), part(&c, "a"), wire(&c, "uno.D2"), stub(&c, "uno.D2")] {
             assert!(before(area, false) > 120 && after(area, false) >= before(area, false), "{area}");
         }
-        for area in [part(&c, "s"), part(&c, "lone"), stub(&c, "uno.D3"), symbol(&c, "b.K")] {
+        for area in [part(&c, "s"), stub(&c, "uno.D3"), symbol(&c, "b.K")] {
             assert!(before(area, false) > 120 && after(area, false) < 60, "{area}");
         }
+        // Without a wire it is never as bright.
+        let lone = part(&c, "lone");
+        assert!((80..120).contains(&before(lone, false)) && after(lone, false) < 60);
         let other = wire(&c, "uno.D3");
         assert!(before(other, true) > 120 && after(other, true) < 60);
     }

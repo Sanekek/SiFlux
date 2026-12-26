@@ -15,6 +15,11 @@ Use these suggestions flexibly. The user's direction comes first.
 - Keep everyday actions visible while lists scroll. Tuck advanced details away without hiding warnings or errors.
 - Check hover, selection, keyboard focus and narrow layouts where relevant.
 
+## Texts of a circuit
+
+- `NAME` is for what a part or board pin is called, and the darker `DETAIL` for values and the pins of parts. Both are darker than the symbols.
+- Write nothing that the drawing shows already, such as the color of an LED.
+
 ## Selected parts
 
 - Blue marks what is selected in a circuit: `SELECTED` and the colors beside it in the theme. Keep it for that. The frames are solid with square corners, because dashed ones stand for what goes away.

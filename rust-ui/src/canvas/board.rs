@@ -253,7 +253,7 @@ fn title(kind: &str) -> &str {
 }
 
 pub(super) fn draw(p: &Painter, view: paint::View, part: &geometry::Part, kind: &str, blue: f32) {
-    let ink = INK.lerp_to_gamma(SELECTED_INK, blue);
+    let ink = NAME.lerp_to_gamma(SELECTED_INK, blue);
     let line = rgb(0xa5afb8).lerp_to_gamma(SELECTED_SYMBOL, blue);
     let z = view.z;
     let half = symbol::offset(kind);

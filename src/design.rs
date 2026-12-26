@@ -9,7 +9,7 @@ pub use grid::{Grid, Place, Rows, SIDE};
 use parts::*;
 pub use parts::{Handle, Start, handle, part_active, unit};
 pub use pins::*;
-pub use proposal::{project, propose};
+pub use proposal::{UNCHANGED, project, propose, wiring_pin};
 
 use crate::live::{can_simulate, sha};
 use serde::{Deserialize, Serialize};

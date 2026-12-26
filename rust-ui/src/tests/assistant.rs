@@ -902,7 +902,7 @@ fn a_mistake_in_the_wiring_is_corrected_with_one_request() {
     finish_reply(&mut app, &ctx);
     let wires = &app.project.graph.as_ref().unwrap()["wires"];
     assert!(wires.as_array().unwrap().contains(&json!(["BZ1.+", "uno.D5"])), "{wires}");
-    assert_eq!(app.agent.messages.last().unwrap().1, "Hello!");
+    assert_eq!(app.agent.messages.last().unwrap().1, "Hello!\n\nCorrected after a check: Connected +");
 }
 
 #[test]

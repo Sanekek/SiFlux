@@ -12,8 +12,11 @@ use std::collections::{BTreeMap, BTreeSet};
 const STEP: f32 = 20.;
 /// How many steps a part may go to each side.
 const REACH: i32 = 60;
-/// How many moves one circuit gets, so that a senseless one does not take long.
-const MOVES: usize = 100;
+/// Senseless circuits with more new parts stay as they are.
+const MOST: usize = 300;
+/// How many places are compared with other parts and wires in all. After that the rest stays as it is, so the
+/// window never waits long.
+const WORK: usize = 20_000_000;
 /// Parts stay within the range that a project allows.
 const FAR: f32 = 4000.;
 /// A part only turns if that saves more wire than this.
@@ -22,7 +25,12 @@ const WORTH: f32 = 80.;
 /// The layout origins and rotations of the `new` parts that should stand differently. `info` describes the
 /// circuit. The other parts and all wires stay as they are.
 pub fn tidy(info: &Value, new: &BTreeSet<&str>) -> BTreeMap<String, ([i32; 2], u64)> {
-    let mut plan = Plan { info, diagram: Diagram::new(&info["graph"], info), new };
+    if new.len() > MOST {
+        return BTreeMap::new();
+    }
+    let mut plan =
+        Plan { info, diagram: Diagram::new(&info["graph"], info), new, work: WORK, wires: BTreeMap::new() };
+    plan.index();
     let before = plan.diagram.parts.clone();
     // A turned part can change what is best for the next one.
     for _ in 0..3 {
@@ -30,12 +38,7 @@ pub fn tidy(info: &Value, new: &BTreeSet<&str>) -> BTreeMap<String, ([i32; 2], u
             break;
         }
     }
-    // Every move leaves fewer parts on others.
-    for _ in 0..MOVES {
-        if !plan.spread() {
-            break;
-        }
-    }
+    plan.spread();
     let changed = before.iter().filter_map(|(id, old)| {
         let now = &plan.diagram.parts[id];
         let corner = origin(&info["graph"], id) + (now.mid - old.mid);
@@ -56,6 +59,9 @@ struct Plan<'a> {
     info: &'a Value,
     diagram: Diagram,
     new: &'a BTreeSet<&'a str>,
+    work: usize,
+    /// The wires that are drawn, by their parts.
+    wires: BTreeMap<String, Vec<usize>>,
 }
 
 /// Where no other part may be.
@@ -87,10 +93,14 @@ fn owner(pin: &str) -> &str {
 }
 
 impl Plan<'_> {
-    /// The wires that are drawn. Supplies have a symbol instead.
-    fn wires(&self) -> impl Iterator<Item = [&str; 2]> {
-        let drawn = self.diagram.wires.iter().filter(|[a, _]| !self.diagram.supplied.contains_key(a));
-        drawn.map(|pair| pair.each_ref().map(String::as_str))
+    /// Finds the wires that are drawn. Supplies have a symbol instead.
+    fn index(&mut self) {
+        let drawn = |(_, [a, _]): &(usize, &[String; 2])| !self.diagram.supplied.contains_key(a);
+        for (i, pair) in self.diagram.wires.iter().enumerate().filter(drawn) {
+            for pin in pair {
+                self.wires.entry(owner(pin).to_owned()).or_default().push(i);
+            }
+        }
     }
 
     /// The ends of the wires of these parts.
@@ -101,8 +111,9 @@ impl Plan<'_> {
             let port = own.or_else(|| self.diagram.pins.get(pin).copied())?;
             Some(End { port, moves: part.is_some(), board: owner(pin) == "uno" })
         };
-        let wires = self.wires().filter(|pair| pair.iter().any(|pin| parts.contains_key(owner(pin))));
-        wires.filter_map(|[a, b]| Some([end(a)?, end(b)?])).collect()
+        let wires: BTreeSet<_> = parts.keys().filter_map(|id| self.wires.get(*id)).flatten().collect();
+        let pairs = wires.into_iter().map(|i| &self.diagram.wires[*i]);
+        pairs.filter_map(|[a, b]| Some([end(a)?, end(b)?])).collect()
     }
 
     /// What these wires cost if their parts go this way.
@@ -172,60 +183,77 @@ impl Plan<'_> {
         true
     }
 
-    /// A new part and those that wires join to it without the board between.
-    fn group(&self, id: &str) -> BTreeSet<String> {
-        let mut group = BTreeSet::from([id.to_owned()]);
-        loop {
-            let near = self.wires().filter_map(|pair| {
-                let [a, b] = pair.map(owner);
-                let next = if group.contains(a) { b } else { a };
-                (group.contains(a) != group.contains(b) && self.new.contains(next)).then(|| next.to_owned())
-            });
-            let near: Vec<_> = near.collect();
-            if near.is_empty() {
-                return group;
+    /// Each new part with those that wires join to it without the board between.
+    fn groups(&self) -> BTreeMap<&str, BTreeSet<String>> {
+        let mut near: BTreeMap<&str, Vec<&str>> = self.new.iter().map(|id| (*id, vec![])).collect();
+        let wires = self.wires.values().flatten().map(|i| &self.diagram.wires[*i]);
+        for [a, b] in wires.map(|pair| pair.each_ref().map(|pin| owner(pin))) {
+            if near.contains_key(a) && near.contains_key(b) {
+                near.entry(a).or_default().push(b);
+                near.entry(b).or_default().push(a);
             }
-            group.extend(near);
         }
+        let mut groups = BTreeMap::new();
+        for start in near.keys() {
+            if groups.contains_key(start) {
+                continue;
+            }
+            let (mut group, mut open) = (BTreeSet::new(), vec![*start]);
+            while let Some(id) = open.pop() {
+                if group.insert(id.to_owned()) {
+                    open.extend(&near[id]);
+                }
+            }
+            for id in near.keys().filter(|id| group.contains(**id)) {
+                groups.insert(*id, group.clone());
+            }
+        }
+        groups
     }
 
-    /// Moves one new part off another one, alone or with its group. Returns whether there was one.
-    fn spread(&mut self) -> bool {
-        let parts: Vec<_> = self.diagram.parts.iter().collect();
-        let pairs = parts.iter().enumerate().flat_map(|(i, a)| parts[..i].iter().map(move |b| (*a, *b)));
-        let on = pairs.filter(|((a, at), (b, other))| {
-            [a, b].iter().any(|id| self.new.contains(id.as_str())) && covers((a, at), (b, other))
-        });
-        let mut best: Option<(f32, Vec2, BTreeSet<String>)> = None;
-        for ((a, _), (b, _)) in on {
-            for (id, other) in [(a, b), (b, a)] {
-                if !self.new.contains(id.as_str()) {
-                    continue;
-                }
-                let group = self.group(id);
-                let alone = BTreeSet::from([id.clone()]);
-                for ids in [Some(alone), (group.len() > 1 && !group.contains(other)).then_some(group)] {
-                    let Some(ids) = ids else { continue };
-                    let most = best.as_ref().map_or(f32::INFINITY, |(cost, ..)| *cost);
-                    if let Some((cost, shift)) = self.free(&ids, most) {
-                        best = Some((cost, shift, ids));
+    /// Moves new parts off others, alone or with their groups. Every move leaves fewer parts on others.
+    fn spread(&mut self) {
+        let groups: BTreeMap<_, _> = self.groups().into_iter().map(|(id, group)| (id.to_owned(), group)).collect();
+        for id in groups.keys() {
+            let mut stuck = BTreeSet::new();
+            loop {
+                let part = &self.diagram.parts[id];
+                let on = |(other, at): &(&String, &Part)| {
+                    *other != id && !stuck.contains(*other) && covers((id, part), (other, at))
+                };
+                self.work = self.work.saturating_sub(self.diagram.parts.len());
+                let Some(other) = self.diagram.parts.iter().find(on).map(|(other, _)| other.clone()) else {
+                    break;
+                };
+                let mut best: Option<(f32, Vec2, BTreeSet<String>)> = None;
+                for (id, other) in [(id, &other), (&other, id)] {
+                    let Some(group) = groups.get(id) else { continue };
+                    let alone = BTreeSet::from([id.clone()]);
+                    let together = (group.len() > 1 && !group.contains(other)).then(|| group.clone());
+                    for ids in [Some(alone), together].into_iter().flatten() {
+                        let most = best.as_ref().map_or(f32::INFINITY, |(cost, ..)| *cost);
+                        if let Some((cost, shift)) = self.free(&ids, most) {
+                            best = Some((cost, shift, ids));
+                        }
                     }
                 }
-            }
-            if best.is_some() {
-                break;
+                if self.work == 0 {
+                    return;
+                }
+                let Some((_, shift, ids)) = best else {
+                    stuck.insert(other);
+                    continue;
+                };
+                for id in ids {
+                    let moved = shifted(&self.diagram.parts[&id], shift);
+                    self.put(&id, moved);
+                }
             }
         }
-        let Some((_, shift, ids)) = best else { return false };
-        for id in ids {
-            let moved = shifted(&self.diagram.parts[&id], shift);
-            self.put(&id, moved);
-        }
-        true
     }
 
     /// The best way to a free place for these parts if it costs less than `most`: near, and with short wires.
-    fn free(&self, ids: &BTreeSet<String>, most: f32) -> Option<(f32, Vec2)> {
+    fn free(&mut self, ids: &BTreeSet<String>, most: f32) -> Option<(f32, Vec2)> {
         let (own, others): (Vec<_>, Vec<_>) = self.diagram.parts.iter().partition(|(id, _)| ids.contains(*id));
         // A part needs room for the start of its wires.
         let room = |id: &str, part: &Part| {
@@ -238,10 +266,11 @@ impl Plan<'_> {
         let ends = self.ends(&own.iter().map(|(id, part)| (id.as_str(), *part)).collect());
         let stay = self.length(&ends, Vec2::ZERO);
         let mut best: Option<(f32, Vec2)> = None;
+        let mut work = self.work;
         // From near to far. The wires cannot save more than they cost now, so the search can end early.
         for way in 0..=2 * REACH {
             let far = way as f32 * STEP;
-            if far - stay >= best.map_or(most, |(cost, _)| cost) {
+            if work == 0 || far - stay >= best.map_or(most, |(cost, _)| cost) {
                 break;
             }
             for x in -way.min(REACH)..=way.min(REACH) {
@@ -250,12 +279,20 @@ impl Plan<'_> {
                     let shift = vec2(x as f32, y as f32) * STEP;
                     if y.abs() > REACH
                         || own.iter().any(|(_, part)| (part.mid.to_vec2() + shift).abs().max_elem() > FAR)
-                        || rooms
-                            .iter()
-                            .any(|room| taken.iter().any(|other| other.intersects(room.translate(shift))))
                     {
                         continue;
                     }
+                    let mut pairs = rooms.iter().flat_map(|room| taken.iter().map(move |other| (room, other)));
+                    let mut seen = 0;
+                    let blocked = pairs.any(|(room, other)| {
+                        seen += 1;
+                        other.intersects(room.translate(shift))
+                    });
+                    work = work.saturating_sub(seen);
+                    if blocked {
+                        continue;
+                    }
+                    work = work.saturating_sub(8 * ends.len());
                     let cost = far + self.length(&ends, shift) - stay;
                     if cost < best.map_or(most, |(cost, _)| cost) {
                         best = Some((cost, shift));
@@ -263,6 +300,7 @@ impl Plan<'_> {
                 }
             }
         }
+        self.work = work;
         best
     }
 }
@@ -351,6 +389,26 @@ mod tests {
         let layout = ids.iter().map(|id| (id.clone(), json!([100, 60]))).collect();
         let graph = graph(Value::Object(parts), Value::Object(layout), json!([]));
         assert_eq!(tidied(&graph, &ids.iter().map(String::as_str).collect::<Vec<_>>()).len(), 12);
+    }
+
+    #[test]
+    fn senseless_circuits_do_not_take_long() {
+        for (count, across) in [(290, 290), (290, 12)] {
+            let ids: Vec<_> = (0..count).map(|i| format!("R{i}")).collect();
+            let place =
+                |i: usize| json!([if across == count { 400 } else { 400 + 90 * (i % across) }, 60 * (i / across)]);
+            let parts = ids.iter().map(|id| (id.clone(), json!("Resistor"))).collect();
+            let layout = ids.iter().enumerate().map(|(i, id)| (id.clone(), place(i))).collect();
+            let wires =
+                ids.windows(2).map(|pair| json!([format!("{}.2", pair[0]), format!("{}.1", pair[1])])).collect();
+            let graph = graph(Value::Object(parts), Value::Object(layout), Value::Array(wires));
+            let info = embedded_lab::desktop::describe(&serde_json::to_vec(&graph).unwrap()).unwrap();
+            let start = std::time::Instant::now();
+            tidy(&info, &ids.iter().map(String::as_str).collect());
+            let took = start.elapsed();
+            println!("{count} parts, {across} in a row: {took:?}");
+            assert!(took.as_secs() < 5, "{took:?}");
+        }
     }
 
     #[test]

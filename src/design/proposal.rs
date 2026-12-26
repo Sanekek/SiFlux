@@ -36,11 +36,19 @@ struct Wire {
 impl Wire {
     /// Its ends as the wiring of these parts calls them.
     fn pair(self, parts: &BTreeMap<String, String>) -> [String; 2] {
-        let board = parts.get("uno").map(String::as_str).unwrap_or_default();
-        let mut pair = [self.a, self.b].map(|pin| wiring_name(board, full_name(parts, pin)));
+        let mut pair = [self.a, self.b].map(|pin| wiring_pin(parts, pin));
         pair.sort();
         pair
     }
+}
+
+/// What a proposal gets that changes nothing.
+pub const UNCHANGED: &str = "The proposed wiring is unchanged";
+
+/// A pin as an assistant wrote it, as the wiring of these parts (kinds by ID) calls it.
+pub fn wiring_pin(parts: &BTreeMap<String, String>, pin: String) -> String {
+    let board = parts.get("uno").map(String::as_str).unwrap_or_default();
+    wiring_name(board, full_name(parts, pin))
 }
 
 /// The pin that an assistant means with `D2` or `Uno.D2`, or with `Relay.IN` if there is one relay. A name
@@ -452,7 +460,7 @@ fn apply(free: bool, graph: Value, reply: Proposal) -> crate::Result<Value> {
     let normalized: Design = Design::deserialize(&checked["graph"])?;
     let changes = diff(&old, &normalized);
     if changes.is_empty() {
-        return Err("The proposed wiring is unchanged".into());
+        return Err(UNCHANGED.into());
     }
     answer["changes"] = json!(changes);
     answer["design"] = checked;

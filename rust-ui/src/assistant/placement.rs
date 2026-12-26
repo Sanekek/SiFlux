@@ -162,16 +162,17 @@ fn placement_replies() {
             let project = start(example);
             let mut asked = String::new();
             let start = Instant::now();
-            let reply = super::correct::correct(&project, false, &json!(text), reply, |prompt| {
-                asked = format!("asked with {} bytes; ", prompt.len());
-                std::fs::write(file("prompt"), prompt).unwrap();
-                let (provider, choice) = assistant().ok_or("Not sent")?;
-                let answer = provider.request(prompt, &choice, false, &AtomicBool::default(), &|_| {});
-                let answer = answer.map_err(|error| error.to_string())?;
-                std::fs::write(file("correction"), &answer).unwrap();
-                asked += &format!("got {} bytes; ", answer.len());
-                Ok(answer)
-            });
+            let reply =
+                super::correct::correct(&project, false, &json!(text), reply, &AtomicBool::default(), |prompt| {
+                    asked = format!("asked with {} bytes; ", prompt.len());
+                    std::fs::write(file("prompt"), prompt).unwrap();
+                    let (provider, choice) = assistant().ok_or("Not sent")?;
+                    let answer = provider.request(prompt, &choice, false, &AtomicBool::default(), &|_| {});
+                    let answer = answer.map_err(|error| error.to_string())?;
+                    std::fs::write(file("correction"), &answer).unwrap();
+                    asked += &format!("got {} bytes; ", answer.len());
+                    Ok(answer)
+                });
             let checked = start.elapsed().as_millis();
             let result = judge(&folder, name, run, &project, &reply, needs);
             println!("{name}-{run} {} ms {checked} ms {asked}{result}", start.elapsed().as_millis() - checked);

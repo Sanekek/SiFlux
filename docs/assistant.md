@@ -58,8 +58,8 @@ Every proposal goes through these before you see it, also those of external apps
 
 - **Places**: new parts that are on others, or too close to the pins of the board, move to the next free place.
   Parts that are wired in a row move together. A new part turns if that makes its wires much shorter, but
-  displays stay upright. Parts that were there before, and all wires, stay as they are
-  ([`tidy.rs`](../rust-ui/src/canvas/tidy.rs)).
+  displays stay upright. Parts that were there before, and all wires, stay as they are. So does a proposal
+  with more than 300 new parts ([`tidy.rs`](../rust-ui/src/canvas/tidy.rs)).
 - **Names of pins**: `D2` and `Uno.D2` mean `uno.D2`, and `Relay.IN` is the relay if there is only one. A name
   that fits several parts is refused.
 
@@ -70,8 +70,12 @@ have no wire, or if the [circuit check](simulation.md#circuit-check) finds a new
 an LED without a resistor ([`correct.rs`](../rust-ui/src/assistant/correct.rs)). How a circuit looks is no reason.
 
 - It asks once per message. The request has your message, the proposed wiring, the mistakes and the pins of
-  the parts, but no files and no history. It is about 2.5 KB.
-- The answer has only what changes. If it does not help, the first reply stays as it was.
+  the parts, but no history. The proposed code is only in it if new parts have no wire at all, because it says
+  which pins they belong to. Without code it is about 3 KB.
+- The answer has only what changes, and its summary is added to the reply. It counts only if it leaves fewer
+  mistakes, keeps every new part and connection, leaves your own parts and wires alone and fits the pins in the
+  proposed code. Otherwise the first reply stays as it was.
+- There is no request for more than 200 changes, or if the code would have to change too.
 - Antigravity gets no such request, because it receives its tasks as files. External apps see the error and can
   try again themselves.
 

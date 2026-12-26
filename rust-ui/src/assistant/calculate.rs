@@ -165,7 +165,7 @@ pub fn converse(
             }
             let task = start.rsplit_once('\n').and_then(|(_, data)| serde_json::from_str::<Value>(data).ok());
             let task = task.map(|mut data| data["request"].take()).unwrap_or_default();
-            let reply = correct(&project, free, &task, reply, |prompt| {
+            let reply = correct(&project, free, &task, reply, stop, |prompt| {
                 progress(Progress::Commentary("Correcting a mistake in the wiring"));
                 request(prompt, false)
             });

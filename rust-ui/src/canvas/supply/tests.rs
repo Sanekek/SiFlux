@@ -174,12 +174,12 @@ fn pointing_at_a_symbol_lights_up_its_supply() {
     assert_eq!(trace::wire_at(&canvas, at, 1.), Some("a.K"));
     let ctx = Context::default();
     let mut trace = trace::Trace::default();
-    for time in [0., 1.] {
-        let input = RawInput { time: Some(time), ..Default::default() };
+    for step in 0..200 {
+        let input = RawInput { time: Some(f64::from(step) / 100.), ..Default::default() };
         let _ = ctx.run(input, |ctx| trace.update(ctx, &canvas, Some(at), 1.));
     }
-    assert_eq!(trace.strength, 1.);
-    assert_eq!(trace.pins.keys().collect::<Vec<_>>(), ["a.K", "b.K", "c.K", "uno.GND"]);
+    let lit: Vec<_> = canvas.diagram.pins.keys().filter(|pin| trace.glow(pin) == 1.).collect();
+    assert_eq!(lit, ["a.K", "b.K", "c.K", "uno.GND"]);
 }
 
 #[test]
@@ -249,9 +249,9 @@ fn a_supply_pin_without_room_lights_up_too() {
     let ctx = Context::default();
     let mut trace = trace::Trace::default();
     let at = canvas.diagram.marks["a.K"].area.center_bottom();
-    let _ =
-        ctx.run(RawInput { time: Some(0.), ..Default::default() }, |ctx| trace.update(ctx, &canvas, Some(at), 1.));
-    let _ =
-        ctx.run(RawInput { time: Some(1.), ..Default::default() }, |ctx| trace.update(ctx, &canvas, Some(at), 1.));
-    assert!(trace.pins.contains_key("uno.GND"));
+    for step in 0..200 {
+        let input = RawInput { time: Some(f64::from(step) / 100.), ..Default::default() };
+        let _ = ctx.run(input, |ctx| trace.update(ctx, &canvas, Some(at), 1.));
+    }
+    assert_eq!(trace.glow("uno.GND"), 1.);
 }

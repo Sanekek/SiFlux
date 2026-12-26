@@ -380,7 +380,7 @@ impl Canvas {
         } else if !self.routes.unchanged(&self.diagram, &diagram) {
             self.routes = Routes::new(&diagram);
         }
-        self.trace = trace::Trace::default();
+        self.trace.changed();
         self.pin_accent = None;
         self.reveal_pin = None;
         self.menu = None;
@@ -1484,7 +1484,7 @@ impl Canvas {
             || self.preview.is_some()
             || self.live.drag.is_some()
         {
-            self.trace = trace::Trace::default();
+            self.trace.rest(ui.ctx());
         } else {
             let mut trace = std::mem::take(&mut self.trace);
             trace.update(ui.ctx(), self, response.hover_pos().map(|pt| view.local(pt)), view.z);
@@ -1529,7 +1529,7 @@ impl Canvas {
                 }
             });
         }
-        self.pin_outline(&paint::darker(&p, self.trace.shade), view);
+        self.pin_outline(&paint::darker(&p, self.trace.shade()), view);
         if running {
             self.live_overlay(&p, view, sample, contacts);
         } else {

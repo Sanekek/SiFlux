@@ -3,9 +3,20 @@
 use super::*;
 use std::{cmp::Reverse, collections::BinaryHeap, time::Duration};
 
-/// How long another target has to stay under the pointer. Until then the last one stays lit.
-const DWELL: f32 = 0.15;
-const FADE: f32 = 0.075;
+/// Seconds that something has to stay under the pointer before it lights up.
+const ENTER: f64 = 0.12;
+/// The same if something else is lit or still fading, and how long that stays lit when the
+/// pointer leaves it. Just enough for the gap between a pin and its part.
+const SWITCH: f64 = 0.07;
+const LEAVE: f64 = 0.04;
+/// Seconds of the way along the wires.
+const REVEAL: f32 = 0.32;
+/// Seconds that a pin takes to light up after the light arrives.
+const ARRIVE: f32 = 0.12;
+/// Seconds to full light, and back.
+const GLOW: [f32; 2] = [0.14, 0.16];
+/// Seconds to full darkness, and back.
+const SHADE: [f32; 2] = [0.22, 0.18];
 
 #[derive(PartialEq, Clone)]
 enum Target {
@@ -139,24 +150,91 @@ fn reach(c: &Canvas, target: &Target) -> BTreeSet<String> {
     found
 }
 
+/// A value from 0 to 1 that never jumps. It turns around wherever it is.
+#[derive(Default, Clone, Copy, PartialEq)]
+struct Level(f32);
+
+impl Level {
+    const FULL: Self = Self(1.);
+
+    fn eased(self) -> f32 {
+        self.0 * self.0 * (3. - 2. * self.0)
+    }
+
+    /// Moves up or down. Returns whether there is more to go.
+    fn step(&mut self, up: bool, dt: f32, seconds: [f32; 2]) -> bool {
+        self.0 = if up { self.0 + dt / seconds[0] } else { self.0 - dt / seconds[1] }.clamp(0., 1.);
+        self.0 != f32::from(up)
+    }
+}
+
+struct Pin {
+    /// How far it is from the target along the wires.
+    distance: f32,
+    glow: Level,
+    /// How much it is kept from the dark.
+    cover: Level,
+}
+
+struct Wire {
+    path: Vec<Pos2>,
+    spans: Vec<Span>,
+    glow: Level,
+}
+
+/// The light that one target sends along its connections. It goes on and fades by itself when another target
+/// takes over, so any number of them can overlap.
+struct Wave {
+    target: Target,
+    /// The circuit changed since.
+    stale: bool,
+    age: f32,
+    extent: f32,
+    glow: Level,
+    pins: BTreeMap<String, Pin>,
+    /// How much each part is kept from the dark.
+    parts: BTreeMap<String, Level>,
+    /// The parts that are marked because the code points at them.
+    called: BTreeMap<String, Level>,
+    wires: BTreeMap<[String; 2], Wire>,
+    /// The dots where the wires of a pin meet, and how far they are.
+    branches: BTreeMap<String, Vec<(Pos2, f32)>>,
+}
+
+impl Wave {
+    /// The share of the way that the light has gone.
+    fn way(&self) -> f32 {
+        1. - (1. - (self.age / REVEAL).min(1.)).powi(2)
+    }
+
+    fn radius(&self) -> f32 {
+        self.extent * self.way()
+    }
+
+    fn arrived(&self, distance: f32) -> f32 {
+        let left = 1. - (distance / self.extent).clamp(0., 1.);
+        let time = REVEAL * (1. - left.sqrt());
+        Level(((self.age - time) / ARRIVE).clamp(0., 1.)).eased()
+    }
+
+    fn settled(&self) -> bool {
+        self.age >= REVEAL + ARRIVE && self.glow == Level::FULL
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Trace {
-    target: Option<Target>,
-    /// What is lit. It differs from the target until that has been there long enough.
-    shown: Option<Target>,
-    since: f64,
-    fade: Option<[f32; 2]>,
-    pub strength: f32,
-    /// How dark all the rest is, from 0 to 1.
-    pub shade: f32,
-    shaded: f32,
-    pub radius: f32,
-    extent: f32,
-    pub pins: BTreeMap<String, f32>,
-    /// The parts that stay bright in the highlight mode.
-    pub parts: BTreeSet<String>,
-    pub branches: Vec<f32>,
-    pub wires: Vec<Vec<Span>>,
+    /// The light of the last one belongs to the current target, if there is one.
+    waves: Vec<Wave>,
+    lit: bool,
+    /// What the pointer is on now, and since when.
+    next: Option<(Option<Target>, f64)>,
+    /// When the last step was, while something moves.
+    last: Option<f64>,
+    /// How dark all the rest is.
+    shade: Level,
+    /// A lighter dark for wires alone, for targets that are not pointed at.
+    veil: Level,
 }
 
 pub(super) struct Span {
@@ -166,18 +244,126 @@ pub(super) struct Span {
     pub end: f32,
 }
 
+/// The light on a wire, as the lines that it has reached so far.
+pub(super) struct Light {
+    pub glow: f32,
+    pub lines: Vec<[Pos2; 2]>,
+}
+
+impl Wire {
+    /// The lit lines on this path when the light has gone so far.
+    fn lines(&self, path: &[Pos2], radius: f32) -> Vec<[Pos2; 2]> {
+        let mut lines = vec![];
+        for span in &self.spans {
+            let len = span.a.distance(span.b);
+            let (left, right) = ((radius - span.start).max(0.), (radius - span.end).max(0.));
+            if left + right >= len {
+                lines.push([span.a, span.b]);
+            } else {
+                lines.extend((left > 0.).then(|| [span.a, span.a.lerp(span.b, left / len)]));
+                lines.extend((right > 0.).then(|| [span.b.lerp(span.a, right / len), span.b]));
+            }
+        }
+        if self.path == path {
+            return lines;
+        }
+        // The wire moved meanwhile. The same shares of its new way are lit.
+        let length = |path: &[Pos2]| path.windows(2).map(|s| s[0].distance(s[1])).sum::<f32>();
+        let scale = length(path) / length(&self.path).max(f32::EPSILON);
+        let mut start = 0.;
+        let mut shares = vec![];
+        for s in self.path.windows(2) {
+            let on = Rect::from_two_pos(s[0], s[1]).expand(0.01);
+            for [a, b] in lines.iter().filter(|[a, b]| on.contains(*a) && on.contains(*b)) {
+                let (a, b) = (start + s[0].distance(*a), start + s[0].distance(*b));
+                shares.push([a.min(b) * scale, a.max(b) * scale]);
+            }
+            start += s[0].distance(s[1]);
+        }
+        let (mut start, mut moved) = (0., vec![]);
+        for s in path.windows(2) {
+            let len = s[0].distance(s[1]);
+            for [from, to] in &shares {
+                let (from, to) = ((from - start).max(0.), (to - start).min(len));
+                if to > from {
+                    moved.push([s[0].lerp(s[1], from / len), s[0].lerp(s[1], to / len)]);
+                }
+            }
+            start += len;
+        }
+        moved
+    }
+}
+
 impl Trace {
+    fn current(&self) -> Option<&Wave> {
+        self.waves.last().filter(|_| self.lit)
+    }
+
     /// Whether the code points at something that this part is wired to.
+    #[cfg(test)]
     pub fn calls(&self, part: &str) -> bool {
-        let Some(Target::Called(pins)) = self.shown.as_ref().filter(|_| self.shown == self.target) else {
-            return false;
-        };
-        part != "uno" && pins.iter().any(|pin| pin.split_once('.').is_some_and(|(id, _)| id == part))
+        self.current().is_some_and(|wave| wave.called.contains_key(part))
+    }
+
+    /// How much this part is marked because the code points at it.
+    pub fn called(&self, part: &str) -> f32 {
+        let levels = self.waves.iter().filter_map(|wave| wave.called.get(part));
+        levels.map(|level| level.eased()).fold(0., f32::max)
+    }
+
+    pub fn shade(&self) -> f32 {
+        self.shade.eased()
+    }
+
+    pub fn veil(&self) -> f32 {
+        self.veil.eased()
     }
 
     /// How dark this part is.
     pub fn shade_of(&self, part: &str) -> f32 {
-        if self.parts.contains(part) { 0. } else { self.shade }
+        let covers = self.waves.iter().filter_map(|wave| wave.parts.get(part));
+        self.shade() * (1. - covers.map(|cover| cover.eased()).fold(0., f32::max))
+    }
+
+    /// How dark this pin of the board is.
+    pub fn shade_of_pin(&self, pin: &str) -> f32 {
+        let covers = self.waves.iter().filter_map(|wave| wave.pins.get(pin));
+        self.shade() * (1. - covers.map(|pin| pin.cover.eased()).fold(0., f32::max))
+    }
+
+    /// How bright this pin or its symbol is.
+    pub fn glow(&self, pin: &str) -> f32 {
+        let pins = self.waves.iter().filter_map(|wave| Some((wave, wave.pins.get(pin)?)));
+        pins.map(|(wave, pin)| pin.glow.eased() * wave.arrived(pin.distance)).fold(0., f32::max)
+    }
+
+    /// The same for the dot at this place, where wires of the pin meet.
+    pub fn glow_of_branch(&self, pin: &str, at: Pos2) -> f32 {
+        let light = |wave: &Wave| {
+            // It may have moved since.
+            let near = |a: &&(Pos2, f32), b: &&(Pos2, f32)| a.0.distance_sq(at).total_cmp(&b.0.distance_sq(at));
+            let (_, distance) = wave.branches.get(pin)?.iter().min_by(near)?;
+            // The light does not come to every dot of a supply.
+            distance.is_finite().then_some(())?;
+            Some(wave.pins.get(pin)?.glow.eased() * wave.arrived(*distance))
+        };
+        self.waves.iter().filter_map(light).fold(0., f32::max)
+    }
+
+    /// The lights on this wire, the brightest last.
+    pub fn lights(&self, pair: &[String; 2], path: &[Pos2]) -> Vec<Light> {
+        let wires = self.waves.iter().filter_map(|wave| Some((wave, wave.wires.get(pair)?)));
+        let lit = wires.filter(|(_, wire)| wire.glow.0 > 0.);
+        let mut lights: Vec<_> = lit
+            .map(|(wave, wire)| {
+                // Rounding must not leave a gap where two lights meet.
+                let radius = if wave.age >= REVEAL { f32::INFINITY } else { wave.radius() };
+                Light { glow: wire.glow.eased(), lines: wire.lines(path, radius) }
+            })
+            .collect();
+        lights.sort_by(|a, b| a.glow.total_cmp(&b.glow));
+        lights
     }
 
     fn wanted(canvas: &Canvas, pointer: Option<Pos2>, z: f32) -> Option<Target> {
@@ -206,71 +392,147 @@ impl Trace {
     pub fn update(&mut self, ctx: &Context, canvas: &Canvas, pointer: Option<Pos2>, z: f32) {
         let now = ctx.input(|i| i.time);
         let next = Self::wanted(canvas, pointer, z);
-        if next != self.target {
-            self.fade = Some([self.strength, self.shade]);
-            self.since = now;
-            if next.is_some() && next == self.shown {
-                // The pointer only passed over something else.
-                (self.fade, self.since) = (None, f64::NEG_INFINITY);
-            }
-            self.target = next;
-        }
-        if let Some([strength, shade]) = self.fade {
-            let age = (now - self.since) as f32;
-            let alone = |target: &Option<Target>| target.as_ref().is_some_and(Target::alone);
-            // Small gaps between parts must not let the light flicker.
-            let hold = if alone(&self.shown) { DWELL } else { 0. };
-            // Clear the darkness before switching to a target that does not keep it.
-            let delay = match (alone(&self.shown), alone(&self.target)) {
-                (_, true) => DWELL,
-                (true, false) => hold + FADE,
-                (false, false) => 0.,
+        let lit = self.current().map(|wave| &wave.target);
+        if next.as_ref() == lit {
+            self.next = None;
+        } else {
+            let alone = |target: Option<&Target>| target.is_some_and(Target::alone);
+            let delay = match (alone(lit), alone(next.as_ref())) {
+                (true, true) => SWITCH,
+                (true, false) if canvas.highlight => LEAVE,
+                (false, true) if self.shade.0 > 0. => SWITCH,
+                (false, true) => ENTER,
+                _ => 0.,
             };
-            // From one part to the next it stays dark, however late this frame is.
-            let kept = alone(&self.shown) && alone(&self.target);
-            let left = if kept { 1. } else { (1. - (age - hold) / FADE).clamp(0., 1.) };
-            (self.strength, self.shade) = (strength * left, shade * left);
-            if left == 0. {
-                self.shown = None;
+            let since = match &self.next {
+                Some((target, since)) if *target == next => *since,
+                _ => now,
+            };
+            if now - since >= delay {
+                self.next = None;
+                self.lit = next.is_some();
+                if let Some(target) = next {
+                    self.light(canvas, target, pointer.unwrap_or_default());
+                }
+            } else {
+                self.next = Some((next, since));
+                ctx.request_repaint_after(Duration::from_secs_f64(delay - (now - since)));
             }
-            if age < hold {
-                ctx.request_repaint_after(Duration::from_secs_f32(hold - age));
-            } else if !kept && left > 0. && (strength > 0. || shade > 0.) {
-                crate::theme::request_animation_frame(ctx);
-            } else if self.target.is_some() && age < delay {
-                ctx.request_repaint_after(Duration::from_secs_f32(delay - age));
-            }
-            let Some(target) = &self.target else { return };
-            if age < delay {
-                return;
-            }
-            let shaded = self.shade;
-            *self = Self::build(canvas, target, pointer.unwrap_or_default(), self.since + f64::from(delay));
-            self.shaded = shaded;
         }
-        if let Some(target) = &self.target
-            && self.extent > 0.
-        {
-            let t = ((now - self.since) as f32 / 0.225).clamp(0., 1.);
-            self.strength = (t * 4.).min(1.);
-            self.shade =
-                if target.alone() { self.strength.max(self.shaded) } else { self.shaded * (1. - self.strength) };
-            self.radius = self.extent * t;
-            if t < 1. {
-                crate::theme::request_animation_frame(ctx);
-            }
+        self.advance(ctx, now);
+    }
+
+    /// Lets the light fade while the pointer does something else.
+    pub fn rest(&mut self, ctx: &Context) {
+        (self.lit, self.next) = (false, None);
+        self.advance(ctx, ctx.input(|i| i.time));
+    }
+
+    /// The circuit is another one now. What is still in it fades from where it is.
+    pub fn changed(&mut self) {
+        (self.lit, self.next) = (false, None);
+        for wave in &mut self.waves {
+            wave.stale = true;
         }
     }
 
-    fn build(c: &Canvas, target: &Target, pt: Pos2, since: f64) -> Self {
+    fn light(&mut self, canvas: &Canvas, target: Target, pt: Pos2) {
+        // The light of a target that the pointer comes back to is still there.
+        let known = self.waves.iter().position(|wave| !wave.stale && wave.target == target);
+        let mut wave = known.map(|i| self.waves.remove(i)).unwrap_or_else(|| Self::build(canvas, target, pt));
+        if self.shade.0 == 0. {
+            // Nothing is dark yet, so these can stay as they are.
+            wave.parts.values_mut().chain(wave.pins.values_mut().map(|pin| &mut pin.cover)).for_each(|cover| {
+                *cover = Level::FULL;
+            });
+        }
+        self.waves.push(wave);
+    }
+
+    fn advance(&mut self, ctx: &Context, now: f64) {
+        // A late frame slows the light down. It does not make it jump.
+        let dt = self.last.map_or(0., |last| (now - last).clamp(0., 0.04) as f32);
+        self.last = self.step(dt).then_some(now);
+        if self.last.is_some() {
+            crate::theme::request_animation_frame(ctx);
+        }
+    }
+
+    /// Moves everything on by some seconds. Returns whether there is more to come.
+    fn step(&mut self, dt: f32) -> bool {
+        let (current, old) = match self.waves.split_last_mut() {
+            Some((last, old)) if self.lit => (Some(last), old),
+            _ => (None, self.waves.as_mut_slice()),
+        };
+        let alone = current.as_ref().is_some_and(|wave| wave.target.alone());
+        // On the way from one thing to another the rest turns dark again at once, not only
+        // when the next thing lights up. Otherwise it would flash at every gap.
+        let coming = self.shade.0 > 0. && matches!(&self.next, Some((Some(target), _)) if target.alone());
+        let mut more = self.shade.step(alone || coming, dt, SHADE);
+        more |= self.veil.step(current.is_some() && !alone, dt, GLOW);
+        if let Some(wave) = &current {
+            more |= !wave.settled();
+        }
+        // With nothing pointed at, the covers stay as they are: the shade alone brings the light back.
+        // What the current light has yet to reach stays lit by the old one, so it does not blink.
+        let ahead = current.as_deref().filter(|wave| !wave.settled());
+        for wave in old {
+            wave.age += dt;
+            more |= wave.glow.step(false, dt, GLOW);
+            for (name, pin) in &mut wave.pins {
+                let kept = ahead.is_some_and(|wave| wave.pins.contains_key(name));
+                more |= pin.glow.step(kept, dt, GLOW) && !kept;
+                more |= alone && pin.cover.step(kept, dt, GLOW) && !kept;
+            }
+            for (name, cover) in &mut wave.parts {
+                let kept = ahead.is_some_and(|wave| wave.parts.contains_key(name));
+                more |= alone && cover.step(kept, dt, GLOW) && !kept;
+            }
+            for (name, level) in &mut wave.called {
+                let kept = ahead.is_some_and(|wave| wave.called.contains_key(name));
+                more |= level.step(kept, dt, GLOW) && !kept;
+            }
+            for (pair, wire) in &mut wave.wires {
+                let kept = ahead.is_some_and(|wave| wave.wires.contains_key(pair));
+                more |= wire.glow.step(kept, dt, GLOW) && !kept;
+            }
+        }
+        if let Some(wave) = current {
+            wave.age += dt;
+            wave.glow.step(true, dt, GLOW);
+            wave.wires.values_mut().for_each(|wire| _ = wire.glow.step(true, dt, GLOW));
+            wave.parts
+                .values_mut()
+                .chain(wave.called.values_mut())
+                .for_each(|level| _ = level.step(true, dt, GLOW));
+            for pin in wave.pins.values_mut() {
+                pin.glow.step(true, dt, GLOW);
+                if alone {
+                    pin.cover.step(true, dt, GLOW);
+                }
+            }
+        }
+        let (count, lit, dark) = (self.waves.len(), self.lit, self.shade.0 > 0.);
+        let mut index = 0;
+        self.waves.retain(|wave| {
+            index += 1;
+            lit && index == count
+                || wave.glow.0 > 0.
+                || wave.pins.values().any(|pin| pin.glow.0 > 0. || dark && pin.cover.0 > 0.)
+                || wave.wires.values().any(|wire| wire.glow.0 > 0.)
+                || wave.called.values().any(|level| level.0 > 0.)
+                || dark && wave.parts.values().any(|cover| cover.0 > 0.)
+        });
+        more
+    }
+
+    fn build(c: &Canvas, target: Target, pt: Pos2) -> Wave {
         let d = &c.diagram;
         let r = &c.routes;
-        let mut trace =
-            Self { target: Some(target.clone()), shown: Some(target.clone()), since, ..Default::default() };
         let alone = target.alone();
-        let reach = reach(c, target);
+        let reach = reach(c, &target);
         let lit = |pin: &String| !alone || reach.contains(pin);
-        let seeds: Vec<&String> = match target {
+        let seeds: Vec<&String> = match &target {
             Target::Called(pins) => pins.iter().collect(),
             Target::Chosen(pin) | Target::Pin(pin) => vec![pin],
             Target::Parts(ids) => ids
@@ -280,7 +542,7 @@ impl Trace {
                 .collect(),
             Target::Wire(_) => vec![],
         };
-        let source = if let Target::Wire(i) = *target {
+        let source = if let Target::Wire(i) = target {
             r.paths[i]
                 .windows(2)
                 .map(|s| Rect::from_two_pos(s[0], s[1]).clamp(pt))
@@ -382,35 +644,46 @@ impl Trace {
                 }
             }
         }
-        trace.pins = ids
+        let pins: BTreeMap<_, _> = ids
             .into_iter()
             .filter(|(_, i)| distances[*i].is_finite() && (alone || !graph[*i].is_empty()))
-            .map(|(p, i)| (p.clone(), distances[i]))
+            .map(|(p, i)| (p.clone(), Pin { distance: distances[i], glow: Level(0.), cover: Level(0.) }))
             .collect();
-        trace.branches = distances[branch..origin].to_vec();
-        for wire in spans {
-            let mut active = vec![];
+        // Symbols and parts without pins light up without a wire between them.
+        let mut extent = pins.values().fold(1., |a: f32, pin| a.max(pin.distance));
+        let mut wires = BTreeMap::new();
+        for ((pair, path), wire) in d.wires.iter().zip(&r.paths).zip(spans) {
+            let mut spans = vec![];
             for (a, b, i, j) in wire {
                 let (start, end) = (distances[i], distances[j]);
                 if start.is_finite() {
-                    trace.extent = trace.extent.max((start + end + a.distance(b)) * 0.5);
-                    active.push(Span { a, b, start, end });
+                    extent = extent.max((start + end + a.distance(b)) * 0.5);
+                    spans.push(Span { a, b, start, end });
                 }
             }
-            trace.wires.push(active);
-        }
-        if alone {
-            trace.parts =
-                trace.pins.keys().filter_map(|pin| pin.split_once('.')).map(|(id, _)| id.to_owned()).collect();
-            if let Target::Parts(ids) = target {
-                trace.parts.extend(ids.iter().cloned());
+            if !spans.is_empty() {
+                wires.insert(pair.clone(), Wire { path: path.clone(), spans, glow: Level(0.) });
             }
         }
-        // Symbols and pinless parts light up without a wire between them.
-        if !trace.pins.is_empty() || !trace.parts.is_empty() {
-            trace.extent = trace.pins.values().fold(trace.extent.max(1.), |a, b| a.max(*b));
+        let mut parts = BTreeMap::new();
+        if alone {
+            let wired = pins.keys().filter_map(|pin| pin.split_once('.')).map(|(id, _)| id.to_owned());
+            parts.extend(wired.map(|id| (id, Level(0.))));
+            if let Target::Parts(ids) = &target {
+                parts.extend(ids.iter().map(|id| (id.clone(), Level(0.))));
+            }
         }
-        trace
+        let mut branches = BTreeMap::<_, Vec<_>>::new();
+        for ((pin, at), distance) in r.branches.iter().zip(&distances[branch..origin]) {
+            branches.entry(pin.clone()).or_default().push((*at, *distance));
+        }
+        let mut called = BTreeMap::new();
+        if let Target::Called(pins) = &target {
+            let ids =
+                pins.iter().filter_map(|pin| pin.split_once('.')).map(|(id, _)| id).filter(|id| *id != "uno");
+            called.extend(ids.map(|id| (id.to_owned(), Level(0.))));
+        }
+        Wave { target, stale: false, age: 0., extent, glow: Level(0.), pins, parts, called, wires, branches }
     }
 }
 
@@ -438,19 +711,19 @@ mod tests {
     #[test]
     fn follows_branches_without_shortcuts_through_crossings() {
         let c = fixture();
-        let at = |pt| Trace::build(&c, &hit(&c, pt, 1.).unwrap(), pt, 0.);
-        let t = Trace::build(&c, &Target::Pin("b".into()), Pos2::ZERO, 0.);
-        assert_eq!(t.branches, [60.]);
-        assert_eq!(t.pins["c"], 120.);
-        assert!(t.wires[2].is_empty());
+        let at = |pt| Trace::build(&c, hit(&c, pt, 1.).unwrap(), pt);
+        let t = Trace::build(&c, Target::Pin("b".into()), Pos2::ZERO);
+        assert_eq!(t.branches["a"], [(pos2(40., 0.), 60.)]);
+        assert_eq!(t.pins["c"].distance, 120.);
+        assert!(!t.wires.contains_key(&c.diagram.wires[2]) && t.wires.len() == 2);
         let t = at(pos2(20., 1.));
-        assert_eq!(t.pins["a"], 20.);
-        assert_eq!(t.pins["c"], 80.);
-        assert_eq!(t.pins["b"], 80.);
+        assert_eq!(t.pins["a"].distance, 20.);
+        assert_eq!(t.pins["c"].distance, 80.);
+        assert_eq!(t.pins["b"].distance, 80.);
         let t = at(pos2(70., 0.));
         assert_eq!(t.pins.len(), 2);
-        assert_eq!(t.pins["d"], 50.);
-        assert_eq!(t.pins["e"], 50.);
+        assert_eq!(t.pins["d"].distance, 50.);
+        assert_eq!(t.pins["e"].distance, 50.);
     }
 
     fn rgb() -> Canvas {
@@ -464,20 +737,37 @@ mod tests {
         c
     }
 
-    /// The highlight at this time.
-    fn at(trace: &mut Trace, c: &Canvas, time: f64, pt: Option<Pos2>) {
+    const FRAME: f64 = 1. / 144.;
+
+    /// One frame at this time.
+    fn frame(trace: &mut Trace, c: &Canvas, time: f64, pt: Option<Pos2>) {
         let input = RawInput { time: Some(time), ..Default::default() };
         let _ = Context::default().run(input, |ctx| trace.update(ctx, c, pt, 1.));
     }
 
+    /// Goes on for some seconds with the pointer at one place.
+    fn stay(trace: &mut Trace, c: &Canvas, time: &mut f64, seconds: f64, pt: Option<Pos2>) {
+        for _ in 0..(seconds / FRAME).round() as usize {
+            *time += FRAME;
+            frame(trace, c, *time, pt);
+        }
+    }
+
+    fn settled(c: &Canvas, pt: Option<Pos2>) -> Trace {
+        let mut trace = Trace::default();
+        stay(&mut trace, c, &mut 0., 1., pt);
+        assert!(trace.last.is_none(), "it comes to rest");
+        trace
+    }
+
     /// What stays lit at this place: the parts, and the pins.
     fn lit(c: &Canvas, pt: Pos2) -> (Vec<String>, Vec<String>) {
-        let mut trace = Trace::default();
-        at(&mut trace, c, 0., Some(pt));
-        at(&mut trace, c, 1., Some(pt));
-        assert_eq!((trace.strength, trace.shade), (1., 1.));
-        assert!(trace.pins.values().all(|distance| *distance <= trace.radius));
-        (trace.parts.into_iter().collect(), trace.pins.into_keys().collect())
+        let trace = settled(c, Some(pt));
+        assert_eq!((trace.shade(), trace.waves.len()), (1., 1));
+        let wave = trace.current().unwrap();
+        assert!(wave.pins.keys().all(|pin| trace.glow(pin) == 1. && trace.shade_of_pin(pin) == 0.));
+        assert!(wave.parts.keys().all(|part| trace.shade_of(part) == 0.));
+        (wave.parts.keys().cloned().collect(), wave.pins.keys().cloned().collect())
     }
 
     /// Two LEDs with resistors, a button with a pull-up and a part without wires.
@@ -574,24 +864,21 @@ mod tests {
             c.diagram.marks["a.K"].area.center_bottom(),
             wire[0].lerp(wire[1], 0.5),
         ];
-        let mut trace = Trace::default();
-        for (step, pt) in places.into_iter().enumerate() {
-            at(&mut trace, &c, step as f64, Some(pt));
-            at(&mut trace, &c, step as f64 + 0.5, Some(pt));
-            assert!(trace.target.is_none() && trace.strength == 0. && trace.shade == 0.);
+        for pt in places {
+            let trace = settled(&c, Some(pt));
+            assert!(trace.waves.is_empty() && trace.shade() == 0. && trace.veil() == 0.);
         }
         c.select(Selection::from(["r".into()]));
         for menu in [CanvasMenu::Edit(Pos2::ZERO), CanvasMenu::Pin("uno.D2".into())] {
             c.menu = Some(menu);
-            at(&mut trace, &c, 10., None);
-            assert!(trace.target.is_none());
+            assert!(settled(&c, None).waves.is_empty());
         }
         // What the code points at still lights up, and nothing goes dark for it.
         c.menu = None;
         c.called = vec!["D2".into()];
-        at(&mut trace, &c, 11., None);
-        at(&mut trace, &c, 12., None);
-        assert_eq!((trace.strength, trace.shade), (1., 0.));
+        let trace = settled(&c, None);
+        assert_eq!((trace.glow("uno.D2"), trace.veil(), trace.shade()), (1., 1., 0.));
+        assert_eq!((trace.called("a"), trace.called("b")), (1., 0.));
         assert!(trace.calls("a") && !trace.calls("b"));
     }
 
@@ -637,10 +924,7 @@ mod tests {
         };
         let symbol = |c: &Canvas, pin: &str| c.diagram.marks[pin].area;
         let before = light(&c);
-        let mut trace = Trace::default();
-        at(&mut trace, &c, 0., Some(c.diagram.parts["r"].mid));
-        at(&mut trace, &c, 1., Some(c.diagram.parts["r"].mid));
-        c.trace = trace;
+        c.trace = settled(&c, Some(c.diagram.parts["r"].mid));
         let after = light(&c);
         for area in [part(&c, "r"), part(&c, "a"), wire(&c, "uno.D2"), stub(&c, "uno.D2")] {
             assert!(before(area, false) > 120 && after(area, false) >= before(area, false), "{area}");
@@ -657,78 +941,312 @@ mod tests {
         let mut c = rgb();
         c.select(Selection::from(["pull".into(), "a".into()]));
         c.menu = Some(CanvasMenu::Edit(Pos2::ZERO));
-        let mut trace = Trace::default();
-        at(&mut trace, &c, 0., None);
-        at(&mut trace, &c, 1., None);
+        let trace = settled(&c, None);
+        let pins = &trace.current().unwrap().pins;
         for pin in ["pull.1", "pull.2", "a.A", "a.B"] {
-            assert_eq!(trace.pins[pin], 0., "{pin}");
+            assert_eq!(pins[pin].distance, 0., "{pin}");
         }
-        assert!(trace.pins.contains_key("uno.D2") && !trace.pins.contains_key("uno.D3"));
+        assert!(pins.contains_key("uno.D2") && !pins.contains_key("uno.D3"));
+    }
+
+    /// Every light in the drawing.
+    fn lights(t: &Trace, c: &Canvas) -> Vec<(String, f32)> {
+        let mut all = vec![("shade".into(), t.shade()), ("veil".into(), t.veil())];
+        for id in c.diagram.parts.keys() {
+            all.push((format!("dark {id}"), t.shade_of(id)));
+            all.push((format!("called {id}"), t.called(id)));
+        }
+        for pin in c.diagram.pins.keys() {
+            all.push((format!("dark {pin}"), t.shade_of_pin(pin)));
+            all.push((format!("glow {pin}"), t.glow(pin)));
+        }
+        for (i, (pin, at)) in c.routes.branches.iter().enumerate() {
+            all.push((format!("branch {i}"), t.glow_of_branch(pin, *at)));
+        }
+        for (pair, path) in c.diagram.wires.iter().zip(&c.routes.paths) {
+            let lights = t.lights(pair, path);
+            let glow = lights.last().map_or(0., |light| light.glow);
+            all.push((format!("wire {pair:?}"), glow));
+            // At a few places, so the way of the light counts too.
+            for (k, s) in path.windows(2).enumerate() {
+                let light = lights.iter().filter(|light| light.reaches(s[0].lerp(s[1], 0.5)));
+                all.push((format!("place {pair:?} {k}"), light.map(|light| light.glow).fold(0., f32::max)));
+            }
+        }
+        all
+    }
+
+    impl Light {
+        fn reaches(&self, at: Pos2) -> bool {
+            self.lines.iter().any(|[a, b]| Rect::from_two_pos(*a, *b).distance_to_pos(at) < 0.1)
+        }
+
+        fn length(&self) -> f32 {
+            self.lines.iter().map(|[a, b]| a.distance(*b)).sum()
+        }
+    }
+
+    fn rest(t: &mut Trace, time: f64) {
+        let input = RawInput { time: Some(time), ..Default::default() };
+        let _ = Context::default().run(input, |ctx| t.rest(ctx));
+    }
+
+    #[test]
+    fn no_light_ever_jumps_however_the_pointer_moves() {
+        let mut c = leds();
+        let mut places: Vec<_> = c.diagram.parts.values().map(|part| Some(part.mid)).collect();
+        places.extend(c.diagram.pins.values().map(|(at, _)| Some(*at)));
+        places.extend(c.diagram.marks.values().map(|mark| Some(mark.area.center())));
+        places.extend(
+            c.routes.paths.iter().filter(|path| path.len() > 1).map(|path| Some(path[0].lerp(path[1], 0.5))),
+        );
+        places.extend([None; 12]);
+        let mut seed = 7_u64;
+        let mut random = |below: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % below
+        };
+        let (mut t, mut time) = (Trace::default(), 0.);
+        let mut before = lights(&t, &c);
+        for step in 0..600 {
+            let pt = places[random(places.len())];
+            match random(20) {
+                0 | 5 => c.called = vec!["D3".into()],
+                4 => c.called = vec!["D4".into(), "D3".into()],
+                1 => c.called.clear(),
+                2 => c.highlight = false,
+                3 => t.changed(),
+                _ => c.highlight = true,
+            }
+            let busy = random(10) == 0;
+            for _ in 0..1 + random(60) {
+                // Some frames are late.
+                let dt = FRAME * if random(12) == 0 { 3. } else { 1. };
+                time += dt;
+                if busy {
+                    rest(&mut t, time)
+                } else {
+                    frame(&mut t, &c, time, pt)
+                }
+                let after = lights(&t, &c);
+                for ((name, was), (_, now)) in before.iter().zip(&after) {
+                    // The front of the light is an edge that runs along a wire. It may only switch light on.
+                    if name.starts_with("place") && now > was {
+                        continue;
+                    }
+                    // The steepest part of the way up or down.
+                    // A pin comes up with its wave and as the light arrives.
+                    let pin = name.starts_with("glow") || name.starts_with("branch");
+                    let seconds = if pin { ARRIVE / 1.3 } else { GLOW[0] };
+                    let limit = 1.5 * dt as f32 / seconds + 0.02;
+                    assert!((now - was).abs() <= limit, "step {step}, {name} from {was} to {now}");
+                }
+                before = after;
+            }
+        }
+        t.waves.iter().for_each(|wave| assert!(wave.age > 0. || t.lit));
+        c.highlight = true;
+        c.called.clear();
+        stay(&mut t, &c, &mut time, 1., None);
+        assert!(t.waves.is_empty() && t.shade() == 0. && t.last.is_none(), "nothing is left and nothing repaints");
+    }
+
+    #[test]
+    fn a_light_that_is_cut_short_goes_on_while_it_fades() {
+        let c = leds();
+        let (mut t, mut time) = (Trace::default(), 0.);
+        stay(&mut t, &c, &mut time, ENTER + 0.1, Some(c.diagram.parts["r"].mid));
+        let wave = |t: &Trace| (t.waves[0].radius(), t.waves[0].glow.eased());
+        let (mut radius, glow) = wave(&t);
+        assert!(radius > 0. && radius < t.waves[0].extent && glow < 1.);
+        // Its way goes on at once, also before the next one lights up.
+        while !t.waves.is_empty() && t.waves[0].age + 0.01 < REVEAL {
+            stay(&mut t, &c, &mut time, FRAME, Some(c.diagram.parts["s"].mid));
+            assert!(wave(&t).0 > radius);
+            radius = wave(&t).0;
+        }
+        stay(&mut t, &c, &mut time, 1., Some(c.diagram.parts["s"].mid));
+        assert_eq!((t.waves.len(), t.shade_of("r"), t.shade_of("s")), (1, 1., 0.));
+    }
+
+    #[test]
+    fn what_two_targets_share_stays_lit_between_them() {
+        let c = leds();
+        let (mut t, mut time) = (Trace::default(), 0.);
+        stay(&mut t, &c, &mut time, 1., Some(c.diagram.parts["r"].mid));
+        for pt in [c.diagram.pins["uno.D2"].0, c.diagram.parts["a"].mid, c.diagram.parts["r"].mid] {
+            for _ in 0..100 {
+                stay(&mut t, &c, &mut time, FRAME, Some(pt));
+                assert_eq!(
+                    (t.shade(), t.shade_of("a"), t.shade_of("r"), t.shade_of_pin("uno.D2")),
+                    (1., 0., 0., 0.)
+                );
+                assert_eq!((t.glow("a.A"), t.glow("uno.D2")), (1., 1.));
+                let i = c.diagram.wires.iter().position(|pair| pair.contains(&"a.A".into())).unwrap();
+                let lights = t.lights(&c.diagram.wires[i], &c.routes.paths[i]);
+                let full = c.routes.paths[i].windows(2).map(|s| s[0].distance(s[1])).sum::<f32>();
+                assert!(lights.iter().any(|light| light.glow == 1. && (light.length() - full).abs() < 0.1));
+            }
+        }
     }
 
     #[test]
     fn the_rest_goes_dark_without_a_flicker_between_parts() {
         let c = leds();
         let on = |id: &str| Some(c.diagram.parts[id].mid);
-        let mut t = Trace::default();
-        at(&mut t, &c, 0., on("a"));
-        at(&mut t, &c, 0.1, on("a"));
-        assert_eq!((t.strength, t.shade), (0., 0.), "a pointer that only passes changes nothing");
-        at(&mut t, &c, 0.2625, on("a"));
-        assert!((0.49..0.51).contains(&(t.radius / t.extent)));
-        at(&mut t, &c, 1., on("a"));
-        assert_eq!((t.strength, t.shade, t.shade_of("b"), t.shade_of("a")), (1., 1., 1., 0.));
+        let (mut t, mut time) = (Trace::default(), 0.);
+        stay(&mut t, &c, &mut time, ENTER - 0.02, on("a"));
+        assert!(t.waves.is_empty() && t.shade() == 0., "a pointer that only passes changes nothing");
+        for _ in 0..144 {
+            stay(&mut t, &c, &mut time, FRAME, on("a"));
+            assert_eq!(t.shade_of("a"), 0., "what is lit never gets darker on the way");
+        }
+        assert_eq!((t.shade(), t.shade_of("b")), (1., 1.));
 
         // Over a gap and back.
-        at(&mut t, &c, 2., None);
-        at(&mut t, &c, 2.1, None);
-        assert_eq!((t.strength, t.shade), (1., 1.));
-        at(&mut t, &c, 2.12, on("a"));
-        assert_eq!((t.strength, t.radius), (1., t.extent));
+        stay(&mut t, &c, &mut time, LEAVE - 0.03, None);
+        stay(&mut t, &c, &mut time, 0.1, on("a"));
+        assert_eq!((t.shade(), t.glow("a.A"), t.waves.len(), t.last), (1., 1., 1, None));
 
-        // Over a gap to another part.
-        at(&mut t, &c, 3., None);
-        for step in 0..40 {
-            at(&mut t, &c, 3.1 + f64::from(step) / 100., on("b"));
-            assert_eq!(t.shade, 1., "step {step}");
+        // Over a gap to another part. The rest dips a little and turns around on arrival.
+        stay(&mut t, &c, &mut time, 0.1, None);
+        let mut shade = t.shade();
+        assert!((0.6..1.).contains(&shade), "{shade}");
+        for _ in 0..144 {
+            stay(&mut t, &c, &mut time, FRAME, on("b"));
+            assert!(t.shade() > shade || t.shade() == 1., "it does not wait for the next light");
+            shade = t.shade();
         }
         assert_eq!((t.shade_of("a"), t.shade_of("b")), (1., 0.));
 
-        // A late frame makes no difference.
-        at(&mut t, &c, 4., on("a"));
-        at(&mut t, &c, 4.2, on("a"));
-        assert_eq!((t.shade, t.shade_of("a")), (1., 0.));
-        at(&mut t, &c, 4.5, on("a"));
+        // Back to a light that still fades: it turns around where it is.
+        stay(&mut t, &c, &mut time, SWITCH + 0.05, on("a"));
+        stay(&mut t, &c, &mut time, SWITCH + 0.02, on("b"));
+        assert_eq!(t.waves.len(), 2);
+        stay(&mut t, &c, &mut time, 1., on("b"));
 
-        // Away from everything it ends.
-        at(&mut t, &c, 5., None);
-        at(&mut t, &c, 5.1875, None);
-        assert!((0.4..0.6).contains(&t.shade) && t.strength == t.shade);
-        at(&mut t, &c, 5.3, None);
-        assert_eq!((t.strength, t.shade), (0., 0.));
+        // Away from everything it ends, soon enough to feel like an answer to the pointer.
+        stay(&mut t, &c, &mut time, 0.13, None);
+        assert!((0.3..0.6).contains(&t.shade()) && t.shade_of("b") == 0.);
+        stay(&mut t, &c, &mut time, 0.12, None);
+        assert!(t.waves.is_empty() && t.shade() == 0. && t.last.is_none());
     }
 
     #[test]
     fn leaving_a_part_for_a_called_pin_never_darkens_every_part() {
         let mut c = leds();
         c.called = vec!["D3".into()];
-        let mut t = Trace::default();
-        at(&mut t, &c, 0., Some(c.diagram.parts["a"].mid));
-        at(&mut t, &c, 1., Some(c.diagram.parts["a"].mid));
-        assert_eq!((t.shade, t.shade_of("a")), (1., 0.));
-
-        // Darkness clears while the previous part is still bright, then the called pin lights up.
-        for step in 0..=50 {
-            at(&mut t, &c, 2. + f64::from(step) / 100., None);
-            assert!(
-                t.shade == 0. || t.shade_of("a") == 0.,
-                "step {step}: shade={} a={}",
-                t.shade,
-                t.shade_of("a")
-            );
+        let (mut t, mut time) = (Trace::default(), 0.);
+        stay(&mut t, &c, &mut time, 1., Some(c.diagram.parts["a"].mid));
+        assert_eq!((t.shade(), t.shade_of("a")), (1., 0.));
+        for _ in 0..144 {
+            stay(&mut t, &c, &mut time, FRAME, None);
+            assert_eq!(t.shade_of("a"), 0.);
         }
-        assert_eq!((t.strength, t.shade), (1., 0.));
+        assert_eq!((t.veil(), t.shade()), (1., 0.));
         assert!(t.calls("b") && !t.calls("a"));
+    }
+
+    #[test]
+    fn a_wire_that_moves_keeps_the_same_share_of_its_light() {
+        let mut c = leds();
+        let (mut t, mut time) = (Trace::default(), 0.);
+        stay(&mut t, &c, &mut time, ENTER + 0.1, Some(c.diagram.parts["r"].mid));
+        let i = c.diagram.wires.iter().position(|pair| pair.contains(&"uno.D2".into())).unwrap();
+        let share = |t: &Trace, c: &Canvas| {
+            let path = &c.routes.paths[i];
+            let light = t.lights(&c.diagram.wires[i], path).pop().unwrap();
+            light.length() / path.windows(2).map(|s| s[0].distance(s[1])).sum::<f32>()
+        };
+        let before = share(&t, &c);
+        assert!((0.05..0.95).contains(&before), "{before}");
+        for pt in &mut c.routes.paths[i] {
+            pt.x += 13.;
+        }
+        let end = *c.routes.paths[i].last().unwrap();
+        c.routes.paths[i].push(end + vec2(0., 60.));
+        assert!((share(&t, &c) - before).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_part_stays_marked_when_the_code_points_at_its_other_pin() {
+        let mut c = circuit(&json!({"version":2,"parts":{"uno":"Uno Rev3","key":"Pushbutton"},
+            "layout":{"uno":[0,0],"key":[300,0]},"wires":[["key.A","uno.D2"],["key.B","uno.D3"]]}));
+        c.called = vec!["D2".into()];
+        let (mut t, mut time) = (Trace::default(), 0.);
+        stay(&mut t, &c, &mut time, 1., None);
+        c.called = vec!["D3".into()];
+        for _ in 0..144 {
+            stay(&mut t, &c, &mut time, FRAME, None);
+            assert_eq!(t.called("key"), 1.);
+        }
+        assert_eq!((t.glow("uno.D2"), t.glow("uno.D3")), (0., 1.));
+    }
+
+    #[test]
+    fn a_dot_that_the_light_does_not_reach_stays_dark() {
+        let mut c = fixture();
+        c.routes.branches.push(("a".into(), pos2(300., 300.)));
+        c.highlight = true;
+        let t = settled(&c, Some(c.diagram.pins["b"].0));
+        assert_eq!((t.glow_of_branch("a", pos2(40., 0.)), t.glow_of_branch("a", pos2(300., 300.))), (1., 0.));
+    }
+
+    #[test]
+    fn a_wire_comes_up_over_others_softly() {
+        let mut c = leds();
+        // How much of each line covers what is below it.
+        let lines = |c: &Canvas| {
+            let view = paint::View { bounds: Rect::EVERYTHING, z: 1., zero: Pos2::ZERO };
+            let output = Context::default().run(RawInput::default(), |ctx| {
+                c.render(&ctx.debug_painter(), view, None, None, None);
+            });
+            let alpha = |s: &epaint::ClippedShape| match &s.shape {
+                Shape::LineSegment { stroke, .. } => Some(stroke.color.a()),
+                Shape::Path(path) => match path.stroke.color {
+                    epaint::ColorMode::Solid(color) => Some(color.a()),
+                    epaint::ColorMode::UV(_) => None,
+                },
+                _ => None,
+            };
+            output.shapes.iter().filter_map(alpha).collect::<Vec<_>>()
+        };
+        c.routes.crosses = vec![true; c.diagram.wires.len()];
+        let solid = |lines: &[u8]| lines.iter().filter(|alpha| **alpha > 60).count();
+        let before = solid(&lines(&c));
+        let (mut t, mut time) = (Trace::default(), 0.);
+        // The first frame that shows any light.
+        while !t.waves.first().is_some_and(|wave| wave.glow.eased() > 0.) {
+            assert!(time < 1.);
+            stay(&mut t, &c, &mut time, FRAME, Some(c.diagram.parts["r"].mid));
+        }
+        c.trace = t;
+        let first = lines(&c);
+        assert_eq!(solid(&first), before);
+        assert!(first.len() > before);
+    }
+
+    #[test]
+    fn dragging_and_changes_let_the_light_fade() {
+        let mut c = leds();
+        let mut time = 0.;
+        let mut t = Trace::default();
+        stay(&mut t, &c, &mut time, 1., Some(c.diagram.parts["r"].mid));
+        // Another circuit, with the wires in another order and one of them moved.
+        t.changed();
+        c.diagram.wires.reverse();
+        c.routes.paths.reverse();
+        let i = c.diagram.wires.iter().position(|pair| pair.contains(&"uno.D2".into())).unwrap();
+        c.routes.paths[i][0] += vec2(20., 0.);
+        assert_eq!(t.lights(&c.diagram.wires[i], &c.routes.paths[i]).len(), 1);
+        let mut shade = t.shade();
+        for _ in 0..144 {
+            time += FRAME;
+            rest(&mut t, time);
+            assert!(shade - t.shade() < 0.06 && t.shade() <= shade);
+            shade = t.shade();
+        }
+        assert!(t.waves.is_empty() && shade == 0.);
     }
 
     #[test]
@@ -756,10 +1274,7 @@ mod tests {
         };
         let before = fills(&c);
         assert!(before.len() >= 2);
-        let mut trace = Trace::default();
-        at(&mut trace, &c, 0., Some(c.diagram.parts["a"].mid));
-        at(&mut trace, &c, 1., Some(c.diagram.parts["a"].mid));
-        c.trace = trace;
+        c.trace = settled(&c, Some(c.diagram.parts["a"].mid));
         let after = fills(&c);
         assert_eq!(before.len(), after.len());
         let luma = |c: Color32| c.r().max(c.g()).max(c.b());
@@ -773,10 +1288,8 @@ mod tests {
         let mut c = leds();
         c.select(Selection::from(["G".into()]));
         c.menu = Some(CanvasMenu::Edit(Pos2::ZERO));
-        let mut t = Trace::default();
-        at(&mut t, &c, 0., None);
-        at(&mut t, &c, 1., None);
-        assert!(t.pins.contains_key("a.K") && t.pins.contains_key("uno.GND"));
+        let t = settled(&c, None);
+        assert_eq!((t.glow("a.K"), t.glow("uno.GND")), (1., 1.));
 
         let pinless = circuit(&json!({"version":2,"parts":{"uno":"Uno Rev3","a":"LED"},
             "layout":{"uno":[0,0],"a":[300,0]},"wires":[]}));

@@ -5,17 +5,18 @@ use std::{cmp::Reverse, collections::BinaryHeap, time::Duration};
 
 /// Seconds that something has to stay under the pointer before it lights up.
 const ENTER: f64 = 0.12;
-/// The same if something else is lit, and how long that stays lit when the pointer leaves it.
+/// The same if something else is lit or still fading, and how long that stays lit when the
+/// pointer leaves it. Just enough for the gap between a pin and its part.
 const SWITCH: f64 = 0.07;
-const LEAVE: f64 = 0.18;
+const LEAVE: f64 = 0.04;
 /// Seconds of the way along the wires.
 const REVEAL: f32 = 0.32;
 /// Seconds that a pin takes to light up after the light arrives.
 const ARRIVE: f32 = 0.12;
 /// Seconds to full light, and back.
-const GLOW: [f32; 2] = [0.14, 0.22];
+const GLOW: [f32; 2] = [0.14, 0.16];
 /// Seconds to full darkness, and back.
-const SHADE: [f32; 2] = [0.22, 0.28];
+const SHADE: [f32; 2] = [0.22, 0.18];
 
 #[derive(PartialEq, Clone)]
 enum Target {
@@ -399,6 +400,7 @@ impl Trace {
             let delay = match (alone(lit), alone(next.as_ref())) {
                 (true, true) => SWITCH,
                 (true, false) if canvas.highlight => LEAVE,
+                (false, true) if self.shade.0 > 0. => SWITCH,
                 (false, true) => ENTER,
                 _ => 0.,
             };
@@ -463,11 +465,15 @@ impl Trace {
             _ => (None, self.waves.as_mut_slice()),
         };
         let alone = current.as_ref().is_some_and(|wave| wave.target.alone());
-        let mut more = self.shade.step(alone, dt, SHADE);
+        // On the way from one thing to another the rest turns dark again at once, not only
+        // when the next thing lights up. Otherwise it would flash at every gap.
+        let coming = self.shade.0 > 0. && matches!(&self.next, Some((Some(target), _)) if target.alone());
+        let mut more = self.shade.step(alone || coming, dt, SHADE);
         more |= self.veil.step(current.is_some() && !alone, dt, GLOW);
         if let Some(wave) = &current {
             more |= !wave.settled();
         }
+        // With nothing pointed at, the covers stay as they are: the shade alone brings the light back.
         // What the current light has yet to reach stays lit by the old one, so it does not blink.
         let ahead = current.as_deref().filter(|wave| !wave.settled());
         for wave in old {
@@ -476,11 +482,11 @@ impl Trace {
             for (name, pin) in &mut wave.pins {
                 let kept = ahead.is_some_and(|wave| wave.pins.contains_key(name));
                 more |= pin.glow.step(kept, dt, GLOW) && !kept;
-                more |= pin.cover.step(kept || !alone, dt, GLOW) && alone;
+                more |= alone && pin.cover.step(kept, dt, GLOW) && !kept;
             }
             for (name, cover) in &mut wave.parts {
                 let kept = ahead.is_some_and(|wave| wave.parts.contains_key(name));
-                more |= cover.step(kept || !alone, dt, GLOW) && alone;
+                more |= alone && cover.step(kept, dt, GLOW) && !kept;
             }
             for (name, level) in &mut wave.called {
                 let kept = ahead.is_some_and(|wave| wave.called.contains_key(name));
@@ -501,7 +507,9 @@ impl Trace {
                 .for_each(|level| _ = level.step(true, dt, GLOW));
             for pin in wave.pins.values_mut() {
                 pin.glow.step(true, dt, GLOW);
-                pin.cover.step(true, dt, GLOW);
+                if alone {
+                    pin.cover.step(true, dt, GLOW);
+                }
             }
         }
         let (count, lit, dark) = (self.waves.len(), self.lit, self.shade.0 > 0.);
@@ -1100,11 +1108,14 @@ mod tests {
         stay(&mut t, &c, &mut time, 0.1, on("a"));
         assert_eq!((t.shade(), t.glow("a.A"), t.waves.len(), t.last), (1., 1., 1, None));
 
-        // Over a gap to another part.
+        // Over a gap to another part. The rest dips a little and turns around on arrival.
         stay(&mut t, &c, &mut time, 0.1, None);
+        let mut shade = t.shade();
+        assert!((0.6..1.).contains(&shade), "{shade}");
         for _ in 0..144 {
             stay(&mut t, &c, &mut time, FRAME, on("b"));
-            assert_eq!(t.shade(), 1.);
+            assert!(t.shade() > shade || t.shade() == 1., "it does not wait for the next light");
+            shade = t.shade();
         }
         assert_eq!((t.shade_of("a"), t.shade_of("b")), (1., 0.));
 
@@ -1114,10 +1125,10 @@ mod tests {
         assert_eq!(t.waves.len(), 2);
         stay(&mut t, &c, &mut time, 1., on("b"));
 
-        // Away from everything it ends.
-        stay(&mut t, &c, &mut time, LEAVE + 0.14, None);
-        assert!((0.3..0.7).contains(&t.shade()) && t.shade_of("b") == 0.);
-        stay(&mut t, &c, &mut time, 0.3, None);
+        // Away from everything it ends, soon enough to feel like an answer to the pointer.
+        stay(&mut t, &c, &mut time, 0.13, None);
+        assert!((0.3..0.6).contains(&t.shade()) && t.shade_of("b") == 0.);
+        stay(&mut t, &c, &mut time, 0.12, None);
         assert!(t.waves.is_empty() && t.shade() == 0. && t.last.is_none());
     }
 

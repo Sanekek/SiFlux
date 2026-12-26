@@ -296,8 +296,13 @@ impl WireColors {
 const HIGHLIGHT_HUE_SHIFT: f32 = 16.;
 /// What the highlight mode takes from the light of all that is not connected.
 const DARK: f32 = 0.86;
-/// How much a part without a wire shows.
-const LOOSE: f32 = 0.45;
+/// How bright a part without a wire is.
+const LOOSE: f32 = 0.62;
+
+/// A color with less light on the paper. Unlike a transparent one, it hides what is behind it just as well.
+fn dulled(color: Color32, light: f32) -> Color32 {
+    PAPER.gamma_multiply(f32::from(color.a()) / 255.).lerp_to_gamma(color, light)
+}
 
 /// A painter for things that are in the dark by this share.
 pub(super) fn darker(p: &Painter, shade: f32) -> Painter {
@@ -684,12 +689,7 @@ impl Canvas {
                     .pins
                     .iter()
                     .any(|(pin, _)| self.colors.pins.contains_key(pin) || self.pending.as_ref() == Some(pin));
-            let faint = loose.then(|| {
-                let mut p = bright_parts.clone();
-                p.multiply_opacity(LOOSE + (1. - LOOSE) * blue);
-                p
-            });
-            let bright_parts = faint.as_ref().unwrap_or(bright_parts);
+            let start = p.ctx().graphics_mut(|layers| layers.entry(p.layer_id()).next_idx());
             let part_shade = trace.shade_of(id);
             let part_painter = darker(bright_parts, part_shade);
             let p = &part_painter;
@@ -925,6 +925,21 @@ impl Canvas {
                         text(bright_parts, pt + shift * z, Align2::CENTER_CENTER, label, size, ink);
                     }
                 }
+            }
+            if loose && blue < 1. {
+                let light = LOOSE + (1. - LOOSE) * blue;
+                p.ctx().graphics_mut(|layers| {
+                    let shapes = layers.entry(p.layer_id());
+                    for n in start.0..shapes.next_idx().0 {
+                        shapes.mutate_shape(layers::ShapeIdx(n), |shape| {
+                            epaint::shape_transform::adjust_colors(&mut shape.shape, move |color| {
+                                if *color != Color32::PLACEHOLDER {
+                                    *color = dulled(*color, light);
+                                }
+                            });
+                        });
+                    }
+                });
             }
         }
         // Around all parts that move together, also those that are out of sight.
@@ -1226,7 +1241,7 @@ fn a_part_without_any_wire_is_dim_until_someone_turns_to_it() {
     let g = json!({"version":2,"parts":{"uno":"Uno Rev3","R1":"Resistor","R2":"Resistor"},
         "layout":{"uno":[0,0],"R1":[400,40],"R2":[400,200]},"wires":[["uno.D2","R2.1"]]});
     let mut c = Canvas::load(&g).unwrap();
-    // How strong the names are, and the colors of a name and a value.
+    // The color of each name, and those of a name and a value before they are dimmed.
     let names = |c: &Canvas| {
         let view = View { bounds: Rect::EVERYTHING, z: 1., zero: Pos2::ZERO };
         let output = Context::default().run(RawInput::default(), |ctx| {
@@ -1235,24 +1250,29 @@ fn a_part_without_any_wire_is_dim_until_someone_turns_to_it() {
         let texts = output.shapes.into_iter().filter_map(|s| match s.shape {
             Shape::Text(text) if text.galley.text().starts_with('R') => {
                 let colors: Vec<_> = text.galley.job.sections.iter().map(|part| part.format.color).collect();
-                let strength = f32::from(text.fallback_color.a()) / 255.;
-                Some((text.galley.text()[..2].to_owned(), (strength, colors)))
+                Some((text.galley.text()[..2].to_owned(), (text.fallback_color, colors)))
+            }
+            // Nothing shows through the rings of the pins.
+            Shape::Circle(ring) if c.pending.is_none() => {
+                assert_eq!((ring.fill.a(), ring.stroke.color.a() % 255), (255, 0));
+                None
             }
             _ => None,
         });
         texts.collect::<BTreeMap<_, _>>()
     };
     let shown = names(&c);
-    assert!((shown["R1"].0 - LOOSE).abs() < 0.01);
-    assert_eq!(shown["R2"], (1., vec![NAME, DETAIL]), "one wire is enough");
+    assert_eq!(shown["R1"].0, dulled(NAME, LOOSE));
+    assert_eq!(shown["R2"], (NAME, vec![NAME, DETAIL]), "one wire is enough");
     c.pointed = Some("R1".into());
-    assert!((LOOSE + 0.1..0.9).contains(&names(&c)["R1"].0));
+    let half = NAME.lerp_to_gamma(SELECTED_INK, 0.5);
+    assert_eq!(names(&c)["R1"].0, dulled(half, (LOOSE + 1.) / 2.));
     c.pointed = None;
     c.pending = Some("R1.2".into());
-    assert_eq!(names(&c)["R1"].0, 1.);
+    assert_eq!(names(&c)["R1"].0, NAME);
     c.pending = None;
     c.select(Selection::from(["R1".into()]));
-    assert_eq!(names(&c)["R1"].0, 1.);
+    assert_eq!(names(&c)["R1"].0, SELECTED_INK);
 }
 
 #[test]

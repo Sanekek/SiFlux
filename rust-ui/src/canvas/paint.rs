@@ -407,6 +407,28 @@ pub(super) fn symbol_state(info: &Value, id: &str, live: Option<Live>) -> symbol
     symbol::State { lit, setting, colors, degrees, modules, screen, ..idle }
 }
 
+/// Whether the symbol itself shows which pin is which, or both pins do the same.
+fn explains_itself(kind: &str) -> bool {
+    matches!(
+        kind,
+        "Resistor"
+            | "Capacitor"
+            | "Inductor"
+            | "Photoresistor"
+            | "Thermistor"
+            | "Fuse"
+            | "Pushbutton"
+            | "Switch"
+            | "Limit switch"
+            | "Reed switch"
+            | "Tilt switch"
+            | "LED"
+            | "Diode"
+            | "Schottky diode"
+            | "Zener diode"
+    )
+}
+
 /// Dims what is below a part that is held over others.
 fn veil(p: &Painter, view: View, part: &geometry::Part) {
     p.rect_filled(view.rect(part.body().expand(4.)), 4. * view.z, PAPER.gamma_multiply(0.8));
@@ -716,6 +738,8 @@ impl Canvas {
                     dim_text(if selected { SELECTED_INK } else { rgb(0xedeef0) }, part_shade),
                 );
             }
+            // Up close, all pins have their names.
+            let named = if explains_itself(kind) { ((z - 1.4) * 5.).clamp(0., 1.) } else { 1. };
             for (name, (at, out)) in &part.pins {
                 // The pins of the board show which of them are meant.
                 let pin_shade = if uno { part_shade.max(trace.shade_of_pin(name)) } else { part_shade };
@@ -764,6 +788,7 @@ impl Canvas {
                 }
                 if (readable || (live.is_some() || compact) && uno && z >= 0.43)
                     && !matches!(kind, "Ground" | "Junction")
+                    && named > 0.
                 {
                     let label = name.split('.').next_back().unwrap_or_default();
                     let shift = if uno {
@@ -814,7 +839,7 @@ impl Canvas {
                         continue;
                     }
                     let size = (size * z).max(if live.is_some() && uno { 9. } else { 0. });
-                    let ink = ink.gamma_multiply(0.804);
+                    let ink = ink.gamma_multiply(0.804 * named);
                     if matches!(kind, symbol::MATRIX | symbol::LCD) && out.x == 0. {
                         // Side by side, these names have no room.
                         symbol::turned_text(
@@ -1105,4 +1130,28 @@ fn only_a_part_that_a_click_would_select_is_outlined() {
     assert_eq!(at(&mut c, middle + vec2(0., 150.), false), None);
     c.pending = Some("uno.D2".into());
     assert_eq!(at(&mut c, middle, false), None);
+}
+
+#[test]
+fn pin_names_that_the_symbol_explains_show_only_up_close() {
+    let g = json!({"version":2,"parts":{"uno":"Uno Rev3","d":"LED","r":"Resistor","b":"Battery","m":"LED matrix"},
+        "layout":{"uno":[0,0],"d":[400,40],"r":[400,200],"b":[400,360],"m":[700,40]},"wires":[]});
+    let c = Canvas::load(&g).unwrap();
+    let shown = |z: f32| {
+        let view = View { bounds: Rect::EVERYTHING, z, zero: Pos2::ZERO };
+        let output = Context::default().run(RawInput::default(), |ctx| {
+            c.render(&ctx.debug_painter(), view, None, None, None);
+        });
+        let texts: BTreeSet<_> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        ["A", "K", "1", "2", "+", "DIN"].map(|name| texts.contains(name))
+    };
+    assert_eq!(shown(1.1), [false, false, false, false, true, true]);
+    assert_eq!(shown(1.7), [true; 6]);
 }

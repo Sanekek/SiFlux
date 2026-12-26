@@ -118,6 +118,8 @@ another to connect them, or to disconnect them again.
 - **Colors:** GND is gray, 5V is red and 3V3 is a darker red. Signals are darker than
   the parts. A signal keeps its color behind a resistor or fuse, but two pins of the
   board never share one.
+- **Pin names** of a part whose symbol already explains them, such as a resistor, LED or
+  button, appear only when you zoom in close. All other parts always show them.
 - **Highlight connections**, the icon with two joined pins at the right, is off at first.
   Turn it on and point at a part, pin or wire: what it is connected to stays bright, also
   behind a resistor or fuse, and all the rest goes dark. A part shows only its own supply

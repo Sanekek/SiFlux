@@ -460,3 +460,24 @@ fn saved_catalogs_are_verified_before_use() {
     }
     panic!("no error shown");
 }
+
+#[test]
+fn a_narrow_tree_shows_only_names() {
+    for (width, label) in [(300., true), (230., false)] {
+        let (_fixture, mut app, ctx) = desktop();
+        app.install_library(servo()).unwrap();
+        app.panes.layout.left_width = Some(width);
+        frame(&mut app, &ctx, vec![]);
+        let shapes: Vec<_> = text_shapes(frame(&mut app, &ctx, vec![])).collect();
+        let row = shapes.iter().find(|(s, ..)| s == "Libraries").unwrap().1;
+        let beside = |text: &str| {
+            let rect = shapes.iter().find(|(s, r, _)| s == text && (r.center().y - row.center().y).abs() < 4.);
+            rect.map(|(_, rect, _)| *rect)
+        };
+        let count = beside("1").expect("the whole name and the count fit");
+        assert!(row.right() < count.left(), "{width}");
+        assert_eq!(beside("Add").is_some_and(|add| count.right() < add.left()), label, "{width}");
+        let shown = |text: &str| shapes.iter().any(|(s, ..)| s == text);
+        assert!(shown("Servo 1.2.2") && shown("Original") == label, "{width}");
+    }
+}

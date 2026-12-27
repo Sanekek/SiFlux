@@ -17,6 +17,8 @@ use std::{collections::BTreeSet, path::PathBuf, thread::JoinHandle};
 
 /// The path of the row above all libraries.
 const HEADER: &str = "libraries";
+/// Narrower trees show only the names.
+const WIDE: f32 = 240.;
 pub(crate) const FROM_CATALOG: &str = "Add library…";
 pub(crate) const FROM_FOLDER: &str = "Add library from folder…";
 pub(crate) const FROM_ZIP: &str = "Add library from .zip…";
@@ -280,30 +282,21 @@ impl App {
                         paint_fold(&p, place.arrow, open, MUTED);
                         folder_icon(&p, place.icon, open);
                         let count = self.project.libraries.len();
-                        paint_name(&p, place.name, rect.right() - 54., "Libraries", place.ink);
-                        if count > 0 {
-                            text(
-                                &p,
-                                rect.right_center() - vec2(36., 0.),
-                                Align2::RIGHT_CENTER,
-                                &count.to_string(),
-                                11.,
-                                MUTED,
-                            );
-                        }
-                        // An odd size leaves the same room on both sides of a line of one pixel.
-                        let middle = rect.right_center() + vec2(-15.5, 0.5);
-                        let plus = Rect::from_center_size(middle, Vec2::splat(21.));
-                        let add = ui
-                            .interact(plus, ui.id().with("add-library"), Sense::click())
-                            .on_hover_text("Add library");
+                        // The plus is below the one of the panel.
+                        let at = rect.right_center() - vec2(21., 0.);
+                        let label = if rect.width() < WIDE { "" } else { "Add" };
+                        let id = ui.id().with("add-library");
+                        let add = plus_button(ui, at, 22., id, label, "Add library");
                         if add.clicked() {
                             action = Some(Box::new(|app, _| app.open_libraries(None)));
                         }
-                        if add.hovered() {
-                            p.rect(plus, 2., rgb(0x292a2d), BUTTON_BORDER, StrokeKind::Inside);
+                        let font = FontId::monospace(13.);
+                        let name = p.text(place.name, Align2::LEFT_CENTER, "Libraries", font, place.ink);
+                        let amount = p.layout_no_wrap(count.to_string(), FontId::monospace(11.), MUTED);
+                        let at = pos2(add.rect.left(), rect.center().y) - vec2(amount.size().x, amount.size().y / 2.);
+                        if count > 0 && at.x > name.right() + 4. {
+                            p.galley(at, amount, MUTED);
                         }
-                        paint_plus(&p, plus.center(), 11., MUTED);
                         let res = if count == 0 {
                             res.on_hover_text(
                                 "Add libraries to this project with +. Other projects are unaffected.",
@@ -329,11 +322,14 @@ impl App {
                         let place = paint_row(&p, rect, &path, look, &res, false, INK);
                         paint_fold(&p, place.arrow, open, MUTED);
                         folder_icon(&p, place.icon, open);
-                        let (status, color) = status_text(library.status());
-                        let status = p.layout_no_wrap(status, FontId::monospace(11.), color);
-                        let end = rect.right() - 10. - status.size().x;
-                        paint_name(&p, place.name, end - 10., &library.label(), place.ink);
-                        p.galley(pos2(end, rect.center().y - status.size().y / 2.), status, color);
+                        let mut end = rect.right() - 10.;
+                        if rect.width() >= WIDE {
+                            let (status, color) = status_text(library.status());
+                            let at = pos2(end, rect.center().y);
+                            let font = FontId::monospace(11.);
+                            end = p.text(at, Align2::RIGHT_CENTER, status, font, color).left() - 10.;
+                        }
+                        paint_name(&p, place.name, end, &library.label(), place.ink);
                         let about = match library.status() {
                             Status::Original => "Original. Shared with other projects.",
                             Status::Edited(_) => "Editable copy kept in this project",

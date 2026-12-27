@@ -133,7 +133,7 @@ impl App {
             (view, label, ui.interact(slot, Id::new(("view", label)), Sense::click()))
         });
         let frame = Rect::from_min_max(slots[0].2.rect.min, slots[2].2.rect.max);
-        p.rect(frame, 3., FIELD, BUTTON_BORDER, StrokeKind::Inside);
+        p.rect(frame, 2., FIELD, BUTTON_BORDER, StrokeKind::Inside);
         for (view, _, slot) in &slots {
             if slot.clicked() {
                 self.open_view(*view);
@@ -147,8 +147,7 @@ impl App {
             frame.left() + ui.ctx().animate_value_with_time(id, to - frame.left(), 0.12)
         };
         let lit = to.with_min_x(slide("left", to.left())).with_max_x(slide("right", to.right()));
-        let edge = Stroke::new(1_f32, TEAL.gamma_multiply(0.5));
-        p.rect(lit, 3., TEAL.gamma_multiply(0.14), edge, StrokeKind::Inside);
+        p.rect(lit, 2., rgb(0x2c2e33), BUTTON_BORDER, StrokeKind::Inside);
 
         for ((view, label, slot), keys) in slots.into_iter().zip(KEYS) {
             let selected = view == current;
@@ -159,7 +158,7 @@ impl App {
                 p.rect_filled(slot.rect.shrink(2.), 2., rgb(0x292a2d));
             }
             let color = if selected || hot { Color32::WHITE } else { MUTED };
-            let stroke = Stroke::new(1.4_f32, if selected { TEAL } else { color });
+            let stroke = Stroke::new(1.4_f32, if selected { SELECTED_INK } else { color });
             let icon = if named(view) { slot.rect.left_center() + vec2(18., 0.) } else { slot.rect.center() };
             match view {
                 View::Code => code_icon(&p, icon, stroke),

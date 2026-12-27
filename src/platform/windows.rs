@@ -416,8 +416,8 @@ pub fn check_tool_support() -> Result<(), String> {
     Ok(())
 }
 
-/// Month, day, hour and minute in the user's time zone.
-pub fn local_time(seconds: i64) -> Option<[i32; 4]> {
+/// Year, month, day, hour and minute in the user's time zone.
+pub fn local_time(seconds: i64) -> Option<[i32; 5]> {
     // SAFETY: localtime_s initializes the caller-owned value on success.
     let t = unsafe {
         let mut t = std::mem::MaybeUninit::uninit();
@@ -426,7 +426,7 @@ pub fn local_time(seconds: i64) -> Option<[i32; 4]> {
         }
         t.assume_init()
     };
-    Some([t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min])
+    Some([t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min])
 }
 
 #[cfg(test)]

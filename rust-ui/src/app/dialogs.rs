@@ -125,6 +125,7 @@ impl Dialog {
                 | Self::Preferences(_)
                 | Self::Licenses(_)
                 | Self::Board(_)
+                | Self::Open(_)
                 | Self::Ports(_)
                 | Self::SerialConnect(_)
                 | Self::Upload(_)
@@ -152,7 +153,6 @@ impl App {
         let mut modal = Modal::new(Id::new("confirm"));
         modal = match &dialog {
             _ if dialog.asks() => modal.frame(popup().inner_margin(16)),
-            Dialog::Open(_) => modal.frame(Frame::popup(&ctx.style()).inner_margin(20).corner_radius(3)),
             _ if dialog.draws_header() => modal.frame(popup()),
             _ => modal,
         };
@@ -166,7 +166,7 @@ impl App {
     }
     fn dialog_body(&mut self, ui: &mut Ui, dialog: &mut Dialog) -> bool {
         let ctx = ui.ctx().clone();
-        if !dialog.asks() && !matches!(dialog, Dialog::Open(_)) && !dialog.draws_header() {
+        if !dialog.asks() && !dialog.draws_header() {
             ui.set_width(510.);
         }
         match dialog {

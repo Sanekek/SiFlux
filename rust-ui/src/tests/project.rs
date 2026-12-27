@@ -355,6 +355,47 @@ fn local_trust_is_private_versioned_and_revocable() {
 }
 
 #[test]
+fn lists_circuits_and_when_sketches_changed() {
+    let fixture = Fixture::new();
+    let book = fixture.book();
+    save_sketch(&book, "Plain");
+    let mut circuit = Project::new("Circuit");
+    circuit.rename("Wired").unwrap();
+    book.save(&circuit, None).unwrap();
+    let (plain, wired) = (fixture.root().join("Plain"), fixture.root().join("Wired"));
+    let at = |hour: u64| std::time::UNIX_EPOCH + Duration::from_secs(hour * 3600);
+    let change = |path: &Path, hour| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let file = fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+        file.set_modified(at(hour)).unwrap();
+    };
+    let look = || book.list().unwrap().into_iter().map(|s| (s.name, s.circuit, s.edited)).collect::<Vec<_>>();
+    for dir in [&plain, &wired] {
+        for file in fs::read_dir(dir).unwrap() {
+            change(&file.unwrap().path(), 1);
+        }
+    }
+    assert_eq!(look(), [("Plain".into(), false, Some(at(1))), ("Wired".into(), true, Some(at(1)))]);
+
+    // Files in the folders that belong to a sketch count too.
+    change(&plain.join("src/motor/drive µ.cpp"), 2);
+    change(&wired.join("libraries/Servo/Servo.cpp"), 3);
+    // Hidden files and other folders do not.
+    change(&plain.join(".cache"), 9);
+    change(&plain.join("build/out.bin"), 9);
+    fs::create_dir(fixture.root().join("Empty")).unwrap();
+    let expected = [("Empty".into(), false, None), ("Plain".into(), false, Some(at(2)))];
+    assert_eq!(look()[..2], expected);
+    assert_eq!(look()[2], ("Wired".into(), true, Some(at(3))));
+
+    // Neither do links, which can lead anywhere.
+    change(&fixture.path().join("outside/new.h"), 9);
+    symlink(fixture.path().join("outside"), plain.join("src/linked")).unwrap();
+    symlink(wired.join("circuit.json"), plain.join("circuit.json")).unwrap();
+    assert_eq!(look()[..2], expected);
+}
+
+#[test]
 fn import_preserves_original_and_never_creates_missing_source() {
     let source = Fixture::new();
     let dest = Fixture::new();

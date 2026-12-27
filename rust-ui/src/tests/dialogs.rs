@@ -1,12 +1,70 @@
 use super::*;
 use crate::{app::dialogs::Then, shortcuts::Shortcut};
 
+/// Makes a saved sketch look as if it was last edited this many hours ago.
+fn edited(fixture: &Fixture, name: &str, hours: u64) {
+    let time = std::time::SystemTime::now() - Duration::from_secs(hours * 3600 + 60);
+    for file in fs::read_dir(fixture.root().join(name)).unwrap() {
+        fs::OpenOptions::new().write(true).open(file.unwrap().path()).unwrap().set_modified(time).unwrap();
+    }
+}
+
+/// The sketches in the open picker from top to bottom.
+fn listed(app: &mut App, ctx: &Context, names: &[&str]) -> Vec<String> {
+    frame(app, ctx, vec![]);
+    let mut rows: Vec<_> = text_shapes(frame(app, ctx, vec![]))
+        .filter(|(text, ..)| names.contains(&text.as_str()))
+        .map(|(text, rect, _)| (rect.top(), text))
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rows.into_iter().map(|(_, text)| text).collect()
+}
+
+#[test]
+fn picker_sorts_and_filters_by_circuit() {
+    let (fixture, mut app, ctx) = desktop();
+    let names = ["alarm", "Blink", "Clock"];
+    for name in names {
+        save_sketch(&app.book, name);
+    }
+    let mut lamp = Project::new("Circuit");
+    lamp.rename("Blink").unwrap();
+    fs::remove_dir_all(fixture.root().join("Blink")).unwrap();
+    app.book.save(&lamp, None).unwrap();
+    for (name, hours) in [("alarm", 5), ("Blink", 72), ("Clock", 1)] {
+        edited(&fixture, name, hours);
+    }
+    app.open_menu();
+    assert_eq!(listed(&mut app, &ctx, &names), ["Clock", "alarm", "Blink"]);
+    let shown = dialog_labels(&mut app, &ctx);
+    for text in ["1h ago", "5h ago", "3d ago", "3 sketches"] {
+        assert!(shown.contains(text), "{text}: {shown}");
+    }
+    dialog_click(&mut app, &ctx, "Sort: Recent");
+    assert_eq!(listed(&mut app, &ctx, &names), names);
+    dialog_click(&mut app, &ctx, "Code only");
+    assert_eq!(listed(&mut app, &ctx, &names), ["alarm", "Clock"]);
+    assert!(dialog_labels(&mut app, &ctx).contains("2 of 3"));
+    // The search still has the keyboard.
+    frame(&mut app, &ctx, vec![key(Key::ArrowDown, Modifiers::NONE)]);
+    frame(&mut app, &ctx, vec![Event::Text("clo".into())]);
+    assert_eq!(listed(&mut app, &ctx, &names), ["Clock"]);
+    let circuit = text_shapes(frame(&mut app, &ctx, vec![])).filter(|(text, ..)| text == "Circuit").last();
+    click(&mut app, &ctx, circuit.unwrap().1.center());
+    assert!(dialog_labels(&mut app, &ctx).contains("No matching sketches"));
+    frame(&mut app, &ctx, vec![key(Key::A, Modifiers::COMMAND), key(Key::Backspace, Modifiers::NONE)]);
+    assert_eq!(listed(&mut app, &ctx, &names), ["Blink"]);
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(app.dialog.is_none() && app.project.name == "Blink");
+}
+
 #[test]
 fn picker_filters_scrolls_and_opens_from_the_keyboard() {
-    let (_fixture, mut app, ctx) = desktop();
+    let (fixture, mut app, ctx) = desktop();
     save_sketch(&app.book, "Alpha");
     for n in 0..9 {
         save_sketch(&app.book, &format!("Lamp_{n}"));
+        edited(&fixture, &format!("Lamp_{n}"), n);
     }
     app.open_menu();
     assert!(dialog_labels(&mut app, &ctx).contains("10 sketches"));
@@ -42,6 +100,8 @@ fn picker_empty_filter_cancel_and_read_failure_preserve_edits() {
     fs::create_dir(fixture.root().join("Broken")).unwrap();
     app.open_menu();
     dialog_labels(&mut app, &ctx);
+    // It has no files and so no date, which puts it last.
+    frame(&mut app, &ctx, vec![key(Key::ArrowDown, Modifiers::NONE)]);
     frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
     assert!(dialog_labels(&mut app, &ctx).contains("Cannot open Broken"));
     frame(&mut app, &ctx, vec![Event::Text("absent".into())]);

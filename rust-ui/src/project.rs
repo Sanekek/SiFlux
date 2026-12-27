@@ -64,7 +64,7 @@ pub struct Reply {
     pub commands: Vec<Suggestion>,
 }
 
-/// What a proposal changes.
+/// What a reply changes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Edit {
     /// Each changed file, or the wiring, with its added and removed lines.
@@ -400,7 +400,7 @@ impl Project {
     /// Validates a reply against what it may change. `calculate` allows it to ask for a calculation.
     fn checked(&self, reply: &str, free: bool, agent: bool, calculate: bool) -> Result<Value> {
         if reply.len() > 1_000_000 {
-            return Err("Proposal exceeds 1 MB".into());
+            return Err("Reply exceeds 1 MB".into());
         }
         let editable: Vec<_> = self.firmware().map(|(name, _)| name).collect();
         let actions = if agent {
@@ -412,7 +412,7 @@ impl Project {
             "calculate":calculate});
         desktop::project(format!("[{scope},{reply}]").as_bytes())
     }
-    /// The circuit and states that a reply asks to calculate. Nothing of it is a proposal.
+    /// The circuit and states that a reply asks to calculate. None of it is applied.
     pub fn calculation(&self, reply: &str, free: bool) -> Result<(Value, Vec<BTreeMap<String, String>>)> {
         let mut checked = self.checked(reply, free, true, true)?;
         let graph = checked["design"].get_mut("graph").map(Value::take).or_else(|| self.graph.clone());

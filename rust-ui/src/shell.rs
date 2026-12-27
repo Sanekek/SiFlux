@@ -1,5 +1,6 @@
 //! Window layout: rail, sidebar, workspace, output and status bar.
 mod access;
+pub(crate) mod changes;
 mod chat;
 mod files;
 mod menus;
@@ -310,13 +311,6 @@ impl App {
     fn sidebar(&mut self, ui: &mut Ui) {
         ui.set_min_size(ui.max_rect().size());
         let r = ui.max_rect();
-        if let Some(pending) = &mut self.agent.pending {
-            tab(ui, 0., "Changes", 90., true);
-            let mut body =
-                pane(ui, Rect::from_min_max(r.min + vec2(16., 54.), r.max - vec2(14., 12.)), "change-list");
-            pending.review.list(&mut body);
-            return;
-        }
         let heading = Rect::from_min_size(r.min, vec2(r.width(), 39.));
         text(
             ui.painter(),
@@ -450,13 +444,6 @@ impl App {
         if !self.code_shown() || self.dialog.is_some() || self.active.is_empty() {
             self.editor.search.close();
         }
-        if let Some(pending) = &mut self.agent.pending {
-            if let Some(accept) = pending.review.show(ui) {
-                self.decide_wiring(accept);
-                ui.ctx().request_repaint();
-            }
-            return;
-        }
         let shown = self.view();
         if shown == View::Both {
             self.wiring_side(ui);
@@ -491,6 +478,14 @@ impl App {
         }
     }
     fn wiring_view(&mut self, ui: &mut Ui, inset: f32) {
+        // The bar above the code says it if both are shown.
+        let says = self.canvas.marked() || self.view() == View::Wiring;
+        let code = if says { self.under_review().len() } else { 0 };
+        self.canvas.elsewhere = match code {
+            0 => String::new(),
+            1 => "1 file".into(),
+            count => format!("{count} files"),
+        };
         let Some(g) = &mut self.project.graph else { return };
         self.canvas.bar_inset = inset;
         self.canvas.diff_available = self.last_wiring.is_some() && !self.monitor.busy() && !self.agent.busy();
@@ -498,6 +493,12 @@ impl App {
         self.canvas.draw(ui, g, self.monitor.sample, locked, &mut self.monitor.contacts);
         if std::mem::take(&mut self.canvas.show_diff) {
             self.dialog = Some(Dialog::CircuitDiff);
+        }
+        if std::mem::take(&mut self.canvas.next_change) {
+            self.next_change();
+        }
+        if let Some(keep) = self.canvas.decided.take() {
+            self.decide_changes(keep);
         }
     }
     fn code_view(&mut self, ui: &mut Ui, inset: f32) {
@@ -579,37 +580,36 @@ impl App {
     /// Says what an assistant changed, above the code. Returns the room that is left.
     fn changes_bar(&mut self, ui: &mut Ui, area: Rect) -> Rect {
         let files = self.under_review();
-        let Some((first, count)) = files.first().cloned() else { return area };
-        let (bar, rest) = area.split_top_bottom_at_y(area.top() + 36.);
-        ui.painter().rect_filled(bar, 0., rgb(0x1b2420));
-        ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, SEP);
-        let here = first == self.active;
-        let places = |count: usize| if count == 1 { "1 change".into() } else { format!("{count} changes") };
-        let others = files.len() - usize::from(here);
-        let mut label = if here { format!("{} to review", places(count)) } else { String::new() };
-        if others > 0 {
-            let files = if others == 1 { "1 other file".into() } else { format!("{others} other files") };
-            label = if here { format!("{label} · {files}") } else { format!("Changes to review in {files}") };
+        let wiring = self.canvas.marked();
+        let here = files.first().filter(|(name, _)| *name == self.active);
+        let mut others = Vec::new();
+        match files.len() - usize::from(here.is_some()) {
+            0 => {}
+            1 => others.push("1 other file".to_owned()),
+            count => others.push(format!("{count} other files")),
         }
-        let mut right = bar.right() - 10.;
-        let mut button = |ui: &mut Ui, label: &str, tip: &str| {
-            let width = ui.painter().layout_no_wrap(label.into(), FontId::monospace(12.5), INK).size().x + 20.;
-            let rect = Rect::from_min_size(pos2(right - width, bar.top() + 5.), vec2(width, 26.));
-            right = rect.left() - 5.;
-            ui.put(rect, Button::new(RichText::new(label).size(12.5))).on_hover_text(tip).clicked()
+        if wiring {
+            others.push("the wiring".into());
+        }
+        let others = others.join(" and ");
+        let label = match here {
+            None if others.is_empty() => return area,
+            None => format!("Changes to review in {others}"),
+            Some((_, count)) => {
+                let changes = if *count == 1 { "1 change".into() } else { format!("{count} changes") };
+                let others = if others.is_empty() { others } else { format!(" · {others}") };
+                format!("{changes} to review{others}")
+            }
         };
-        let next = button(ui, "Next", "Go to the next change");
-        let undo = here && button(ui, "Undo all", "Bring all old lines of this file back");
-        let keep = here && button(ui, "Keep all", "Accept all changes in this file");
-        let room = Rect::from_min_max(bar.min + vec2(12., 0.), pos2(right, bar.bottom()));
-        text(&ui.painter().with_clip_rect(room), room.left_center(), Align2::LEFT_CENTER, &label, 12.5, INK);
-        if next {
-            self.next_change();
-        }
-        if (keep || undo)
-            && let Some(typed) = self.editor.decide(&first, keep)
-        {
-            self.typed(&first, typed);
+        // The wiring stays as it is during a build or run.
+        let [keep, undo] = changes::decisions(!wiring || !self.monitor.busy());
+        let next = changes::Button { label: "Next", tip: "Go to the next change", enabled: true };
+        let buttons = [keep, undo, next];
+        let (rest, pressed) = changes::bar(ui, area, &label, None, &buttons);
+        match pressed {
+            Some("Next") => self.next_change(),
+            Some(decision) => self.decide_changes(decision == changes::KEEP),
+            None => {}
         }
         rest
     }
@@ -700,7 +700,7 @@ impl App {
         draft.push_str(question);
         self.panes.layout.right = true;
     }
-    fn output_panel(&mut self, ctx: &Context, frame: Frame, size: Vec2, reviewing: bool, wide_capture: bool) {
+    fn output_panel(&mut self, ctx: &Context, frame: Frame, size: Vec2, wide_capture: bool) {
         use crate::run::Destination;
         let tty = self.selected_port.as_ref().map(|port| port.tty.as_str());
         let current = match &self.monitor.destination {
@@ -718,8 +718,8 @@ impl App {
             let stale = self.stale();
             let mut inline_action = crate::device::upload::InlineAction::None;
             let sketch = self.project.main();
-            let locked = self.monitor.busy() || reviewing;
-            let open = self.monitor.tab == CIRCUIT && !reviewing;
+            let locked = self.monitor.busy();
+            let open = self.monitor.tab == CIRCUIT;
             self.canvas.calculate(ctx, open && self.project.graph.is_some());
             let mut question = None;
             let panel = TopBottomPanel::bottom("output")
@@ -730,7 +730,7 @@ impl App {
                     crate::run::PLOTTER => (size.y * 0.32).min(280.) + crate::run::COMPOSER,
                     _ => 20.,
                 })
-                .max_height((size.y - if reviewing || wide_capture { 360. } else { 230. }).max(20.))
+                .max_height((size.y - if wide_capture { 360. } else { 230. }).max(20.))
                 .frame(frame)
                 .show(ctx, |ui| {
                     let suppress_busy =
@@ -776,9 +776,7 @@ impl App {
                 self.open_line(file, line);
             }
             fade_divider(ctx, "output", panel.response.rect.with_max_y(panel.response.rect.top() + 2.));
-            if !reviewing {
-                self.panes.layout.output_height = Some(panel.response.rect.height());
-            }
+            self.panes.layout.output_height = Some(panel.response.rect.height());
         }
     }
     pub fn layout(&mut self, ctx: &Context) {
@@ -821,9 +819,8 @@ impl App {
         let right = ((width - 410.) / 2.).clamp(200., 350.);
         let frame = Frame::NONE.fill(PANEL);
         let enabled = self.dialog.is_none();
-        let reviewing = self.agent.pending.is_some();
         TopBottomPanel::top("header").exact_height(44.).frame(frame).show(ctx, |ui| {
-            if !enabled || reviewing {
+            if !enabled {
                 ui.disable()
             }
             self.header(ui)
@@ -839,7 +836,7 @@ impl App {
             if layout.right && !self.ai_disabled { layout.right_width.unwrap_or(right + 2.) } else { 0. };
         let wide_capture = self.monitor.analyzer.available() && width - left_width - right_width < 620.;
         if wide_capture {
-            self.output_panel(ctx, frame, size, reviewing, wide_capture);
+            self.output_panel(ctx, frame, size, wide_capture);
         }
         SidePanel::left("sidebar-rail")
             .resizable(false)
@@ -852,7 +849,7 @@ impl App {
                 }
                 let shown = |panes: &Panes| panes.layout.left && panes.section == LIBRARIES;
                 let before = shown(&self.panes);
-                sidebar_rail(ui, &mut self.panes, reviewing);
+                sidebar_rail(ui, &mut self.panes);
                 if !before && shown(&self.panes) {
                     self.open_libraries(None);
                 }
@@ -860,16 +857,15 @@ impl App {
         // Saved widths include the rail, so existing layouts keep their divider position.
         for left in [true, false] {
             let layout = &self.panes.layout;
-            let available = ctx.available_rect().width();
             let panel = if left && layout.left {
                 SidePanel::left("side")
                     .default_width(layout.left_width.unwrap_or(side + 2.) - RAIL)
                     .width_range(180. ..=(side.max(width * 0.36) - RAIL).max(180.))
-            } else if !left && !self.ai_disabled && layout.right && (!reviewing || available >= 604.) {
+            } else if !left && !self.ai_disabled && layout.right {
                 let max = right.max(width * 0.38);
                 SidePanel::right("chat")
                     .default_width(layout.right_width.unwrap_or(right + 2.))
-                    .width_range(262. ..=if reviewing { max.min(available - 340.) } else { max })
+                    .width_range(262. ..=max)
             } else {
                 continue;
             };
@@ -885,13 +881,11 @@ impl App {
                 self.panes.layout.left_width = Some(rect.width() + RAIL);
             } else {
                 fade_divider(ctx, "chat", rect.with_max_x(rect.left() + 2.));
-                if !reviewing {
-                    self.panes.layout.right_width = Some(rect.width());
-                }
+                self.panes.layout.right_width = Some(rect.width());
             }
         }
         if !wide_capture {
-            self.output_panel(ctx, frame, size, reviewing, wide_capture);
+            self.output_panel(ctx, frame, size, wide_capture);
         }
         if let Some(format) = self.monitor.analyzer.export.take()
             && self.export.is_none()

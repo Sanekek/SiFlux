@@ -97,13 +97,33 @@ impl App {
     /// The files with changes to look at and how many each has, the open one first.
     pub(crate) fn under_review(&mut self) -> Vec<(String, usize)> {
         let (project, active) = (&self.project, &self.active);
+        self.editor.catch_up(|name| project.text(name));
         let pages = self.editor.pages().filter(|(name, page)| page.reviewing() && project.has_text(name));
         let mut all: Vec<_> = pages.map(|(name, page)| (name.clone(), page.hunks.len())).collect();
         all.sort_by_key(|(name, _)| (name != active, name.clone()));
         all
     }
 
-    /// Go to the change below the caret, in this file or the next one.
+    /// Keep or undo all changes of assistants that are still marked, in every file and the wiring.
+    pub(crate) fn decide_changes(&mut self, keep: bool) {
+        if !keep && !self.finish_fields() {
+            return;
+        }
+        // Only the wiring can refuse, and then nothing is undone.
+        if let Some(graph) = &mut self.project.graph
+            && let Err(e) = self.canvas.decide(graph, keep)
+        {
+            self.notice = format!("Nothing was undone. {e}");
+            return;
+        }
+        for (name, _) in self.under_review() {
+            if let Some(typed) = self.editor.decide(&name, keep) {
+                self.typed(&name, typed);
+            }
+        }
+    }
+
+    /// Go to the change below the caret, in this file, the next one or the wiring.
     pub(crate) fn next_change(&mut self) {
         let here = (self.active.clone(), self.editor.selection(&self.active).start);
         let mut places: Vec<_> = Vec::new();
@@ -111,7 +131,10 @@ impl App {
             places.extend(page.hunks.iter().map(|hunk| (name.clone(), page.lines.start(hunk.lines.start))));
         }
         places.sort();
-        if let Some((name, at)) = places.iter().find(|place| **place > here).or(places.first()).cloned() {
+        let next = if self.wiring { places.first() } else { places.iter().find(|place| **place > here) };
+        if next.is_none() && self.canvas.marked() && !self.wiring_shown() {
+            self.wiring = true;
+        } else if let Some((name, at)) = next.or(places.first()).cloned() {
             self.open_range(name, at..at);
         }
     }

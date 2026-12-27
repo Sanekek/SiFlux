@@ -233,7 +233,7 @@ fn external_apps_are_set_up_from_the_provider_menu_or_preferences() {
 }
 
 #[test]
-fn mcp_clients_need_access_and_every_change_is_reviewed() {
+fn mcp_clients_need_access_and_every_change_can_be_undone() {
     use crate::assistant::bridge::{Call, Event as Bridged};
     let (_fixture, mut app, ctx) = desktop();
     let find = |out: FullOutput, label: &str| {
@@ -259,53 +259,46 @@ fn mcp_clients_need_access_and_every_change_is_reviewed() {
     let revision = project["revision"].as_str().unwrap().to_owned();
     assert!(project["project"]["files"].is_object() && project["rules"].as_str().unwrap().contains("action none"));
     let main = app.project.main();
-    let proposal = |revision: &str, text: &str| {
+    let change = |revision: &str, text: &str| {
         json!({"revision":revision,"summary":"Faster","files":[{"name":main,"text":text}],"action":"none",
             "contact":0,"parts":[],"remove":[],"disconnect":[],"connect":[]})
     };
-    // Stale revisions, builds and unknown tools are refused before review.
-    let stale = answer(call(&mut app, 1, "propose_changes", proposal("old", "void setup(){}\nvoid loop(){}\n")));
+    // Stale revisions, builds and unknown tools change nothing.
+    let base = app.project.clone();
+    let stale = answer(call(&mut app, 1, "change_project", change("old", "void setup(){}\nvoid loop(){}\n")));
     assert!(stale["error"].as_str().unwrap().contains("changed since get_project"));
-    let mut build = proposal(&revision, "void setup(){}\nvoid loop(){}\n");
+    let mut build = change(&revision, "void setup(){}\nvoid loop(){}\n");
     build["action"] = json!("build");
-    assert!(
-        answer(call(&mut app, 1, "propose_changes", build))["error"]
-            .as_str()
-            .unwrap()
-            .starts_with("Proposal refused")
-    );
-    let mut commands = proposal(&revision, "void setup(){}\nvoid loop(){}\n");
+    let refused = answer(call(&mut app, 1, "change_project", build));
+    assert!(refused["error"].as_str().unwrap().starts_with("Change refused"));
+    let mut commands = change(&revision, "void setup(){}\nvoid loop(){}\n");
     commands["commands"] = json!([{"command":"ls","purpose":"List"}]);
-    let refused = answer(call(&mut app, 1, "propose_changes", commands));
+    let refused = answer(call(&mut app, 1, "change_project", commands));
     assert!(refused["error"].as_str().unwrap().contains("project changes only"));
     assert!(answer(call(&mut app, 1, "run_shell", json!({})))["error"].is_string());
-    // A firmware change opens the review dialog and is applied only on acceptance.
-    let before = app.project.clone();
-    let sent =
-        answer(call(&mut app, 1, "propose_changes", proposal(&revision, "void setup(){}\nvoid loop(){}\n")));
-    assert_eq!(sent["ok"], json!({"proposal":1,"state":"pending_review"}));
-    assert_eq!(app.project, before);
-    let status =
-        |app: &mut App, id| answer(call(app, 1, "review_status", json!({"proposal":id})))["ok"]["state"].clone();
-    assert_eq!(status(&mut app, 1), "pending_review");
-    let busy = answer(call(&mut app, 1, "propose_changes", proposal(&revision, "void setup(){}\n")));
+    app.dialog = Some(Dialog::Info("Title", "Text"));
+    let busy = answer(call(&mut app, 1, "change_project", change(&revision, "void setup(){}\n")));
     assert!(busy["error"].as_str().unwrap().contains("busy"));
+    app.dialog = None;
+    assert_eq!(app.project, base);
+    // A change is there at once, unsaved and marked. Its answer has the revision for the next one.
+    app.book.trust(&app.project, app.board()).unwrap();
+    app.vouch();
+    let first = answer(call(&mut app, 1, "change_project", change(&revision, "void setup(){}\nvoid loop(){}\n")));
+    assert!(app.project.files[&main].starts_with("void setup(){}") && app.dirty() && !app.trusts());
+    assert!(app.dialog.is_none() && !app.monitor.busy() && app.agent.build.is_none());
     frame(&mut app, &ctx, vec![]);
     let shown = labels(frame(&mut app, &ctx, vec![]));
-    assert!(shown.contains("Proposal 1 from Test Client 1"), "{shown}");
-    let apply = find(frame(&mut app, &ctx, vec![]), "Apply to editor");
-    click(&mut app, &ctx, apply.center());
-    assert!(app.dialog.is_none() && app.project.files[&main].starts_with("void setup(){}"));
-    assert_eq!(status(&mut app, 1), "accepted");
-    // A rejected proposal leaves the project unchanged.
-    let revision =
-        answer(call(&mut app, 1, "get_project", json!({})))["ok"]["revision"].as_str().unwrap().to_owned();
-    call(&mut app, 1, "propose_changes", proposal(&revision, "void setup(){}\nvoid loop(){ }\n"));
-    frame(&mut app, &ctx, vec![]);
-    let cancel = find(frame(&mut app, &ctx, vec![]), "Cancel");
-    click(&mut app, &ctx, cancel.center());
-    assert_eq!(status(&mut app, 2), "rejected");
-    assert!(answer(call(&mut app, 1, "review_status", json!({"proposal":1})))["error"].is_string());
+    assert!(shown.contains("Test Client 1 changed your project.") && shown.contains("to review"), "{shown}");
+    let revision = first["ok"]["revision"].as_str().unwrap();
+    let after = app.project.clone();
+    let second = answer(call(&mut app, 1, "change_project", change(revision, "void setup(){}\nvoid loop(){ }\n")));
+    assert_ne!(second["ok"]["revision"], first["ok"]["revision"]);
+    // The status bar undoes the last one.
+    assert!(app.can_undo());
+    app.undo();
+    assert_eq!((&app.project, app.notice.as_str()), (&after, "Undone"));
+    assert!(!app.can_undo());
     // Another client is asked separately; a denial sticks until it reconnects.
     let reply = call(&mut app, 2, "get_project", json!({}));
     app.poll_bridge(&ctx);
@@ -878,7 +871,7 @@ fn the_assistant_calculates_first_and_its_question_never_applies() {
     finish_reply(&mut app, &ctx);
     assert_eq!(app.agent.messages[1].1, "Hello!");
     assert!(app.project == base && app.agent.build.is_none() && app.agent.edits.is_empty());
-    // The answer to it does, like any other proposal.
+    // The answer to it does, like any other reply.
     let mut fix = answer();
     fix["parts"] = resistor("330");
     app.agent.scripted = Some(format!("{question}\n{question}\n{fix}"));
@@ -940,7 +933,7 @@ fn a_mistake_in_the_wiring_is_corrected_with_one_request() {
 }
 
 #[test]
-fn mcp_clients_calculate_without_a_review() {
+fn mcp_clients_calculate_without_a_change() {
     use crate::assistant::bridge::Call;
     let (_fixture, mut app, _ctx) = desktop();
     app.replace(dim_circuit(), false).unwrap();
@@ -954,8 +947,8 @@ fn mcp_clients_calculate_without_a_review() {
     let project = call(&mut app, "get_project", json!({}))["ok"].clone();
     assert!(project["rules"].as_str().unwrap().contains("analyze_circuit"));
     let revision = &project["revision"];
-    // Reading values does not wait for a review or another dialog.
-    app.dialog = Some(Dialog::Proposal(String::new()));
+    // Reading values does not wait for a dialog.
+    app.dialog = Some(Dialog::Info("Title", "Text"));
     let milliamps = |reply: &Value, case: usize| reply["ok"]["cases"][case]["milliamps"]["l"].as_f64().unwrap();
     let now = call(&mut app, "analyze_circuit", json!({"revision":revision}));
     assert!(milliamps(&now, 0) > 30. && now["ok"]["check"]["findings"][0]["severity"] == "error", "{now}");
@@ -972,7 +965,7 @@ fn mcp_clients_calculate_without_a_review() {
         let refused = call(&mut app, "analyze_circuit", arguments);
         assert!(refused["error"].as_str().unwrap().contains(expected), "{refused}");
     }
-    assert!(app.project == base && app.agent.pending.is_none());
+    assert!(app.project == base);
 }
 
 #[test]
@@ -1228,18 +1221,18 @@ fn hidden_passwords_come_back_with_the_reply() {
     let project = call("get_project", json!({}))["ok"].clone();
     assert!(!project.to_string().contains("sunny") && project["rules"].as_str().unwrap().contains("***1***"));
     let text = project["project"]["files"][&main].as_str().unwrap().replace("delay(9)", "delay(5)");
-    let mut proposal = reply(&text);
-    proposal.as_object_mut().unwrap().remove("commands");
-    proposal["revision"] = project["revision"].clone();
-    let mut wired = proposal.clone();
+    let mut change = reply(&text);
+    change.as_object_mut().unwrap().remove("commands");
+    change["revision"] = project["revision"].clone();
+    let mut wired = change.clone();
     wired["connect"] = json!([{"a":"***1***","b":"uno.D2"}]);
-    let refused = call("propose_changes", wired).to_string();
+    let refused = call("change_project", wired).to_string();
     assert!(refused.contains("outside of a file") && !refused.contains("sunny"), "{refused}");
-    let result = call("propose_changes", proposal);
+    let result = call("change_project", change);
     assert!(result["ok"].is_object(), "{result}");
-    assert!(app.notice.contains("Review proposal"));
-    let Some(Dialog::Review(_, next, _)) = &app.dialog else { panic!("review") };
-    assert_eq!(next.files[&main], wanted.replace("delay(9)", "delay(5)"));
+    assert_eq!(app.project.files[&main], wanted.replace("delay(9)", "delay(5)"));
+    app.undo_edit();
+    assert_eq!(app.project.files[&main], wanted);
 
     // Turned off in Preferences, nothing is hidden. An answer to what was sent before still works.
     app.dialog = Some(Dialog::Preferences {

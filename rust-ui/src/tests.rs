@@ -3,6 +3,7 @@ mod analog;
 mod assistant;
 mod boards;
 mod build;
+mod changes;
 mod chats;
 mod circuit;
 mod debugger;

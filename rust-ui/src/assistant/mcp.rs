@@ -21,8 +21,8 @@ const MODERN: &str = "2026-07-28";
 const VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const CLIENT_INFO: &str = "io.modelcontextprotocol/clientInfo";
 const GUIDE: &str = "Works with the project open in the SiFlux window. Call get_project first; SiFlux asks the \
-    user to allow access. Calculate voltages and currents with analyze_circuit. Send edits with propose_changes \
-    using that revision, then check review_status. The user reviews every change in SiFlux. No builds, \
+    user to allow access. Calculate voltages and currents with analyze_circuit. Change files and wiring with \
+    change_project using that revision. The user sees every change in SiFlux and can undo it. No builds, \
     simulations, files outside the project or hardware.";
 
 /// Sends one call to the window and returns its answer.
@@ -144,7 +144,7 @@ impl<L: Link> Server<L> {
                 let Some(name) = params["name"].as_str() else {
                     return Some(error(id, -32602, "Invalid params"));
                 };
-                if !["get_project", "analyze_circuit", "propose_changes", "review_status"].contains(&name) {
+                if !["get_project", "analyze_circuit", "change_project"].contains(&name) {
                     return Some(error(id, -32602, "Unknown tool"));
                 }
                 let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -210,7 +210,7 @@ mod tests {
     impl Link for Script {
         fn call(&mut self, client: &str, tool: &str, arguments: &Value) -> std::result::Result<Value, String> {
             self.0.push((client.into(), tool.into(), arguments.clone()));
-            if tool == "review_status" { Err("Unknown proposal".into()) } else { Ok(json!({"revision":"r"})) }
+            if tool == "change_project" { Err("Change refused.".into()) } else { Ok(json!({"revision":"r"})) }
         }
     }
 
@@ -246,20 +246,20 @@ mod tests {
         server.client = "Claude Desktop".into();
         assert!(server.handle(&json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
         let list = server.handle(&request(3, "tools/list", json!({}))).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 4);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 3);
         let call = server.handle(&request(4, "tools/call", json!({"name":"get_project"}))).unwrap();
         assert_eq!(call["result"]["structuredContent"], json!({"revision":"r"}));
         assert_eq!(call["result"]["isError"], false);
         let failed = server
-            .handle(&request(5, "tools/call", json!({"name":"review_status","arguments":{"proposal":9}})))
+            .handle(&request(5, "tools/call", json!({"name":"change_project","arguments":{"revision":"r"}})))
             .unwrap();
         assert_eq!(failed["result"]["isError"], true);
-        assert_eq!(failed["result"]["content"][0]["text"], "Unknown proposal");
+        assert_eq!(failed["result"]["content"][0]["text"], "Change refused.");
         assert_eq!(
             server.link.0,
             [
                 ("Claude Desktop".into(), "get_project".into(), json!({})),
-                ("Claude Desktop".into(), "review_status".into(), json!({"proposal":9}))
+                ("Claude Desktop".into(), "change_project".into(), json!({"revision":"r"}))
             ]
         );
     }
@@ -297,7 +297,7 @@ mod tests {
         window.ensure(true, &ctx);
         server.client = "Cursor 3".into();
         let client = std::thread::spawn(move || {
-            server.handle(&request(2, "tools/call", json!({"name":"review_status","arguments":{"proposal":1}})))
+            server.handle(&request(2, "tools/call", json!({"name":"change_project","arguments":{"revision":"r"}})))
         });
         let call = loop {
             if let Some(bridge::Event::Call(call)) = window.next() {
@@ -305,11 +305,11 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(5));
         };
-        assert_eq!((call.client.as_str(), call.tool.as_str()), ("Cursor 3", "review_status"));
-        assert_eq!(call.arguments, json!({"proposal":1}));
-        call.ok(json!({"proposal":1,"state":"accepted"}));
+        assert_eq!((call.client.as_str(), call.tool.as_str()), ("Cursor 3", "change_project"));
+        assert_eq!(call.arguments, json!({"revision":"r"}));
+        call.ok(json!({"revision":"s"}));
         let answer = client.join().unwrap().unwrap();
-        assert_eq!(answer["result"]["structuredContent"]["state"], "accepted");
+        assert_eq!(answer["result"]["structuredContent"]["revision"], "s");
         window.stop();
         std::fs::remove_dir_all(dir).unwrap();
     }

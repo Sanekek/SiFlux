@@ -1,0 +1,252 @@
+//! Changes of assistants: they apply at once, the user sees each one and can take it back.
+use super::*;
+
+/// The circuit of a button with a resistor, open and trusted.
+fn button_circuit() -> (Fixture, App, Context) {
+    let (fixture, mut app, ctx) = desktop();
+    let mut base = Project::new("Circuit");
+    let mut graph: Value = serde_json::from_str(include_str!("../../../fixtures/button.json")).unwrap();
+    graph["version"] = json!(2);
+    base.graph = Some(graph);
+    app.replace(base, true).unwrap();
+    trust(&mut app);
+    frame(&mut app, &ctx, vec![]);
+    (fixture, app, ctx)
+}
+
+/// Replaces the button with a switch and changes a resistor and the sketch.
+fn switch(main: &str) -> Value {
+    let mut reply = answer();
+    reply["parts"] = json!([
+        {"id":"toggle","kind":"Switch","x":520,"y":50,"rotation":0,"value":""},
+        {"id":"r1","kind":"Resistor","x":360,"y":286,"rotation":0,"value":"470"}
+    ]);
+    reply["remove"] = json!(["sw"]);
+    reply["connect"] =
+        json!([{"a":"uno.D2","b":"toggle.A"},{"a":"toggle.B","b":"uno.GND"},{"a":"r2.2","b":"toggle.A"}]);
+    reply["files"] = json!([{"name":main,"text":"// new\n"}]);
+    reply
+}
+
+fn resistor(id: &str, ohms: &str) -> Value {
+    let mut reply = answer();
+    reply["parts"] = json!([{"id":id,"kind":"Resistor","x":360,"y":286,"rotation":0,"value":ohms}]);
+    reply
+}
+
+/// As after a build that the user approved.
+fn trust(app: &mut App) {
+    app.book.trust(&app.project, app.board()).unwrap();
+    app.vouch();
+    assert!(app.trusts());
+}
+
+/// The wiring in the order that every edit brings it into.
+fn wiring(project: &Project) -> Value {
+    let graph = serde_json::to_vec(project.graph.as_ref().unwrap()).unwrap();
+    embedded_lab::desktop::describe(&graph).unwrap()["graph"].take()
+}
+
+fn ohms(app: &App, id: &str) -> Value {
+    app.project.graph.as_ref().unwrap()["properties"][id]["ohms"].clone()
+}
+
+fn shown(app: &mut App, ctx: &Context) -> String {
+    frame(app, ctx, vec![]);
+    labels(frame(app, ctx, vec![]))
+}
+
+#[test]
+fn a_reply_changes_wiring_and_code_at_once_and_is_marked() {
+    let (_fixture, mut app, ctx) = button_circuit();
+    let (base, main) = (app.project.clone(), app.project.main());
+    let mut reply = switch(&main);
+    reply["action"] = json!("build");
+    app.receive_agent(&reply.to_string()).unwrap();
+    assert_eq!((ohms(&app, "r1"), app.project.files[&main].as_str()), (json!(470), "// new\n"));
+    let parts = &app.project.graph.as_ref().unwrap()["parts"];
+    assert!(parts.get("sw").is_none() && parts["toggle"] == "Switch");
+    assert!(app.wiring && app.dirty() && app.canvas.marked());
+    assert!(app.agent.build.is_some() && !app.monitor.busy(), "a build still waits for the user");
+    assert!(!app.trusts(), "the user did not write this");
+    let text = shown(&mut app, &ctx);
+    for part in ["1 added", "changed", "1 removed", "1 file", "Keep all", "Undo all", "Next"] {
+        assert!(text.contains(part), "{part} missing from {text}");
+    }
+    // What is gone is still to be seen.
+    assert!(text.lines().any(|line| line == "sw") && text.lines().any(|line| line == "toggle"), "{text}");
+    app.undo_edit();
+    assert_eq!(app.project, base);
+    assert!(!app.canvas.marked() && !shown(&mut app, &ctx).contains("Undo all"));
+}
+
+#[test]
+fn keep_all_and_undo_all_cover_code_and_wiring_from_both_views() {
+    let (_fixture, mut app, ctx) = button_circuit();
+    app.project.files.insert("more.h".into(), "// more\n".into());
+    app.edited_here();
+    let (base, main) = (app.project.clone(), app.project.main());
+    let mut reply = switch(&main);
+    reply["files"].as_array_mut().unwrap().push(json!({"name":"more.h","text":"// less\n"}));
+    for from_code in [false, true] {
+        for keep in [true, false] {
+            frame(&mut app, &ctx, vec![]);
+            trust(&mut app);
+            app.receive_agent(&reply.to_string()).unwrap();
+            let changed = app.project.clone();
+            assert!(app.wiring);
+            if from_code {
+                // Also from a file that has no changes itself.
+                dialog_click(&mut app, &ctx, "Next");
+                assert!(!app.wiring && shown(&mut app, &ctx).contains("the wiring"));
+                app.active = "AGENTS.md".into();
+            }
+            dialog_click(&mut app, &ctx, if keep { "Keep all" } else { "Undo all" });
+            assert!(!app.canvas.marked() && app.under_review().is_empty());
+            assert_eq!(app.project.files, if keep { &changed } else { &base }.files);
+            assert_eq!(wiring(&app.project), wiring(if keep { &changed } else { &base }));
+            assert!(!app.trusts(), "neither makes it the user's own work");
+            app.replace(base.clone(), true).unwrap();
+        }
+    }
+    // The wiring waits for the end of a run, so nothing is half undone.
+    app.receive_agent(&reply.to_string()).unwrap();
+    dialog_click(&mut app, &ctx, "Next");
+    let changed = app.project.clone();
+    app.monitor.pretend_to_debug();
+    dialog_click(&mut app, &ctx, "Undo all");
+    assert!(app.project == changed && app.canvas.marked());
+}
+
+#[test]
+fn next_goes_from_the_wiring_through_the_code_and_back() {
+    let (_fixture, mut app, ctx) = button_circuit();
+    let main = app.project.main();
+    app.receive_agent(&switch(&main).to_string()).unwrap();
+    dialog_click(&mut app, &ctx, "Next");
+    assert!(!app.wiring && app.active == main);
+    dialog_click(&mut app, &ctx, "Next");
+    assert!(app.wiring);
+    dialog_click(&mut app, &ctx, "Undo all");
+    tool_click(&mut app, &ctx, "Undo");
+    assert_eq!(ohms(&app, "r1"), 470, "undoing can be undone");
+}
+
+#[test]
+fn keys_undo_wiring_of_assistants_and_never_pass_it_off_as_the_users() {
+    let (_fixture, mut app, ctx) = button_circuit();
+    let base = app.project.clone();
+    app.receive_agent(&resistor("r1", "470").to_string()).unwrap();
+    let changed = app.project.clone();
+    frame(&mut app, &ctx, vec![]);
+    trust(&mut app);
+    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
+    assert_eq!(wiring(&app.project), wiring(&base));
+    assert!(!app.canvas.marked());
+    trust(&mut app);
+    frame(&mut app, &ctx, vec![key(Key::Y, Modifiers::CTRL)]);
+    assert_eq!(app.project, changed);
+    assert!(!app.trusts(), "redo brings back what the assistant wrote");
+}
+
+#[test]
+fn wiring_waits_during_a_build_and_shows_new_problems() {
+    let (_fixture, mut app, ctx) = button_circuit();
+    let main = app.project.main();
+    // The LED gets far too much current.
+    app.receive_agent(&resistor("r1", "10").to_string()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let text = loop {
+        let text = shown(&mut app, &ctx);
+        if text.contains("problem") || Instant::now() > deadline {
+            break text;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(text.contains("problem"), "{text}");
+    app.receive_agent(&switch(&main).to_string()).unwrap();
+    assert!(shown(&mut app, &ctx).contains("Undo all"));
+}
+
+#[test]
+fn a_refused_reply_changes_nothing() {
+    let (_fixture, mut app, ctx) = button_circuit();
+    let base = app.project.clone();
+    let mut reply = switch(&app.project.main());
+    reply["connect"] = json!([{"a":"uno.D2","b":"toggle.Z"}]);
+    assert!(app.receive_agent(&reply.to_string()).is_err());
+    assert!(app.project == base && !app.canvas.marked() && app.trusts());
+    assert!(!shown(&mut app, &ctx).contains("Undo all"));
+}
+
+#[test]
+fn undo_all_keeps_newer_text_of_files_that_are_not_shown() {
+    let (_fixture, mut app, ctx) = button_circuit();
+    let main = app.project.main();
+    for name in [&main, "more.h"] {
+        app.project.files.insert(name.into(), "int a;\nint b;\n".into());
+    }
+    app.edited_here();
+    let mut reply = switch(&main);
+    reply["files"] = json!([{"name":main,"text":"int c;\nint b;\n"},{"name":"more.h","text":"int c;\nint b;\n"}]);
+    app.receive_agent(&reply.to_string()).unwrap();
+    // Other parts of SiFlux and other programs write to the files while the wiring is in view.
+    for name in [&main, "more.h"] {
+        app.project.files.get_mut(name).unwrap().push_str("int mine;\n");
+    }
+    app.edited();
+    dialog_click(&mut app, &ctx, "Undo all");
+    for name in [&main, "more.h"] {
+        assert_eq!(app.project.files[name], "int a;\nint b;\nint mine;\n");
+    }
+}
+
+#[test]
+fn undoing_the_last_reply_leaves_nothing_to_review() {
+    let (_fixture, mut app, ctx) = button_circuit();
+    app.project.files.insert("more.h".into(), "// more\n".into());
+    let mut reply = answer();
+    reply["files"] = json!([{"name":"more.h","text":"// less\n"}]);
+    app.receive_agent(&reply.to_string()).unwrap();
+    // The wiring did not change, but its view says that the code did.
+    assert!(app.wiring && shown(&mut app, &ctx).contains("Changes to review · 1 file"));
+    app.undo_edit();
+    assert!(app.under_review().is_empty());
+    assert!(!shown(&mut app, &ctx).contains("to review"));
+}
+
+#[test]
+fn another_board_or_a_change_on_disk_keeps_the_marks() {
+    let label = |app: &App| app.project.graph.as_ref().unwrap()["parts"].clone();
+    let (_fixture, mut app, ctx) = button_circuit();
+    app.receive_agent(&resistor("r1", "470").to_string()).unwrap();
+    app.select_board(named("nano")).unwrap();
+    assert!(app.canvas.marked());
+    dialog_click(&mut app, &ctx, "Undo all");
+    assert_eq!((&label(&app)["r1"], app.board().id), (&json!("330 Ω"), "nano"));
+    assert_eq!(label(&app)["uno"], "AVR nano");
+
+    app.receive_agent(&resistor("r1", "470").to_string()).unwrap();
+    let mut disk = app.project.clone();
+    disk.graph.as_mut().unwrap()["properties"]["r2"] = json!({"ohms":12000});
+    app.install(disk).unwrap();
+    assert!(app.canvas.marked());
+    dialog_click(&mut app, &ctx, "Undo all");
+    assert_eq!((&label(&app)["r1"], ohms(&app, "r2")), (&json!("330 Ω"), json!(12000)));
+
+    app.receive_agent(&resistor("r1", "470").to_string()).unwrap();
+    app.replace(Project::new("Circuit"), true).unwrap();
+    assert!(!app.canvas.marked(), "another project has nothing to decide");
+}
+
+#[test]
+fn an_external_change_waits_for_uploads_and_is_not_undone_during_a_run() {
+    let (_fixture, mut app, ctx) = button_circuit();
+    let edit = app.project.review(&resistor("r1", "470").to_string(), false).unwrap();
+    app.accept(edit.0, &edit.1).unwrap();
+    app.say_changed("Cursor");
+    assert!(app.can_undo());
+    app.monitor.pretend_to_debug();
+    assert!(!app.can_undo());
+    assert!(!shown(&mut app, &ctx).lines().any(|line| line == "Undo"));
+}

@@ -89,15 +89,6 @@ impl Drop for Agent {
     }
 }
 
-pub struct Pending {
-    base: Project,
-    next: Project,
-    board: Board,
-    action: Option<String>,
-    edit: Edit,
-    pub review: crate::canvas::Review,
-}
-
 #[derive(Default)]
 pub struct Agent {
     pub usage: crate::assistant::usage::Usage,
@@ -143,7 +134,6 @@ pub struct Agent {
     /// Antigravity's own conversation for this chat, while SiFlux runs.
     session: Arc<Mutex<Option<crate::assistant::clients::antigravity::Session>>>,
     pub status: String,
-    pub pending: Option<Box<Pending>>,
     pub build: Option<(Project, Board, bool)>,
     pub verifying: bool,
 }
@@ -286,7 +276,7 @@ impl Agent {
         self.job.is_some()
     }
     pub fn ready(&self) -> bool {
-        !self.busy() && !self.verifying && self.pending.is_none()
+        !self.busy() && !self.verifying
     }
     fn mark_edited(&mut self, edit: Edit) {
         self.edits.extend(self.messages.len().checked_sub(1).map(|last| (last, Some(edit))));
@@ -353,7 +343,6 @@ impl Agent {
         self.chat = None;
         self.session = Arc::default();
         self.status.clear();
-        self.pending = None;
         self.build = None;
         self.verifying = false;
         self.turbo = false;
@@ -581,13 +570,6 @@ impl Agent {
     }
 }
 
-impl Pending {
-    /// The review shows exactly this proposal.
-    pub fn proposes(&self, next: &Project) -> bool {
-        self.next == *next
-    }
-}
-
 impl App {
     pub fn send_agent(&mut self, text: &str, ctx: Context) -> Result<()> {
         if self.ai_disabled {
@@ -782,7 +764,8 @@ impl App {
             self.finish_verification(ctx)
         }
         let Some(job) = &self.agent.job else { return };
-        if !job.handle.is_finished() {
+        // A part that the user moves would jump back.
+        if !job.handle.is_finished() || self.canvas.holds(ctx) {
             ctx.request_repaint_after(std::time::Duration::from_millis(150));
             return;
         }
@@ -846,20 +829,15 @@ impl App {
             if self.dialog.is_some() || self.monitor.busy() {
                 return Err("Editor busy. Changes discarded. Send again.".into());
             }
-            if next.graph != self.project.graph {
-                return self.review_wiring(next, edit, Some(response.action));
-            }
-            let old = std::mem::replace(&mut self.project, next);
-            self.edited();
-            self.review_edits(&old);
+            let wired = next.graph != self.project.graph;
+            self.accept(next, &edit)?;
             self.agent.mark_edited(edit);
-            self.agent.status = if self.project.graph.is_some() {
+            self.agent.status = if !wired && self.project.graph.is_some() {
                 "Sketch applied · wiring unchanged · unsaved"
             } else {
                 "Applied to editor · unsaved"
             }
             .into();
-            self.undo_review = Some((old, self.project.clone()));
         }
         self.offer_build(&response.action);
         Ok(())
@@ -902,65 +880,6 @@ impl App {
         }
         self.agent.builds.insert(*index, build);
         self.save_chat();
-    }
-
-    pub fn review_wiring(&mut self, next: Project, edit: Edit, action: Option<String>) -> Result<()> {
-        if self.agent.pending.is_some() || self.agent.busy() || self.monitor.busy() {
-            return Err("Finish the current request before reviewing wiring.".into());
-        }
-        let review = crate::canvas::Review::new(&self.project, &next, edit.diff.clone())?;
-        let base = self.project.clone();
-        let pending = Pending { base, next, board: self.board(), action, edit, review };
-        if pending.action.is_some() && self.agent.turbo {
-            return self.accept_wiring(pending);
-        }
-        self.canvas.cancel();
-        if pending.action.is_some() {
-            self.agent.status = "Review in wiring view · Accept or Undo".into();
-        }
-        self.agent.pending = Some(Box::new(pending));
-        Ok(())
-    }
-
-    fn accept_wiring(&mut self, pending: Pending) -> Result<()> {
-        self.install(pending.next)?;
-        self.review_edits(&pending.base);
-        self.undo_review = Some((pending.base, self.project.clone()));
-        if let Some(action) = pending.action {
-            self.agent.mark_edited(pending.edit);
-            self.offer_build(&action);
-            self.agent.status = "Applied to editor · unsaved".into();
-        } else {
-            self.notice = "Applied to editor · unsaved".into();
-        }
-        self.last_wiring = Some(pending.review.applied());
-        Ok(())
-    }
-
-    pub fn decide_wiring(&mut self, accept: bool) {
-        let Some(pending) = self.agent.pending.take() else {
-            return;
-        };
-        let agent = pending.action.is_some();
-        let message = if !accept {
-            "Rejected".into()
-        } else if self.monitor.busy()
-            || !self.finish_fields()
-            || self.project != pending.base
-            || self.board() != pending.board
-        {
-            "Project changed or busy. Request a fresh proposal.".into()
-        } else {
-            match self.accept_wiring(*pending) {
-                Ok(()) => return self.save_chat(),
-                Err(e) => e.to_string(),
-            }
-        };
-        if agent {
-            self.agent.status = message;
-        } else {
-            self.notice = message;
-        }
     }
 }
 

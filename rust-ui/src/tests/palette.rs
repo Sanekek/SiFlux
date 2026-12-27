@@ -149,9 +149,9 @@ fn each_change_of_an_assistant_is_kept_or_undone_alone() {
     let text = "int a = 1;\nint b;\nvoid setup() {}\n/void loop() {}\nint z;\n";
     assert_eq!(app.project.text(&main).unwrap(), text);
 
-    // The next change is in another file. The banner leads there and undoes all of it.
+    // The next change is in another file. The bar leads there and undoes all that is left.
     let shown = labels(frame(&mut app, &ctx, vec![]));
-    assert!(shown.contains("Changes to review in 1 other file") && !shown.contains("Undo all"), "{shown}");
+    assert!(shown.contains("Changes to review in 1 other file") && shown.contains("Undo all"), "{shown}");
     let next = button(&mut app, "Next", 0);
     click(&mut app, &ctx, next);
     assert_eq!(app.active, "more.h");

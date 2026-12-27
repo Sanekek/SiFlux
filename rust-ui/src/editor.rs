@@ -11,7 +11,7 @@ mod view;
 use assist::{Assist, Fix, Item};
 use command::Change;
 use eframe::egui::{Event, Key, Modifiers};
-use page::{Kind, Page};
+use page::{By, Kind, Page};
 use std::{collections::BTreeMap, ops::Range};
 use text::{Caret, Carets, Splice};
 pub use view::Marks;
@@ -182,15 +182,22 @@ impl Editor {
         let time = self.moved_at;
         let page = self.page(name, text);
         let carets = page.carets.map(|c| Caret::at(text::moved(c.head, &splices, true)));
-        page.commit(Change { splices, carets }, Kind::Command, true, time);
+        page.commit(Change { splices, carets }, Kind::Command, By::User, time);
         Typed { text: page.text.clone(), own: true }
     }
     /// Show what an edit changed in a file until the user keeps or undoes it.
     pub fn review(&mut self, name: &str, old: &str, new: &str) {
         let time = self.moved_at;
         let page = self.page(name, old);
-        page.review();
-        page.sync(new, time);
+        page.revise(new, time);
+    }
+    /// Show what other parts of SiFlux did to the files under review, also to those that are not on screen.
+    pub fn catch_up<'a>(&mut self, text: impl Fn(&str) -> Option<&'a String>) {
+        for (name, page) in self.pages.iter_mut().filter(|(_, page)| page.reviewing()) {
+            if let Some(text) = text(name) {
+                page.sync(text, self.moved_at);
+            }
+        }
     }
     /// Keep or undo everything that is under review in a file.
     pub fn decide(&mut self, name: &str, keep: bool) -> Option<Typed> {

@@ -6,7 +6,7 @@ it off completely, and every feature works without it.
 Choose a backend from the menu on the panel title. Every backend gets the same
 prompt, hidden secrets and limits, and must return one reply matching
 [`reply.json`](../rust-ui/src/assistant/reply.json). Nothing applies until it
-passes the shared validation and your review.
+passes the shared validation. Then it is [in the editor](#edits), and you can undo it.
 
 ## Modes
 
@@ -17,12 +17,8 @@ passes the shared validation and your review.
 - **Chat only** shares no project data and allows no changes or runs. Switching
   modes keeps the conversation and applies from the next message. Chat only
   leaves out earlier Agent messages, because they can quote the project.
-- **Auto** skips wiring review and may send one repair request after a
-  recognized compiler error. Builds and simulations still need your trust.
-- Edits to code go into the editor unsaved. New lines are green, and the old ones
-  stand above them in red. **Keep** or **Undo** each change there, or all of them
-  in the bar above the code. **Next** leads through all files. What you type in
-  between is yours and stays.
+- **Auto** may send one repair request after a recognized compiler error in a
+  build that you approved. Builds and simulations still need your trust.
 - Suggested terminal commands are only shown and copied, never run. Risky ones
   carry a warning.
 - Replies show common Markdown. Links appear with their address and are never
@@ -84,7 +80,7 @@ next, so use `SIFLUX_RUNS=2` or more. Tune with the usual requests, and judge wi
 
 ### What SiFlux corrects itself
 
-Every proposal goes through these before you see it, also those of external apps. They cost no request.
+Every change goes through these before it applies, also those of external apps. They cost no request.
 
 - **Places**: new parts that are on others, or too close to the pins of the board, move to the next free place.
   Parts that are wired in a row move together. A new part turns if that makes its wires much shorter, but
@@ -129,14 +125,31 @@ instead of estimating them.
   states, other values or other wiring. One question compares up to 8 cases.
   SiFlux calculates a copy and sends the result in another request. Nothing of
   the question applies, not even in Auto.
-- **Every wiring review** starts with what the change does: new and solved
-  problems, and currents before and after. A new problem also shows beside
-  **Accept**.
+- **After every change** of the wiring, SiFlux compares the circuit with the one before. New problems show in the
+  bar above the wiring, with the currents before and after when you point at them.
 
 One message causes at most two such extra requests. **Edit → Preferences… → Let
 a message about a circuit take more than one request** turns them off, and the one for a mistake too. The last
 request offers no calculation, and a reply that still asks for one is refused.
 Values are calculated with ideal parts and never prove that a circuit is safe.
+
+## Edits
+
+Edits of the chat and of [external apps](#mcp-bridge) work the same way. They go into the editor at once and
+unsaved. Another edit goes on top of the last one.
+
+- **Code**: new lines are green, and the old ones stand above them in red. **Keep** or **Undo** each change
+  there.
+- **Wiring**: new parts and wires are green, changed ones blue, and removed ones stay visible in red. The bar
+  above the wiring says how much changed, and warns of new problems. You can go on editing meanwhile.
+- **Keep all** and **Undo all** in the bar above the code or the wiring are for every file and the wiring. During a
+  build or run, changed wiring has to wait for **Undo all**.
+- What you change in between is yours. It gets no marks, and **Undo all** leaves it alone, except for your wires
+  to a part that goes away again.
+- **Next** leads through all files and the wiring.
+- **Ctrl+Z** undoes edits too. **Edit → Undo last AI change** takes back a whole reply, as long as
+  you changed nothing since.
+- Your trust in a project does not cover what an assistant wrote. The next build asks again.
 
 ## Backends
 
@@ -270,8 +283,8 @@ circuit** delete it, except pinned chats. Saving a project first keeps its chats
 
 ## MCP bridge
 
-External apps such as Claude Desktop or Cursor can read the open project and
-propose changes. The chat stays in that app.
+External apps such as Claude Desktop or Cursor can read and change the open
+project. You can [undo](#edits) each change. The chat stays in that app.
 
 1. Open the provider menu above the chat, choose **External apps** and tick
    **Let external apps connect**. **Edit → Preferences…** leads there too.
@@ -289,9 +302,8 @@ the status bar says so and opens the same window.
 | Tool | Effect |
 | --- | --- |
 | `get_project` | Board, firmware files, wiring, part and pin lists, revision |
-| `analyze_circuit` | Voltages, currents and exceeded limits of the wiring, or of a change to it. Changes nothing and needs no review |
-| `propose_changes` | Opens a review. Refused for stale revisions or while busy |
-| `review_status` | `pending_review`, `accepted`, `rejected` or `closed` |
+| `analyze_circuit` | Voltages, currents and exceeded limits of the wiring, or of a change to it. Changes nothing |
+| `change_project` | Changes firmware files and wiring at once, unsaved. Returns the new revision. Refused for stale revisions, or while a dialog, the chat or a run is busy |
 
 No tool builds, simulates, uploads, opens ports or reads other files. The
 window listens on `$XDG_RUNTIME_DIR/siflux/bridge.sock` (mode 0600) and checks

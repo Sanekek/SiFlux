@@ -2,8 +2,8 @@
 
 A lightweight native IDE for Arduino, ESP32 and ESP8266. Write sketches, draw the
 circuit, simulate both together and upload to real boards. Everything works
-offline and without an account. An optional assistant can propose code and
-wiring changes for you to review.
+offline and without an account. An optional assistant can change code and
+wiring, and you can undo each change.
 
 - **Edit and build** multi-file sketches for 19 AVR, 15 ESP32 and 3 ESP8266 boards,
   with errors and completion while you type.

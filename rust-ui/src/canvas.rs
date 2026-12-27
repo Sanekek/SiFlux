@@ -18,6 +18,7 @@ pub(crate) use control::start_position;
 mod geometry;
 mod library;
 mod live;
+mod marks;
 mod neat;
 use live::Live;
 mod paint;
@@ -96,6 +97,11 @@ struct CopiedPart {
     control: Value,
     rotation: Value,
 }
+/// A circuit to go back to, and how it was without the changes of assistants that were open then.
+struct Step {
+    graph: Value,
+    open: Option<marks::Open>,
+}
 #[derive(Default)]
 pub struct Canvas {
     info: Value,
@@ -103,6 +109,16 @@ pub struct Canvas {
     live: live::State,
     inspector: live::Inspector,
     pub inspector_visible: bool,
+    /// Changes of assistants that the user did not keep or undo yet.
+    marks: Option<Box<marks::Marks>>,
+    /// The problems that these changes cause. `unchecked` if it is not about them yet.
+    effect: effect::Effect,
+    unchecked: bool,
+    /// What changed outside of the wiring, for the bar above it. The user asks to see that with `next_change`.
+    pub elsewhere: String,
+    pub next_change: bool,
+    /// The user keeps (true) or undoes all changes, here and in the code.
+    pub decided: Option<bool>,
     pub diff_available: bool,
     pub show_diff: bool,
     /// Room for the view switch at the start of the toolbar.
@@ -119,13 +135,17 @@ pub struct Canvas {
     /// Pointing at something shows only what it is connected to.
     pub highlight: bool,
     pub changed: bool,
+    /// Not only the user made this change, so it needs another look before a build.
+    pub foreign: bool,
+    /// Undo and Redo can bring back what an assistant drew.
+    mixed: bool,
     zoom: f32,
     pan: Vec2,
     selected: Selection,
     pending: Option<String>,
-    undo: VecDeque<Value>,
+    undo: VecDeque<Step>,
     /// What Undo took back, until the next change.
-    redo: Vec<Value>,
+    redo: Vec<Step>,
     gesture: Option<Gesture>,
     inline: Option<Inline>,
     field: Option<String>,
@@ -312,10 +332,6 @@ fn prefix(kind: &str) -> &'static str {
         _ => "J",
     }
 }
-fn next_id(g: &Value, kind: &str) -> String {
-    let prefix = prefix(kind);
-    (1..=512).map(|i| format!("{prefix}{i}")).find(|k| g["parts"][k].is_null()).unwrap_or_default()
-}
 pub fn rotate(v: Vec2, deg: u64) -> Vec2 {
     match deg {
         90 => vec2(-v.y, v.x),
@@ -403,13 +419,6 @@ impl Canvas {
         if !circuit::same_circuit(g, &previous) {
             self.circuit.changed();
         }
-        if record && changed {
-            if self.undo.len() >= 64 {
-                self.undo.pop_front();
-            }
-            self.undo.push_back(previous);
-            self.redo.clear();
-        }
         let diagram = Diagram::new(g, &info);
         if let Some(apart::Preview { diagram: d, routes: r, .. }) = self.preview.take() {
             if !r.is_preview() && d.parts == diagram.parts && d.wires == diagram.wires {
@@ -443,7 +452,22 @@ impl Canvas {
         self.pending = None;
         self.gesture = None;
         self.error.clear();
+        if record {
+            let open = self.open();
+            self.follow(&previous);
+            self.remember(Step { graph: previous, open }, g);
+        }
         Ok(())
+    }
+    /// Makes a change one step for Undo.
+    fn remember(&mut self, previous: Step, now: &Value) {
+        if previous.graph != *now {
+            if self.undo.len() >= 64 {
+                self.undo.pop_front();
+            }
+            self.undo.push_back(previous);
+            self.redo.clear();
+        }
     }
     fn commit(&mut self, g: &mut Value, mut next: Value) {
         if *g != next
@@ -465,8 +489,15 @@ impl Canvas {
         self.error.clear();
         self.pending = None;
     }
+    /// A name for a new part. A part that an assistant removed can come back, so its name is not free yet.
+    fn next_id(&self, g: &Value, kind: &str) -> String {
+        let prefix = prefix(kind);
+        let free =
+            |id: &String| g["parts"][id].is_null() && self.base().is_none_or(|base| base["parts"][id].is_null());
+        (1..=512).map(|i| format!("{prefix}{i}")).find(free).unwrap_or_default()
+    }
     fn add(&mut self, g: &mut Value, kind: &str, value: Option<Value>, at: Vec2, angle: u64) {
-        let id = next_id(g, kind);
+        let id = self.next_id(g, kind);
         g["version"] = json!(2);
         g["parts"][&id] = json!(kind);
         g["layout"][&id] = position(at - symbol::offset(kind));
@@ -510,7 +541,7 @@ impl Canvas {
         let mut names = BTreeMap::new();
         g["version"] = json!(2);
         for (id, part) in &copy.parts {
-            let name = next_id(g, &part.kind);
+            let name = self.next_id(g, &part.kind);
             g["parts"][&name] = part.label.clone();
             for (key, value) in
                 [("properties", &part.property), ("controls", &part.control), ("rotations", &part.rotation)]
@@ -593,9 +624,11 @@ impl Canvas {
             Command::SelectAll => self.select(self.diagram.parts.keys().cloned().collect()),
             Command::Undo => {
                 if let Some(old) = self.undo.pop_back() {
-                    let current = g.clone();
-                    match self.apply(g, &old, false) {
+                    let current = Step { graph: g.clone(), open: self.open() };
+                    match self.apply(g, &old.graph, false) {
                         Ok(()) => {
+                            self.set_open(old.open);
+                            self.foreign |= self.mixed;
                             self.redo.push(current);
                             self.keep_whole = self.whole;
                         }
@@ -608,9 +641,11 @@ impl Canvas {
             }
             Command::Redo => {
                 if let Some(next) = self.redo.pop() {
-                    let current = g.clone();
-                    match self.apply(g, &next, false) {
+                    let current = Step { graph: g.clone(), open: self.open() };
+                    match self.apply(g, &next.graph, false) {
                         Ok(()) => {
+                            self.set_open(next.open);
+                            self.foreign |= self.mixed;
                             self.undo.push_back(current);
                             self.keep_whole = self.whole;
                         }
@@ -730,6 +765,7 @@ impl Canvas {
             || name.len() > embedded_lab::desktop::MAX_PART_ID
             || !name.bytes().all(|b| b.is_ascii_alphanumeric())
             || g["parts"].get(name).is_some()
+            || self.base().is_some_and(|base| base["parts"].get(name).is_some())
             || id == "uno"
         {
             self.error = format!(
@@ -738,11 +774,13 @@ impl Canvas {
             );
             return;
         }
+        let base = self.base().cloned();
         self.edit(g, |_, next| {
             next["version"] = json!(2);
             remove(next, id, Some(name));
         });
         if g["parts"].get(name).is_some() {
+            self.follow_name(base, id, name);
             self.select(Selection::from([name.into()]));
         }
     }
@@ -940,11 +978,11 @@ impl Canvas {
             self.pan = (pos2(400., 205.) - scene.center()) * z;
         }
     }
-    /// Whether all parts are in sight.
+    /// Whether all parts and wires are in sight.
     fn shows_whole(&self, bounds: Rect) -> bool {
         let z = (self.zoom * view_fit(bounds)).min(2.5);
         let view = paint::View { bounds, z, zero: bounds.center() + self.pan - vec2(400., 205.) * z };
-        self.diagram.parts.values().all(|part| bounds.contains_rect(view.rect(part.body())))
+        self.diagram.parts.is_empty() || bounds.contains_rect(view.rect(self.diagram.area(&self.routes)))
     }
     fn view(&mut self, ui: &Ui, bounds: Rect, res: &Response) -> paint::View {
         let fit = view_fit(bounds);
@@ -1090,7 +1128,18 @@ impl Canvas {
 
     /// Shows another circuit in the same way.
     pub fn replace(&mut self, next: Self) {
-        *self = Self { highlight: self.highlight, ..next };
+        let last = std::mem::replace(self, Self { highlight: self.highlight, ..next });
+        if last.marked() {
+            self.marks = last.marks;
+            self.follow(&last.info["graph"]);
+        }
+    }
+
+    /// Whether the pointer holds a part, so that the circuit should not change below it.
+    pub fn holds(&self, ctx: &Context) -> bool {
+        let part =
+            matches!(self.gesture, Some(Gesture::Move { .. })) || self.placement.as_ref().is_some_and(|p| p.drag);
+        part && ctx.input(|i| i.pointer.any_down())
     }
 
     /// What the code points at, and everything it is wired to.
@@ -1327,7 +1376,7 @@ impl Canvas {
     }
     /// Finds where a part that is held here lands.
     fn aim(&self, g: &Value, held: &mut Placement, at: Option<Vec2>) {
-        let name = next_id(g, &held.kind);
+        let name = self.next_id(g, &held.kind);
         if held.part.as_ref().is_none_or(|(id, angle, _)| *id != name || *angle != held.angle) {
             held.aim = None;
             held.part = self.sample(&held.kind, held.value.as_ref(), held.angle, &name);
@@ -1421,7 +1470,10 @@ impl Canvas {
             self.live.switch_loads(&self.info, sample);
         }
         let locked = locked || running;
-        let bounds = self.toolbar(ui, g, locked, sample, contacts);
+        let mut bounds = self.toolbar(ui, g, locked, sample, contacts);
+        if !running && bounds.is_positive() {
+            bounds = self.marks_bar(ui, bounds, locked);
+        }
         if !bounds.is_positive() {
             return;
         }
@@ -1590,13 +1642,16 @@ impl Canvas {
             .filter(|(pt, _)| !locked && still && self.diagram.hit(*pt).is_none())
             .and_then(|(pt, _)| self.diagram.body(pt));
         self.glide(ui.ctx());
+        let mut marks = self.marks.take();
+        let overlay = marks.as_mut().filter(|_| !running).and_then(|marks| marks.show(ui, &p, view, self));
         let hovered = self.render(
             &p,
             view,
             pointer.filter(|_| !running && (response.contains_pointer() || self.gesture.is_some())),
             running.then_some(Live { sample, contacts, loads: &self.live.loads.active }),
-            None,
+            overlay,
         );
+        self.marks = marks;
         if let Some(pin) = hovered.filter(|_| {
             !running
                 && self.menu.is_none()

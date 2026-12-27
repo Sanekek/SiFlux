@@ -1,8 +1,8 @@
 //! Opt-in local bridge between MCP clients and the running window. `siflux mcp`
 //! speaks MCP on stdio and forwards tool calls over a private Unix socket in
 //! `$XDG_RUNTIME_DIR/siflux`. Only processes of the same user may connect. The
-//! user approves each connection before it can read the open project, and
-//! proposals open in the existing review. No tool builds, runs or touches hardware.
+//! user approves each connection before it can read or change the open project,
+//! and can undo every change. No tool builds, runs or touches hardware.
 #[cfg_attr(not(target_os = "linux"), path = "bridge/unavailable.rs")]
 pub mod socket;
 
@@ -26,7 +26,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// A proposal with full firmware replacements and wiring fits comfortably.
+/// A change with full firmware replacements and wiring fits comfortably.
 pub const REQUEST: u64 = 2 * 1024 * 1024;
 pub const RESPONSE: u64 = 4 * 1024 * 1024;
 /// How long a call may wait for the user, for example to approve access.
@@ -54,14 +54,14 @@ pub fn write_line(writer: &mut impl Write, value: &Value) -> io::Result<()> {
 
 /// Tools offered by `siflux mcp`. Every call goes to the open window.
 pub fn tools() -> Value {
-    let mut proposal = api::schema(false);
-    // MCP clients show terminal commands in their own chat; proposals carry project changes only.
-    api::without(&mut proposal, "commands");
+    let mut change = api::schema(false);
+    // MCP clients show terminal commands in their own chat; changes are about the project only.
+    api::without(&mut change, "commands");
     let revision = json!({"type":"string",
         "description":"The revision returned by get_project. Stale revisions are refused."});
-    proposal["properties"]["revision"] = revision.clone();
-    proposal["properties"]["action"] = json!({"type":"string","enum":["none"]});
-    proposal["required"].as_array_mut().expect("reply schema lists required fields").push(json!("revision"));
+    change["properties"]["revision"] = revision.clone();
+    change["properties"]["action"] = json!({"type":"string","enum":["none"]});
+    change["required"].as_array_mut().expect("reply schema lists required fields").push(json!("revision"));
     let mut question = api::schema(true);
     question["properties"]
         .as_object_mut()
@@ -81,22 +81,17 @@ pub fn tools() -> Value {
             states by id: low, high, input, pullup or pulldown for wired pins such as uno.D3, and on, off or a \
             number for parts. For a resistor or other part without states a number is its value, so several \
             cases compare values. Without cases, outputs are HIGH and parts as they start. Give parts, remove, \
-            disconnect and connect as for propose_changes to calculate a change before you propose it. \
+            disconnect and connect as for change_project to calculate a change before you make it. \
             Changes nothing and proves nothing safe.",
          "inputSchema":question,
          "annotations":{"readOnlyHint":true,"openWorldHint":false}},
-        {"name":"propose_changes","title":"Propose changes for review in SiFlux",
-         "description":"Opens firmware and wiring changes for review in the SiFlux window. Give full \
-            replacements of changed existing firmware files only, wiring deltas as get_project describes, \
-            empty arrays for unused fields, contact 0 and action none. Nothing changes until the user \
-            accepts. Returns a proposal number for review_status.",
-         "inputSchema":proposal,
-         "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},
-        {"name":"review_status","title":"Check a proposal",
-         "description":"Reports whether the user accepted, rejected or is still reviewing a proposal.",
-         "inputSchema":{"type":"object","properties":{"proposal":{"type":"integer","minimum":1}},
-            "required":["proposal"],"additionalProperties":false},
-         "annotations":{"readOnlyHint":true,"openWorldHint":false}}
+        {"name":"change_project","title":"Change the open SiFlux project",
+         "description":"Changes firmware and wiring of the project open in SiFlux. Give full replacements of \
+            changed existing firmware files only, wiring deltas as get_project describes, empty arrays for \
+            unused fields, contact 0 and action none. The change is unsaved. The user sees each place and can \
+            undo it. Returns the new revision for your next change.",
+         "inputSchema":change,
+         "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}}
     ])
 }
 
@@ -185,12 +180,6 @@ struct Listener {
     accept: JoinHandle<()>,
 }
 
-pub struct Proposal {
-    pub id: u64,
-    pub base: crate::Project,
-    pub next: crate::Project,
-}
-
 #[derive(Default)]
 pub struct Bridge {
     /// The user turned the bridge on.
@@ -206,8 +195,6 @@ pub struct Bridge {
     /// The connection that the bar below the header asks about, until the user decides or it closes.
     pub asking: Option<u64>,
     pub parked: Vec<Call>,
-    pub proposal: Option<Proposal>,
-    pub proposals: u64,
     #[cfg(test)]
     pub runtime: Option<std::path::PathBuf>,
 }
@@ -352,8 +339,8 @@ impl Bridge {
     }
 }
 
-/// A digest of what a proposal is based on. Hidden values have other numbers after a restart, so a
-/// proposal from before does not fit any more.
+/// A digest of what a change is based on. Hidden values have other numbers after a restart, so a
+/// change from before does not fit any more.
 pub fn revision(project: &crate::Project, board: embedded_lab::desktop::Board) -> String {
     static RUN: LazyLock<u64> = LazyLock::new(|| RandomState::new().hash_one(0));
     let bytes = serde_json::to_vec(&json!([*RUN, project, board])).unwrap_or_default();
@@ -393,17 +380,20 @@ impl Question {
     }
 }
 
-/// Editing rules for external clients. Proposals are reviewed, never run.
-const RULES: &str = "Propose full replacements of changed existing firmware files only. AGENTS.md is read-only \
+/// Editing rules for external clients. Their changes are marked for the user, never run.
+const RULES: &str = "Give full replacements of changed existing firmware files only. AGENTS.md is read-only \
     guidance. Use empty arrays for unused fields, contact 0 and \
     action none. Use analyze_circuit for voltages, currents and limits instead of estimating them, also before you \
-    propose wiring. Builds, simulations and uploads stay with the user in SiFlux.";
+    change wiring. Builds, simulations and uploads stay with the user in SiFlux.";
 
 impl crate::App {
     /// Answers bridge calls on the UI thread. Runs only when a connection sent something.
     pub fn poll_bridge(&mut self, ctx: &Context) {
         self.bridge.ensure(!self.ai_disabled, ctx);
-        while let Some(event) = self.bridge.next() {
+        // A part that the user moves would jump back.
+        while !self.canvas.holds(ctx)
+            && let Some(event) = self.bridge.next()
+        {
             match event {
                 Event::Closed(connection) => self.bridge.closed(connection),
                 Event::Call(call) => self.bridge_call(call),
@@ -444,8 +434,7 @@ impl crate::App {
                 Ok(question) => return question.answer(call),
                 Err(e) => Err(e),
             },
-            "propose_changes" => self.bridge_propose(&call.arguments, &call.client),
-            "review_status" => self.bridge_status(&call.arguments),
+            "change_project" => self.bridge_change(&call.arguments, &call.client),
             _ => Err("Unknown tool".into()),
         };
         match result {
@@ -497,59 +486,31 @@ impl crate::App {
         Ok(fields)
     }
 
-    fn bridge_propose(&mut self, arguments: &Value, client: &str) -> Result<Value> {
+    fn bridge_change(&mut self, arguments: &Value, client: &str) -> Result<Value> {
         // Nothing is lost by closing the setup window.
         if matches!(&self.dialog, Some(crate::Dialog::ExternalApps(external)) if external.back.is_none()) {
             self.dialog = None;
         }
-        if self.dialog.is_some() || self.agent.pending.is_some() || self.agent.busy() || self.monitor.busy() {
-            return Err("SiFlux is busy with another dialog, review or run. Try again shortly.".into());
+        if self.dialog.is_some() || self.agent.busy() || self.monitor.busy() || self.upload_busy() {
+            return Err(
+                "SiFlux is busy with a dialog, another assistant, a run or an upload. Try again shortly.".into()
+            );
         }
         if !self.finish_fields() {
             return Err("Finish the circuit edit in SiFlux first.".into());
         }
         if arguments.get("commands").is_some() {
             return Err(
-                "propose_changes takes project changes only. Show terminal commands in your own client.".into()
+                "change_project takes project changes only. Show terminal commands in your own client.".into()
             );
         }
         let reply = self.current(arguments)?;
-        let (next, mut edit) = self
-            .project
-            .review(&self.agent.hidden.restore(&reply.to_string(), &self.project.files)?, self.canvas.free)
-            .map_err(|e| format!("Proposal refused. {e}"))?;
-        self.bridge.proposals += 1;
-        let id = self.bridge.proposals;
-        edit.diff = format!("Proposal {id} from {client} (name reported by the client)\n{}", edit.diff);
-        let base = self.project.clone();
-        if next.graph != self.project.graph {
-            self.review_wiring(next.clone(), edit, None)?;
-        } else {
-            self.dialog = Some(crate::Dialog::Review(base.clone(), next.clone(), edit.diff));
-        }
-        self.notice = format!("Review proposal {id} from {client}");
-        self.bridge.proposal = Some(Proposal { id, base, next });
-        Ok(json!({"proposal":id,"state":"pending_review"}))
-    }
-
-    fn bridge_status(&self, arguments: &Value) -> Result<Value> {
-        let id = arguments["proposal"].as_u64();
-        let proposal =
-            self.bridge.proposal.as_ref().filter(|p| Some(p.id) == id).ok_or("Unknown or older proposal.")?;
-        let reviewing = matches!(&self.dialog, Some(crate::Dialog::Review(_, next, _)) if *next == proposal.next)
-            || self.agent.pending.as_ref().is_some_and(|p| p.proposes(&proposal.next));
-        let state = if reviewing {
-            "pending_review"
-        } else if self.project == proposal.next
-            || self.undo_review.as_ref().is_some_and(|(_, after)| *after == proposal.next)
-        {
-            "accepted"
-        } else if self.project == proposal.base {
-            "rejected"
-        } else {
-            "closed"
-        };
-        Ok(json!({"proposal":proposal.id,"state":state}))
+        let refused = |e: Box<dyn std::error::Error>| format!("Change refused. {e}");
+        let restored = self.agent.hidden.restore(&reply.to_string(), &self.project.files)?;
+        let (next, edit) = self.project.review(&restored, self.canvas.free).map_err(refused)?;
+        self.accept(next, &edit).map_err(refused)?;
+        self.say_changed(client);
+        Ok(json!({"state":"applied, not saved","revision":revision(&self.project, self.board())}))
     }
 }
 
@@ -584,10 +545,10 @@ mod tests {
     }
 
     #[test]
-    fn tools_describe_reviewed_proposals_only() {
+    fn tools_describe_project_changes_only() {
         let tools = tools();
         let names = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>();
-        assert_eq!(names, ["get_project", "analyze_circuit", "propose_changes", "review_status"]);
+        assert_eq!(names, ["get_project", "analyze_circuit", "change_project"]);
         let question = &tools[1]["inputSchema"];
         assert_eq!(question["required"], json!(["revision"]));
         let fields: Vec<_> = question["properties"].as_object().unwrap().keys().collect();

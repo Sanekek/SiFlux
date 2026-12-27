@@ -55,9 +55,7 @@ pub enum Dialog {
     /// Another program changed what the user changed too.
     Clash(Box<session::Clash>),
     Build(Snapshot, Option<String>),
-    Proposal(String),
     CircuitDiff,
-    Review(Project, Project, String),
     /// A library, its changed files and how much changed in each.
     RevertLibrary(String, Vec<(String, String)>),
     /// A library folder or archive that needs a look before it is added.
@@ -382,31 +380,6 @@ impl App {
             Dialog::ApiKey(state) => return self.api_key_dialog(ui, state),
             Dialog::Clash(clash) => return self.clash_dialog(ui, clash),
             Dialog::Build(snapshot, error) => return self.build_dialog(ui, snapshot, error),
-            Dialog::Proposal(reply) => {
-                ui.heading("Local project proposal");
-                ui.label("Paste a project reply as JSON. Only existing firmware and wiring may change.");
-                ui.label("No data is sent and tools stay off.");
-                ScrollArea::vertical().max_height(280.).show(ui, |ui| {
-                    let field =
-                        ui.add(TextEdit::multiline(reply).char_limit(1_000_000).code_editor().desired_rows(9));
-                    theme::field_hover(ui.painter(), field.rect, &field);
-                });
-                if ui.button("Preview").clicked() && self.finish_fields() {
-                    match self.project.review(reply, self.canvas.free) {
-                        Ok((next, edit)) if next.graph != self.project.graph => {
-                            match self.review_wiring(next, edit, None) {
-                                Ok(()) => keep = false,
-                                Err(e) => self.notice = e.to_string(),
-                            }
-                        }
-                        Ok((next, edit)) => {
-                            self.dialog = Some(Dialog::Review(self.project.clone(), next, edit.diff));
-                            keep = false;
-                        }
-                        Err(e) => self.notice = e.to_string(),
-                    }
-                }
-            }
             Dialog::Preview(_) | Dialog::CircuitDiff => {
                 let size = (ctx.content_rect().size() - vec2(64., 64.)).min(vec2(1500., 960.));
                 ui.set_width(size.x);
@@ -414,29 +387,9 @@ impl App {
                 let open = if let Dialog::Preview(preview) = dialog {
                     preview.show(&mut theme::pane(ui, rect, "dev-preview"))
                 } else {
-                    self.last_wiring.as_mut().is_some_and(|r| r.show_read_only(ui, rect, "Last circuit diff"))
+                    self.last_wiring.as_mut().is_some_and(|r| r.show(ui, rect, "Last circuit diff"))
                 };
                 return open && !ctx.input(|i| i.key_pressed(Key::Escape));
-            }
-            Dialog::Review(base, next, diff) => {
-                if *base != self.project || self.monitor.busy() {
-                    self.notice = "Proposal is stale or a build is active".into();
-                    return false;
-                }
-                ui.heading("Review proposed changes");
-                ScrollArea::both().max_height(330.).show(ui, |ui| {
-                    ui.monospace(diff.as_str());
-                });
-                if ui.button("Apply to editor").clicked() {
-                    match self.install(next.clone()) {
-                        Ok(()) => {
-                            self.review_edits(base);
-                            self.undo_review = Some((base.clone(), next.clone()));
-                            keep = false;
-                        }
-                        Err(e) => self.notice = e.to_string(),
-                    }
-                }
             }
         }
         if self.notice != "Ready" && self.notice != "Saved" {

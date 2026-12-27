@@ -18,6 +18,8 @@ enum What {
     Library(Library, bool),
     /// A library that got its own copy here, with the files as they were right after that.
     Copy(String, Files),
+    /// What an assistant outside of the chat changed.
+    Edit,
 }
 
 /// Closed tabs with their places, and the one that was shown.
@@ -44,7 +46,17 @@ impl App {
     }
 
     pub fn can_undo(&self) -> bool {
-        self.editor.notice.is_empty() && self.undo.as_ref().is_some_and(|undo| undo.notice == self.notice)
+        let says = |undo: &Undo| {
+            // The wiring stays as it is during a build or run.
+            let fits = !matches!(undo.what, What::Edit) || self.can_undo_edit() && !self.monitor.busy();
+            undo.notice == self.notice && fits
+        };
+        self.editor.notice.is_empty() && self.undo.as_ref().is_some_and(says)
+    }
+
+    /// Says who changed the project, other than the assistant in the chat.
+    pub fn say_changed(&mut self, who: &str) {
+        self.offer_undo(format!("{who} changed your project."), What::Edit, Tabs::default());
     }
 
     /// Whether the status bar says that a library was made editable.
@@ -82,6 +94,10 @@ impl App {
 
     pub fn undo(&mut self) {
         let Some(undo) = self.undo.take() else { return };
+        if matches!(undo.what, What::Edit) {
+            self.notice = "Undone".into();
+            return self.undo_edit();
+        }
         if let What::Copy(dir, files) = &undo.what {
             let unchanged = self.project.library(dir).is_some_and(|l| l.edited.as_ref() == Some(files));
             if unchanged {
@@ -138,6 +154,7 @@ impl App {
                 Ok(name)
             }
             What::Copy(name, _) => Ok(name.clone()),
+            What::Edit => unreachable!("undone above"),
         }
     }
 }

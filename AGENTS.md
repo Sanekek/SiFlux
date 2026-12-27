@@ -98,8 +98,9 @@ These protect users and their hardware. Keep them.
   sandbox.
 - Reject path traversal, links that escape and swapped paths. Use argument
   arrays, private staging and process groups that die with the parent.
-- Assistants and MCP clients can only propose edits. They get no shell, files
-  outside the project, builds, network listeners or devices.
+- Assistants and MCP clients can edit only the open project. The user sees every
+  edit and can undo it, nothing is saved, and the next build asks for trust again.
+  They get no shell, files outside the project, builds, network listeners or devices.
 - Provider sign-in stays in the official clients. Never read credentials.
 - Never open, reset or flash a port without a fresh, single-use approval from
   the person at the desktop. On doubt or disconnect stop. Never retry. One

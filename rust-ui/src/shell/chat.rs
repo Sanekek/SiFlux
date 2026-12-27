@@ -234,12 +234,8 @@ impl App {
                 self.agent.usage.open(self.agent.provider, self.agent.keys.get(self.agent.provider), ctx);
             }
             "new" => {
-                if self.agent.pending.is_none() {
-                    self.agent.reset();
-                    self.panes.reset_draft();
-                } else {
-                    self.agent.status = "Review pending wiring changes first.".into();
-                }
+                self.agent.reset();
+                self.panes.reset_draft();
             }
             "agent" => {
                 if self.agent.ready() {
@@ -270,11 +266,7 @@ impl App {
                 }
             }
             "undo" => {
-                if self.agent.pending.is_none()
-                    && !self.agent.busy()
-                    && !self.monitor.busy()
-                    && self.can_undo_edit()
-                {
+                if !self.agent.busy() && !self.monitor.busy() && self.can_undo_edit() {
                     self.undo_edit();
                     self.agent.build = None;
                     self.agent.status = "Undone".into();
@@ -290,7 +282,7 @@ impl App {
                 if self.agent.latest_edit().is_some() {
                     self.panes.changes_open = (self.panes.changes_open != Some(last)).then_some(last);
                     ctx.request_repaint();
-                } else if self.agent.pending.is_none() && self.last_wiring.is_some() && !self.agent.busy() {
+                } else if self.last_wiring.is_some() && !self.agent.busy() {
                     self.dialog = Some(Dialog::CircuitDiff);
                 } else {
                     self.agent.status = "No changes to show.".into();
@@ -553,8 +545,7 @@ impl App {
             let status = self.agent.status.as_str();
             let quiet = matches!(status, "Undone" | "Stopped" | "waiting" | "No reply was saved")
                 || status.starts_with("Started with")
-                || status.starts_with("Applied")
-                || status.starts_with("Review");
+                || status.starts_with("Applied");
             let (fill, stroke, text_color) = if quiet {
                 (PANEL, SEP, MUTED)
             } else {
@@ -565,8 +556,7 @@ impl App {
                 |ui| {
                     ui.set_width(ui.available_width());
                     ui.add(Label::new(RichText::new(status).size(12.).color(text_color)).wrap());
-                    if self.agent.pending.is_none()
-                        && !self.agent.busy()
+                    if !self.agent.busy()
                         && let Some((role, body)) = self.agent.messages.last()
                         && role == "You"
                     {
@@ -581,8 +571,8 @@ impl App {
             );
         }
         let edit = self.agent.latest_edit();
-        let can_circuit_diff = self.agent.pending.is_none() && self.last_wiring.is_some() && !self.agent.busy();
-        let can_undo = self.agent.pending.is_none() && !self.agent.busy() && self.can_undo_edit();
+        let can_circuit_diff = self.last_wiring.is_some() && !self.agent.busy();
+        let can_undo = !self.agent.busy() && self.can_undo_edit();
         if edit.is_some() || can_circuit_diff || can_undo {
             let (mut undo, mut circuit) = (false, false);
             let idle = !self.monitor.busy();
@@ -617,9 +607,7 @@ impl App {
             ui.ctx().request_repaint();
         }
         let mut trust_action: Option<bool> = None;
-        if self.agent.pending.is_none()
-            && let Some((base, board, simulate)) = &self.agent.build
-        {
+        if let Some((base, board, simulate)) = &self.agent.build {
             if *base != self.project || *board != self.board() {
                 self.agent.build = None;
                 self.agent.status = "Snapshot changed. Build request expired.".into();
@@ -823,18 +811,9 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.;
                 let label = if narrow { "+" } else { "+ New" };
-                if chat_button(
-                    ui,
-                    label,
-                    ChatBtnStyle::Quiet,
-                    self.agent.pending.is_none(),
-                    28.,
-                    None,
-                    false,
-                    None,
-                )
-                .on_hover_text("New chat")
-                .clicked()
+                if chat_button(ui, label, ChatBtnStyle::Quiet, true, 28., None, false, None)
+                    .on_hover_text("New chat")
+                    .clicked()
                 {
                     self.agent.reset();
                     self.panes.reset_draft();
@@ -1476,9 +1455,9 @@ impl App {
                     let auto_label = if compact_auto { "" } else { "Auto" };
                     let auto_style = if self.agent.turbo { ChatBtnStyle::Amber } else { ChatBtnStyle::Quiet };
                     let hint = if self.agent.turbo {
-                        "Auto is ON · Auto-apply wiring and repair failed approved builds. Devices stay off."
+                        "Auto is ON · Sends one more request to repair a build that you approved and that failed"
                     } else {
-                        "Auto · Auto-apply wiring and repair failed approved builds. Devices stay off."
+                        "Auto · Sends one more request to repair a build that you approved and that failed"
                     };
                     let auto_btn = chat_footer_button_id(
                         ui,

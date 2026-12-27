@@ -223,9 +223,8 @@ Right-click the board for **Add pin…**. Boards show only the pins you use;
 optional `board_slots` in the file record them. Middle-drag or hold Space to
 pan and scroll to zoom. See [simulation](simulation.md) for what runs.
 
-A wiring proposal opens as **Before**, **Changes** and **After** on the canvas.
-Accept or reject it as a whole; **Edit → Undo reviewed edits** restores the
-previous version.
+What an [assistant](assistant.md#edits) changes is marked in the wiring until you
+keep or undo it.
 
 ## Libraries
 

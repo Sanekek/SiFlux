@@ -261,10 +261,7 @@ impl App {
             if item(ui, "Last circuit diff", "", idle && self.last_wiring.is_some() && !self.agent.busy()) {
                 self.dialog = Some(Dialog::CircuitDiff);
             }
-            if item(ui, "Review edits…", "", idle) {
-                self.dialog = Some(Dialog::Proposal(String::new()))
-            }
-            if item(ui, "Undo reviewed edits", "", self.can_undo_edit() && idle) {
+            if item(ui, "Undo last AI change", "", self.can_undo_edit() && idle) {
                 self.undo_edit();
             }
         }

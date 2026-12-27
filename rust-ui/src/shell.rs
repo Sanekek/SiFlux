@@ -478,7 +478,9 @@ impl App {
         }
     }
     fn wiring_view(&mut self, ui: &mut Ui, inset: f32) {
-        let code = if self.canvas.marked() { self.under_review().len() } else { 0 };
+        // The bar above the code says it if both are shown.
+        let says = self.canvas.marked() || self.view() == View::Wiring;
+        let code = if says { self.under_review().len() } else { 0 };
         self.canvas.elsewhere = match code {
             0 => String::new(),
             1 => "1 file".into(),

@@ -178,3 +178,75 @@ fn a_refused_reply_changes_nothing() {
     assert!(app.project == base && !app.canvas.marked() && app.trusts());
     assert!(!shown(&mut app, &ctx).contains("Undo all"));
 }
+
+#[test]
+fn undo_all_keeps_newer_text_of_files_that_are_not_shown() {
+    let (_fixture, mut app, ctx) = button_circuit();
+    let main = app.project.main();
+    for name in [&main, "more.h"] {
+        app.project.files.insert(name.into(), "int a;\nint b;\n".into());
+    }
+    app.edited_here();
+    let mut reply = switch(&main);
+    reply["files"] = json!([{"name":main,"text":"int c;\nint b;\n"},{"name":"more.h","text":"int c;\nint b;\n"}]);
+    app.receive_agent(&reply.to_string()).unwrap();
+    // Other parts of SiFlux and other programs write to the files while the wiring is in view.
+    for name in [&main, "more.h"] {
+        app.project.files.get_mut(name).unwrap().push_str("int mine;\n");
+    }
+    app.edited();
+    dialog_click(&mut app, &ctx, "Undo all");
+    for name in [&main, "more.h"] {
+        assert_eq!(app.project.files[name], "int a;\nint b;\nint mine;\n");
+    }
+}
+
+#[test]
+fn undoing_the_last_reply_leaves_nothing_to_review() {
+    let (_fixture, mut app, ctx) = button_circuit();
+    app.project.files.insert("more.h".into(), "// more\n".into());
+    let mut reply = answer();
+    reply["files"] = json!([{"name":"more.h","text":"// less\n"}]);
+    app.receive_agent(&reply.to_string()).unwrap();
+    // The wiring did not change, but its view says that the code did.
+    assert!(app.wiring && shown(&mut app, &ctx).contains("Changes to review · 1 file"));
+    app.undo_edit();
+    assert!(app.under_review().is_empty());
+    assert!(!shown(&mut app, &ctx).contains("to review"));
+}
+
+#[test]
+fn another_board_or_a_change_on_disk_keeps_the_marks() {
+    let label = |app: &App| app.project.graph.as_ref().unwrap()["parts"].clone();
+    let (_fixture, mut app, ctx) = button_circuit();
+    app.receive_agent(&resistor("r1", "470").to_string()).unwrap();
+    app.select_board(named("nano")).unwrap();
+    assert!(app.canvas.marked());
+    dialog_click(&mut app, &ctx, "Undo all");
+    assert_eq!((&label(&app)["r1"], app.board().id), (&json!("330 Ω"), "nano"));
+    assert_eq!(label(&app)["uno"], "AVR nano");
+
+    app.receive_agent(&resistor("r1", "470").to_string()).unwrap();
+    let mut disk = app.project.clone();
+    disk.graph.as_mut().unwrap()["properties"]["r2"] = json!({"ohms":12000});
+    app.install(disk).unwrap();
+    assert!(app.canvas.marked());
+    dialog_click(&mut app, &ctx, "Undo all");
+    assert_eq!((&label(&app)["r1"], ohms(&app, "r2")), (&json!("330 Ω"), json!(12000)));
+
+    app.receive_agent(&resistor("r1", "470").to_string()).unwrap();
+    app.replace(Project::new("Circuit"), true).unwrap();
+    assert!(!app.canvas.marked(), "another project has nothing to decide");
+}
+
+#[test]
+fn an_external_change_waits_for_uploads_and_is_not_undone_during_a_run() {
+    let (_fixture, mut app, ctx) = button_circuit();
+    let edit = app.project.review(&resistor("r1", "470").to_string(), false).unwrap();
+    app.accept(edit.0, &edit.1).unwrap();
+    app.say_changed("Cursor");
+    assert!(app.can_undo());
+    app.monitor.pretend_to_debug();
+    assert!(!app.can_undo());
+    assert!(!shown(&mut app, &ctx).lines().any(|line| line == "Undo"));
+}

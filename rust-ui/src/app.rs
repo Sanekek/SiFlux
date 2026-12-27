@@ -294,7 +294,7 @@ impl App {
     }
     pub(crate) fn undo_edit(&mut self) {
         if let Some((old, _)) = self.undo_review.take() {
-            let result = self.take_over(Project { board: self.project.board, ..old });
+            let result = self.take_over(Project { board: self.project.board, ..old }, false);
             self.report(result);
         }
     }
@@ -303,25 +303,24 @@ impl App {
         let old = self.project.clone();
         let wiring = match (&old.graph, &next.graph) {
             (Some(before), Some(after)) if before != after => {
-                Some((before, canvas::Review::new(&old, &next, edit.diff.clone())?))
+                Some(canvas::Review::new(&old, &next, edit.diff.clone())?)
             }
             _ => None,
         };
-        self.take_over(next)?;
+        self.take_over(next, true)?;
         self.review_edits(&old);
-        if let Some((before, review)) = wiring {
-            self.canvas.mark(before)?;
+        if let Some(review) = wiring {
             self.last_wiring = Some(Box::new(review));
         }
         self.undo_review = Some((old, self.project.clone()));
         Ok(())
     }
     /// Continues with another version of this project. Tabs, view and the steps to undo stay.
-    fn take_over(&mut self, next: Project) -> Result<()> {
+    fn take_over(&mut self, next: Project, mark: bool) -> Result<()> {
         match (&self.project.graph, &next.graph) {
             (Some(now), Some(new)) if now != new => {
                 let mut graph = now.clone();
-                self.canvas.take_over(&mut graph, new)?;
+                self.canvas.take_over(&mut graph, new, mark)?;
                 self.last_wiring = None;
             }
             (now, new) if now != new => return self.install(next),
@@ -375,6 +374,7 @@ impl App {
     }
     pub fn replace(&mut self, p: Project, saved: bool) -> Result<()> {
         self.editor.reset();
+        self.canvas.forget_marks();
         self.trail = Default::default();
         let board = p.board;
         self.install(p)?;

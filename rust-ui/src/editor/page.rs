@@ -21,6 +21,17 @@ pub enum Kind {
     Command,
 }
 
+/// Who changes a text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    /// In the editor. Everything else asks for trust again.
+    User,
+    /// Other parts of SiFlux and other programs.
+    Other,
+    /// The user reviews this.
+    Assistant,
+}
+
 struct Step {
     redo: Vec<Splice>,
     undo: Vec<Splice>,
@@ -30,8 +41,7 @@ struct Step {
     time: f64,
     /// Goes together with the step before it.
     joined: bool,
-    /// The user did this in the editor. Everything else asks for trust again.
-    own: bool,
+    by: By,
 }
 
 /// Something to say about a part of the code.
@@ -334,9 +344,9 @@ impl Page {
         self.show_carets();
     }
 
-    /// What the user types beside the changes under review is not one of them.
-    fn carry(&mut self, splices: &[Splice], own: bool) {
-        let Some(base) = self.base.as_ref().filter(|_| own) else { return };
+    /// What changes beside the edits under review is not one of them, unless an assistant did it.
+    fn carry(&mut self, splices: &[Splice], by: By) {
+        let Some(base) = self.base.as_ref().filter(|_| by != By::Assistant) else { return };
         let ends_line = |at: usize| self.text[..at].ends_with('\n');
         let inside = |splice: &Splice, hunk: &Hunk| {
             let (new, range) = (&hunk.new, &splice.range);
@@ -353,7 +363,7 @@ impl Page {
         self.base = Some(apply(base, &same));
     }
 
-    pub fn commit(&mut self, change: Change, kind: Kind, own: bool, time: f64) {
+    pub fn commit(&mut self, change: Change, kind: Kind, by: By, time: f64) {
         let Change { splices, carets } = change;
         if splices.is_empty() {
             self.select(carets);
@@ -368,7 +378,7 @@ impl Page {
         let joined = kind != Kind::Command
             && self.done == self.steps.len()
             && self.steps.last().is_some_and(|last| {
-                last.kind == kind && last.own == own && time - last.time < PAUSE && last.after == self.carets
+                last.kind == kind && last.by == by && time - last.time < PAUSE && last.after == self.carets
             })
             && !(kind == Kind::Typing && splices.iter().any(starts_word));
         self.steps.truncate(self.done);
@@ -380,31 +390,31 @@ impl Page {
             kind,
             time,
             joined,
-            own,
+            by,
         });
         if self.steps.len() > STEPS {
             self.steps.drain(..STEPS / 10);
             self.steps[0].joined = false;
         }
         self.done = self.steps.len();
-        self.carry(&splices, own);
+        self.carry(&splices, by);
         self.put(&splices, carets);
     }
 
     /// Go back or forward by one step. Says whether everything that can come back is the user's own.
     pub fn undo(&mut self, back: bool) -> Option<bool> {
-        let own = self.steps.iter().all(|step| step.own);
+        let own = self.steps.iter().all(|step| step.by == By::User);
         let mut moved = false;
         loop {
             let index = if back { self.done.checked_sub(1)? } else { self.done };
             let step = self.steps.get(index).filter(|step| back || !moved || step.joined);
             let Some(step) = step else { return moved.then_some(own) };
             let (splices, carets) = if back { (&step.undo, &step.before) } else { (&step.redo, &step.after) };
-            let (splices, carets, joined, theirs) = (splices.clone(), carets.clone(), step.joined, !step.own);
+            let (splices, carets, joined, by) = (splices.clone(), carets.clone(), step.joined, step.by);
             moved = true;
             self.done = if back { index } else { index + 1 };
             self.closers.clear();
-            self.carry(&splices, !theirs);
+            self.carry(&splices, by);
             self.put(&splices, carets);
             if back && !joined {
                 return Some(own);
@@ -442,6 +452,17 @@ impl Page {
 
     /// Take over a text that something else changed, as a step that can be undone.
     pub fn sync(&mut self, text: &str, time: f64) {
+        self.follow(text, By::Other, time);
+    }
+
+    /// Take over what an assistant made of the text, and show it until the user keeps or undoes it. Changes
+    /// that are still open stay open.
+    pub fn revise(&mut self, text: &str, time: f64) {
+        self.review();
+        self.follow(text, By::Assistant, time);
+    }
+
+    fn follow(&mut self, text: &str, by: By, time: f64) {
         if self.text == text {
             return;
         }
@@ -450,11 +471,10 @@ impl Page {
             let head = moved(c.head, &splices, true);
             Caret::new(if c.is_empty() { head } else { moved(c.anchor, &splices, false) }, head)
         });
-        self.commit(Change { splices, carets }, Kind::Command, false, time);
+        self.commit(Change { splices, carets }, Kind::Command, by, time);
     }
 
-    /// Start to review what happens to the text from here on. Edits that are still open stay open.
-    pub fn review(&mut self) {
+    fn review(&mut self) {
         if self.base.is_none() {
             self.base = Some(self.text.clone());
         }
@@ -481,7 +501,7 @@ impl Page {
             let old: Vec<_> = wanted.into_iter().map(|(old, new)| Splice::new(new, &base[old])).collect();
             let carets = self.carets.map(|c| Caret::at(moved(c.head, &old, false)));
             // The old lines can be from an assistant too.
-            self.commit(Change { splices: old, carets }, Kind::Command, false, time);
+            self.commit(Change { splices: old, carets }, Kind::Command, By::Assistant, time);
         }
     }
 }
@@ -493,7 +513,7 @@ mod tests {
     fn type_text(page: &mut Page, text: &str, time: f64) {
         for c in text.chars() {
             let change = page.view(2, |view| view.insert(&c.to_string()));
-            page.commit(change, Kind::Typing, true, time);
+            page.commit(change, Kind::Typing, By::User, time);
         }
     }
 
@@ -561,7 +581,7 @@ mod tests {
         page.commit(
             Change { splices: vec![Splice::new(at..at + 1, "")], carets: Carets::default() },
             Kind::Command,
-            true,
+            By::User,
             2.,
         );
         assert_eq!(page.rows.len(), page.lines.count());
@@ -607,8 +627,7 @@ mod tests {
     fn changes_are_kept_or_undone_one_by_one() {
         let old = "a\nb\nc\nd\ne\n";
         let mut page = Page::new("a.ino", old);
-        page.review();
-        page.sync("a\nB\nB2\nc\ne\nf", 1.);
+        page.revise("a\nB\nB2\nc\ne\nf", 1.);
         let hunks: Vec<_> = page.hunks.iter().map(|h| h.lines.clone()).collect();
         assert_eq!((hunks, page.gone.clone()), (vec![1..3, 4..4, 5..6], vec!["b".to_owned(), "d".into()]));
         use Row::*;
@@ -623,8 +642,7 @@ mod tests {
         assert_eq!(page.undo(true), Some(false));
         page.undo(false);
         // Everything that was removed at the end is still shown.
-        page.review();
-        page.sync("", 5.);
+        page.revise("", 5.);
         assert_eq!((page.gone.len(), page.rows.len()), (6, 7));
         page.decide(None, true, 6.);
         assert!(!page.reviewing() && page.rows == [Line(0)]);
@@ -633,8 +651,7 @@ mod tests {
     #[test]
     fn typing_beside_a_change_is_not_part_of_it() {
         let mut page = Page::new("a.ino", "a\nb\nc\nd\ne");
-        page.review();
-        page.sync("a\nB\nc\ne!", 1.);
+        page.revise("a\nB\nc\ne!", 1.);
         let hunks = |page: &Page| page.hunks.iter().map(|h| h.lines.clone()).collect::<Vec<_>>();
         assert_eq!(hunks(&page), [1..2, 3..4]);
         // Above, right behind and in between.
@@ -661,8 +678,7 @@ mod tests {
     #[test]
     fn typing_across_a_change_joins_it() {
         let mut page = Page::new("a.ino", "a\nb\nc\nd\n");
-        page.review();
-        page.sync("a\nc\nd\n", 1.);
+        page.revise("a\nc\nd\n", 1.);
         page.select(Carets::one(Caret::new(1, 3)));
         type_text(&mut page, "-", 2.);
         assert_eq!(page.text, "a-\nd\n");

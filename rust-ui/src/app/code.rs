@@ -97,6 +97,7 @@ impl App {
     /// The files with changes to look at and how many each has, the open one first.
     pub(crate) fn under_review(&mut self) -> Vec<(String, usize)> {
         let (project, active) = (&self.project, &self.active);
+        self.editor.catch_up(|name| project.text(name));
         let pages = self.editor.pages().filter(|(name, page)| page.reviewing() && project.has_text(name));
         let mut all: Vec<_> = pages.map(|(name, page)| (name.clone(), page.hunks.len())).collect();
         all.sort_by_key(|(name, _)| (name != active, name.clone()));

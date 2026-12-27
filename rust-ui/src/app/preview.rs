@@ -239,12 +239,11 @@ const CHAT: &[(&str, &str)] = &[
          ---\n\
          See [millis()](https://docs.arduino.cc/language-reference/).",
     ),
-    ("You", "Keep the sketch non-blocking and show the diff before applying it."),
+    ("You", "Keep the sketch non-blocking and show me the diff."),
     (
         "Codex",
-        "The proposed sketch keeps the last stable level and only prints \
-                 when it changes. Review the diff, then accept it or undo the edit \
-                 from the sidebar. A build request still needs separate approval.",
+        "The sketch now keeps the last stable level and only prints \
+                 when it changes. Keep or undo each change in the editor. A build request still needs separate approval.",
     ),
 ];
 

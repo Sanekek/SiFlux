@@ -343,7 +343,7 @@ not modeled.
 
 ### Circuit check
 
-The tab, wiring reviews and [assistants](assistant.md#calculated-circuits) share
+The tab, the bar above changed wiring and [assistants](assistant.md#calculated-circuits) share
 one check, `desktop::analog::Bench`. It has `values` for one state and `check` for
 every state that the circuit can reach, and the circuit may be unfinished.
 

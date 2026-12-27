@@ -46,8 +46,11 @@ impl App {
     }
 
     pub fn can_undo(&self) -> bool {
-        let says =
-            |undo: &Undo| undo.notice == self.notice && (!matches!(undo.what, What::Edit) || self.can_undo_edit());
+        let says = |undo: &Undo| {
+            // The wiring stays as it is during a build or run.
+            let fits = !matches!(undo.what, What::Edit) || self.can_undo_edit() && !self.monitor.busy();
+            undo.notice == self.notice && fits
+        };
         self.editor.notice.is_empty() && self.undo.as_ref().is_some_and(says)
     }
 

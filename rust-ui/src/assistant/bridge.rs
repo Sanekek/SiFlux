@@ -91,7 +91,7 @@ pub fn tools() -> Value {
             unused fields, contact 0 and action none. The change is unsaved. The user sees each place and can \
             undo it. Returns the new revision for your next change.",
          "inputSchema":change,
-         "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}}
+         "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}}
     ])
 }
 
@@ -390,7 +390,10 @@ impl crate::App {
     /// Answers bridge calls on the UI thread. Runs only when a connection sent something.
     pub fn poll_bridge(&mut self, ctx: &Context) {
         self.bridge.ensure(!self.ai_disabled, ctx);
-        while let Some(event) = self.bridge.next() {
+        // A part that the user moves would jump back.
+        while !self.canvas.holds(ctx)
+            && let Some(event) = self.bridge.next()
+        {
             match event {
                 Event::Closed(connection) => self.bridge.closed(connection),
                 Event::Call(call) => self.bridge_call(call),
@@ -488,8 +491,10 @@ impl crate::App {
         if matches!(&self.dialog, Some(crate::Dialog::ExternalApps(external)) if external.back.is_none()) {
             self.dialog = None;
         }
-        if self.dialog.is_some() || self.agent.busy() || self.monitor.busy() {
-            return Err("SiFlux is busy with a dialog, another assistant or a run. Try again shortly.".into());
+        if self.dialog.is_some() || self.agent.busy() || self.monitor.busy() || self.upload_busy() {
+            return Err(
+                "SiFlux is busy with a dialog, another assistant, a run or an upload. Try again shortly.".into()
+            );
         }
         if !self.finish_fields() {
             return Err("Finish the circuit edit in SiFlux first.".into());

@@ -97,6 +97,11 @@ struct CopiedPart {
     control: Value,
     rotation: Value,
 }
+/// A circuit to go back to, and how it was without the changes of assistants that were open then.
+struct Step {
+    graph: Value,
+    open: Option<marks::Open>,
+}
 #[derive(Default)]
 pub struct Canvas {
     info: Value,
@@ -106,6 +111,9 @@ pub struct Canvas {
     pub inspector_visible: bool,
     /// Changes of assistants that the user did not keep or undo yet.
     marks: Option<Box<marks::Marks>>,
+    /// The problems that these changes cause. `unchecked` if it is not about them yet.
+    effect: effect::Effect,
+    unchecked: bool,
     /// What changed outside of the wiring, for the bar above it. The user asks to see that with `next_change`.
     pub elsewhere: String,
     pub next_change: bool,
@@ -135,9 +143,9 @@ pub struct Canvas {
     pan: Vec2,
     selected: Selection,
     pending: Option<String>,
-    undo: VecDeque<Value>,
+    undo: VecDeque<Step>,
     /// What Undo took back, until the next change.
-    redo: Vec<Value>,
+    redo: Vec<Step>,
     gesture: Option<Gesture>,
     inline: Option<Inline>,
     field: Option<String>,
@@ -324,10 +332,6 @@ fn prefix(kind: &str) -> &'static str {
         _ => "J",
     }
 }
-fn next_id(g: &Value, kind: &str) -> String {
-    let prefix = prefix(kind);
-    (1..=512).map(|i| format!("{prefix}{i}")).find(|k| g["parts"][k].is_null()).unwrap_or_default()
-}
 pub fn rotate(v: Vec2, deg: u64) -> Vec2 {
     match deg {
         90 => vec2(-v.y, v.x),
@@ -415,9 +419,6 @@ impl Canvas {
         if !circuit::same_circuit(g, &previous) {
             self.circuit.changed();
         }
-        if record {
-            self.remember(previous, g);
-        }
         let diagram = Diagram::new(g, &info);
         if let Some(apart::Preview { diagram: d, routes: r, .. }) = self.preview.take() {
             if !r.is_preview() && d.parts == diagram.parts && d.wires == diagram.wires {
@@ -451,12 +452,16 @@ impl Canvas {
         self.pending = None;
         self.gesture = None;
         self.error.clear();
-        self.refresh_marks();
+        if record {
+            let open = self.open();
+            self.follow(&previous);
+            self.remember(Step { graph: previous, open }, g);
+        }
         Ok(())
     }
     /// Makes a change one step for Undo.
-    fn remember(&mut self, previous: Value, now: &Value) {
-        if previous != *now {
+    fn remember(&mut self, previous: Step, now: &Value) {
+        if previous.graph != *now {
             if self.undo.len() >= 64 {
                 self.undo.pop_front();
             }
@@ -484,8 +489,15 @@ impl Canvas {
         self.error.clear();
         self.pending = None;
     }
+    /// A name for a new part. A part that an assistant removed can come back, so its name is not free yet.
+    fn next_id(&self, g: &Value, kind: &str) -> String {
+        let prefix = prefix(kind);
+        let free =
+            |id: &String| g["parts"][id].is_null() && self.base().is_none_or(|base| base["parts"][id].is_null());
+        (1..=512).map(|i| format!("{prefix}{i}")).find(free).unwrap_or_default()
+    }
     fn add(&mut self, g: &mut Value, kind: &str, value: Option<Value>, at: Vec2, angle: u64) {
-        let id = next_id(g, kind);
+        let id = self.next_id(g, kind);
         g["version"] = json!(2);
         g["parts"][&id] = json!(kind);
         g["layout"][&id] = position(at - symbol::offset(kind));
@@ -529,7 +541,7 @@ impl Canvas {
         let mut names = BTreeMap::new();
         g["version"] = json!(2);
         for (id, part) in &copy.parts {
-            let name = next_id(g, &part.kind);
+            let name = self.next_id(g, &part.kind);
             g["parts"][&name] = part.label.clone();
             for (key, value) in
                 [("properties", &part.property), ("controls", &part.control), ("rotations", &part.rotation)]
@@ -612,9 +624,10 @@ impl Canvas {
             Command::SelectAll => self.select(self.diagram.parts.keys().cloned().collect()),
             Command::Undo => {
                 if let Some(old) = self.undo.pop_back() {
-                    let current = g.clone();
-                    match self.apply(g, &old, false) {
+                    let current = Step { graph: g.clone(), open: self.open() };
+                    match self.apply(g, &old.graph, false) {
                         Ok(()) => {
+                            self.set_open(old.open);
                             self.foreign |= self.mixed;
                             self.redo.push(current);
                             self.keep_whole = self.whole;
@@ -628,9 +641,10 @@ impl Canvas {
             }
             Command::Redo => {
                 if let Some(next) = self.redo.pop() {
-                    let current = g.clone();
-                    match self.apply(g, &next, false) {
+                    let current = Step { graph: g.clone(), open: self.open() };
+                    match self.apply(g, &next.graph, false) {
                         Ok(()) => {
+                            self.set_open(next.open);
                             self.foreign |= self.mixed;
                             self.undo.push_back(current);
                             self.keep_whole = self.whole;
@@ -751,6 +765,7 @@ impl Canvas {
             || name.len() > embedded_lab::desktop::MAX_PART_ID
             || !name.bytes().all(|b| b.is_ascii_alphanumeric())
             || g["parts"].get(name).is_some()
+            || self.base().is_some_and(|base| base["parts"].get(name).is_some())
             || id == "uno"
         {
             self.error = format!(
@@ -759,11 +774,13 @@ impl Canvas {
             );
             return;
         }
+        let base = self.base().cloned();
         self.edit(g, |_, next| {
             next["version"] = json!(2);
             remove(next, id, Some(name));
         });
         if g["parts"].get(name).is_some() {
+            self.follow_name(base, id, name);
             self.select(Selection::from([name.into()]));
         }
     }
@@ -1111,7 +1128,18 @@ impl Canvas {
 
     /// Shows another circuit in the same way.
     pub fn replace(&mut self, next: Self) {
-        *self = Self { highlight: self.highlight, ..next };
+        let last = std::mem::replace(self, Self { highlight: self.highlight, ..next });
+        if last.marked() {
+            self.marks = last.marks;
+            self.follow(&last.info["graph"]);
+        }
+    }
+
+    /// Whether the pointer holds a part, so that the circuit should not change below it.
+    pub fn holds(&self, ctx: &Context) -> bool {
+        let part =
+            matches!(self.gesture, Some(Gesture::Move { .. })) || self.placement.as_ref().is_some_and(|p| p.drag);
+        part && ctx.input(|i| i.pointer.any_down())
     }
 
     /// What the code points at, and everything it is wired to.
@@ -1348,7 +1376,7 @@ impl Canvas {
     }
     /// Finds where a part that is held here lands.
     fn aim(&self, g: &Value, held: &mut Placement, at: Option<Vec2>) {
-        let name = next_id(g, &held.kind);
+        let name = self.next_id(g, &held.kind);
         if held.part.as_ref().is_none_or(|(id, angle, _)| *id != name || *angle != held.angle) {
             held.aim = None;
             held.part = self.sample(&held.kind, held.value.as_ref(), held.angle, &name);

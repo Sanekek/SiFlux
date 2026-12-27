@@ -3,7 +3,7 @@ use super::{
     Ask, Editor, FONT_SIZES, Typed,
     assist::{Taken, name_at},
     command::{Change, Style, View},
-    page::{Kind, Page, Problem, Row, Severity},
+    page::{By, Kind, Page, Problem, Row, Severity},
     syntax::{self, Token},
     text::{Caret, Carets, Lines, Move, Splice, at_column, column, go, indent, is_word, word},
     whole,
@@ -546,7 +546,7 @@ impl Editor {
         }
         self.moved_at = now;
         let changed = !change.splices.is_empty();
-        page.commit(change, kind, true, now);
+        page.commit(change, kind, By::User, now);
         page.set_closers(closers);
         self.follow_typing(page, marks, changed.then_some(kind));
         if !changed {

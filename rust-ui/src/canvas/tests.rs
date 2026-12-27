@@ -89,7 +89,7 @@ fn wire_toggle_rename_delete_undo_and_invalid_edit() {
     wire(&mut invalid, "R3.3", "uno.D2");
     assert!(c.apply(&mut g, &invalid, true).is_err());
     let previous = c.undo.pop_back().unwrap();
-    c.apply(&mut g, &previous, false).unwrap();
+    c.apply(&mut g, &previous.graph, false).unwrap();
     assert_eq!(g, before);
     wire(&mut g, "uno.D2", "R1.1");
     assert_eq!(g["wires"], json!([]));

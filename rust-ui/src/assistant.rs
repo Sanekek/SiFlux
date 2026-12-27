@@ -764,7 +764,8 @@ impl App {
             self.finish_verification(ctx)
         }
         let Some(job) = &self.agent.job else { return };
-        if !job.handle.is_finished() {
+        // A part that the user moves would jump back.
+        if !job.handle.is_finished() || self.canvas.holds(ctx) {
             ctx.request_repaint_after(std::time::Duration::from_millis(150));
             return;
         }

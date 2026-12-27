@@ -96,7 +96,7 @@ pub(super) fn compare(before: &Canvas, after: &Canvas) -> (Overlay, Overlay) {
 impl Review {
     pub fn new(base: &crate::Project, next: &crate::Project, diff: String) -> Result<Self> {
         let before = base.graph.as_ref().map(Canvas::load).transpose()?.unwrap_or_default();
-        let after = Canvas::load(next.graph.as_ref().ok_or("Missing proposed circuit")?)?;
+        let after = Canvas::load(next.graph.as_ref().ok_or("Missing circuit")?)?;
         let (old, new) = compare(&before, &after);
         Ok(Self {
             before,
@@ -177,7 +177,7 @@ impl Review {
 
     fn list(&mut self, ui: &mut Ui) {
         self.poll(ui.ctx());
-        ScrollArea::vertical().id_salt("proposal").show(ui, |ui| {
+        ScrollArea::vertical().id_salt("circuit-diff").show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.;
             self.effect.list(ui);
             ui.add_space(10.);

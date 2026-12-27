@@ -743,7 +743,7 @@ impl App {
 
     /// Whether the run on is for an assistant, in the chat or outside.
     fn assistant_waits(&self) -> bool {
-        self.agent.verifying() || self.bridge.runs()
+        self.agent.verifying() || self.bridge.runs(self.monitor.number())
     }
 
     pub fn cancel_run(&mut self) {

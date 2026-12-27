@@ -154,6 +154,11 @@ impl Uploads {
         self.allowed.clear();
     }
 
+    #[cfg(test)]
+    pub(crate) fn forget_checks(&mut self) {
+        (self.proven, self.ran) = (None, None);
+    }
+
     /// A new chat. The permission is about the board and stays, and so does what is known about the program.
     pub(super) fn reset(&mut self) {
         self.step.take_if(|(asker, _)| *asker == Asker::Chat);
@@ -399,7 +404,7 @@ impl App {
     }
 
     /// Ends what belongs to apps that are gone or may not use the project any more.
-    fn forget_lost_apps(&mut self) {
+    pub(super) fn forget_lost_apps(&mut self) {
         let lost = |asker: Asker| matches!(asker, Asker::App(connection) if !self.bridge.allowed(connection));
         self.agent.uploads.allowed.retain(|allowed| !lost(allowed.asker));
         if let Some(asker) = self.agent.uploads.asker().filter(|asker| lost(*asker)) {
@@ -536,7 +541,6 @@ impl App {
     }
 
     pub(super) fn poll_uploads(&mut self, ctx: &Context) {
-        self.forget_lost_apps();
         self.check_permission();
         let Some((asker, step)) = self.agent.uploads.step.take() else { return };
         match step {

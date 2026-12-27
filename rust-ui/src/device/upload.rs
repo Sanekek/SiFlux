@@ -96,6 +96,10 @@ impl App {
     }
 
     pub(crate) fn continue_upload_with_port(&mut self, ctx: &Context) {
+        if self.upload_busy() || self.agent.uploads.busy() {
+            self.notice = "Wait until the current upload ends, or stop it.".into();
+            return;
+        }
         let Some(port) = self.selected_port.clone() else {
             self.dialog = Some(Dialog::Upload(Box::new(Flow::Pick(Ports::load(ctx), None))));
             return;
@@ -128,6 +132,7 @@ impl App {
     }
 
     pub(crate) fn start_device_check(&mut self, ctx: &Context, port: Port, firmware: Arc<Firmware>) {
+        self.bridge.runs.forget_uploads();
         let asked = self.agent.uploads.sending();
         if !asked {
             self.monitor.show = true;

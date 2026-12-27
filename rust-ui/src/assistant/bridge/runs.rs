@@ -24,6 +24,9 @@ pub const MOST_SECONDS: u64 = 60;
 const PATIENCE: Duration = Duration::from_secs(50);
 const DECLINED: &str = "The user does not trust this project, so nothing was built. If they changed their mind, \
     they can build it in SiFlux once.";
+/// How long a result waits for an app that did not wait for it.
+const KEPT: Duration = Duration::from_secs(120);
+const BUSY: &str = "SiFlux is busy with a run or an upload. Try again shortly.";
 const CHANGED: &str = "The project changed since get_project. Read it again.";
 const REPLACED: &str = "Another run took the place of this one. Start it again.";
 const NO_RESULT: &str = "The run left no result. Ask the user to look at Output in SiFlux.";
@@ -79,8 +82,12 @@ pub struct Runs {
     number: u64,
     /// Since when the user is asked about its upload.
     pub(in crate::assistant) asks: Option<Instant>,
-    /// The result of one whose call was answered before it ended.
-    done: Option<(Wish, std::result::Result<Finished, String>)>,
+    /// The user allowed the upload, but its program has to be built again first. Whether the next ones too.
+    answer: Option<bool>,
+    /// The app of the last upload. It may be gone before the upload ends.
+    uploader: String,
+    /// The results of those whose calls were answered before they ended, and since when. One for each app.
+    done: Vec<(Wish, Instant, std::result::Result<Finished, String>)>,
     /// Connections that the user did not trust the project for. They are not asked about again.
     refused: Vec<u64>,
 }
@@ -111,13 +118,13 @@ impl Runs {
         self.refused.retain(|refused| *refused != connection);
         self.asked.retain(|call| call.connection != connection);
         self.undecided = self.undecided.take().filter(|(wish, _)| wish.connection != connection);
-        self.done = self.done.take().filter(|(wish, _)| wish.connection != connection);
+        self.done.retain(|(wish, ..)| wish.connection != connection);
         if let Some((wish, call)) = &mut self.on
             && wish.connection == connection
         {
             *call = None;
             if wish.action == Action::Upload {
-                (self.on, self.asks) = (None, None);
+                (self.on, self.asks, self.answer) = (None, None, None);
             }
         }
     }
@@ -131,16 +138,46 @@ impl Runs {
         self.upload().is_some() && self.asks.is_none()
     }
 
-    /// The app with an upload, and since when the user is asked about it.
-    pub fn upload_asks(&self) -> Option<(u64, &str, Option<Instant>)> {
-        self.upload().map(|wish| (wish.connection, wish.client.as_str(), self.asks))
+    /// The app that asks the user about its upload.
+    pub fn upload_asks(&self) -> Option<(u64, &str)> {
+        self.upload().filter(|_| self.asks.is_some()).map(|wish| (wish.connection, wish.client.as_str()))
+    }
+
+    /// The app of the last upload, as it calls itself.
+    pub fn uploader(&self) -> &str {
+        &self.uploader
+    }
+
+    /// Something goes on a board now, so results of older uploads say nothing about it any more.
+    pub fn forget_uploads(&mut self) {
+        self.done.retain(|(wish, ..)| wish.action != Action::Upload);
+    }
+
+    /// Keeps a result until the app asks again.
+    fn keep(&mut self, wish: Wish, result: std::result::Result<Finished, String>) {
+        self.done.retain(|(done, ..)| done.connection != wish.connection);
+        self.done.push((wish, Instant::now(), result));
+    }
+
+    /// The result of this wish that waits, if it is not too old.
+    fn take_done(&mut self, wish: &Wish) -> Option<std::result::Result<Finished, String>> {
+        self.done.retain(|(_, since, _)| since.elapsed() < KEPT);
+        let at = self.done.iter().position(|(done, ..)| done == wish)?;
+        let (_, since, mut result) = self.done.swap_remove(at);
+        if let Ok(finished) = &mut result
+            && wish.action == Action::Upload
+        {
+            finished.data["finished"] =
+                json!(format!("{} seconds ago. Call again to upload again.", since.elapsed().as_secs()));
+        }
+        Some(result)
     }
 }
 
 impl super::Bridge {
-    /// Whether the run that is on is for an app.
-    pub fn runs(&self) -> bool {
-        self.runs.on.is_some() && self.runs.asks.is_none()
+    /// Whether the run with this number is for an app.
+    pub fn runs(&self, number: u64) -> bool {
+        self.runs.on.is_some() && self.runs.asks.is_none() && self.runs.number == number
     }
 }
 
@@ -180,7 +217,7 @@ impl App {
                     continue;
                 }
             };
-            if let Some((_, result)) = self.bridge.runs.done.take_if(|(done, _)| *done == wish) {
+            if let Some(result) = self.bridge.runs.take_done(&wish) {
                 match result {
                     Ok(result) => result.answer(call),
                     Err(reason) => call.fail(reason),
@@ -247,27 +284,24 @@ impl App {
     fn poll_app_upload(&mut self, ctx: &Context) {
         let Some(wish) = self.bridge.runs.upload() else { return };
         let connection = wish.connection;
-        if self.monitor.busy() || self.upload_busy() || self.agent.uploads.busy() {
+        // Nothing starts behind a window, or while the user moves a part.
+        let held = self.dialog.is_some() || self.canvas.holds(ctx);
+        if held || self.monitor.busy() || self.upload_busy() || self.agent.uploads.busy() {
             return;
         }
         if !self.app_asks_upload(connection) {
             return self.fail_app(CHANGED);
         }
         if self.bridge.runs.asks.is_some() {
-            // Another run can have taken the place of the program.
-            if self.ready_to_upload() || self.dialog.is_some() {
-                return;
-            }
-            self.bridge.runs.asks = None;
-        } else {
-            let mut report = match self.app_report() {
-                Ok(report) => report,
-                Err(reason) => return self.fail_app(reason),
-            };
-            if let Some(reason) = self.upload_refusal(&report) {
-                report.refuse_upload(&reason);
-                return self.answer_app(report);
-            }
+            return;
+        }
+        let mut report = match self.app_report() {
+            Ok(report) => report,
+            Err(reason) => return self.fail_app(reason),
+        };
+        if let Some(reason) = self.upload_refusal(&report) {
+            report.refuse_upload(&reason);
+            return self.answer_app(report);
         }
         self.advance_app_upload(ctx);
     }
@@ -280,10 +314,15 @@ impl App {
             _ if !self.trusts() => Err(CHANGED.into()),
             Need::Simulation => self.start_app_run(ctx, true, runs::LENGTH),
             Need::Build => self.start_app_run(ctx, false, runs::LENGTH),
-            Need::CircuitCheck => self.check_circuit(ctx, asker),
-            Need::Nothing => match self.may_upload(asker) {
-                Some(place) => self.begin_upload(ctx, asker, true, Some(place)),
-                None => {
+            Need::CircuitCheck => {
+                // The run before it can be one of the chat.
+                self.bridge.runs.number = self.monitor.number();
+                self.check_circuit(ctx, asker)
+            }
+            Need::Nothing => match (self.may_upload(asker), self.bridge.runs.answer.take()) {
+                (Some(place), _) => self.begin_upload(ctx, asker, true, Some(place)),
+                (None, Some(keep)) => self.begin_upload(ctx, asker, keep, None),
+                (None, None) => {
                     self.bridge.runs.asks = Some(Instant::now());
                     // The user may be looking at the app.
                     let attention = ViewportCommand::RequestUserAttention(UserAttentionType::Informational);
@@ -300,7 +339,12 @@ impl App {
 
     /// The user allows the upload that an app asks for, and with `keep` its next ones too.
     pub(crate) fn allow_app_upload(&mut self, ctx: &Context, keep: bool) {
-        let Some((connection, ..)) = self.bridge.runs.upload_asks() else { return };
+        let Some((connection, _)) = self.bridge.runs.upload_asks() else { return };
+        if !self.ready_to_upload() {
+            // Another run took the place of the program.
+            (self.bridge.runs.asks, self.bridge.runs.answer) = (None, Some(keep));
+            return self.advance_app_upload(ctx);
+        }
         if let Err(e) = self.begin_upload(ctx, Asker::App(connection), keep, None) {
             self.notice = e.to_string();
         }
@@ -314,18 +358,21 @@ impl App {
     pub(crate) fn stop_app_upload(&mut self) {
         if self.agent.uploads.busy() {
             self.stop_asked_upload();
-        } else {
+        } else if self.monitor.busy() && self.bridge.runs(self.monitor.number()) {
             self.cancel_run();
+        } else {
+            // The run that is on is one of the user.
+            self.fail_app(STOPPED);
         }
     }
 
     /// Ends what an app waits for without a result.
     pub(in crate::assistant) fn fail_app(&mut self, reason: &str) {
-        self.bridge.runs.asks = None;
+        (self.bridge.runs.asks, self.bridge.runs.answer) = (None, None);
         match self.bridge.runs.on.take() {
             Some((_, Some(call))) => call.fail(reason),
             // It hears that when it asks again.
-            Some((wish, None)) => self.bridge.runs.done = Some((wish, Err(reason.into()))),
+            Some((wish, None)) => self.bridge.runs.keep(wish, Err(reason.into())),
             None => {}
         }
     }
@@ -340,7 +387,7 @@ impl App {
         let result = Finished::of(report, self.project.graph.clone(), &mut cover);
         match call {
             Some(call) => result.answer(call),
-            None => self.bridge.runs.done = Some((wish, Ok(result))),
+            None => self.bridge.runs.keep(wish, Ok(result)),
         }
     }
 
@@ -444,8 +491,13 @@ impl App {
         self.bridge.runs.window = false;
         let Some((wish, call)) = self.bridge.runs.undecided.take() else { return };
         let (action, seconds) = (wish.action, wish.seconds);
+        if action == Action::Upload {
+            self.bridge.runs.uploader.clone_from(&wish.client);
+        }
         self.bridge.runs.on = Some((wish, call));
-        self.bridge.runs.asks = None;
+        if self.monitor.busy() || self.upload_busy() || self.agent.uploads.busy() {
+            return self.fail_app(BUSY);
+        }
         if action == Action::Upload {
             return self.advance_app_upload(ctx);
         }

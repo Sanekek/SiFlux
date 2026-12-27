@@ -231,6 +231,8 @@ pub struct Bridge {
     /// The connection that the bar below the header asks about, until the user decides or it closes.
     pub asking: Option<u64>,
     pub parked: Vec<Call>,
+    /// Calls that wait until the user lets go of a part.
+    held: Vec<Call>,
     pub runs: Runs,
     #[cfg(test)]
     pub runtime: Option<std::path::PathBuf>,
@@ -329,7 +331,8 @@ impl Bridge {
             }
         }
         self.events = None;
-        for call in self.parked.drain(..).chain(std::mem::take(&mut self.runs).calls()) {
+        let waiting = self.parked.drain(..).chain(self.held.drain(..));
+        for call in waiting.chain(std::mem::take(&mut self.runs).calls()) {
             call.fail("External apps were turned off in SiFlux.");
         }
         self.clients.clear();
@@ -370,6 +373,7 @@ impl Bridge {
         self.approved.retain(|id| *id != connection);
         self.denied.retain(|id| *id != connection);
         self.parked.retain(|c| c.connection != connection);
+        self.held.retain(|c| c.connection != connection);
         self.runs.closed(connection);
         if self.asking == Some(connection) {
             self.asking = None;
@@ -429,15 +433,19 @@ impl crate::App {
     /// Answers bridge calls on the UI thread. Runs only when a connection sent something.
     pub fn poll_bridge(&mut self, ctx: &Context) {
         self.bridge.ensure(!self.ai_disabled, ctx);
-        // A part that the user moves would jump back.
-        while !self.canvas.holds(ctx)
-            && let Some(event) = self.bridge.next()
-        {
+        while let Some(event) = self.bridge.next() {
             match event {
                 Event::Closed(connection) => self.bridge.closed(connection),
-                Event::Call(call) => self.bridge_call(call),
+                Event::Call(call) => self.bridge.held.push(call),
             }
         }
+        // A part that the user moves would jump back.
+        if !self.canvas.holds(ctx) {
+            for call in std::mem::take(&mut self.bridge.held) {
+                self.bridge_call(call);
+            }
+        }
+        self.forget_lost_apps();
         self.poll_app_runs(ctx);
         self.bridge.parked.retain(|call| !call.expired());
         if self.bridge.asking.is_none() {

@@ -8,8 +8,10 @@ use crate::assistant::bridge::{
 };
 use serde_json::{Value, json};
 use std::{
-    io::{self, BufReader, BufWriter},
+    io::{self, BufRead, BufReader, BufWriter, Write},
     process::ExitCode,
+    sync::mpsc::{self, Receiver},
+    thread,
     time::Duration,
 };
 
@@ -168,16 +170,20 @@ impl<L: Link> Server<L> {
     }
 }
 
-fn serve() -> io::Result<()> {
-    let mut input = BufReader::new(io::stdin().lock());
-    let mut output = BufWriter::new(io::stdout().lock());
-    let mut server = Server::new(Window::default());
-    loop {
-        let line = match bridge::read_line(&mut input, REQUEST) {
-            Ok(Some(line)) => line,
-            Ok(None) => return Ok(()),
+/// How long an answer may still take once the client is gone.
+const GRACE: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 2000 });
+
+/// Answers the messages one after the other.
+fn answer(
+    lines: Receiver<io::Result<Vec<u8>>>,
+    output: &mut impl Write,
+    mut server: Server<impl Link>,
+) -> io::Result<()> {
+    for line in lines {
+        let line = match line {
+            Ok(line) => line,
             Err(e) => {
-                bridge::write_line(&mut output, &error(&Value::Null, -32700, "Parse error"))?;
+                bridge::write_line(output, &error(&Value::Null, -32700, "Parse error"))?;
                 return Err(e);
             }
         };
@@ -186,13 +192,39 @@ fn serve() -> io::Result<()> {
             Err(_) => Some(error(&Value::Null, -32700, "Parse error")),
         };
         if let Some(response) = response {
-            bridge::write_line(&mut output, &response)?;
+            bridge::write_line(output, &response)?;
         }
     }
+    Ok(())
+}
+
+/// Serves until the client closes the input. A call can wait long for the user, and the window has to notice
+/// that nobody waits any more, so the input has its own thread.
+fn serve(
+    mut input: impl BufRead,
+    mut output: impl Write + Send + 'static,
+    link: impl Link + Send + 'static,
+) -> io::Result<()> {
+    let (lines, work) = mpsc::sync_channel(1);
+    let (done, ended) = mpsc::sync_channel(1);
+    thread::Builder::new().name("siflux-mcp".into()).spawn(move || {
+        let _ = done.send(answer(work, &mut output, Server::new(link)));
+    })?;
+    loop {
+        let line = bridge::read_line(&mut input, REQUEST).transpose();
+        let last = !matches!(line, Some(Ok(_)));
+        if line.is_some_and(|line| lines.send(line).is_err()) || last {
+            break;
+        }
+    }
+    drop(lines);
+    // The end of the process closes the connection to the window.
+    ended.recv_timeout(GRACE).unwrap_or(Ok(()))
 }
 
 pub fn main() -> ExitCode {
-    match serve() {
+    let input = BufReader::new(io::stdin());
+    match serve(input, BufWriter::new(io::stdout()), Window::default()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("SiFlux MCP bridge stopped: {e}");
@@ -217,6 +249,40 @@ mod tests {
 
     fn request(id: u64, method: &str, params: Value) -> Value {
         json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+    }
+
+    #[test]
+    fn nobody_waits_for_a_client_that_is_gone() {
+        struct Slow;
+        impl Link for Slow {
+            fn call(&mut self, _: &str, _: &str, _: &Value) -> std::result::Result<Value, String> {
+                thread::sleep(Duration::from_secs(5));
+                Ok(json!({}))
+            }
+        }
+        #[derive(Clone, Default)]
+        struct Output(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl Write for Output {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().write(bytes)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let start = std::time::Instant::now();
+        let ping = request(1, "ping", json!({}));
+        let call = request(2, "tools/call", json!({"name":"get_project"}));
+        let output = Output::default();
+        let input = format!("{ping}\n{call}\n");
+        serve(input.as_bytes(), output.clone(), Slow).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(4), "it does not wait for the window");
+        let said = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        assert!(said.contains("\"id\":1") && !said.contains("\"id\":2"), "{said}");
+        // What is quick still gets its answer, and a broken message its error.
+        let output = Output::default();
+        assert!(serve(&b"{\"unfinished"[..], output.clone(), Script::default()).is_err());
+        assert!(String::from_utf8_lossy(&output.0.lock().unwrap()).contains("Parse error"));
     }
 
     #[test]

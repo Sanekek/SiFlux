@@ -1,14 +1,29 @@
 //! The bar below the header while an external app waits for the user: for permission to use the project,
 //! for trust in it before a build, or for an upload. It also shows each upload of an app.
 use super::*;
+use crate::assistant::uploads::Asker;
 use crate::assistant::{provider::Provider, runs::reach};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const HEIGHT: f32 = 40.;
 const NEEDS: &str = " needs permission to access your project.";
 const WANTS: &str = " wants to build and simulate this project.";
 /// Buttons that appear below the mouse take no click for a moment.
 const GUARD: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 500 });
+
+/// How long this bar is there without a break.
+fn shown_for(ctx: &Context, key: &str) -> Duration {
+    let (frame, now) = (ctx.cumulative_frame_nr(), Instant::now());
+    let since = ctx.data_mut(|data| {
+        let shown = data.get_temp_mut_or_insert_with(Id::new("access bar"), || (String::new(), 0_u64, now));
+        if shown.0 != key || shown.1 + 1 < frame {
+            *shown = (key.to_owned(), frame, now);
+        }
+        shown.1 = frame;
+        shown.2
+    });
+    now - since
+}
 
 /// Its label, width and hint.
 type BarButton<'a> = (&'a str, f32, &'a str);
@@ -33,13 +48,17 @@ fn app_icon(name: &str) -> ChatIcon {
 impl App {
     /// It stays until the user decides or the app disconnects.
     pub(super) fn access_bar(&mut self, ctx: &Context) {
+        // What is on comes before any question.
+        if self.bridge.runs.uploading() || matches!(self.agent.uploads.asker(), Some(Asker::App(_))) {
+            return self.show_app_upload(ctx);
+        }
         if let Some((connection, client)) = self.bridge.asks() {
             let client = client.to_owned();
             let hint = "It can read and change this project, and build and simulate it once you trust it. You can \
                 undo each change. This ends when it disconnects or you open another project.";
             let hints = [hint, "It can ask again after it reconnects"];
             let buttons = [("Allow", 73., hints[0]), ("Don’t allow", 102., hints[1])];
-            if let Some(button) = self.app_bar(ctx, &client, NEEDS, "", &buttons, true) {
+            if let Some(button) = self.app_bar(ctx, connection, &client, [NEEDS, ""], &buttons, true) {
                 self.decide_bridge(connection, button == 0);
             }
         } else if let Some(client) = self.bridge.runs.undecided() {
@@ -50,21 +69,18 @@ impl App {
                 reach().0
             );
             let buttons = [("Trust", 73., hint.as_str()), ("Don’t trust", 102., "Nothing is built")];
-            match self.app_bar(ctx, &client, WANTS, "", &buttons, true) {
+            match self.app_bar(ctx, 0, &client, [WANTS, ""], &buttons, true) {
                 Some(0) => self.trust_app_run(ctx),
                 Some(_) => self.decline_app_run(),
                 None => {}
             }
-        } else if let Some((_, client, asks)) = self.bridge.runs.upload_asks() {
+        } else if let Some((connection, client)) = self.bridge.runs.upload_asks() {
             let client = client.to_owned();
-            match asks {
-                Some(since) => self.ask_app_upload(ctx, &client, since.elapsed()),
-                None => self.show_app_upload(ctx, &client),
-            }
+            self.ask_app_upload(ctx, connection, &client);
         }
     }
 
-    fn ask_app_upload(&mut self, ctx: &Context, client: &str, since: Duration) {
+    fn ask_app_upload(&mut self, ctx: &Context, connection: u64, client: &str) {
         let about = format!(" wants to upload to {}.", self.board().name);
         let complete = self.proven_fully();
         let [allow, once] = self.upload_hints(client);
@@ -81,18 +97,20 @@ impl App {
         } else {
             &[("Allow", 73., &allow), ("Once", 73., &once), skip]
         };
-        let free = since >= GUARD && self.ready_to_upload();
-        if since < GUARD {
-            ctx.request_repaint_after(GUARD - since);
-        }
-        match self.app_bar(ctx, client, &about, note, buttons, free) {
+        // Another run can have taken the place of the program. Then it is built again after the click.
+        let free = !self.monitor.busy()
+            && !self.upload_busy()
+            && !self.agent.uploads.busy()
+            && (self.ready_to_upload() || self.agent.ready());
+        match self.app_bar(ctx, connection, client, [&about, note], buttons, free) {
             Some(button) if button + 1 == buttons.len() => self.skip_app_upload(),
             Some(button) => self.allow_app_upload(ctx, !each && button == 0),
             None => {}
         }
     }
 
-    fn show_app_upload(&mut self, ctx: &Context, client: &str) {
+    fn show_app_upload(&mut self, ctx: &Context) {
+        let client = self.bridge.runs.uploader().to_owned();
         let board = self.board().name;
         let about = match self.upload_activity() {
             Some(("Uploading", _, scope, _)) => format!(" uploads to {scope}"),
@@ -100,22 +118,27 @@ impl App {
             _ => format!(" wants to upload to {board}. SiFlux checks the program first."),
         };
         let stop = [("Stop", 73., "Stop this upload")];
-        if self.app_bar(ctx, client, &about, "", &stop, true).is_some() {
+        if self.app_bar(ctx, 0, &client, [&about, ""], &stop, true).is_some() {
             self.stop_app_upload();
         }
     }
 
     /// Shows what an app wants, with buttons from the right. The one that was clicked is there in the same
-    /// frame. The note goes away first when there is little room.
+    /// frame. If it is not `free`, only the last one works. The note goes away first when there is little room.
     fn app_bar(
         &self,
         ctx: &Context,
+        connection: u64,
         client: &str,
-        about: &str,
-        note: &str,
+        [about, note]: [&str; 2],
         buttons: &[BarButton],
         free: bool,
     ) -> Option<usize> {
+        let labels: Vec<_> = buttons.iter().map(|(label, ..)| *label).collect();
+        let shown = shown_for(ctx, &format!("{connection} {client} {}", labels.join(" ")));
+        if shown < GUARD {
+            ctx.request_repaint_after(GUARD - shown);
+        }
         let frame = Frame::NONE.fill(rgb(0x1b2024));
         TopBottomPanel::top("access")
             .exact_height(HEIGHT)
@@ -130,14 +153,17 @@ impl App {
                     .layout(Layout::right_to_left(Align::Center));
                 let (clicked, right) = ui
                     .scope_builder(place, |ui| {
-                        if !free {
+                        if shown < GUARD {
                             ui.disable();
                         }
                         let (mut clicked, mut right) = (None, bar.right());
                         for (index, (label, width, hint)) in buttons.iter().enumerate() {
                             let main = index == 0;
                             let color = if main { INK } else { MUTED };
-                            let button = dialog_button(ui, label, *width, main, color).on_hover_text(*hint);
+                            let works = free || index + 1 == buttons.len();
+                            let button =
+                                ui.add_enabled_ui(works, |ui| dialog_button(ui, label, *width, main, color));
+                            let button = button.inner.on_hover_text(*hint);
                             clicked = button.clicked().then_some(index).or(clicked);
                             right = button.rect.left();
                         }
@@ -168,6 +194,22 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_question_starts_over() {
+        let ctx = Context::default();
+        let shown = |key: &str| {
+            let mut time = Duration::ZERO;
+            let _ = ctx.run(RawInput::default(), |ctx| time = shown_for(ctx, key));
+            time
+        };
+        shown("1 Claude");
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(shown("1 Claude") >= Duration::from_millis(20));
+        assert!(shown("2 Cursor") < Duration::from_millis(20));
+        // The first one was hidden meanwhile.
+        assert!(shown("1 Claude") < Duration::from_millis(20));
+    }
 
     #[test]
     fn apps_get_the_icon_of_their_provider() {

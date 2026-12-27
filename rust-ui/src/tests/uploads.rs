@@ -482,7 +482,7 @@ fn the_permission_of_the_chat_is_not_for_apps() {
     let (_fixture, mut app, ctx) = allowed();
     app.bridge.approved = vec![1];
     let reply = ask_from_app(&mut app, &ctx, 1);
-    assert!(app.bridge.runs.upload_asks().is_some_and(|(.., asks)| asks.is_some()));
+    assert!(app.bridge.runs.upload_asks().is_some());
     assert!(!app.agent.uploads.busy() && reply.try_recv().is_err() && !app.agent.uploads.allowed_apps());
     dialog_click(&mut app, &ctx, "Once");
     upload(&mut app, &ctx, verified(), b"");
@@ -499,7 +499,7 @@ fn an_app_that_leaves_loses_its_permission() {
     dialog_click(&mut app, &ctx, "Allow");
     let finish = app.pretend_upload(verified(), Some(PLACE));
     app.bridge.closed(1);
-    app.poll_agent(&ctx);
+    app.poll_bridge(&ctx);
     assert!(app.upload_runs() && !app.agent.uploads.allowed_apps(), "it would leave half a program");
     finish.send(()).unwrap();
     wait(&mut app, &ctx, |app| !app.upload_busy());
@@ -583,6 +583,117 @@ fn the_window_about_apps_ends_a_permission() {
     let _reply = ask_from_app(&mut app, &ctx, 1);
     dialog_click(&mut app, &ctx, "Allow");
     app.bridge.approved.clear();
-    app.poll_agent(&ctx);
+    app.poll_bridge(&ctx);
     assert!(!app.agent.uploads.busy() && !app.upload_busy() && !app.agent.uploads.allowed_apps());
+}
+
+#[test]
+fn an_app_builds_on_what_the_chat_simulated() {
+    let (_fixture, mut app, ctx) = ready();
+    app.agent.build = None;
+    app.agent.uploads.forget_checks();
+    // The chat simulated the project last.
+    let mut reply = answer();
+    reply["action"] = json!("check");
+    app.agent.scripted = Some(reply.to_string());
+    app.send_agent("Check it", ctx.clone()).unwrap();
+    settle(&mut app, &ctx);
+    app.agent.scripted = Some(answer().to_string());
+    end_run(&mut app, &ctx, json!({"board":"uno"}));
+    wait(&mut app, &ctx, |app| app.agent.ready());
+    app.bridge.approved = vec![1];
+    let reply = ask_from_app(&mut app, &ctx, 1);
+    wait(&mut app, &ctx, |app| app.monitor.busy());
+    app.monitor.firmware = Some(Arc::new(Firmware::blank(app.board())));
+    app.monitor.pretend_result(&app.project.clone(), app.board(), json!({"board":"uno"}));
+    app.poll_bridge(&ctx);
+    assert!(app.bridge.runs.upload_asks().is_some() && reply.try_recv().is_err(), "{:?}", reply.try_recv());
+}
+
+#[test]
+fn a_question_leaves_other_runs_alone() {
+    let (_fixture, mut app, ctx) = apps();
+    let reply = ask_from_app(&mut app, &ctx, 1);
+    check_for_app(&mut app, &ctx);
+    // The user simulates meanwhile, which leaves no program for the board.
+    app.monitor.firmware = None;
+    app.monitor.pretend_result(&app.project.clone(), app.board(), json!({"board":"uno"}));
+    app.monitor.firmware = None;
+    app.poll_bridge(&ctx);
+    assert!(!app.monitor.busy() && app.bridge.runs.upload_asks().is_some());
+    // The program is built again after the click, and that click counts.
+    dialog_click(&mut app, &ctx, "Once");
+    assert!(app.monitor.busy(), "{}", app.notice);
+    app.monitor.firmware = Some(Arc::new(Firmware::blank(app.board())));
+    app.monitor.pretend_result(&app.project.clone(), app.board(), json!({"board":"uno"}));
+    app.poll_bridge(&ctx);
+    assert!(app.agent.uploads.sending() && reply.try_recv().is_err(), "{}", app.notice);
+}
+
+#[test]
+fn nothing_starts_behind_a_window() {
+    let (_fixture, mut app, ctx) = apps();
+    let _reply = ask_from_app(&mut app, &ctx, 1);
+    app.dialog = Some(Dialog::Close(None));
+    app.monitor.pretend_result(&app.project.clone(), app.board(), json!({"board":"uno"}));
+    app.poll_bridge(&ctx);
+    assert!(!app.agent.uploads.busy() && !app.monitor.busy());
+    app.dialog = None;
+    app.poll_bridge(&ctx);
+    assert!(app.agent.uploads.busy(), "it goes on afterwards");
+    // A port that the user picks for their own upload doesn't replace the one that is on.
+    let (_fixture, mut app, ctx) = ready();
+    dialog_click(&mut app, &ctx, "Once");
+    let _finish = app.pretend_upload(verified(), Some(PLACE));
+    app.continue_upload_with_port(&ctx);
+    assert!(app.upload_runs() && app.notice.starts_with("Wait until the current upload ends"), "{}", app.notice);
+}
+
+#[test]
+fn an_upload_in_progress_is_shown_first() {
+    let (_fixture, mut app, ctx) = apps();
+    let _reply = ask_from_app(&mut app, &ctx, 1);
+    check_for_app(&mut app, &ctx);
+    dialog_click(&mut app, &ctx, "Once");
+    let _finish = app.pretend_upload(verified(), Some(PLACE));
+    let _other = call(&mut app, 3, "get_project", json!({}));
+    app.poll_bridge(&ctx);
+    assert!(app.bridge.asks().is_some());
+    let text = shown(&mut app, &ctx);
+    assert!(text.contains("uploads to Arduino Uno · 45%") && !text.contains("needs permission"), "{text}");
+    // Also once its app is gone.
+    app.bridge.closed(1);
+    app.poll_bridge(&ctx);
+    assert!(shown(&mut app, &ctx).contains("uploads to Arduino Uno · 45%"));
+}
+
+#[test]
+#[ignore = "simulator avr: an upload for an external app, from the simulation to the question"]
+fn an_app_asks_after_the_real_checks() {
+    assert!(std::env::var_os("SIFLUX_TOOLS").is_some());
+    let (_fixture, mut app, ctx) = desktop();
+    let mut project = Project::new("Circuit");
+    project.graph = Some(json!({"version":2,"parts":{"uno":"Uno Rev3","R1":"Resistor","LED1":"LED"},
+        "layout":{"uno":[61,37],"R1":[400,100],"LED1":[600,100]},"properties":{"R1":{"ohms":220}},
+        "wires":[["LED1.A","R1.2"],["LED1.K","uno.GND"],["R1.1","uno.D8"]]}));
+    let sketch = "void setup() { Serial.begin(9600); pinMode(8, OUTPUT); digitalWrite(8, HIGH); }\n\
+        void loop() { Serial.println(\"tick\"); delay(500); }\n";
+    project.files.insert(project.main(), sketch.into());
+    app.replace(project, false).unwrap();
+    app.book.trust(&app.project, app.board()).unwrap();
+    app.vouch();
+    app.bridge.approved = vec![1];
+    let reply = ask_from_app(&mut app, &ctx, 1);
+    assert!(app.monitor.busy(), "{}", app.notice);
+    let until = Instant::now() + Duration::from_secs(90);
+    while app.bridge.runs.upload_asks().is_none() {
+        assert!(Instant::now() < until && reply.try_recv().is_err(), "{}", app.notice);
+        std::thread::sleep(Duration::from_millis(5));
+        let _ = ctx.run(RawInput::default(), |ctx| app.monitor.poll(ctx));
+        app.poll_agent(&ctx);
+        app.poll_bridge(&ctx);
+    }
+    // It has a program for the board, but no board and no permission.
+    assert!(app.ready_to_upload() && app.proven_fully() && app.upload.is_none());
+    assert!(shown(&mut app, &ctx).contains("Test Client wants to upload to Arduino Uno."));
 }

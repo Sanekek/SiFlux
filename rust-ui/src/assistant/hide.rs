@@ -150,6 +150,8 @@ fn private(text: &str) -> Vec<Range<usize>> {
             continue;
         }
         let rest = window(&text[start..], LONGEST);
+        // The next key is no part of this one. That also keeps many of them from being read again and again.
+        let rest = &rest[..rest.find("-----BEGIN ").unwrap_or(rest.len())];
         let stop = rest.find("-----END ").unwrap_or_else(|| {
             // Someone copied only the first part. The lines of a key have nothing but its characters.
             let mut stop = 0;
@@ -740,6 +742,10 @@ mod tests {
         let cut =
             "-----BEGIN PRIVATE KEY-----\nMIIEpAIBAAKCAQEA1c7YqJ1N4nXy0m3Qk8d2Zt5Vv9PzKq6HhLwR\nWhat is this?";
         assert_eq!(covered(cut), "-----BEGIN PRIVATE KEY-----***1***What is this?");
+        // A cut key does not take the text up to the end of the next one.
+        let both = covered(&format!("{cut}\n{cut}\n-----END PRIVATE KEY-----"));
+        assert!(both.starts_with("-----BEGIN PRIVATE KEY-----***1***What is this?\n-----BEGIN"), "{both}");
+        assert!(!both.contains("MIIE"), "{both}");
     }
 
     #[test]

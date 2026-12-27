@@ -998,30 +998,37 @@ impl Editor {
             if y + height < clip.top() || y > clip.bottom() {
                 continue;
             }
-            let mut right = clip.right() - 18.;
-            for (label, tip, keep, width) in
-                [("Undo", "Bring the old lines back", false, 46.), ("Keep", "Accept this change", true, 46.)]
-            {
-                let rect = Rect::from_min_size(pos2(right - width, y), vec2(width, height.min(22.)));
-                right -= width + 4.;
+            // The line fades out below the words.
+            let color = match page.rows.get(*row) {
+                Some(Row::Gone(_)) => REMOVED,
+                Some(Row::Line(line)) if *line == page.lines.of(page.carets.main().head) => {
+                    ADDED.blend(WHITE_HAZE)
+                }
+                _ => ADDED,
+            };
+            let (end, solid) = (clip.right() - 14., clip.right() - 122.);
+            let band = |from: f32, to: f32| Rect::from_x_y_ranges(from..=to, y..=y + height);
+            let mut fade = Mesh::default();
+            for (x, color) in [(solid - 28., Color32::TRANSPARENT), (solid, color)] {
+                fade.colored_vertex(pos2(x, y), color);
+                fade.colored_vertex(pos2(x, y + height), color);
+            }
+            fade.add_triangle(0, 1, 2);
+            fade.add_triangle(1, 2, 3);
+            ui.painter().add(fade);
+            ui.painter().rect_filled(band(solid, clip.right()), 0., color);
+            for (label, tip, keep, rect) in [
+                ("Keep", "Accept this change", true, band(end - 100., end - 50.)),
+                ("Undo", "Bring the old lines back", false, band(end - 50., end)),
+            ] {
                 let res = ui.interact(rect, ui.id().with(("hunk", index, keep)), Sense::click());
                 res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
                 let hot = res.hovered() || res.has_focus();
-                ui.painter().rect(
-                    rect,
-                    2.,
-                    if hot { rgb(0x383a3d) } else { rgb(0x222326) },
-                    BUTTON_BORDER,
-                    StrokeKind::Inside,
-                );
-                text(
-                    ui.painter(),
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    label,
-                    12.,
-                    if keep { GREEN } else { INK },
-                );
+                if hot {
+                    ui.painter().rect_filled(rect.shrink2(vec2(2., 1.)), 2., Color32::from_white_alpha(22));
+                }
+                let color = if hot { INK } else { MUTED };
+                text(ui.painter(), rect.center(), Align2::CENTER_CENTER, label, 12., color);
                 if res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked() {
                     decided = Some((index, keep));
                 }

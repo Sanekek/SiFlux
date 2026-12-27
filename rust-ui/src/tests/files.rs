@@ -504,7 +504,7 @@ fn the_highlight_of_a_menu_reaches_its_edges() {
 #[test]
 fn the_row_with_a_menu_is_the_brightest() {
     let (_fixture, mut app, ctx) = with_folders();
-    click(&mut app, &ctx, pos2(90., 200.));
+    click(&mut app, &ctx, pos2(90., 192.));
     let fill = |app: &mut App, y: f32| {
         frame(app, &ctx, vec![]);
         let shapes = frame(app, &ctx, vec![]).shapes.into_iter();
@@ -515,17 +515,17 @@ fn the_row_with_a_menu_is_the_brightest() {
         fills.next_back()
     };
     let [bright, open, dim] = [0x3a3d42, 0x303236, 0x202225].map(|color| Some(crate::theme::rgb(color)));
-    assert_eq!(fill(&mut app, 200.), open);
-    for y in [96., 148., 226.] {
+    assert_eq!(fill(&mut app, 192.), open);
+    for y in [88., 140., 218.] {
         file_menu(&mut app, &ctx, y);
-        assert_eq!((fill(&mut app, y), fill(&mut app, 200.)), (bright, dim), "{y}");
+        assert_eq!((fill(&mut app, y), fill(&mut app, 192.)), (bright, dim), "{y}");
         frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
-        assert_eq!(fill(&mut app, 200.), open);
+        assert_eq!(fill(&mut app, 192.), open);
     }
     // A menu for several files leaves all of them bright.
-    select_file(&mut app, &ctx, 226., Modifiers::CTRL);
-    file_menu(&mut app, &ctx, 226.);
-    assert_eq!((fill(&mut app, 226.), fill(&mut app, 200.)), (bright, open));
+    select_file(&mut app, &ctx, 218., Modifiers::CTRL);
+    file_menu(&mut app, &ctx, 218.);
+    assert_eq!((fill(&mut app, 218.), fill(&mut app, 192.)), (bright, open));
 }
 
 #[test]

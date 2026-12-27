@@ -168,7 +168,7 @@ pub(super) fn toolbar_action(
         let kbd_galley = p.layout_no_wrap(key.to_owned(), FontId::monospace(10.5), kbd_fg);
         let kbd_w = (kbd_galley.size().x + 10.).ceil();
         let kbd_rect =
-            Rect::from_min_size(pos2(rect.right() - kbd_w - 7., rect.center().y - 9.), vec2(kbd_w, 18.));
+            Rect::from_min_size(pos2(rect.right() - kbd_w - 7., rect.center().y - 8.5), vec2(kbd_w, 17.));
         p.rect(kbd_rect, 2., kbd_fill, Stroke::new(1_f32, kbd_border), StrokeKind::Inside);
         p.galley(kbd_rect.center() - kbd_galley.size() / 2., kbd_galley, kbd_fg);
         let label_rect =
@@ -182,13 +182,8 @@ pub(super) fn toolbar_action(
 }
 
 pub(super) fn paint_build_icon(p: &Painter, center: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.5_f32, color);
-    // Minimal diagonal wrench: shaft + open jaw at top-right.
-    p.line_segment([center + vec2(-3.8, 3.8), center + vec2(1.2, -1.2)], stroke);
-    p.line_segment([center + vec2(0.2, -3.8), center + vec2(2.6, -3.8)], stroke);
-    p.line_segment([center + vec2(3.8, -0.2), center + vec2(3.8, -2.6)], stroke);
-    p.line_segment([center + vec2(0.2, -3.8), center + vec2(1.2, -1.2)], stroke);
-    p.line_segment([center + vec2(3.8, -0.2), center + vec2(1.2, -1.2)], stroke);
+    let stroke = Stroke::new(1.45_f32, color);
+    p.add(Shape::line(vec![center + vec2(-3.9, 0.3), center + vec2(-1.3, 3.0), center + vec2(4.0, -2.9)], stroke));
 }
 
 impl App {
@@ -196,15 +191,14 @@ impl App {
         let r = ui.max_rect();
         let p = ui.painter().clone();
         let on_board = self.on_board;
-        p.rect_filled(r, 0., rgb(0x1f2023));
-        // A quiet 1px tint along the bottom edge names the destination from anywhere in the window.
-        let edge = if on_board { rgb(0x27403d) } else { rgb(0x333a4c) };
+        let (bg, edge) = if on_board { (rgb(0x1c2221), rgb(0x233330)) } else { (rgb(0x1e2026), rgb(0x292e3b)) };
+        p.rect_filled(r, 0., bg);
         p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1_f32, edge));
         let compact_run = self.project.graph.is_some() || r.width() < 1020.;
         let narrow = r.width() < 920.;
         let added = self.board().family() == Family::Added;
-        let ctrl_h = 30.;
-        let ctrl_y = r.center().y - ctrl_h / 2.;
+        let ctrl_h = 26.;
+        let ctrl_y = (r.top() + (r.height() - 1. - ctrl_h) / 2.).round();
         let wide_primary = (on_board || added && !self.saves_program()) && !compact_run;
         let run_width = if wide_primary {
             154.
@@ -230,11 +224,12 @@ impl App {
         } else {
             (target.left() - 4.).min(r.left() + 368.)
         };
-        let menu = Rect::from_min_max(r.min + vec2(12., 6.), pos2(end, r.bottom() - 6.));
+        let menu = Rect::from_min_max(pos2(r.left() + 12., ctrl_y), pos2(end, ctrl_y + ctrl_h));
         let mut bar = pane(ui, menu, "menu");
+        bar.spacing_mut().interact_size.y = ctrl_h;
         MenuBar::new().ui(&mut bar, |ui| self.menus(ui));
         for x in [end, target.left() - 9., build.left() - 9.] {
-            p.vline(x + 0.5, r.center().y - 9. ..=r.center().y + 9., Stroke::new(1_f32, rgb(0x3d3f44)));
+            p.vline(x + 0.5, r.center().y - 7. ..=r.center().y + 7., Stroke::new(1_f32, rgb(0x3d3f44)));
         }
         let title_rect = Rect::from_min_max(pos2(end + 3., r.top()), target.left_bottom() - vec2(12., 0.));
         let title = format!("{}{}", self.project.main(), if self.dirty() { " *" } else { "" });
@@ -284,7 +279,7 @@ impl App {
         if board_res.clicked() && board_enabled {
             self.dialog = Some(Dialog::Board(crate::device::board_picker::Picker::new(self)));
         }
-        p.vline(board.right() + 0.5, target.top() + 5. ..=target.bottom() - 5., SEP);
+        p.vline(board.right() + 0.5, target.top() + 4. ..=target.bottom() - 4., SEP);
         let sim_ok = embedded_lab::desktop::can_simulate(self.board().id);
         let port_res = ui
             .interact(

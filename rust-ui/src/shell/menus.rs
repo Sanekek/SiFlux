@@ -30,8 +30,8 @@ pub(super) const CODE_KEYS: [(&str, Shortcut); 7] = [
 ];
 
 pub(super) fn menu(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui, MenuItem<'_>)) {
-    let label = ui.painter().layout_no_wrap(name.into(), FontId::monospace(13.), INK);
-    let size = (label.size() + vec2(16., 14.)).round();
+    let label = ui.painter().layout_no_wrap(name.into(), FontId::monospace(12.5), INK);
+    let size = vec2((label.size().x + 14.).round(), 26.);
     let (rect, res) = ui.allocate_exact_size(size, Sense::click());
     res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));
     let id = Popup::default_response_id(&res);
@@ -49,8 +49,8 @@ pub(super) fn menu(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui, MenuIt
     }
     let at = rect.center() - label.size() / 2.;
     ui.painter().galley(at, label, INK);
-    let x = rect.left() + 8.;
-    ui.painter().hline(x..=x + 7., rect.center().y + 8., Stroke::new(1_f32, MUTED));
+    let x = rect.left() + 7.;
+    ui.painter().hline(x..=x + 7., rect.center().y + 7.5, Stroke::new(1_f32, MUTED));
     show_menu(Popup::menu(&res), |ui| content(ui, &item));
 }
 

@@ -1,8 +1,8 @@
 //! API keys the user enters for direct provider access. Keys stay in memory for the session
 //! unless the user asks to remember one. The password store of the system keeps those, and the
 //! preferences only list their providers. Keys are never written to files, prompts, logs or
-//! error messages. The lists change together with the first step of a task, so that a key that
-//! has to go is known also after a crash.
+//! error messages. The lists only count a key as remembered once the store has confirmed it, and
+//! name a key that has to go before anything happens to it. So they are right also after a crash.
 #[cfg(target_os = "linux")]
 mod bus;
 #[cfg_attr(target_os = "linux", path = "keys/linux.rs")]
@@ -30,6 +30,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+const NO_PASSWORD: &str = "it is not encrypted there: your keyring has no password.";
 /// What a closing SiFlux gives the password store to finish.
 const FAREWELL: Duration = Duration::from_secs(2);
 
@@ -77,7 +78,7 @@ type Outcome<T> = std::result::Result<T, Trouble>;
 struct Found {
     /// There is an entry for this key.
     saved: bool,
-    /// The store does not encrypt, because it has no password.
+    /// The place of this entry or of new ones is not encrypted, because it has no password.
     plain: bool,
 }
 
@@ -86,7 +87,8 @@ struct Found {
 trait Store: Send + Sync {
     fn check(&self, account: &str, stop: &AtomicBool) -> Outcome<Found>;
     fn read(&self, account: &str, stop: &AtomicBool) -> Outcome<Option<Secret>>;
-    fn write(&self, account: &str, label: &str, key: &Secret, stop: &AtomicBool) -> Outcome<()>;
+    /// Replaces every entry of this key. Returns whether the new one is not encrypted.
+    fn write(&self, account: &str, label: &str, key: &Secret, stop: &AtomicBool) -> Outcome<bool>;
     /// An entry that does not exist is no error.
     fn delete(&self, account: &str, stop: &AtomicBool) -> Outcome<()>;
 }
@@ -94,8 +96,7 @@ trait Store: Send + Sync {
 enum Task {
     Check,
     Read,
-    /// Whether an older key may be in the store.
-    Write(Secret, bool),
+    Write(Secret),
     /// Writes a key from a plain file, unless the store has one.
     Adopt(Secret),
     Delete,
@@ -104,10 +105,19 @@ enum Task {
 enum Done {
     Checked(Outcome<Found>),
     Read(Outcome<Option<Secret>>),
-    Written(Outcome<()>, bool),
-    /// The key from the file, and the one that the store had.
-    Adopted(Secret, Outcome<Option<Secret>>),
+    /// Whether it is not encrypted.
+    Written(Outcome<bool>),
+    /// The key from the file, and what became of it.
+    Adopted(Secret, Outcome<Home>),
     Deleted(Outcome<()>),
+}
+
+/// Where the password store has the key of a plain file now.
+enum Home {
+    /// It had this one before, and keeps it.
+    Own(Secret),
+    /// It took the key. Whether it does not encrypt it.
+    New(bool),
 }
 
 impl Task {
@@ -117,11 +127,11 @@ impl Task {
         match self {
             Self::Check => Done::Checked(store.check(id, stop)),
             Self::Read => Done::Read(store.read(id, stop)),
-            Self::Write(key, older) => Done::Written(write(&key), older),
+            Self::Write(key) => Done::Written(write(&key)),
             Self::Adopt(key) => {
                 let result = store.read(id, stop).and_then(|own| match own {
-                    None => write(&key).map(|()| None),
-                    own => Ok(own),
+                    None => write(&key).map(Home::New),
+                    Some(own) => Ok(Home::Own(own)),
                 });
                 Done::Adopted(key, result)
             }
@@ -133,7 +143,7 @@ impl Task {
         match self {
             Self::Check => Done::Checked(Err(trouble)),
             Self::Read => Done::Read(Err(trouble)),
-            Self::Write(_, older) => Done::Written(Err(trouble), older),
+            Self::Write(_) => Done::Written(Err(trouble)),
             Self::Adopt(key) => Done::Adopted(key, Err(trouble)),
             Self::Delete => Done::Deleted(Err(trouble)),
         }
@@ -210,6 +220,9 @@ pub struct Keys {
     remembered: BTreeSet<&'static str>,
     /// These have to leave the password store and may still be there. Nothing uses them.
     leaving: BTreeSet<&'static str>,
+    /// Remembered keys that the password store has not confirmed yet, and whether an older one may
+    /// be there instead, which then has to go.
+    unsure: BTreeMap<&'static str, bool>,
     failed: BTreeMap<&'static str, String>,
     /// The latest unfinished task for each provider. Results of older ones no longer matter.
     pending: BTreeMap<&'static str, u64>,
@@ -237,6 +250,7 @@ impl Default for Keys {
             session: BTreeMap::new(),
             remembered: BTreeSet::new(),
             leaving: BTreeSet::new(),
+            unsure: BTreeMap::new(),
             failed: BTreeMap::new(),
             pending: BTreeMap::new(),
             turn: 0,
@@ -253,8 +267,8 @@ fn known(list: &[String]) -> BTreeSet<&'static str> {
     list.iter().filter_map(|id| Provider::from_id(id)).filter(|p| p.needs_key()).map(Provider::id).collect()
 }
 
-fn names(list: &BTreeSet<&'static str>) -> Vec<String> {
-    list.iter().map(|id| (*id).to_owned()).collect()
+fn names<'a>(list: impl Iterator<Item = &'a &'static str>) -> Vec<String> {
+    list.map(|id| (*id).to_owned()).collect()
 }
 
 impl Keys {
@@ -284,7 +298,11 @@ impl Keys {
 
     /// For the preferences: whose keys are in the password store, and whose have to leave it.
     pub fn lists(&self) -> [Vec<String>; 2] {
-        [names(&self.remembered), names(&self.leaving)]
+        let older = self.unsure.iter().filter(|(_, older)| **older).map(|(id, _)| id);
+        [
+            names(self.remembered.iter().filter(|id| !self.unsure.contains_key(*id))),
+            names(self.leaving.iter().chain(older)),
+        ]
     }
 
     pub fn restore(&mut self, remembered: &[String], leaving: &[String]) {
@@ -339,17 +357,14 @@ impl Keys {
     pub fn set(&mut self, provider: Provider, key: Secret, remember: bool, book: &Book, ctx: &Context) {
         let id = provider.id();
         self.failed.remove(id);
-        let same = self.session.get(id) == Some(&key);
         self.session.insert(id, key.clone());
         if !remember {
             return self.discard(provider, book, ctx);
         }
         self.forget_plain(id, book);
-        let older = self.leaving.remove(id);
-        let known = !self.remembered.insert(id);
-        if !(known && same) {
-            self.order(provider, Task::Write(key, older || known), ctx);
-        }
+        let older = self.leaving.remove(id) | !self.remembered.insert(id);
+        *self.unsure.entry(id).or_default() |= older;
+        self.order(provider, Task::Write(key), ctx);
     }
 
     pub fn remove(&mut self, provider: Provider, book: &Book, ctx: &Context) {
@@ -362,6 +377,7 @@ impl Keys {
     fn discard(&mut self, provider: Provider, book: &Book, ctx: &Context) {
         let id = provider.id();
         self.forget_plain(id, book);
+        self.unsure.remove(id);
         if self.remembered.remove(id) {
             self.leaving.insert(id);
         }
@@ -400,7 +416,9 @@ impl Keys {
                 self.forget_plain(&id, book);
                 continue;
             };
-            self.remembered.insert(provider.id());
+            if self.remembered.insert(provider.id()) {
+                self.unsure.insert(provider.id(), false);
+            }
             self.order(provider, Task::Adopt(key), ctx);
         }
         Ok(())
@@ -412,9 +430,10 @@ impl Keys {
             self.absent = result.as_ref().err().filter(|e| e.absent).map(|e| e.text.clone());
             let Ok(found) = result else { return };
             self.plain = found.plain;
-            // Another version of SiFlux or another sketchbook may have saved it.
+            // Another version of SiFlux or another sketchbook may have saved it. While a key is in
+            // use, it can be a different one.
             let unknown = !self.pending.contains_key(id) && !self.leaving.contains(id);
-            if found.saved && unknown && self.remembered.insert(id) {
+            if found.saved && unknown && !self.session.contains_key(id) && self.remembered.insert(id) {
                 news.changed = true;
             }
             return;
@@ -424,6 +443,7 @@ impl Keys {
         }
         self.pending.remove(id);
         let before = self.lists();
+        let unsure = self.unsure.remove(id);
         match done {
             Done::Checked(_) => (),
             Done::Read(Ok(Some(key))) => {
@@ -436,11 +456,16 @@ impl Keys {
             Done::Read(Err(e)) => {
                 self.failed.insert(id, e.text);
             }
-            Done::Written(Ok(()), _) => (),
-            Done::Written(Err(e), older) => {
+            Done::Written(Ok(plain)) => {
+                // The window says so as well, but only once the store has told it.
+                if plain && !std::mem::replace(&mut self.plain, plain) {
+                    news.tell(format!("The {label} key is saved, but {NO_PASSWORD}"));
+                }
+            }
+            Done::Written(Err(e)) => {
                 self.remembered.remove(id);
                 // An older key must not come back, and a write without an answer may have worked.
-                if older || !e.absent {
+                if unsure == Some(true) || !e.absent {
                     self.leaving.insert(id);
                 }
                 news.tell(format!(
@@ -448,20 +473,31 @@ impl Keys {
                     e.text
                 ));
             }
-            Done::Adopted(key, Ok(own)) => {
+            Done::Adopted(key, Ok(home)) => {
                 self.forget_plain(id, book);
-                news.changed = true;
-                news.tell(match &own {
-                    Some(own) if *own != key => format!(
-                        "SiFlux deleted an old {label} key from a plain file and uses the one in the password store."
+                let moved = format!("Your {label} key moved from a plain file to the password store");
+                let (key, text) = match home {
+                    Home::Own(own) if own != key => (
+                        own,
+                        format!(
+                            "SiFlux deleted an old {label} key from a plain file and uses the one in the password \
+                             store."
+                        ),
                     ),
-                    _ => format!("Your {label} key moved from a plain file to the password store."),
-                });
-                self.session.insert(id, own.unwrap_or(key));
+                    Home::New(true) => (key, format!("{moved}, but {NO_PASSWORD}")),
+                    Home::Own(_) | Home::New(false) => (key, format!("{moved}.")),
+                };
+                news.tell(text);
+                self.session.insert(id, key);
             }
             Done::Adopted(key, Err(e)) => {
-                self.remembered.remove(id);
-                self.session.insert(id, key);
+                if unsure.is_some() {
+                    self.remembered.remove(id);
+                    self.session.insert(id, key);
+                } else {
+                    // The store has a key that is newer than the one in the file.
+                    self.failed.insert(id, e.text.clone());
+                }
                 news.tell(format!(
                     "The {label} key is still plain text in {PLAIN_KEYS} of your sketchbook. {}",
                     e.text

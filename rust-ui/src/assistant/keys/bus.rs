@@ -307,18 +307,17 @@ pub struct Bus<'a> {
 impl<'a> Bus<'a> {
     pub fn connect(stop: &'a AtomicBool) -> Result<Self> {
         let stream = addresses().iter().find_map(|address| UnixStream::connect_addr(address).ok());
-        Self::start(stream.ok_or(Error::NoBus)?, stop)
+        // SAFETY: geteuid only returns a number.
+        Self::start(stream.ok_or(Error::NoBus)?, unsafe { libc::geteuid() }, stop)
     }
 
-    /// Signs in as the user that runs SiFlux. The bus asks the system whether that is true.
-    pub fn start(stream: UnixStream, stop: &'a AtomicBool) -> Result<Self> {
+    /// Signs in as `user`. The bus asks the system whether that is true.
+    pub fn start(stream: UnixStream, user: libc::uid_t, stop: &'a AtomicBool) -> Result<Self> {
         let pause = Some(Duration::from_millis(100));
         if stream.set_read_timeout(pause).and(stream.set_write_timeout(Some(PATIENCE))).is_err() {
             return Err(Error::Broken);
         }
         let mut bus = Self { stream, stop, serial: 0, signals: vec![] };
-        // SAFETY: geteuid only returns a number.
-        let user = unsafe { libc::geteuid() };
         // An address that is no longer in use can belong to somebody else by now.
         if owner(&bus.stream) != Some(user) {
             return Err(Error::NoBus);
@@ -403,7 +402,9 @@ impl<'a> Bus<'a> {
         loop {
             let message = self.receive(end)?;
             match message.kind {
-                ANSWER | FAILURE if message.from != to => (),
+                // The bus itself says so when the other program is gone.
+                FAILURE if message.from != to && message.from != DAEMON => (),
+                ANSWER if message.from != to => (),
                 ANSWER if message.answers == self.serial => return Ok(message),
                 FAILURE if message.answers == self.serial => {
                     let text = message.body("s").and_then(|mut body| Ok(body.text()?.to_owned()));

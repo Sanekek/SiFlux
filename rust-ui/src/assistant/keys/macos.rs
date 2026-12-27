@@ -40,9 +40,9 @@ impl Store for System {
         key.map(Some).ok_or_else(|| "The password store has no whole key.".into())
     }
 
-    fn write(&self, account: &str, _: &str, key: &Secret, _: &AtomicBool) -> Outcome<()> {
+    fn write(&self, account: &str, _: &str, key: &Secret, _: &AtomicBool) -> Outcome<bool> {
         let saved = found(set_generic_password(SERVICE, account, key.expose().as_bytes()))?;
-        saved.ok_or_else(|| "The macOS Keychain did not save the key.".into())
+        saved.map(|()| false).ok_or_else(|| "The macOS Keychain did not save the key.".into())
     }
 
     fn delete(&self, account: &str, _: &AtomicBool) -> Outcome<()> {

@@ -56,10 +56,11 @@ impl Store for Fake {
     fn read(&self, account: &str, _: &AtomicBool) -> Outcome<Option<Secret>> {
         Ok(self.call("read")?.keys.get(account).map(|key| Secret::new(key).unwrap()))
     }
-    fn write(&self, account: &str, label: &str, key: &Secret, _: &AtomicBool) -> Outcome<()> {
+    fn write(&self, account: &str, label: &str, key: &Secret, _: &AtomicBool) -> Outcome<bool> {
         assert!(label.starts_with("SiFlux: ") && !label.contains(key.expose()));
-        self.call("write")?.keys.insert(account.into(), key.expose().into());
-        Ok(())
+        let mut shelf = self.call("write")?;
+        shelf.keys.insert(account.into(), key.expose().into());
+        Ok(shelf.plain)
     }
     fn delete(&self, account: &str, _: &AtomicBool) -> Outcome<()> {
         self.call("delete")?.keys.remove(account);
@@ -128,9 +129,6 @@ fn only_remembered_keys_reach_the_password_store() {
     keys.set(Provider::Anthropic, secret("remembered-key"), true, &book, &ctx);
     assert_eq!(settle(&mut keys, &book).notice, None);
     assert_eq!(store.shelf().keys.get("anthropic").unwrap(), "remembered-key");
-    // The same again changes nothing.
-    keys.set(Provider::Anthropic, secret("remembered-key"), true, &book, &ctx);
-    settle(&mut keys, &book);
     assert_eq!(store.shelf().calls, ["delete", "write"]);
     assert_eq!(keys.lists(), [list(&["anthropic"]), vec![]]);
 
@@ -173,7 +171,7 @@ fn keys_that_do_not_come_or_cannot_be_saved_are_explained() {
     let notice = news.notice.unwrap();
     assert!(notice.contains("until you close SiFlux") && notice.contains("There is none."), "{notice}");
     assert!(!notice.contains("gemini-key-1"));
-    assert!(news.changed && keys.state(Provider::Gemini) == State::Session);
+    assert_eq!(keys.state(Provider::Gemini), State::Session);
     assert_eq!(keys.lists(), NONE, "nothing can be left without a store");
     keys.remove(Provider::Gemini, &book, &ctx);
     assert_eq!(settle(&mut keys, &book).notice, None);
@@ -259,6 +257,34 @@ fn a_key_that_should_go_is_not_forgotten() {
     drop(shelf);
     settle(&mut keys, &book);
     assert!(gone(&keys) && !store.shelf().calls.contains(&"read".to_owned()));
+    // Or it closes while a newer key is on its way there, also after a removal.
+    for removed in [false, true] {
+        let mut keys = saved(Provider::OpenAi);
+        let shelf = store.shelf();
+        if removed {
+            keys.remove(Provider::OpenAi, &book, &ctx);
+        }
+        for newer in ["the-newer-key", "the-newest-key"] {
+            keys.set(Provider::OpenAi, secret(newer), true, &book, &ctx);
+        }
+        assert_eq!(keys.state(Provider::OpenAi), State::Remembered);
+        assert_eq!(keys.lists(), [vec![], list(&["openai"])], "the older one may still be there");
+        let mut after = next(&keys);
+        after.ensure(Provider::OpenAi, &ctx);
+        assert_eq!((after.state(Provider::OpenAi), after.pending.len()), (State::Missing, 0));
+        drop(shelf);
+        settle(&mut keys, &book);
+        assert_eq!(keys.lists(), [list(&["openai"]), vec![]]);
+        settle(&mut after, &book);
+        assert!(gone(&after) && after.get(Provider::OpenAi).is_none());
+    }
+    // A first key is on no list before the store has it.
+    let mut keys = Keys::default();
+    let shelf = store.shelf();
+    keys.set(Provider::OpenAi, secret("the-first-key"), true, &book, &ctx);
+    assert_eq!(keys.lists(), NONE);
+    drop(shelf);
+    assert!(settle(&mut keys, &book).changed && keys.lists() == [list(&["openai"]), vec![]]);
     // With an open store it is done before SiFlux closes.
     let mut keys = saved(Provider::OpenAi);
     keys.remove(Provider::OpenAi, &book, &ctx);
@@ -275,6 +301,44 @@ fn a_key_that_should_go_is_not_forgotten() {
     keys.remove(Provider::Anthropic, &book, &ctx);
     settle(&mut keys, &book);
     assert!(gone(&keys));
+}
+
+/// Another sketchbook may have saved a key while this one uses its own.
+#[test]
+fn a_key_is_only_called_remembered_if_it_is_the_one_in_the_store() {
+    let (dir, ctx) = (Fixture::new(), Context::default());
+    let (book, store) = (dir.book(), Fake::of_this_test());
+    let mut keys = Keys::default();
+    keys.set(Provider::OpenAi, secret("the-key-of-now"), false, &book, &ctx);
+    settle(&mut keys, &book);
+    store.shelf().keys.insert("openai".into(), "another-key".into());
+    store.shelf().calls.clear();
+    keys.check(Provider::OpenAi, &ctx);
+    while store.shelf().calls.is_empty() {
+        thread::sleep(Duration::from_millis(1));
+    }
+    // This one waits for the answer to the check as well.
+    keys.set(Provider::Gemini, secret("gemini-key-1"), true, &book, &ctx);
+    settle(&mut keys, &book);
+    assert_eq!(keys.state(Provider::OpenAi), State::Session);
+    assert_eq!(keys.lists(), [list(&["gemini"]), vec![]]);
+    keys.set(Provider::OpenAi, secret("the-key-of-now"), true, &book, &ctx);
+    settle(&mut keys, &book);
+    assert_eq!(store.shelf().keys["openai"], "the-key-of-now");
+}
+
+#[test]
+fn a_store_without_a_password_is_named_once_it_is_known() {
+    let (dir, ctx) = (Fixture::new(), Context::default());
+    let (book, store) = (dir.book(), Fake::of_this_test());
+    store.shelf().plain = true;
+    let mut keys = Keys::default();
+    keys.set(Provider::OpenAi, secret("the-first-key"), true, &book, &ctx);
+    let notice = settle(&mut keys, &book).notice.unwrap();
+    assert!(notice.contains("OpenAI key is saved, but it is not encrypted"), "{notice}");
+    // From now on the window has told it before.
+    keys.set(Provider::OpenAi, secret("the-second-key"), true, &book, &ctx);
+    assert_eq!(settle(&mut keys, &book).notice, None);
 }
 
 #[test]
@@ -313,7 +377,6 @@ fn keys_from_a_plain_file_move_to_the_password_store() {
         fs::write(&path, text).unwrap();
     };
     write(plain);
-    fs::write(dir.root().join(".rust-api-keys.tmp"), plain).unwrap();
     // Without a password store they keep working, and stay where they are.
     (store.shelf().broken, store.shelf().absent) = (Some("There is none."), true);
     let mut keys = Keys::default();
@@ -324,7 +387,6 @@ fn keys_from_a_plain_file_move_to_the_password_store() {
     let left = fs::read_to_string(&path).unwrap();
     assert!(left.contains("plain-key-1") && left.contains("plain-key-2") && !left.contains("local"), "{left}");
     crate::tests::assert_private(&path);
-    assert!(!dir.root().join(".rust-api-keys.tmp").exists(), "an interrupted write left keys behind");
     // Removing one takes it out of the file at once.
     keys.remove(Provider::OpenAi, &book, &ctx);
     assert!(!fs::read_to_string(&path).unwrap().contains("plain-key-2"));
@@ -349,6 +411,33 @@ fn keys_from_a_plain_file_move_to_the_password_store() {
     assert_eq!(keys.get(Provider::Anthropic).unwrap().expose(), "plain-key-1");
     assert_eq!(store.shelf().keys, BTreeMap::from([("anthropic".into(), "plain-key-1".into())]));
     assert!(keys.get(Provider::OpenAi).is_none() && !path.exists());
+
+    // While the store is closed, the old key does not stand in for the newer one.
+    let older = r#"{"anthropic":"an-older-key"}"#;
+    write(older);
+    store.shelf().broken = Some("It stayed locked.");
+    let mut keys = Keys::default();
+    keys.restore(&list(&["anthropic"]), &[]);
+    let notice = settle(&mut keys, &book).notice.unwrap();
+    assert!(notice.contains("Anthropic key is still plain text"), "{notice}");
+    assert_eq!(keys.state(Provider::Anthropic), State::Failed("It stayed locked."));
+    assert_eq!((keys.lists(), fs::read_to_string(&path).unwrap()), ([list(&["anthropic"]), vec![]], older.into()));
+    store.shelf().broken = None;
+    keys.retry(Provider::Anthropic, &ctx);
+    settle(&mut keys, &book);
+    assert_eq!(keys.get(Provider::Anthropic).unwrap().expose(), "plain-key-1");
+
+    // A store without a password is no better than the file, and the user has to know.
+    store.shelf().keys.clear();
+    store.shelf().plain = true;
+    let notice = settle(&mut Keys::default(), &book).notice.unwrap();
+    assert!(notice.contains("moved") && notice.contains("not encrypted there"), "{notice}");
+    assert_eq!(store.shelf().keys["anthropic"], "an-older-key");
+
+    // An interrupted write can leave keys without the file itself.
+    fs::write(dir.root().join(".rust-api-keys.tmp"), plain).unwrap();
+    settle(&mut Keys::default(), &book);
+    assert!(!dir.root().join(".rust-api-keys.tmp").exists() && !path.exists());
 
     // A damaged file goes with the next key.
     write("{");
@@ -390,19 +479,19 @@ fn a_plain_file_that_siflux_does_not_trust_is_kept_and_named() {
 fn the_password_store_of_the_system_keeps_a_key() {
     let (store, stop) = (system::System, AtomicBool::new(false));
     let name = "test-of-siflux";
-    let saved = || store.check(name, &stop).unwrap().saved;
-    store.delete(name, &stop).unwrap();
-    assert!(!saved() && store.read(name, &stop).unwrap().is_none());
+    let look = || store.check(name, &stop).unwrap();
+    println!("before: {:?}", look());
     for key in ["sk-first-key-1".to_owned(), "k".repeat(512)] {
-        store.write(name, "SiFlux: test", &secret(&key), &stop).unwrap();
-        assert!(saved() && store.read(name, &stop).unwrap().unwrap().expose() == key);
+        let plain = store.write(name, "SiFlux: test", &secret(&key), &stop).unwrap();
+        assert_eq!(look(), Found { saved: true, plain });
+        assert_eq!(store.read(name, &stop).unwrap().unwrap().expose(), key);
     }
-    println!("plain: {}", store.check(name, &stop).unwrap().plain);
+    println!("after: {:?}", look());
     assert!(store.read("another-test-of-siflux", &stop).unwrap().is_none());
     // Someone may look into the file of the store now.
     if let Some(hook) = std::env::var_os("SIFLUX_KEY_HOOK") {
         assert!(std::process::Command::new(hook).status().unwrap().success());
     }
     store.delete(name, &stop).unwrap();
-    assert!(!saved() && store.read(name, &stop).unwrap().is_none());
+    assert!(!look().saved && store.read(name, &stop).unwrap().is_none());
 }

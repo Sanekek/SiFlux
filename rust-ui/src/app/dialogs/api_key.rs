@@ -165,8 +165,8 @@ impl App {
         let old = self.agent.keys.get(provider).cloned();
         let secret = match &old {
             _ if !state.key.trim().is_empty() => Secret::new(&state.key)?,
-            // Nothing can change without a password store.
-            Some(_) if absent => return Ok(()),
+            // Nothing changes, and without a password store nothing can.
+            Some(_) if absent || state.remember == self.agent.keys.remembered(provider) => return Ok(()),
             Some(old) => old.clone(),
             // The key is still in the password store.
             None if self.agent.keys.remembered(provider) => {

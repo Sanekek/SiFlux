@@ -144,6 +144,9 @@ keeps it:
   password as plain text, and some systems set it up like that. The key window
   then says **Not encrypted**. Give the keyring a password, for example in the
   app Passwords and Keys.
+- A new key replaces the older ones of its service in every keyring. It counts as
+  remembered once the store has it. If SiFlux closes before that, the older key
+  goes as well, and you add the new one again.
 - The preferences only list which services have a remembered key. SiFlux reads a
   key when the chat first shows its service, so a locked store asks for its
   password only then.

@@ -507,9 +507,10 @@ fn api_key_services_require_a_key_and_keep_it_out_of_preferences() {
     let preferences = fs::read_to_string(root.join(".rust-preferences.json")).unwrap();
     assert!(!preferences.contains("sk-ant") && preferences.contains("\"anthropic\""), "{preferences}");
     assert!(preferences.contains("\"effort\":\"xhigh\""), "{preferences}");
-    let files = || fs::read_dir(&root).unwrap().map(|file| file.unwrap().path()).filter(|path| path.is_file());
-    assert!(files().all(|file| !String::from_utf8_lossy(&fs::read(file).unwrap()).contains("sk-ant")));
+    // Windows does not let anyone read the lock file while the app is open.
     drop(app);
+    let mut files = fs::read_dir(&root).unwrap().map(|file| file.unwrap().path()).filter(|path| path.is_file());
+    assert!(files.all(|file| !String::from_utf8_lossy(&fs::read(file).unwrap()).contains("sk-ant")));
     // The next start waits for the password store without asking for another key.
     let store = Fake::of_this_test();
     let shelf = store.shelf();
@@ -591,6 +592,30 @@ fn a_password_store_that_fails_is_explained() {
     let again = text_shapes(frame(&mut app, &ctx, vec![])).find(|(text, ..)| text == "Try again").unwrap().1;
     click(&mut app, &ctx, again.center());
     settle(&mut app, &|app| app.agent.key().is_some());
+
+    // Saving without a change leaves the store alone.
+    store.shelf().calls.clear();
+    app.open_api_key_dialog(Provider::Anthropic, &ctx);
+    dialog_click(&mut app, &ctx, "Save");
+    eframe::App::on_exit(&mut app, None);
+    assert!(app.dialog.is_none() && store.shelf().calls.iter().all(|call| call == "check"));
+}
+
+/// A key in a plain file is a risk also for someone who no longer uses the assistant.
+#[test]
+fn plain_keys_move_to_the_password_store_without_ai_features() {
+    let (fixture, mut app, ctx) = desktop();
+    let path = fixture.root().join(".rust-api-keys.json");
+    embedded_lab::platform::create_file(&path).unwrap();
+    fs::write(&path, r#"{"anthropic":"sk-ant-test-key-1"}"#).unwrap();
+    app.ai_disabled = true;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while path.exists() {
+        assert!(Instant::now() < deadline);
+        app.poll_agent(&ctx);
+    }
+    assert!(app.notice.contains("moved"), "{}", app.notice);
+    assert_eq!(Fake::of_this_test().shelf().keys["anthropic"], "sk-ant-test-key-1");
 }
 
 #[test]

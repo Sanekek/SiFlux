@@ -20,7 +20,11 @@ struct Desk {
     fresh: bool,
     /// Another program answers before the store does.
     forged: bool,
+    /// The store crashed after it said its address.
+    gone: bool,
     key: Option<Vec<u8>>,
+    /// An entry for the same key in another collection.
+    other: bool,
     /// What was called, without the names of the interfaces.
     calls: Vec<String>,
 }
@@ -87,17 +91,20 @@ fn serve(stream: UnixStream, mut desk: Desk) -> Desk {
                 );
                 let items = |out: &mut Writer, there: bool| {
                     out.array(4, |out| {
-                        if there {
-                            out.text("/item/1");
+                        if there && desk.other {
+                            out.text("/collection/2/1");
+                        }
+                        if there && desk.key.is_some() {
+                            out.text("/collection/1/1");
                         }
                     });
                 };
-                items(&mut body, desk.key.is_some() && !desk.locked);
-                items(&mut body, desk.key.is_some() && desk.locked);
+                items(&mut body, !desk.locked);
+                items(&mut body, desk.locked);
                 "aoao"
             }
             "Unlock" => {
-                assert_eq!(call.body("ao").unwrap().texts().unwrap().len(), 1);
+                assert!(!call.body("ao").unwrap().texts().unwrap().is_empty());
                 body.array(4, |_| ());
                 path(&mut body, prompt);
                 "aoo"
@@ -120,6 +127,7 @@ fn serve(stream: UnixStream, mut desk: Desk) -> Desk {
                 "s"
             }
             "GetSecret" => {
+                assert_eq!(call.path, "/collection/1/1");
                 body.text("/session/1").bytes(b"").bytes(desk.key.as_ref().unwrap()).text("text/plain");
                 "(oayays)"
             }
@@ -135,19 +143,27 @@ fn serve(stream: UnixStream, mut desk: Desk) -> Desk {
             "CreateItem" => {
                 assert_eq!(call.path, if desk.fresh { "/collection/new" } else { "/collection/1" });
                 desk.key = Some(secret_in(&call));
-                body.text("/item/1").text(NOTHING);
+                body.text("/collection/1/1").text(NOTHING);
                 "oo"
             }
             "Delete" => {
-                desk.key = None;
+                if call.path == "/collection/2/1" {
+                    desk.other = false;
+                } else {
+                    desk.key = None;
+                }
                 path(&mut body, NOTHING);
                 "o"
             }
             other => panic!("unexpected {other}"),
         };
         serial += 1;
-        let from = if call.interface == "org.freedesktop.DBus" { "org.freedesktop.DBus" } else { ":1.9" };
+        let bus = "org.freedesktop.DBus";
+        let mut from = if call.interface == bus { bus } else { ":1.9" };
         assert_eq!(call.to, from, "names can change hands, addresses cannot");
+        if desk.gone && from != bus {
+            (from, error) = (bus, "org.freedesktop.DBus.Error.ServiceUnknown");
+        }
         let mut answer =
             Message { kind: ANSWER, serial, answers: call.serial, from: from.into(), ..Default::default() };
         if error.is_empty() {
@@ -225,7 +241,9 @@ fn visit<T>(desk: Desk, act: impl FnOnce(&mut Vault) -> Result<T>) -> (Result<T>
     let stop = AtomicBool::new(false);
     let (client, server) = UnixStream::pair().unwrap();
     let server: JoinHandle<Desk> = thread::spawn(|| serve(server, desk));
-    let result = Bus::start(client, &stop).and_then(Vault::enter).and_then(|mut vault| act(&mut vault));
+    // SAFETY: geteuid only returns a number.
+    let user = unsafe { libc::geteuid() };
+    let result = Bus::start(client, user, &stop).and_then(Vault::enter).and_then(|mut vault| act(&mut vault));
     (result, server.join().unwrap())
 }
 
@@ -246,6 +264,15 @@ fn a_key_is_written_read_and_deleted() {
 }
 
 #[test]
+fn a_new_key_replaces_those_in_every_keyring() {
+    let desk = Desk { key: Some(b"sk-key-1".to_vec()), other: true, ..Desk::default() };
+    let (result, desk) = visit(desk, |vault| vault.write("openai", "label", "sk-key-2"));
+    assert!(!result.unwrap() && !desk.other);
+    let (result, _) = visit(desk, |vault| vault.read("openai"));
+    assert_eq!(result.unwrap().unwrap().as_str(), "sk-key-2");
+}
+
+#[test]
 fn a_locked_store_asks_for_its_password_first() {
     let locked = Desk { locked: true, key: Some(b"sk-key-1".to_vec()), ..Desk::default() };
     let (result, desk) = visit(locked.clone(), |vault| vault.check("openai"));
@@ -259,7 +286,7 @@ fn a_locked_store_asks_for_its_password_first() {
     let closed = Desk { dismisses: true, ..locked };
     for desk in [
         visit(closed.clone(), |vault| vault.read("openai").map(|_| ())),
-        visit(closed.clone(), |vault| vault.write("openai", "label", "sk-key-2")),
+        visit(closed.clone(), |vault| vault.write("openai", "label", "sk-key-2").map(|_| ())),
         visit(closed, |vault| vault.delete("openai")),
     ] {
         let trouble = explain(desk.0.unwrap_err());
@@ -278,6 +305,21 @@ fn a_new_store_and_none_at_all() {
     let trouble = explain(result.unwrap_err());
     assert!(trouble.absent && trouble.text.contains("Install GNOME Keyring or KWallet"));
     assert!(!desk.calls.iter().any(|call| call == "OpenSession"));
+    let began = std::time::Instant::now();
+    let (result, _) = visit(Desk { gone: true, ..Desk::default() }, |vault| vault.read("openai"));
+    assert!(!explain(result.unwrap_err()).absent && began.elapsed() < Duration::from_secs(10));
+}
+
+/// The address of a bus that ended can belong to another user by now.
+#[test]
+fn nothing_is_said_to_the_bus_of_another_user() {
+    let (client, mut server) = UnixStream::pair().unwrap();
+    // SAFETY: geteuid only returns a number.
+    let other = unsafe { libc::geteuid() } + 1;
+    assert_eq!(Bus::start(client, other, &AtomicBool::new(false)).map(|_| ()), Err(Error::NoBus));
+    let mut heard = vec![];
+    server.read_to_end(&mut heard).unwrap();
+    assert!(heard.is_empty());
 }
 
 #[test]
@@ -285,7 +327,10 @@ fn a_store_that_never_answers_does_not_keep_siflux_open() {
     let stop = AtomicBool::new(false);
     let (client, _server) = UnixStream::pair().unwrap();
     thread::scope(|scope| {
-        let waiting = scope.spawn(|| Bus::start(client, &stop).map(|_| ()));
+        let waiting = scope.spawn(|| {
+            // SAFETY: geteuid only returns a number.
+            Bus::start(client, unsafe { libc::geteuid() }, &stop).map(|_| ())
+        });
         thread::sleep(Duration::from_millis(50));
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(waiting.join().unwrap(), Err(Error::Stopped));

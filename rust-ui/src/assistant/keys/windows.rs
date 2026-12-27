@@ -69,7 +69,7 @@ impl Store for System {
         key.map(Some).ok_or(DAMAGED.into())
     }
 
-    fn write(&self, account: &str, label: &str, key: &Secret, _: &AtomicBool) -> Outcome<()> {
+    fn write(&self, account: &str, label: &str, key: &Secret, _: &AtomicBool) -> Outcome<bool> {
         let (mut target, mut label, mut user) = (target(account), wide(label), wide("API key"));
         let blob = key.expose().as_bytes();
         let entry = CREDENTIALW {
@@ -87,7 +87,11 @@ impl Store for System {
             UserName: user.as_mut_ptr(),
         };
         // SAFETY: every pointer stays valid during the call, which only reads them.
-        if found(unsafe { CredWriteW(&entry, 0) })? { Ok(()) } else { Err("Windows did not save the key.".into()) }
+        if found(unsafe { CredWriteW(&entry, 0) })? {
+            Ok(false)
+        } else {
+            Err("Windows did not save the key.".into())
+        }
     }
 
     fn delete(&self, account: &str, _: &AtomicBool) -> Outcome<()> {

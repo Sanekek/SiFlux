@@ -31,7 +31,7 @@ impl Store for System {
         key.map(|key| Secret::new(&key).map_err(|_| Trouble::from("The password store has no whole key.")))
             .transpose()
     }
-    fn write(&self, account: &str, label: &str, key: &Secret, stop: &AtomicBool) -> Outcome<()> {
+    fn write(&self, account: &str, label: &str, key: &Secret, stop: &AtomicBool) -> Outcome<bool> {
         Vault::open(stop).and_then(|mut vault| vault.write(account, label, key.expose())).map_err(explain)
     }
     fn delete(&self, account: &str, stop: &AtomicBool) -> Outcome<()> {
@@ -183,8 +183,11 @@ impl<'a> Vault<'a> {
     /// Looks without opening anything, so nobody is asked for a password.
     fn check(&mut self, account: &str) -> Result<Found> {
         let (open, locked) = self.search(account)?;
-        let saved = !open.is_empty() || !locked.is_empty();
-        Ok(Found { saved, plain: is_plain(&self.default()?) })
+        // An entry stays where it is when another keyring becomes the default.
+        let mut items = open.iter().chain(&locked).filter_map(|item| Some(item.rsplit_once('/')?.0));
+        let saved = items.clone().next().is_some();
+        let plain = items.any(is_plain) || is_plain(&self.default()?);
+        Ok(Found { saved, plain })
     }
 
     /// The entries for this key, opened.
@@ -242,10 +245,11 @@ impl<'a> Vault<'a> {
         }
     }
 
-    /// Replaces the entry that this key already has.
-    fn write(&mut self, account: &str, label: &str, key: &str) -> Result<()> {
+    /// Older entries go first, because the store would only replace one in the same keyring.
+    fn write(&mut self, account: &str, label: &str, key: &str) -> Result<bool> {
         let collection = self.collection()?;
         self.unlock(std::slice::from_ref(&collection))?;
+        self.delete(account)?;
         let session = self.session.clone();
         let answer = self.call(&collection, (COLLECTION, "CreateItem"), "a{sv}(oayays)b", |out| {
             out.array(8, |out| {
@@ -258,7 +262,8 @@ impl<'a> Vault<'a> {
         })?;
         let mut body = answer.body("oo")?;
         body.text()?;
-        self.ask(body.text()?).map(|_| ())
+        self.ask(body.text()?)?;
+        Ok(is_plain(&collection))
     }
 
     fn delete(&mut self, account: &str) -> Result<()> {

@@ -30,7 +30,10 @@ pub(super) const CODE_KEYS: [(&str, Shortcut); 7] = [
 ];
 
 pub(super) fn menu(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui, MenuItem<'_>)) {
-    let res = ui.button(name);
+    let label = ui.painter().layout_no_wrap(name.into(), FontId::monospace(13.), INK);
+    let size = (label.size() + vec2(16., 14.)).round();
+    let (rect, res) = ui.allocate_exact_size(size, Sense::click());
+    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));
     let id = Popup::default_response_id(&res);
     if res.hovered()
         && Popup::is_any_open(ui.ctx())
@@ -39,12 +42,15 @@ pub(super) fn menu(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui, MenuIt
     {
         Popup::open_id(ui.ctx(), id);
     }
-    if Popup::is_id_open(ui.ctx(), id) {
-        ui.painter().rect_filled(res.rect, 3., rgb(0x484a4e));
-        text(ui.painter(), res.rect.center(), Align2::CENTER_CENTER, name, 13., INK);
+    // On whole pixels, or its corners differ.
+    let rect = emath::GuiRounding::round_to_pixels(rect, ui.pixels_per_point());
+    if res.hovered() || res.has_focus() || Popup::is_id_open(ui.ctx(), id) {
+        ui.painter().rect_filled(rect, 3., rgb(0x393b3f));
     }
-    let x = res.rect.left() + 8.;
-    ui.painter().hline(x..=x + 7., res.rect.center().y + 8., Stroke::new(1_f32, MUTED));
+    let at = rect.center() - label.size() / 2.;
+    ui.painter().galley(at, label, INK);
+    let x = rect.left() + 8.;
+    ui.painter().hline(x..=x + 7., rect.center().y + 8., Stroke::new(1_f32, MUTED));
     show_menu(Popup::menu(&res), |ui| content(ui, &item));
 }
 
@@ -68,10 +74,7 @@ impl App {
         Ok(())
     }
     pub(super) fn menus(&mut self, ui: &mut Ui) {
-        ui.spacing_mut().item_spacing.x = 7.25;
-        ui.spacing_mut().button_padding = vec2(8., 7.);
-        ui.visuals_mut().widgets.open.weak_bg_fill = rgb(0x484a4e);
-        ui.visuals_mut().widgets.hovered.weak_bg_fill = rgb(0x484a4e);
+        ui.spacing_mut().item_spacing.x = 7.;
         for Menu { name, rows } in MENUS {
             menu(ui, name, |ui, item| rows(self, ui, item));
         }

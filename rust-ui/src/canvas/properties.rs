@@ -35,7 +35,8 @@ fn combo(ui: &mut Ui, r: Rect, shown: &str, options: &[&'static str]) -> Option<
             for &option in options {
                 let (rect, entry) = ui.allocate_exact_size(vec2(ui.available_width(), 29.), Sense::click());
                 if entry.hovered() || option == shown {
-                    ui.painter().rect_filled(rect, 0., rgb(0x484a4e));
+                    let fill = if entry.hovered() { crate::theme::HOT } else { rgb(0x2c2e33) };
+                    ui.painter().rect_filled(rect, 0., fill);
                 }
                 text(ui.painter(), rect.left_center() + vec2(10., 0.), Align2::LEFT_CENTER, option, 13., INK);
                 if entry.clicked() {

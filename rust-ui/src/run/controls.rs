@@ -97,7 +97,7 @@ pub(super) fn divider(ui: &mut Ui) {
 pub(super) fn row(ui: &mut Ui, label: &str, key: &str, color: Color32) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 25.), Sense::click());
     if response.hovered() || response.has_focus() {
-        fill_row(ui, rect, rgb(0x484a4e));
+        fill_row(ui, rect, HOT);
     }
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
     let rect = rect.shrink2(vec2(12., 0.));

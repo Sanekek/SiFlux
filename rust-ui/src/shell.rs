@@ -59,7 +59,7 @@ pub(crate) fn item(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool) -> b
         ui.allocate_exact_size(vec2(width, ITEM), if enabled { Sense::click() } else { Sense::hover() });
     let selected = enabled && (res.hovered() || res.has_focus());
     if selected {
-        fill_row(ui, r, rgb(0x484a4e));
+        fill_row(ui, r, HOT);
     }
     let (ink, dim) = match (selected, enabled) {
         (true, _) => (Color32::WHITE, rgb(0xc7c9cc)),

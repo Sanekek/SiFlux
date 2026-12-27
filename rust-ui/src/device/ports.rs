@@ -180,7 +180,7 @@ fn menu_row(
     let row = rect;
     let hot = enabled && res.hovered();
     if checked || hot {
-        theme::fill_row(ui, row, rgb(if hot { 0x484a4e } else { 0x313337 }));
+        theme::fill_row(ui, row, if hot { theme::HOT } else { rgb(0x313337) });
     }
     let mut right_edge = row.right() - 10.;
     if checked {

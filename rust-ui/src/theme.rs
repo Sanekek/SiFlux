@@ -221,6 +221,8 @@ pub fn choice<'a>(on: bool, label: impl IntoAtoms<'a>) -> Button<'a> {
     let button = Button::selectable(on, label);
     if on { button.fill(rgb(0x2c2e33)) } else { button }
 }
+/// The row under the pointer in menus and lists.
+pub const HOT: Color32 = rgb(0x1c3555);
 /// The corners of popups inside their line. Highlights at an edge follow them.
 const CORNER: u8 = 3;
 
@@ -302,7 +304,7 @@ pub fn option_row(ui: &mut Ui, on: bool, label: &str) -> Response {
     res.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, on, label.text()));
     let hot = res.hovered() || res.has_focus();
     if on || hot {
-        fill_row(ui, rect, rgb(if hot { 0x484a4e } else { 0x2c2e33 }));
+        fill_row(ui, rect, if hot { HOT } else { rgb(0x2c2e33) });
     }
     let color = if on || hot { Color32::WHITE } else { INK };
     ui.painter().galley(rect.left_center() + vec2(10., -label.size().y / 2.), label, color);

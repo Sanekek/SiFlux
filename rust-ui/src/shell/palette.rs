@@ -231,7 +231,7 @@ impl App {
                         continue;
                     }
                     if chosen {
-                        fill_row(ui, row, rgb(0x484a4e));
+                        fill_row(ui, row, HOT);
                     }
                     let font = FontId::monospace(13.);
                     let size = |text: &str| ui.painter().layout_no_wrap(text.into(), font.clone(), INK).size().x;

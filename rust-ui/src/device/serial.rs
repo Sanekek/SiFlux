@@ -422,8 +422,8 @@ impl Physical {
 
 pub(crate) struct QuickConnect {
     pub(crate) tty: String,
-    /// Only reads, for the assistant in the chat.
-    chat: bool,
+    /// Only reads, for an assistant.
+    asked: bool,
     hint: Option<&'static str>,
     handle: JoinHandle<std::result::Result<Review, String>>,
 }
@@ -459,7 +459,7 @@ impl App {
         self.dialog = Some(Dialog::SerialConnect(Box::new(Flow::new(ctx, baud, self.selected_port.clone()))));
     }
 
-    pub(crate) fn start_quick_serial(&mut self, ctx: &Context, port: Port, baud: u32, chat: bool) {
+    pub(crate) fn start_quick_serial(&mut self, ctx: &Context, port: Port, baud: u32, asked: bool) {
         let tty = port.tty.clone();
         let hint = serial_hint(self.board(), &port);
         let wake = ctx.clone();
@@ -470,11 +470,11 @@ impl App {
         }) {
             Ok(handle) => {
                 self.notice = format!("Connecting to /dev/{tty}…");
-                self.serial_connect = Some(QuickConnect { tty, chat, hint, handle });
+                self.serial_connect = Some(QuickConnect { tty, asked, hint, handle });
             }
             Err(error) => {
                 self.notice = format!("Could not connect. {error}");
-                self.chat_serial_failed(error.to_string());
+                self.asked_serial_failed(error.to_string());
             }
         }
     }
@@ -489,9 +489,9 @@ impl App {
             return;
         }
         let checked = pending.handle.join().unwrap_or_else(|_| Err("Device check failed.".into()));
-        if pending.chat {
-            if self.chat_reads() {
-                self.read_for_chat(ctx, checked);
+        if pending.asked {
+            if self.reads_board() {
+                self.read_for_assistant(ctx, checked);
             }
             return;
         }
@@ -522,12 +522,12 @@ impl App {
 
 impl App {
     /// Opens the port without a way to send anything, and shows no panel.
-    fn read_for_chat(&mut self, ctx: &Context, checked: std::result::Result<Review, String>) {
+    fn read_for_assistant(&mut self, ctx: &Context, checked: std::result::Result<Review, String>) {
         let session =
             checked.and_then(|review| Physical::start(review, false, ctx.clone()).map_err(|e| e.to_string()));
         match session {
             Ok(session) => self.monitor.set_physical(session),
-            Err(error) => self.chat_serial_failed(error),
+            Err(error) => self.asked_serial_failed(error),
         }
     }
 }

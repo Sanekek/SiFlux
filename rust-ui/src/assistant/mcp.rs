@@ -23,7 +23,8 @@ const CLIENT_INFO: &str = "io.modelcontextprotocol/clientInfo";
 const GUIDE: &str = "Works with the project open in the SiFlux window. Call get_project first; SiFlux asks the \
     user to allow access. Calculate voltages and currents with analyze_circuit. Change files and wiring with \
     change_project using that revision. The user sees every change in SiFlux and can undo it. Then build and \
-    simulate it with run_project, and fix what does not work. No files outside the project and no hardware.";
+    simulate it with run_project, and fix what does not work. If the \
+    user wants it on their real board, use upload_project; SiFlux asks them. No files outside the project.";
 
 /// Sends one call to the window and returns its answer.
 pub trait Link {
@@ -144,7 +145,7 @@ impl<L: Link> Server<L> {
                 let Some(name) = params["name"].as_str() else {
                     return Some(error(id, -32602, "Invalid params"));
                 };
-                if !["get_project", "analyze_circuit", "change_project", "run_project"].contains(&name) {
+                if !bridge::TOOLS.contains(&name) {
                     return Some(error(id, -32602, "Unknown tool"));
                 }
                 let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -246,7 +247,7 @@ mod tests {
         server.client = "Claude Desktop".into();
         assert!(server.handle(&json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
         let list = server.handle(&request(3, "tools/list", json!({}))).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 4);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 5);
         let call = server.handle(&request(4, "tools/call", json!({"name":"get_project"}))).unwrap();
         assert_eq!(call["result"]["structuredContent"], json!({"revision":"r"}));
         assert_eq!(call["result"]["isError"], false);

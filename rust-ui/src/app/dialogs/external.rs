@@ -2,7 +2,7 @@
 use super::Dialog;
 use crate::{
     App, Result,
-    assistant::bridge,
+    assistant::{bridge, uploads::Asker},
     theme::{self, AMBER, ChatIcon, GREEN, INK, MUTED, dialog_button, dialog_header, paint_chat_icon, text},
 };
 use eframe::egui::*;
@@ -122,7 +122,8 @@ impl App {
                     ui,
                     "You allow each app once. That lasts until it disconnects or another project opens. Its AI \
                      provider receives the project. It can change the project, and build and simulate it once \
-                     you trust it. It can't upload to a board. Only programs of your user account can connect.",
+                     you trust it. It asks before it uploads to a board. Only programs of your user account can \
+                     connect.",
                     MUTED,
                 );
                 let close = ui
@@ -138,9 +139,12 @@ impl App {
 
     fn external_clients(&mut self, ui: &mut Ui) {
         let asking = self.bridge.asks().map(|(connection, _)| connection);
-        let mut decided = None;
+        let (mut decided, mut end) = (None, None);
         for (connection, name) in &self.bridge.clients {
-            let (access, color) = if self.bridge.allowed(*connection) {
+            let uploads = self.agent.uploads.allowed(Asker::App(*connection));
+            let (access, color) = if uploads {
+                ("May upload", theme::TEAL)
+            } else if self.bridge.allowed(*connection) {
                 ("Allowed", GREEN)
             } else if self.bridge.denied.contains(connection) {
                 ("Declined", MUTED)
@@ -158,6 +162,12 @@ impl App {
                             }
                         }
                     } else {
+                        if uploads {
+                            let hint = format!("It has to ask again before it uploads to {}", self.board().name);
+                            if dialog_button(ui, "End", 56., false, INK).on_hover_text(hint).clicked() {
+                                end = Some(*connection);
+                            }
+                        }
                         ui.label(RichText::new(access).size(12.).color(color));
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -168,6 +178,9 @@ impl App {
         }
         if let Some((connection, allow)) = decided {
             self.decide_bridge(connection, allow);
+        }
+        if let Some(connection) = end {
+            self.end_uploads(Some(Asker::App(connection)));
         }
         // A client names itself with its first request.
         match self.bridge.connections().saturating_sub(self.bridge.clients.len()) {

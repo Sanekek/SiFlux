@@ -1,8 +1,8 @@
-//! Uploads to physical boards. Trust in a project never allows one. The user approves each, or lets the
-//! assistant in the chat go on with one board, see `assistant::uploads`.
+//! Uploads to physical boards. Trust in a project never allows one. The user approves each, or lets an
+//! assistant go on with one board, see `assistant::uploads`.
 use crate::{
     App, Dialog, Result,
-    assistant::uploads::Sent,
+    assistant::uploads::{Asker, Sent},
     device::ports::{HeaderIcon, Ports, action_button, friendly_bridge, modal_header, serial_hint, target_card},
     project::{After, Snapshot},
     theme::{INK, MUTED, PAPER, SEP, TEAL, rgb},
@@ -111,10 +111,10 @@ impl App {
         self.begin_snapshot(ctx, snapshot.map(|snapshot| Snapshot { after: After::Upload, ..snapshot }));
     }
 
-    /// Fails the upload that is on. One of the chat has its own place for the reason.
+    /// Fails the upload that is on. One that an assistant asked for has its own place for the reason.
     fn upload_failed(&mut self, message: String, unplugged: bool) {
-        self.chat_upload_failed(&message, unplugged);
-        self.agent.uploads.revoke();
+        self.asked_upload_failed(&message, unplugged);
+        self.agent.uploads.revoke(None);
         self.notice.clone_from(&message);
         self.upload = Some(InlineUpload::Failed(message));
     }
@@ -128,8 +128,8 @@ impl App {
     }
 
     pub(crate) fn start_device_check(&mut self, ctx: &Context, port: Port, firmware: Arc<Firmware>) {
-        let chat = self.agent.uploads.sending();
-        if !chat {
+        let asked = self.agent.uploads.sending();
+        if !asked {
             self.monitor.show = true;
             self.monitor.tab = 0;
         }
@@ -144,7 +144,7 @@ impl App {
         }) {
             Ok(handle) => {
                 self.notice = format!("Checking /dev/{}…", port.tty);
-                self.upload = Some(InlineUpload::Checking { port, chat, handle });
+                self.upload = Some(InlineUpload::Checking { port, asked, handle });
             }
             Err(error) => self.upload_failed(format!("Upload did not start. {error}"), false),
         }
@@ -153,12 +153,12 @@ impl App {
     pub(crate) fn start_upload_job(&mut self, ctx: &Context, review: Review, firmware: Arc<Firmware>) {
         let tty = review.target().0.tty.clone();
         let reconnects = review.may_reconnect();
-        let chat = self.agent.uploads.sending();
-        if !chat {
+        let asked = self.agent.uploads.sending();
+        if !asked {
             self.monitor.show = true;
             self.monitor.tab = 0;
         }
-        match Job::start(review, firmware, chat, ctx.clone()) {
+        match Job::start(review, firmware, asked, ctx.clone()) {
             Ok(job) => {
                 self.notice = format!("Uploading to /dev/{tty}…");
                 if reconnects {
@@ -209,14 +209,14 @@ impl App {
                     self.dialog = Some(Dialog::Upload(Box::new(Flow::Pick(Ports::load(ctx), None))));
                 }
             }
-            InlineUpload::Checking { port, chat, handle } => {
+            InlineUpload::Checking { port, asked, handle } => {
                 if !handle.is_finished() {
                     ctx.request_repaint_after(Duration::from_millis(50));
-                    self.upload = Some(InlineUpload::Checking { port, chat, handle });
+                    self.upload = Some(InlineUpload::Checking { port, asked, handle });
                     return;
                 }
-                if chat && !self.agent.uploads.sending() {
-                    // Another chat was opened meanwhile.
+                if asked && !self.agent.uploads.sending() {
+                    // It was stopped meanwhile.
                     return;
                 }
                 if self.stale() || self.monitor.source.is_none() {
@@ -248,7 +248,7 @@ impl App {
                         }
                     }
                     Err(message) => {
-                        if chat {
+                        if asked {
                             // The next attempt asks for the port.
                             self.selected_port = None;
                         }
@@ -305,17 +305,18 @@ impl App {
                     self.notice += &format!(" {start}.");
                 }
                 self.upload = Some(InlineUpload::Verified { tty, bytes, start });
-                if !self.agent.uploads.sending() && job.reconnects {
-                    // The connection that was allowed is gone.
-                    self.agent.uploads.revoke();
+                if job.reconnects {
+                    self.agent.uploads.board_restarted();
                 }
-                self.chat_uploaded(ctx, Sent { board, bytes, port, place, start, stopped: job.stopping });
+                self.asked_upload_done(ctx, Sent { board, bytes, port, place, start, stopped: job.stopping });
             }
             Outcome::NotStarted(reason) => {
                 self.upload_failed(format!("Upload did not start. {reason}"), false);
             }
             // The chat shows it, if it is there.
-            Outcome::Uncertain(_) if self.agent.uploads.sending() && self.panes.layout.right => {
+            Outcome::Uncertain(_)
+                if self.agent.uploads.asker() == Some(Asker::Chat) && self.panes.layout.right =>
+            {
                 self.upload_failed(self.notice.clone(), false);
             }
             outcome @ Outcome::Uncertain(_) => {
@@ -493,8 +494,8 @@ pub(crate) enum InlineUpload {
     Building(After),
     Checking {
         port: Port,
-        /// The assistant in the chat asked for it.
-        chat: bool,
+        /// An assistant asked for it.
+        asked: bool,
         handle: JoinHandle<Checked>,
     },
     Running {
@@ -511,8 +512,8 @@ pub(crate) enum InlineUpload {
 }
 
 pub(crate) enum Flow {
-    /// For an upload that the assistant asked for, whether the user allows the next ones too.
-    Pick(Ports, Option<bool>),
+    /// For an upload that an assistant asked for, who it is and whether the user allows the next ones too.
+    Pick(Ports, Option<(Asker, bool)>),
     Confirm {
         review: Box<Review>,
         checked: bool,
@@ -538,7 +539,7 @@ struct Done {
     outcome: Outcome,
     /// The one to keep selected.
     port: Option<Port>,
-    /// Where the board is connected, for an upload of the chat.
+    /// Where the board is connected, for an upload that an assistant asked for.
     place: Option<String>,
 }
 
@@ -563,7 +564,7 @@ impl Job {
         }
     }
 
-    fn start(review: Review, firmware: Arc<Firmware>, chat: bool, ctx: Context) -> Result<Self> {
+    fn start(review: Review, firmware: Arc<Firmware>, asked: bool, ctx: Context) -> Result<Self> {
         let board = review.board();
         let port = review.target().0.clone();
         let reconnects = review.may_reconnect();
@@ -587,7 +588,7 @@ impl Job {
             let port = after_upload(&before, board, restarted);
             let place = port
                 .as_ref()
-                .filter(|_| chat && verified)
+                .filter(|_| asked && verified)
                 .and_then(|port| if restarted { settled(port, from.as_deref()?) } else { attachment(port) });
             ctx.request_repaint();
             Done { outcome, port, place }
@@ -831,7 +832,7 @@ impl Flow {
                             })
                             .inner;
                     }
-                    Self::Pick(ports, chat) => {
+                    Self::Pick(ports, asked) => {
                         if escape {
                             return false;
                         }
@@ -852,10 +853,13 @@ impl Flow {
                         if let Some(port) = selected {
                             app.selected_port = Some(port);
                             app.on_board = true;
-                            match *chat {
-                                Some(keep) => {
-                                    if let Err(e) = app.begin_upload(ui.ctx(), keep, None) {
-                                        app.agent.status = e.to_string();
+                            match *asked {
+                                Some((asker, keep)) => {
+                                    if let Err(e) = app.begin_upload(ui.ctx(), asker, keep, None) {
+                                        match asker {
+                                            Asker::Chat => app.agent.status = e.to_string(),
+                                            Asker::App(_) => app.notice = e.to_string(),
+                                        }
                                     }
                                 }
                                 None => app.continue_upload_with_port(ui.ctx()),

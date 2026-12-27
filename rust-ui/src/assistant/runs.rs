@@ -146,7 +146,11 @@ impl App {
         let board = *board;
         // Its run would take the place of one that an app still has to hear about.
         self.collect_app_run();
-        let free = self.dialog.is_none() && !self.monitor.busy() && !self.upload_busy();
+        let free = self.dialog.is_none()
+            && !self.monitor.busy()
+            && !self.upload_busy()
+            && !self.agent.uploads.busy()
+            && !self.bridge.runs.uploading();
         let auto = &self.agent.auto;
         if free
             && (self.agent.counted || auto.on && auto.may_go_on())
@@ -162,6 +166,9 @@ impl App {
     pub fn start_agent_build(&mut self, ctx: &Context) -> Result<()> {
         if self.ai_disabled {
             return Err("AI features are disabled".into());
+        }
+        if self.agent.uploads.busy() || self.bridge.runs.uploading() {
+            return Err("Wait until the upload ends, or stop it.".into());
         }
         let (base, board, wish) = self.agent.build.clone().ok_or("Build request expired")?;
         if !self.finish_fields() || base != self.project || board != self.board() {
@@ -219,11 +226,8 @@ impl App {
             return;
         };
         if upload {
-            let refused = self.monitor.result["firmware_error"].as_str().unwrap_or("The build left no program.");
-            if !report.ok {
-                report.refuse_upload("The project has to build and run without an error first.");
-            } else if report.kind == Kind::Build && self.monitor.firmware.is_none() {
-                report.refuse_upload(refused);
+            if let Some(reason) = self.upload_refusal(&report) {
+                report.refuse_upload(&reason);
             } else {
                 // The next step belongs to the same try.
                 self.agent.counted = counted;

@@ -2,8 +2,8 @@
 //! speaks MCP on stdio and forwards tool calls over a private Unix socket in
 //! `$XDG_RUNTIME_DIR/siflux`. Only processes of the same user may connect. The
 //! user approves each connection before it can read or change the open project,
-//! and can undo every change. It can build and simulate a project that the user trusts, and touches no
-//! hardware.
+//! and can undo every change. It can build and simulate a project that the user trusts, and upload it to a
+//! board once the user allows that.
 mod runs;
 #[cfg_attr(not(target_os = "linux"), path = "bridge/unavailable.rs")]
 pub mod socket;
@@ -57,6 +57,10 @@ pub fn write_line(writer: &mut impl Write, value: &Value) -> io::Result<()> {
     writer.flush()
 }
 
+/// The tools, as `tools` describes them.
+pub const TOOLS: [&str; 5] = ["get_project", "analyze_circuit", "change_project", "run_project", UPLOAD];
+const UPLOAD: &str = "upload_project";
+
 /// Tools offered by `siflux mcp`. Every call goes to the open window.
 pub fn tools() -> Value {
     let mut change = api::schema(false);
@@ -104,11 +108,22 @@ pub fn tools() -> Value {
             they start: nobody presses buttons. The first call asks the user whether they trust the project. \
             The user sees every run and can stop it. A simulation proves nothing about a real board.",
          "inputSchema":{"type":"object","additionalProperties":false,"required":["revision","action"],
-            "properties":{"revision":revision,"action":{"type":"string","enum":["build","simulate"]},
+            "properties":{"revision":revision.clone(),"action":{"type":"string","enum":["build","simulate"]},
                 "seconds":{"type":"integer","minimum":1,"maximum":MOST_SECONDS,
                     "description":"How long to simulate. 10 without it. A sketch without wiring \
                         that uses only the LED of the board always gets a check of 4 simulated seconds."}}},
-         "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}
+         "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},
+        {"name":UPLOAD,"title":"Upload the open project to the real board",
+         "description":"Puts the program of the project open in SiFlux on the real board of the user. Use it only \
+            when the user wants the program there. SiFlux simulates the project first, checks the circuit for \
+            exceeded limits and builds it. Then the user has to allow the upload in the SiFlux window, unless \
+            they allowed this app to upload to this board already, so tell them to look there. Afterwards SiFlux \
+            reads for 10 seconds what the board prints and returns it. Write the rate in Serial.begin as a \
+            number. You see nothing else of the board, so ask the user what LEDs, motors or sensors do. The real \
+            parts must be wired as in the drawing. If it is not done yet, call it again with the same arguments.",
+         "inputSchema":{"type":"object","additionalProperties":false,"required":["revision"],
+            "properties":{"revision":revision}},
+         "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}}
     ])
 }
 
@@ -407,8 +422,8 @@ impl Question {
 const RULES: &str = "Give full replacements of changed existing firmware files only. AGENTS.md is read-only \
     guidance. Use empty arrays for unused fields, contact 0 and \
     action none. Use analyze_circuit for voltages, currents and limits instead of estimating them, also before you \
-    change wiring. After a change use run_project to see whether it works, and fix what does not. Uploads to a \
-    board stay with the user in SiFlux.";
+    change wiring. After a change use run_project to see whether it works, and fix what does not. Use upload_project \
+    only when the user wants the program on their real board and can_upload is true.";
 
 impl crate::App {
     /// Answers bridge calls on the UI thread. Runs only when a connection sent something.
@@ -460,7 +475,7 @@ impl crate::App {
                 Err(e) => Err(e),
             },
             "change_project" => self.bridge_change(&call.arguments, &call.client),
-            "run_project" => return self.bridge.runs.asked(call),
+            "run_project" | UPLOAD => return self.bridge.runs.asked(call),
             _ => Err("Unknown tool".into()),
         };
         match result {
@@ -479,6 +494,7 @@ impl crate::App {
         }
         let (mut data, wiring) = crate::assistant::context(&self.project, self.board())?;
         data["revision"] = json!(revision(&self.project, self.board()));
+        data["can_upload"] = json!(crate::assistant::uploads::possible(&self.project, self.board()).is_ok());
         let run = self.last_run();
         let mut cover = self.agent.hidden.cover(self.agent.keys.in_use().collect(), !self.agent.hides_secrets());
         cover.project(&mut data);
@@ -525,7 +541,8 @@ impl crate::App {
 
     fn bridge_change(&mut self, arguments: &Value, client: &str) -> Result<Value> {
         self.close_app_setup();
-        if self.dialog.is_some() || self.agent.busy() || self.monitor.busy() || self.upload_busy() {
+        let busy = self.monitor.busy() || self.upload_busy() || self.agent.uploads.busy();
+        if busy || self.dialog.is_some() || self.agent.busy() {
             return Err(
                 "SiFlux is busy with a dialog, another assistant, a run or an upload. Try again shortly.".into()
             );
@@ -582,7 +599,7 @@ mod tests {
     fn tools_describe_what_the_window_accepts() {
         let tools = tools();
         let names = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>();
-        assert_eq!(names, ["get_project", "analyze_circuit", "change_project", "run_project"]);
+        assert_eq!(names, TOOLS);
         let question = &tools[1]["inputSchema"];
         assert_eq!(question["required"], json!(["revision"]));
         let fields: Vec<_> = question["properties"].as_object().unwrap().keys().collect();

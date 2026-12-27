@@ -219,17 +219,17 @@ fn a_result_of_another_run_is_not_handed_over() {
     assert_eq!(report["ok"]["state"], "The build succeeded. Nothing was simulated.", "{report}");
 }
 
-fn call(app: &mut App, connection: u64, tool: &str, arguments: Value) -> Receiver<Value> {
+pub(super) fn call(app: &mut App, connection: u64, tool: &str, arguments: Value) -> Receiver<Value> {
     let (call, answer) = Call::new(connection, "Test Client".into(), tool.into(), arguments);
     app.bridge_call(call);
     answer
 }
 
-fn revision(app: &mut App, connection: u64) -> Value {
+pub(super) fn revision(app: &mut App, connection: u64) -> Value {
     call(app, connection, "get_project", json!({})).try_recv().unwrap()["ok"]["revision"].clone()
 }
 
-fn error(reply: &Receiver<Value>) -> String {
+pub(super) fn error(reply: &Receiver<Value>) -> String {
     reply.try_recv().expect("answered")["error"].as_str().expect("refused").to_owned()
 }
 

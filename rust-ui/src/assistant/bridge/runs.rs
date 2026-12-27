@@ -1,14 +1,23 @@
-//! Builds and simulations for external apps. An app gets the result as the answer to its call.
-use super::{Call, revision};
+//! Builds, simulations and uploads for external apps. An app gets the result as the answer to its call.
+use super::{Call, UPLOAD, revision};
 use crate::{
     App, Result,
-    assistant::{calculate, runs},
+    assistant::{
+        calculate,
+        hide::Cover,
+        runs::{self, Action},
+        uploads::{self, Asker, Need, STOPPED},
+    },
     project::After,
+    run::report::Report,
 };
-use eframe::egui::Context;
+use eframe::egui::{Context, UserAttentionType, ViewportCommand};
 use embedded_lab::{desktop, platform::limits_files};
 use serde_json::{Value, json};
-use std::{thread, time::Duration};
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
 
 pub const MOST_SECONDS: u64 = 60;
 /// A call that takes longer gets an answer, before the app gives up. Many do after a minute. It can ask again.
@@ -16,6 +25,9 @@ const PATIENCE: Duration = Duration::from_secs(50);
 const DECLINED: &str = "The user does not trust this project, so nothing was built. If they changed their mind, \
     they can build it in SiFlux once.";
 const CHANGED: &str = "The project changed since get_project. Read it again.";
+const REPLACED: &str = "Another run took the place of this one. Start it again.";
+const NO_RESULT: &str = "The run left no result. Ask the user to look at Output in SiFlux.";
+const SKIPPED: &str = "The user did not allow this upload. Do not ask for it again unless they tell you to.";
 
 /// What an app wants to run.
 #[derive(Clone, PartialEq)]
@@ -23,7 +35,7 @@ struct Wish {
     connection: u64,
     client: String,
     revision: String,
-    simulate: bool,
+    action: Action,
     seconds: u64,
 }
 
@@ -35,6 +47,11 @@ struct Finished {
 }
 
 impl Finished {
+    fn of(report: Report, graph: Option<Value>, cover: &mut Cover) -> Self {
+        let states = report.states.clone();
+        Self { data: report.shared(cover), end: states.zip(graph) }
+    }
+
     fn answer(self, call: Call) {
         let Self { mut data, end } = self;
         // Large circuits take seconds. Without a thread the call is dropped, and the connection reports that.
@@ -56,12 +73,14 @@ pub struct Runs {
     undecided: Option<(Wish, Option<Call>)>,
     /// The window about trust is open for it.
     window: bool,
-    /// The one that is on, with the call that waits for it.
+    /// The one that is on, with the call that waits for it. An upload includes the runs and checks before it.
     on: Option<(Wish, Option<Call>)>,
     /// Its number.
     number: u64,
+    /// Since when the user is asked about its upload.
+    pub(in crate::assistant) asks: Option<Instant>,
     /// The result of one whose call was answered before it ended.
-    done: Option<(Wish, Finished)>,
+    done: Option<(Wish, std::result::Result<Finished, String>)>,
     /// Connections that the user did not trust the project for. They are not asked about again.
     refused: Vec<u64>,
 }
@@ -97,14 +116,31 @@ impl Runs {
             && wish.connection == connection
         {
             *call = None;
+            if wish.action == Action::Upload {
+                (self.on, self.asks) = (None, None);
+            }
         }
+    }
+
+    fn upload(&self) -> Option<&Wish> {
+        self.on.as_ref().map(|(wish, _)| wish).filter(|wish| wish.action == Action::Upload)
+    }
+
+    /// Whether an app's upload is on, or what belongs to it. While the user is asked, others can go on.
+    pub fn uploading(&self) -> bool {
+        self.upload().is_some() && self.asks.is_none()
+    }
+
+    /// The app with an upload, and since when the user is asked about it.
+    pub fn upload_asks(&self) -> Option<(u64, &str, Option<Instant>)> {
+        self.upload().map(|wish| (wish.connection, wish.client.as_str(), self.asks))
     }
 }
 
 impl super::Bridge {
     /// Whether the run that is on is for an app.
     pub fn runs(&self) -> bool {
-        self.runs.on.is_some()
+        self.runs.on.is_some() && self.runs.asks.is_none()
     }
 }
 
@@ -116,16 +152,22 @@ impl App {
             self.decline_app_run();
         }
         self.collect_app_run();
+        self.poll_app_upload(ctx);
         let asks = self.bridge.runs.undecided.as_ref().filter(|_| !self.bridge.runs.window);
         if asks.is_some_and(|(wish, _)| wish.revision != revision(&self.project, self.board())) {
             self.lose_app_run();
         }
+        let state = if self.bridge.runs.asks.is_some() {
+            "The user has not answered yet whether to upload."
+        } else {
+            "Not done yet."
+        };
         for held in [&mut self.bridge.runs.on, &mut self.bridge.runs.undecided] {
             if let Some((_, call)) = held
                 && let Some(late) = call.take_if(|call| call.age() >= PATIENCE)
             {
-                late.ok(json!({"state":"Not done yet.",
-                    "next":"Call run_project again with the same arguments to wait for the result."}));
+                let next = format!("Call {} again with the same arguments to wait for the result.", late.tool);
+                late.ok(json!({"state":state,"next":next}));
             } else if let Some((_, Some(call))) = held {
                 ctx.request_repaint_after(PATIENCE.saturating_sub(call.age()));
             }
@@ -139,7 +181,10 @@ impl App {
                 }
             };
             if let Some((_, result)) = self.bridge.runs.done.take_if(|(done, _)| *done == wish) {
-                result.answer(call);
+                match result {
+                    Ok(result) => result.answer(call),
+                    Err(reason) => call.fail(reason),
+                }
                 continue;
             }
             let runs = &mut self.bridge.runs;
@@ -166,23 +211,151 @@ impl App {
 
     /// Hands over the result of a run that has ended.
     pub(crate) fn collect_app_run(&mut self) {
-        if !self.monitor.busy()
-            && let Some((wish, call)) = self.bridge.runs.on.take()
-        {
-            self.end_app_run(wish, call);
+        if !self.monitor.busy() && self.bridge.runs.on.is_some() && self.bridge.runs.upload().is_none() {
+            match self.app_report() {
+                Ok(report) => self.answer_app(report),
+                Err(reason) => {
+                    self.notice = "Ready".into();
+                    self.fail_app(reason);
+                }
+            }
+        }
+    }
+
+    /// What the run of an app did, once it has ended.
+    fn app_report(&self) -> std::result::Result<Report, &'static str> {
+        if self.monitor.number() != self.bridge.runs.number {
+            Err(REPLACED)
+        } else if self.monitor.was_cancelled() {
+            Err(STOPPED)
+        } else if self.stale() {
+            Err(CHANGED)
+        } else {
+            self.monitor.report().ok_or(NO_RESULT)
+        }
+    }
+
+    /// Whether this app waits for an upload of the project as it is now.
+    pub(in crate::assistant) fn app_asks_upload(&self, connection: u64) -> bool {
+        let wish = self.bridge.runs.upload();
+        wish.is_some_and(|wish| {
+            wish.connection == connection && wish.revision == revision(&self.project, self.board())
+        })
+    }
+
+    /// Goes on with the upload of an app, once the step before it has ended.
+    fn poll_app_upload(&mut self, ctx: &Context) {
+        let Some(wish) = self.bridge.runs.upload() else { return };
+        let connection = wish.connection;
+        if self.monitor.busy() || self.upload_busy() || self.agent.uploads.busy() {
+            return;
+        }
+        if !self.app_asks_upload(connection) {
+            return self.fail_app(CHANGED);
+        }
+        if self.bridge.runs.asks.is_some() {
+            // Another run can have taken the place of the program.
+            if self.ready_to_upload() || self.dialog.is_some() {
+                return;
+            }
+            self.bridge.runs.asks = None;
+        } else {
+            let mut report = match self.app_report() {
+                Ok(report) => report,
+                Err(reason) => return self.fail_app(reason),
+            };
+            if let Some(reason) = self.upload_refusal(&report) {
+                report.refuse_upload(&reason);
+                return self.answer_app(report);
+            }
+        }
+        self.advance_app_upload(ctx);
+    }
+
+    /// Does what is next before an upload, starts it, or asks the user.
+    fn advance_app_upload(&mut self, ctx: &Context) {
+        let Some(wish) = self.bridge.runs.upload() else { return };
+        let asker = Asker::App(wish.connection);
+        let started = match self.upload_need() {
+            _ if !self.trusts() => Err(CHANGED.into()),
+            Need::Simulation => self.start_app_run(ctx, true, runs::LENGTH),
+            Need::Build => self.start_app_run(ctx, false, runs::LENGTH),
+            Need::CircuitCheck => self.check_circuit(ctx, asker),
+            Need::Nothing => match self.may_upload(asker) {
+                Some(place) => self.begin_upload(ctx, asker, true, Some(place)),
+                None => {
+                    self.bridge.runs.asks = Some(Instant::now());
+                    // The user may be looking at the app.
+                    let attention = ViewportCommand::RequestUserAttention(UserAttentionType::Informational);
+                    ctx.send_viewport_cmd(attention);
+                    ctx.request_repaint();
+                    Ok(())
+                }
+            },
+        };
+        if let Err(e) = started {
+            self.fail_app(&e.to_string());
+        }
+    }
+
+    /// The user allows the upload that an app asks for, and with `keep` its next ones too.
+    pub(crate) fn allow_app_upload(&mut self, ctx: &Context, keep: bool) {
+        let Some((connection, ..)) = self.bridge.runs.upload_asks() else { return };
+        if let Err(e) = self.begin_upload(ctx, Asker::App(connection), keep, None) {
+            self.notice = e.to_string();
+        }
+    }
+
+    pub(crate) fn skip_app_upload(&mut self) {
+        self.fail_app(SKIPPED);
+    }
+
+    /// Stops the upload of an app, or the run or check before it.
+    pub(crate) fn stop_app_upload(&mut self) {
+        if self.agent.uploads.busy() {
+            self.stop_asked_upload();
+        } else {
+            self.cancel_run();
+        }
+    }
+
+    /// Ends what an app waits for without a result.
+    pub(in crate::assistant) fn fail_app(&mut self, reason: &str) {
+        self.bridge.runs.asks = None;
+        match self.bridge.runs.on.take() {
+            Some((_, Some(call))) => call.fail(reason),
+            // It hears that when it asks again.
+            Some((wish, None)) => self.bridge.runs.done = Some((wish, Err(reason.into()))),
+            None => {}
+        }
+    }
+
+    /// Gives an app the result that it waits for.
+    pub(in crate::assistant) fn answer_app(&mut self, report: Report) {
+        self.bridge.runs.asks = None;
+        let Some((wish, call)) = self.bridge.runs.on.take() else { return };
+        self.notice = format!("{} {} got the result.", report.short, wish.client);
+        let mut cover = self.agent.hidden.cover(self.agent.keys.in_use().collect(), !self.agent.hides_secrets());
+        self.project.shared_files().for_each(|(_, text)| cover.learn(text));
+        let result = Finished::of(report, self.project.graph.clone(), &mut cover);
+        match call {
+            Some(call) => result.answer(call),
+            None => self.bridge.runs.done = Some((wish, Ok(result))),
         }
     }
 
     fn app_wish(&self, call: &Call) -> Result<Wish> {
         let mut fields = self.current(&call.arguments)?;
-        let fields = fields.as_object_mut().ok_or("Give a revision and an action")?;
-        let action = fields.remove("action");
-        let simulate = match action.as_ref().and_then(Value::as_str) {
-            Some("build") => false,
-            Some("simulate") => true,
+        let fields = fields.as_object_mut().ok_or("Give a revision")?;
+        let upload = call.tool == UPLOAD;
+        let word = if upload { None } else { fields.remove("action") };
+        let action = match word.as_ref().and_then(Value::as_str) {
+            _ if upload => Action::Upload,
+            Some("build") => Action::Build,
+            Some("simulate") => Action::Simulate,
             _ => return Err("run_project takes the action build or simulate.".into()),
         };
-        let seconds = match fields.remove("seconds") {
+        let seconds = match if upload { None } else { fields.remove("seconds") } {
             None => runs::LENGTH,
             Some(seconds) => seconds
                 .as_u64()
@@ -190,10 +363,14 @@ impl App {
                 .ok_or_else(|| format!("seconds is a whole number from 1 to {MOST_SECONDS}."))?,
         };
         if let Some(name) = fields.keys().next() {
-            return Err(format!("run_project takes no {name}.").into());
+            return Err(format!("{} takes no {name}.", call.tool).into());
         }
         let board = self.board().id;
         desktop::check_build(board)?;
+        if upload {
+            uploads::possible(&self.project, self.board())?;
+        }
+        let simulate = action == Action::Simulate;
         if simulate && !desktop::can_simulate(board) {
             return Err("SiFlux has no simulator for this board. Use the action build.".into());
         }
@@ -201,12 +378,12 @@ impl App {
             return Err(crate::project::ESP_ADC_SIMULATION_LIMIT.into());
         }
         let revision = revision(&self.project, self.board());
-        Ok(Wish { connection: call.connection, client: call.client.clone(), revision, simulate, seconds })
+        Ok(Wish { connection: call.connection, client: call.client.clone(), revision, action, seconds })
     }
 
     fn check_app_run(&mut self) -> Result<()> {
         self.close_app_setup();
-        let asks = self.bridge.runs.undecided.is_some();
+        let asks = self.bridge.runs.undecided.is_some() || self.bridge.runs.on.is_some();
         if asks || self.dialog.is_some() || !self.agent.ready() || self.monitor.busy() || self.upload_busy() {
             return Err("SiFlux is busy with a dialog, a question to the user, another assistant, a run or an \
                 upload. Try again shortly."
@@ -229,7 +406,7 @@ impl App {
         if wish.revision != revision(&self.project, self.board()) {
             return self.lose_app_run();
         }
-        let snapshot = match runs::snapshot(&self.project, self.board(), wish.simulate) {
+        let snapshot = match runs::snapshot(&self.project, self.board(), self.simulates(wish.action)) {
             Ok(snapshot) => snapshot,
             Err(e) => {
                 self.notice = e.to_string();
@@ -266,53 +443,29 @@ impl App {
     pub(crate) fn run_for_app(&mut self, ctx: &Context) {
         self.bridge.runs.window = false;
         let Some((wish, call)) = self.bridge.runs.undecided.take() else { return };
-        self.keep_trust();
-        let length = Duration::from_secs(wish.seconds);
-        let started = runs::snapshot(&self.project, self.board(), wish.simulate)
-            .and_then(|snapshot| self.monitor.start_for_assistant(snapshot, length, ctx.clone()));
-        match started {
-            Ok(number) => {
-                let what = if wish.simulate { "simulates" } else { "builds" };
-                self.notice = format!("{} {what} your project.", wish.client);
-                self.bridge.runs.on = Some((wish, call));
-                self.bridge.runs.number = number;
-            }
-            Err(e) => {
-                if let Some(call) = call {
-                    call.fail(e.to_string());
-                }
-            }
+        let (action, seconds) = (wish.action, wish.seconds);
+        self.bridge.runs.on = Some((wish, call));
+        self.bridge.runs.asks = None;
+        if action == Action::Upload {
+            return self.advance_app_upload(ctx);
+        }
+        if let Err(e) = self.start_app_run(ctx, action == Action::Simulate, seconds) {
+            self.fail_app(&e.to_string());
         }
     }
 
-    fn end_app_run(&mut self, wish: Wish, call: Option<Call>) {
-        let refuse = |call: Option<Call>, message: &str| {
-            if let Some(call) = call {
-                call.fail(message);
-            }
-        };
-        self.notice = "Ready".into();
-        if self.monitor.number() != self.bridge.runs.number {
-            return refuse(call, "Another run took the place of this one. Start it again.");
+    fn start_app_run(&mut self, ctx: &Context, simulate: bool, seconds: u64) -> Result<()> {
+        self.keep_trust();
+        let snapshot = runs::snapshot(&self.project, self.board(), simulate)?;
+        let number = self.monitor.start_for_assistant(snapshot, Duration::from_secs(seconds), ctx.clone())?;
+        self.bridge.runs.number = number;
+        if seconds >= runs::LENGTH {
+            self.agent.uploads.ran = Some(number);
         }
-        if self.monitor.was_cancelled() {
-            return refuse(call, "The user stopped this run. Ask them before you start another one.");
+        if let Some((wish, _)) = &self.bridge.runs.on {
+            let what = if simulate { "simulates" } else { "builds" };
+            self.notice = format!("{} {what} your project.", wish.client);
         }
-        if self.stale() {
-            return refuse(call, "The project changed during the run. Read it again with get_project.");
-        }
-        let Some(report) = self.monitor.report() else {
-            return refuse(call, "The run left no result. Ask the user to look at Output in SiFlux.");
-        };
-        self.notice = format!("{} {} got the result.", report.short, wish.client);
-        let states = report.states.clone();
-        let mut cover = self.agent.hidden.cover(self.agent.keys.in_use().collect(), !self.agent.hides_secrets());
-        self.project.shared_files().for_each(|(_, text)| cover.learn(text));
-        let data = report.shared(&mut cover);
-        let result = Finished { data, end: states.zip(self.project.graph.clone()) };
-        match call {
-            Some(call) => result.answer(call),
-            None => self.bridge.runs.done = Some((wish, result)),
-        }
+        Ok(())
     }
 }

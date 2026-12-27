@@ -1,5 +1,6 @@
-//! Uploads that the assistant in the chat asks for. SiFlux first checks the program as far as it can. Then the
-//! user allows this one, or all of them until the board disconnects. External apps never get here.
+//! Uploads that assistants ask for, in the chat or in an external app. SiFlux first checks the program as far as
+//! it can. Then the user allows this one, or all of them until the board disconnects. Each assistant needs
+//! its own permission.
 use super::{calculate, runs::Action};
 use crate::{
     App, Dialog, Project, Result,
@@ -19,6 +20,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Tells an app about Stop.
+pub(super) const STOPPED: &str = "The user stopped this run. Ask them before you start another one.";
 /// How long SiFlux reads what the board prints.
 const READING: Duration = Duration::from_millis(if cfg!(test) { 1100 } else { 10_000 });
 /// The port has to open within this time.
@@ -30,8 +33,17 @@ pub const GUIDANCE: &str = "Action upload puts the program on the real board of 
 /// Limits that the circuit exceeds, and whether every state was checked.
 type Checked = std::result::Result<(Vec<String>, bool), String>;
 
-/// The board that the user lets the assistant upload to. Never saved.
+/// Who asks for uploads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asker {
+    Chat,
+    /// An external app, by its connection. The name that it reports proves nothing.
+    App(u64),
+}
+
+/// The board that the user lets an assistant upload to. Never saved.
 struct Allowed {
+    asker: Asker,
     port: Port,
     /// Its USB connection, which ends when the board is unplugged.
     place: String,
@@ -80,14 +92,14 @@ struct Reading {
 
 #[derive(Default)]
 pub struct Uploads {
-    allowed: Option<Allowed>,
-    step: Option<Step>,
+    allowed: Vec<Allowed>,
+    step: Option<(Asker, Step)>,
     proven: Option<Proven>,
-    /// The last run that the chat started. A shorter one of the user proves less.
+    /// The last full run for an assistant. A shorter one of the user proves less.
     pub(super) ran: Option<u64>,
-    /// The allowed board is gone.
+    /// The board that the chat was allowed to use is gone.
     pub unplugged: bool,
-    /// The run that is on belongs to an upload.
+    /// The run that is on belongs to an upload of the chat.
     pub(super) waits: bool,
 }
 
@@ -97,38 +109,66 @@ impl Uploads {
         self.step.is_some()
     }
 
-    /// Whether the assistant may upload again without asking.
-    pub fn allowed(&self) -> bool {
-        self.allowed.is_some() || matches!(self.step, Some(Step::Sending { keep: true, .. }))
+    /// Who asked for the one that is on.
+    pub(crate) fn asker(&self) -> Option<Asker> {
+        self.step.as_ref().map(|(asker, _)| *asker)
     }
 
-    /// Ends the permission. An upload that is on goes on, see [`App::end_uploads`].
-    pub(crate) fn revoke(&mut self) {
-        self.allowed = None;
-        if let Some(Step::Sending { keep, .. }) = &mut self.step {
+    /// Whether this assistant may upload again without asking.
+    pub fn allowed(&self, asker: Asker) -> bool {
+        self.held(asker).is_some()
+            || matches!(&self.step, Some((by, Step::Sending { keep: true, .. })) if *by == asker)
+    }
+
+    /// Whether an external app may upload without asking.
+    pub fn allowed_apps(&self) -> bool {
+        let app = |asker: Asker| asker != Asker::Chat;
+        self.allowed.iter().any(|allowed| app(allowed.asker))
+            || self.asker().is_some_and(|asker| app(asker) && self.allowed(asker))
+    }
+
+    /// The connection of the board that this assistant may upload to.
+    fn held(&self, asker: Asker) -> Option<&str> {
+        self.allowed.iter().find(|allowed| allowed.asker == asker).map(|allowed| allowed.place.as_str())
+    }
+
+    /// Ends the permission of one assistant, or of all. An upload that is on goes on, see [`App::end_uploads`].
+    pub(crate) fn revoke(&mut self, whose: Option<Asker>) {
+        let ends = |asker: Asker| whose.is_none_or(|whose| whose == asker);
+        self.allowed.retain(|allowed| !ends(allowed.asker));
+        if let Some((asker, Step::Sending { keep, .. })) = &mut self.step
+            && ends(*asker)
+        {
             *keep = false;
         }
     }
 
+    /// An upload restarted the board as a new USB connection, so nothing that was allowed fits any more.
+    pub(crate) fn board_restarted(&mut self) {
+        self.allowed.clear();
+    }
+
     /// The board left its USB port.
     pub(crate) fn board_left(&mut self) {
-        self.unplugged |= self.allowed.take().is_some();
+        self.unplugged |= self.held(Asker::Chat).is_some();
+        self.allowed.clear();
     }
 
-    /// A new chat. The permission is about the board and stays.
+    /// A new chat. The permission is about the board and stays, and so does what is known about the program.
     pub(super) fn reset(&mut self) {
-        (self.step, self.proven, self.ran, self.waits) = (None, None, None, false);
+        self.step.take_if(|(asker, _)| *asker == Asker::Chat);
+        self.waits = false;
     }
 
-    /// Whether the upload that is on is one of the chat.
+    /// Whether the upload that is on is one that an assistant asked for.
     pub(crate) fn sending(&self) -> bool {
-        matches!(self.step, Some(Step::Sending { .. }))
+        matches!(self.step, Some((_, Step::Sending { .. })))
     }
 
     /// Whether the board with this connection may get the upload that is on.
     pub(crate) fn covers(&self, place: Option<&str>) -> bool {
         match &self.step {
-            Some(Step::Sending { held: Some(held), .. }) => place == Some(held.as_str()),
+            Some((_, Step::Sending { held: Some(held), .. })) => place == Some(held.as_str()),
             _ => true,
         }
     }
@@ -160,7 +200,7 @@ fn rate(project: &Project) -> Option<u32> {
 }
 
 /// What is left to do before an upload.
-enum Need {
+pub(super) enum Need {
     Simulation,
     Build,
     CircuitCheck,
@@ -188,7 +228,18 @@ impl App {
         self.proven().is_some() && !self.monitor.busy() && self.monitor.firmware.is_some() && !self.stale()
     }
 
-    fn upload_need(&self) -> Need {
+    /// Why the program of this run can't go on the board.
+    pub(super) fn upload_refusal(&self, report: &Report) -> Option<String> {
+        if !report.ok {
+            return Some("The project has to build and run without an error first.".into());
+        }
+        let missing = report.kind == Kind::Build && self.monitor.firmware.is_none();
+        missing.then(|| {
+            self.monitor.result["firmware_error"].as_str().unwrap_or("The build left no program.").to_owned()
+        })
+    }
+
+    pub(super) fn upload_need(&self) -> Need {
         if self.ready_to_upload() {
             return Need::Nothing;
         }
@@ -224,33 +275,36 @@ impl App {
         }
         match self.upload_need() {
             Need::Simulation | Need::Build => self.run_for_chat(ctx),
-            Need::CircuitCheck => self.check_circuit(ctx),
-            Need::Nothing => {
-                self.check_permission();
-                let free = self.agent.auto.on && self.proven_fully();
-                let held = self.agent.uploads.allowed.as_ref().filter(|_| free);
-                match held.map(|allowed| allowed.place.clone()) {
-                    Some(place) => self.begin_upload(ctx, true, Some(place)),
-                    None => Ok(()),
-                }
+            Need::CircuitCheck => {
+                self.check_circuit(ctx, Asker::Chat)?;
+                self.agent.count();
+                self.agent.build = None;
+                Ok(())
             }
+            Need::Nothing => match self.may_upload(Asker::Chat).filter(|_| self.agent.auto.on) {
+                Some(place) => self.begin_upload(ctx, Asker::Chat, true, Some(place)),
+                None => Ok(()),
+            },
         }
     }
 
-    fn check_circuit(&mut self, ctx: &Context) -> Result<()> {
-        let Some(graph) = self.project.graph.clone() else {
-            self.prove(true);
-            return self.advance(ctx);
-        };
+    /// The connection of the board that this assistant may upload the program to without asking.
+    pub(super) fn may_upload(&mut self, asker: Asker) -> Option<String> {
+        self.check_permission();
+        self.agent.uploads.held(asker).filter(|_| self.proven_fully()).map(str::to_owned)
+    }
+
+    pub(super) fn check_circuit(&mut self, ctx: &Context, asker: Asker) -> Result<()> {
+        let graph = self.project.graph.clone();
         let wake = ctx.clone();
         let job = thread::Builder::new().name("circuit-check".into()).spawn(move || {
-            let limits = calculate::limits(&graph).map_err(|e| e.to_string());
+            // A project without wiring has nothing to check.
+            let limits = graph.map_or(Ok((vec![], true)), |graph| calculate::limits(&graph));
+            let limits = limits.map_err(|e| e.to_string());
             wake.request_repaint();
             limits
         })?;
-        self.agent.count();
-        self.agent.build = None;
-        self.agent.uploads.step = Some(Step::Circuit(job, Instant::now()));
+        self.agent.uploads.step = Some((asker, Step::Circuit(job, Instant::now())));
         Ok(())
     }
 
@@ -264,76 +318,114 @@ impl App {
     pub(crate) fn allow_upload(&mut self, ctx: &Context, keep: bool) -> Result<()> {
         self.agent.auto.restart();
         self.agent.counted = false;
-        self.begin_upload(ctx, keep, None)
+        self.begin_upload(ctx, Asker::Chat, keep, None)
     }
 
     /// Starts an upload that passed the checks: with a click of the user, or for the connection that they
     /// allowed before.
-    pub(crate) fn begin_upload(&mut self, ctx: &Context, keep: bool, held: Option<String>) -> Result<()> {
-        let (base, board, _) = self.agent.build.as_ref().ok_or("The request for an upload expired")?;
+    pub(crate) fn begin_upload(
+        &mut self,
+        ctx: &Context,
+        asker: Asker,
+        keep: bool,
+        held: Option<String>,
+    ) -> Result<()> {
         if self.ai_disabled {
             return Err("AI features are disabled".into());
         }
-        if *base != self.project || *board != self.board() || !self.finish_fields() {
-            self.agent.build = None;
+        let current = self.finish_fields()
+            && match asker {
+                Asker::Chat => {
+                    let (base, board, _) = self.agent.build.as_ref().ok_or("The request for an upload expired")?;
+                    *base == self.project && *board == self.board()
+                }
+                Asker::App(connection) => self.app_asks_upload(connection),
+            };
+        if !current {
+            if asker == Asker::Chat {
+                self.agent.build = None;
+            }
             return Err("The project changed. Ask the assistant again.".into());
         }
         possible(&self.project, self.board())?;
         let firmware = self.monitor.firmware.clone().filter(|_| self.ready_to_upload() && self.trusts());
         let firmware = firmware.ok_or("Build the project again before the upload.")?;
-        if self.upload_busy() || !self.agent.ready() {
+        let chat = asker == Asker::Chat;
+        if self.upload_busy() || self.agent.uploads.busy() || chat && !self.agent.ready() {
             return Err("Wait until the current request ends.".into());
         }
         // The port of an earlier choice does not count while the toolbar shows the simulator.
         let chosen = held.is_some() || self.on_board;
         let Some(port) = self.selected_port.clone().filter(|_| chosen) else {
-            self.dialog = Some(Dialog::Upload(Box::new(upload::Flow::Pick(Ports::load(ctx), Some(keep)))));
+            self.dialog =
+                Some(Dialog::Upload(Box::new(upload::Flow::Pick(Ports::load(ctx), Some((asker, keep))))));
             return Ok(());
         };
-        self.agent.count();
-        self.agent.build = None;
-        self.agent.status.clear();
+        if chat {
+            self.agent.count();
+            self.agent.build = None;
+            self.agent.status.clear();
+            self.agent.uploads.unplugged = false;
+        } else {
+            self.bridge.runs.asks = None;
+        }
         // An older session must not pass for what the new program prints.
         self.monitor.disconnect_physical();
         self.monitor.physical = None;
-        self.agent.uploads.allowed = None;
-        self.agent.uploads.unplugged = false;
-        self.agent.uploads.step = Some(Step::Sending { keep, held });
+        self.agent.uploads.revoke(Some(asker));
+        self.agent.uploads.step = Some((asker, Step::Sending { keep, held }));
         self.start_device_check(ctx, port, firmware);
         Ok(())
     }
 
     /// Ends the permission when the user picks another board, port or way to confirm.
     pub(super) fn check_permission(&mut self) {
-        let Some(allowed) = &self.agent.uploads.allowed else { return };
-        if allowed.board != self.board()
-            || self.selected_port.as_ref() != Some(&allowed.port)
-            || self.confirm_hardware
-        {
-            self.agent.uploads.allowed = None;
-        }
+        let (board, port, each) = (self.board(), &self.selected_port, self.confirm_hardware);
+        self.agent
+            .uploads
+            .allowed
+            .retain(|allowed| !each && allowed.board == board && port.as_ref() == Some(&allowed.port));
     }
 
-    /// The user takes the permission back. That also stops an upload that needs it and is not on the way yet.
-    pub(crate) fn end_uploads(&mut self) {
-        let held = matches!(self.agent.uploads.step, Some(Step::Sending { held: Some(_), .. }));
-        self.agent.uploads.revoke();
+    /// The user takes the permission of one assistant back, or of all. That also stops an upload that needs it
+    /// and is not on the way yet.
+    pub(crate) fn end_uploads(&mut self, whose: Option<Asker>) {
+        let held = matches!(&self.agent.uploads.step, Some((asker, Step::Sending { held: Some(_), .. }))
+            if whose.is_none_or(|whose| whose == *asker));
+        self.agent.uploads.revoke(whose);
         if held && !self.upload_runs() {
-            self.stop_chat_upload();
+            self.stop_asked_upload();
         }
     }
 
-    /// The upload of the chat failed or never started. The user has to allow the next one again.
-    pub(crate) fn chat_upload_failed(&mut self, reason: &str, unplugged: bool) {
-        if !self.agent.uploads.sending() {
-            return;
+    /// Ends what belongs to apps that are gone or may not use the project any more.
+    fn forget_lost_apps(&mut self) {
+        let lost = |asker: Asker| matches!(asker, Asker::App(connection) if !self.bridge.allowed(connection));
+        self.agent.uploads.allowed.retain(|allowed| !lost(allowed.asker));
+        if let Some(asker) = self.agent.uploads.asker().filter(|asker| lost(*asker)) {
+            self.agent.uploads.revoke(Some(asker));
+            // To stop in the middle would leave the board without a program.
+            if !self.upload_runs() {
+                self.stop_asked_upload();
+            }
         }
-        self.agent.uploads.step = None;
-        self.agent.uploads.unplugged = unplugged;
-        self.agent.counted = false;
+    }
+
+    /// The upload that an assistant asked for failed or never started. The user has to allow the next one again.
+    pub(crate) fn asked_upload_failed(&mut self, reason: &str, unplugged: bool) {
+        let Some((asker, _)) = self.agent.uploads.step.take_if(|(_, step)| matches!(step, Step::Sending { .. }))
+        else {
+            return;
+        };
         if unplugged {
             self.selected_port = None;
-        } else {
+        }
+        if asker != Asker::Chat {
+            return self.answer_app(Report::upload_failed(reason));
+        }
+        self.agent.uploads.unplugged = unplugged;
+        self.agent.counted = false;
+        if !unplugged {
             self.agent.status = reason.into();
         }
         self.agent.extra = Some((self.monitor.number(), Report::upload_failed(reason)));
@@ -341,8 +433,8 @@ impl App {
     }
 
     /// The program is on the board. Reads what it prints.
-    pub(crate) fn chat_uploaded(&mut self, ctx: &Context, sent: Sent) {
-        let Some(Step::Sending { keep, .. }) = self.agent.uploads.step.take() else { return };
+    pub(crate) fn asked_upload_done(&mut self, ctx: &Context, sent: Sent) {
+        let Some((asker, Step::Sending { keep, .. })) = self.agent.uploads.step.take() else { return };
         let Sent { board, bytes, port, place, start, stopped } = sent;
         let known = rate(&self.project);
         let baud = known.unwrap_or(if is_supported_baud(self.monitor.baud) { self.monitor.baud } else { 9600 });
@@ -361,11 +453,15 @@ impl App {
         let mut done = Uploaded { board: board.name, bytes, baud, serial: vec![], seconds: 0, error: None, notes };
         if stopped {
             done.error = Some("The user stopped it after the upload.".into());
-            self.chat_stopped(done);
+            self.upload_stopped(asker, done);
+            return;
+        }
+        if matches!(asker, Asker::App(connection) if !self.bridge.allowed(connection)) {
+            // Nobody waits for what the board prints.
             return;
         }
         if keep && let (Ok(port), Some(place)) = (port.clone(), place) {
-            self.agent.uploads.allowed = Some(Allowed { port, place, board });
+            self.agent.uploads.allowed.push(Allowed { asker, port, place, board });
         }
         match port {
             Ok(_) if self.confirm_hardware => {
@@ -374,34 +470,40 @@ impl App {
             Ok(port) => self.start_quick_serial(ctx, port, baud, true),
             Err(reason) => done.error = Some(reason.into()),
         }
-        self.agent.uploads.step = Some(Step::Reading(Reading { done, started: Instant::now(), since: None }));
+        let reading = Reading { done, started: Instant::now(), since: None };
+        self.agent.uploads.step = Some((asker, Step::Reading(reading)));
     }
 
-    /// Whether a serial session for the chat is still wanted.
-    pub(crate) fn chat_reads(&self) -> bool {
-        matches!(self.agent.uploads.step, Some(Step::Reading(_)))
+    /// Whether a serial session for an assistant is still wanted.
+    pub(crate) fn reads_board(&self) -> bool {
+        matches!(self.agent.uploads.step, Some((_, Step::Reading(_))))
     }
 
-    pub(crate) fn chat_serial_failed(&mut self, reason: String) {
-        if let Some(Step::Reading(reading)) = &mut self.agent.uploads.step {
+    pub(crate) fn asked_serial_failed(&mut self, reason: String) {
+        if let Some((_, Step::Reading(reading))) = &mut self.agent.uploads.step {
             reading.done.error = Some(reason);
         }
     }
 
     /// Ends what is on for an upload. The program may be on the board by then.
-    pub(crate) fn stop_chat_upload(&mut self) {
+    pub(crate) fn stop_asked_upload(&mut self) {
         match self.agent.uploads.step.take() {
             // Its outcome is still to come.
-            step @ Some(Step::Sending { .. }) if self.stop_active_upload() => self.agent.uploads.step = step,
+            step @ Some((_, Step::Sending { .. })) if self.stop_active_upload() => self.agent.uploads.step = step,
             None => {}
-            Some(step) => {
+            Some((asker, Step::Reading(reading))) => {
+                let done = self.read_board(reading);
+                self.upload_stopped(asker, done);
+            }
+            Some((asker, step)) => {
                 if matches!(step, Step::Sending { .. }) {
                     self.upload = None;
+                    if matches!(self.dialog, Some(Dialog::Upload(_))) {
+                        self.dialog = None;
+                    }
                 }
-                if let Step::Reading(reading) = step {
-                    let done = self.read_board(reading);
-                    self.chat_stopped(done);
-                    return;
+                if asker != Asker::Chat {
+                    return self.fail_app(STOPPED);
                 }
                 self.agent.counted = false;
                 self.agent.status = "Stopped".into();
@@ -410,7 +512,11 @@ impl App {
     }
 
     /// The user stopped, but the program is on the board. The assistant hears that with the next message.
-    fn chat_stopped(&mut self, done: Uploaded) {
+    fn upload_stopped(&mut self, asker: Asker, mut done: Uploaded) {
+        if asker != Asker::Chat {
+            done.notes.push("The user pressed Stop. Ask them before you upload again.".into());
+            return self.answer_app(Report::upload(done));
+        }
         let report = Report::upload(done);
         self.agent.counted = false;
         self.agent.status = format!("Stopped. {}", report.short);
@@ -430,28 +536,33 @@ impl App {
     }
 
     pub(super) fn poll_uploads(&mut self, ctx: &Context) {
+        self.forget_lost_apps();
         self.check_permission();
-        match self.agent.uploads.step.take() {
-            None => {}
-            Some(Step::Circuit(job, since)) => {
+        let Some((asker, step)) = self.agent.uploads.step.take() else { return };
+        match step {
+            Step::Circuit(job, since) => {
                 if !job.is_finished() {
                     ctx.request_repaint_after(Duration::from_millis(100));
-                    self.agent.uploads.step = Some(Step::Circuit(job, since));
+                    self.agent.uploads.step = Some((asker, Step::Circuit(job, since)));
                     return;
                 }
                 let found = job.join().unwrap_or_else(|_| Err("The check stopped unexpectedly.".into()));
-                self.circuit_checked(found, ctx);
+                self.circuit_checked(asker, found, ctx);
             }
-            Some(step @ Step::Sending { .. }) => {
+            step @ Step::Sending { .. } => {
                 if self.upload_busy() || matches!(self.dialog, Some(Dialog::Upload(_))) {
-                    self.agent.uploads.step = Some(step);
+                    self.agent.uploads.step = Some((asker, step));
+                } else if asker != Asker::Chat {
+                    self.fail_app(
+                        "The user did not confirm this upload, or the project changed. Nothing was uploaded.",
+                    );
                 } else {
                     // The user closed the window with the details, or changed the project.
                     self.agent.counted = false;
                     self.agent.status = "Nothing was uploaded.".into();
                 }
             }
-            Some(Step::Reading(mut reading)) => {
+            Step::Reading(mut reading) => {
                 let status = self.monitor.physical.as_ref().map(|port| port.status.clone());
                 match status {
                     Some(Status::Connected) => {
@@ -465,18 +576,25 @@ impl App {
                 }
                 if reading.done.error.is_none() && reading.since.is_none_or(|since| since.elapsed() < READING) {
                     ctx.request_repaint_after(Duration::from_millis(100));
-                    self.agent.uploads.step = Some(Step::Reading(reading));
+                    self.agent.uploads.step = Some((asker, Step::Reading(reading)));
                     return;
                 }
                 let report = Report::upload(self.read_board(reading));
-                self.deliver(report, ctx);
+                match asker {
+                    Asker::Chat => self.deliver(report, ctx),
+                    Asker::App(_) => self.answer_app(report),
+                }
             }
         }
     }
 
-    fn circuit_checked(&mut self, found: Checked, ctx: &Context) {
+    fn circuit_checked(&mut self, asker: Asker, found: Checked, ctx: &Context) {
         let report = matches!(self.upload_need(), Need::CircuitCheck).then(|| self.monitor.report()).flatten();
         let Some(mut report) = report else {
+            if asker != Asker::Chat {
+                // It finds out what is in the way when it goes on.
+                return;
+            }
             self.agent.counted = false;
             self.agent.status = "Stopped, because the project changed.".into();
             return;
@@ -484,6 +602,10 @@ impl App {
         let refused = match found {
             Ok((limits, complete)) if limits.is_empty() => {
                 self.prove(complete);
+                if asker != Asker::Chat {
+                    // It goes on in this frame, see `poll_app_upload`.
+                    return;
+                }
                 self.agent.build = Some((self.project.clone(), self.board(), Action::Upload));
                 self.go_on(ctx);
                 return;
@@ -492,14 +614,37 @@ impl App {
             Err(error) => format!("The circuit could not be checked. {error}"),
         };
         report.refuse_upload(&refused);
-        self.deliver(report, ctx);
+        match asker {
+            Asker::Chat => self.deliver(report, ctx),
+            Asker::App(_) => self.answer_app(report),
+        }
     }
 
-    /// What is on for an upload, for the box in the chat: its name, how long it takes already, the board and
+    /// What Allow and Once mean, for this assistant.
+    pub(crate) fn upload_hints(&self, who: &str) -> [String; 2] {
+        let name = self.board().name;
+        let port = self.selected_port.as_ref().filter(|_| self.on_board);
+        let place = port.map(|port| format!(" on /dev/{}", port.tty)).unwrap_or_default();
+        let reads = if self.confirm_hardware {
+            String::new()
+        } else {
+            format!(" After an upload, SiFlux reads for 10 seconds what the board prints and sends it to {who}.")
+        };
+        let risk = "SiFlux only knows the wiring in the drawing. If yours is different, parts can break.";
+        [
+            format!(
+                "Lets {who} upload this project to {name}{place} without asking. This ends when you unplug it, an upload fails, you change the board or open another project.{reads}\n\n{risk}"
+            ),
+            format!("Replaces the program on {name}{place} this time only.{reads}\n\n{risk}"),
+        ]
+    }
+
+    /// What is on for an upload: its name, how long it takes already, the board and
     /// the progress in percent.
     pub(crate) fn upload_activity(&self) -> Option<(&'static str, Duration, String, Option<u8>)> {
         let board = self.board().name;
-        Some(match self.agent.uploads.step.as_ref()? {
+        let (_, step) = self.agent.uploads.step.as_ref()?;
+        Some(match step {
             Step::Circuit(_, since) => ("Checking the circuit", since.elapsed(), board.into(), None),
             Step::Sending { .. } => {
                 let (percent, time) = self.upload_progress();

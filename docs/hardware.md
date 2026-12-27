@@ -1,8 +1,7 @@
 # Physical boards
 
-Only a person at the desktop can upload or open a port, or allow the assistant in the
-chat to [upload](assistant.md#uploads) to one board. External apps and the CLI cannot. Linux
-only.
+Only a person at the desktop can upload or open a port, or allow an assistant to
+[upload](assistant.md#uploads) to one board. The CLI cannot. Linux only.
 
 ## Rules the code enforces
 
@@ -22,15 +21,15 @@ only.
   The same approval lets the upload go on once, only with the expected device on the
   same USB port within 5 seconds. The review and the status line say so. Its port stays
   chosen if the board comes back there within 5 seconds after the upload.
-- What you allow the assistant belongs to one USB connection of one board and to the open
-  project. It is never saved. Each upload still gets its own review and an approval
+- What you allow belongs to one assistant, one USB connection of one board and the open
+  project. For an external app it also belongs to one connection of the app. It is never saved. Each upload still gets its own review and an approval
   that is used once, and goes ahead only if the board is still on that connection. After
   the restart of a board with built-in USB, the new connection counts, if it is on the same
   USB port.
 - The assistant's upload needs a build of the project as it is now, a simulation without
   an error where there is a simulator, and a circuit without an exceeded limit. That
-  simulation is one the chat started itself. SiFlux then opens the port to read only, and
-  external apps never get what the board printed.
+  simulation is one that SiFlux ran for an assistant. SiFlux then opens the port to read only,
+  and only the assistant that uploaded gets what the board printed.
 - A failure after the uploader starts leaves the flash state **uncertain**.
 
 **Preferences → Confirm before physical upload & serial** shows the target and

@@ -7,6 +7,7 @@ use crate::{
         keys::State,
         provider::{LEVELS, Provider},
         runs::{Action, NEXT_MESSAGE, reach},
+        uploads::Asker,
     },
     project::{Edit, store::chats::Build},
 };
@@ -568,7 +569,9 @@ impl App {
             let limit = auto.limit.map(|limit| format!(" of {limit}")).unwrap_or_default();
             let scope = format!("Try {}{limit}", auto.used);
             activity_box(ui, stage, self.monitor.build_elapsed().unwrap_or_default(), &scope, &[], None);
-        } else if let Some((stage, time, scope, percent)) = self.upload_activity() {
+        } else if self.agent.uploads.asker() == Some(Asker::Chat)
+            && let Some((stage, time, scope, percent)) = self.upload_activity()
+        {
             activity_box(ui, stage, time, &scope, &[], percent);
         }
         if !self.agent.status.is_empty() {
@@ -738,18 +741,7 @@ impl App {
             (false, true) => (format!("Upload to {name}?"), ""),
             (false, false) => (format!("Upload to {name}?"), "Allow lasts until you unplug it."),
         };
-        let port = self.selected_port.as_ref().filter(|_| self.on_board);
-        let place = port.map(|port| format!(" on /dev/{}", port.tty)).unwrap_or_default();
-        let reads = if self.confirm_hardware {
-            ""
-        } else {
-            " After an upload, SiFlux reads for 10 seconds what the board prints and sends it to the assistant."
-        };
-        let risk = "SiFlux only knows the wiring in the drawing. If yours is different, parts can break.";
-        let allow = format!(
-            "The assistant can upload this project to {name}{place} by itself. This ends when you unplug it, an upload fails, you change the board or open another project.{reads}\n\n{risk}"
-        );
-        let once = format!("Replaces the program on {name}{place} this time only.{reads}\n\n{risk}");
+        let [allow, once] = self.upload_hints("the assistant");
         let buttons: &[_] = match (gone, each) {
             (_, true) => &[("Upload", ChatBtnStyle::Primary, &once, false)],
             (true, false) => &[("Allow again", ChatBtnStyle::Primary, &allow, true)],
@@ -757,7 +749,8 @@ impl App {
                 &[("Allow", ChatBtnStyle::Primary, &allow, true), ("Once", ChatBtnStyle::Default, &once, false)]
             }
         };
-        let free = !self.monitor.busy() && !self.upload_busy() && self.dialog.is_none();
+        let free =
+            !self.monitor.busy() && !self.upload_busy() && !self.agent.uploads.busy() && self.dialog.is_none();
         let mut keep = None;
         let mut skip = false;
         ui.add_space(8.);
@@ -1310,7 +1303,7 @@ impl App {
                 55.
             };
             // The board that the assistant may upload to.
-            let allowed = (!chat && self.agent.uploads.allowed()).then(|| self.board().name);
+            let allowed = (!chat && self.agent.uploads.allowed(Asker::Chat)).then(|| self.board().name);
             let allowed = allowed.map(|name| name.strip_prefix("Arduino ").unwrap_or(name));
             let board_w = allowed.map_or(0., |name| {
                 if compact_auto {
@@ -1546,7 +1539,7 @@ impl App {
                         if self.agent.verifying() {
                             self.cancel_run();
                         } else if self.agent.uploads.busy() {
-                            self.stop_chat_upload();
+                            self.stop_asked_upload();
                         } else {
                             self.agent.cancel();
                         }
@@ -1598,7 +1591,7 @@ impl App {
                         button.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, true, name));
                         let hint = format!("The assistant may upload to {}. Click to end this.", self.board().name);
                         if button.on_hover_text(hint).clicked() {
-                            self.end_uploads();
+                            self.end_uploads(Some(Asker::Chat));
                         }
                     }
                 }

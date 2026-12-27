@@ -15,6 +15,63 @@ defaults:
   run:
     shell: bash
 jobs:
+  # Runs formatting and clippy in parallel with unit tests on Linux and Windows.
+  # macOS keeps clippy inside `checks` so we stay inside the 5-runner macOS cap.
+  lints:
+    name: lints (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: tests
+          save-if: false
+      - name: Fetch locked crates
+        run: |
+          rustc -Vv
+          cargo fetch --locked --offline --target "$(rustc --print host-tuple)" || \
+            cargo fetch --locked --target "$(rustc --print host-tuple)"
+      - name: Formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --all -- --check
+      - name: Lints
+        run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+
+  # Runs the release CLI build, docs, licenses and Python protocol tests in parallel
+  # with `checks`, and keeps release artifacts out of the shared debug rust-cache.
+  protocol_and_docs:
+    name: protocol & docs (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: tests-release
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Fetch locked crates
+        run: |
+          cargo fetch --locked --offline --target "$(rustc --print host-tuple)" || \
+            cargo fetch --locked --target "$(rustc --print host-tuple)"
+      - name: Protocol, installer and documentation tests
+        run: |
+          cargo build --release -p embedded-lab --locked --offline
+          python3 tools/check_docs.py
+          cargo fetch --locked --offline || cargo fetch --locked
+          python3 tools/licenses.py --check
+          python3 tests/repair.py
+          python3 tests/wiring.py
+          python3 tests/esp32_installer.py
+
   checks:
     name: checks (${{ matrix.system }})
     strategy:
@@ -27,19 +84,28 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      # Keeps compiled crates, but nothing of this workspace.
+      # Installs GNOME Keyring in the background while Rust builds and tests run.
+      - name: Start installing keyring packages
+        if: runner.os == 'Linux'
+        run: |
+          (
+            set +e
+            sudo apt-get install --yes --no-install-recommends gnome-keyring dbus-daemon dbus-bin
+            echo "$?" > "$RUNNER_TEMP/apt-status"
+          ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
+      # Keeps compiled crates, but nothing of this workspace. Only master writes the cache
+      # so PRs never waste time saving or evicting shared entries.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: tests
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Fetch locked crates
         run: |
           rustc -Vv
           cargo fetch --locked --offline --target "$(rustc --print host-tuple)" || \
             cargo fetch --locked --target "$(rustc --print host-tuple)"
-      - name: Formatting
-        if: runner.os == 'Linux'
-        run: cargo fmt --all -- --check
       - name: Lints
+        if: runner.os == 'macOS'
         run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
       # Builds isolate their tools with unshare, which Ubuntu's AppArmor default blocks.
       - name: Allow unprivileged user namespaces on this runner
@@ -52,21 +118,14 @@ jobs:
         timeout-minutes: 5
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
-            sudo apt-get install --yes --no-install-recommends gnome-keyring dbus-daemon dbus-bin
+            for _ in $(seq 240); do test -s "$RUNNER_TEMP/apt-status" && break; sleep 1; done
+            cat "$RUNNER_TEMP/apt.log"
+            test -s "$RUNNER_TEMP/apt-status" || { echo "::error::apt-get did not finish"; exit 1; }
+            test "$(cat "$RUNNER_TEMP/apt-status")" = 0 || exit 1
             python3 tests/key_store.py
           else
             cargo test -p siflux --locked --offline the_password_store_of_the_system -- --ignored
           fi
-      - name: Protocol, installer and documentation tests
-        if: runner.os == 'Linux'
-        run: |
-          cargo build --release -p embedded-lab --locked --offline
-          python3 tools/check_docs.py
-          cargo fetch --locked
-          python3 tools/licenses.py --check
-          python3 tests/repair.py
-          python3 tests/wiring.py
-          python3 tests/esp32_installer.py
       # Reuse the already-compiled siflux test binary for the 3 GUI AVR sketch tests so sketch
       # shards only have to compile embedded-lab. Any change to archive pins or installer code
       # misses the cache and exercises installs_from_arduino end-to-end on all three OSes.
@@ -196,14 +255,16 @@ jobs:
   passed:
     name: CI passed
     if: always()
-    needs: [checks, sketches]
+    needs: [lints, checks, protocol_and_docs, sketches]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Every job above succeeded
         env:
+          LINTS: ${{ needs.lints.result }}
           CHECKS: ${{ needs.checks.result }}
+          PROTOCOL_AND_DOCS: ${{ needs.protocol_and_docs.result }}
           SKETCHES: ${{ needs.sketches.result }}
         run: |
-          echo "checks: $CHECKS, sketches: $SKETCHES"
-          [ "$CHECKS" = success ] && [ "$SKETCHES" = success ]
+          echo "lints: $LINTS, checks: $CHECKS, protocol_and_docs: $PROTOCOL_AND_DOCS, sketches: $SKETCHES"
+          [ "$LINTS" = success ] && [ "$CHECKS" = success ] && [ "$PROTOCOL_AND_DOCS" = success ] && [ "$SKETCHES" = success ]

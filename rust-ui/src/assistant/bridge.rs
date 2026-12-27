@@ -462,7 +462,7 @@ impl crate::App {
         if text.len() as u64 > RESPONSE / 2 {
             return Err("The project exceeds the bridge limit of 2 MB.".into());
         }
-        if crate::assistant::sensitive(&text) {
+        if crate::assistant::sensitive(&text) || self.agent.keys.appear_in(&text) {
             return Err("The project may contain a credential or local path. Remove it in SiFlux first.".into());
         }
         Ok(data)

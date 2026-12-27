@@ -224,7 +224,22 @@ A pin cannot power a DC motor. Switch it with Relay contacts COM and NO, and kee
     Ok((data, wiring))
 }
 
+/// API keys of Anthropic, OpenRouter and Google. Only the start and a long rest with digits make a
+/// key, so that `task-or-event` is none. An escaped line break may stand right before it.
+fn has_api_key(text: &str) -> bool {
+    [("sk-ant-", 20), ("sk-or-", 20), ("AIza", 30)].iter().any(|(start, length)| {
+        text.match_indices(start).any(|(at, _)| {
+            let rest = text[at + start.len()..].bytes();
+            let rest: Vec<u8> = rest.take_while(|c| c.is_ascii_alphanumeric() || b"-_".contains(c)).collect();
+            rest.len() >= *length && rest.iter().any(u8::is_ascii_digit)
+        })
+    })
+}
+
 pub(crate) fn sensitive(text: &str) -> bool {
+    if has_api_key(text) {
+        return true;
+    }
     let lower = text.to_ascii_lowercase();
     const SENSITIVE: &[&str] = &[
         "/home/",
@@ -535,7 +550,7 @@ impl Agent {
             }
             omitted += 1;
         };
-        if sensitive(&prompt) {
+        if sensitive(&prompt) || self.keys.appear_in(&prompt) {
             return Err(
                 "Possible credential or local path. Remove it or use Chat only without project context.".into()
             );
@@ -980,6 +995,33 @@ mod tests {
             agent.prompt(&project, named("uno"), &"y".repeat(MAX_PROMPT)).is_err(),
             "an oversized request alone is refused"
         );
+    }
+
+    #[test]
+    fn api_keys_stay_out_of_prompts() {
+        let mut project = Project::new("Blink");
+        let mut agent = Agent::default();
+        let rest = "Ab3-dE_f".repeat(5);
+        for start in ["sk-ant-api03-", "sk-or-v1-", "AIza"] {
+            let key = format!("{start}{rest}");
+            for chat_only in [false, true] {
+                agent.chat_only = chat_only;
+                for text in [key.clone(), format!("Is this right?\n{key}\nThanks")] {
+                    assert!(agent.prompt(&project, named("uno"), &text).is_err(), "{text}");
+                }
+            }
+            agent.chat_only = false;
+            project.files.insert("timing.h".into(), format!("// {key}\n"));
+            assert!(agent.prompt(&project, named("uno"), "hello").is_err());
+            project.files.insert("timing.h".into(), String::new());
+        }
+        let harmless = "Use task-or-event-driven-code-without-delays, disk-ant-1, sk-ant-… or AIza keys?";
+        assert!(agent.prompt(&project, named("uno"), harmless).is_ok());
+        // A key of any shape that SiFlux uses itself.
+        assert!(agent.prompt(&project, named("uno"), "Try own-key-of-any-kind").is_ok());
+        agent.keys.hold(Provider::OpenAi, "own-key-of-any-kind");
+        assert!(agent.prompt(&project, named("uno"), "Try own-key-of-any-kind").is_err());
+        assert!(agent.prompt(&project, named("uno"), "hello").is_ok());
     }
 
     #[test]

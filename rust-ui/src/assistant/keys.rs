@@ -276,6 +276,16 @@ impl Keys {
         self.session.get(provider.id())
     }
 
+    /// Whether a text has one of the keys that are in use.
+    pub fn appear_in(&self, text: &str) -> bool {
+        self.session.values().any(|key| text.contains(key.expose()))
+    }
+
+    #[cfg(test)]
+    pub fn hold(&mut self, provider: Provider, key: &str) {
+        self.session.insert(provider.id(), Secret::new(key).unwrap());
+    }
+
     pub fn remembered(&self, provider: Provider) -> bool {
         self.remembered.contains(provider.id())
     }

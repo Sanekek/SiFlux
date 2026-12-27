@@ -13,7 +13,8 @@ passes the shared validation and your review.
 - **Agent** shares the board, all project files including unsaved text, the
   read-only `AGENTS.md`, wiring and completed chat turns. Library names and
   versions are shared, never library sources. The secret filter catches only
-  some secrets and host paths.
+  some secrets and host paths. It knows common API keys and every key that
+  SiFlux uses at that moment, also in Chat only.
 - **Chat only** shares no project data and allows no changes or runs. Switching
   modes keeps the conversation and applies from the next message. Chat only
   leaves out earlier Agent messages, because they can quote the project.

@@ -175,6 +175,47 @@ pub fn toggle(ui: &mut Ui, r: Rect, label: &str, on: bool) -> Response {
     text(ui.painter(), r.center(), Align2::CENTER_CENTER, label, 13., ink);
     res
 }
+/// Turns something on or off at once. The label is for screen readers.
+pub fn switch(ui: &mut Ui, r: Rect, label: &str, on: bool) -> Response {
+    let res = ui.interact(r, ui.id().with(label), Sense::click());
+    res.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), on, label));
+    let lit = res.hovered() || res.has_focus();
+    let (fill, knob) = match (on, lit && ui.is_enabled()) {
+        (true, false) => (rgb(0x3a5fae), INK),
+        (true, true) => (rgb(0x476fc4), INK),
+        (false, false) => (BORDER, ICON),
+        (false, true) => (rgb(0x46484c), MUTED),
+    };
+    let track = Rect::from_center_size(r.center(), vec2(28., 16.));
+    ui.painter().rect_filled(track, 8., fill);
+    let side = if on { 6. } else { -6. };
+    ui.painter().circle_filled(track.center() + vec2(side, 0.), 5.5, knob);
+    res
+}
+/// Options side by side that end at `right`, with the chosen one in blue. Returns the one that was clicked.
+/// The name is for screen readers.
+pub fn segments(ui: &mut Ui, right: Pos2, name: &str, options: &[&str], chosen: usize) -> Option<usize> {
+    const SIZE: Vec2 = vec2(58., 24.);
+    let all = Align2::RIGHT_CENTER.anchor_size(right, vec2(SIZE.x * options.len() as f32, SIZE.y));
+    let mut clicked = None;
+    for (index, option) in options.iter().enumerate() {
+        let place = Rect::from_min_size(all.min + vec2(SIZE.x * index as f32, 0.), SIZE);
+        let part = ui.interact(place, ui.id().with((name, index)), Sense::click());
+        let on = index == chosen;
+        let label = format!("{name}: {option}");
+        part.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, ui.is_enabled(), on, &label));
+        let (fill, ink) = match (on, ui.is_enabled() && (part.hovered() || part.has_focus())) {
+            (true, _) => (rgb(0x26324f), SIM),
+            (false, true) => (rgb(0x28292d), INK),
+            (false, false) => (Color32::TRANSPARENT, MUTED),
+        };
+        ui.painter().rect_filled(place, 2., fill);
+        text(ui.painter(), place.center(), Align2::CENTER_CENTER, option, 12., ink);
+        clicked = part.clicked().then_some(index).or(clicked);
+    }
+    ui.painter().rect_stroke(all, 2., Stroke::new(1_f32, BORDER), StrokeKind::Inside);
+    clicked
+}
 /// One of a few options side by side or in a list. The chosen one is only a little brighter.
 pub fn choice<'a>(on: bool, label: impl IntoAtoms<'a>) -> Button<'a> {
     let button = Button::selectable(on, label);
@@ -475,6 +516,8 @@ pub enum ChatIcon {
     History,
     Copy,
     Plug,
+    /// A real board.
+    Dot,
 }
 
 /// Brand icon size in the header button and in the taller menu rows.
@@ -583,6 +626,9 @@ pub fn paint_chat_icon(p: &Painter, center: Pos2, icon: ChatIcon, color: Color32
             let outline = [(-5., -3.), (5., -3.), (5., 0.5), (2.5, 3.5), (-2.5, 3.5), (-5., 0.5)];
             p.add(Shape::closed_line(outline.map(|(x, y)| center + vec2(x, y)).to_vec(), stroke));
             p.line_segment([center + vec2(0., 3.5), center + vec2(0., 7.)], stroke);
+        }
+        ChatIcon::Dot => {
+            p.circle_filled(center, 3., color);
         }
         ChatIcon::Refresh => {
             // Clockwise arc open at the upper right, ending in a solid arrowhead along its tangent.

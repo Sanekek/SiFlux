@@ -26,6 +26,8 @@ here.
 | Code helper | clangd 23.1.0 as an optional download, with a small client of our own | It knows C++ better than anything we could write. LSP crates need async or cover far more |
 | Code helper's project | A private copy that joins the sketch like Arduino does | clangd cannot read `.ino` files, and it never sees settings in the user's folder |
 | Trust | Stays while the user and assistants edit. Other programs, new libraries and another board ask again | Asking after each edit taught people to click it away, and an assistant that sees its results fixes its mistakes itself |
+| Uploads by assistants | Allowed by the user for one connected board and one assistant or app. Unplugging or a failure ends that | It can then test on the real board without a question each time. After unplugging, another board or other wiring may be there |
+| Questions of external apps | Each one can be turned off, for all apps at once. All are on at first | Apps choose their own names, so a list of trusted ones would promise too much. People who want no questions can have that |
 | Tools | Pinned, user-installed, never bundled | Reproducible and no redistribution duties yet |
 | Compiler setup | Written in Rust inside the app, from one list of pins per system | New users need no terminal, and every system shares the code |
 | Compilers of other families | A folder of their own in the tool folder, with a list of its archives. They use the Arduino CLI of the AVR compiler | Each can come and go alone. The list shows whether the tools fit this version |
@@ -39,7 +41,7 @@ here.
 | Providers | Official clients or the user's API key | Provider terms. See [assistant](assistant.md#provider-terms) |
 | API keys | The password store of the system, never a file. On Linux a small client of our own for its bus | A key beside the encrypted file protects nothing. Crates for that bus bring an async runtime or need a C library |
 | HTTP | In-house blocking client over rustls with ring | Vendor SDKs need async and a newer Rust |
-| MCP bridge | Off by default, Unix socket, approval per connection | The project denies listeners otherwise |
+| MCP bridge | Off by default, Unix socket, approval per connection unless the user turns that off | The project denies listeners otherwise |
 | Libraries | Read-only originals keyed by digest, copied on edit | Editing one project never changes another |
 | ZIP and OpenPGP | Small strict readers instead of crates | One fixed format each, less code to audit |
 | Catalog | Explicit downloads from one signed host | Fails closed if Arduino changes its key |

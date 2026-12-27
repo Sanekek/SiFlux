@@ -36,6 +36,24 @@ pub fn discover() -> Result<Inventory> {
     scan(Path::new("/sys"))
 }
 
+/// Where a port is connected right now, also if its serial number is its own. Connecting the board again
+/// changes it. `None` if the board is gone or another one took its place.
+pub fn attachment(port: &Port) -> Option<String> {
+    attachment_at(Path::new("/sys"), port)
+}
+
+fn attachment_at(sys: &Path, port: &Port) -> Option<String> {
+    let (now, usb, _) = connection(sys, port.tty.clone()).ok()?;
+    (now == *port).then(|| place(&usb).ok()).flatten()
+}
+
+/// The USB place and the number that Linux gave this connection.
+fn place(usb: &Path) -> Result<String> {
+    let number: u32 = std::str::from_utf8(&read(&usb.join("devnum"), 12)?)?.trim_end().parse()?;
+    let place = usb.file_name().and_then(|name| name.to_str()).ok_or("Missing USB location")?;
+    Ok(format!("{place}:{number}"))
+}
+
 fn scan(sys: &Path) -> Result<Inventory> {
     let mut inventory = Inventory::default();
     let mut candidates = Vec::new();
@@ -111,13 +129,8 @@ fn connection(sys: &Path, tty: String) -> Result<(Port, std::path::PathBuf, std:
         .ok()
         .and_then(|path| display_text(path.file_name()?.as_encoded_bytes()));
     let serial = read(&usb.join("serial"), 130).ok().and_then(|raw| display_text(&raw));
-    let connection = if serial.as_ref().is_some_and(|serial| serial.len() >= OWN_SERIAL) {
-        None
-    } else {
-        let number: u32 = std::str::from_utf8(&read(&usb.join("devnum"), 12)?)?.trim_end().parse()?;
-        let place = usb.file_name().and_then(|name| name.to_str()).ok_or("Missing USB location")?;
-        Some(format!("{place}:{number}"))
-    };
+    let connection =
+        if serial.as_ref().is_some_and(|serial| serial.len() >= OWN_SERIAL) { None } else { Some(place(usb)?) };
     if link.canonicalize()? != target {
         return Err("Port changed during discovery".into());
     }

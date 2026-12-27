@@ -165,7 +165,29 @@ fn each_text(value: &mut Value, change: &dyn Fn(&mut String)) {
     }
 }
 
-/// What the last build or simulation did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Build,
+    Simulation,
+    /// To a real board.
+    Upload,
+}
+
+/// An upload for an assistant, and what the board printed afterwards.
+pub struct Uploaded {
+    pub board: &'static str,
+    pub bytes: usize,
+    pub baud: u32,
+    pub serial: Vec<u8>,
+    /// How long SiFlux read.
+    pub seconds: u64,
+    /// Why it could not read, or not to the end.
+    pub error: Option<String>,
+    pub notes: Vec<String>,
+}
+
+/// What the last build, simulation or upload did.
+#[derive(Clone)]
 pub struct Report {
     /// Everything as it was. Assistants get [`Report::shared`].
     data: Value,
@@ -175,12 +197,14 @@ pub struct Report {
     pub states: Option<Case>,
     /// The same in a few words, for the user.
     pub short: String,
-    pub simulated: bool,
+    pub kind: Kind,
+    /// It ran without an error.
+    pub ok: bool,
 }
 
 /// What tells whether another try got any further.
 pub struct Outcome {
-    simulated: bool,
+    kind: Kind,
     error: String,
     /// Compiler messages without their places, which move with every edit, or the log if there are none.
     messages: Vec<String>,
@@ -203,7 +227,7 @@ impl Outcome {
         };
         // The last line can be cut anywhere.
         let whole = short.rfind('\n').map_or(short.as_str(), |end| &short[..end]);
-        (self.simulated, &self.error, &self.messages) == (other.simulated, &other.error, &other.messages)
+        (self.kind, &self.error, &self.messages) == (other.kind, &other.error, &other.messages)
             && short.is_empty() == long.is_empty()
             && long.starts_with(whole)
             && self.pins.len() == other.pins.len()
@@ -222,13 +246,48 @@ impl Report {
         };
         let messages = if self.messages.is_empty() { vec![text("log")] } else { self.messages.clone() };
         Outcome {
-            simulated: self.simulated,
+            kind: self.kind,
             error: text("error"),
             messages,
             serial: text("serial"),
             pins: self.data["pins"].as_array().into_iter().flatten().map(pin).collect(),
-            graph: graph.filter(|_| self.simulated).cloned(),
+            graph: graph.filter(|_| self.kind == Kind::Simulation).cloned(),
         }
+    }
+
+    /// The program is on the board.
+    pub fn upload(done: Uploaded) -> Self {
+        let Uploaded { board, bytes, baud, serial, seconds, error, notes } = done;
+        let mut data = json!({
+            "state":format!("SiFlux uploaded the program to the real {board}, and the uploader compared it. Then it read what the board printed."),
+            "bytes":bytes,"baud":baud,"seconds":seconds,"serial":String::from_utf8_lossy(&serial)});
+        let mut short = format!("Uploaded {bytes} bytes to {board}.");
+        short += &match &error {
+            Some(_) if seconds == 0 => " Serial was not read.".into(),
+            _ => format!(" Read Serial for {seconds} s."),
+        };
+        if let Some(error) = error {
+            data["serial_error"] = json!(error);
+        }
+        if !notes.is_empty() {
+            data["notes"] = json!(notes);
+        }
+        Self { data, messages: vec!["Uploaded".into()], states: None, short, kind: Kind::Upload, ok: true }
+    }
+
+    /// The upload did not start, or it is unknown what is on the board.
+    pub fn upload_failed(reason: &str) -> Self {
+        let data = json!({"state":"The upload to the real board failed. Only the user can allow another one.",
+            "error":reason});
+        let short = "The upload failed.".into();
+        Self { data, messages: vec![], states: None, short, kind: Kind::Upload, ok: false }
+    }
+
+    /// Says that this result stands in the way of the upload that the assistant asked for.
+    pub fn refuse_upload(&mut self, reason: &str) {
+        self.data["upload"] = json!(format!("Nothing was uploaded. {reason}"));
+        self.messages.push(reason.into());
+        self.short += " Nothing was uploaded.";
     }
 
     /// What an assistant gets: without passwords, keys and folders of this computer, and not too long.
@@ -285,12 +344,12 @@ impl Monitor {
                 1 => "The build failed with 1 error.".into(),
                 n => format!("The build failed with {n} errors."),
             };
-            return Some(Report { data, messages: said, states: None, short, simulated: false });
+            return Some(Report { data, messages: said, states: None, short, kind: Kind::Build, ok: false });
         }
         if !self.simulated {
             data["state"] = json!("The build succeeded. Nothing was simulated.");
             let short = "The build succeeded.".into();
-            return Some(Report { data, messages: said, states: None, short, simulated: false });
+            return Some(Report { data, messages: said, states: None, short, kind: Kind::Build, ok: true });
         }
         let measured = self.result["measurement"].as_object();
         let seconds = match (self.signals.tracks.is_empty(), measured) {
@@ -366,7 +425,7 @@ impl Monitor {
             );
         }
         let states = Some(self.signals.states()).filter(|states| !states.is_empty() && !self.touched);
-        Some(Report { data, messages: said, states, short, simulated: true })
+        Some(Report { data, messages: said, states, short, kind: Kind::Simulation, ok: error.is_none() })
     }
 }
 

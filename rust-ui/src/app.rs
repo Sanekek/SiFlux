@@ -95,6 +95,8 @@ pub struct App {
     pub project: Project,
     // Saved projects use the clean copy for both conflict checks and dirty state.
     pub saved: bool,
+    /// It began as a new project or example in SiFlux, not as files from elsewhere.
+    pub own: bool,
     pub clean: Project,
     /// Stamp of the project folder when it was the same as `clean`.
     pub disk: Option<u64>,
@@ -154,6 +156,7 @@ impl App {
             book,
             active: project.main(),
             saved: false,
+            own: true,
             clean: project.clone(),
             disk: None,
             disk_due: false,
@@ -389,7 +392,7 @@ impl App {
         self.catalog.cancel();
         self.last_wiring = None;
         self.debugger.clear();
-        self.saved = saved;
+        (self.saved, self.own) = (saved, false);
         self.clean = self.project.clone();
         if saved {
             self.clean.board = board;
@@ -400,6 +403,8 @@ impl App {
         self.reset_monitor(self.wiring);
         self.panes.reset_draft();
         self.agent.reset();
+        // What the user allowed was about the project before.
+        self.agent.uploads = Default::default();
         self.chats.project_opened(&self.project, saved);
         self.draft_due = None;
         self.notice = "Ready".into();
@@ -442,20 +447,23 @@ impl App {
         if self.ai_disabled {
             project.files.remove("AGENTS.md");
         }
-        self.ask_switch(project, false, matches!(kind, "Sketch" | "Circuit"));
+        let blank = matches!(kind, "Sketch" | "Circuit");
+        self.ask_switch(Switch { project, saved: false, own: true, blank });
     }
     pub fn choose(&mut self, p: Project, saved: bool) {
-        self.ask_switch(p, saved, false);
+        self.ask_switch(Switch { project: p, saved, own: false, blank: false });
     }
-    fn ask_switch(&mut self, project: Project, saved: bool, blank: bool) {
-        let to = Switch { project, saved, blank };
+    fn ask_switch(&mut self, to: Switch) {
         if self.dirty() { self.dialog = Some(Dialog::Replace(to, None)) } else { self.switch(to) }
     }
     /// Opens a project. A new, blank one also clears the chats of unsaved projects.
     fn switch(&mut self, to: Switch) {
         if let Err(e) = self.replace(to.project, to.saved) {
             self.notice = e.to_string();
-        } else if to.blank
+            return;
+        }
+        self.own = to.own;
+        if to.blank
             && let Err(e) = self.book.clear_unsaved_chats()
         {
             self.notice = format!("Some earlier chats could not be deleted. {e}");

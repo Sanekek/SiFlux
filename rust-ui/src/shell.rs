@@ -14,6 +14,7 @@ use crate::{
     run::{CIRCUIT, CircuitTab},
     theme::*,
 };
+pub(crate) use access::app_icon;
 use chat::*;
 use eframe::egui::*;
 use embedded_lab::desktop::{Board, Family};
@@ -661,8 +662,9 @@ impl App {
             self.undo();
         }
         const GAP: f32 = 50.;
-        const EXTERNAL: &str = "External apps on";
-        let external = self.bridge.listening().then(|| small(EXTERNAL, MUTED));
+        let (apps, color) =
+            if self.apps_may_upload() { ("External apps may upload", TEAL) } else { ("External apps on", MUTED) };
+        let external = self.bridge.listening().then(|| small(apps, color));
         let taken = width + external.as_ref().map_or(0., |label| label.size().x + GAP);
         let shown = self.view();
         let mut facts: Vec<_> = self.language.status().map(|status| status.to_string()).into_iter().collect();
@@ -685,7 +687,7 @@ impl App {
                     FontId::monospace(12.),
                     MUTED,
                 );
-                if link(ui, &p, from, EXTERNAL, MUTED, "See connected apps or turn this off") {
+                if link(ui, &p, from, apps, color, "See connected apps or turn this off") {
                     self.dialog = Some(Dialog::ExternalApps(Default::default()));
                 }
             }

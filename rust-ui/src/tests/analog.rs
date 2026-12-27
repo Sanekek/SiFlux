@@ -225,9 +225,12 @@ fn standalone_marker_is_validated_hidden_and_cannot_run_check() {
         reply["action"] = json!(action);
         assert_eq!(project.response(&reply.to_string(), false, true).unwrap().action, action);
     }
-    let mut check = answer();
-    check["action"] = json!("check");
-    assert!(project.response(&check.to_string(), false, true).is_err());
+    for action in ["check", "upload"] {
+        let mut reply = answer();
+        reply["action"] = json!(action);
+        assert!(project.response(&reply.to_string(), false, true).is_err());
+    }
+    assert!(crate::assistant::uploads::possible(&project, named("esp32")).is_err());
     let mut edit_marker = answer();
     edit_marker["files"] = json!([{"name": crate::project::STANDALONE_ANALOG, "text": "x"}]);
     assert!(project.response(&edit_marker.to_string(), false, true).is_err());
@@ -241,8 +244,11 @@ fn standalone_marker_is_validated_hidden_and_cannot_run_check() {
     let mut build = answer();
     build["action"] = json!("build");
     app.receive_agent(&build.to_string()).unwrap();
-    assert_eq!(matches!(app.agent.build, Some((_, ref board, false)) if board.id == "esp32"), BUILDS_ESP32);
-    app.agent.build = Some((app.project.clone(), app.board(), true));
+    assert_eq!(
+        matches!(app.agent.build, Some((_, ref board, Action::Build)) if board.id == "esp32"),
+        BUILDS_ESP32
+    );
+    app.agent.build = Some((app.project.clone(), app.board(), Action::Simulate));
     let error = app.start_agent_build(&ctx).unwrap_err().to_string();
     assert_eq!(error, crate::project::ESP_ADC_SIMULATION_LIMIT);
     assert!(!app.monitor.busy());

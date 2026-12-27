@@ -80,7 +80,7 @@ fn a_failed_build_reports_its_messages_and_hides_the_home_folder() {
     );
     let report = ran(None, "", json!({"error":"Compilation failed","log":log}));
     assert_eq!(report.short, "The build failed with 1 error.");
-    assert!(!report.simulated && report.states.is_none());
+    assert!(report.kind == Kind::Build && report.states.is_none());
     let message = &report.data["compiler"]["messages"][0];
     assert_eq!(message, "Untitled.ino:2:3: error: 'x' was not declared in this scope");
     let text = report.shared(&mut Hidden::default().cover(vec![], false)).to_string();
@@ -107,7 +107,7 @@ fn a_simulation_reports_serial_and_what_it_leaves_out() {
     );
     let report = ran(Some(batch), "ready\n", json!({"board":"uno","not_simulated":["The watchdog"]}));
     assert_eq!(report.short, "Simulated for 10.0 s.");
-    assert!(report.simulated);
+    assert_eq!(report.kind, Kind::Simulation);
     assert_eq!((&report.data["serial"], &report.data["seconds"]), (&json!("ready\n"), &json!(10.0)));
     assert_eq!(report.data["not_simulated"], json!(["The watchdog"]));
     assert_eq!(report.states.unwrap()["uno.D8"], "high");

@@ -23,10 +23,13 @@ mod session;
 mod shell;
 #[cfg(not(target_os = "linux"))]
 mod unavailable;
+#[cfg(target_os = "linux")]
+mod uploads;
 mod wiring;
 
 use crate::{
     App, Book, Dialog, Project,
+    assistant::runs::Action,
     device::{board_picker, upload},
     run::Monitor,
     setup, theme,
@@ -303,6 +306,23 @@ pub(super) fn dialog_click(app: &mut App, ctx: &Context, label: &str) {
         .find_map(|(s, r, _)| (s == label).then(|| r.center()))
         .unwrap_or_else(|| panic!("Missing dialog control {label}"));
     click(app, ctx, pos);
+}
+
+/// The × of a window, which is above everything else.
+fn close_button(app: &mut App, ctx: &Context) -> Pos2 {
+    frame(app, ctx, vec![]);
+    text_shapes(frame(app, ctx, vec![])).filter(|(text, ..)| text == "×").last().expect("no window").1.center()
+}
+
+fn close_window(app: &mut App, ctx: &Context) {
+    let close = close_button(app, ctx);
+    click(app, ctx, close);
+}
+
+/// Lets external apps connect, or not any more. The switch is beside the ×.
+fn click_switch(app: &mut App, ctx: &Context) {
+    let close = close_button(app, ctx);
+    click(app, ctx, close - vec2(36., 0.));
 }
 
 fn save_sketch(book: &Book, name: &str) {

@@ -182,7 +182,8 @@ request. **Trust and build** or **Trust and run** lasts: what you change
 yourself and what an [assistant](assistant.md#builds-and-simulations) changes keeps
 the trust, and assistants can then build and simulate without a click. Changes
 from other programs, new libraries and another board ask again. Only firmware
-enters the build, never `AGENTS.md`.
+enters the build, never `AGENTS.md`. External apps can build a new project
+[without the question](assistant.md#what-apps-may-do) if you allow that.
 
 On Linux (6.2 or newer, with Landlock) a build can read only the project, its
 libraries, the tools and system folders such as `/usr`, and it has no network. It

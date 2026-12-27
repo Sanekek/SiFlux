@@ -2,8 +2,8 @@
 //! speaks MCP on stdio and forwards tool calls over a private Unix socket in
 //! `$XDG_RUNTIME_DIR/siflux`. Only processes of the same user may connect. The
 //! user approves each connection before it can read or change the open project,
-//! and can undo every change. It can build and simulate a project that the user trusts, and touches no
-//! hardware.
+//! and can undo every change. It can build and simulate a project that the user trusts, and upload it to a
+//! board once the user allows that. The user can turn each of these questions off, see [`Rules`].
 mod runs;
 #[cfg_attr(not(target_os = "linux"), path = "bridge/unavailable.rs")]
 pub mod socket;
@@ -16,6 +16,7 @@ use crate::{
     assistant::{api, calculate},
 };
 use eframe::egui::Context;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use socket::{Socket, Stream};
 use std::{
@@ -36,7 +37,7 @@ pub const REQUEST: u64 = 2 * 1024 * 1024;
 pub const RESPONSE: u64 = 4 * 1024 * 1024;
 /// How long a call may wait for the user, for example to approve access.
 pub const WAIT: Duration = Duration::from_secs(170);
-const CONNECTIONS: usize = 2;
+pub const CONNECTIONS: usize = 2;
 
 /// Reads one newline-terminated line of at most `limit` bytes.
 pub fn read_line(reader: &mut impl BufRead, limit: u64) -> io::Result<Option<Vec<u8>>> {
@@ -56,6 +57,10 @@ pub fn write_line(writer: &mut impl Write, value: &Value) -> io::Result<()> {
     writer.write_all(&line)?;
     writer.flush()
 }
+
+/// The tools, as `tools` describes them.
+pub const TOOLS: [&str; 5] = ["get_project", "analyze_circuit", "change_project", "run_project", UPLOAD];
+const UPLOAD: &str = "upload_project";
 
 /// Tools offered by `siflux mcp`. Every call goes to the open window.
 pub fn tools() -> Value {
@@ -77,7 +82,7 @@ pub fn tools() -> Value {
     json!([
         {"name":"get_project","title":"Read the open SiFlux project",
          "description":"Returns the board, firmware files, wiring, part library, editing rules and the revision \
-            of the project open in SiFlux. The first call of a connection asks the user in SiFlux for permission.",
+            of the project open in SiFlux. The first call of a connection may ask the user in SiFlux for permission.",
          "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
          "annotations":{"readOnlyHint":true,"openWorldHint":false}},
         {"name":"analyze_circuit","title":"Calculate the open circuit",
@@ -101,14 +106,25 @@ pub fn tools() -> Value {
          "description":"Compiles the project open in SiFlux and, with action simulate, runs it in a simulator \
             for some seconds. Returns compiler messages, serial output, what the pins and parts did and the \
             calculated circuit at the end. Use it after your changes to see whether they work. Parts stay as \
-            they start: nobody presses buttons. The first call asks the user whether they trust the project. \
+            they start: nobody presses buttons. The first call may ask the user whether they trust the project. \
             The user sees every run and can stop it. A simulation proves nothing about a real board.",
          "inputSchema":{"type":"object","additionalProperties":false,"required":["revision","action"],
-            "properties":{"revision":revision,"action":{"type":"string","enum":["build","simulate"]},
+            "properties":{"revision":revision.clone(),"action":{"type":"string","enum":["build","simulate"]},
                 "seconds":{"type":"integer","minimum":1,"maximum":MOST_SECONDS,
                     "description":"How long to simulate. 10 without it. A sketch without wiring \
                         that uses only the LED of the board always gets a check of 4 simulated seconds."}}},
-         "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}
+         "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},
+        {"name":UPLOAD,"title":"Upload the open project to the real board",
+         "description":"Puts the program of the project open in SiFlux on the real board of the user. Use it only \
+            when the user wants the program there. SiFlux simulates the project first, checks the circuit for \
+            exceeded limits and builds it. Then the user has to allow the upload in the SiFlux window, unless \
+            they turned that question off, so tell them to look there. Afterwards SiFlux \
+            reads for 10 seconds what the board prints and returns it. Write the rate in Serial.begin as a \
+            number. You see nothing else of the board, so ask the user what LEDs, motors or sensors do. The real \
+            parts must be wired as in the drawing. If it is not done yet, call it again with the same arguments.",
+         "inputSchema":{"type":"object","additionalProperties":false,"required":["revision"],
+            "properties":{"revision":revision}},
+         "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}}
     ])
 }
 
@@ -201,10 +217,25 @@ struct Listener {
     accept: JoinHandle<()>,
 }
 
+/// What the user lets every external app do without a question.
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Rules {
+    /// Read and change the open project.
+    pub edit: bool,
+    /// Build projects that were made here. Others still need the trust of the user first.
+    pub build: bool,
+    /// Upload to the board that the user chose.
+    pub upload: bool,
+}
+
 #[derive(Default)]
 pub struct Bridge {
     /// The user turned the bridge on.
     pub enabled: bool,
+    pub rules: Rules,
+    /// The last upload failed, or one of an app was stopped, so the user has to click before the next one.
+    pub wary: bool,
     pub error: Option<String>,
     listener: Option<Listener>,
     events: Option<Receiver<Event>>,
@@ -216,6 +247,8 @@ pub struct Bridge {
     /// The connection that the bar below the header asks about, until the user decides or it closes.
     pub asking: Option<u64>,
     pub parked: Vec<Call>,
+    /// Calls that wait until the user lets go of a part.
+    held: Vec<Call>,
     pub runs: Runs,
     #[cfg(test)]
     pub runtime: Option<std::path::PathBuf>,
@@ -314,7 +347,8 @@ impl Bridge {
             }
         }
         self.events = None;
-        for call in self.parked.drain(..).chain(std::mem::take(&mut self.runs).calls()) {
+        let waiting = self.parked.drain(..).chain(self.held.drain(..));
+        for call in waiting.chain(std::mem::take(&mut self.runs).calls()) {
             call.fail("External apps were turned off in SiFlux.");
         }
         self.clients.clear();
@@ -355,6 +389,7 @@ impl Bridge {
         self.approved.retain(|id| *id != connection);
         self.denied.retain(|id| *id != connection);
         self.parked.retain(|c| c.connection != connection);
+        self.held.retain(|c| c.connection != connection);
         self.runs.closed(connection);
         if self.asking == Some(connection) {
             self.asking = None;
@@ -407,22 +442,26 @@ impl Question {
 const RULES: &str = "Give full replacements of changed existing firmware files only. AGENTS.md is read-only \
     guidance. Use empty arrays for unused fields, contact 0 and \
     action none. Use analyze_circuit for voltages, currents and limits instead of estimating them, also before you \
-    change wiring. After a change use run_project to see whether it works, and fix what does not. Uploads to a \
-    board stay with the user in SiFlux.";
+    change wiring. After a change use run_project to see whether it works, and fix what does not. Use upload_project \
+    only when the user wants the program on their real board and can_upload is true.";
 
 impl crate::App {
     /// Answers bridge calls on the UI thread. Runs only when a connection sent something.
     pub fn poll_bridge(&mut self, ctx: &Context) {
         self.bridge.ensure(!self.ai_disabled, ctx);
-        // A part that the user moves would jump back.
-        while !self.canvas.holds(ctx)
-            && let Some(event) = self.bridge.next()
-        {
+        while let Some(event) = self.bridge.next() {
             match event {
                 Event::Closed(connection) => self.bridge.closed(connection),
-                Event::Call(call) => self.bridge_call(call),
+                Event::Call(call) => self.bridge.held.push(call),
             }
         }
+        // A part that the user moves would jump back.
+        if !self.canvas.holds(ctx) {
+            for call in std::mem::take(&mut self.bridge.held) {
+                self.bridge_call(call);
+            }
+        }
+        self.forget_lost_apps();
         self.poll_app_runs(ctx);
         self.bridge.parked.retain(|call| !call.expired());
         if self.bridge.asking.is_none() {
@@ -440,6 +479,40 @@ impl crate::App {
         }
     }
 
+    /// Changes what external apps may do without a question. What is not allowed any more ends at once. Builds
+    /// and uploads that wait for an answer go on once no window is open.
+    pub fn set_app_rules(&mut self, rules: Rules) -> Result<()> {
+        let old = std::mem::replace(&mut self.bridge.rules, rules);
+        if let Err(error) = self.save_preferences() {
+            self.bridge.rules = old;
+            return Err(error);
+        }
+        match (old.edit, rules.edit) {
+            (false, true) => {
+                self.bridge.denied.clear();
+                self.bridge.asking = None;
+                while let Some(call) = self.bridge.parked.first() {
+                    self.decide_bridge(call.connection, true);
+                }
+            }
+            (true, false) => {
+                self.bridge.approved.clear();
+                self.forget_lost_apps();
+            }
+            _ => {}
+        }
+        if rules.build && !old.build {
+            self.bridge.runs.forget_refusals();
+        }
+        if rules.upload != old.upload {
+            if !rules.upload {
+                self.end_app_uploads();
+            }
+            self.bridge.wary = false;
+        }
+        Ok(())
+    }
+
     pub fn bridge_call(&mut self, call: Call) {
         if self.ai_disabled {
             return call.fail("AI features are disabled in SiFlux.");
@@ -450,8 +523,11 @@ impl crate::App {
             return call.fail("Access declined in SiFlux. Reconnect the MCP client to ask again.");
         }
         if !self.bridge.allowed(call.connection) {
-            // One app after the other is asked about; see poll_bridge.
-            return self.bridge.parked.push(call);
+            if !self.bridge.rules.edit {
+                // One app after the other is asked about; see poll_bridge.
+                return self.bridge.parked.push(call);
+            }
+            self.bridge.approved.push(call.connection);
         }
         let result = match call.tool.as_str() {
             "get_project" => self.bridge_project(),
@@ -460,7 +536,7 @@ impl crate::App {
                 Err(e) => Err(e),
             },
             "change_project" => self.bridge_change(&call.arguments, &call.client),
-            "run_project" => return self.bridge.runs.asked(call),
+            "run_project" | UPLOAD => return self.bridge.runs.asked(call),
             _ => Err("Unknown tool".into()),
         };
         match result {
@@ -479,6 +555,7 @@ impl crate::App {
         }
         let (mut data, wiring) = crate::assistant::context(&self.project, self.board())?;
         data["revision"] = json!(revision(&self.project, self.board()));
+        data["can_upload"] = json!(crate::assistant::uploads::possible(&self.project, self.board()).is_ok());
         let run = self.last_run();
         let mut cover = self.agent.hidden.cover(self.agent.keys.in_use().collect(), !self.agent.hides_secrets());
         cover.project(&mut data);
@@ -525,7 +602,8 @@ impl crate::App {
 
     fn bridge_change(&mut self, arguments: &Value, client: &str) -> Result<Value> {
         self.close_app_setup();
-        if self.dialog.is_some() || self.agent.busy() || self.monitor.busy() || self.upload_busy() {
+        let busy = self.monitor.busy() || self.upload_busy() || self.agent.uploads.busy();
+        if busy || self.dialog.is_some() || self.agent.busy() {
             return Err(
                 "SiFlux is busy with a dialog, another assistant, a run or an upload. Try again shortly.".into()
             );
@@ -582,7 +660,7 @@ mod tests {
     fn tools_describe_what_the_window_accepts() {
         let tools = tools();
         let names = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>();
-        assert_eq!(names, ["get_project", "analyze_circuit", "change_project", "run_project"]);
+        assert_eq!(names, TOOLS);
         let question = &tools[1]["inputSchema"];
         assert_eq!(question["required"], json!(["revision"]));
         let fields: Vec<_> = question["properties"].as_object().unwrap().keys().collect();

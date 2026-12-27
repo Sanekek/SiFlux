@@ -1,6 +1,8 @@
-//! Operator-only physical upload flow. Build trust never grants device consent.
+//! Uploads to physical boards. Trust in a project never allows one. The user approves each, or lets an
+//! assistant go on with one board, see `assistant::uploads`.
 use crate::{
     App, Dialog, Result,
+    assistant::uploads::{Asker, Sent},
     device::ports::{HeaderIcon, Ports, action_button, friendly_bridge, modal_header, serial_hint, target_card},
     project::{After, Snapshot},
     theme::{INK, MUTED, PAPER, SEP, TEAL, rgb},
@@ -9,9 +11,10 @@ use eframe::egui::*;
 use embedded_lab::desktop::{
     Board,
     ports::{
-        Port,
+        Port, attachment,
         upload::{
             Decision, Firmware, Interrupted, Outcome, Progress, Review, Upload, after_upload, recover_upload,
+            settled,
         },
     },
 };
@@ -61,6 +64,11 @@ impl App {
         )
     }
 
+    /// Whether the uploader works on a board.
+    pub(crate) fn upload_runs(&self) -> bool {
+        matches!(self.upload, Some(InlineUpload::Running { .. }))
+    }
+
     pub(crate) fn stop_active_upload(&mut self) -> bool {
         if let Some(InlineUpload::Running { job, .. }) = &mut self.upload {
             job.stop();
@@ -81,15 +89,19 @@ impl App {
             self.notice = "Released serial monitor before upload.".into();
         }
         if self.selected_port.is_none() {
-            self.dialog = Some(Dialog::Upload(Box::new(Flow::Pick(Ports::load(ctx)))));
+            self.dialog = Some(Dialog::Upload(Box::new(Flow::Pick(Ports::load(ctx), None))));
             return;
         }
         self.continue_upload_with_port(ctx);
     }
 
     pub(crate) fn continue_upload_with_port(&mut self, ctx: &Context) {
+        if self.upload_busy() || self.agent.uploads.busy() {
+            self.notice = "Wait until the current upload ends, or stop it.".into();
+            return;
+        }
         let Some(port) = self.selected_port.clone() else {
-            self.dialog = Some(Dialog::Upload(Box::new(Flow::Pick(Ports::load(ctx)))));
+            self.dialog = Some(Dialog::Upload(Box::new(Flow::Pick(Ports::load(ctx), None))));
             return;
         };
         if let Some(firmware) = self.monitor.firmware.clone()
@@ -103,33 +115,56 @@ impl App {
         self.begin_snapshot(ctx, snapshot.map(|snapshot| Snapshot { after: After::Upload, ..snapshot }));
     }
 
-    fn start_device_check(&mut self, ctx: &Context, port: Port, firmware: Arc<Firmware>) {
-        self.monitor.show = true;
-        self.monitor.tab = 0;
+    /// Fails the upload that is on. One that an assistant asked for has its own place for the reason.
+    fn upload_failed(&mut self, message: String, unplugged: bool) {
+        self.asked_upload_failed(&message, unplugged);
+        self.agent.uploads.revoke(None);
+        self.bridge.wary = true;
+        self.notice.clone_from(&message);
+        self.upload = Some(InlineUpload::Failed(message));
+    }
+
+    /// How far the upload is, in percent, and how long it takes already.
+    pub(crate) fn upload_progress(&self) -> (u8, Duration) {
+        match &self.upload {
+            Some(InlineUpload::Running { job, .. }) => (job.progress().0, job.started.elapsed()),
+            _ => (0, Duration::ZERO),
+        }
+    }
+
+    pub(crate) fn start_device_check(&mut self, ctx: &Context, port: Port, firmware: Arc<Firmware>) {
+        self.bridge.runs.forget_uploads();
+        let asked = self.agent.uploads.sending();
+        if !asked {
+            self.monitor.show = true;
+            self.monitor.tab = 0;
+        }
         let check_port = port.clone();
         let wake = ctx.clone();
         match thread::Builder::new().name("upload-review".into()).spawn(move || {
-            let res = firmware.review(&check_port).map_err(|error| error.to_string());
+            let review = firmware.review(&check_port).map_err(|error| error.to_string());
+            // After the review, which only goes on with the device that it found.
+            let place = attachment(&check_port);
             wake.request_repaint();
-            res
+            Checked { review, place }
         }) {
             Ok(handle) => {
                 self.notice = format!("Checking /dev/{}…", port.tty);
-                self.upload = Some(InlineUpload::Checking { port, handle });
+                self.upload = Some(InlineUpload::Checking { port, asked, handle });
             }
-            Err(error) => {
-                self.notice = format!("Upload did not start. {error}");
-                self.upload = Some(InlineUpload::Failed(format!("Upload did not start. {error}")));
-            }
+            Err(error) => self.upload_failed(format!("Upload did not start. {error}"), false),
         }
     }
 
     pub(crate) fn start_upload_job(&mut self, ctx: &Context, review: Review, firmware: Arc<Firmware>) {
         let tty = review.target().0.tty.clone();
         let reconnects = review.may_reconnect();
-        self.monitor.show = true;
-        self.monitor.tab = 0;
-        match Job::start(review, firmware, ctx.clone()) {
+        let asked = self.agent.uploads.sending();
+        if !asked {
+            self.monitor.show = true;
+            self.monitor.tab = 0;
+        }
+        match Job::start(review, firmware, asked, ctx.clone()) {
             Ok(job) => {
                 self.notice = format!("Uploading to /dev/{tty}…");
                 if reconnects {
@@ -137,11 +172,7 @@ impl App {
                 }
                 self.upload = Some(InlineUpload::Running { tty, job });
             }
-            Err(error) => {
-                let message = format!("Upload did not start. {error}");
-                self.notice.clone_from(&message);
-                self.upload = Some(InlineUpload::Failed(message));
-            }
+            Err(error) => self.upload_failed(format!("Upload did not start. {error}"), false),
         }
     }
 
@@ -181,13 +212,22 @@ impl App {
                 if let Some(port) = self.selected_port.clone() {
                     self.start_device_check(ctx, port, firmware);
                 } else {
-                    self.dialog = Some(Dialog::Upload(Box::new(Flow::Pick(Ports::load(ctx)))));
+                    self.dialog = Some(Dialog::Upload(Box::new(Flow::Pick(Ports::load(ctx), None))));
                 }
             }
-            InlineUpload::Checking { port, handle } => {
+            InlineUpload::Checking { port, asked, handle } => {
                 if !handle.is_finished() {
                     ctx.request_repaint_after(Duration::from_millis(50));
-                    self.upload = Some(InlineUpload::Checking { port, handle });
+                    self.upload = Some(InlineUpload::Checking { port, asked, handle });
+                    return;
+                }
+                if asked && !self.agent.uploads.sending() {
+                    // It was stopped meanwhile.
+                    return;
+                }
+                if asked && !(self.on_board && self.selected_port.as_ref() == Some(&port)) {
+                    let message = "Upload did not start. You chose another place for it meanwhile.";
+                    self.upload_failed(message.into(), false);
                     return;
                 }
                 if self.stale() || self.monitor.source.is_none() {
@@ -195,10 +235,18 @@ impl App {
                     return;
                 }
                 let Some(firmware) = self.monitor.firmware.clone() else {
-                    self.upload = Some(InlineUpload::Failed("No validated application image.".into()));
+                    self.upload_failed("No validated application image.".into(), false);
                     return;
                 };
-                match handle.join().unwrap_or_else(|_| Err("Device check failed.".into())) {
+                let checked = handle.join();
+                let Checked { review, place } = checked
+                    .unwrap_or_else(|_| Checked { review: Err("Device check failed.".into()), place: None });
+                if !self.agent.uploads.covers(place.as_deref()) {
+                    let message = format!("Upload did not start. {} was unplugged.", self.board().name);
+                    self.upload_failed(message, true);
+                    return;
+                }
+                match review {
                     Ok(review) => {
                         if self.confirm_hardware {
                             self.dialog = Some(Dialog::Upload(Box::new(Flow::Confirm {
@@ -211,9 +259,11 @@ impl App {
                         }
                     }
                     Err(message) => {
-                        let text = format!("Upload did not start. {message}");
-                        self.notice.clone_from(&text);
-                        self.upload = Some(InlineUpload::Failed(text));
+                        if asked {
+                            // The next attempt asks for the port.
+                            self.selected_port = None;
+                        }
+                        self.upload_failed(format!("Upload did not start. {message}"), false);
                     }
                 }
             }
@@ -224,13 +274,18 @@ impl App {
                 if job.handle.as_ref().is_some_and(JoinHandle::is_finished)
                     && let Some(handle) = job.handle.take()
                 {
-                    let (outcome, port) = handle.join().unwrap_or_else(|_| {
-                        (Outcome::Uncertain("Upload worker stopped unexpectedly.".into()), None)
+                    let done = handle.join().unwrap_or_else(|_| Done {
+                        outcome: Outcome::Uncertain("Upload worker stopped unexpectedly.".into()),
+                        port: None,
+                        place: None,
                     });
-                    if self.selected_port.as_ref() == Some(&job.port) {
-                        self.selected_port = port;
-                    }
-                    self.finish_inline_upload(tty, job.board, outcome);
+                    let port = if self.selected_port.as_ref() == Some(&job.port) {
+                        self.selected_port.clone_from(&done.port);
+                        done.port.ok_or("The board did not come back after its restart.")
+                    } else {
+                        Err("The user chose another port meanwhile.")
+                    };
+                    self.finish_inline_upload(ctx, tty, &job, done.outcome, port, done.place);
                     ctx.request_repaint();
                 } else {
                     ctx.request_repaint_after(Duration::from_millis(50));
@@ -243,7 +298,16 @@ impl App {
         }
     }
 
-    fn finish_inline_upload(&mut self, tty: String, board: Board, outcome: Outcome) {
+    fn finish_inline_upload(
+        &mut self,
+        ctx: &Context,
+        tty: String,
+        job: &Job,
+        outcome: Outcome,
+        port: std::result::Result<Port, &'static str>,
+        place: Option<String>,
+    ) {
+        let board = job.board;
         self.notice = outcome_text(&outcome).1;
         match outcome {
             Outcome::ToolVerified { bytes, running, .. } => {
@@ -252,14 +316,37 @@ impl App {
                     self.notice += &format!(" {start}.");
                 }
                 self.upload = Some(InlineUpload::Verified { tty, bytes, start });
+                if job.reconnects {
+                    self.agent.uploads.board_restarted();
+                }
+                self.asked_upload_done(ctx, Sent { board, bytes, port, place, start, stopped: job.stopping });
             }
             Outcome::NotStarted(reason) => {
-                self.upload = Some(InlineUpload::Failed(format!("Upload did not start. {reason}")));
+                self.upload_failed(format!("Upload did not start. {reason}"), false);
+            }
+            // The chat shows it, if it is there.
+            Outcome::Uncertain(_)
+                if self.agent.uploads.asker() == Some(Asker::Chat) && self.panes.layout.right =>
+            {
+                self.upload_failed(self.notice.clone(), false);
             }
             outcome @ Outcome::Uncertain(_) => {
+                self.upload_failed(self.notice.clone(), false);
+                self.upload = None;
                 self.dialog = Some(Dialog::Upload(Box::new(Flow::Finished(outcome))));
             }
         }
+    }
+
+    /// The device was checked, and an upload to the selected port runs until the sender says so.
+    #[cfg(test)]
+    pub(crate) fn pretend_upload(&mut self, outcome: Outcome, place: Option<&str>) -> mpsc::SyncSender<()> {
+        let (finish, wait) = mpsc::sync_channel(1);
+        let port = self.selected_port.clone().unwrap();
+        let done = Done { outcome, port: Some(port.clone()), place: place.map(str::to_owned) };
+        let tty = port.tty.clone();
+        self.upload = Some(InlineUpload::Running { tty, job: Job::pretend(self.board(), port, done, wait) });
+        finish
     }
 
     pub(crate) fn apply_inline_action(&mut self, ctx: &Context, action: InlineAction) {
@@ -271,11 +358,14 @@ impl App {
                 self.notice = "Build cancelled.".into();
             }
             InlineAction::Dismiss => {
+                if self.agent.uploads.sending() && !self.upload_runs() {
+                    self.stop_asked_upload();
+                }
                 self.upload = None;
             }
             InlineAction::PickPort => {
                 self.upload = None;
-                self.dialog = Some(Dialog::Upload(Box::new(Flow::Pick(Ports::load(ctx)))));
+                self.dialog = Some(Dialog::Upload(Box::new(Flow::Pick(Ports::load(ctx), None))));
             }
         }
     }
@@ -331,17 +421,7 @@ pub(crate) fn show_inline_banner(
             return action;
         }
         InlineUpload::Running { tty, job } => {
-            let (pct, stage) = if job.stopping {
-                (0, "Cancelling upload…")
-            } else {
-                match job.stage {
-                    Progress::Preparing => (5, "Preparing device and uploader…"),
-                    Progress::WritingAndVerifying => (10, "Writing and verifying flash…"),
-                    Progress::Flashing { percent } => (percent, "Flashing…"),
-                    Progress::Verifying { percent } => (percent, "Verifying flash…"),
-                    Progress::CheckingReport => (98, "Checking verification report…"),
-                }
-            };
+            let (pct, stage) = if job.stopping { (0, "Cancelling upload…") } else { job.progress() };
             let meta = format!("/dev/{tty}");
             if crate::run::build_view::progress_banner(
                 ui,
@@ -417,11 +497,20 @@ pub(crate) fn show_inline_banner(
     action
 }
 
+/// What can be known about a port without opening it.
+pub(crate) struct Checked {
+    review: std::result::Result<Review, String>,
+    /// Where the board is connected.
+    place: Option<String>,
+}
+
 pub(crate) enum InlineUpload {
     Building(After),
     Checking {
         port: Port,
-        handle: JoinHandle<std::result::Result<Review, String>>,
+        /// An assistant asked for it.
+        asked: bool,
+        handle: JoinHandle<Checked>,
     },
     Running {
         tty: String,
@@ -437,8 +526,13 @@ pub(crate) enum InlineUpload {
 }
 
 pub(crate) enum Flow {
-    Pick(Ports),
-    Confirm { review: Box<Review>, checked: bool, details: bool },
+    /// For an upload that an assistant asked for, who it is and whether the user allows the next ones too.
+    Pick(Ports, Option<(Asker, bool)>),
+    Confirm {
+        review: Box<Review>,
+        checked: bool,
+        details: bool,
+    },
     Finished(Outcome),
 }
 
@@ -449,9 +543,18 @@ pub(crate) struct Job {
     stage: Progress,
     started: std::time::Instant,
     stopping: bool,
+    /// The board restarts as a new USB connection.
+    reconnects: bool,
     port: Port,
-    /// With the port to keep selected.
-    handle: Option<JoinHandle<(Outcome, Option<Port>)>>,
+    handle: Option<JoinHandle<Done>>,
+}
+
+struct Done {
+    outcome: Outcome,
+    /// The one to keep selected.
+    port: Option<Port>,
+    /// Where the board is connected, for an upload that an assistant asked for.
+    place: Option<String>,
 }
 
 impl Drop for Job {
@@ -464,7 +567,18 @@ impl Drop for Job {
 }
 
 impl Job {
-    fn start(review: Review, firmware: Arc<Firmware>, ctx: Context) -> Result<Self> {
+    /// How far it is, in percent, and with what.
+    fn progress(&self) -> (u8, &'static str) {
+        match self.stage {
+            Progress::Preparing => (5, "Preparing device and uploader…"),
+            Progress::WritingAndVerifying => (10, "Writing and verifying flash…"),
+            Progress::Flashing { percent } => (percent, "Flashing…"),
+            Progress::Verifying { percent } => (percent, "Verifying flash…"),
+            Progress::CheckingReport => (98, "Checking verification report…"),
+        }
+    }
+
+    fn start(review: Review, firmware: Arc<Firmware>, asked: bool, ctx: Context) -> Result<Self> {
         let board = review.board();
         let port = review.target().0.clone();
         let reconnects = review.may_reconnect();
@@ -474,6 +588,7 @@ impl Job {
         let task = upload.clone();
         let (tx, progress) = mpsc::sync_channel(32);
         let handle = thread::Builder::new().name("siflux-upload".into()).spawn(move || {
+            let from = attachment(&before);
             let result = crate::setup::tools().and_then(|root| {
                 let lease = firmware.begin(grant)?;
                 Ok(task.run(&root, lease, |stage| {
@@ -482,8 +597,15 @@ impl Job {
                 }))
             });
             let outcome = result.unwrap_or_else(|err| Outcome::NotStarted(err.to_string()));
-            let restarted = reconnects && matches!(outcome, Outcome::ToolVerified { .. });
-            (outcome, after_upload(&before, board, restarted))
+            let verified = matches!(outcome, Outcome::ToolVerified { .. });
+            let restarted = reconnects && verified;
+            let port = after_upload(&before, board, restarted);
+            let place = port
+                .as_ref()
+                .filter(|_| asked && verified)
+                .and_then(|port| if restarted { settled(port, from.as_deref()?) } else { attachment(port) });
+            ctx.request_repaint();
+            Done { outcome, port, place }
         })?;
         Ok(Self {
             board,
@@ -492,9 +614,30 @@ impl Job {
             stage: Progress::Preparing,
             started: std::time::Instant::now(),
             stopping: false,
+            reconnects,
             port,
             handle: Some(handle),
         })
+    }
+
+    /// One that ends like this, without a device.
+    #[cfg(test)]
+    fn pretend(board: Board, port: Port, done: Done, wait: Receiver<()>) -> Self {
+        let (_, progress) = mpsc::sync_channel(1);
+        Self {
+            board,
+            upload: Arc::new(Upload::default()),
+            progress,
+            stage: Progress::Flashing { percent: 45 },
+            started: std::time::Instant::now(),
+            stopping: false,
+            reconnects: false,
+            port,
+            handle: Some(thread::spawn(move || {
+                let _ = wait.recv_timeout(Duration::from_secs(3));
+                done
+            })),
+        }
     }
 
     fn stop(&mut self) {
@@ -703,7 +846,7 @@ impl Flow {
                             })
                             .inner;
                     }
-                    Self::Pick(ports) => {
+                    Self::Pick(ports, asked) => {
                         if escape {
                             return false;
                         }
@@ -724,7 +867,17 @@ impl Flow {
                         if let Some(port) = selected {
                             app.selected_port = Some(port);
                             app.on_board = true;
-                            app.continue_upload_with_port(ui.ctx());
+                            match *asked {
+                                Some((asker, keep)) => {
+                                    if let Err(e) = app.begin_upload(ui.ctx(), asker, keep, None) {
+                                        match asker {
+                                            Asker::Chat => app.agent.status = e.to_string(),
+                                            Asker::App(_) => app.notice = e.to_string(),
+                                        }
+                                    }
+                                }
+                                None => app.continue_upload_with_port(ui.ctx()),
+                            }
                             return false;
                         }
                         return true;
@@ -754,7 +907,7 @@ impl Flow {
                         match confirmation(ui, &target, checked, details) {
                             Choice::Wait => return true,
                             Choice::Cancel => return false,
-                            Choice::Back => *self = Self::Pick(Ports::load(ui.ctx())),
+                            Choice::Back => *self = Self::Pick(Ports::load(ui.ctx()), None),
                             Choice::Approve => {
                                 if let Self::Confirm { review, checked: true, .. } = self.take() {
                                     app.start_upload_job(ui.ctx(), *review, firmware);
@@ -892,22 +1045,11 @@ mod tests {
         let (tx, progress) = mpsc::sync_channel(3);
         let (finish, wait) = mpsc::sync_channel(1);
         app.selected_port = Some(port());
-        app.upload = Some(InlineUpload::Running {
-            tty: "ttyUSB0".into(),
-            job: Job {
-                board: named("uno"),
-                upload: Arc::new(Upload::default()),
-                progress,
-                stage: Progress::Preparing,
-                started: std::time::Instant::now(),
-                stopping: false,
-                port: port(),
-                handle: Some(thread::spawn(move || {
-                    let _ = wait.recv_timeout(Duration::from_secs(3));
-                    (Outcome::Uncertain("cancelled after launch".into()), None)
-                })),
-            },
-        });
+        let uncertain = Outcome::Uncertain("cancelled after launch".into());
+        let done = Done { outcome: uncertain, port: None, place: None };
+        let mut job = Job::pretend(named("uno"), port(), done, wait);
+        job.progress = progress;
+        app.upload = Some(InlineUpload::Running { tty: "ttyUSB0".into(), job });
         tx.send(Progress::WritingAndVerifying).unwrap();
         app.poll_inline_upload(&ctx);
         let labels = frame(&ctx, None, |ui| {

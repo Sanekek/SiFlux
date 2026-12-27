@@ -29,7 +29,8 @@ passes the shared validation. Then it is [in the editor](#edits), and you can un
   session info on other backends), `/new`, `/agent`, `/chat`, `/auto`,
   `/undo`, `/diff` and `/rules`.
 
-Assistants cannot upload, open ports, delete files, add libraries or use a shell. One request runs at a time, with a 1 MiB prompt and a 256 KiB
+Assistants cannot delete files, add libraries or use a shell. They can
+[upload](#uploads) only after you allow it. One request runs at a time, with a 1 MiB prompt and a 256 KiB
 reply. Old exchanges are left out when the history no longer fits.
 
 ## Builds and simulations
@@ -68,6 +69,51 @@ is off during these runs. Pictures of OLED displays and LED matrices are not in 
 result. A sketch without wiring gets a check of its LED pin only, which always takes
 4 simulated seconds.
 A simulation proves nothing about a real board.
+
+## Uploads
+
+Ask the assistant in the chat or an [external app](#mcp-bridge) to put the program on your
+board. SiFlux then
+
+1. runs the project in the simulator, if there is one for the board,
+2. checks the circuit for exceeded limits and builds the program,
+3. asks you, uploads it and reads for 10 seconds what the board prints.
+
+If something is wrong before the upload, the assistant gets that instead and can fix it.
+After the upload it gets the serial output, with
+[passwords and keys hidden](#hidden-passwords-and-keys). It sees nothing else of the board and
+can't send anything to it.
+
+| Button | What it allows |
+| --- | --- |
+| **Allow** | This upload and the next ones, without asking |
+| **Once** | This upload |
+
+The chat and each external app need their own permission. You can also let all external
+apps upload [without asking](#what-apps-may-do). A button with the name of the board
+beside **Auto** shows that the chat may upload. Click it to end that. It also ends when
+
+- you unplug the board, even if you connect the same one again
+- an upload to the board fails, also one of yours
+- you choose another board or port or the simulator, or open another project
+- you close SiFlux.
+
+After the upload of a board with built-in USB, the other assistants have to ask again.
+
+You choose the port yourself, in the toolbar or when you press **Allow**. SiFlux notices at
+the next upload that an idle board was unplugged, and then asks again. It asks for every
+upload if
+
+- **Auto** is off
+- the circuit has too many states to check them all
+- **Preferences → Confirm before physical upload & serial** is on. SiFlux then doesn't read
+  what the board prints either.
+
+**Stop** also works during an upload. If the program was on the board already, the chat says so.
+
+**SiFlux only knows the wiring in the drawing.** If yours is different, an upload can damage
+parts. The limits are in [physical boards](hardware.md#rules-the-code-enforces). Uploads work
+on Linux only.
 
 ## Hidden passwords and keys
 
@@ -321,19 +367,21 @@ circuit** delete it, except pinned chats. Saving a project first keeps its chats
 ## MCP bridge
 
 External apps such as Claude Desktop or Cursor can read, change, build and
-simulate the open project. You can [undo](#edits) each change. The chat stays in that app.
+simulate the open project, and upload it if you allow that. You can [undo](#edits) each change.
+The chat stays in that app.
 
-1. Open the provider menu above the chat, choose **External apps** and tick
-   **Let external apps connect**. **Edit → Preferences…** leads there too.
+1. Open the provider menu above the chat, choose **Claude Desktop, Cursor…** and turn
+   on the switch at the top. **Edit → Preferences…** leads there too.
 2. Use **Copy setup** and add the entry to the app's MCP settings. It
    runs `siflux mcp` over stdio, so keep the binary at that path.
 3. Choose **Allow** in the bar that appears at the top of SiFlux on the app's
-   first call. Access lasts until it disconnects or another project opens.
+   first call. Access lasts until it disconnects or another project opens. The bar
+   doesn't appear if you [allowed that](#what-apps-may-do) for all apps.
 
 The bar stays until you decide. If the call timed out meanwhile, ask the app
 again. The app chooses its own name, so its icon there proves nothing.
 
-The window lists the apps that made a request. While external apps may connect,
+The window lists the apps that made a request and what each may do. While external apps may connect,
 the status bar says so and opens the same window.
 
 | Tool | Effect |
@@ -342,6 +390,7 @@ the status bar says so and opens the same window.
 | `analyze_circuit` | Voltages, currents and exceeded limits of the wiring, or of a change to it. Changes nothing |
 | `change_project` | Changes firmware files and wiring at once, unsaved. Returns the new revision. Refused for stale revisions, or while a dialog, the chat or a run is busy |
 | `run_project` | Builds the project, or simulates it for 1 to 60 seconds, and returns [the result](#builds-and-simulations). Refused while a dialog, the chat, a run or an upload is busy |
+| `upload_project` | Checks the project, [uploads](#uploads) it once you allow that, and returns what the board printed. Refused when `run_project` is |
 
 The first `run_project` asks in the bar whether you trust the project. **Don't
 trust** counts until the app reconnects. SiFlux can't see the messages in another
@@ -349,11 +398,40 @@ app, so it doesn't count tries there. **Stop** ends each run. A run that takes
 longer than 50 s answers that it is not done yet, and the same call again gets the
 result.
 
-No tool uploads, opens ports or reads other files. The
+`upload_project` shows a bar at the top of SiFlux from the first check until the result.
+**Allow**, **Once** and **Skip** work as [in the chat](#uploads), but only for this app. The
+permission also ends when the app disconnects. SiFlux can't see how often the app tries, so watch the
+bar. **Stop** in it ends the upload. While an app may upload, the status bar says so. Click that
+and then **Stop uploads** to take the permission back.
+
+No tool sends anything else to a board, picks a port or reads other files. The
 window listens on `$XDG_RUNTIME_DIR/siflux/bridge.sock` (mode 0600) and checks
 the peer's user. Any program running as you can still ask for access. Limits:
 two clients, 2 MiB requests, 4 MiB answers, 170 s per call. MCP versions
 2025-03-26, 2025-06-18, 2025-11-25 and 2026-07-28.
+
+### What apps may do
+
+The window **External apps** has three permissions. They count for every app, and SiFlux
+remembers them. All are on **Ask** at first. What waits for an answer goes on once you close
+the window.
+
+| Permission | Ask | Allow |
+| --- | --- | --- |
+| **Edit project** | You allow each app, until it disconnects or another project opens | Every app that connects can read and change the open project. Going back to **Ask** ends the access of all apps and what they run |
+| **Build and simulate** | SiFlux asks before the first build of a project that you don't trust yet | A project that you made since SiFlux started builds without a question. SiFlux still asks about one that you opened, that another program changed, or that got a new library. It also asks if a library may read files outside of its folder, or if the system can’t [limit builds](desktop.md#building) |
+| **Upload to a board** | You allow each app, until you unplug the board | [Uploads](#uploads) start by themselves, on the board that you chose in the toolbar |
+
+With **Upload to a board** on **Allow**, SiFlux still simulates the program, checks the circuit
+and shows each upload with **Stop**. It asks for one click
+
+- after an upload failed or you stopped one
+- if no board is chosen in the toolbar, for example after you started SiFlux or unplugged the board.
+  A board with a USB serial number of its own stays chosen
+- if the circuit has too many states to check them all.
+
+**Preferences → Confirm before physical upload & serial** goes first. **Allow** means any program
+that runs as you, since an app chooses its own name.
 
 ## Verified so far
 

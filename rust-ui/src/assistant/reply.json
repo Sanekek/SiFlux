@@ -3,7 +3,7 @@
 "properties":{
  "summary":{"type":"string"},"files":{"type":"array","items":{"type":"object","additionalProperties":false,
  "properties":{"name":{"type":"string"},"text":{"type":"string"}},"required":["name","text"]}},
- "action":{"type":"string","enum":["none","build","check"]},"contact":{"type":"integer","enum":[0]},
+ "action":{"type":"string","enum":["none","build","check","upload"]},"contact":{"type":"integer","enum":[0]},
  "parts":{"type":"array","items":{"type":"object","additionalProperties":false,
  "properties":{"id":{"type":"string"},"kind":{"type":"string"},"x":{"type":"integer"},
  "y":{"type":"integer"},"rotation":{"type":"integer","enum":[0,90,180,270]},"value":{"type":"string"},

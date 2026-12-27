@@ -16,7 +16,7 @@ fn chat_offsets_prompts_and_preserves_position_when_expanding_changes() {
     assert!(!labels(initial.clone()).lines().any(|line| line == "You"));
     assert!(rect(initial.clone(), "My request").left() > rect(initial, "My reply").left());
     app.agent.messages[1].1 = "Long reply\n".repeat(60);
-    app.agent.build = Some((app.project.clone(), app.board(), false));
+    app.agent.build = Some((app.project.clone(), app.board(), Action::Build));
     frame(&mut app, &ctx, vec![]);
     let before = rect(frame(&mut app, &ctx, vec![]), "Changes");
     click(&mut app, &ctx, before.center());
@@ -165,12 +165,12 @@ fn external_apps_are_set_up_from_the_provider_menu_or_preferences() {
     };
     assert_eq!(app.external_apps_status().0, "Off");
     open(&mut app);
-    dialog_click(&mut app, &ctx, "Let external apps connect");
+    click_switch(&mut app, &ctx);
     app.poll_bridge(&ctx);
     assert!(app.bridge.listening(), "{:?}", app.bridge.error);
     assert_eq!(app.external_apps_status().0, "On");
     let shown = dialog_labels(&mut app, &ctx);
-    assert!(shown.contains("Waiting for an app") && shown.contains("External apps on"), "{shown}");
+    assert!(shown.contains("What apps may do") && shown.contains("External apps on"), "{shown}");
     dialog_click(&mut app, &ctx, "Copy setup");
     assert!(dialog_labels(&mut app, &ctx).contains("Copied"));
     // The bar that asks is behind the window, so it has the buttons too.
@@ -181,25 +181,25 @@ fn external_apps_are_set_up_from_the_provider_menu_or_preferences() {
         answer
     };
     let reply = ask(&mut app, 1, "Cursor 3");
-    dialog_click(&mut app, &ctx, "Close");
+    close_window(&mut app, &ctx);
     assert!(dialog_labels(&mut app, &ctx).contains("Cursor 3 needs permission to access your project."));
     dialog_click(&mut app, &ctx, "External apps on");
-    let allow = text_shapes(frame(&mut app, &ctx, vec![])).filter(|(text, ..)| text == "Allow").last().unwrap().1;
+    let allow = text_shapes(frame(&mut app, &ctx, vec![])).filter(|(text, ..)| text == "Allow").nth(1).unwrap().1;
     click(&mut app, &ctx, allow.center());
     assert!(reply.try_recv().unwrap()["ok"].is_object());
-    dialog_click(&mut app, &ctx, "Close");
+    close_window(&mut app, &ctx);
     assert!(!dialog_labels(&mut app, &ctx).contains("needs permission"));
     // The status bar leads back to the window, which names the client.
     dialog_click(&mut app, &ctx, "External apps on");
     let shown = dialog_labels(&mut app, &ctx);
-    assert!(shown.contains("Cursor 3") && shown.contains("Allowed"), "{shown}");
+    assert!(shown.contains("Cursor 3") && shown.contains("\nEdits\n"), "{shown}");
     // A failed save changes nothing.
     let blocked = fixture.root().join(".rust-preferences.tmp");
     fs::create_dir(&blocked).unwrap();
-    dialog_click(&mut app, &ctx, "Let external apps connect");
+    click_switch(&mut app, &ctx);
     assert!(app.bridge.enabled);
     fs::remove_dir(&blocked).unwrap();
-    dialog_click(&mut app, &ctx, "Close");
+    close_window(&mut app, &ctx);
     assert!(app.dialog.is_none());
     // From Preferences, choices that are not applied yet survive, even when a client asks.
     app.dialog = Some(Dialog::Preferences {
@@ -213,19 +213,19 @@ fn external_apps_are_set_up_from_the_provider_menu_or_preferences() {
         matches!(app.dialog, Some(Dialog::Preferences { dev: true, save_chats: false, .. })) && !app.dev
     };
     dialog_click(&mut app, &ctx, "Set up…");
-    dialog_click(&mut app, &ctx, "Back");
+    close_window(&mut app, &ctx);
     assert!(draft(&app));
     dialog_click(&mut app, &ctx, "Set up…");
     let reply = ask(&mut app, 2, "Claude");
-    dialog_click(&mut app, &ctx, "Back");
+    close_window(&mut app, &ctx);
     assert!(draft(&app) && reply.try_recv().is_err());
     app.dialog = None;
     dialog_click(&mut app, &ctx, "Don’t allow");
     assert!(reply.try_recv().unwrap()["error"].is_string());
     open(&mut app);
     let shown = dialog_labels(&mut app, &ctx);
-    assert!(shown.contains("Declined"), "{shown}");
-    dialog_click(&mut app, &ctx, "Let external apps connect");
+    assert!(shown.contains("Declined until it reconnects"), "{shown}");
+    click_switch(&mut app, &ctx);
     app.poll_bridge(&ctx);
     assert!(!app.bridge.listening() && app.bridge.clients.is_empty());
     drop(app);
@@ -803,10 +803,13 @@ fn agent_edits_are_undoable_and_build_authority_expires() {
     app.select_board(named("nano")).unwrap();
     assert!(app.start_agent_build(&Context::default()).is_err());
     assert!(!app.monitor.busy());
-    for denied in ["delete", "upload", "install"] {
+    for denied in ["delete", "erase", "install"] {
         reply["action"] = json!(denied);
         assert!(app.receive_agent(&reply.to_string()).is_err());
     }
+    // An upload only waits for the user, and external apps cannot even ask for one.
+    reply["action"] = json!("upload");
+    assert!(app.project.response(&reply.to_string(), false, false).is_err());
 }
 
 #[test]

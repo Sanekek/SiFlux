@@ -511,7 +511,7 @@ mod tests {
         let mut question = reply(&led, &[]);
         question["calculate"] = json!([{"states":[]}]);
         let mut odd = reply(&led, &wires);
-        odd["action"] = json!("upload");
+        odd["action"] = json!("sample");
         // Badly placed is no mistake, and what is not about wiring cannot be corrected here.
         let stacked = reply(&[part("R1", "Resistor", 61), part("LED1", "LED", 61)], &wires);
         for reply in [reply(&led, &wires), stacked, reply(&[], &[]), question, odd] {

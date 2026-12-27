@@ -15,6 +15,8 @@ use eframe::egui::*;
 pub struct Switch {
     pub project: Project,
     pub saved: bool,
+    /// See [`App::own`].
+    pub own: bool,
     /// A new sketch or circuit, which also clears the chats of unsaved projects.
     pub blank: bool,
 }
@@ -113,7 +115,7 @@ impl App {
 
     pub(super) fn close_dialog(&mut self, ui: &mut Ui, ctx: &Context, error: &mut Option<String>) -> bool {
         let dirty = self.dirty();
-        let busy = self.monitor.busy() || self.agent.busy();
+        let busy = self.monitor.busy() || self.agent.busy() || self.upload_busy();
         let offer_save = dirty || !self.saved;
         ui.set_width(if offer_save || busy || error.is_some() { 402. } else { 260. });
         let (icon, title) =

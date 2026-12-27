@@ -23,6 +23,10 @@ pub fn discover() -> Result<Inventory> {
     unavailable()
 }
 
+pub fn attachment(_: &Port) -> Option<String> {
+    None
+}
+
 fn unavailable<T>() -> Result<T> {
     linux_only("Using a USB board")?;
     Err("USB boards are unavailable".into())
@@ -166,6 +170,10 @@ pub mod upload {
     }
 
     pub fn after_upload(_: &Port, _: Board, _: bool) -> Option<Port> {
+        None
+    }
+
+    pub fn settled(_: &Port, _: &str) -> Option<String> {
         None
     }
 

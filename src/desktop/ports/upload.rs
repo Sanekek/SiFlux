@@ -1,6 +1,6 @@
 //! Trusted desktop boundary for a single reset-capable open and one upload. No CLI, MCP, persisted grant
 //! or user-supplied lock path.
-use super::{Port, connection, scan};
+use super::{Port, attachment_at, connection, scan};
 use crate::{
     Result,
     boards::Board,
@@ -162,6 +162,31 @@ fn after_upload_at(sys: &Path, port: &Port, board: Board, restarted: bool) -> Op
     }
 }
 
+/// How long a board has to stay connected after its restart.
+const STEADY: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 1000 });
+
+/// The [attachment](super::attachment) of a board that restarts, once it stays connected at the same place as
+/// `before`.
+pub fn settled(port: &Port, before: &str) -> Option<String> {
+    settled_at(Path::new(SYS), port, before)
+}
+
+fn settled_at(sys: &Path, port: &Port, before: &str) -> Option<String> {
+    let usb_port = |place: &str| place.split_once(':').map(|(usb, _)| usb.to_owned());
+    let deadline = Instant::now() + RECONNECT;
+    let (mut place, mut since) = (attachment_at(sys, port), Instant::now());
+    while Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+        let now = attachment_at(sys, port);
+        if now != place {
+            (place, since) = (now, Instant::now());
+        } else if place.is_some() && since.elapsed() >= STEADY {
+            return place.filter(|place| usb_port(place) == usb_port(before));
+        }
+    }
+    None
+}
+
 #[derive(Clone)]
 pub(crate) enum Payload {
     Avr { hex: Vec<u8>, flash: Vec<u8> },
@@ -215,6 +240,12 @@ impl Firmware {
 
     pub(crate) fn esp8266(board: Board, image: Vec<u8>) -> Self {
         Self { board, payload: Payload::Esp8266 { image } }
+    }
+
+    /// An empty image, for tests of the desktop. No review accepts it.
+    #[doc(hidden)]
+    pub fn blank(board: Board) -> Self {
+        Self::avr(board, vec![], vec![])
     }
 
     pub fn review(&self, port: &Port) -> Result<Review> {
@@ -648,6 +679,40 @@ mod tests {
             sys.plug(place, "ttyUSB0", id)?;
             assert_eq!(after_upload_at(&sys.0, &chosen, leonardo, true), None);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn an_attachment_ends_when_the_board_is_unplugged() -> Result<()> {
+        let sys = Fake::new()?;
+        // The port of a board with its own serial number stays the same, but not its attachment.
+        for serial in [None, Some("0123456789ABCDEF")] {
+            sys.replace("1a86:7523", serial)?;
+            let port = scan(&sys.0)?.ports.remove(0);
+            assert_eq!(port.connection.is_none(), serial.is_some());
+            let first = attachment_at(&sys.0, &port).unwrap();
+            assert!(first.starts_with("1-2:") && attachment_at(&sys.0, &port) == Some(first.clone()));
+            sys.unplug()?;
+            assert_eq!(attachment_at(&sys.0, &port), None);
+            sys.replace("1a86:7523", serial)?;
+            assert_ne!(attachment_at(&sys.0, &port), Some(first));
+        }
+        // After a restart it counts once the board stays.
+        let port = scan(&sys.0)?.ports.remove(0);
+        let before = attachment_at(&sys.0, &port).unwrap();
+        let after = thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(40));
+                sys.replace("1a86:7523", Some("0123456789ABCDEF")).unwrap();
+            });
+            settled_at(&sys.0, &port, &before)
+        });
+        assert!(after.is_some() && after.as_ref() != Some(&before) && after == attachment_at(&sys.0, &port));
+        // The same board on another USB port is not allowed any more.
+        assert_eq!(settled_at(&sys.0, &port, "1-3:1"), None);
+        sys.unplug()?;
+        assert_eq!(settled_at(&sys.0, &port, &before), None);
+        assert!(Firmware::blank(crate::boards::UNO).payload.prepare(crate::boards::UNO).is_err());
         Ok(())
     }
 

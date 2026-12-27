@@ -102,6 +102,9 @@ These protect users and their hardware. Keep them.
 - Once the user trusts a project, they can also build and simulate it. Their own
   edits keep that trust. Changes from other programs, new libraries and another board
   ask again.
+- The user can let external apps build what was made in SiFlux since it started without
+  that question. This is off by default. A project that was opened, or that another program
+  changed, still needs the user's trust.
 - They see the results: compiler messages, serial output and circuit values.
   Passwords, keys and host paths are hidden first.
 - The user sees each build and run, and can stop it at any time. The chat stops by
@@ -109,13 +112,28 @@ These protect users and their hardware. Keep them.
   set a limit on tries.
 - On Linux, these builds can read only the project, its libraries and the tools. Where
   a system can't limit that, the trust window says so.
-- They get no shell, files outside the project, network listeners or devices.
+- They get no shell, files outside the project or network listeners.
 - Provider sign-in stays in the official clients. Never read credentials.
-- Never open, reset or flash a port without a fresh, single-use approval from
-  the person at the desktop. On doubt or disconnect stop. Never retry. One
-  exception: an upload approval for a board with built-in USB covers its restart.
-  The upload may go on once, only with the expected device on the same USB port
+- Never open, reset or flash a port without approval from the person at the desktop.
+  An approval counts once, unless they allow more. On doubt or disconnect stop. Never
+  retry. One exception: an upload approval for a board with built-in USB covers its
+  restart. The upload may go on once, only with the expected device on the same USB port
   within 5 seconds.
+- They can allow an assistant to upload the open project to one board. The assistant in
+  the chat and each connection of an external app need their own permission. This is off
+  by default, and only they can turn it on. It ends when the board disconnects or looks
+  different, an upload fails, the app disconnects, another project or board type is
+  chosen, or SiFlux closes.
+- They can also let every external app upload without a question. This is off by default too,
+  and stays on until they turn it off. It covers only the board that they chose in the
+  toolbar. SiFlux asks again after an upload failed or was stopped, and if it could not
+  check every state of the circuit.
+- The assistant can then upload only what was just built from the project. If the board
+  has a simulator, the program must have run there without an error. The circuit check
+  must show no exceeded limit.
+- After an upload it can read what the board prints. Other assistants don't get that. It
+  never sends anything to the board, picks a port or erases the chip.
+- The user sees each upload and can turn this off at any time.
 - Keep secrets and host paths out of exports and of all messages that SiFlux writes.
   Hide passwords and keys in what users send to assistants, unless they turned that
   off, but block nothing.

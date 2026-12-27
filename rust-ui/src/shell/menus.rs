@@ -157,7 +157,7 @@ impl App {
                     }
                 }
                 separator(ui);
-                if item(ui, "Restart app", "", !self.monitor.busy() && !self.agent.busy()) {
+                if item(ui, "Restart app", "", !self.monitor.busy() && self.agent.ready() && !self.upload_busy()) {
                     self.request_restart();
                 }
             });

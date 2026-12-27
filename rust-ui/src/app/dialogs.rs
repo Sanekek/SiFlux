@@ -78,10 +78,17 @@ pub enum Dialog {
 
 impl Dialog {
     pub fn new_file() -> Self {
-        Self::FileName { original: None, name: Name::at_end(String::new()) }
+        Self::new_file_in("")
+    }
+    /// The folder is empty or ends with a slash.
+    pub fn new_file_in(folder: &str) -> Self {
+        Self::FileName { original: None, name: Name::at_end(folder.into()) }
     }
     pub fn rename_file(name: &str) -> Self {
-        Self::FileName { original: Some(name.into()), name: Name::at_end(name.into()) }
+        Self::move_file(name, name.into())
+    }
+    pub fn move_file(name: &str, to: String) -> Self {
+        Self::FileName { original: Some(name.into()), name: Name::at_end(to) }
     }
     pub fn paste_copy(project: &Project, name: &str, text: &str) -> Self {
         Self::PasteCopy(Name::stem(project.name_for_copy(name)), text.into())

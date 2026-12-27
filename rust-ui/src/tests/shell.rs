@@ -67,7 +67,7 @@ fn code_search_walks_the_whole_sketch() {
     assert_eq!(place(&app), (main.clone(), 1));
     let labels = dialog_labels(&mut app, &ctx);
     assert!(labels.contains("1 of 4") && labels.contains("int needles;"), "{labels}");
-    // Enter goes through the files. A file that was only passed leaves no tab.
+    // Enter goes through the files. Files that were only passed share a tab.
     press(&mut app, Key::Enter, Modifiers::NONE);
     assert_eq!(place(&app), (main.clone(), 2));
     press(&mut app, Key::Enter, Modifiers::NONE);
@@ -76,7 +76,7 @@ fn code_search_walks_the_whole_sketch() {
     assert_eq!(app.panes.tabs, [main.clone(), "other.h".into()]);
     press(&mut app, Key::Enter, Modifiers::NONE);
     assert_eq!((place(&app), has(field)), ((main.clone(), 1), true), "it starts over");
-    assert_eq!(app.panes.tabs, std::slice::from_ref(&main));
+    assert_eq!(app.panes.tabs, [main.clone(), "other.h".into()]);
     press(&mut app, Key::Enter, Modifiers::SHIFT);
     assert_eq!(app.active, "other.h");
     // Escape puts the cursor on the match and does not end a run. F3 goes on from there.
@@ -162,9 +162,9 @@ fn desktop_controls_change_views_and_require_approval() {
     let (fixture, mut app, ctx) = desktop();
     fixture.install_tools();
     frame(&mut app, &ctx, vec![]);
-    click(&mut app, &ctx, pos2(90., 158.));
+    click(&mut app, &ctx, pos2(90., 148.));
     assert_eq!(app.active, "AGENTS.md");
-    click(&mut app, &ctx, pos2(90., 128.));
+    click(&mut app, &ctx, pos2(90., 122.));
     assert_eq!(app.active, "Untitled.ino");
     click(&mut app, &ctx, pos2(520., 108.));
     frame(&mut app, &ctx, vec![Event::Text("/* test */".into())]);

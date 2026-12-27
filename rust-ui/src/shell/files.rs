@@ -1,10 +1,16 @@
 //! File tree, tabs and file selection.
-use super::*;
+use super::{
+    tree::{
+        Look, NAME_INK, ROW, Row, add_rows, clicked_again, file_icon, name_of, paint_name, paint_row, path_hint,
+    },
+    *,
+};
+use crate::project::CIRCUIT;
 
 pub(super) struct FileSelection {
-    active: String,
+    pub(super) active: String,
     anchor: String,
-    names: std::collections::BTreeSet<String>,
+    pub(super) names: std::collections::BTreeSet<String>,
 }
 
 impl FileSelection {
@@ -25,8 +31,16 @@ impl FileSelection {
     }
 }
 
-pub(super) fn file_tab(ui: &mut Ui, rect: Rect, name: &str, selected: bool) -> (bool, bool) {
-    let id = Id::new(("file-tab", name));
+/// Returns the tab without its button, and whether that closes it. The name of a `passing` tab is slanted.
+pub(super) fn file_tab(
+    ui: &mut Ui,
+    rect: Rect,
+    key: &str,
+    name: &str,
+    selected: bool,
+    passing: bool,
+) -> (Response, bool) {
+    let id = Id::new(("file-tab", key));
     let mut label = rect;
     label.max.x -= 28.;
     let button = Rect::from_min_max(label.right_top(), rect.max);
@@ -40,14 +54,10 @@ pub(super) fn file_tab(ui: &mut Ui, rect: Rect, name: &str, selected: bool) -> (
     if selected {
         p.hline(rect.left() + 12. ..=rect.right() - 10., rect.bottom() - 1., Stroke::new(2_f32, rgb(0xd6d8db)));
     }
-    text(
-        p,
-        label.left_center() + vec2(12., 0.),
-        Align2::LEFT_CENTER,
-        name,
-        13.,
-        if selected || hot { Color32::WHITE } else { MUTED },
-    );
+    let color = if selected || hot { Color32::WHITE } else { MUTED };
+    let format = TextFormat { italics: passing, ..TextFormat::simple(FontId::monospace(13.), color) };
+    let name = p.layout_job(text::LayoutJob::single_section(name.into(), format));
+    p.galley(label.left_center() + vec2(12., -name.size().y / 2.), name, color);
     if selected || hot {
         let c = button.center() - vec2(4., 0.);
         let highlight = close.hovered() || close.has_focus();
@@ -58,7 +68,7 @@ pub(super) fn file_tab(ui: &mut Ui, rect: Rect, name: &str, selected: bool) -> (
             p.line_segment([c - d, c + d], Stroke::new(1.4_f32, if highlight { INK } else { MUTED }));
         }
     }
-    (open.clicked(), close.clicked())
+    (open, close.clicked())
 }
 
 impl App {
@@ -75,189 +85,220 @@ impl App {
         let p = ui.painter().clone();
         let list = ui.max_rect();
         p.rect_filled(list, 0., FIELD);
-        let root = Rect::from_min_size(list.min, vec2(list.width(), 30.));
-        let rows = if self.panes.layout.collapsed {
-            0
-        } else {
-            self.project.listed_files().count() + usize::from(self.project.graph.is_some())
-        };
-        let mut folder = ui.interact(root, ui.id().with("root"), Sense::click());
+        let root = Rect::from_min_size(list.min, vec2(list.width(), ROW));
+        let look = self.look();
+        let rows = if self.panes.layout.collapsed { Vec::new() } else { self.file_rows() };
         let libraries_height = if self.panes.layout.collapsed { 0. } else { self.library_height() };
         // Long lists of files and libraries scroll in their own half.
         let room = (list.bottom() - root.bottom()).max(0.);
-        let files_height = (root.height() * rows as f32).min(room - libraries_height.min(room / 2.));
-        let libraries_top = root.bottom() + files_height;
-        let libraries = Rect::from_min_max(
-            pos2(list.left(), libraries_top),
-            pos2(list.right(), (libraries_top + libraries_height).min(list.bottom())),
-        );
+        let files_height = (ROW * rows.len() as f32).min(room - libraries_height.min(room / 2.));
+        let files = Rect::from_min_size(root.left_bottom(), vec2(root.width(), files_height));
+        let libraries =
+            Rect::from_min_size(files.left_bottom(), vec2(list.width(), libraries_height)).intersect(list);
         let blank = Rect::from_min_max(pos2(list.left(), libraries.bottom()), list.max);
+        let mut folder = ui.interact(root, ui.id().with("root"), Sense::click());
+        let place = paint_row(&p, root, "", &look, &folder, false, INK);
+        paint_fold(&p, place.arrow, !self.panes.layout.collapsed, MUTED);
+        folder_icon(&p, place.icon, !self.panes.layout.collapsed);
+        paint_name(&p, place.name, root.right() - 10., &self.project.name, place.ink);
         let mut toggle = folder.clicked();
+        folder = folder.on_hover_ui(|ui| path_hint(ui, &self.place_of("")));
         if blank.is_positive() {
             folder = folder.union(ui.interact(blank, ui.id().with("blank"), Sense::click()));
         }
-        let project = &self.project;
-        let paste = |ui: &mut Ui, clipboard: &Option<FileClipboard>, dialog: &mut Option<Dialog>| {
-            if let Some(file) = clipboard
-                && item(ui, "Paste As…", "", true, 0.)
-            {
-                *dialog = Some(file.paste(project));
-            }
-        };
         folder.context_menu(|ui| {
             ui.set_width(160.);
             let label = if self.panes.layout.collapsed { "Expand" } else { "Collapse" };
             toggle |= item(ui, label, "", true, 0.);
-            paste(ui, &self.file_clipboard, &mut self.dialog);
+            self.paste_item(ui, None);
             if item(ui, "New file…", "", true, 0.) {
                 self.dialog = Some(Dialog::new_file());
             }
         });
+        if folder.context_menu_opened() {
+            self.panes.menu = Some(String::new());
+        }
         if toggle {
             self.panes.layout.collapsed = !self.panes.layout.collapsed;
         }
-        let start = root.left_center();
-        let direction = if self.panes.layout.collapsed { vec2(4., 0.) } else { vec2(0., 4.) };
-        let a = start + vec2(8., 0.);
-        p.add(Shape::convex_polygon(
-            vec![
-                a + direction * 0.5,
-                a - direction * 0.5 + direction.rot90(),
-                a - direction * 0.5 - direction.rot90(),
-            ],
-            MUTED,
-            Stroke::NONE,
-        ));
-        folder_icon(&p, start + vec2(32., 0.), !self.panes.layout.collapsed);
-        text(&p, start + vec2(46., 0.), Align2::LEFT_CENTER, &self.project.name, 13., INK);
-        if !self.panes.layout.collapsed {
-            let main = self.project.main();
-            let files = self.project.listed_files().map(|(name, _)| name.as_str());
-            let current = if self.wiring { "circuit.json" } else { self.active.as_str() };
-            if self.panes.selection.as_ref().is_some_and(|s| s.active != current) {
-                self.panes.clear_selection();
+        if !rows.is_empty() {
+            self.file_list(ui, files, &rows, &look);
+            if libraries.is_positive() {
+                self.library_tree(ui, libraries, &look);
             }
-            let keys: Vec<_> = std::iter::once(main.as_str())
-                .chain(files.filter(|&name| name != main))
-                .chain(self.project.graph.as_ref().map(|_| "circuit.json"))
-                .collect();
-            let modifiers = ui.input(|input| input.modifiers);
-            let mut target = None;
-            let mut remove = None;
-            let id = ui.id();
-            let area = Rect::from_min_size(root.left_bottom(), vec2(root.width(), files_height));
-            let mut inner = pane(ui, area, "file-rows");
-            ScrollArea::vertical().auto_shrink([false, true]).show(&mut inner, |ui| {
-                ui.spacing_mut().item_spacing = Vec2::ZERO;
-                for (i, &key) in keys.iter().enumerate() {
-                    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::hover());
-                    let res = ui.interact(row, id.with(key), Sense::click());
-                    let p = ui.painter().clone();
-                    let selection = self.panes.selection.as_ref();
-                    let active = selection.map_or(key == current, |s| s.names.contains(key));
-                    if active || res.hovered() || res.context_menu_opened() {
-                        p.rect_filled(row, 0., if active { rgb(0x303236) } else { rgb(0x242629) });
-                    }
-                    if !self.ai_disabled && key == "AGENTS.md" {
-                        agent_icon(&p, row.left_center() + vec2(48.5, 0.));
-                    } else {
-                        let at = row.left_center() + vec2(44., -6.);
-                        p.add(Shape::line(
-                            vec![
-                                at,
-                                at + vec2(5., 0.),
-                                at + vec2(9., 4.),
-                                at + vec2(9., 12.),
-                                at + vec2(0., 12.),
-                                at,
-                            ],
-                            Stroke::new(1.2_f32, if key == main { rgb(0xa7cde7) } else { INK }),
-                        ));
-                    }
-                    text(
-                        &p,
-                        row.left_center() + vec2(62., 0.),
-                        Align2::LEFT_CENTER,
-                        key,
-                        13.,
-                        if active { Color32::WHITE } else { rgb(0xc7c9cc) },
-                    );
-                    let mut open = false;
-                    res.context_menu(|ui| {
-                        ui.set_width(160.);
-                        open |= item(ui, "Open", "", true, 0.);
-                        let group = selection.filter(|s| active && s.names.len() > 1);
-                        let names = group.map_or_else(
-                            || vec![key],
-                            |group| keys.iter().copied().filter(|k| group.names.contains(*k)).collect(),
-                        );
-                        let source = group.is_none() && self.project.is_free(key);
-                        separator(ui);
-                        if item(ui, "Cut", "", source, 0.) {
-                            self.file_clipboard = Some(FileClipboard::Cut(key.into()));
-                            self.notice = format!("Cut {key}. Choose Paste As… to move it.");
-                        }
-                        if item(ui, "Copy", "", group.is_none(), 0.) {
-                            let text = if let Some(text) = self.project.files.get(key) {
-                                text.clone()
-                            } else {
-                                self.project.graph.as_ref().map(ToString::to_string).unwrap_or_default()
-                            };
-                            ui.ctx().copy_text(text.clone());
-                            self.file_clipboard = source.then(|| FileClipboard::Copy(key.into(), text));
-                            self.notice = format!("Copied {key}");
-                        }
-                        paste(ui, &self.file_clipboard, &mut self.dialog);
-                        separator(ui);
-                        if item(ui, "Copy Path", "", self.saved, 0.) {
-                            match Self::file_paths(&self.book, &self.project.name, &names) {
-                                Ok(paths) => ui.ctx().copy_text(paths),
-                                Err(e) => self.notice = e.to_string(),
-                            }
-                        }
-                        if item(ui, "Copy Relative Path", "", true, 0.) {
-                            ui.ctx().copy_text(names.join("\n"));
-                        }
-                        if item(ui, "New file…", "", true, 0.) {
-                            self.dialog = Some(Dialog::new_file());
-                        }
-                        if source {
-                            separator(ui);
-                            if item(ui, "Rename…", "", true, 0.) {
-                                self.dialog = Some(Dialog::rename_file(key));
-                            }
-                            if item(ui, "Delete", "", true, 0.) {
-                                remove = Some(key.to_owned());
-                            }
-                        }
-                    });
-                    if open || res.clicked() {
-                        target = Some((i, open));
-                    }
+        }
+        // The rows above were painted before the menu opened or closed.
+        if look.menu != self.panes.menu {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// The main file, then folders and other files, then the circuit.
+    fn file_rows(&self) -> Vec<Row> {
+        let main = self.project.main();
+        let files = self.project.listed_files().map(|(name, _)| name.as_str());
+        let files: Vec<_> = files.filter(|&name| name != main).collect();
+        let mut rows = vec![Row { path: main, folder: false }];
+        add_rows(&mut rows, &files, "", &self.panes.folded);
+        rows.extend(self.project.graph.as_ref().map(|_| Row { path: CIRCUIT.into(), folder: false }));
+        rows
+    }
+
+    /// The file goes into `folder`, or to where it came from.
+    fn paste_item(&mut self, ui: &mut Ui, folder: Option<&str>) {
+        if let Some(file) = &self.file_clipboard
+            && item(ui, "Paste As…", "", true, 0.)
+        {
+            self.dialog = Some(file.paste(&self.project, folder));
+        }
+    }
+
+    fn copy_paths(&mut self, ui: &Ui, names: &[&str]) {
+        match Self::file_paths(&self.book, &self.project.name, names) {
+            Ok(paths) => ui.ctx().copy_text(paths),
+            Err(e) => self.notice = e.to_string(),
+        }
+    }
+
+    fn file_list(&mut self, ui: &mut Ui, area: Rect, rows: &[Row], look: &Look) {
+        let main = self.project.main();
+        let current = self.open_row().to_owned();
+        let keys: Vec<_> = rows.iter().filter(|row| !row.folder).map(|row| row.path.as_str()).collect();
+        let modifiers = ui.input(|input| input.modifiers);
+        let id = ui.id();
+        let mut inner = pane(ui, area, "file-rows");
+        ScrollArea::vertical().auto_shrink([false, true]).show(&mut inner, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            for row in rows {
+                let key = row.path.as_str();
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+                let res = ui.interact(rect, id.with(key), Sense::click());
+                let p = ui.painter().clone();
+                if row.folder {
+                    let open = !self.panes.folded.contains(key);
+                    let place = paint_row(&p, rect, key, look, &res, false, INK);
+                    paint_fold(&p, place.arrow, open, MUTED);
+                    folder_icon(&p, place.icon, open);
+                    paint_name(&p, place.name, rect.right() - 10., name_of(key), place.ink);
+                    self.folder_row(res, key, open);
+                    continue;
                 }
-            });
-            if let Some(name) = remove {
-                self.remove_file(&name);
-            } else if let Some((index, menu_open)) = target {
-                if !menu_open && (modifiers.ctrl || modifiers.shift) {
+                let active = self.panes.selection.as_ref().map_or(key == current, |s| s.names.contains(key));
+                let place = paint_row(&p, rect, key, look, &res, active, NAME_INK);
+                if !self.ai_disabled && key == "AGENTS.md" {
+                    agent_icon(&p, place.icon);
+                } else {
+                    file_icon(&p, place.icon, if key == main { rgb(0xa7cde7) } else { INK });
+                }
+                paint_name(&p, place.name, rect.right() - 10., name_of(key), place.ink);
+                let res = res.on_hover_ui(|ui| path_hint(ui, &self.place_of(key)));
+                res.context_menu(|ui| self.row_menu(ui, key, &keys, active));
+                if res.context_menu_opened() {
+                    self.panes.menu = Some(key.into());
+                }
+                if res.clicked() && (modifiers.ctrl || modifiers.shift) {
                     let selection = self.panes.selection.get_or_insert_with(|| FileSelection {
-                        active: current.into(),
-                        anchor: current.into(),
+                        active: current.clone(),
+                        anchor: current.clone(),
                         names: keys.iter().filter(|&&row| row == current).map(|&row| row.into()).collect(),
                     });
+                    let index = keys.iter().position(|&row| row == key).unwrap_or_default();
                     selection.change(&keys, index, modifiers);
                     ui.ctx().request_repaint();
-                } else {
-                    let key = keys[index];
-                    self.panes.clear_selection();
-                    self.wiring = key == "circuit.json";
-                    if !self.wiring {
-                        self.active = key.into();
+                } else if res.clicked() {
+                    self.open_file(key);
+                    // Two quick clicks can be on two files.
+                    if clicked_again(&res) && key == current {
+                        self.panes.keep_tab(key);
                     }
                 }
             }
-            if libraries.is_positive() {
-                self.library_tree(ui, libraries);
+        });
+    }
+
+    fn open_file(&mut self, key: &str) {
+        self.panes.clear_selection();
+        self.wiring = key == CIRCUIT;
+        if !self.wiring {
+            self.panes.visit(key);
+            self.active = key.into();
+        }
+    }
+
+    fn folder_row(&mut self, res: Response, path: &str, open: bool) {
+        let res = res.on_hover_ui(|ui| path_hint(ui, &self.place_of(path)));
+        let mut toggle = res.clicked();
+        res.context_menu(|ui| {
+            ui.set_width(160.);
+            toggle |= item(ui, if open { "Collapse" } else { "Expand" }, "", true, 0.);
+            separator(ui);
+            self.paste_item(ui, Some(path));
+            if item(ui, "Copy Path", "", self.saved, 0.) {
+                self.copy_paths(ui, &[path]);
+            }
+            if item(ui, "Copy Relative Path", "", true, 0.) {
+                ui.ctx().copy_text(path.into());
+            }
+            if item(ui, "New file…", "", true, 0.) {
+                self.dialog = Some(Dialog::new_file_in(&format!("{path}/")));
+            }
+        });
+        if res.context_menu_opened() {
+            self.panes.menu = Some(path.into());
+        }
+        if toggle {
+            // Files that nobody sees must not stay selected.
+            self.panes.clear_selection();
+            self.panes.toggle_folder(path);
+        }
+    }
+
+    fn row_menu(&mut self, ui: &mut Ui, key: &str, keys: &[&str], active: bool) {
+        ui.set_width(160.);
+        if item(ui, "Open", "", true, 0.) {
+            self.open_file(key);
+            self.panes.keep_tab(key);
+        }
+        let group = self.panes.selection.as_ref().filter(|s| active && s.names.len() > 1);
+        let names = group.map_or_else(
+            || vec![key],
+            |group| keys.iter().copied().filter(|k| group.names.contains(*k)).collect(),
+        );
+        let single = group.is_none();
+        let source = single && self.project.is_free(key);
+        separator(ui);
+        if item(ui, "Cut", "", source, 0.) {
+            self.file_clipboard = Some(FileClipboard::Cut(key.into()));
+            self.notice = format!("Cut {key}. Choose Paste As… to move it.");
+        }
+        if item(ui, "Copy", "", single, 0.) {
+            let text = if let Some(text) = self.project.files.get(key) {
+                text.clone()
+            } else {
+                self.project.graph.as_ref().map(ToString::to_string).unwrap_or_default()
+            };
+            ui.ctx().copy_text(text.clone());
+            self.file_clipboard = source.then(|| FileClipboard::Copy(key.into(), text));
+            self.notice = format!("Copied {key}");
+        }
+        self.paste_item(ui, None);
+        separator(ui);
+        if item(ui, "Copy Path", "", self.saved, 0.) {
+            self.copy_paths(ui, &names);
+        }
+        if item(ui, "Copy Relative Path", "", true, 0.) {
+            ui.ctx().copy_text(names.join("\n"));
+        }
+        if item(ui, "New file…", "", true, 0.) {
+            self.dialog = Some(Dialog::new_file());
+        }
+        if source {
+            separator(ui);
+            if item(ui, "Rename…", "", true, 0.) {
+                self.dialog = Some(Dialog::rename_file(key));
+            }
+            if item(ui, "Delete", "", true, 0.) {
+                self.remove_file(key);
             }
         }
     }

@@ -72,7 +72,7 @@ fn files_menu_targets_the_clicked_row() {
     app.project.files.insert("extra.h".into(), "original".into());
     app.active = "AGENTS.md".into();
     frame(&mut app, &ctx, vec![]);
-    let menu = file_menu(&mut app, &ctx, 188.);
+    let menu = file_menu(&mut app, &ctx, 174.);
     assert!(menu.contains("Rename…") && menu.lines().any(|s| s == "Delete"), "{menu}");
     dialog_click(&mut app, &ctx, "Rename…");
     let Some(Dialog::FileName { original: Some(old), name, .. }) = &mut app.dialog else {
@@ -84,7 +84,7 @@ fn files_menu_targets_the_clicked_row() {
     assert_eq!(app.project.files["new.h"], "original");
     assert!(!app.project.files.contains_key("extra.h"));
     assert_eq!(app.active, "AGENTS.md");
-    file_menu(&mut app, &ctx, 188.);
+    file_menu(&mut app, &ctx, 174.);
     dialog_click(&mut app, &ctx, "Delete");
     assert!(app.dialog.is_none() && !app.project.files.contains_key("new.h"));
     assert_eq!(app.active, "AGENTS.md");
@@ -95,7 +95,7 @@ fn files_menu_targets_the_clicked_row() {
 fn files_menu_protects_special_files_and_opens_without_selecting_on_right_click() {
     let (_fixture, mut app, ctx) = desktop();
     frame(&mut app, &ctx, vec![]);
-    for y in [128., 158.] {
+    for y in [122., 148.] {
         let menu = file_menu(&mut app, &ctx, y);
         assert!(menu.contains("Copy Relative Path") && menu.contains("New file…"));
         assert!(!menu.contains("Rename…") && !menu.contains("Delete"));
@@ -103,7 +103,7 @@ fn files_menu_protects_special_files_and_opens_without_selecting_on_right_click(
         dialog_click(&mut app, &ctx, "Open");
     }
     assert_eq!(app.active, "AGENTS.md");
-    file_menu(&mut app, &ctx, 98.);
+    file_menu(&mut app, &ctx, 96.);
     dialog_click(&mut app, &ctx, "Collapse");
     assert!(app.panes.layout.collapsed);
     file_menu(&mut app, &ctx, 250.);
@@ -156,12 +156,12 @@ fn files_copy_paths_and_paste_snapshot_without_overwriting() {
     app.project.files.insert("extra.h".into(), "original".into());
     app.save(Some("Example")).unwrap();
     frame(&mut app, &ctx, vec![]);
-    file_menu(&mut app, &ctx, 188.);
+    file_menu(&mut app, &ctx, 174.);
     assert_eq!(
         clipboard_click(&mut app, &ctx, "Copy Path"),
         app.book.location().unwrap().join("Example").join("extra.h").to_str().unwrap()
     );
-    file_menu(&mut app, &ctx, 188.);
+    file_menu(&mut app, &ctx, 174.);
     assert_eq!(clipboard_click(&mut app, &ctx, "Copy"), "original");
     app.project.files.insert("extra.h".into(), "edited".into());
     file_menu(&mut app, &ctx, 250.);
@@ -187,9 +187,9 @@ fn files_cut_waits_for_confirmed_destination() {
     let (_fixture, mut app, ctx) = desktop();
     app.project.files.insert("extra.h".into(), "original".into());
     frame(&mut app, &ctx, vec![]);
-    file_menu(&mut app, &ctx, 188.);
+    file_menu(&mut app, &ctx, 174.);
     dialog_click(&mut app, &ctx, "Cut");
-    file_menu(&mut app, &ctx, 98.);
+    file_menu(&mut app, &ctx, 96.);
     dialog_click(&mut app, &ctx, "Paste As…");
     assert_eq!(app.project.files["extra.h"], "original");
     let Some(Dialog::FileName { original: Some(old), name, .. }) = &mut app.dialog else { panic!("missing move") };
@@ -208,21 +208,21 @@ fn files_ctrl_toggles_and_shift_extends_in_tree_order_without_switching_views() 
     app.attach().unwrap();
     app.panes.files();
     frame(&mut app, &ctx, vec![]);
-    click(&mut app, &ctx, pos2(90., 128.));
-    select_file(&mut app, &ctx, 218., Modifiers::CTRL);
+    click(&mut app, &ctx, pos2(90., 122.));
+    select_file(&mut app, &ctx, 200., Modifiers::CTRL);
     assert!(!app.wiring);
-    assert_eq!(copied_names(&mut app, &ctx, 128.), "Untitled.ino\ncircuit.json");
-    select_file(&mut app, &ctx, 158., Modifiers::SHIFT);
-    assert_eq!(copied_names(&mut app, &ctx, 188.), "AGENTS.md\nextra.h\ncircuit.json");
-    select_file(&mut app, &ctx, 188., Modifiers::CTRL);
-    assert_eq!(copied_names(&mut app, &ctx, 158.), "AGENTS.md\ncircuit.json");
-    select_file(&mut app, &ctx, 128., Modifiers::CTRL | Modifiers::SHIFT);
-    assert_eq!(copied_names(&mut app, &ctx, 128.), "Untitled.ino\nAGENTS.md\nextra.h\ncircuit.json");
+    assert_eq!(copied_names(&mut app, &ctx, 122.), "Untitled.ino\ncircuit.json");
+    select_file(&mut app, &ctx, 148., Modifiers::SHIFT);
+    assert_eq!(copied_names(&mut app, &ctx, 174.), "AGENTS.md\nextra.h\ncircuit.json");
+    select_file(&mut app, &ctx, 174., Modifiers::CTRL);
+    assert_eq!(copied_names(&mut app, &ctx, 148.), "AGENTS.md\ncircuit.json");
+    select_file(&mut app, &ctx, 122., Modifiers::CTRL | Modifiers::SHIFT);
+    assert_eq!(copied_names(&mut app, &ctx, 122.), "Untitled.ino\nAGENTS.md\nextra.h\ncircuit.json");
     assert_eq!(app.active, "Untitled.ino");
-    click(&mut app, &ctx, pos2(90., 218.));
+    click(&mut app, &ctx, pos2(90., 200.));
     assert!(app.wiring);
     assert_eq!(app.panes.section, 2);
-    assert!(file_menu(&mut app, &ctx, 218.).contains("Copy Relative Path\n"));
+    assert!(file_menu(&mut app, &ctx, 200.).contains("Copy Relative Path\n"));
 }
 
 #[test]
@@ -322,4 +322,123 @@ fn refused_file_names_say_why_in_a_few_words() {
     for name in ["motor.h", "src/deep/motor.cpp", "notes.md", "NOTES.TXT", "README"] {
         assert!(project.with_file_name(None, name).is_ok(), "{name}");
     }
+}
+
+/// A project with files in folders. Rows of the tree are at 122, 148 and so on.
+fn with_folders() -> (Fixture, App, Context) {
+    let (fixture, mut app, ctx) = desktop();
+    for name in ["src/lock/a.h", "src/lock/b.h", "src/c.h"] {
+        app.project.files.insert(name.into(), String::new());
+    }
+    frame(&mut app, &ctx, vec![]);
+    (fixture, app, ctx)
+}
+
+#[test]
+fn files_that_are_only_looked_at_share_a_tab() {
+    let (_fixture, mut app, ctx) = with_folders();
+    let [a, b] = [200., 226.].map(|y| pos2(90., y));
+    let tabs = |app: &App| app.panes.tabs.join(" ");
+    click(&mut app, &ctx, a);
+    assert_eq!((app.active.as_str(), tabs(&app)), ("src/lock/a.h", "Untitled.ino src/lock/a.h".into()));
+    click(&mut app, &ctx, b);
+    assert_eq!((app.active.as_str(), tabs(&app)), ("src/lock/b.h", "Untitled.ino src/lock/b.h".into()));
+    // Files that have a tab do not replace the shared one.
+    click(&mut app, &ctx, pos2(90., 122.));
+    assert_eq!((app.active.as_str(), tabs(&app)), ("Untitled.ino", "Untitled.ino src/lock/b.h".into()));
+    // Typing keeps the tab.
+    click(&mut app, &ctx, b);
+    click(&mut app, &ctx, pos2(520., 108.));
+    frame(&mut app, &ctx, vec![Event::Text("int b;".into())]);
+    assert_eq!(app.project.files["src/lock/b.h"], "int b;");
+    click(&mut app, &ctx, a);
+    assert_eq!(tabs(&app), "Untitled.ino src/lock/b.h src/lock/a.h");
+    // So does a second quick click.
+    assert_eq!(app.panes.passing.as_deref(), Some("src/lock/a.h"));
+    click(&mut app, &ctx, a);
+    assert_eq!(app.panes.passing, None);
+    // And Open in the menu.
+    file_menu(&mut app, &ctx, 252.);
+    dialog_click(&mut app, &ctx, "Open");
+    assert_eq!((app.active.as_str(), &app.panes.passing), ("src/c.h", &None));
+    // A closed tab leaves nothing to replace.
+    click(&mut app, &ctx, pos2(90., 278.));
+    assert_eq!(app.panes.passing.as_deref(), Some("AGENTS.md"));
+    app.close_tab();
+    assert_eq!((app.panes.tabs.len(), &app.panes.passing), (4, &None));
+}
+
+#[test]
+fn a_renamed_file_keeps_its_shared_tab() {
+    let (_fixture, mut app, ctx) = with_folders();
+    click(&mut app, &ctx, pos2(90., 200.));
+    app.dialog = Some(Dialog::move_file("src/lock/a.h", "src/lock/z.h".into()));
+    dialog_click(&mut app, &ctx, "Rename");
+    assert_eq!((app.active.as_str(), app.panes.passing.as_deref()), ("src/lock/z.h", Some("src/lock/z.h")));
+    click(&mut app, &ctx, pos2(90., 200.));
+    assert_eq!(app.panes.tabs, ["Untitled.ino", "src/lock/b.h"]);
+}
+
+#[test]
+fn folders_fold_and_take_new_files() {
+    let (_fixture, mut app, ctx) = with_folders();
+    let shown = |app: &mut App, name: &str| dialog_labels(app, &ctx).lines().any(|s| s == name);
+    assert!(shown(&mut app, "lock") && shown(&mut app, "a.h") && !shown(&mut app, "src/lock/a.h"));
+    click(&mut app, &ctx, pos2(90., 174.));
+    assert!(shown(&mut app, "lock") && !shown(&mut app, "a.h") && shown(&mut app, "c.h"));
+    let menu = file_menu(&mut app, &ctx, 174.);
+    assert!(menu.contains("Expand") && !menu.contains("Rename…") && !menu.contains("Paste As…"), "{menu}");
+    dialog_click(&mut app, &ctx, "New file…");
+    frame(&mut app, &ctx, vec![]);
+    frame(&mut app, &ctx, vec![Event::Text("new.h".into())]);
+    dialog_click(&mut app, &ctx, "Create");
+    assert_eq!(app.active, "src/lock/new.h");
+    assert!(shown(&mut app, "a.h"), "the new file must be in sight");
+    // A copy goes into the folder with the menu.
+    app.file_clipboard = Some(crate::app::FileClipboard::Copy("src/c.h".into(), "c".into()));
+    file_menu(&mut app, &ctx, 174.);
+    dialog_click(&mut app, &ctx, "Paste As…");
+    dialog_click(&mut app, &ctx, "Paste");
+    assert_eq!(app.project.files["src/lock/c.h"], "c");
+}
+
+#[test]
+fn the_row_with_a_menu_is_the_brightest() {
+    let (_fixture, mut app, ctx) = with_folders();
+    click(&mut app, &ctx, pos2(90., 200.));
+    let fill = |app: &mut App, y: f32| {
+        frame(app, &ctx, vec![]);
+        let shapes = frame(app, &ctx, vec![]).shapes.into_iter();
+        let mut fills = shapes.filter_map(|s| match s.shape {
+            Shape::Rect(r) if r.rect.height() == 26. && r.rect.center().y == y => Some(r.fill),
+            _ => None,
+        });
+        fills.next_back()
+    };
+    let [bright, open, dim] = [0x3a3d42, 0x303236, 0x202225].map(|color| Some(crate::theme::rgb(color)));
+    assert_eq!(fill(&mut app, 200.), open);
+    for y in [96., 148., 226.] {
+        file_menu(&mut app, &ctx, y);
+        assert_eq!((fill(&mut app, y), fill(&mut app, 200.)), (bright, dim), "{y}");
+        frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+        assert_eq!(fill(&mut app, 200.), open);
+    }
+    // A menu for several files leaves all of them bright.
+    select_file(&mut app, &ctx, 226., Modifiers::CTRL);
+    file_menu(&mut app, &ctx, 226.);
+    assert_eq!((fill(&mut app, 226.), fill(&mut app, 200.)), (bright, open));
+}
+
+#[test]
+fn the_path_of_a_row_is_where_it_is_on_disk() {
+    let (_fixture, mut app, _ctx) = with_folders();
+    assert_eq!([app.place_of(""), app.place_of("src/lock")], ["Untitled", "src/lock"]);
+    app.save(Some("Example")).unwrap();
+    let project = app.book.location().unwrap().join("Example");
+    let ends = |place: String, path: PathBuf| place.ends_with(path.file_name().unwrap().to_str().unwrap());
+    assert!(ends(app.place_of(""), project.clone()));
+    assert!(ends(app.place_of("src/lock"), project.join("src").join("lock")));
+    assert!(app.place_of("src/lock").len() > "Example/src/lock".len());
+    // The original of a library is not in the project.
+    assert_eq!(app.place_of("libraries/Servo/src"), "libraries/Servo/src");
 }

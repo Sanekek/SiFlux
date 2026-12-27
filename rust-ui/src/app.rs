@@ -79,10 +79,15 @@ pub enum FileClipboard {
 }
 
 impl FileClipboard {
-    pub fn paste(&self, project: &Project) -> Dialog {
+    /// Suggests the place that the file came from, or a folder.
+    pub fn paste(&self, project: &Project, folder: Option<&str>) -> Dialog {
+        let place = |name: &str| match folder {
+            Some(folder) => format!("{folder}/{}", name.rsplit('/').next().unwrap_or(name)),
+            None => name.into(),
+        };
         match self {
-            Self::Cut(name) => Dialog::rename_file(name),
-            Self::Copy(name, text) => Dialog::paste_copy(project, name, text),
+            Self::Cut(name) => Dialog::move_file(name, place(name)),
+            Self::Copy(name, text) => Dialog::paste_copy(project, &place(name), text),
         }
     }
 }
@@ -368,6 +373,8 @@ impl App {
         }
         self.panes.clear_selection();
         self.panes.tabs = vec![self.active.clone()];
+        self.panes.passing = None;
+        self.panes.folded.clear();
         if self.project.graph != p.graph {
             self.last_wiring = None;
         }
@@ -494,9 +501,7 @@ impl App {
             if self.active == old {
                 self.active.clone_from(&new);
             }
-            for key in self.panes.tabs.iter_mut().filter(|key| **key == old) {
-                key.clone_from(&new);
-            }
+            self.panes.rename_tab(&old, &new);
             self.editor.rename(&old, &new);
             self.panes.clear_selection();
             self.project = copy;

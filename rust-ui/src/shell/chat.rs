@@ -14,14 +14,14 @@ use crate::{
 use std::time::Duration;
 
 pub(super) fn agent_icon(p: &Painter, center: Pos2) {
-    let mint = rgb(0x83dfc4);
-    let stroke = Stroke::new(1.3_f32, mint);
+    let color = rgb(0x93a8bf);
+    let stroke = Stroke::new(1.3_f32, color);
     p.line_segment([center - vec2(0., 7.), center - vec2(0., 4.)], stroke);
-    p.circle_filled(center - vec2(0., 7.), 1.4, mint);
+    p.circle_filled(center - vec2(0., 7.), 1.4, color);
     let face = Rect::from_center_size(center + vec2(0., 1.), vec2(13., 10.));
     p.rect_stroke(face, 3., stroke, StrokeKind::Inside);
     for side in [-1., 1.] {
-        p.circle_filled(face.center() + vec2(side * 2.5, 0.), 1.2, mint);
+        p.circle_filled(face.center() + vec2(side * 2.5, 0.), 1.2, color);
         let ear = face.center() + vec2(side * 7.5, 0.);
         p.line_segment([ear - vec2(0., 1.5), ear + vec2(0., 1.5)], stroke);
     }

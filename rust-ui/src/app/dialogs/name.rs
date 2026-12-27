@@ -120,8 +120,10 @@ impl App {
             self.edited_here();
             self.clear_cut(old);
             self.editor.rename(old, name);
-            for tab in self.panes.tabs.iter_mut().chain([&mut self.active]).filter(|tab| *tab == old) {
-                *tab = name.into();
+            self.panes.rename_tab(old, name);
+            self.panes.unfold(name);
+            if self.active == old {
+                self.active = name.into();
             }
             Ok(())
         })
@@ -139,6 +141,7 @@ impl App {
 
     fn show_new_file(&mut self, name: &str) {
         self.panes.clear_selection();
+        self.panes.unfold(name);
         self.edited_here();
         self.active = name.into();
         self.wiring = false;

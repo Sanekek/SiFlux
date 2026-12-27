@@ -157,7 +157,7 @@ fn typing_in_an_original_file_edits_this_project_only() {
     app.install_library(servo()).unwrap();
     assert!(app.notice.contains("Added Servo 1.2.2"));
     let tree = dialog_labels(&mut app, &ctx);
-    for expected in ["Libraries", "Servo 1.2.2", "Original", "src/Servo.h"] {
+    for expected in ["Libraries", "Servo 1.2.2", "Original", "src", "Servo.h"] {
         assert!(tree.contains(expected), "{expected} missing from {tree}");
     }
     assert!(!tree.contains("Sweep.ino"), "examples stay out of the tree");
@@ -166,7 +166,7 @@ fn typing_in_an_original_file_edits_this_project_only() {
     let tab = app.active.clone();
     let view = dialog_labels(&mut app, &ctx);
     assert!(view.contains("Servo 1.2.2 · Original") && view.contains("Edit for this project"), "{view}");
-    assert!(view.contains("Servo/src/Servo.h"), "the tab shows the library path");
+    assert!(!view.contains("Servo/src/Servo.h"), "the tab shows only the name");
 
     let editor = ctx.read_response(Id::new(("source", app.editor.session, tab.as_str()))).unwrap().rect;
     click(&mut app, &ctx, editor.left_top() + vec2(4., 6.));

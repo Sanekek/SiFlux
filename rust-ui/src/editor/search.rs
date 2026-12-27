@@ -205,8 +205,6 @@ pub struct Search {
     at: Option<usize>,
     /// Bring the current match into view in the list.
     scroll: bool,
-    /// A file that is open only because the search went through it.
-    visiting: Option<String>,
     found: Found,
 }
 
@@ -248,7 +246,7 @@ impl Search {
         self.focus = Some(false);
     }
     pub fn close(&mut self) {
-        (self.open, self.go, self.focus, self.visiting) = (false, false, None, None);
+        (self.open, self.go, self.focus) = (false, false, None);
     }
     /// Escape leaves the search first.
     pub fn takes_escape(&self) -> bool {
@@ -689,11 +687,7 @@ impl App {
         search.from = found.bytes.start;
         if *name != self.active {
             // Going through many files must not leave a tab for each.
-            let passed = search.visiting.take();
-            self.panes.tabs.retain(|tab| Some(tab) != passed.as_ref() || tab == name);
-            if !self.panes.tabs.contains(name) {
-                search.visiting = Some(name.clone());
-            }
+            self.panes.visit(name);
             self.active = name.clone();
         }
         if leave {

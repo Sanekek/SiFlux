@@ -59,6 +59,9 @@ SiFlux puts the real values back into the files of a reply before you see the
 change. If a reply has other stars in place of a password, nothing is applied.
 Replies in the chat keep stars.
 
+**Edit → Preferences… → Hide passwords and keys from assistants** turns this off.
+Then everything is sent as it is, also the API keys that SiFlux has loaded.
+
 SiFlux cannot recognize every secret. A password in a sentence, such as "my wifi
 is hunter2", is sent, and so is one in an unusual variable. The rules are in
 [`hide.rs`](../rust-ui/src/assistant/hide.rs).

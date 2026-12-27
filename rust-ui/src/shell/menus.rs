@@ -274,6 +274,7 @@ impl App {
                 dev: self.dev,
                 ai_disabled: self.ai_disabled,
                 save_chats: self.save_chats,
+                hides_secrets: self.agent.hides_secrets(),
                 confirm_hardware: self.confirm_hardware,
             });
         }

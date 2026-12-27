@@ -457,7 +457,7 @@ impl crate::App {
         }
         let (mut data, wiring) = crate::assistant::context(&self.project, self.board())?;
         data["revision"] = json!(revision(&self.project, self.board()));
-        let mut cover = self.agent.hidden.cover(self.agent.keys.in_use().collect());
+        let mut cover = self.agent.hidden.cover(self.agent.keys.in_use().collect(), !self.agent.hides_secrets());
         cover.project(&mut data);
         let hidden = if cover.any() { crate::assistant::hide::GUIDANCE } else { "" };
         let note = cover.note();

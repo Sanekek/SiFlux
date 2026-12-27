@@ -109,6 +109,8 @@ pub struct Agent {
     pub catalog: Catalog,
     pub keys: crate::assistant::keys::Keys,
     hidden: hide::Hidden,
+    /// Sends passwords and keys as they are.
+    open: bool,
     /// What the last prompt hid.
     hid: Option<String>,
     /// What was hidden from these messages on, by the index of the user's message.
@@ -323,6 +325,17 @@ impl Agent {
             self.session = Arc::default();
         }
     }
+    /// Whether assistants and external apps get stars instead of passwords and keys.
+    pub fn hides_secrets(&self) -> bool {
+        !self.open
+    }
+    pub fn set_hides_secrets(&mut self, hides: bool) {
+        if hides != self.hides_secrets() {
+            self.open = !hides;
+            // Antigravity's own conversation can hold what was sent before.
+            self.session = Arc::default();
+        }
+    }
     pub fn cancel(&self) {
         if let Some(job) = &self.job {
             job.stop.store(true, Ordering::Relaxed)
@@ -498,7 +511,7 @@ impl Agent {
             .filter(|(_, pair)| pair[0].0 == "You" && pair[1].0 != "You")
             .partition(|(index, _)| !self.chat_only || self.chat_questions.contains(index));
         let calculates = self.calculates();
-        let mut cover = self.hidden.cover(self.keys.in_use().collect());
+        let mut cover = self.hidden.cover(self.keys.in_use().collect(), self.open);
         let mut data = json!({});
         let mut wiring = String::new();
         let scope = if self.chat_only {
@@ -1021,6 +1034,13 @@ mod tests {
                 if chat_only { "your message and earlier messages" } else { "timing.h, your message and 1 more" };
             assert_eq!(agent.hid.take().unwrap(), format!("Hid 2 secrets in {places}"));
         }
+        agent.set_hides_secrets(false);
+        let prompt = agent.prompt(&project, named("uno"), text).unwrap();
+        assert!(
+            prompt.contains("sunny-Day42") && prompt.contains("own-key-of-any-kind") && !prompt.contains("***")
+        );
+        assert_eq!(agent.hid, None);
+        agent.set_hides_secrets(true);
         agent.messages.clear();
         assert!(!agent.prompt(&project, named("uno"), "token = 5").unwrap().contains("***"));
         assert_eq!(agent.hid, None);

@@ -59,6 +59,8 @@ pub struct Cover<'a> {
     hidden: &'a mut Hidden,
     /// The API keys that SiFlux uses itself.
     own: Vec<&'a str>,
+    /// The user wants to send everything as it is.
+    open: bool,
     /// Which values are hidden, and where.
     found: BTreeSet<usize>,
     places: Vec<String>,
@@ -317,8 +319,8 @@ fn stars(text: &str) -> Vec<(Range<usize>, Option<usize>)> {
 }
 
 impl Hidden {
-    pub fn cover<'a>(&'a mut self, own: Vec<&'a str>) -> Cover<'a> {
-        Cover { hidden: self, own, found: BTreeSet::new(), places: vec![] }
+    pub fn cover<'a>(&'a mut self, own: Vec<&'a str>, open: bool) -> Cover<'a> {
+        Cover { hidden: self, own, open, found: BTreeSet::new(), places: vec![] }
     }
 
     fn number(&mut self, value: &str, kind: Kind) -> usize {
@@ -404,6 +406,9 @@ impl Hidden {
 impl Cover<'_> {
     /// What to hide in a text, from its start to its end.
     fn find(&self, text: &str) -> Vec<(Range<usize>, Kind)> {
+        if self.open {
+            return vec![];
+        }
         let mut found: Vec<_> = private(text).into_iter().map(|range| (range, Kind::PrivateKey)).collect();
         found.extend(shaped(text).into_iter().map(|range| (range, Kind::ApiKey)));
         for key in &self.own {
@@ -509,7 +514,7 @@ mod tests {
     use serde_json::json;
 
     fn covered(text: &str) -> String {
-        Hidden::default().cover(vec![]).text("your message", text)
+        Hidden::default().cover(vec![], false).text("your message", text)
     }
 
     #[test]
@@ -575,7 +580,7 @@ mod tests {
         let mut data = json!({"project":{"files":{
             "a.ino":"join(\"sunny-Day42\"); // sunny-Day42x\n","b.h":"#define PASS \"sunny-Day42\"\r\n",
             "c.h":"String password = \"mountain\"; int mountain = 1;"},"graph":null}});
-        let mut cover = hidden.cover(vec!["any-key-of-ours"]);
+        let mut cover = hidden.cover(vec!["any-key-of-ours"], false);
         cover.project(&mut data);
         assert_eq!(data["project"]["files"]["a.ino"], "join(\"***1***\"); // sunny-Day42x\n");
         assert_eq!(data["project"]["files"]["b.h"], "#define PASS \"***1***\"\r\n");
@@ -585,10 +590,10 @@ mod tests {
         assert_eq!(cover.text("your message", "<any-key-of-ours>"), "<***3***>");
         assert_eq!(cover.note().unwrap(), "Hid 3 secrets in a.ino, b.h and 2 more");
         // Later requests keep the numbers.
-        let mut cover = hidden.cover(vec![]);
+        let mut cover = hidden.cover(vec![], false);
         assert_eq!(cover.text("x.h", "PASS \"mountain\""), "PASS \"***2***\"");
         assert_eq!(cover.note().unwrap(), "Hid 1 password in x.h");
-        assert_eq!(hidden.cover(vec![]).note(), None);
+        assert_eq!(hidden.cover(vec![], false).note(), None);
     }
 
     #[test]
@@ -596,7 +601,7 @@ mod tests {
         let mut hidden = Hidden::default();
         // The user's own stars are no hidden value.
         let old = "// ***1***\nString password = \"sunny\\\"-Day42\";\n";
-        let sent = hidden.cover(vec![]).text("a.ino", old);
+        let sent = hidden.cover(vec![], false).text("a.ino", old);
         assert_eq!(sent, "// ***1***\nString password = \"***2***\";\n");
         let files = BTreeMap::from([("a.ino".to_owned(), old.to_owned())]);
         let reply = |text: &str| {
@@ -646,7 +651,7 @@ mod tests {
         ] {
             covered(text);
             let mut hidden = Hidden::default();
-            hidden.cover(vec![]).learn("pass = \"sunny-Day42\"");
+            hidden.cover(vec![], false).learn("pass = \"sunny-Day42\"");
             hidden.replace(text, |value| value);
         }
     }

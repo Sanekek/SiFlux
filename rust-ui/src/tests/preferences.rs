@@ -124,9 +124,9 @@ fn preferences_reject_links_corruption_and_unknown_choices() {
 #[test]
 fn failed_preference_save_does_not_enable_ai() {
     let (fixture, mut app, ctx) = desktop();
-    app.apply_preferences(false, true, true, false).unwrap();
+    app.apply_preferences(false, true, true, true, false).unwrap();
     fs::create_dir(fixture.root().join(".rust-preferences.tmp")).unwrap();
-    assert!(app.apply_preferences(true, false, true, true).is_err());
+    assert!(app.apply_preferences(true, false, true, true, true).is_err());
     assert!(app.ai_disabled && !app.dev && !app.confirm_hardware);
     assert!(app.send_agent("hello", ctx).is_err());
 }

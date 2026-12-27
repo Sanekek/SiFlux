@@ -71,6 +71,7 @@ pub enum Dialog {
         dev: bool,
         ai_disabled: bool,
         save_chats: bool,
+        hides_secrets: bool,
         confirm_hardware: bool,
     },
     ExternalApps(External),
@@ -274,7 +275,7 @@ impl App {
             Dialog::Open(picker) => return picker.show(ui, self),
             Dialog::Save(name, after) => return self.save_dialog(ui, name, after),
             Dialog::ExternalApps(state) => return self.external_dialog(ui, state),
-            Dialog::Preferences { dev, ai_disabled, save_chats, confirm_hardware } => {
+            Dialog::Preferences { dev, ai_disabled, save_chats, hides_secrets, confirm_hardware } => {
                 ui.heading("Preferences");
                 // A small window scrolls the choices and keeps the buttons in view.
                 let room = ui.ctx().content_rect().height() - 170.;
@@ -307,6 +308,13 @@ impl App {
                         ))
                         .wrap(),
                     );
+                    ui.checkbox(hides_secrets, "Hide passwords and keys from assistants");
+                    ui.add(
+                        Label::new(
+                            "Sends stars instead and puts the real values back into replies. Without it, assistants and external apps get them as they are.",
+                        )
+                        .wrap(),
+                    );
                     let mut calculates = self.agent.calculates();
                     ui.checkbox(&mut calculates, "Let a message about a circuit take more than one request")
                         .on_hover_text("Calculated values of the open circuit are sent either way.");
@@ -325,9 +333,13 @@ impl App {
                     let setup = ui.add_enabled(!*ai_disabled && !self.ai_disabled, Button::new("Set up…"));
                     if setup.on_hover_text("Work on this project from Claude Desktop, Cursor and others").clicked()
                     {
-                        let (dev, ai_disabled, save_chats, confirm_hardware) =
-                            (*dev, *ai_disabled, *save_chats, *confirm_hardware);
-                        let draft = Dialog::Preferences { dev, ai_disabled, save_chats, confirm_hardware };
+                        let draft = Dialog::Preferences {
+                            dev: *dev,
+                            ai_disabled: *ai_disabled,
+                            save_chats: *save_chats,
+                            hides_secrets: *hides_secrets,
+                            confirm_hardware: *confirm_hardware,
+                        };
                         self.dialog = Some(Dialog::ExternalApps(External::over(draft)));
                         keep = false;
                     }
@@ -352,7 +364,13 @@ impl App {
                 );
                 });
                 if ui.button("Apply").clicked() {
-                    match self.apply_preferences(*dev, *ai_disabled, *save_chats, *confirm_hardware) {
+                    match self.apply_preferences(
+                        *dev,
+                        *ai_disabled,
+                        *save_chats,
+                        *hides_secrets,
+                        *confirm_hardware,
+                    ) {
                         Ok(()) => {
                             self.notice = "Ready".into();
                             keep = false;

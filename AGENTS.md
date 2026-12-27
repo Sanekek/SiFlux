@@ -107,5 +107,6 @@ These protect users and their hardware. Keep them.
   The upload may go on once, only with the expected device on the same USB port
   within 5 seconds.
 - Keep secrets and host paths out of exports and of all messages that SiFlux writes.
-  Hide passwords and keys in what users send to assistants, but block nothing.
+  Hide passwords and keys in what users send to assistants, unless they turned that
+  off, but block nothing.
 - Never claim electrical behavior from logs, exit codes, uploads or simulation.

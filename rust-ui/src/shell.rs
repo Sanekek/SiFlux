@@ -62,9 +62,9 @@ pub(crate) fn item(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool) -> b
         fill_row(ui, r, HOT);
     }
     let (ink, dim) = match (selected, enabled) {
-        (true, _) => (Color32::WHITE, rgb(0xc7c9cc)),
-        (_, true) => (INK, DETAIL),
-        _ => (rgb(0x6c6e74), rgb(0x5a5c61)),
+        (true, _) => (INK, rgb(0xa9adb4)),
+        (_, true) => (rgb(0xb4b7bc), rgb(0x747880)),
+        _ => (rgb(0x585a60), rgb(0x4a4c51)),
     };
     let middle = |galley: &Galley| -galley.size().y / 2.;
     ui.painter().galley(r.left_center() + vec2(12., middle(&label)), label, ink);

@@ -82,9 +82,19 @@ fn run(text: &str, more: &[u8]) -> usize {
     text.bytes().take_while(|c| c.is_ascii_alphanumeric() || more.contains(c)).count()
 }
 
+/// How many different bytes a text has.
+fn distinct(text: &str) -> usize {
+    let mut seen = [false; 256];
+    let mut count = 0;
+    for byte in text.bytes() {
+        count += usize::from(!std::mem::replace(&mut seen[usize::from(byte)], true));
+    }
+    count
+}
+
 /// Whether a text is as mixed as a real key. `xxxxxxxx` and words are not.
 fn mixed(text: &str) -> bool {
-    text.bytes().any(|c| c.is_ascii_digit()) && text.bytes().collect::<BTreeSet<_>>().len() >= 8
+    text.bytes().any(|c| c.is_ascii_digit()) && distinct(text) >= 8
 }
 
 /// Keys that their first characters give away, and those after `Bearer`.
@@ -371,25 +381,34 @@ fn name_before(text: &str) -> (&str, bool) {
 
 /// Whether a quoted text is the password in a call such as `WiFi.begin("name", "`.
 fn joins_wifi(text: &str) -> bool {
+    if !text.trim_end().ends_with(',') {
+        return false;
+    }
     let starts = ["WiFi.begin(", "WiFi.softAP(", ".addAP("];
     let Some(arguments) = starts.iter().filter_map(|start| Some(text.rfind(start)? + start.len())).max() else {
         return false;
     };
     let arguments = &text[arguments..];
     let outside: String = arguments.split('"').step_by(2).collect();
-    arguments.trim_end().ends_with(',') && outside.matches(',').count() == 1 && !outside.contains([')', ';'])
+    outside.matches(',').count() == 1 && !outside.contains([')', ';'])
 }
 
 /// Whether a value only shows where the real one belongs, such as `your_password` or `xxxxxxxx`.
 fn example(value: &str) -> bool {
     const WORDS: &str = "placeholder password passwort network replace example passwd change secret insert \
         router enter token actual real goes ssid wifi your here pass this with fill some key api the put add set use own my me in to";
-    if value.contains("***") || value.bytes().collect::<BTreeSet<_>>().len() <= 2 {
+    if value.contains("***") || distinct(value) <= 2 {
         return true;
     }
-    let mut rest: String = value.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    let mut rest = value.to_lowercase();
+    rest.retain(char::is_alphanumeric);
     for word in WORDS.split(' ') {
-        rest = rest.replace(word, " ");
+        if rest.contains(word) {
+            rest = rest.replace(word, " ");
+            if rest.trim().is_empty() {
+                return true;
+            }
+        }
     }
     rest.trim().is_empty()
 }
@@ -399,7 +418,7 @@ fn assigned(text: &str) -> Vec<(Range<usize>, Kind)> {
     let mut out = vec![];
     for Quoted { open, value: range } in quoted(text) {
         let value = &text[range.clone()];
-        if value.chars().count() < SHORTEST || example(value) {
+        if value.chars().count() < SHORTEST {
             continue;
         }
         let mut near = open.saturating_sub(300);
@@ -411,7 +430,8 @@ fn assigned(text: &str) -> Vec<(Range<usize>, Kind)> {
         let kind = if joins_wifi(before) { Some(Kind::Password) } else { named(name) };
         let Some(kind) = kind else { continue };
         // A password can be a sentence, but functions such as pass("…") also take texts.
-        if call && value.contains(char::is_whitespace) {
+        // Few texts get here, so the slow look at their words comes last.
+        if call && value.contains(char::is_whitespace) || example(value) {
             continue;
         }
         // A key is no sentence, and other words are no key either.

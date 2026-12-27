@@ -103,6 +103,38 @@ pub fn is_document(name: &str) -> bool {
     known && !name.contains('/') && !name.starts_with('.') && name != CIRCUIT && name != SETTINGS
 }
 
+/// Why a project cannot have a file with this name, in a few words. Nothing if it can.
+fn refusal(name: &str) -> Option<String> {
+    let works = |name: &str| desktop::is_source(name) || is_document(name);
+    if works(name) {
+        return None;
+    }
+    if name.split_once('/').is_some_and(|(top, _)| top != "src") {
+        return Some("Folders must be inside src/".into());
+    }
+    if name.ends_with(' ') {
+        return Some("Remove the space at the end".into());
+    }
+    let file = name.rsplit('/').next().unwrap_or_default();
+    if file.starts_with('.') {
+        return Some("Names can’t start with a dot".into());
+    }
+    if matches!(name, CIRCUIT | SETTINGS) {
+        return Some(format!("SiFlux needs {name} itself"));
+    }
+    let kind = file.rsplit_once('.').map_or("", |(_, kind)| kind);
+    let small = kind.to_ascii_lowercase();
+    Some(if kind.is_empty() {
+        "Add an ending, like .h or .cpp".into()
+    } else if works(&format!("a.{kind}")) {
+        format!("Put .{kind} files outside src/")
+    } else if works(&format!("a.{small}")) {
+        format!("Use .{small}, not .{kind}")
+    } else {
+        format!("SiFlux can’t edit .{kind} files")
+    })
+}
+
 /// Windows gives these names to devices, whatever follows a dot.
 fn is_device(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or_default().to_ascii_uppercase();
@@ -224,6 +256,9 @@ impl Project {
         if self.has_name(name) {
             return Err(taken(name));
         }
+        if let Some(problem) = refusal(name) {
+            return Err(problem.into());
+        }
         self.files.insert(name.into(), text);
         self.check()?;
         Ok(self)
@@ -255,11 +290,8 @@ impl Project {
                 continue;
             }
             if name != &main && name != AGENTS {
-                if !desktop::is_source(name) && !is_document(name) {
-                    return Err(format!(
-                        "Expected .h, .cpp or another file that Arduino builds, or text such as .md and .txt, not {name}. Folders go below src/."
-                    )
-                    .into());
+                if let Some(problem) = refusal(name) {
+                    return Err(format!("{name}: {problem}").into());
                 }
                 embedded_lab::library::check_path(name)?;
                 if name.split('/').any(is_device) {

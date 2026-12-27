@@ -22,10 +22,10 @@ fn new_file_focus_validation_and_keyboard_actions() {
     assert!(title.matches("Unrelated setup notice").count() <= 1, "{title}");
     frame(&mut app, &ctx, vec![Event::Text("motor".into())]);
     frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
-    assert!(dialog_labels(&mut app, &ctx).contains("Expected .h"));
+    assert!(dialog_labels(&mut app, &ctx).contains("Add an ending, like .h or .cpp"));
     assert!(!app.project.files.contains_key("motor"));
     frame(&mut app, &ctx, vec![Event::Text(".h".into())]);
-    assert!(!dialog_labels(&mut app, &ctx).contains("Expected .h"));
+    assert!(!dialog_labels(&mut app, &ctx).contains("Add an ending"));
     frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
     assert!(app.dialog.is_none());
     assert_eq!(app.active, "motor.h");

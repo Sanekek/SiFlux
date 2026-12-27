@@ -26,7 +26,9 @@ original libraries (`.siflux-libraries`), the library catalog
   the open file is brighter. Rest the pointer on a row to see its path. A file that
   you click opens in a tab with a slanted name, and the next one takes its place.
   Type in it or double-click it to keep the tab. Tabs show folders only when two files
-  have the same name.
+  have the same name. After a click on a file or folder, the keys below work there until
+  you click elsewhere. A file that you paste goes into the folder of the row, and a copy
+  gets a free name. Right-click a row for the rest, such as **Show in file manager**.
 - **Failed saves.** If a file cannot be written, SiFlux puts the others back and
   says why.
 - **Other programs.** When you come back to the window, SiFlux takes over files
@@ -64,8 +66,9 @@ Keys that belong to typing or the clipboard, such as Enter or Ctrl+C, stay as th
 | Alt+1, Alt+2, Alt+3 (Cmd on macOS) | Show code, wiring, both |
 | Ctrl+Tab, Ctrl+W | Switch tab, close tab |
 | Ctrl+Shift+E, Ctrl+Shift+I | Files, Libraries |
-| A | Search the parts, if they are open beside the wiring |
+| A | Search the parts to add one |
 | R, Delete, Ctrl+C/X/V | Rotate, remove, copy, cut, paste parts |
+| F2, Delete, Ctrl+C/X/V in the Files panel | Rename, remove, copy, cut, paste a file |
 | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | Undo and redo changes to the wiring |
 | F5, F6 | Resume or pause a live run |
 | F9 | Set or remove a breakpoint |
@@ -134,7 +137,7 @@ another to connect them, or to disconnect them again.
   stays where it was. Several selected parts move as one. If a part grows, for example
   an LED matrix, the others make room. Older circuits keep their overlaps until you move
   the parts.
-- **Tidy up circuit**, in the **Edit** menu, places all parts again: what belongs together
+- **Tidy up circuit**, in the **Edit** menu and that of an empty place, places all parts again: what belongs together
   stands together, each signal leads away from the board, and the groups follow the order
   of the pins. Where it fits, parts stand level with their pin, so the wire is straight.
   The connections stay as they are, and the board moves at most to the next point of the
@@ -243,7 +246,8 @@ Click two pins to connect them; click again to disconnect. Double-click a value 
 edit it. While you type `1123`, a label shows that it is 1.123 kΩ. Below the parts
 you can set the value of the selected ones, how a switch, sensor or potentiometer
 [starts](simulation.md#start-states) and how far its slider goes.
-Right-click the board for **Add pin…**. Boards show only the pins you use;
+Right-click a part to duplicate it or remove its wires, an empty place to add a part or
+see the whole circuit, and the board for **Add pin…**. Boards show only the pins you use;
 optional `board_slots` in the file record them. Middle-drag or hold Space to
 pan and scroll to zoom. See [simulation](simulation.md) for what runs.
 

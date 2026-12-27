@@ -7,7 +7,10 @@ use crate::{
         Book,
         chats::{Header, List, Message, UNSAVED},
     },
-    theme::{ChatBtnStyle, ChatIcon, INK, MUTED, chat_button, chat_popup_frame, chat_row, rgb},
+    theme::{
+        ChatBtnStyle, ChatIcon, INK, chat_button, chat_heading, chat_menu_row, chat_popup_frame, chat_row,
+        edge_rows, rgb,
+    },
 };
 use eframe::egui::*;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -240,8 +243,7 @@ impl App {
             .width(330.)
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.;
-                action = self.chat_list(ui);
+                action = edge_rows(ui, |ui| self.chat_list(ui));
                 if matches!(action, Some(Action::Open(_))) {
                     ui.close();
                 }
@@ -261,28 +263,31 @@ impl App {
         let Pane { folder, list, confirm, error, .. } = &mut self.chats;
         let title =
             if folder == UNSAVED { "Chats from unsaved projects".into() } else { format!("Chats in {folder}") };
-        ui.add(small(title, MUTED));
+        chat_heading(ui, &title);
+        // Longer notes, with the space that the rows do not need.
+        let note = |ui: &mut Ui, text: String, color| {
+            let space = Margin { left: 9, right: 9, top: 0, bottom: 8 };
+            Frame::NONE.inner_margin(space).show(ui, |ui| ui.add(small(text, color)));
+        };
         if !self.save_chats {
-            ui.add(small("Saving chats is off in Preferences.".into(), rgb(0xe3b566)));
+            note(ui, "Saving chats is off in Preferences.".into(), rgb(0xe3b566));
         }
         if !error.is_empty() {
-            ui.add(small(error.clone(), rgb(0xf0b4b6)));
+            note(ui, error.clone(), rgb(0xf0b4b6));
         }
         if list.unreadable > 0 {
             let plural = if list.unreadable == 1 { "chat file" } else { "chat files" };
-            ui.add(small(format!("{} {plural} could not be read.", list.unreadable), rgb(0xf0b4b6)));
+            note(ui, format!("{} {plural} could not be read.", list.unreadable), rgb(0xf0b4b6));
         }
         if list.entries.is_empty() {
-            ui.add_space(4.);
             if self.save_chats {
-                ui.add(small("No chats yet. They are saved here as you go.".into(), INK));
+                note(ui, "No chats yet. They are saved here as you go.".into(), INK);
             }
             return None;
         }
         let current = self.agent.chat.as_ref().map(|c| c.id);
         let now = now();
         ScrollArea::vertical().max_height(380.).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.;
             let mut group = None;
             for entry in &list.entries {
                 let header = &entry.header;
@@ -290,8 +295,7 @@ impl App {
                     group = Some(header.pinned);
                     // A list without pins needs no headings.
                     if list.entries[0].header.pinned {
-                        ui.add_space(4.);
-                        ui.add(small(if header.pinned { "PINNED" } else { "RECENT" }.into(), MUTED));
+                        chat_heading(ui, if header.pinned { "PINNED" } else { "RECENT" });
                     }
                 }
                 if *confirm == Some(Confirm::One(entry.id)) {
@@ -318,19 +322,19 @@ impl App {
                 }
             }
         });
-        ui.separator();
+        crate::shell::separator(ui);
         if *confirm == Some(Confirm::All) {
             let pinned = list.entries.iter().filter(|e| e.header.pinned).count();
             let extra = if pinned > 0 { format!(", including {pinned} pinned") } else { String::new() };
             let count = list.entries.len();
             let plural = if count == 1 { "chat" } else { "chats" };
-            ui.add(small(format!("Delete all {count} {plural}{extra}?"), INK));
+            note(ui, format!("Delete all {count} {plural}{extra}?"), INK);
             match ask(ui, "", "Delete all", 26.) {
                 Some(true) => action = Some(Action::DeleteAll),
                 Some(false) => *confirm = None,
                 None => {}
             }
-        } else if chat_button(ui, "Delete all…", ChatBtnStyle::Quiet, true, 26., None, false, None).clicked() {
+        } else if chat_menu_row(ui, "Delete all…", None, None, false, true, false).clicked() {
             *confirm = Some(Confirm::All);
         }
         action

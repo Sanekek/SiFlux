@@ -15,6 +15,8 @@ Use these suggestions flexibly. The user's direction comes first.
 - Keep everyday actions visible while lists scroll. Tuck advanced details away without hiding warnings or errors.
 - An option that is on or off by itself, such as “Match case”, is a `toggle`: blue while on, dim while off. A slightly lighter gray alone does not show it.
 - A window that is about one thing that is on or off has a `switch` for it in its title bar, left of ×.
+- Menus have rows of 24 with a line between groups and the keys at the right. `item`, `separator` and `context_menu` do that. What cannot be used now stays in its place, but dimmed.
+- In menus, lists and other popups, the highlight of a row reaches the edges and follows the corners. Put the rows in `edge_rows` and paint their background with `fill_row`.
 - Check hover, selection, keyboard focus and narrow layouts where relevant.
 
 ## Texts of a circuit

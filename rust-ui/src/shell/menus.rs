@@ -6,19 +6,16 @@ pub(super) type MenuItem<'a> = &'a dyn Fn(&mut Ui, &str, &str, bool) -> bool;
 /// A menu of the top bar. The palette offers the same rows.
 pub(super) struct Menu {
     pub name: &'static str,
-    width: f32,
-    /// Where the keys start.
-    column: f32,
     pub rows: fn(&mut App, &mut Ui, MenuItem),
 }
 
 pub(super) const MENUS: [Menu; 6] = [
-    Menu { name: "File", width: 220., column: 107., rows: App::file_menu },
-    Menu { name: "Edit", width: 247., column: 136., rows: App::edit_menu },
-    Menu { name: "View", width: 260., column: 133., rows: App::view_menu },
-    Menu { name: "Project", width: 260., column: 181., rows: App::project_menu },
-    Menu { name: "Tools", width: 294., column: 203., rows: App::tools_menu },
-    Menu { name: "Help", width: 195., column: 0., rows: App::help_menu },
+    Menu { name: "File", rows: App::file_menu },
+    Menu { name: "Edit", rows: App::edit_menu },
+    Menu { name: "View", rows: App::view_menu },
+    Menu { name: "Project", rows: App::project_menu },
+    Menu { name: "Tools", rows: App::tools_menu },
+    Menu { name: "Help", rows: App::help_menu },
 ];
 
 /// Commands of the editor, by the keys that do the same.
@@ -32,7 +29,7 @@ pub(super) const CODE_KEYS: [(&str, Shortcut); 7] = [
     ("Select next occurrence", Shortcut::NextOccurrence),
 ];
 
-pub(super) fn menu(ui: &mut Ui, name: &str, width: f32, column: f32, content: impl FnOnce(&mut Ui, MenuItem<'_>)) {
+pub(super) fn menu(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui, MenuItem<'_>)) {
     let res = ui.button(name);
     let id = Popup::default_response_id(&res);
     if res.hovered()
@@ -48,11 +45,7 @@ pub(super) fn menu(ui: &mut Ui, name: &str, width: f32, column: f32, content: im
     }
     let x = res.rect.left() + 8.;
     ui.painter().hline(x..=x + 7., res.rect.center().y + 8., Stroke::new(1_f32, MUTED));
-    Popup::menu(&res).frame(Frame::menu(ui.style())).width(width + 10.).show(|ui| {
-        ui.set_width(width);
-        ui.spacing_mut().item_spacing.y = 0.;
-        content(ui, &|ui, label, key, enabled| item(ui, label, key, enabled, column));
-    });
+    show_menu(Popup::menu(&res), |ui| content(ui, &item));
 }
 
 impl App {
@@ -77,18 +70,13 @@ impl App {
     pub(super) fn menus(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.x = 7.25;
         ui.spacing_mut().button_padding = vec2(8., 7.);
-        ui.spacing_mut().menu_margin = Margin::same(4);
-        ui.visuals_mut().window_fill = rgb(0x292a2d);
-        ui.visuals_mut().window_stroke = Stroke::new(1_f32, rgb(0x454649));
-        ui.visuals_mut().popup_shadow = epaint::Shadow::NONE;
-        ui.visuals_mut().menu_corner_radius = 2.into();
         ui.visuals_mut().widgets.open.weak_bg_fill = rgb(0x484a4e);
         ui.visuals_mut().widgets.hovered.weak_bg_fill = rgb(0x484a4e);
-        for Menu { name, width, column, rows } in MENUS {
-            menu(ui, name, width, column, |ui, item| rows(self, ui, item));
+        for Menu { name, rows } in MENUS {
+            menu(ui, name, |ui, item| rows(self, ui, item));
         }
         if self.dev {
-            menu(ui, "Dev", 238., 0., |ui, item| {
+            menu(ui, "Dev", |ui, item| {
                 section(ui, "Previews");
                 for &scenario in crate::app::preview::SCENARIOS {
                     if self.ai_disabled && matches!(scenario.title, "Chat reply" | "Circuit diff" | "Source diff")

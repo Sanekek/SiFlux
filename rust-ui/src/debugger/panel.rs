@@ -293,12 +293,11 @@ impl App {
                         if res.clicked() {
                             open = Some(position.clone());
                         }
-                        res.context_menu(|ui| {
-                            ui.set_width(170.);
-                            if item(ui, "Remove", "", true, 0.) {
+                        context_menu(&res, |ui| {
+                            if item(ui, "Remove", "", true) {
                                 remove = Some(vec![position.clone()]);
                             }
-                            if item(ui, "Remove all", "", true, 0.) {
+                            if item(ui, "Remove all", "", true) {
                                 remove = Some(self.debugger.breakpoints.iter().cloned().collect());
                             }
                         });

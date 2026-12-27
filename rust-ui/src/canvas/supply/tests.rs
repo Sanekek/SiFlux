@@ -119,6 +119,31 @@ fn removing_a_part_leaves_the_others_on_their_supply() {
 }
 
 #[test]
+fn parts_lose_their_wires_or_get_a_twin() {
+    let (mut canvas, mut g) = load(LEDS);
+    let before = g.clone();
+    assert!(!canvas.enabled(Command::Unwire) && !canvas.enabled(Command::Duplicate));
+    canvas.select(Selection::from(["b".into(), "uno".into()]));
+    canvas.execute(&mut g, Command::Unwire);
+    assert_eq!(on(&canvas, "GND"), ["a.K", "c.K", "uno.GND"]);
+    assert_eq!(g["parts"], before["parts"]);
+    assert!(!canvas.diagram.wires.iter().flatten().any(|pin| pin.starts_with("b.")));
+    assert!(!canvas.enabled(Command::Unwire), "the board keeps its wires");
+    canvas.execute(&mut g, Command::Undo);
+    assert_eq!(g, before);
+
+    // What the user copied before stays copied.
+    canvas.select(Selection::from(["c".into()]));
+    canvas.execute(&mut g, Command::Copy);
+    canvas.select(Selection::from(["b".into()]));
+    canvas.execute(&mut g, Command::Duplicate);
+    let twin = canvas.selected.first().unwrap().clone();
+    assert_eq!((canvas.selected.len(), &g["parts"][&twin]), (1, &g["parts"]["b"]));
+    assert_eq!(on(&canvas, "GND").len(), 5, "it is on the same supply");
+    assert!(canvas.copy.as_ref().unwrap().parts.contains_key("c"));
+}
+
+#[test]
 fn a_pin_leaves_its_supply_alone() {
     let (mut canvas, mut g) = load(LEDS);
     let all = g.clone();

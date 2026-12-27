@@ -221,6 +221,94 @@ pub fn choice<'a>(on: bool, label: impl IntoAtoms<'a>) -> Button<'a> {
     let button = Button::selectable(on, label);
     if on { button.fill(rgb(0x2c2e33)) } else { button }
 }
+/// The corners of popups inside their line. Highlights at an edge follow them.
+const CORNER: u8 = 3;
+
+type Fills = Vec<(Rect, Color32)>;
+
+/// Shows rows without space around them. The background of a row at the edge gets the corners of the popup.
+pub fn edge_rows<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let id = Id::new("edge-rows");
+    let slot = ui.painter().add(Shape::Noop);
+    ui.data_mut(|d| d.insert_temp(id, Fills::default()));
+    let shown = ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        ui.visuals_mut().clip_rect_margin = 0.;
+        add(ui)
+    });
+    let whole = shown.response.rect;
+    let fills = ui.data_mut(|d| d.remove_temp::<Fills>(id)).unwrap_or_default();
+    let shapes = fills.into_iter().map(|(rect, color)| {
+        let near = |a: f32, b: f32| (a - b).abs() < 1.;
+        let corner = |x: bool, y: bool| if x && y { CORNER } else { 0 };
+        let (left, right) = (near(rect.left(), whole.left()), near(rect.right(), whole.right()));
+        let (top, bottom) = (near(rect.top(), whole.top()), near(rect.bottom(), whole.bottom()));
+        let corners = CornerRadius {
+            nw: corner(left, top),
+            ne: corner(right, top),
+            sw: corner(left, bottom),
+            se: corner(right, bottom),
+        };
+        Shape::rect_filled(rect, corners, color)
+    });
+    ui.painter().set(slot, Shape::Vec(shapes.collect()));
+    shown.inner
+}
+
+/// The background of a row, see [`edge_rows`].
+pub fn fill_row(ui: &Ui, rect: Rect, color: Color32) {
+    let rect = rect.intersect(ui.clip_rect());
+    let id = Id::new("edge-rows");
+    match ui.data(|d| d.get_temp::<Fills>(id)) {
+        Some(mut fills) => {
+            fills.push((rect, color));
+            ui.data_mut(|d| d.insert_temp(id, fills));
+        }
+        None => _ = ui.painter().rect_filled(rect, 0., color),
+    }
+}
+
+/// How every menu looks.
+pub fn menu_frame() -> Frame {
+    let shadow = epaint::Shadow { offset: [0, 6], blur: 16, spread: 0, color: Color32::from_black_alpha(0x80) };
+    Frame::NONE.fill(PANEL).stroke((1., rgb(0x454649))).corner_radius(CORNER + 1).shadow(shadow)
+}
+
+pub fn show_menu<R>(menu: Popup, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    menu.frame(menu_frame()).show(|ui| edge_rows(ui, add)).map(|shown| shown.inner)
+}
+
+pub fn context_menu(res: &Response, add: impl FnOnce(&mut Ui)) {
+    show_menu(Popup::context_menu(res), add);
+}
+
+/// A list that opens below its value. Fill it with [`option_row`].
+pub fn drop_down<R>(ui: &mut Ui, list: ComboBox, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<Option<R>> {
+    let style = |style: &mut Style| {
+        style.spacing.menu_margin = Margin::ZERO;
+        style.visuals.clip_rect_margin = 0.;
+        style.visuals.menu_corner_radius = (CORNER + 1).into();
+        style.visuals.window_stroke = Stroke::new(1_f32, rgb(0x454649));
+    };
+    list.icon(combo_arrow).popup_style(style.into()).show_ui(ui, |ui| edge_rows(ui, add))
+}
+
+/// A row of a [`drop_down`] list.
+pub fn option_row(ui: &mut Ui, on: bool, label: &str) -> Response {
+    let label = ui.painter().layout_no_wrap(label.into(), FontId::monospace(12.), Color32::PLACEHOLDER);
+    let need = label.size().x + 20.;
+    let width = if ui.is_sizing_pass() { need } else { ui.available_width().max(need) };
+    let (rect, res) = ui.allocate_exact_size(vec2(width, 26.), Sense::click());
+    res.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, on, label.text()));
+    let hot = res.hovered() || res.has_focus();
+    if on || hot {
+        fill_row(ui, rect, rgb(if hot { 0x484a4e } else { 0x2c2e33 }));
+    }
+    let color = if on || hot { Color32::WHITE } else { INK };
+    ui.painter().galley(rect.left_center() + vec2(10., -label.size().y / 2.), label, color);
+    res
+}
+
 /// A [`choice`] that sets `current` to `option`.
 pub fn choice_value<'a, T: PartialEq>(
     ui: &mut Ui,
@@ -872,8 +960,20 @@ pub fn chat_popup_frame(style: &Style) -> Frame {
     let mut frame = Frame::popup(style);
     frame.fill = rgb(0x1b1e25);
     frame.stroke = Stroke::new(1_f32, rgb(0x394052));
-    frame.corner_radius = 4.into();
+    frame.corner_radius = (CORNER + 1).into();
+    frame.inner_margin = Margin::ZERO;
     frame
+}
+
+/// Backgrounds of rows in the popups of the chat.
+pub const CHAT_CHOSEN: Color32 = rgb(0x252b38);
+const CHAT_HOVER: Color32 = rgb(0x2d3445);
+
+/// A line of text above rows of a chat popup.
+pub fn chat_heading(ui: &mut Ui, label: &str) {
+    let width = if ui.is_sizing_pass() { 0. } else { ui.available_width() };
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 26.), Sense::hover());
+    text(ui.painter(), rect.left_center() + vec2(9., 0.), Align2::LEFT_CENTER, label, 12., MUTED);
 }
 
 /// Full-width interactive row for provider, model, and reasoning popups.
@@ -896,15 +996,8 @@ pub fn chat_menu_row(
     }
     let hovered = enabled && (res.hovered() || res.has_focus());
     let p = ui.painter();
-    let (fill, stroke) = if selected {
-        (rgb(0x252b38), Stroke::new(1_f32, rgb(0x404b62)))
-    } else if hovered {
-        (rgb(0x222631), Stroke::new(1_f32, rgb(0x363d4d)))
-    } else {
-        (Color32::TRANSPARENT, Stroke::NONE)
-    };
-    if fill != Color32::TRANSPARENT || stroke != Stroke::NONE {
-        p.rect(rect, 3., fill, stroke, StrokeKind::Inside);
+    if selected || hovered {
+        fill_row(ui, rect, if hovered { CHAT_HOVER } else { CHAT_CHOSEN });
     }
     if selected {
         let bar = Rect::from_min_max(
@@ -991,15 +1084,15 @@ pub fn chat_row(
     let res = res.on_hover_cursor(CursorIcon::PointingHand);
     let hovered = ui.rect_contains_pointer(rect) || res.has_focus() || pin.has_focus() || delete.has_focus();
     let p = ui.painter();
+    if selected || hovered {
+        fill_row(ui, rect, if hovered { CHAT_HOVER } else { CHAT_CHOSEN });
+    }
     if selected {
-        p.rect(rect, 3., rgb(0x252b38), Stroke::new(1_f32, rgb(0x404b62)), StrokeKind::Inside);
         let bar = Rect::from_min_max(
             pos2(rect.left() + 1., rect.top() + 6.),
             pos2(rect.left() + 3., rect.bottom() - 6.),
         );
         p.rect_filled(bar, 1., SIM);
-    } else if hovered {
-        p.rect(rect, 3., rgb(0x222631), Stroke::new(1_f32, rgb(0x363d4d)), StrokeKind::Inside);
     }
     let mut left = rect.left() + 8.;
     if let Some(provider) = provider {

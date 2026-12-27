@@ -571,16 +571,16 @@ impl Window {
             ui.horizontal(|ui| {
                 ui.spacing_mut().interact_size.y = 27.;
                 quiet(ui, "Version");
-                ComboBox::from_id_salt("version").icon(crate::theme::combo_arrow)
+                let list = ComboBox::from_id_salt("version")
                     .width(ui.available_width())
                     .height(300.)
                     .truncate()
-                    .selected_text(RichText::new(&offer.releases[release].version).size(12.).color(INK))
-                    .show_ui(ui, |ui| {
+                    .selected_text(RichText::new(&offer.releases[release].version).size(12.).color(INK));
+                    drop_down(ui, list, |ui| {
                         for (at, one) in offer.releases.iter().enumerate() {
                             let installed = row.version() == Some(&one.version);
                             let label = if installed { format!("{} · installed", one.version) } else { one.version.clone() };
-                            if ui.add(choice(at == release, RichText::new(label).size(12.))).clicked() {
+                            if option_row(ui, at == release, &label).clicked() {
                                 release = at;
                             }
                         }

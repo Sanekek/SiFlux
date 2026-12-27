@@ -37,13 +37,6 @@ impl Name {
         let end = text.chars().count();
         Self::new(text, 0..end)
     }
-    /// Typing replaces the name, not its folder and ending.
-    pub(super) fn stem(text: String) -> Self {
-        let start = text.rfind('/').map_or(0, |slash| slash + 1);
-        let end = text[start..].rfind('.').map_or(text.len(), |dot| start + dot);
-        let [start, end] = [start, end].map(|at| text[..at].chars().count());
-        Self::new(text, start..end)
-    }
 }
 
 /// What such a window says. `below` is about the name, unless there is an error.
@@ -111,35 +104,30 @@ impl App {
             None => (Icon::NewFile, "New file", "Create"),
         };
         Window { icon, title, hint: "File name", action, below: None }.show(ui, name, |name| {
-            self.project = self.project.with_file_name(original, name)?;
-            let Some(old) = original else {
-                self.show_new_file(name);
-                return Ok(());
-            };
-            self.panes.clear_selection();
-            self.edited_here();
-            self.clear_cut(old);
-            self.editor.rename(old, name);
-            self.panes.rename_tab(old, name);
-            self.panes.unfold(name);
-            if self.active == old {
-                self.active = name.into();
+            if let Some(old) = original {
+                return self.rename_file(old, name);
             }
-            Ok(())
-        })
-    }
-
-    pub(super) fn paste_dialog(&mut self, ui: &mut Ui, name: &mut Name, text: &str) -> bool {
-        let window =
-            Window { icon: Icon::Copy, title: "Paste file", hint: "File name", action: "Paste", below: None };
-        window.show(ui, name, |name| {
-            self.project = self.project.with_copy(name, text)?;
+            self.project = self.project.with_file_name(None, name)?;
             self.show_new_file(name);
             Ok(())
         })
     }
 
-    fn show_new_file(&mut self, name: &str) {
+    pub(crate) fn rename_file(&mut self, old: &str, name: &str) -> crate::Result<()> {
+        self.project = self.project.with_file_name(Some(old), name)?;
+        self.panes.clear_selection();
+        self.edited_here();
+        self.clear_cut(old);
+        self.editor.rename(old, name);
+        self.panes.rename_tab(old, name);
+        self.panes.unfold(name);
+        if self.active == old {
+            self.active = name.into();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn show_new_file(&mut self, name: &str) {
         self.panes.clear_selection();
         self.panes.unfold(name);
         self.edited_here();

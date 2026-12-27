@@ -106,10 +106,9 @@ pub(super) fn mode(
     let at = pos2(rect.right() - ARROW / 2., rect.center().y);
     paint_chevron_down(p, at, ink);
     let mut chosen = None;
-    Popup::menu(&response).show(|ui| {
-        ui.set_min_width(96.);
+    show_menu(Popup::menu(&response), |ui| {
         for &option in options.iter().filter(|option| **option != Drive::Low) {
-            if ui.add(crate::theme::choice(word(option) == word(shown), word(option))).clicked() {
+            if option_row(ui, word(option) == word(shown), word(option)).clicked() {
                 chosen = Some(option);
             }
         }

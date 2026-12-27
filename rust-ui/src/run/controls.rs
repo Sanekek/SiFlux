@@ -81,10 +81,11 @@ pub(super) fn hints(ui: &mut Ui, hints: &[(&str, &str)]) {
     divider(ui);
     for (action, keys) in hints {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.), Sense::hover());
-        let rect = rect.shrink2(vec2(9., 0.));
+        let rect = rect.shrink2(vec2(12., 0.));
         text(ui.painter(), rect.left_center(), Align2::LEFT_CENTER, action, 11.5, MUTED);
         text(ui.painter(), rect.right_center(), Align2::RIGHT_CENTER, keys, 11.5, INK);
     }
+    ui.add_space(5.);
 }
 
 pub(super) fn divider(ui: &mut Ui) {
@@ -94,30 +95,23 @@ pub(super) fn divider(ui: &mut Ui) {
 
 /// A row of a menu.
 pub(super) fn row(ui: &mut Ui, label: &str, key: &str, color: Color32) -> bool {
-    let response = quiet(ui, label, ui.available_width(), false);
-    let rect = response.rect.shrink2(vec2(9., 0.));
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 25.), Sense::click());
+    if response.hovered() || response.has_focus() {
+        fill_row(ui, rect, rgb(0x484a4e));
+    }
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+    let rect = rect.shrink2(vec2(12., 0.));
     text(ui.painter(), rect.left_center(), Align2::LEFT_CENTER, label, TEXT, color);
     text(ui.painter(), rect.right_center(), Align2::RIGHT_CENTER, key, TEXT, FAINT);
     response.clicked()
 }
 
 pub(super) fn menu(button: &Response, align: RectAlign, width: f32, content: impl FnOnce(&mut Ui)) {
-    let frame = Frame::NONE.fill(HEADER).stroke(BUTTON_BORDER).corner_radius(3).inner_margin(5).shadow(Shadow {
-        offset: [0, 8],
-        blur: 24,
-        spread: 0,
-        color: Color32::from_black_alpha(0x99),
+    let popup = Popup::menu(button).align(align).width(width);
+    show_menu(popup.close_behavior(PopupCloseBehavior::CloseOnClickOutside), |ui| {
+        ui.set_width(width);
+        content(ui);
     });
-    Popup::menu(button)
-        .align(align)
-        .frame(frame)
-        .width(width)
-        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            ui.set_width(width - 10.);
-            ui.spacing_mut().item_spacing.y = 0.;
-            content(ui);
-        });
 }
 
 /// A plot takes the keys after a click, or under the pointer while nothing else has them.

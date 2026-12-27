@@ -15,6 +15,7 @@ use std::{
 };
 pub use system::{
     create_dir, create_file, local_time, make_program, open_file, open_own_file, open_text, read_at,
+    show_in_folder,
 };
 #[cfg(target_os = "linux")]
 pub use system::{kill_group, own_group};

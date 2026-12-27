@@ -45,28 +45,30 @@ fn fade_divider(ctx: &Context, panel: &str, edge: Rect) {
     ctx.layer_painter(handle.layer_id).rect_filled(edge, 0., color);
 }
 
-pub(crate) fn item(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool, column: f32) -> bool {
-    let (r, res) = ui.allocate_exact_size(
-        vec2(ui.available_width(), ((ui.ctx().content_rect().height() - 64.) / 18.).clamp(25., 31.)),
-        if enabled { Sense::click() } else { Sense::hover() },
-    );
+/// Rows of menus.
+const ITEM: f32 = 24.;
+
+pub(crate) fn item(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool) -> bool {
+    let layout =
+        |text: &str| ui.painter().layout_no_wrap(text.into(), FontId::monospace(13.), Color32::PLACEHOLDER);
+    let (label, keys) = (layout(label), layout(shortcut));
+    let gap = if shortcut.is_empty() { 0. } else { 24. };
+    let need = 24. + label.size().x + gap + keys.size().x;
+    let width = if ui.is_sizing_pass() { need } else { ui.available_width().max(need) };
+    let (r, res) =
+        ui.allocate_exact_size(vec2(width, ITEM), if enabled { Sense::click() } else { Sense::hover() });
     let selected = enabled && (res.hovered() || res.has_focus());
     if selected {
-        ui.painter().rect_filled(r, 0., rgb(0x484a4e));
+        fill_row(ui, r, rgb(0x484a4e));
     }
-    let color = if selected {
-        Color32::WHITE
-    } else if enabled {
-        INK
-    } else {
-        rgb(0x85878d)
+    let (ink, dim) = match (selected, enabled) {
+        (true, _) => (Color32::WHITE, rgb(0xc7c9cc)),
+        (_, true) => (INK, DETAIL),
+        _ => (rgb(0x6c6e74), rgb(0x5a5c61)),
     };
-    let at = r.left_center() + vec2(18., 0.);
-    text(ui.painter(), at, Align2::LEFT_CENTER, label, 13., color);
-    // Long keys that the user chose end at the edge.
-    let keys = ui.painter().layout_no_wrap(shortcut.into(), FontId::monospace(13.), color);
-    let column = column.min(r.width() - keys.size().x - 8.);
-    ui.painter().galley(r.left_center() + vec2(column, -keys.size().y / 2.), keys, color);
+    let middle = |galley: &Galley| -galley.size().y / 2.;
+    ui.painter().galley(r.left_center() + vec2(12., middle(&label)), label, ink);
+    ui.painter().galley(r.right_center() + vec2(-12. - keys.size().x, middle(&keys)), keys, dim);
     if enabled && res.clicked() {
         ui.close();
         true
@@ -98,13 +100,15 @@ pub(crate) fn folder_icon(p: &Painter, center: Pos2, expanded: bool) {
 }
 
 pub(crate) fn separator(ui: &mut Ui) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 2.), Sense::hover());
-    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1_f32, PANEL));
+    let width = if ui.is_sizing_pass() { 0. } else { ui.available_width() };
+    let (r, _) = ui.allocate_exact_size(vec2(width, 9.), Sense::hover());
+    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1_f32, rgb(0x34363a)));
 }
 
 fn section(ui: &mut Ui, label: &str) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 23.), Sense::hover());
-    text(ui.painter(), r.left_center() + vec2(18., 0.), Align2::LEFT_CENTER, label, 11., MUTED);
+    let width = if ui.is_sizing_pass() { 0. } else { ui.available_width() };
+    let (r, _) = ui.allocate_exact_size(vec2(width, 23.), Sense::hover());
+    text(ui.painter(), r.left_center() + vec2(12., 0.), Align2::LEFT_CENTER, label, 11., MUTED);
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -538,6 +542,10 @@ impl App {
         self.canvas.diff_available = self.last_wiring.is_some() && !self.monitor.busy() && !self.agent.busy();
         let locked = self.monitor.busy() || !ui.is_enabled();
         self.canvas.draw(ui, g, self.monitor.sample, locked, &mut self.monitor.contacts);
+        if self.canvas.find_part {
+            self.panes.section = 0;
+            self.panes.layout.left = true;
+        }
         if std::mem::take(&mut self.canvas.show_diff) {
             self.dialog = Some(Dialog::CircuitDiff);
         }
@@ -950,6 +958,11 @@ impl App {
                 Ok(job) => self.export = Some(job),
                 Err(e) => self.notice = e.to_string(),
             }
+        }
+        if let Some(job) = self.showing.take_if(|job| job.is_finished())
+            && !job.join().unwrap_or(false)
+        {
+            self.notice = "Could not open the file manager.".into();
         }
         if self.export.as_ref().is_some_and(|job| job.is_finished())
             && let Some(job) = self.export.take()

@@ -589,15 +589,16 @@ impl Flow {
                     Self::Pick { ports, baud } => {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Baud rate").color(MUTED));
-                            ComboBox::from_id_salt("physical-serial-baud")
-                                .icon(crate::theme::combo_arrow)
+                            let list = ComboBox::from_id_salt("physical-serial-baud")
                                 .width(120.)
-                                .selected_text(format!("{baud} baud"))
-                                .show_ui(ui, |ui| {
-                                    for &rate in monitor::BAUD_RATES {
-                                        crate::theme::choice_value(ui, baud, rate, rate.to_string());
+                                .selected_text(format!("{baud} baud"));
+                            crate::theme::drop_down(ui, list, |ui| {
+                                for &rate in monitor::BAUD_RATES {
+                                    if crate::theme::option_row(ui, *baud == rate, &rate.to_string()).clicked() {
+                                        *baud = rate;
                                     }
-                                });
+                                }
+                            });
                         });
                         ui.strong("Choose a USB serial port");
                         let selected = ports.list_with(ui, "Select");

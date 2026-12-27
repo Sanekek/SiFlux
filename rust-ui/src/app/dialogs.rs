@@ -31,8 +31,6 @@ pub use preferences::Window as Preferences;
 pub use shortcuts::Window as Shortcuts;
 
 pub enum Dialog {
-    /// The name and the text of the copy.
-    PasteCopy(Name, String),
     Info(&'static str, &'static str),
     /// What SiFlux is.
     About,
@@ -85,13 +83,7 @@ impl Dialog {
         Self::FileName { original: None, name: Name::at_end(folder.into()) }
     }
     pub fn rename_file(name: &str) -> Self {
-        Self::move_file(name, name.into())
-    }
-    pub fn move_file(name: &str, to: String) -> Self {
-        Self::FileName { original: Some(name.into()), name: Name::at_end(to) }
-    }
-    pub fn paste_copy(project: &Project, name: &str, text: &str) -> Self {
-        Self::PasteCopy(Name::stem(project.name_for_copy(name)), text.into())
+        Self::FileName { original: Some(name.into()), name: Name::at_end(name.into()) }
     }
     pub fn save(project: &Project, after: Then) -> Self {
         Self::Save(Name::all(project.name.clone()), after)
@@ -120,7 +112,6 @@ impl Dialog {
         matches!(
             self,
             Self::FileName { .. }
-                | Self::PasteCopy(..)
                 | Self::Save(..)
                 | Self::ExternalApps(_)
                 | Self::ApiKey(_)
@@ -209,7 +200,6 @@ impl App {
             Dialog::About => self.about_dialog(ui),
             Dialog::Shortcuts(window) => self.shortcuts_dialog(ui, window),
             Dialog::Licenses(window) => window.show(ui),
-            Dialog::PasteCopy(name, text) => self.paste_dialog(ui, name, text),
             Dialog::FileName { original, name } => self.file_name_dialog(ui, original.as_deref(), name),
             Dialog::History(history) => history.show(ui),
             Dialog::Ports(ports) => {

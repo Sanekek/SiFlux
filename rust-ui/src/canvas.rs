@@ -51,6 +51,9 @@ pub enum Command {
     SelectAll,
     /// Places all parts anew.
     Tidy,
+    Duplicate,
+    /// Removes the wires of the selected parts.
+    Unwire,
 }
 enum CanvasMenu {
     Edit(Pos2),
@@ -83,11 +86,13 @@ struct Placement {
     /// Where it is held, and where it lands from there if there is room.
     aim: Option<(Vec2, Option<Vec2>)>,
 }
+#[derive(Clone)]
 struct Clipboard {
     parts: BTreeMap<String, CopiedPart>,
     wires: Vec<[String; 2]>,
     supplies: Vec<(String, &'static str)>,
 }
+#[derive(Clone)]
 struct CopiedPart {
     kind: String,
     origin: Vec2,
@@ -168,10 +173,8 @@ pub struct Canvas {
     pin_accent: Option<(String, f64)>,
     pub command: Option<Command>,
     pasted: bool,
-    /// Whether the library was drawn beside the wiring in this frame.
-    library_shown: bool,
-    /// Puts the keys in the search of the library.
-    find_part: bool,
+    /// Puts the keys in the search of the library, which opens for that.
+    pub find_part: bool,
     pub standalone_only: bool,
     #[cfg(test)]
     pub(crate) test_pins: BTreeMap<String, Pos2>,
@@ -528,8 +531,40 @@ impl Canvas {
         }
         center
     }
-    fn paste(&mut self, g: &mut Value, at: Option<Pos2>) {
-        let Some(copy) = &self.copy else { return };
+    /// The selected parts without the board, with the wires between them.
+    fn copied(&self, g: &Value) -> Clipboard {
+        let mut parts = BTreeMap::new();
+        for id in self.selected.iter().filter(|id| *id != "uno") {
+            let part = &self.diagram.parts[id];
+            parts.insert(
+                id.clone(),
+                CopiedPart {
+                    kind: self.info["components"][id]["kind"].as_str().unwrap_or_default().into(),
+                    origin: origin(g, id),
+                    mid: part.mid.to_vec2(),
+                    label: g["parts"][id].clone(),
+                    property: g["properties"][id].clone(),
+                    control: g["controls"][id].clone(),
+                    rotation: g["rotations"][id].clone(),
+                },
+            );
+        }
+        let internal = |pin: &String| pin.split_once('.').is_some_and(|(id, _)| parts.contains_key(id));
+        let wires = self.diagram.wires.iter().filter(|w| w.iter().all(internal)).cloned().collect();
+        let supplies = self.diagram.supplied.iter().filter(|(pin, _)| internal(pin));
+        let supplies = supplies.map(|(pin, rail)| (pin.clone(), *rail)).collect();
+        Clipboard { parts, wires, supplies }
+    }
+    fn paste_at(&mut self, g: &mut Value, at: Option<Pos2>) {
+        if let Some(copy) = self.copy.clone() {
+            self.edit(g, |canvas, next| canvas.paste(next, &copy, at));
+        }
+    }
+    /// Whether a pin belongs to a selected part. The board does not count.
+    fn on_selected(&self, pin: &str) -> bool {
+        pin.split_once('.').is_some_and(|(id, _)| id != "uno" && self.selected.contains(id))
+    }
+    fn paste(&mut self, g: &mut Value, copy: &Clipboard, at: Option<Pos2>) {
         let Some(first) = copy.parts.values().next() else { return };
         let anchor = first.mid;
         let shift = snap(at.map_or(anchor, |p| p.to_vec2()), self.free) - anchor;
@@ -581,10 +616,19 @@ impl Canvas {
         match c {
             Command::Undo => !self.undo.is_empty(),
             Command::Redo => !self.redo.is_empty(),
-            Command::Copy | Command::Cut | Command::Delete => self.selected.iter().any(|id| id != "uno"),
+            Command::Copy | Command::Cut | Command::Delete | Command::Duplicate => {
+                self.selected.iter().any(|id| id != "uno")
+            }
             Command::Rotate => self.selected.iter().any(|id| self.info["components"][id]["kind"] != "Junction"),
             Command::Paste => self.copy.is_some(),
             Command::SelectAll => true,
+            Command::Unwire => self
+                .diagram
+                .wires
+                .iter()
+                .flatten()
+                .chain(self.diagram.supplied.keys())
+                .any(|pin| self.on_selected(pin)),
             Command::Tidy => self.diagram.parts.len() > 1 && self.tidying.is_none(),
         }
     }
@@ -593,27 +637,7 @@ impl Canvas {
             return;
         }
         if matches!(c, Command::Copy | Command::Cut) {
-            let mut parts = BTreeMap::new();
-            for id in self.selected.iter().filter(|id| *id != "uno") {
-                let part = &self.diagram.parts[id];
-                parts.insert(
-                    id.clone(),
-                    CopiedPart {
-                        kind: self.info["components"][id]["kind"].as_str().unwrap_or_default().into(),
-                        origin: origin(g, id),
-                        mid: part.mid.to_vec2(),
-                        label: g["parts"][id].clone(),
-                        property: g["properties"][id].clone(),
-                        control: g["controls"][id].clone(),
-                        rotation: g["rotations"][id].clone(),
-                    },
-                );
-            }
-            let internal = |pin: &String| pin.split_once('.').is_some_and(|(id, _)| parts.contains_key(id));
-            let wires = self.diagram.wires.iter().filter(|w| w.iter().all(internal)).cloned().collect();
-            let supplies = self.diagram.supplied.iter().filter(|(pin, _)| internal(pin));
-            let supplies = supplies.map(|(pin, rail)| (pin.clone(), *rail)).collect();
-            self.copy = Some(Clipboard { parts, wires, supplies });
+            self.copy = Some(self.copied(g));
         }
         match c {
             Command::Copy => (),
@@ -659,13 +683,24 @@ impl Canvas {
                 Err(e) => self.error = e.to_string(),
             },
             Command::Rotate => self.edit(g, |canvas, next| canvas.turn(next, 1)),
-            Command::Paste => self.edit(g, |canvas, next| canvas.paste(next, None)),
+            Command::Paste => self.paste_at(g, None),
+            Command::Duplicate => {
+                let copy = self.copied(g);
+                self.edit(g, |canvas, next| canvas.paste(next, &copy, None));
+            }
+            Command::Unwire => self.edit(g, |canvas, next| {
+                if let Some(wires) = next["wires"].as_array_mut() {
+                    let cut = |end: &Value| end.as_str().is_some_and(|pin| canvas.on_selected(pin));
+                    wires.retain(|pair| !cut(&pair[0]) && !cut(&pair[1]));
+                }
+                canvas.keep_supplies(next, |pin| canvas.on_selected(pin));
+            }),
             Command::Cut | Command::Delete => self.edit(g, |canvas, next| {
                 next["version"] = json!(2);
                 for id in canvas.selected.iter().filter(|id| *id != "uno") {
                     remove(next, id, None)
                 }
-                canvas.keep_supplies(next, None);
+                canvas.keep_supplies(next, |_| false);
             }),
         }
     }
@@ -1187,72 +1222,108 @@ impl Canvas {
         self.error.clear();
     }
     fn context_menu(&mut self, response: &Response, g: &mut Value) {
-        use crate::shell::{item, separator};
-        response.context_menu(|ui| {
-            ui.set_width(220.);
-            if let Some(CanvasMenu::Pin(pin)) = &self.menu {
-                let supply = self.diagram.supplied.get(pin);
-                let wired = self.diagram.wires.iter().any(|pair| pair.contains(pin));
-                if g["version"] == 2
-                    && let Some(name) = pin.strip_prefix("uno.")
-                {
-                    let name = name.to_owned();
-                    if item(ui, "Hide pin", "", !wired, 0.) {
-                        self.set_pin_visible(g, &name, false);
-                        return;
-                    }
-                    separator(ui);
-                }
-                let label = match supply {
-                    Some(rail) if pin.strip_prefix("uno.") == Some(rail) => format!("Disconnect all from {rail}"),
-                    Some(rail) => format!("Disconnect from {rail}"),
-                    None => "Remove wires".into(),
-                };
-                if item(ui, &label, "", wired || supply.is_some(), 0.) {
-                    let pin = pin.clone();
-                    self.disconnect(g, &pin);
-                }
-                return;
+        crate::theme::context_menu(response, |ui| match &self.menu {
+            Some(CanvasMenu::Pin(pin)) => {
+                let pin = pin.clone();
+                self.pin_menu(ui, g, &pin);
             }
-            let Some(CanvasMenu::Edit(at)) = self.menu else { return };
-            if g["version"] == 2 && self.diagram.parts["uno"].body().contains(at) {
-                if item(ui, "Add pin…", "", true, 0.) {
-                    self.picker = Some(board::Picker::new());
-                    return;
-                }
-                separator(ui);
-            }
-            let rotate = Shortcut::Rotate.label(ui.ctx());
-            for (label, key, command) in [
-                ("Cut", "Ctrl+X", Command::Cut),
-                ("Copy", "Ctrl+C", Command::Copy),
-                ("Paste", "Ctrl+V", Command::Paste),
-                ("Rotate", &rotate, Command::Rotate),
-                ("Delete", "Delete", Command::Delete),
-                ("Undo", "Ctrl+Z", Command::Undo),
-                ("Redo", "Ctrl+Shift+Z", Command::Redo),
-                ("Select all", "Ctrl+A", Command::SelectAll),
-            ] {
-                if self.selected.is_empty()
-                    && !matches!(command, Command::Paste | Command::Undo | Command::Redo | Command::SelectAll)
-                {
-                    continue;
-                }
-                if matches!(command, Command::Rotate | Command::Undo) {
-                    separator(ui);
-                }
-                if item(ui, label, key, self.enabled(command), 116.) {
-                    if matches!(command, Command::Paste) {
-                        self.edit(g, |canvas, next| canvas.paste(next, Some(at)));
-                    } else {
-                        self.execute(g, command);
-                    }
-                    break;
+            Some(CanvasMenu::Edit(at)) => {
+                let at = *at;
+                if self.diagram.body(at).is_some() {
+                    self.part_menu(ui, g, at);
+                } else {
+                    self.empty_menu(ui, g, at);
                 }
             }
+            None => {}
         });
         if !response.context_menu_opened() {
             self.menu = None;
+        }
+    }
+    fn pin_menu(&mut self, ui: &mut Ui, g: &mut Value, pin: &str) {
+        use crate::shell::{item, separator};
+        let supply = self.diagram.supplied.get(pin);
+        let wired = self.diagram.wires.iter().flatten().any(|end| end == pin);
+        let on_board = pin.strip_prefix("uno.");
+        let label = match supply {
+            Some(rail) if on_board == Some(rail) => format!("Disconnect all from {rail}"),
+            Some(rail) => format!("Disconnect from {rail}"),
+            None => "Remove wires".into(),
+        };
+        if item(ui, &label, "", wired || supply.is_some()) {
+            self.disconnect(g, pin);
+        }
+        if let Some(name) = on_board.filter(|_| g["version"] == 2)
+            && item(ui, "Hide pin", "", !wired)
+        {
+            self.set_pin_visible(g, name, false);
+        }
+        separator(ui);
+        if item(ui, "Copy pin name", "", true) {
+            ui.ctx().copy_text(on_board.map_or(pin, |label| printed(&self.info, label)).into());
+        }
+    }
+    fn part_menu(&mut self, ui: &mut Ui, g: &mut Value, at: Pos2) {
+        use crate::shell::{item, separator};
+        if g["version"] == 2 && self.diagram.parts["uno"].body().contains(at) {
+            if item(ui, "Add pin…", "", true) {
+                self.picker = Some(board::Picker::new());
+            }
+            separator(ui);
+        }
+        let rotate = Shortcut::Rotate.label(ui.ctx());
+        self.commands(
+            ui,
+            g,
+            at,
+            &[
+                &[
+                    ("Rotate", &rotate, Command::Rotate),
+                    ("Duplicate", "", Command::Duplicate),
+                    ("Remove wires", "", Command::Unwire),
+                ],
+                &[
+                    ("Cut", "Ctrl+X", Command::Cut),
+                    ("Copy", "Ctrl+C", Command::Copy),
+                    ("Paste", "Ctrl+V", Command::Paste),
+                ],
+                &[("Delete", "Delete", Command::Delete)],
+            ],
+        );
+    }
+    fn empty_menu(&mut self, ui: &mut Ui, g: &mut Value, at: Pos2) {
+        use crate::shell::item;
+        if item(ui, "Add part…", "A", true) {
+            self.find_part = true;
+        }
+        self.commands(
+            ui,
+            g,
+            at,
+            &[
+                &[("Paste", "Ctrl+V", Command::Paste)],
+                &[("Undo", "Ctrl+Z", Command::Undo), ("Redo", "Ctrl+Shift+Z", Command::Redo)],
+                &[("Select all", "Ctrl+A", Command::SelectAll), ("Tidy up circuit", "", Command::Tidy)],
+            ],
+        );
+        if item(ui, "Show whole circuit", "", true) {
+            self.zoom = 0.;
+        }
+    }
+    fn commands(&mut self, ui: &mut Ui, g: &mut Value, at: Pos2, groups: &[&[(&str, &str, Command)]]) {
+        for (i, group) in groups.iter().enumerate() {
+            if i > 0 {
+                crate::shell::separator(ui);
+            }
+            for &(label, key, command) in *group {
+                if crate::shell::item(ui, label, key, self.enabled(command)) {
+                    match command {
+                        Command::Paste => self.paste_at(g, Some(at)),
+                        _ => self.execute(g, command),
+                    }
+                }
+            }
         }
     }
     fn click(&mut self, g: &mut Value, pt: Pos2, double: bool, toggle: bool) {
@@ -1404,7 +1475,7 @@ impl Canvas {
             self.shelf.remember(&held.kind, value);
         }
     }
-    fn shortcuts(&mut self, ui: &Ui, g: &mut Value, library: bool) {
+    fn shortcuts(&mut self, ui: &Ui, g: &mut Value) {
         if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::R)) {
             if let Some(placement) = &mut self.placement {
                 placement.angle = (placement.angle + 90) % 360;
@@ -1414,7 +1485,7 @@ impl Canvas {
                 self.command = Some(Command::Rotate);
             }
         }
-        if library && self.gesture.is_none() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::A)) {
+        if self.gesture.is_none() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::A)) {
             self.placement = None;
             self.find_part = true;
         }
@@ -1463,7 +1534,6 @@ impl Canvas {
         }
     }
     pub fn draw(&mut self, ui: &mut Ui, g: &mut Value, sample: Sample, locked: bool, contacts: &mut Contacts) {
-        let library = std::mem::take(&mut self.library_shown);
         let running = sample.ready;
         if running {
             self.live.switch_loads(&self.info, sample);
@@ -1561,7 +1631,7 @@ impl Canvas {
                 || self.gesture.is_some()
                 || response.has_focus()
             {
-                self.shortcuts(ui, g, library);
+                self.shortcuts(ui, g);
             }
             if let Some(c) = self.command.take() {
                 self.execute(g, c)

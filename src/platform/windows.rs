@@ -108,6 +108,17 @@ pub fn open_text(path: &Path) -> io::Result<()> {
     std::process::Command::new("notepad.exe").arg(path).spawn().map(drop)
 }
 
+/// Opens the folder that holds a file or folder, and selects it there.
+pub fn show_in_folder(path: &Path) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    // Without a slash at the end, which would escape the quote.
+    let path = path.components().collect::<PathBuf>();
+    let path = path.to_string_lossy();
+    let path = path.replace(r"\\?\UNC\", r"\\").replace(r"\\?\", "").replace('/', r"\");
+    // The name has quotes inside the option. Windows does not allow them in paths.
+    std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{path}\"")).spawn().map(drop)
+}
+
 /// Holds the folder, which also keeps every folder above it in place, then looks for links.
 pub fn open_unlinked(path: &Path) -> io::Result<File> {
     if !path.is_absolute() {

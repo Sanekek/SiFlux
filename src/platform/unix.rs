@@ -1,12 +1,15 @@
 //! Linux and macOS.
 use super::{Dir, linked};
 use std::{
-    ffi::CString,
+    ffi::{CString, OsStr},
     fs::{DirBuilder, File, Metadata, OpenOptions, TryLockError},
     io,
     os::{
         fd::AsRawFd,
-        unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt},
+        unix::{
+            ffi::OsStrExt,
+            fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt},
+        },
     },
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -61,14 +64,44 @@ pub fn open_own_file(path: &Path) -> io::Result<File> {
 
 /// Opens the user's text editor. Returns when the system has started it, or when it closes.
 pub fn open_text(path: &Path) -> io::Result<()> {
+    if cfg!(target_os = "macos") {
+        start("/usr/bin/open", &["-t".as_ref(), path.as_os_str()])
+    } else {
+        start("xdg-open", &[path.as_os_str()])
+    }
+}
+
+/// Opens the folder that holds a file or folder. The file manager also selects it there if it can.
+pub fn show_in_folder(path: &Path) -> io::Result<()> {
+    if cfg!(target_os = "macos") {
+        return start("/usr/bin/open", &["-R".as_ref(), path.as_os_str()]);
+    }
+    let uris = format!("['{}']", file_uri(path));
+    let ask = "call --session --timeout 5 --dest org.freedesktop.FileManager1 --object-path /org/freedesktop/FileManager1 --method org.freedesktop.FileManager1.ShowItems";
+    let ask: Vec<&OsStr> = ask.split(' ').chain([uris.as_str(), ""]).map(OsStr::new).collect();
+    start("gdbus", &ask).or_else(|_| start("xdg-open", &[path.parent().unwrap_or(path).as_os_str()]))
+}
+
+fn file_uri(path: &Path) -> String {
+    use std::fmt::Write as _;
+    let mut uri = String::from("file://");
+    for &byte in path.as_os_str().as_bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+            uri.push(byte.into());
+        } else {
+            _ = write!(uri, "%{byte:02X}");
+        }
+    }
+    uri
+}
+
+/// Runs a program of the system that can stay open when SiFlux ends.
+fn start(program: &str, arguments: &[&OsStr]) -> io::Result<()> {
     use std::process::Stdio;
-    let (program, options): (_, &[&str]) =
-        if cfg!(target_os = "macos") { ("/usr/bin/open", &["-t"]) } else { ("xdg-open", &[]) };
     let mut cmd = std::process::Command::new(program);
-    cmd.args(options).arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    // It stays open when SiFlux ends.
+    cmd.args(arguments).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-    if cmd.status()?.success() { Ok(()) } else { Err(io::Error::other("No program opened the file")) }
+    if cmd.status()?.success() { Ok(()) } else { Err(io::Error::other("No program opened it")) }
 }
 
 /// Creates a folder that only the user can open. Fails if it exists.
@@ -259,5 +292,16 @@ pub fn kill_group(child: &std::process::Child, signal: libc::c_int) {
     // SAFETY: the child leads its own group and is not reaped yet, so the ID is still its own.
     unsafe {
         libc::kill(-(child.id() as libc::pid_t), signal);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_become_addresses_for_the_file_manager() {
+        let path = Path::new("/home/me/Türen & 'Co', 50%/a.ino");
+        assert_eq!(file_uri(path), "file:///home/me/T%C3%BCren%20%26%20%27Co%27%2C%2050%25/a.ino");
     }
 }

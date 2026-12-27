@@ -444,23 +444,21 @@ fn dropdown(ui: &mut Ui, board: &mut Board, setting: Setting) {
         "" => choice.label.to_owned(),
         hint => format!("{} · {hint}", choice.label),
     };
-    let response = ComboBox::from_id_salt(("board-setting", board.id, setting.name()))
-        .icon(crate::theme::combo_arrow)
+    let list = ComboBox::from_id_salt(("board-setting", board.id, setting.name()))
         .width(ui.available_width())
         .height(300.)
         .truncate()
-        .selected_text(RichText::new(label(chosen)).size(12.).color(INK))
-        .show_ui(ui, |ui| {
-            for choice in board.choices(setting) {
-                let row = theme::choice(choice == chosen, RichText::new(label(choice)).size(12.));
-                if ui.add(row).clicked()
-                    && let Some(next) = board.with(setting, choice.id)
-                {
-                    *board = next;
-                }
+        .selected_text(RichText::new(label(chosen)).size(12.).color(INK));
+    let response = theme::drop_down(ui, list, |ui| {
+        for choice in board.choices(setting) {
+            if theme::option_row(ui, choice == chosen, &label(choice)).clicked()
+                && let Some(next) = board.with(setting, choice.id)
+            {
+                *board = next;
             }
-        })
-        .response;
+        }
+    })
+    .response;
     response.widget_info(|| {
         WidgetInfo::labeled(WidgetType::ComboBox, true, format!("{}: {}", setting.name(), chosen.label))
     });

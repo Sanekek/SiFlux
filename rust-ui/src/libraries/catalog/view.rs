@@ -274,7 +274,7 @@ impl App {
         let hint = "Add a library from a folder or .zip";
         let add = plus_button(ui, at, 26., ui.id().with("library-sources"), "Add", hint);
         let mut action = None;
-        Popup::menu(&add).frame(Frame::menu(ui.style())).width(230.).show(|ui| {
+        show_menu(Popup::menu(&add), |ui| {
             action = libraries::add_menu(ui, !self.libraries.busy(), false);
         });
         if let Some(action) = action {
@@ -335,8 +335,8 @@ impl App {
             ui.painter().hline(c.x - half..=c.x + half, c.y, Stroke::new(1.5_f32, color));
         }
         let mut chosen = None;
-        Popup::menu(&button).frame(Frame::menu(ui.style())).width(236.).show(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.;
+        show_menu(Popup::menu(&button).width(236.), |ui| {
+            ui.set_width(236.);
             if chat_menu_row(ui, "All topics", None, None, topic.is_empty(), true, false).clicked() {
                 chosen = Some("");
             }

@@ -177,9 +177,10 @@ fn menu_row(
     let (rect, _) = ui.allocate_exact_size(vec2(width, 32.), Sense::hover());
     let res = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
-    let row = rect.shrink2(vec2(4., 1.));
-    if checked || (enabled && res.hovered()) {
-        p.rect_filled(row, 2., if checked { rgb(0x313337) } else { rgb(0x292a2d) });
+    let row = rect;
+    let hot = enabled && res.hovered();
+    if checked || hot {
+        theme::fill_row(ui, row, rgb(if hot { 0x484a4e } else { 0x313337 }));
     }
     let mut right_edge = row.right() - 10.;
     if checked {
@@ -293,9 +294,8 @@ impl Watch {
         self.tick(ui.ctx());
         let width = 264.;
         ui.set_width(width);
-        ui.spacing_mut().item_spacing = vec2(0., 0.);
         let mut picked = None;
-        Frame::NONE.inner_margin(Margin::symmetric(0, 4)).show(ui, |ui| {
+        theme::edge_rows(ui, |ui| {
             ui.set_width(width);
             let sim = menu_row(
                 ui,

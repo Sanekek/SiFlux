@@ -142,7 +142,7 @@ impl App {
                 self.panes.keep_tab(name);
             }
             let open = tab.clicked();
-            if tab.dragged() {
+            if tab.dragged_by(PointerButton::Primary) {
                 ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
             } else if compare::target(name).is_none() {
                 tab.on_hover_ui(|ui| tree::path_hint(ui, &self.place_of(name)));
@@ -151,6 +151,7 @@ impl App {
                 self.close_tab();
             } else if close {
                 self.panes.tabs.retain(|tab| tab != name);
+                self.panes.passing.take_if(|tab| !self.panes.tabs.contains(tab));
             } else if open {
                 self.active.clone_from(name);
             }
@@ -187,14 +188,17 @@ impl App {
                 self.close_tab();
             } else {
                 self.panes.tabs.retain(|tab| tab != name);
+                self.panes.passing.take_if(|tab| !self.panes.tabs.contains(tab));
             }
         }
         if item(ui, "Close others", "", count > 1) {
             self.panes.tabs.retain(|tab| tab == name);
+            self.panes.passing.take_if(|tab| !self.panes.tabs.contains(tab));
             self.active = name.into();
         }
         if item(ui, "Close to the right", "", at + 1 < count) {
             self.panes.tabs.truncate(at + 1);
+            self.panes.passing.take_if(|tab| !self.panes.tabs.contains(tab));
             if !self.panes.tabs.contains(&self.active) {
                 self.active = name.into();
             }

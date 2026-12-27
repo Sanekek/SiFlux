@@ -67,6 +67,12 @@ impl App {
         if blank.is_positive() {
             folder = folder.union(ui.interact(blank, ui.id().with("blank"), Sense::click()));
         }
+        if folder.clicked() {
+            folder.request_focus();
+        }
+        if folder.has_focus() {
+            self.row_keys(ui, "", true);
+        }
         context_menu(&folder, |ui| self.folder_menu(ui, ""));
         if folder.context_menu_opened() {
             self.panes.menu = Some(String::new());
@@ -109,8 +115,9 @@ impl App {
         if let Err(e) = &done {
             self.notice = e.to_string();
         }
-        // A copy can go to more places.
-        if done.is_err() || matches!(file, FileClipboard::Copy(..)) {
+        // A copy can go to more places; a cut stays only if its file still exists.
+        let keep_cut = matches!(&file, FileClipboard::Cut(old) if self.project.files.contains_key(old));
+        if matches!(file, FileClipboard::Copy(..)) || (done.is_err() && keep_cut) {
             self.file_clipboard = Some(file);
         }
     }
@@ -163,15 +170,21 @@ impl App {
                 CIRCUIT => self.clean.graph.is_some(),
                 _ => self.clean.files.keys().any(|name| name == path || name.starts_with(&inside)),
             };
-        if item(ui, "Show in file manager", "", on_disk)
-            && let Ok(paths) = Self::file_paths(&self.book, &self.project.name, &[path])
-        {
-            let ctx = ui.ctx().clone();
-            self.showing = Some(std::thread::spawn(move || {
-                let shown = embedded_lab::platform::show_in_folder(std::path::Path::new(&paths)).is_ok();
-                ctx.request_repaint();
-                shown
-            }));
+        if item(ui, "Show in file manager", "", on_disk) {
+            match self.book.location().map(|dir| {
+                let root = dir.join(&self.project.name);
+                if path.is_empty() { root } else { root.join(path) }
+            }) {
+                Ok(target) => {
+                    let ctx = ui.ctx().clone();
+                    self.showing = Some(std::thread::spawn(move || {
+                        let shown = embedded_lab::platform::show_in_folder(&target).is_ok();
+                        ctx.request_repaint();
+                        shown
+                    }));
+                }
+                Err(e) => self.notice = e.to_string(),
+            }
         }
     }
 

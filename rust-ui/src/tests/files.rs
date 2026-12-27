@@ -293,3 +293,33 @@ fn a_removed_file_comes_back_where_it_was() {
     app.remove_file("Untitled.ino");
     assert!(app.project.files.contains_key("Untitled.ino"));
 }
+
+#[test]
+fn refused_file_names_say_why_in_a_few_words() {
+    let project = Project::new("Blink");
+    for (name, expected) in [
+        ("motor", "Add an ending, like .h or .cpp"),
+        ("motor.", "Add an ending, like .h or .cpp"),
+        ("src/motor", "Add an ending, like .h or .cpp"),
+        ("photo.png", "SiFlux can’t edit .png files"),
+        ("src/photo µ.png", "SiFlux can’t edit .png files"),
+        ("lib/motor.h", "Folders must be inside src/"),
+        ("lib/motor", "Folders must be inside src/"),
+        // These endings work, only not like this.
+        ("motor.CPP", "Use .cpp, not .CPP"),
+        ("motor.h ", "Remove the space at the end"),
+        (".h", "Names can’t start with a dot"),
+        ("src/notes.md", "Put .md files outside src/"),
+        ("src/second.ino", "Put .ino files outside src/"),
+        ("circuit.json", "SiFlux needs circuit.json itself"),
+    ] {
+        assert_eq!(project.with_file_name(None, name).unwrap_err().to_string(), expected, "{name}");
+        // Without a window that shows the name, the message has it.
+        let mut other = project.clone();
+        other.files.insert(name.into(), String::new());
+        assert_eq!(other.check().unwrap_err().to_string(), format!("{name}: {expected}"));
+    }
+    for name in ["motor.h", "src/deep/motor.cpp", "notes.md", "NOTES.TXT", "README"] {
+        assert!(project.with_file_name(None, name).is_ok(), "{name}");
+    }
+}

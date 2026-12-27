@@ -869,7 +869,7 @@ impl App {
         let right = ((width - 410.) / 2.).clamp(200., 350.);
         let frame = Frame::NONE.fill(PANEL);
         let enabled = self.dialog.is_none();
-        TopBottomPanel::top("header").exact_height(44.).show_separator_line(false).frame(frame).show(ctx, |ui| {
+        TopBottomPanel::top("header").exact_height(36.).show_separator_line(false).frame(frame).show(ctx, |ui| {
             if !enabled {
                 ui.disable()
             }

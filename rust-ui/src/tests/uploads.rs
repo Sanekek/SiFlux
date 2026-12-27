@@ -139,14 +139,14 @@ fn the_header_tint_and_hairline_follow_the_destination() {
             match shape.shape {
                 Shape::Rect(rect)
                     if rect.rect.top().abs() < 0.01
-                        && (rect.rect.bottom() - 44.).abs() < 0.01
+                        && (rect.rect.bottom() - 36.).abs() < 0.01
                         && rect.rect.width() > 800. =>
                 {
                     bg = Some(rect.fill);
                 }
                 Shape::LineSegment { points: [a, b], stroke }
                     if (a.y - b.y).abs() < 0.01
-                        && (a.y - 43.5).abs() < 0.01
+                        && (a.y - 35.5).abs() < 0.01
                         && (b.x - a.x) > 800.
                         && stroke.width > 0.
                         && stroke.color.a() > 0 =>

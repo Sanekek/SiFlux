@@ -34,7 +34,7 @@ fn small(ui: &mut Ui, line: impl Into<String>, color: Color32) -> Response {
     ui.add(Label::new(RichText::new(line).size(12.).color(color)).wrap())
 }
 
-/// One line with a title, what is below it, and buttons on the right. Without an icon it gets a plus.
+/// One line with a title, what is below it, and buttons on the right.
 fn row(
     ui: &mut Ui,
     icon: Option<ChatIcon>,
@@ -43,17 +43,11 @@ fn row(
     buttons: impl FnOnce(&mut Ui),
 ) {
     let (place, _) = ui.allocate_exact_size(vec2(WIDTH, 58.), Sense::hover());
-    let p = ui.painter();
-    let mark = pos2(place.left() + 23., place.center().y);
-    match icon {
-        Some(icon) => paint_chat_icon(p, mark, icon, INK),
-        None => {
-            let stroke = Stroke::new(1.3_f32, MUTED);
-            p.hline(mark.x - 5.5..=mark.x + 5.5, mark.y, stroke);
-            p.vline(mark.x, mark.y - 5.5..=mark.y + 5.5, stroke);
-        }
+    if let Some(icon) = icon {
+        paint_chat_icon(ui.painter(), pos2(place.left() + 23., place.center().y), icon, INK);
     }
-    let inner = Rect::from_min_max(place.min + vec2(46., 0.), place.max - vec2(14., 0.));
+    let indent = if icon.is_some() { 46. } else { 14. };
+    let inner = Rect::from_min_max(place.min + vec2(indent, 0.), place.max - vec2(14., 0.));
     let mut right = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::right_to_left(Align::Center)));
     right.spacing_mut().item_spacing.x = 8.;
     buttons(&mut right);

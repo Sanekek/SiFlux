@@ -182,13 +182,8 @@ pub(super) fn toolbar_action(
 }
 
 pub(super) fn paint_build_icon(p: &Painter, center: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.5_f32, color);
-    // Minimal diagonal wrench: shaft + open jaw at top-right.
-    p.line_segment([center + vec2(-3.8, 3.8), center + vec2(1.2, -1.2)], stroke);
-    p.line_segment([center + vec2(0.2, -3.8), center + vec2(2.6, -3.8)], stroke);
-    p.line_segment([center + vec2(3.8, -0.2), center + vec2(3.8, -2.6)], stroke);
-    p.line_segment([center + vec2(0.2, -3.8), center + vec2(1.2, -1.2)], stroke);
-    p.line_segment([center + vec2(3.8, -0.2), center + vec2(1.2, -1.2)], stroke);
+    let stroke = Stroke::new(1.45_f32, color);
+    p.add(Shape::line(vec![center + vec2(-3.9, 0.3), center + vec2(-1.3, 3.0), center + vec2(4.0, -2.9)], stroke));
 }
 
 impl App {

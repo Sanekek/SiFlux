@@ -14,10 +14,11 @@ use eframe::egui::Context;
 use serde_json::{Value, json};
 use socket::{Socket, Stream};
 use std::{
+    hash::{BuildHasher, RandomState},
     io::{self, BufRead, BufReader, Read, Write},
     path::Path,
     sync::{
-        Arc, Mutex,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender, SyncSender},
     },
@@ -351,9 +352,11 @@ impl Bridge {
     }
 }
 
-/// A stable digest of what a proposal is based on.
+/// A digest of what a proposal is based on. Hidden values have other numbers after a restart, so a
+/// proposal from before does not fit any more.
 pub fn revision(project: &crate::Project, board: embedded_lab::desktop::Board) -> String {
-    let bytes = serde_json::to_vec(&json!([project, board])).unwrap_or_default();
+    static RUN: LazyLock<u64> = LazyLock::new(|| RandomState::new().hash_one(0));
+    let bytes = serde_json::to_vec(&json!([*RUN, project, board])).unwrap_or_default();
     let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
     digest.as_ref()[..12].iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -447,7 +450,11 @@ impl crate::App {
         };
         match result {
             Ok(value) => call.ok(value),
-            Err(e) => call.fail(e.to_string()),
+            Err(e) => {
+                let keys = self.agent.keys.in_use().collect();
+                let mut cover = self.agent.hidden.cover(keys, !self.agent.hides_secrets());
+                call.fail(cover.text("", &e.to_string()))
+            }
         }
     }
 

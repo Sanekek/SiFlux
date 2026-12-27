@@ -56,8 +56,9 @@ stay as they are. A password that is found once is hidden everywhere, also in a
 question about it, unless it is a plain word.
 
 SiFlux puts the real values back into the files of a reply before you see the
-change. If a reply has other stars in place of a password, nothing is applied.
-Replies in the chat keep stars.
+change. If a reply has other stars in place of a password, or uses one outside of a
+file, nothing is applied. Replies in the chat keep stars. The numbers change when
+SiFlux restarts, so external apps then have to read the project again.
 
 **Edit → Preferences… → Hide passwords and keys from assistants** turns this off.
 Then everything is sent as it is, also the API keys that SiFlux has loaded.

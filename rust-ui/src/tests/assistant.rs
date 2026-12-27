@@ -1207,6 +1207,12 @@ fn hidden_passwords_come_back_with_the_reply() {
     app.send_agent("Again", ctx.clone()).unwrap();
     finish_reply(&mut app, &ctx);
     assert!(app.agent.status.contains("stars instead of a password"), "{}", app.agent.status);
+    // Putting values back does not hide that a field is there twice.
+    let twice = reply(&sent.replace("delay(9)", "delay(7)")).to_string().replacen('{', "{\"files\":[],", 1);
+    app.agent.scripted = Some(twice);
+    app.send_agent("Once more", ctx.clone()).unwrap();
+    finish_reply(&mut app, &ctx);
+    assert!(app.agent.status.contains("invalid change"), "{}", app.agent.status);
     assert_eq!(app.project.files[&main], wanted);
     assert_eq!(labels(frame(&mut app, &ctx, vec![])).matches(&note).count(), 1, "the same is not said twice");
 
@@ -1225,6 +1231,10 @@ fn hidden_passwords_come_back_with_the_reply() {
     let mut proposal = reply(&text);
     proposal.as_object_mut().unwrap().remove("commands");
     proposal["revision"] = project["revision"].clone();
+    let mut wired = proposal.clone();
+    wired["connect"] = json!([{"a":"***1***","b":"uno.D2"}]);
+    let refused = call("propose_changes", wired).to_string();
+    assert!(refused.contains("outside of a file") && !refused.contains("sunny"), "{refused}");
     let result = call("propose_changes", proposal);
     assert!(result["ok"].is_object(), "{result}");
     assert!(app.notice.contains("Review proposal"));

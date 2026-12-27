@@ -512,6 +512,10 @@ impl Agent {
             .partition(|(index, _)| !self.chat_only || self.chat_questions.contains(index));
         let calculates = self.calculates();
         let mut cover = self.hidden.cover(self.keys.in_use().collect(), self.open);
+        // First all that is known, so that a password is also hidden where only another text names it.
+        project.shared_files().for_each(|(_, text)| cover.learn(text));
+        history.iter().flat_map(|(_, pair)| pair.iter()).for_each(|(_, text)| cover.learn(text));
+        cover.learn(text);
         let mut data = json!({});
         let mut wiring = String::new();
         let scope = if self.chat_only {
@@ -822,11 +826,15 @@ impl App {
         if self.ai_disabled {
             return Err("AI features are disabled".into());
         }
-        let reply = self.agent.hidden.restore(reply, &self.project.files)?;
-        let response =
-            self.project.response(&reply, self.canvas.free, !self.agent.chat_only).map_err(|error| {
-                format!("{} returned an invalid change. Nothing applied. {error}", self.agent.provider.label())
-            })?;
+        let restored = self.agent.hidden.restore(reply, &self.project.files)?;
+        // What came has to be right as well: putting values back would merge a field that is there twice.
+        let mut response = self.project.response(reply, self.canvas.free, !self.agent.chat_only);
+        if restored != reply && response.is_ok() {
+            response = self.project.response(&restored, self.canvas.free, !self.agent.chat_only);
+        }
+        let response = response.map_err(|error| {
+            format!("{} returned an invalid change. Nothing applied. {error}", self.agent.provider.label())
+        })?;
         if self.agent.chat_only && response.edit.is_some() {
             return Err("Edits disabled in Chat only.".into());
         }
@@ -1034,6 +1042,14 @@ mod tests {
                 if chat_only { "your message and earlier messages" } else { "timing.h, your message and 1 more" };
             assert_eq!(agent.hid.take().unwrap(), format!("Hid 2 secrets in {places}"));
         }
+        // A question right before the password, and one that only the earlier chat explains.
+        let mut fresh = Agent::default();
+        let empty = Project::new("Blink");
+        let both = "Is misty-Day42 ok? password = \"misty-Day42\"";
+        assert!(!fresh.prompt(&empty, named("uno"), both).unwrap().contains("misty"));
+        let mut fresh = Agent::default();
+        fresh.messages = vec![("You".into(), both.into()), ("Codex".into(), "Yes".into())];
+        assert!(!fresh.prompt(&empty, named("uno"), "And misty-Day42?").unwrap().contains("misty"));
         agent.set_hides_secrets(false);
         let prompt = agent.prompt(&project, named("uno"), text).unwrap();
         assert!(

@@ -91,12 +91,21 @@ fn mixed(text: &str) -> bool {
 fn shaped(text: &str) -> Vec<Range<usize>> {
     let mut out = vec![];
     for (start, length) in KEYS {
+        // What was read once is not read again, or long text without an end would take minutes.
+        let mut done = 0;
         for (at, _) in text.match_indices(start) {
+            if at < done {
+                continue;
+            }
             let rest = &text[at + start.len()..];
             let size = run(rest, b"-_");
             let fresh = !at.checked_sub(1).is_some_and(|at| word(text.as_bytes()[at]));
-            if fresh && size >= *length && mixed(&rest[..size]) {
-                out.push(at..at + start.len() + size);
+            if !fresh {
+                continue;
+            }
+            done = at + start.len() + size;
+            if size >= *length && mixed(&rest[..size]) {
+                out.push(at..done);
             }
         }
     }
@@ -116,16 +125,31 @@ pub fn has_key(text: &str) -> bool {
     !shaped(text).is_empty()
 }
 
+/// The text up to so many bytes from here, or a little less.
+fn window(text: &str, size: usize) -> &str {
+    let mut end = size.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 /// What is between the first and the last line of private keys.
 fn private(text: &str) -> Vec<Range<usize>> {
-    let mut out = vec![];
+    /// The largest usual keys have 16384 bits, which take less than this.
+    const LONGEST: usize = 20_000;
+    let mut out: Vec<Range<usize>> = vec![];
     for (at, end) in text.match_indices("PRIVATE KEY-----") {
-        let line = text[..at].rfind('\n').map_or(0, |at| at + 1);
-        if !text[line..at].contains("-----BEGIN ") {
-            continue;
+        // The kind of a key is a short word before this.
+        let mut line = at.saturating_sub(40);
+        while !text.is_char_boundary(line) {
+            line += 1;
         }
         let start = at + end.len();
-        let rest = &text[start..];
+        if !text[line..at].contains("-----BEGIN ") || out.last().is_some_and(|last| start < last.end) {
+            continue;
+        }
+        let rest = window(&text[start..], LONGEST);
         let stop = rest.find("-----END ").unwrap_or_else(|| {
             // Someone copied only the first part. The lines of a key have nothing but its characters.
             let mut stop = 0;
@@ -138,33 +162,87 @@ fn private(text: &str) -> Vec<Range<usize>> {
             }
             stop
         });
-        if rest[..stop].bytes().filter(u8::is_ascii_alphanumeric).count() >= 40 {
+        // Code that looks for the first line of a key has no such line.
+        if rest[..stop]
+            .split(|c: char| !c.is_ascii_alphanumeric() && !"+/=".contains(c))
+            .any(|part| part.len() >= 40)
+        {
             out.push(start..start + stop);
         }
     }
     out
 }
 
-/// The texts between quotes, without the quotes.
-fn quoted(text: &str) -> Vec<Range<usize>> {
+/// A text between quotes.
+struct Quoted {
+    /// Where the quote is, or what belongs to it before that.
+    open: usize,
+    value: Range<usize>,
+}
+
+/// The texts between quotes. Those of raw strings such as `R"(…)"` are looked through as well.
+fn quoted(text: &str) -> Vec<Quoted> {
     let bytes = text.as_bytes();
     let mut out = vec![];
+    let mut raw_end = None;
+    let mut raw = true;
     let mut at = 0;
     while at < bytes.len() {
-        let quote = bytes[at];
-        at += 1;
-        // The apostrophe in a word such as don't opens nothing.
-        let opens = quote == b'"' || quote == b'\'' && !(at > 1 && word(bytes[at - 2]));
-        if !opens {
+        if raw_end.as_ref().is_some_and(|end: &Range<usize>| at >= end.start) {
+            at = raw_end.take().map_or(at, |end| end.end.max(at));
             continue;
         }
+        let quote = bytes[at];
+        let open = at;
+        at += 1;
+        if quote == b'\\' {
+            at += 1;
+            continue;
+        }
+        let before = open.checked_sub(1).map(|at| bytes[at]);
+        // The apostrophe in a word such as don't opens nothing.
+        if quote != b'"' && (quote != b'\'' || before.is_some_and(word)) {
+            continue;
+        }
+        if quote == b'"' && before == Some(b'R') && raw && raw_end.is_none() {
+            let name = bytes[at..].iter().take(17).position(|c| *c == b'(');
+            if let Some(size) = name.filter(|size| text.is_char_boundary(at + size)) {
+                let start = at + size + 1;
+                let end = format!("){}\"", &text[at..at + size]);
+                match text[start..].find(&end) {
+                    Some(found) => {
+                        let value = start..start + found;
+                        raw_end = Some(value.end..value.end + end.len());
+                        out.push(Quoted { open: open - 1, value });
+                        at = start;
+                        continue;
+                    }
+                    // No later one ends either.
+                    None => raw = false,
+                }
+            }
+        }
+        let limit = raw_end.as_ref().map_or(bytes.len(), |end| end.start);
         let mut end = at;
-        while end < bytes.len() && bytes[end] != quote && bytes[end] != b'\n' {
+        while end < limit && bytes[end] != quote && bytes[end] != b'\n' {
             end += if bytes[end] == b'\\' { 2 } else { 1 };
         }
-        if bytes.get(end) == Some(&quote) {
-            out.push(at..end);
+        if end < limit && bytes[end] == quote {
+            out.push(Quoted { open, value: at..end });
             at = end + 1;
+        }
+    }
+    // Text in text, such as JSON in a string.
+    let marks: Vec<_> = text.match_indices("\\\"").map(|(at, _)| at).collect();
+    let mut index = 0;
+    while let [open, close, ..] = marks[index..] {
+        let value = open + 2..close;
+        // What leaves the string in between is code.
+        if text[value.clone()].contains(['"', '\n']) {
+            index += 1;
+        } else {
+            out.push(Quoted { open, value });
+            index += 2;
         }
     }
     out
@@ -191,8 +269,33 @@ fn words(name: &str) -> Vec<String> {
 fn named(name: &str) -> Option<Kind> {
     // Texts about a password, such as `passwordPrompt`.
     const ABOUT: &[&str] = &[
-        "url", "uri", "prompt", "label", "text", "title", "message", "msg", "field", "topic", "path", "file",
-        "endpoint", "page", "error", "hint", "name", "type", "header",
+        "url",
+        "uri",
+        "prompt",
+        "label",
+        "text",
+        "title",
+        "message",
+        "msg",
+        "field",
+        "topic",
+        "path",
+        "file",
+        "endpoint",
+        "page",
+        "error",
+        "hint",
+        "name",
+        "type",
+        "header",
+        "low",
+        "high",
+        "band",
+        "wrong",
+        "invalid",
+        "incorrect",
+        "bad",
+        "forgot",
     ];
     let words = words(name);
     if words.iter().any(|word| ABOUT.contains(&word.as_str())) {
@@ -210,65 +313,80 @@ fn named(name: &str) -> Option<Kind> {
     }
 }
 
-/// The name that a quoted text belongs to, as in `pass[] = "`, `"pass": "`, `doc["pass"] = "` or `setPass("`.
-fn name_before(text: &str) -> &str {
-    let mut text = text.trim_end();
-    for wrapper in ["String(", "F(", "(", "{"] {
-        text = text.strip_suffix(wrapper).unwrap_or(text).trim_end();
+/// The text without a comment at its end.
+fn without_comment(text: &str) -> &str {
+    let short = text.trim_end();
+    if let Some(inside) = short.strip_suffix("*/") {
+        return inside.rfind("/*").map_or("", |at| &inside[..at]);
     }
-    text = text.trim_end_matches(['=', ':', '!']).trim_end();
+    let line = short.rfind('\n').map_or(0, |at| at + 1);
+    match short[line..].find("//") {
+        // The text that follows is in the comment itself if there is no line break.
+        Some(at) if text[short.len()..].contains('\n') => &short[..line + at],
+        _ => short,
+    }
+}
+
+/// The name that a quoted text belongs to, as in `pass[] = "`, `"pass": "`, `doc["pass"] = "` or `setPass("`,
+/// and whether it is a call.
+fn name_before(text: &str) -> (&str, bool) {
+    // These functions take the name as the argument before.
+    const COPIES: &[&str] = &["strcpy(", "strncpy(", "strlcpy(", "strcpy_P(", "putString("];
+    let mut text = without_comment(text).trim_end();
+    if let Some(arguments) = text.strip_suffix(',') {
+        let Some(name) = COPIES.iter().find_map(|call| Some(&arguments[arguments.rfind(call)? + call.len()..]))
+        else {
+            return ("", false);
+        };
+        let name = name.trim().trim_matches('"');
+        return (if name.bytes().all(|c| word(c) || c == b'-') { name } else { "" }, false);
+    }
+    let mut call = false;
+    loop {
+        let wrappers = ["String(", "PSTR(", "F("];
+        let Some(rest) = wrappers.iter().find_map(|wrapper| text.strip_suffix(wrapper)) else { break };
+        text = rest.trim_end();
+    }
+    if let Some(rest) = text.strip_suffix(['(', '{']) {
+        call = text.ends_with('(');
+        text = rest.trim_end();
+    }
+    let assigned = text.trim_end_matches(['=', ':', '!']);
+    call &= assigned.len() == text.len();
+    text = without_comment(assigned).trim_end();
+    for attribute in ["PROGMEM", "ICACHE_RODATA_ATTR", "DRAM_ATTR"] {
+        text = text.strip_suffix(attribute).unwrap_or(text).trim_end();
+    }
     if let Some(inside) = text.strip_suffix(']') {
-        let Some((before, index)) = inside.rsplit_once('[') else { return "" };
+        let Some((before, index)) = inside.rsplit_once('[') else { return ("", false) };
         text = if index.trim().ends_with(['"', '\'']) { index.trim() } else { before.trim_end() };
     }
     text = text.strip_suffix(['"', '\'']).unwrap_or(text);
+    text = text.strip_suffix('\\').unwrap_or(text);
     let start = text.bytes().rposition(|c| !word(c) && c != b'-').map_or(0, |at| at + 1);
-    &text[start..]
+    (&text[start..], call)
 }
 
 /// Whether a quoted text is the password in a call such as `WiFi.begin("name", "`.
 fn joins_wifi(text: &str) -> bool {
-    let call = &text[text.rfind(';').map_or(0, |at| at + 1)..];
     let starts = ["WiFi.begin(", "WiFi.softAP(", ".addAP("];
-    let Some(arguments) = starts.iter().find_map(|start| Some(&call[call.rfind(start)? + start.len()..])) else {
+    let Some(arguments) = starts.iter().filter_map(|start| Some(text.rfind(start)? + start.len())).max() else {
         return false;
     };
-    let outside = arguments.split('"').step_by(2);
-    arguments.trim_end().ends_with(',') && outside.map(|text| text.matches(',').count()).sum::<usize>() == 1
+    let arguments = &text[arguments..];
+    let outside: String = arguments.split('"').step_by(2).collect();
+    arguments.trim_end().ends_with(',') && outside.matches(',').count() == 1 && !outside.contains([')', ';'])
 }
 
 /// Whether a value only shows where the real one belongs, such as `your_password` or `xxxxxxxx`.
 fn example(value: &str) -> bool {
-    const WORDS: &[&str] = &[
-        "changeme",
-        "changethis",
-        "placeholder",
-        "password",
-        "passwort",
-        "passwd",
-        "network",
-        "example",
-        "secret",
-        "insert",
-        "router",
-        "enter",
-        "token",
-        "apikey",
-        "ssid",
-        "wifi",
-        "your",
-        "here",
-        "pass",
-        "key",
-        "api",
-        "the",
-        "my",
-    ];
+    const WORDS: &str = "placeholder password passwort network replace example passwd change secret insert \
+        router enter token actual real goes ssid wifi your here pass this with fill some key api the put add set use own my me in to";
     if value.contains("***") || value.bytes().collect::<BTreeSet<_>>().len() <= 2 {
         return true;
     }
     let mut rest: String = value.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
-    for word in WORDS {
+    for word in WORDS.split(' ') {
         rest = rest.replace(word, " ");
     }
     rest.trim().is_empty()
@@ -277,19 +395,24 @@ fn example(value: &str) -> bool {
 /// Passwords and other secrets in quotes, known by the name before them.
 fn assigned(text: &str) -> Vec<(Range<usize>, Kind)> {
     let mut out = vec![];
-    for range in quoted(text) {
+    for Quoted { open, value: range } in quoted(text) {
         let value = &text[range.clone()];
         if value.chars().count() < SHORTEST || example(value) {
             continue;
         }
-        let mut near = range.start.saturating_sub(300);
+        let mut near = open.saturating_sub(300);
         while !text.is_char_boundary(near) {
             near += 1;
         }
-        let before = &text[near..range.start - 1];
-        let kind = if joins_wifi(before) { Some(Kind::Password) } else { named(name_before(before)) };
+        let before = &text[near..open];
+        let (name, call) = name_before(before);
+        let kind = if joins_wifi(before) { Some(Kind::Password) } else { named(name) };
         let Some(kind) = kind else { continue };
-        // A password can be a sentence. A key cannot, and other words are no key either.
+        // A password can be a sentence, but functions such as pass("…") also take texts.
+        if call && value.contains(char::is_whitespace) {
+            continue;
+        }
+        // A key is no sentence, and other words are no key either.
         let plain = value.contains(char::is_whitespace)
             || value.contains("://")
             || value.len() < 16 && !value.bytes().any(|c| c.is_ascii_digit());
@@ -316,6 +439,19 @@ fn stars(text: &str) -> Vec<(Range<usize>, Option<usize>)> {
         }
     }
     out
+}
+
+/// How often a text has stars other than the frame of a comment, which has a slash beside them.
+fn starred(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let (mut count, mut at) = (0, 0);
+    while let Some(found) = text[at..].find("***") {
+        let start = at + found;
+        at = start + bytes[start..].iter().take_while(|c| **c == b'*').count();
+        let slash = start > 0 && bytes[start - 1] == b'/' || bytes.get(at) == Some(&b'/');
+        count += usize::from(!slash);
+    }
+    count
 }
 
 impl Hidden {
@@ -347,67 +483,86 @@ impl Hidden {
         out + &text[done..]
     }
 
-    fn fill(&self, value: &mut Value) {
-        match value {
-            Value::String(text) => *text = self.replace(text, |value| value),
-            Value::Array(list) => list.iter_mut().for_each(|value| self.fill(value)),
-            Value::Object(fields) => fields.values_mut().for_each(|value| self.fill(value)),
-            _ => {}
-        }
-    }
-
-    /// Puts the real values back into the changes of a reply. What people read keeps stars, so that
-    /// chats never have more secrets than the user wrote. `files` are those of the project.
+    /// Puts the real values back into the files of a reply. What people read keeps stars, so that chats
+    /// never have more secrets than the user wrote. `files` are those of the project.
     pub fn restore(&self, reply: &str, files: &BTreeMap<String, String>) -> Result<String> {
         if self.0.is_empty() || !reply.contains("***") {
             return Ok(reply.into());
         }
         // The check of the reply explains what is wrong with it.
         let Ok(Value::Object(mut fields)) = serde_json::from_str(reply) else { return Ok(reply.into()) };
-        for (name, value) in &mut fields {
-            match (name.as_str(), &mut *value) {
-                ("summary", Value::String(text)) => *text = self.replace(text, |_| STARS),
-                ("commands", Value::Array(commands)) => {
-                    for text in commands.iter_mut().filter_map(Value::as_object_mut).flat_map(|c| c.values_mut()) {
-                        if let Value::String(text) = text {
-                            *text = self.replace(text, |_| STARS);
-                        }
+        let mut after = files.clone();
+        for (field, value) in &mut fields {
+            match field.as_str() {
+                "summary" | "commands" => self.star(value),
+                "files" => {
+                    for file in value.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
+                        let name = file.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
+                        let Some(Value::String(text)) = file.get_mut("text") else { continue };
+                        *text = self.replace(text, |value| value);
+                        after.insert(name, text.clone());
                     }
                 }
-                _ => self.fill(value),
+                // SiFlux would show these in errors and drawings.
+                _ if stars(&value.to_string()).iter().any(|(_, number)| self.value(*number).is_some()) => {
+                    return Err(
+                        "The reply uses a hidden password or key outside of a file. Nothing applied. Send again."
+                            .into(),
+                    );
+                }
+                _ => {}
             }
         }
-        for file in fields.get("files").and_then(Value::as_array).into_iter().flatten() {
-            let (Some(name), Some(text)) = (file["name"].as_str(), file["text"].as_str()) else { continue };
-            if files.get(name).is_some_and(|before| self.destroys(before, text)) {
-                return Err(format!(
-                    "The reply has stars instead of a password or key in {name}. Nothing applied. Send again."
-                )
-                .into());
-            }
+        if let Some(name) = self.destroyed(files, &after) {
+            return Err(format!(
+                "The reply has stars instead of a password or key in {name}. Nothing applied. Send again."
+            )
+            .into());
         }
         Ok(Value::Object(fields).to_string())
     }
 
-    /// Whether a value is gone and the text has stars in quotes instead.
-    fn destroys(&self, before: &str, after: &str) -> bool {
-        let starred = |text: &str| {
-            let only =
-                |value: &str| value.contains("***") && value.bytes().all(|c| c == b'*' || c.is_ascii_digit());
-            quoted(text).into_iter().filter(|range| only(&text[range.clone()])).count()
+    fn star(&self, value: &mut Value) {
+        match value {
+            Value::String(text) => *text = self.replace(text, |_| STARS),
+            Value::Array(list) => list.iter_mut().for_each(|value| self.star(value)),
+            Value::Object(fields) => fields.values_mut().for_each(|value| self.star(value)),
+            _ => {}
+        }
+    }
+
+    /// The first file with new stars that stand for a value: with a number that nothing has, or while a
+    /// value is there less often than before.
+    fn destroyed<'a>(
+        &self,
+        before: &BTreeMap<String, String>,
+        after: &'a BTreeMap<String, String>,
+    ) -> Option<&'a str> {
+        let count = |files: &BTreeMap<String, String>, value: &str| -> usize {
+            files.values().map(|text| text.matches(value).count()).sum()
         };
-        starred(after) > starred(before)
-            && self.0.iter().any(|(value, kind)| {
-                *kind != Kind::Stars && before.contains(value.as_str()) && !after.contains(value.as_str())
-            })
+        let mut values = self.0.iter().filter(|(_, kind)| *kind != Kind::Stars);
+        let lost = values.any(|(value, _)| count(after, value) < count(before, value));
+        let known: BTreeSet<_> = before.values().flat_map(|text| stars(text)).map(|(_, number)| number).collect();
+        let empty = String::new();
+        let mut changed = after.iter().filter(|(name, text)| before.get(*name) != Some(*text));
+        let found = changed.find(|(name, text)| {
+            let old = before.get(*name).unwrap_or(&empty);
+            stars(text).iter().any(|(_, number)| !known.contains(number)) || lost && starred(text) > starred(old)
+        });
+        found.map(|(name, _)| name.as_str())
     }
 }
 
 impl Cover<'_> {
     /// What to hide in a text, from its start to its end.
     fn find(&self, text: &str) -> Vec<(Range<usize>, Kind)> {
+        // The user's own stars must not get a value that was hidden before.
+        let known = |number: Option<usize>| !self.open || self.hidden.value(number).is_some();
+        let stars = stars(text).into_iter().filter(|(_, number)| known(*number));
+        let stars = stars.map(|(range, _)| (range, Kind::Stars));
         if self.open {
-            return vec![];
+            return stars.collect();
         }
         let mut found: Vec<_> = private(text).into_iter().map(|range| (range, Kind::PrivateKey)).collect();
         found.extend(shaped(text).into_iter().map(|range| (range, Kind::ApiKey)));
@@ -415,7 +570,7 @@ impl Cover<'_> {
             found.extend(text.match_indices(key).map(|(at, _)| (at..at + key.len(), Kind::ApiKey)));
         }
         found.extend(assigned(text));
-        found.extend(stars(text).into_iter().map(|(range, _)| (range, Kind::Stars)));
+        found.extend(stars);
         // A password also counts where nothing names it, for example in a question about it. A word
         // could be there for another reason.
         for (value, kind) in &self.hidden.0 {
@@ -538,6 +693,12 @@ mod tests {
             "WiFi.begin(ssid, password); lcd.begin(\"abcdefgh1\", \"abcdefgh2\");",
             "Don't store the user's password. It's bad.",
             "Bearer tokens are long.",
+            "#define PASS \"REPLACE_WITH_YOUR_PASSWORD\"\n#define PASS2 \"PUT_YOUR_PASSWORD_HERE\"",
+            "password = \"your password goes here\";",
+            "pass(\"Test 1 passed\"); lowPass = \"cutoff 100 Hz\"; wrongPassword(\"Access denied 1\");",
+            "if (l == \"-----BEGIN PRIVATE KEY-----\") { readTheWholeKeyFromTheFile(l); } if (l == \"-----END PRIVATE KEY-----\") {}",
+            "\"{\\\"password\\\":\\\"\" + pass + \"\\\",\\\"id\\\":1234567890}\"",
+            "// password\nString page = \"index-1234.html\";",
         ] {
             assert_eq!(covered(text), text);
         }
@@ -545,11 +706,23 @@ mod tests {
 
     #[test]
     fn realistic_secrets_are_hidden_and_nothing_else() {
-        let block = "-----BEGIN RSA PRIVATE KEY-----\\n\" \\\n\"MIIEpAIBAAKCAQEA1c7YqJ1N4nXy0m3Qk8d2\\n\" \\\n\
+        let block = "-----BEGIN RSA PRIVATE KEY-----\\n\" \\\n\"MIIEpAIBAAKCAQEA1c7YqJ1N4nXy0m3Qk8d2Zt5Vv9PzKq6HhLwR\\n\" \\\n\
             \"Zt5Vv9PzKq6HhLwR4eBxTg==\\n\" \\\n\"-----END RSA PRIVATE KEY-----";
         for (text, shown) in [
             ("const char* password = \"sunny-Day42\";", "const char* password = \"***1***\";"),
-            ("const char password[] PROGMEM = \"x\"; char pass[32] = {\"sunny-Day42\"};", ""),
+            ("const char password[] PROGMEM = \"sunny-Day42\";", "const char password[] PROGMEM = \"***1***\";"),
+            ("char pass[32] = {\"sunny-Day42\"};", "char pass[32] = {\"***1***\"};"),
+            ("password = PSTR(\"sunny-Day42\");", "password = PSTR(\"***1***\");"),
+            ("password = String(F(\"sunny-Day42\"));", "password = String(F(\"***1***\"));"),
+            ("password = R\"(sunny-Day42)\"; x = \"a\";", "password = R\"(***1***)\"; x = \"a\";"),
+            ("password = /* home */ \"sunny-Day42\";", "password = /* home */ \"***1***\";"),
+            ("password = // home\n  \"sunny-Day42\";", "password = // home\n  \"***1***\";"),
+            ("// password: \"sunny-Day42\"", "// password: \"***1***\""),
+            ("\"{\\\"password\\\":\\\"sunny-Day42\\\"}\"", "\"{\\\"password\\\":\\\"***1***\\\"}\""),
+            ("j = R\"x({\"password\":\"sunny-Day42\"})x\";", "j = R\"x({\"password\":\"***1***\"})x\";"),
+            ("strlcpy(wifi_pass, \"sunny-Day42\", 32);", "strlcpy(wifi_pass, \"***1***\", 32);"),
+            ("prefs.putString(\"password\", \"sunny-Day42\");", "prefs.putString(\"password\", \"***1***\");"),
+            ("WiFi.begin(\"Home;2\", \"sunny-Day42\");", "WiFi.begin(\"Home;2\", \"***1***\");"),
             ("#define WIFI_PASS \"correct horse battery\"", "#define WIFI_PASS \"***1***\""),
             ("{\"password\": \"sunny-Day42\"}", "{\"password\": \"***1***\"}"),
             ("doc[\"token\"] = \"9f8e7d6c5b4a\";", "doc[\"token\"] = \"***1***\";"),
@@ -562,12 +735,7 @@ mod tests {
             ("Authorization: Bearer eyJhbGciOi.JIUzI1NiIs/InR5", "Authorization: Bearer ***1***"),
             (block, "-----BEGIN RSA PRIVATE KEY-----***1***-----END RSA PRIVATE KEY-----"),
         ] {
-            let result = covered(text);
-            if shown.is_empty() {
-                assert!(result.ends_with("char pass[32] = {\"***1***\"};"), "{result}");
-            } else {
-                assert_eq!(result, shown);
-            }
+            assert_eq!(covered(text), shown);
         }
         let cut =
             "-----BEGIN PRIVATE KEY-----\nMIIEpAIBAAKCAQEA1c7YqJ1N4nXy0m3Qk8d2Zt5Vv9PzKq6HhLwR\nWhat is this?";
@@ -622,18 +790,55 @@ mod tests {
         }
         let without = hidden.restore(&reply("// ***1***\n/****/\n"), &files).unwrap();
         assert!(without.contains("// ***1***\\n/****/"), "{without}");
+        // Also inside of longer texts, for one of two, or in another file.
+        let two = "a = \"Bearer sunny1-Day42abcdefgh\";\nPASS \"sunny-Day42\"\nPASS2 \"sunny-Day42\"\n";
+        let sent = hidden.cover(vec![], false).text("a.ino", two);
+        let files = BTreeMap::from([("a.ino".to_owned(), two.to_owned()), ("b.h".into(), String::new())]);
+        assert!(hidden.restore(&reply(&sent), &files).is_ok());
+        for wrong in [sent.replacen("***3***", "***", 1), sent.replacen("***4***", "********", 1)] {
+            assert_ne!(wrong, sent);
+            assert!(hidden.restore(&reply(&wrong), &files).is_err(), "{wrong}");
+        }
+        let moved = json!({"files":[{"name":"a.ino","text":""},{"name":"b.h","text":"PASS \"********\""}]});
+        assert!(hidden.restore(&moved.to_string(), &files).unwrap_err().to_string().contains("b.h"));
+        let moved = json!({"files":[{"name":"a.ino","text":""},{"name":"b.h","text":"PASS \"***4***\""}]});
+        assert!(hidden.restore(&moved.to_string(), &files).unwrap().contains("sunny-Day42"));
+        // Values only go into files.
+        let wired = json!({"connect":[{"a":"***4***","b":"uno.D2"}]}).to_string();
+        assert!(!hidden.restore(&wired, &files).unwrap_err().to_string().contains("sunny"));
+        // Turned off, the user's own stars still get no value of before.
+        let own = "// ***4*** and ***99***";
+        let sent = hidden.cover(vec![], true).text("a.ino", own);
+        let files = BTreeMap::from([("a.ino".to_owned(), own.to_owned())]);
+        assert!(hidden.restore(&reply(&sent), &files).unwrap().contains(own));
         for untouched in ["not json ***1***", "{\"files\":[]}"] {
             assert_eq!(hidden.restore(untouched, &files).unwrap(), untouched);
         }
     }
 
-    /// A table of texts without a semicolon, as large as a prompt can be.
+    /// As large as a prompt can be, and as hard to read.
     #[test]
-    fn large_files_take_no_time() {
-        let text = format!("pass = \"sunny-Day42\";{}", "{\"abcdefgh1\", 'x'},\n".repeat(50_000));
-        let began = std::time::Instant::now();
-        assert!(covered(&text).starts_with("pass = \"***1***\""));
-        assert!(began.elapsed() < std::time::Duration::from_secs(5), "{:?}", began.elapsed());
+    fn large_text_takes_no_time() {
+        for part in [
+            "{\"abcdefgh1\", 'x'},\n",
+            "{\\\"id\\\":12,",
+            "sk-",
+            "R\"(",
+            "\"",
+            "\\\"",
+            "'",
+            "/*",
+            "***1",
+            "-----BEGIN PRIVATE KEY-----\n",
+            "password = \"",
+            "WiFi.begin(\"",
+            "[",
+        ] {
+            let text = format!("pass = \"sunny-Day42\";\n{}", part.repeat(1_000_000 / part.len()));
+            let began = std::time::Instant::now();
+            assert!(covered(&text).starts_with("pass = \"***1***\""));
+            assert!(began.elapsed() < std::time::Duration::from_secs(4), "{part}: {:?}", began.elapsed());
+        }
     }
 
     #[test]

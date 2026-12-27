@@ -792,7 +792,6 @@ mod tests {
         .unwrap();
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn every_turn_explains_hidden_values() {
         let data = json!({"request":"Is ***1*** good?"});
@@ -800,6 +799,7 @@ mod tests {
         assert_eq!(task(&format!("{GUIDANCE} More"), &data), format!("({GUIDANCE})\n\nIs ***1*** good?"));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_correction_keeps_the_copy_and_returns_only_wiring() {
         let data = json!({"request":"x","project":{"name":"P","files":{"P.ino":"void setup() {}\n"}}});

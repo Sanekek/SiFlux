@@ -7,6 +7,7 @@ mod menus;
 mod no_file;
 pub(crate) mod palette;
 mod rail;
+mod tabs;
 mod toolbar;
 pub(crate) mod tree;
 pub(crate) mod view_switch;
@@ -149,6 +150,7 @@ pub struct Panes {
     pub tabs: Vec<String>,
     /// The tab that the user only looks at so far. The next file that they look at takes its place.
     pub passing: Option<String>,
+    moving: Option<tabs::Moving>,
     /// Folders of the project and its libraries that are closed in the tree.
     pub folded: std::collections::BTreeSet<String>,
     /// The row of the tree with an open menu.
@@ -179,6 +181,7 @@ impl Default for Panes {
             section: FILES,
             tabs: vec!["Untitled.ino".into()],
             passing: None,
+            moving: None,
             folded: Default::default(),
             menu: None,
             layout: LayoutPrefs::default(),
@@ -353,11 +356,6 @@ impl App {
     }
     pub(crate) fn board_name(&self) -> String {
         self.board().label()
-    }
-    pub fn close_tab(&mut self) {
-        self.panes.tabs.retain(|name| name != &self.active);
-        self.panes.keep_tab(&self.active);
-        self.active = self.panes.tabs.last().cloned().unwrap_or_default();
     }
     fn sidebar(&mut self, ui: &mut Ui) {
         ui.set_min_size(ui.max_rect().size());
@@ -584,42 +582,8 @@ impl App {
             self.code_search(ui, bar)
         };
         let strip = Rect::from_min_max(bar.min + vec2(3., 0.), pos2(find.left() - 33., bar.bottom()));
-        let mut tabs = pane(ui, strip, "tabs");
-        let mut x = 0.;
-        let (mut close, mut keep) = (false, false);
-        ScrollArea::horizontal().scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden).show(
-            &mut tabs,
-            |ui| {
-                for name in &self.panes.tabs {
-                    let label = &tree::tab_name(name, &self.panes.tabs);
-                    let w = ui.painter().layout_no_wrap(label.into(), FontId::monospace(13.), INK).size().x.ceil()
-                        + 52.;
-                    let rect = Rect::from_min_size(ui.max_rect().min + vec2(x, 0.), vec2(w, bar.height()));
-                    let passing = self.panes.passing.as_ref() == Some(name);
-                    let (tab, dismiss) = file_tab(ui, rect, name, label, name == &self.active, passing);
-                    // Two quick clicks can be on two tabs.
-                    keep |= tree::clicked_again(&tab) && name == &self.active;
-                    let open = tab.clicked();
-                    if crate::libraries::compare::target(name).is_none() {
-                        tab.on_hover_ui(|ui| tree::path_hint(ui, &self.place_of(name)));
-                    }
-                    if open || dismiss {
-                        self.active = name.clone();
-                        close = dismiss;
-                    }
-                    x += w + 3.;
-                }
-                ui.set_min_size(vec2(x, bar.height()));
-            },
-        );
-        if keep {
-            self.panes.keep_tab(&self.active);
-        }
-        if close {
-            self.close_tab();
-            return;
-        }
-        let center = pos2((strip.left() + x).min(strip.right()) + 15., bar.center().y);
+        let Some(end) = self.tab_strip(ui, strip) else { return };
+        let center = pos2(end + 15., bar.center().y);
         if plus_button(ui, center, 30., Id::new("new-file-tab"), "", "New file").clicked() {
             self.dialog = Some(Dialog::new_file())
         }

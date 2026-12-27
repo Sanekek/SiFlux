@@ -25,8 +25,8 @@ original libraries (`.siflux-libraries`), the library catalog
 - **Files panel.** Lines show what each folder holds, and the line of the folder with
   the open file is brighter. Rest the pointer on a row to see its path. A file that
   you click opens in a tab with a slanted name, and the next one takes its place.
-  Type in it or double-click it to keep the tab. Tabs show folders only when two files
-  have the same name. After a click on a file or folder, the keys below work there until
+  Type in it, double-click it or move it to keep the tab. Drag tabs to sort them, and
+  right-click one to close others. Tabs show folders only when two files have the same name. After a click on a file or folder, the keys below work there until
   you click elsewhere. A file that you paste goes into the folder of the row, and a copy
   gets a free name. Right-click a row for the rest, such as **Show in file manager**.
 - **Failed saves.** If a file cannot be written, SiFlux puts the others back and

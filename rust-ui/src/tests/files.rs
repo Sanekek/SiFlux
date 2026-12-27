@@ -541,3 +541,87 @@ fn the_path_of_a_row_is_where_it_is_on_disk() {
     // The original of a library is not in the project.
     assert_eq!(app.place_of("libraries/Servo/src"), "libraries/Servo/src");
 }
+
+/// Tabs for a.h, b.h and c.h of the project, and where their names are.
+fn with_tabs() -> (Fixture, App, Context) {
+    let (fixture, mut app, ctx) = with_folders();
+    app.panes.tabs = ["Untitled.ino", "src/lock/a.h", "src/lock/b.h", "src/c.h"].map(String::from).into();
+    frame(&mut app, &ctx, vec![]);
+    (fixture, app, ctx)
+}
+
+fn tab_at(ctx: &Context, name: &str) -> Pos2 {
+    ctx.read_response(Id::new(("file-tab", name))).unwrap().rect.center()
+}
+
+#[test]
+fn tabs_move_with_the_pointer() {
+    let (_fixture, mut app, ctx) = with_tabs();
+    app.panes.passing = Some("src/lock/a.h".into());
+    let [ino, a, b, c] =
+        ["Untitled.ino", "src/lock/a.h", "src/lock/b.h", "src/c.h"].map(|name| tab_at(&ctx, name));
+    let order = |app: &App| app.panes.tabs.join(" ");
+    let before = order(&app);
+    let drag = |app: &mut App, from: Pos2, over: &[Pos2]| {
+        frame(app, &ctx, vec![Event::PointerMoved(from)]);
+        frame(app, &ctx, vec![pointer(from, true)]);
+        for at in over {
+            // The name stays under the pointer, also while the others make room.
+            for _ in 0..3 {
+                frame(app, &ctx, vec![Event::PointerMoved(*at)]);
+            }
+        }
+    };
+    drag(&mut app, a, &[a + vec2(20., 0.), b + vec2(10., 0.)]);
+    assert_eq!(order(&app), "Untitled.ino src/lock/b.h src/lock/a.h src/c.h");
+    assert!((tab_at(&ctx, "src/lock/a.h").x - b.x - 10.).abs() < 1., "it follows the pointer");
+    // Back again, then to the very end and far beyond it.
+    drag(&mut app, a, &[a + vec2(4., 0.)]);
+    assert_eq!(order(&app), before);
+    frame(&mut app, &ctx, vec![Event::PointerMoved(c + vec2(900., 200.))]);
+    frame(&mut app, &ctx, vec![Event::PointerMoved(c + vec2(900., 200.))]);
+    frame(&mut app, &ctx, vec![pointer(c + vec2(900., 200.), false)]);
+    assert_eq!(order(&app), "Untitled.ino src/lock/b.h src/c.h src/lock/a.h");
+    // It opens nothing, and the tab stays from now on.
+    assert_eq!((app.active.as_str(), &app.panes.passing), ("Untitled.ino", &None));
+    for _ in 0..30 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    let places = app.panes.tabs.iter().map(|name| tab_at(&ctx, name).x).collect::<Vec<_>>();
+    assert!(places.is_sorted() && places[0] == ino.x, "{places:?}");
+    // A short press with a shaky hand is a click.
+    let at = tab_at(&ctx, "src/c.h");
+    drag(&mut app, at, &[at + vec2(2., 1.)]);
+    frame(&mut app, &ctx, vec![pointer(at + vec2(2., 1.), false)]);
+    assert_eq!(app.active, "src/c.h");
+}
+
+#[test]
+fn the_menu_of_a_tab_closes_the_right_ones() {
+    let (_fixture, mut app, ctx) = with_tabs();
+    let choose = |app: &mut App, name: &str, label: &str| {
+        let menu = right_click(app, &ctx, tab_at(&ctx, name));
+        dialog_click(app, &ctx, label);
+        frame(app, &ctx, vec![]);
+        menu
+    };
+    let menu = choose(&mut app, "src/lock/b.h", "Close");
+    assert!(!menu.contains("Ctrl+W"), "the keys close the open tab: {menu}");
+    assert_eq!((app.panes.tabs.len(), app.active.as_str()), (3, "Untitled.ino"));
+    app.active = "src/c.h".into();
+    choose(&mut app, "src/lock/a.h", "Close to the right");
+    assert_eq!(
+        (app.panes.tabs.join(" "), app.active.as_str()),
+        ("Untitled.ino src/lock/a.h".into(), "src/lock/a.h")
+    );
+    app.panes.passing = Some("src/lock/a.h".into());
+    choose(&mut app, "src/lock/a.h", "Keep open");
+    assert_eq!(app.panes.passing, None);
+    choose(&mut app, "Untitled.ino", "Close others");
+    assert_eq!((app.panes.tabs.join(" "), app.active.as_str()), ("Untitled.ino".into(), "Untitled.ino"));
+    right_click(&mut app, &ctx, tab_at(&ctx, "Untitled.ino"));
+    assert_eq!(clipboard_click(&mut app, &ctx, "Copy relative path"), "Untitled.ino");
+    let menu = choose(&mut app, "Untitled.ino", "Close");
+    assert!(menu.contains("Ctrl+W") && app.active.is_empty(), "{menu}");
+    assert_eq!(app.project.files.len(), 5, "the files stay in the project");
+}

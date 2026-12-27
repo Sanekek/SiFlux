@@ -1,4 +1,4 @@
-//! File tree, tabs and file selection.
+//! File tree and file selection.
 use super::{
     tree::{
         Look, NAME_INK, ROW, Row, add_rows, clicked_again, file_icon, folder_of, name_of, paint_name, paint_row,
@@ -30,46 +30,6 @@ impl FileSelection {
             }
         }
     }
-}
-
-/// Returns the tab without its button, and whether that closes it. The name of a `passing` tab is slanted.
-pub(super) fn file_tab(
-    ui: &mut Ui,
-    rect: Rect,
-    key: &str,
-    name: &str,
-    selected: bool,
-    passing: bool,
-) -> (Response, bool) {
-    let id = Id::new(("file-tab", key));
-    let mut label = rect;
-    label.max.x -= 28.;
-    let button = Rect::from_min_max(label.right_top(), rect.max);
-    let open = ui.interact(label, id, Sense::click());
-    let close = ui.interact(button, id.with("close"), Sense::click()).on_hover_text("Close tab");
-    let hot = open.hovered() || open.has_focus() || close.hovered() || close.has_focus();
-    let p = ui.painter();
-    if selected || hot {
-        p.rect_filled(rect, 0., if selected { rgb(0x292a2d) } else { rgb(0x212225) });
-    }
-    if selected {
-        p.hline(rect.left() + 12. ..=rect.right() - 10., rect.bottom() - 1., Stroke::new(2_f32, rgb(0xd6d8db)));
-    }
-    let color = if selected || hot { Color32::WHITE } else { MUTED };
-    let format = TextFormat { italics: passing, ..TextFormat::simple(FontId::monospace(13.), color) };
-    let name = p.layout_job(text::LayoutJob::single_section(name.into(), format));
-    p.galley(label.left_center() + vec2(12., -name.size().y / 2.), name, color);
-    if selected || hot {
-        let c = button.center() - vec2(4., 0.);
-        let highlight = close.hovered() || close.has_focus();
-        if highlight {
-            p.rect(Rect::from_center_size(c, Vec2::splat(20.)), 2., BORDER, BUTTON_BORDER, StrokeKind::Inside);
-        }
-        for d in [vec2(4., 4.), vec2(4., -4.)] {
-            p.line_segment([c - d, c + d], Stroke::new(1.4_f32, if highlight { INK } else { MUTED }));
-        }
-    }
-    (open, close.clicked())
 }
 
 impl App {
@@ -192,6 +152,10 @@ impl App {
         if item(ui, "New file…", "", true) {
             self.dialog = Some(Dialog::new_file_in(&below(folder)));
         }
+        self.show_item(ui, path);
+    }
+
+    pub(super) fn show_item(&mut self, ui: &mut Ui, path: &str) {
         let inside = below(path);
         let on_disk = self.saved
             && match path {
@@ -211,7 +175,7 @@ impl App {
         }
     }
 
-    fn path_items(&mut self, ui: &mut Ui, names: &[&str]) {
+    pub(super) fn path_items(&mut self, ui: &mut Ui, names: &[&str]) {
         if item(ui, "Copy path", "", self.saved) {
             self.copy_paths(ui, names);
         }

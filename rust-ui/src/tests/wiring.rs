@@ -479,3 +479,20 @@ fn wiring_render_benchmark() {
     run_bench("medium (23p)", 11);
     run_bench("large  (97p)", 48);
 }
+
+#[test]
+fn the_status_bar_opens_and_closes_panels() {
+    let (_fixture, mut app, ctx) = desktop();
+    let open = |app: &App| [app.monitor.show, app.panes.layout.right];
+    frame(&mut app, &ctx, vec![]);
+    let before = open(&app);
+    for (i, name) in ["Output", "Agents"].into_iter().enumerate() {
+        for expected in [!before[i], before[i]] {
+            let at = ctx.read_response(Id::new(("panel", name))).unwrap().rect.center();
+            click(&mut app, &ctx, at);
+            let mut now = before;
+            now[i] = expected;
+            assert_eq!(open(&app), now, "{name}");
+        }
+    }
+}

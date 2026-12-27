@@ -96,24 +96,23 @@ impl App {
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let more = overflow_button(ui, "library-more", "More library actions");
-            Popup::menu(&more).frame(Frame::menu(ui.style())).width(205.).show(|ui| {
+            show_menu(Popup::menu(&more), |ui| {
                 let dir = l.dir.clone();
-                if matches!(status, Status::Edited(n) if n > 0) && item(ui, "Compare with original", "", true, 0.)
-                {
+                if matches!(status, Status::Edited(n) if n > 0) && item(ui, "Compare with original", "", true) {
                     *action = Some(Box::new(move |app, _| app.open_compare(&dir, None)));
                 }
                 let dir = l.dir.clone();
-                if matches!(status, Status::Edited(_)) && item(ui, "Revert all to original…", "", true, 0.) {
+                if matches!(status, Status::Edited(_)) && item(ui, "Revert all to original…", "", true) {
                     *action = Some(Box::new(move |app, _| app.ask_revert(&dir)));
                 }
-                if item(ui, "Copy name and version", "", true, 0.) {
+                if item(ui, "Copy name and version", "", true) {
                     let label = l.label();
                     ui.ctx().copy_text(label.clone());
                     *action = Some(Box::new(move |app, _| app.notice = format!("Copied {label}")));
                 }
                 separator(ui);
                 let dir = l.dir.clone();
-                if item(ui, "Remove from project", "", true, 0.) {
+                if item(ui, "Remove from project", "", true) {
                     *action = Some(Box::new(move |app, _| app.remove_library(&dir)));
                 }
             });
@@ -150,18 +149,17 @@ impl App {
         let inline_present = state == State::Present && !busy_any && library.is_some();
 
         ui.horizontal(|ui| {
-            ComboBox::from_id_salt(("library-version", &entry.name))
-                .icon(crate::theme::combo_arrow)
-                .width(86.)
-                .height(300.)
-                .selected_text(
+            let list =
+                ComboBox::from_id_salt(("library-version", &entry.name)).width(86.).height(300.).selected_text(
                     RichText::new(fit_label(ui.painter(), version, &FontId::monospace(12.), 58.)).color(INK),
-                )
-                .show_ui(ui, |ui| {
-                    for (i, r) in entry.releases.iter().enumerate() {
-                        choice_value(ui, &mut self.catalog.release, i, &r.version);
+                );
+            drop_down(ui, list, |ui| {
+                for (i, r) in entry.releases.iter().enumerate() {
+                    if option_row(ui, self.catalog.release == i, &r.version).clicked() {
+                        self.catalog.release = i;
                     }
-                });
+                }
+            });
             if inline_present && let Some(l) = library {
                 self.project_actions(ui, l, action);
             } else {

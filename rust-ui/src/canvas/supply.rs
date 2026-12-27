@@ -341,12 +341,12 @@ fn attach<'a>(g: &mut Value, pins: impl Iterator<Item = (&'a str, &'static str)>
 }
 
 impl Canvas {
-    /// Puts pins back on the supply they had before `next` lost parts or wires.
-    pub(super) fn keep_supplies(&self, next: &mut Value, cut: Option<&str>) {
+    /// Puts pins back on the supply they had before `next` lost parts or wires, except the `cut` ones.
+    pub(super) fn keep_supplies(&self, next: &mut Value, cut: impl Fn(&str) -> bool) {
         let parts = next["parts"].clone();
         let left = |pin: &str| pin.split_once('.').is_some_and(|(id, _)| parts.get(id).is_some());
         let pins = self.diagram.supplied.iter().map(|(pin, rail)| (pin.as_str(), *rail));
-        attach(next, pins.filter(|(pin, _)| Some(*pin) != cut && left(pin)));
+        attach(next, pins.filter(|(pin, _)| !cut(pin) && left(pin)));
     }
 
     /// Puts pasted pins on the supplies that they had where they were copied.
@@ -368,7 +368,7 @@ impl Canvas {
                 });
             }
             if all.is_none() {
-                canvas.keep_supplies(next, Some(pin));
+                canvas.keep_supplies(next, |other| other == pin);
             }
         });
     }

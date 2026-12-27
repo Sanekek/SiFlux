@@ -9,7 +9,6 @@ pub(super) enum Icon {
     Warning,
     NewFile,
     RenameFile,
-    Copy,
     Revert,
     Key,
 }
@@ -62,10 +61,6 @@ impl Icon {
                 p.circle_stroke(at(5.5, 9.), 3.5, stroke);
                 line(&[(9., 9.), (16., 9.), (16., 12.5)]);
                 line(&[(12.8, 9.), (12.8, 11.5)]);
-            }
-            Self::Copy => {
-                outline(&[(6., 5.), (15., 5.), (15., 16.), (6., 16.)]);
-                line(&[(12., 5.), (12., 2.), (3., 2.), (3., 13.), (6., 13.)]);
             }
         }
     }

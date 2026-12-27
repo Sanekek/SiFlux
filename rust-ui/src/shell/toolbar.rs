@@ -195,11 +195,13 @@ impl App {
     pub(super) fn header(&mut self, ui: &mut Ui) {
         let r = ui.max_rect();
         let p = ui.painter().clone();
+        let on_board = self.on_board;
         p.rect_filled(r, 0., rgb(0x1f2023));
-        p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1_f32, BORDER));
+        // A quiet 1px tint along the bottom edge names the destination from anywhere in the window.
+        let edge = if on_board { rgb(0x27403d) } else { rgb(0x333a4c) };
+        p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1_f32, edge));
         let compact_run = self.project.graph.is_some() || r.width() < 1020.;
         let narrow = r.width() < 920.;
-        let on_board = self.on_board;
         let added = self.board().family() == Family::Added;
         let ctrl_h = 30.;
         let ctrl_y = r.center().y - ctrl_h / 2.;
@@ -344,9 +346,6 @@ impl App {
             if ready && target_enabled { INK } else { MUTED },
         );
         paint_chevron_down(&p, port_rect.right_center() - vec2(10., 0.), MUTED);
-        // A thin accent under the header names the destination from anywhere in the window.
-        let accent = if on_board { TEAL } else { SIM };
-        p.hline(r.x_range(), r.bottom() - 1., Stroke::new(2_f32, accent.gamma_multiply(0.45)));
         if port_res.clicked() && target_enabled {
             if !pop_open {
                 self.port_popover.get_or_insert_with(crate::device::ports::Watch::new).rescan_now();

@@ -7,6 +7,7 @@ mod menus;
 mod no_file;
 pub(crate) mod palette;
 mod rail;
+mod tabs;
 mod toolbar;
 pub(crate) mod tree;
 pub(crate) mod view_switch;
@@ -45,28 +46,30 @@ fn fade_divider(ctx: &Context, panel: &str, edge: Rect) {
     ctx.layer_painter(handle.layer_id).rect_filled(edge, 0., color);
 }
 
-pub(crate) fn item(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool, column: f32) -> bool {
-    let (r, res) = ui.allocate_exact_size(
-        vec2(ui.available_width(), ((ui.ctx().content_rect().height() - 64.) / 18.).clamp(25., 31.)),
-        if enabled { Sense::click() } else { Sense::hover() },
-    );
+/// Rows of menus.
+const ITEM: f32 = 24.;
+
+pub(crate) fn item(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool) -> bool {
+    let layout =
+        |text: &str| ui.painter().layout_no_wrap(text.into(), FontId::monospace(13.), Color32::PLACEHOLDER);
+    let (label, keys) = (layout(label), layout(shortcut));
+    let gap = if shortcut.is_empty() { 0. } else { 24. };
+    let need = 24. + label.size().x + gap + keys.size().x;
+    let width = if ui.is_sizing_pass() { need } else { ui.available_width().max(need) };
+    let (r, res) =
+        ui.allocate_exact_size(vec2(width, ITEM), if enabled { Sense::click() } else { Sense::hover() });
     let selected = enabled && (res.hovered() || res.has_focus());
     if selected {
-        ui.painter().rect_filled(r, 0., rgb(0x484a4e));
+        fill_row(ui, r, HOT);
     }
-    let color = if selected {
-        Color32::WHITE
-    } else if enabled {
-        INK
-    } else {
-        rgb(0x85878d)
+    let (ink, dim) = match (selected, enabled) {
+        (true, _) => (INK, rgb(0xa9adb4)),
+        (_, true) => (rgb(0xb4b7bc), rgb(0x747880)),
+        _ => (rgb(0x585a60), rgb(0x4a4c51)),
     };
-    let at = r.left_center() + vec2(18., 0.);
-    text(ui.painter(), at, Align2::LEFT_CENTER, label, 13., color);
-    // Long keys that the user chose end at the edge.
-    let keys = ui.painter().layout_no_wrap(shortcut.into(), FontId::monospace(13.), color);
-    let column = column.min(r.width() - keys.size().x - 8.);
-    ui.painter().galley(r.left_center() + vec2(column, -keys.size().y / 2.), keys, color);
+    let middle = |galley: &Galley| -galley.size().y / 2.;
+    ui.painter().galley(r.left_center() + vec2(12., middle(&label)), label, ink);
+    ui.painter().galley(r.right_center() + vec2(-12. - keys.size().x, middle(&keys)), keys, dim);
     if enabled && res.clicked() {
         ui.close();
         true
@@ -98,13 +101,15 @@ pub(crate) fn folder_icon(p: &Painter, center: Pos2, expanded: bool) {
 }
 
 pub(crate) fn separator(ui: &mut Ui) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 2.), Sense::hover());
-    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1_f32, PANEL));
+    let width = if ui.is_sizing_pass() { 0. } else { ui.available_width() };
+    let (r, _) = ui.allocate_exact_size(vec2(width, 9.), Sense::hover());
+    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1_f32, rgb(0x34363a)));
 }
 
 fn section(ui: &mut Ui, label: &str) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 23.), Sense::hover());
-    text(ui.painter(), r.left_center() + vec2(18., 0.), Align2::LEFT_CENTER, label, 11., MUTED);
+    let width = if ui.is_sizing_pass() { 0. } else { ui.available_width() };
+    let (r, _) = ui.allocate_exact_size(vec2(width, 23.), Sense::hover());
+    text(ui.painter(), r.left_center() + vec2(12., 0.), Align2::LEFT_CENTER, label, 11., MUTED);
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -145,6 +150,9 @@ pub struct Panes {
     pub tabs: Vec<String>,
     /// The tab that the user only looks at so far. The next file that they look at takes its place.
     pub passing: Option<String>,
+    moving: Option<tabs::Moving>,
+    /// The open tab that was scrolled into sight.
+    in_sight: String,
     /// Folders of the project and its libraries that are closed in the tree.
     pub folded: std::collections::BTreeSet<String>,
     /// The row of the tree with an open menu.
@@ -175,6 +183,8 @@ impl Default for Panes {
             section: FILES,
             tabs: vec!["Untitled.ino".into()],
             passing: None,
+            moving: None,
+            in_sight: String::new(),
             folded: Default::default(),
             menu: None,
             layout: LayoutPrefs::default(),
@@ -349,11 +359,6 @@ impl App {
     }
     pub(crate) fn board_name(&self) -> String {
         self.board().label()
-    }
-    pub fn close_tab(&mut self) {
-        self.panes.tabs.retain(|name| name != &self.active);
-        self.panes.keep_tab(&self.active);
-        self.active = self.panes.tabs.last().cloned().unwrap_or_default();
     }
     fn sidebar(&mut self, ui: &mut Ui) {
         ui.set_min_size(ui.max_rect().size());
@@ -538,6 +543,10 @@ impl App {
         self.canvas.diff_available = self.last_wiring.is_some() && !self.monitor.busy() && !self.agent.busy();
         let locked = self.monitor.busy() || !ui.is_enabled();
         self.canvas.draw(ui, g, self.monitor.sample, locked, &mut self.monitor.contacts);
+        if self.canvas.find_part {
+            self.panes.section = 0;
+            self.panes.layout.left = true;
+        }
         if std::mem::take(&mut self.canvas.show_diff) {
             self.dialog = Some(Dialog::CircuitDiff);
         }
@@ -576,42 +585,8 @@ impl App {
             self.code_search(ui, bar)
         };
         let strip = Rect::from_min_max(bar.min + vec2(3., 0.), pos2(find.left() - 33., bar.bottom()));
-        let mut tabs = pane(ui, strip, "tabs");
-        let mut x = 0.;
-        let (mut close, mut keep) = (false, false);
-        ScrollArea::horizontal().scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden).show(
-            &mut tabs,
-            |ui| {
-                for name in &self.panes.tabs {
-                    let label = &tree::tab_name(name, &self.panes.tabs);
-                    let w = ui.painter().layout_no_wrap(label.into(), FontId::monospace(13.), INK).size().x.ceil()
-                        + 52.;
-                    let rect = Rect::from_min_size(ui.max_rect().min + vec2(x, 0.), vec2(w, bar.height()));
-                    let passing = self.panes.passing.as_ref() == Some(name);
-                    let (tab, dismiss) = file_tab(ui, rect, name, label, name == &self.active, passing);
-                    // Two quick clicks can be on two tabs.
-                    keep |= tree::clicked_again(&tab) && name == &self.active;
-                    let open = tab.clicked();
-                    if crate::libraries::compare::target(name).is_none() {
-                        tab.on_hover_ui(|ui| tree::path_hint(ui, &self.place_of(name)));
-                    }
-                    if open || dismiss {
-                        self.active = name.clone();
-                        close = dismiss;
-                    }
-                    x += w + 3.;
-                }
-                ui.set_min_size(vec2(x, bar.height()));
-            },
-        );
-        if keep {
-            self.panes.keep_tab(&self.active);
-        }
-        if close {
-            self.close_tab();
-            return;
-        }
-        let center = pos2((strip.left() + x).min(strip.right()) + 15., bar.center().y);
+        let Some(end) = self.tab_strip(ui, strip) else { return };
+        let center = pos2(end + 15., bar.center().y);
         if plus_button(ui, center, 30., Id::new("new-file-tab"), "", "New file").clicked() {
             self.dialog = Some(Dialog::new_file())
         }
@@ -680,17 +655,36 @@ impl App {
             if is_chat && self.ai_disabled {
                 continue;
             }
-            if flat(ui, rect, &format!("  {label}"), *on).clicked() {
+            let res = ui.interact(rect, Id::new(("panel", label)), Sense::click());
+            let enabled = ui.is_enabled();
+            res.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, enabled, *on, label));
+            if res.clicked() {
                 *on = !*on;
             }
-            let icon = Rect::from_center_size(rect.left_center() + vec2(16., 0.), vec2(12., 12.));
-            let pen = Stroke::new(1.3_f32, INK);
-            ui.painter().rect_stroke(icon, 0., pen, StrokeKind::Inside);
-            if !is_chat {
-                ui.painter().hline(icon.x_range(), icon.bottom() - 4., pen);
-            } else {
-                ui.painter().vline(icon.right() - 4., icon.y_range(), pen);
+            let hot = enabled && (res.hovered() || res.has_focus());
+            let p = ui.painter();
+            if hot {
+                p.rect_filled(rect, 2., rgb(0x292a2d));
             }
+            let color = match (hot, *on) {
+                (true, _) => Color32::WHITE,
+                (_, true) => INK,
+                _ => rgb(0x85878d),
+            };
+            // The part of the window that the panel takes. It is filled while the panel is open.
+            let icon = Rect::from_center_size(rect.left_center() + vec2(16., 0.), vec2(12., 12.));
+            let part =
+                if is_chat { icon.with_min_x(icon.right() - 5.) } else { icon.with_min_y(icon.bottom() - 5.) };
+            let pen = Stroke::new(1.3_f32, color);
+            p.rect_stroke(icon, 1., pen, StrokeKind::Inside);
+            if *on {
+                p.rect_filled(part, 1., color);
+            } else if is_chat {
+                p.vline(part.left() + 1., icon.y_range(), pen);
+            } else {
+                p.hline(icon.x_range(), part.top() + 1., pen);
+            }
+            text(p, rect.left_center() + vec2(27., 0.), Align2::LEFT_CENTER, label, 13., color);
         }
         let mut status = Rect::from_min_max(pos2(r.left() + 14., r.top()), output.left_bottom() - vec2(12., 0.));
         if self.project.graph.is_some() {
@@ -875,7 +869,7 @@ impl App {
         let right = ((width - 410.) / 2.).clamp(200., 350.);
         let frame = Frame::NONE.fill(PANEL);
         let enabled = self.dialog.is_none();
-        TopBottomPanel::top("header").exact_height(44.).frame(frame).show(ctx, |ui| {
+        TopBottomPanel::top("header").exact_height(44.).show_separator_line(false).frame(frame).show(ctx, |ui| {
             if !enabled {
                 ui.disable()
             }
@@ -950,6 +944,11 @@ impl App {
                 Ok(job) => self.export = Some(job),
                 Err(e) => self.notice = e.to_string(),
             }
+        }
+        if let Some(job) = self.showing.take_if(|job| job.is_finished())
+            && !job.join().unwrap_or(false)
+        {
+            self.notice = "Could not open the file manager.".into();
         }
         if self.export.as_ref().is_some_and(|job| job.is_finished())
             && let Some(job) = self.export.take()

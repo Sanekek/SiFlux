@@ -78,20 +78,6 @@ pub enum FileClipboard {
     Copy(String, String),
 }
 
-impl FileClipboard {
-    /// Suggests the place that the file came from, or a folder.
-    pub fn paste(&self, project: &Project, folder: Option<&str>) -> Dialog {
-        let place = |name: &str| match folder {
-            Some(folder) => format!("{folder}/{}", name.rsplit('/').next().unwrap_or(name)),
-            None => name.into(),
-        };
-        match self {
-            Self::Cut(name) => Dialog::move_file(name, place(name)),
-            Self::Copy(name, text) => Dialog::paste_copy(project, &place(name), text),
-        }
-    }
-}
-
 pub struct App {
     pub panes: shell::Panes,
     pub agent: Agent,
@@ -124,6 +110,8 @@ pub struct App {
     pub sound: canvas::Buzzer,
     pub monitor: Monitor,
     pub export: Option<std::thread::JoinHandle<String>>,
+    /// Whether the file manager opened.
+    pub showing: Option<std::thread::JoinHandle<bool>>,
     pub dialog: Option<Dialog>,
     shortcuts_read: bool,
     keys_down: Vec<crate::shortcuts::Down>,
@@ -184,6 +172,7 @@ impl App {
             sound: canvas::Buzzer::default(),
             monitor: Monitor::initial(false),
             export: None,
+            showing: None,
             dialog: None,
             shortcuts_read: false,
             keys_down: Vec::new(),

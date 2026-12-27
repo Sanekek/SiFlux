@@ -101,6 +101,59 @@ fn ready() -> (Fixture, App, Context) {
 }
 
 #[test]
+fn the_view_switch_is_green_for_a_chosen_board() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.replace(Project::new("RGB"), false).unwrap();
+    let switch = |app: &mut App| {
+        frame(app, &ctx, vec![]);
+        let slot = |name: &str| ctx.read_response(Id::new(("view", name))).unwrap().rect;
+        let (wiring, all) = (slot("Wiring"), slot("Code").union(slot("Code and wiring")));
+        let mut colors = Vec::new();
+        for shape in frame(app, &ctx, vec![]).shapes {
+            if let Shape::Circle(pin) = shape.shape
+                && all.contains(pin.center)
+            {
+                assert!(wiring.contains(pin.center));
+                colors.push(pin.stroke.color);
+            }
+        }
+        colors
+    };
+    use crate::theme::{SELECTED_INK, TEAL};
+    assert_eq!(switch(&mut app), [SELECTED_INK; 2]);
+    app.on_board = true;
+    assert_eq!(switch(&mut app), [SELECTED_INK; 2], "no port yet");
+    choose(&mut app);
+    assert_eq!(switch(&mut app), [TEAL; 2]);
+    app.on_board = false;
+    assert_eq!(switch(&mut app), [SELECTED_INK; 2]);
+}
+
+#[test]
+fn the_header_bottom_line_is_one_pixel_and_tinted_by_destination() {
+    let (_fixture, mut app, ctx) = desktop();
+    let edge = |app: &mut App| {
+        let mut lines = Vec::new();
+        for shape in frame(app, &ctx, vec![]).shapes {
+            if let Shape::LineSegment { points: [a, b], stroke } = shape.shape
+                && (a.y - b.y).abs() < 0.01
+                && (a.y - 43.5).abs() < 0.01
+                && (b.x - a.x) > 800.
+            {
+                lines.push((stroke.width, stroke.color));
+            }
+        }
+        lines
+    };
+    use crate::theme::rgb;
+    assert_eq!(edge(&mut app), [(1., rgb(0x333a4c))]);
+    app.on_board = true;
+    assert_eq!(edge(&mut app), [(1., rgb(0x27403d))]);
+    app.on_board = false;
+    assert_eq!(edge(&mut app), [(1., rgb(0x333a4c))]);
+}
+
+#[test]
 fn the_user_is_asked_once_the_program_passed_the_checks() {
     let (_fixture, mut app, ctx) = trusted();
     let show = app.monitor.show;

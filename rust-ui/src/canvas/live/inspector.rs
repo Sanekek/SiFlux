@@ -2,7 +2,7 @@
 //! Direct nets are distinct from the device that a digital plan drives through a resistor.
 use super::*;
 mod diagnostics;
-use crate::run::analyzer::Analyzer;
+use crate::{run::analyzer::Analyzer, shell::item, theme::context_menu};
 use embedded_lab::desktop::Signal;
 
 const DIM: Color32 = rgb(0x767980);
@@ -1424,20 +1424,17 @@ impl Canvas {
 
             let row = &self.inspector.rows[i];
             let copy_name = if row.pin.starts_with("uno.") { &row.name } else { &row.pin }.clone();
-            res.context_menu(|ui| {
-                if analyzer_avail && ui.button("Show in logic analyzer").clicked() {
+            context_menu(&res, |ui| {
+                if analyzer_avail && item(ui, "Show in logic analyzer", "", true) {
                     analyzer.select(&pin_short);
-                    ui.close();
                 }
-                if ui.button("Locate").clicked() {
+                if item(ui, "Show in circuit", "", true) {
                     self.inspector.locate = target;
                     self.inspector.selected = Some(i);
                     self.live.selected = primary_item;
-                    ui.close();
                 }
-                if ui.button("Copy pin name").clicked() {
+                if item(ui, "Copy pin name", "", true) {
                     ui.ctx().copy_text(copy_name.clone());
-                    ui.close();
                 }
             });
 

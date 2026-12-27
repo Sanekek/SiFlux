@@ -1137,19 +1137,20 @@ impl Editor {
 
     fn menu(&mut self, ui: &Ui, page: &Page, response: &Response) {
         let head = page.carets.main().head;
-        response.context_menu(|ui| {
-            ui.set_width(250.);
-            ui.spacing_mut().item_spacing.y = 0.;
+        context_menu(response, |ui| {
             let clipboard = [
                 ("Cut", "Ctrl+X", ViewportCommand::RequestCut),
                 ("Copy", "Ctrl+C", ViewportCommand::RequestCopy),
                 ("Paste", "Ctrl+V", ViewportCommand::RequestPaste),
             ];
             for (label, key, request) in clipboard {
-                if item(ui, label, key, true, 158.) {
+                if item(ui, label, key, true) {
                     self.grab = true;
                     ui.ctx().send_viewport_cmd(request);
                 }
+            }
+            if item(ui, "Select all", "Ctrl+A", true) {
+                self.press(Key::A, Modifiers::COMMAND);
             }
             if !page.code {
                 return;
@@ -1161,24 +1162,24 @@ impl Editor {
                 ("Find uses", Shortcut::Uses, Ask::Uses { at: head }),
             ];
             for (label, key, ask) in asks {
-                if item(ui, label, &key.label(ui.ctx()), named.is_some(), 158.) {
+                if item(ui, label, &key.label(ui.ctx()), named.is_some()) {
                     self.asks.push(ask);
                 }
             }
-            if item(ui, "Rename…", &Shortcut::Rename.label(ui.ctx()), named.is_some(), 158.) {
+            if item(ui, "Rename…", &Shortcut::Rename.label(ui.ctx()), named.is_some()) {
                 self.press(Key::F2, Modifiers::NONE);
             }
             let line = page.lines.range(&page.text, page.lines.of(head));
             let here = |p: &Problem| p.range.start <= line.end && line.start <= p.range.end;
             let fixable = page.problems.iter().any(|p| p.fix.is_some() && here(p));
-            if item(ui, "Fix problem…", &Shortcut::Fix.label(ui.ctx()), fixable, 158.) {
+            if item(ui, "Fix problem…", &Shortcut::Fix.label(ui.ctx()), fixable) {
                 self.press(Key::Period, Modifiers::COMMAND);
             }
             separator(ui);
-            if item(ui, "Toggle comment", &Shortcut::Comment.label(ui.ctx()), true, 158.) {
+            if item(ui, "Toggle comment", &Shortcut::Comment.label(ui.ctx()), true) {
                 self.press(Key::Slash, Modifiers::COMMAND);
             }
-            if item(ui, "Format file", &Shortcut::Format.label(ui.ctx()), true, 158.) {
+            if item(ui, "Format file", &Shortcut::Format.label(ui.ctx()), true) {
                 self.asks.push(Ask::Format);
             }
         });

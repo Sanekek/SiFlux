@@ -725,7 +725,7 @@ mod tests {
         c.select(Selection::from(["R1".into()]));
         c.execute(&mut g, Command::Copy);
         for at in [pos2(4190., 300.), pos2(-9000., 9000.)] {
-            c.edit(&mut g, |canvas, next| canvas.paste(next, Some(at)));
+            c.paste_at(&mut g, Some(at));
             assert_eq!(c.error, "");
             let mid = c.diagram.parts[c.selected.first().unwrap()].mid.to_vec2();
             assert_eq!(snap(mid, false), mid);

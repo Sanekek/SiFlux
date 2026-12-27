@@ -31,7 +31,7 @@ pub(crate) struct Place {
     pub name: Pos2,
 }
 
-fn folder_of(path: &str) -> &str {
+pub(super) fn folder_of(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(folder, _)| folder)
 }
 

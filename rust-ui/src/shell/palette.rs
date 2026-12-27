@@ -114,10 +114,9 @@ impl App {
             .order(Order::Foreground)
             .fixed_pos(pos2(screen.center().x - width / 2., screen.top() + 52.));
         let shown = area.show(ctx, |ui| {
-            Frame::NONE.fill(rgb(0x292a2d)).stroke((1., rgb(0x55575c))).corner_radius(3).show(ui, |ui| {
+            Frame::NONE.fill(rgb(0x292a2d)).stroke((1., rgb(0x55575c))).corner_radius(4).show(ui, |ui| {
                 ui.set_width(width);
-                ui.spacing_mut().item_spacing = Vec2::ZERO;
-                chosen = self.palette_rows(ui, &mut palette);
+                chosen = edge_rows(ui, |ui| self.palette_rows(ui, &mut palette));
             });
         });
         let away = ctx.input(|i| {
@@ -232,7 +231,7 @@ impl App {
                         continue;
                     }
                     if chosen {
-                        ui.painter().rect_filled(row, 0., rgb(0x484a4e));
+                        fill_row(ui, row, HOT);
                     }
                     let font = FontId::monospace(13.);
                     let size = |text: &str| ui.painter().layout_no_wrap(text.into(), font.clone(), INK).size().x;
@@ -250,7 +249,6 @@ impl App {
                 }
             },
         );
-        ui.add_space(5.);
         palette.scroll = false;
         let taken = clicked.or(enter.then_some(palette.chosen))?;
         Some(fitting.swap_remove(taken).1)

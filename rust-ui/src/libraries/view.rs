@@ -70,11 +70,11 @@ fn status_text(status: Status) -> (String, Color32) {
 /// Where a library can come from. The Libraries panel is itself the catalog, so it leaves that out.
 pub(crate) fn add_menu(ui: &mut Ui, enabled: bool, catalog: bool) -> Option<Action> {
     let mut action: Option<Action> = None;
-    if catalog && item(ui, FROM_CATALOG, "", true, 0.) {
+    if catalog && item(ui, FROM_CATALOG, "", true) {
         action = Some(Box::new(|app, _| app.open_libraries(None)));
     }
     for (label, zip) in [(FROM_FOLDER, false), (FROM_ZIP, true)] {
-        if item(ui, label, "", enabled, 0.) {
+        if item(ui, label, "", enabled) {
             action = Some(Box::new(move |app, ctx| app.add_library(ctx, zip)));
         }
     }
@@ -307,8 +307,7 @@ impl App {
                         if res.clicked() {
                             self.libraries.collapsed = !self.libraries.collapsed;
                         }
-                        res.context_menu(|ui| {
-                            ui.set_width(230.);
+                        context_menu(&res, |ui| {
                             action = add_menu(ui, !self.libraries.busy(), true).or(action.take());
                         });
                         if res.context_menu_opened() {
@@ -352,38 +351,31 @@ impl App {
                         let status = library.status();
                         let label = library.label();
                         let dir = dir.clone();
-                        res.context_menu(|ui| {
-                            ui.set_width(210.);
-                            let original = matches!(status, Status::Original);
-                            let edited = matches!(status, Status::Edited(_));
-                            if item(ui, "Edit for this project", "", original, 0.) {
+                        context_menu(&res, |ui| {
+                            if matches!(status, Status::Original) && item(ui, "Edit for this project", "", true) {
                                 let dir = dir.clone();
                                 action = Some(Box::new(move |app, _| app.make_editable(&dir)));
                             }
-                            if item(
-                                ui,
-                                "Compare with original",
-                                "",
-                                matches!(status, Status::Edited(n) if n > 0),
-                                0.,
-                            ) {
-                                let dir = dir.clone();
-                                action = Some(Box::new(move |app, _| app.open_compare(&dir, None)));
+                            if let Status::Edited(changes) = status {
+                                if item(ui, "Compare with original", "", changes > 0) {
+                                    let dir = dir.clone();
+                                    action = Some(Box::new(move |app, _| app.open_compare(&dir, None)));
+                                }
+                                if item(ui, "Revert all to original…", "", true) {
+                                    let dir = dir.clone();
+                                    action = Some(Box::new(move |app, _| app.ask_revert(&dir)));
+                                }
                             }
-                            if item(ui, "Revert all to original…", "", edited, 0.) {
-                                let dir = dir.clone();
-                                action =
-                                    Some(Box::new(move |app, _| app.ask_revert(&dir)));
-                            }
-                            separator(ui);
-                            if item(ui, "Show in Libraries", "", true, 0.) {
+                            if item(ui, "Show in Libraries", "", true) {
                                 let dir = dir.clone();
                                 action = Some(Box::new(move |app, _| app.open_libraries(Some(&dir))));
                             }
-                            if item(ui, "Copy name and version", "", true, 0.) {
+                            separator(ui);
+                            if item(ui, "Copy name and version", "", true) {
                                 ui.ctx().copy_text(label.clone());
                             }
-                            if item(ui, "Remove from project", "", true, 0.) {
+                            separator(ui);
+                            if item(ui, "Remove from project", "", true) {
                                 let dir = dir.clone();
                                 action =
                                     Some(Box::new(move |app, _| app.remove_library(&dir)));
@@ -400,13 +392,13 @@ impl App {
                         folder_icon(&p, place.icon, open);
                         paint_name(&p, place.name, rect.right() - 10., name_of(path), place.ink);
                         let res = res.on_hover_ui(|ui| path_hint(ui, &self.place_of(path)));
-                        let mut toggle = res.clicked();
-                        res.context_menu(|ui| {
-                            ui.set_width(200.);
-                            toggle |= item(ui, if open { "Collapse" } else { "Expand" }, "", true, 0.);
-                            if item(ui, "Copy Relative Path", "", true, 0.) {
+                        let toggle = res.clicked();
+                        context_menu(&res, |ui| {
+                            if item(ui, "Copy relative path", "", true) {
                                 ui.ctx().copy_text(path.clone());
                             }
+                            separator(ui);
+                            self.fold_items(ui);
                         });
                         if res.context_menu_opened() {
                             self.panes.menu = Some(path.clone());
@@ -442,22 +434,17 @@ impl App {
                                 self.panes.keep_tab(tab);
                             }
                         }
-                        res.context_menu(|ui| {
-                            ui.set_width(200.);
-                            if item(ui, "Open", "", true, 0.) {
-                                self.open_library_file(&dir, &path);
-                                self.panes.keep_tab(tab);
-                            }
-                            if item(ui, "Compare with original", "", changed, 0.) {
+                        context_menu(&res, |ui| {
+                            if item(ui, "Compare with original", "", changed) {
                                 let (dir, path) = (dir.clone(), path.clone());
                                 action = Some(Box::new(move |app, _| app.open_compare(&dir, Some(&path))));
                             }
-                            if item(ui, "Revert file", "", changed, 0.) {
+                            if item(ui, "Revert file", "", changed) {
                                 let (dir, path) = (dir.clone(), path.clone());
                                 action = Some(Box::new(move |app, _| app.revert_file(&dir, &path)));
                             }
                             separator(ui);
-                            if item(ui, "Copy Relative Path", "", true, 0.) {
+                            if item(ui, "Copy relative path", "", true) {
                                 ui.ctx().copy_text(tab.clone());
                             }
                         });

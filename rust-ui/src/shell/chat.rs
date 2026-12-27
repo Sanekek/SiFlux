@@ -839,52 +839,54 @@ impl App {
                 self.agent.detect_clients();
             }
             Popup::menu(&button).frame(chat_popup_frame(ui.style())).width(284.).show(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.;
-                use crate::assistant::provider::ProviderGroup;
-                let offered =
-                    |group: ProviderGroup| Provider::ALL.iter().filter(move |p| p.group() == group && p.offered());
-                let groups = ProviderGroup::ALL.iter().filter(|&&group| offered(group).next().is_some());
-                for (g_idx, &group) in groups.enumerate() {
-                    if g_idx > 0 {
-                        ui.add_space(4.);
-                        ui.separator();
-                    }
-                    ui.label(RichText::new(group.label()).size(12.).color(MUTED));
-                    for &choice in offered(group) {
-                        let found = !self.agent.missing.contains(&choice);
-                        let (meta, meta_color) = self.provider_meta(choice);
-                        let selected = provider == choice;
-                        let mut res = chat_menu_row(
-                            ui,
-                            choice.label(),
-                            Some((meta, meta_color)),
-                            Some(ChatIcon::Provider(choice)),
-                            selected,
-                            found,
-                            false,
-                        );
-                        res = match choice.client() {
-                            Some(path) if !found => res.on_disabled_hover_text(format!("Not installed at {path}")),
-                            Some(path) => res.on_hover_text(format!("Installed at {path}")),
-                            None => res,
-                        };
-                        if res.clicked() {
-                            provider = choice;
+                edge_rows(ui, |ui| {
+                    use crate::assistant::provider::ProviderGroup;
+                    let offered = |group: ProviderGroup| {
+                        Provider::ALL.iter().filter(move |p| p.group() == group && p.offered())
+                    };
+                    let groups = ProviderGroup::ALL.iter().filter(|&&group| offered(group).next().is_some());
+                    for (g_idx, &group) in groups.enumerate() {
+                        if g_idx > 0 {
+                            separator(ui);
+                        }
+                        chat_heading(ui, group.label());
+                        for &choice in offered(group) {
+                            let found = !self.agent.missing.contains(&choice);
+                            let (meta, meta_color) = self.provider_meta(choice);
+                            let selected = provider == choice;
+                            let mut res = chat_menu_row(
+                                ui,
+                                choice.label(),
+                                Some((meta, meta_color)),
+                                Some(ChatIcon::Provider(choice)),
+                                selected,
+                                found,
+                                false,
+                            );
+                            res = match choice.client() {
+                                Some(path) if !found => {
+                                    res.on_disabled_hover_text(format!("Not installed at {path}"))
+                                }
+                                Some(path) => res.on_hover_text(format!("Installed at {path}")),
+                                None => res,
+                            };
+                            if res.clicked() {
+                                provider = choice;
+                            }
                         }
                     }
-                }
-                // Not a provider: the conversation happens in the other app.
-                ui.add_space(4.);
-                ui.separator();
-                ui.label(RichText::new("EXTERNAL APPS").size(12.).color(MUTED));
-                let (status, color) = self.external_apps_status();
-                let (label, meta) = ("Claude Desktop, Cursor…", Some((status.as_str(), color)));
-                if chat_menu_row(ui, label, meta, Some(ChatIcon::Plug), false, true, false)
-                    .on_hover_text("Chat in another app that reads this project and proposes changes")
-                    .clicked()
-                {
-                    self.dialog = Some(Dialog::ExternalApps(Default::default()));
-                }
+                    // Not a provider: the conversation happens in the other app.
+                    separator(ui);
+                    chat_heading(ui, "EXTERNAL APPS");
+                    let (status, color) = self.external_apps_status();
+                    let (label, meta) = ("Claude Desktop, Cursor…", Some((status.as_str(), color)));
+                    if chat_menu_row(ui, label, meta, Some(ChatIcon::Plug), false, true, false)
+                        .on_hover_text("Chat in another app that reads this project and proposes changes")
+                        .clicked()
+                    {
+                        self.dialog = Some(Dialog::ExternalApps(Default::default()));
+                    }
+                })
             });
             // An upload stays in the chat that shows it.
             if provider != self.agent.provider && !self.agent.uploads.busy() {
@@ -1145,84 +1147,85 @@ impl App {
         }
         if !slash_matches.is_empty() {
             let menu_w = card_rect.width().max(220.);
-            let menu_h = slash_matches.len() as f32 * 26. + 8.;
+            let menu_h = slash_matches.len() as f32 * 26. + 2.;
             let menu_y = (card_rect.top() - 6. - menu_h).max(header_rect.bottom() + 4.);
             Area::new(Id::new("chat-slash-menu"))
                 .order(Order::Foreground)
                 .fixed_pos(pos2(card_rect.left(), menu_y))
                 .show(ui.ctx(), |ui| {
                     let mut frame = chat_popup_frame(ui.style());
-                    frame.inner_margin = Margin { left: 1, right: 1, top: 4, bottom: 4 };
                     frame.shadow =
                         Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(110) };
                     frame.show(ui, |ui| {
                         ui.set_width(menu_w - 2.);
-                        ui.spacing_mut().item_spacing.y = 0.;
-                        for (idx, cmd) in slash_matches.iter().enumerate() {
-                            let selected = idx == self.panes.slash_index;
-                            let (rect, res) =
-                                ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::click());
-                            let res = res.on_hover_cursor(CursorIcon::PointingHand);
-                            if res.hovered() {
-                                self.panes.slash_index = idx;
-                            }
-                            let hot = selected || res.hovered();
-                            let p = ui.painter();
-                            if hot {
-                                let fill = if selected { rgb(0x252b38) } else { rgb(0x212530) };
-                                p.rect_filled(rect, 0., fill);
-                            }
-                            if selected {
-                                text(
-                                    p,
-                                    pos2(rect.left() + 8., rect.center().y),
-                                    Align2::LEFT_CENTER,
-                                    ">",
-                                    11.5,
-                                    SIM,
-                                );
-                            }
-                            let badge = match cmd.name {
-                                "auto" if !self.agent.chat_only => {
-                                    Some(if self.agent.auto.on { ("ON", AMBER) } else { ("OFF", rgb(0x6d7280)) })
+                        edge_rows(ui, |ui| {
+                            for (idx, cmd) in slash_matches.iter().enumerate() {
+                                let selected = idx == self.panes.slash_index;
+                                let (rect, res) =
+                                    ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::click());
+                                let res = res.on_hover_cursor(CursorIcon::PointingHand);
+                                if res.hovered() {
+                                    self.panes.slash_index = idx;
                                 }
-                                "agent" if !self.agent.chat_only => Some(("Active", SIM)),
-                                "chat" if self.agent.chat_only => Some(("Active", SIM)),
-                                _ => None,
-                            };
-                            let mut right = rect.right() - 10.;
-                            if let Some((tag, color)) = badge {
-                                let galley = p.layout_no_wrap(tag.to_owned(), FontId::monospace(10.5), color);
-                                right -= galley.size().x;
-                                p.galley(pos2(right, rect.center().y - galley.size().y * 0.5), galley, color);
-                                right -= 8.;
-                            }
-                            let name_text = format!("/{}", cmd.name);
-                            let name_color = if selected { SIM } else { Color32::WHITE };
-                            let name_galley = p.layout_no_wrap(name_text, FontId::monospace(12.), name_color);
-                            let name_x = rect.left() + 22.;
-                            p.galley(
-                                pos2(name_x, rect.center().y - name_galley.size().y * 0.5),
-                                name_galley.clone(),
-                                name_color,
-                            );
-                            let desc_x = name_x + name_galley.size().x + 8.;
-                            let desc_avail = (right - desc_x).max(0.);
-                            if desc_avail > 20. {
-                                let desc_font = FontId::monospace(11.);
-                                let desc_shown = fit_label(p, cmd.summary, &desc_font, desc_avail);
-                                let desc_color = if selected { rgb(0x9ca4b8) } else { rgb(0x6d7280) };
-                                let desc_galley = p.layout_no_wrap(desc_shown, desc_font, desc_color);
+                                let hot = selected || res.hovered();
+                                let p = ui.painter();
+                                if hot {
+                                    fill_row(ui, rect, CHAT_CHOSEN);
+                                }
+                                if selected {
+                                    text(
+                                        p,
+                                        pos2(rect.left() + 8., rect.center().y),
+                                        Align2::LEFT_CENTER,
+                                        ">",
+                                        11.5,
+                                        SIM,
+                                    );
+                                }
+                                let badge = match cmd.name {
+                                    "auto" if !self.agent.chat_only => Some(if self.agent.auto.on {
+                                        ("ON", AMBER)
+                                    } else {
+                                        ("OFF", rgb(0x6d7280))
+                                    }),
+                                    "agent" if !self.agent.chat_only => Some(("Active", SIM)),
+                                    "chat" if self.agent.chat_only => Some(("Active", SIM)),
+                                    _ => None,
+                                };
+                                let mut right = rect.right() - 10.;
+                                if let Some((tag, color)) = badge {
+                                    let galley = p.layout_no_wrap(tag.to_owned(), FontId::monospace(10.5), color);
+                                    right -= galley.size().x;
+                                    p.galley(pos2(right, rect.center().y - galley.size().y * 0.5), galley, color);
+                                    right -= 8.;
+                                }
+                                let name_text = format!("/{}", cmd.name);
+                                let name_color = if selected { SIM } else { Color32::WHITE };
+                                let name_galley = p.layout_no_wrap(name_text, FontId::monospace(12.), name_color);
+                                let name_x = rect.left() + 22.;
                                 p.galley(
-                                    pos2(desc_x, rect.center().y - desc_galley.size().y * 0.5),
-                                    desc_galley,
-                                    desc_color,
+                                    pos2(name_x, rect.center().y - name_galley.size().y * 0.5),
+                                    name_galley.clone(),
+                                    name_color,
                                 );
+                                let desc_x = name_x + name_galley.size().x + 8.;
+                                let desc_avail = (right - desc_x).max(0.);
+                                if desc_avail > 20. {
+                                    let desc_font = FontId::monospace(11.);
+                                    let desc_shown = fit_label(p, cmd.summary, &desc_font, desc_avail);
+                                    let desc_color = if selected { rgb(0x9ca4b8) } else { rgb(0x6d7280) };
+                                    let desc_galley = p.layout_no_wrap(desc_shown, desc_font, desc_color);
+                                    p.galley(
+                                        pos2(desc_x, rect.center().y - desc_galley.size().y * 0.5),
+                                        desc_galley,
+                                        desc_color,
+                                    );
+                                }
+                                if res.clicked() {
+                                    slash_run = Some(cmd.name);
+                                }
                             }
-                            if res.clicked() {
-                                slash_run = Some(cmd.name);
-                            }
-                        }
+                        });
                     });
                 });
         }
@@ -1371,9 +1374,9 @@ impl App {
                         self.agent.model_list_opened(ui.ctx());
                     }
                 }
-                let popup_w = if has_effort { 436. } else { 286. };
-                let left_w = if has_effort { 246. } else { 270. };
-                let right_w = 166.;
+                let left_w = if has_effort { 252. } else { 282. };
+                let right_w = 172.;
+                let popup_w = left_w + if has_effort { right_w + 1. } else { 0. };
                 let show_search = models.len() > 4 || self.agent.provider.builtin().is_empty();
                 Popup::from_toggle_button_response(&model_btn)
                     .frame(chat_popup_frame(ui.style()))
@@ -1389,23 +1392,22 @@ impl App {
                                     || model.display().to_ascii_lowercase().contains(&query)
                             })
                             .count();
-                        let list_h = (matched_count as f32 * 30.).clamp(30., 260.);
-                        let search_h = if show_search { 37. } else { 0. };
-                        let right_h = if has_effort { 36. + efforts.len() as f32 * 30. } else { 0. };
+                        let list_h = (matched_count as f32 * 28.).clamp(28., 252.);
+                        let search_h = if show_search { 42. } else { 0. };
+                        let right_h = if has_effort { 34. + efforts.len() as f32 * 28. } else { 0. };
                         let col_h = (search_h + list_h).max(right_h);
 
-                        ui.horizontal_top(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.;
+                        edge_rows(ui, |ui| ui.horizontal_top(|ui| {
                             // Left column: searchable model list filling its full slot.
                             ui.allocate_ui_with_layout(vec2(left_w, col_h), Layout::top_down(Align::Min), |ui| {
                                 ui.set_width(left_w);
-                                ui.spacing_mut().item_spacing.y = 3.;
+                                ui.set_min_height(col_h);
                                 if show_search {
                                     let search_id = ui.id().with("model-filter");
-                                    let (srect, _) = ui.allocate_exact_size(vec2(left_w, 30.), Sense::hover());
+                                    let (srect, _) = ui.allocate_exact_size(vec2(left_w, 42.), Sense::hover());
                                     let resp = search_line(
                                         ui,
-                                        srect,
+                                        srect.shrink(6.),
                                         search_id,
                                         TextEdit::singleline(&mut self.panes.model_search),
                                         "Search models…",
@@ -1413,13 +1415,11 @@ impl App {
                                     if model_btn.clicked() {
                                         resp.request_focus();
                                     }
-                                    ui.add_space(4.);
                                 }
                                 let mut any = false;
                                 let avail_list_h = (col_h - search_h).max(list_h);
                                 let mut draw_list = |ui: &mut Ui| {
                                     ui.set_width(left_w);
-                                    ui.spacing_mut().item_spacing.y = 2.;
                                     for (idx, model) in models.iter().enumerate() {
                                         let (raw, display) = (&model.id, model.display());
                                         if !query.is_empty()
@@ -1444,7 +1444,7 @@ impl App {
                                         }
                                     }
                                     if !any {
-                                        ui.label(RichText::new("No matching models").size(12.).color(MUTED));
+                                        chat_heading(ui, "No matching models");
                                     }
                                 };
                                 if matched_count > 8 {
@@ -1460,21 +1460,18 @@ impl App {
 
                             // Right column: Thinking Level (when supported by this model)
                             if has_effort {
-                                let sep_x = ui.cursor().left() + 1.;
-                                let top = ui.cursor().top();
-                                ui.painter().vline(sep_x, top..=(top + col_h), Stroke::new(1_f32, rgb(0x303645)));
-                                ui.add_space(4.);
+                                let (line, _) = ui.allocate_exact_size(vec2(1., col_h), Sense::hover());
+                                ui.painter().rect_filled(line, 0., rgb(0x303645));
                                 ui.allocate_ui_with_layout(
                                     vec2(right_w, col_h),
                                     Layout::top_down(Align::Min),
                                     |ui| {
                                         ui.set_width(right_w);
-                                        ui.spacing_mut().item_spacing.y = 2.;
                                         let (hrect, _) =
-                                            ui.allocate_exact_size(vec2(right_w, 30.), Sense::hover());
+                                            ui.allocate_exact_size(vec2(right_w, 34.), Sense::hover());
                                         text(
                                             ui.painter(),
-                                            pos2(hrect.left() + 6., hrect.center().y),
+                                            pos2(hrect.left() + 9., hrect.center().y),
                                             Align2::LEFT_CENTER,
                                             "Thinking Level",
                                             12.,
@@ -1485,7 +1482,6 @@ impl App {
                                             hrect.bottom() - 1.,
                                             Stroke::new(1_f32, rgb(0x303645)),
                                         );
-                                        ui.add_space(4.);
                                         for &effort in &efforts {
                                             let selected = level == Some(effort);
                                             let label = Provider::display_effort(effort);
@@ -1497,7 +1493,7 @@ impl App {
                                     },
                                 );
                             }
-                        });
+                        }));
                     });
             }
 

@@ -429,47 +429,49 @@ impl Assist {
         };
         let width = 470_f32.min(screen.width() - 40.);
         let shown = popup("completions", at, pivot).show(ui.ctx(), |ui| {
-            frame.inner_margin(3).show(ui, |ui| {
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing.y = 0.;
-                scroll_style(ui);
-                let mut area = ScrollArea::vertical().max_height(height).min_scrolled_height(height);
-                if std::mem::take(&mut list.scroll) {
-                    let middle = (list.selected as f32 + 0.5) * ROW - height / 2.;
-                    area = area.vertical_scroll_offset(middle.max(0.));
-                }
-                area.show_rows(ui, ROW, list.shown.len(), |ui, visible| {
-                    for index in visible {
-                        let item = &list.items[list.shown[index]];
-                        let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-                        let chosen = index == list.selected;
-                        res.widget_info(|| {
-                            WidgetInfo::selected(WidgetType::SelectableLabel, true, chosen, &item.name)
-                        });
-                        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-                        if chosen || res.hovered() {
-                            p.rect_filled(rect, 2., if chosen { rgb(0x303a57) } else { rgb(0x292a2d) });
-                        }
-                        let (sign, color) = look(item.sort);
-                        text(&p, rect.left_center() + vec2(12., 0.), Align2::CENTER_CENTER, sign, 12., color);
-                        let mut job = LayoutJob::default();
-                        let font = FontId::monospace(13.);
-                        job.append(&item.name, 0., TextFormat::simple(font.clone(), INK));
-                        job.append(&item.detail, 0., TextFormat::simple(font, rgb(0x8b8f95)));
-                        let line = p.layout_job(job);
-                        let end = rect.left() + 24. + line.size().x + 16.;
-                        p.galley(rect.left_center() + vec2(24., -line.size().y / 2.), line, INK);
-                        let note = p.layout_no_wrap(item.note.clone(), FontId::monospace(11.5), MUTED);
-                        if end + note.size().x < rect.right() - 6. {
-                            let at = rect.right_center() - vec2(note.size().x + 6., note.size().y / 2.);
-                            p.galley(at, note, MUTED);
-                        }
-                        if res.clicked() {
-                            list.selected = index;
-                            clicked = true;
-                        }
+            frame.corner_radius(4).show(ui, |ui| {
+                edge_rows(ui, |ui| {
+                    ui.set_width(width);
+                    scroll_style(ui);
+                    let mut area = ScrollArea::vertical().max_height(height).min_scrolled_height(height);
+                    if std::mem::take(&mut list.scroll) {
+                        let middle = (list.selected as f32 + 0.5) * ROW - height / 2.;
+                        area = area.vertical_scroll_offset(middle.max(0.));
                     }
-                });
+                    area.show_rows(ui, ROW, list.shown.len(), |ui, visible| {
+                        for index in visible {
+                            let item = &list.items[list.shown[index]];
+                            let (rect, res) =
+                                ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+                            let chosen = index == list.selected;
+                            res.widget_info(|| {
+                                WidgetInfo::selected(WidgetType::SelectableLabel, true, chosen, &item.name)
+                            });
+                            let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+                            if chosen || res.hovered() {
+                                fill_row(ui, rect, if chosen { rgb(0x303a57) } else { rgb(0x292a2d) });
+                            }
+                            let (sign, color) = look(item.sort);
+                            text(&p, rect.left_center() + vec2(12., 0.), Align2::CENTER_CENTER, sign, 12., color);
+                            let mut job = LayoutJob::default();
+                            let font = FontId::monospace(13.);
+                            job.append(&item.name, 0., TextFormat::simple(font.clone(), INK));
+                            job.append(&item.detail, 0., TextFormat::simple(font, rgb(0x8b8f95)));
+                            let line = p.layout_job(job);
+                            let end = rect.left() + 24. + line.size().x + 16.;
+                            p.galley(rect.left_center() + vec2(24., -line.size().y / 2.), line, INK);
+                            let note = p.layout_no_wrap(item.note.clone(), FontId::monospace(11.5), MUTED);
+                            if end + note.size().x < rect.right() - 6. {
+                                let at = rect.right_center() - vec2(note.size().x + 6., note.size().y / 2.);
+                                p.galley(at, note, MUTED);
+                            }
+                            if res.clicked() {
+                                list.selected = index;
+                                clicked = true;
+                            }
+                        }
+                    });
+                })
             });
         });
         self.rect = shown.response.rect;

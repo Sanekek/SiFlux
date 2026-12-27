@@ -530,7 +530,7 @@ fn unix_now() -> i64 {
 }
 
 fn local_time(seconds: i64) -> String {
-    embedded_lab::platform::local_time(seconds).map_or("unknown".into(), |[month, day, hour, minute]| {
+    embedded_lab::platform::local_time(seconds).map_or("unknown".into(), |[_, month, day, hour, minute]| {
         format!("{month:02}-{day:02} {hour:02}:{minute:02}")
     })
 }

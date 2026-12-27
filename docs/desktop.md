@@ -19,6 +19,9 @@ original libraries (`.siflux-libraries`), the library catalog
 - **Files.** A project shows its text files: `.ino`, `.h`, `.hpp`, `.c`, `.cpp`,
   `.S`, `.md` and others. Saving writes only what changed. Folders, pictures and
   whatever else is in the project stay as they are.
+- **Open sketch.** The list starts with what you edited last. An icon shows
+  which sketches have a circuit, and the buttons above the list show only those
+  or only the others. **Other folder…** opens a copy from another sketchbook.
 - **Failed saves.** If a file cannot be written, SiFlux puts the others back and
   says why.
 - **Other programs.** When you come back to the window, SiFlux takes over files

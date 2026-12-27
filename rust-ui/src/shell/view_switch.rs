@@ -22,7 +22,7 @@ const LABELS: f32 = 560.;
 /// The least width of each side when both are shown.
 pub(super) const SIDE: f32 = 270.;
 
-fn code_icon(p: &Painter, c: Pos2, stroke: Stroke) {
+pub(crate) fn code_icon(p: &Painter, c: Pos2, stroke: Stroke) {
     for side in [-1., 1.] {
         let points = [vec2(side * 3.6, -3.6), vec2(side * 7.2, 0.), vec2(side * 3.6, 3.6)];
         p.add(Shape::line(points.map(|d| c + d).into(), stroke));
@@ -31,7 +31,7 @@ fn code_icon(p: &Painter, c: Pos2, stroke: Stroke) {
 }
 
 /// Two pins with a wire between them.
-fn wiring_icon(p: &Painter, c: Pos2, stroke: Stroke) {
+pub(crate) fn wiring_icon(p: &Painter, c: Pos2, stroke: Stroke) {
     let wire = [vec2(-3.6, -3.6), vec2(0., -3.6), vec2(0., 3.6), vec2(3.6, 3.6)];
     p.add(Shape::line(wire.map(|d| c + d).into(), stroke));
     for side in [-1., 1.] {

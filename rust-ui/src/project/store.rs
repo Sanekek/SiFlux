@@ -18,12 +18,42 @@ use std::{
     hash::{Hash, Hasher},
     io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 pub mod chats;
 
 /// One window at a time holds a sketchbook.
 pub struct Book(Dir, #[allow(dead_code, reason = "held for its drop")] platform::Lock);
+
+/// A sketch as a list shows it. None of its files are read for this.
+pub struct Listed {
+    pub name: String,
+    pub circuit: bool,
+    /// Missing if the sketch has no files or its folder does not open.
+    pub edited: Option<SystemTime>,
+}
+
+/// When a file of the sketch last changed. Its own sources and libraries count, other folders do not.
+fn edited(dir: &Dir, depth: usize) -> Option<SystemTime> {
+    let mut newest = None;
+    for item in fs::read_dir(dir.path()).ok()?.flatten() {
+        let name = item.file_name();
+        let Ok(kind) = item.file_type() else { continue };
+        if name.as_encoded_bytes().starts_with(b".") {
+            continue;
+        }
+        let time = if kind.is_file() {
+            item.metadata().and_then(|meta| meta.modified()).ok()
+        } else if kind.is_dir() && depth < 32 && (depth > 0 || name == SOURCES || name == LIBRARY_DIR) {
+            Dir::open(&dir.join(&name)).ok().and_then(|dir| edited(&dir, depth + 1))
+        } else {
+            None
+        };
+        newest = newest.max(time);
+    }
+    newest
+}
 
 /// A folder that the user owns and nobody else can change.
 fn open(path: &Path) -> Result<Dir> {
@@ -449,6 +479,16 @@ impl Book {
         }
         names.sort();
         Ok(names)
+    }
+    pub fn list(&self) -> Result<Vec<Listed>> {
+        let look = |name: String| {
+            let dir = Dir::open(&self.0.join(&name)).ok();
+            let circuit = dir
+                .as_ref()
+                .is_some_and(|dir| dir.join(CIRCUIT).symlink_metadata().is_ok_and(|meta| meta.is_file()));
+            Listed { name, circuit, edited: dir.and_then(|dir| edited(&dir, 0)) }
+        };
+        Ok(self.names()?.into_iter().map(look).collect())
     }
     pub fn open(&self, name: &str) -> Result<Project> {
         let mut p = self.load(name)?;

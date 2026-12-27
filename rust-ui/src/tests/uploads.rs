@@ -739,6 +739,7 @@ fn allowed_apps_build_what_was_made_here() {
         reply
     };
     let (fixture, mut app, ctx) = desktop();
+    fixture.install_tools();
     app.new_project("Sketch");
     app.bridge.approved = vec![1];
     let _reply = run(&mut app, &ctx);
@@ -773,7 +774,6 @@ fn allowed_apps_build_what_was_made_here() {
     app.project.files.insert(app.project.main(), "// other program\n".into());
     app.edited();
     asks(&mut app);
-    drop(fixture);
 }
 
 #[test]

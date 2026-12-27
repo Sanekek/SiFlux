@@ -121,7 +121,8 @@ impl App {
         let font = FontId::monospace(12.5);
         // Two views side by side say what they are by themselves.
         let named = |view: View| area.width() >= LABELS && view != View::Both;
-        let mut right = area.left() + 8.;
+        // On whole pixels, so that every line is as sharp as the others.
+        let mut right = emath::GuiRounding::round_to_pixels(area.left() + 8., ui.pixels_per_point());
         let slots = VIEWS.map(|(view, label)| {
             let width = if named(view) {
                 (p.layout_no_wrap(label.into(), font.clone(), INK).size().x + 42.).ceil()
@@ -133,13 +134,18 @@ impl App {
             (view, label, ui.interact(slot, Id::new(("view", label)), Sense::click()))
         });
         let frame = Rect::from_min_max(slots[0].2.rect.min, slots[2].2.rect.max);
-        p.rect(frame, 2., FIELD, BUTTON_BORDER, StrokeKind::Inside);
         for (view, _, slot) in &slots {
             if slot.clicked() {
                 self.open_view(*view);
             }
         }
         let current = self.view();
+        let hot = |slot: &Response| ui.is_enabled() && (slot.hovered() || slot.has_focus());
+        p.rect_filled(frame, 2., FIELD);
+        for (.., slot) in slots.iter().filter(|(view, _, slot)| *view != current && hot(slot)) {
+            p.rect_filled(slot.rect, 2., rgb(0x222327));
+        }
+        p.rect_stroke(frame, 2., BUTTON_BORDER, StrokeKind::Inside);
         // The highlight slides, so the eye follows what changed.
         let to = slots.iter().find(|(view, ..)| *view == current).map_or(frame, |(.., slot)| slot.rect);
         let slide = |edge: &str, to: f32| {
@@ -149,16 +155,14 @@ impl App {
         let lit = to.with_min_x(slide("left", to.left())).with_max_x(slide("right", to.right()));
         p.rect(lit, 2., rgb(0x2c2e33), BUTTON_BORDER, StrokeKind::Inside);
 
+        // The same green as the port in the toolbar.
+        let accent = if self.on_board && self.selected_port.is_some() { TEAL } else { SELECTED_INK };
         for ((view, label, slot), keys) in slots.into_iter().zip(KEYS) {
             let selected = view == current;
             let enabled = ui.is_enabled();
             slot.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, enabled, selected, label));
-            let hot = enabled && (slot.hovered() || slot.has_focus());
-            if hot && !selected {
-                p.rect_filled(slot.rect.shrink(2.), 2., rgb(0x292a2d));
-            }
-            let color = if selected || hot { Color32::WHITE } else { MUTED };
-            let stroke = Stroke::new(1.4_f32, if selected { SELECTED_INK } else { color });
+            let color = if selected || hot(&slot) { Color32::WHITE } else { MUTED };
+            let stroke = Stroke::new(1.4_f32, if selected { accent } else { color });
             let icon = if named(view) { slot.rect.left_center() + vec2(18., 0.) } else { slot.rect.center() };
             match view {
                 View::Code => code_icon(&p, icon, stroke),

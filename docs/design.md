@@ -14,6 +14,7 @@ Use these suggestions flexibly. The user's direction comes first.
 - Give text buttons quiet outlines. Dense choices like baud presets can stay unboxed.
 - Keep everyday actions visible while lists scroll. Tuck advanced details away without hiding warnings or errors.
 - An option that is on or off by itself, such as “Match case”, is a `toggle`: blue while on, dim while off. A slightly lighter gray alone does not show it.
+- A window that is about one thing that is on or off has a `switch` for it in its title bar, left of ×.
 - Check hover, selection, keyboard focus and narrow layouts where relevant.
 
 ## Texts of a circuit

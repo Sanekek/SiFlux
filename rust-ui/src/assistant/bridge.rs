@@ -36,7 +36,7 @@ pub const REQUEST: u64 = 2 * 1024 * 1024;
 pub const RESPONSE: u64 = 4 * 1024 * 1024;
 /// How long a call may wait for the user, for example to approve access.
 pub const WAIT: Duration = Duration::from_secs(170);
-const CONNECTIONS: usize = 2;
+pub const CONNECTIONS: usize = 2;
 
 /// Reads one newline-terminated line of at most `limit` bytes.
 pub fn read_line(reader: &mut impl BufRead, limit: u64) -> io::Result<Option<Vec<u8>>> {

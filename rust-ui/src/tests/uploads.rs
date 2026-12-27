@@ -577,7 +577,13 @@ fn the_window_about_apps_ends_a_permission() {
     ok(&reply);
     app.end_uploads(Some(Asker::Chat));
     assert!(app.agent.uploads.allowed(Asker::App(1)));
-    app.end_uploads(Some(Asker::App(1)));
+    app.dialog = Some(Dialog::ExternalApps(Default::default()));
+    let text = dialog_labels(&mut app, &ctx);
+    assert!(text.contains("Edits, builds, uploads"), "{text}");
+    dialog_click(&mut app, &ctx, "Stop uploads");
+    let text = dialog_labels(&mut app, &ctx);
+    assert!(text.contains("Edits, builds") && !text.contains("Stop uploads"), "{text}");
+    app.dialog = None;
     assert!(!app.agent.uploads.allowed_apps());
     // Without access to the project there is no permission either.
     let _reply = ask_from_app(&mut app, &ctx, 1);

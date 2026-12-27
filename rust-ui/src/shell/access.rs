@@ -29,7 +29,7 @@ fn shown_for(ctx: &Context, key: &str) -> Duration {
 type BarButton<'a> = (&'a str, f32, &'a str);
 
 /// The icon of the company behind an app, by the name that the app gives itself.
-fn app_icon(name: &str) -> ChatIcon {
+pub(crate) fn app_icon(name: &str) -> ChatIcon {
     const KNOWN: [(&str, Provider); 8] = [
         ("claude code", Provider::ClaudeCode),
         ("claude", Provider::Anthropic),

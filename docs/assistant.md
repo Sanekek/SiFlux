@@ -369,8 +369,8 @@ External apps such as Claude Desktop or Cursor can read, change, build and
 simulate the open project, and upload it if you allow that. You can [undo](#edits) each change.
 The chat stays in that app.
 
-1. Open the provider menu above the chat, choose **External apps** and tick
-   **Let external apps connect**. **Edit → Preferences…** leads there too.
+1. Open the provider menu above the chat, choose **Claude Desktop, Cursor…** and turn
+   on the switch at the top. **Edit → Preferences…** leads there too.
 2. Use **Copy setup** and add the entry to the app's MCP settings. It
    runs `siflux mcp` over stdio, so keep the binary at that path.
 3. Choose **Allow** in the bar that appears at the top of SiFlux on the app's
@@ -379,7 +379,7 @@ The chat stays in that app.
 The bar stays until you decide. If the call timed out meanwhile, ask the app
 again. The app chooses its own name, so its icon there proves nothing.
 
-The window lists the apps that made a request. While external apps may connect,
+The window lists the apps that made a request and what each may do. While external apps may connect,
 the status bar says so and opens the same window.
 
 | Tool | Effect |
@@ -400,7 +400,7 @@ result.
 **Allow**, **Once** and **Skip** work as [in the chat](#uploads), but only for this app. The
 permission also ends when the app disconnects. SiFlux can't see how often the app tries, so watch the
 bar. **Stop** in it ends the upload. While an app may upload, the status bar says so. Click that
-and then **End** to take the permission back.
+and then **Stop uploads** to take the permission back.
 
 No tool sends anything to a board, picks a port or reads other files. The
 window listens on `$XDG_RUNTIME_DIR/siflux/bridge.sock` (mode 0600) and checks

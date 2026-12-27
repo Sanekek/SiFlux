@@ -14,6 +14,7 @@ use crate::{
     run::{CIRCUIT, CircuitTab},
     theme::*,
 };
+pub(crate) use access::app_icon;
 use chat::*;
 use eframe::egui::*;
 use embedded_lab::desktop::{Board, Family};

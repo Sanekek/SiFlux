@@ -56,7 +56,7 @@ fn the_bridge_explains_what_is_missing() {
     app.dialog = Some(Dialog::ExternalApps(Default::default()));
     let text = settle(&mut app, &ctx);
     assert!(text.contains(WHY), "{text}");
-    dialog_click(&mut app, &ctx, "Let external apps connect");
+    click_switch(&mut app, &ctx);
     assert!(!app.bridge.enabled);
     // Preferences copied from a Linux computer.
     app.enable_external_apps(true).unwrap();

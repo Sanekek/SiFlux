@@ -175,6 +175,23 @@ pub fn toggle(ui: &mut Ui, r: Rect, label: &str, on: bool) -> Response {
     text(ui.painter(), r.center(), Align2::CENTER_CENTER, label, 13., ink);
     res
 }
+/// Turns something on or off at once. The label is for screen readers.
+pub fn switch(ui: &mut Ui, r: Rect, label: &str, on: bool) -> Response {
+    let res = ui.interact(r, ui.id().with(label), Sense::click());
+    res.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), on, label));
+    let lit = res.hovered() || res.has_focus();
+    let (fill, knob) = match (on, lit && ui.is_enabled()) {
+        (true, false) => (rgb(0x3a5fae), INK),
+        (true, true) => (rgb(0x476fc4), INK),
+        (false, false) => (BORDER, ICON),
+        (false, true) => (rgb(0x46484c), MUTED),
+    };
+    let track = Rect::from_center_size(r.center(), vec2(28., 16.));
+    ui.painter().rect_filled(track, 8., fill);
+    let side = if on { 6. } else { -6. };
+    ui.painter().circle_filled(track.center() + vec2(side, 0.), 5.5, knob);
+    res
+}
 /// One of a few options side by side or in a list. The chosen one is only a little brighter.
 pub fn choice<'a>(on: bool, label: impl IntoAtoms<'a>) -> Button<'a> {
     let button = Button::selectable(on, label);

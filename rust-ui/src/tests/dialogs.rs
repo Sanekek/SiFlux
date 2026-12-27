@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::dialogs::Then;
+use crate::{app::dialogs::Then, shortcuts::Shortcut};
 
 #[test]
 fn picker_filters_scrolls_and_opens_from_the_keyboard() {
@@ -291,8 +291,9 @@ fn whole_frame(app: &mut App, ctx: &Context, events: Vec<Event>) -> String {
 fn shortcuts_follow_their_file() {
     let (fixture, mut app, ctx) = desktop();
     let file = fixture.root().join("shortcuts.txt");
+    let ctrl = Shortcut::GoToFile.standard().modifiers;
     let palette = |app: &mut App, name| {
-        whole_frame(app, &ctx, vec![key(name, Modifiers::COMMAND | Modifiers::CTRL)]);
+        whole_frame(app, &ctx, vec![key(name, ctrl)]);
         app.palette.take().is_some()
     };
     assert!(palette(&mut app, Key::P) && !palette(&mut app, Key::J));

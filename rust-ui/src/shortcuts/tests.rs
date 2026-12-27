@@ -165,7 +165,8 @@ fn a_symbol_may_need_shift() {
     let file = "Fix a problem = Ctrl+/\nComment = Ctrl+K";
     let fix = Shortcut::Fix.standard();
     assert_eq!(after(file, vec![press(Key::Slash, shifted)]), [press(fix.key, fix.modifiers)]);
-    assert_eq!(after("Comment =", vec![press(Key::Slash, shifted)]), []);
+    let comment = Shortcut::Comment.standard().modifiers | Modifiers::SHIFT;
+    assert_eq!(after("Comment =", vec![press(Key::Slash, comment)]), []);
     // The one with Shift comes first.
     let both = "Build = Ctrl+?\nPause = Ctrl+Shift+?";
     assert_eq!(after(both, vec![press(Key::Questionmark, shifted)]), [press(Key::F6, PLAIN)]);

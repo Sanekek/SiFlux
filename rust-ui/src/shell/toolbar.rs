@@ -196,7 +196,9 @@ impl App {
         let r = ui.max_rect();
         let p = ui.painter().clone();
         let on_board = self.on_board;
-        p.rect_filled(r, 0., rgb(0x1f2023));
+        let (bg, edge) = if on_board { (rgb(0x1c2221), rgb(0x233330)) } else { (rgb(0x1e2026), rgb(0x292e3b)) };
+        p.rect_filled(r, 0., bg);
+        p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1_f32, edge));
         let compact_run = self.project.graph.is_some() || r.width() < 1020.;
         let narrow = r.width() < 920.;
         let added = self.board().family() == Family::Added;

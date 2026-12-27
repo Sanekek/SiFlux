@@ -130,26 +130,40 @@ fn the_view_switch_is_green_for_a_chosen_board() {
 }
 
 #[test]
-fn the_header_has_no_bottom_line() {
+fn the_header_tint_and_hairline_follow_the_destination() {
     let (_fixture, mut app, ctx) = desktop();
-    let edge = |app: &mut App| {
-        let mut lines = Vec::new();
+    let header_colors = |app: &mut App| {
+        let mut bg = None;
+        let mut edge = Vec::new();
         for shape in frame(app, &ctx, vec![]).shapes {
-            if let Shape::LineSegment { points: [a, b], stroke } = shape.shape
-                && (a.y - b.y).abs() < 0.01
-                && (a.y - 43.5).abs() < 1.0
-                && (b.x - a.x) > 800.
-                && stroke.width > 0.
-                && stroke.color.a() > 0
-            {
-                lines.push((stroke.width, stroke.color));
+            match shape.shape {
+                Shape::Rect(rect)
+                    if rect.rect.top().abs() < 0.01
+                        && (rect.rect.bottom() - 44.).abs() < 0.01
+                        && rect.rect.width() > 800. =>
+                {
+                    bg = Some(rect.fill);
+                }
+                Shape::LineSegment { points: [a, b], stroke }
+                    if (a.y - b.y).abs() < 0.01
+                        && (a.y - 43.5).abs() < 0.01
+                        && (b.x - a.x) > 800.
+                        && stroke.width > 0.
+                        && stroke.color.a() > 0 =>
+                {
+                    edge.push((stroke.width, stroke.color));
+                }
+                _ => {}
             }
         }
-        lines
+        (bg, edge)
     };
-    assert_eq!(edge(&mut app), vec![]);
+    use crate::theme::rgb;
+    assert_eq!(header_colors(&mut app), (Some(rgb(0x1e2026)), vec![(1., rgb(0x292e3b))]));
     app.on_board = true;
-    assert_eq!(edge(&mut app), vec![]);
+    assert_eq!(header_colors(&mut app), (Some(rgb(0x1c2221)), vec![(1., rgb(0x233330))]));
+    app.on_board = false;
+    assert_eq!(header_colors(&mut app), (Some(rgb(0x1e2026)), vec![(1., rgb(0x292e3b))]));
 }
 
 #[test]

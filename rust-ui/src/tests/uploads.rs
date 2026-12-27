@@ -130,27 +130,26 @@ fn the_view_switch_is_green_for_a_chosen_board() {
 }
 
 #[test]
-fn the_header_bottom_line_is_one_pixel_and_tinted_by_destination() {
+fn the_header_has_no_bottom_line() {
     let (_fixture, mut app, ctx) = desktop();
     let edge = |app: &mut App| {
         let mut lines = Vec::new();
         for shape in frame(app, &ctx, vec![]).shapes {
             if let Shape::LineSegment { points: [a, b], stroke } = shape.shape
                 && (a.y - b.y).abs() < 0.01
-                && (a.y - 43.5).abs() < 0.01
+                && (a.y - 43.5).abs() < 1.0
                 && (b.x - a.x) > 800.
+                && stroke.width > 0.
+                && stroke.color.a() > 0
             {
                 lines.push((stroke.width, stroke.color));
             }
         }
         lines
     };
-    use crate::theme::rgb;
-    assert_eq!(edge(&mut app), [(1., rgb(0x333a4c))]);
+    assert_eq!(edge(&mut app), vec![]);
     app.on_board = true;
-    assert_eq!(edge(&mut app), [(1., rgb(0x27403d))]);
-    app.on_board = false;
-    assert_eq!(edge(&mut app), [(1., rgb(0x333a4c))]);
+    assert_eq!(edge(&mut app), vec![]);
 }
 
 #[test]

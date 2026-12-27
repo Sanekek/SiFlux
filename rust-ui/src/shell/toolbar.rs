@@ -197,9 +197,6 @@ impl App {
         let p = ui.painter().clone();
         let on_board = self.on_board;
         p.rect_filled(r, 0., rgb(0x1f2023));
-        // A quiet 1px tint along the bottom edge names the destination from anywhere in the window.
-        let edge = if on_board { rgb(0x27403d) } else { rgb(0x333a4c) };
-        p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1_f32, edge));
         let compact_run = self.project.graph.is_some() || r.width() < 1020.;
         let narrow = r.width() < 920.;
         let added = self.board().family() == Family::Added;

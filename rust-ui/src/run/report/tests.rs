@@ -1,6 +1,6 @@
 use super::*;
-use crate::Project;
 use crate::tests::named;
+use crate::{Project, assistant::hide::Hidden};
 use embedded_lab::desktop::capture::Point;
 
 const HZ: u64 = 1000;
@@ -83,7 +83,7 @@ fn a_failed_build_reports_its_messages_and_hides_the_home_folder() {
     assert!(!report.simulated && report.states.is_none());
     let message = &report.data["compiler"]["messages"][0];
     assert_eq!(message, "Untitled.ino:2:3: error: 'x' was not declared in this scope");
-    let text = report.data.to_string();
+    let text = report.shared(&mut Hidden::default().cover(vec![], false)).to_string();
     assert!(!text.contains(&*home.to_string_lossy()) && text.contains("~/secret-place"), "{text}");
 }
 
@@ -114,6 +114,45 @@ fn a_simulation_reports_serial_and_what_it_leaves_out() {
     let failed = ran(None, "", json!({"error":"Floating input on D2.","stopped":true}));
     assert_eq!(failed.short, "The simulation ended with an error.");
     assert_eq!(failed.data["error"], "Floating input on D2.");
+}
+
+/// What an assistant gets of a sketch that printed this.
+fn printed(uart: &str, open: bool) -> String {
+    let mut hidden = Hidden::default();
+    let mut cover = hidden.cover(vec![], open);
+    cover.learn("const char* password = \"correcthorsebattery\"; const char* pass2 = \"sunny-Day42\";");
+    let report = ran(None, uart, json!({"board":"uno"}));
+    report.shared(&mut cover)["serial"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn what_a_sketch_prints_names_no_folder_and_no_password() {
+    let home = std::env::home_dir().unwrap();
+    let place = home.join("Tools").join("blink.ino").display().to_string();
+    assert!(printed(&format!("at {place}\n"), true).starts_with("at ~"));
+    // Letters alone, and with something right behind it.
+    assert_eq!(printed("pw correcthorsebattery\nsunny-Day4217\n", false), "pw ***1***\n***2***17\n");
+    // The output can start and end in the middle of one.
+    assert_eq!(printed("horsebattery\nok\nsunny-D", false), "…\nok\n…");
+    assert_eq!(printed("ery\nok\nsun", false), "ery\nok\nsun");
+    assert_eq!(printed("correcthorse", true), "correcthorse", "the user turned it off");
+    // Nor can what is left out, wherever that starts.
+    for before in TEXT / 3 - 20..TEXT / 3 + 5 {
+        let long = format!("{}correcthorsebattery{}", "-".repeat(before), "=".repeat(TEXT));
+        let shown = printed(&long, false);
+        assert!(shown.len() < TEXT + 60 && !shown.contains("corr"), "{before}");
+    }
+}
+
+#[test]
+fn the_end_of_the_circuit_is_not_calculated_after_the_user_moved_something() {
+    let mut monitor = Monitor::default();
+    let channels = vec![channel("D8", "R1", Signal::Output(8))];
+    monitor.signals.follow(&capture(channels, vec![point(0, 0, 1 << 8), point(3000, 1 << 8, 1 << 8)]));
+    (monitor.simulated, monitor.touched) = (true, true);
+    monitor.pretend_result(&Project::new("Blink"), named("uno"), json!({"board":"uno"}));
+    let report = monitor.report().unwrap();
+    assert!(report.states.is_none() && report.data["touched"].is_string());
 }
 
 #[test]

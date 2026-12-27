@@ -547,7 +547,7 @@ impl App {
         }
         if let Some(activity) = self.agent.activity() {
             activity_box(ui, activity.stage, activity.started.elapsed(), &activity.scope, &activity.updates);
-        } else if self.agent.verifying {
+        } else if self.agent.verifying() {
             let stage = if self.monitor.sample.ready { "Simulating" } else { "Building" };
             let auto = &self.agent.auto;
             let scope = format!("Try {} of {}", auto.used, auto.limit);
@@ -1135,7 +1135,7 @@ impl App {
         }
 
         let mut controls = pane(ui, footer_rect, "chat-controls");
-        let busy = self.agent.busy() || self.agent.verifying;
+        let busy = self.agent.busy() || self.agent.verifying();
         let can_send = self.agent.ready() && !self.panes.draft.trim().is_empty();
         let mut send = enter;
         controls.horizontal_centered(|ui| {
@@ -1433,7 +1433,7 @@ impl App {
                 };
                 if send_btn.clicked() {
                     if busy {
-                        if self.agent.verifying {
+                        if self.agent.verifying() {
                             self.cancel_run();
                         } else {
                             self.agent.cancel();

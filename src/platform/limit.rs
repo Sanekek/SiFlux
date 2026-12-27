@@ -1,5 +1,6 @@
 //! Which files a program and everything it starts can use, with Landlock. Everything that is not on
 //! the list is denied. Needs Linux 6.2, which added a limit for shortening files.
+//! Newer ones can also keep it from the sockets of other programs.
 use std::{
     ffi::CString,
     fs, io,
@@ -17,6 +18,8 @@ const CHANGE_TREE: u64 = (1 << 4) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 9) | 
 const MAKE_DEVICES: u64 = (1 << 6) | (1 << 11);
 const REFER: u64 = 1 << 13;
 const TRUNCATE: u64 = 1 << 14;
+/// Connect to the socket of a program outside.
+const CONNECT: u64 = 1 << 16;
 /// Rights that apply to a file rather than a folder.
 const FILE_RIGHTS: u64 = EXECUTE | WRITE_FILE | READ_FILE | TRUNCATE;
 const LIMITED: u64 = EXECUTE | READ | WRITE | MAKE_DEVICES;
@@ -28,10 +31,19 @@ pub const WRITE: u64 = READ | WRITE_FILE | CHANGE_TREE | REFER | TRUNCATE;
 /// Write to files that are there, without reading them.
 pub const FILL: u64 = WRITE_FILE;
 
+fn version() -> i64 {
+    // SAFETY: LANDLOCK_CREATE_RULESET_VERSION takes no attribute.
+    unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<u64>(), 0usize, 1u32) }
+}
+
 /// Whether this Linux can limit programs.
 pub fn supported() -> bool {
-    // SAFETY: LANDLOCK_CREATE_RULESET_VERSION takes no attribute.
-    unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<u64>(), 0usize, 1u32) >= 3 }
+    version() >= 3
+}
+
+/// Whether the limit also covers sockets, which other programs answer.
+pub fn covers_sockets() -> bool {
+    version() >= 9
 }
 
 /// The files that a program can use.
@@ -49,7 +61,7 @@ impl Files {
 
     /// Limits the program before it starts. It does not start if that fails.
     pub fn limit(self, cmd: &mut Command) {
-        let handled = LIMITED;
+        let handled = LIMITED | if covers_sockets() { CONNECT } else { 0 };
         // SAFETY: only system calls after fork. The list was built before it, and nothing is allocated.
         unsafe {
             cmd.pre_exec(move || {

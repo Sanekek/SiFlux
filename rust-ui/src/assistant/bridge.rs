@@ -106,7 +106,8 @@ pub fn tools() -> Value {
          "inputSchema":{"type":"object","additionalProperties":false,"required":["revision","action"],
             "properties":{"revision":revision,"action":{"type":"string","enum":["build","simulate"]},
                 "seconds":{"type":"integer","minimum":1,"maximum":MOST_SECONDS,
-                    "description":"How long to simulate. 10 without it."}}},
+                    "description":"How long to simulate. 10 without it. A sketch without wiring \
+                        that uses only the LED of the board always gets a check of 4 simulated seconds."}}},
          "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}
     ])
 }
@@ -478,12 +479,11 @@ impl crate::App {
         }
         let (mut data, wiring) = crate::assistant::context(&self.project, self.board())?;
         data["revision"] = json!(revision(&self.project, self.board()));
-        let run = self.last_run().map(|run| run.data);
+        let run = self.last_run();
         let mut cover = self.agent.hidden.cover(self.agent.keys.in_use().collect(), !self.agent.hides_secrets());
         cover.project(&mut data);
-        if let Some(mut run) = run {
-            cover.values("the last run", &mut run);
-            data["last_run"] = run;
+        if let Some(run) = run {
+            data["last_run"] = run.shared(&mut cover);
         }
         let hidden = if cover.any() { crate::assistant::hide::GUIDANCE } else { "" };
         let note = cover.note();

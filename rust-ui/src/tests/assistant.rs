@@ -799,7 +799,7 @@ fn agent_edits_are_undoable_and_build_authority_expires() {
     fixture.forget_tools();
     app.start_agent_build(&Context::default()).unwrap();
     assert!(matches!(app.dialog.take(), Some(Dialog::Setup(_))) && app.agent.build.is_some());
-    assert!(!app.monitor.busy() && !app.agent.verifying);
+    assert!(!app.monitor.busy() && !app.agent.verifying());
     app.select_board(named("nano")).unwrap();
     assert!(app.start_agent_build(&Context::default()).is_err());
     assert!(!app.monitor.busy());

@@ -5,7 +5,7 @@ pub mod calculate;
 pub mod chats;
 pub mod clients;
 mod correct;
-mod hide;
+pub mod hide;
 pub mod keys;
 pub mod mcp;
 #[cfg(test)]
@@ -138,7 +138,8 @@ pub struct Agent {
     session: Arc<Mutex<Option<crate::assistant::clients::antigravity::Session>>>,
     pub status: String,
     pub build: Option<(Project, Board, bool)>,
-    pub verifying: bool,
+    /// The number of the run that the assistant waits for.
+    pub run: Option<u64>,
 }
 
 /// Who a message is from that SiFlux sends by itself.
@@ -287,7 +288,11 @@ impl Agent {
         self.job.is_some()
     }
     pub fn ready(&self) -> bool {
-        !self.busy() && !self.verifying
+        !self.busy() && !self.verifying()
+    }
+    /// Whether the assistant waits for a build or simulation.
+    pub fn verifying(&self) -> bool {
+        self.run.is_some()
     }
     fn mark_edited(&mut self, edit: Edit) {
         self.edits.extend(self.messages.len().checked_sub(1).map(|last| (last, Some(edit))));
@@ -354,7 +359,7 @@ impl Agent {
         self.session = Arc::default();
         self.status.clear();
         self.build = None;
-        self.verifying = false;
+        self.run = None;
         self.auto.used = 0;
     }
     /// Switching backends starts a fresh conversation with its defaults.
@@ -505,7 +510,7 @@ impl Agent {
         project: &Project,
         board: Board,
         text: &str,
-        run: Option<Value>,
+        run: Option<Report>,
         trusted: bool,
     ) -> Result<String> {
         if text.trim().is_empty() {
@@ -534,9 +539,8 @@ impl Agent {
                 data[key] = value.clone();
             }
             cover.project(&mut data);
-            if let Some(mut run) = run {
-                cover.values("the last run", &mut run);
-                data["last_run"] = run;
+            if let Some(run) = run {
+                data["last_run"] = run.shared(&mut cover);
             }
             let runs = if self.auto.on && trusted { runs::GUIDANCE } else { runs::WAITING };
             wiring = format!("{runs} {guidance}");
@@ -645,7 +649,7 @@ impl App {
             pins: run.as_ref().and_then(|run| run.states.clone()),
         });
         let choice = Choice { effort: agent.level(&model), name: model.id, key, session: agent.session.clone() };
-        let prompt = agent.prompt(&self.project, board, task, run.map(|run| run.data), trusted)?;
+        let prompt = agent.prompt(&self.project, board, task, run, trusted)?;
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let scope = if agent.chat_only {
@@ -721,13 +725,12 @@ impl App {
 
     /// Whether the run on is for an assistant, in the chat or outside.
     fn assistant_waits(&self) -> bool {
-        self.agent.verifying || self.bridge.runs()
+        self.agent.verifying() || self.bridge.runs()
     }
 
     pub fn cancel_run(&mut self) {
         self.monitor.cancel();
-        if self.agent.verifying {
-            self.agent.verifying = false;
+        if self.agent.run.take().is_some() {
             self.agent.status = "Stopped".into();
         }
     }
@@ -752,7 +755,7 @@ impl App {
         if !self.ai_disabled {
             self.agent.poll_models(ctx);
         }
-        if self.agent.verifying && !self.monitor.busy() {
+        if self.agent.verifying() && !self.monitor.busy() {
             self.hand_back(ctx)
         }
         let Some(job) = &self.agent.job else { return };

@@ -185,11 +185,12 @@ impl Editor {
         page.commit(Change { splices, carets }, Kind::Command, By::User, time);
         Typed { text: page.text.clone(), own: true }
     }
-    /// Show what an edit changed in a file until the user keeps or undoes it.
-    pub fn review(&mut self, name: &str, old: &str, new: &str) {
+    /// Show what an edit changed in a file until the user keeps or undoes it. `foreign` is for an old text that
+    /// the user may never have trusted.
+    pub fn review(&mut self, name: &str, old: &str, new: &str, foreign: bool) {
         let time = self.moved_at;
         let page = self.page(name, old);
-        page.revise(new, time);
+        page.revise(new, foreign, time);
     }
     /// Show what other parts of SiFlux did to the files under review, also to those that are not on screen.
     pub fn catch_up<'a>(&mut self, text: impl Fn(&str) -> Option<&'a String>) {
@@ -203,8 +204,8 @@ impl Editor {
     pub fn decide(&mut self, name: &str, keep: bool) -> Option<Typed> {
         let time = self.moved_at;
         let page = self.pages.get_mut(name)?;
-        page.decide(None, keep, time);
-        (!keep).then(|| Typed { text: page.text.clone(), own: true })
+        let own = page.decide(None, keep, time);
+        (!keep).then(|| Typed { text: page.text.clone(), own })
     }
 }
 

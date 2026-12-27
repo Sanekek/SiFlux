@@ -92,7 +92,7 @@ fn names_folder(text: &str, folder: &str, windows: bool) -> Option<usize> {
 }
 
 /// Gives folders of this computer other names. The first that fits counts.
-fn redact(text: &str, folders: &[(&Path, &str)], windows: bool) -> String {
+pub(crate) fn redact(text: &str, folders: &[(&Path, &str)], windows: bool) -> String {
     let folders: Vec<_> = folders.iter().map(|(folder, name)| (folder.to_string_lossy(), *name)).collect();
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -117,7 +117,11 @@ fn redact(text: &str, folders: &[(&Path, &str)], windows: bool) -> String {
 fn excerpt(log: &Log, folders: &[(&Path, &str)]) -> String {
     // Cut after the names went in. Half a folder would stay.
     let text = redact(&String::from_utf8_lossy(&log.bytes), folders, cfg!(windows));
-    let kept = text.len().min(EXCERPT);
+    let mut kept = text.len().min(EXCERPT);
+    if kept < text.len() {
+        // What hides passwords later has to see whole ones.
+        kept = text.as_bytes()[..kept].iter().rposition(|c| *c == b'\n').unwrap_or(kept);
+    }
     let mut out = String::from_utf8_lossy(&text.as_bytes()[..kept]).into_owned();
     let lost = text.len() - kept + log.discarded_bytes;
     if lost > 0 {

@@ -506,9 +506,9 @@ impl Editor {
         }
 
         if let Some((hunk, keep)) = self.hunk_buttons(ui, page, origin, height) {
-            page.decide(Some(hunk), keep, now);
+            let own = page.decide(Some(hunk), keep, now);
             if !keep {
-                typed = Some(Typed { text: page.text.clone(), own: true });
+                typed = Some(Typed { text: page.text.clone(), own });
             }
             ui.ctx().request_repaint();
         }

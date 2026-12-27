@@ -59,9 +59,13 @@ The result has:
 - text of an LCD display, pulses of servos and what the simulator leaves out
 - voltages and currents of the circuit as the pins were at the end
 
-Passwords and keys are hidden, and your home folder is `~`. Nobody presses
-buttons during such a run, so parts stay as they start. Pictures of OLED displays
-and LED matrices are not in the result. A sketch without wiring gets a check of its LED pin only.
+Passwords and keys are hidden, your home folder is `~` and the tool folder
+`<tools>`, also in what the sketch prints. Nobody presses buttons during such a
+run, so parts stay as they start. If you press or move something meanwhile, the
+result says so and leaves out the voltages and currents at the end. **Restart**
+is off during these runs. Pictures of OLED displays and LED matrices are not in the
+result. A sketch without wiring gets a check of its LED pin only, which always takes
+4 simulated seconds.
 A simulation proves nothing about a real board.
 
 ## Hidden passwords and keys
@@ -80,7 +84,8 @@ between stars, such as `***1***`, in place of:
 Nothing is blocked. A line below your message says what was hidden and where,
 whenever that changes. Folders, `token = 5` and examples such as `your_password`
 stay as they are. A password that is found once is hidden everywhere, also in a
-question about it, unless it is a plain word.
+question about it, unless it is a plain word. In the output of a sketch plain
+words are hidden too.
 
 SiFlux puts the real values back into the files of a reply before you see the
 change. If a reply has other stars in place of a password, or uses one outside of a
@@ -340,7 +345,7 @@ the status bar says so and opens the same window.
 The first `run_project` asks in the bar whether you trust the project. **Don't
 trust** counts until the app reconnects. SiFlux can't see the messages in another
 app, so it doesn't count tries there. **Stop** ends each run. A run that takes
-longer than 150 s answers that it is not done yet, and the same call again gets the
+longer than 50 s answers that it is not done yet, and the same call again gets the
 result.
 
 No tool uploads, opens ports or reads other files. The

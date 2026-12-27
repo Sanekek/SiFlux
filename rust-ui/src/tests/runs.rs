@@ -55,7 +55,7 @@ fn the_assistant_builds_and_fixes_until_its_tries_are_used_up() {
     app.send_agent("Blink", ctx.clone()).unwrap();
     settle(&mut app, &ctx);
     // The first build started with the reply, without a click.
-    assert!(app.monitor.busy() && app.agent.verifying && app.agent.auto.used == 1);
+    assert!(app.monitor.busy() && app.agent.verifying() && app.agent.auto.used == 1);
     let text = shown(&mut app, &ctx);
     assert!(text.contains("Building") && text.contains("Try 1 of 2"), "{text}");
     app.agent.scripted = Some(change(&app, "// two\n", "build").to_string());
@@ -66,7 +66,7 @@ fn the_assistant_builds_and_fixes_until_its_tries_are_used_up() {
     assert!(app.monitor.busy() && app.agent.auto.used == 2, "{}", app.agent.status);
     app.agent.scripted = Some(change(&app, "// three\n", "build").to_string());
     settle(&mut app, &ctx);
-    assert!(!app.monitor.busy() && !app.agent.verifying);
+    assert!(!app.monitor.busy() && !app.agent.verifying());
     assert_eq!(app.project.files[&app.project.main()], "// three\n");
     assert_eq!(app.monitor.show, show, "it opens no panel");
     // From here the user decides. Going on gives it new tries.
@@ -118,7 +118,7 @@ fn nothing_starts_without_trust_auto_or_tools() {
         app.agent.scripted = Some(change(app, text, "build").to_string());
         app.send_agent("Blink", ctx.clone()).unwrap();
         settle(app, &ctx);
-        assert!(!app.monitor.busy() && !app.agent.verifying && app.agent.build.is_some());
+        assert!(!app.monitor.busy() && !app.agent.verifying() && app.agent.build.is_some());
         shown(app, &ctx)
     };
     let text = ask(&mut app, "// one\n");
@@ -158,6 +158,33 @@ fn a_change_during_the_run_stops_the_loop() {
     app.poll_agent(&ctx);
     assert!(app.agent.status.contains("the project changed"), "{}", app.agent.status);
     assert_eq!(roles(&app), ["You", "Codex"]);
+}
+
+#[test]
+fn a_result_of_another_run_is_not_handed_over() {
+    let (_fixture, mut app, ctx) = trusted();
+    app.agent.scripted = Some(change(&app, "// one\n", "build").to_string());
+    app.send_agent("Blink", ctx.clone()).unwrap();
+    settle(&mut app, &ctx);
+    assert!(app.agent.verifying() && app.monitor.contacts.fixed, "it cannot be restarted");
+    // Two things happen before SiFlux draws again.
+    app.monitor.pretend_result(&app.project, app.board(), json!({"board":"uno"}));
+    app.monitor.replay(false).unwrap();
+    app.poll_agent(&ctx);
+    assert!(app.agent.status.contains("Another run"), "{}", app.agent.status);
+    assert_eq!(roles(&app), ["You", "Codex"]);
+    // The same for an app, whose result comes before the next run of the chat.
+    app.bridge.approved = vec![1];
+    let revised = revision(&mut app, 1);
+    let reply = call(&mut app, 1, "run_project", json!({"revision":revised,"action":"build"}));
+    app.poll_bridge(&ctx);
+    app.monitor.pretend_result(&app.project, app.board(), json!({"board":"uno"}));
+    app.agent.build = Some((app.project.clone(), app.board(), false));
+    app.collect_app_run();
+    app.run_for_chat(&ctx).unwrap();
+    app.poll_bridge(&ctx);
+    let report = reply.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(report["ok"]["state"], "The build succeeded. Nothing was simulated.", "{report}");
 }
 
 fn call(app: &mut App, connection: u64, tool: &str, arguments: Value) -> Receiver<Value> {
@@ -253,14 +280,23 @@ fn external_apps_hear_what_stops_a_run() {
     app.poll_bridge(&ctx);
     assert!(error(&reply).contains("Tools → Compiler setup") && app.dialog.is_none());
     fixture.forget_tools();
-    // Another project makes the question void.
+    // A change makes the question void, and so does another project.
     app.book.forget_trust(&app.project.name).unwrap();
     app.vouch();
     fs::write(fixture.plain().join("ready"), []).unwrap();
     let reply = call(&mut app, 1, "run_project", build);
     app.poll_bridge(&ctx);
     assert!(reply.try_recv().is_err(), "it waits for the user");
-    app.new_project("Blink");
+    let main = app.project.main();
+    app.project.files.insert(main, "// mine\n".into());
+    app.edited_here();
+    app.poll_bridge(&ctx);
+    assert!(error(&reply).contains("changed since get_project"));
+    let build = json!({"revision":revision(&mut app, 1),"action":"build"});
+    let reply = call(&mut app, 1, "run_project", build);
+    app.poll_bridge(&ctx);
+    assert!(reply.try_recv().is_err(), "it asks again");
+    app.replace(Project::new("Blink"), false).unwrap();
     assert!(error(&reply).contains("changed since get_project"));
     assert!(!shown(&mut app, &ctx).contains("wants to build"));
 }

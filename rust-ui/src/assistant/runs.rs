@@ -7,7 +7,10 @@ use crate::{
     setup,
 };
 use eframe::egui::Context;
-use embedded_lab::{desktop::Board, platform::limits_files};
+use embedded_lab::{
+    desktop::Board,
+    platform::{limits_files, limits_sockets},
+};
 use std::time::Duration;
 
 /// How often one message may build or simulate, unless the user picked another number.
@@ -53,10 +56,19 @@ pub fn task(simulated: bool, left: usize) -> String {
     )
 }
 
-/// Says what a build can read here. The second value is true if that is everything.
+/// Says what a build can read here. The second value is true if nothing limits it.
 pub fn reach() -> (&'static str, bool) {
-    if limits_files() {
-        ("A build can read only this project, its libraries and the tools. It has no network.", false)
+    if limits_sockets() {
+        (
+            "A build can read only this project, its libraries, the tools and system folders. It has no network.",
+            false,
+        )
+    } else if limits_files() {
+        (
+            "A build can read only this project, its libraries, the tools and system folders. It has no network. \
+                On this version of Linux it could still ask other programs that run, such as the desktop.",
+            false,
+        )
     } else {
         ("Nothing limits what a build can read on this computer. Only trust code that you know.", true)
     }
@@ -80,6 +92,8 @@ impl App {
     pub(super) fn go_on(&mut self, ctx: &Context) {
         let Some((_, board, _)) = &self.agent.build else { return };
         let board = *board;
+        // Its run would take the place of one that an app still has to hear about.
+        self.collect_app_run();
         let free = self.dialog.is_none() && !self.monitor.busy() && !self.upload_busy();
         let auto = &self.agent.auto;
         if free
@@ -126,16 +140,19 @@ impl App {
         let (base, board, simulate) = self.agent.build.take().ok_or("Build request expired")?;
         self.keep_trust();
         let length = Duration::from_secs(LENGTH);
-        self.monitor.start_for_assistant(snapshot(&base, board, simulate)?, length, ctx.clone())?;
+        let number = self.monitor.start_for_assistant(snapshot(&base, board, simulate)?, length, ctx.clone())?;
         self.agent.auto.used += 1;
-        self.agent.verifying = true;
+        self.agent.run = Some(number);
         self.agent.status.clear();
         Ok(())
     }
 
     /// Tells the assistant what its build or simulation did.
     pub(super) fn hand_back(&mut self, ctx: &Context) {
-        self.agent.verifying = false;
+        if self.agent.run.take() != Some(self.monitor.number()) {
+            self.agent.status = "Another run took the place of this one. Ask the assistant again.".into();
+            return;
+        }
         if !self.finish_fields() || self.stale() {
             self.agent.status = "Stopped, because the project changed during the run.".into();
             return;

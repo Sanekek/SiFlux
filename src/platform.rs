@@ -16,7 +16,7 @@ use std::{
 pub use system::{create_dir, create_file, local_time, make_program, open_file, open_own_file, read_at};
 #[cfg(target_os = "linux")]
 pub use system::{kill_group, own_group};
-pub use tool::{Reach, Tool, limits_files};
+pub use tool::{Reach, Tool, limits_files, limits_sockets};
 
 /// Refuses a feature that has no Windows or macOS version yet.
 pub fn linux_only(what: &str) -> Result<(), String> {

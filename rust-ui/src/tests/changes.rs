@@ -1,5 +1,6 @@
 //! Changes of assistants: they apply at once, the user sees each one and can take it back.
 use super::*;
+use crate::editor::Typed;
 
 /// The circuit of a button with a resistor, open and trusted.
 fn button_circuit() -> (Fixture, App, Context) {
@@ -78,6 +79,38 @@ fn a_reply_changes_wiring_and_code_at_once_and_is_marked() {
     app.undo_edit();
     assert_eq!(app.project, base);
     assert!(!app.canvas.marked() && !shown(&mut app, &ctx).contains("Undo all"));
+}
+
+#[test]
+fn undoing_does_not_bring_back_what_nobody_trusted() {
+    let undo_hunks = |app: &mut App| app.decide_changes(false);
+    let undo_step = |app: &mut App| {
+        let main = app.project.main();
+        let text = app.project.files[&main].clone();
+        let page = app.editor.page(&main, &text);
+        let own = page.undo(true).unwrap();
+        let text = page.text.clone();
+        app.typed(&main, Typed { text, own });
+    };
+    let ways: [&dyn Fn(&mut App); 3] = [&App::undo_edit, &undo_hunks, &undo_step];
+    for undo in ways {
+        for outside in [true, false] {
+            let (_fixture, mut app, _ctx) = button_circuit();
+            let main = app.project.main();
+            if outside {
+                app.project.files.insert(main.clone(), "// from elsewhere\n".into());
+                app.edited();
+            }
+            let old = app.project.files[&main].clone();
+            let mut reply = answer();
+            reply["files"] = json!([{"name":main,"text":"// new\n"}]);
+            app.receive_agent(&reply.to_string()).unwrap();
+            trust(&mut app);
+            undo(&mut app);
+            assert_eq!(app.project.files[&main], old);
+            assert_eq!(app.trusts(), !outside);
+        }
+    }
 }
 
 #[test]

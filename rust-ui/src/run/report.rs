@@ -1,12 +1,14 @@
 //! What assistants get to know about a build or simulation, and how long theirs may run.
 use super::{Monitor, build_view::Severity};
-use crate::assistant::calculate::Case;
+use crate::assistant::{calculate::Case, hide::Cover};
 use embedded_lab::desktop::{
     Sample,
     capture::{Capture, Channel, Signal},
     display::Picture,
+    rename_folders,
 };
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
 /// Serial text and compiler messages beyond this are left out, from the middle.
 const TEXT: usize = 8000;
@@ -141,20 +143,55 @@ fn excerpt(text: &str) -> String {
     format!("{}\n[{} bytes left out]\n{}", &text[..start], end - start, &text[end..])
 }
 
-/// Compiler messages name no folder of this computer already. This is for what else an error can say.
-fn without_home(text: &str) -> String {
+/// Renames the folders of this computer in every text. Compiler messages have none any more, but a sketch
+/// knows where it was compiled and can print it.
+fn without_folders(value: &mut Value) {
     let home = std::env::home_dir().filter(|home| home.components().count() > 1);
-    home.map_or_else(|| text.to_owned(), |home| text.replace(&*home.to_string_lossy(), "~"))
+    let tools = crate::setup::tools().ok();
+    let known = [(tools, "<tools>"), (home, "~")].into_iter().filter_map(|(folder, name)| Some((folder?, name)));
+    // Tools see where a link leads.
+    let known = known.flat_map(|(folder, name)| [folder.canonicalize().ok(), Some(folder)].map(|f| (f, name)));
+    let folders: Vec<(PathBuf, _)> = known.filter_map(|(folder, name)| Some((folder?, name))).collect();
+    let folders: Vec<_> = folders.iter().map(|(folder, name)| (folder.as_path(), *name)).collect();
+    each_text(value, &|text| *text = rename_folders(text, &folders));
+}
+
+fn each_text(value: &mut Value, change: &dyn Fn(&mut String)) {
+    match value {
+        Value::String(text) => change(text),
+        Value::Array(list) => list.iter_mut().for_each(|value| each_text(value, change)),
+        Value::Object(fields) => fields.values_mut().for_each(|value| each_text(value, change)),
+        _ => {}
+    }
 }
 
 /// What the last build or simulation did.
 pub struct Report {
-    pub data: Value,
+    /// Everything as it was. Assistants get [`Report::shared`].
+    data: Value,
     /// How the pins stood at the end of a simulation.
     pub states: Option<Case>,
     /// The same in a few words, for the user.
     pub short: String,
     pub simulated: bool,
+}
+
+impl Report {
+    /// What an assistant gets: without passwords, keys and folders of this computer, and not too long.
+    pub fn shared(mut self, cover: &mut Cover) -> Value {
+        without_folders(&mut self.data);
+        cover.printed("the last run", &mut self.data);
+        if let Some(Value::String(text)) = self.data.get_mut("serial") {
+            cover.trim(text);
+        }
+        // Half a password would not be found any more, so this comes last.
+        for name in ["serial", "log"] {
+            if let Some(Value::String(text)) = self.data.get_mut(name) {
+                *text = excerpt(text);
+            }
+        }
+        self.data
+    }
 }
 
 impl Monitor {
@@ -186,8 +223,8 @@ impl Monitor {
         }
         if build.failed && !build.stopped {
             data["state"] = json!("The build failed.");
-            data["error"] = json!(without_home(error.unwrap_or_default()));
-            data["log"] = json!(excerpt(&without_home(&build.clean_log)));
+            data["error"] = json!(error.unwrap_or_default());
+            data["log"] = json!(build.clean_log);
             let short = match errors {
                 0 => "The build failed.".into(),
                 1 => "The build failed with 1 error.".into(),
@@ -208,7 +245,7 @@ impl Monitor {
         let time = format!("{seconds:.1} s");
         let (state, short) = match error {
             Some(error) => {
-                data["error"] = json!(without_home(error));
+                data["error"] = json!(error);
                 (
                     "The build succeeded, and the simulation ended with an error.",
                     "The simulation ended with an error.".into(),
@@ -220,8 +257,7 @@ impl Monitor {
         if seconds > 0. {
             data["seconds"] = json!((seconds * 10.).round() / 10.);
         }
-        let serial = String::from_utf8_lossy(&self.uart.1);
-        data["serial"] = json!(excerpt(&serial));
+        data["serial"] = json!(String::from_utf8_lossy(&self.uart.1));
         let lost = self.uart.0.saturating_sub(self.uart.1.len() as u64);
         if lost > 0 {
             data["serial_lost_at_start"] = json!(lost);
@@ -232,6 +268,7 @@ impl Monitor {
             let names: &[_] = if kit {
                 &["pin", "verdict", "reason"]
             } else {
+                data["check"] = json!("A sketch without wiring always runs for 4 simulated seconds.");
                 &["pin", "clock_hz", "measured", "interval_count", "observed_output"]
             };
             let known = names
@@ -267,7 +304,12 @@ impl Monitor {
         if missing.is_array() {
             data["not_simulated"] = missing.clone();
         }
-        let states = Some(self.signals.states()).filter(|states| !states.is_empty());
+        if self.touched {
+            data["touched"] = json!(
+                "The user pressed buttons or moved parts during this run. circuit_at_end is not calculated."
+            );
+        }
+        let states = Some(self.signals.states()).filter(|states| !states.is_empty() && !self.touched);
         Some(Report { data, states, short, simulated: true })
     }
 }

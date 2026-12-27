@@ -133,7 +133,8 @@ pub struct App {
     pub save_chats: bool,
     pub confirm_hardware: bool,
     pub restart: bool,
-    pub undo_review: Option<(Project, Project)>,
+    /// The project before and after the last change by an assistant, and whether the first was [foreign](App::foreign).
+    pub undo_review: Option<(Project, Project, bool)>,
     pub undo: Option<undo::Undo>,
     pub palette: Option<shell::palette::Palette>,
     pub last_wiring: Option<Box<canvas::Review>>,
@@ -289,17 +290,20 @@ impl App {
     }
     /// The board is not a part of the edit, so another one does not stand in the way.
     pub(crate) fn can_undo_edit(&self) -> bool {
-        self.undo_review.as_ref().is_some_and(|(_, after)| after.same_work(&self.project))
+        self.undo_review.as_ref().is_some_and(|(_, after, _)| after.same_work(&self.project))
     }
     pub(crate) fn undo_edit(&mut self) {
-        if let Some((old, _)) = self.undo_review.take() {
+        if let Some((old, _, foreign)) = self.undo_review.take() {
             let result = self.take_over(Project { board: self.project.board, ..old }, false);
             self.report(result);
+            if foreign {
+                self.edited();
+            }
         }
     }
     /// Applies what an assistant changed. The user can keep or undo it afterwards.
     pub(crate) fn accept(&mut self, next: Project, edit: &Edit) -> Result<()> {
-        let old = self.project.clone();
+        let (old, foreign) = (self.project.clone(), self.foreign());
         let wiring = match (&old.graph, &next.graph) {
             (Some(before), Some(after)) if before != after => {
                 Some(canvas::Review::new(&old, &next, edit.diff.clone())?)
@@ -307,11 +311,11 @@ impl App {
             _ => None,
         };
         self.take_over(next, true)?;
-        self.review_edits(&old);
+        self.review_edits(&old, foreign);
         if let Some(review) = wiring {
             self.last_wiring = Some(Box::new(review));
         }
-        self.undo_review = Some((old, self.project.clone()));
+        self.undo_review = Some((old, self.project.clone(), foreign));
         Ok(())
     }
     /// Continues with another version of this project, from an assistant. Tabs, view, the steps to undo

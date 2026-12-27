@@ -216,7 +216,8 @@ impl Canvas {
             if pause.button(ui, true, None) {
                 contacts.paused = !contacts.paused;
             }
-            if Tool::Restart.button(ui, true, None) {
+            // An assistant waits for the result of its own run.
+            if Tool::Restart.button(ui, !contacts.fixed, None) {
                 contacts.restart = true;
             }
         });

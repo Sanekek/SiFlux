@@ -135,6 +135,10 @@ impl App {
         self.book.trusted(&self.project, self.board())
             || self.vouch.revision == self.libraries.revision && self.book.trusted(&self.vouch.base, self.board())
     }
+    /// Whether something in this project is from elsewhere and the user never said that they trust it.
+    pub(crate) fn foreign(&self) -> bool {
+        !self.trusts() && (self.saved || self.vouch.revision != self.libraries.revision)
+    }
     /// Remember trust for the project as it is now, if the user gave it.
     pub(crate) fn keep_trust(&mut self) {
         if self.trusts() {

@@ -13,7 +13,10 @@ use embedded_lab::desktop::{
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -46,6 +49,9 @@ pub struct CircuitTab<'a> {
     pub problems: Option<(usize, Color32)>,
     pub draw: &'a mut dyn FnMut(&mut Ui, Place),
 }
+
+/// How many runs there were.
+static RUNS: AtomicU64 = AtomicU64::new(0);
 
 struct Worker {
     op: Arc<Operation>,
@@ -114,7 +120,11 @@ pub struct Contacts {
     held: u128,
     held_adc: Option<String>,
     pub stop: bool,
+    /// The run is for an assistant, so it only ends and does not start again.
+    pub fixed: bool,
     placed: bool,
+    /// Where everything stood at first: the closed contacts and the sliders.
+    start: (u128, std::collections::BTreeMap<String, u16>),
 }
 impl Contacts {
     /// Put every part where the circuit says a run starts. Later calls change nothing.
@@ -136,6 +146,11 @@ impl Contacts {
                 }
             }
         }
+        self.start = (self.closed, self.adc.clone());
+    }
+    /// Whether anything stands elsewhere than at first.
+    fn moved(&self) -> bool {
+        self.closed != self.start.0 || self.adc != self.start.1
     }
     pub fn press(&mut self, input: &Value, shift: bool) {
         if let Some(pin @ 0..=69) = input["pin"].as_u64() {
@@ -214,6 +229,10 @@ pub struct Monitor {
     /// The last run was more than a build.
     simulated: bool,
     signals: report::Signals,
+    /// The user pressed or moved something during the run.
+    touched: bool,
+    /// No other run has the same.
+    number: u64,
     /// Since when the sketch runs, and how long it did.
     runs: Option<Instant>,
     ran: Duration,
@@ -238,13 +257,18 @@ impl Monitor {
     pub fn build_elapsed(&self) -> Option<Duration> {
         self.build.started.map(|t| t.elapsed())
     }
-    /// A run for an assistant. It ends after this time and opens no panel.
-    pub fn start_for_assistant(&mut self, snapshot: Snapshot, length: Duration, ctx: Context) -> Result<()> {
+    /// A run for an assistant. It ends after this time and opens no panel. Returns its number.
+    pub fn start_for_assistant(&mut self, snapshot: Snapshot, length: Duration, ctx: Context) -> Result<u64> {
         let show = self.show;
         self.start(snapshot, ctx)?;
         self.show = show;
         self.limit = Some(length);
-        Ok(())
+        self.contacts.fixed = true;
+        Ok(self.number)
+    }
+    /// The number of the last run.
+    pub fn number(&self) -> u64 {
+        self.number
     }
     /// The user ended the last run.
     pub fn was_cancelled(&self) -> bool {
@@ -321,6 +345,7 @@ impl Monitor {
         self.build.restore_history(build_history);
         self.destination = destination;
         self.physical = physical;
+        self.number = RUNS.fetch_add(1, Ordering::Relaxed) + 1;
     }
     pub(crate) fn set_physical(&mut self, session: crate::device::serial::Physical) {
         self.baud = session.baud;
@@ -455,6 +480,7 @@ impl Monitor {
                 if !self.contacts.adc.is_empty() {
                     w.op.adc_controls(&self.contacts.adc);
                 }
+                self.touched |= self.contacts.moved();
                 self.sample = w.op.panel(self.contacts.command());
                 if let Some(readings) = w.op.readings() {
                     self.contacts.readings = readings;
@@ -937,6 +963,20 @@ fn simulated_contact_commands() {
     assert_eq!(contacts.command(), 2);
     contacts.restart = true;
     assert_eq!(contacts.command(), 1);
+}
+
+#[test]
+fn contacts_know_whether_they_were_moved() {
+    let info = json!({"interactive":{"inputs":{"a":{"pin":4,"closed":true}},"adc":{"controls":{}},"devices":{}}});
+    let mut contacts = Contacts::default();
+    contacts.place(&info);
+    assert!(contacts.closed(4) && !contacts.moved());
+    contacts.press(&json!({"pin":5}), false);
+    assert!(contacts.moved());
+    contacts.release();
+    assert!(!contacts.moved());
+    contacts.press_adc("pot", false);
+    assert!(contacts.moved());
 }
 
 #[test]

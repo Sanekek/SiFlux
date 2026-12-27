@@ -42,6 +42,8 @@ struct Step {
     /// Goes together with the step before it.
     joined: bool,
     by: By,
+    /// Before it, or after it, is text that the user may never have trusted.
+    foreign: bool,
 }
 
 /// Something to say about a part of the code.
@@ -101,6 +103,8 @@ pub struct Page {
     closers: Vec<usize>,
     /// The text before the edits that are reviewed.
     base: Option<String>,
+    /// The user may never have trusted that text.
+    foreign: bool,
     steps: Vec<Step>,
     done: usize,
 }
@@ -124,6 +128,7 @@ impl Page {
             folded: Vec::new(),
             closers: Vec::new(),
             base: None,
+            foreign: false,
             steps: Vec::new(),
             done: 0,
         };
@@ -391,6 +396,7 @@ impl Page {
             time,
             joined,
             by,
+            foreign: false,
         });
         if self.steps.len() > STEPS {
             self.steps.drain(..STEPS / 10);
@@ -401,9 +407,13 @@ impl Page {
         self.put(&splices, carets);
     }
 
+    fn own(&self) -> bool {
+        self.steps.iter().all(|step| step.by != By::Other)
+    }
+
     /// Go back or forward by one step. Says whether nothing that can come back is from another program.
     pub fn undo(&mut self, back: bool) -> Option<bool> {
-        let own = self.steps.iter().all(|step| step.by != By::Other);
+        let mut own = self.own();
         let mut moved = false;
         loop {
             let index = if back { self.done.checked_sub(1)? } else { self.done };
@@ -411,6 +421,7 @@ impl Page {
             let Some(step) = step else { return moved.then_some(own) };
             let (splices, carets) = if back { (&step.undo, &step.before) } else { (&step.redo, &step.after) };
             let (splices, carets, joined, by) = (splices.clone(), carets.clone(), step.joined, step.by);
+            own &= !step.foreign;
             moved = true;
             self.done = if back { index } else { index + 1 };
             self.closers.clear();
@@ -456,10 +467,23 @@ impl Page {
     }
 
     /// Take over what an assistant made of the text, and show it until the user keeps or undoes it. Changes
-    /// that are still open stay open.
-    pub fn revise(&mut self, text: &str, time: f64) {
-        self.review();
-        self.follow(text, By::Assistant, time);
+    /// that are still open stay open. `foreign` is for a text that the user may never have trusted.
+    pub fn revise(&mut self, text: &str, foreign: bool, time: f64) {
+        if self.base.is_none() {
+            self.base = Some(self.text.clone());
+            self.foreign = false;
+        }
+        if self.text != text {
+            self.foreign |= foreign;
+            self.follow(text, By::Assistant, time);
+            self.mark_step(foreign);
+        }
+    }
+
+    fn mark_step(&mut self, foreign: bool) {
+        if let Some(step) = self.steps.last_mut() {
+            step.foreign = foreign;
+        }
     }
 
     fn follow(&mut self, text: &str, by: By, time: f64) {
@@ -474,17 +498,13 @@ impl Page {
         self.commit(Change { splices, carets }, Kind::Command, by, time);
     }
 
-    fn review(&mut self) {
-        if self.base.is_none() {
-            self.base = Some(self.text.clone());
-        }
-    }
     pub fn reviewing(&self) -> bool {
         self.base.is_some()
     }
-    /// Keep the new lines or bring the old ones back, for one change or all of them.
-    pub fn decide(&mut self, hunk: Option<usize>, keep: bool, time: f64) {
-        let Some(base) = &self.base else { return };
+    /// Keep the new lines or bring the old ones back, for one change or all of them. Says whether nothing
+    /// that came back is from another program.
+    pub fn decide(&mut self, hunk: Option<usize>, keep: bool, time: f64) -> bool {
+        let Some(base) = &self.base else { return true };
         let wanted: Vec<_> = self
             .hunks
             .iter()
@@ -497,11 +517,17 @@ impl Page {
             self.base = Some(apply(base, &new));
             self.compare();
             self.arrange();
+            true
         } else {
+            let own = self.own() && !self.foreign;
             let old: Vec<_> = wanted.into_iter().map(|(old, new)| Splice::new(new, &base[old])).collect();
             let carets = self.carets.map(|c| Caret::at(moved(c.head, &old, false)));
             // The old lines can be from an assistant too.
-            self.commit(Change { splices: old, carets }, Kind::Command, By::Assistant, time);
+            if !old.is_empty() {
+                self.commit(Change { splices: old, carets }, Kind::Command, By::Assistant, time);
+                self.mark_step(!own);
+            }
+            own
         }
     }
 }
@@ -627,7 +653,7 @@ mod tests {
     fn changes_are_kept_or_undone_one_by_one() {
         let old = "a\nb\nc\nd\ne\n";
         let mut page = Page::new("a.ino", old);
-        page.revise("a\nB\nB2\nc\ne\nf", 1.);
+        page.revise("a\nB\nB2\nc\ne\nf", false, 1.);
         let hunks: Vec<_> = page.hunks.iter().map(|h| h.lines.clone()).collect();
         assert_eq!((hunks, page.gone.clone()), (vec![1..3, 4..4, 5..6], vec!["b".to_owned(), "d".into()]));
         use Row::*;
@@ -641,7 +667,7 @@ mod tests {
         assert_eq!(page.undo(true), Some(true), "an assistant's edit keeps the trust");
         page.undo(false);
         // Everything that was removed at the end is still shown.
-        page.revise("", 5.);
+        page.revise("", false, 5.);
         assert_eq!((page.gone.len(), page.rows.len()), (6, 7));
         page.decide(None, true, 6.);
         assert!(!page.reviewing() && page.rows == [Line(0)]);
@@ -650,7 +676,7 @@ mod tests {
     #[test]
     fn typing_beside_a_change_is_not_part_of_it() {
         let mut page = Page::new("a.ino", "a\nb\nc\nd\ne");
-        page.revise("a\nB\nc\ne!", 1.);
+        page.revise("a\nB\nc\ne!", false, 1.);
         let hunks = |page: &Page| page.hunks.iter().map(|h| h.lines.clone()).collect::<Vec<_>>();
         assert_eq!(hunks(&page), [1..2, 3..4]);
         // Above, right behind and in between.
@@ -677,7 +703,7 @@ mod tests {
     #[test]
     fn typing_across_a_change_joins_it() {
         let mut page = Page::new("a.ino", "a\nb\nc\nd\n");
-        page.revise("a\nc\nd\n", 1.);
+        page.revise("a\nc\nd\n", false, 1.);
         page.select(Carets::one(Caret::new(1, 3)));
         type_text(&mut page, "-", 2.);
         assert_eq!(page.text, "a-\nd\n");

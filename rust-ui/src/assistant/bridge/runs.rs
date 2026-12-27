@@ -4,7 +4,6 @@ use crate::{
     App, Result,
     assistant::{calculate, runs},
     project::After,
-    run::report::Report,
 };
 use eframe::egui::Context;
 use embedded_lab::{desktop, platform::limits_files};
@@ -12,8 +11,8 @@ use serde_json::{Value, json};
 use std::{thread, time::Duration};
 
 pub const MOST_SECONDS: u64 = 60;
-/// A call that takes longer gets an answer, before the app gives up. It can ask again.
-const PATIENCE: Duration = Duration::from_secs(150);
+/// A call that takes longer gets an answer, before the app gives up. Many do after a minute. It can ask again.
+const PATIENCE: Duration = Duration::from_secs(50);
 const DECLINED: &str = "The user does not trust this project, so nothing was built. If they changed their mind, \
     they can build it in SiFlux once.";
 const CHANGED: &str = "The project changed since get_project. Read it again.";
@@ -28,6 +27,27 @@ struct Wish {
     seconds: u64,
 }
 
+/// What a run did.
+struct Finished {
+    data: Value,
+    /// How the pins stood at the end, and the wiring that they drove.
+    end: Option<(calculate::Case, Value)>,
+}
+
+impl Finished {
+    fn answer(self, call: Call) {
+        let Self { mut data, end } = self;
+        // Large circuits take seconds. Without a thread the call is dropped, and the connection reports that.
+        let _ = thread::Builder::new().name("siflux-calculate".into()).spawn(move || {
+            let circuit = end.and_then(|(states, graph)| calculate::moment(&graph, &states).ok());
+            if let Some(circuit) = circuit {
+                data["circuit_at_end"] = circuit;
+            }
+            call.ok(data);
+        });
+    }
+}
+
 /// The runs of external apps. There is one at a time.
 #[derive(Default)]
 pub struct Runs {
@@ -38,8 +58,10 @@ pub struct Runs {
     window: bool,
     /// The one that is on, with the call that waits for it.
     on: Option<(Wish, Option<Call>)>,
+    /// Its number.
+    number: u64,
     /// The result of one whose call was answered before it ended.
-    done: Option<(Wish, Value)>,
+    done: Option<(Wish, Finished)>,
     /// Connections that the user did not trust the project for. They are not asked about again.
     refused: Vec<u64>,
 }
@@ -93,10 +115,10 @@ impl App {
             self.bridge.runs.window = false;
             self.decline_app_run();
         }
-        if !self.monitor.busy()
-            && let Some((wish, call)) = self.bridge.runs.on.take()
-        {
-            self.end_app_run(wish, call);
+        self.collect_app_run();
+        let asks = self.bridge.runs.undecided.as_ref().filter(|_| !self.bridge.runs.window);
+        if asks.is_some_and(|(wish, _)| wish.revision != revision(&self.project, self.board())) {
+            self.lose_app_run();
         }
         for held in [&mut self.bridge.runs.on, &mut self.bridge.runs.undecided] {
             if let Some((_, call)) = held
@@ -117,7 +139,7 @@ impl App {
                 }
             };
             if let Some((_, result)) = self.bridge.runs.done.take_if(|(done, _)| *done == wish) {
-                call.ok(result);
+                result.answer(call);
                 continue;
             }
             let runs = &mut self.bridge.runs;
@@ -139,6 +161,15 @@ impl App {
             if trusted {
                 self.run_for_app(ctx);
             }
+        }
+    }
+
+    /// Hands over the result of a run that has ended.
+    pub(crate) fn collect_app_run(&mut self) {
+        if !self.monitor.busy()
+            && let Some((wish, call)) = self.bridge.runs.on.take()
+        {
+            self.end_app_run(wish, call);
         }
     }
 
@@ -176,7 +207,7 @@ impl App {
     fn check_app_run(&mut self) -> Result<()> {
         self.close_app_setup();
         let asks = self.bridge.runs.undecided.is_some();
-        if asks || self.dialog.is_some() || self.agent.busy() || self.monitor.busy() || self.upload_busy() {
+        if asks || self.dialog.is_some() || !self.agent.ready() || self.monitor.busy() || self.upload_busy() {
             return Err("SiFlux is busy with a dialog, a question to the user, another assistant, a run or an \
                 upload. Try again shortly."
                 .into());
@@ -240,10 +271,11 @@ impl App {
         let started = runs::snapshot(&self.project, self.board(), wish.simulate)
             .and_then(|snapshot| self.monitor.start_for_assistant(snapshot, length, ctx.clone()));
         match started {
-            Ok(()) => {
+            Ok(number) => {
                 let what = if wish.simulate { "simulates" } else { "builds" };
                 self.notice = format!("{} {what} your project.", wish.client);
                 self.bridge.runs.on = Some((wish, call));
+                self.bridge.runs.number = number;
             }
             Err(e) => {
                 if let Some(call) = call {
@@ -260,31 +292,27 @@ impl App {
             }
         };
         self.notice = "Ready".into();
+        if self.monitor.number() != self.bridge.runs.number {
+            return refuse(call, "Another run took the place of this one. Start it again.");
+        }
         if self.monitor.was_cancelled() {
             return refuse(call, "The user stopped this run. Ask them before you start another one.");
         }
         if self.stale() {
             return refuse(call, "The project changed during the run. Read it again with get_project.");
         }
-        let Some(Report { mut data, states, short, .. }) = self.monitor.report() else {
+        let Some(report) = self.monitor.report() else {
             return refuse(call, "The run left no result. Ask the user to look at Output in SiFlux.");
         };
-        self.notice = format!("{short} {} got the result.", wish.client);
+        self.notice = format!("{} {} got the result.", report.short, wish.client);
+        let states = report.states.clone();
         let mut cover = self.agent.hidden.cover(self.agent.keys.in_use().collect(), !self.agent.hides_secrets());
         self.project.shared_files().for_each(|(_, text)| cover.learn(text));
-        cover.values("the last run", &mut data);
-        let Some(call) = call else {
-            self.bridge.runs.done = Some((wish, data));
-            return;
-        };
-        let graph = self.project.graph.clone();
-        // Large circuits take seconds. Without a thread the call is dropped, and the connection reports that.
-        let _ = thread::Builder::new().name("siflux-calculate".into()).spawn(move || {
-            let end = states.zip(graph).and_then(|(states, graph)| calculate::moment(&graph, &states).ok());
-            if let Some(end) = end {
-                data["circuit_at_end"] = end;
-            }
-            call.ok(data);
-        });
+        let data = report.shared(&mut cover);
+        let result = Finished { data, end: states.zip(self.project.graph.clone()) };
+        match call {
+            Some(call) => result.answer(call),
+            None => self.bridge.runs.done = Some((wish, result)),
+        }
     }
 }

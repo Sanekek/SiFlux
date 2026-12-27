@@ -116,7 +116,7 @@ impl App {
             return Err(error);
         }
         if old.1 != ai_disabled && ai_disabled {
-            if self.agent.verifying {
+            if self.agent.verifying() {
                 self.cancel_run();
             }
             self.agent.reset();

@@ -31,6 +31,11 @@ pub fn limits_files() -> bool {
     system::limits_files()
 }
 
+/// Whether a tool with that limit also cannot ask other programs of the user, such as the session bus.
+pub fn limits_sockets() -> bool {
+    system::limits_sockets()
+}
+
 impl Tool {
     /// `prepare` adds arguments and pipes. Without a pipe the tool reads nothing. It sees no settings of the user, and `home` is
     /// its home and temporary folder.
@@ -82,6 +87,10 @@ mod unlimited {
         false
     }
 
+    pub fn limits_sockets() -> bool {
+        false
+    }
+
     /// The window that asks for trust says that nothing limits a build here.
     pub fn limit(_cmd: &mut Command, _home: &Path, _read: &[&Path], _write: &[&Path]) -> io::Result<()> {
         Ok(())
@@ -98,7 +107,7 @@ mod system {
         own_group,
     };
 
-    pub use limit::supported as limits_files;
+    pub use limit::{covers_sockets as limits_sockets, supported as limits_files};
 
     pub(super) use super::unix_environment as environment;
 
@@ -161,7 +170,7 @@ mod system {
     pub(super) use super::unix_environment as environment;
     pub use super::{
         guard::{command, start, stop},
-        unlimited::{limit, limits_files},
+        unlimited::{limit, limits_files, limits_sockets},
     };
 }
 
@@ -240,7 +249,7 @@ mod guard {
 use windows as system;
 #[cfg(windows)]
 mod windows {
-    pub use super::unlimited::{limit, limits_files};
+    pub use super::unlimited::{limit, limits_files, limits_sockets};
     use super::*;
     use std::os::windows::{
         io::{AsRawHandle, FromRawHandle, OwnedHandle},

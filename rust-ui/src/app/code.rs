@@ -85,11 +85,12 @@ impl App {
         }
     }
 
-    /// Mark what an edit changed since `old`, so the user can keep or undo each place.
-    pub(crate) fn review_edits(&mut self, old: &Project) {
+    /// Mark what an edit changed since `old`, so the user can keep or undo each place. Undoing makes
+    /// the project ask for trust again if the old one was `foreign`.
+    pub(crate) fn review_edits(&mut self, old: &Project, foreign: bool) {
         for (name, text) in &self.project.files {
             if let Some(before) = old.files.get(name).filter(|before| *before != text) {
-                self.editor.review(name, before, text);
+                self.editor.review(name, before, text, foreign);
             }
         }
     }

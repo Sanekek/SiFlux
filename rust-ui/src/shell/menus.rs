@@ -45,7 +45,7 @@ pub(super) fn menu(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui, MenuIt
     // On whole pixels, or its corners differ.
     let rect = emath::GuiRounding::round_to_pixels(rect, ui.pixels_per_point());
     if res.hovered() || res.has_focus() || Popup::is_id_open(ui.ctx(), id) {
-        ui.painter().rect_filled(rect, 3., rgb(0x393b3f));
+        ui.painter().rect_filled(rect, 2., rgb(0x393b3f));
     }
     let at = rect.center() - label.size() / 2.;
     ui.painter().galley(at, label, INK);

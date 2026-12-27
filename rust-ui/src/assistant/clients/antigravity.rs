@@ -3,6 +3,7 @@
 //! agent loop, and edits a private copy of the project with its own tools. The difference
 //! becomes an ordinary reply for the shared review.
 use super::*;
+use crate::assistant::hide::GUIDANCE;
 use serde_json::{Map, json};
 
 pub const LOCATION: &str = "/usr/bin/agy";
@@ -394,11 +395,13 @@ fn task(guidance: &str, data: &Value) -> String {
         );
     }
     let request = data["request"].as_str().unwrap_or_default();
+    // A conversation that goes on got its instructions before something was hidden.
+    let hidden = if guidance.contains(GUIDANCE) { format!("({GUIDANCE})\n\n") } else { String::new() };
     if data["calculations"].is_null() {
-        return request.into();
+        return format!("{hidden}{request}");
     }
     format!(
-        "SiFlux calculated the circuit you described. The results are under calculations in {CONTEXT}, and none of your changes are applied. Now finish this request: {request}"
+        "{hidden}SiFlux calculated the circuit you described. The results are under calculations in {CONTEXT}, and none of your changes are applied. Now finish this request: {request}"
     )
 }
 
@@ -787,6 +790,13 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn every_turn_explains_hidden_values() {
+        let data = json!({"request":"Is ***1*** good?"});
+        assert_eq!(task("Other guidance", &data), "Is ***1*** good?");
+        assert_eq!(task(&format!("{GUIDANCE} More"), &data), format!("({GUIDANCE})\n\nIs ***1*** good?"));
     }
 
     #[cfg(target_os = "linux")]

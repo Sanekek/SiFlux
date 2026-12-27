@@ -5,6 +5,7 @@ pub mod calculate;
 pub mod chats;
 pub mod clients;
 mod correct;
+mod hide;
 pub mod keys;
 pub mod mcp;
 #[cfg(test)]
@@ -107,6 +108,13 @@ pub struct Agent {
     pub provider: Provider,
     pub catalog: Catalog,
     pub keys: crate::assistant::keys::Keys,
+    hidden: hide::Hidden,
+    /// Sends passwords and keys as they are.
+    open: bool,
+    /// What the last prompt hid.
+    hid: Option<String>,
+    /// What was hidden from these messages on, by the index of the user's message.
+    pub notes: std::collections::BTreeMap<usize, Option<String>>,
     /// Command-line agents not found when the menu was last opened.
     pub missing: Vec<Provider>,
     pub model: usize,
@@ -224,7 +232,12 @@ A pin cannot power a DC motor. Switch it with Relay contacts COM and NO, and kee
     Ok((data, wiring))
 }
 
+/// Whether SiFlux rather does not show a message of a provider or client, because it may quote a
+/// credential or a path. What users send goes through [`hide`] instead.
 pub(crate) fn sensitive(text: &str) -> bool {
+    if hide::has_key(text) {
+        return true;
+    }
     let lower = text.to_ascii_lowercase();
     const SENSITIVE: &[&str] = &[
         "/home/",
@@ -312,6 +325,17 @@ impl Agent {
             self.session = Arc::default();
         }
     }
+    /// Whether assistants and external apps get stars instead of passwords and keys.
+    pub fn hides_secrets(&self) -> bool {
+        !self.open
+    }
+    pub fn set_hides_secrets(&mut self, hides: bool) {
+        if hides != self.hides_secrets() {
+            self.open = !hides;
+            // Antigravity's own conversation can hold what was sent before.
+            self.session = Arc::default();
+        }
+    }
     pub fn cancel(&self) {
         if let Some(job) = &self.job {
             job.stop.store(true, Ordering::Relaxed)
@@ -325,6 +349,7 @@ impl Agent {
         self.builds.clear();
         self.unbuilt = None;
         self.chat_questions.clear();
+        self.notes.clear();
         self.chat = None;
         self.session = Arc::default();
         self.status.clear();
@@ -474,7 +499,7 @@ impl Agent {
             }
         }
     }
-    fn prompt(&self, project: &Project, board: Board, text: &str) -> Result<String> {
+    fn prompt(&mut self, project: &Project, board: Board, text: &str) -> Result<String> {
         if text.trim().is_empty() {
             return Err("Type a message first.".into());
         }
@@ -485,8 +510,13 @@ impl Agent {
             .enumerate()
             .filter(|(_, pair)| pair[0].0 == "You" && pair[1].0 != "You")
             .partition(|(index, _)| !self.chat_only || self.chat_questions.contains(index));
-        let history: Vec<_> = history.into_iter().map(|(_, pair)| pair).collect();
-        let mut data = json!({"request":text});
+        let calculates = self.calculates();
+        let mut cover = self.hidden.cover(self.keys.in_use().collect(), self.open);
+        // First all that is known, so that a password is also hidden where only another text names it.
+        project.shared_files().for_each(|(_, text)| cover.learn(text));
+        history.iter().flat_map(|(_, pair)| pair.iter()).for_each(|(_, text)| cover.learn(text));
+        cover.learn(text);
+        let mut data = json!({});
         let mut wiring = String::new();
         let scope = if self.chat_only {
             "Chat only. Answer in summary. No edits or actions."
@@ -495,10 +525,11 @@ impl Agent {
             for (key, value) in context.as_object().into_iter().flatten() {
                 data[key] = value.clone();
             }
+            cover.project(&mut data);
             wiring = guidance.into();
             if project.graph.is_some() {
                 wiring = format!("{wiring}\n{CALCULATED}");
-                if self.calculates() {
+                if calculates {
                     wiring = format!("{wiring} {CALCULATE}");
                 }
             }
@@ -509,6 +540,17 @@ impl Agent {
                 "For requested changes return full replacements of changed existing firmware files only. AGENTS.md is read-only guidance. Request build for firmware changes or check for simulation when can_run_check is true."
             }
         };
+        data["request"] = json!(cover.text("your message", text));
+        let history: Vec<_> = history
+            .into_iter()
+            .map(|(_, pair)| {
+                pair.iter().map(|(role, text)| (role, cover.text("earlier messages", text))).collect()
+            })
+            .collect::<Vec<Vec<_>>>();
+        if cover.any() {
+            wiring = format!("{} {wiring}", hide::GUIDANCE);
+        }
+        self.hid = cover.note();
         let prompt = |data: &Value| {
             // Antigravity edits files with its own tools and adds its own instructions.
             if self.provider == Provider::Antigravity {
@@ -535,11 +577,6 @@ impl Agent {
             }
             omitted += 1;
         };
-        if sensitive(&prompt) {
-            return Err(
-                "Possible credential or local path. Remove it or use Chat only without project context.".into()
-            );
-        }
         Ok(prompt)
     }
 }
@@ -637,6 +674,11 @@ impl App {
         });
         if agent.chat_only {
             agent.chat_questions.insert(agent.messages.len());
+        }
+        // Most projects hide the same every time, so only a change is worth a line.
+        let hid = agent.hid.take();
+        if agent.notes.values().next_back().unwrap_or(&None) != &hid {
+            agent.notes.insert(agent.messages.len(), hid);
         }
         agent.messages.push(("You".into(), text.into()));
         agent.status.clear();
@@ -784,7 +826,13 @@ impl App {
         if self.ai_disabled {
             return Err("AI features are disabled".into());
         }
-        let response = self.project.response(reply, self.canvas.free, !self.agent.chat_only).map_err(|error| {
+        let restored = self.agent.hidden.restore(reply, &self.project.files)?;
+        // What came has to be right as well: putting values back would merge a field that is there twice.
+        let mut response = self.project.response(reply, self.canvas.free, !self.agent.chat_only);
+        if restored != reply && response.is_ok() {
+            response = self.project.response(&restored, self.canvas.free, !self.agent.chat_only);
+        }
+        let response = response.map_err(|error| {
             format!("{} returned an invalid change. Nothing applied. {error}", self.agent.provider.label())
         })?;
         if self.agent.chat_only && response.edit.is_some() {
@@ -946,19 +994,10 @@ mod tests {
 
     #[test]
     fn prompt_scope_and_limits() {
-        let mut project = Project::new("Blink");
+        let project = Project::new("Blink");
         let mut agent = Agent::default();
         let prompt = agent.prompt(&project, named("uno"), "hello").unwrap();
         assert!(prompt.contains("AGENTS.md") && prompt.contains("timing.h"));
-        for sensitive in [
-            "const char *password = \"sensitive\";",
-            "/home/name/source",
-            "token: abc",
-            "-----BEGIN PRIVATE KEY-----",
-        ] {
-            project.files.insert("timing.h".into(), sensitive.into());
-            assert!(agent.prompt(&project, named("uno"), "hello").is_err());
-        }
         agent.chat_only = true;
         let prompt = agent.prompt(&project, named("uno"), "hello").unwrap();
         assert!(!prompt.contains("timing.h"));
@@ -980,6 +1019,47 @@ mod tests {
             agent.prompt(&project, named("uno"), &"y".repeat(MAX_PROMPT)).is_err(),
             "an oversized request alone is refused"
         );
+    }
+
+    #[test]
+    fn secrets_stay_out_of_prompts_and_nothing_else_does() {
+        let mut project = Project::new("Blink");
+        let mut agent = Agent::default();
+        agent.keys.hold(Provider::OpenAi, "own-key-of-any-kind");
+        project.files.insert("timing.h".into(), "#define WIFI_PASS \"sunny-Day42\"\n".into());
+        agent.messages =
+            vec![("You".into(), "Is sunny-Day42 a good password?".into()), ("Codex".into(), "Yes".into())];
+        agent.chat_questions.insert(0);
+        let text = "In /home/ada/blink token = 5 and own-key-of-any-kind";
+        for chat_only in [false, true] {
+            agent.chat_only = chat_only;
+            let prompt = agent.prompt(&project, named("uno"), text).unwrap();
+            assert!(!prompt.contains("sunny") && !prompt.contains("own-key"), "{prompt}");
+            assert!(prompt.contains(hide::GUIDANCE) && prompt.contains("Is ***1*** a good password?"));
+            assert!(prompt.contains("In /home/ada/blink token = 5 and ***2***"), "{prompt}");
+            assert_eq!(prompt.contains("WIFI_PASS \\\"***1***"), !chat_only);
+            let places =
+                if chat_only { "your message and earlier messages" } else { "timing.h, your message and 1 more" };
+            assert_eq!(agent.hid.take().unwrap(), format!("Hid 2 secrets in {places}"));
+        }
+        // A question right before the password, and one that only the earlier chat explains.
+        let mut fresh = Agent::default();
+        let empty = Project::new("Blink");
+        let both = "Is misty-Day42 ok? password = \"misty-Day42\"";
+        assert!(!fresh.prompt(&empty, named("uno"), both).unwrap().contains("misty"));
+        let mut fresh = Agent::default();
+        fresh.messages = vec![("You".into(), both.into()), ("Codex".into(), "Yes".into())];
+        assert!(!fresh.prompt(&empty, named("uno"), "And misty-Day42?").unwrap().contains("misty"));
+        agent.set_hides_secrets(false);
+        let prompt = agent.prompt(&project, named("uno"), text).unwrap();
+        assert!(
+            prompt.contains("sunny-Day42") && prompt.contains("own-key-of-any-kind") && !prompt.contains("***")
+        );
+        assert_eq!(agent.hid, None);
+        agent.set_hides_secrets(true);
+        agent.messages.clear();
+        assert!(!agent.prompt(&project, named("uno"), "token = 5").unwrap().contains("***"));
+        assert_eq!(agent.hid, None);
     }
 
     #[test]

@@ -491,6 +491,11 @@ impl App {
                 }
             }
             chat_message(ui, role, body);
+            if let Some(Some(note)) = self.agent.notes.get(&index) {
+                ui.add_space(4.);
+                let note = Label::new(RichText::new(note).size(12.).color(MUTED)).wrap();
+                ui.add(note).on_hover_text("The assistant only sees stars there.");
+            }
             if let Some(commands) = self.agent.commands.get(&index) {
                 crate::theme::suggested_commands(ui, commands);
             }

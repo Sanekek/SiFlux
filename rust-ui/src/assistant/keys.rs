@@ -276,6 +276,16 @@ impl Keys {
         self.session.get(provider.id())
     }
 
+    /// The keys that SiFlux has loaded.
+    pub fn in_use(&self) -> impl Iterator<Item = &str> {
+        self.session.values().map(Secret::expose)
+    }
+
+    #[cfg(test)]
+    pub fn hold(&mut self, provider: Provider, key: &str) {
+        self.session.insert(provider.id(), Secret::new(key).unwrap());
+    }
+
     pub fn remembered(&self, provider: Provider) -> bool {
         self.remembered.contains(provider.id())
     }

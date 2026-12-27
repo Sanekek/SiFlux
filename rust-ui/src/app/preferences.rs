@@ -52,6 +52,9 @@ pub struct Preferences {
     /// Replies may ask for calculations, which cost more requests.
     #[serde(default = "enabled")]
     calculates: bool,
+    /// Assistants get stars instead of passwords and keys.
+    #[serde(default = "enabled")]
+    hides_secrets: bool,
     #[serde(default)]
     code: CodePrefs,
 }
@@ -82,13 +85,17 @@ impl App {
         dev: bool,
         ai_disabled: bool,
         save_chats: bool,
+        hides_secrets: bool,
         confirm_hardware: bool,
     ) -> Result<()> {
         let old = (self.dev, self.ai_disabled, self.save_chats, self.confirm_hardware);
+        let hid = self.agent.hides_secrets();
         (self.dev, self.ai_disabled, self.save_chats, self.confirm_hardware) =
             (dev, ai_disabled, save_chats, confirm_hardware);
+        self.agent.set_hides_secrets(hides_secrets);
         if let Err(error) = self.save_preferences() {
             (self.dev, self.ai_disabled, self.save_chats, self.confirm_hardware) = old;
+            self.agent.set_hides_secrets(hid);
             return Err(error);
         }
         if old.1 != ai_disabled && ai_disabled {
@@ -125,6 +132,7 @@ impl App {
             bridge: self.bridge.enabled,
             save_chats: self.save_chats,
             calculates: self.agent.calculates(),
+            hides_secrets: self.agent.hides_secrets(),
             on_board: self.on_board,
             highlight: self.canvas.highlight,
             code: CodePrefs {
@@ -168,6 +176,7 @@ impl App {
         self.bridge.enabled = prefs.bridge;
         self.save_chats = prefs.save_chats;
         self.agent.set_calculates(prefs.calculates);
+        self.agent.set_hides_secrets(prefs.hides_secrets);
         self.on_board = prefs.on_board;
         self.canvas.highlight = prefs.highlight;
         self.language.enabled = prefs.code.helper;

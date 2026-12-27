@@ -202,8 +202,13 @@ fn external_apps_are_set_up_from_the_provider_menu_or_preferences() {
     dialog_click(&mut app, &ctx, "Close");
     assert!(app.dialog.is_none());
     // From Preferences, choices that are not applied yet survive, even when a client asks.
-    app.dialog =
-        Some(Dialog::Preferences { dev: true, ai_disabled: false, save_chats: false, confirm_hardware: false });
+    app.dialog = Some(Dialog::Preferences {
+        dev: true,
+        ai_disabled: false,
+        save_chats: false,
+        hides_secrets: true,
+        confirm_hardware: false,
+    });
     let draft = |app: &App| {
         matches!(app.dialog, Some(Dialog::Preferences { dev: true, save_chats: false, .. })) && !app.dev
     };
@@ -888,8 +893,13 @@ fn the_assistant_calculates_first_and_its_question_never_applies() {
     assert!(app.agent.status.contains("No more calculations"), "{}", app.agent.status);
     assert_eq!(app.project, fixed);
     // Turned off in Preferences, each message is one request.
-    app.dialog =
-        Some(Dialog::Preferences { dev: false, ai_disabled: false, save_chats: true, confirm_hardware: false });
+    app.dialog = Some(Dialog::Preferences {
+        dev: false,
+        ai_disabled: false,
+        save_chats: true,
+        hides_secrets: true,
+        confirm_hardware: false,
+    });
     dialog_click(&mut app, &ctx, "Let a message about a circuit take more than one request");
     dialog_click(&mut app, &ctx, "Apply");
     assert!(!app.agent.calculates());
@@ -1049,8 +1059,13 @@ fn disabling_ai_cancels_chat_and_survives_restart() {
     app.agent.scripted = Some(answer().to_string());
     app.send_agent("hello", ctx.clone()).unwrap();
     app.agent.turbo = true;
-    app.dialog =
-        Some(Dialog::Preferences { dev: false, ai_disabled: false, save_chats: true, confirm_hardware: false });
+    app.dialog = Some(Dialog::Preferences {
+        dev: false,
+        ai_disabled: false,
+        save_chats: true,
+        hides_secrets: true,
+        confirm_hardware: false,
+    });
     dialog_click(&mut app, &ctx, "Disable AI features");
     dialog_click(&mut app, &ctx, "Apply");
     assert_eq!(app.notice, "Ready");
@@ -1069,7 +1084,7 @@ fn disabling_ai_cancels_chat_and_survives_restart() {
     assert!(!output.contains("Codex"));
     app.new_project("Circuit");
     assert!(app.wiring && !app.project.files.contains_key("AGENTS.md"));
-    app.apply_preferences(false, false, true, true).unwrap();
+    app.apply_preferences(false, false, true, true, true).unwrap();
     assert!(app.confirm_hardware);
     assert!(dialog_labels(&mut app, &ctx).contains("Codex"));
     drop(app);
@@ -1162,4 +1177,90 @@ fn slash_commands_autocomplete_execute_locally_and_show_dismissible_usage() {
     frame(&mut app, &ctx, vec![Event::Text("/doesnotexist".into())]);
     frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
     assert!(app.agent.messages.is_empty() && app.agent.status.contains("Unknown command /doesnotexist"));
+}
+
+#[test]
+fn hidden_passwords_come_back_with_the_reply() {
+    use crate::assistant::bridge::Call;
+    let (fixture, mut app, ctx) = desktop();
+    let main = app.project.main();
+    let old = "const char* password = \"sunny-Day42\";\nvoid setup() {}\nvoid loop() {}\n";
+    app.project.files.insert(main.clone(), old.into());
+    let reply = |text: &str| {
+        let mut reply = answer();
+        reply["summary"] = json!("Kept ***1*** as it is.");
+        reply["files"] = json!([{"name":main,"text":text}]);
+        reply
+    };
+    let sent = old.replace("sunny-Day42", "***1***").replace("loop() {}", "loop() { delay(9); }");
+    let wanted = old.replace("loop() {}", "loop() { delay(9); }");
+    app.agent.scripted = Some(reply(&sent).to_string());
+    app.send_agent("Slower", ctx.clone()).unwrap();
+    let note = format!("Hid 1 password in {main}");
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains(&note));
+    finish_reply(&mut app, &ctx);
+    assert_eq!(app.project.files[&main], wanted);
+    assert_eq!(app.agent.messages[1].1, "Kept ******** as it is.");
+    assert_eq!(app.agent.edits[&1].as_ref().unwrap().files, [(main.clone(), 1, 1)], "the password did not change");
+    // A reply that lost the number changes nothing.
+    app.agent.scripted = Some(reply(&sent.replace("***1***", "********")).to_string());
+    app.send_agent("Again", ctx.clone()).unwrap();
+    finish_reply(&mut app, &ctx);
+    assert!(app.agent.status.contains("stars instead of a password"), "{}", app.agent.status);
+    // Putting values back does not hide that a field is there twice.
+    let twice = reply(&sent.replace("delay(9)", "delay(7)")).to_string().replacen('{', "{\"files\":[],", 1);
+    app.agent.scripted = Some(twice);
+    app.send_agent("Once more", ctx.clone()).unwrap();
+    finish_reply(&mut app, &ctx);
+    assert!(app.agent.status.contains("invalid change"), "{}", app.agent.status);
+    assert_eq!(app.project.files[&main], wanted);
+    assert_eq!(labels(frame(&mut app, &ctx, vec![])).matches(&note).count(), 1, "the same is not said twice");
+
+    // External apps get and return the same.
+    let mut call = |tool: &str, arguments: Value| {
+        let (call, answer) = Call::new(1, "Test".into(), tool.into(), arguments);
+        app.bridge_call(call);
+        for call in app.bridge.decide(1, true) {
+            app.bridge_call(call);
+        }
+        answer.try_recv().unwrap()
+    };
+    let project = call("get_project", json!({}))["ok"].clone();
+    assert!(!project.to_string().contains("sunny") && project["rules"].as_str().unwrap().contains("***1***"));
+    let text = project["project"]["files"][&main].as_str().unwrap().replace("delay(9)", "delay(5)");
+    let mut proposal = reply(&text);
+    proposal.as_object_mut().unwrap().remove("commands");
+    proposal["revision"] = project["revision"].clone();
+    let mut wired = proposal.clone();
+    wired["connect"] = json!([{"a":"***1***","b":"uno.D2"}]);
+    let refused = call("propose_changes", wired).to_string();
+    assert!(refused.contains("outside of a file") && !refused.contains("sunny"), "{refused}");
+    let result = call("propose_changes", proposal);
+    assert!(result["ok"].is_object(), "{result}");
+    assert!(app.notice.contains("Review proposal"));
+    let Some(Dialog::Review(_, next, _)) = &app.dialog else { panic!("review") };
+    assert_eq!(next.files[&main], wanted.replace("delay(9)", "delay(5)"));
+
+    // Turned off in Preferences, nothing is hidden. An answer to what was sent before still works.
+    app.dialog = Some(Dialog::Preferences {
+        dev: false,
+        ai_disabled: false,
+        save_chats: true,
+        hides_secrets: true,
+        confirm_hardware: false,
+    });
+    dialog_click(&mut app, &ctx, "Hide passwords and keys from assistants");
+    assert!(app.agent.hides_secrets(), "only Apply changes it");
+    dialog_click(&mut app, &ctx, "Apply");
+    app.agent.scripted = Some(reply(&sent.replace("delay(9)", "delay(3)")).to_string());
+    app.send_agent("Is sunny-Day42 good?", ctx.clone()).unwrap();
+    finish_reply(&mut app, &ctx);
+    assert_eq!(app.project.files[&main], wanted.replace("delay(9)", "delay(3)"));
+    assert_eq!(labels(frame(&mut app, &ctx, vec![])).matches("Hid 1").count(), 1);
+    let (call, answer) = Call::new(1, "Test".into(), "get_project".into(), json!({}));
+    app.bridge_call(call);
+    let project = answer.try_recv().unwrap()["ok"].to_string();
+    assert!(project.contains("sunny-Day42") && !project.contains("***"), "{project}");
+    drop(app);
+    assert!(!fixture.app().agent.hides_secrets(), "the choice is remembered");
 }

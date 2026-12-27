@@ -373,16 +373,21 @@ impl Sketches {
     fn controls(&mut self, ui: &mut Ui) -> bool {
         let (circuit, by_name) = (self.circuit, self.by_name);
         ui.horizontal(|ui| {
-            let kinds = [(None, "All"), (Some(true), "Circuit"), (Some(false), "Code only")];
-            filter_strip(ui, kinds.into_iter(), &mut self.circuit);
+            Frame::NONE.fill(PAPER).corner_radius(2).inner_margin(3).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 2.;
+                for (kind, label) in [(None, "All"), (Some(true), "Circuit"), (Some(false), "Code only")] {
+                    if small_button(ui, label, 8., Some(self.circuit == kind)).clicked() {
+                        self.circuit = kind;
+                    }
+                }
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (label, hint) = if self.by_name {
                     ("Sort: Name", "Show the last edited first")
                 } else {
                     ("Sort: Recent", "Sort by name")
                 };
-                let sort = Button::new(RichText::new(label).size(12.).color(MUTED)).corner_radius(2);
-                self.by_name ^= ui.add(sort.frame_when_inactive(false)).on_hover_text(hint).clicked();
+                self.by_name ^= small_button(ui, label, 6., None).on_hover_text(hint).clicked();
             });
         });
         if by_name != self.by_name {
@@ -390,6 +395,26 @@ impl Sketches {
         }
         (circuit, by_name) != (self.circuit, self.by_name)
     }
+}
+
+/// A button without an outline. `chosen` is for one of several options.
+fn small_button(ui: &mut Ui, label: &str, padding: f32, chosen: Option<bool>) -> Response {
+    let on = chosen == Some(true);
+    let label_size = ui.painter().layout_no_wrap(label.into(), FontId::monospace(11.5), INK).size();
+    let (r, button) = ui.allocate_exact_size(vec2(label_size.x + 2. * padding, 24.), Sense::click());
+    button.widget_info(|| match chosen {
+        Some(on) => WidgetInfo::selected(WidgetType::RadioButton, ui.is_enabled(), on, label),
+        None => WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label),
+    });
+    let p = ui.painter();
+    if on {
+        p.rect_filled(r, 2., rgb(0x343539));
+    } else if button.has_focus() || button.hovered() && chosen.is_none() {
+        p.rect_filled(r, 2., rgb(0x26282b));
+    }
+    let color = if on || button.hovered() || button.has_focus() { INK } else { MUTED };
+    text(p, r.center(), Align2::CENTER_CENTER, label, 11.5, color);
+    button.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 fn sketch_row(ui: &mut Ui, sketch: &Listed, now: SystemTime, selected: bool, current: bool) -> Response {

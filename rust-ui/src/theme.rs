@@ -235,25 +235,6 @@ pub fn choice_value<'a, T: PartialEq>(
     }
     res
 }
-/// Buttons that choose what a list shows. They wrap if there is no room.
-pub fn filter_strip<'a, T: PartialEq>(ui: &mut Ui, options: impl Iterator<Item = (T, &'a str)>, current: &mut T) {
-    Frame::NONE.fill(PAPER).corner_radius(2).inner_margin(3).show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(2., 2.);
-            ui.spacing_mut().interact_size.y = 25.;
-            ui.spacing_mut().button_padding = vec2(7., 3.);
-            for (option, label) in options {
-                let active = *current == option;
-                let label = RichText::new(label).size(12.).color(if active { INK } else { MUTED });
-                let button = Button::new(label).selected(active).corner_radius(2);
-                let button = if active { button.fill(rgb(0x343539)) } else { button };
-                if ui.add(button).clicked() {
-                    *current = option;
-                }
-            }
-        });
-    });
-}
 /// Brightens a text field in `rect` a little under the pointer, until it is in use.
 pub fn field_hover(p: &Painter, rect: Rect, field: &Response) {
     if field.hovered() && !field.has_focus() {

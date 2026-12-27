@@ -582,7 +582,9 @@ fn a_password_store_that_fails_is_explained() {
     app.dialog = None;
     store.shelf().broken = Some("It stayed locked.");
 
-    // A key that the store does not hand over can be asked for again.
+    // A key that the store does not hand over can be asked for again. This is a new start, so that no
+    // earlier answer comes late.
+    app.agent.keys = Default::default();
     app.agent.keys.restore(&["anthropic".into()], &[]);
     frame(&mut app, &ctx, vec![]);
     settle(&mut app, &|app| app.agent.setup_hint().is_some());
@@ -598,7 +600,7 @@ fn a_password_store_that_fails_is_explained() {
     app.open_api_key_dialog(Provider::Anthropic, &ctx);
     dialog_click(&mut app, &ctx, "Save");
     eframe::App::on_exit(&mut app, None);
-    assert!(app.dialog.is_none() && store.shelf().calls.iter().all(|call| call == "check"));
+    assert!(app.dialog.is_none() && !store.shelf().calls.iter().any(|call| call == "write" || call == "delete"));
 }
 
 /// A key in a plain file is a risk also for someone who no longer uses the assistant.

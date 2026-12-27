@@ -1,6 +1,11 @@
 //! Top bar: board, destination, build, run and upload controls.
 use super::*;
 
+/// Keys that fit on a button.
+fn short(keys: &str) -> Option<&str> {
+    (1..=6).contains(&keys.len()).then_some(keys)
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum ToolbarKind {
     Simulator,
@@ -390,9 +395,9 @@ impl App {
                     self.stop_run();
                 }
                 let paused = &mut self.monitor.contacts.paused;
-                let (label, tip) = if *paused { ("Resume", "Resume · F5") } else { ("Pause", "Pause · F6") };
+                let (label, key) = if *paused { ("Resume", Shortcut::Run) } else { ("Pause", Shortcut::Pause) };
                 if toolbar_secondary(ui, &p, build, "pause", label, false, ui.is_enabled())
-                    .on_hover_text(tip)
+                    .on_hover_text(key.hint(ui.ctx(), label))
                     .clicked()
                 {
                     *paused = !*paused;
@@ -406,7 +411,8 @@ impl App {
         } else {
             let build_enabled = ui.is_enabled() && !self.upload_busy();
             let build_res = toolbar_secondary(ui, &p, build, "build", "Build", !narrow, build_enabled);
-            if build_res.on_hover_text("Build project · Ctrl+B").clicked() && build_enabled {
+            if build_res.on_hover_text(Shortcut::Build.hint(ui.ctx(), "Build project")).clicked() && build_enabled
+            {
                 self.ask_build(ui.ctx(), false)
             }
         }
@@ -416,17 +422,18 @@ impl App {
         }
         let simulates = embedded_lab::desktop::can_simulate(self.board().id);
         let enabled = ui.is_enabled() && !self.monitor.busy() && simulates;
-        let res = toolbar_action(ui, &p, run, "run", ToolbarKind::Simulator, "Run", Some("F5"), enabled);
+        let key = Shortcut::Run.label(ui.ctx());
+        let res = toolbar_action(ui, &p, run, "run", ToolbarKind::Simulator, "Run", short(&key), enabled);
         if res.clicked() && enabled {
             self.ask_build_live(ui.ctx())
         }
         let tip = if self.project.standalone_only() {
-            crate::project::ESP_ADC_SIMULATION_LIMIT
+            crate::project::ESP_ADC_SIMULATION_LIMIT.into()
         } else {
             match simulates.then(|| self.board().family()) {
-                Some(Family::Esp32) => "Run in QEMU simulator · F5",
-                Some(Family::Avr) => "Run in the simulator · F5",
-                Some(Family::Esp8266 | Family::Added) | None => "No simulator for this board · Build only",
+                Some(Family::Esp32) => Shortcut::Run.hint(ui.ctx(), "Run in QEMU simulator"),
+                Some(Family::Avr) => Shortcut::Run.hint(ui.ctx(), "Run in the simulator"),
+                Some(Family::Esp8266 | Family::Added) | None => "No simulator for this board · Build only".into(),
             }
         };
         res.on_hover_text(tip);
@@ -436,6 +443,7 @@ impl App {
         // Some added boards only take a file that the user copies.
         let saves = self.saves_program();
         let enabled = ui.is_enabled() && !self.monitor.busy() && !self.upload_busy() && self.agent.ready();
+        let key = Shortcut::Upload.label(ui.ctx());
         let res = toolbar_action(
             ui,
             p,
@@ -443,18 +451,18 @@ impl App {
             "upload",
             ToolbarKind::Upload,
             if saves { "Save file" } else { "Upload" },
-            (!compact && !saves).then_some("Ctrl+U"),
+            short(&key).filter(|_| !compact && !saves),
             enabled,
         );
         let tip = match &self.selected_port {
-            _ if saves => "Build and save the program for the board · Ctrl+U".into(),
+            _ if saves => "Build and save the program for the board".into(),
             Some(port) if self.confirm_hardware => {
-                format!("Build and review upload to /dev/{} · Ctrl+U", port.tty)
+                format!("Build and review upload to /dev/{}", port.tty)
             }
-            Some(port) => format!("Build and upload to /dev/{} · Ctrl+U", port.tty),
-            None => "Choose a USB port and upload · Ctrl+U".into(),
+            Some(port) => format!("Build and upload to /dev/{}", port.tty),
+            None => "Choose a USB port and upload".to_owned(),
         };
-        if res.on_hover_text(tip).clicked() && enabled {
+        if res.on_hover_text(Shortcut::Upload.hint(ui.ctx(), &tip)).clicked() && enabled {
             self.on_board |= !saves;
             self.ask_upload(ui.ctx());
         }

@@ -59,6 +59,18 @@ pub fn open_own_file(path: &Path) -> io::Result<File> {
     }
 }
 
+/// Opens the user's text editor. Returns when the system has started it, or when it closes.
+pub fn open_text(path: &Path) -> io::Result<()> {
+    use std::process::Stdio;
+    let (program, options): (_, &[&str]) =
+        if cfg!(target_os = "macos") { ("/usr/bin/open", &["-t"]) } else { ("xdg-open", &[]) };
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(options).arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // It stays open when SiFlux ends.
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    if cmd.status()?.success() { Ok(()) } else { Err(io::Error::other("No program opened the file")) }
+}
+
 /// Creates a folder that only the user can open. Fails if it exists.
 pub fn create_dir(path: &Path) -> io::Result<()> {
     DirBuilder::new().mode(0o700).create(path)

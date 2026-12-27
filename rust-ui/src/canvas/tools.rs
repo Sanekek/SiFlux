@@ -18,29 +18,28 @@ enum Tool {
 }
 
 impl Tool {
-    /// The name and the shortcut.
-    fn names(self) -> (&'static str, &'static str) {
+    fn name(self) -> &'static str {
         match self {
-            Self::Undo => ("Undo", "Ctrl+Z"),
-            Self::Redo => ("Redo", "Ctrl+Shift+Z"),
-            Self::Pause => ("Pause", "F6"),
-            Self::Resume => ("Resume", "F5"),
-            Self::Restart => ("Restart", ""),
-            Self::Diff => ("Last circuit diff", ""),
-            Self::Highlight => ("Highlight connections", ""),
-            Self::Free => ("Free placement", ""),
-            Self::Fit => ("Reset view", ""),
+            Self::Undo => "Undo",
+            Self::Redo => "Redo",
+            Self::Pause => "Pause",
+            Self::Resume => "Resume",
+            Self::Restart => "Restart",
+            Self::Diff => "Last circuit diff",
+            Self::Highlight => "Highlight connections",
+            Self::Free => "Free placement",
+            Self::Fit => "Reset view",
         }
     }
 
     /// Pause and Resume are one button, so it keeps the keyboard focus.
     fn id(self) -> Id {
-        Id::new(("circuit-tool", if self == Self::Resume { Self::Pause } else { self }.names().0))
+        Id::new(("circuit-tool", if self == Self::Resume { Self::Pause } else { self }.name()))
     }
 
     /// A quiet icon that gets its frame under the pointer. `on` is set for a switch.
     fn button(self, ui: &mut Ui, enabled: bool, on: Option<bool>) -> bool {
-        let (name, key) = self.names();
+        let name = self.name();
         let response = ui.add_enabled(enabled, |ui: &mut Ui| {
             let (_, rect) = ui.allocate_space(SIZE);
             let response = ui.interact(rect, self.id(), Sense::click());
@@ -65,7 +64,13 @@ impl Tool {
             self.paint(ui.painter(), rect.center(), color);
             response
         });
-        let hint = if key.is_empty() { name.to_owned() } else { format!("{name} · {key}") };
+        let hint = match self {
+            Self::Undo => format!("{name} · Ctrl+Z"),
+            Self::Redo => format!("{name} · Ctrl+Shift+Z"),
+            Self::Pause => Shortcut::Pause.hint(ui.ctx(), name),
+            Self::Resume => Shortcut::Run.hint(ui.ctx(), name),
+            _ => name.into(),
+        };
         response
             .on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text(&hint)

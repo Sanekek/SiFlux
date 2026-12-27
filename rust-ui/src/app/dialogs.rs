@@ -9,6 +9,7 @@ mod icon;
 mod library;
 mod name;
 mod question;
+mod shortcuts;
 
 use crate::{
     App, Project,
@@ -26,6 +27,7 @@ pub use close::{Switch, Then};
 use eframe::egui::*;
 pub use external::External;
 use name::Name;
+pub use shortcuts::Window as Shortcuts;
 
 pub enum Dialog {
     /// The name and the text of the copy.
@@ -74,6 +76,7 @@ pub enum Dialog {
         confirm_hardware: bool,
     },
     ExternalApps(External),
+    Shortcuts(Shortcuts),
     Preview(Box<preview::Preview>),
     ApiKey(ApiKey),
 }
@@ -116,6 +119,7 @@ impl Dialog {
                 | Self::Setup(_)
                 | Self::MoreBoards(_)
                 | Self::About
+                | Self::Shortcuts(_)
                 | Self::Licenses(_)
                 | Self::Board(_)
                 | Self::Ports(_)
@@ -193,6 +197,7 @@ impl App {
                 return !ui.button("OK").clicked() && !ctx.input(|i| i.key_pressed(Key::Escape));
             }
             Dialog::About => return self.about_dialog(ui),
+            Dialog::Shortcuts(window) => return self.shortcuts_dialog(ui, window),
             Dialog::Licenses(window) => return window.show(ui),
             Dialog::PasteCopy(name, text) => return self.paste_dialog(ui, name, text),
             Dialog::FileName { original, name } => {

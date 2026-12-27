@@ -124,7 +124,7 @@ impl Part {
     /// What to do once it is there.
     pub(super) fn installed(self) -> &'static str {
         match self {
-            Self::Avr => "The compiler is installed. Press F5 in a sketch to run it.",
+            Self::Avr => "The compiler is installed. Press Run in a sketch to try it.",
             Self::Esp32 => "You can build sketches for ESP32 boards now.",
             Self::Esp8266 => "You can build sketches for ESP8266 boards now.",
             Self::Helper => "The code helper is installed and starts by itself.",

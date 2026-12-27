@@ -1,6 +1,6 @@
 //! The Debugger section of the sidebar.
 use super::*;
-use crate::{shell::item, theme::*};
+use crate::{shell::item, shortcuts::Shortcut, theme::*};
 use eframe::egui::{text::LayoutJob, *};
 
 const STOPPED: Color32 = AMBER;
@@ -163,11 +163,15 @@ impl App {
             return if self.monitor.debugging() && self.monitor.sample.ready {
                 ("Running".into(), TEAL)
             } else if self.monitor.sample.ready {
-                ("This run has no debug information. Set a breakpoint and run again, or press F10.".into(), MUTED)
+                (
+                    "This run has no debug information. Set a breakpoint and run again, or press Step over."
+                        .into(),
+                    MUTED,
+                )
             } else if self.monitor.busy() {
                 ("Starting…".into(), MUTED)
             } else {
-                ("Click beside a line number to set a breakpoint, then run. F10 stops at the first line of setup().".into(), MUTED)
+                ("Click beside a line number to set a breakpoint, then run. Step over stops at the first line of setup().".into(), MUTED)
             };
         };
         let at = stop.frames.iter().position(|f| f.position.is_some());
@@ -192,24 +196,24 @@ impl App {
         let idle = !self.monitor.busy() && !self.on_board;
         ui.spacing_mut().item_spacing.x = 3.;
         if live && !paused {
-            if control(ui, Control::Pause, "Pause", "Pause · F6", true) {
+            if control(ui, Control::Pause, "Pause", &Shortcut::Pause.hint(ui.ctx(), "Pause"), true) {
                 self.monitor.contacts.paused = true;
             }
-        } else if control(ui, Control::Run, "Run", if live { "Resume · F5" } else { "Run · F5" }, live || idle) {
-            if live { self.monitor.contacts.paused = false } else { self.ask_build_live(ui.ctx()) }
+        } else {
+            let tip = Shortcut::Run.hint(ui.ctx(), if live { "Resume" } else { "Run" });
+            if control(ui, Control::Run, "Run", &tip, live || idle) {
+                if live { self.monitor.contacts.paused = false } else { self.ask_build_live(ui.ctx()) }
+            }
         }
-        for (icon, name, tip, step) in [
-            (Control::Over, "Step over", "Step over · F10\nRun to the next line", Command::Over),
-            (
-                Control::Into,
-                "Step into",
-                "Step into · F11\nAlso stop in the functions that this line calls",
-                Command::Into,
-            ),
-            (Control::Out, "Step out", "Step out · Shift+F11\nRun until this function returns", Command::Out),
+        let into = "Also stop in the functions that this line calls";
+        for (icon, name, key, tip, step) in [
+            (Control::Over, "Step over", Shortcut::StepOver, "Run to the next line", Command::Over),
+            (Control::Into, "Step into", Shortcut::StepInto, into, Command::Into),
+            (Control::Out, "Step out", Shortcut::StepOut, "Run until this function returns", Command::Out),
         ] {
             let starts = idle && step != Command::Out;
-            if control(ui, icon, name, tip, stopped || starts) {
+            let tip = format!("{}\n{tip}", key.hint(ui.ctx(), name));
+            if control(ui, icon, name, &tip, stopped || starts) {
                 if stopped { self.step(step) } else { self.ask_debug(ui.ctx(), Some(step)) }
             }
         }

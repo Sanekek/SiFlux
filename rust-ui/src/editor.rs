@@ -8,6 +8,7 @@ pub mod syntax;
 pub mod text;
 mod view;
 
+use crate::shortcuts::{Keys, Shortcut};
 use assist::{Assist, Fix, Item};
 use command::Change;
 use eframe::egui::{Event, Key, Modifiers};
@@ -132,6 +133,10 @@ impl Editor {
     pub fn press(&mut self, key: Key, modifiers: Modifiers) {
         self.grab = true;
         self.queued.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
+    }
+    pub fn press_for(&mut self, shortcut: Shortcut) {
+        let Keys { key, modifiers } = shortcut.standard();
+        self.press(key, modifiers);
     }
     pub fn focus(&mut self) {
         self.grab = true;

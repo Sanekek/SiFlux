@@ -13,7 +13,9 @@ use std::{
     io,
     path::{Path, PathBuf},
 };
-pub use system::{create_dir, create_file, local_time, make_program, open_file, open_own_file, read_at};
+pub use system::{
+    create_dir, create_file, local_time, make_program, open_file, open_own_file, open_text, read_at,
+};
 #[cfg(target_os = "linux")]
 pub use system::{kill_group, own_group};
 pub use tool::{Reach, Tool, limits_files, limits_sockets};

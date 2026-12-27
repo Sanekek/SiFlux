@@ -120,6 +120,7 @@ pub struct App {
     pub monitor: Monitor,
     pub export: Option<std::thread::JoinHandle<String>>,
     pub dialog: Option<Dialog>,
+    shortcuts_read: bool,
     pub recovery: Option<upload::Recovery>,
     pub selected_port: Option<embedded_lab::desktop::ports::Port>,
     /// Toolbar destination: the USB board on `selected_port` instead of the simulator.
@@ -176,6 +177,7 @@ impl App {
             monitor: Monitor::initial(false),
             export: None,
             dialog: None,
+            shortcuts_read: false,
             recovery: None,
             selected_port: None,
             on_board: false,
@@ -653,8 +655,10 @@ impl App {
             self.ask_save(true)
         } else if plain(Key::S) {
             self.ask_save(false)
-        } else if let Some(back) = ctx.input(|i| i.key_pressed(Key::F8).then_some(i.modifiers.shift)) {
-            self.next_problem(back)
+        } else if ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F8)) {
+            self.next_problem(true)
+        } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F8)) {
+            self.next_problem(false)
         } else if let Some(back) = along(ctx) {
             self.go_along(back)
         } else if idle && ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F5)) {
@@ -703,17 +707,16 @@ fn along(ctx: &Context) -> Option<bool> {
     pressed(Key::ArrowLeft).then_some(true).or_else(|| pressed(Key::ArrowRight).then_some(false))
 }
 
-/// The same keys for a menu.
-pub fn along_label(ctx: &Context, back: bool) -> &'static str {
-    match (ctx.os().is_mac(), back) {
-        (true, true) => "Ctrl+Left",
-        (true, false) => "Ctrl+Right",
-        (false, true) => "Alt+Left",
-        (false, false) => "Alt+Right",
-    }
-}
-
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
+        // Another program can only have changed the file while its window was in front.
+        if !std::mem::replace(&mut self.shortcuts_read, true) || input.events.contains(&Event::WindowFocused(true))
+        {
+            self.read_shortcuts(ctx);
+        }
+        crate::shortcuts::current(ctx).translate(&mut input.events);
+    }
+
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.language.stop();
         self.monitor.disconnect_physical();

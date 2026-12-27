@@ -5,6 +5,7 @@ use crate::{
     app::{preferences::Preferences, session::Session},
     libraries::{self, Files, Library},
     project::{AGENTS, CIRCUIT, LOCK, Project, SETTINGS, STANDALONE_ANALOG, check_name, is_document},
+    shortcuts,
 };
 use embedded_lab::{
     desktop::Board,
@@ -650,7 +651,7 @@ impl Book {
             Ok(_) => Ok(Some(serde_json::from_str(&read(&path, limit)?)?)),
         }
     }
-    // Only preference and trust writes can discard an interrupted staging file under the book lock.
+    // Only preference, shortcut and trust writes can discard an interrupted staging file under the book lock.
     fn replace_record(&self, tmp: &str, path: &Path, bytes: &[u8]) -> Result<()> {
         let temp = self.0.join(tmp);
         if temp.symlink_metadata().is_ok() {
@@ -686,6 +687,31 @@ impl Book {
         self.replace_record(".rust-preferences.tmp", &path, &serde_json::to_vec(preferences)?)?;
         self.0.sync()?;
         Ok(())
+    }
+    /// The keys that the user chose for commands, as they wrote them.
+    pub fn shortcuts(&self) -> Result<Option<String>> {
+        match read(&self.0.join(shortcuts::FILE), 64 << 10) {
+            Err(_) if !self.has_shortcuts()? => Ok(None),
+            read => read.map(Some),
+        }
+    }
+    fn has_shortcuts(&self) -> Result<bool> {
+        match self.0.join(shortcuts::FILE).symlink_metadata() {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+            meta => Ok(meta.map(|_| true)?),
+        }
+    }
+    pub fn save_shortcuts(&self, text: &str) -> Result<()> {
+        self.replace_record(".rust-shortcuts.tmp", &self.0.join(shortcuts::FILE), text.as_bytes())?;
+        self.0.sync()?;
+        Ok(())
+    }
+    /// Where the file is, for a text editor. The first time it lists every command with its standard keys.
+    pub fn shortcuts_to_edit(&self) -> Result<PathBuf> {
+        if !self.has_shortcuts()? {
+            self.save_shortcuts(&shortcuts::standard_file())?;
+        }
+        Ok(self.location()?.join(shortcuts::FILE))
     }
     /// API keys by provider id that were saved without encryption.
     pub fn plain_keys(&self) -> Result<std::collections::BTreeMap<String, String>> {

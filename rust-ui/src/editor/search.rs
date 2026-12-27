@@ -3,6 +3,7 @@ use super::text::{Lines, Splice, is_word};
 use crate::{
     App, Project,
     libraries::{self, Files},
+    shortcuts::Shortcut,
     theme::*,
 };
 use eframe::egui::{
@@ -363,7 +364,7 @@ impl Search {
                 ui.painter().rect(area, 2., rgb(0x292a2d), BUTTON_BORDER, StrokeKind::Inside);
             }
             paint_search_icon(ui.painter(), r.center(), if lit { INK } else { MUTED });
-            if button.on_hover_text("Find in sketch · Ctrl+F").clicked() {
+            if button.on_hover_text(Shortcut::Find.hint(ui.ctx(), "Find in sketch")).clicked() {
                 self.start(false);
                 ui.ctx().request_repaint();
             }
@@ -468,11 +469,12 @@ impl Search {
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::hover());
         let mut x = row.left();
         let query = &mut self.query;
+        let replace = Shortcut::Replace.hint(ui.ctx(), "Replace");
         let choices = [
             ("Aa", 34., "Match case", &mut query.case, true),
             ("Word", 48., "Whole words only", &mut query.word, true),
             ("Libraries", 84., "Search libraries too", &mut query.libraries, !project.libraries.is_empty()),
-            ("→", 30., "Replace · Ctrl+H", &mut self.replacing, true),
+            ("→", 30., &replace, &mut self.replacing, true),
         ];
         for (label, width, hover, on, shown) in choices {
             if !shown {

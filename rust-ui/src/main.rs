@@ -19,6 +19,7 @@ mod project;
 mod run;
 mod setup;
 mod shell;
+mod shortcuts;
 #[cfg(test)]
 mod tests;
 mod theme;

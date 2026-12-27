@@ -11,6 +11,7 @@ use super::{
 use crate::{
     debugger::{Debugger, panel},
     shell::{item, separator},
+    shortcuts::Shortcut,
     theme::*,
 };
 use eframe::egui::{
@@ -799,6 +800,7 @@ impl Editor {
         let current = marks.file.as_deref().and_then(|file| marks.debugger.line(file));
         let style = Style::of(&page.text, tab);
         let mut hint = None;
+        let stop_here = Shortcut::Breakpoint.hint(ui.ctx(), "Stop here");
         let selections: Vec<_> = page.carets.all().iter().filter(|c| !c.is_empty()).map(Caret::range).collect();
         let selected_word = Some(main.range()).filter(|r| !r.is_empty() && word(&page.text, r.start) == *r);
         let pair = page.view(tab, |v| v.other_bracket()).map(|other| {
@@ -918,7 +920,7 @@ impl Editor {
                 }
             } else if pointed.is_some_and(|(at, _)| over(at)) {
                 numbers.circle_filled(left, 4.6, rgb(0x6b3a40));
-                hint = Some("Stop here · F9");
+                hint = Some(stop_here.as_str());
             }
             if pointed.is_some_and(|(at, clicked)| clicked && over(at)) {
                 self.toggled = Some(line + 1);
@@ -1077,10 +1079,12 @@ impl Editor {
             return;
         };
         let mut tips: Vec<(String, Color32)> = Vec::new();
+        let fix_key = Some(Shortcut::Fix.label(ui.ctx())).filter(|key| !key.is_empty());
+        let fix_key = fix_key.map(|key| key + "  ").unwrap_or_default();
         for problem in &page.problems {
             if problem.range.start <= at && at < problem.range.end.max(problem.range.start + 1) {
                 tips.push((problem.message.clone(), severity_color(problem.severity)));
-                tips.extend(problem.fix.as_ref().map(|fix| (format!("Ctrl+.  {fix}"), MUTED)));
+                tips.extend(problem.fix.as_ref().map(|fix| (format!("{fix_key}{fix}"), MUTED)));
             }
         }
         if marks.debugger.is_stopped()
@@ -1153,28 +1157,28 @@ impl Editor {
             separator(ui);
             let named = name_at(page, head);
             let asks = [
-                ("Go to definition", "F12", Ask::Define { at: head }),
-                ("Find uses", "Shift+F12", Ask::Uses { at: head }),
+                ("Go to definition", Shortcut::Definition, Ask::Define { at: head }),
+                ("Find uses", Shortcut::Uses, Ask::Uses { at: head }),
             ];
             for (label, key, ask) in asks {
-                if item(ui, label, key, named.is_some(), 158.) {
+                if item(ui, label, &key.label(ui.ctx()), named.is_some(), 158.) {
                     self.asks.push(ask);
                 }
             }
-            if item(ui, "Rename…", "F2", named.is_some(), 158.) {
+            if item(ui, "Rename…", &Shortcut::Rename.label(ui.ctx()), named.is_some(), 158.) {
                 self.press(Key::F2, Modifiers::NONE);
             }
             let line = page.lines.range(&page.text, page.lines.of(head));
             let here = |p: &Problem| p.range.start <= line.end && line.start <= p.range.end;
             let fixable = page.problems.iter().any(|p| p.fix.is_some() && here(p));
-            if item(ui, "Fix problem…", "Ctrl+.", fixable, 158.) {
+            if item(ui, "Fix problem…", &Shortcut::Fix.label(ui.ctx()), fixable, 158.) {
                 self.press(Key::Period, Modifiers::COMMAND);
             }
             separator(ui);
-            if item(ui, "Toggle comment", "Ctrl+/", true, 158.) {
+            if item(ui, "Toggle comment", &Shortcut::Comment.label(ui.ctx()), true, 158.) {
                 self.press(Key::Slash, Modifiers::COMMAND);
             }
-            if item(ui, "Format file", "Shift+Alt+F", true, 158.) {
+            if item(ui, "Format file", &Shortcut::Format.label(ui.ctx()), true, 158.) {
                 self.asks.push(Ask::Format);
             }
         });

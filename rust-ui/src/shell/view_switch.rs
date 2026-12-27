@@ -12,9 +12,9 @@ pub enum View {
 
 pub(super) const VIEWS: [(View, &str); 3] =
     [(View::Code, "Code"), (View::Wiring, "Wiring"), (View::Both, "Code and wiring")];
-/// Opens each view. macOS types symbols with Option, which is Alt elsewhere.
-pub(super) const KEYS: [&str; 3] =
-    if cfg!(target_os = "macos") { ["Cmd+1", "Cmd+2", "Cmd+3"] } else { ["Alt+1", "Alt+2", "Alt+3"] };
+/// Opens each view.
+pub(super) const KEYS: [Shortcut; 3] = [Shortcut::ShowCode, Shortcut::ShowWiring, Shortcut::ShowBoth];
+/// macOS types symbols with Option, which is Alt elsewhere.
 pub(crate) const MODIFIER: Modifiers = if cfg!(target_os = "macos") { Modifiers::MAC_CMD } else { Modifiers::ALT };
 const HEIGHT: f32 = 28.;
 /// Leaves room for file tabs or wiring tools when the workspace is narrow.
@@ -186,7 +186,7 @@ impl App {
                 let at = slot.rect.left_center() + vec2(32., 0.);
                 text(&p, at, Align2::LEFT_CENTER, label, 12.5, color);
             }
-            slot.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!("{label} · {keys}"));
+            slot.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(keys.hint(ui.ctx(), label));
         }
         frame.right() - area.left() + 6.
     }

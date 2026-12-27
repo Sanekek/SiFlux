@@ -1,4 +1,4 @@
-use crate::{Result, run::Contacts, theme::*};
+use crate::{Result, run::Contacts, shortcuts::Shortcut, theme::*};
 use eframe::egui::*;
 use embedded_lab::desktop::{Family, Grid, Rows, Sample, Start};
 use serde_json::{Value, json};
@@ -781,7 +781,7 @@ impl Canvas {
 }
 
 impl Canvas {
-    fn hint(&self) -> String {
+    fn hint(&self, ctx: &Context) -> String {
         if !self.error.is_empty() {
             return self.error.clone();
         }
@@ -791,7 +791,11 @@ impl Canvas {
         if let Some(placement) = self.placement.as_ref().filter(|placement| !placement.drag) {
             let value = property(&placement.kind).zip(placement.value.as_ref());
             let value = value.map(|(q, value)| format!(" {}", q.display(&json!({"value":value}))));
-            return format!("{}{}   ·   R to rotate · Esc to stop", placement.kind, value.unwrap_or_default());
+            let rotate = match Shortcut::Rotate.label(ctx) {
+                key if key.is_empty() => key,
+                key => format!("{key} to rotate · "),
+            };
+            return format!("{}{}   ·   {rotate}Esc to stop", placement.kind, value.unwrap_or_default());
         }
         if let Some(pin) = &self.pending {
             let mut message = format!("From {}   ·   Choose another pin", called(&self.info, pin));
@@ -948,7 +952,7 @@ impl Canvas {
     }
     // Keep wire targets stationary. Move the note away from the pointer instead of resizing the board.
     fn context_note(&self, ui: &Ui, p: &Painter, bounds: Rect) {
-        let hint = self.hint();
+        let hint = self.hint(ui.ctx());
         if hint.is_empty() {
             return;
         }
@@ -1218,11 +1222,12 @@ impl Canvas {
                 }
                 separator(ui);
             }
+            let rotate = Shortcut::Rotate.label(ui.ctx());
             for (label, key, command) in [
                 ("Cut", "Ctrl+X", Command::Cut),
                 ("Copy", "Ctrl+C", Command::Copy),
                 ("Paste", "Ctrl+V", Command::Paste),
-                ("Rotate", "R", Command::Rotate),
+                ("Rotate", &rotate, Command::Rotate),
                 ("Delete", "Delete", Command::Delete),
                 ("Undo", "Ctrl+Z", Command::Undo),
                 ("Redo", "Ctrl+Shift+Z", Command::Redo),

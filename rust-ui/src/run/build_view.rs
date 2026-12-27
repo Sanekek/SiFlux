@@ -3,6 +3,7 @@ use super::{
     controls::{copy_icon, quiet},
     *,
 };
+use crate::shortcuts::Shortcut;
 use std::fmt::Write;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -271,17 +272,21 @@ pub(crate) fn progress_banner(
 
 fn show_idle(ui: &mut Ui, wiring: bool) {
     if wiring {
-        ui.weak("Drag a part from the library, click two pins to wire. F5 runs supported digital circuits.");
+        ui.weak("Drag a part from the library, click two pins to wire. Run starts supported digital circuits.");
         return;
     }
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 12.;
         for (key, desc) in [
-            ("Ctrl+B", "Build sketch"),
-            ("F5", "Run live"),
-            ("Ctrl+U", "Program for the board"),
-            ("Shift+F5", "Check"),
+            (Shortcut::Build, "Build sketch"),
+            (Shortcut::Run, "Run live"),
+            (Shortcut::Upload, "Program for the board"),
+            (Shortcut::Check, "Check"),
         ] {
+            let key = key.label(ui.ctx());
+            if key.is_empty() {
+                continue;
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.;
                 Frame::NONE

@@ -12,6 +12,7 @@ pub(crate) mod view_switch;
 use crate::{
     App, Dialog, FileClipboard, Project,
     run::{CIRCUIT, CircuitTab},
+    shortcuts::Shortcut,
     theme::*,
 };
 pub(crate) use access::app_icon;
@@ -59,7 +60,10 @@ pub(crate) fn item(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool, colu
     };
     let at = r.left_center() + vec2(18., 0.);
     text(ui.painter(), at, Align2::LEFT_CENTER, label, 13., color);
-    text(ui.painter(), r.left_center() + vec2(column, 0.), Align2::LEFT_CENTER, shortcut, 13., color);
+    // Long keys that the user chose end at the edge.
+    let keys = ui.painter().layout_no_wrap(shortcut.into(), FontId::monospace(13.), color);
+    let column = column.min(r.width() - keys.size().x - 8.);
+    ui.painter().galley(r.left_center() + vec2(column, -keys.size().y / 2.), keys, color);
     if enabled && res.clicked() {
         ui.close();
         true
@@ -506,7 +510,9 @@ impl App {
         let r = ui.max_rect();
         if self.active.is_empty() {
             let button = Rect::from_center_size(r.center(), r.size().min(vec2(300., 32.)));
-            if flat(ui, button, "Open a project file    Ctrl+Shift+E", false).clicked() {
+            if flat(ui, button, &format!("Open a project file    {}", Shortcut::Files.label(ui.ctx())), false)
+                .clicked()
+            {
                 self.panes.files();
             }
             return;

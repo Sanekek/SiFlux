@@ -1,0 +1,131 @@
+use super::*;
+
+const PLAIN: Modifiers = Modifiers::NONE;
+
+fn ctrl() -> Modifiers {
+    Shortcut::Save.standard().modifiers
+}
+fn press(key: Key, modifiers: Modifiers) -> Event {
+    Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+}
+fn after(file: &str, mut events: Vec<Event>) -> Vec<Event> {
+    let shortcuts = Shortcuts::read(file);
+    assert_eq!(shortcuts.problems, Vec::<String>::new());
+    shortcuts.translate(&mut events);
+    // Which key it was no longer matters.
+    for event in &mut events {
+        if let Event::Key { physical_key, .. } = event {
+            *physical_key = None;
+        }
+    }
+    events
+}
+
+#[test]
+fn the_file_lists_every_command_with_its_standard_keys() {
+    let file = standard_file();
+    let read = Shortcuts::read(&file);
+    assert!(read.is_standard(), "{read:?}");
+    // Windows line ends and the mark that some editors put first.
+    assert!(Shortcuts::read(&format!("\u{feff}{}", file.replace('\n', "\r\n"))).is_standard());
+    assert!(Shortcuts::read("").is_standard());
+    for (n, command) in COMMANDS.iter().enumerate() {
+        assert!(file.contains(&format!("\n{} = {}\n", command.name, command.keys)));
+        assert_eq!(STANDARD[n].to_string(), command.keys);
+        assert!(!command.name.contains('=') && !command.name.starts_with('#'));
+        let same = |other: &&Command| other.name.eq_ignore_ascii_case(command.name) || other.keys == command.keys;
+        assert_eq!(COMMANDS.iter().filter(same).count(), 1, "{}", command.name);
+    }
+}
+
+#[test]
+fn other_keys_do_the_same_and_the_standard_ones_nothing() {
+    let file = "save = ctrl + j\nBuild=Alt+B\nSearch parts = P\nPause = ";
+    let save = Shortcut::Save.standard();
+    assert_eq!(after(file, vec![press(Key::J, ctrl())]), [press(Key::S, save.modifiers)]);
+    assert_eq!(after(file, vec![press(Key::S, ctrl()), press(Key::F6, PLAIN)]), []);
+    // Alt also types the letter. Without Alt that is what the user wants.
+    let typed = |text: &str| Event::Text(text.into());
+    assert_eq!(after(file, vec![press(Key::B, Modifiers::ALT), typed("b")]), [press(Key::B, ctrl())]);
+    let search = vec![press(Key::P, PLAIN), typed("p"), press(Key::A, PLAIN), typed("a")];
+    assert_eq!(after(file, search), [press(Key::A, PLAIN), typed("p"), typed("a")]);
+    // Everything else stays, also with one more key held.
+    let others = vec![press(Key::J, ctrl() | Modifiers::SHIFT), press(Key::O, ctrl()), press(Key::Enter, PLAIN)];
+    assert_eq!(after(file, others.clone()), others);
+}
+
+#[test]
+fn two_commands_can_swap_their_keys() {
+    let events = vec![press(Key::F5, PLAIN), press(Key::F9, PLAIN)];
+    let swapped = after("Run or resume = F9\nBreakpoint = F5", events);
+    assert_eq!(swapped, [press(Key::F9, PLAIN), press(Key::F5, PLAIN)]);
+}
+
+#[test]
+fn a_key_with_shift_is_known_by_its_place() {
+    let mut events = vec![Event::Key {
+        key: Key::Exclamationmark,
+        physical_key: Some(Key::Num1),
+        pressed: true,
+        repeat: false,
+        modifiers: ctrl() | Modifiers::SHIFT,
+    }];
+    Shortcuts::read("Build = Ctrl+Shift+1").translate(&mut events);
+    assert!(matches!(events[..], [Event::Key { key: Key::B, .. }]), "{events:?}");
+    // A letter is where the keyboard layout has it.
+    let mut events = vec![Event::Key {
+        key: Key::A,
+        physical_key: Some(Key::Q),
+        pressed: true,
+        repeat: false,
+        modifiers: ctrl() | Modifiers::SHIFT,
+    }];
+    Shortcuts::read("Build = Ctrl+Shift+Q").translate(&mut events);
+    assert!(matches!(events[..], [Event::Key { key: Key::A, .. }]), "{events:?}");
+}
+
+#[test]
+fn keys_can_be_symbols() {
+    for (text, key) in
+        [("Ctrl++", Key::Plus), ("Ctrl+=", Key::Equals), ("Ctrl+-", Key::Minus), ("Ctrl+'", Key::Quote)]
+    {
+        let keys = Keys::parse(text).unwrap();
+        assert_eq!((keys.key, keys.to_string().as_str()), (key, text));
+        assert!(Shortcuts::read(&format!("Build = {text}")).problems.is_empty());
+    }
+    assert_eq!(Keys::parse("ctrl+pagedown").unwrap().key, Key::PageDown);
+}
+
+#[test]
+fn a_mistake_keeps_the_standard_keys_and_says_what_to_do() {
+    for (line, problem) in [
+        ("Save", "Line 1: write a command, = and its keys."),
+        ("Sve = Ctrl+J", "Line 1: there is no command “Sve”."),
+        ("Save = Ctrl+Hello", "Line 1: there is no key “Hello”."),
+        ("Save = Strg+J", "Line 1: “Strg” is not a key to hold. Use "),
+        ("Save = Ctrl+", "Line 1: “+” needs a key after it."),
+        ("Save = J", "Line 1: J is for typing. Add "),
+        ("Save = Shift+J", "Line 1: Shift+J is for typing. Add "),
+        ("Save = Alt+Enter", "Line 1: Alt+Enter always does the same. Choose other keys."),
+        ("Rotate a part = Tab", "Line 1: Tab always does the same. Choose other keys."),
+        ("Save = Ctrl+K\nsave = Ctrl+J", "Line 2: “save” is there twice. Remove one."),
+    ] {
+        let read = Shortcuts::read(line);
+        assert!(matches!(&read.problems[..], [only] if only.starts_with(problem)), "{line}: {:?}", read.problems);
+        assert_eq!(read.keys(Shortcut::Rotate), Some(Shortcut::Rotate.standard()));
+    }
+    let copy = if MAC { "Cmd+C" } else { "Ctrl+C" };
+    assert_eq!(Shortcuts::read(&format!("Build = {copy}")).problems.len(), 1);
+}
+
+#[test]
+fn keys_belong_to_one_command() {
+    // The one that was changed keeps them.
+    let read = Shortcuts::read("New sketch = Ctrl+N\nSave = Ctrl+N");
+    assert_eq!(read.problems, ["“Save” and “New sketch” both have Ctrl+N. Change one of them."]);
+    assert_eq!(read.keys(Shortcut::NewSketch), None);
+    assert_eq!(read.keys(Shortcut::Save), Some(Shortcut::NewSketch.standard()));
+    let read = Shortcuts::read("Save = Ctrl+J\nBuild = Ctrl+J");
+    assert_eq!(read.problems.len(), 1);
+    assert!(read.keys(Shortcut::Save).is_some() && read.keys(Shortcut::Build).is_none());
+}

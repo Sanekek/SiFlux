@@ -186,7 +186,9 @@ pub fn possible(project: &Project, board: Board) -> Result<()> {
         return Err("SiFlux cannot upload to this board. Build the sketch and save its program.".into());
     }
     if project.standalone_only() {
-        return Err("SiFlux cannot check this sketch in the simulator. Upload it yourself with Ctrl+U.".into());
+        return Err(
+            "SiFlux cannot check this sketch in the simulator. Upload it yourself with the Upload button.".into(),
+        );
     }
     Ok(())
 }

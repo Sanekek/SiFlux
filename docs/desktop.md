@@ -41,6 +41,11 @@ opens the pin inspector, and the debugger opens when it starts or stops at a lin
 
 ## Shortcuts
 
+These are the standard keys. **Help → Keyboard shortcuts** shows the ones in use. **Change keys…** there
+opens `shortcuts.txt` from your SiFlux folder in a text editor, with a line for each command, such as
+`Save = Ctrl+Alt+S`. Save the file and return to SiFlux to use it. **Reset** brings the standard keys back.
+Keys that belong to typing or the clipboard, such as Enter or Ctrl+C, stay as they are.
+
 | Keys | Action |
 | --- | --- |
 | Ctrl+N, Ctrl+Alt+N, Ctrl+Shift+N | New sketch, circuit, RGB example |

@@ -389,7 +389,7 @@ impl Monitor {
                 }
                 None if board_hint.is_some() => board_hint.as_deref(),
                 None if board.is_some_and(|board| !can_simulate(board.id)) => Some("No simulator for this board"),
-                None => Some("Press F5 to send messages"),
+                None => Some("Press Run to send messages"),
                 Some(_) if self.contacts.paused => Some("Resume to send"),
                 Some(_) if self.contacts.stop || self.contacts.restart => Some("Simulation stopping"),
                 Some(op) => match op.uart_status() {

@@ -139,7 +139,7 @@ impl Picker {
             ui.add(Label::new(RichText::new(location).color(MUTED)).truncate());
         });
         if copy {
-            ui.colored_label(MUTED, "Ctrl+S saves a copy in your sketchbook. The original stays here.");
+            ui.colored_label(MUTED, "Save puts a copy in your sketchbook. The original stays here.");
         }
         let current = (app.saved && !copy).then_some(app.project.name.as_str());
         let (selection, activate, count) = sketches.show(ui, current, focus, copy);

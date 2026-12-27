@@ -7,7 +7,9 @@ use crate::{
         uploads::Asker,
     },
     shell::app_icon,
-    theme::{self, AMBER, ChatIcon, GREEN, INK, MUTED, dialog_button, dialog_header, paint_chat_icon},
+    theme::{
+        self, AMBER, ChatIcon, GREEN, INK, MUTED, dialog_button, dialog_close, dialog_header, paint_chat_icon,
+    },
 };
 use eframe::egui::*;
 use embedded_lab::platform::linux_only;
@@ -16,7 +18,7 @@ use embedded_lab::platform::linux_only;
 pub struct External {
     copied: bool,
     error: String,
-    /// Preferences that are not applied yet, shown again afterwards.
+    /// Preferences, shown again afterwards.
     pub back: Option<Box<Dialog>>,
 }
 
@@ -200,25 +202,19 @@ impl App {
         );
         let title = Rect::from_min_size(header.min, vec2(140., header.height()));
         ui.interact(title, ui.id().with("about"), Sense::hover()).on_hover_text(ABOUT);
-        let middle = |right: f32, width: f32| {
-            Rect::from_center_size(header.right_center() - vec2(right, 0.), vec2(width, 24.))
-        };
+        let switch = Rect::from_center_size(header.right_center() - vec2(56., 0.), vec2(30., 24.));
         ui.add_enabled_ui(available, |ui| {
             let mut hint = "Let external apps connect".to_owned();
             if let Some(path) = self.bridge.path() {
                 hint += &format!("\nListening at {}", path.display());
             }
             let on = self.bridge.enabled;
-            if theme::switch(ui, middle(56., 30.), "Let external apps connect", on).on_hover_text(hint).clicked() {
+            if theme::switch(ui, switch, "Let external apps connect", on).on_hover_text(hint).clicked() {
                 self.switch_external_apps(state, !on);
             }
         });
         let hint = if state.back.is_some() { "Back to Preferences" } else { "Close" };
-        let close = ui.interact(middle(20., 24.), ui.id().with("close"), Sense::click());
-        close.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, hint));
-        let color = if close.hovered() || close.has_focus() { INK } else { MUTED };
-        theme::text(ui.painter(), close.rect.center(), Align2::CENTER_CENTER, "×", 16., color);
-        close.on_hover_text(hint).clicked()
+        dialog_close(ui, header, hint).clicked()
     }
 
     fn switch_external_apps(&mut self, state: &mut External, on: bool) {

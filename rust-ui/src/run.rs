@@ -569,9 +569,9 @@ impl Monitor {
         out.show = true;
         out.baud = 9600;
         out.data = if wiring {
-            "Drag a part from the library. Click two pins to wire them. Esc cancels.\nThe switch above opens the code. Circuit shows voltages, currents and limits without a sketch. F5 runs supported digital circuits."
+            "Drag a part from the library. Click two pins to wire them. Esc cancels.\nThe switch above opens the code. Circuit shows voltages, currents and limits without a sketch. Run starts supported digital circuits."
         } else {
-            "Ctrl+B      Compile for the selected board.\nF5          Run a live interactive simulation with the Serial monitor.\nShift+F5    Check AVR D13 or supported ESP GPIO13 registers over four virtual seconds."
+            "Build          Compile for the selected board.\nRun            Run a live interactive simulation with the Serial monitor.\nRun & Check    Check AVR D13 or supported ESP GPIO13 registers over four virtual seconds."
         }.into();
         out
     }

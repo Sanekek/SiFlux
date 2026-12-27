@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::dialogs::Then;
+use crate::{app::dialogs::Then, shortcuts::Shortcut};
 
 #[test]
 fn picker_filters_scrolls_and_opens_from_the_keyboard() {
@@ -273,4 +273,87 @@ fn saving_shows_the_place_and_says_when_a_name_is_taken() {
     dialog_click(&mut app, &ctx, "Save");
     assert!(app.dialog.is_none() && app.saved && app.project.name == "Lamp-2");
     assert_eq!(app.book.open("Lamp-2").unwrap().files["second.ino"], "// second");
+}
+
+/// A frame as the window system asks for it.
+fn whole_frame(app: &mut App, ctx: &Context, events: Vec<Event>) -> String {
+    let mut input = RawInput { events, ..Default::default() };
+    eframe::App::raw_input_hook(app, ctx, &mut input);
+    let _ = ctx.run(input.take(), |ctx| {
+        if app.dialog.is_none() {
+            app.shortcuts(ctx);
+        }
+    });
+    dialog_labels(app, ctx)
+}
+
+#[test]
+fn shortcuts_follow_their_file() {
+    let (fixture, mut app, ctx) = desktop();
+    let file = fixture.root().join("shortcuts.txt");
+    let ctrl = Shortcut::GoToFile.standard().modifiers;
+    let palette = |app: &mut App, name| {
+        whole_frame(app, &ctx, vec![key(name, ctrl)]);
+        app.palette.take().is_some()
+    };
+    assert!(palette(&mut app, Key::P) && !palette(&mut app, Key::J));
+    app.dialog = Some(Dialog::Shortcuts(Default::default()));
+    let shown = dialog_labels(&mut app, &ctx);
+    for text in ["General", "Go to a file", "Ctrl+P", "Wiring", "Space+drag", "Change keys…", "Reset"] {
+        assert!(shown.contains(text), "{text}: {shown}");
+    }
+    // Nothing differs yet.
+    dialog_click(&mut app, &ctx, "Reset");
+    assert!(!file.exists());
+
+    // The first time it gets a file that lists everything.
+    assert_eq!(app.book.shortcuts_to_edit().unwrap(), app.book.location().unwrap().join("shortcuts.txt"));
+    assert_private(&file);
+    let mine = "Go to a file = Ctrl+J\nSave = Ctrl+Hello";
+    fs::write(&file, mine).unwrap();
+    assert_eq!(app.book.shortcuts_to_edit().map(|_| fs::read_to_string(&file).unwrap()).unwrap(), mine);
+    let shown = whole_frame(&mut app, &ctx, vec![Event::WindowFocused(true)]);
+    assert!(shown.contains("Ctrl+J") && !shown.contains("Ctrl+P"), "{shown}");
+    assert!(shown.contains("Line 2: there is no key “Hello”."), "{shown}");
+    app.dialog = None;
+    assert!(palette(&mut app, Key::J) && !palette(&mut app, Key::P));
+
+    app.dialog = Some(Dialog::Shortcuts(Default::default()));
+    dialog_click(&mut app, &ctx, "Reset");
+    assert_eq!(fs::read_to_string(&file).unwrap(), crate::shortcuts::standard_file());
+    let shown = dialog_labels(&mut app, &ctx);
+    assert!(shown.contains("Ctrl+P") && !shown.contains("Hello") && !shown.contains("Ctrl+J"), "{shown}");
+    dialog_click(&mut app, &ctx, "Undo reset");
+    assert_eq!(fs::read_to_string(&file).unwrap(), mine);
+    assert!(dialog_labels(&mut app, &ctx).contains("Ctrl+J"));
+
+    // An edit after the reset is not lost to Undo.
+    dialog_click(&mut app, &ctx, "Reset");
+    fs::write(&file, "Save = Ctrl+K").unwrap();
+    let shown = whole_frame(&mut app, &ctx, vec![Event::WindowFocused(true)]);
+    assert!(shown.contains("Ctrl+K") && !shown.contains("Undo reset"), "{shown}");
+}
+
+#[test]
+fn a_shortcut_file_that_cannot_be_read_leaves_the_standard_keys() {
+    let (fixture, mut app, ctx) = desktop();
+    let file = fixture.root().join("shortcuts.txt");
+    app.book.save_shortcuts(&"# long\n".repeat(20_000)).unwrap();
+    app.notice = "Something important".into();
+    whole_frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.notice, "Something important");
+    app.book.save_shortcuts("Save").unwrap();
+    app.notice = "Ready".into();
+    whole_frame(&mut app, &ctx, vec![Event::WindowFocused(true)]);
+    app.book.save_shortcuts(&"# long\n".repeat(20_000)).unwrap();
+    whole_frame(&mut app, &ctx, vec![Event::WindowFocused(true)]);
+    assert_eq!(app.notice, "shortcuts.txt has a mistake. See Help → Keyboard shortcuts.");
+    app.dialog = Some(Dialog::Shortcuts(Default::default()));
+    let shown = dialog_labels(&mut app, &ctx);
+    assert!(shown.contains("SiFlux can't read shortcuts.txt") && shown.contains("Ctrl+P"), "{shown}");
+    // A reset replaces it. Nothing readable was there to bring back.
+    dialog_click(&mut app, &ctx, "Reset");
+    assert_eq!(fs::read_to_string(&file).unwrap(), crate::shortcuts::standard_file());
+    let shown = dialog_labels(&mut app, &ctx);
+    assert!(!shown.contains("can't read") && !shown.contains("Undo reset"), "{shown}");
 }

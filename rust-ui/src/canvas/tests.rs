@@ -55,7 +55,7 @@ fn gpio_hints_explain_pulls_polarity_and_input_only_pins() {
         "properties":{"r":{"ohms":330},"led":{"color":"red"}},
         "wires":[["uno.GPIO34","r.1"],["r.2","led.A"],["led.K","uno.GND"]]
     });
-    let hint = Canvas::load(&invalid).unwrap().hint();
+    let hint = Canvas::load(&invalid).unwrap().hint(&Context::default());
     assert!(hint.contains("ESP32 Dev Module (esp32)") && hint.contains("GPIO34 is input only"), "{hint}");
     assert!(hint.contains("Fix") && hint.contains("output-capable"), "{hint}");
 }

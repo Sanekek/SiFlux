@@ -84,7 +84,7 @@ fn every_menu_entry_is_a_command() {
     // Commands that open something, and a press outside.
     open(&mut app, &ctx, true, "preferences");
     press(&mut app, &ctx, Key::Enter);
-    assert!(matches!(app.dialog, Some(Dialog::Preferences { .. })));
+    assert!(matches!(app.dialog, Some(Dialog::Preferences(_))));
     app.dialog = None;
     open(&mut app, &ctx, true, "");
     click(&mut app, &ctx, pos2(30., 700.));

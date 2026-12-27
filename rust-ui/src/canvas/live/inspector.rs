@@ -1068,7 +1068,7 @@ impl Canvas {
                         );
                     }
                 } else if self.info["interactive"].is_object() && !self.standalone_only {
-                    ui.label(RichText::new("F5 to simulate").size(11.).color(DIM));
+                    ui.label(RichText::new("Press Run to simulate").size(11.).color(DIM));
                 }
             }
         });

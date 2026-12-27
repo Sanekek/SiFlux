@@ -22,72 +22,15 @@ pub(super) const MENUS: [Menu; 6] = [
 ];
 
 /// Commands of the editor, by the keys that do the same.
-pub(super) const CODE_KEYS: [(&str, &str, Key, Modifiers); 7] = [
-    ("Toggle comment", "Ctrl+/", Key::Slash, Modifiers::COMMAND),
-    ("Format file", "Shift+Alt+F", Key::F, Modifiers { alt: true, shift: true, ..Modifiers::NONE }),
-    ("Go to definition", "F12", Key::F12, Modifiers::NONE),
-    ("Find uses", "Shift+F12", Key::F12, Modifiers::SHIFT),
-    ("Rename…", "F2", Key::F2, Modifiers::NONE),
-    ("Fix problem…", "Ctrl+.", Key::Period, Modifiers::COMMAND),
-    ("Select next occurrence", "Ctrl+D", Key::D, Modifiers::COMMAND),
+pub(super) const CODE_KEYS: [(&str, Shortcut); 7] = [
+    ("Toggle comment", Shortcut::Comment),
+    ("Format file", Shortcut::Format),
+    ("Go to definition", Shortcut::Definition),
+    ("Find uses", Shortcut::Uses),
+    ("Rename…", Shortcut::Rename),
+    ("Fix problem…", Shortcut::Fix),
+    ("Select next occurrence", Shortcut::NextOccurrence),
 ];
-
-/// What SiFlux is, who owns it and its license, with a note about the assistant.
-macro_rules! about {
-    ($assistant:literal) => {
-        concat!(
-            "Rust desktop preview · Arduino sketch editor with AVR and experimental ESP32 sketch simulation.\n",
-            "Review all sources before approving a build. ",
-            "Uploads to real boards work on Linux. Those for ESP8266 only had a simulated board so far.",
-            $assistant,
-            "\n\nCopyright (C) 2026 Shtaruolis Oleksandr\n",
-            "Free software under the GNU GPL, version 3 or later. You may share and change it under those terms. ",
-            "It comes without any warranty."
-        )
-    };
-}
-
-/// Everything that has a key, in groups.
-const SHORTCUTS: &str = "\
-Ctrl+N   New sketch
-Ctrl+Alt+N   New circuit
-Ctrl+O   Open
-Ctrl+S   Save
-Ctrl+P   Go to a file
-Ctrl+Shift+P   Find a command
-Ctrl+Shift+E   Files
-Alt+1, Alt+2, Alt+3   Code, wiring, both (Cmd on macOS)
-Ctrl+Tab   Next tab
-Alt+Left, Alt+Right   Back and forward (Ctrl on macOS)
-
-Ctrl+F, Ctrl+H   Find, replace
-F3   Next match
-Ctrl+G   Go to a line
-F8   Next error
-F12, Shift+F12   Definition, uses
-F2   Rename
-Ctrl+.   Fix a problem
-Ctrl+Space   Complete
-Shift+Alt+F   Format
-Ctrl+/   Comment
-Tab, Shift+Tab   Indent, outdent
-Alt+Up, Alt+Down   Move lines
-Ctrl+Shift+K   Delete lines
-Ctrl+D   Select the next occurrence
-Ctrl+Alt+Up, Ctrl+Alt+Down   Another caret
-Ctrl+wheel   Text size
-
-Ctrl+B   Build
-Ctrl+U   Upload to a board
-F5, F6   Run or resume, pause
-Shift+F5   Run & Check
-F9   Breakpoint
-F10, F11, Shift+F11   Step over, into, out
-Esc   Cancel a build, drag or wire, put a part down
-
-A   Search the parts beside the wiring
-R   Rotate a part
-Space+drag   Pan the wiring";
 
 pub(super) fn menu(ui: &mut Ui, name: &str, width: f32, column: f32, content: impl FnOnce(&mut Ui, MenuItem<'_>)) {
     let res = ui.button(name);
@@ -166,27 +109,27 @@ impl App {
     fn file_menu(&mut self, ui: &mut Ui, item: MenuItem) {
         let idle = !self.monitor.busy();
         let source = !self.wiring && !self.active.is_empty();
-        if item(ui, "New sketch", "Ctrl+N", idle) {
+        if item(ui, "New sketch", &Shortcut::NewSketch.label(ui.ctx()), idle) {
             self.new_project("Sketch")
         }
-        if item(ui, "New circuit", "", idle) {
+        if item(ui, "New circuit", &Shortcut::NewCircuit.label(ui.ctx()), idle) {
             self.new_project("Circuit")
         }
-        if item(ui, "Open…", "Ctrl+O", idle) {
+        if item(ui, "Open…", &Shortcut::Open.label(ui.ctx()), idle) {
             self.open_menu()
         }
         separator(ui);
-        if item(ui, "Save", "Ctrl+S", true) {
+        if item(ui, "Save", &Shortcut::Save.label(ui.ctx()), true) {
             self.ask_save(false)
         }
-        if item(ui, "Save as…", "Ctrl+Shift+S", true) {
+        if item(ui, "Save as…", &Shortcut::SaveAs.label(ui.ctx()), true) {
             self.ask_save(true)
         }
         separator(ui);
-        if item(ui, "Close tab", "Ctrl+W", source) {
+        if item(ui, "Close tab", &Shortcut::CloseTab.label(ui.ctx()), source) {
             self.close_tab()
         }
-        if item(ui, "Quit", "Ctrl+Q", true) {
+        if item(ui, "Quit", &Shortcut::Quit.label(ui.ctx()), true) {
             self.quit(ui.ctx())
         }
     }
@@ -233,27 +176,29 @@ impl App {
         }
         separator(ui);
         let active = !self.active.is_empty();
-        if item(ui, "Find in sketch", "Ctrl+F", active) {
+        if item(ui, "Find in sketch", &Shortcut::Find.label(ui.ctx()), active) {
             self.wiring = false;
             self.editor.search.start(false);
         }
-        if item(ui, "Replace…", "Ctrl+H", active) {
+        if item(ui, "Replace…", &Shortcut::Replace.label(ui.ctx()), active) {
             self.wiring = false;
             self.editor.search.start_replacing();
         }
-        for (label, key, back) in [("Find next", "F3", false), ("Find previous", "Shift+F3", true)] {
-            if item(ui, label, key, source) {
+        for (label, key, back) in
+            [("Find next", Shortcut::NextMatch, false), ("Find previous", Shortcut::PreviousMatch, true)]
+        {
+            if item(ui, label, &key.label(ui.ctx()), source) {
                 self.editor.search.again = Some(back);
             }
         }
-        if item(ui, "Go to line…", "Ctrl+G", active) {
+        if item(ui, "Go to line…", &Shortcut::GoToLine.label(ui.ctx()), active) {
             self.wiring = false;
             self.editor.search.start(true);
         }
         separator(ui);
-        for (label, keys, key, modifiers) in CODE_KEYS {
-            if item(ui, label, keys, source && crate::editor::syntax::is_code(&self.active)) {
-                self.editor.press(key, modifiers);
+        for (label, shortcut) in CODE_KEYS {
+            if item(ui, label, &shortcut.label(ui.ctx()), source && crate::editor::syntax::is_code(&self.active)) {
+                self.editor.press_for(shortcut);
             }
         }
         if !self.ai_disabled {
@@ -267,13 +212,7 @@ impl App {
         }
         separator(ui);
         if item(ui, "Preferences…", "", true) {
-            self.dialog = Some(Dialog::Preferences {
-                dev: self.dev,
-                ai_disabled: self.ai_disabled,
-                save_chats: self.save_chats,
-                hides_secrets: self.agent.hides_secrets(),
-                confirm_hardware: self.confirm_hardware,
-            });
+            self.dialog = Some(Dialog::Preferences(Default::default()));
         }
     }
     fn view_menu(&mut self, ui: &mut Ui, item: MenuItem) {
@@ -287,32 +226,35 @@ impl App {
         }
         separator(ui);
         for ((view, name), keys) in view_switch::VIEWS.into_iter().zip(view_switch::KEYS) {
-            if item(ui, name, keys, self.project.graph.is_some()) {
+            if item(ui, name, &keys.label(ui.ctx()), self.project.graph.is_some()) {
                 self.open_view(view);
             }
         }
-        if item(ui, "Go to file…", "Ctrl+P", true) {
+        if item(ui, "Go to file…", &Shortcut::GoToFile.label(ui.ctx()), true) {
             self.palette = Some(Palette::new(false));
         }
-        if item(ui, "Find a command…", "Ctrl+Shift+P", true) {
+        if item(ui, "Find a command…", &Shortcut::FindCommand.label(ui.ctx()), true) {
             self.palette = Some(Palette::new(true));
         }
-        if item(ui, "Files", "Ctrl+Shift+E", true) {
+        if item(ui, "Files", &Shortcut::Files.label(ui.ctx()), true) {
             self.panes.files()
         }
-        if item(ui, "Libraries", "Ctrl+Shift+I", true) {
+        if item(ui, "Libraries", &Shortcut::Libraries.label(ui.ctx()), true) {
             self.open_libraries(None);
         }
-        if item(ui, "Next error", "F8", true) {
+        if item(ui, "Next error", &Shortcut::NextError.label(ui.ctx()), true) {
             self.next_problem(false)
         }
-        for (name, back) in [("Go back", true), ("Go forward", false)] {
-            if item(ui, name, crate::app::along_label(ui.ctx(), back), true) {
+        for (name, key, back) in [("Go back", Shortcut::GoBack, true), ("Go forward", Shortcut::GoForward, false)]
+        {
+            if item(ui, name, &key.label(ui.ctx()), true) {
                 self.go_along(back)
             }
         }
-        for (name, key, back) in [("Next tab", "Ctrl+Tab", false), ("Previous tab", "Ctrl+Shift+Tab", true)] {
-            if item(ui, name, key, !self.panes.tabs.is_empty()) {
+        for (name, key, back) in
+            [("Next tab", Shortcut::NextTab, false), ("Previous tab", Shortcut::PreviousTab, true)]
+        {
+            if item(ui, name, &key.label(ui.ctx()), !self.panes.tabs.is_empty()) {
                 self.cycle(back)
             }
         }
@@ -356,46 +298,47 @@ impl App {
             }
         }
         let simulates = embedded_lab::desktop::can_simulate(self.board().id);
-        if item(ui, "Build", "Ctrl+B", idle) {
+        if item(ui, "Build", &Shortcut::Build.label(ui.ctx()), idle) {
             self.ask_build(ui.ctx(), false)
         }
         let uploads = !self.saves_program();
-        if uploads && item(ui, "Upload…", "Ctrl+U", idle && self.agent.ready()) {
+        if uploads && item(ui, "Upload…", &Shortcut::Upload.label(ui.ctx()), idle && self.agent.ready()) {
             self.on_board = true;
             self.ask_upload(ui.ctx())
         }
-        let key = if uploads { "" } else { "Ctrl+U" };
-        if self.board().family() == Family::Added && item(ui, "Save program…", key, idle && self.agent.ready()) {
+        let key = if uploads { String::new() } else { Shortcut::Upload.label(ui.ctx()) };
+        if self.board().family() == Family::Added && item(ui, "Save program…", &key, idle && self.agent.ready())
+        {
             self.ask_program(ui.ctx())
         }
-        if item(ui, "Run", "F5", idle && simulates) {
+        if item(ui, "Run", &Shortcut::Run.label(ui.ctx()), idle && simulates) {
             self.use_simulator();
             self.ask_build_live(ui.ctx())
         }
-        if item(ui, "Run & Check", "Shift+F5", idle && simulates) {
+        if item(ui, "Run & Check", &Shortcut::Check.label(ui.ctx()), idle && simulates) {
             self.use_simulator();
             self.ask_build(ui.ctx(), true)
         }
         separator(ui);
         let live = self.monitor.sample.ready;
         if live && self.monitor.contacts.paused {
-            if item(ui, "Resume", "F5", true) {
+            if item(ui, "Resume", &Shortcut::Run.label(ui.ctx()), true) {
                 self.monitor.contacts.paused = false;
             }
-        } else if item(ui, "Pause", "F6", live) {
+        } else if item(ui, "Pause", &Shortcut::Pause.label(ui.ctx()), live) {
             self.monitor.contacts.paused = true;
         }
         let stopped = self.debugger.is_stopped();
         for (label, key, step) in [
-            ("Step over", "F10", Step::Over),
-            ("Step into", "F11", Step::Into),
-            ("Step out", "Shift+F11", Step::Out),
+            ("Step over", Shortcut::StepOver, Step::Over),
+            ("Step into", Shortcut::StepInto, Step::Into),
+            ("Step out", Shortcut::StepOut, Step::Out),
         ] {
-            if item(ui, label, key, stopped || idle && step != Step::Out) {
+            if item(ui, label, &key.label(ui.ctx()), stopped || idle && step != Step::Out) {
                 if stopped { self.step(step) } else { self.ask_debug(ui.ctx(), Some(step)) }
             }
         }
-        if item(ui, "Toggle breakpoint", "F9", source) {
+        if item(ui, "Toggle breakpoint", &Shortcut::Breakpoint.label(ui.ctx()), source) {
             self.toggle_breakpoint_here();
         }
         separator(ui);
@@ -459,21 +402,19 @@ impl App {
             .chain(crate::project::GPIO_EXAMPLES.iter().map(|&(kind, label)| (label, kind)))
             .chain(crate::project::ESP_ANALOG_EXAMPLES.iter().map(|&(kind, label)| (label, kind)))
         {
-            if item(ui, label, if kind == "RGB" { "Ctrl+Shift+N" } else { "" }, idle) {
+            let key = if kind == "RGB" { Shortcut::NewRgb.label(ui.ctx()) } else { String::new() };
+            if item(ui, label, &key, idle) {
                 self.new_project(kind)
             }
         }
     }
     fn help_menu(&mut self, ui: &mut Ui, item: MenuItem) {
         if item(ui, "Keyboard shortcuts", "", true) {
-            self.dialog = Some(Dialog::Info("Keyboard shortcuts", SHORTCUTS));
+            self.read_shortcuts(ui.ctx());
+            self.dialog = Some(Dialog::Shortcuts(Default::default()));
         }
         if item(ui, "About SiFlux", "", true) {
-            self.dialog = Some(Dialog::About(if self.ai_disabled {
-                about!("")
-            } else {
-                about!(" Send shares the indicated context with the selected assistant.")
-            }));
+            self.dialog = Some(Dialog::About);
         }
     }
 }

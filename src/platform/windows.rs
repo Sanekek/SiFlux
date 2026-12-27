@@ -101,6 +101,13 @@ pub fn open_own_file(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// Opens a text editor and returns at once.
+pub fn open_text(path: &Path) -> io::Result<()> {
+    // Notepad does not know the long form of a path.
+    let path = path.to_str().map_or(path, |text| Path::new(text.strip_prefix(r"\\?\").unwrap_or(text)));
+    std::process::Command::new("notepad.exe").arg(path).spawn().map(drop)
+}
+
 /// Holds the folder, which also keeps every folder above it in place, then looks for links.
 pub fn open_unlinked(path: &Path) -> io::Result<File> {
     if !path.is_absolute() {

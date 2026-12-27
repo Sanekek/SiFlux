@@ -353,7 +353,7 @@ impl Plotter {
                 };
                 ui.add_space(14.);
                 if self.untimed {
-                    line(ui, "These numbers were saved without times. Press F5 to plot a live run.", AMBER);
+                    line(ui, "These numbers were saved without times. Press Run to plot a live run.", AMBER);
                 }
                 line(ui, "Print a name and a number to see a curve", INK);
                 Frame::NONE

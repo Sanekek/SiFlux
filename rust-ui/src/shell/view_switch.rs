@@ -12,9 +12,9 @@ pub enum View {
 
 pub(super) const VIEWS: [(View, &str); 3] =
     [(View::Code, "Code"), (View::Wiring, "Wiring"), (View::Both, "Code and wiring")];
-/// Opens each view. macOS types symbols with Option, which is Alt elsewhere.
-pub(super) const KEYS: [&str; 3] =
-    if cfg!(target_os = "macos") { ["Cmd+1", "Cmd+2", "Cmd+3"] } else { ["Alt+1", "Alt+2", "Alt+3"] };
+/// Opens each view.
+pub(super) const KEYS: [Shortcut; 3] = [Shortcut::ShowCode, Shortcut::ShowWiring, Shortcut::ShowBoth];
+/// macOS types symbols with Option, which is Alt elsewhere.
 pub(crate) const MODIFIER: Modifiers = if cfg!(target_os = "macos") { Modifiers::MAC_CMD } else { Modifiers::ALT };
 const HEIGHT: f32 = 28.;
 /// Leaves room for file tabs or wiring tools when the workspace is narrow.
@@ -46,33 +46,17 @@ fn both_icon(p: &Painter, c: Pos2, stroke: Stroke) {
     p.vline(c.x, frame.y_range(), stroke);
 }
 
-/// Alt with the number pad types characters on Windows, such as Ω with Alt+234.
-#[cfg(windows)]
-fn types_character(key: Key) -> bool {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3};
-    let pad = match key {
-        Key::Num1 => VK_NUMPAD1,
-        Key::Num2 => VK_NUMPAD2,
-        _ => VK_NUMPAD3,
-    };
-    // SAFETY: only reads the state of one key. The sign says that it is down.
-    unsafe { GetAsyncKeyState(pad.into()) < 0 }
-}
-#[cfg(not(windows))]
-fn types_character(_: Key) -> bool {
-    false
-}
-
 /// Takes the shortcut for a view, and the digit it would type.
 pub(crate) fn pressed(ctx: &Context) -> Option<View> {
     ctx.input_mut(|input| {
-        let (index, key) =
-            input.events.iter().enumerate().find_map(|(index, event)| match event {
-                Event::Key {
-                    key: key @ (Key::Num1 | Key::Num2 | Key::Num3), pressed: true, modifiers, ..
-                } if modifiers.matches_exact(MODIFIER) && !types_character(*key) => Some((index, *key)),
-                _ => None,
-            })?;
+        let (index, key) = input.events.iter().enumerate().find_map(|(index, event)| match event {
+            Event::Key { key: key @ (Key::Num1 | Key::Num2 | Key::Num3), pressed: true, modifiers, .. }
+                if modifiers.matches_exact(MODIFIER) && !crate::shortcuts::types_character(*key) =>
+            {
+                Some((index, *key))
+            }
+            _ => None,
+        })?;
         input.events.remove(index);
         if matches!(input.events.get(index), Some(Event::Text(_))) {
             input.events.remove(index);
@@ -186,7 +170,7 @@ impl App {
                 let at = slot.rect.left_center() + vec2(32., 0.);
                 text(&p, at, Align2::LEFT_CENTER, label, 12.5, color);
             }
-            slot.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!("{label} · {keys}"));
+            slot.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(keys.hint(ui.ctx(), label));
         }
         frame.right() - area.left() + 6.
     }

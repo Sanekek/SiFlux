@@ -1163,3 +1163,56 @@ fn slash_commands_autocomplete_execute_locally_and_show_dismissible_usage() {
     frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
     assert!(app.agent.messages.is_empty() && app.agent.status.contains("Unknown command /doesnotexist"));
 }
+
+#[test]
+fn hidden_passwords_come_back_with_the_reply() {
+    use crate::assistant::bridge::Call;
+    let (_fixture, mut app, ctx) = desktop();
+    let main = app.project.main();
+    let old = "const char* password = \"sunny-Day42\";\nvoid setup() {}\nvoid loop() {}\n";
+    app.project.files.insert(main.clone(), old.into());
+    let reply = |text: &str| {
+        let mut reply = answer();
+        reply["summary"] = json!("Kept ***1*** as it is.");
+        reply["files"] = json!([{"name":main,"text":text}]);
+        reply
+    };
+    let sent = old.replace("sunny-Day42", "***1***").replace("loop() {}", "loop() { delay(9); }");
+    let wanted = old.replace("loop() {}", "loop() { delay(9); }");
+    app.agent.scripted = Some(reply(&sent).to_string());
+    app.send_agent("Slower", ctx.clone()).unwrap();
+    let note = format!("Hid 1 password in {main}");
+    assert!(labels(frame(&mut app, &ctx, vec![])).contains(&note));
+    finish_reply(&mut app, &ctx);
+    assert_eq!(app.project.files[&main], wanted);
+    assert_eq!(app.agent.messages[1].1, "Kept ******** as it is.");
+    assert_eq!(app.agent.edits[&1].as_ref().unwrap().files, [(main.clone(), 1, 1)], "the password did not change");
+    // A reply that lost the number changes nothing.
+    app.agent.scripted = Some(reply(&sent.replace("***1***", "********")).to_string());
+    app.send_agent("Again", ctx.clone()).unwrap();
+    finish_reply(&mut app, &ctx);
+    assert!(app.agent.status.contains("stars instead of a password"), "{}", app.agent.status);
+    assert_eq!(app.project.files[&main], wanted);
+    assert_eq!(labels(frame(&mut app, &ctx, vec![])).matches(&note).count(), 1, "the same is not said twice");
+
+    // External apps get and return the same.
+    let mut call = |tool: &str, arguments: Value| {
+        let (call, answer) = Call::new(1, "Test".into(), tool.into(), arguments);
+        app.bridge_call(call);
+        for call in app.bridge.decide(1, true) {
+            app.bridge_call(call);
+        }
+        answer.try_recv().unwrap()
+    };
+    let project = call("get_project", json!({}))["ok"].clone();
+    assert!(!project.to_string().contains("sunny") && project["rules"].as_str().unwrap().contains("***1***"));
+    let text = project["project"]["files"][&main].as_str().unwrap().replace("delay(9)", "delay(5)");
+    let mut proposal = reply(&text);
+    proposal.as_object_mut().unwrap().remove("commands");
+    proposal["revision"] = project["revision"].clone();
+    let result = call("propose_changes", proposal);
+    assert!(result["ok"].is_object(), "{result}");
+    assert!(app.notice.contains("Review proposal"));
+    let Some(Dialog::Review(_, next, _)) = &app.dialog else { panic!("review") };
+    assert_eq!(next.files[&main], wanted.replace("delay(9)", "delay(5)"));
+}

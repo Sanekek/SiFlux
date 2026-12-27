@@ -276,9 +276,9 @@ impl Keys {
         self.session.get(provider.id())
     }
 
-    /// Whether a text has one of the keys that are in use.
-    pub fn appear_in(&self, text: &str) -> bool {
-        self.session.values().any(|key| text.contains(key.expose()))
+    /// The keys that SiFlux has loaded.
+    pub fn in_use(&self) -> impl Iterator<Item = &str> {
+        self.session.values().map(Secret::expose)
     }
 
     #[cfg(test)]

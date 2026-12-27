@@ -4,7 +4,7 @@ The assistant is optional. **Edit → Preferences… → Disable AI features** t
 it off completely, and every feature works without it.
 
 Choose a backend from the menu on the panel title. Every backend gets the same
-prompt, secret filter and limits, and must return one reply matching
+prompt, hidden secrets and limits, and must return one reply matching
 [`reply.json`](../rust-ui/src/assistant/reply.json). Nothing applies until it
 passes the shared validation and your review.
 
@@ -12,9 +12,8 @@ passes the shared validation and your review.
 
 - **Agent** shares the board, all project files including unsaved text, the
   read-only `AGENTS.md`, wiring and completed chat turns. Library names and
-  versions are shared, never library sources. The secret filter catches only
-  some secrets and host paths. It knows common API keys and every key that
-  SiFlux uses at that moment, also in Chat only.
+  versions are shared, never library sources. [Passwords and
+  keys](#hidden-passwords-and-keys) are hidden first.
 - **Chat only** shares no project data and allows no changes or runs. Switching
   modes keeps the conversation and applies from the next message. Chat only
   leaves out earlier Agent messages, because they can quote the project.
@@ -37,6 +36,32 @@ passes the shared validation and your review.
 Assistants cannot build, run, upload, open ports, delete files, add libraries
 or use a shell. One request runs at a time, with a 1 MiB prompt and a 256 KiB
 reply. Old exchanges are left out when the history no longer fits.
+
+## Hidden passwords and keys
+
+Before anything goes to an assistant or an external app, SiFlux puts a number
+between stars, such as `***1***`, in place of:
+
+- keys of well-known services, for example Anthropic, OpenAI, OpenRouter, Google
+  and GitHub, and what follows `Bearer`
+- private key blocks
+- every API key that SiFlux has loaded
+- text of 8 or more characters in quotes after a name such as `password`,
+  `wifi_pass`, `token` or `apiKey`, and the password in `WiFi.begin("name", "…")`.
+  For tokens and keys it also has to look like one.
+
+Nothing is blocked. A line below your message says what was hidden and where,
+whenever that changes. Folders, `token = 5` and examples such as `your_password`
+stay as they are. A password that is found once is hidden everywhere, also in a
+question about it, unless it is a plain word.
+
+SiFlux puts the real values back into the files of a reply before you see the
+change. If a reply has other stars in place of a password, nothing is applied.
+Replies in the chat keep stars.
+
+SiFlux cannot recognize every secret. A password in a sentence, such as "my wifi
+is hunter2", is sent, and so is one in an unusual variable. The rules are in
+[`hide.rs`](../rust-ui/src/assistant/hide.rs).
 
 ## Placing parts
 

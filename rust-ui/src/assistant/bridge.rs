@@ -457,13 +457,17 @@ impl crate::App {
         }
         let (mut data, wiring) = crate::assistant::context(&self.project, self.board())?;
         data["revision"] = json!(revision(&self.project, self.board()));
-        data["rules"] = json!(format!("{RULES} {wiring}").trim_end());
+        let mut cover = self.agent.hidden.cover(self.agent.keys.in_use().collect());
+        cover.project(&mut data);
+        let hidden = if cover.any() { crate::assistant::hide::GUIDANCE } else { "" };
+        let note = cover.note();
+        data["rules"] = json!(format!("{RULES} {hidden} {wiring}").trim_end());
         let text = data.to_string();
         if text.len() as u64 > RESPONSE / 2 {
             return Err("The project exceeds the bridge limit of 2 MB.".into());
         }
-        if crate::assistant::sensitive(&text) || self.agent.keys.appear_in(&text) {
-            return Err("The project may contain a credential or local path. Remove it in SiFlux first.".into());
+        if let Some(note) = note {
+            self.notice = note;
         }
         Ok(data)
     }
@@ -505,7 +509,7 @@ impl crate::App {
         let reply = self.current(arguments)?;
         let (next, mut edit) = self
             .project
-            .review(&reply.to_string(), self.canvas.free)
+            .review(&self.agent.hidden.restore(&reply.to_string(), &self.project.files)?, self.canvas.free)
             .map_err(|e| format!("Proposal refused. {e}"))?;
         self.bridge.proposals += 1;
         let id = self.bridge.proposals;

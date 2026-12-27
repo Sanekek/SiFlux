@@ -89,7 +89,8 @@ can't send anything to it.
 | **Allow** | This upload and the next ones, without asking |
 | **Once** | This upload |
 
-The chat and each external app need their own permission. A button with the name of the board
+The chat and each external app need their own permission. You can also let all external
+apps upload [without asking](#what-apps-may-do). A button with the name of the board
 beside **Auto** shows that the chat may upload. Click it to end that. It also ends when
 
 - you unplug the board, even if you connect the same one again
@@ -374,7 +375,8 @@ The chat stays in that app.
 2. Use **Copy setup** and add the entry to the app's MCP settings. It
    runs `siflux mcp` over stdio, so keep the binary at that path.
 3. Choose **Allow** in the bar that appears at the top of SiFlux on the app's
-   first call. Access lasts until it disconnects or another project opens.
+   first call. Access lasts until it disconnects or another project opens. The bar
+   doesn't appear if you [allowed that](#what-apps-may-do) for all apps.
 
 The bar stays until you decide. If the call timed out meanwhile, ask the app
 again. The app chooses its own name, so its icon there proves nothing.
@@ -402,11 +404,33 @@ permission also ends when the app disconnects. SiFlux can't see how often the ap
 bar. **Stop** in it ends the upload. While an app may upload, the status bar says so. Click that
 and then **Stop uploads** to take the permission back.
 
-No tool sends anything to a board, picks a port or reads other files. The
+No tool sends anything else to a board, picks a port or reads other files. The
 window listens on `$XDG_RUNTIME_DIR/siflux/bridge.sock` (mode 0600) and checks
 the peer's user. Any program running as you can still ask for access. Limits:
 two clients, 2 MiB requests, 4 MiB answers, 170 s per call. MCP versions
 2025-03-26, 2025-06-18, 2025-11-25 and 2026-07-28.
+
+### What apps may do
+
+The window **External apps** has three permissions. They count for every app, at once, and
+SiFlux remembers them. All are on **Ask** at first.
+
+| Permission | Ask | Allow |
+| --- | --- | --- |
+| **Edit project** | You allow each app, until it disconnects or another project opens | Every app that connects can read and change the open project. Going back to **Ask** ends the access of all apps |
+| **Build and simulate** | SiFlux asks before the first build of a project that you don't trust yet | A project that you made here builds without a question. One from elsewhere still asks once |
+| **Upload to a board** | You allow each app, until you unplug the board | [Uploads](#uploads) start by themselves, on the board that you chose in the toolbar |
+
+With **Upload to a board** on **Allow**, SiFlux still simulates the program, checks the circuit
+and shows each upload with **Stop**. It asks for one click
+
+- after an upload failed or you stopped one
+- if no board is chosen in the toolbar, for example after you started SiFlux or unplugged the board.
+  A board with a USB serial number of its own stays chosen
+- if the circuit has too many states to check them all.
+
+**Preferences → Confirm before physical upload & serial** goes first. **Allow** means any program
+that runs as you, since an app chooses its own name.
 
 ## Verified so far
 

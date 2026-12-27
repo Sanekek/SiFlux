@@ -53,7 +53,7 @@ struct Allowed {
 enum Step {
     /// Looks for exceeded limits.
     Circuit(JoinHandle<Checked>, Instant),
-    /// `keep` allows the next ones too. An upload without a click needs the connection that was allowed.
+    /// `keep` allows the next ones too. With `held`, only the board with this connection may get it.
     Sending {
         keep: bool,
         held: Option<String>,
@@ -403,6 +403,22 @@ impl App {
         }
     }
 
+    /// Uploads of apps need a click again.
+    pub(super) fn end_app_uploads(&mut self) {
+        self.agent.uploads.allowed.retain(|allowed| allowed.asker == Asker::Chat);
+        if let Some(asker @ Asker::App(_)) = self.agent.uploads.asker() {
+            self.agent.uploads.revoke(Some(asker));
+            if self.agent.uploads.sending() && !self.upload_runs() {
+                self.stop_asked_upload();
+            }
+        }
+    }
+
+    /// Whether an external app may upload without a click.
+    pub(crate) fn apps_may_upload(&self) -> bool {
+        self.agent.uploads.allowed_apps() || self.app_uploads_allowed() && !self.bridge.approved.is_empty()
+    }
+
     /// Ends what belongs to apps that are gone or may not use the project any more.
     pub(super) fn forget_lost_apps(&mut self) {
         let lost = |asker: Asker| matches!(asker, Asker::App(connection) if !self.bridge.allowed(connection));
@@ -519,6 +535,7 @@ impl App {
     /// The user stopped, but the program is on the board. The assistant hears that with the next message.
     fn upload_stopped(&mut self, asker: Asker, mut done: Uploaded) {
         if asker != Asker::Chat {
+            self.bridge.wary = true;
             done.notes.push("The user pressed Stop. Ask them before you upload again.".into());
             return self.answer_app(Report::upload(done));
         }

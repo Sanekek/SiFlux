@@ -119,6 +119,7 @@ impl App {
     fn upload_failed(&mut self, message: String, unplugged: bool) {
         self.asked_upload_failed(&message, unplugged);
         self.agent.uploads.revoke(None);
+        self.bridge.wary = true;
         self.notice.clone_from(&message);
         self.upload = Some(InlineUpload::Failed(message));
     }

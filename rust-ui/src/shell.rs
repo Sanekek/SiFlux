@@ -662,11 +662,8 @@ impl App {
             self.undo();
         }
         const GAP: f32 = 50.;
-        let (apps, color) = if self.agent.uploads.allowed_apps() {
-            ("External app may upload", TEAL)
-        } else {
-            ("External apps on", MUTED)
-        };
+        let (apps, color) =
+            if self.apps_may_upload() { ("External apps may upload", TEAL) } else { ("External apps on", MUTED) };
         let external = self.bridge.listening().then(|| small(apps, color));
         let taken = width + external.as_ref().map_or(0., |label| label.size().x + GAP);
         let shown = self.view();

@@ -2,7 +2,10 @@
 use super::Dialog;
 use crate::{
     App, Result,
-    assistant::{bridge, uploads::Asker},
+    assistant::{
+        bridge::{self, Rules},
+        uploads::Asker,
+    },
     shell::app_icon,
     theme::{self, AMBER, ChatIcon, GREEN, INK, MUTED, dialog_button, dialog_header, paint_chat_icon},
 };
@@ -25,8 +28,16 @@ impl External {
 
 const WIDTH: f32 = 440.;
 const ABOUT: &str = "Chat in another app that supports MCP. It works on the project open here, and its AI provider \
-    receives that project. You allow each app once, until it disconnects or another project opens. It builds only \
-    once you trust the project, and uploads only if you allow that. Only programs of your user account can connect.";
+    receives that project. Only programs of your user account can connect, two at a time.";
+const EDIT: &str = "Ask: you allow each app, until it disconnects or you open another project.\n\
+    Allow: every program of your user account that connects can read and change the open project. You can undo \
+    each change.";
+const BUILD: &str = "Ask: before the first build of a project that you don’t trust yet.\n\
+    Allow: projects that you made here build without a question. One from elsewhere still asks once.";
+const UPLOAD: &str = "Ask: you allow each app, until you unplug the board.\n\
+    Allow: apps replace the program on the board that you chose in the toolbar, after the simulation and the \
+    circuit check. SiFlux asks again after an upload failed or was stopped, and if it can’t check the whole \
+    circuit. It then sends the app what the board prints.";
 const PLACES: &str = "The MCP server entry for this copy of SiFlux.\n\
     Claude Desktop: Settings → Developer → Edit Config\nCursor: Settings → MCP";
 
@@ -64,12 +75,16 @@ fn line(ui: &mut Ui) {
     ui.painter().hline(place.x_range(), place.center().y, theme::SEP);
 }
 
-/// A quiet line below everything else.
-fn footer(ui: &mut Ui, text: &str) {
+/// Whether external apps ask before they do this, or not.
+fn permission(ui: &mut Ui, name: &str, hint: &str, allowed: &mut bool) {
     let (place, _) = ui.allocate_exact_size(vec2(WIDTH, 34.), Sense::hover());
-    let round = CornerRadius { sw: 3, se: 3, ..Default::default() };
-    ui.painter().rect_filled(place, round, theme::FIELD);
-    theme::text(ui.painter(), place.left_center() + vec2(14., 0.), Align2::LEFT_CENTER, text, 12., MUTED);
+    let label = Rect::from_min_size(place.min + vec2(14., 0.), vec2(250., place.height()));
+    theme::text(ui.painter(), label.left_center(), Align2::LEFT_CENTER, name, 13., INK);
+    ui.interact(label, ui.id().with(name), Sense::hover()).on_hover_text(hint);
+    let right = place.right_center() - vec2(14., 0.);
+    if let Some(option) = theme::segments(ui, right, name, &["Ask", "Allow"], usize::from(*allowed)) {
+        *allowed = option == 1;
+    }
 }
 
 impl App {
@@ -122,10 +137,11 @@ impl App {
         self.external_clients(ui);
         // A client names itself with its first request.
         let (connected, named) = (self.bridge.connections(), self.bridge.clients.len());
-        let more = connected < bridge::CONNECTIONS;
-        if more {
+        if connected < bridge::CONNECTIONS {
             let title = if named == 0 { "Connect Claude Desktop, Cursor…" } else { "Connect another app" };
-            let detail = if state.copied {
+            let detail = if connected > named {
+                "An app is connected. Ask it something."
+            } else if state.copied {
                 "Now paste it and restart the app."
             } else {
                 "Paste this into its MCP settings."
@@ -138,23 +154,35 @@ impl App {
                     state.copied = true;
                 }
             });
-        }
-        let state = if !self.bridge.listening() {
-            "Off. No app can connect."
-        } else if connected > named {
-            "An app is connected. Ask it about your project."
-        } else if named == 0 {
-            "Waiting for an app…"
-        } else if !more {
-            "No more than two apps can connect."
-        } else {
-            return !closed && !ui.input(|i| i.key_pressed(Key::Escape));
-        };
-        if more {
             line(ui);
         }
-        footer(ui, state);
+        ui.add_enabled_ui(linux_only("").is_ok(), |ui| self.app_permissions(ui, state));
         !closed && !ui.input(|i| i.key_pressed(Key::Escape))
+    }
+
+    fn app_permissions(&mut self, ui: &mut Ui, state: &mut External) {
+        let (heading, _) = ui.allocate_exact_size(vec2(WIDTH, 32.), Sense::hover());
+        let at = heading.left_bottom() + vec2(14., -12.);
+        theme::text(ui.painter(), at, Align2::LEFT_CENTER, "What apps may do", 12., MUTED);
+        let mut rules: Rules = self.bridge.rules;
+        permission(ui, "Edit project", EDIT, &mut rules.edit);
+        permission(ui, "Build and simulate", BUILD, &mut rules.build);
+        permission(ui, "Upload to a board", UPLOAD, &mut rules.upload);
+        if rules.upload {
+            let (note, _) = ui.allocate_exact_size(vec2(WIDTH, 20.), Sense::hover());
+            let text = if self.confirm_hardware {
+                "Preferences still make you confirm each upload."
+            } else {
+                "Uploads start by themselves. Wrong wiring can break parts."
+            };
+            let at = note.left_center() + vec2(14., 0.);
+            theme::text(ui.painter(), at, Align2::LEFT_CENTER, text, 12., AMBER);
+        }
+        ui.add_space(10.);
+        if rules != self.bridge.rules {
+            let saved = self.set_app_rules(&ui.ctx().clone(), rules);
+            state.error = saved.err().map(|e| e.to_string()).unwrap_or_default();
+        }
     }
 
     /// Returns whether the user closes the window.
@@ -205,18 +233,21 @@ impl App {
         };
         for (connection, name) in &self.bridge.clients {
             let asks = asking == Some(*connection);
-            let uploads = self.agent.uploads.allowed(Asker::App(*connection));
+            let held = self.agent.uploads.allowed(Asker::App(*connection));
+            let all = self.app_uploads_allowed();
             let mut detail = text::LayoutJob::default();
             if self.bridge.allowed(*connection) {
                 part(&mut detail, if self.trusts() { "Edits, builds" } else { "Edits" }, MUTED);
-                if uploads {
+                if held || all {
                     part(&mut detail, ", ", MUTED);
                     part(&mut detail, "uploads", theme::TEAL);
                 }
             } else if self.bridge.denied.contains(connection) {
                 part(&mut detail, "Declined until it reconnects", MUTED);
-            } else {
+            } else if asks || self.bridge.parked.iter().any(|call| call.connection == *connection) {
                 part(&mut detail, "Asks for access", AMBER);
+            } else {
+                part(&mut detail, "Has to ask again", MUTED);
             }
             row(ui, Some(app_icon(name)), name, detail, |ui| {
                 if asks {
@@ -227,7 +258,7 @@ impl App {
                     if dialog_button(ui, "Don’t allow", 102., false, MUTED).clicked() {
                         decided = Some((*connection, false));
                     }
-                } else if uploads {
+                } else if held && !all {
                     let hint = format!("It has to ask again before it uploads to {}", self.board().name);
                     if dialog_button(ui, "Stop uploads", 112., false, INK).on_hover_text(hint).clicked() {
                         end = Some(*connection);

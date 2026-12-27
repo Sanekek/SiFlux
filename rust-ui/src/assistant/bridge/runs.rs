@@ -129,6 +129,11 @@ impl Runs {
         }
     }
 
+    /// The next build asks again.
+    pub fn forget_refusals(&mut self) {
+        self.refused.clear();
+    }
+
     fn upload(&self) -> Option<&Wish> {
         self.on.as_ref().map(|(wish, _)| wish).filter(|wish| wish.action == Action::Upload)
     }
@@ -242,6 +247,8 @@ impl App {
             self.bridge.runs.undecided = Some((wish, Some(call)));
             if trusted {
                 self.run_for_app(ctx);
+            } else {
+                self.trust_own_project(ctx);
             }
         }
     }
@@ -320,6 +327,8 @@ impl App {
                 self.check_circuit(ctx, asker)
             }
             Need::Nothing => match (self.may_upload(asker), self.bridge.runs.answer.take()) {
+                // The device check refuses another board than the one that the user chose.
+                _ if self.apps_upload_freely() => self.begin_upload(ctx, asker, false, None),
                 (Some(place), _) => self.begin_upload(ctx, asker, true, Some(place)),
                 (None, Some(keep)) => self.begin_upload(ctx, asker, keep, None),
                 (None, None) => {
@@ -340,6 +349,7 @@ impl App {
     /// The user allows the upload that an app asks for, and with `keep` its next ones too.
     pub(crate) fn allow_app_upload(&mut self, ctx: &Context, keep: bool) {
         let Some((connection, _)) = self.bridge.runs.upload_asks() else { return };
+        self.bridge.wary = false;
         if !self.ready_to_upload() {
             // Another run took the place of the program.
             (self.bridge.runs.asks, self.bridge.runs.answer) = (None, Some(keep));
@@ -369,6 +379,7 @@ impl App {
     /// Ends what an app waits for without a result.
     pub(in crate::assistant) fn fail_app(&mut self, reason: &str) {
         (self.bridge.runs.asks, self.bridge.runs.answer) = (None, None);
+        self.bridge.wary |= reason == STOPPED && self.bridge.runs.upload().is_some();
         match self.bridge.runs.on.take() {
             Some((_, Some(call))) => call.fail(reason),
             // It hears that when it asks again.
@@ -445,6 +456,26 @@ impl App {
             );
         }
         Ok(())
+    }
+
+    /// Whether uploads of apps start without a question: the user allowed that, chose the board, and nothing
+    /// speaks against it.
+    fn apps_upload_freely(&self) -> bool {
+        let chosen = self.on_board && self.selected_port.is_some();
+        self.app_uploads_allowed() && !self.bridge.wary && chosen && self.proven_fully()
+    }
+
+    /// Whether the user turned the question before uploads of apps off. Confirming each one goes first.
+    pub(crate) fn app_uploads_allowed(&self) -> bool {
+        self.bridge.rules.upload && !self.confirm_hardware
+    }
+
+    /// Trusts a project that was made here for the app that waits, if the user allowed that for all apps.
+    pub(super) fn trust_own_project(&mut self, ctx: &Context) {
+        let waits = self.bridge.runs.undecided.is_some() && !self.bridge.runs.window;
+        if waits && self.bridge.rules.build && !self.foreign() {
+            self.trust_app_run(ctx);
+        }
     }
 
     /// The user trusts the project, so the app can run it from now on.

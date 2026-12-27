@@ -85,10 +85,13 @@ impl App {
         let complete = self.proven_fully();
         let [allow, once] = self.upload_hints(client);
         let skip = ("Skip", 73., "Nothing is uploaded");
-        // As in the chat, the user then decides about each upload.
-        let each = self.confirm_hardware || !complete;
+        // As in the chat, the user then decides about each upload. If they allowed all uploads of apps, one
+        // click goes back to that.
+        let all = self.app_uploads_allowed();
+        let each = self.confirm_hardware || !complete || all;
         let note = match each {
             true if !complete => " Not every state of the circuit could be checked.",
+            true if all && self.bridge.wary => " The last upload failed or was stopped.",
             true => "",
             false => " Allow lasts until you unplug it.",
         };

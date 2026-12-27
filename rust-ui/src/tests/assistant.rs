@@ -170,7 +170,7 @@ fn external_apps_are_set_up_from_the_provider_menu_or_preferences() {
     assert!(app.bridge.listening(), "{:?}", app.bridge.error);
     assert_eq!(app.external_apps_status().0, "On");
     let shown = dialog_labels(&mut app, &ctx);
-    assert!(shown.contains("Waiting for an app") && shown.contains("External apps on"), "{shown}");
+    assert!(shown.contains("What apps may do") && shown.contains("External apps on"), "{shown}");
     dialog_click(&mut app, &ctx, "Copy setup");
     assert!(dialog_labels(&mut app, &ctx).contains("Copied"));
     // The bar that asks is behind the window, so it has the buttons too.
@@ -184,7 +184,7 @@ fn external_apps_are_set_up_from_the_provider_menu_or_preferences() {
     close_window(&mut app, &ctx);
     assert!(dialog_labels(&mut app, &ctx).contains("Cursor 3 needs permission to access your project."));
     dialog_click(&mut app, &ctx, "External apps on");
-    let allow = text_shapes(frame(&mut app, &ctx, vec![])).filter(|(text, ..)| text == "Allow").last().unwrap().1;
+    let allow = text_shapes(frame(&mut app, &ctx, vec![])).filter(|(text, ..)| text == "Allow").nth(1).unwrap().1;
     click(&mut app, &ctx, allow.center());
     assert!(reply.try_recv().unwrap()["ok"].is_object());
     close_window(&mut app, &ctx);

@@ -73,7 +73,13 @@ fn wait(app: &mut App, ctx: &Context, done: impl Fn(&App) -> bool) {
 fn upload(app: &mut App, ctx: &Context, outcome: Outcome, prints: &[u8]) {
     assert!(app.agent.uploads.sending(), "{}", app.agent.status);
     app.pretend_upload(outcome, Some(PLACE)).send(()).unwrap();
-    wait(app, ctx, |app| !app.agent.uploads.sending());
+    // Nothing else goes on until the board below prints, since there is no port to open.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.agent.uploads.sending() {
+        assert!(Instant::now() < deadline, "{}", app.notice);
+        std::thread::sleep(Duration::from_millis(5));
+        app.poll_inline_upload(ctx);
+    }
     if app.reads_board() {
         assert!(app.serial_connect.take().is_some());
         app.monitor.physical = Some(Physical::received(prints, false));
@@ -671,6 +677,143 @@ fn an_upload_in_progress_is_shown_first() {
     app.bridge.closed(1);
     app.poll_bridge(&ctx);
     assert!(shown(&mut app, &ctx).contains("uploads to Arduino Uno · 45%"));
+}
+
+/// Clicks Ask or Allow for this permission in the window about apps.
+fn set_permission(app: &mut App, ctx: &Context, name: &str, option: &str) {
+    app.dialog = Some(Dialog::ExternalApps(Default::default()));
+    frame(app, ctx, vec![]);
+    let texts: Vec<_> = text_shapes(frame(app, ctx, vec![])).collect();
+    let row = texts.iter().find(|(text, ..)| text == name).expect("no such permission").1.center().y;
+    let beside = |at: &Rect| (at.center().y - row).abs() < 4.;
+    let button = texts.iter().find(|(text, at, _)| text == option && beside(at)).unwrap().1.center();
+    click(app, ctx, button);
+    app.dialog = None;
+}
+
+#[test]
+fn allowed_apps_edit_without_a_question() {
+    let (fixture, mut app, ctx) = apps();
+    app.bridge.approved.clear();
+    app.bridge.denied = vec![2];
+    let waits = call(&mut app, 1, "get_project", json!({}));
+    app.poll_bridge(&ctx);
+    assert!(app.bridge.asks().is_some());
+    set_permission(&mut app, &ctx, "Edit project", "Allow");
+    ok(&waits);
+    ok(&call(&mut app, 2, "get_project", json!({})));
+    ok(&call(&mut app, 3, "get_project", json!({})));
+    app.poll_bridge(&ctx);
+    assert!(app.bridge.asks().is_none());
+    // The apps lose their access when the user wants to be asked again.
+    set_permission(&mut app, &ctx, "Edit project", "Ask");
+    let waits = call(&mut app, 1, "get_project", json!({}));
+    app.poll_bridge(&ctx);
+    assert!(app.bridge.asks().is_some() && waits.try_recv().is_err());
+    // What the user chose is remembered.
+    set_permission(&mut app, &ctx, "Upload to a board", "Allow");
+    drop(app);
+    let rules = fixture.app().bridge.rules;
+    assert!(rules.upload && !rules.edit && !rules.build);
+}
+
+#[test]
+fn a_permission_that_cannot_be_saved_does_not_count() {
+    let (fixture, mut app, ctx) = apps();
+    std::fs::create_dir(fixture.root().join(".rust-preferences.tmp")).unwrap();
+    set_permission(&mut app, &ctx, "Upload to a board", "Allow");
+    assert!(!app.bridge.rules.upload);
+}
+
+#[test]
+fn allowed_apps_build_what_was_made_here() {
+    let run = |app: &mut App, ctx: &Context| {
+        let revised = revision(app, 1);
+        let reply = call(app, 1, "run_project", json!({"revision":revised,"action":"build"}));
+        app.poll_bridge(ctx);
+        reply
+    };
+    let (_fixture, mut app, ctx) = desktop();
+    app.replace(Project::new("Blink"), false).unwrap();
+    app.bridge.approved = vec![1];
+    let _reply = run(&mut app, &ctx);
+    assert!(app.bridge.runs.undecided().is_some() && !app.monitor.busy());
+    set_permission(&mut app, &ctx, "Build and simulate", "Allow");
+    if embedded_lab::platform::limits_files() {
+        assert!(app.trusts() && app.bridge.runs.undecided().is_none(), "{}", app.notice);
+    }
+    // A project from a folder can be from anyone.
+    app.replace(Project::new("Downloaded"), true).unwrap();
+    app.monitor.cancel();
+    wait(&mut app, &ctx, |app| !app.monitor.busy());
+    app.bridge.approved = vec![1];
+    let _reply = run(&mut app, &ctx);
+    assert!(app.foreign() && app.bridge.runs.undecided().is_some() && !app.monitor.busy());
+}
+
+#[test]
+fn allowed_apps_upload_until_something_goes_wrong() {
+    let (_fixture, mut app, ctx) = apps();
+    set_permission(&mut app, &ctx, "Upload to a board", "Allow");
+    let first = ask_from_app(&mut app, &ctx, 1);
+    check_for_app(&mut app, &ctx);
+    assert!(app.agent.uploads.sending() && app.bridge.runs.upload_asks().is_none(), "{}", app.notice);
+    upload(&mut app, &ctx, verified(), b"hello\n");
+    wait(&mut app, &ctx, |app| !app.agent.uploads.busy());
+    assert!(ok(&first)["serial"].as_str().unwrap().contains("hello"));
+    assert!(shown(&mut app, &ctx).contains("External apps may upload") || !app.bridge.listening());
+    // Another app may do it too, but the chat needs its own permission.
+    let second = ask_from_app(&mut app, &ctx, 2);
+    assert!(app.agent.uploads.sending() && !app.agent.uploads.allowed(Asker::Chat), "{}", app.notice);
+    upload(&mut app, &ctx, Outcome::Uncertain("Lost the port.".into()), b"");
+    assert!(ok(&second)["error"].as_str().unwrap().contains("Lost the port."));
+    assert!(matches!(app.dialog.take(), Some(Dialog::Upload(_))), "it says what to do with the board");
+    // Nothing tries again by itself, also not after the app connected again.
+    app.bridge.closed(2);
+    app.bridge.approved = vec![3];
+    choose(&mut app);
+    let third = ask_from_app(&mut app, &ctx, 3);
+    let text = shown(&mut app, &ctx);
+    assert!(text.contains("The last upload failed or was stopped.") && !text.contains("Once"), "{text}");
+    // The button with this name in the toolbar is another one.
+    app.allow_app_upload(&ctx, false);
+    upload(&mut app, &ctx, verified(), b"");
+    wait(&mut app, &ctx, |app| !app.agent.uploads.busy());
+    ok(&third);
+    // One click was enough.
+    let fourth = ask_from_app(&mut app, &ctx, 3);
+    assert!(app.agent.uploads.sending(), "{}", app.notice);
+    // Until the user stops it, or wants to be asked again.
+    app.stop_app_upload();
+    assert!(error(&fourth).contains("The user stopped") && app.bridge.wary);
+    set_permission(&mut app, &ctx, "Upload to a board", "Ask");
+    set_permission(&mut app, &ctx, "Upload to a board", "Allow");
+    let fifth = ask_from_app(&mut app, &ctx, 3);
+    assert!(app.agent.uploads.sending(), "{}", app.notice);
+    set_permission(&mut app, &ctx, "Upload to a board", "Ask");
+    assert!(error(&fifth).contains("The user stopped") && !app.upload_busy() && !app.apps_may_upload());
+}
+
+#[test]
+fn allowed_apps_still_ask_when_in_doubt() {
+    let doubts: [fn(&mut App); 4] = [
+        |app| app.selected_port = None,
+        |app| app.on_board = false,
+        |app| app.confirm_hardware = true,
+        App::pretend_incomplete,
+    ];
+    for (index, doubt) in doubts.into_iter().enumerate() {
+        let (_fixture, mut app, ctx) = apps();
+        set_permission(&mut app, &ctx, "Upload to a board", "Allow");
+        let _reply = ask_from_app(&mut app, &ctx, 1);
+        check_for_app(&mut app, &ctx);
+        app.agent.uploads.revoke(None);
+        app.stop_asked_upload();
+        app.bridge.wary = false;
+        doubt(&mut app);
+        let _reply = ask_from_app(&mut app, &ctx, 1);
+        assert!(app.bridge.runs.upload_asks().is_some() && !app.agent.uploads.busy(), "{index}: {}", app.notice);
+    }
 }
 
 #[test]

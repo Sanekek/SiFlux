@@ -121,6 +121,10 @@ These protect users and their hardware. Keep them.
   by default, and only they can turn it on. It ends when the board disconnects or looks
   different, an upload fails, the app disconnects, another project or board type is
   chosen, or SiFlux closes.
+- They can also let every external app upload without a question. This is off by default too,
+  and stays on until they turn it off. It covers only the board that they chose in the
+  toolbar. SiFlux asks again after an upload failed or was stopped, and if it could not
+  check every state of the circuit.
 - The assistant can then upload only what was just built from the project. If the board
   has a simulator, the program must have run there without an error. The circuit check
   must show no exceeded limit.

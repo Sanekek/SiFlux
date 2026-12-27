@@ -22,10 +22,13 @@ Only a person at the desktop can upload or open a port, or allow an assistant to
   same USB port within 5 seconds. The review and the status line say so. Its port stays
   chosen if the board comes back there within 5 seconds after the upload.
 - What you allow belongs to one assistant, one USB connection of one board and the open
-  project. For an external app it also belongs to one connection of the app. It is never saved. Each upload still gets its own review and an approval
-  that is used once, and goes ahead only if the board is still on that connection. After
-  the restart of a board with built-in USB, the new connection counts, if it is on the same
-  USB port.
+  project. For an external app it also belongs to one connection of the app. It is never
+  saved. Each upload still gets its own review and an approval that is used once, and goes
+  ahead only if the board is still on that connection. After the restart of a board with
+  built-in USB, the new connection counts, if it is on the same USB port.
+- **External apps → Upload to a board → Allow** is saved and covers all external apps and
+  projects. It counts only for the port that is chosen in the toolbar, with the same review for
+  each upload. After a failed upload, or if you stopped one, SiFlux waits for a click.
 - The assistant's upload needs a build of the project as it is now, a simulation without
   an error where there is a simulator, and a circuit without an exceeded limit. That
   simulation is one that SiFlux ran for an assistant. SiFlux then opens the port to read only,

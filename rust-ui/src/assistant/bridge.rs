@@ -3,7 +3,7 @@
 //! `$XDG_RUNTIME_DIR/siflux`. Only processes of the same user may connect. The
 //! user approves each connection before it can read or change the open project,
 //! and can undo every change. It can build and simulate a project that the user trusts, and upload it to a
-//! board once the user allows that.
+//! board once the user allows that. The user can turn each of these questions off, see [`Rules`].
 mod runs;
 #[cfg_attr(not(target_os = "linux"), path = "bridge/unavailable.rs")]
 pub mod socket;
@@ -16,6 +16,7 @@ use crate::{
     assistant::{api, calculate},
 };
 use eframe::egui::Context;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use socket::{Socket, Stream};
 use std::{
@@ -81,7 +82,7 @@ pub fn tools() -> Value {
     json!([
         {"name":"get_project","title":"Read the open SiFlux project",
          "description":"Returns the board, firmware files, wiring, part library, editing rules and the revision \
-            of the project open in SiFlux. The first call of a connection asks the user in SiFlux for permission.",
+            of the project open in SiFlux. The first call of a connection may ask the user in SiFlux for permission.",
          "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
          "annotations":{"readOnlyHint":true,"openWorldHint":false}},
         {"name":"analyze_circuit","title":"Calculate the open circuit",
@@ -105,7 +106,7 @@ pub fn tools() -> Value {
          "description":"Compiles the project open in SiFlux and, with action simulate, runs it in a simulator \
             for some seconds. Returns compiler messages, serial output, what the pins and parts did and the \
             calculated circuit at the end. Use it after your changes to see whether they work. Parts stay as \
-            they start: nobody presses buttons. The first call asks the user whether they trust the project. \
+            they start: nobody presses buttons. The first call may ask the user whether they trust the project. \
             The user sees every run and can stop it. A simulation proves nothing about a real board.",
          "inputSchema":{"type":"object","additionalProperties":false,"required":["revision","action"],
             "properties":{"revision":revision.clone(),"action":{"type":"string","enum":["build","simulate"]},
@@ -117,7 +118,7 @@ pub fn tools() -> Value {
          "description":"Puts the program of the project open in SiFlux on the real board of the user. Use it only \
             when the user wants the program there. SiFlux simulates the project first, checks the circuit for \
             exceeded limits and builds it. Then the user has to allow the upload in the SiFlux window, unless \
-            they allowed this app to upload to this board already, so tell them to look there. Afterwards SiFlux \
+            they turned that question off, so tell them to look there. Afterwards SiFlux \
             reads for 10 seconds what the board prints and returns it. Write the rate in Serial.begin as a \
             number. You see nothing else of the board, so ask the user what LEDs, motors or sensors do. The real \
             parts must be wired as in the drawing. If it is not done yet, call it again with the same arguments.",
@@ -216,10 +217,25 @@ struct Listener {
     accept: JoinHandle<()>,
 }
 
+/// What the user lets every external app do without a question.
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Rules {
+    /// Read and change the open project.
+    pub edit: bool,
+    /// Build projects that were made here. Others need the trust of the user first.
+    pub build: bool,
+    /// Upload to the board that the user chose.
+    pub upload: bool,
+}
+
 #[derive(Default)]
 pub struct Bridge {
     /// The user turned the bridge on.
     pub enabled: bool,
+    pub rules: Rules,
+    /// The last upload failed, or one of an app was stopped, so the user has to click before the next one.
+    pub wary: bool,
     pub error: Option<String>,
     listener: Option<Listener>,
     events: Option<Receiver<Event>>,
@@ -463,6 +479,37 @@ impl crate::App {
         }
     }
 
+    /// Changes what external apps may do without a question. It counts at once, also for apps that wait for an
+    /// answer. What is not allowed any more also ends.
+    pub fn set_app_rules(&mut self, ctx: &Context, rules: Rules) -> Result<()> {
+        let old = std::mem::replace(&mut self.bridge.rules, rules);
+        if let Err(error) = self.save_preferences() {
+            self.bridge.rules = old;
+            return Err(error);
+        }
+        match (old.edit, rules.edit) {
+            (false, true) => {
+                self.bridge.denied.clear();
+                while let Some(call) = self.bridge.parked.first() {
+                    self.decide_bridge(call.connection, true);
+                }
+            }
+            (true, false) => self.bridge.approved.clear(),
+            _ => {}
+        }
+        if rules.build && !old.build {
+            self.bridge.runs.forget_refusals();
+            self.trust_own_project(ctx);
+        }
+        if rules.upload != old.upload {
+            if !rules.upload {
+                self.end_app_uploads();
+            }
+            self.bridge.wary = false;
+        }
+        Ok(())
+    }
+
     pub fn bridge_call(&mut self, call: Call) {
         if self.ai_disabled {
             return call.fail("AI features are disabled in SiFlux.");
@@ -473,8 +520,11 @@ impl crate::App {
             return call.fail("Access declined in SiFlux. Reconnect the MCP client to ask again.");
         }
         if !self.bridge.allowed(call.connection) {
-            // One app after the other is asked about; see poll_bridge.
-            return self.bridge.parked.push(call);
+            if !self.bridge.rules.edit {
+                // One app after the other is asked about; see poll_bridge.
+                return self.bridge.parked.push(call);
+            }
+            self.bridge.approved.push(call.connection);
         }
         let result = match call.tool.as_str() {
             "get_project" => self.bridge_project(),

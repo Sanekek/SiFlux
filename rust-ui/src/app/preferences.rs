@@ -1,6 +1,7 @@
 use crate::{
     App, Result,
     assistant::{
+        bridge::Rules,
         provider::{LEVELS, Provider},
         runs::MOST_TRIES,
     },
@@ -60,6 +61,9 @@ pub struct Preferences {
     /// The MCP bridge listens only after the user turned it on.
     #[serde(default)]
     bridge: bool,
+    /// What external apps may do without a question.
+    #[serde(default)]
+    apps: Rules,
     #[serde(default = "enabled")]
     save_chats: bool,
     /// Replies may ask for calculations, which cost more requests.
@@ -147,6 +151,7 @@ impl App {
             ai_disabled: self.ai_disabled,
             confirm_hardware: self.confirm_hardware,
             bridge: self.bridge.enabled,
+            apps: self.bridge.rules,
             save_chats: self.save_chats,
             calculates: self.agent.calculates(),
             hides_secrets: self.agent.hides_secrets(),
@@ -191,7 +196,7 @@ impl App {
         self.agent.auto.limit = prefs.tries.map(|tries| tries.clamp(1, MOST_TRIES));
         self.dev = prefs.dev;
         self.confirm_hardware = prefs.confirm_hardware;
-        self.bridge.enabled = prefs.bridge;
+        (self.bridge.enabled, self.bridge.rules) = (prefs.bridge, prefs.apps);
         self.save_chats = prefs.save_chats;
         self.agent.set_calculates(prefs.calculates);
         self.agent.set_hides_secrets(prefs.hides_secrets);

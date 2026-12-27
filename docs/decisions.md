@@ -27,6 +27,7 @@ here.
 | Code helper's project | A private copy that joins the sketch like Arduino does | clangd cannot read `.ino` files, and it never sees settings in the user's folder |
 | Trust | Stays while the user and assistants edit. Other programs, new libraries and another board ask again | Asking after each edit taught people to click it away, and an assistant that sees its results fixes its mistakes itself |
 | Uploads by assistants | Allowed by the user for one connected board and one assistant or app. Unplugging or a failure ends that | It can then test on the real board without a question each time. After unplugging, another board or other wiring may be there |
+| Questions of external apps | Each one can be turned off, for all apps at once. All are on at first | Apps choose their own names, so a list of trusted ones would promise too much. People who want no questions can have that |
 | Tools | Pinned, user-installed, never bundled | Reproducible and no redistribution duties yet |
 | Compiler setup | Written in Rust inside the app, from one list of pins per system | New users need no terminal, and every system shares the code |
 | Compilers of other families | A folder of their own in the tool folder, with a list of its archives. They use the Arduino CLI of the AVR compiler | Each can come and go alone. The list shows whether the tools fit this version |

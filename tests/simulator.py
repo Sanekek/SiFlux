@@ -90,9 +90,31 @@ def clone(source, target, kind):
     target.mkdir(mode=0o700)
     # The tests of a kind need no tools for other boards. Those of the code helper need all of them.
     items = [p for p in source.iterdir() if p.name not in SKIP and not p.name.startswith(OTHER[kind])]
+    if not items:
+        return
     if sys.platform == "linux":
         # Copy-on-write where the filesystem has it, so a multi-gigabyte tool folder costs nothing.
         subprocess.run(["cp", "-a", "--reflink=auto", *items, target], check=True)
+        return
+    if sys.platform == "darwin":
+        # APFS copy-on-write clone avoids copying thousands of compiler files byte-for-byte.
+        if subprocess.run(["cp", "-a", "-c", *items, target], stderr=subprocess.DEVNULL).returncode == 0:
+            return
+        shutil.rmtree(target)
+        target.mkdir(mode=0o700)
+    if sys.platform == "win32":
+        # Multi-threaded directory copies cut NTFS overhead across thousands of tiny toolchain files.
+        for item in items:
+            if item.is_dir():
+                result = subprocess.run(
+                    ["robocopy", str(item), str(target / item.name), "/E", "/MT:16", "/NFL", "/NDL", "/NJH", "/NJS", "/NP"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                if result.returncode >= 8:
+                    shutil.copytree(item, target / item.name, symlinks=True, dirs_exist_ok=True)
+            else:
+                shutil.copy2(item, target)
         return
     for item in items:
         if item.is_dir():

@@ -27,6 +27,9 @@ const OPENING: Duration = Duration::from_secs(20);
 /// Tells the assistant about uploads, where they are possible.
 pub const GUIDANCE: &str = "Action upload puts the program on the real board of the user. Ask for it only when the user wants the program there. SiFlux then checks the project in the simulator and the circuit for exceeded limits, builds it, asks the user unless they allowed uploads already, uploads it and reads for 10 seconds what the board prints. last_run then has that serial output. Write the rate in Serial.begin as a number. You see nothing else of the board, so ask the user what LEDs, motors or sensors do. The real parts must be wired as in the drawing.";
 
+/// Limits that the circuit exceeds, and whether every state was checked.
+type Checked = std::result::Result<(Vec<String>, bool), String>;
+
 /// The board that the user lets the assistant upload to. Never saved.
 struct Allowed {
     port: Port,
@@ -37,13 +40,35 @@ struct Allowed {
 
 enum Step {
     /// Looks for exceeded limits.
-    Circuit(JoinHandle<std::result::Result<Vec<String>, String>>, Instant),
+    Circuit(JoinHandle<Checked>, Instant),
     /// `keep` allows the next ones too. An upload without a click needs the connection that was allowed.
     Sending {
         keep: bool,
         held: Option<String>,
     },
     Reading(Reading),
+}
+
+/// What passed the checks: it ran in the simulator, if there is one, without an error and exceeded no limit.
+struct Proven {
+    project: Project,
+    board: Board,
+    /// The check covered every state of the circuit.
+    complete: bool,
+}
+
+/// A program that is on the board.
+pub(crate) struct Sent {
+    pub board: Board,
+    pub bytes: usize,
+    /// The port of the board now, or why there is none to read from.
+    pub port: std::result::Result<Port, &'static str>,
+    /// Where the board is connected now.
+    pub place: Option<String>,
+    /// How to start the program, if the board did not.
+    pub start: Option<&'static str>,
+    /// The user stopped the upload, but it was done already.
+    pub stopped: bool,
 }
 
 struct Reading {
@@ -57,8 +82,9 @@ struct Reading {
 pub struct Uploads {
     allowed: Option<Allowed>,
     step: Option<Step>,
-    /// What ran in the simulator, if there is one, without an error and without exceeded limits.
-    proven: Option<(Project, Board)>,
+    proven: Option<Proven>,
+    /// The last run that the chat started. A shorter one of the user proves less.
+    pub(super) ran: Option<u64>,
     /// The allowed board is gone.
     pub unplugged: bool,
     /// The run that is on belongs to an upload.
@@ -76,7 +102,8 @@ impl Uploads {
         self.allowed.is_some() || matches!(self.step, Some(Step::Sending { keep: true, .. }))
     }
 
-    pub fn revoke(&mut self) {
+    /// Ends the permission. An upload that is on goes on, see [`App::end_uploads`].
+    pub(crate) fn revoke(&mut self) {
         self.allowed = None;
         if let Some(Step::Sending { keep, .. }) = &mut self.step {
             *keep = false;
@@ -90,7 +117,7 @@ impl Uploads {
 
     /// A new chat. The permission is about the board and stays.
     pub(super) fn reset(&mut self) {
-        (self.step, self.proven, self.waits) = (None, None, false);
+        (self.step, self.proven, self.ran, self.waits) = (None, None, None, false);
     }
 
     /// Whether the upload that is on is one of the chat.
@@ -141,25 +168,35 @@ enum Need {
 }
 
 impl App {
-    fn proven(&self) -> bool {
+    fn proven(&self) -> Option<&Proven> {
         let proven = self.agent.uploads.proven.as_ref();
-        proven.is_some_and(|(project, board)| *board == self.board() && project.builds_like(&self.project))
+        proven.filter(|proven| proven.board == self.board() && proven.project.builds_like(&self.project))
+    }
+
+    /// Whether SiFlux could check every state of the circuit. If not, the user decides about each upload.
+    pub(crate) fn proven_fully(&self) -> bool {
+        self.proven().is_some_and(|proven| proven.complete)
+    }
+
+    fn prove(&mut self, complete: bool) {
+        let (project, board) = (self.project.clone(), self.board());
+        self.agent.uploads.proven = Some(Proven { project, board, complete });
     }
 
     /// Whether the program that was built last can go on the board.
     pub(crate) fn ready_to_upload(&self) -> bool {
-        self.proven() && !self.monitor.busy() && self.monitor.firmware.is_some() && !self.stale()
+        self.proven().is_some() && !self.monitor.busy() && self.monitor.firmware.is_some() && !self.stale()
     }
 
     fn upload_need(&self) -> Need {
         if self.ready_to_upload() {
             return Need::Nothing;
         }
-        if self.proven() {
+        if self.proven().is_some() {
             return Need::Build;
         }
         let run = if can_simulate(self.board().id) { Kind::Simulation } else { Kind::Build };
-        let last = self.monitor.report().filter(|_| !self.stale() && !self.monitor.was_cancelled());
+        let last = self.last_run().filter(|_| self.agent.uploads.ran == Some(self.monitor.number()));
         if last.is_some_and(|report| report.ok && report.kind == run) {
             Need::CircuitCheck
         } else if run == Kind::Simulation {
@@ -174,7 +211,7 @@ impl App {
         match wish {
             Action::Build => false,
             Action::Simulate => true,
-            Action::Upload => !self.proven() && can_simulate(self.board().id),
+            Action::Upload => self.proven().is_none() && can_simulate(self.board().id),
         }
     }
 
@@ -190,7 +227,8 @@ impl App {
             Need::CircuitCheck => self.check_circuit(ctx),
             Need::Nothing => {
                 self.check_permission();
-                let held = self.agent.uploads.allowed.as_ref().filter(|_| self.agent.auto.on);
+                let free = self.agent.auto.on && self.proven_fully();
+                let held = self.agent.uploads.allowed.as_ref().filter(|_| free);
                 match held.map(|allowed| allowed.place.clone()) {
                     Some(place) => self.begin_upload(ctx, true, Some(place)),
                     None => Ok(()),
@@ -201,7 +239,7 @@ impl App {
 
     fn check_circuit(&mut self, ctx: &Context) -> Result<()> {
         let Some(graph) = self.project.graph.clone() else {
-            self.agent.uploads.proven = Some((self.project.clone(), self.board()));
+            self.prove(true);
             return self.advance(ctx);
         };
         let wake = ctx.clone();
@@ -214,6 +252,12 @@ impl App {
         self.agent.build = None;
         self.agent.uploads.step = Some(Step::Circuit(job, Instant::now()));
         Ok(())
+    }
+
+    /// The circuit has too many states to check them all.
+    #[cfg(test)]
+    pub(crate) fn pretend_incomplete(&mut self) {
+        self.prove(false);
     }
 
     /// The user allows the upload that waits, and with `keep` the next ones too.
@@ -240,7 +284,9 @@ impl App {
         if self.upload_busy() || !self.agent.ready() {
             return Err("Wait until the current request ends.".into());
         }
-        let Some(port) = self.selected_port.clone() else {
+        // The port of an earlier choice does not count while the toolbar shows the simulator.
+        let chosen = held.is_some() || self.on_board;
+        let Some(port) = self.selected_port.clone().filter(|_| chosen) else {
             self.dialog = Some(Dialog::Upload(Box::new(upload::Flow::Pick(Ports::load(ctx), Some(keep)))));
             return Ok(());
         };
@@ -268,6 +314,15 @@ impl App {
         }
     }
 
+    /// The user takes the permission back. That also stops an upload that needs it and is not on the way yet.
+    pub(crate) fn end_uploads(&mut self) {
+        let held = matches!(self.agent.uploads.step, Some(Step::Sending { held: Some(_), .. }));
+        self.agent.uploads.revoke();
+        if held && !self.upload_runs() {
+            self.stop_chat_upload();
+        }
+    }
+
     /// The upload of the chat failed or never started. The user has to allow the next one again.
     pub(crate) fn chat_upload_failed(&mut self, reason: &str, unplugged: bool) {
         if !self.agent.uploads.sending() {
@@ -285,20 +340,10 @@ impl App {
         self.agent.build = Some((self.project.clone(), self.board(), Action::Upload));
     }
 
-    /// The program is on the board. Reads what it prints. `place` is where the board is connected now, and
-    /// `start` says how to start the program, if the board did not.
-    pub(crate) fn chat_uploaded(
-        &mut self,
-        ctx: &Context,
-        bytes: usize,
-        place: Option<String>,
-        start: Option<&'static str>,
-    ) {
+    /// The program is on the board. Reads what it prints.
+    pub(crate) fn chat_uploaded(&mut self, ctx: &Context, sent: Sent) {
         let Some(Step::Sending { keep, .. }) = self.agent.uploads.step.take() else { return };
-        let (board, port) = (self.board(), self.selected_port.clone());
-        if keep && let (Some(port), Some(place)) = (port.clone(), place) {
-            self.agent.uploads.allowed = Some(Allowed { port, place, board });
-        }
+        let Sent { board, bytes, port, place, start, stopped } = sent;
         let known = rate(&self.project);
         let baud = known.unwrap_or(if is_supported_baud(self.monitor.baud) { self.monitor.baud } else { 9600 });
         let mut notes = vec![];
@@ -308,13 +353,26 @@ impl App {
         if known.is_none() {
             notes.push(format!("The sketch has no Serial.begin with a number, so SiFlux read at {baud} baud."));
         }
-        if let Some(hint) = port.as_ref().and_then(|port| serial_hint(board, port)) {
+        if let Ok(port) = &port
+            && let Some(hint) = serial_hint(board, port)
+        {
             notes.push(hint.into());
         }
         let mut done = Uploaded { board: board.name, bytes, baud, serial: vec![], seconds: 0, error: None, notes };
+        if stopped {
+            done.error = Some("The user stopped it after the upload.".into());
+            self.chat_stopped(done);
+            return;
+        }
+        if keep && let (Ok(port), Some(place)) = (port.clone(), place) {
+            self.agent.uploads.allowed = Some(Allowed { port, place, board });
+        }
         match port {
-            Some(port) => self.start_quick_serial(ctx, port, baud, true),
-            None => done.error = Some("The board did not come back after its restart.".into()),
+            Ok(_) if self.confirm_hardware => {
+                done.error = Some("The user confirms each connection to the port themselves.".into());
+            }
+            Ok(port) => self.start_quick_serial(ctx, port, baud, true),
+            Err(reason) => done.error = Some(reason.into()),
         }
         self.agent.uploads.step = Some(Step::Reading(Reading { done, started: Instant::now(), since: None }));
     }
@@ -341,13 +399,22 @@ impl App {
                     self.upload = None;
                 }
                 if let Step::Reading(reading) = step {
-                    let report = Report::upload(self.read_board(reading));
-                    self.agent.extra = Some((self.monitor.number(), report));
+                    let done = self.read_board(reading);
+                    self.chat_stopped(done);
+                    return;
                 }
                 self.agent.counted = false;
                 self.agent.status = "Stopped".into();
             }
         }
+    }
+
+    /// The user stopped, but the program is on the board. The assistant hears that with the next message.
+    fn chat_stopped(&mut self, done: Uploaded) {
+        let report = Report::upload(done);
+        self.agent.counted = false;
+        self.agent.status = format!("Stopped. {}", report.short);
+        self.agent.extra = Some((self.monitor.number(), report));
     }
 
     /// What the board printed so far. Closes the port.
@@ -407,7 +474,7 @@ impl App {
         }
     }
 
-    fn circuit_checked(&mut self, found: std::result::Result<Vec<String>, String>, ctx: &Context) {
+    fn circuit_checked(&mut self, found: Checked, ctx: &Context) {
         let report = matches!(self.upload_need(), Need::CircuitCheck).then(|| self.monitor.report()).flatten();
         let Some(mut report) = report else {
             self.agent.counted = false;
@@ -415,13 +482,13 @@ impl App {
             return;
         };
         let refused = match found {
-            Ok(limits) if limits.is_empty() => {
-                self.agent.uploads.proven = Some((self.project.clone(), self.board()));
+            Ok((limits, complete)) if limits.is_empty() => {
+                self.prove(complete);
                 self.agent.build = Some((self.project.clone(), self.board(), Action::Upload));
                 self.go_on(ctx);
                 return;
             }
-            Ok(limits) => format!("The circuit exceeds a limit: {}", limits.join(" ")),
+            Ok((limits, _)) => format!("The circuit exceeds a limit: {}", limits.join(" ")),
             Err(error) => format!("The circuit could not be checked. {error}"),
         };
         report.refuse_upload(&refused);

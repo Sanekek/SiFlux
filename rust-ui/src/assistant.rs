@@ -619,7 +619,7 @@ impl Agent {
 
 impl App {
     pub fn send_agent(&mut self, text: &str, ctx: Context) -> Result<()> {
-        let run = self.last_run();
+        let run = self.last_result();
         self.request("You", text, text, run, ctx)?;
         self.agent.auto.restart();
         Ok(())

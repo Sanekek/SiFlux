@@ -173,7 +173,7 @@ pub mod upload {
         None
     }
 
-    pub fn settled(_: &Port) -> Option<String> {
+    pub fn settled(_: &Port, _: &str) -> Option<String> {
         None
     }
 

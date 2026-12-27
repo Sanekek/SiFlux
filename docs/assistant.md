@@ -92,13 +92,20 @@ A button with the name of the board beside **Auto** shows that uploads are allow
 to end that. It also ends when
 
 - you unplug the board, even if you connect the same one again
-- an upload fails
-- you choose another board or port, or open another project
+- an upload to the board fails, also one of yours
+- you choose another board or port or the simulator, or open another project
 - you close SiFlux.
 
 You choose the port yourself, in the toolbar or when you press **Allow**. SiFlux notices at
-the next upload that an idle board was unplugged, and then asks again. With **Auto** off, or with
-**Preferences → Confirm before physical upload & serial** on, it asks for every upload.
+the next upload that an idle board was unplugged, and then asks again. It asks for every
+upload if
+
+- **Auto** is off
+- the circuit has too many states to check them all
+- **Preferences → Confirm before physical upload & serial** is on. SiFlux then doesn't read
+  what the board prints either.
+
+**Stop** also works during an upload. If the program was on the board already, the chat says so.
 
 **SiFlux only knows the wiring in the drawing.** If yours is different, an upload can damage
 parts. The limits are in [physical boards](hardware.md#rules-the-code-enforces). Uploads work

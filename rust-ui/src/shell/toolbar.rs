@@ -359,8 +359,14 @@ impl App {
                 let current = if on_board { self.selected_port.as_ref() } else { None };
                 if let Some(pick) = ports.popover(ui, !on_board, sim_ok, current) {
                     match pick {
-                        crate::device::ports::Pick::Simulator => self.use_simulator(),
+                        crate::device::ports::Pick::Simulator => {
+                            self.end_uploads();
+                            self.use_simulator();
+                        }
                         crate::device::ports::Pick::Port(port) => {
+                            if self.selected_port.as_ref() != Some(&port) {
+                                self.end_uploads();
+                            }
                             self.selected_port = Some(port);
                             self.on_board = true;
                         }

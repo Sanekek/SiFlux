@@ -2,6 +2,7 @@
 //! assistant in the chat go on with one board, see `assistant::uploads`.
 use crate::{
     App, Dialog, Result,
+    assistant::uploads::Sent,
     device::ports::{HeaderIcon, Ports, action_button, friendly_bridge, modal_header, serial_hint, target_card},
     project::{After, Snapshot},
     theme::{INK, MUTED, PAPER, SEP, TEAL, rgb},
@@ -63,6 +64,11 @@ impl App {
         )
     }
 
+    /// Whether the uploader works on a board.
+    pub(crate) fn upload_runs(&self) -> bool {
+        matches!(self.upload, Some(InlineUpload::Running { .. }))
+    }
+
     pub(crate) fn stop_active_upload(&mut self) -> bool {
         if let Some(InlineUpload::Running { job, .. }) = &mut self.upload {
             job.stop();
@@ -108,6 +114,7 @@ impl App {
     /// Fails the upload that is on. One of the chat has its own place for the reason.
     fn upload_failed(&mut self, message: String, unplugged: bool) {
         self.chat_upload_failed(&message, unplugged);
+        self.agent.uploads.revoke();
         self.notice.clone_from(&message);
         self.upload = Some(InlineUpload::Failed(message));
     }
@@ -261,10 +268,13 @@ impl App {
                         port: None,
                         place: None,
                     });
-                    if self.selected_port.as_ref() == Some(&job.port) {
-                        self.selected_port = done.port;
-                    }
-                    self.finish_inline_upload(ctx, tty, job.board, done.outcome, done.place);
+                    let port = if self.selected_port.as_ref() == Some(&job.port) {
+                        self.selected_port.clone_from(&done.port);
+                        done.port.ok_or("The board did not come back after its restart.")
+                    } else {
+                        Err("The user chose another port meanwhile.")
+                    };
+                    self.finish_inline_upload(ctx, tty, &job, done.outcome, port, done.place);
                     ctx.request_repaint();
                 } else {
                     ctx.request_repaint_after(Duration::from_millis(50));
@@ -281,10 +291,12 @@ impl App {
         &mut self,
         ctx: &Context,
         tty: String,
-        board: Board,
+        job: &Job,
         outcome: Outcome,
+        port: std::result::Result<Port, &'static str>,
         place: Option<String>,
     ) {
+        let board = job.board;
         self.notice = outcome_text(&outcome).1;
         match outcome {
             Outcome::ToolVerified { bytes, running, .. } => {
@@ -293,16 +305,22 @@ impl App {
                     self.notice += &format!(" {start}.");
                 }
                 self.upload = Some(InlineUpload::Verified { tty, bytes, start });
-                self.chat_uploaded(ctx, bytes, place, start);
+                if !self.agent.uploads.sending() && job.reconnects {
+                    // The connection that was allowed is gone.
+                    self.agent.uploads.revoke();
+                }
+                self.chat_uploaded(ctx, Sent { board, bytes, port, place, start, stopped: job.stopping });
             }
             Outcome::NotStarted(reason) => {
                 self.upload_failed(format!("Upload did not start. {reason}"), false);
             }
-            // The chat shows it.
-            Outcome::Uncertain(_) if self.agent.uploads.sending() => {
+            // The chat shows it, if it is there.
+            Outcome::Uncertain(_) if self.agent.uploads.sending() && self.panes.layout.right => {
                 self.upload_failed(self.notice.clone(), false);
             }
             outcome @ Outcome::Uncertain(_) => {
+                self.upload_failed(self.notice.clone(), false);
+                self.upload = None;
                 self.dialog = Some(Dialog::Upload(Box::new(Flow::Finished(outcome))));
             }
         }
@@ -510,6 +528,8 @@ pub(crate) struct Job {
     stage: Progress,
     started: std::time::Instant,
     stopping: bool,
+    /// The board restarts as a new USB connection.
+    reconnects: bool,
     port: Port,
     handle: Option<JoinHandle<Done>>,
 }
@@ -553,6 +573,7 @@ impl Job {
         let task = upload.clone();
         let (tx, progress) = mpsc::sync_channel(32);
         let handle = thread::Builder::new().name("siflux-upload".into()).spawn(move || {
+            let from = attachment(&before);
             let result = crate::setup::tools().and_then(|root| {
                 let lease = firmware.begin(grant)?;
                 Ok(task.run(&root, lease, |stage| {
@@ -564,8 +585,10 @@ impl Job {
             let verified = matches!(outcome, Outcome::ToolVerified { .. });
             let restarted = reconnects && verified;
             let port = after_upload(&before, board, restarted);
-            let find = if restarted { settled } else { attachment };
-            let place = port.as_ref().filter(|_| chat && verified).and_then(find);
+            let place = port
+                .as_ref()
+                .filter(|_| chat && verified)
+                .and_then(|port| if restarted { settled(port, from.as_deref()?) } else { attachment(port) });
             ctx.request_repaint();
             Done { outcome, port, place }
         })?;
@@ -576,6 +599,7 @@ impl Job {
             stage: Progress::Preparing,
             started: std::time::Instant::now(),
             stopping: false,
+            reconnects,
             port,
             handle: Some(handle),
         })
@@ -592,6 +616,7 @@ impl Job {
             stage: Progress::Flashing { percent: 45 },
             started: std::time::Instant::now(),
             stopping: false,
+            reconnects: false,
             port,
             handle: Some(thread::spawn(move || {
                 let _ = wait.recv_timeout(Duration::from_secs(3));

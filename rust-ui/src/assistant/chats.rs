@@ -189,6 +189,9 @@ impl App {
     fn chat_action(&mut self, action: Action) -> Result<()> {
         let folder = self.chats.folder.clone();
         let current = self.agent.chat.as_ref().map(|c| c.id);
+        if self.agent.uploads.busy() && matches!(action, Action::Delete(_) | Action::DeleteAll) {
+            return Err("Wait until the upload ends, or stop it.".into());
+        }
         match action {
             Action::Open(id) => return self.open_chat(id),
             Action::Pin(id, pinned) => {

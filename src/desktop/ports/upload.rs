@@ -165,12 +165,14 @@ fn after_upload_at(sys: &Path, port: &Port, board: Board, restarted: bool) -> Op
 /// How long a board has to stay connected after its restart.
 const STEADY: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 1000 });
 
-/// The [attachment](super::attachment) of a board that restarts, once it stays connected.
-pub fn settled(port: &Port) -> Option<String> {
-    settled_at(Path::new(SYS), port)
+/// The [attachment](super::attachment) of a board that restarts, once it stays connected at the same place as
+/// `before`.
+pub fn settled(port: &Port, before: &str) -> Option<String> {
+    settled_at(Path::new(SYS), port, before)
 }
 
-fn settled_at(sys: &Path, port: &Port) -> Option<String> {
+fn settled_at(sys: &Path, port: &Port, before: &str) -> Option<String> {
+    let usb_port = |place: &str| place.split_once(':').map(|(usb, _)| usb.to_owned());
     let deadline = Instant::now() + RECONNECT;
     let (mut place, mut since) = (attachment_at(sys, port), Instant::now());
     while Instant::now() < deadline {
@@ -179,7 +181,7 @@ fn settled_at(sys: &Path, port: &Port) -> Option<String> {
         if now != place {
             (place, since) = (now, Instant::now());
         } else if place.is_some() && since.elapsed() >= STEADY {
-            return place;
+            return place.filter(|place| usb_port(place) == usb_port(before));
         }
     }
     None
@@ -697,17 +699,19 @@ mod tests {
         }
         // After a restart it counts once the board stays.
         let port = scan(&sys.0)?.ports.remove(0);
-        let before = attachment_at(&sys.0, &port);
+        let before = attachment_at(&sys.0, &port).unwrap();
         let after = thread::scope(|scope| {
             scope.spawn(|| {
                 thread::sleep(Duration::from_millis(40));
                 sys.replace("1a86:7523", Some("0123456789ABCDEF")).unwrap();
             });
-            settled_at(&sys.0, &port)
+            settled_at(&sys.0, &port, &before)
         });
-        assert!(after.is_some() && after != before && after == attachment_at(&sys.0, &port));
+        assert!(after.is_some() && after.as_ref() != Some(&before) && after == attachment_at(&sys.0, &port));
+        // The same board on another USB port is not allowed any more.
+        assert_eq!(settled_at(&sys.0, &port, "1-3:1"), None);
         sys.unplug()?;
-        assert_eq!(settled_at(&sys.0, &port), None);
+        assert_eq!(settled_at(&sys.0, &port, &before), None);
         assert!(Firmware::blank(crate::boards::UNO).payload.prepare(crate::boards::UNO).is_err());
         Ok(())
     }

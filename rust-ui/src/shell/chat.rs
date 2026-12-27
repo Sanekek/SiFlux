@@ -274,6 +274,9 @@ impl App {
             "usage" => {
                 self.agent.usage.open(self.agent.provider, self.agent.keys.get(self.agent.provider), ctx);
             }
+            "new" if self.agent.uploads.busy() => {
+                self.agent.status = "Wait until the upload ends, or stop it.".into();
+            }
             "new" => {
                 self.agent.reset();
                 self.panes.reset_draft();
@@ -725,18 +728,28 @@ impl App {
         let name = self.board().name;
         let gone = self.agent.uploads.unplugged;
         // With this preference the user sees the details each time, and without Auto they start each upload.
-        let each = self.confirm_hardware || !self.agent.auto.on;
+        let complete = self.proven_fully();
+        let each = self.confirm_hardware || !self.agent.auto.on || !complete;
         let (title, note) = match (gone, each) {
             (true, _) => (format!("{name} was unplugged"), ""),
+            (false, true) if !complete => {
+                (format!("Upload to {name}?"), "Not every state of the circuit could be checked.")
+            }
             (false, true) => (format!("Upload to {name}?"), ""),
             (false, false) => (format!("Upload to {name}?"), "Allow lasts until you unplug it."),
         };
-        let place = self.selected_port.as_ref().map(|port| format!(" on /dev/{}", port.tty)).unwrap_or_default();
+        let port = self.selected_port.as_ref().filter(|_| self.on_board);
+        let place = port.map(|port| format!(" on /dev/{}", port.tty)).unwrap_or_default();
+        let reads = if self.confirm_hardware {
+            ""
+        } else {
+            " After an upload, SiFlux reads for 10 seconds what the board prints and sends it to the assistant."
+        };
         let risk = "SiFlux only knows the wiring in the drawing. If yours is different, parts can break.";
         let allow = format!(
-            "The assistant can upload this project to {name}{place} by itself. This ends when you unplug it, an upload fails, you change the board or open another project.\n\n{risk}"
+            "The assistant can upload this project to {name}{place} by itself. This ends when you unplug it, an upload fails, you change the board or open another project.{reads}\n\n{risk}"
         );
-        let once = format!("Replaces the program on {name}{place} this time only.\n\n{risk}");
+        let once = format!("Replaces the program on {name}{place} this time only.{reads}\n\n{risk}");
         let buttons: &[_] = match (gone, each) {
             (_, true) => &[("Upload", ChatBtnStyle::Primary, &once, false)],
             (true, false) => &[("Allow again", ChatBtnStyle::Primary, &allow, true)],
@@ -880,14 +893,16 @@ impl App {
                     self.dialog = Some(Dialog::ExternalApps(Default::default()));
                 }
             });
-            if provider != self.agent.provider {
+            // An upload stays in the chat that shows it.
+            if provider != self.agent.provider && !self.agent.uploads.busy() {
                 self.agent.select(provider);
                 self.panes.reset_draft();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.;
                 let label = if narrow { "+" } else { "+ New" };
-                if chat_button(ui, label, ChatBtnStyle::Quiet, true, 28., None, false, None)
+                let free = !self.agent.uploads.busy();
+                if chat_button(ui, label, ChatBtnStyle::Quiet, free, 28., None, false, None)
                     .on_hover_text("New chat")
                     .clicked()
                 {
@@ -1583,7 +1598,7 @@ impl App {
                         button.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, true, name));
                         let hint = format!("The assistant may upload to {}. Click to end this.", self.board().name);
                         if button.on_hover_text(hint).clicked() {
-                            self.agent.uploads.revoke();
+                            self.end_uploads();
                         }
                     }
                 }

@@ -25,10 +25,12 @@ only.
 - What you allow the assistant belongs to one USB connection of one board and to the open
   project. It is never saved. Each upload still gets its own review and an approval
   that is used once, and goes ahead only if the board is still on that connection. After
-  the restart of a board with built-in USB, the new connection counts.
+  the restart of a board with built-in USB, the new connection counts, if it is on the same
+  USB port.
 - The assistant's upload needs a build of the project as it is now, a simulation without
-  an error where there is a simulator, and a circuit without an exceeded limit. It then
-  opens the port to read only.
+  an error where there is a simulator, and a circuit without an exceeded limit. That
+  simulation is one the chat started itself. SiFlux then opens the port to read only, and
+  external apps never get what the board printed.
 - A failure after the uploader starts leaves the flash state **uncertain**.
 
 **Preferences → Confirm before physical upload & serial** shows the target and

@@ -263,7 +263,7 @@ impl Report {
             "bytes":bytes,"baud":baud,"seconds":seconds,"serial":String::from_utf8_lossy(&serial)});
         let mut short = format!("Uploaded {bytes} bytes to {board}.");
         short += &match &error {
-            Some(_) if seconds == 0 => " Serial could not be read.".into(),
+            Some(_) if seconds == 0 => " Serial was not read.".into(),
             _ => format!(" Read Serial for {seconds} s."),
         };
         if let Some(error) = error {

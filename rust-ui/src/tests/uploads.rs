@@ -76,10 +76,15 @@ fn upload(app: &mut App, ctx: &Context, outcome: Outcome, prints: &[u8]) {
     }
 }
 
+/// The user picks the board in the toolbar.
+fn choose(app: &mut App) {
+    (app.selected_port, app.on_board) = (Some(port()), true);
+}
+
 /// A project that is ready for its upload, on a board that the user chose.
 fn ready() -> (Fixture, App, Context) {
     let (fixture, mut app, ctx) = trusted();
-    app.selected_port = Some(port());
+    choose(&mut app);
     ask(&mut app, &ctx);
     check(&mut app, &ctx);
     (fixture, app, ctx)
@@ -89,6 +94,8 @@ fn ready() -> (Fixture, App, Context) {
 fn the_user_is_asked_once_the_program_passed_the_checks() {
     let (_fixture, mut app, ctx) = trusted();
     let show = app.monitor.show;
+    // A run of the user may have been shorter, so it does not count.
+    app.monitor.pretend_result(&app.project.clone(), app.board(), json!({"board":"uno"}));
     ask(&mut app, &ctx);
     let text = shown(&mut app, &ctx);
     assert!(text.contains("Try 1") && !text.contains("Upload to"), "{text}");
@@ -105,7 +112,7 @@ fn the_user_is_asked_once_the_program_passed_the_checks() {
     dialog_click(&mut app, &ctx, "Cancel");
     assert!(app.dialog.is_none() && !app.agent.uploads.allowed());
     // An image that does not pass the review of the engine goes nowhere, and nothing stays allowed.
-    app.selected_port = Some(port());
+    choose(&mut app);
     dialog_click(&mut app, &ctx, "Allow");
     assert!(app.agent.uploads.sending() && app.agent.uploads.allowed(), "{}", app.agent.status);
     wait(&mut app, &ctx, |app| app.agent.ready());
@@ -185,7 +192,7 @@ fn the_permission_is_for_one_board_and_project() {
         upload(&mut app, &ctx, verified(), b"");
         app.stop_chat_upload();
         app.agent.build = None;
-        assert!(app.agent.uploads.allowed() && app.agent.status == "Stopped");
+        assert!(app.agent.uploads.allowed() && app.agent.status.starts_with("Stopped. Uploaded 2040 bytes"));
         (fixture, app, ctx)
     };
     let ends: [fn(&mut App); 5] = [
@@ -219,7 +226,7 @@ fn the_permission_is_for_one_board_and_project() {
 #[test]
 fn a_program_that_fails_a_check_is_not_uploaded() {
     let (_fixture, mut app, ctx) = trusted();
-    app.selected_port = Some(port());
+    choose(&mut app);
     // The simulation ends with an error.
     ask(&mut app, &ctx);
     app.agent.scripted = Some(answer().to_string());
@@ -234,7 +241,7 @@ fn a_program_that_fails_a_check_is_not_uploaded() {
     app.replace(project, false).unwrap();
     app.book.trust(&app.project, app.board()).unwrap();
     app.vouch();
-    app.selected_port = Some(port());
+    choose(&mut app);
     ask(&mut app, &ctx);
     app.agent.scripted = Some(answer().to_string());
     end_run(&mut app, &ctx, json!({"board":"uno"}));
@@ -264,4 +271,129 @@ fn details_are_shown_each_time_if_the_user_wants_that() {
     (app.confirm_hardware, app.agent.auto.on) = (false, false);
     let text = shown(&mut app, &ctx);
     assert!(text.contains("Upload to Arduino Uno?") && !text.contains("Allow"), "{text}");
+}
+
+/// The board is allowed, and the assistant knows what it printed.
+fn allowed() -> (Fixture, App, Context) {
+    let (fixture, mut app, ctx) = ready();
+    dialog_click(&mut app, &ctx, "Allow");
+    upload(&mut app, &ctx, verified(), b"secret of the board\n");
+    app.agent.scripted = Some(answer().to_string());
+    wait(&mut app, &ctx, |app| app.agent.ready() && app.agent.messages.len() == 4);
+    assert!(app.agent.uploads.allowed());
+    (fixture, app, ctx)
+}
+
+#[test]
+fn external_apps_never_get_what_the_board_printed() {
+    let (_fixture, app, _ctx) = allowed();
+    let run = app.last_run().unwrap();
+    assert!(!run.short.contains("Uploaded"), "{}", run.short);
+}
+
+#[test]
+fn stop_counts_even_if_the_upload_was_done_already() {
+    let (_fixture, mut app, ctx) = ready();
+    dialog_click(&mut app, &ctx, "Allow");
+    let finish = app.pretend_upload(verified(), Some(PLACE));
+    app.stop_chat_upload();
+    assert!(app.agent.uploads.sending(), "its outcome is still to come");
+    finish.send(()).unwrap();
+    wait(&mut app, &ctx, |app| app.agent.ready());
+    assert!(app.agent.status.starts_with("Stopped. Uploaded 2040 bytes"), "{}", app.agent.status);
+    assert!(!app.agent.uploads.allowed() && app.serial_connect.is_none() && roles(&app).len() == 2);
+}
+
+#[test]
+fn another_choice_during_the_upload_is_not_read_and_not_allowed() {
+    let (_fixture, mut app, ctx) = ready();
+    dialog_click(&mut app, &ctx, "Allow");
+    let finish = app.pretend_upload(verified(), Some(PLACE));
+    let other = Port { tty: "ttyUSB998".into(), connection: Some("3-2:20".into()), ..port() };
+    app.selected_port = Some(other.clone());
+    finish.send(()).unwrap();
+    app.agent.scripted = Some(answer().to_string());
+    wait(&mut app, &ctx, |app| app.agent.ready() && app.agent.messages.len() == 4);
+    assert!(app.agent.messages[2].1.ends_with("Serial was not read."), "{:?}", app.agent.messages[2]);
+    assert!(!app.agent.uploads.allowed() && app.serial_connect.is_none() && app.monitor.physical.is_none());
+    assert_eq!(app.selected_port, Some(other));
+}
+
+#[test]
+fn the_port_stays_closed_if_the_user_confirms_each_connection() {
+    let (_fixture, mut app, ctx) = ready();
+    app.confirm_hardware = true;
+    // The toolbar has a button with the same name.
+    app.allow_upload(&ctx, false).unwrap();
+    assert!(app.agent.uploads.sending());
+    app.pretend_upload(verified(), Some(PLACE)).send(()).unwrap();
+    app.agent.scripted = Some(answer().to_string());
+    wait(&mut app, &ctx, |app| app.agent.ready() && app.agent.messages.len() == 4);
+    assert!(app.serial_connect.is_none() && app.monitor.physical.is_none());
+    assert!(app.agent.messages[2].1.ends_with("Serial was not read."), "{:?}", app.agent.messages[2]);
+}
+
+#[test]
+fn taking_the_permission_back_stops_an_upload_that_needs_it() {
+    let (_fixture, mut app, ctx) = allowed();
+    ask(&mut app, &ctx);
+    assert!(app.agent.uploads.sending() && !app.upload_runs(), "{}", app.agent.status);
+    app.end_uploads();
+    assert!(app.agent.ready() && !app.upload_busy() && !app.agent.uploads.allowed());
+    // One that the user started with a click goes on.
+    let (_fixture, mut app, ctx) = ready();
+    dialog_click(&mut app, &ctx, "Allow");
+    app.end_uploads();
+    assert!(app.agent.uploads.sending() && !app.agent.uploads.allowed());
+}
+
+#[test]
+fn a_failed_upload_of_the_user_ends_the_permission_too() {
+    for outcome in [Outcome::NotStarted("No answer.".into()), Outcome::Uncertain("Lost the port.".into())] {
+        let (_fixture, mut app, ctx) = allowed();
+        app.pretend_upload(outcome, None).send(()).unwrap();
+        wait(&mut app, &ctx, |app| !app.upload_busy());
+        assert!(!app.agent.uploads.allowed() && !app.agent.uploads.unplugged);
+    }
+}
+
+#[test]
+fn the_simulator_as_target_needs_a_new_choice() {
+    let (_fixture, mut app, ctx) = ready();
+    app.use_simulator();
+    dialog_click(&mut app, &ctx, "Allow");
+    assert!(matches!(app.dialog, Some(Dialog::Upload(_))) && app.upload.is_none());
+}
+
+#[test]
+fn an_uncertain_board_is_shown_without_the_chat() {
+    let (_fixture, mut app, ctx) = ready();
+    dialog_click(&mut app, &ctx, "Once");
+    app.panes.layout.right = false;
+    upload(&mut app, &ctx, Outcome::Uncertain("Lost the port.".into()), b"");
+    assert!(shown(&mut app, &ctx).contains("Flash state uncertain"));
+}
+
+#[test]
+fn a_new_chat_waits_for_the_upload() {
+    let (_fixture, mut app, ctx) = ready();
+    dialog_click(&mut app, &ctx, "Once");
+    let _finish = app.pretend_upload(verified(), Some(PLACE));
+    dialog_click(&mut app, &ctx, "+ New");
+    assert!(app.agent.uploads.sending() && roles(&app).len() == 2);
+}
+
+#[test]
+fn a_circuit_that_is_too_large_to_check_needs_a_click_each_time() {
+    let (_fixture, mut app, ctx) = ready();
+    app.pretend_incomplete();
+    let text = shown(&mut app, &ctx);
+    assert!(
+        text.contains("Not every state of the circuit could be checked.") && !text.contains("Allow"),
+        "{text}"
+    );
+    let (_fixture, mut app, ctx) = allowed();
+    app.pretend_incomplete();
+    ask(&mut app, &ctx);
+    assert!(app.agent.ready() && app.agent.build.is_some(), "{}", app.agent.status);
 }

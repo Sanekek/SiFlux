@@ -196,6 +196,7 @@ impl App {
         let number = self.monitor.start_for_assistant(snapshot(&base, board, simulate)?, length, ctx.clone())?;
         self.agent.count();
         self.agent.uploads.waits = wish == Action::Upload;
+        self.agent.uploads.ran = Some(number);
         self.agent.run = Some(number);
         self.agent.status.clear();
         Ok(())
@@ -239,7 +240,11 @@ impl App {
         self.agent.counted = false;
         self.agent.extra = Some((self.monitor.number(), report.clone()));
         if !self.finish_fields() || self.stale() {
-            self.agent.status = "Stopped, because the project changed during the run.".into();
+            let changed = "Stopped, because the project changed during the run.";
+            self.agent.status = match report.kind {
+                Kind::Upload => format!("{} {changed}", report.short),
+                _ => changed.into(),
+            };
             return;
         }
         self.agent.auto.note(report.outcome(self.project.graph.as_ref()));
@@ -255,9 +260,14 @@ impl App {
 
     /// What the last run did, if it was about the project as it is now.
     pub(crate) fn last_run(&self) -> Option<Report> {
+        self.monitor.report().filter(|_| !self.stale() && !self.monitor.was_cancelled())
+    }
+
+    /// The same for the assistant in the chat, which also hears about its uploads. External apps never do.
+    pub(super) fn last_result(&self) -> Option<Report> {
         // An upload says more than the build before it.
+        let run = self.last_run()?;
         let extra = self.agent.extra.as_ref().filter(|(number, _)| *number == self.monitor.number());
-        let run = if self.monitor.busy() { None } else { extra.map(|(_, report)| report.clone()) };
-        run.or_else(|| self.monitor.report()).filter(|_| !self.stale() && !self.monitor.was_cancelled())
+        Some(extra.map(|(_, report)| report.clone()).unwrap_or(run))
     }
 }
